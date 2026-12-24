@@ -1,0 +1,353 @@
+// Moving a pallet by the operating run (docs/plans/2026-12-25-fewer-presses.md): what one press of [시작] asks for next
+// until the mission runs, the request of each, and the card for each state. The vehicle judges and drives; this only
+// orders the requests. Pure module: page.js gives it every state and draws, as with moves.js.
+//
+// A place is moves.js's: [x, y, deg], the middle of the front face on the map and the way the forks go in. The vehicle's
+// is the pallet's centre, in radians.
+
+import { steps } from "./moves.js";
+import { waitView } from "./operatorwait.js";
+import { missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
+import { under } from "./platforms.js";
+import { startFields, submitRevision } from "./realpanel.js";
+import { goesOnWhy, relookLine, submitFields } from "./realrecognition.js";
+import { createTask } from "./task.js";
+import { RED, SELF, STILL, stopWords } from "./words.js";
+
+const rad = (d) => (d * Math.PI) / 180;
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const SAME_M = 0.006; // the marks are whole centimetres
+const SAME_RAD = 0.0018; // and tenths of a degree
+
+export const isOperating = (st) => Boolean(st?.permit && st?.placement); // a state of the operating run's
+
+// ------------------------------------------------------------------ places
+const sizeOf = (p) => (p?.kinds ?? []).find((k) => k.id === p.default_kind) ?? { depth_m: 0.295, width_m: 0.455 };
+export function centreOf([x, y, deg], size) {
+  const yaw = wrap(rad(deg));
+  return [x + (size.depth_m / 2) * Math.cos(yaw), y + (size.depth_m / 2) * Math.sin(yaw), yaw];
+}
+export function faceOf([x, y, yaw], size) {
+  return [x - (size.depth_m / 2) * Math.cos(yaw), y - (size.depth_m / 2) * Math.sin(yaw), Math.round((yaw * 1800) / Math.PI) / 10];
+}
+const same = (a, b) => Boolean(a && b) && Math.hypot(a[0] - b[0], a[1] - b[1]) < SAME_M && Math.abs(wrap(a[2] - b[2])) < SAME_RAD;
+
+// the places as the vehicle has them, for a page opened while it runs: {pallet, drop}
+export function placesNow(st) {
+  const p = placementOf(st);
+  const size = sizeOf(p);
+  return { pallet: p?.pallet ? faceOf(p.pallet.pose, size) : null, drop: p?.drop ? faceOf(p.drop.pose, size) : null };
+}
+
+// Which of the two the vehicle does not have as marked; null: both are there.
+function misplaced(st, job) {
+  const p = placementOf(st);
+  const size = sizeOf(p);
+  if (!same(p.pallet?.pose, centreOf(job.pallet, size)) || Boolean(p.pallet.no_camera) !== (job.camera === false)) return "place_pallet";
+  return same(p.drop?.pose, centreOf(job.drop, size)) ? null : "place_drop";
+}
+
+const otherMap = (st, hub) => {
+  const [here, there] = [st?.map?.site_map?.map_id, hub?.survey?.drive_map?.map_id];
+  return Boolean(here && there && here !== there);
+};
+
+// ------------------------------------------------------------------ what does not go, before the start
+// What the operating run cannot do with these places, told as they are marked; [] when nothing is known against it. It
+// keeps nobody from the start. platforms: platforms.js's list.
+export function limitsOf({ pallet = null, drop = null, platforms = [], hub = null }) {
+  const out = [];
+  const size = { depth_m: 0.295, width_m: 0.455 };
+  const box = { deep: size.depth_m, half: size.width_m / 2 };
+  if (pallet && under(platforms, pallet, box)) out.push("팔레트를 플랫폼 위에 찍었습니다. 운용 모드는 아직 바닥에 있는 팔레트만 집습니다.");
+  if (drop && under(platforms, drop, box)) out.push("내릴 곳을 플랫폼 위에 찍었습니다. 운용 모드는 아직 바닥에만 내려놓습니다.");
+  if (pallet && drop && overlap(centreOf(pallet, size), centreOf(drop, size), size)) out.push("팔레트와 내릴 곳이 겹칩니다. 내릴 곳을 옮기세요.");
+  const reg = hub?.survey?.registered;
+  const map = hub?.survey?.drive_map?.map_id;
+  if (reg === undefined) return out; // a hub that does not say
+  if (reg?.pending) out.push("이 지도를 운용 모드에 등록하는 중입니다. 끝난 뒤에 시작하세요.");
+  else if (!reg?.map_id) out.push("운용 모드에 등록한 지도가 없습니다. 지도를 먼저 등록해야 합니다.");
+  else if (map && reg.map_id !== map) out.push("운용 모드에는 다른 지도가 등록되어 있습니다. 지금 지도를 등록해야 합니다.");
+  return out;
+}
+// two pallets of one size over each other: no side of either keeps them apart
+function overlap(a, b, { depth_m: d, width_m: w }) {
+  const corners = ([x, y, yaw]) => [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([i, j]) => [x + (i * d * Math.cos(yaw) - j * w * Math.sin(yaw)) / 2, y + (i * d * Math.sin(yaw) + j * w * Math.cos(yaw)) / 2]);
+  const [p, q] = [corners(a), corners(b)];
+  return [a[2], a[2] + Math.PI / 2, b[2], b[2] + Math.PI / 2].every((t) => {
+    const on = (c) => c.map(([x, y]) => x * Math.cos(t) + y * Math.sin(t));
+    const [u, v] = [on(p), on(q)];
+    return Math.min(...u) < Math.max(...v) && Math.min(...v) < Math.max(...u);
+  });
+}
+
+// ------------------------------------------------------------------ what to ask for next
+// The board holds a fault: the operating run has no request that lets it go.
+const faulted = (st) => (st.mode === "STOPPED" || st.permit.state === "LATCHED") && Boolean(st.why?.clear);
+const recoveryOpen = (st) => Number.isInteger(st?.field_recovery);
+const isCamera = (reg) => reg?.stage === "B" || reg?.stage === "C";
+
+// What a press cannot get past: its job ends and the card says it. null: go on, or wait.
+function stuck(job, st, hub) {
+  if (st.restart_required) return "restart";
+  if (otherMap(st, hub)) return "other_map";
+  if (faulted(st)) return "fault";
+  if (recoveryOpen(st) && !job.forksClear) return "forks";
+  if (st.manual_only_blocking) return "lost";
+  if (job.kind === "start" && !recoveryOpen(st) && startUnknown(st) && !vouched(st, job)) return "start_place";
+  if (job.kind !== "start" || recoveryOpen(st) || Number.isInteger(st.relocalize_generation) || misplaced(st, job)) return null;
+  const p = placementOf(st);
+  if (p.camera_missing) return "camera";
+  return badNow(p) && job.camera !== false && !seen(st) ? "place" : null; // with a way there the vehicle is asked all the same
+}
+// Its scans did not find the truck where the map begins, and nothing looks for it any more. That it stands there all the
+// same is a person's word: said by itself, it put a truck driven elsewhere at the map's start (mock 2026-12-25).
+const startUnknown = (st) => Number.isInteger(st.relocalize_generation) && st.relocalize_ready === null
+  && !(st.relocalize?.state === "waiting" && st.relocalize.generation === st.relocalize_generation);
+// a person's word goes with one declaration: refused or void (the truck moved), it is asked for again
+const vouched = (st, job) => Boolean(job.here) && (job.hereAt === undefined || job.hereAt === (st.relocalize?.attempt ?? null));
+const badNow = (p) => p?.check?.rev === p?.rev && p?.check?.state === "bad";
+const seen = (st, targets = null) => { const reg = registeredNow(st, targets); return isCamera(reg) && !reg.invalid; };
+
+// the truck stands in the middle of its job until a person says to go on
+const lostWait = (st) => (missionActive(st) && st.operator_wait && !st.operator_wait.resume ? st.operator_wait : null);
+
+// job.kind: "start" ({pallet, drop, camera, forksClear, here}), "look" (the pallet put right: look again and go in) or "resume"
+export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false }) {
+  if (hub.mode !== "operating" || !hub.child || again && !hub.child.listening) return job && !doing && !asked ? "mode" : null;
+  if (!job || !hub.child.listening || !isOperating(st)) return null;
+  if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (missionActive(st)) return null;
+  if (stuck(job, st, hub)) return null;
+  if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (recoveryOpen(st)) return "recovery";
+  if (st.mode === "STOPPED" || st.permit.state === "LATCHED") return st.standing === false ? null : "rearm";
+  if (job.kind === "look") return st.recognition_handoff ? "look" : null;
+  if (Number.isInteger(st.relocalize_generation)) {
+    const r = st.relocalize ?? {};
+    if (r.state === "waiting" && r.generation === st.relocalize_generation) return null;
+    return st.relocalize_ready === true ? "relocalize" : st.relocalize_ready === null && job.here && job.hereAt === undefined ? "declare" : null;
+  }
+  const put = misplaced(st, job);
+  if (put) return put;
+  const reg = registeredNow(st, targets);
+  // the camera's way is not there yet: the vehicle registers it as soon as it stands and has one
+  if (job.camera !== false && !seen(st, targets)) return null;
+  if (startFields(reg, st, targets) === null || submitRevision(reg, st, targets) === null) return null;
+  if (job.camera === false && missingBypass(st)) return "bypass";
+  return st.operator_start === true ? "submit" : "confirm";
+}
+const missingBypass = (st) => (placementOf(st)?.start_bypass ?? []).find((c) => !st.bypassed?.includes(c)) ?? null;
+
+const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
+export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look",
+  // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
+  ends: (what, why) => what === "declare" || what === "lease" && why === "lease_reserved" });
+
+// The request a name stands for: {to: "hub" | "truck", type, fields}; null when the state no longer has what it names.
+// job: the task's; targets: the session's newest target list.
+export function operateRequest(what, { job = null, st, targets = null }) {
+  const truck = (type, fields = {}) => ({ to: "truck", type, fields });
+  const p = placementOf(st);
+  const reg = registeredNow(st, targets);
+  const ask = st?.operator_request;
+  switch (what) {
+    case "mode": return { to: "hub", type: "mode", fields: { to: "operating" } };
+    case "lease": return truck("lease");
+    case "rearm": return truck("rearm");
+    case "recovery": return recoveryOpen(st) ? truck("recovery", { recovery_id: st.field_recovery, action: "done" }) : null;
+    case "relocalize": return truck("relocalize_confirm", { generation: st.relocalize_generation });
+    case "declare":
+      job.hereAt = st.relocalize?.attempt ?? null; // used up
+      return truck("relocalize_declare", { generation: st.relocalize_generation });
+    case "resume": return truck("mission_resume", { mission_id: st.mission.mission_id, wait_id: st.operator_wait.id });
+    case "place_pallet": return truck("place", placeFields(st, "pallet", centreOf(job.pallet, sizeOf(p)), { kind: p.default_kind, ...(job.camera === false ? { camera: false } : {}) }));
+    case "place_drop": return truck("place", placeFields(st, "drop", centreOf(job.drop, sizeOf(p))));
+    case "bypass": return truck("check_bypass", { check: missingBypass(st), on: true, for_start: true });
+    case "confirm": return truck("operator_start", startFields(reg, st, targets));
+    case "submit": return truck("mission_submit", submitFields(reg, reg.pallet, p.drop.id, submitRevision(reg, st, targets)));
+    case "look": return truck("recognize", { stage: "C", pallet_id: p.pallet.id, goes_on: true });
+    case "yes":
+    case "no": return ask ? truck("operator_answer", { kind: ask.kind, serial: ask.serial, verdict: what === "yes" ? "confirm" : "reject" }) : null;
+    default: return null;
+  }
+}
+
+// ------------------------------------------------------------------ what is drawn
+// {truck: [x, y, rad], path: [[x, y], …], stage}: the rear axle and the way last looked up, on the map
+export function operateScene(st) {
+  const at = st?.map?.pose;
+  const way = placementOf(st)?.check?.path;
+  return { truck: at ? [at.x_m, at.y_m, at.yaw_rad] : null, path: way?.length > 1 ? way.map(([x, y]) => [x, y]) : null, stage: stageOf(st) };
+}
+
+// ------------------------------------------------------------------ the card
+export const STAGES = ["ready", "goto", "look", "in", "lift", "carry", "down", "home"];
+const NAME = { ready: "길 찾기", goto: "팔레트 앞으로 가기", look: "카메라로 팔레트 보기", in: "포크 넣기", lift: "팔레트 들기", carry: "내릴 곳으로 가기", down: "내려놓기", home: "처음 자리로 돌아오기" };
+const SAY = { ready: "갈 길을 찾고 있습니다", goto: "팔레트 앞으로 가고 있습니다", look: "서서 팔레트를 보고 있습니다", in: "포크를 넣고 있습니다", lift: "팔레트를 들고 있습니다",
+  carry: "내릴 곳으로 가고 있습니다", down: "팔레트를 내려놓고 있습니다", home: "처음 자리로 돌아오고 있습니다" };
+const OF_PHASE = { planning: "ready", observe: "ready", approach: "goto", insert: "in", lift: "lift", extract: "lift", transport: "carry", lower: "down", withdraw: "down", settle: "down", home_settle: "home", return_home: "home" };
+const LOOKS = ["observing", "waiting", "submitted", "moved", "going"]; // the vehicle goes on by itself
+const looking = (st) => !missionActive(st) && Boolean(st?.c_relook?.goes_on) && LOOKS.includes(st.c_relook.state);
+
+function stageOf(st) {
+  if (looking(st)) return "look";
+  if (!missionActive(st)) return null;
+  const near = Boolean(st.c_relook?.goes_on) && st.c_relook.state === "gone_in";
+  const s = OF_PHASE[st.mission.phase] ?? "ready";
+  return near && (s === "ready" || s === "goto") ? "in" : s;
+}
+
+const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌나요?", settled: "팔레트가 바닥에 다 내려앉았나요?", withdrawn: "포크가 팔레트에서 다 빠졌나요?",
+  overhang: "팔레트가 받침 밖으로 나갑니다. 그대로 내려도 되나요?" };
+// what the run went on without anybody or anything having told it
+const UNSURE = { lifted: "팔레트가 들렸는지는 확인하지 않았습니다." };
+export function uncheckedLines(st) {
+  const id = st?.mission?.mission_id ?? null;
+  return (st?.self_checks ?? []).filter((c) => c.how === "not_checked" && UNSURE[c.kind] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind]);
+}
+const notes = (list) => list.map((x) => `<p class="note">${x}</p>`).join("");
+function list(st, stage, all = false) {
+  const own = placementOf(st)?.pallet?.no_camera ? STAGES.filter((x) => x !== "look") : STAGES;
+  return steps(own, all ? -1 : own.indexOf(stage), all ? own : [], (x) => NAME[x]);
+}
+
+const ORIGIN = "지도를 만들기 시작한 자리"; // the run's start pose is the map's origin
+const STUCK = {
+  restart: ["운용 모드를 다시 켜야 합니다", "지난 작업을 정리하지 못했습니다. 누르면 다시 켭니다.", { label: "다시 켜기", act: "reopen" }],
+  other_map: ["운용 모드가 다른 지도를 쓰고 있습니다", "지금 지도를 운용 모드에 등록한 뒤 다시 켜세요.", null],
+  lost: ["차가 지도의 어디에 있는지 찾지 못했습니다", `운전하기로 차를 ${ORIGIN}에 옮겨 놓은 뒤 누르세요.`, { label: "다시 켜기", act: "reopen" }],
+  start_place: ["차의 자리를 확인해 주세요", `라이다로 본 모습이 ${ORIGIN}와 맞지 않습니다. 차가 그 자리에 있으면 누르세요. 다른 곳에 있으면 운전하기로 그 자리에 옮긴 뒤 다시 켜세요.`,
+    { label: "그 자리에 있음, 시작", act: "start_here", moves: true }, [["reopen", "다시 켜기"]]],
+  camera: ["카메라가 켜지지 않았습니다", "카메라의 USB 선을 보고 다시 켜세요. 카메라 없이 가면 지도에 찍은 자리 그대로 포크를 넣습니다.", { label: "다시 켜기", act: "reopen" }, [["blind", "카메라 없이 가기"]]],
+};
+const PLACE = { outside_zone: "지도에서 다니기로 한 곳 밖입니다.", on_wall: "벽이나 물건과 겹칩니다.", on_truck: "차와 너무 가깝습니다.", no_route_to_pallet: "팔레트까지 가는 길이 없습니다.",
+  no_route_out: "팔레트를 들고 빠져나올 길이 없습니다.", no_route_to_drop: "내릴 곳까지 가는 길이 없습니다.", no_route_home: "일을 마치고 돌아올 길이 없습니다.", pallet_in_way: "앞서 내려놓은 팔레트가 길을 막고 있습니다.",
+  support_in_way: "플랫폼이 길을 막고 있습니다.", no_room_front: "차가 들어갈 앞자리가 모자랍니다.", no_route: "길을 찾지 못했습니다.", truck_boxed: "차가 벽이나 팔레트에 너무 붙어 있습니다." };
+function badPlace(st) {
+  const c = placementOf(st)?.check;
+  const what = c?.item === "drop" ? "내릴 곳" : "팔레트 자리";
+  const how = Array.isArray(c?.move) ? shift(c.move) : "";
+  return [c?.reason === "truck_boxed" ? "차가 출발할 자리가 없습니다" : `${what}${what.endsWith("곳") ? "을" : "를"} 옮겨야 합니다`,
+    `${PLACE[c?.reason] ?? "쓸 수 없는 자리입니다."} ${how ? `지도에서 ${how} 옮기면 됩니다.` : "지도에서 끌어 옮긴 뒤 누르세요."}`];
+}
+function shift([dx, dy]) {
+  const part = (v, plus, minus) => (Math.abs(v) < 0.025 ? "" : `${v > 0 ? plus : minus}으로 ${Math.round(Math.abs(v) * 100)} cm`);
+  return [part(dx, "오른쪽", "왼쪽"), part(dy, "위쪽", "아래쪽")].filter(Boolean).join(", ");
+}
+
+// why the last mission ended by itself -> [what happened, what to do]; the vehicle's codes stay off the card
+const ENDS = [
+  [/^blocked_by_pallet:/, ["다른 팔레트가 길을 막았습니다", "지도에서 그 팔레트를 보고 치우거나 자리를 옮기세요."]],
+  [/plan|route/, ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."]],
+  [/hold_expired|slam|locali/, ["차의 자리를 놓쳐 멈췄습니다", "차 둘레를 보고 누르세요."]],
+];
+const DRIVE_FIRST = "[처음]의 운전하기에서 멈춤을 푼 뒤 돌아와 시작하세요.";
+function endWords(st) {
+  if (st.why?.clear) { // the board holds a fault: only the driving screen lets it go
+    return [stopWords(st.why).title, DRIVE_FIRST];
+  }
+  const own = String(st.permit?.reason ?? "").startsWith("mission_end:");
+  const said = own ? ENDS.find(([re]) => re.test(String(st.mission?.end_reason ?? "")))?.[1] : null;
+  if (said) return said;
+  if (own) return ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
+  const { title, text } = stopWords(st.why);
+  return [title, text];
+}
+
+const FORKS = { label: "포크 비었음, 시작", act: "start_clear", moves: true };
+
+// v: {st: the operating run's state, or the last one kept, hub, task, marks, hasLease, live, doing, anew: new places were
+// asked for, notes: limitsOf's}
+export function operateView(v) {
+  const { st, hub, task, marks, live = true } = v;
+  const job = task?.job ?? null;
+  const run = isOperating(st);
+  const stopped = run && (st.mode === "STOPPED" || st.permit.state === "LATCHED") && !startRearms(st);
+  if (hub?.failed && !hub.child?.listening && !hub.switching) {
+    return { ...RED, title: "운용 모드를 켜지 못했습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 켜기", act: "reopen" }, stage: null, stopped };
+  }
+  if (run && (missionActive(st) || looking(st))) return runningCard(st, { stopped, live, job, task });
+  if (run && !v.anew) {
+    const rl = st.c_relook;
+    if (!job && rl?.goes_on && rl.state === "person" && st.recognition_handoff && !recoveryOpen(st)) {
+      return { ...STILL, title: "팔레트를 봐 주세요", text: `${goesOnText(st)} 팔레트를 바로 놓은 뒤 누르면 다시 읽고 이어서 들어갑니다.`, mid: list(st, "look"),
+        go: { label: "다시 읽고 들어가기", act: "look", moves: true }, side: [["blind", "카메라 없이 가기"]], stage: "look", stopped };
+    }
+    if (!job && st.mission?.end_reason === "complete") {
+      return { ...STILL, title: "다 옮겼습니다", text: "차가 처음 자리로 돌아왔습니다.", mid: notes(uncheckedLines(st)) + list(st, null, true), go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]], stage: null, stopped: false };
+    }
+  }
+  const why = run && job === null && marks?.pallet && marks?.drop ? stuck({ kind: "start", pallet: marks.pallet, drop: marks.drop }, st, hub) : null;
+  if (job) return waitingCard(v, { stopped });
+  return markCard(v, { stopped, why });
+}
+
+function goesOnText(st) {
+  const says = goesOnWhy(st);
+  return /[가-힣]/.test(says) ? `${says}.` : "카메라로 팔레트를 읽지 못했습니다.";
+}
+
+function runningCard(st, { stopped, live, job, task }) {
+  const stage = stageOf(st);
+  const ask = missionActive(st) ? st.operator_request : null;
+  const mid = notes(uncheckedLines(st)) + list(st, stage);
+  if (ask) {
+    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
+  }
+  const w = lostWait(st);
+  const kept = task?.refused?.step === "lease" && task.refused.why === "lease_reserved"; // for the screen that broke off
+  if (w && live && (kept || job?.kind !== "resume")) {
+    const { title, text } = waitView(st);
+    if (kept) return { ...STILL, title, text: "조종권이 처음 조종하던 화면에 남아 있습니다. 처음 조종하던 화면에서 누르세요. 그 화면을 쓸 수 없으면 10초쯤 뒤에 여기서 다시 누르세요.", mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
+    return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
+  }
+  const line = looking(st) ? relookLine(st) : "";
+  return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
+}
+
+// a press on its way to the mission: what it waits for
+const LONG_MS = 40000;
+function waitingCard({ st, hub, task, hasLease, now = null }, { stopped }) {
+  const base = { ...STILL, title: "시작하고 있습니다", mid: "", side: [], stage: "ready", stopped };
+  if (hub?.mode !== "operating" || !hub.child?.listening || !isOperating(st)) return { ...base, title: "운용 모드를 켜고 있습니다", text: "차는 아직 움직이지 않습니다." };
+  if (!hasLease && (st.lease?.holder ?? null) !== null) return { ...base, text: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다." };
+  if (st.standing === false) return { ...base, text: "차가 다 멈추기를 기다립니다." };
+  const long = now !== null && now - task.job.at > LONG_MS;
+  if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? `아직 찾지 못했습니다. 차를 ${ORIGIN}에 세워 두었는지, 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다.` : "차를 그대로 세워 두세요." };
+  if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
+  const s = placementOf(st).check?.for_s ?? 0;
+  if (s < 20 && long) return { ...base, title: "팔레트 앞으로 갈 길이 아직 없습니다", text: "차 둘레와 팔레트 앞에 놓인 것을 치우면 스스로 이어 갑니다. 지도에서 팔레트 자리를 옮겨도 됩니다.", marks: ["pallet", "drop"] };
+  return { ...base, title: "갈 길을 찾고 있습니다", text: s >= 20 ? `${Math.floor(s)}초째 찾고 있습니다. 좁은 자리는 오래 걸리거나 안 될 수 있습니다.` : "길을 찾으면 바로 움직입니다. 차 둘레를 비워 주세요." };
+}
+
+function markCard({ st, marks, notes: told = [], task }, { stopped, why }) {
+  const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
+  if (why && STUCK[why]) {
+    const [title, text, go, side = []] = STUCK[why];
+    return { ...RED, title, text, ...(go ? { go } : {}), side, stage: null, stopped };
+  }
+  const tags = `<ul class="jobs"><li>${marks?.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks?.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks?.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
+  if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
+  if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
+  const p = placementOf(st);
+  const mid = tags + notes([...told, ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
+  // the forks may still hold something: the button says what pressing it tells the vehicle
+  if (why === "forks") {
+    const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요. 팔레트가 포크에 있으면 운전하기로 내려놓고 빠져나온 뒤에 누르세요.";
+    const up = onForks(st, true);
+    const [title, text] = up ? ["팔레트를 들고 있을 수 있습니다", "팔레트를 옮기다가 일이 끝났습니다."] : ["포크가 비어 있나요?", "앞서 하던 일이 중간에 끝났거나 처음 켠 차입니다."];
+    return { ...RED, title, text: `${text} ${empty}`, mid, go: FORKS, side: [], stage: null, stopped, marks: base.marks };
+  }
+  if (why === "place") {
+    const [title, text] = badPlace(st);
+    return { ...RED, title, text, mid, go: { label: "시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
+  }
+  if (stopped) {
+    const [title, text] = endWords(st);
+    if (st.why?.clear) return { ...RED, title, text, mid, side: [["home", "처음으로"]], stage: null, stopped, marks: base.marks };
+    return { ...RED, title, text, mid, go: { label: "정지 풀고 시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
+  }
+  const no = ["confirm", "submit"].includes(task?.refused?.step) ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
+  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + mid, go: { label: "시작", act: "start", moves: true } };
+}

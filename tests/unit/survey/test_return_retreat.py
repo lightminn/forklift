@@ -89,23 +89,196 @@ def test_the_way_back_is_taken_from_where_the_match_puts_the_truck(monkeypatch):
         assert min(math.hypot(q[0] - w[0], q[1] - w[1]) for w in was) < 0.01
 
 
-def test_the_retreats_are_counted_and_then_the_return_fails_as_before(monkeypatch):
+def test_no_way_planned_home_is_the_way_it_came_each_time_farther_back_until_it_is_there(monkeypatch):
     ex = explorer(monkeypatch, [NO_PATH])
-    here, ends = drive(ex, arc(100)), []
+    here, ends = drive(ex, arc(120)), []
     for k in range(20):
+        d = ex.decide(here, float(k), 10.0)
+        if d.kind == "done":
+            break
+        assert d.kind == "return", (ends, here, ex.events[-3:])
+        assert (np.asarray(d.plan.directions) == -1).all()  # never forward again over the last one
+        for q in d.plan.poses:
+            ex.drove(q)
+        here = tuple(d.plan.poses[-1])
+        ends.append(round(here[0], 2))
+        ex.report("arrived")
+    assert ends == pytest.approx([5.0, 4.0, 2.0, 0.0], abs=0.25) and ex.end == "partial", (ends, ex.end)
+
+
+@pytest.mark.parametrize("outcome", ("stalled", "blocked", "arrived"))
+def test_a_way_back_held_where_the_truck_stands_ends_after_so_many_tries(monkeypatch, outcome):
+    ex = explorer(monkeypatch, [NO_PATH], others=0)  # the attempts alone; the other movements after them are below
+    here, n = drive(ex, arc(100)), 0
+    while ex.decide(here, float(n), 5.0).kind == "return":
+        n += 1
+        assert n < 10
+        ex.report(outcome)
+    assert ex.end == "return_failed" and n == ex.cfg.return_attempts
+
+
+def movement(d):
+    p = np.asarray(d.plan.poses)
+    return int(d.plan.directions[0]), round(float(d.plan.length_m), 2), int(np.sign(round(float(p[-1, 2] - p[0, 2]), 6)))
+
+
+def test_a_way_home_held_where_it_stands_is_tried_another_way(monkeypatch):
+    """HIL 2026-12-25: the same 0.22 m back three times, then the survey ended where the truck stood. Whatever moves it is
+    enough: the way home is planned anew from there."""
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here = (4.0, 0.0, 0.0)
+    d = ex.decide(here, 0.0, 5.0)
+    ahead = int(d.plan.directions[0])
+    ex.report("stalled")
+    tried = []
+    for k in range(5):  # five of them held as well
+        d = ex.decide(here, 1.0 + k, 5.0)
+        assert d.kind == "return" and d.plan.status == "other"
+        tried.append(movement(d))
+        ex.report("stalled")
+    assert tried[0][0] == -ahead and len(set(tried)) == 5 and {t[0] for t in tried} == {-1, 1}
+    assert {t[2] for t in tried} == {-1, 0, 1}  # straight and turned either way
+    d = ex.decide(here, 9.0, 5.0)
+    here = tuple(d.plan.poses[-1])
+    ex.report("arrived", d.plan.length_m)
+    d = ex.decide(here, 10.0, 5.0)
+    assert d.plan.length_m == 4.0 and ex.return_tries < ex.cfg.return_attempts
+    ex.report("arrived", 4.0)
+    assert ex.decide((0.0, 0.0, 0.0), 11.0, 9.0).kind == "done" and ex.end == "partial"
+
+
+def test_no_movement_left_is_the_end_and_none_is_made_twice_from_a_stand(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here, tried = (4.0, 0.0, 0.0), []
+    for k in range(60):
         d = ex.decide(here, float(k), 5.0)
         if d.kind == "done":
             break
-        if d.kind == "return":
-            for q in d.plan.poses:
-                ex.drove(q)
+        if d.plan.status == "other":
+            tried.append(movement(d))
+        ex.report("stalled")
+    assert ex.end == "return_failed" and len(tried) == len(set(tried)) == 18  # three lengths, two gears, three turns
+
+
+def test_movements_that_bring_nothing_end_too(monkeypatch):
+    # each takes it somewhere else, and from none of the stands does the way home go
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here = (4.0, 2.0, 0.0)
+    for k in range(120):
+        d = ex.decide(here, float(k), 5.0)
+        if d.kind == "done":
+            break
+        if d.plan.status == "other":
             here = tuple(d.plan.poses[-1])
-            ends.append(round(here[0], 2))
-            ex.report("arrived")
-    # each goes on back along the same way, never forward again over the last one
-    assert len(ends) == ex.cfg.return_retreats == 2 and ends == pytest.approx([4.0, 3.0], abs=0.06)
-    assert ex.end == "return_failed"
-    assert [e["status"] for e in ex.events if e["event"] == "return_plan_failed"][-1] == "no_path"
+            ex.report("arrived", d.plan.length_m)
+        else:
+            ex.report("stalled")
+    assert ex.end == "return_failed" and len(ex.others) == ex.cfg.others
+
+
+def test_another_movement_keeps_off_what_the_map_holds_and_one_cut_by_the_truck_is_made_again(monkeypatch):
+    def walls(ex):
+        st = np.full((ex.map.nx, ex.map.ny), FREE, dtype=ex.map.states().dtype)
+        st[(ex.map.cx > 4.0 + FOOTPRINT.front_m + 0.15) & (ex.map.cx < 4.0 + FOOTPRINT.front_m + 0.35)] = OCCUPIED
+        return st
+
+    ex = explorer(monkeypatch, [_fake_plan(4.0)], states=walls)
+    here = (4.0, 0.0, 0.0)
+    ex.decide(here, 0.0, 5.0)
+    ex.report("stalled")
+    for k in range(30):
+        d = ex.decide(here, 1.0 + k, 5.0)
+        if d.kind == "done" or d.plan.status != "other":
+            break
+        assert d.plan.directions[0] < 0 or max(q[0] for q in d.plan.poses) < 4.15, movement(d)  # the wall ahead
+        ex.report("paused")
+        again = ex.decide(here, 1.5 + k, 5.0)
+        assert ex.return_tries <= ex.cfg.return_attempts
+        if again.plan.status == "other":
+            assert movement(again) == movement(d)
+        ex.report("stalled")
+    assert k > 5
+
+
+def test_movements_that_take_it_are_not_ever_the_same_way(monkeypatch):
+    # Codex: only the reverse held, each step ahead taken: 24 times 0.6 m straight on, away from home, never a turn
+    ex = explorer(monkeypatch, [_fake_plan(-4.0)])
+    here, tried = (4.0, 2.0, 0.0), []
+    for k in range(20):
+        d = ex.decide(here, float(k), 5.0)
+        if d.plan.status == "other":
+            tried.append(movement(d))
+            here = tuple(d.plan.poses[-1])
+            ex.report("arrived", d.plan.length_m)
+        else:
+            ex.report("stalled")
+    assert len(tried) == len(set(tried)) >= 8 and math.hypot(here[0] - 4.0, here[1] - 2.0) < 1.5, (tried, here)
+
+
+@pytest.mark.parametrize("each, ends", [(1.0, False), (0.0, True)])
+def test_the_tries_home_are_counted_from_where_it_came_nearest(monkeypatch, each, ends):
+    """Lead 2026-12-25: a count that only ever grows ends every way home that is long enough."""
+    ex = explorer(monkeypatch, [_fake_plan(12.0 - each * k) for k in range(10)], others=3)
+    for k in range(10):
+        d = ex.decide((12.0 - each * k, 0.0, 0.0), float(k), 5.0)
+        if d.kind == "done":
+            break
+        ex.report("interrupted", each)
+    assert (ex.end == "return_failed") is ends, (k, ex.end)
+
+
+def test_a_short_movement_given_up_where_it_stood_is_no_arrival(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here = (4.0, 0.0, 0.0)
+    ex.decide(here, 0.0, 5.0)
+    ex.report("stalled")
+    for k in range(3):
+        d = ex.decide(here, 1.0 + k, 5.0)
+        assert d.plan.status == "other"
+        ex.report("arrived", 0.0)  # 0.2 m from its goal: the tracker's word (live_console_probe.leg_outcome)
+    assert ex.return_tries == 1
+
+
+def test_the_permits_region_round_the_only_way_out_is_not_the_end(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)])
+    here = (4.0, 0.0, 0.0)
+    ex.return_tries = ex.cfg.return_attempts
+    fits = [False]
+    monkeypatch.setattr(ex, "_other", lambda states, rear: None if ex._held_now else fits.append(True))  # noqa: SLF001
+    assert ex.hold_region([(6.2, 0.0, 0.1, 0.1, 0.0)], here) == 1
+    assert ex.decide(here, 0.0, 5.0).kind == "wait" and ex.end is None
+    ex.decide(here, 1.0, 5.0)
+    assert fits[-1] and ex.end == "return_failed"  # asked once more without the region, then the end
+
+
+def test_another_movement_stays_within_the_reach(monkeypatch):
+    ex = explorer(monkeypatch, [_fake_plan(4.0)], states=lambda ex: np.full((ex.map.nx, ex.map.ny), OCCUPIED * 0, dtype=ex.map.states().dtype))
+    here = (4.0, 0.0, 0.0)
+    ex.map.beyond = ex.map.cx > here[0] + FOOTPRINT.front_m + 0.05
+    ex.return_held, ex.return_tries = -1, 1
+    for k in range(18):
+        d = ex._other(ex.map.states(), here)  # noqa: SLF001
+        if d is None:
+            break
+        assert movement(d)[0] == -1, movement(d)
+    assert k >= 3
+
+
+def test_a_way_back_held_for_a_while_goes_on(monkeypatch):
+    ex = explorer(monkeypatch, [NO_PATH])
+    here = drive(ex, arc(100))
+    for k in range(2):
+        assert ex.decide(here, float(k), 5.0).kind == "return"
+        ex.report("stalled")
+    for k in range(9):
+        d = ex.decide(here, 5.0 + k, 5.0)
+        if d.kind == "done":
+            break
+        for i, q in enumerate(d.plan.poses):
+            ex.drove(q, max(0, i - 1))
+        here = tuple(d.plan.poses[-1])
+        ex.report("arrived")
+    assert ex.end == "partial"
 
 
 @pytest.mark.parametrize("off", (0.0, 0.08, -0.08))
@@ -217,7 +390,7 @@ def test_no_way_driven_is_no_retreat(monkeypatch):
 
 
 def test_look_stops_that_get_nearer_home_are_no_attempts_and_the_others_are(monkeypatch):
-    ex = explorer(monkeypatch, [_fake_plan(20.0 - k) for k in range(15)] + [_fake_plan(6.0)])
+    ex = explorer(monkeypatch, [_fake_plan(20.0 - k) for k in range(15)] + [_fake_plan(6.0)], others=0)
     for k in range(15):  # more than the eight stops that were free before
         assert ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "return"
         ex.report("look")
@@ -281,8 +454,8 @@ def test_the_ways_length_going_up_and_down_costs_only_the_ups(monkeypatch):
         assert ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "return"
         ex.report("look")
         tries.append(ex.return_tries)
-    assert tries == [0, 1, 1, 1, 1]
-    ex = explorer(monkeypatch, [_fake_plan(12.0 + 2.0 * (k % 2)) for k in range(40)])
+    assert tries == [0, 1, 1, 1, 0]  # 9 m: nearer than it ever was, counted anew
+    ex = explorer(monkeypatch, [_fake_plan(12.0 + 2.0 * (k % 2)) for k in range(40)], others=0)
     for k in range(40):  # swinging for ever ends
         if ex.decide((4.0, 0.0, 0.0), float(k), 0.0).kind == "done":
             break

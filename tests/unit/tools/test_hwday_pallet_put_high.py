@@ -2,8 +2,10 @@
 the platform is felt, and off it again; each part begun again where it broke off."""
 import asyncio
 import math
+import re
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from test_hwday_pallet_put import (  # noqa: F401 -- rig is a fixture
     AT,
@@ -55,6 +57,94 @@ def test_it_stands_before_the_platform_and_keeps_how_far_is_left(tmp_path, monke
     off = math.dist(put["before"][:2], AT[:2])
     assert f["goal"] == pytest.approx([4.0, 1.0 - 1.015 - off], abs=0.01) and off > 0.45
     assert -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(off, abs=0.01) and "플랫폼 앞에 도착" in capsys.readouterr().out
+
+
+def test_only_the_way_to_a_platform_stays_on_its_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    for drawn, line in (([platform(AT, 0.05, 0.12)], pp.LINE_M), ([], None)):
+        c = Console()
+        c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": drawn}
+        there(c, looks=tmp_path)
+        f = next(f for k, f in c.asked if k == "goto_set")
+        assert f.get("line_m") == line and f["back_m"] == (0.0 if drawn else pp.BACK_M)
+
+
+@pytest.mark.parametrize("turn", [0.0, 8.0])
+def test_the_spot_before_a_platform_is_not_moved_by_the_way_planned_itself(turn):
+    """0.15 m before the edge was nearer than the planner stands to anything: every one was moved, some of them aside."""
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+    from forklift_core.survey import goto
+
+    at = [6.0, 0.0, 0.0]
+    drawn = [platform(at, 0.05, 0.12, turn=turn)]
+    x, y, w = pp.standing(pp.on_platform(drawn, at, SH)["before"], SH)
+    n = 200
+    dmap = goto.DriveMap(np.zeros((n, n), np.int8), (0.0, -5.0, 0.0), 0.05, (0.0, 10.0, -5.0, 5.0), "m")
+    fp = goto.grown(Footprint(1.29, 0.17, 0.36), pp.outline(SH))
+    planner = PlannerConfig(curvature_limit_inv_m=0.3, clearance_m=0.10, max_expansions=20000, primitive_length_m=0.5,
+                            obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp")
+    start = (x - 1.5, y, w)
+    s = goto.snap_goal(dmap.round_platforms(drawn, start, fp, 0.10), fp, planner, start, (x, y), w, clearance_m=0.10, line_m=pp.LINE_M)
+    assert s.reason == "as_clicked", s
+
+
+@pytest.mark.parametrize("left_m, words", [(0.20, "왼쪽으로 20 cm"), (-0.10, "오른쪽으로 10 cm"), (0.04, None)])
+def test_put_down_beside_the_mark_is_said(tmp_path, monkeypatch, capsys, left_m, words):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console(at=(-left_m, 0.0, 0.0))  # AT looks along +y
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)]}
+    there(c, looks=tmp_path)
+    said = capsys.readouterr().out
+    assert (words in said) if words else ("옆에 놓입니다" not in said)
+
+
+def test_beside_is_said_of_where_the_straight_way_ends(tmp_path, monkeypatch, capsys):
+    """Come to stand 3 deg off: the pallet ends as much farther to that side as the way in is long (Codex)."""
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console(at=(0.0, 0.0, math.radians(6.0)))
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)]}
+    there(c, looks=tmp_path)
+    assert re.search(r"왼쪽으로 (1[5-9]|2[0-5]) cm 옆에 놓입니다", capsys.readouterr().out)
+
+
+def test_the_look_ahead_asks_the_room_the_way_there_asks():
+    """In a small room the truck stood off a platform has no 0.75 m more behind it, and needs none (Codex)."""
+    put = pp.on_platform([platform(AT, 0.05, 0.12)], AT, SH)
+    assert pp.room_asked(put) == {"back_m": 0.0, "line_m": pp.LINE_M} and pp.room_asked(None) == {"back_m": pp.BACK_M}
+    c = Console(localize={"status": "accepted", "pose": [0.0, 0.0, 0.0], "platforms": [platform(AT, 0.05, 0.12)]})
+
+    async def until(*_):
+        """The answer is there."""
+
+    asyncio.run(pp.pg.drop_ahead(c, SimpleNamespace(setup=SETUP, repo=str(REPO), then=AT, lift_cm=0.0), until))
+    f = next(f for k, f in c.asked if k == "goto_set")
+    assert (f["back_m"], f["line_m"]) == (0.0, pp.LINE_M)
+
+
+def test_an_arrival_that_does_not_say_where_goes_in_from_where_it_was_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console(at=None)
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)]}
+    a = there(c, looks=tmp_path)
+    put = pp.pg.noted(a)["put"]
+    assert a.placed_by == "planned" and -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(math.dist(put["before"][:2], put["at"][:2]), abs=0.01)
+
+
+def test_the_pallet_goes_the_way_the_truck_goes():
+    # 3 deg in the pockets: 1.5 m on is 7.9 cm to the side of where the pallet looks (Codex)
+    skew, face = math.radians(3.0), [2.0, 1.0, 90.0]
+    was = (-1.0, 0.02, skew)
+    now = (was[0] + 1.5 * math.cos(skew), was[1] + 1.5 * math.sin(skew), skew)
+    got = pp.along(face, was, now)
+    assert got == pytest.approx([2.0 - 1.5 * math.sin(skew), 1.0 + 1.5 * math.cos(skew), 90.0], abs=0.002)
+    assert got == pytest.approx(pp.straight_on(face, 1.5, turn=skew), abs=0.002)
+    # and turned on the way: the face is as far from the axle as before, on the same side
+    x, y, w = 0.4, 0.1, math.radians(12.0)
+    face, was = [1.0, 0.0, 0.0], (-1.0, 0.0, 0.0)  # the axle at the map's own zero
+    fx, fy, fw = pp.along(face, was, (x - 0.0, y, w))
+    axle = (x + 1.0, y)
+    assert math.dist((fx, fy), axle) == pytest.approx(1.0, abs=0.002) and fw == pytest.approx(12.0)
 
 
 def test_a_platform_the_forks_do_not_reach_is_said_before_it_drives():

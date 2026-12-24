@@ -385,6 +385,7 @@ export function startFields(registered, status, targets = null) {
     if (typeof bc.key !== "string") return null;
     out.b_key = bc.key;
     if (bc.relook === true) out.relook = true; // c-relook 2.2: the shown relook moves are part of what is confirmed
+    if (bc.goes_on === true) out.goes_on = true; // one press: the look, the insert and the rest of the job with it
     const p = status.b_preview;
     if (p && p.pallet_id === registered.pallet && typeof p.hash === "string") out.b_preview = p.hash;
   }
@@ -404,6 +405,7 @@ export function bStartText(status) {
   if (back > 0) parts.push(`정지 지점을 ${Math.round(back * 1000)} mm 뒤로 옮겼습니다(정지 거리 여유)`);
   // c-relook 2.2: what the confirmation also allows -- the vehicle's own straight relook moves after B
   if (status.b_confirm && status.b_confirm.relook === true) {
+    if (status.b_confirm.goes_on === true) parts.push("팔레트 앞에서 카메라로 다시 읽고, 바로 넣고 들어 내려놓을 자리까지 갑니다");
     parts.push("C 를 못 읽으면 차가 스스로 두 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다");
   }
   // 10b-3a-ii: a C registration's nominal fork budget and fit warnings -- shown, never blocking

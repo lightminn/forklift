@@ -112,16 +112,27 @@ def test_a_truck_moved_off_bs_end_is_parent_moved_and_drops_the_handoff():
     assert any(e.get("t") == "handoff_cleared" and e.get("why") == "parent_moved" for e in events) and reg
 
 
-def test_a_stand_that_began_after_bs_end_is_parent_moved():
-    """The loop's guard drops it before the request (Codex 10b-3a impl round 1 P2-3): the MCU stand, not the stop."""
+def test_a_stand_not_shown_for_a_moment_keeps_the_handoff():
+    """UBAI 1174251: STATEs come 0.5 s late begin another MCU stand where the truck stood all the while. Whether it moved is told
+    by the handoff's own span, which every STATE goes through."""
     r = rig()
     c_ready(r)
-    events = []
-    r.loop.recognition._emit = events.append  # noqa: SLF001
-    r.loop.recognition.handoff["stand_since_ns"] -= 1
-    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["reason"] == "no_handoff"
-    assert r.loop.recognition.handoff is None
-    assert any(e.get("t") == "handoff_cleared" and e.get("why") == "parent_moved" for e in events)
+    r.loop.stand_since_ns = None
+    r.tick(3)
+    assert r.loop.stand_since_ns != r.loop.recognition.handoff["stand_since_ns"]
+    assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["t"] == "ack"
+
+
+def test_a_read_taken_before_the_stand_was_not_shown_for_a_moment_is_registered():
+    """Codex: a valid C waiting for its registration ended ``stop_changed`` with its handoff intact."""
+    r = rig()
+    c_ready(r)
+    c = c_candidate(r)
+    r.loop.stand_since_ns = None
+    r.loop._span_base["bad"] = True  # noqa: SLF001
+    r.tick(3)
+    (now,) = [x for x in status(r)["candidates"] if x["candidate_id"] == c["candidate_id"]]
+    assert now["registrable"] is True and now["why"] is None
 
 
 def test_a_new_observation_stop_alone_keeps_the_handoff():

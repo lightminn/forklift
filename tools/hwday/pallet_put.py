@@ -48,7 +48,8 @@ ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
 # on a platform drawn on the map: raised before it, straight in over it, down until the lift's current says the blades are on it
-BEFORE_M = 0.15  # the pallet this far before the platform's edge while the forks go up
+BEFORE_M = 0.45  # the pallet this far before the platform's edge while the forks go up: nearer, the way planned moves the spot away itself (0.40: 9 of 36)
+LINE_M = 0.4  # the spot there moved back on its own line by up to this much before it is moved aside (straight on from it: aside stays aside)
 DEEP_M, BLADE_M, BODY_M = 0.07, 0.36, 0.015  # the face at most this far past the platform's edge, and the truck itself, behind the blades, so far off it
 OVER_M, SLOW = 0.03, 0.85  # raised so far over it, 0.0125 of it the pallet's own under the blades, were the lift as slow as this share of its table
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
@@ -99,6 +100,11 @@ def on_platform(drawn, at, sh, kept=None):
     return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M), "on_m": high, "platform": list(platform)}
 
 
+def room_asked(put):
+    """What the spot is asked to keep free behind it: before a platform the way in is way back out already, and it stays on its line."""
+    return {"back_m": BACK_M} if put is None else {"back_m": max(0.0, BACK_M - math.dist(put["before"][:2], put["at"][:2])), "line_m": LINE_M}
+
+
 def outside_m(platform, face, sh):
     """How far the pallet's corners are past the platform's edges, its face at ``face`` (x, y, deg)."""
     px, py, pw, depth, width, _ = platform
@@ -141,7 +147,7 @@ async def goto(c, a):
         if kind == "goto_set":
             if f.get("confirm"):
                 raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
-            f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
+            f = {**f, "avoid": [], "outline": outline(sh), **room_asked(put)}
         return await must(kind, **f)
 
     mine = {"camera_on": no_camera, "marked": lambda a, _: (drop(), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
@@ -173,14 +179,19 @@ async def goto(c, a):
     turn = w - pw
     face = (x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn))
     a.placed = [round(face[0], 3), round(face[1], 3), round(math.degrees(turn), 1)]
-    short = None if here is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
+    # not told where it stands: before a platform it is taken to be where it was sent, for the forks are not to come down short of it
+    short = None if here is None and put is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
                                        + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here, short_m=short)
     with contextlib.suppress(OSError):  # not written down: put down where it stands
         pg.note(a, put=put, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))
     if put is not None:
-        say(f"플랫폼 앞에 도착, 지도로 {g['ended'].get('error_m')} m 어긋남. 포크를 {put['on_m'] * 100:.0f} cm 위로 올린 뒤 "
-            f"{'곧게' if short is None else f'{short * 100:.0f} cm 곧게'} 들어가 내려놓습니다", big=True)
+        w = math.radians(a.at[2])
+        end = straight_on(a.placed, short, turn=pw)
+        aside = (end[1] - a.at[1]) * math.cos(w) - (end[0] - a.at[0]) * math.sin(w)
+        beside = f" 표시한 곳보다 {'왼쪽' if aside > 0 else '오른쪽'}으로 {abs(aside) * 100:.0f} cm 옆에 놓입니다." if abs(aside) > 0.05 else ""
+        say(f"플랫폼 앞에 도착, 지도로 {g['ended'].get('error_m')} m 어긋남.{beside} 포크를 {put['on_m'] * 100:.0f} cm 위로 올린 뒤 "
+            f"{short * 100:.0f} cm 곧게 들어가 내려놓습니다", big=True)
         return
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
 
@@ -252,7 +263,7 @@ async def onto(c, st, a, go, put):
             raise End("플랫폼 위로 얼마나 들어갔는지 모름(보드 기록이 없음) — 화면에서 팔레트를 놓을 자리까지 곧게 맞춘 뒤 이어 가기: pallet_round.py next")
         return False
     if m:
-        a.placed_by, a.placed = "arrived", ahead(m["face"], 0.0 if put.get("there") else -m["pose"][0] - left)
+        a.placed_by, a.placed = "arrived", straight_on(m["face"], 0.0 if put.get("there") else -m["pose"][0] - left, turn=kept[2])
     for n in range(pg.JUMPS + 2):
         if put.get("there") or left < NEARER_M[0]:
             break
@@ -261,12 +272,12 @@ async def onto(c, st, a, go, put):
         put["begun"] = True
         pg.note(a, put=put)
         leg, x0 = pg.Leg(go, "플랫폼 위로", left, steer_at=go.hold_cmd), go.pose[0]
-        leg.carrying = True  # the pallet goes along
+        leg.carrying, was = True, go.pose  # the pallet goes along
         try:
             how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= left)  # noqa: B023 -- asked during this leg only
         finally:
             left -= go.pose[0] - x0
-            a.placed = ahead(m["face"], -m["pose"][0] - left)
+            a.placed = along(a.placed, was, go.pose)
             pg.note(a, short={**m, "pose": [-left, 0.0, 0.0], "counts": list(c.counts()), "boot": pg.boot(a), "face": a.placed})
             m = pg.noted(a)["short"]
         if how == "steer":
@@ -285,8 +296,18 @@ async def onto(c, st, a, go, put):
     return True
 
 
-def ahead(face, m):
+def along(face, was, now):
+    """``face`` (x, y, deg) taken along on the forks while the truck went from ``was`` to ``now``, both seen from where it was."""
+    turn = now[2] - was[2]
+    u = now[0] - was[0] * math.cos(turn) + was[1] * math.sin(turn)
+    v = now[1] - was[0] * math.sin(turn) - was[1] * math.cos(turn)
     w = math.radians(face[2])
+    return [round(face[0] + u * math.cos(w) - v * math.sin(w), 3), round(face[1] + u * math.sin(w) + v * math.cos(w), 3), round(face[2] + math.degrees(turn), 1)]
+
+
+def straight_on(face, m, turn=0.0):
+    """``face`` (x, y, deg) taken ``m`` straight on by a truck turned by ``turn`` to it."""
+    w = math.radians(face[2]) + turn
     return [round(face[0] + m * math.cos(w), 3), round(face[1] + m * math.sin(w), 3), face[2]]
 
 

@@ -26,6 +26,9 @@ LINK = steer_link.DEFAULT_PATH
 LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
+# the lens-to-face distance the fake camera is sure of the pallet within: the truck's own frames of 2026-12-23, as the
+# operating run reads them since 2026-12-25, are counted at 0.73 m (8 of 12) and nearer, and are not at 0.83 m (2 of 11)
+SURE_M = 0.74
 # the truck's lift: no encoder that reads, a board with the open-loop press, the motor wired the other way, the speeds of
 # config/real/lift_timed.yaml
 TRUCK_LIFT = ("--kth-invalid-at-ms", "H:0", "--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
@@ -86,7 +89,9 @@ class Relook:
         got = self.observed("B")
         assert got["observe"]["status"] == "candidate", got
         reg = self.asked("pallet_register", pallet_id=PID, candidate_id=got["candidates"][0]["candidate_id"])
-        s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int), 20)
+        # the status that shows this very registration: the map's own of the pallet was in force until now
+        s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int)
+                   and s["b_confirm"].get("register_serial") == reg["register_serial"], 20)
         assert s["b_confirm"].get("relook") is True, s["b_confirm"]  # the option on: the relook is part of the start
         self.asked("operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
                    register_serial=reg["register_serial"], still_serial=s["still_serial"], b_key=s["b_confirm"]["key"],
@@ -155,17 +160,57 @@ class Relook:
         return self.until(lambda: [r for r in self.rows("mission_result") if r.get("c_mission")], 30)[-1]
 
     def c_lifted(self, relooks=False):
-        """C submitted (``c_submitted``), driven in and lifted, the lift confirmed by the operator: the mission's result (the
-        operating stop at the lift, ``s10_lifted``)."""
+        """C submitted (``c_submitted``), driven in and lifted, nobody asked: the mission's result (the operating stop at the
+        lift, ``s10_lifted``)."""
         c = self.c
         self.c_submitted(relooks)
         # (the record is not read here: long enough by now to keep the console's own signals waiting)
         s = c.wait(lambda s: s["operator_request"] is not None or s["permit"]["state"] == "LATCHED", 150)
-        op = s["operator_request"]
-        assert op is not None and op["kind"] == "lifted", (op, self.rows("mission_result")[1:], s["permit"])
-        r = c.ask("operator_answer", kind=op["kind"], serial=op["serial"], verdict="confirm")
-        assert r["t"] == "ack", r
+        assert s["operator_request"] is None and [q["kind"] for q in s["self_checks"]] == ["lifted"], \
+            (s["operator_request"], self.rows("mission_result")[1:], s["permit"])
+        self.really(s["self_checks"][-1])
         return self.until(lambda: [r for r in self.rows("mission_result") if r.get("c_mission")], 30)[-1]
+
+    def really(self, told):
+        """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
+        assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
+
+    def one_press(self, timeout):
+        """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
+        (its confirmation and its submit), and nothing asked of anybody on the way: the job's result and the seconds from the
+        press to it. Whatever sends the person to the pallet ends it here."""
+        c = self.c
+        _lease(c)
+        _confirm_start(c)
+        put = self.asked("place", item="pallet", id=PID, pose=self.picked)
+        # the status that shows this very place, its registration in force: what the page's button waits for
+        s = c.wait(lambda s: (s.get("placement") or {}).get("rev") == put["placement_rev"]
+                   and (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int)
+                   and ((s.get("recognition") or {}).get("registration") or {}).get("valid") is True
+                   and s["b_confirm"].get("register_serial") == s["register_serial"], 30)
+        assert s["b_confirm"].get("goes_on") is True and not s["placement"]["start_bypass"], (s["b_confirm"], s["placement"])
+        reg = {"targets_revision": s["targets_revision"], "register_serial": s["register_serial"]}
+        t0 = time.monotonic()
+        self.asked("operator_start", pallet_id=PID, still_serial=s["still_serial"], b_key=s["b_confirm"]["key"], relook=True,
+                   goes_on=True, **reg)
+        self.asked("mission_submit", pallet_id=PID, destination_id=DEST, **reg)
+        read_at, seen = 0.0, 0
+        while time.monotonic() - t0 < timeout:
+            assert self.run.proc.poll() is None, _explain(self.run)
+            st = self.c.status
+            assert st["operator_request"] is None, (st["operator_request"], st["self_checks"])
+            for told in st["self_checks"][seen:]:
+                self.really(told)
+            seen = len(st["self_checks"])
+            assert (st.get("c_relook") or {}).get("state") != "person", (st["c_relook"], self.relook_rows())
+            # the record grows long: read only where the truck stands with nothing running
+            if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
+                read_at = time.monotonic()
+                got = [r for r in self.rows("mission_result") if r.get("reason") not in ("b_plan_changed", "approach_only_done")]
+                if got:
+                    return got[-1], time.monotonic() - t0
+            time.sleep(0.05)
+        raise AssertionError((self.rows("mission_result"), self.relook_rows()))
 
     def rows(self, t):
         return _events(self.run.rows(), t)
@@ -202,12 +247,13 @@ class Relook:
 
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_sure_m=9.0, c_far_frames=0, c_says=(), duration_s=300,
-              linked=False, yaw_deg=0.0, whole=False, lift="truck", **run_kw):
+              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
     of its own state. ``lift``: ``truck``, by drive time as the truck's (config/real/lift_timed.yaml); ``encoder`` for a
-    comparison only -- a whole transport then has its inside-free clearing approved, which the truck cannot have."""
+    comparison only -- a whole transport then has its inside-free clearing approved, which the truck cannot have. ``placed``:
+    where the operator puts the pallet on the map, (forward m, left m, turned deg) off where it stands (``Relook.one_press``)."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = pallet_centre(yaw_deg), pallet_centre()
@@ -228,7 +274,10 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_sure_m=9.0, c_far_frames=
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:
-            yield Relook(run, c, tmp_path, picked=square if yaw_deg else None)
+            picked = square if yaw_deg else None
+            if placed is not None:
+                picked = [pallet[0] + placed[0], pallet[1] + placed[1], pallet[2] + math.radians(placed[2])]
+            yield Relook(run, c, tmp_path, picked=picked)
         finally:
             with contextlib.suppress(Exception):
                 c.close()

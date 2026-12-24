@@ -306,6 +306,8 @@ def b_gate(cand: Candidate, res: Result, correction) -> str | None:
 
 
 RELOOK_WINDOW = (0.15, 15.0)  # m, deg about B's pallet centre: B's own error 12 cm / 15 deg inside it (plan 3.2)
+# about a pallet a person put on the map and no camera has seen yet (docs/plans/2026-12-25-one-press-camera.md)
+MAP_WINDOW = (0.30, 20.0)
 
 
 def c_window(fz: Frozen) -> tuple:
@@ -329,10 +331,13 @@ def c_range(fz: Frozen, correction) -> bd.Range:
     """The placement range C is judged against under ``correction``: the taped one, fixed in the map -- or, for a pallet
     picked by hand (plan 2026-12-17), the taped range's widths around B's registered pallet, which moves with the
     correction as the faces do (Codex round 1 P2-4), never the wide search."""
-    if not fz.range_map.picked:
+    wide = tuple(fz.relook_window or ()) == MAP_WINDOW
+    if not fz.range_map.picked and not wide:
         return fz.range_map
-    return bd.Range(*bd.pallet_centre(compose(correction, b_face_odom(fz)), fz.deck_depth_m),
-                    float(fz.decision["range_half_m"]), float(fz.decision["range_half_deg"]), picked=True)
+    half = (float(fz.decision["range_half_m"]), float(fz.decision["range_half_deg"]))
+    if wide:  # nobody has seen it yet: as far around the place on the map as the look itself takes it
+        half = tuple(max(a, b) for a, b in zip(half, MAP_WINDOW, strict=True))
+    return bd.Range(*bd.pallet_centre(compose(correction, b_face_odom(fz)), fz.deck_depth_m), *half, picked=True)
 
 
 def c_rival_status(cand: Candidate, res: Result, correction) -> str | None:

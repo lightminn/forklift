@@ -236,6 +236,7 @@ test("a code nobody wrote words for is never on the card", async () => {
   const v = s.view();
   assert.doesNotMatch(JSON.stringify(v), /weird|None|undefined|null초/);
   assert.equal(stopWords({ text: "정지: weird_code", faults: ["NEW_BIT"] }).title, "차가 스스로 멈췄습니다");
+  assert.match(stopWords({ text: "정지: emergency_event — 다시 무장", faults: [] }).title, /STOP 을 눌렀거나/); // the operating run's: a STOP that came as it wrote
 });
 
 test("what the truck does by itself is stopped by a press that says so", () => {

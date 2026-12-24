@@ -147,10 +147,9 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       return say("바꾼 내용을 차에 보낸 뒤 다시 누르세요");
     }
     if (name === "skip_camera") {
-      if (!s.picking && !recognitionOf(st)?.registration && !st.recognition_handoff) { s.skipCamera = p.rev; return undefined; }
       // the camera's registration is not the placed pallet's: placed again as it was (after a
       // registration still on its way: requests are taken in order), then on without the camera
-      return place("pallet", p.pallet.pose).then((r) => { if (r?.t === "ack") s.skipCamera = r.placement_rev; });
+      return place("pallet", p.pallet.pose, { camera: false }).then((r) => { if (r?.t === "ack") s.skipCamera = r.placement_rev; });
     }
     if (name === "move") {
       const c = p.check;
@@ -158,6 +157,7 @@ export function bindPlacement(m, { clientId, rejectText, askLease }) {
       return pose && c.move ? place(c.item, [pose[0] + c.move[0], pose[1] + c.move[1], pose[2]]) : undefined;
     }
     if (name.startsWith("observe_")) return ask("recognize", { stage: name.slice(8), pallet_id: p.pallet.id });
+    if (name === "go_on") return ask("recognize", { stage: "C", pallet_id: p.pallet.id, goes_on: true });
     if (name === "start") return start();
     if (["confirm", "reject", "lift_down", "lift_up"].includes(name)) {
       const key = answerKey(st);

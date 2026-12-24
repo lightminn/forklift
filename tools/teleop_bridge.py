@@ -706,6 +706,7 @@ class Bridge:
         a = self.arbiter
         on = self.survey_by_hand and a.lease is not None and a.lease_handoff == "explore"
         had, self._explorer_had = self._explorer_had, a.lease is not None and a.lease_handoff == "explore"
+        self.core.unattended = self._explorer_had
         if had and a.lease is None and a.reserved is not None and a.mode == "PAUSED" and a.handoff is None:
             # its lease ran out or its connection went, nobody stopped it or took the truck: offered to it again, so that
             # a second's silence is not the survey's end (``live_console_probe.take_control``). Anyone's plain request
@@ -2109,7 +2110,10 @@ def start_explorer(args, port: int, survey_folder, record):
     import explorer_child
 
     report = explorer_child.report_path(args.record, survey_folder)
-    child = explorer_child.ExplorerChild(explorer_child.explorer_argv(port, report), report=report, record=record)
+    from teleop_site_map import rear_offset_from
+
+    child = explorer_child.ExplorerChild(explorer_child.explorer_argv(port, report), report=report, record=record,
+                                         unseen=explorer_child.unseen_path(survey_folder), ahead_m=rear_offset_from(VEHICLE_YAML))
     child.start()
     return child
 

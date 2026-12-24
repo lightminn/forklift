@@ -596,7 +596,7 @@ def counts_still(samples: Sequence[Sample], p: EncoderSpeedParams, *, window_s: 
 
 
 START_BACK_M = 0.001  # a wheel this far back from its best progress since the stand: it is not turning the asked way
-START_BACK_TOTAL_M = 0.01  # such backs together, one direction over one arming: past it both ways are asked
+START_BACK_TOTAL_M = 0.01  # such backs of one direction, less the way made in it since: past it both ways are asked
 
 
 class FromStand:
@@ -604,22 +604,29 @@ class FromStand:
     direction the speed reading's error width (0.017-0.044 m/s about 0) cannot. The command's sign alone proves nothing
     (docs/design/2026-11-12-standing-direction-rule.md 3: a wheel's PI may turn it back), so every STATE is followed as
     it arrives, whether or not the cycle drives: a wheel over ``START_BACK_M`` back from its best progress, a gap or
-    an encoder fault ends it until the next stand. The farthest back of each stretch is added up per direction, kept
-    over direction changes and stands until the next arming, and ends it at ``START_BACK_TOTAL_M``. It begins only at a
-    measured stand with nothing nonzero in effect. In m at the motor-side encoders: the gearbox's play is in it."""
+    an encoder fault ends it until the next stand. The farthest back of each stretch is added up per wheel and direction, kept
+    over direction changes and stands until the next arming, and ends it at ``START_BACK_TOTAL_M``; the way that wheel
+    made in that direction pays it back (each stop gives 3-6 mm back at the motor: summed from the arming on, two legs
+    ahead or four back ended it for a whole survey, 2026-12-25). It begins only at a measured stand with nothing nonzero in effect. In m at the motor-side encoders: the gearbox's play is in it."""
 
     def __init__(self, p: EncoderSpeedParams) -> None:
         self.p = p
         self.d: int | None = None  # the direction followed
         self.key: tuple | None = None  # (boot, arming) the totals are of
-        self.used = {1: 0.0, -1: 0.0}
-        self.good, self.back_m, self.last = False, 0.0, None
+        self.used = {1: [0.0, 0.0], -1: [0.0, 0.0]}  # m, each wheel's
+        self.good, self.back, self.last = False, [0, 0], None
         self.prog, self.best = [0, 0], [0, 0]
 
     def end(self) -> None:
         if self.d is not None:
-            self.used[self.d] += self.back_m
-        self.d, self.good, self.back_m = None, False, 0.0
+            self.used[self.d] = self._owed()
+        self.d, self.good, self.back = None, False, [0, 0]
+
+    def _m(self, w: int, counts: int) -> float:
+        return counts * 2.0 * math.pi * self.p.radius_m[w] / self.p.counts_per_rev[w]
+
+    def _owed(self) -> list:
+        return [max(0.0, self.used[self.d][w] + self._m(w, self.back[w] - self.best[w])) for w in (0, 1)]
 
     def observe(self, st) -> None:
         """Every STATE taken, in order."""
@@ -635,10 +642,9 @@ class FromStand:
         for w, (now, was) in enumerate(pairs):
             self.prog[w] += wheel_count_delta(now, was) * self.d
             self.best[w] = max(self.best[w], self.prog[w])
-            back = (self.best[w] - self.prog[w]) * 2.0 * math.pi * self.p.radius_m[w] / self.p.counts_per_rev[w]
-            self.back_m = max(self.back_m, back)
+            self.back[w] = max(self.back[w], self.best[w] - self.prog[w])
         self.last = st
-        if self.back_m > START_BACK_M:
+        if max(self._m(w, self.back[w]) for w in (0, 1)) > START_BACK_M:
             self.good = False
 
     def ok(self, d: int, *, newest, standing: bool, arm_gen: int, commanded_mps: float) -> bool:
@@ -646,14 +652,14 @@ class FromStand:
         way."""
         if self.key != (newest.boot_id, arm_gen):
             self.end()
-            self.key, self.used = (newest.boot_id, arm_gen), {1: 0.0, -1: 0.0}
+            self.key, self.used = (newest.boot_id, arm_gen), {1: [0.0, 0.0], -1: [0.0, 0.0]}
         if self.d is not None and (d != self.d or commanded_mps * d < 0.0):
             self.end()
         if standing and not self.good:
             self.end()
             self.d, self.good, self.last = d, True, newest
             self.prog, self.best = [0, 0], [0, 0]
-        return self.good and self.used[d] + self.back_m <= START_BACK_TOTAL_M
+        return self.good and max(self._owed()) <= START_BACK_TOTAL_M
 
 
 # ------------------------------------------------------------------------------------------------ the cap (design 3)
@@ -1062,6 +1068,7 @@ class TeleopBridge:
         # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D6): True while the goto client drives -- the floor
         # permit is obeyed as it answers (no advisory, an unjudgeable permit is 0); the bridge sets it each cycle
         self.strict = False
+        self.unattended = False  # the explorer holds the lease: nobody presses an escape (``_stood``)
         self.from_stand = FromStand(params)  # the goto's drive: which way the wheels turned since the truck stood
         # drive to a spot (plan D6): (q -> (k_lo, k_hi)) the curvatures the wheels may hold behind the loose steering
         # link; its band joins both permit checks' arcs. Set by the bridge with --drive-map only.
@@ -2332,7 +2339,7 @@ class TeleopBridge:
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
-        if not self.strict:
+        if not self._no_escape():
             self.from_stand.end()  # another hand drives: the next goto starts at its own stand
         self._perm_arcs = None
         self._speed_valid = bool(reading.speed.valid)
@@ -2730,10 +2737,16 @@ class TeleopBridge:
         self.escape_log.append(entry)
         self._events_out.append(entry)  # the cycle's record carries it (Codex impl review P2-2)
 
+    def _no_escape(self) -> bool:
+        """The goto client (``strict``) or the explorer (``unattended``) drives, or a DEGRADE session, where a person is
+        offered none (with ``--obstacle-stop`` alone an obstacle holds there; it is only shown otherwise)."""
+        return self.strict or self.unattended or self.degrade
+
     def _stood(self, now_ns: int, reading: EncoderReading, requested: float, commanded: float) -> bool:
-        """``FromStand`` for this cycle's output, while the goto client drives (``strict``): elsewhere the operator's
-        approved escape is the way out (design 4) or an obstacle is only shown (DEGRADE by hand)."""
-        if not self.strict or requested == 0.0 or not reading.speed.valid or not self.samples:
+        """``FromStand`` for this cycle's output, wherever no escape is offered (``_no_escape``): elsewhere the operator's
+        approved escape is the way out (design 4). Without it a wall ahead held the explorer's way back at 0 for as long
+        as it stood there (2026-12-25)."""
+        if not self._no_escape() or requested == 0.0 or not reading.speed.valid or not self.samples:
             return False
         standing = (commanded == 0.0 and counts_still(self.samples, self.params)
                     and not self.port.older_nonzero_may_act(now_ns))
