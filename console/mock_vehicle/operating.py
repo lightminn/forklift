@@ -40,6 +40,7 @@ MAX_PICK_M = 0.162  # the bundled pallet on the measured chassis (real_lift_plan
 SUPPORTS = {"floor": ("바닥", 0.0), "stand": ("받침대 13 cm", 0.13)}
 PHASES = (("approach", "approach"), ("insert", "insert"), ("lift", None), ("extract", "extract"),
           ("transport", "transport"), ("lower", None), ("withdraw", "withdraw"), ("return_home", "return_home"))
+FORKS_FREE = (None, "approach", "return_home")  # a mission stopped here leaves nothing to look at
 ASKS = {"lift": "lifted", "lower": "settled", "withdraw": "withdrawn"}
 
 
@@ -97,6 +98,7 @@ class OperatingVehicle(MockVehicle):
         self.placement_rev = 0
         self.put_down: list = []  # what earlier missions put down, there still (plan D8)
         self._puts = 0
+        self.recoveries = 1
         self.field_recovery = 1 if first_start else None  # a truck with no recovery record of its own yet
         self.wait = None  # the lost operator waited for (docs/plans/2026-12-17-operator-loss-pause.md)
         self._latch = None  # (how the last mission ended, its control_gen): the truck stays locked until a rearm
@@ -607,9 +609,15 @@ class OperatingVehicle(MockVehicle):
         self.reserved["until"] = self.wait["until"]  # nobody else gets the control meanwhile
 
     def _stop(self, source: str) -> None:
+        """As the truck (``RealLoop._end_now``): the mission ends, to be recovered once the forks went in."""
+        phase = self.mission["phase"] if self._active() else None
         super()._stop(source)
-        if self.wait:
-            self._end("failed", "stop")
+        if phase is not None:
+            free = phase in FORKS_FREE
+            self._end("cancelled" if free else "recovery_required", "real:stop")
+            if not free:
+                self.recoveries += 1
+                self.field_recovery = self.recoveries
 
     def _req_disarm(self, msg) -> dict:
         if self.wait:
