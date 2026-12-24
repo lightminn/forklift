@@ -1986,20 +1986,36 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
-def hand_turn_link(drive_meta, scan_permit, vehicle, *, surveying: bool, record=None, link_path=None) -> bool:
-    """Hand driving without a map: the pose turns on the loose link's table and the rear wheels (``ScanPermit.set_turn``),
-    not on the motor's angle. A table that cannot be read is a warning: it drives on as before. A drive map and a survey
-    have their own rule (``goto_permit_link``; the map build reads a survey's odometry from its header)."""
-    if drive_meta is not None or surveying or scan_permit is None or not hasattr(scan_permit, "set_turn"):
-        return False
+def hand_table(link_path=None):
+    """``(the loose link's table, None)``, or ``(None, why)``: whatever is wrong with the file, the truck drives on."""
     from forklift_core.plant import steer_link
 
     try:
-        link = steer_link.load(link_path) if link_path else steer_link.load()
-    except Exception as exc:  # noqa: BLE001 -- whatever is wrong with the file, the truck drives on
+        return (steer_link.load(link_path) if link_path else steer_link.load()), None
+    except Exception as exc:  # noqa: BLE001
         print(f"teleop_bridge: the steering table is not read ({exc}): the pose turns by the motor's angle", file=sys.stderr)
+        return None, str(exc)
+
+
+def survey_turns(explore_link, table) -> dict:
+    """What a survey's header says its odometry turns by, for its map build: the table alone (exploring), or it and the rear wheels
+    as the console's pose does (driven by hand); without a table nothing -- the motor's angle, live too."""
+    if explore_link is not None:
+        return {"steer_link": explore_link.spec()}
+    return {} if table is None or table[0] is None else {"steer_link": table[0].spec(), "turn_wheels": True}
+
+
+def hand_turn_link(drive_meta, scan_permit, vehicle, *, exploring: bool, record=None, table=None) -> bool:
+    """Hand driving without a map, a survey too: the pose turns on the loose link's table and the rear wheels
+    (``ScanPermit.set_turn``), not on the motor's angle. ``table``: ``hand_table``'s answer already had (the one in the
+    survey's header, which its map build turns by). A table that cannot be read is a warning: it drives on as before. A drive map
+    and an exploring survey have their own rule (``goto_permit_link``)."""
+    if drive_meta is not None or exploring or scan_permit is None or not hasattr(scan_permit, "set_turn"):
+        return False
+    link, why = table or hand_table()
+    if link is None:
         if record is not None:
-            record.put_row({"t": "turn_table", "ok": False, "why": str(exc)})
+            record.put_row({"t": "turn_table", "ok": False, "why": why})
         return False
     scan_permit.set_turn(link, vehicle.steering.wheelbase_m)
     if record is not None:
@@ -2260,6 +2276,7 @@ def _main(argv, stop_asked: dict) -> int:
 
         explore_link = steer_link.load()  # read once: the record's header and the drive are of one table
     surveying = args.survey is not None or args.survey_supplement is not None
+    turn_table = hand_table() if surveying and explore_link is None else None  # a survey driven by hand: once too
     if surveying and drive_meta is not None:
         print("--drive-map is not a survey drive", file=sys.stderr)
         return 2
@@ -2381,9 +2398,7 @@ def _main(argv, stop_asked: dict) -> int:
                 # the chassis geometry the survey drove with (rear axle offset): registration compares it with the
                 # URDF it reads (Codex code review P2: parameters.yaml's hash does not cover the URDF)
                 "chassis_urdf": _file_identity(chassis_model_path(VEHICLE_YAML).parent / "forklift.urdf")}
-        if args.survey_explore:
-            # the table this session's odometry turns on: the map build runs the same one over the record
-            head["steer_link"] = explore_link.spec()
+        head.update(survey_turns(explore_link, turn_table))  # the map build runs the same over the record
         try:
             if args.survey is not None:
                 survey = SurveyRecorder.open(args.bundle_root, args.survey, site_record=args.site_record,
@@ -2472,7 +2487,7 @@ def _main(argv, stop_asked: dict) -> int:
                             area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
-        hand_turn_link(drive_meta, scan_permit, bridge.vehicle, surveying=surveying, record=record)
+        hand_turn_link(drive_meta, scan_permit, bridge.vehicle, exploring=bool(args.survey_explore), record=record, table=turn_table)
         set_wheel_split(bridge.core, bridge.vehicle)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)
         bridge.survey_explore = bool(args.survey_explore)

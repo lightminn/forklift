@@ -24,5 +24,8 @@ The recorded STATEs were run through the bridge's own `ScanPermit`, before and a
 - The gate (0.4 1/m) was chosen on these records: 0.15 and 0.25 gave the same or up to 1.7 deg more.
 - One source alone: the table up to 9.4 deg, the wheels up to 28.4 deg on the truck (one wheel slipped or miscounted in `mainc`).
 - Cost: 0.07 to 0.11 ms a STATE on the laptop. Not measured on the Jetson.
-- Not driven on the truck with this change. A survey driven by hand (`--survey` without `--survey-explore`) still turns by the motor's
-  angle, live and in its map build: the build takes the table from the record's header, which such a survey does not carry.
+- Not driven on the truck with this change.
+- A survey driven by hand (`--survey` without `--survey-explore`) turns by the same calculation since the change after this one, live and in its
+  map build. Its record's header carries the table (`steer_link`) and `turn_wheels: true`; the build and the console give the same pose on the
+  same STATEs (`test_hand_turn.py`). Records made before carry neither and are built by the motor's angle as before. An exploring survey
+  keeps the table alone.
