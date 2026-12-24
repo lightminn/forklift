@@ -68,6 +68,8 @@ ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
 # this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+NO_COUNT_M = 0.01  # m driven without a count of either wheel: in the crawl they stand, and the push grows as for the crawl's speed
+STANDS_MPS = 0.005  # and no faster than this by the counts
 PUSH_ON_M = 0.10  # m rolled since the last start for wheels that stood under the drive: counted anew
 KEPT_ON_M = 0.10  # m rolled since the last such stop, back and forth alike: counted anew
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
@@ -322,6 +324,8 @@ class Drive:
         if self.v > 1e-6:
             if want > 0.0:
                 step = TRIM_KI * (self.v - self.way * c.speed()) * SEND_S
+                if not rolling and min(self.blind) > NO_COUNT_M and abs(c.speed()) < STANDS_MPS:
+                    step = max(step, TRIM_KI * CRAWL * SEND_S)  # both stand: a small speed asked for is no reason to push slowly
                 if not (self.started and rolling and blind > 0.02 and step > 0.0):  # no more push while the counts stand
                     self.trim += step
                 self.trim = max(TRIM_LO, min(TRIM_HI, self.trim))
@@ -370,10 +374,11 @@ class Drive:
         say(f"  조향이 섬: {q:+.1f}° (조향 명령 {cmd:+.1f}°, {s_m:.2f} m 굴림, 명령 {self.cmd:.2f} m/s, 실제 {c.speed():+.2f} m/s)")
         return s_m, cmd
 
-    async def roll(self, deg, cmd, way, *, metres=None, seconds=None, held=False):
+    async def roll(self, deg, cmd, way, *, metres=None, seconds=None, held=False, turned=False):
         """The run itself: the target ``deg``, held there with the command ``cmd`` the crawl ended with;
         returns the last command. ``held`` (a curve): the measured angle is kept within half a degree of the target,
-        whatever command that takes (on the truck the angle followed the bias back: -9.1 became -8.4 deg)."""
+        whatever command that takes (on the truck the angle followed the bias back: -9.1 became -8.4 deg). ``turned``: over only
+        once both wheels have turned (a few cm are less than the room taken for braking: over before they moved)."""
         c = self.c
         self.way, self.stand, t0 = way, None, time.monotonic()
         way_of_bias, most = math.copysign(1.0, cmd - deg), abs(cmd - deg)
@@ -397,7 +402,7 @@ class Drive:
             if not held:
                 cmd = deg + way_of_bias * bias
             brake = self.v * self.v / (2.0 * ACC)
-            if metres is not None and s_m >= metres - brake - 0.02:
+            if metres is not None and s_m >= metres - brake - 0.02 and (self.started or not turned):
                 break
             if seconds is not None and time.monotonic() - t0 >= seconds:
                 break
@@ -679,7 +684,7 @@ def plan(a):
         return f"sweep ±{n:g}° ({a.legs}번, {'오른쪽' if not a.down else '왼쪽'} 끝에서, 1 m 에 {a.per_m:g}°)", far
     if a.kind == "stand":
         return f"stand {n}/3 (선 채로 왼쪽에서 {a.aim:+.1f}° 에 맞춤{', 구르지 않음' if n == 0 else ''})", STAND_M if n else 0.0
-    return f"back {n} m", float(n)
+    return f"{a.kind} {n} m", float(n)  # back, or ahead (pallet_ready.py's)
 
 
 def at_the_curves_angle(c, target):
@@ -741,7 +746,7 @@ async def run(c, st, a):
         target = 0.0
     d.begin()
     await countdown_hold(c)
-    if a.kind == "back":
+    if a.kind in ("back", "ahead"):
         s0, cmd = 0.0, target
     elif a.kind in ("curve", "curveback"):
         s0, cmd = await d.settle(target, way, tol=0.5, loose=1.0, most_m=CURVE_CRAWL_M)
@@ -754,7 +759,7 @@ async def run(c, st, a):
     elif a.kind == "curve":
         await d.roll(target, cmd, way, seconds=a.seconds, held=True)
     else:
-        await d.roll(target, cmd, way, metres=far)
+        await d.roll(target, cmd, way, metres=far, turned=a.kind in ("back", "ahead"))
     await c.neutral(1.0)
 
 

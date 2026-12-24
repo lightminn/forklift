@@ -17,7 +17,14 @@ from forklift_core.control.drive_permission import DrivePermission, arc_poses, i
 from forklift_core.hostclock import mono_budget_s
 from forklift_core.live import real_run as rr
 from forklift_core.live.output_book import Frame
-from forklift_core.live.real_layer import LINKED_RHO_BANDS_M, free_reach_m, real_layer_configs
+from forklift_core.live.real_layer import (
+    LINKED_RHO_BANDS_M,
+    V_SCAN_SHARE,
+    V_SCAN_SHARE_PLAIN,
+    free_reach_m,
+    real_layer_configs,
+    scan_motion_s,
+)
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, GridConfig
 from forklift_core.plant import steer_link as sl
@@ -205,19 +212,26 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     assert run.loop.kappa_max == pytest.approx(play.curvature_max(0.3616)) and run.loop.kappa_max > 0.5
     row, = [e for e in events if e.get("t") == "steer_link"]
     assert row["scan_curvature_inv_m"] == pytest.approx(run.loop.kappa_max)
-    assert 0.010 < row["permit_extra_m"]["empty"] < row["permit_extra_m"]["loaded"] < 0.060
+    assert 0.010 < row["permit_extra_m"]["empty"] < row["permit_extra_m"]["loaded"] < 0.070  # the stop's length at 0.20 m/s (0.053 at 0.15)
     assert "permit_wider" in row["warnings"]
     # the age table takes the same yaw bound the scans are held to
     plain, _ = _assemble(dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs()))
     assert plain.loop.kappa_max == pytest.approx(0.3616) and plain.loop.real_layer.wheel_band is None
     wide = lay.grid_config.error.yaw_rad[0] - plain.loop.real_layer.grid_config.error.yaw_rad[0]
-    assert wide > 0.0 and wide / plain.loop.v_scan_mps == pytest.approx(
-        (run.loop.kappa_max - 0.3616) * (2 * 0.1 + run.loop.state_delay_s), rel=1e-3)
+    assert run.loop.v_scan_mps == pytest.approx(V_SCAN_SHARE * run.loop.max_speed_mps)
+    assert plain.loop.v_scan_mps == pytest.approx(V_SCAN_SHARE_PLAIN * plain.loop.max_speed_mps)
+    assert wide > 0.0 and wide == pytest.approx(
+        (run.loop.kappa_max * run.loop.v_scan_mps - 0.3616 * plain.loop.v_scan_mps)
+        * scan_motion_s(run.loop.real_layer.scan_period_s, run.loop.state_delay_s), rel=1e-3)
+
+
+CAP_MPS = yaml.safe_load((rr.REPO / "config/real/s10a.yaml").read_text())["max_speed_mps"]  # the registration's
 
 
 def _operating_grid(prep, play, budget_s=None):
     """The layer's grid and stop at the operating run's own numbers: the budget file's latency (or ``budget_s``),
-    lidar.yaml's scan period, the converted STATE delay, 1.5 x the registration's 0.15 m/s and the table's yaw bound."""
+    lidar.yaml's scan period, the converted STATE delay, the scans' speed bound at the registration's cap and the table's
+    yaw bound."""
     if budget_s is None:
         budget_s = yaml.safe_load((rr.REPO / "config/real/obstacle_layer.yaml").read_text())["latency_budget"]["seconds"]
     layer_ = yaml.safe_load((rr.REPO / "config/real/obstacle_layer_real.yaml").read_text())
@@ -227,9 +241,9 @@ def _operating_grid(prep, play, budget_s=None):
     hall = SimpleNamespace(x_min_m=-2.0, x_max_m=8.0, y_min_m=-3.5, y_max_m=3.5)
     grid, perm = real_layer_configs(layer_, error_table=table, budget_s=float(budget_s),
                                     scan_period_s=period, state_delay_s=mono_budget_s(rr.RUN_STATE_DELAY_S),
-                                    v_scan_mps=1.5 * 0.15, kappa_max_inv_m=play.curvature_max(0.3616), hall=hall)
+                                    v_scan_mps=V_SCAN_SHARE * CAP_MPS, kappa_max_inv_m=play.curvature_max(0.3616), hall=hall)
     load = prep.geometry.loaded_footprint
-    ahead = perm.stopping.distance_m(0.15) + perm.step_m  # what a leg's entry asks (RealLayer.next_leg_blocked)
+    ahead = perm.stopping.distance_m(CAP_MPS) + perm.step_m  # what a leg's entry asks (RealLayer.next_leg_blocked)
     return grid, math.hypot(load.front_m + ahead, load.half_width_m) + grid.half_diagonal_m
 
 
@@ -239,7 +253,7 @@ def test_with_the_table_a_loaded_truck_still_sees_free_ground_past_its_load(base
     1.5 m of the rear axle was FREE, and a loaded truck (front 1.56 m) held ``unknown`` for ever. The band is split, the
     shrink still each part's own outer edge's and the cap as it was."""
     grid, need = _operating_grid(base_prep, _linked(base_prep).kin.play, budget_s)
-    assert free_reach_m(grid) == 1.5 < need  # one band: too short
+    assert free_reach_m(grid) < need  # one band: too short
     split = dataclasses.replace(grid, rho_bands_m=LINKED_RHO_BANDS_M)
     assert free_reach_m(split) >= need and split.free_r_cap_m == 0.20
     assert set(grid.rho_bands_m) <= set(LINKED_RHO_BANDS_M)
@@ -272,6 +286,19 @@ def test_a_strong_trucks_scans_are_placed_at_the_operating_speed():
     args = dict(dt=0.01, n=50, steering_rad=est, curvature=strong)
     assert not any(y for _, y in _yaw_oks(est, 0.12, 0.225, 0.3616, **args))
     assert all(y for _, y in _yaw_oks(est, 0.12, 0.225, strong, **args))
+
+
+def test_scans_are_placed_on_the_sharpest_curve_at_the_speed_cap():
+    """Codex 2026-12-24 P2-3: at 0.20 m/s the encoders' yaw rate with its error (0.163 rad/s on the strong side) was over
+    the bound at 1.5 x the cap: every scan of a held curve dropped, the map old, the truck stopped."""
+    from test_real_play_loop import _yaw_oks
+
+    strong = LinkPlay(sl.load(), CFG.steering).curvature_max(0.3616)
+    est = CFG.steering.angle(0.3616)
+    for kappa, share in ((strong, V_SCAN_SHARE), (0.3616, V_SCAN_SHARE_PLAIN)):
+        args = dict(dt=0.01, n=50, steering_rad=est, curvature=kappa)
+        assert all(y for _, y in _yaw_oks(est, CAP_MPS, share * CAP_MPS, kappa, **args))
+        assert not all(y for _, y in _yaw_oks(est, CAP_MPS, 1.5 * CAP_MPS, kappa, **args))
 
 
 def test_the_ticks_own_steering_is_inside_what_the_permit_was_asked_with(base_prep):

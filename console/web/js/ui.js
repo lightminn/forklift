@@ -508,14 +508,14 @@ export function render(m) {
   const notes = [...(st.notes ?? []), ...(m.frameNote ? [m.frameNote] : [])];
   $("notes").hidden = notes.length === 0;
   $("notes").textContent = notes.join(" · ");
-  renderWhy(st, m.goto?.top?.() ?? null);
+  renderWhy(st, m.goto?.top?.() ?? null, m.handBack?.line(st) ?? null);
 }
 
 // lead 2026-12-08: the bridge's why (stop_why.py) on top; with nothing wrong, the speed and the applied output while
 // armed, else nothing. The fixed guidance goes folded and small below.
-function renderWhy(st, gotoTop = null) {
+function renderWhy(st, gotoTop = null, back = null) {
   // drive to a spot (plan D9): the goto card's reason -- why it stopped or cannot go -- when the bridge names none
-  const why = st.why ?? (gotoTop ? { tone: "warn", text: gotoTop } : null);
+  const why = back?.text ? { tone: "wait", text: back.text } : st.why ?? (gotoTop ? { tone: "warn", text: gotoTop } : null);
   const banner = $("why-banner");
   const duty = st.parts?.applied_duty;
   const speed = st.rear_axle_speed_mps;
@@ -525,6 +525,7 @@ function renderWhy(st, gotoTop = null) {
   banner.dataset.tone = why ? why.tone : "ok";
   $("why-text").textContent = why ? why.text : driving;
   $("why-clear").hidden = !(why && why.clear);
+  $("why-go").hidden = !back?.button;
   const g = Array.isArray(st.guidance) ? st.guidance : [];
   $("guidance").hidden = g.length === 0;
   $("guidance-text").textContent = g.join(" · ");

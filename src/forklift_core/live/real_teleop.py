@@ -1101,13 +1101,13 @@ class TeleopBridge:
         # lift by drive time (docs/plans/2026-12-17-lift-by-drive-time.md 3): a board that names ``ol=1`` raises (R1)
         # and lowers (L1) a lift its sensor cut, multi-turn or not, at the duties ``lift_press()`` gives -- read again
         # at every arming, so the operator's next try needs no restart
-        self.lift_open_board = False
+        self.lift_open_board: bool | None = None  # None: no board has named its image yet (the link opens with the start)
         self._press_source = lift_press
         self.lift_press = LiftPress() if lift_press is None else lift_press()
         self._press_arm: tuple | None = None
         self._press_dir = 0  # the way of the press in force: +1 R1, -1 L1
         self._press_from_ns = 0  # when it began (its soft start)
-        self._raise_why: str | None = "board_no_raise"
+        self._raise_why: str | None = "not_armed"
         self._lower_frames: list = []  # the lowering DRIVEs queued in this press: dropped when it ends
         self._lower_why: str | None = "unsupported"
         # a press that ended while L1 stayed down (a stop, a blocker, R1 alongside, lift off -> on) does not start again
@@ -2082,6 +2082,17 @@ class TeleopBridge:
         fault = st.mode in (Mode.FAULT, Mode.ESTOP) and (st.mode == Mode.ESTOP or bool(st.fault_flags & STOP_FAULTS))
         return not fault and not self._stop_bits(st, self._armed_faults) and self.host.build_refusal(st) is None
 
+    def board_stopped(self) -> str | None:
+        """The board's own stop, which a person lifts: an e-stop, a driver fault, an overcurrent, the steering's end --
+        not its command life run out. What it showed while it was armed is not one."""
+        st = self.host.state
+        if st is None:
+            return None
+        if st.mode == Mode.ESTOP:
+            return "mcu_estop"
+        fault = st.mode == Mode.FAULT and bool(st.fault_flags & STOP_FAULTS)
+        return "mcu_fault" if fault or self._stop_bits(st, self._armed_faults) else None
+
     def _pause_step(self, now_ns: int, st, rec: dict) -> None:
         """The pause's end: armed again; or a person's -- the board shows an e-stop or a fault of its own meanwhile
         (released and cleared, the truck must not leave by itself), or the operator took the truck."""
@@ -2450,7 +2461,7 @@ class TeleopBridge:
                 return "lift_timed_unreadable"  # which way the motor turns is written there
         else:
             if way > 0:
-                return "board_no_raise"
+                return "not_armed" if self.lift_open_board is None and not self.lift_lower_board else "board_no_raise"
             if self.lift_lower_calibration is None:
                 return "unsupported"
             if not self.lift_lower_board:

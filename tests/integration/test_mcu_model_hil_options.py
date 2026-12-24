@@ -96,6 +96,22 @@ def test_hil_plant_with_a_commission_build_is_refused(mcu_model):
         m.close()
 
 
+def test_the_trucks_own_words_no_estop_input_and_the_battery(mcu_model):
+    """The truck's image since 2026-12-23: STATE says estop_unwired, the waiver lets it arm; PC5's battery counts."""
+    m = Model(mcu_model, "--estop-waived", 1, "--battery-adc", 22536, "--duration-ms", 3000)
+    try:
+        st = m.states(0.5)[-1]
+        assert st.flags & StateFlag.ESTOP_UNWIRED and not st.flags & StateFlag.OUTPUTS_LOCKED and st.battery_adc == 22536
+    finally:
+        m.close()
+    m = Model(mcu_model, "--duration-ms", 3000)
+    try:
+        st = m.states(0.5)[-1]
+        assert not st.flags & StateFlag.ESTOP_UNWIRED and st.battery_adc == 0
+    finally:
+        m.close()
+
+
 def test_state_silence_keeps_taking_commands(mcu_model, tmp_path):
     log = tmp_path / "accept.log"
     m = Model(mcu_model, "--state-silent-at-ms", 300, "--state-silent-ms", 300, "--accept-log", log)
@@ -447,6 +463,12 @@ def test_the_two_models_of_the_drive_wheels_are_not_given_together(mcu_model):
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", "--wheel-friction", "0.06:0.09",
                         "--wheel-load", "0.02:0.02:0:0:0:0"], capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "give one" in r.stderr
+
+
+def test_the_wheels_turn_as_one_only_under_friction(mcu_model):
+    for args in (("--wheel-together", "1"), ("--wheel-friction", "0.06:0.09", "--wheel-together", "2")):
+        r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+        assert r.returncode == 2 and "--wheel-together" in r.stderr
 
 
 def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):

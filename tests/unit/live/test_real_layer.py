@@ -61,7 +61,7 @@ def test_the_configs_take_b_and_the_scan_timing_error():
     assert math.isclose(grid.use_age_s, LAYER["grid"]["free_max_age_s"] + B)
     assert perm.evidence_max_age_s == grid.use_age_s
     assert math.isclose(perm.stopping.latency_s, LAYER["permission"]["latency_s"] + PERIOD + B)
-    dt = 2 * PERIOD + 0.03
+    dt = PERIOD + 0.03  # one revolution (both ends' error in it) and a STATE's delay
     assert math.isclose(grid.error.position_m[0], TABLE.position_m[0] + 0.225 * dt)
     assert math.isclose(grid.error.yaw_rad[0], TABLE.yaw_rad[0] + 0.225 * 0.5 * dt)
 

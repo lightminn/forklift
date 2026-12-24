@@ -230,7 +230,7 @@ class Site:
             "scan_coverage": {"lidar_sha256": f.lidar_sha256, "start_rear": list(f.s10a.start_rear),
                               "check_pallet_pose": list(f.s10a.check_pallet_pose or self.pallet), "corridor_half_width_m": 0.10,
                               "map_id": f.s10a.map_id, "inserted_offset_m": f.inserted_offset_m},
-            "s10_speed": {"approved_max_speed_mps": 0.15, "tested_speed_mps": 0.15, "approved_cases": ["A"]},
+            "s10_speed": {"approved_max_speed_mps": 0.20, "tested_speed_mps": 0.20, "approved_cases": ["A"]},
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
             "lift": {"board_serial": SERIAL, "lift_target_m": f.settings["lift_target_m"],
                      "lift_rate_mps": f.settings["lift_rate_mps"], "test_pallet": f.s10a.pallet_id,

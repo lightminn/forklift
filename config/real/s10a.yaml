@@ -17,5 +17,5 @@ destination:
                                    # null: placed on the operating console's map (2026-12-17-map-placement.md D7)
   surface_m: null         # 17-a: the support top the pallet is put on (0 = the floor)
 wait_pose: [0.0, 0.0, 0.0]
-max_speed_mps: 0.15       # the approved low-speed rear-axle cap; provisional until the lead approves the S10 speed
+max_speed_mps: 0.20       # the approved rear-axle cap (lead 2026-12-24, docs/validation/2026-12-24-speed-cap-020.md)
 check_pallet_pose: null   # a reference pallet pose the assembly plans once to; null: placed on the console's map

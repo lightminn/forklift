@@ -31,6 +31,7 @@ from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
 from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
+from forklift_core.live.real_layer import V_SCAN_SHARE_PLAIN, scan_motion_s
 from forklift_core.safety.real_watch import current_skip
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
@@ -637,7 +638,7 @@ class RealLoop:
         # its session DISARM and its ARM until this connection saw the truck stand -- the ARM through the same hold
         self.handover = None
         self.state_delay_s = float(state_delay_s)
-        self.v_scan_mps = (1.5 * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
+        self.v_scan_mps = (V_SCAN_SHARE_PLAIN * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
         self.kappa_max = float(kappa_max_inv_m)
         # U3b-2: pose -> the D5 bypass region on the assembly's own geometry (RealHooks.bypass_region, the one source
         # the confirmation and the mission's bypass check share); None: no D5 confirmation on this run
@@ -1825,6 +1826,7 @@ class RealLoop:
             "slam_wait": None if self._stale_wait is None else {
                 "since_s": max(0.0, (int(now_ns) - self._stale_wait["since_ns"]) / 1e9), "limit_s": self.STALE_WAIT_S},
             "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
+            "covered_wait": self.core.covered_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
             "precondition_scope": dict(PRECONDITION_SCOPE) if self.transport_mode() == "full" else None,
@@ -1863,7 +1865,8 @@ class RealLoop:
                                                      "key": w["key"], "applied": w.get("applied"),
                                                      "line": w.get("line"),
                                                      # C11 (2026-12-12): the lift test's pallet and this run's
-                                                     **{k: w[k] for k in ("tested_pallet", "pallet", "attended", "stop_check") if k in w}},
+                                                     **{k: w[k] for k in ("tested_pallet", "pallet", "attended", "stop_check",
+                                                                       "stop_check_why") if k in w}},
                       key=(w["file"], w["key"]))
         if not self.inside_free_start_check or self.transport_mode() != "full":
             return
@@ -1956,19 +1959,53 @@ class RealLoop:
         return self.declared_epoch is not None and self.declared_epoch == self.link.a.session_epoch
 
     def _speed_cap(self) -> float:
-        """The rear-axle command cap: 0.06 m/s while slam, d5_pocket or f1 is bypassed or the session carries a
-        declaration (6, 7b; f1: 7c-2b, lead #623 decision 2)."""
-        if ("slam" in self._tick_bypass or "d5_pocket" in self._tick_bypass or "f1" in self._tick_bypass
-                or self._declared() or self.core.mission_kind in ("B", "C")):  # 10b-2: B at A's supervised cap
-            # 10b-3b-2: C too -- its check is always the bypass form on the confirmed c_region, whatever the session
-            # toggle, and its depth is the spec's (``depth_estimated``: the insert at 0.06 m/s)
-            # (a start from a stand alone may ask more: ``_start_speed``)
-            return self._b_speed_cap()  # 5d: the D5 bypass keeps the insertion's low speed
-        return self.max_speed_mps
+        """The rear-axle command cap: 0.06 m/s while slam or f1 is bypassed or the session carries a declaration (6, 7b;
+        f1: 7c-2b, lead #623 decision 2) -- the position itself is in doubt then, on every leg. Where the pallet is not
+        checked by the camera's pocket gate (the d5_pocket bypass, B, C), it is 0.06 at the pallet alone: the insert, the
+        extract, the withdraw and an approach's last ``NEAR_PALLET_M`` (lead 2026-12-24; C whatever the session toggle,
+        its depth is the spec's). The way there, the transport and the way home keep the session's cap."""
+        low, full = self._b_speed_cap(), self.max_speed_mps
+        # (a start from a stand alone may ask more: ``_start_speed``)
+        if "slam" in self._tick_bypass or "f1" in self._tick_bypass or self._declared():
+            return low
+        kind, phase = self.core.mission_kind, self.core.ms.phase
+        if not ("d5_pocket" in self._tick_bypass or kind in ("B", "C")) or phase in ("transport", "return_home"):
+            return full
+        if phase != "approach":
+            return low
+        if kind == "B":
+            return self._b_approach_cap(low, full)
+        left = getattr(self.core.trackers.get(phase), "leg_remaining_m", None)
+        if left is None:
+            return low
+        # (the speed from which NEAR_PALLET_DECEL_MPS2 is back at the low one where the last stretch begins)
+        return min(full, math.sqrt(low ** 2 + 2.0 * self.NEAR_PALLET_DECEL_MPS2 * max(
+            0.0, float(left()) - self.NEAR_PALLET_M)))
+
+    NEAR_PALLET_M = 0.5
+    NEAR_PALLET_DECEL_MPS2 = 0.1
+
+    def _b_approach_cap(self, low: float, full: float) -> float:
+        """B's approach: the fastest speed whose whole stop, with the reading's slack, still fits from here -- off the
+        pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move to read
+        (``relook_m``) was confirmed for the low speed's stop alone."""
+        fz = self.frozen
+        if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None:
+            return low
+        if self._b_sweep_at(self._b_read_at(full)) is None:
+            return full
+        fits, over = low, full  # (half a millisecond each: three looks, to within an eighth of the way between)
+        for _ in range(3):
+            v = 0.5 * (fits + over)
+            if self._b_sweep_at(self._b_read_at(v)) is None:
+                fits = v
+            else:
+                over = v
+        return fits
 
     def _b_speed_cap(self) -> float:
-        """B's own command cap (A's supervised one), whatever mission runs now: the confirmation and the preparation
-        size B's reach by it, as the command output caps B by it (Codex 10b-2 impl round 6 P2)."""
+        """The command cap at the pallet (A's supervised one), whatever mission runs now: the confirmation and the
+        preparation size B's reach at the pallet by it (Codex 10b-2 impl round 6 P2)."""
         return min(self.max_speed_mps, self.declared_speed_mps)
 
     def _tracker(self):
@@ -2455,6 +2492,12 @@ class RealLoop:
     # the preview's speed above the cap: the standing reading's error width (about 0.021 m/s at a 27.8 ms delay
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
     B_PREVIEW_SPEED_SLACK_MPS = 0.06  # round 3 P2: a valid standing bound reaches 0.054 m/s (real-parts harness)
+    B_SPEED_SLACK_SHARE = 0.2  # over the low cap the reading's error grows too: 0.264 m/s read at 0.210 (Codex 2026-12-24)
+
+    def _b_read_at(self, cap_mps: float) -> float:
+        """The most a valid reading shows of B driving at ``cap_mps``: what the write check asks its sweep with."""
+        return (float(cap_mps) + self.B_PREVIEW_SPEED_SLACK_MPS
+                + self.B_SPEED_SLACK_SHARE * max(0.0, float(cap_mps) - self._b_speed_cap()))
 
     def _b_stop_model(self, *, mechanical: bool = False) -> dict:
         """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
@@ -4703,11 +4746,11 @@ class RealLoop:
     def place_scan(self, first_s: float, last_s: float):
         """The layer's placer (design 1.1, the teleop scan bridge's way): a continuous, included history whose
         entries reach before the first beam and after the last, every entry in between within the motion bounds;
-        the bounds checked from the first beam less the timing uncertainty ``dt = 2 period + state_delay_s`` (the
+        the bounds checked from the first beam less the timing uncertainty ``scan_motion_s`` (the
         age table's, Codex 5a impl P1-4); the pose interpolated at the first beam (entry interval midpoints), or
         None."""
         h = list(self.odom_history)
-        dt = 2.0 * float(self.real_layer.scan_period_s) + self.state_delay_s
+        dt = scan_motion_s(self.real_layer.scan_period_s, self.state_delay_s)
         before = [k for k, e in enumerate(h) if e[1] <= first_s]
         early = [k for k, e in enumerate(h) if e[1] <= first_s - dt]
         after = [k for k, e in enumerate(h) if e[0] >= last_s]
@@ -5922,16 +5965,19 @@ class RealLoop:
     def _b_hull_reach(self) -> float:
         """The sweep's reach against the hull near the stand (Codex 10b-2 impl rounds 4-5 P2): at the cap plus the
         possible-motion slack, the bound a valid moving reading stays under (0.081 m/s seen at a 45 ms delay bound
-        with the 0.06 cap) -- the same speed the confirmed area is drawn for."""
-        return self._b_preview_reach()
+        with the 0.06 cap): B is down at the low cap there (``_b_approach_cap``)."""
+        return self._b_reach_at(self._b_speed_cap())
 
     def _b_preview_reach(self) -> float:
-        """The stopping reach B's confirmed area and previews are grown by: the sweep's model at the cap plus the
-        possible-motion slack (Codex 10b-2 impl round 3 P2)."""
+        """The stopping reach B's confirmed area and previews are grown by: the sweep's model at the fastest B may drive
+        on its way (``_b_approach_cap``) plus the possible-motion slack (Codex 10b-2 impl round 3 P2)."""
+        return self._b_reach_at(self.max_speed_mps)
+
+    def _b_reach_at(self, cap_mps: float) -> float:
         from forklift_core.planning import b_approach as ba
 
         return ba.sweep_reach(self.core.geometry.unloaded_footprint,
-                              speed_mps=self._b_speed_cap() + self.B_PREVIEW_SPEED_SLACK_MPS, **self._b_stop_model())
+                              speed_mps=self._b_read_at(cap_mps), **self._b_stop_model())
 
     def _c_confirm_status(self):
         """real_status.c_confirm: the newest registration's frozen C region and its nominal budget and warnings, for

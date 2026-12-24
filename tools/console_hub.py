@@ -29,6 +29,9 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
   epoch (an older one is refused) and the lease holder's client id, or no lease held (Codex plan r1 P2-4). The mode
   request goes over a WebSocket rather than a POST: the hub's HTTP side (websockets) takes GET only, and a WebSocket
   handshake always carries the Origin the check needs.
+- **Maps** (``--survey-root``; hub_maps.py). The state's ``survey.maps`` lists every map there is to drive on (folder,
+  build, report hash, title, picture), ``GET /hub/map/<map id>.png`` is its picture, ``{"t":"drive_map",...}`` takes any of
+  them and ``{"t":"map_title","folder","title"}`` names one. A survey started with ``finish`` is built once its record ends.
 - **Flashing** (``--state-dir``; plan 7, ③a-2). ``GET /hub/firmware`` lists the images under ``--firmware-root`` with
   what would refuse a flash; ``{"t":"flash","label","sha256",...}`` stops the console and waits for the board in ROM DFU
   (BOOT0 held at power-on, which restarts the Jetson and the hub too); ``flash_retry`` / ``flash_cancel`` take the job
@@ -76,6 +79,8 @@ from forklift_core.live.handover_gate import (  # noqa: E402
 )
 
 sys.path.insert(0, str(REPO / "tools"))
+import hub_maps  # noqa: E402
+import hub_round  # noqa: E402
 import hub_survey  # noqa: E402
 
 MODES = ("teleop", "bench", "operating")
@@ -96,6 +101,8 @@ STUCK_KILL_S = 2.0  # stuck this long after it was seen: ended and started again
 STUCK_STOP_S = 3.0  # a stuck console's time to answer SIGTERM, in place of the mode's stop limit
 TAIL_LINES = 30
 MEDIA_KEEP = 4  # frames a media relay holds for a slow browser; older ones are dropped
+FINISH_POLL_S = 1.0  # how often a survey begun with ``finish`` is looked at for its end
+OK_WAIT_S = 180.0  # for the .ok once the last row is written (a long record is hashed whole first); past it: no clean end
 HUB_STATUS, HUB_API = "/hub/status", "/hub/api"
 UPSTREAM_MAX = 1 << 24
 # proxy= exists from websockets 15 (it reads the environment's proxy then); the repository allows 13 and 14, which never
@@ -234,8 +241,9 @@ class Hub:
                  stop_limits: dict | None = None, start_limit_s: float = START_LIMIT_S,
                  lock_wait_s: float = LOCK_WAIT_S, restart_delay_s: float = RESTART_DELAY_S,
                  flash: FlashConfig | None = None, surveys: hub_survey.SurveyConfig | None = None,
-                 read_bundle=None, stuck_poll_s: float = STUCK_POLL_S) -> None:
+                 read_bundle=None, stuck_poll_s: float = STUCK_POLL_S, rounds: hub_round.RoundConfig | None = None) -> None:
         self.stuck_poll_s = stuck_poll_s
+        self.finish_poll_s = FINISH_POLL_S
         self.runners = {m: list(a) for m, a in runners.items() if a}
         self.device, self.child_port, self.web_root, self.origins = device, child_port, web_root, origins
         self.default_mode = default_mode
@@ -272,9 +280,14 @@ class Hub:
         # the child's extra arguments, and the background build
         self.survey_cfg = surveys
         self.builder = hub_survey.Builder(surveys, self.changed, read_bundle) if surveys is not None else None
+        self.maps: hub_maps.Maps | None = None  # every map there is to drive on, with its name and picture
+        if surveys is not None:
+            self.maps = hub_maps.Maps(surveys.bundle_root, hub_survey.FOLDER, self.builder.read_bundle, self.changed)
+            self.builder.on_end = lambda: self._spawn(self.maps.refresh())
         self.variant: dict | None = None
         self.previous_variant: dict | None = None
         self.teleop_args: list = []
+        self.round = hub_round.Round(rounds, self.changed, log) if rounds is not None else None  # the pallet round
 
     # --- status ------------------------------------------------------------------------------------------------------
     def status(self) -> dict:
@@ -289,7 +302,7 @@ class Hub:
             "flash": None if self.store is None else {"job": None if self.job is None else self.job.public(),
                                                       "dfu_seen": self.dfu_seen},
             "teleop_variant": self.variant, "previous_variant": self.previous_variant,
-            "survey": self._survey_status(),
+            "survey": self._survey_status(), "round": None if self.round is None else self.round.status(),
         }
 
     def _survey_status(self) -> dict | None:
@@ -297,8 +310,12 @@ class Hub:
         if cfg is None:
             return None
         problem = hub_survey.drive_map_problem(cfg, cached=True)
-        return {"problem": cfg.survey_problem(), "site": cfg.site(),
-                "drive_map": {"ready": problem is None, "problem": problem}, **self.builder.status()}
+        st = {"problem": cfg.survey_problem(), "site": cfg.site(),
+              "drive_map": {"ready": problem is None, "problem": problem, **hub_survey.drive_map_names(cfg)},
+              "maps": self.maps.status(), **self.builder.status()}
+        if st["build"] is not None:
+            st["build"]["title"] = self.maps.title(st["build"]["folder"])
+        return st
 
     def _spawn(self, coro) -> None:
         t = asyncio.get_running_loop().create_task(coro)
@@ -343,6 +360,8 @@ class Hub:
         self._spawn(self._pump_output(c))
         self._spawn(self._watch(c))
         self._spawn(self._watch_loop(c))
+        if mode == "teleop" and (self.variant or {}).get("finish") is True:
+            self._spawn(self._finish_loop(c))
         return c
 
     async def _pump_output(self, c: Child) -> None:
@@ -355,6 +374,8 @@ class Hub:
             if c.survey_folder is None and text.startswith('{"survey": '):  # teleop_bridge's own start line
                 with contextlib.suppress(ValueError, TypeError, AttributeError):
                     c.survey_folder = Path(json.loads(text)["survey"]).parent.name
+                    if self.maps is not None:  # none given: one left from a survey opened and never begun goes
+                        self.maps.set_title(c.survey_folder, (self.variant or {}).get("title") or "")
             print(f"[{c.mode}] {text}", flush=True)
 
     async def _listening(self, port: int, c: Child | None = None) -> bool:
@@ -710,6 +731,8 @@ class Hub:
             self.switching = {"from": frm, "to": to, "step": "stopping" if old is not None else "lock", "why": why}
             self.failed, self.stuck_restart = None, None
             self.changed()
+            if self.round is not None and self.round.running:
+                await self.round.stop()
             if old is not None:
                 self._close_relays(1012, "mode switch")
                 self.last_stop = await self._stop_child(old)
@@ -793,11 +816,37 @@ class Hub:
         finally:
             self.builder.reserved = False
 
+    async def _finish_loop(self, c: Child) -> None:
+        """A survey begun with ``finish``: its record once ended is built, with or without a page open. While somebody holds
+        the lease the truck is theirs, and the build (it ends the console) waits."""
+        ended: float | None = None
+        while self.child in (None, c) and c.proc.returncode is None and not c.stopping and not self._closing:
+            await asyncio.sleep(self.finish_poll_s)
+            folder = c.survey_folder
+            if folder is None or not await self.builder.closed(folder):
+                continue
+            ended = ended or time.monotonic()
+            if not self.builder.ok_written(folder) and time.monotonic() - ended < OK_WAIT_S:
+                continue  # its last row is there, its .ok (a hash of the whole record) not yet
+            if self.lease_holder is not None or self._lock.locked() or self.child is not c or c.stopping:
+                continue
+            ok, why = await self.survey_build(folder)
+            log(f"{folder} ended: {'its map is being built' if ok else f'its map is not built yet ({why})'}")
+            if ok:
+                return
+
+    async def map_title(self, folder, title) -> tuple[bool, str | None]:
+        """A map's name for people; it changes no file of the map."""
+        if self.maps is None:
+            return False, "survey_not_configured"
+        why = self.maps.set_title(folder, title)
+        return why is None, why
+
     async def drive_mode(self, *, folder=None, build=None, report_sha256=None, client_id=None, lease_id=None,
                          epoch=None) -> tuple[bool, str | None]:
-        """[이 지도로 이동 모드]: only the drivable build the page showed (its folder, number and report hash; Codex E
-        r2 P2-8), judged again off the event loop, written as the drive map under the switch lock, and the teleop
-        console started on it. [이동 모드] on the drive map already there is a plain mode request with the drive
+        """[이 지도로 이동 모드]: only a drivable build the page showed -- the last one built or one of ``maps`` -- (its
+        folder, number and report hash; Codex E r2 P2-8), judged again off the event loop, written as the drive map under
+        the switch lock, and the teleop console started on it. [이동 모드] on the drive map already there is a plain mode request with the drive
         variant."""
         if self.builder is None:
             return False, "survey_not_configured"
@@ -805,15 +854,18 @@ class Hub:
         res = b.result
         if b.busy:
             return False, "building"
-        if not res or not res.get("drivable") or res.get("build") is None:
-            return False, "no_drivable_build"
-        if (folder, build, report_sha256) != (res.get("folder"), res.get("build"), res.get("report_sha256")):
-            return False, "build_changed"
+        known = self.maps.find(folder, build, report_sha256)
+        if known is None:
+            if not res or not res.get("drivable") or res.get("build") is None:
+                return False, "no_drivable_build"
+            if (folder, build, report_sha256) != (res.get("folder"), res.get("build"), res.get("report_sha256")):
+                return False, "build_changed"
+            known = res
         if (refused := self._quick_refusal(client_id, lease_id, epoch)) is not None:
             return False, refused
         r = await asyncio.to_thread(hub_survey.dmf.judge_build, Path(self.survey_cfg.bundle_root) / folder, build,
                                     b.read_bundle)
-        if not r["drivable"] or r["report_sha256"] != report_sha256 or r["map_id"] != res.get("map_id"):
+        if not r["drivable"] or r["report_sha256"] != report_sha256 or r["map_id"] != known.get("map_id"):
             return False, "build_not_drivable"
 
         def prepare():
@@ -825,12 +877,38 @@ class Hub:
         return await self.switch("teleop", client_id=client_id, lease_id=lease_id, epoch=epoch,
                                  teleop={"kind": "drive"}, prepare=prepare)
 
+    # --- the pallet round (hub_round.py) -----------------------------------------------------------------------------
+    async def round_start(self, msg: dict) -> tuple[bool, str | None]:
+        """The round begun. No lease is asked for here: the round's scripts wait for it and say whose it is."""
+        if (why := self._no_round()) is not None:
+            return False, why
+        return await self.round.start(msg.get("pallet"), msg.get("drop"), home=msg.get("home"), lift_cm=msg.get("lift_cm"))
+
+    async def round_next(self, msg: dict) -> tuple[bool, str | None]:
+        if (why := self._no_round()) is not None:
+            return False, why
+        return await self.round.next(msg.get("drop"), msg.get("home"))
+
+    async def round_stop(self) -> tuple[bool, str | None]:
+        return (False, "round_not_configured") if self.round is None else await self.round.stop()
+
+    def _no_round(self) -> str | None:
+        if self.round is None:
+            return "round_not_configured"
+        if self._lock.locked() or self._closing:
+            return "switching"
+        if self.mode != "teleop" or (self.variant or {}).get("kind") != "drive":
+            return "round_not_drive_mode"
+        return None
+
     def request_close(self) -> None:
         """The service's stop, from the signal handler: a switch under way (the boot one too) starts nothing more."""
         self._closing = True
 
     async def shutdown(self) -> None:
         self._closing = True
+        if self.round is not None:  # while its page's connection still is: it disarms and gives the lease back
+            await self.round.close()
         self._close_relays(1001, "hub stopping")
         if self.builder is not None:  # the build's group too (its runner's EXIT trap removes its containers)
             await self.builder.stop()
@@ -956,6 +1034,8 @@ class Hub:
                 return False, f"flash_refused:상태 파일 쓰기 실패: {exc}"
             shutil.rmtree(incoming, ignore_errors=True)
             self.job = job
+            if self.round is not None and self.round.running:
+                await self.round.stop()
             self.epoch += 1
             frm = self.mode
             if frm != "off":
@@ -1206,12 +1286,21 @@ class Hub:
             return Response(200, "OK", Headers([("Content-Type", "application/json; charset=utf-8"),
                                                 ("Content-Length", str(len(body))), ("Cache-Control", "no-store")]),
                             body)
+        if path.startswith(hub_maps.URL_PREFIX):
+            body = None if self.maps is None else self.maps.picture(path)
+            if body is None:
+                return connection.respond(404, "no such map\n")
+            return Response(200, "OK", Headers([("Content-Type", "image/png"), ("Content-Length", str(len(body))),
+                                                ("Cache-Control", "max-age=86400")]), body)
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
         if path == HUB_API:
             return None if self._origin_ok(request, required=True) else connection.respond(403, "origin not allowed\n")
         if upgrade:
             # a page the hub did not serve is refused here; no Origin (a tool) goes on to the child's own rule
             return None if self._origin_ok(request, required=False) else connection.respond(403, "origin not allowed\n")
+        if self.web_root is not None and request.path.split("?", 1)[0] == "/" and (self.web_root / "page.html").is_file():
+            request.path = "/new"  # the page is the hub's, whatever runs under it
+            return wire.static_response(connection, request, self.web_root)
         c = self.child
         if c is not None and c.listening and self.switching is None:
             resp = await self._http_get(c.port, request.path)
@@ -1389,6 +1478,8 @@ class Hub:
 
     async def _serve_api(self, ws: ServerConnection) -> None:
         self._api.add(ws)
+        if self.maps is not None:  # a map copied in by hand is there for the next page (a judged one is not read again)
+            self._spawn(self.maps.refresh())
         try:
             await ws.send(json.dumps(self.status(), separators=(",", ":")))
             async for raw in ws:
@@ -1407,6 +1498,14 @@ class Hub:
                 elif t == "drive_map":
                     fn = self.drive_mode(folder=msg.get("folder"), build=msg.get("build"),
                                          report_sha256=msg.get("report_sha256"), **kw)
+                elif t == "map_title":
+                    fn = self.map_title(msg.get("folder"), msg.get("title"))
+                elif t == "round_start":
+                    fn = self.round_start(msg)
+                elif t == "round_next":
+                    fn = self.round_next(msg)
+                elif t == "round_stop":
+                    fn = self.round_stop()
                 elif t == "revert":
                     fn = self.revert(**kw)
                 elif t == "flash":
@@ -1545,7 +1644,8 @@ async def amain(args) -> int:
             site_layout=Path(args.site_layout).expanduser() if args.site_layout else None,
             **({"build_cmd": args.survey_build.split()} if args.survey_build else {}))
     hub = Hub(dict(args.child), device=args.device, child_port=args.child_port, web_root=web_root, origins=origins,
-              default_mode=args.mode, flash=flash, surveys=surveys)
+              default_mode=args.mode, flash=flash, surveys=surveys,
+              rounds=hub_round.RoundConfig(args.port) if surveys is not None else None)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

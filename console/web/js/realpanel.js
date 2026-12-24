@@ -208,8 +208,17 @@ function recordWhy(line) {
 }
 // lead 2026-12-22 (--attended): what the try with a person beside the truck goes on without, and what stands in for it
 const cm = (e) => Number.isFinite(Number(e?.distance_m ?? NaN)) ? `${(Number(e.distance_m) * 100).toFixed(1)} cm` : "거리 기록 없음";
+const NO_CHECK = { missing: "없음", old: "12시간이 지남", incomplete: "일부만 있음", board_serial: "다른 보드의 것", product: "다시 굽기 전의 것",
+  clock: "시계가 안 맞아 날짜를 모름" };
+function stopCheckText(w) {
+  const c = w.stop_check ?? {};
+  const made = [c.console_stop && `콘솔 ${cm(c.console_stop)}`, c.command_loss && `명령 끊김 ${cm(c.command_loss)}`, c.power_cut && "전원 끄기 확인"]
+    .filter(Boolean).join(" · ");
+  if (!w.stop_check_why) return `안전 정지 시험은 오늘의 정지 확인으로 대신함(${made})`;
+  return `오늘의 정지 확인 ${NO_CHECK[w.stop_check_why] ?? "기록을 읽지 못함"}${made ? `(${made})` : ""} · 달리기 전에 STOP 을 한 번 눌러 보세요`;
+}
 const ATTENDED_TEXT = {
-  "record:s5_safety": (w) => `안전 정지 시험은 오늘의 정지 확인으로 대신함(콘솔 ${cm(w.stop_check?.console_stop)} · 명령 끊김 ${cm(w.stop_check?.command_loss)} · 전원 끄기 확인)`,
+  "record:s5_safety": stopCheckText,
   "record:iwdg_evidence": () => "보드 감시 타이머 시험 기록 없음 · 다음 굽기 때 확인",
   "record:fault_detection": () => "고장 감지 시험 기록 없음 · 이상하면 STOP",
   "record:lift": () => "승강 시험 기록 없음 · 첫 승강 때 포크와 차를 지켜보세요",
@@ -738,6 +747,9 @@ export function runWarningRows(status) {
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
     text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s / ${Math.round(Number(b.limit_s))} s · 치우면 이어서 갑니다` });
+  const cv = status.covered_wait;  // no beam from a direction the map has a wall in: it waits, and goes on (lead 2026-12-24)
+  if (cv) rows.push({ key: "covered_wait", cls: "warn",
+    text: `라이다 앞이 가려졌는지 봐 주세요 · 지도에는 벽이 있는데 돌아오는 빛이 없습니다 · ${Math.round(Number(cv.since_s))} s 째 서 있고, 치우면 스스로 이어서 갑니다` });
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];
