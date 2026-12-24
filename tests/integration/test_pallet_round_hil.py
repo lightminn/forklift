@@ -277,7 +277,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  
     platform = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": drawn}
 
     def over(q, ahead):
-        u, v, _ = seen_from(on(q, (ahead, 0.0, 0.0)), (x, y, w))
+        u, v, _ = seen_from((x, y, w), on(q, (ahead, 0.0, 0.0)))
         return abs(u) <= 0.25 and abs(v) <= 0.35
 
     def surface(kit):
