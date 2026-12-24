@@ -221,9 +221,9 @@ class Forks:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("high, fast", [(0.05, 1.1), (0.12, 1.1), (0.18, 0.9)])
-def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast):  # noqa: F811
-    """The lift a tenth faster or slower than its table: the camera brings the forks over the platform, and the pallet comes down past its edge."""
+@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
+def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms):  # noqa: F811
+    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table: the camera brings the forks over the platform, and the pallet comes down past its edge."""
     case, lip = ROUNDS["0"], 0.05
     face = before(case[0])
     x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
@@ -234,7 +234,7 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
         return kept[0]
 
     a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks,
-                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{HELD_A}"))
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{HELD_A}:{slack_ms}"))
     kept[0]()
     path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_go_*.jsonl")) for q in f.read_text().splitlines()]
     print("PLATFORM", json.dumps({"high": high, "fast": fast, "taps": [(m["way"], round(m["m"], 4)) for m in path if m["e"] == "lift_tap"],
@@ -247,7 +247,7 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     rel = None
     for t, q in a["truth_path"]:
         h = float(heights[max(0, np.searchsorted(heights[:, 0], t) - 1), 1])
-        own = seen_from(q, face0)
+        own = seen_from(face0, q)
         if t < t_up:
             if 0.0 < -sh.tip(own) and abs(own[1]) < 0.3:
                 inside.append(h - high)

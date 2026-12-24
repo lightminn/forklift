@@ -135,6 +135,16 @@ def test_a_platform_the_camera_never_sees_leaves_the_height_to_the_time(go, monk
     assert lift.taps == [] and lift.high == pytest.approx(0.136, abs=0.002) and "시간으로만" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("on", [0.04, 0.05, 0.08, 0.12])
+@pytest.mark.parametrize("unseen", [False, True])
+def test_forks_with_no_slack_left_are_brought_down_to_the_platform(go, monkeypatch, on, unseen):  # noqa: F811
+    """They hung a little off the floor, so what winds the slack off raises them 2 cm more: over what a low platform is looked for in."""
+    lift = Lift(go, monkeypatch, on, high=0.014, unseen=unseen)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    if not unseen or on <= 0.08:  # the room's floor is found so far up
+        assert -0.002 < lift.high - on < 0.0145
+
+
 def test_forks_let_down_by_hand_since_go_up_again(go, monkeypatch):  # noqa: F811
     lift = Lift(go, monkeypatch, 0.10)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
