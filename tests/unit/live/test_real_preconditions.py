@@ -104,7 +104,7 @@ class Site:
             "scan_coverage": {"lidar_sha256": f.lidar_sha256, "start_rear": list(f.s10a.start_rear),
                               "check_pallet_pose": list(f.s10a.check_pallet_pose), "corridor_half_width_m": 0.10,
                               "map_id": f.s10a.map_id, "inserted_offset_m": f.inserted_offset_m},
-            "s10_speed": {"approved_max_speed_mps": 0.15, "tested_speed_mps": 0.15, "approved_cases": ["A"]},
+            "s10_speed": {"approved_max_speed_mps": 0.20, "tested_speed_mps": 0.20, "approved_cases": ["A"]},
             "start_taped": {"start_rear": list(f.s10a.start_rear)},
             "lift": {"board_serial": SERIAL, "lift_target_m": f.settings["lift_target_m"],
                      "lift_rate_mps": f.settings["lift_rate_mps"], "test_pallet": f.s10a.pallet_id,
@@ -483,7 +483,7 @@ def _expand(r, *, c4_status="pass"):
     r["items"]["s10_speed"]["binds"]["approved_cases"] = list(EXPANDED)
     if c4_status == "approved_limited":
         r["items"]["port_review"].update(status="approved_limited", decision_id="D-9",
-                                         binds={"approved_max_speed_mps": 0.15, "approved_cases": list(EXPANDED)})
+                                         binds={"approved_max_speed_mps": 0.20, "approved_cases": list(EXPANDED)})
     else:
         r["items"]["port_review"]["binds"] = {"approved_cases": list(EXPANDED)}
 
@@ -502,7 +502,7 @@ def test_todays_case_a_records_read_as_before(site):
     assert "approved_cases" not in site.full_record()["items"]["port_review"]["binds"]  # the pass C4 has no field
     assert site.change_record(lambda r: r["items"]["port_review"].update(
         status="approved_limited", decision_id="D-9",
-        binds={"approved_max_speed_mps": 0.15, "approved_cases": ["A"]})) == []
+        binds={"approved_max_speed_mps": 0.20, "approved_cases": ["A"]})) == []
     assert rp.recognition_cases_approved(site.facts()) is False
 
 
@@ -588,7 +588,7 @@ DECIDED = {"port_review"}
 DECIDED_EXCEPTIONS = [{"file": "budget", "key": "overdue_end", "decision_id": "lead-2026-11-29-overdue-end-until-s8"},
                       {"file": "vehicle", "key": "encoder_jump_limit.right",
                        "decision_id": "user-2026-12-02-encoder-limit-right-takes-left"},
-                      {"file": "budget", "key": "latency_budget", "decision_id": "lead-2026-12-08-c13-budget"}]
+                      {"file": "budget", "key": "latency_budget", "decision_id": "lead-2026-12-24-layer-budget-020"}]
 
 
 def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
@@ -596,8 +596,8 @@ def test_the_shipped_record_is_well_formed_and_unset_but_the_decided():
     assert why is None and set(rec["items"]) == set(rp.ITEMS)
     assert all(v is None for k, v in rec["items"].items() if k not in DECIDED)
     pr = rec["items"]["port_review"]
-    assert pr["status"] == "approved_limited" and pr["decision_id"] == "lead-2026-11-29-c4-port-review-limited"
-    assert pr["binds"] == {"approved_max_speed_mps": 0.15, "approved_cases": ["A"]}
+    assert pr["status"] == "approved_limited" and pr["decision_id"] == "lead-2026-12-24-c4-speed-020"
+    assert pr["binds"] == {"approved_max_speed_mps": 0.20, "approved_cases": ["A"]}
     assert rec["config_exceptions"] == DECIDED_EXCEPTIONS
 
 
@@ -621,7 +621,7 @@ def test_the_lift_section_is_not_judged_item_by_item():
 
 def test_the_decisions_remove_exactly_their_reasons(tmp_path):
     """2026-11-29 (lead): the repository's defaults went from 31 reasons to 29 -- exactly C4 port_review unset and C13
-    overdue_end unmeasured gone, nothing new (no C4 bind or C9 over_approved reason from the 0.15 m/s cap).
+    overdue_end unmeasured gone, nothing new (no C4 bind or C9 over_approved reason from the cap).
     2026-12-02 (user): the R encoder bound taking L's value is the third decision (32 -> 29). 2026-12-08 (lead): the
     latency budget at 0.10 s by exception is the fourth."""
     rec = yaml.safe_load(rp.RECORD_YAML.read_text())

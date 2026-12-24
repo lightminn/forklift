@@ -65,7 +65,7 @@ def test_a_truck_moved_meanwhile_waits_for_a_person(s):
     silent(r, s, counts=PUSHED)
     r.tick(2)
     row = told(r, "silence_carried")[-1]
-    assert row["moved_m"] > 0.08 > row["limit_m"], row
+    assert row["moved_m"] > row["limit_m"], row  # (the roll at 0.20 m/s: 0.088 m)
     assert kept(r)["reason"] == "moved_in_silence" and r.core.commands.status == "running" and not kept(r)["resume"]
     seconds(r, 3.0)
     assert not rearms(r) and r.permit.state == ra.REARMING

@@ -732,8 +732,7 @@ def run_paths(args):
                        site_record=args.site_record, registry=args.registry, bundle_root=args.bundle_root,
                        imu_owner=args.imu_device is not None, depth=args.depth_config,
                        camera_owner=args.camera_owner_config, full_transport=resolved_mode(args) == "full",
-                       # an attended first try is one transport (lead 2026-12-22)
-                       one_mission=args.one_mission or args.attended is not None,
+                       one_mission=args.one_mission,
                        attended=args.attended, stop_check=args.stop_check,
                        insert_depth_check=args.insert_depth_check,
                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
@@ -1995,8 +1994,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "the console takes the next pallet until --duration-s or a signal")
     ap.add_argument("--attended", metavar="DECISION",
                     help="--run --client real: a try with a person beside the truck and STOP in reach -- the "
-                         "preconditions that only say not measured or not recorded are warned instead of refused, one "
-                         "transport (lead-2026-12-22-attended)")
+                         "preconditions that only say not measured or not recorded are warned instead of refused "
+                         "(lead-2026-12-22-attended)")
     ap.add_argument("--stop-check", type=Path,
                     help="with --attended: the day's file from tools/attended_stop_check.py; without it, or with a stop "
                          "not made, the run is warned; a stop made and failed refuses it")
