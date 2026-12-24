@@ -179,6 +179,7 @@ GO_WAY_S = 120.0
 # twice when the second left no more room beside the blades than the first
 GO_STOPS = ("cusp_off_tolerance", "b_off_path", "mid_leg_stall", "cross_track_off")
 GO_NEARER_M = 0.05
+GO_PERSONS = frozenset({"real:stop", "real:console_disarm", "real:signal"})  # an approach the person ended: nobody is called
 GO_WAYS = 3
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
@@ -1425,11 +1426,13 @@ class RealLoop:
         """The run may go on by itself from the approach to the look and the insert (with C's relook)."""
         return self._relook_open()
 
-    def register_from_map(self, pallet_id: str, pose: tuple) -> tuple:
-        """The placed pallet registered for the approach from the map alone: (why not, fields)."""
+    def register_from_map(self, pallet_id: str, pose: tuple, *, again: bool = False) -> tuple:
+        """The placed pallet registered for the approach from the map alone: (why not, fields). ``again``: the same place,
+        from another stand."""
         now_ns = int(self.clock())
         self._rec_boundary()
-        return self.recognition.register_from_map(pallet_id, pose, self._rec_view(now_ns), self._register_recognised)
+        return self.recognition.register_from_map(pallet_id, pose, self._rec_view(now_ns), self._register_recognised,
+                                                  again=again)
 
     def map_registration_due(self, pallet_id: str) -> bool:
         """The placed pallet waits for a way to the camera from where the truck stands now: registered as placed (A), or
@@ -3679,7 +3682,10 @@ class RealLoop:
         too near): the person is told, never left with a truck that only stands there."""
         last = self.session.results[-1] if self.session.results else {}
         if (last.get("mission_id") is None or last["mission_id"] != rl.get("way_mission") or last["outcome"] == "done"
-                or self.core.commands.status in self.MISSION_ACTIVE or self._relook_why(rl, now_ns) is not None):
+                or self.core.commands.status in self.MISSION_ACTIVE or last["reason"] in GO_PERSONS
+                # a latch of the loop's own counts as a stop too (UBAI 1174181: ``rec_write:stop_changed``)
+                or self._relook_why(rl, now_ns) in ("relook_unbound", "registration_changed", "session_changed",
+                                                    "lease_changed")):
             return False
         self._relook_person(rl, str(last["reason"]), step="way")
         return True
@@ -3804,10 +3810,10 @@ class RealLoop:
         self._go_refused(rl, why, now_ns)
 
     def _go_stand(self, rl: dict, now_ns: int) -> str | None:
-        """The stand the placed pallet was registered from ended (a slow tick is enough; a way that stopped moved the truck
+        """The stand the pallet was registered from, placed or read by the camera, ended (a slow tick is enough; a way that stopped moved the truck
         and the list): registered from the stand of now. ``not_still`` until there is one."""
         rec_, pid = self.recognition, rl["pallet_id"]
-        if rl["step"] != "way" or not rec_.from_map(pid) or self.placement is None:
+        if rl["step"] != "way" or self.placement is None or self.placement.pallet is None or self.placement.pallet_id != pid:
             return None
         if self._relook_why(rl, now_ns) is not None or (
                 self.registration_revision() == int(self.core.targets.revision)

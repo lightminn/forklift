@@ -546,10 +546,11 @@ class Recognition:
         self.s.ring.commit_if_valid(cand.token, view.now_ns, commit)
         return out["why"], {**out["fields"]}
 
-    def register_from_map(self, pallet_id: str, pose, view: View, register: Callable) -> tuple:
+    def register_from_map(self, pallet_id: str, pose, view: View, register: Callable, *, again: bool = False) -> tuple:
         """docs/plans/2026-12-25-one-press-camera.md: the pallet a person put on the map, registered for the approach (a B)
         with nothing seen of it: the way there needs no more than where it was put, and C reads it from near before the
-        forks go in. Valid as any B is: while the truck stands where it stood, the camera and its mount the same."""
+        forks go in. Valid as any B is: while the truck stands where it stood, the camera and its mount the same. ``again``:
+        the pallets seen beside it stay known."""
         if not self.approved:
             return "recognition_not_approved", {}
         rng, stop = self.s.ranges.recognition_range(pallet_id), self.tracker.current()
@@ -583,7 +584,8 @@ class Recognition:
         if refused is not None:
             return refused, {}
         self.discard("registered_from_map", pallet_id)
-        self._forget_others(pallet_id)
+        if not again:
+            self._forget_others(pallet_id)
         self.registration = Registration(pallet_id, "B", cand, rw.Result(fz, "candidate", (cand,), ()),
                                          int(fields["register_serial"]), int(fields["targets_revision"]),
                                          tuple(view.correction), (x, y, yaw), int(rng[1]), {"from_map": True})

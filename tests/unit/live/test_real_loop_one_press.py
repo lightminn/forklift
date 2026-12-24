@@ -287,7 +287,19 @@ def test_a_stop_of_the_operators_on_the_way_is_not_gone_on_from():
     r.tick(20)
     r.say("stop")
     r.tick(400)
-    assert len(r.loop.session.results) <= 1 and "going" not in notes(r)
+    assert len(r.loop.session.results) <= 1 and notes(r) == []
+
+
+def test_an_approach_the_loop_itself_latched_calls_the_person_with_its_reason():
+    """Codex: a latch counts as a stop, as the operator's does, and the call was held back with it (UBAI 1174181)."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running")
+    r.tick(20)
+    r.loop.permit.latch(r.now, "first_drive_unproven")
+    r.tick(200)
+    assert notes(r)[-1:] == ["person"] and r.loop.relook_last["why"] == "real:first_drive_unproven", r.loop.relook_last
 
 
 def test_a_way_outside_the_area_drawn_is_drawn_and_taken_by_the_same_press():
@@ -534,3 +546,29 @@ def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_
     r.tick(5)
     r.loop.real_status(r.now)
     assert asked  # with nothing under way it is drawn from where things are now
+
+
+def test_registered_again_from_where_it_stopped_the_pallets_seen_beside_it_stay():
+    """Codex: another registration of the same pallet by the loop itself forgot its neighbours, and with them the room kept to them."""
+    r = press_rig()
+    put(r)
+    rec = r.loop.recognition
+    seen = {"pallet_id": PID, "deck_depth_m": 0.3, "face_odom": (1.0, 0.0, 0.0), "deck_width_m": 0.4,
+            "correction": (0.0, 0.0, 0.0), "rows": ()}
+    rec.others = seen
+    assert r.loop.placement.register_from_here(r.loop) is not None and rec.others is seen
+    put(r)  # the person's own placement is another place
+    assert rec.others is None
+
+
+def test_the_way_of_a_pallet_the_camera_registered_goes_on_from_a_stop_too(monkeypatch):
+    """Codex: only a placed pallet's was registered again; one the camera had read ended at its confirmation."""
+    r = press_rig()
+    put(r)
+    reg = r.loop.recognition.registration
+    reg.extra.pop("from_map")  # as read by the camera from this stand
+    pressed(r)
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: bool(r.loop.session.results), limit=8000)
+    run_until(r, lambda: len(r.loop.session.results) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
