@@ -63,7 +63,7 @@ def _room():
 
 
 def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float = 30.0,
-             time_s: float = 600.0, trouble=None) -> dict:  # noqa: F811
+             time_s: float = 600.0, more=(), trouble=None) -> dict:  # noqa: F811
     """One run of the scenario in ``base``: the bridge, its server and media in this process, the explorer and the
     page in their own (``started_by_bridge``: the explorer as ``--start-explorer`` starts it, tools/explorer_child.py,
     the bridge's cycle hearing its steps; ``trouble(now_ns, bridge, explorer)`` before each cycle); returns what the judgement reads (the reports, the bridge's records, the MCU's stop, the
@@ -118,7 +118,7 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float 
     probe_cmd = [sys.executable, str(REPO / "tools" / "live_console_probe.py"), "--port", str(port), "--report",
                  str(report_path), "--scenario", "explore", "--explore-handoff", "--explore-inset-per-m", "0.05",
                  "--explore-inset-max-m", "0.6", "--explore-path-m", f"{path_m:g}", "--explore-handoff-wait-s", "180",
-                 "--explore-time-s", f"{time_s:g}", "--explore-worth", "0"]
+                 "--explore-time-s", f"{time_s:g}", "--explore-worth", "0", *more]
     cycle = r.b.cycle
 
     def recorded(now_ns):
@@ -226,10 +226,11 @@ def _stalled(a: dict) -> bool:
 
 @pytest.mark.slow
 def test_a_long_survey_starts_tens_of_times_on_one_arming(run, tmp_path):  # noqa: F811
-    """Every corner of the room, 60 m allowed: a start before a wall late in the survey goes as the first one. With what the
-    wheels gave back at each stop summed over the arming, the fifth start back stood for good (2026-12-25)."""
+    """Stood to look every 0.3 m: a start late in the survey goes as the first one. With what the wheels gave back at each
+    stop summed over the arming, the fifth start back before a wall stood for good (2026-12-25)."""
     for k in range(2):
-        a = _attempt(run, tmp_path / f"attempt{k}", started_by_bridge=True, path_m=60.0, time_s=1500.0)
+        a = _attempt(run, tmp_path / f"attempt{k}", started_by_bridge=True, path_m=60.0, time_s=1500.0,
+                     more=("--explore-look-every-m", "0.3", "--explore-return-look-every-m", "0.3"))
         if not _stalled(a):
             break
         rt_evidence.retry("explore_handoff_stall", final=k == 1, mcu_stop=a["mcu_stops"][:1], timing=a["timing"])
