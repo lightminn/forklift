@@ -166,6 +166,20 @@ def build_number(line: dict) -> int | None:
     return None
 
 
+# The build as the page tells it: what ends each stage in the runner's own words (real_survey_build.sh's progress).
+STAGES = ("first", "mask", "final", "check")
+SAID = {"first": "지도를 한 번 그려 봄", "mask": "지나가던 것을 지움", "final": "지도를 다시 그림", "check": "차 자리를 찾을 수 있는지 봄"}
+STAGE_ENDS = (("first BUILD ", "mask"), ("mask exit ", "final"), ("final BUILD ", "check"))
+
+
+def stage_after(stage: str, line: str) -> str:
+    """The stage once the runner has said ``line``; never an earlier one."""
+    for said, following in STAGE_ENDS:
+        if line.startswith(said) and STAGES.index(following) > STAGES.index(stage):
+            return following
+    return stage
+
+
 class Builder:
     """One background build at a time; ``status()`` for the hub's state, ``result`` the last finished judgement."""
 
@@ -224,11 +238,18 @@ class Builder:
     def start(self, folder: str) -> None:
         self.state = {"state": "running", "folder": folder, "started": time.time(), "tail": [], "exit": None,
                       "reason": None}
+        self._stage(STAGES[0])
         self.result = None
         self._stop = False
         self._task = asyncio.get_running_loop().create_task(self._run(folder))
         self.reserved = False
         self._changed()
+
+    def _stage(self, name: str) -> None:
+        """Which of ``steps`` runs (1 the first), its sentence and since when."""
+        if self.state.get("stage") != name:
+            self.state.update(stage=name, stage_text=SAID[name], step=STAGES.index(name) + 1, steps=len(STAGES),
+                              stage_started=time.time())
 
     async def _run(self, folder: str) -> None:
         """The build to its end, whatever happens: an error of the hub's own (a pipe, a report it cannot read) ends
@@ -277,6 +298,8 @@ class Builder:
                     buf = buf[-RESULT_MAX:]
                 for raw in lines:
                     sink.append(raw.decode("utf-8", "replace").rstrip()[-cap:])
+                    if show:
+                        self._stage(stage_after(self.state["stage"], sink[-1]))
                 if lines and show:
                     self.state["tail"] = list(sink)
                     self._changed()
@@ -325,6 +348,7 @@ class Builder:
             # a container that did not start, a reply that did not come: nothing of the survey -- once more by itself
             print(f"survey build of {folder} stopped ({line.get('reason')}): once more", file=sys.stderr, flush=True)
             self.state.update(tries=self.state.get("tries", 1) + 1, first_reason=line.get("reason"), tail=[])
+            self._stage(STAGES[0])
             self._changed()
             return await self._run_build(folder)
         self.result = result
