@@ -183,12 +183,8 @@ def test_by_drive_time_the_operator_steps_the_forks_and_the_support_sets_the_hei
     tick(core, ms, base, t + 0.06, follow=False)
     answer(base)
     tick(core, ms, base, t + 0.08, follow=False)
-    assert base.drive.calls == [pytest.approx(0.10)] and moved == []  # off the support first, not to drag it along
-    tick(core, ms, base, t + 0.10, follow=False)
-    assert core.lift_goal_m == pytest.approx(0.10 + FLOAT_M) and core.lower_way == 1 and moved == []
-    base.lift = core.lift_goal_m
-    tick(core, ms, base, t + 0.12, follow=False)
-    assert moved == ["withdraw"]
+    assert base.drive.calls == [pytest.approx(0.10)]
+    assert moved == ["withdraw"]  # the person raised them a step: once more would take the pallet up again
     assert core.nudge_lower(t, -1) == "no_lift_step"
 
 

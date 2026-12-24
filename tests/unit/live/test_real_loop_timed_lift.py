@@ -19,7 +19,7 @@ TABLE = LiftTimedTable(up_mps=0.04, down_mps=0.05, top_m=0.28, start_delay_s=0.1
 class OpenLoopMcu(FreshMcu):
     """A board whose lift sensor does not read: no target is followed, a press runs the motor for at most 3 s."""
 
-    up, down, reads_until_us, cut_low_s = 1.0, 1.0, None, None
+    up, down, reads_until_us, cut_low_s, cut_up_s = 1.0, 1.0, None, None, None
     way, on_us, off, duty = 0, 0, False, 0.0
     least = 0.0  # the forks go down no further: the floor, or a support under them
 
@@ -50,8 +50,8 @@ class OpenLoopMcu(FreshMcu):
                 v = TABLE.up_mps * self.up if self.way > 0 else -TABLE.down_mps * self.down
                 self.lift = max(self.least, self.lift + v * dt_us / 1e6)
             self.on_us += dt_us
-            self.off = self.on_us >= 3_000_000 or (self.way < 0 and self.cut_low_s is not None
-                                                   and self.on_us >= self.cut_low_s * 1e6)
+            cut_s = self.cut_low_s if self.way < 0 else self.cut_up_s
+            self.off = self.on_us >= 3_000_000 or (cut_s is not None and self.on_us >= cut_s * 1e6)
 
     def state(self):
         st = super().state()

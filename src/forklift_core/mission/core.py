@@ -1314,9 +1314,10 @@ class MissionCore:
         drop 4) the forks stay at the drop height until they are out."""
         if self._raised_drop_real():
             # the drive there is over: the drop height is the goal again; by drive time the blades stand on the support,
-            # and go up off it before they come out
+            # and go up off it before they come out -- unless the person's last step was that way up
+            up_ = 0.0 if self.lower_nudge is not None and self.lower_nudge["way"] > 0 else FLOAT_M
             self.lower_nudge = (None if self._lift_drive() is None else
-                                {"goal_m": float(self._raised_plan().drop_command_m) + FLOAT_M, "way": 1})
+                                {"goal_m": float(self._raised_plan().drop_command_m) + up_, "way": 1})
             warn_ = getattr(self.hooks, "warn", None)
             if warn_ is not None:
                 warn_(t, "withdraw_clearance_unmeasured", {"measured_lift_m": float(self.hooks.lift_position())},
@@ -1950,10 +1951,18 @@ class MissionCore:
         self.operator_watch(t)
         return None
 
-    def _afloat(self) -> bool:
+    def _afloat(self, t: float) -> bool:
         """The pallet is down and the forks may leave: off the support again, by drive time, or never on it."""
         drive_ = self._lift_drive()
-        return drive_ is None or self.lower_nudge is None or bool(drive_.done(self.lower_nudge["goal_m"], 1))
+        if drive_ is None or self.lower_nudge is None:
+            return True
+        if not drive_.done(self.lower_nudge["goal_m"], 1):
+            return False
+        if drive_.short:  # the board ended it early: the blades may still stand on the support
+            drive_.again()
+            self.hooks.warn(t, "withdraw_raise_again", {"goal_m": self.lower_nudge["goal_m"]}, key=("raised", "again"))
+            return False
+        return True
 
     @property
     def lower_way(self) -> int:
@@ -2129,7 +2138,7 @@ class MissionCore:
         if ms.phase == "lower" and ramp_s_ > self.REAL_LIFT_RAMP_S:
             real_core_ = self._real_vehicle() and self.real_transport_core() and self.jobs is not None
             if self.settled_at is not None:
-                if not self._afloat():
+                if not self._afloat(t):
                     pass
                 elif real_core_:
                     # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
@@ -2148,11 +2157,11 @@ class MissionCore:
                     self._settled_down(t)
                     self._place_pallet(t)
                     self.settled_at = float(t)
-                    if self._afloat():
+                    if self._afloat(t):
                         self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
                 elif verdict_ == "confirm":
                     self._settled_down(t)
-                    if self._afloat():
+                    if self._afloat(t):
                         transition("withdraw", t)
                     else:
                         self.settled_at = float(t)

@@ -1785,12 +1785,12 @@ class RealLoop:
                 # onto the floor only where something held the motor; the person's own steps, once begun, are theirs to end
                 felt = tl.landed_m is not None
                 there = None if on_m > 0.0 and self.core.lower_nudge is not None else on_platform(
-                    felt=felt, driven=on_m > 0.0 and not tl.short, platform_m=on_m,
+                    felt=felt, driven=on_m > 0.0 and tl.sensed and not tl.short, platform_m=on_m,
                     counted_m=float(tl.landed_m if felt else tl.height_m),
                     from_m=self.core._carry_target_m())  # noqa: SLF001
-                # held well above the floor: pressed on once, and if it is held there again told and gone on from (lead
-                # 2026-12-25)
-                if there is not None and (there.sure or on_m > 0.0 or stage in self._self_again):
+                # held well above the floor or off the support's height: pressed on once, and if it is held there again
+                # told and gone on from (lead 2026-12-25)
+                if there is not None and (there.sure or not there.felt or stage in self._self_again):
                     how, verdict = "current" if there.sure else "current_off" if there.felt else "not_felt", "confirm"
                     seen.update(off_m=there.off_m, on_m=on_m)
         elif kind == "withdrawn":

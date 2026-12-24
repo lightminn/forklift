@@ -126,7 +126,8 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
     assert min(up["transport"]) > DROP_M + 0.05 and min(up["lower"]) > DROP_M - 0.01, span
     if timed:  # off the stand, the pallet not lifted
         assert all(0.005 < h - DROP_M < 0.0125 for h in up["withdraw"]), span
-    assert all(abs(h - DROP_M) < 0.0125 for h in up["withdraw"]), span  # held there until the forks are out
+    else:
+        assert all(abs(h - DROP_M) < 0.01 for h in up["withdraw"]), span  # held there until the forks are out
     assert abs(up["settle"][0] - DROP_M) < 0.0125 and up["settle"][-1] < 0.012, span
     assert max(up["return_home"]) < 0.012 and max(down["return_home"]) < 0.012, span
     assert all(abs(h - DROP_M) < 0.01 for h in down["insert"]) and min(down["transport"]) > DROP_M + 0.05, span

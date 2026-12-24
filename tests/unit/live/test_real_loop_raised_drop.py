@@ -7,13 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live.real_loop import RealLoop
 from forklift_core.mission.lift_plan import LiftGeometry, PocketBand, plan_lift
 from real_loop_rig import Rig
 from test_real_loop_operator_wait import Plan, back, cut, drives, resume, run_until, seconds, sink, still
 from forklift_core.plant.put_down import ROOM_ABOVE_M
-from test_real_loop_timed_lift import rig as timed_rig, self_checked
+from test_real_loop_timed_lift import rig as timed_rig, self_checked, until_asked_or_over
 
 DROP_M = 0.10
 GEOMETRY = LiftGeometry(blade_bottom_m=0.0275, blade_top_m=0.0525, stroke_m=0.25, end_margin_m=0.01)
@@ -179,7 +180,36 @@ def test_on_a_support_it_goes_on_with_a_word_when_it_was_not_felt_or_felt_elsewh
     onto(r, drop=0.16 if how == "current_off" else DROP_M)
     run(r, supported(high))
     assert r.core.commands.status == "done", r.core.commands.end_reason
-    assert [(e["kind"], e["how"]) for e in r.told][1] == ("settled", how), r.told
+    hows = [e["how"] for e in r.told if e["kind"] == "settled"]
+    assert hows == ([how] if how == "not_felt" else ["again", how]), r.told  # held elsewhere: pressed on once first
+
+
+def test_currents_that_were_never_measured_do_not_say_the_pallet_is_down(monkeypatch):
+    r = self_checked(monkeypatch)
+    onto(r)
+    plain = type(r.mcu).state
+    monkeypatch.setattr(type(r.mcu), "state", lambda self: replace(
+        plain(self), fault_flags=int(plain(self).fault_flags) | int(FaultFlag.CURRENT_SENSE_INVALID)))
+    until_asked_or_over(r)
+    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
+    assert [e["how"] for e in r.told] == ["not_checked", "again", "person"], r.told
+
+
+def test_the_way_up_off_a_support_cut_short_goes_on_before_the_forks_leave(monkeypatch):
+    r = self_checked(monkeypatch)
+    onto(r)
+
+    def early(r):
+        supported()(r)
+        nudge = r.core.lower_nudge
+        # every press of the way up is cut until the truck had begun it anew
+        r.mcu.cut_up_s = 0.05 if nudge is not None and nudge["way"] > 0 and not early.anew else None
+        early.anew = early.anew or any(k[1] == "withdraw_raise_again" for k in r.loop._warned)  # noqa: SLF001
+
+    early.anew = False
+    seen = run(r, early)
+    assert r.core.commands.status == "done", r.core.commands.end_reason
+    assert early.anew and min(heights(seen, "withdraw")) > DROP_M + 0.004
 
 
 def test_presses_the_board_ended_early_onto_a_support_are_gone_on_with_and_then_the_persons(monkeypatch):
