@@ -1,7 +1,7 @@
 # The real truck's obstacle-layer latency budget (docs/plans/2026-11-11-layer-latency-budget.md, decision (c)).
 # Read by the real entry point (P0-4 4e-2, docs/plans/2026-11-11-sim-to-real-bringup.md), which the console session
-# attaches; the simulator reads the same values from config/layer_latency_budget.yaml, and a unit test keeps the two
-# equal. Every entry carries its provenance; "measured: false" values wait for the bring-up steps named in "until" and
+# attaches; the simulator has its own in config/layer_latency_budget.yaml: 0.10 s there, 0.20 s here since 2026-12-24 (the lead:
+# the Jetson takes about four times as long for a map, docs/validation/2026-12-24-layer-budget-020.md). Every entry carries its provenance; "measured: false" values wait for the bring-up steps named in "until" and
 # must not be quoted as measurements (CONTRIBUTING 6).
 #
 # B bounds the delay from a LiDAR scan to the first control tick that uses its obstacle-layer result. The permission
@@ -16,8 +16,8 @@
 schema: real_obstacle_layer/1
 
 latency_budget:
-  seconds: 0.10
-  provenance: {source: lead_decision_2026_11_11, measured: false, until: S5}
+  seconds: 0.20
+  provenance: {source: lead_decision_2026_12_24, measured: false, until: S5}
 
 overdue_end:
   seconds: 10.0

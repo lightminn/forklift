@@ -148,13 +148,14 @@ def test_limit_returns_the_watchdogs_stop():
                      cap_mps=0.3) == (0.0, "layer_overdue")
 
 
-def test_the_real_trucks_budget_equals_the_simulators_and_carries_its_provenance():
+def test_the_real_trucks_budget_is_its_own_and_carries_its_provenance():
     import yaml
 
     real = yaml.safe_load((ROOT / "config/real/obstacle_layer.yaml").read_text())
     sim = MODULE.load_budget_file(ROOT / "config/layer_latency_budget.yaml")
     assert real["schema"] == "real_obstacle_layer/1"
-    assert real["latency_budget"]["seconds"] == sim["latency_budget_s"] == 0.10
+    # the lead 2026-12-24: the Jetson takes about four times as long for a map
+    assert (real["latency_budget"]["seconds"], sim["latency_budget_s"]) == (0.20, 0.10)
     assert (real["overdue_end"]["seconds"], sim["overdue_end_s"]) == (10.0, 1.0)  # the real mission waits longer
     for entry in (real["latency_budget"], real["overdue_end"]):
         assert set(entry["provenance"]) == {"source", "measured", "until"} and entry["provenance"]["measured"] is False

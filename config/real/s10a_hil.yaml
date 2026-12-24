@@ -15,7 +15,7 @@ destination:
   pose: [4.0, -1.5, -1.5708]       # for planning only: S10 stops at the lift
   surface_m: 0.0         # 17-a: the support top the pallet is put on (0 = the floor)
 wait_pose: [0.0, 0.0, 0.0]
-max_speed_mps: 0.15
+max_speed_mps: 0.20       # as s10a.yaml
 check_pallet_pose: [2.6, 0.0, 0.0]  # the registered pallet (the LiDAR casts it too); the docking hold (approach to
                                     # the lift) covers about 1.34 m of rear-axle travel, under HOLD_MAX_M 1.5 m
 hil:

@@ -455,8 +455,9 @@ def test_a_long_slam_silence_does_not_stop_the_arbiter_or_refuse_teleop():
 
 
 def test_a_push_off_the_start_during_the_arm_is_stopped_before_it_reaches_the_gate():
-    """A physical push: ARM times out after 0.3 s, so 0.10 m off the start inside it needs > 0.33 m/s -- the overspeed
-    watch (0.225 m/s) or the ARM timeout latches first; either way no moving DRIVE of the mission is written."""
+    """A physical push: ARM times out after 0.3 s, so 0.10 m off the start inside it needs > 0.33 m/s. One over the
+    overspeed watch (1.5 x the cap over the turn, 0.42 m/s at 0.20) latches first; a slower one that got that far is the
+    first moving DRIVE's own start check's. Either way none of the mission is written."""
     import math as _m
 
     r = rig()
@@ -467,8 +468,8 @@ def test_a_push_off_the_start_during_the_arm_is_stopped_before_it_reaches_the_ga
     for _ in range(20):
         if r.permit.state != ra.ARMING:
             break
-        r.mcu.counts[0] += 0.007 * cpm  # 0.35 m/s
-        r.mcu.counts[1] += 0.007 * cpm
+        r.mcu.counts[0] += 0.012 * cpm  # 0.6 m/s
+        r.mcu.counts[1] += 0.012 * cpm
         r.tick()
     r.tick(10)
     assert mid is not None and r.permit.state == ra.LATCHED and r.loop._moved_for != mid
@@ -506,7 +507,7 @@ def test_the_cap_follows_the_slam_bypass_and_the_declaration():
     assert r.loop._speed_cap() == pytest.approx(0.06)
     ask(r, "check_bypass", check="slam", on=False)
     r.tick()
-    assert r.loop._speed_cap() == pytest.approx(0.15)  # no declaration in this session: lifted
+    assert r.loop._speed_cap() == pytest.approx(r.loop.max_speed_mps)  # no declaration in this session: lifted
     gen = open_generation(r)
     stand(r)
     ask(r, "relocalize_declare", generation=gen)
