@@ -12373,7 +12373,7 @@ class MissionCore:
     def leg_unsearched(self, leg: str) -> bool:
         """Whether ``leg`` still is the placeholder of ``plan_transport(search_later_legs=False)``: no path to follow, hold
         or arm by -- the live leg plans it (docs/plans/2026-12-24-c-start-without-carry.md)."""
-        return getattr(self.paths.get(leg), "status", None) == "not_searched"
+        return leg in ("transport", "return_home") and getattr(self.paths.get(leg), "status", None) == "not_searched"
 
     def job_pending(self) -> bool:
         return self.pending is not None or self.grid_need is not None
@@ -12968,7 +12968,7 @@ class MissionCore:
                        travel_config=options.travel_config, trace=[], **grid_,
                        # docs/plans/2026-12-24-c-start-without-carry.md: a stop at the lift drives no later leg, and
                        # a carry's are planned again from where the truck stands (``live_leg``)
-                       search_later_legs=not options.grid_planning,
+                       search_later_legs=not (options.grid_planning and self.real_transport_core()),
                        **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_transport",

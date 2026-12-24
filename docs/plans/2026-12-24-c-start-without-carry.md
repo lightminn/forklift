@@ -10,8 +10,8 @@ from where the truck stands, on the live grid (`MissionCore.live_leg`).
 
 1. `plan_transport(search_later_legs=False)`: the approach, insert and extract as before; the transport and the return are
    straight lines with the status `not_searched`, the withdraw the drop's own straight. C asks with it. Nothing may drive a
-   `not_searched` transport or return: `live_leg` stands until its own plan is taken (it needs `grid_planning`, which the
-   real run requires; without it C searches as before). The withdraw is judged before the lowering and before it starts,
+   `not_searched` transport or return: `live_leg` stands until its own plan is taken (it needs `grid_planning` and the real
+   transport core, which the real run has; without them C searches as before). The withdraw is judged before the lowering and before it starts,
    as it was.
 2. On the real transport core a live leg with no way found is asked again every second with no fifth-try end: the truck
    stands with the load, the run goes on. From the fifth try the operator sees `leg_search_goes_on` (phase, tries, the
