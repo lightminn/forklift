@@ -199,7 +199,8 @@ const RELOOK_WHY = {
 // one press (docs/plans/2026-12-25-one-press-camera.md): what stopped the vehicle going on by itself, for the person
 export function goesOnWhy(status) {
   const why = status?.c_relook?.why ?? "";
-  const says = RELOOK_WHY[why] ?? RELOOK_WHY[why.split(":").at(-1)] ?? why;
+  const says = RELOOK_WHY[why] ?? RELOOK_WHY[why.split(":").at(-1)]
+    ?? (why.startsWith("real:") ? "팔레트로 가던 중 차가 스스로 멈췄습니다" : why); // the stop itself has its own line
   return why === "not_in_line" ? `${says}${outOfLine(status.c_relook)}` : says;
 }
 // how far aside and turned the camera last had the pallet: " (옆 5 cm, 3° 어긋남)"
