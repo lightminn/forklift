@@ -73,7 +73,7 @@ mount:
   # nominal mount, turned and then moved by (forward m, left m, rad) in base_link, lands on the tape. The operating
   # recognition's reader alone puts it on the nominal mount (feed.mount_from_depth taped=True). pallet_look.py and
   # pallet_cam.py keep the same three numbers in their own teach.json: never both. Taped again: change both
-  taped: {move: [-0.0432, 0.0117, -0.00128], date: 2026-12-21, basis: "gaps 125/95 mm, tips 280/280 mm"}
+  taped: {move: [-0.0432, 0.0117, -0.00128], date: "2026-12-21", basis: "gaps 125/95 mm, tips 280/280 mm"}
 distortion_max_px: 0.5     # the largest pixel shift the recorded distortion may cause; more refuses the check (4.3)
 pocket:
   # The real D5 pocket check's numbers (PR 7 7e-2, docs/plans/2026-11-26-7e-depth-pocket-check.md 6.2), read by

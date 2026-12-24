@@ -21,13 +21,14 @@ On the seven looks of the evening of 12-23 the round tool read 9-12 of 12 frames
 none or one vote. In those frames the face fits and only the legs' 14 mm set-back is lost in the depth's noise
 (`setback_mismatch`), which the operating decision never counted. With `openings_apart` (the near look's rule) it now
 counts them where fewer than two frames are sure and at least half agree, with the warning `c_legs_unseen`; whatever
-else is said against a read (a filled face, seen through, the floor) keeps it out.
+else is said against a read (a filled face, seen through, the floor, an opening blocked or not seen) keeps it out of that
+half. A second place read the same way counts as a second pallet, as it does among sure reads.
 
 | look | round tool frames | operating before | after | difference (along, lateral, heading) |
 |---|---|---|---|---|
 | now_183200 | 12 / 12 | 1 | 12 | -0.1 mm, 0.0 mm, +0.12 deg |
 | now_183358 | 11 / 12 | 0 | 11 | +0.1 mm, 0.0 mm, -0.25 deg |
-| now_183443 | 9 / 12 | 0 | 11 | +1.2 mm, +0.1 mm, +0.15 deg |
+| now_183443 | 9 / 12 | 0 | 8 | +0.1 mm, +0.1 mm, -0.24 deg |
 | now_183506 | 11 / 12 | 1 | 11 | +0.1 mm, 0.0 mm, +0.24 deg |
 | now_183634 | 11 / 12 | 1 | 9 | -0.1 mm, +0.1 mm, -0.03 deg |
 | t23_190936 | 11 / 12 | 1 | 9 | -1.3 mm, -0.1 mm, -0.09 deg |

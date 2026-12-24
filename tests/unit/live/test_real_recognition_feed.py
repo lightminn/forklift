@@ -461,13 +461,14 @@ def test_an_unmeasured_mount_builds_the_feed_on_the_nominal_one_with_its_warning
     owner = SimpleNamespace(ring=_ring(), serial="123")
     made, why = rr._real_recognition(_assembly_prep(mount_measured=False), owner, _spec_pair(), closers,  # noqa: SLF001
                                      lambda: 0, {})
-    assert why is None and made.setup.mount_now() == "nominal:carriage_low_measured"
+    assert why is None and made.setup.mount_now() == "nominal:carriage_low_measured+taped:2026-12-21"
     assert made.warnings().get("mount_unmeasured") is True
-    assert made.setup.camera_xy == pytest.approx((0.619, 0.0))
+    assert made.setup.camera_xy == pytest.approx((0.619 - 0.0432, 0.0117), abs=0.001)  # by the gaps taped
     closers[0]()
 
 
-@pytest.mark.parametrize("measured, stamped", [(False, "nominal:carriage_low_measured"), (True, None)])
+@pytest.mark.parametrize("measured, stamped", [(False, "nominal:carriage_low_measured+taped:2026-12-21"),
+                                                (True, None)])
 def test_the_owners_missing_mount_record_is_no_change_of_the_nominal_mount(measured, stamped):
     """The shipped depth.yaml has no mount record: the owner stamps None, and every result ended ``mount_changed``
     (plan 2026-12-21 stage 2). A measured mount still has to be the one the camera's owner read."""

@@ -491,8 +491,28 @@ def test_the_legs_doubt_does_not_stand_in_for_anything_else():
     # two sure reads say where it is: the doubtful ones add nothing
     got = bd.c_decide([_f(_said("b_openings_unverified"))] * 5 + [_f(_legs(x=0.86))], B_FACE, WIN, DEC, openings_apart=True)
     assert got.votes == 5 and "c_legs_unseen" not in got.flags
-    blocked = [_f(_legs("opening_blocked", blocked=True))] * 6
-    assert bd.mostly_blocked(bd.c_decide(blocked, B_FACE, WIN, DEC, openings_apart=True).blockage)
+    # a frame that also sees the openings blocked, or not at all, fills no half (the round tool counts neither)
+    for more in (_legs("opening_blocked", blocked=True), _legs("lane_unobserved")):
+        got = bd.c_decide([_f(_legs())] * 2 + [_f(more)] + [_f()] * 3, B_FACE, WIN, DEC, openings_apart=True)
+        assert got.status == "c_unresolved", got
+
+
+def test_two_places_seen_that_way_are_two():
+    """20 mm to either side, 40 mm apart: which of the two is the pallet is not known."""
+    left, right = (bd.Entry(0.80, y, 0.0, "unconfirmed", ("setback_mismatch",), True, 0.80, evidence_only=True)
+                   for y in (-0.02, 0.02))
+    got = bd.c_decide([_f(left)] * 3 + [_f(right)] * 3, B_FACE, WIN, DEC, openings_apart=True)
+    assert got.status != "c_result" or got.rivals, got
+    if got.status == "c_result":
+        win = bd.Range(*B_FACE, *WIN)
+        assert bd.rival_status(got.rivals, win, None, None, cluster_m=DEC["c_cluster_m"],
+                               cluster_deg=DEC["c_cluster_deg"]) == "c_ambiguous"
+
+
+def test_reads_unsure_of_the_floor_do_not_stand_before_them():
+    reads = [_f(_said("floor_mismatch"))] * 2 + [_f(_legs())] * 4
+    got = bd.c_decide(reads, B_FACE, WIN, DEC, openings_apart=True)
+    assert got.status == "c_result" and got.votes == 4 and got.flags == ("c_legs_unseen",), got
 
 
 def test_openings_unseen_in_a_few_frames_are_no_warning():

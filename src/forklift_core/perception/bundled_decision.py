@@ -649,7 +649,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         return e.identity == "confirmed_shape" or (openings_apart and bool(e.reasons) and set(e.reasons) <= apart)
 
     def legs_alone(e):
-        return e.evidence_only and set(e.reasons) - apart == {"setback_mismatch"}
+        return e.evidence_only and not e.blocked and set(e.reasons) - {"b_openings_unverified"} == {"setback_mismatch"}
 
     confirmed = any(settled(e) and not e.evidence_only and in_win(e) for _, e in every)
 
@@ -673,7 +673,8 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
     groups, ambiguous = grouped(votable)
     legs = False
-    if openings_apart and max(map(len, groups), default=0) < 2:
+    sure = grouped(lambda e: in_win(e) and not e.evidence_only and settled(e))[0] if openings_apart else ()
+    if openings_apart and max(map(len, sure), default=0) < 2:
         # the round tool's rule (tools/hwday/pallet_look.py KIND, docs/validation/2026-12-25-operating-near-read.md):
         # the legs' 14 mm drown in a noisy depth while the face stands where a sure read puts it
         more, amb = grouped(lambda e: in_win(e) and (not e.evidence_only and settled(e) or legs_alone(e)))
@@ -688,7 +689,8 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     best = max(groups, key=len)
     members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
     member_ids = {id(e) for _, e in members}
-    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every if not e.evidence_only and id(e) not in member_ids)
+    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every
+                   if (not e.evidence_only or legs and legs_alone(e)) and id(e) not in member_ids)
     rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg, centre_depth_m=centre_depth_m)
     if rv == "c_ambiguous":
         return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
