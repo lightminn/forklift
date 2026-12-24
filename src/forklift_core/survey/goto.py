@@ -365,6 +365,34 @@ def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: flo
     return cfg, track_k
 
 
+SHORT_M = (0.4, 0.2)  # the short moves out of a place a way was held at, the longer first: less than a plan's own step
+
+
+def short_move(rear, held, tried, grid, footprint, bounds, curvature_inv_m: float):
+    """A short arc from ``rear`` the outline has room for on the map, none of ``tried`` ((gear, turn, length)): what is
+    left where the ways planned are all held and there is none round them. ``held``: (gear, turn) of the way held. The
+    same gear straight and turned the other way first (what held it was beside, where the nose swings out), then the
+    other gear, then the shorter ones. ``(plan, move)`` or None. The map alone says where: the permit judges it on the live scans, as any."""
+    gear0, turn0 = held
+    turns = (0, -turn0, turn0) if turn0 else (0, 1, -1)
+    checker = make_checker((), footprint, bounds, grid)
+    x, y, yaw = (float(v) for v in rear)
+    for length in SHORT_M:
+        for gear in (gear0, -gear0):
+            for turn in turns:
+                if (gear, turn, length) in tried:
+                    continue
+                k, n = turn * float(curvature_inv_m), max(1, math.ceil(length / 0.04))
+                along = gear * np.linspace(0.0, length, n + 1)
+                mid = k * along / 2
+                chord = along * np.sinc(mid / math.pi)
+                poses = np.column_stack((x + chord * np.cos(yaw + mid), y + chord * np.sin(yaw + mid), yaw + 2 * mid))
+                if all(checker.free(tuple(q), 0.0) for q in poses[1:]):
+                    return (PlanResult(True, "short_move", poses, np.full(n + 1, gear, np.int8), np.full(n + 1, k), length, 0),
+                            (gear, turn, length))
+    return None
+
+
 @dataclass
 class Localized:
     """``localize``'s answer: the seed that held (None: none did), its match, every (seed, match) tried, and

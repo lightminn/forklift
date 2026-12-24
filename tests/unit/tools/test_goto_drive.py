@@ -1536,6 +1536,7 @@ def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=
 
     c, at = _drive_client(monkeypatch, [0.0])
     c.planner, c.plans, c.costs, c.legs = hybrid_astar.PlannerConfig(), [], [], []
+    c.short_move = lambda *a, **k: None  # none left, but for the tests of the short moves
 
     def plan(start, goal, obstacles, footprint, bounds, config, *, barred=(), **k):
         c.plans.append(barred), c.costs.append(config.reverse_penalty)
@@ -1761,6 +1762,75 @@ def test_a_leg_whose_own_time_ran_out_counts_as_a_try(monkeypatch):
     monkeypatch.setattr(survey_tour, "TourDriver", Driver)
     rec = _go(c, 0.8)
     assert c.legs == [1] * gd.LEG_FAILS_MAX and rec["reason"] == "way_blocked"
+
+
+def _cornered_client(monkeypatch, opens, room=True):
+    """``_early_client`` with no way round what holds the way ahead, on an open map; ``opens``: how far back from there it
+    is held no more."""
+    from types import SimpleNamespace
+
+    from forklift_core.planning.geometry import Bounds, Footprint
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.survey import goto as G
+
+    c = _early_client(monkeypatch, no_way_with_bars=True)
+    c.G, c.footprint, c.bounds = SimpleNamespace(**{**vars(G), "grown": lambda f, o: f}), Footprint(1.29, 0.17, 0.36), Bounds(-9, 9, -9, 9)
+    grid = OccupancyGrid(-9.0, -9.0, 0.05, np.full((360, 360), not room))
+    c.map_for = lambda *a, **k: SimpleNamespace(grid=lambda: grid)
+    c.short_move = gd.GotoClient.short_move.__get__(c)
+    x = [0.0, 0.0]  # where it is, the farthest back it was
+
+    async def teleop(speed, curvature, deadman):
+        if speed and not c.shut_now():
+            c.move(math.copysign(0.02, speed))
+            x[0] += math.copysign(0.02, speed)
+            x[1] = min(x)
+
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and x[1] > -opens
+    c.p.teleop = teleop
+    return c
+
+
+def test_with_no_way_round_a_place_held_twice_a_short_move_is_made_and_it_is_planned_anew(monkeypatch):
+    """HIL 2026-12-25: the same 6 m way back planned three times from where the permit held it, with room straight back
+    and 0.4 m ahead, and the goal given up."""
+    c = _cornered_client(monkeypatch, opens=0.15)
+    rec = _go(c, 0.8)
+    moves = [leg["short_move"] for leg in rec["legs"]]
+    assert rec["end"] == "arrived", (rec["reason"], moves, rec["searches"])
+    assert moves[:2] == [None, None] and moves[2] == [1, 0, 0.4]  # the way it was held in first, straight
+    assert [m for m in moves if m][-1][0] == -1 and moves[-1] is None
+    assert all(leg["blocked_way"] is None for leg in rec["legs"] if leg["short_move"])
+    got = rec["searches"]
+    assert got[1]["bars"] == 1 and got[1]["status"] == "no_path" and got[2]["bars"] == 0 and got[2]["status"] == "ok"
+
+
+def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatch):
+    c = _cornered_client(monkeypatch, opens=9.0)
+    c.shut_now = lambda: bool(c.legs)
+    state = c.state
+    c.state = lambda: {**state(), "permit": _stall(c.legs[-1])["permit"] if c.legs else {"limit_mps": 0.15, "direction": None, "blocked": None}}
+    rec = _go(c, 0.8)
+    tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
+    assert len(tried) == len(set(tried)) == 12 and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+
+
+def test_a_search_with_the_bars_out_of_time_is_made_once_more_with_twice_the_time(monkeypatch):
+    from forklift_core.planning import hybrid_astar
+
+    c, plan, said = _early_client(monkeypatch), hybrid_astar.plan_hybrid_astar, []
+
+    def slow(*a, barred=(), **k):
+        said.append(len(barred))
+        got = plan(*a, barred=barred, **k)
+        if barred and said.count(1) == 1:
+            got.success, got.status = False, "timeout"
+        return got
+
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", slow)
+    rec = _go(c, 0.8)
+    assert said[:3] == [0, 1, 1] and c.legs[:2] == [1, -1]
+    assert [(q["status"], q["limit_s"]) for q in rec["searches"][1:3]] == [("timeout", c.args.plan_s), ("ok", 2 * c.args.plan_s)]
 
 
 def test_every_search_with_the_bars_comes_before_one_without(monkeypatch):

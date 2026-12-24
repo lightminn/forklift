@@ -147,8 +147,15 @@ REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refus
 BLOCKED_LEGS_MAX = 6  # this many legs of one goal the permit held to a stand: the truck is given back (30 s each)
 BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not start the truck (the bridge asks at 0.051)
 
+SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again
+
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
+
+
+def near(a, b) -> bool:
+    """Two poses of one stand."""
+    return math.dist(a[:2], b[:2]) <= 0.1 and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= 0.09
 
 
 def held_way(permit, command) -> int | None:
@@ -1198,6 +1205,12 @@ class GotoClient:
             return "failed", "way_blocked", None
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
+    def short_move(self, pose, held, shorts, grid, footprint):
+        """``survey.goto.short_move`` from here, none made from here before; None: none is left."""
+        tried = [m for at, m in shorts if near(at, pose)]
+        return self.G.short_move(pose, held, tried, grid, footprint, self.bounds,
+                                 min(self.planner.curvature_limit_inv_m, self.track_k))
+
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
 
@@ -1283,6 +1296,8 @@ class GotoClient:
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         waits_out = False
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
+        shorts, no_way, held_turn = [], None, 0  # the short moves made since a leg last got on; where there was no way round
+        rec["searches"] = []
         while end is None and p.closed_code is None:
             st = await self.look_again("goal", everywhere=not rec["legs"], gid=gid)
             told = await self.send_fix(gid)
@@ -1322,13 +1337,33 @@ class GotoClient:
             # blocked it: forgotten and planned once more -- it may have been a person (lead 2026-12-22)
             costs = (planner,) if planner is self.planner else (planner, self.planner)
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
-            for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in costs]:
-                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid: plan_hybrid_astar(
+            nudge, late = None, False
+            for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
+                if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
+                    if not left_out or not late:
+                        continue
+                    cost = self.planner
+                began, limit_s = time.monotonic(), self.args.plan_s * (2 if late else 1)
+                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid, s=limit_s: plan_hybrid_astar(
                     Pose2D(*pose), Pose2D(*target), (), footprint, self.bounds, cost, occupancy=grid,
-                    deadline=time.monotonic() + self.args.plan_s, barred=left_out))
+                    deadline=time.monotonic() + s, barred=left_out))
+                rec["searches"].append({"leg": len(rec["legs"]), "bars": len(left_out), "status": getattr(plan, "status", None),
+                                        "s": round(time.monotonic() - began, 2), "limit_s": limit_s})
+                late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late
                 if plan is not None and plan.success:
                     waits_out = bool(bars) and not left_out  # no way round: the leg stands as long as any other
-                    bars = list(left_out)
+                    if waits_out:
+                        # forgotten once here already and held again: a short move first, the way is planned anew from
+                        # its end (HIL 2026-12-25: the same 6 m way back three times, with room straight back and ahead)
+                        if no_way is not None and near(pose, no_way):
+                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint)
+                        no_way = pose
+                    if nudge is not None:
+                        plan, move = nudge
+                        shorts.append((pose, move))
+                        waits_out = False
+                    else:
+                        bars = list(left_out)
                     break
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
@@ -1462,14 +1497,23 @@ class GotoClient:
                     fix = {} if fix_out is None else {"fix": fix_out}
                     if self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn, **fix):
                         fix_sent = fix_tried = fix_out
+            if nudge is not None and leg_end == "at_goal":
+                leg_end = "look"  # its own end, not the goal's
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
+                                "short_move": None if nudge is None else list(nudge[1]),
                                 "events": driver.events[-6:], "last_command": held,
                                 "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty,
                                 "gear": int(plan.directions[0])})
             if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
             way = blocked_way(driver.events, held) if leg_end == "stalled" else None
+            if nudge is not None:
+                way = None  # the place's bar is there already; no short move counts as a way tried
+            elif way is not None:
+                held_turn = int(np.sign(round((held or {}).get("kappa") or 0.0, 2)))
             blocked_legs += way is not None
+            if nudge is None and driver.best > SHORTS_ANEW_M:
+                shorts, no_way = [], None if way is None else no_way
             at = self.belief.pose(self.state())
             rec["legs"][-1]["blocked_way"] = None if way is None or at is None else [*(float(v) for v in at), way]
             last_leg_end = leg_end
@@ -1481,7 +1525,7 @@ class GotoClient:
             # (one ended early for what blocks it is no such try: its way may be driven again, for as long as before)
             # (nor is one that stood for want of scans: the look waits for them)
             blind = leg_end == "stalled" and unseen_now(driver.events)
-            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early and not blind)
+            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early and not blind and nudge is None)
             # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
             goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":
