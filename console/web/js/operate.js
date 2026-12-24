@@ -94,7 +94,7 @@ function stuck(job, st, hub) {
   if (faulted(st)) return "fault";
   if (recoveryOpen(st) && !job.forksClear) return "forks";
   if (st.manual_only_blocking) return "lost";
-  if (job.kind === "start" && !recoveryOpen(st) && startUnknown(st) && !job.here) return "start_place";
+  if (job.kind === "start" && !recoveryOpen(st) && startUnknown(st) && !vouched(st, job)) return "start_place";
   if (job.kind !== "start" || recoveryOpen(st) || Number.isInteger(st.relocalize_generation) || misplaced(st, job)) return null;
   const p = placementOf(st);
   if (p.camera_missing) return "camera";
@@ -104,6 +104,8 @@ function stuck(job, st, hub) {
 // same is a person's word: said by itself, it put a truck driven elsewhere at the map's start (mock 2026-12-25).
 const startUnknown = (st) => Number.isInteger(st.relocalize_generation) && st.relocalize_ready === null
   && !(st.relocalize?.state === "waiting" && st.relocalize.generation === st.relocalize_generation);
+// a person's word goes with one declaration: refused or void (the truck moved), it is asked for again
+const vouched = (st, job) => Boolean(job.here) && (job.hereAt === undefined || job.hereAt === (st.relocalize?.attempt ?? null));
 const badNow = (p) => p?.check?.rev === p?.rev && p?.check?.state === "bad";
 const seen = (st, targets = null) => { const reg = registeredNow(st, targets); return isCamera(reg) && !reg.invalid; };
 
@@ -124,7 +126,7 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (Number.isInteger(st.relocalize_generation)) {
     const r = st.relocalize ?? {};
     if (r.state === "waiting" && r.generation === st.relocalize_generation) return null;
-    return st.relocalize_ready === true ? "relocalize" : st.relocalize_ready === null && job.here ? "declare" : null;
+    return st.relocalize_ready === true ? "relocalize" : st.relocalize_ready === null && job.here && job.hereAt === undefined ? "declare" : null;
   }
   const put = misplaced(st, job);
   if (put) return put;
@@ -138,7 +140,9 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
 const missingBypass = (st) => (placementOf(st)?.start_bypass ?? []).find((c) => !st.bypassed?.includes(c)) ?? null;
 
 const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
-export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look" });
+export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look",
+  // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
+  ends: (what, why) => what === "declare" || what === "lease" && why === "lease_reserved" });
 
 // The request a name stands for: {to: "hub" | "truck", type, fields}; null when the state no longer has what it names.
 // job: the task's; targets: the session's newest target list.
@@ -153,7 +157,9 @@ export function operateRequest(what, { job = null, st, targets = null }) {
     case "rearm": return truck("rearm");
     case "recovery": return recoveryOpen(st) ? truck("recovery", { recovery_id: st.field_recovery, action: "done" }) : null;
     case "relocalize": return truck("relocalize_confirm", { generation: st.relocalize_generation });
-    case "declare": return truck("relocalize_declare", { generation: st.relocalize_generation });
+    case "declare":
+      job.hereAt = st.relocalize?.attempt ?? null; // used up
+      return truck("relocalize_declare", { generation: st.relocalize_generation });
     case "resume": return truck("mission_resume", { mission_id: st.mission.mission_id, wait_id: st.operator_wait.id });
     case "place_pallet": return truck("place", placeFields(st, "pallet", centreOf(job.pallet, sizeOf(p)), { kind: p.default_kind, ...(job.camera === false ? { camera: false } : {}) }));
     case "place_drop": return truck("place", placeFields(st, "drop", centreOf(job.drop, sizeOf(p))));
@@ -293,7 +299,7 @@ function runningCard(st, { stopped, live, job, task }) {
   const kept = task?.refused?.step === "lease" && task.refused.why === "lease_reserved"; // for the screen that broke off
   if (w && live && (kept || job?.kind !== "resume")) {
     const { title, text } = waitView(st);
-    if (kept) return { ...STILL, title, text: "조종권이 처음 조종하던 화면에 남아 있습니다. 처음 조종하던 화면에서 이어 가기를 누르세요.", mid, side: [], stage, stopped };
+    if (kept) return { ...STILL, title, text: "조종권이 처음 조종하던 화면에 남아 있습니다. 처음 조종하던 화면에서 누르세요. 그 화면을 쓸 수 없으면 10초쯤 뒤에 여기서 다시 누르세요.", mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
   }
   const line = looking(st) ? relookLine(st) : "";
