@@ -1,5 +1,5 @@
-"""An encoder gap between the submit and the ARM (HIL 2026-12-17: the model process held 55 ms by the host): the odometry
-is gone, so the layer starts again and the mission ends -- told as the break it is, not as a missing map, and what its text
+"""A wheel count broken between the submit and the ARM (HIL 2026-12-17, there a gap; since 2026-12-24 a gap with the wheels
+standing goes on, test_real_loop_u3b2.py, so a jump here): the odometry is gone, so the layer starts again and the mission ends -- told as the break it is, not as a missing map, and what its text
 asks for (the place checked again, the stop cleared, start) starts it with the pallet and the drop still placed."""
 
 from forklift_core.live import real_autonomy as ra
@@ -9,13 +9,13 @@ from real_loop_rig import Rig
 from test_real_loop_console import ask, run_until, start_and_submit
 
 
-def test_an_encoder_gap_before_the_arm_is_told_as_the_break_and_the_start_can_be_pressed_again():
+def test_a_wheel_count_broken_before_the_arm_is_told_as_the_break_and_the_start_can_be_pressed_again():
     r = Rig(frames=True, real_requests=True, reloc=True, real_layer=True)
     r.start()
     r.console_out.clear()
     start_and_submit(r)
     run_until(r, lambda rec: r.loop._before_arm(), 50)  # noqa: SLF001
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     rec = r.tick()
     r.mcu.faults = FaultFlag(0)
     assert (rec.branch, rec.reason) == ("emergency", "prepare:odometry_break")
