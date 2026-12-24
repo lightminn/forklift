@@ -167,6 +167,9 @@ async def back_more(c, go, m):
     """Straight back by ``m``, the pallet put down before the truck."""
     kept = pg.noted(go.a).get("away") or {}
     go.pose = tuple(kept["pose"]) if kept.get("counts") == list(c.counts()) else (-(CLEAR_TIP_M + go.shape.axle_tip), 0.0, 0.0)
+    m = -go.room(-m)
+    if m < pg.ROOM_M:
+        raise End("집에 가는 길을 못 찾았고, 뒤에 그려 둔 플랫폼이 있어 더 물러날 수도 없음")
     cmd = await go.straight()
     if cmd is None:
         raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
@@ -386,13 +389,14 @@ async def withdraw(c, go):
         if not await go.back_out(watched=True):  # it was all the way in, wherever a restart finds it
             raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         x1 = -(CLEAR_TIP_M + sh.axle_tip)
+        x1 = go.pose[0] + go.room(min(0.0, x1 - go.pose[0]))  # the forks are out: a platform behind ends it sooner
         for _ in range(pg.JUMPS + 1):
             leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
             how = await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
             if how != "steer":
                 break
             await pg.Leg(go, "조향", 0.0).aimed(go.hold_cmd)
-        if sh.tip(go.pose) < CLEAR_TIP_M - 0.05:
+        if go.pose[0] > x1 + 0.05:
             raise d.Again(f"포크는 다 빠졌지만 돌 자리까지 못 물러남({how}, 포크 끝이 앞면 앞 {sh.tip(go.pose) * 100:.0f} cm)")
     except BaseException:  # a STOP too: where it stands now and that the forks are down, for the next out
         pg.note(go.a, **here())
