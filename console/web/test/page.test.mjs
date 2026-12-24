@@ -365,6 +365,18 @@ const round = (over = {}) => ({ state: "idle", stage: null, step: null, steps: 7
 const RUNS = round({ state: "running", stage: "carry", step: 5, done: STAGES.slice(0, 4), carrying: true, can: { start: false, next: false, stop: true }, pallet: [4, -1, 0], drop: [7, 0, 20] });
 const ENDED = (why_code, over = {}) => ({ ...RUNS, state: "stopped", why_code, can: { start: true, next: true, stop: false }, ...over });
 
+test("a pallet on a platform has two steps more, each with its words", () => {
+  const high = ["ready", "goto", "raise", "in", "lift", "clear", "carry", "down", "home"];
+  for (const [stage, step, says, goes] of [["raise", 3, /플랫폼 높이로 올리고/, /플랫폼 높이로 올립니다/], ["clear", 6, /플랫폼에서 물러나고/, /플랫폼에서 물러납니다/]]) {
+    const r = { stage, step, steps: 9, stages: high, done: high.slice(0, step - 1), carrying: step > 5 };
+    const v = mover({ hub: { ...DRIVE, round: { ...RUNS, ...r } } }).view();
+    assert.match(v.title, says);
+    assert.equal((v.mid.match(/<li/g) ?? []).length, 9);
+    assert.doesNotMatch(v.mid, /<li[^>]*><\/li>/); // a step without a name
+    assert.match(mover({ hub: { ...DRIVE, round: ENDED("too_high", r) } }).view().text, goes);
+  }
+});
+
 function mover({ hub = { ...DRIVE, round: round() }, state = st() } = {}) {
   let t = 10000;
   const s = { hub, state, lease: false, asked: [], sent: {}, task: createRoundTask({ now: () => t }), marks: createMarks(), anew: false, watched: false };
