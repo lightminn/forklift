@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import tempfile
@@ -25,6 +26,34 @@ TITLES = "map_titles.json"
 TITLE_MAX = 40
 URL_PREFIX = "/hub/map/"
 REPORT = re.compile(r"site_survey_b([1-9][0-9]*)\.json")
+
+
+def unseen_of(folder: Path, start) -> list | None:
+    """The places the explorer left out of this survey (``explorer_child.unseen_path``) in the map's frame, ``[]`` when it
+    saw all; None when nobody counted them (a survey by hand, an older one)."""
+    try:
+        rows = json.loads((folder.parent / f"{folder.name}_unseen.json").read_text(encoding="utf-8"))["unseen"]
+        x, y, yaw = (float(v) for v in start)
+        c, s = math.cos(yaw), math.sin(yaw)
+        return [{"at": [round(x + c * u["at"][0] - s * u["at"][1], 2), round(y + s * u["at"][0] + c * u["at"][1], 2)],
+                 "size_m": float(u["size_m"]), "why": str(u["why"])} for u in rows]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def explored_of(folder: Path, start) -> dict | None:
+    """How the explorer of this survey ended (its report's word) and, where it did not come home, where the truck stood
+    in the map's frame: ``{"end", "at"?}``; None for a survey by hand or an older one. The map is as good without."""
+    try:
+        kept = json.loads((folder.parent / f"{folder.name}_unseen.json").read_text(encoding="utf-8"))
+        out = {"end": str(kept["end"])}
+        if out["end"] not in ("complete", "partial"):
+            (x, y, yaw), (u, v) = (float(a) for a in start), (float(a) for a in kept["stood"])
+            c, s = math.cos(yaw), math.sin(yaw)
+            out["at"] = [round(x + c * u - s * v, 2), round(y + s * u + c * v, 2)]
+        return out
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
 
 
 def clean_title(title) -> str | None:
@@ -95,7 +124,10 @@ class Maps:
         r = dmf.judge_build(folder, k, read)
         if not r["drivable"]:
             return None
-        out = {"folder": r["folder"], "build": r["build"], "report_sha256": r["report_sha256"], "map_id": r["map_id"],
+        unseen = unseen_of(folder, r["start_pose"])
+        explored = explored_of(folder, r["start_pose"])
+        out = {**({} if unseen is None else {"unseen": unseen}), **({} if explored is None else {"explored": explored}),
+               "folder": r["folder"], "build": r["build"], "report_sha256": r["report_sha256"], "map_id": r["map_id"],
                "made_at": round(made_at, 1), "warnings": len(r["warnings"]), "picture": None}
         try:
             _map_id, data, origin, res = seen[-1]
