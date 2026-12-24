@@ -35,6 +35,7 @@ import { drawPlacement } from "./placement_draw.js";
 import { createBenchController } from "./bench.js";
 import { noteLeaseButton, renderBench, syncBench } from "./bench_dom.js";
 import { hubGate, startHub } from "./hub_dom.js";
+import { createHandBack } from "./handback.js";
 
 const TELEOP_MIN_INTERVAL_MS = 33; // ~30 Hz cap: a fast display must not flood ticks
 // R2-3 (b): a teleop is good for 0.30 s from the tick it echoes -- about 0.2 s from this page's send. Past that the MCU
@@ -203,10 +204,14 @@ function cameraWithdrawn(why, final = false) {
   frames.hidden();
   videoLostNow(why);
 }
+const SILENT_MS = 500; // the vehicle's ticks come every 50 ms
 function videoLostNow(why) {
   if (!m.teleop.gate.videoLost()) return;
   m.teleop.mustDisarm = true;
-  inputs.latch("video_lost"); // inputs held through the loss never drive after the next ARM (r2 P2-1, r3 P2-2)
+  m.teleop.byVideo = true; // a drive that goes on by itself (handback.js) goes on with the picture, not without it
+  // inputs held through the loss never drive after the next ARM (r2 P2-1, r3 P2-2); a picture lost because the whole
+  // connection stood is no loss of its own: the drive goes on with the lever as it is, once the picture is back
+  if (!(performance.now() - (m.link.lastTickAt ?? 0) > SILENT_MS)) inputs.latch("video_lost");
   if (m.session.armed && m.session.hasLease) pageDisarm(why);
   else log(`영상 조종 해제 · ${why}`, "warn");
 }
@@ -279,6 +284,28 @@ const askLease = () => {
   });
 };
 const benchLease = askLease;
+
+// hand driving after a short silence: this page asks for the truck again (handback.js); nothing the operator presses
+m.handBack = createHandBack({ clientId, store: storage("sessionStorage") });
+function handBackStep(st) {
+  const picture = !m.teleop.byVideo || currentVideoReady();
+  const step = m.handBack.step(st, performance.now(), { hasLease: m.session.hasLease, picture,
+    live: Boolean(teleShown) && document.visibilityState === "visible" && document.hasFocus() }, (what) => {
+    if (what === "lease") return m.session.leaseAsk ?? askLease();
+    if (what === "teleop") return req("mode_request", { to: "TELEOP" });
+    if (m.teleop.byVideo) m.teleop.gate.setMode("video", true);
+    m.teleop.byVideo = false;
+    m.teleop.mustDisarm = false; // as the button's: only a release after this undoes the arm
+    return req("arm");
+  });
+  if (step === "lease") log("연결이 돌아와 조종 권한을 되찾습니다");
+}
+$("why-go").addEventListener("pointerdown", (e) => {
+  if (e.button === 0) m.handBack.press(m.session.state);
+});
+$("why-go").addEventListener("click", (e) => {
+  if (e.detail === 0) m.handBack.press(m.session.state); // the keyboard's activation
+});
 const benchHooks = () => ({ showView, pressStop, rejectText, requestLease: benchLease });
 
 m.session.subscribe((msg) => {
@@ -303,6 +330,7 @@ m.session.subscribe((msg) => {
     }
     m.results.welcome(msg.session_epoch); // plan D13: the results seq starts again in a new session
     m.welcomeAt = performance.now();
+    m.handBack.reconnected();
     m.standby = null;
     if (m.health.key === null && typeof msg.vehicle_id === "string") {
       m.health.key = `console.alarms.${msg.vehicle_id}.${clientId}`;
@@ -376,6 +404,7 @@ m.session.subscribe((msg) => {
     for (const c of sessionChanges(m.prevState, msg, { clientId, askedDisarm: asked })) log(c.text, c.level);
     if (m.prevState?.armed && !msg.armed) m.askedDisarm = null; // the excuse is used up by that disarm
     m.prevState = msg;
+    handBackStep(msg);
     // plan D5 6c item 7: the pallet on the forks becomes pickable when the load names it -- the targets revision does
     // not change with it, so the list is drawn again here
     const loadKey = `${msg.load?.state ?? ""}|${msg.load?.pallet_id ?? ""}`;
@@ -535,6 +564,7 @@ function askDisarm() {
 
 function pressStop(source) {
   m.operatorWait?.cancel();
+  m.handBack.letGo();
   m.queue.operatorAction("stop"); // mission queue plan D4: before anything else
   noteDisarmAsked();
   if (stopIsRefused(m.linkWelcome)) {
@@ -652,6 +682,7 @@ const req = (type, fields) => m.session.request(type, fields).then(report);
 const missionId = () => m.session.state?.mission?.mission_id;
 $("lease").onclick = () => {
   noteLeaseButton(m.session.hasLease); // a release by hand stops the bench page's own take until a take by hand
+  if (m.session.hasLease) m.handBack.letGo();
   return m.session.hasLease ? req("lease_release") : askLease();
 };
 $("stop").onclick = $("stop2").onclick = () => pressStop("console");
@@ -858,17 +889,29 @@ $("q-save-preset").onclick = () => {
   }
 };
 $("recover").onclick = () => req("recovery", { action: "withdraw_straight" });
-$("t-enter").onclick = () => req("mode_request", { to: "TELEOP" });
+$("t-enter").onclick = () => {
+  m.handBack.byHand();
+  return req("mode_request", { to: "TELEOP" });
+};
 $("t-exit").onclick = () => {
+  m.handBack.letGo();
   noteDisarmAsked();
   req("mode_request", { to: "PAUSED" });
 };
 $("t-arm").onclick = () => {
-  if (m.session.armed) return askDisarm();
+  if (m.session.armed) {
+    m.handBack.letGo();
+    return askDisarm();
+  }
+  m.handBack.byHand();
+  m.teleop.byVideo = false;
   m.teleop.mustDisarm = false; // only a release after this press undoes the arm
   return req("arm");
 };
-$("m-direct").onclick = () => m.teleop.gate.setMode("direct");
+$("m-direct").onclick = () => {
+  m.teleop.byVideo = false;
+  return m.teleop.gate.setMode("direct");
+};
 $("m-video").onclick = () => {
   if (!m.teleop.gate.setMode("video", currentVideoReady())) log("영상 조종 불가 · 카메라 화면이 보이고 영상 조종이 켜져 있어야 합니다", "warn");
 };

@@ -36,7 +36,7 @@ def test_the_link_chip_and_the_top_reason_come_from_the_goto_module():
     ui = (WEB / "js" / "ui.js").read_text(encoding="utf-8")
     assert 'import { linkChip } from "./goto.js";' in ui
     assert 'chip($("link-chip"), ...linkChip(' in ui
-    assert "renderWhy(st, m.goto?.top?.() ?? null)" in ui
+    assert "renderWhy(st, m.goto?.top?.() ?? null, " in ui
 
 
 def test_a_drive_session_draws_the_truck_at_the_goto_pose_over_its_own_map():
