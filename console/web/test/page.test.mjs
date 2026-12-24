@@ -788,6 +788,9 @@ test("a step done over and over says what it does, which time and for how long",
   const s = mover({ hub: { ...DRIVE, round: { ...RUNS, stage: "in", step: 3, carrying: false, doing: "line_up", doing_n: 3 } } });
   assert.equal(s.view().title, "포크를 팔레트에 맞추고 있습니다 (3번째)");
   assert.match(s.view().mid, /data-live="took"/);
+  assert.doesNotMatch(s.view().mid, /다시 하고/);
+  s.hub = { ...DRIVE, round: { ...RUNS, stage: "ready", step: 1, carrying: false, begun_again: 2 } };
+  assert.match(s.view().mid, /다시 하고 있습니다 \(3번째\)/);
   assert.equal(doingWords({ doing: "line_up", doing_n: 1 }), "포크를 팔레트에 맞추고 있습니다");
   assert.equal(doingWords({ doing: "countdown", doing_n: 3 }), "곧 움직입니다");
   assert.equal(doingWords({ doing: "a_new_one", doing_n: 2 }), null); // a word the page does not know: the step's own

@@ -170,7 +170,7 @@ export function moveView(v) {
     if (where && r.wait_code === "place_unknown") return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [FINISH] };
     const wait = r.wait ? WAITING[r.wait_code] ?? "" : "";
     const stands = r.wait_code === "lease" || r.wait_code === "place_unknown";
-    return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : ""), mid: `<p class="note" data-live="took"></p>${list}`, side: [FINISH], running: true };
+    return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : ""), mid: `${r.begun_again > 0 ? `<p class="note">끝까지 되지 않아 이 단계를 다시 하고 있습니다 (${r.begun_again + 1}번째). 오래 이어지면 [그만하기]를 누르고 [정비]를 보세요.</p>` : ""}<p class="note" data-live="took"></p>${list}`, side: [FINISH], running: true };
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
     const [title, text] = endedWords(r.why_code);
