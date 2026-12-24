@@ -181,7 +181,7 @@ def test_non_finite_requests_raise(cfg):
 
 
 def odo(cfg, **kw):
-    return RealOdometry(cfg, max_gap_s=kw.pop("max_gap_s", 0.1))
+    return RealOdometry(cfg, max_gap_s=kw.pop("max_gap_s", 0.1), **kw)
 
 
 def test_straight_counts_give_distance(cfg):
@@ -304,6 +304,20 @@ def test_map_ends_survive_the_float32_wire(cfg, table):
         assert o.update(10_000, 1, 100, 100, wire).integrated
     beyond = cfg.steering.angle_range[1] * (1 + 1e-5)
     assert cfg.steering.curvature(beyond) is None
+
+
+def test_the_operating_run_carries_the_counts_over_a_gap(cfg):
+    whole, cut = odo(cfg, max_gap_s=0.05), odo(cfg, max_gap_s=0.05, carry_gaps=True)
+    for k in range(101):
+        whole.update(k * 10_000, 1, 40 * k, 40 * k, 0.2)
+        if k in (0, 100):
+            step = cut.update(k * 10_000, 1, 40 * k, 40 * k, 0.2)
+    assert step.integrated and not step.continuity_broken and step.reason == "carried"
+    assert cut.pose == pytest.approx(whole.pose, abs=1e-9) and cut.pose[0] > 0
+    assert cut.carried[0] == pytest.approx(1.0) and cut.carried[1] > 0
+    assert cut.update(2_000_000, 2, 9999, 9999, 0.2).reason == "boot_changed"
+    cut.update(2_010_000, 2, 9999, 9999, 0.2, encoder_cut=True)
+    assert cut.update(4_000_000, 2, 19999, 19999, 0.2).reason == "rereference"  # the counts were cut: nothing to carry
 
 
 def test_a_valid_sample_ending_a_gap_is_the_next_reference(cfg):

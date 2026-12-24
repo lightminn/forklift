@@ -50,7 +50,7 @@ cd ~/forklift && .venv/bin/python tools/hwday/pallet_round.py start --pallet 4.1
 
 ## 5. 모의 결과
 
-ws1, `deploy/slurm/mock_demo.sbatch`, one run each. The room and the places are the mock's; raw output under `/home/projects/forklift/test_runs/mock_demo/<commit>_<name>`.
+ws1, `deploy/slurm/mock_demo.sbatch`, one run each. The room and the places are the mock's; raw output in `gdrive:forklift-archive/ws1-cleanup-20261224-c/mockdemo.tar.zst` (inside: `test_runs/mock_demo/<commit>_<name>`).
 
 | run | code | survey | build | round | result |
 |---|---|---|---|---|---|

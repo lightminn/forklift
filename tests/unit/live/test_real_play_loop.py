@@ -29,7 +29,7 @@ class _Odo:
 
     def update(self, t, boot, left, right, q, *, encoder_cut):
         self.calls.append(q)
-        return SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=self.broken)
+        return SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=self.broken, reason=None)
 
 
 def _state(q, flags=0, t=1000, counts=(0, 0)):
@@ -131,7 +131,7 @@ def _yaw_oks(q_motor, v, v_scan, kappa_max, *, dt=0.05, n=6, steering_rad=None, 
     for i in range(n):
         cl = [cl[0] + left * dt * cpr[0] / (2 * math.pi), cl[1] + right * dt * cpr[1] / (2 * math.pi)]
         st = _state(q_motor, t=1000 + i * int(dt * 1e6), counts=(int(round(cl[0])), int(round(cl[1]))))
-        e, prev = odom_entry(st, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False), hi_s=i * dt,
+        e, prev = odom_entry(st, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None), hi_s=i * dt,
                              delay_b=0.005, state_delay_s=0.02, prev=prev, has_history=i > 0, params=params,
                              v_scan_mps=v_scan, kappa_max=kappa_max, steering_rad=steering_rad)
         oks.append((e[5], e[6]))
