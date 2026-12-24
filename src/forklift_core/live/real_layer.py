@@ -67,6 +67,8 @@ __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealS
 # 2026-12-06); SLAM is not offered it (real_run.deliver_scans, the offline L4 alike), so the start check and the
 # localization keep their input as before
 VALID_FRACTION_MIN = 0.5
+# a beam the map opened (``map_view``) is asked again once the truck is known to have been this far from where it was asked
+FAR_MOVED_M, FAR_TURNED_RAD = 0.10, math.radians(2.0)
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,12 @@ class RealScan:
     # the adapter's receipt of the frame, core seconds (plan 2026-12-07 D2a: a receipt gap ends a sparse stretch --
     # the loop's tick time hides it, Codex impl r2 P2-1); None: not known (synthetic, HIL), the add_scan time is used
     recv_s: float | None = None
+    # the map's word on beams without a value (plan 2026-12-24-far-empty-front): the vehicle bearing (rad) of every beam
+    # that has none and may be cleared (NaN: any other beam), how far, and the sectors no return of this scan opens;
+    # None / (): no policy
+    silent_rad: np.ndarray | None = None
+    no_return_limit_m: float | None = None
+    shut_sectors: tuple = ()
 
 
 def exempt_region(snapshot, region):
@@ -400,6 +408,11 @@ class RealLayer:
         # assembly sets ``no_return_static`` to the run's policy view (``real_run.no_return_static``) or leaves None
         self.no_return_state: dict = {}
         self.no_return_static = None
+        # what the registered map has around the truck (``map_view.MapView``, the run assembly's; plan
+        # 2026-12-24-far-empty-front); None: a beam without a value stays as the scan alone says
+        self.map_view = None
+        self._shut_at = frozenset()  # the sectors shut though the map has something there, of the last scan placed
+        self._far: dict = {}  # id(placed ObstacleScan) -> (that scan, the beams the map opened, the rear they were asked at)
         self.counts = {"scans": 0, "scans_dropped": 0, "stale_results": 0, "installs": 0, "scans_sparse": 0,
                        "scans_empty": 0}
         # bundle 5a: sensor -> the open sparse episode (since_s, reason, fraction, usable_fraction, min_fraction, scans,
@@ -505,6 +518,8 @@ class RealLayer:
         # not to its first beam time); the masks are never changed after placement
         masks = [self._promoted.get(id(s), (None, None))[1] for s in self.grid.scans] if self._promoted else []
         job["promoted"] = masks if any(m is not None for m in masks) else None
+        job["moved"] = self._moved(r["correction"])
+        job["shut"] = self._shut_at
         job["planning_pallet"] = self.planning_pallet
         job["c_raw"] = bool(self.c_raw)
         footprint, own = self.footprints(r["loaded"], r["direction"])
@@ -557,7 +572,8 @@ class RealLayer:
             self.valid_stats.refused(scan.sensor, why)
             self._drop(sid)
             return why
-        self._note_no_return(scan, float(now_s))
+        if self.map_view is None:
+            self._note_no_return(scan, float(now_s))
         evidence = beam_evidence(scan, self.grid_config, self.sensors[scan.sensor][1])
         fraction = slam_fraction(scan)  # 5b: the sparse warning is about SLAM's count (the promoted beams left out)
         self._note_sparse(scan.sensor, float(now_s), fraction, float(np.mean(evidence)), not evidence.any())
@@ -667,7 +683,11 @@ class RealLayer:
             if pose is None:
                 keep.append((sid, scan, received))
                 continue
-            self._place(sid, scan, pose)
+            far = None
+            if self.map_view is not None:
+                scan, *far = self._open_far(scan, pose)
+                self._note_no_return(scan, float(now_s))
+            self._place(sid, scan, pose, far)
             placed = True
         self._unplaced = keep
         if placed:
@@ -690,7 +710,55 @@ class RealLayer:
         inside = (x >= -self.body.rear_m) & (x <= self.body.front_m) & (np.abs(y) <= self.body.half_width_m)
         return bool(np.any(near | (hit & inside)))
 
-    def _place(self, sid: int, scan: RealScan, pose) -> None:
+    def _moved(self, correction) -> list | None:
+        """Per scan of the grid, the beams the map opened at a place the truck is now known not to have been at (the
+        correction moved it ``FAR_MOVED_M`` or ``FAR_TURNED_RAD`` since): not cleared any more, until a scan placed
+        there says so. None: none."""
+        if not self._far:
+            return None
+        out = []
+        for s in self.grid.scans:
+            _, mask, was = self._far.get(id(s), (None, None, None))
+            if mask is not None:
+                now = compose(correction, s.odom_rear)
+                turned = abs(math.remainder(now[2] - was[2], 2 * math.pi))
+                if math.hypot(now[0] - was[0], now[1] - was[1]) < FAR_MOVED_M and turned < FAR_TURNED_RAD:
+                    mask = None
+            out.append(mask)
+        return out if any(m is not None for m in out) else None
+
+    def _open_far(self, scan: RealScan, pose) -> tuple:
+        """``(scan, beams, rear)``: the scan with the beams without a value cleared as a no-return is, where the
+        registered map has nothing within the LiDAR's reach that way, those beams and the pose the map was asked at. The
+        sectors without any return though the map has something in them are kept for ``shut_hold``."""
+        shut = tuple(scan.shut_sectors or ())
+        correction = self._initial[0] if self._request is None else self._request["correction"]
+        rear = compose(correction, tuple(float(v) for v in pose))
+        expected = self.map_view.expected(rear, shut) if shut else frozenset()
+        self._shut_at = expected
+        silent = None if scan.silent_rad is None else np.asarray(scan.silent_rad, dtype=float)
+        if silent is None or not np.isfinite(silent).any():
+            return scan, None, rear
+        take = np.isfinite(silent)
+        take[take] = self.map_view.empty(rear, silent[take])
+        take &= ~np.asarray(scan.no_return, dtype=bool)
+        if not take.any():
+            return scan, None, rear
+        limit = scan.limit_m
+        if limit is not None:
+            limit = np.where(take, float(scan.no_return_limit_m), np.asarray(limit, dtype=float))
+        return replace(scan, valid=np.asarray(scan.valid, dtype=bool) | take, limit_m=limit,
+                       ranges_m=np.where(take, np.inf, np.asarray(scan.ranges_m, dtype=float)),
+                       no_return=np.asarray(scan.no_return, dtype=bool) | take,
+                       no_return_closed=tuple(v for v in scan.no_return_closed if v in expected)), take, rear
+
+    def shut_hold(self, direction: int = 1) -> tuple:
+        """The closed sectors on the way ``direction`` (1 ahead, -1 back) in the snapshot the permission uses: its newest
+        scan has no return from them where the map has something. (): none."""
+        shut = None if self._installed is None else self._installed.get("shut")
+        return self.map_view.toward(shut, direction) if shut else ()
+
+    def _place(self, sid: int, scan: RealScan, pose, far=None) -> None:
         valid = _beam_valid(scan)
         laser_in_rear, may_clear, _provenance = self.sensors[scan.sensor]
         ranges = np.where(valid, np.asarray(scan.ranges_m, dtype=float), np.nan)
@@ -724,9 +792,12 @@ class RealLayer:
         if nr is not None and np.shape(nr) == valid.shape and np.any(nr):
             # keyed by the placed scan itself (held here, so its id stays its own while the grid holds it)
             self._promoted[id(placed)] = (placed, np.asarray(nr, dtype=bool).copy())
+        if far is not None and far[0] is not None:
+            self._far[id(placed)] = (placed, *far)
         if self._promoted:
             held = {id(s) for s in self.grid.scans}
             self._promoted = {k: v for k, v in self._promoted.items() if k in held}
+            self._far = {k: v for k, v in self._far.items() if k in held}
 
     # --- install (control thread, tick head) ---------------------------------------------------------------------
     def install_ready(self, now_s: float, odom_travel=None) -> int:
@@ -764,7 +835,8 @@ class RealLayer:
             # first used at this tick (installed at the tick head, read by this tick's control)
             self._installed = {"key": job["key"], "newest_scan_s": job["newest_scan_s"], "scan_id": job["scan_id"],
                                "first_used_s": float(now_s), "planning": result.get("planning"),
-                               "correction": job["correction"], "c_raw": result.get("c_raw")}
+                               "correction": job["correction"], "c_raw": result.get("c_raw"),
+                               "shut": job.get("shut") or frozenset()}
             # first use within B of the newest scan's last beam (design 9, Codex 5a impl P1-2) -- judged once per
             # scan: a re-projection of a scan first used in time is not late (round 2 P2-2)
             if job["scan_id"] > self._first_used_id:
@@ -1000,6 +1072,8 @@ def _compute(job: dict) -> dict:
     without them is computed first: its final OCCUPIED is kept in the driving snapshot, and the planning snapshot is
     built from it alone."""
     grid, now_s = job["grid"], job["now_s"]
+    if job.get("moved"):
+        grid = _baseline_grid(grid, job["moved"])
     promoted = job.get("promoted")
     plan_grid = grid
     if promoted:

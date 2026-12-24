@@ -6,7 +6,9 @@ Two teleop variants and one background build, all from the console's buttons; th
 - **Variants** of the teleop mode (not new modes): ``{"kind": "survey", "name": N}`` starts the teleop console with
   ``--survey N --site-record R --survey-socket S --bundle-root ROOT`` (the hub's own settings: one site), and with
   ``"explore": true`` also ``--survey-explore --start-explorer`` (the bridge starts the explorer beside itself and ends
-  it with the mode; the hand part to M3 stays); ``{"kind": "drive"}`` with ``--drive-map ROOT/drive_map.json
+  it with the mode; the hand part to M3 stays); with ``"finish": true`` the map is made without anybody pressing: the
+  bridge ends the record once the explorer is back (``--survey-finish``), the hub builds the record that ended (its
+  ``_finish_loop``), and ``"title"`` is the name a person gave the map (``hub_maps.py``); ``{"kind": "drive"}`` with ``--drive-map ROOT/drive_map.json
   --bundle-root ROOT``. The arguments go to the child as one JSON list in ``CONSOLE_HUB_TELEOP_ARGS`` (no word
   splitting); a plain teleop request has none.
 - **The build** of a survey folder the bridge closed cleanly (its ``.ok``: [조사 끝] and the end's stop -- a SIGTERM
@@ -38,6 +40,7 @@ for p in (REPO, REPO / "src", REPO / "tools"):
 
 from forklift_core.live.survey_record import NAME, closed, survey_complete  # noqa: E402
 from forklift_core.survey import drive_map_file as dmf  # noqa: E402
+from hub_maps import clean_title  # noqa: E402
 
 FOLDER = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,47})_s(?P<n>[1-9][0-9]{0,5})")
 TAIL = 8
@@ -120,6 +123,15 @@ def drive_map_problem(cfg: SurveyConfig, *, cached: bool = False) -> str | None:
     return problem
 
 
+def drive_map_names(cfg: SurveyConfig) -> dict:
+    """``{folder, build}`` of the map the drive mode starts on, for the list to mark it; empty without one."""
+    try:
+        meta = json.loads(cfg.drive_map.read_text(encoding="utf-8"))
+        return {"folder": meta.get("folder"), "build": meta.get("build")}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | None]:
     """``(the teleop child's extra arguments, None)`` or ``(None, refusal)``."""
     if variant is None:
@@ -137,7 +149,8 @@ def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | 
             return None, why
         return ["--survey", name, "--site-record", str(Path(cfg.site_record).resolve()), "--survey-socket",
                 str(cfg.survey_socket), "--bundle-root", root,
-                *(["--survey-explore", "--start-explorer"] if variant.get("explore") is True else [])], None
+                *(["--survey-explore", "--start-explorer"] if variant.get("explore") is True else []),
+                *(["--survey-finish"] if variant.get("explore") is True and variant.get("finish") is True else [])], None
     if variant.get("kind") == "drive":
         if (why := drive_map_problem(cfg)) is not None:
             return None, why
@@ -151,7 +164,8 @@ def clean_variant(variant) -> dict | None:
         return None
     if variant.get("kind") == "survey":
         return {"kind": "survey", "name": variant.get("name"),
-                **({"explore": True} if variant.get("explore") is True else {})}
+                **{key: True for key in ("explore", "finish") if variant.get(key) is True},
+                **({"title": title} if (title := clean_title(variant.get("title"))) else {})}
     if variant.get("kind") == "drive":
         return {"kind": "drive"}
     return None
@@ -164,6 +178,20 @@ def build_number(line: dict) -> int | None:
         if isinstance(v, str) and (m := re.fullmatch(pat, Path(v).name)):
             return int(m.group(1))
     return None
+
+
+# The build as the page tells it: what ends each stage in the runner's own words (real_survey_build.sh's progress).
+STAGES = ("first", "mask", "final", "check")
+SAID = {"first": "지도를 한 번 그려 봄", "mask": "지나가던 것을 지움", "final": "지도를 다시 그림", "check": "차 자리를 찾을 수 있는지 봄"}
+STAGE_ENDS = (("first BUILD ", "mask"), ("mask exit ", "final"), ("final BUILD ", "check"))
+
+
+def stage_after(stage: str, line: str) -> str:
+    """The stage once the runner has said ``line``; never an earlier one."""
+    for said, following in STAGE_ENDS:
+        if line.startswith(said) and STAGES.index(following) > STAGES.index(stage):
+            return following
+    return stage
 
 
 class Builder:
@@ -182,6 +210,7 @@ class Builder:
         self.proc = None
         self._task: asyncio.Task | None = None
         self._stop = False
+        self.on_end = None  # called once a build is over, however it ended
 
     @property
     def busy(self) -> bool:
@@ -217,6 +246,10 @@ class Builder:
         path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
         return await asyncio.to_thread(lambda: closed(path))
 
+    def ok_written(self, folder: str) -> bool:
+        """The clean end's marker is there (its hash is ``complete``'s to check)."""
+        return (Path(self.cfg.bundle_root) / folder / "survey.jsonl.ok").exists()
+
     def argv(self, folder: str) -> list:
         return [*self.cfg.build_cmd, "all", str(Path(self.cfg.bundle_root) / folder), "--site-layout",
                 str(self.cfg.site_layout)]
@@ -224,11 +257,18 @@ class Builder:
     def start(self, folder: str) -> None:
         self.state = {"state": "running", "folder": folder, "started": time.time(), "tail": [], "exit": None,
                       "reason": None}
+        self._stage(STAGES[0])
         self.result = None
         self._stop = False
         self._task = asyncio.get_running_loop().create_task(self._run(folder))
         self.reserved = False
         self._changed()
+
+    def _stage(self, name: str) -> None:
+        """Which of ``steps`` runs (1 the first), its sentence and since when."""
+        if self.state.get("stage") != name:
+            self.state.update(stage=name, stage_text=SAID[name], step=STAGES.index(name) + 1, steps=len(STAGES),
+                              stage_started=time.time())
 
     async def _run(self, folder: str) -> None:
         """The build to its end, whatever happens: an error of the hub's own (a pipe, a report it cannot read) ends
@@ -243,6 +283,8 @@ class Builder:
             self._changed()
         finally:
             self.proc = None
+            if self.on_end is not None:
+                self.on_end()
 
     async def _run_build(self, folder: str) -> None:
         tail: collections.deque = collections.deque(maxlen=TAIL)
@@ -277,6 +319,8 @@ class Builder:
                     buf = buf[-RESULT_MAX:]
                 for raw in lines:
                     sink.append(raw.decode("utf-8", "replace").rstrip()[-cap:])
+                    if show:
+                        self._stage(stage_after(self.state["stage"], sink[-1]))
                 if lines and show:
                     self.state["tail"] = list(sink)
                     self._changed()
@@ -325,6 +369,7 @@ class Builder:
             # a container that did not start, a reply that did not come: nothing of the survey -- once more by itself
             print(f"survey build of {folder} stopped ({line.get('reason')}): once more", file=sys.stderr, flush=True)
             self.state.update(tries=self.state.get("tries", 1) + 1, first_reason=line.get("reason"), tail=[])
+            self._stage(STAGES[0])
             self._changed()
             return await self._run_build(folder)
         self.result = result

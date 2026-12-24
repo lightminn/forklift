@@ -92,6 +92,7 @@ CYCLE_S = 0.02
 # the teleop command's age bound on the real truck (user 2026-12-08: 0.30 s expired on Wi-Fi bunching, COMMAND_TIMEOUT
 # every few seconds; record teleop_19700101_090110_3559): after the link stops, the truck may drive up to this long.
 # The arbiter's own default (design 5.4) stays for the simulated consoles.
+EXPLORED_STAND_S = 2.0  # --survey-finish: the stand before the record ends, as the page counts before [조사 끝]
 COMMAND_MAX_AGE_S = 1.0
 
 NO_STATE_HINT_S = 2.0  # no STATE this long: tell the operator (no automatic USB reset, lead 2026-11-12)
@@ -384,6 +385,8 @@ class Bridge:
         # the hand-driven survey's rule holds until the explorer has the lease and after it (``_explore_step``)
         self.survey_by_hand = bool(survey_advisory) and not degrade
         self._explorer_had = False  # the explorer held the lease in the cycle before
+        self.survey_finish = False  # --survey-finish: the record is ended here once the explorer gave the truck back
+        self._explored_ns: int | None = None  # since when it has stood so, nobody at the controls
         self.explore_unseen_shown = False  # the explorer drives past what the LiDAR has not seen (lead 2026-12-22)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
@@ -719,6 +722,22 @@ class Bridge:
         if self.record is not None:
             self.record.put_row({"t": "explore_policy", "host_ns": now_ns, "unseen_shown": on})
 
+    def _explored_step(self, now_ns: int) -> None:
+        """``--survey-finish``: the survey the explorer drove to its own end and gave back is ended as [조사 끝] ends it,
+        once nobody has taken the truck for ``EXPLORED_STAND_S`` (the page may be closed). One that was stopped, or whose
+        explorer died, is a person's to go on with or to end."""
+        a, x = self.arbiter, self.explorer
+        if not (x is not None and x.state == "ended" and x.handed_back
+                and str(x.end).removeprefix("drive:") not in ("left_teleop", "closed")
+                and self.survey.state == "started" and a.lease is None and a.mode == "PAUSED"):
+            self._explored_ns = None
+            return
+        self._explored_ns = self._explored_ns or now_ns
+        if now_ns - self._explored_ns >= EXPLORED_STAND_S * 1e9:
+            why, _ = self.survey.request("survey_end", now_ns)
+            if self.record is not None:
+                self.record.put_row({"t": "survey_ended_by_itself", "host_ns": now_ns, "end": x.end, "refused": why})
+
     def _survey_request(self, kind, msg, now_mono):
         """The arbiter's survey callback: the recorder answers (its view in the reply). The bridge's clock, else the
         arbiter's time."""
@@ -855,6 +874,8 @@ class Bridge:
             if self.explorer is not None:
                 self.explorer.poll(now_ns)
             self._explore_step(now_ns)
+            if self.survey_finish:
+                self._explored_step(now_ns)
         rec = self.core.cycle(now_ns)
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
@@ -1986,6 +2007,27 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
+def hand_turn_link(drive_meta, scan_permit, vehicle, *, surveying: bool, record=None, link_path=None) -> bool:
+    """Hand driving without a map: the pose turns on the loose link's table and the rear wheels (``ScanPermit.set_turn``),
+    not on the motor's angle. A table that cannot be read is a warning: it drives on as before. A drive map and a survey
+    have their own rule (``goto_permit_link``; the map build reads a survey's odometry from its header)."""
+    if drive_meta is not None or surveying or scan_permit is None or not hasattr(scan_permit, "set_turn"):
+        return False
+    from forklift_core.plant import steer_link
+
+    try:
+        link = steer_link.load(link_path) if link_path else steer_link.load()
+    except Exception as exc:  # noqa: BLE001 -- whatever is wrong with the file, the truck drives on
+        print(f"teleop_bridge: the steering table is not read ({exc}): the pose turns by the motor's angle", file=sys.stderr)
+        if record is not None:
+            record.put_row({"t": "turn_table", "ok": False, "why": str(exc)})
+        return False
+    scan_permit.set_turn(link, vehicle.steering.wheelbase_m)
+    if record is not None:
+        record.put_row({"t": "turn_table", "ok": True, "label": link.label})
+    return True
+
+
 def set_wheel_split(core, vehicle, link_path=None) -> bool:
     """Every closed-loop session: the rear wheels' speeds split for the turn the measured steering makes through the
     loose link's table, not the commanded angle's (2026-12-22, three current stops at full lock). True when set."""
@@ -2155,6 +2197,9 @@ def _main(argv, stop_asked: dict) -> int:
                          "after the last mark, handing the lease to the explorer client (live_console_probe.py "
                          "--scenario explore --explore-handoff; field sheet 4b); "
                          "needs --survey and the scan permit (--scan-socket)")
+    ap.add_argument("--survey-finish", action="store_true",
+                    help="with --start-explorer: the survey ends by itself once the explorer has come back and nobody took "
+                         "the truck")
     ap.add_argument("--start-explorer", action="store_true",
                     help="with --survey-explore: this bridge starts the explorer client itself (the field sheet's "
                          "command) and ends it with the session; [조사 시작] waits until it is attached "
@@ -2229,6 +2274,9 @@ def _main(argv, stop_asked: dict) -> int:
         # the profile rewrites the commands' ratios: the explorer's held zeros would drive (Codex 2026-12-22, as
         # --drive-map's)
         print("--survey-explore takes no --profile", file=sys.stderr)
+        return 2
+    if args.survey_finish and not args.start_explorer:
+        print("--survey-finish needs --start-explorer", file=sys.stderr)
         return 2
     if args.start_explorer and not args.survey_explore:
         print("--start-explorer needs --survey-explore", file=sys.stderr)
@@ -2451,6 +2499,7 @@ def _main(argv, stop_asked: dict) -> int:
                             area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
+        hand_turn_link(drive_meta, scan_permit, bridge.vehicle, surveying=surveying, record=record)
         set_wheel_split(bridge.core, bridge.vehicle)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)
         bridge.survey_explore = bool(args.survey_explore)
@@ -2575,6 +2624,7 @@ def _main(argv, stop_asked: dict) -> int:
         if drive_meta is not None:
             goto_child = start_goto_child(args, server.port, goto_token, record)
         if args.start_explorer:
+            bridge.survey_finish = args.survey_finish
             bridge.explorer = start_explorer(args, server.port, survey.folder, record)
         if site_load is not None:
             bridge.site_loader = site_load

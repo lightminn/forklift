@@ -26,7 +26,12 @@ from forklift_core.live.model_peer import (  # noqa: E402
     model_peer_refusal,
 )
 
-SERIAL, PRODUCT = "E2E0OPERATING0000000001", "forklift-mcu normal OPEN 0123456789ab rec=1f4207f4"  # test_real_run_operating
+# test_real_run_operating's, with the truck's e-stop waiver: the model's STATE says estop_unwired as the truck's does
+SERIAL, PRODUCT = "E2E0OPERATING0000000001", "forklift-mcu normal OPEN 0123456789ab rec=1f4207f4 waiver=17b73d71"
+if os.environ.get("MOCK_LIFT") == "timed":
+    # the truck's own image's tag (d0440c8b5, 2026-12-24): ol=1, the lift going up and down without its
+    # sensor -- without it the run knows no fork height and never counts as standing (ws1 32364)
+    PRODUCT += " ol=1"
 
 
 def log_poses(path: Path) -> None:

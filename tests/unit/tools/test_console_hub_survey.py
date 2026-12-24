@@ -7,18 +7,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
+from websockets.asyncio.client import connect
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "survey"))
 import drive_map_fixture as fx  # noqa: E402
 from test_console_hub import Rig, ch, run  # noqa: E402
 
+import hub_maps  # noqa: E402
 import hub_survey  # noqa: E402
+import teleop_site_map  # noqa: E402
 
 FAKE_BUILD = [sys.executable, str(Path(__file__).with_name("fake_survey_build.py"))]
 
@@ -192,6 +197,7 @@ def test_a_build_runs_after_the_console_stops_and_is_judged_by_its_report_not_it
             b = r.hub.status()["survey"]["build"]
             assert b["exit"] == 5 and b["result"]["drivable"] and b["result"]["map_id"] == fx.MAP
             assert b["tail"] == ["first mapping", "final mapping"]
+            assert (b["stage"], b["step"], b["steps"]) == ("first", 1, 4) and b["stage_started"] >= b["started"]
             seen = json.loads(log.read_text())
             assert seen["argv"] == ["all", str(cfg.bundle_root / folder), "--site-layout", str(cfg.site_layout)]
             assert seen["venv_py"] == cfg.build_python
@@ -480,3 +486,106 @@ def test_a_survey_console_that_stuck_says_its_record_is_cut_and_its_map_can_be_m
             assert await r.hub.survey_build("room_s1") == (True, None) and started == ["room_s1"]
 
     run(go())
+
+
+def test_the_builds_stage_follows_the_runners_own_lines():
+    """The words are deploy/survey/real_survey_build.sh's: each one looked for there too."""
+    said = ["job=1 survey=s", "laser_xyz_yaw=0,0,0", "first drive exit 0 t", "first BUILD 0 t", "mask exit 0 t", "main BUILD 0 t",
+            "control BUILD 0 t", "final drive exit 0 t", "final BUILD 0 t", "BUILD_EXIT 0 l4 0 t"]
+    at, seen = "first", []
+    for line in said:
+        at = hub_survey.stage_after(at, line)
+        seen.append(at)
+    assert seen == ["first"] * 3 + ["mask"] + ["final"] * 4 + ["check"] * 2
+    assert hub_survey.stage_after("final", "first BUILD 0 t") == "final"
+    runner = (hub_survey.REPO / "deploy" / "survey" / "real_survey_build.sh").read_text()
+    assert all(f'echo "{words}' in runner for words, _ in hub_survey.STAGE_ENDS) and set(hub_survey.SAID) == set(hub_survey.STAGES)
+
+
+# --- the maps to choose from, their names and pictures, and a survey finished without a page (hub_maps.py) ------------------
+def drawn(folder):
+    """The stand-in reader with a grid: 3 x 2 cells of 5 cm."""
+    return (*fx.read_bundle(folder), np.array([[0, 0, 100], [-1, 0, 100]], np.int8), (-1.0, -2.0, 0.0), 0.05)
+
+
+def made(cfg, name, *, k=1, map_id=fx.MAP, at=1000, **kw):
+    folder = fx.make_build(cfg.bundle_root, name, k, rep=fx.report(map_id=map_id, **kw))
+    os.utime(folder / f"site_survey_b{k}.json", (at, at))
+
+
+def test_every_drivable_map_is_listed_with_its_name_and_picture_and_any_can_be_driven_on(tmp_path):
+    cfg = config(tmp_path)
+    made(cfg, "hall_s1", map_id="1" * 64, at=1000)
+    made(cfg, "lab_s1", map_id="2" * 64, at=3000)
+    made(cfg, "lab_s1", k=2, map_id="3" * 64, at=4000, ok=False, reasons=["input_changed"])  # the later try is no map
+    made(cfg, "shed_s1", at=5000, ok=False, reasons=["input_changed"])
+    (cfg.bundle_root / "drafts").mkdir()
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=drawn) as r:
+            async with connect(f"ws://127.0.0.1:{r.port}/hub/api", origin=r.origin) as ws:
+                await until(lambda: r.hub.maps.entries)
+                maps = r.hub.status()["survey"]["maps"]
+                assert [(m["folder"], m["build"], m["map_id"], m["title"]) for m in maps] == [
+                    ("lab_s1", 1, "2" * 64, None), ("hall_s1", 1, "1" * 64, None)]
+                assert maps[1]["made_at"] == 1000 and maps[1]["picture"] == {
+                    "url": f"/hub/map/{'1' * 64}.png", "origin_m": [-1.0, -2.0], "resolution_m": 0.05, "width": 3, "height": 2}
+                got = await r.hub._http_get(r.port, maps[1]["picture"]["url"])  # noqa: SLF001 -- a plain GET
+                assert got.status_code == 200 and teleop_site_map.decode_png(got.body).shape == (2, 3, 2)
+                assert (await r.hub._http_get(r.port, "/hub/map/none.png")).status_code == 404  # noqa: SLF001
+
+                async def ask(**msg):
+                    await ws.send(json.dumps({"request_id": "q", **msg}))
+                    while (m := json.loads(await ws.recv())).get("t") != "hub_reply":
+                        pass
+                    return m["ok"], m["why"]
+
+                assert await ask(t="map_title", folder="hall_s1", title=" 12월 24일\n오후 ") == (True, None)
+                assert r.hub.status()["survey"]["maps"][1]["title"] == "12월 24일 오후"
+                assert await ask(t="map_title", folder="../x", title="a") == (False, "no_survey_folder")
+                assert await ask(t="map_title", folder="hall_s1", title=3) == (False, "bad_title")
+                pick = {k: maps[1][k] for k in ("folder", "build", "report_sha256")}
+                assert await ask(t="drive_map", **{**pick, "report_sha256": "0" * 64}) == (False, "no_drivable_build")
+                assert await ask(t="drive_map", **pick) == (True, None)
+                assert r.hub.variant == {"kind": "drive"}
+                dm = r.hub.status()["survey"]["drive_map"]
+                assert (dm["folder"], dm["build"]) == ("hall_s1", 1)
+        assert hub_maps.Maps(cfg.bundle_root, hub_survey.FOLDER, drawn, None).title("hall_s1") == "12월 24일 오후"  # kept
+
+    run(go())
+
+
+def test_a_survey_begun_with_finish_is_built_with_no_page_open_once_nobody_holds_the_truck(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    monkeypatch.setenv("FAKE_BUILD", "ok")
+    record = cfg.bundle_root / "map-1224_s1" / "survey.jsonl"
+    variant = {"kind": "survey", "name": "map-1224", "explore": True, "finish": True, "title": "오후 지도"}
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg, read_bundle=drawn, env={"FAKE_SURVEY_RECORD": str(record)}) as r:
+            r.hub.finish_poll_s = 0.05
+            survey_folder(cfg, "map-1224_s1")
+            assert (await r.hub.switch("teleop", teleop=variant))[0]
+            assert (await wait_args(r.hub))[-1] == "--survey-finish" and r.hub.status()["teleop_variant"] == variant
+            await until(lambda: r.hub.child.survey_folder is not None)
+            await asyncio.sleep(0.3)
+            assert r.hub.builder.state is None  # under way: its last row is not written
+            r.hub.lease_holder = "page"
+            record.write_text('{}\n{"t": "footer"}\n')
+            (record.parent / "survey.jsonl.ok").write_text("x")
+            await asyncio.sleep(0.3)
+            assert r.hub.builder.state is None and r.hub.mode == "teleop"  # somebody drives it
+            r.hub.lease_holder = None
+            await until(lambda: r.hub.maps.entries)
+            st = r.hub.status()["survey"]
+            assert r.hub.mode == "off" and (st["build"]["state"], st["build"]["title"]) == ("done", "오후 지도")
+            assert [(m["folder"], m["title"]) for m in st["maps"]] == [("map-1224_s1", "오후 지도")]
+
+    run(go())
+
+
+def test_finish_goes_to_the_bridge_only_with_the_explorer(tmp_path):
+    cfg = config(tmp_path)
+    by_hand = {"kind": "survey", "name": "room", "finish": True}
+    assert "--survey-finish" not in hub_survey.variant_args(cfg, by_hand)[0]
+    assert hub_survey.clean_variant({**by_hand, "title": "  "}) == by_hand

@@ -387,7 +387,30 @@ def test_a_stop_or_the_control_given_up_ends_the_wait(rig, end):
     rig.lease = rig.ask("lease_request").get("lease_id", rig.lease)
     rig.run(3.0)
     s = rig.status()
-    assert s["operator_wait"] is None and s["mission"]["status"] == "failed" and rig.v.pose == at
+    assert s["operator_wait"] is None and s["mission"]["status"] == ("recovery_required" if end == "stop" else "failed") and rig.v.pose == at
+
+
+@pytest.mark.parametrize("phase, status", [("approach", "cancelled"), ("insert", "recovery_required"), ("transport", "recovery_required")])
+def test_a_stop_ends_the_mission_as_on_the_truck(rig, phase, status):
+    """``RealLoop._end_now``: a mission kept alive after STOP left the page with nothing to press (2026-12-24)."""
+    rig.ask("place", item="pallet", id="P1", pose=[4.4, 3.0, 0.0])
+    rig.ask("place", item="drop", id="D1", pose=[4.6, 1.2, -math.pi / 2])
+    rig.run(0.2)
+    rig.start()
+    for _ in range(4000):
+        if rig.status()["mission"]["phase"] == phase:
+            break
+        rig.run(0.1)
+        if ask := rig.status()["operator_request"]:
+            assert rig.ask("operator_answer", verdict="confirm", **ask)["t"] == "ack"
+    rig.ask("stop")
+    rig.run(1.0)  # it stands
+    s = rig.status()
+    assert (s["mission"]["status"], s["mission"]["end_reason"], s["mode"]) == (status, "real:stop", "STOPPED")
+    assert (s["field_recovery"] is None) == (status == "cancelled")
+    if s["field_recovery"] is not None:
+        assert rig.ask("recovery", recovery_id=s["field_recovery"], action="done")["t"] == "ack"
+    assert rig.ask("rearm")["t"] == "ack" and rig.status()["mode"] == "PAUSED"
 
 
 def test_a_truck_with_no_recovery_record_takes_no_mission_before_the_forks_are_seen_free():
