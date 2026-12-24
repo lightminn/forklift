@@ -138,6 +138,11 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float 
             mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
                               "gap_ms": rec.get("cycle_gap_ms"), "last": {k: rec.get(k) for k in
                               ("speed", "steer", "drive", "stop", "scan", "delay_s")}})
+        if "mcu_fault" in (rec.get("stop"), rec.get("disarm")) and st is not None:  # which one: the report says only that
+            print("MCU_FAULT", json.dumps({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
+                                           "mode": st.mode.name, "state": st, "was": [{k: x.get(k) for k in
+                                           ("speed", "steer", "drive", "stop", "mcu_mode")} for x in r.recs[-25:]]},
+                                          default=str), flush=True)
         r.recs.append(rec)
         return rec
 
