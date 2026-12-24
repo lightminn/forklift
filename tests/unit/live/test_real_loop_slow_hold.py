@@ -120,11 +120,27 @@ def test_a_truck_that_gets_nowhere_over_its_stands_is_given_to_a_person():
     assert r.loop.kept_for_person and r.loop.records[-1].reason == "computer_too_slow"
 
 
+@pytest.mark.parametrize("before, lifted, stuck", [(0, 0.0, True), (0, 0.045, False), (1, 0.0, True)])
+def test_what_counts_as_getting_on_over_the_last_stands(monkeypatch, before, lifted, stuck):
+    """The forks that rise are (the first stands of a lift, no wheel turns); a way driven before the last ten stands is not."""
+    r = at("transport")
+    n, lift = r.loop.SLOW_HOLDS_MAX, r.loop._slow_lift()
+    now, height = r.now, {"m": lift}
+    monkeypatch.setattr(r.loop, "_slow_lift", lambda: height["m"])
+    for k in range(before):
+        r.loop._slow_count(now + k)
+        r.loop.odom_travel += 0.06
+    for k in range(n):
+        height["m"] = lift + lifted * k / (n - 1)
+        r.loop._slow_count(now + int((1 + 4 * k) * 1e9))
+    assert r.loop._slow_stuck() is stuck
+
+
 def test_the_shipped_numbers():
     from forklift_core.live.real_loop import RealLoop
 
     assert (RealLoop.SLOW_HOLDS_MAX, RealLoop.SLOW_HOLDS_WINDOW_S, RealLoop.SLOW_HOLD_S,
-            RealLoop.SLOW_PROGRESS_M) == (10, 60.0, 10.0, 0.05)
+            RealLoop.SLOW_PROGRESS_M, RealLoop.SLOW_PROGRESS_LIFT_M) == (10, 60.0, 10.0, 0.05, 0.01)
 
 
 def test_a_stop_in_the_hold_ends_at_once():

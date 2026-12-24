@@ -198,6 +198,11 @@ static drive_config make(void)
        for 10-20 ms, 25 A at 1.0 by the motor's constants; at 5.0/s it stays under 6 A and full duty is down in 0.2 s,
        inside stop_grace_ms (docs/validation/2026-12-24-duty-fall-ramp.md) */
     c.wheel_duty_fall_per_s = 5.0f;
+    /* Let go at 12.3 rad/s the supply rose past 15 V and the Jetson lost its 19 V (2026-12-24): the motor's 0.91 V s/rad
+       over 0.06 keeps it near 15 V, under the 19.5 V cut-off. Up to 3 rad/s (0.4 m/s) the winding takes the energy
+       itself (docs/validation/2026-12-24-release-supply-voltage.md) */
+    c.wheel_regen_floor_per_rad_s = 0.06f;
+    c.wheel_regen_from_rad_s = 3.0f;
     /* Encoder fault detection (plan 3.3). The jump bound and the physical maximum are vehicle.yaml's
        encoder_jump_limit (2026-12-02 bench: L duty 1.0 unloaded, 13 V equivalent x 1.25); the gap limit
        is derived so the largest real step inside it stays unambiguous: 0.014 s x 17.01 rad/s x 409600 / 2pi
