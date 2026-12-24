@@ -293,10 +293,12 @@ def self_checked(monkeypatch, floor_amps=5.4, held_at=0.0, out=True, **mcu):
 
 def until_asked_or_over(r, limit=20000):
     r.submit()
-    waited = 0
+    waited, r.shown = 0, set()
     for _ in range(limit):
         r.tick()
-        waited = waited + 1 if r.loop.real_status(r.now)["operator_request"] is not None else 0
+        open_ = r.loop.real_status(r.now)["operator_request"]
+        waited = waited + 1 if open_ is not None else 0
+        r.shown |= set() if open_ is None else {open_["serial"]}
         if waited > 50 or r.core.commands.status in ("done", "failed", "cancelled", "recovery_required"):
             return
     raise AssertionError(r.core.ms.phase)
@@ -317,6 +319,7 @@ def test_a_current_that_never_rises_is_lowered_once_more_and_then_the_person_is_
     until_asked_or_over(r)
     assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
     assert [(e["kind"], e["how"]) for e in r.told] == [("lifted", "not_checked"), ("settled", "again"), ("settled", "person")]
+    assert r.shown == {r.told[-1]["serial"]}  # not for the moment before it was lowered again
 
 
 def test_a_lowering_held_high_up_is_lowered_once_more_and_then_the_person_is_asked(monkeypatch):
