@@ -454,7 +454,7 @@ def test_the_hub_hands_the_picture_on_with_its_age(rig, tmp_path):
     asyncio.run(go())
 
 
-def test_what_moves_the_pallets_is_the_round_until_changed_and_stays_while_either_is_there(rig, tmp_path):
+def test_what_moves_the_pallets_is_the_round_until_changed_and_stays_while_one_goes_on(rig, tmp_path):
     from types import SimpleNamespace
 
     cfg, looks = rig
@@ -468,10 +468,13 @@ def test_what_moves_the_pallets_is_the_round_until_changed_and_stays_while_eithe
         assert h.status()["move_by"] == "round"
         assert await hub("teleop").set_move_by("operating") == (False, "move_by_unknown")  # this truck has no operating mode
         assert await h.set_move_by("operating") == (True, None) and h.status()["move_by"] == "operating"
-        h.mode, h.child = "operating", SimpleNamespace()
-        assert await h.set_move_by("round") == (False, "move_by_busy") and h.move_by == "operating"
+        h.mode, h.child = "operating", SimpleNamespace(mode="operating", pid=1, port=1, since=0.0, listening=True, stopping=False, stuck=None)
+        assert await h.set_move_by("round", "me") == (True, None) and await h.set_move_by("operating", "me") == (True, None)  # it only stands
+        h.lease_holder = "me"
+        assert await h.set_move_by("round", "other") == (False, "move_by_busy") and h.move_by == "operating"
+        assert await h.set_move_by("round", "me") == (True, None)
+        h.lease_holder = None
         h.mode, h.child, h.variant = "teleop", None, {"kind": "drive"}
-        assert await h.set_move_by("round") == (True, None)
         assert await h.round_start({"pallet": A, "drop": B}) == (True, None)
         assert await h.set_move_by("operating") == (False, "move_by_busy")
         await h.round_stop()

@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { pageView } from "../js/cards.js";
+import { createHands } from "../js/hands.js";
+import { hubRequest } from "../js/hub.js";
+import { createOperateTask } from "../js/operate.js";
+import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow } from "../js/operatepage.js";
+
+const HUB = { move_by: "operating", mode: "operating", child: { pid: 1, listening: true }, switching: null, failed: null, survey: { drive_map: { ready: true, map_id: "m1" }, registered: { map_id: "m1", pending: false } } };
+const TELEOP = { ...HUB, mode: "teleop", teleop_variant: { kind: "drive" } };
+const MARKS = { pallet: [4, 3, 90], drop: [6, 1, 0] };
+const PLACE = { rev: 1, default_kind: "bundled", kinds: [{ id: "bundled", depth_m: 0.295, width_m: 0.455 }], supports: [{ id: "floor" }], check: { rev: 1, state: "ok", path: [[0, 0, 0], [1, 0, 0]] },
+  pallet: { id: "P1", pose: [4, 3.1475, Math.PI / 2] }, drop: { id: "D1", pose: [6.1475, 1, 0] } };
+const real = (over = {}) => ({ session_epoch: 7, control_gen: 1, mode: "PAUSED", permit: { state: "OFF", reason: null }, lease: { holder: null }, mission: { status: "idle", phase: null, end_reason: null }, why: null, self_checks: [],
+  map: { pose: { x_m: 1, y_m: 2, yaw_rad: 0 }, site_map: { map_id: "m1" } }, placement: PLACE, ...over });
+const runs = (phase) => real({ mode: "AUTO", permit: { state: "ON" }, mission: { status: "running", mission_id: "M1", phase, end_reason: null } });
+const done = () => real({ mission: { status: "done", mission_id: "M1", phase: null, end_reason: "complete" }, placement: { ...PLACE, pallet: null } });
+
+function screen({ hub = HUB, keep = createOperateKeep(), marks = MARKS, notes = [], st = null, press = false } = {}) {
+  const task = createOperateTask({ now: () => 10000 });
+  task.enter();
+  if (press) task.press("start", null, { ...marks, program: () => false });
+  const shown = keep.shown(hub);
+  return pageView({ screen: "move", hands: createHands({ clientId: "me", now: () => 10000 }), st, hub, real: shown, link: { down: false, ever: true }, now: 10000, hasLease: false, clientId: "me",
+    oper: { st: shown, live: Boolean(shown) && Boolean(hub.child), task, marks, anew: keep.anew, notes } });
+}
+const kept = (...states) => { const k = createOperateKeep(); for (const s of states) k.take(s); return k; };
+
+test("the operating run's cards say so, from the marks to the end, and the picture follows", () => {
+  const none = screen({ hub: TELEOP, marks: { pallet: null, drop: null } });
+  assert.match(none.title, /팔레트가 있는 자리/);
+  const ready = screen({ hub: TELEOP, notes: ["알림"] });
+  assert.deepEqual([ready.go.act, ready.marks], ["start", ["pallet", "drop"]]);
+  assert.match(ready.mid, /알림/);
+  const k = kept(runs("transport"));
+  const on = screen({ keep: k });
+  assert.equal(on.running, true);
+  for (const v of [none, ready, on, screen({ hub: TELEOP, press: true })]) assert.match(v.mid, /운용 모드로 옮깁니다/);
+  const way = operatePicture(k.shown(HUB), { marks: { pallet: null, drop: null }, keep: k });
+  assert.deepEqual([way.pallet, way.drop, way.load, way.path.length], [MARKS.pallet, MARKS.drop, true, 2]); // the vehicle's places, on a page opened late
+  k.take(done()); // the vehicle took the pallet off its map
+  assert.equal(screen({ keep: k }).title, "다 옮겼습니다");
+  assert.deepEqual([operatePicture(done(), { marks: MARKS, keep: k }).pallet, operatePicture(done(), { marks: MARKS, keep: k }).down], [MARKS.pallet, true]);
+  k.ask();
+  assert.match(screen({ keep: k }).title, /이대로 옮길까요/);
+  assert.equal(operatePicture(done(), { marks: MARKS, keep: k }).down, false);
+});
+
+test("its program gone: the end of a job stays told, one broken off is told, and nothing of it once the truck is driven by hand", () => {
+  const off = { ...HUB, child: null };
+  assert.equal(screen({ hub: off, keep: kept(runs("transport"), done()) }).title, "다 옮겼습니다");
+  const broke = screen({ hub: off, keep: kept(runs("transport")) });
+  assert.match(broke.title, /꺼졌습니다/);
+  assert.match(broke.text, /실려 있을 수/);
+  assert.equal(broke.go.act, "anew");
+  assert.match(screen({ hub: { ...off, failed: { step: "start" } }, keep: kept(runs("transport")) }).title, /켜지 못했습니다/);
+  const again = kept(runs("transport"));
+  again.ask();
+  assert.equal(screen({ hub: off, keep: again }).go.act, "start");
+  for (const hub of [TELEOP, { ...HUB, child: { pid: 2, listening: false } }, { ...HUB, switching: { to: "operating" } }]) assert.equal(kept(runs("lift")).shown(hub), null);
+});
+
+test("before the marks: no map, a map half made, another job", () => {
+  assert.equal(screen({ hub: { ...TELEOP, survey: { drive_map: { ready: false } } } }).go.act, "map");
+  assert.deepEqual(screen({ hub: TELEOP, st: { survey: { state: "started" } } }).side[0][0], "letmap");
+  assert.match(screen({ hub: TELEOP, st: { goto: { goal: { handed: true } } } }).title, /찍은 곳으로/);
+});
+
+test("which state counts, and when the lease is kept", () => {
+  assert.equal(byOperating({ move_by: "round" }), false);
+  assert.equal(byOperating({}), false); // a hub before it
+  assert.equal(operatingNow(TELEOP, real()), null);
+  assert.equal(operatingNow({ ...HUB, child: null }, real()), null);
+  assert.ok(operatingNow(HUB, real()));
+  assert.equal(operatingNow(HUB, { t: "real_status" }), null);
+  assert.deepEqual([null, real(), done(), runs("lower"), real({ c_relook: { goes_on: true, state: "going" } }), real({ c_relook: { goes_on: true, state: "person" }, recognition_handoff: {} })].map(holdsJob), [false, false, false, true, true, true]);
+  assert.equal(hubRequest("move_by", { epoch: 3 }, { by: "operating" }).by, "operating");
+});
