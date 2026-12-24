@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import math
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -358,11 +359,11 @@ class Rig:
         self.now = 10_000 * MS
         # the executor's host; its first seq set so the run after the session check crosses the u16 wrap
         self.host = real_host(HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100,
-                                         outbox_max=16), initial_seq=0xFB80 if initial_seq is None else initial_seq)
+                                         outbox_max=16, host_gap_max_s=0.15), initial_seq=0xFB80 if initial_seq is None else initial_seq)
         self.port = RealPlantPort(self.host, KIN, lift_motion_counts=True)
         self.mcu = FreshMcu()
         self.transport = FakeTransport(self.mcu)
-        self.odo = RealOdometry(VEH, max_gap_s=0.2)
+        self.odo = RealOdometry(VEH, max_gap_s=0.2, carry_gaps=True)
         self.reloc = reloc
         if reloc:
             from forklift_core.localization.slam_pose import SlamPoseTracker
@@ -760,6 +761,8 @@ class Rig:
             if self.layer is not None and self.scan_on:
                 self._scan_maybe()
             rec = self.loop.cycle(self.now)
+            if rec is not None and rec.reason == "wait:recovery_record":  # the writer's own thread, in real time: the 40 s
+                time.sleep(0.01)  # of the insert's tracking pass in a second of ticks before a busy computer has run it once
             out_ = self.channels.take_out()
             self.console_out.extend(m for _, m in out_ if m.get("t") != "tick")  # replies, real_status (5c-1)
             ticks = [m for _, m in out_ if m.get("t") == "tick"]
@@ -770,7 +773,8 @@ class Rig:
             pend = self.core.pending
             if self.core.commands.status == "preparing" and self.jobs.submitted and pend is not None \
                     and pend.job not in self.jobs.answers:
-                self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": []})
+                self.jobs.answers[pend.job] = (True, {"result": self.plan, "trace": [],
+                                                      **({} if self.b_answer is None else {"b": self.b_answer})})
             elif (pend is not None and pend.site == "withdraw" and pend.job not in self.jobs.answers
                   and pend.answer is None):  # an answer kept until the stand is confirmed is not asked again
                 # transport plan PR-b 1: the worker's own withdraw job, or a blocked one the test asks for, held back
@@ -806,6 +810,7 @@ class Rig:
                                                           "trace": [], **self._extra()})
         return rec
 
+    b_answer = None  # tests: what the worker says of a B's way beside its plan
     withdraw_blocked = None  # tests: stage -> True to answer that withdraw check as blocked
     withdraw_hold_ticks = 0  # tests: the ticks a withdraw check's answer is held back
 

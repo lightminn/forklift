@@ -206,7 +206,7 @@ def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
     # no teleop speed cap (user 2026-12-09): DEGRADE's cap is the vehicle's maximum, the bound rises with it, a
     # judging permit's lower cap still keeps the bound at the limit; judging teleop ignores it
     vmax = rt.vehicle_max_axle_mps(VEH)
-    assert vmax == pytest.approx(VEH.wheel_rate_limit_rad_s * min(VEH.wheel_radius_m))
+    assert vmax == pytest.approx(1.0 / VEH.wheel_kff_duty_per_rad_s * min(VEH.wheel_radius_m))  # the full duty
     cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax)
     # the wheel rate limit already bounds the outer wheel's command: the limit plus the curvature change, the error
     # width and the acceleration term, under the turned-round formula (Codex no-cap r1)
@@ -218,10 +218,53 @@ def test_teleop_speed_caps_raise_the_bound_in_degrade_only():
     # unequal radii: the wheel side takes the larger wheel's rim speed (Codex no-cap r2)
     _c, wide = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax, degrade_wheel_mps=vmax * 1.12)
     assert wide == pytest.approx(min(bound + vmax * 0.12, rt.overspeed_bound_mps(vmax, PARAMS)))
-    assert rt.vehicle_max_wheel_mps(VEH) == pytest.approx(VEH.wheel_rate_limit_rad_s * max(VEH.wheel_radius_m))
+    assert rt.vehicle_max_wheel_mps(VEH) == pytest.approx(1.0 / VEH.wheel_kff_duty_per_rad_s * max(VEH.wheel_radius_m))
     assert rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=vmax, permit_cap_mps=0.206) == (
         pytest.approx(0.206), v)
     assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_max_mps=vmax) == (pytest.approx(plain), v)
+
+
+def test_the_full_duty_by_hand_is_never_an_overspeed():
+    """Truck 2026-12-23: duty 0.8 by hand ran 0.93-0.98 m/s, read a bound of 1.284 and disarmed at 1.267 (user: no
+    duty may disarm). The bound now clears the wheels' physical top speed; a judging permit's cap and judging teleop
+    keep theirs."""
+    v, vmax, wheel = VEH.teleop_speed_limit_mps, rt.vehicle_max_axle_mps(VEH), rt.vehicle_max_wheel_mps(VEH)
+    phys = rt.vehicle_physical_wheel_mps(VEH)
+    assert phys == pytest.approx(VEH.enc_jump_rad_s * max(VEH.wheel_radius_m)) and phys > 2.1
+    kw = dict(degrade_max_mps=vmax, degrade_wheel_mps=wheel)
+    lim = VEH.wheel_rate_limit_rad_s  # the bound of that day: from the commands, at the wheel rate limit
+    _c, old = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_max_mps=lim * min(VEH.wheel_radius_m),
+                                   degrade_wheel_mps=lim * max(VEH.wheel_radius_m))
+    cap, bound = rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_phys_mps=phys, **kw)
+    assert old < 1.284 < bound and cap == vmax and bound == pytest.approx(rt.overspeed_bound_mps(phys, PARAMS))
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=True, degrade_phys_mps=phys, permit_cap_mps=0.206, **kw) == (
+        pytest.approx(0.206), v)
+    assert rt.teleop_speed_caps(v, PARAMS, degrade=False, degrade_phys_mps=phys, **kw)[1] == v
+    for limit, stopped in ((old, True), (bound, False)):  # the wheels run well past what is commanded
+        r = armed(drig(cap=vmax, limit_mps=limit, duty_cap=1.0))
+        r.run(80, teleop=FWD)  # up to the 0.5 m/s this rig commands
+        assert not stops(r)
+        r.mcu.extra_rate = 8.5  # rad/s on top: about 1.58 m/s, near duty 1.0 unloaded
+        r.run(60, teleop=FWD)
+        assert ("overspeed" in stops(r)) is stopped, (limit, r.recs[-1]["speed"])
+
+
+def test_a_degrade_session_asks_up_to_the_full_duty_and_the_vehicle_file_stays():
+    """User 2026-12-23: by hand up to duty 1.0. Only what a DEGRADE session commands with: the calibration id, the
+    feed-forward and the closed loop's wheel rate limit are the file's."""
+    from forklift_core.plant.kinematics import RealKinematics
+
+    ol = rt.open_loop_vehicle(VEH)
+    assert ol.wheel_rate_limit_rad_s * ol.wheel_kff_duty_per_rad_s == pytest.approx(1.0)
+    assert ol.wheel_rate_limit_rad_s < VEH.enc_jump_rad_s and VEH.wheel_rate_limit_rad_s == 8.0
+    assert ol.calibration_id == VEH.calibration_id and ol.wheel_kff_duty_per_rad_s == VEH.wheel_kff_duty_per_rad_s
+    full, plain = RealKinematics(ol), RealKinematics(VEH)
+    top = lambda d: max(abs(w) for w in d.wheel_rates_rad_s)  # noqa: E731
+    for k in (0.0, 1.0):  # straight, and the outer wheel of a turn
+        assert top(full.command(5.0, k)) == pytest.approx(10.0) and top(plain.command(5.0, k)) == pytest.approx(8.0)
+    for v in (0.1, 0.5, -0.5):  # what a drive to a spot may ask: the same command either way
+        for k in (0.0, 0.8, -1.4):
+            assert full.command(v, k) == plain.command(v, k)
 
 
 def test_uncapped_teleop_limits_raise_every_speed_limit():
@@ -296,7 +339,7 @@ def test_the_duty_cap_bounds_each_wheel_target(curv):
 
 def test_the_duty_cap_is_clamped_to_its_range():
     r = drig()
-    assert r.bridge.set_duty_cap(2.0) == 0.80 and r.bridge.set_duty_cap(0.0) == 0.05
+    assert r.bridge.set_duty_cap(2.0) == 1.00 and r.bridge.set_duty_cap(0.0) == 0.05
 
 
 # --- the wall escape ---------------------------------------------------------------------------------------------

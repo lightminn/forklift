@@ -95,6 +95,25 @@ function said(x) {
   return Array.isArray(x?.why) && x.why.length ? x.why.join(" · ") : lastLine(x?.tail);
 }
 
+// A console whose main loop stopped turning (its page still answers): neither STOP nor disarm reaches the board; the
+// board stops by itself when its commands run out. null: not stuck.
+export const STUCK_KO = "차 프로그램이 멈춤";
+export function stuckText(st) {
+  const s = st?.child?.stuck ?? null;
+  if (!s) return null;
+  const age = Number.isFinite(s.age_s) ? ` (${Math.round(s.age_s)}초째)` : "";
+  return `${STUCK_KO}${age} · STOP 이 안 들을 수 있음 · 차가 움직이면 전원 스위치로 끄세요`;
+}
+
+// The console the hub ended by force and started again: said until a mode is chosen.
+export function restartText(r) {
+  const d = new Date(r.at * 1000);
+  return `차 프로그램이 멈춰서 ${d.getHours()}시 ${d.getMinutes()}분에 다시 켰음`
+    + (r.survey_lost && r.folder ? " · 조사가 거기서 끊겼음 · 달린 데까지로 지도를 만들거나 조사를 다시 하세요"
+      : r.survey_lost ? " · 조사 기록이 끝맺지 못해 지도를 만들 수 없음 · 조사를 처음부터 다시 하세요"
+                     : " · 차가 섰는지 보고 권한과 무장을 다시 잡으세요");
+}
+
 // The bar, the top row and the one action from a hub_status; null when it is not the hub's status.
 // ``live`` false: the /hub/api socket closed and the new one has not sent its first status yet -- every control is
 // held, since a request now would carry the old screen's epoch (a restarted hub counts from 0 again; Codex PR-2 r1 P2-3).
@@ -116,7 +135,9 @@ export function hubView(st, { clientId = null, live = true } = {}) {
                                           disabled: blocked !== null || running(mode),
                                           title: blocked ?? (running(mode) ? "실행 중" : "") }));
   let line;
-  if (switching && switching.step === "reaping") {
+  if (switching && switching.why === "stuck") {
+    line = `멈춘 ${ko(switching.from)} 프로그램을 끄고 다시 켜는 중`;
+  } else if (switching && switching.step === "reaping") {
     line = `${ko(switching.from)} 콘솔이 종료됨 · 남은 프로세스 정리 중`;
   } else if (switching) {
     line = `모드 바꾸는 중 · ${switching.from && switching.from !== "off" ? `${ko(switching.from)} 닫는 중(정지 확인) → ` : ""}`
@@ -137,7 +158,10 @@ export function hubView(st, { clientId = null, live = true } = {}) {
   let action2 = null;
   const f = st.failed ?? null;
   const ex = st.last_exit ?? null;
-  if (fl) {
+  const stuck = stuckText(st);
+  if (stuck) {
+    why = { tone: "bad", text: stuck };
+  } else if (fl) {
     ({ why, action, action2 } = fl);
   } else if (f) {
     const parts = [`모드 전환 실패 (${STEP_KO[f.step] ?? f.step}): ${f.reason ?? ko(f.mode)}`];
@@ -152,6 +176,7 @@ export function hubView(st, { clientId = null, live = true } = {}) {
     if (endedLate && unconfirmed(ex)) parts.push(unconfirmed(ex));
     // the stop this switch could not confirm stays beside its failure (Codex PR-2 r1 P2-2)
     if (st.last_stop?.warning) parts.push(st.last_stop.warning);
+    if (f.step === "restart_limit") parts.push("전원 스위치로 끄세요");
     why = { tone: "bad", text: parts.join(" · ") };
     if (f.step === "restart_limit" || (endedLate && !st.previous_mode)) {
       // the variant kept (Codex E r2 P2-9)
@@ -166,6 +191,8 @@ export function hubView(st, { clientId = null, live = true } = {}) {
             text: `${ko(ex.mode)} 콘솔이 ${done ? "끝남" : "종료됨"} (exit ${ex.code})${text ? `: ${text}` : ""}`
                   + (stop ? ` · ${stop}` : "") };
     action = { kind: "mode", to: st.mode, label: "다시 켜기", teleop: variant }; // the variant kept (Codex E r1 P2-6)
+  } else if (!switching && st.stuck_restart) {
+    why = { tone: st.stuck_restart.survey_lost ? "bad" : "wait", text: restartText(st.stuck_restart) };
   } else if (!switching && st.last_stop && st.last_stop.warning) {
     why = { tone: "wait", text: `${st.last_stop.warning} · 새 모드는 정지 확인 뒤에 움직입니다` };
   }
@@ -260,9 +287,11 @@ export function hubReplyText(reply) {
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/; // the survey recorder's own rule (survey_record.NAME)
 const FIX_KO = { rebuild: "다시 만들기", resurvey: "다시 조사", restore_settings: "설정 되돌리기",
                  restore_record: "현장 기록 되돌리기" };
-const WARN_KO = { fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
+const WARN_KO = { survey_problems: "조사 중에 짧게 어긋난 때가 있었음 · 지도 모양을 눈으로 확인하세요",
+                  fit_not_ok: "표시점 맞춤 벗어남", site_check_not_ok: "현장 검사 벗어남",
                   l4_failed: "시작 위치 확인(L4) 실패", l4_unjudged: "시작 위치 확인(L4) 판정 없음",
-                  erase_not_passed: "사람 지우기 검사 미통과" };
+                  erase_not_passed: "사람 지우기 검사 미통과",
+                  drive_area_zone_only: "지도에서 지운 자리를 다 알지 못해 현장 기록의 구역 안에서만 이동 · 지도를 다시 만들면 전체" };
 
 function variantText(v) {
   if (!v) return "";
@@ -293,12 +322,16 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
   const dm = sv.drive_map ?? {};
   const drive = { disabled: held !== null || !dm.ready,
                   title: held ?? (dm.ready ? "" : "이동 지도가 아직 없음 · 조사 뒤 지도를 만드세요") };
+  // a failed build's folder built again. The hub turns a running mode off for it, as for [지도 만들기]: the label says so
+  const surveying = st.mode === "teleop" && st.child != null && st.teleop_variant?.kind === "survey";
+  const again = () => ({ label: st.child != null ? "모드를 끄고 다시 만들기" : "다시 만들기", disabled: held !== null || surveying, folder: b.folder,
+                         title: held ?? (surveying ? "조사 중에는 만들 수 없음 · 조사를 끝낸 뒤 누르세요" : "") });
   let build = null;
   if (running) {
     const s = Number.isFinite(b.started) ? Math.max(0, Math.round(nowS - b.started)) : null;
     const last = Array.isArray(b.tail) && b.tail.length ? ` · ${b.tail[b.tail.length - 1]}` : "";
     build = { tone: "wait", line: `지도 만드는 중 (${b.folder})${s === null ? "" : ` · ${s} s`}${last}`, warnings: [],
-              go: null };
+              go: null, again: null };
   } else if (b && b.state) {
     const r = b.result ?? {};
     const warnings = (r.warnings ?? []).map((w) => WARN_KO[w.what] ?? String(w.what));
@@ -306,12 +339,19 @@ export function surveyFlow(st, { clientId = null, live = true, nowS = Date.now()
       build = { tone: "ok", line: `지도 완성 (${b.folder})${warnings.length ? " · 경고가 있습니다" : ""}`, warnings,
                 // the request names the build shown: the hub refuses another (Codex E r2 P2-8)
                 go: { label: "이 지도로 이동 모드", disabled: held !== null,
-                      build: { folder: r.folder, build: r.build, report_sha256: r.report_sha256 } } };
+                      build: { folder: r.folder, build: r.build, report_sha256: r.report_sha256 } },
+                again: null }; // a map to drive on: another build that fails would take its card
     } else {
       const first = (r.refusals ?? [])[0] ?? { what: b.reason ?? "no_report", fix: "rebuild" };
-      build = { tone: "bad", line: `지도를 만들지 못함 · ${first.what} · ${FIX_KO[first.fix] ?? first.fix ?? ""}`,
-                warnings, go: null };
+      build = { tone: "bad", line: `지도를 만들지 못함 (${b.folder}) · ${first.what}${ // building again is the button beside it
+        first.fix && first.fix !== "rebuild" ? ` · ${FIX_KO[first.fix] ?? first.fix}` : ""}`,
+                warnings, go: null, again: again() };
     }
+  }
+  const cut = st.stuck_restart?.survey_lost ? st.stuck_restart.folder : null;
+  if (cut && !running) { // the survey of a console that got stuck: its map up to there
+    build = { tone: "bad", line: `조사가 중간에 끊김 (${cut})`, warnings: [], go: null,
+              again: { label: "모드를 끄고 여기까지로 지도 만들기", disabled: held !== null, folder: cut, title: held ?? "" } };
   }
   return { site, survey, drive, build, nameOk: (name) => NAME_RE.test(String(name ?? "")) };
 }

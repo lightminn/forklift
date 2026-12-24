@@ -56,7 +56,8 @@ static drive_config make(void)
     /* Gains: deliberately low starting values (core design 7); S4 실측 대기. */
     c.wheel_pi = (pi_config){
         .kp = 0.02f, .ki = 0.1f, .kff = FW_WHEEL_KFF_DUTY_PER_RAD_S, .out_max = 0.3f};
-    c.steer_pi = (pi_config){.kp = 5.0f, .out_max = 1.0f}; /* 2026-12-08 truck on the floor: 0.2 barely turned the wheels (user) */
+    /* 2026-12-23 (user: the steering is too slow, up to duty 1.0): 5 -> 8 per rad, full duty from 7 degrees off */
+    c.steer_pi = (pi_config){.kp = 8.0f, .out_max = 1.0f};
     /* the end-stall hold (lead 2026-12-09): >= 0.8 duty and under 0.005 rad (~3 KTH counts) the way it pushes for
        0.3 s -> 0.3 duty; the teleop's steering map reaches past the mechanical ends on purpose */
     c.steer_stall_ms = 300u;
@@ -86,9 +87,10 @@ static drive_config make(void)
                                .min_joint = -0.01f,
                                .max_joint = 0.25f,
                                .invalid_limit = 3};
-    c.steer_rate_max = 0.5f; /* rad/s, S4 실측 대기 */
+    c.steer_rate_max = 3.0f; /* rad/s: over what the motor gives (2026-12-23: 0.5 kept the duty under 0.6) */
     c.lift_rate_max = 0.02f; /* m/s, S4 실측 대기 */
     c.max_wheel_rad_s = FW_MAX_WHEEL_RAD_S;
+    c.open_loop_wheel_rad_s = 1.0f / FW_WHEEL_KFF_DUTY_PER_RAD_S; /* DEGRADE by hand: up to the full duty (user 2026-12-23) */
     c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;        /* H: S3 실측 대기; M measured below; L, R below */
@@ -192,6 +194,10 @@ static drive_config make(void)
     c.bench_build = false;
 #endif
     c.wheel_duty_slew_per_s = 2.0f; /* S1/S3 실측 대기 */
+    /* The truck's records of 2026-12-23: let go at duty 0.8 the brake current was 15.7 A (the ADC's end) and over 10 A
+       for 10-20 ms, 25 A at 1.0 by the motor's constants; at 5.0/s it stays under 6 A and full duty is down in 0.2 s,
+       inside stop_grace_ms (docs/validation/2026-12-24-duty-fall-ramp.md) */
+    c.wheel_duty_fall_per_s = 5.0f;
     /* Encoder fault detection (plan 3.3). The jump bound and the physical maximum are vehicle.yaml's
        encoder_jump_limit (2026-12-02 bench: L duty 1.0 unloaded, 13 V equivalent x 1.25); the gap limit
        is derived so the largest real step inside it stays unambiguous: 0.014 s x 17.01 rad/s x 409600 / 2pi

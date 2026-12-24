@@ -54,12 +54,12 @@ def test_a_map_late_for_less_than_a_second_opens_no_hold():
     assert holds(r) == [] and r.core.commands.status == "running"
 
 
-def test_ten_seconds_without_a_map_end_the_mission():
+def test_ten_seconds_without_a_map_keep_the_mission_for_a_person():
     r = late_at("transport")
     seconds(r, 10.0)
     assert r.core.commands.status == "running"
     seconds(r, 0.6)  # the first 0.1-0.4 s were not late yet
-    assert r.core.commands.status != "running"
+    assert r.core.commands.status == "running" and r.loop.kept_for_person
     assert any(x.reason == "layer_latency_exceeded" and x.branch == "emergency" for x in r.loop.records[-40:])
 
 
@@ -72,7 +72,7 @@ def test_a_map_late_again_and_again_is_a_computer_too_slow():
         seconds(r, 2.0)
         held(r, False)
         seconds(r, 1.0)
-    assert r.core.commands.status != "running"
+    assert r.loop.kept_for_person and r.permit.state == ra.REARMING
 
 
 @pytest.mark.parametrize("sank_at_s", [0.5, 1.6])

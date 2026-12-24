@@ -10,11 +10,13 @@ the registered spec and the chassis model. A manual tool for supervised hardware
   pallet_look.py --teach "LG RG LT RT"   the pallet stands still, taped (mm): left gap, right gap (pallet's end to the
                                      fork's outside edge), left tip to the face, right tip to the face; the reading is
                                      set to the tape and kept in LOOKS/teach.json for the looks after it
+  pallet_look.py --far               also a rough place of a pallet up to 1.5 m before the lens: to drive toward, never to go in
   pallet_look.py --folder DIR        the same on saved z16_*.png + capture.json (no camera)
 
 LOOKS is ~/hwday_looks unless --out says. The console must not hold the camera (run it with the camera off, or stop it).
 Exit 0: "들어가도 됩니다"; 1: not."""
 import argparse
+import dataclasses
 import json
 import math
 import os
@@ -35,6 +37,22 @@ SPREAD = (0.010, 0.020, 1.5)     # the same three, their whole scatter: more is 
 # beside a running console, as the operating reads (live.read_pool): three of the Jetson's six cores, behind the control
 # loop -- four at the loop's own priority went with its 40-70 ms gaps and a COMMAND_TIMEOUT stop on 2026-12-21
 WORKERS, NICE = 3, 10
+# a look from afar (2026-10-16 captures at a lens-to-face of 1.0 and 1.5 m: a third to two thirds of the frames read, hardly
+# one surely, and all of those by the B stage's rules; the medians 1 cm aside, 3 to 8 cm farther and up to 10 deg off): a rough place to drive toward, never one to go in on
+FAR_LENS_M, FAR_SIDE_M = 1.8, 0.60  # the lens to the face at most (nothing reads at 2 m), and to either side
+FAR_AGREE = (0.10, 0.06, 8.0)
+# a deck read wider than the reader's 3 cm over (its edges blur: 48-50 cm of 45.5 at 1.45 and 1.72 m, 2026-12-22, 2/5 and
+# 3/4 of what is read there, the place as good as the others') counts only for the rough place, this near where the
+# pallet is taken to be (a person's mark: 0.3 m and 15 deg off, and the drive's own); WIDE_M over its width, something
+# may stand against it, which moves the middle: told, and looked at again from nearer as every rough place is
+WIDE, WIDE_NEAR, WIDE_M = "deck_span_long", (0.60, 0.60, 30.0), 0.06
+# the lens over the floor a look finds with the forks down: 0.328 to 0.340 m on 2026-12-21, 22 and 23 at 0.4 to 1.7 m from
+# the pallet, 0.374 with them 4 cm up (2026-12-23). The camera is on the mast's carriage and rises with the forks
+LENS_DOWN_M, FORKS_UP_M = 0.334, 0.015
+# what the C reader refuses for its legs' depth behind the face alone, its openings seen free: the place is as good as a sure
+# read's (1 mm and 0.1 deg of it on the same frames, 2026-12-23), the 14 mm of the legs drown when the depth is noisy (deck
+# 5-6 mm instead of 3: 0 of 40 frames sure, 36 of these). Taken where too few are sure and this share of the frames agree
+KIND, KIND_SHARE = {"setback_mismatch"}, 0.5
 SOFT = {"opening_blocked", "opening_unobserved", "lane_unobserved", "exterior_unobserved"}  # not a doubt about the pallet
 
 
@@ -50,6 +68,7 @@ def setup(repo=REPO) -> dict:
     from forklift_core.live import real_recognition_feed as feed
     from forklift_core.live import real_run
     from forklift_core.perception import bundled_recognition as br
+    from forklift_core.perception import geometric_proposals as gp
     from forklift_core.plant.real_vehicle import chassis_model_path
     from tools.bundled_spec import DEFAULT_MEASUREMENTS, build
 
@@ -60,7 +79,12 @@ def setup(repo=REPO) -> dict:
     axle_to_tip, rear_x, _ = real_run.chassis_reference(urdf)
     fit, blades = feed.nominal_fork_fit(spec)
     deck = float(spec.deck_depth_m)
-    return {"spec": spec, "cfg": br.load_recognition_config(repo / "config/real/recognition_bundled.yaml"),
+    cfg = br.load_recognition_config(repo / "config/real/recognition_bundled.yaml")
+    # the evidence on the rays that can count alone: the same answer, half a frame's time (2026-12-23)
+    cfg["params"] = dataclasses.replace(cfg["params"], evidence_ray_subset=True)
+    # what has no point within the farthest a pallet is read at, near the floor, is not fitted: the walls behind took a third
+    crop = gp.ProposalCrop(range_max_m=FAR_LENS_M + 0.4, z_max_m=0.25, z_max_per_m=0.05)
+    return {"spec": spec, "cfg": cfg, "crop": crop,
             "mount": np.asarray(mount.transform, float), "axle_to_tip": float(axle_to_tip), "rear_x": float(rear_x),
             "tip_x": float(axle_to_tip) - float(rear_x), "lens_x": float(np.asarray(mount.transform)[0, 3]),
             "fit": fit, "blades": tuple(tuple(b) for b in (blades or ft.NOMINAL_REAL_FORK["blades"])),
@@ -73,9 +97,10 @@ _SETUP = None
 
 
 def one(task):
-    """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor)."""
+    """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor). A true
+    fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time)."""
     global _SETUP
-    repo, z16, scale, k = task
+    repo, z16, scale, k, *far = task
     if _SETUP is None:
         _SETUP = setup(Path(repo))
     s = _SETUP
@@ -92,16 +117,39 @@ def one(task):
     m = s["mount"]
     scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
                        RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
-    read = bd.read_frame(scene, s["spec"], stage="C", params=s["cfg"]["params"], b_openings_through=True)
-    faces = [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons)) for e in read.entries
-             if not e.evidence_only and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
-    on_floor, fl = floor_refit.refit(scene)
+    shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
+
+    def faces_at(stage, wide=False):
+        got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True, crop=s["crop"],
+                            shared=shared)
+        return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in got.entries
+                     if (not e.evidence_only or wide and WIDE in e.reasons) and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
+    read, faces = faces_at("C")
+    on_floor, fl = shared["scene"] if s["cfg"]["params"].floor_refit else floor_refit.refit(scene)
     rot, t = np.asarray(on_floor.base_from_optical.rotation, float), np.asarray(on_floor.base_from_optical.translation_m)
     n = rot[2]  # base_link's up in the camera's axes
-    return {"faces": faces, "low": (bw.low_points(on_floor) * 1000).round().astype(int).tolist(),
+    kind = [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in read.entries
+            if e.evidence_only and not e.blocked and set(e.reasons) == KIND and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
+    # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
+    more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far and far[0] else {}
+    return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
             "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
+
+
+def forks_up(rows):
+    """(m the forks stand off the floor, the lens's height) by the frames' median floor; None: down, or no floor found."""
+    high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
+    if len(high) < min(2, len(rows)):
+        return None
+    m = float(np.median(high))
+    return (m - LENS_DOWN_M, m) if m - LENS_DOWN_M > FORKS_UP_M else None
+
+
+def told_up(up):
+    return (f"포크가 바닥에서 약 {up[0] * 100:.0f} cm 떠 있음(카메라 높이 {up[1]:.3f} m, 바닥이면 {LENS_DOWN_M:.2f}) — "
+            "내리려면 steer_lift_run.py lift down 1")
 
 
 def moved(m, f):
@@ -109,8 +157,9 @@ def moved(m, f):
     return c * f[0] - s * f[1] + m[0], s * f[0] + c * f[1] + m[1], f[2] + m[2]
 
 
-def judge(rows, move, s=None):
-    """The frames' median face before the forks; ok unless a blade would touch or a thing stands in its way."""
+def judge(rows, move, s=None, kind=False):
+    """The frames' median face before the forks; ok unless a blade would touch or a thing stands in its way. ``kind``: where
+    too few reads are sure, the ones that doubt the legs' depth alone (KIND) count with them (``kind`` in the answer)."""
     from forklift_core.live import fork_trial as ft
     from forklift_core.perception import blade_way as bw
     from forklift_core.perception import bundled_decision as bd
@@ -126,7 +175,7 @@ def judge(rows, move, s=None):
         else:
             whys.append(r.get("why") or ("several" if len(sure) > 1 else json.dumps(
                 [[f[3], *f[5]] for f in near] or r.get("counts", {}))))
-    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4]}
+    out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4], "forks_up": forks_up(rows)}
     if faces:
         a = np.array(faces)
         off = np.abs(a - np.median(a, 0)) <= [AGREE[0], AGREE[1], math.radians(AGREE[2])]
@@ -134,6 +183,10 @@ def judge(rows, move, s=None):
         blocked = [b for b, keep in zip(blocked, off.all(1), strict=True) if keep]  # the reads kept (Codex r2 P2-1)
         out["reads"] = len(a)
     if out["reads"] < min(2, len(rows)):
+        both = [{**r, "faces": [*r.get("faces", []), *([*f[:3], "confirmed_place", *f[4:]] for f in r.get("kind", []))]} for r in rows]
+        g = judge(both, move, s) if kind else {"reads": 0}
+        if g["reads"] >= max(2, KIND_SHARE * len(rows)):
+            return {**g, "kind": True, "say": [*g["say"], "  주의: 다리 깊이는 떨림에 묻혀 못 봄 — 자리는 여러 장이 서로 맞음"]}
         return {**out, "ok": False, "stops": ["not_read"], "say": ["서로 맞는 읽기가 2 장이 안 됨 — 다시 보세요"]}
     x, y, w = np.median(a, 0)
     tip = float(x - s["tip_x"] + y * math.tan(w))  # the two tips' mean to the face
@@ -182,13 +235,58 @@ def judge(rows, move, s=None):
     return out
 
 
+def rough(rows, move, s=None, expect=None):
+    """The pallet's rough place from afar ({face, reads, lens_to_face_m, spread_m_m_deg}), any read of it counted, sure or
+    not, but one whose reasons say it is no pallet; None when under two frames with one read agree. To drive toward and look again: ``judge`` alone says go in.
+    ``expect``: the face (x, y, yaw) where the pallet is taken to stand, near which a deck read too wide counts too
+    (``wide``: in how many of the reads; ``span_m``: how wide, their median)."""
+    from forklift_core.perception.bundled_decision import NON_PALLET
+
+    s = s or _SETUP or setup()
+    faces, spans, wide = [], [], []
+
+    def expected(f):
+        if WIDE not in f[5]:
+            return True
+        at = moved(move, f[:3])
+        return expect is not None and all(abs(v) <= m for v, m in zip(
+            (at[0] - expect[0], at[1] - expect[1], math.degrees(at[2] - expect[2])), WIDE_NEAR, strict=True))
+    for r in rows:
+        near = [f for f in r.get("far", []) if expected(f) and abs(f[1]) < FAR_SIDE_M and abs(f[2]) < math.radians(30)
+                and 0.0 < f[0] - s["lens_x"] < FAR_LENS_M and not set(f[5]) & set(NON_PALLET)]
+        if len(near) == 1:
+            faces.append(moved(move, near[0][:3]))
+            spans.append(near[0][6] if len(near[0]) > 6 and near[0][6] is not None else math.nan)
+            wide.append(WIDE in near[0][5])
+    if len(faces) < 2:
+        return None
+    a = np.array(faces)
+    agree = (np.abs(a - np.median(a, 0)) <= [FAR_AGREE[0], FAR_AGREE[1], math.radians(FAR_AGREE[2])]).all(1)
+    a, spans = a[agree], np.array(spans)[agree]
+    if len(a) < 2:
+        return None
+    span = None if np.isnan(spans).all() else float(np.nanmedian(spans))
+    x, y, w = (float(v) for v in np.median(a, 0))
+    return {"face": [x, y, w], "reads": len(a), "lens_to_face_m": x - s["lens_x"] - move[0],
+            "spread_m_m_deg": [float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2])))],
+            "wide": int(np.array(wide)[agree].sum()), "span_m": span,
+            "beside": span is not None and span > float(s["spec"].deck_width_m) + WIDE_M}
+
+
 def lines(g):
     head = f"읽은 프레임 {g['reads']}/{g['frames']}"
     if "face" in g:
         gap = "?" if g["side_left_m"] is None else f"{g['side_left_m']*1000:.0f}"
         head += (f" · 포크 끝→앞면 {g['tip_to_face_m']*100:.1f} cm · 좌우 {g['across_m']*100:+.1f} cm(+왼쪽) · "
                  f"각 {g['yaw_deg']:+.1f}°(+반시계) · 포크 옆 가장 좁은 틈 {gap} mm")
-    return [head, *g["say"], *[f"  못 읽은 이유: {w}" for w in g["not_read"]]]
+    far = g.get("rough")
+    if "face" not in g and far:
+        head += (f" · 대강의 자리(들어가는 데 못 씀): 렌즈→앞면 {far['lens_to_face_m']:.2f} m · 좌우 {far['face'][1]*100:+.0f} cm(+왼쪽) · "
+                 f"각 {math.degrees(far['face'][2]):+.0f}°")
+        if far.get("beside"):
+            head += f" · 주의: 앞면이 {far['span_m'] * 100:.0f} cm 로 넓게 읽힘, 옆에 무엇이 붙어 있을 수 있음"
+    up = [f"  주의: {told_up(g['forks_up'])}"] if g.get("forks_up") else []
+    return [head, *up, *g["say"], *[f"  못 읽은 이유: {w}" for w in g["not_read"]]]
 
 
 def picture(path, back, k, row, g, move, s=None):
@@ -309,6 +407,7 @@ def main():
     ap.add_argument("--port", type=int, default=8781)
     ap.add_argument("--teach")
     ap.add_argument("--folder", type=Path)
+    ap.add_argument("--far", action="store_true", help="also the pallet's rough place, to 1.5 m before the lens (up to twice the time)")
     a = ap.parse_args()
     if a.serve and (a.teach or a.folder):
         ap.error("--serve alone")
@@ -328,12 +427,14 @@ def main():
         i, scale = dev["intrinsics"], float(dev["depth_scale_m"])
         k = (float(i["fx"]), float(i["fy"]), float(i["ppx"]), float(i["ppy"]))
         t0 = time.monotonic()
-        rows = list(pool.map(one, [(str(a.repo), z, scale, k) for z, _ in frames]))
+        rows = list(pool.map(one, [(str(a.repo), z, scale, k, a.far) for z, _ in frames]))
         if a.teach:
             move = taught(rows, a.teach, s)
             print(f"맞춤 보정: 앞뒤 {move[0]*1000:+.0f} mm, 좌우 {move[1]*1000:+.0f} mm, 각 {math.degrees(move[2]):+.2f}°")
             kept.write_text(json.dumps({"move": move, "taped": a.teach, "at": time.time()}))
-        g = judge(rows, move, s)
+        g = judge(rows, move, s, kind=True)
+        if a.far:
+            g["rough"] = rough(rows, move, s)
         good = [r for r in rows if "rot" in r]
         g.update({"from": begun}, live=a.folder is None, counts=counts, at=time.time(), lines=lines(g),
                  took_s=round(time.monotonic() - t0, 1),

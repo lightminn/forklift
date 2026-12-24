@@ -126,7 +126,11 @@ steering_control:
   # plus this rate over its time. Provisional, measured: false, and valid only while the bound holds: the firmware
   # slews its target at this rate but its PI may catch up faster; tools/steer_rate_from_records.py reads the largest
   # |dq/dt| from the teleop records, and a value above this raises it in a follow-up PR.
+  # teleop_curvature_rate_inv_m_s: the teleop's (by hand, goto, the pallet tools) target moves this fast; 0.5 held the
+  # steering at about 18 deg/s with the motor at 0.3-0.5 duty (truck 2026-12-23; user: the steering is too slow in
+  # every mode). 2.0 leaves the motor as the limit.
   steering_rate_rad_s: 1.0
+  teleop_curvature_rate_inv_m_s: 2.0
   creep_threshold_rad: 0.05
   teleop_creep_threshold_rad: 10.0
   auto_curvature_inv_m: 0.3616

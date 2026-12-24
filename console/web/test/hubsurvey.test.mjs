@@ -59,8 +59,32 @@ test("a finished build: a drivable map offers the drive mode with its warnings; 
                                           refusals: [{ what: "mapping_failed", fix: "rebuild" }] } };
   const g = surveyFlow(st({ mode: "off", child: null }, { build: bad }), { clientId: "me" });
   assert.equal(g.build.tone, "bad");
-  assert.match(g.build.line, /지도를 만들지 못함 · mapping_failed · 다시 만들기/);
+  assert.equal(g.build.line, "지도를 만들지 못함 (room_s1) · mapping_failed");
+  const lost = { ...bad, result: { ...bad.result, refusals: [{ what: "survey_changed", fix: "resurvey" }] } };
+  assert.equal(surveyFlow(st({ mode: "off", child: null }, { build: lost }), { clientId: "me" }).build.line,
+               "지도를 만들지 못함 (room_s1) · survey_changed · 다시 조사");
   assert.equal(g.build.go, null);
+});
+
+test("a build that failed is made again from its own folder with one press", () => {
+  const result = (r) => ({ state: "done", folder: "room_s1", started: 100, tail: [], exit: 1,
+                           result: { folder: "room_s1", build: 1, warnings: [], refusals: [], ...r } });
+  const bad = result({ drivable: false, refusals: [{ what: "hub_build_error", fix: "rebuild" }] });
+  const off = { mode: "off", child: null };
+  const again = surveyFlow(st(off, { build: bad }), { clientId: "me" }).build.again;
+  assert.deepEqual(again, { label: "다시 만들기", disabled: false, folder: "room_s1", title: "" });
+  // a map to drive on keeps its card, warnings or not: another build that failed would take it (Codex)
+  const warned = result({ drivable: true, warnings: [{ what: "drive_area_zone_only" }] });
+  assert.equal(surveyFlow(st(off, { build: warned }), { clientId: "me" }).build.again, null);
+  // not while a survey records, another page holds the truck or the hub is away; a running console is turned off for it, and
+  // the button says so
+  const at = (over, opt = {}) => surveyFlow(st(over, { build: bad }), { clientId: "me", ...opt }).build.again;
+  assert.equal(at({ teleop_variant: { kind: "survey", name: "room2" } }).disabled, true);
+  assert.equal(at({ lease_holder: "other" }).disabled, true);
+  assert.equal(at(off, { live: false }).disabled, true);
+  assert.deepEqual([at({}).disabled, at({}).label], [false, "모드를 끄고 다시 만들기"]);
+  const running = { state: "running", folder: "room_s1", started: 100, tail: [], exit: null, result: null };
+  assert.equal(surveyFlow(st(off, { build: running }), { clientId: "me" }).build.again, null);
 });
 
 test("the running teleop variant is not the plain teleop: the plain mode can be pressed, the line says which", () => {
@@ -96,14 +120,25 @@ test("the requests carry the variant and the folder", () => {
   assert.match(hubReplyText({ ok: false, why: "drive_map_refused:report_changed" }), /이동 지도/);
 });
 
-test("the survey card offers [지도 만들기] only on a complete record and only through the hub", () => {
+test("a survey cut by a stuck console: its map up to there is offered, though the next survey console runs", () => {
+  const cut = { mode: "teleop", stopped_at: 1, at: 2, survey_lost: true, folder: "room_s1" };
+  const s = st({ teleop_variant: { kind: "survey", name: "room" }, stuck_restart: cut }, {});
+  const f = surveyFlow(s, { clientId: "me" });
+  assert.match(f.build.line, /중간에 끊김 \(room_s1\)/);
+  assert.deepEqual([f.build.again.folder, f.build.again.disabled], ["room_s1", false]);
+  assert.match(hubView(s, { clientId: "me" }).why.text, /달린 데까지로 지도를/);
+  assert.equal(surveyFlow(st({ stuck_restart: { ...cut, folder: null } }, {}), { clientId: "me" }).build, null);
+});
+
+test("the survey card offers [지도 만들기] on an ended record, also one with rows missing, only through the hub", () => {
   const ended = { state: "ended", folder: "room_s1", mark_ids: ["M1"], marked: ["M1"], record: { complete: true } };
   const withHub = surveyCard(ended, { hasLease: true, hubBuild: true });
   assert.deepEqual(withHub.buttons, [{ kind: "hub_build", label: "지도 만들기", enabled: true }]);
   assert.match(withHub.result.text, /지도 만들기/);
   assert.deepEqual(surveyCard(ended, { hasLease: true }).buttons, []);
   const torn = surveyCard({ ...ended, record: { complete: false } }, { hasLease: true, hubBuild: true });
-  assert.deepEqual(torn.buttons, []);
+  assert.deepEqual(torn.buttons, withHub.buttons);
+  assert.match(torn.result.text, /빠진 데가/);
   assert.deepEqual(surveyRequest({ survey: "hub_build", folder: "room_s1" }),
                    { kind: "survey_build", hub: true, fields: { folder: "room_s1" } });
 });

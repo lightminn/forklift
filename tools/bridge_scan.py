@@ -31,6 +31,7 @@ from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, AgeErrorTable
 from forklift_core.perception.seen_obstacles import SeenObstacles
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
+from forklift_core.plant.steer_link import GAIN_UNCERTAINTY, OFFSET_UNCERTAINTY_RAD
 from forklift_core.safety.teleop_drive import BundlePermit
 from forklift_core.sensors.lidar_cfg import load_lidar_config, self_hit_mask
 from forklift_core.survey.goto import WheelCountPose
@@ -362,6 +363,7 @@ class ScanPermit:
                                    tuple(y + self.timing["d_psi_rad"] for y in self.base_table.yaw_rad))
         fp = b["footprint"]
         self.footprint = Footprint(float(fp["front_m"]), float(fp["rear_m"]), float(fp["half_width_m"]))
+        self.outline: Footprint | None = None  # drive to a spot with a load: set_outline
         self.body_front_m = float(b["body_front_m"])
         h = float(b["hall_half_m"])
         self.hall = SimpleNamespace(x_min_m=-h, x_max_m=h, y_min_m=-h, y_max_m=h)
@@ -656,7 +658,7 @@ class ScanPermit:
                 # (1 -+ kappa track/2) of the axle -- bounded as the inner wheel at the curvature the measured steering
                 # allows over the backlash and the interval (the gate's own width); an unread steering takes the map's
                 # largest (merge with #869: the mean with a frozen count read half the speed)
-                k = veh.steering.curvature_bound([float(steer)], STEERING_BACKLASH_RAD + self.steer_rate * dt) \
+                k = veh.steering.curvature_bound([float(steer)], self._play_margin([steer]) + self.steer_rate * dt) \
                     if math.isfinite(float(steer)) else None
                 if k is None:
                     k = max(abs(c) for c in veh.steering.curvature_range)
@@ -694,11 +696,18 @@ class ScanPermit:
         if gap > MOTION_GAP_S or any(any(math.isnan(q) for q in m[1]) or not m[3] for m in win):
             return None  # a gap, a steering that cannot be read or a STATE whose time is not proven
         edge = max(0.0, hi - win[-1][0])  # the tail after the newest STATE
-        k = self.vehicle.steering.curvature_bound(
-            [q for m in win for q in m[1]], STEERING_BACKLASH_RAD + self.steer_rate * max(gap, edge))
+        qs = [q for m in win for q in m[1]]
+        k = self.vehicle.steering.curvature_bound(qs, self._play_margin(qs) + self.steer_rate * max(gap, edge))
         k = self.kappa_map if k is None else min(float(k), self.kappa_map)
         # never cut at v_max: a bound (Codex #869 r5 P1)
         return max(m[2] for m in win) + self.accel * edge, (max(m[2] for m in win) + self.accel * edge) * k
+
+    def _play_margin(self, qs) -> float:
+        """How far the wheels may be off the steering angles ``qs`` the gate reads. On the table (``set_link``) they are
+        the wheels' own, the play in them: what is left is the table's uncertainty, not the backlash a second time."""
+        if self.steer_link is None:
+            return STEERING_BACKLASH_RAD
+        return GAIN_UNCERTAINTY * max(abs(float(q)) for q in qs) + OFFSET_UNCERTAINTY_RAD
 
     def set_link(self, link, wheelbase_m: float) -> None:
         """Drive to a spot (plan D3/D6): the odometry turns on the wheel the steering table says the measured motor
@@ -721,12 +730,17 @@ class ScanPermit:
         q = self.odo.cfg.steering.angle(math.tan(wheel) / self._link_base)
         return (math.nan if q is None else q), wheel
 
-    def turn_view(self) -> dict:
+    def turn_view(self) -> dict | None:
         """What a placed scan allows while turning (Codex BC r1 P2-11): a scan is placed while (v + lag) x k stays under
-        the table's yaw rate, k the steering's bound with ``margin_rad`` -- the goto client slows its turns by it."""
+        the table's yaw rate, k the steering's bound with ``margin_rad`` and ``gain`` of the angle (``_play_margin``) -- the
+        goto client slows its turns by it. None: scans are placed at any turn (``poll``), no turn is slowed for them."""
+        if self.place_any_motion:
+            return None
+        linked = self.steer_link is not None
         return {"yaw_rate_max_rad_s": float(self.timing["yaw_rate_max_rad_s"]),
                 "lag_mps": self.accel * (MOTION_GAP_S + self.state_delay_s),
-                "margin_rad": STEERING_BACKLASH_RAD + self.steer_rate * MOTION_GAP_S,
+                "margin_rad": (OFFSET_UNCERTAINTY_RAD if linked else STEERING_BACKLASH_RAD) + self.steer_rate * MOTION_GAP_S,
+                "gain": GAIN_UNCERTAINTY if linked else 0.0,
                 "kappa_map_inv_m": float(self.kappa_map)}
 
     def set_strict(self, on: bool) -> None:
@@ -755,6 +769,19 @@ class ScanPermit:
             self._fb_restarts = self.wheel_pose.restarts
             self.fb_ms.clear()
         self.fb_counts = {"free": 0, "occupied": 0, "refused": 0, "off": None}
+
+    def set_outline(self, outline) -> None:
+        """[front, rear, half width] (m, rear-axle frame) of the truck with what it carries, or None (empty): what the
+        permit checks from here on, never less than the empty truck's. Set with a policy change, whose new layer or
+        forgotten arcs leave no answer kept from another outline. The body's own cells stay the truck's: a pallet on
+        the forks lies under the LiDAR's plane and returns nothing."""
+        from forklift_core.survey.goto import grown
+
+        self.outline = None if outline is None else grown(self.footprint, outline)
+
+    def _footprints(self, direction: int = 0) -> tuple:
+        fp, own = self.layer.footprints(False, direction)
+        return fp if self.outline is None else self.outline, own
 
     def set_explorer(self, on: bool) -> None:
         """The autonomous survey's explorer takes (or gives back) the wheel (lead 2026-12-22, a person watching beside
@@ -1056,7 +1083,7 @@ class ScanPermit:
             return (0.0, "no_scan_in_grid"), None  # every scan of it was too old when it was made: nothing seen
         snap, key = self._grid_for_answer()
         sub = self.fb_snap is not None and snap is self.fb_snap
-        fp, own = self.layer.footprints(False, direction)
+        fp, own = self._footprints(direction)
         args = dict(pose=self.pose, curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                     footprint=fp, own_footprint=own)
         out = self.bundle.limit(snap, key, self.now_ns / 1e9, self.snap_last_s, **args)
@@ -1234,7 +1261,7 @@ class ScanPermit:
         path = max(0.0, float(w["driven_m"]) - float(fix["driven_m"]))
         # a wheel that rolled past the other: real play or counts gone, the heading is that much less sure
         cfg = replace(self.fb_cfg, theta0_rad=self.fb_cfg.theta0_rad + self._short_top / self.vehicle.track_m)
-        sub = pf.substitute(self.snapshot, self.pose, *self.layer.footprints(False), cfg, self.fb_map, t,
+        sub = pf.substitute(self.snapshot, self.pose, *self._footprints(), cfg, self.fb_map, t,
                             free_ok=off is None, path_m=path,
                             seen_occupied=self.fb_seen.window(self.snapshot, self.driven_m))
         c["free"], c["occupied"], c["refused"], c["off"] = sub.free, sub.occupied, sub.refused, off
@@ -1287,7 +1314,7 @@ class ScanPermit:
             from forklift_core.survey import permit_fallback as pf
 
             t = pf.map_from_layer(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])), self.pose)
-            walls = pf.map_walls(snap, self.pose, self.layer.footprints(False)[0], self.fb_map, t)
+            walls = pf.map_walls(snap, self.pose, self._footprints()[0], self.fb_map, t)
             walls &= view.state != OCCUPIED
             c["occupied"] = int(walls.sum())
             if c["occupied"]:

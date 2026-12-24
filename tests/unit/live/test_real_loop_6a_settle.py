@@ -356,7 +356,7 @@ def test_a_disarm_the_permit_decides_itself_is_recorded():
     r = driving()
     n = len(r.loop.disarm_decisions)
     r.transport.silent = True
-    run_until(r, lambda rec: r.permit.state in (ra.DISARMING, ra.LATCHED), limit=50)
+    run_until(r, lambda rec: r.permit.state in (ra.DISARMING, ra.LATCHED, ra.REARMING), limit=50)
     assert len(r.loop.disarm_decisions) > n
 
 

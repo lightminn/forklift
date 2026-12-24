@@ -118,6 +118,7 @@ class RealKinematics:
         self.steering_rate_rad_s = sc["steering_rate_rad_s"]
         self.creep_threshold_rad = sc["creep_threshold_rad"]  # AUTO (mission core)
         self.teleop_creep_threshold_rad = sc.get("teleop_creep_threshold_rad", sc["creep_threshold_rad"])
+        self.teleop_curvature_rate_inv_m_s = sc.get("teleop_curvature_rate_inv_m_s")
         self.presteer_threshold_rad = sc["presteer_threshold_rad"]
         self.straight_threshold_rad = sc["straight_threshold_rad"]
         # the fixed play compensation (docs/plans/2026-12-12-real-play-compensation.md D2a): a RealPlayModel when
@@ -187,9 +188,10 @@ class RealKinematics:
         q = float(_vec(steering_command, 1, "steering_command")[0])
         return RealDrive(0.0, 0.0, (q,), (0.0, 0.0), False)
 
-    def finalize(self, drive: RealDrive, steering_command) -> RealDrive:
+    def finalize(self, drive: RealDrive, steering_command, wheel_curvature: float | None = None) -> RealDrive:
         """The wheels on the curvature the slewed q holds (speed kept, inside the wheel limit). An unknown q
-        brakes both wheels to zero without a curvature (design D1)."""
+        brakes both wheels to zero without a curvature (design D1). ``wheel_curvature``: the wheels on this one instead
+        (teleop's ``steer_link.WheelSplit``); the steering stays the command's."""
         q = float(_vec(steering_command, 1, "steering_command")[0])
         k = self.cfg.steering.curvature(q)
         play = self.play
@@ -202,6 +204,9 @@ class RealKinematics:
                 k = self.cfg.steering.curvature(w)
         if k is None:
             return RealDrive(0.0, drive.curvature_inv_m, (q,), (0.0, 0.0), drive.speed_limited)
+        if wheel_curvature is not None:
+            lo, hi = self.cfg.steering.curvature_range
+            k = min(max(float(wheel_curvature), lo), hi)
         out = rear_drive_command(drive.speed_mps, k, self.cfg)
         assert not isinstance(out, DriveRefusal)  # k is the map's own value
         return RealDrive(out.speed_mps, out.curvature_inv_m, (q,), (out.left_wheel_rad_s, out.right_wheel_rad_s),
@@ -212,7 +217,9 @@ def teleop_limit_overrides(kinematics) -> dict:
     """The TeleopLimits fields a kinematics sets (design D2): the simulation's keeps every default; the real
     truck's gives its creep and straight-ahead tolerances on q. ``TeleopLimits(**teleop_limit_overrides(k), ...)``."""
     if isinstance(kinematics, RealKinematics):
-        return {"creep_threshold_rad": kinematics.teleop_creep_threshold_rad,
+        rate = kinematics.teleop_curvature_rate_inv_m_s
+        return {**({} if rate is None else {"curvature_rate_inv_m_s": rate}),
+                "creep_threshold_rad": kinematics.teleop_creep_threshold_rad,
                 "recovery_steer_tol_rad": kinematics.straight_threshold_rad,
                 # the teleop curvature cap follows the steering map's own range (user 2026-12-08)
                 "curvature_inv_m": max(abs(k) for k in kinematics.cfg.steering.curvature_range)}

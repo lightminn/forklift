@@ -50,7 +50,9 @@ REPO = Path(__file__).resolve().parents[3]
 # a scan's SLAM reply: past the loop's own wheels-zero wait for a fresh answer (real_loop.STALE_WAIT_S, 5 s from the pose's
 # 0.5 s age), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
 RUN_REPLY_WAIT_S = 6.0
-RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16)
+# host_gap_max_s: STATEs that waited for a late tick are no gap of the link's; the loop stands the truck for the tick itself
+RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16,
+                          host_gap_max_s=0.15)
 TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
 # freshness (which ages a STATE from its receipt, not its measurement)
@@ -1148,6 +1150,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             raise AssemblyRefused(refused)
     # a wall-clock run (real-time plan D2-D3): the fastest obstacle and permission kernels, compiled before the loop
     from forklift_core import kernels
+    from forklift_core.perception.obstacle_grid import prefer_cells
 
     lift_in, lift_why = None, None
     try:
@@ -1157,6 +1160,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
+    map_cells = prefer_cells()
     load_loop_modules()
     plan = check_plan(cfg, planner, geometry, occupancy)
     if not plan.success and not operating_:
@@ -1187,7 +1191,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
-                   kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3)}, replay=replay,
+                   kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3), "map_cells": map_cells}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=None if plan.status == NOT_PLACED else bool(plan.success),
                    lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid,
                    lift_timed=lift_timed_, lift_timed_error=lift_timed_why)
@@ -2332,13 +2336,14 @@ def wire_timed_lift(loop, prep, sources) -> None:
     loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
 
 
-def measurement_view(host, timed_lift=None):
+def measurement_view(host, timed_lift=None, gap_standing=False):
     """The production measurement evidence from the newest STATE (design 10.1): steering and lift valid and in range,
-    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too."""
+    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too.
+    ``gap_standing``: the gap the board reports was one the wheels stood over (``RealLoop.gap_standing``), no fault."""
     s = host.state
     if s is None:
         return ra.MeasurementView(False, False, False, False)
-    f = FaultFlag(int(s.fault_flags))
+    f = FaultFlag(int(s.fault_flags) & ~(int(FaultFlag.ENCODER_GAP) if gap_standing else 0))
     steer = not (f & (FaultFlag.STEER_SENSOR_INVALID | FaultFlag.STEER_OUT_OF_RANGE)) and math.isfinite(
         float(s.steering_rad))
     lift = not (f & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(float(s.lift_m))
@@ -2380,7 +2385,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop_.mark_fatal(why, sys.exc_info()[1])
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
-    odo = RealOdometry(vehicle, max_gap_s=0.2)
+    odo = RealOdometry(vehicle, max_gap_s=0.2, carry_gaps=True)
     tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
                               same_correction=ra.SLAM_SAME_CORRECTION, stand_correction=ra.SLAM_STAND_CORRECTION)
     # the real SLAM source starts by relocalizing (PR 7 design 6.1, 6, 7c-2c): no identity
@@ -2628,7 +2633,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         evidence = ra.Evidence(
             worker_ok=worker_ok, baseline_ok=lambda n: core.baseline is not None,
             layer_ok=lambda n: layer.ok(t_of(n)), link_reason=link_reason,
-            measurement=lambda n: measurement_view(host, box["loop"].timed_lift),
+            measurement=lambda n: measurement_view(host, box["loop"].timed_lift, box["loop"].gap_standing),
             odometry_continuous=lambda n: box["loop"].odom_continuous,
             # the loop replaces pose_reply_ns with its own epoch's freshness (an epoch-contract source, 5c-2 design 6, 4)
             # the hold's owner is the mission it began in (core.hold_slam) against the running mission -- both mission

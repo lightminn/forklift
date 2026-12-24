@@ -64,6 +64,7 @@ export const WARN_TEXT = {
   c_low_votes: "C 표 부족",
   c_spread_wide: "C 관측 퍼짐 큼",
   c_competitor_seen: "다른 물체 한 번 보임",
+  openings_unseen: "포크 구멍을 다 보지 못함",
   // plan 2026-12-07: B registers the approach only; C carries the insertion at low confidence
   b_opening_blocked: "B 에서 포켓 막힘 관측",
   b_openings_unverified: "B 에서 포켓 관통 미확인",
@@ -173,6 +174,18 @@ export function retryLine(status) {
 
 // docs/design/2026-12-22-c-relook-mission-path.md 2.4, 2.6: the vehicle's own C relook -- the move it shows before it
 // leaves (direction and distance), the move under way, the C after it, or why the person decides now.
+// docs/plans/2026-12-23-c-near-read.md 4: what it goes nearer for, and what the last look left unsure.
+const RELOOK_FOR = {
+  place: "팔레트 자리가 확실하지 않아", openings: "포크 구멍이 다 보이지 않아", blocked: "포크 구멍이 막힌 것처럼 보여",
+};
+const RELOOK_UNSURE = {
+  place: "팔레트 자리가 확실하지 않습니다", openings: "포크 구멍을 다 보지 못했습니다",
+};
+const RELOOK_WHY = {
+  hull_too_close: "팔레트까지 더 다가갈 자리가 없습니다", tip_too_close: "팔레트까지 더 다가갈 자리가 없습니다",
+  lens_too_close: "이미 가까이 와 있습니다", outside_area: "움직일 수 있는 범위의 끝입니다",
+  opening_blocked: "포크 구멍이 막혀 있습니다",
+};
 export function relookLine(status) {
   const rl = status?.c_relook;
   if (!rl) return "";
@@ -181,11 +194,11 @@ export function relookLine(status) {
   const moves = `이동 ${rl.moves ?? 0}/2`;
   switch (rl.state) {
     case "observing": return `C 를 스스로 다시 보는 중 · ${moves}`;
-    case "waiting": return `C 를 못 읽어 ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s ?? 5} 초 뒤 출발`;
+    case "waiting": return `${RELOOK_FOR[rl.look_for] ?? "C 를 못 읽어"} ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s ?? 5} 초 뒤 출발`;
     case "submitted": return `${dir} ${cm} cm 곧게 움직이는 중`;
     case "moved": return `${dir} ${cm} cm 움직였습니다 · 다시 보는 중 · ${moves}`;
-    case "read": return `다시 봐서 읽었습니다 · C 를 확인하세요 · ${moves}`;
-    case "person": return `스스로 다시 보기 끝 · 직접 판단하세요 (${rl.why ?? "?"}) · ${moves}`;
+    case "read": return `다시 봐서 읽었습니다${RELOOK_UNSURE[rl.unsure] ? ` · ${RELOOK_UNSURE[rl.unsure]}` : ""} · C 를 확인하세요 · ${moves}`;
+    case "person": return `스스로 다시 보기 끝 · 직접 판단하세요 (${RELOOK_WHY[rl.why] ?? rl.why ?? "?"}) · ${moves}`;
     default: return "";
   }
 }

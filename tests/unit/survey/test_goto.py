@@ -3,6 +3,7 @@ arrival and the rear encoders' odometry."""
 
 import math
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -111,14 +112,16 @@ def test_wheel_odometry_turns_by_the_difference_over_the_track():
 
 
 def test_the_goto_planner_plans_on_the_sure_reach_with_five_degree_bins():
-    """Plan D3/D6 after PR-A: the curvature the table surely reaches at the command limit x 0.84, 5 deg heading bins;
-    the tracker limit is the sure reach itself."""
+    """The curvature the table surely reaches at the command limit, 5 deg heading bins; the tracker's limit is all the
+    table gives there, so a truck drifting off its tightest arc can be turned harder (truck 2026-12-23 19:20)."""
     from forklift_core.plant import steer_link as sl
 
     link = sl.load(use="loose")
     cfg, track_k = goto.goto_planner(link, math.radians(30.0), wheelbase_m=0.66)
-    assert track_k == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66))
-    assert cfg.curvature_limit_inv_m == pytest.approx(0.84 * track_k)
+    assert cfg.curvature_limit_inv_m == pytest.approx(sl.reach_curvature(link, math.radians(30.0), 0.66)) == pytest.approx(0.300, abs=1e-3)
+    assert track_k == pytest.approx(0.388, abs=1e-3)
+    client = sl.ClientSteer(link, wheelbase_m=0.66, q_max_rad=math.radians(30.0))
+    assert math.degrees(client.motor_for(track_k)) == pytest.approx(30.0, abs=0.1)  # the weaker side at the command limit
     assert cfg.yaw_resolution_rad == pytest.approx(math.radians(5.0))
     assert cfg.goal_connection == "reeds_shepp" and cfg.primitive_length_m == 0.5
 
@@ -319,6 +322,54 @@ def test_a_drive_maps_cells_are_its_own_and_do_not_change():
         m.data[5, 5] = 100
 
 
+PALLET = [3.0, 0.0, math.radians(20.0), 0.295, 0.455]
+
+
+def test_a_box_to_avoid_is_blocked_with_its_pad_for_the_plans_and_stays_no_wall():
+    m = room()
+    near = m.avoiding([PALLET], goto.AVOID_PAD_M)
+    g, was = near.grid(), m.grid()
+    i = lambda x, y: (int((x - g.origin_x_m) / RES), int((y - g.origin_y_m) / RES))  # noqa: E731
+    c, s = math.cos(PALLET[2]), math.sin(PALLET[2])
+    at = lambda u, v: i(3.0 + u * c - v * s, u * s + v * c)  # noqa: E731 -- in the box's own frame
+    assert g.occupied[at(0.0, 0.0)] and g.occupied[at(0.38, 0.0)] and g.occupied[at(0.0, -0.46)]
+    assert not g.occupied[at(0.50, 0.0)] and not g.occupied[at(0.0, 0.60)]
+    assert not was.occupied[at(0.0, 0.0)] and len(m.wall_points()) < len(near.wall_points())  # the survey's stay its own
+    assert m.avoiding([], goto.AVOID_PAD_M) is m
+
+
+def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
+    m = room().avoiding([PALLET], goto.AVOID_PAD_M)
+    s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)
+    assert s.pose is not None and s.plan is not None
+    checker = goto.make_checker((), FP, m.bounds(), m.grid())
+    assert all(checker.free(tuple(p[:3]), 0.0) for p in s.plan.poses)
+    assert max(abs(p[1]) for p in s.plan.poses) > 0.3  # straight on goes over it
+    on = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (3.0, 0.0), 0.0)
+    assert on.reason == "moved" and checker.free(on.pose, 0.0)
+
+
+def test_the_outline_with_a_load_only_grows_the_trucks():
+    assert goto.grown(FP, None) is FP
+    assert goto.grown(FP, [1.35, 0.1, 0.30]) == Footprint(1.35, 0.17, 0.36)
+
+
+def test_the_loaded_truck_stands_farther_from_the_wall():
+    """The room ends at x 7.5: the empty truck with its clearance stands at 6.0, one that reaches 0.2 m farther does not."""
+    at = (6.0, 0.0)
+    assert goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), at, 0.0).reason == "as_clicked"
+    s = goto.snap_goal(room(), goto.grown(FP, [1.49, 0.17, 0.36]), PLANNER, (0.0, 0.0, 0.0), at, 0.0)
+    assert s.reason == "moved" and s.pose[0] < 6.0
+
+
+def test_a_spot_is_only_taken_with_its_way_back_free():
+    """A 0.6 m free strip behind the spot is cut by a wall: standing there is fine, leaving it backwards is not."""
+    m = room(wall_at=(2.4, 2.5, -0.2, 0.2))
+    assert goto.snap_goal(m, FP, PLANNER, (0.0, 1.5, 0.0), (3.0, 0.0), 0.0).reason == "as_clicked"
+    s = goto.snap_goal(m, FP, PLANNER, (0.0, 1.5, 0.0), (3.0, 0.0), 0.0, back_m=0.75)
+    assert s.reason == "moved" and (s.pose[0] - 0.75 - 0.17 > 2.5 or abs(s.pose[1]) > 0.2 + 0.36)
+
+
 def _look_from(dmap, pose, mount=(0.21, 0.0, 0.0)):
     """A 720-beam scan of the map's walls from a rear pose, as a look's scans."""
     walls = dmap.wall_points()
@@ -458,3 +509,14 @@ def test_a_click_straight_to_the_side_has_a_heading_too():
     back = goto.easy_heading((0.0, 0.0, 0.0), -3.0, 0.3, 0.3)
     assert math.sin(back) == pytest.approx(math.sin(2.0 * math.atan(-0.1)))  # reversing: as before
     assert math.cos(back) > 0.9
+
+
+def test_the_looks_settings_are_the_files_and_wrong_ones_are_refused(tmp_path):
+    from forklift_core.survey import goto as G
+
+    assert G.look_settings(Path(__file__).parents[3] / "config" / "real" / "goto_look.yaml") == (3, math.radians(1.0))
+    f = tmp_path / "goto_look.yaml"
+    for text in ("scans: 0\nmap_yaw_step_deg: 1.0", "scans: 3\nmap_yaw_step_deg: 0.1", "scans: 3", "scans: 3.0\nmap_yaw_step_deg: 1"):
+        f.write_text("schema: goto_look/1\n" + text)
+        with pytest.raises(ValueError, match="goto_look"):
+            G.look_settings(f)

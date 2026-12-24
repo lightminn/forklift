@@ -95,7 +95,7 @@ def test_a_same_boot_odometry_break_resets_the_layer():
     r = rig()
     r.tick(15)
     assert r.layer.grid.scans
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     r.tick(1)
     r.mcu.faults = FaultFlag(0)
     assert not r.layer.grid.scans or all(s.stamp_s > r.loop._t(r.now) - 0.2 for s in r.layer.grid.scans)  # noqa: SLF001
@@ -138,7 +138,7 @@ def test_a_same_boot_odometry_break_asks_one_relocalization():
     r = rig()
     r.tick(15)
     assert r.core.relocalize_generation() is None
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     r.tick(3)
     r.mcu.faults = FaultFlag(0)
     r.tick(5)
@@ -160,7 +160,7 @@ def test_the_scan_motion_check_uses_the_encoder_bound_and_reaches_dt_before_the_
     for k in range(5):
         st = SimpleNamespace(boot_id=1, mcu_time_us=int(k * dt * 1e6),
                              wheel_count_left=int(counts[0]), wheel_count_right=int(counts[1]))
-        loop._odom_entry(st, 0, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False))  # noqa: SLF001
+        loop._odom_entry(st, 0, SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None))  # noqa: SLF001
         for w in (0, 1):
             counts[w] += 0.12 * dt * p.counts_per_rev[w] / (2 * math.pi * p.radius_m[w])
     assert all(e[5] and e[6] for e in list(loop.odom_history)[1:])
@@ -229,7 +229,7 @@ def test_a_same_boot_break_on_a_stuck_write_tick_still_locks():
     r.tick(15)
     orig = r.loop._cut_stuck_write  # noqa: SLF001
     r.loop._cut_stuck_write = lambda now_ns: "link_stuck"  # noqa: SLF001
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     r.tick(1)
     r.loop._cut_stuck_write = orig  # noqa: SLF001
     r.mcu.faults = FaultFlag(0)
@@ -341,7 +341,7 @@ def test_an_empty_tick_does_not_mend_a_continuing_break():
     """Codex 5a impl round 3 P2-2: one relocalization generation for one continuing break, an empty tick in it."""
     r = rig()
     r.tick(15)
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     r.tick(1)
     gen = r.core.relocalize_generation()
     orig = r.transport.receive

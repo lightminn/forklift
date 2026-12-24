@@ -346,30 +346,32 @@ class Bridge:
         # raises the bound by the encoder error width (~0.86 m/s at 0.5) -- the truck may run up to it before the
         # stop. A judging scan permit (A', lead 2026-12-09) keeps the commands under its table's speed so its scans
         # stay placed; an advisory-only one gives the limit back
-        # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the wheel rate
-        # limit, rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
-        # with it rather than going off -- in open loop it is the one encoder check left on a runaway past what the
-        # commands can ask (the assumed kff 0.1 is slower than the wheels read unloaded)
+        # DEGRADE (user 2026-12-09, "no teleop speed cap"): the cap is the vehicle's own maximum (the full duty,
+        # rt.vehicle_max_axle_mps) and the speed is the person's duty cap and stick; the overspeed bound rises
+        # to what the wheels' physical top speed may read (user 2026-12-23: duty 0.8 by hand read over the bound the
+        # commands gave and disarmed), so by hand no duty stops the truck for its speed; the goto client's strict
+        # bound below stays the vehicle limit
         self.cap, self.overspeed_mps = rt.teleop_speed_caps(
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=bool(degrade), permit_cap_mps=permit_cap,
             degrade_max_mps=rt.vehicle_max_axle_mps(self.vehicle),
-            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle))
+            degrade_wheel_mps=rt.vehicle_max_wheel_mps(self.vehicle),
+            degrade_phys_mps=rt.vehicle_physical_wheel_mps(self.vehicle))
         # drive to a spot (Codex BC r2 P1-3, r3): while the goto client drives, the speeds are judging teleop's -- the
         # command cap under the vehicle limit by the encoder error width (and the scan permit's table), the overspeed
         # stop at the limit -- not DEGRADE's uncapped ones: the obstacle checks run at the cap, and at DEGRADE's
         # 1.016 m/s their stop arc reached ~1.3 m past the forks into cells no scan had freed (HIL 2026-12-22)
         self.strict_cap, self.strict_overspeed_mps = rt.teleop_speed_caps(
             self.vehicle.teleop_speed_limit_mps, self.params, degrade=False, permit_cap_mps=permit_cap)
-        self.kin = RealKinematics(self.vehicle)
+        # DEGRADE's wheels run open loop: a wheel may be asked for the full duty (user 2026-12-23), not only for the wheel
+        # rate limit; everything else reads the vehicle as its file has it
+        self.kin = RealKinematics(rt.open_loop_vehicle(self.vehicle) if degrade else self.vehicle)
         # battery plan 3: display only; a missing or bad scale file shows no volts (the raw reading still shows)
         try:
             self.battery_scale = load_battery_scale(BATTERY_YAML)
         except (OSError, ValueError) as error:  # the loader turns every content fault into ValueError
             self.battery_scale = None
             print(f"teleop_bridge: {BATTERY_YAML.name}: {error} -- the battery shows no volts", file=sys.stderr)
-        limits = (rt.uncapped_teleop_limits if degrade else rt.real_teleop_limits)(
-            TeleopLimits(**teleop_limit_overrides(self.kin)), self.cap)
-        self.limits = limits
+        limits = self.limits = self._hand_limits(duty_cap, bool(degrade))
         self.strict_limits = rt.real_teleop_limits(TeleopLimits(**teleop_limit_overrides(self.kin)), self.strict_cap)
         self.epoch = session_epoch if session_epoch is not None else secrets.randbits(48)
         self.survey = survey
@@ -380,6 +382,7 @@ class Bridge:
         self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
         # the hand-driven survey's rule holds until the explorer has the lease and after it (``_explore_step``)
         self.survey_by_hand = bool(survey_advisory) and not degrade
+        self._explorer_had = False  # the explorer held the lease in the cycle before
         self.explore_unseen_shown = False  # the explorer drives past what the LiDAR has not seen (lead 2026-12-22)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
@@ -430,7 +433,7 @@ class Bridge:
             a_.goto_request = lambda kind, msg, now, cid: goto.request(kind, msg, now, cid, a_)
             a_.goto_handoff_ok = lambda cid: goto.handoff_ok(cid, a_)
             a_.goto_taker_ok = lambda cid: goto.taker_ok(cid, a_)
-            a_.goto_watch = goto.watch
+            a_.goto_watch = lambda cid, msg, now: goto.watch(cid, msg, now, a_.conns.get(cid))
             # read when asked: the core is made below (Codex BC r1 P1-5: no handover before both MTs are measured)
             goto.wheels_ok = lambda: not self.core.degrade or self.core.mt.measured()
             if scan_permit is not None and hasattr(scan_permit, "fb_lease_ok"):
@@ -641,13 +644,26 @@ class Bridge:
                                   delay_bound_s=self.core.delay_s(state, received_ns))
         self.core.add_sample(sample)
 
+    def _hand_limits(self, duty_cap: float, degrade: bool) -> TeleopLimits:
+        """The session's own teleop limits (the goto client's are ``strict_limits``); DEGRADE's follow the duty cap over
+        0.80 (rt.hand_speed_mps)."""
+        base = TeleopLimits(**teleop_limit_overrides(self.kin))
+        if not degrade:
+            return rt.real_teleop_limits(base, self.cap)
+        return rt.uncapped_teleop_limits(base, min(self.cap, rt.hand_speed_mps(self.vehicle, rt.clamp_duty_cap(duty_cap))))
+
+    def _use_limits(self, lim: TeleopLimits) -> None:
+        self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
+        self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+
     def _goto_step(self, now_ns: int) -> None:
-        """Plan D5/D6, before the core's cycle: the pressing page's watch (a STOP when it is lost) and the permit's
-        policy -- strict while the goto client holds the lease, the session's own otherwise."""
+        """Plan D5/D6, before the core's cycle: the pressing page's watch (the truck stands while it is lost) and the
+        permit's policy -- strict while the goto client holds the lease, the session's own otherwise."""
         now = now_ns / 1e9
         why = self.goto.step(now, self.arbiter)
         if why is not None:
             self.arbiter.stop(now, why)
+        self.core.hold_for = self.goto.waits() if self.arbiter.lease_handoff == "goto" else None
         strict = self.goto.strict(self.arbiter)
         if strict != self.goto_strict:
             self.goto_strict = strict
@@ -655,14 +671,15 @@ class Bridge:
             if getattr(self.core, "mt", None) is not None:
                 self.core.mt.goto = strict
             self.core.limit_mps = min(self.overspeed_mps, self.strict_overspeed_mps) if strict else self.overspeed_mps
-            lim = self.strict_limits if strict else self.limits
-            self.arbiter.config = dataclasses.replace(self.arbiter.config, teleop_limits=lim)
-            self.arbiter.drive.limits = lim  # the drive and the state's limits follow (the client's ratios read them)
+            self._use_limits(self.strict_limits if strict else self.limits)
+            outline = self.goto.outline() if strict else None
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
+                if hasattr(self.scan_permit, "set_outline"):
+                    self.scan_permit.set_outline(outline)  # a carried pallet is part of the truck while the client drives
                 self.scan_permit.set_strict(strict)
                 self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:
-                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict})
+                self.record.put_row({"t": "goto_policy", "host_ns": now_ns, "strict": strict, "outline": outline})
                 fbs = getattr(self.scan_permit, "fallback_settings", None)
                 if strict and fbs is not None and fbs() is not None:  # plan (a): the bounds and where they come from
                     self.record.put_row({"t": "goto_permit_fallback", "host_ns": now_ns, **fbs()})
@@ -681,7 +698,16 @@ class Bridge:
         """Before the core's cycle: whose rule the floor permit goes by in a ``--survey-explore`` session. A person
         drives the marks: the hand-driven survey's rule. The explorer holds the lease: the permit is obeyed, and only
         what the LiDAR saw is in it (``ScanPermit.set_explorer``). With ``--obstacle-stop`` neither."""
-        on = self.survey_by_hand and self.arbiter.lease is not None and self.arbiter.lease_handoff == "explore"
+        a = self.arbiter
+        on = self.survey_by_hand and a.lease is not None and a.lease_handoff == "explore"
+        had, self._explorer_had = self._explorer_had, a.lease is not None and a.lease_handoff == "explore"
+        if had and a.lease is None and a.reserved is not None and a.mode == "PAUSED" and a.handoff is None:
+            # its lease ran out or its connection went, nobody stopped it or took the truck: offered to it again, so that
+            # a second's silence is not the survey's end (``live_console_probe.take_control``). Anyone's plain request
+            # still takes the truck once the reserve is over, a STOP ends the offer
+            a.handoff = "explore"
+            if self.record is not None:
+                self.record.put_row({"t": "explore_offered_again", "host_ns": now_ns})
         if on == self.explore_unseen_shown:
             return
         self.explore_unseen_shown = on
@@ -711,6 +737,9 @@ class Bridge:
             row = {"t": "parts_set", "host_ns": now_ns, "part": msg["part"], "off": msg["off"]}
         else:
             applied = self.core.set_duty_cap(msg["value"])
+            self.limits = self._hand_limits(applied, self.core.degrade)
+            if not self.goto_strict:
+                self._use_limits(self.limits)
             row = {"t": "duty_cap_set", "host_ns": now_ns, "value": msg["value"], "applied": applied}
         if self.record is not None:
             self.record.put_row(row)
@@ -1306,7 +1335,20 @@ class Bridge:
                                  degrade=self.degrade,
                                  clear_answer=self._clear_answer(st), advisory=self._advisory(),
                                  handover=None if self.core.handover is None
-                                 else self.core.handover.view(time.monotonic_ns()))
+                                 else self.core.handover.view(time.monotonic_ns()),
+                                 pause=self._pause_told(time.monotonic_ns()))
+
+    RESUMED_TOLD_NS = 5_000_000_000
+
+    def _pause_told(self, now_ns: int) -> tuple[str, str] | None:
+        core = self.core
+        if core.hold_for is not None:
+            goal = self.goto.goal
+            return core.hold_for, "press" if goal is not None and goal.press else "auto"
+        if core.paused is not None:
+            return core.paused["why"], "hand" if self.arbiter.lease_handoff is None else "auto"
+        r = core.resumed
+        return (r["why"], "resumed") if r is not None and 0 <= now_ns - r["ns"] <= self.RESUMED_TOLD_NS else None
 
     CLEAR_JUDGE_NS = 100_000_000
 
@@ -1430,7 +1472,9 @@ def start_kernels() -> dict:
         kernels.set_mode(before)  # auto: the session keeps the mode it had, and says why
         return {"mode": before, "numba": None, "warm_up_s": 0.0, "cache": cache,
                 "error": f"{type(exc).__name__}: {exc}"[:300]}
-    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache}
+    from forklift_core.perception.obstacle_grid import prefer_cells
+
+    return {"mode": mode, "numba": version, "warm_up_s": round(float(warm), 3), "cache": cache, "map_cells": prefer_cells()}
 
 
 def kernel_env_refusal(env) -> str | None:
@@ -1737,6 +1781,7 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
         if getattr(getattr(bridge, "dev", None), "ended", None) is not None:
             break  # the link ended (its recovery claim lost, or a release timed out): nothing more can be sent
         starts.append(now)
+        bridge.beat_ns = time.monotonic_ns()  # the console hub's look at a loop that stopped turning (``alive_view``)
         bridge.cycle(now)
         if kept is not None:
             bridge.rss_mb = kept.tick(now)
@@ -1744,7 +1789,38 @@ def run(bridge: Bridge, *, duration_s: float | None, clock=time.monotonic_ns, sl
         delay = (slot - clock()) / 1e9
         if delay > 0:
             sleep(delay)
+    bridge.beat_ns = None  # the close takes as long as it takes (the hub's own stop limit judges it)
     return starts
+
+
+def alive_view(bridge) -> dict:
+    """``GET /api/v1/alive``, on the server's thread: how long ago the main loop last turned (None before its first
+    cycle and once it has ended). No lock and not the link's clock: the main thread may be stuck holding either."""
+    beat = getattr(bridge, "beat_ns", None)
+    s = getattr(getattr(getattr(bridge, "core", None), "host", None), "state", None)
+    return {"loop_age_s": None if beat is None else round((time.monotonic_ns() - beat) / 1e9, 3),
+            "stacks": STACKS_ARMED["v"],
+            # the last STATE the loop took in, for the hub's log
+            "board": None if s is None else {
+                "mode": s.mode.name, "arm_gen": s.arm_gen, "faults": int(s.fault_flags), "mcu_time_us": s.mcu_time_us,
+                "wheel_rad_s": [round(float(s.wheel_rate_left_rad_s), 3), round(float(s.wheel_rate_right_rad_s), 3)],
+                "counts": [s.wheel_count_left, s.wheel_count_right]}}
+
+
+STACKS_ARMED = {"v": False}
+
+
+def arm_stacks() -> None:
+    """SIGUSR1 writes the main thread's Python stack on stderr, from the signal itself: also while it waits for a lock
+    (the console hub asks before it ends a stuck console). A signal to the process is the main thread's to take; the
+    other threads run on meanwhile, and reading their stacks crashed the process before the stuck one was written."""
+    import faulthandler
+    import signal
+    import threading
+
+    if threading.current_thread() is threading.main_thread():
+        faulthandler.register(signal.SIGUSR1, all_threads=False, chain=False)
+        STACKS_ARMED["v"] = True
 
 
 def start_camera(bridge, store, record, *, opener=None):
@@ -1885,6 +1961,18 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
+def set_wheel_split(core, vehicle, link_path=None) -> bool:
+    """Every closed-loop session: the rear wheels' speeds split for the turn the measured steering makes through the
+    loose link's table, not the commanded angle's (2026-12-22, three current stops at full lock). True when set."""
+    if core.degrade:
+        return False
+    from forklift_core.plant import steer_link
+
+    link = steer_link.load(link_path) if link_path else steer_link.load()
+    core.wheel_split = steer_link.WheelSplit(link, vehicle.steering.wheelbase_m)
+    return True
+
+
 def goto_permit_fallback(drive_meta, scan_permit, *, real: bool, path=None, dmap=None) -> bool:
     """Drive to a spot (a) (docs/plans/2026-12-22-goto-permit-survey-fallback.md): with a drive map only, the strict
     permit's survey fallback -- the settings (config/real/goto_permit_fallback.yaml: the real truck's look bounds or
@@ -1954,7 +2042,9 @@ def site_map_loader(args, map_start, surveying: bool, store, media):
     if args.no_site_map or surveying:
         return None
     if args.map_bundle is not None:
-        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start)
+        argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, check_folder=args.map_bundle, check_start=map_start,
+                                           drive_map=getattr(args, "drive_map", None),
+                                           drive_area=getattr(args, "drive_area", None))
     elif args.bundle_root:
         argv = teleop_site_map.child_argv(vehicle=VEHICLE_YAML, bundle_root=args.bundle_root)
     else:
@@ -2064,7 +2154,7 @@ def _main(argv, stop_asked: dict) -> int:
                     help="teleop console (b): the D435i colour picture on the console (display only; auto: tried on "
                          "a real device, the console starts without it when it does not open; off on a bench device)")
     args = ap.parse_args(argv)
-    drive_meta = None
+    drive_meta = drive_dmap = None
     if args.drive_map is not None:
         if args.map_bundle is not None or args.no_site_map or args.scan_socket is None:
             print("--drive-map shows its own map and needs the scan permit (--scan-socket); not with --map-bundle or "
@@ -2074,11 +2164,13 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             drive_meta = goto_drive.read_drive_map(args.drive_map)
+            drive_dmap = goto_drive.drive_map_of(drive_meta, args.drive_map)
         except (OSError, ValueError) as exc:
             print(f"--drive-map: {exc}", file=sys.stderr)
             return 2
         args.map_bundle = drive_meta["bundle"]
         args.map_start = ",".join(repr(v) for v in drive_meta["start_pose"])
+        args.drive_area = drive_dmap.area_id  # what the page's picture must be of (its loader reads the files again)
     if (args.map_bundle is None) != (args.map_start is None):
         print("--map-bundle and --map-start go together", file=sys.stderr)
         return 2
@@ -2329,10 +2421,13 @@ def _main(argv, stop_asked: dict) -> int:
                         obstacle_advisory=not args.obstacle_stop, survey_advisory=by_hand,
                         handover=HandoverGate() if args.handover_gate else None, hub_wait=args.hub_fd is not None,
                         goto=None if drive_meta is None else GotoSession(
-                            map_id=drive_meta["map_id"], zone=drive_meta["zone"], child_token=goto_token))
+                            map_id=drive_meta["map_id"], zone=drive_dmap.zone, child_token=goto_token,
+                            erased=None if drive_dmap.erased is None else int(drive_dmap.erased.sum()),
+                            area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
-        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None)
+        set_wheel_split(bridge.core, bridge.vehicle)
+        goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)
         bridge.survey_explore = bool(args.survey_explore)
         if bridge.survey_explore:
             # the zone of the site record this survey copied (its own bytes, the hash the record carries): a zone the
@@ -2446,7 +2541,10 @@ def _main(argv, stop_asked: dict) -> int:
                                                                         "depth": camera.depth is not None,
                                                                         "rgb": rgb},
                                     video_off=bridge.video_off, lift=bridge.degrade),
-                            host=args.host, port=args.port, web_root=Path(args.web_root))
+                            host=args.host, port=args.port, web_root=Path(args.web_root),
+                            alive=lambda: alive_view(bridge))
+        if args.hub_fd is not None:
+            arm_stacks()
         server.start()
         started = True
         if drive_meta is not None:

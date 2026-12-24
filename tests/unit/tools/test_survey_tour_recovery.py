@@ -5,6 +5,7 @@ covered."""
 import json
 
 import numpy as np
+import pytest
 import yaml
 
 from tools import survey_tour as st
@@ -95,18 +96,88 @@ def test_arm_is_asked_only_once_the_stop_is_confirmed_and_once_per_disarm():
     assert end is None and command[0] > 0.0
 
 
-def test_a_refused_arm_is_asked_again_and_the_requests_are_capped():
-    driver, t, seq = _departed(max_rearms=3, rearm_retry_s=1.0, rearm_wait_s=100.0)
-    end = None
-    while end is None and t < 50.0:
+def _refused(driver, t, seq, until, x=0.6):
+    """Disarmed, every arm refused, until the time ``until`` or the tour's end; the times arm was sent at."""
+    end, sent = None, []
+    while end is None and t < until:
         seq, t = seq + 1, t + 0.1
-        _, end = driver.step(t, _state(seq, x=0.6, armed=False))
+        _, end = driver.step(t, _state(seq, x=x, armed=False))
         if driver.rearm_request:
             driver.rearm_sent(t, {"t": "reject", "reason": "invalid"})
-    assert end == "disarmed" and driver.rearms == 3
-    sent = [e["wall"] for e in driver.events if e["event"] == "rearm_sent"]
-    assert all(b - a >= 1.0 - 1e-9 for a, b in zip(sent, sent[1:]))
-    assert driver.events[-1]["event"] == "rearm_exhausted"
+            sent.append(t)
+    return t, seq, end, sent
+
+
+def test_a_refused_arm_is_asked_again_ever_farther_apart_and_no_number_of_them_ends_the_tour():
+    driver, t, seq = _departed()
+    t0 = t
+    t, seq, end, sent = _refused(driver, t, seq, 200.0)
+    gaps = np.diff(sent)
+    assert end is None and driver.rearms == len(sent) > 5  # five ended it before (keep-going audit A2)
+    assert gaps[:4] == pytest.approx([1.0, 2.0, 4.0, 8.0], abs=0.11) and gaps[4:] == pytest.approx(10.0, abs=0.11)
+    # the cause passes at last: armed, and it drives on
+    for _ in range(3):
+        seq, t = seq + 1, t + 0.1
+        command, end = driver.step(t, _state(seq, x=0.6))
+    assert end is None and command[0] > 0.0
+    # it never passes: the tour ends at the whole limit, not before
+    driver, t, seq = _departed()
+    t, seq, end, _ = _refused(driver, t, seq, 1000.0)
+    assert end == "disarmed" and t - t0 == pytest.approx(300.0, abs=0.5)
+    assert driver.events[-1]["event"] == "rearm_timeout"
+
+
+@pytest.mark.parametrize("held_s", [0.1, 0.8, 5.0, 60.0, 290.0])
+def test_a_disarm_before_the_leg_begins_is_armed_again(held_s):
+    """Between two legs, or the caller's own arm refused: nobody armed it and 20 s later the tour ended."""
+    poses = np.column_stack((np.linspace(0, 2, 41), np.zeros(41), np.zeros(41)))
+    driver = st.TourDriver(poses, np.ones(41, dtype=np.int8), np.zeros(41))
+    driver.start(0.0)
+    t, seq, armed, asked, x = 0.0, 0, False, [], 0.0
+    while t < held_s + 30.0 and x < 0.3:
+        seq, t = seq + 1, t + 0.1
+        command, end = driver.step(t, _state(seq, x=x, armed=armed))
+        assert end is None
+        if driver.rearm_request:
+            asked.append(t)
+            armed = t >= held_s
+            driver.rearm_sent(t, {"t": "ack", "arm_gen": 2} if armed else {"t": "reject", "reason": "invalid"})
+        x += 0.02 * bool(armed and command and command[0] > 0.0)
+    assert x >= 0.3 and driver.departed and asked[0] >= 1.0  # the caller's own arm may only not show yet
+    assert [e["event"] for e in driver.events if e["event"] in ("departed", "rearmed")] == ["departed", "rearmed"]
+
+
+def test_an_arm_that_only_shows_late_is_not_asked_for_twice():
+    poses = np.column_stack((np.linspace(0, 2, 41), np.zeros(41), np.zeros(41)))
+    driver = st.TourDriver(poses, np.ones(41, dtype=np.int8), np.zeros(41))
+    driver.start(0.0)
+    for seq in range(1, 6):
+        driver.step(seq * 0.1, _state(seq, armed=False))
+        assert not driver.rearm_request
+    driver.step(0.6, _state(6))
+    assert driver.departed and driver.rearms == 0
+
+
+def test_an_arm_lost_at_once_each_time_waits_longer_and_progress_starts_afresh():
+    driver, t, seq = _departed()
+    asked, gen = [], 1
+    while t < 60.0:  # armed for one state, then disarmed again: a storm, but no fast one
+        seq, t = seq + 1, t + 0.1
+        _, end = driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": gen})
+        assert end is None
+        if driver.rearm_request:
+            asked.append(t)
+            gen += 1
+            driver.rearm_sent(t, {"t": "ack", "arm_gen": gen})
+            seq, t = seq + 1, t + 0.1
+            driver.step(t, {**_state(seq, x=0.6), "arm_gen": gen})
+    assert len(asked) < 12 and np.diff(asked)[-1] == pytest.approx(10.0, abs=0.3)
+    for x in np.linspace(0.6, 1.0, 12):  # it drives on: the next disarm is a first one again
+        seq, t = seq + 1, t + 0.1
+        driver.step(t, {**_state(seq, x=x, speed=0.2), "arm_gen": gen + 1})
+    seq, t = seq + 1, t + 0.1
+    driver.step(t, {**_state(seq, x=1.0, armed=False), "arm_gen": gen + 1})
+    assert driver.rearm_request and driver.disarmed_idle == 0.0
 
 
 def test_disarmed_time_spends_neither_the_stall_nor_the_steering_budget():
@@ -117,7 +188,6 @@ def test_disarmed_time_spends_neither_the_stall_nor_the_steering_budget():
         assert end is None
         if driver.rearm_request:
             driver.rearm_sent(t, {"t": "reject", "reason": "not_stopped"})
-            driver.rearms = 0  # keep the cap out of this test
     names = [e["event"] for e in driver.events]
     assert "stall_replan" not in names and "stalled" not in names and "steer_timeout" not in names
     assert driver.drivable_idle == 0.0
@@ -245,6 +315,18 @@ def test_a_bounded_replan_returns_the_plan_and_its_refine_log():
     assert error is None and plan.success and coverage["ok"] and any("added" in line for line in log)
 
 
+def test_no_arm_is_asked_for_while_the_goal_waits_for_its_page_however_long():
+    """Keep-going audit A4: the bridge holds the truck; its time is not the disarmed wait's, and the page back starts it."""
+    driver, t, seq = _departed()
+    for _ in range(400):
+        seq, t = seq + 1, t + 1.0
+        out, end = driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": 1,
+                                   "goto": {"goal": {"waiting": {"why": "goto_watch_lost", "press": True}}}})
+        assert end is None and out == (0.0, 0.0) and not driver.rearm_request
+    driver.step(t + 0.1, {**_state(seq + 1, x=0.6, armed=False), "arm_gen": 1, "goto": {"goal": {"waiting": None}}})
+    assert driver.rearm_request
+
+
 def test_a_disarm_after_an_ack_but_before_an_armed_state_is_asked_for_again():
     """Codex F1-F3 recheck P2: disarmed gen 1, arm acked (gen 2), disarmed again at gen 2 before any armed state."""
     driver, t, seq = _departed()
@@ -253,7 +335,10 @@ def test_a_disarm_after_an_ack_but_before_an_armed_state_is_asked_for_again():
     driver.rearm_sent(t, {"t": "ack", "arm_gen": 2})
     seq, t = seq + 1, t + 0.1
     driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": 2})
-    assert driver.rearm_request and [e["event"] for e in driver.events].count("disarmed") == 2 and driver.rearms == 1
+    assert [e["event"] for e in driver.events].count("disarmed") == 2 and driver.rearms == 1
+    seq, t = seq + 1, t + 1.0
+    driver.step(t, {**_state(seq, x=0.6, armed=False), "arm_gen": 2})
+    assert driver.rearm_request  # a new disarm: after the wait of one request, not of an arm still to be seen
     driver.rearm_sent(t, {"t": "ack", "arm_gen": 3})
     seq, t = seq + 1, t + 0.1
     driver.step(t, {**_state(seq, x=0.6), "arm_gen": 3})

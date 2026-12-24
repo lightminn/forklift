@@ -1,0 +1,672 @@
+"""tools/hwday/pallet_put.py's own decisions: the loaded outline and the drop place it asks the drive for, when a lowering
+counts as done, and that every other end leaves the forks alone (the whole on the mock truck is
+tests/integration/test_pallet_put_hil.py)."""
+
+import asyncio
+import importlib.util
+import json
+import math
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("websockets")
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tools" / "hwday"))
+_spec = importlib.util.spec_from_file_location("pallet_put", REPO / "tools" / "hwday" / "pallet_put.py")
+pp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pp)
+from test_hwday_pallet_go import Console as GoConsole  # noqa: E402
+
+SETUP = pp.pl.setup(REPO)
+AT = [4.0, 1.0, 90.0]
+
+
+def test_the_loaded_outline_is_the_shallowest_pallet_past_the_tips_and_no_wider_than_the_truck():
+    sh = pp.shape(SimpleNamespace(setup=SETUP))
+    front, rear, half = pp.outline(sh)
+    assert (rear, half) == (0.17, 0.36)
+    ahead, aside, corners = [], [], [(x, y) for x in (0.0, 0.295) for y in (-0.2275, 0.2275)]
+    for deep in (0.22, 0.245, 0.275):  # raise_forks lifts it from the first on
+        for deg in range(-16, 17):
+            for mm in range(-30, 31, 2):  # the tips off the pockets' middle
+                w, y = math.radians(deg), mm / 1000
+                at = (deep - 1.29 * math.cos(w), y - 1.29 * math.sin(w), w)
+                if sh.room(at) >= 0.015:  # the watch on the way in lets it stand so
+                    ahead += [(cx - at[0]) * math.cos(w) + (cy - at[1]) * math.sin(w) for cx, cy in corners]
+                    aside += [abs((cy - at[1]) * math.cos(w) - (cx - at[0]) * math.sin(w)) for cx, cy in corners]
+    assert front - 0.02 < max(ahead) <= front and max(aside) < half
+
+
+# ---------------------------------------------------------------- the drive over the map
+class Console(GoConsole):
+    """The goal's end as GotoSession._end leaves the card: the goal and its snap gone, the goto client's last status kept,
+    with where it believes it stands (``at``: off the snap by this much; None: it did not say)."""
+
+    def __init__(self, *, at=(0.0, 0.0, 0.0), **f):
+        super().__init__(**f)
+        self.at = at
+
+    async def must(self, kind, **f):
+        r, g = await super().must(kind, **f), self.state["goto"]
+        if kind == "lease_release" and f.get("handoff"):
+            pose = None if self.at is None else [v + d for v, d in zip(g["snap"]["pose"], self.at, strict=True)]
+            g.update(snap=None, goal=None, status={"goal_id": g["ended"]["goal_id"], "phase": self.end, "pose": pose})
+        return r
+
+
+def there(c, **f):
+    a = SimpleNamespace(**{**dict(repo=str(REPO), setup=SETUP, looks=Path("/nowhere"), until="out", lift_cm=6.0, at=AT, kind="put"), **f})
+    asyncio.run(pp.goto(c, a))
+    return a
+
+
+def test_it_drives_loaded_to_where_the_face_is_to_stand_and_leaves_pallet_go_as_it_was(capsys):
+    was, c = {k: getattr(pp.pg, k) for k in ("camera_on", "marked", "SPOT", "say")}, Console()
+    a = there(c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+    f = c.asked[1][1]
+    assert f["goal"] == pytest.approx([4.0, 1.0 - (1.29 - 0.275)], abs=0.01) and f["yaw"] == pytest.approx(math.pi / 2)
+    assert f["avoid"] == [] and f["outline"] == pp.outline(pp.shape(a)) and f["back_m"] == pp.BACK_M
+    assert a.placed == pytest.approx(AT, abs=0.002)
+    assert {k: getattr(pp.pg, k) for k in was} == was and c.must.__func__ is Console.must
+    out = capsys.readouterr().out
+    assert "놓을 자리에 도착" in out and "계획한" not in out and "렌즈" not in out and "카메라" not in out
+
+
+def test_the_pallets_place_is_where_the_truck_stands_not_where_it_was_sent():
+    """An arrival is one up to 0.15 m and 8 deg off, and the face is 1.015 m ahead of the axle."""
+    a = there(Console(at=(0.10, -0.05, math.radians(6.0))))
+    w = math.radians(96.0)
+    assert a.placed == pytest.approx([4.10 + 1.015 * math.cos(w), 1.0 - 1.015 - 0.05 + 1.015 * math.sin(w), 96.0], abs=0.01)
+    assert a.placed_by == "arrived"
+
+
+def test_a_place_only_planned_is_said_to_be(capsys):
+    a = there(Console(at=None))
+    assert a.placed == pytest.approx(AT, abs=0.002) and a.placed_by == "planned" and "계획한 자리" in capsys.readouterr().out
+
+
+def test_a_place_moved_a_little_is_taken_and_told(capsys):
+    a = there(Console(snap=(0.2, 0.1, 0.0)))
+    assert a.placed == pytest.approx([4.2, 1.1, 90.0], abs=0.002) and "0.22 m 옮긴 자리" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("c,why", [
+    (dict(snap=(0.7, 0.0, 0.0)), "놓을 자리에 못 섬"), (dict(snap=None), "길이 없음"), (dict(map_id=None), "지도 이동"), (dict(end="failed"), "도착으로 끝나지"),
+    (dict(end="stopped"), "도착으로 끝나지")])
+def test_a_place_not_reached_ends_it(c, why, monkeypatch):
+    monkeypatch.setattr(pp.pg, "WAY_S", -1.0)
+    was, c = pp.pg.marked, Console(**c)
+    with pytest.raises(pp.End, match=why):
+        there(c)
+    assert pp.pg.marked is was
+    assert why == "도착으로 끝나지" or "lease_release" not in [k for k, _ in c.asked]
+
+
+# ---------------------------------------------------------------- the way back to where the round began
+HOME = [0.0, 0.0, 0.0]
+
+
+def home(tmp_path, c, *, away=(-(1.29 + 0.45), 0.0, 0.0), counts=(5, 5), **f):
+    """``home`` asked for with the truck out of the pallet it put down, ``away`` before its face, at (3, 1, 90 deg) on the map."""
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": [3.0, 1.0, math.pi / 2]}
+    c.counts = lambda: list(counts)
+    if away is not None:
+        (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": list(away), "counts": [5, 5]}}))
+    a = SimpleNamespace(**{**dict(repo=str(REPO), setup=SETUP, looks=tmp_path, until="home", lift_cm=6.0, at=HOME, pallet=[3.1, 2.8, 90.0], kind="home"), **f})
+    asyncio.run(pp.go_home(c, a))
+    return a
+
+
+def test_home_goes_round_the_pallet_it_put_down_unloaded(tmp_path):
+    c = Console()
+    a = home(tmp_path, c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+    f = c.asked[1][1]
+    assert f["goal"] == [0.0, 0.0] and f["yaw"] == 0.0 and "outline" not in f and "back_m" not in f
+    sh = pp.shape(a)
+    x, y, w, long, wide = f["avoid"][0]
+    assert (x, y, w) == pytest.approx((3.0, 1.0 + 1.74 + sh.depth / 2, math.pi / 2), abs=1e-6) and (long, wide) == (sh.depth, sh.width)
+    assert a.back_m == 0.0
+
+
+@pytest.mark.parametrize("f", [dict(counts=(900, 900)), dict(away=None)])
+def test_with_no_word_of_where_the_pallet_stands_its_drop_place_is_gone_round(tmp_path, f):
+    c = Console()
+    a = home(tmp_path, c, **f)
+    assert c.asked[1][1]["avoid"][0][:2] == pytest.approx([3.1, 2.8 + pp.shape(a).depth / 2])
+
+
+def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_most(tmp_path):
+    """The drive ends before anything moved: the lease is given back, this run backs, and pallet_round.py begins the stage again."""
+    for n in (1, 2, 3):
+        c = GoConsole(snap=None)
+        a = home(tmp_path, c, away=(-(1.29 + 0.45), 0.0, 0.0) if n == 1 else None)
+        assert a.back_m == pytest.approx(0.30) and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+        assert c.lease is None and c.first_gen == c.state["control_gen"] and (pp.pg.noted(a).get("backed") or 0) == n - 1
+        pp.pg.note(a, backed=n)  # as the way back is begun: one that never armed is not counted
+    with pytest.raises(pp.End, match="0.90 m"):
+        home(tmp_path, GoConsole(snap=None), away=None)
+
+
+def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):
+    (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": 1, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
+    rig.a.kind, rig.a.until, rig.a.back_m = "home", "home", 0.3
+    rig.a.at, rig.watch = HOME, None
+    with pytest.raises(pp.d.Again):
+        rig.run()
+    m = pp.pg.noted(rig.a)
+    assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 2
+
+
+def test_the_way_out_keeps_where_the_pallet_was_left(rig):
+    rig.run()
+    m = pp.pg.noted(rig.a)
+    assert m["out"] and m["away"]["counts"] == [1000, 1000] and m["away"]["pose"][0] == pytest.approx(-(1.29 + pp.CLEAR_TIP_M), abs=0.02)
+
+
+def test_backing_for_a_way_home_is_begun_again_and_keeps_where_the_pallet_stands(rig, monkeypatch):
+    did = []
+
+    async def back_more(c, go, m):
+        did.append(m)
+
+    monkeypatch.setattr(pp, "back_more", back_more)
+    rig.a.kind = rig.a.until = "home"
+    rig.a.back_m, rig.a.at = 0.3, HOME
+    with pytest.raises(pp.d.Again):
+        rig.run()
+    assert did == [0.3]
+    rig.a.back_m = 0.0
+    rig.run()
+    assert did == [0.3]
+
+
+def test_no_way_for_the_loaded_truck_is_asked_for_again(monkeypatch):
+    monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
+    c = Console(snap=None)
+    was, n = c.must, []
+
+    async def must(kind, **f):
+        if kind == "goto_set":
+            n.append(1)
+            c.snap_by = None if len(n) < 3 else (0.0, 0.0, 0.0)
+        r = await was(kind, **f)
+        c.state["lease"] = {"holder": None}
+        return r
+
+    c.must = must
+    there(c)
+    assert len(n) == 3 and [f for k, f in c.asked if k == "lease_release"] == [{}, {}, {"handoff": "goto"}]
+
+
+def test_forks_said_higher_than_the_lift_goes_end_it_before_it_drives():
+    c = Console()
+    with pytest.raises(pp.End, match="승강 끝"):
+        there(c, lift_cm=22.0)
+    assert not c.asked
+
+
+# ---------------------------------------------------------------- the lowering
+class Lift:
+    """The console's press and the board's rows of it: forks ``high`` m up go down at ``mps``, stand at ``floor`` m, and
+    draw ``held_ma`` there; ``cut``: the board ends the press after so long; ``mute_at`` s: the record stops there."""
+
+    def __init__(self, tmp_path, *, high=0.06, mps=0.0705, floor=0.0, held_ma=5400, cut=None, cuts=99, faults=(), mute_at=None):
+        (tmp_path / "one").mkdir()
+        self.path = tmp_path / "one" / "teleop.jsonl"
+        self.path.write_text("")
+        self.runs, self.h, self.mps, self.floor, self.held_ma, self.cut, self.faults = tmp_path, high, mps, floor, held_ma, cut, list(faults)
+        self.us, self.presses, self.sent, self.press = 0, [], [], None
+        self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
+        self.stop_at, self.mute_at, self.cuts = None, mute_at, cuts  # presses the board ends, from the first
+        self.stop_as = pp.End
+        self.unseen, self.slot = 0, 0  # of them, those the page never showed begun
+
+    def check(self):
+        if self.stop_at is not None and self.us >= self.stop_at * 1e6:
+            raise self.stop_as("멈춤 또는 모드 바뀜")
+
+    async def teleop(self, ratio, *, live, lift=0, speed=0.0):
+        self.sent.append((ratio, live, lift))
+        if not self.presses:  # before a press: the board's rows come all the same
+            self.row(0, 0)
+
+    def row(self, duty, ma):
+        if self.mute_at is not None and self.us >= self.mute_at * 1e6:
+            time.sleep(0.005)
+            return
+        with open(self.path, "a") as f:
+            self.slot += 1
+            f.write(json.dumps({"t": "state", "host_ns": time.monotonic_ns(), "boot_id": 1, "mcu_time_us": self.us, "arm_gen": 3, "state_slot": self.slot,
+                                "duty_e4": [0, 0, 0, duty], "current_ma": [0, 0, 0, ma], "fault_flags": self.faults}) + "\n")
+
+    async def neutral(self, _s):
+        await asyncio.sleep(0.02)
+        self.us += 10_000
+        self.row(0, 0)
+        self.check()
+
+    async def run_lift(self, c, st, way, seconds):
+        self.presses.append((way, seconds))
+        t0 = self.us
+        try:
+            while self.us - t0 < min(seconds, self.cut if self.cut is not None and len(self.presses) <= self.cuts else 9.0) * 1e6:
+                await c.teleop(0.9, live=True, lift=-1)
+                self.us += 10_000
+                self.h = max(self.floor, self.h - self.mps * 0.01)
+                ma = self.held_ma if self.h <= self.floor else 600
+                self.row(6000, ma)  # reverse: true -- the board raises to bring them down
+                c.check()
+        finally:
+            await c.teleop(0.9, live=False)
+            self.us += 10_000
+            self.row(0, 0)
+            self.press = (0, 0, (self.us - t0) / 1e6)
+        if len(self.presses) <= self.unseen:
+            self.press = None
+            raise pp.s.NotBegun("누름이 시작되지 않음: release_first")
+
+
+def lowered(monkeypatch, lift, cm=6.0):
+    monkeypatch.setattr(pp.s, "run_lift", lift.run_lift)
+    asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(lift.runs), looks=lift.runs, lift_cm=cm)))
+
+
+@pytest.mark.parametrize("cm", [6.0, 20.0])
+def test_the_press_ends_where_the_floor_holds_the_motor_with_the_steering_held_all_along(tmp_path, monkeypatch, cm):
+    lift = Lift(tmp_path, high=cm / 100)
+    teleop, check = lift.teleop, lift.check
+    lowered(monkeypatch, lift, cm)
+    assert {w for w, _ in lift.presses} == {"down"} and max(s for _, s in lift.presses) <= pp.pg.PRESS_S
+    assert lift.us / 1e6 == pytest.approx(cm / 100 / 0.0705 + 0.16, abs=0.04)  # not the time with its margins
+    assert all(live and r == 0.123 for r, live, _ in lift.sent)
+    assert lift.teleop == teleop and lift.check == check
+
+
+@pytest.mark.parametrize("kw,why", [
+    (dict(held_ma=600), "바닥에 닿은 전류가 안 보임"),  # the forks never seen to stand
+    (dict(faults=["CURRENT_SENSE_INVALID"]), "바닥에 닿은 전류가 안 보임"),
+    (dict(floor=0.04), "위에서 걸린")])  # something under the pallet
+def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again(tmp_path, monkeypatch, kw, why):
+    lift = Lift(tmp_path, **kw)
+    with pytest.raises(pp.End, match=why) as e:
+        lowered(monkeypatch, lift)
+    assert len(lift.presses) == 1 and "\n" not in str(e.value)
+    assert "pallet_put.py out" in str(e.value) and "pallet_put.py down --lift-cm" in str(e.value)  # down already, or still up
+
+
+@pytest.mark.parametrize("unseen", [False, True])
+@pytest.mark.parametrize("why, cuts", [("state_delay_over_budget", 1), ("stand_unconfirmed", 6), (None, 2)])
+@pytest.mark.parametrize("floor", [0.0, 0.03])
+def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_path, monkeypatch, why, cuts, floor, unseen):
+    """As the raise does, whatever cut it and however often, seen begun by the page or not, and still ended by the floor."""
+    lift, asked = Lift(tmp_path, cut=0.1, cuts=cuts, floor=floor), []
+    lift.unseen = cuts if unseen else 0
+    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: asked.append((rec, way)) or (None if why is None else (why, 0.1)))
+    if floor == 0.0:
+        lowered(monkeypatch, lift)
+        assert lift.h == 0.0
+    else:
+        # 3 cm down after 0.43 s: the fifth press is cut with the current up, and that one is the person's
+        with pytest.raises(pp.End, match="끊김" if cuts > 4 else "위에서 걸린"):
+            lowered(monkeypatch, lift)
+    done = min(cuts, 4) if floor else cuts
+    assert len(lift.presses) >= done + 1 and set(asked) == {(lift.path, "down")}
+    assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
+
+
+@pytest.mark.parametrize("floor, code", [(0.0, 4), (0.045, 1)])
+def test_a_lowering_a_passing_trouble_ended_is_begun_again_unless_the_motor_was_held(tmp_path, monkeypatch, floor, code):
+    lift = Lift(tmp_path, floor=floor)
+    lift.stop_at, lift.stop_as = 0.3, pp.s.Passing
+    with pytest.raises(pp.End) as e:
+        lowered(monkeypatch, lift)
+    assert getattr(e.value, "code", 1) == code and len(lift.presses) == 1
+    noted = json.loads((tmp_path / "on_forks.json").read_text())["height_m"]
+    assert code == 1 or noted == pytest.approx(lift.h, abs=0.004)  # from here on it is lowered
+
+
+def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    lift = Lift(tmp_path)
+    floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, 12.0)
+    for ma, held in ((600, False), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
+        lift.us += 10_000
+        lift.row(6000, ma)
+        floor.read()
+        assert held is None or floor.standing() is held
+    floor.close()
+
+
+@pytest.mark.parametrize("floor, presses", [(0.03, 1), (0.0, 2)])
+def test_a_piece_that_ends_with_the_motor_held_is_gone_on_with_only_near_the_floor(tmp_path, monkeypatch, floor, presses):
+    """20 cm take more than one press: held for its last 0.05 s it is either the floor, felt in the next, or something under it."""
+    lift = Lift(tmp_path, high=0.20, floor=floor)
+    monkeypatch.setattr(pp.pg, "PRESS_S", (0.20 - floor) / lift.mps + 0.05)
+    if floor == 0.0:
+        lowered(monkeypatch, lift, 20.0)
+    else:
+        with pytest.raises(pp.End, match="위에서 걸린"):
+            lowered(monkeypatch, lift, 20.0)
+    assert len(lift.presses) == presses
+
+
+def test_a_lowering_that_does_not_move_any_more_is_the_persons(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "STILL_S", 0.2)
+    lift = Lift(tmp_path, cut=0.0)
+    lift.unseen = 999
+    with pytest.raises(pp.End, match="끊김"):
+        lowered(monkeypatch, lift)
+    assert len(lift.presses) > 2 and lift.h == 0.06
+
+
+@pytest.mark.parametrize("dip", [False, True])
+def test_a_lowering_cut_with_the_motor_held_already_is_the_persons(tmp_path, monkeypatch, dip):
+    """Begun again there, the way counted before the current is up again would take a jam for the floor (Codex)."""
+    lift = Lift(tmp_path, cut=0.7, cuts=1, floor=0.018)  # stands after 0.60 s; told as held only 0.15 s later
+    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: ("state_delay_over_budget", 0.7))
+    row = lift.row
+    lift.row = lambda duty, ma: row(duty, 2900 if dip and lift.us == 700_000 else ma)  # its last row under what a held motor draws
+    with pytest.raises(pp.End, match="끊김"):
+        lowered(monkeypatch, lift)
+    assert len(lift.presses) == 1
+
+
+def test_nothing_is_pressed_while_the_lifts_current_is_not_told(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp, "FIRST_ROW_S", 0.1)
+    lift = Lift(tmp_path, mute_at=0.0)
+    with pytest.raises(pp.End, match="내리지 않았습니다"):
+        lowered(monkeypatch, lift)
+    assert not lift.presses
+
+
+def test_a_record_that_stops_ends_the_press_and_the_next_is_not_begun(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp, "LATE_S", 0.1)
+    lift = Lift(tmp_path, high=0.20, mute_at=0.5)
+    with pytest.raises(pp.End, match="기록이 끊겨"):
+        lowered(monkeypatch, lift, 20.0)
+    assert len(lift.presses) == 1 and lift.us < 1.5e6
+
+
+def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
+    lift = Lift(tmp_path)
+    lift.stop_at = 0.3
+    with pytest.raises(pp.End, match="멈춤"):
+        lowered(monkeypatch, lift)
+    assert len(lift.presses) == 1 and lift.h > 0.03
+
+
+@pytest.mark.parametrize("cm, floor, stuck", [(6.0, 0.0, False), (6.0, 0.030, True), (6.0, 0.015, True), (20.0, 0.030, True), (20.0, 0.0, False), (18.8, 0.020, True)])
+def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkeypatch, cm, floor, stuck):
+    """Codex 2026-12-22: the count runs on for the 0.15 s it takes to tell a held motor, by then 1 cm under where it stands.
+    From 18.8 cm onto 2 cm the motor is held for the last 0.12 s of the first press."""
+    lift = Lift(tmp_path, high=cm / 100, floor=floor)
+    if stuck:
+        with pytest.raises(pp.End, match="위에서 걸린"):
+            lowered(monkeypatch, lift, cm)
+    else:
+        lowered(monkeypatch, lift, cm)
+
+
+def test_a_way_down_the_current_was_not_told_in_is_no_floor(tmp_path):
+    """Codex 2026-12-23: held 3 cm up with the current not told for 0.4 s, the count alone would have reached the floor."""
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    table = load_lift_timed(REPO / "config/real/lift_timed.yaml")
+    for untold in (0, 40):
+        floor = pp.Floor(tmp_path, table, 1, 0.03, None)
+        for i in range(90):
+            floor.row(dict(host_ns=0, boot_id=1, mcu_time_us=i * 10_000, arm_gen=3, duty_e4=[0, 0, 0, 6000], current_ma=[0, 0, 0, 5400 if i > 50 else 600],
+                           fault_flags=["CURRENT_SENSE_INVALID"] if 10 <= i < 10 + untold else []))
+            if floor.landed:
+                break
+        assert floor.landed and (floor.short_m() > 0.0) == bool(untold)
+
+
+def test_a_lowering_broken_off_keeps_what_was_not_told_too(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, faults=["CURRENT_SENSE_INVALID"])
+    lift.stop_at = 0.5
+    with pytest.raises(pp.End, match="멈춤"):
+        lowered(monkeypatch, lift)
+    assert pp.pg.noted(SimpleNamespace(looks=tmp_path))["height_m"] == pytest.approx(0.06, abs=0.001)
+
+
+def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, None)
+    row = lambda us, ma: dict(host_ns=0, boot_id=1, mcu_time_us=us, arm_gen=3, duty_e4=[0, 0, 0, 6000], current_ma=[0, 0, 0, ma], fault_flags=[])  # noqa: E731
+    for us in (0, 10_000, 400_000, 410_000):
+        floor.row(row(us, 5400))
+    assert not floor.landed
+    for us in range(420_000, 560_000, 10_000):
+        floor.row(row(us, 5400))
+    assert floor.landed
+
+
+# ---------------------------------------------------------------- the whole, and the way out
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.ir, "Amps", lambda runs: SimpleNamespace(top=0.0, rows=1, check=lambda: None))
+    did, c = [], SimpleNamespace(counts=lambda: [1000, 1000], m_per_count=[1e-4, 1e-4], track=0.30, q=lambda: 0.0, put=lambda *a, **k: None)
+    a = SimpleNamespace(repo=str(REPO), setup=SETUP, runs_dir=str(tmp_path), looks=tmp_path, kind="down", until="out", lift_cm=6.0, at=None)
+    r = SimpleNamespace(did=did, c=c, a=a, tmp=tmp_path, cmd=1.2, ends="arrived", low=None, aside=0.0, began=None)
+
+    async def straight(self):
+        did.append("straight")
+        self.pose = (self.pose[0], self.pose[1] + r.aside, self.pose[2])
+        return r.cmd
+
+    async def lower(*_):
+        did.append("lower")
+        if r.low:
+            raise pp.End(r.low)
+
+    async def roll(self, leg, cmd, way, arrived, watch=None):
+        did.append(("roll", cmd, way, round(leg.mean_cap, 2)))
+        r.go, r.watch, x = self, watch or r.watch, self.pose[0]
+        r.began = r.began or self.pose
+        assert way == -1 and cmd == r.cmd
+        if getattr(r, "stop", False):
+            self.pose = (x - 0.10, *self.pose[1:])
+            raise pp.End("STOP")
+        while not arrived(self.pose, 0.0):
+            x -= 0.005
+            self.pose = (x, 0.0, 0.0)
+        return r.ends
+
+    monkeypatch.setattr(pp.pg.Go, "straight", straight)
+    monkeypatch.setattr(pp.pg.Go, "roll", roll)
+    monkeypatch.setattr(pp, "lower", lower)
+    r.run = lambda: asyncio.run(pp.run(c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), a))
+    return r
+
+
+def test_down_and_straight_out_until_a_turn_is_clear_of_it(rig):
+    rig.run()
+    assert [x if isinstance(x, str) else x[0] for x in rig.did] == ["straight", "lower", "roll", "roll"]
+    assert rig.go.shape.tip(rig.go.pose) == pytest.approx(pp.CLEAR_TIP_M, abs=0.01)
+    assert json.loads((rig.tmp / "moved.json").read_text())["kind"] == "put"
+    sh = rig.go.shape
+    inside = lambda y: (sh.insert - sh.axle_tip, y, 0.0)  # noqa: E731
+    assert not rig.watch.step(inside(0.018), 0.0) and rig.watch.step(inside(0.022), 0.0)  # drifting aside in the pocket ends it
+
+
+@pytest.mark.parametrize("y, deg", [(0.012, 0.0), (0.030, 0.0), (-0.010, 0.8)])
+def test_the_way_out_begins_where_the_pick_left_the_forks(rig, y, deg):
+    """Codex 2026-12-22: 30 mm aside at the pick, a drift of 18 mm more would have been let into the pallet."""
+    pick = (0.27 - pp.shape(rig.a).axle_tip, y, math.radians(deg))
+    pp.pg.on_forks(rig.a, pick)
+    rig.run()
+    assert rig.began == pytest.approx(pick) and pp.pg.on_forks(rig.a) is None  # out of it: gone
+    sh, on = rig.go.shape, math.copysign(0.001, y)
+    drift = next(i * 0.001 for i in range(60) if rig.watch.step((pick[0], y + i * on, pick[2]), 0.0))
+    left = sh.room((pick[0], y + (drift - 0.001) / 0.001 * on, pick[2]))
+    assert left >= 0.0059 and sh.room(pick) - left <= 0.0205
+
+
+def test_an_old_pick_says_nothing_and_a_stop_on_the_way_out_keeps_where_it_stood(rig):
+    pose = (0.27 - pp.shape(rig.a).axle_tip, 0.012, 0.0)
+    pp.pg.on_forks(rig.a, pose)
+    kept = rig.tmp / "on_forks.json"
+    m = json.loads(kept.read_text())
+    kept.write_text(json.dumps({**m, "at": m["at"] - pp.pg.ON_FORKS_S - 1.0}))
+    assert pp.pg.on_forks(rig.a) is None
+    kept.write_text(json.dumps(m))
+    rig.stop = True
+    with pytest.raises(pp.End, match="STOP"):
+        rig.run()
+    assert pp.pg.on_forks(rig.a) == pytest.approx((pose[0] - 0.10, 0.012, 0.0))
+
+
+def test_a_way_out_broken_off_past_the_face_is_gone_on_with_as_a_way_out_not_lowered_again(rig):
+    """The forks on the floor and the tips out: the round's next command must not press down once more."""
+    pp.pg.on_forks(rig.a, (0.27 - pp.shape(rig.a).axle_tip, 0.0, 0.0))
+    was, n = pp.pg.Go.roll, []
+
+    async def roll(self, *a, **k):
+        n.append(1)
+        if len(n) == 2:
+            raise pp.End("STOP")
+        return await was(self, *a, **k)
+
+    pp.pg.Go.roll = roll
+    with pytest.raises(pp.End, match="STOP"):
+        rig.run()
+    m = pp.pg.noted(rig.a)
+    assert m["down"] is True and rig.go.shape.tip(m["pose"]) > 0.0
+    rig.a.kind = "out"
+    rig.run()
+    assert pp.pg.noted(rig.a)["out"] and rig.go.shape.tip(rig.go.pose) >= pp.CLEAR_TIP_M - 0.001
+
+
+@pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll", "roll"])])
+def test_it_ends_where_it_is_told(rig, kind, until, did):
+    rig.a.kind, rig.a.until, rig.a.at = kind, until, AT if kind == "put" else None
+    rig.run()
+    assert [x if isinstance(x, str) else x[0] for x in rig.did] == did
+
+
+@pytest.mark.parametrize("kind,y", [("out", 0.012), ("down", 0.0)])
+def test_what_the_turning_wheel_shifted_counts_only_with_the_pallet_on_the_floor(rig, kind, y):
+    rig.a.kind, rig.aside = kind, 0.012
+    rig.run()
+    assert rig.began == pytest.approx((rig.go.shape.insert - rig.go.shape.axle_tip, y, 0.0))
+
+
+def test_a_steering_that_never_came_straight_ends_it_with_the_pallet_still_up(rig):
+    rig.cmd = None
+    with pytest.raises(pp.End, match="내리지 않았습니다"):
+        rig.run()
+    assert rig.did == ["straight"]
+
+
+def test_a_lowering_that_failed_is_not_backed_out_of(rig):
+    rig.low = "바닥"
+    with pytest.raises(pp.End, match="바닥"):
+        rig.run()
+    assert rig.did == ["straight", "lower"]
+
+
+def test_a_way_out_the_program_was_killed_on_goes_on_from_where_the_wheels_say(rig, monkeypatch):
+    at = [1000, 1000]
+    rig.c.counts = lambda: list(at)
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 7)
+    x = 0.27 - pp.shape(rig.a).axle_tip
+    pp.pg.note(rig.a, pose=[x, 0.0, 0.0], counts=[1000, 1000], boot=7, down=True, leaving=True)
+    at[:] = [-4000, -4000]  # 0.50 m back since
+    rig.a.kind = "out"
+    rig.run()
+    assert rig.began == pytest.approx((x - 0.50, 0.0, 0.0))
+
+
+def test_a_way_out_says_on_the_way_how_far_it_is(rig, monkeypatch):
+    seen = []
+
+    async def roll(self, leg, cmd, way, arrived, watch=None):
+        self.pose = (self.pose[0] - 0.4, 0.0, 0.0)
+        await asyncio.sleep(0.7)
+        seen.append((pp.pg.noted(rig.a)["pose"][0], self.pose[0]))
+        self.pose = (-(pp.CLEAR_TIP_M + self.shape.axle_tip), 0.0, 0.0)
+        return "arrived"
+
+    monkeypatch.setattr(pp.pg.Go, "roll", roll)
+    rig.a.kind = "out"
+    rig.run()
+    assert all(a == pytest.approx(b) for a, b in seen) and pp.pg.noted(rig.a)["out"]
+
+
+def test_a_way_out_that_never_got_clear_is_begun_again(rig, monkeypatch):
+    was, n = pp.pg.Go.roll, []
+
+    async def aimed(self, deg, **k):
+        return deg, deg
+
+    async def roll(self, *a, **k):
+        n.append(1)
+        if len(n) == 1:
+            return await was(self, *a, **k)
+        return "steer"
+
+    monkeypatch.setattr(pp.pg.Go, "roll", roll)
+    monkeypatch.setattr(pp.pg.Leg, "aimed", aimed)
+    with pytest.raises(pp.d.Again, match="돌 자리까지"):
+        rig.run()
+    m = pp.pg.noted(rig.a)
+    assert len(n) == 2 + pp.pg.JUMPS and m["down"] and not m.get("out")
+
+
+def test_a_gap_that_closes_on_the_way_out_is_the_persons(rig):
+    rig.ends = "closing"
+    with pytest.raises(pp.End, match="사람이 봅니다"):
+        rig.run()
+    assert len(rig.did) == 3
+
+
+@pytest.mark.parametrize("argv", [["put"], ["down", "--at", "1", "2", "3"], ["put", "--at", "1", "2", "nan"], ["put", "--at", "1", "2", "3", "--rearm"],
+                                  ["down", "--until", "there"], ["out", "--until", "down"], ["down", "--lift-cm", "30"]])
+def test_what_makes_no_sense_is_refused(argv):
+    with pytest.raises(SystemExit):
+        pp.parsed(argv)
+
+
+def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
+    a, c = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=22.0), SimpleNamespace(state={"mode": "PAUSED", "lease": {"holder": None}})
+    with pytest.raises(pp.End, match="승강 끝"):
+        asyncio.run(pp.ready(c, a))
+    a.kind = "out"  # no lowering in it
+    asyncio.run(pp.ready(c, a))
+
+
+def test_no_answer_on_the_way_home_is_asked_again_not_backed_for(tmp_path, monkeypatch):
+    """That the planner did not say is no way that is not there: nothing moves for it."""
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    a = home(tmp_path, c)
+    assert a.back_m == 0.0 and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_no_answer_to_a_loaded_goal_is_asked_again(monkeypatch):
+    class Slow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and len([1 for k, _ in self.asked if k == "goto_set"]) == 1:
+                self.state["goto"]["snap"] = None
+            return r
+
+    monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
+    c = Slow()
+    assert there(c).placed == pytest.approx(AT, abs=0.002) and len([1 for k, _ in c.asked if k == "goto_set"]) == 2

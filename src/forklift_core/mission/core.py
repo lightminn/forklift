@@ -76,7 +76,7 @@ from forklift_core.safety.truth_access import SafetySpeed, TruthAccessViolation
 from forklift_core.control import cusp_stall as CUSP_STALL
 from forklift_core.mission.baseline import start_digest
 
-from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState
+from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState, on_the_seat
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
 from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m
@@ -2921,14 +2921,24 @@ class MissionCore:
     KNOWN_FRAME_MAX_AGE_S = 0.5  # the first depth frame's age at most when it is taken
     KNOWN_FRAME_WAIT_S = 5.0  # standing for it at most (work time), as a pocket stop
 
-    def late_approach_hold(self) -> bool:
+    B_HOLD_M = 0.70  # B's last straight on the wheels alone (lead 2026-12-23)
+    B_HOLD_WHOLE_M = 1.5  # a way one hold takes (real_autonomy.HOLD_MAX_M)
+    # B's plan, as it was taken, passes close beside another pallet on such a way: it keeps the correction it was planned
+    # on. A passing one taken just before the hold turned a fork into a pallet the plan had left 27 mm to (Codex PR 1110
+    # round 2 P1); a longer way cannot be driven on the wheels at all. A replan on the way changes nothing here
+    b_held_whole = False
+
+    def late_approach_hold(self, kind: str | None = None) -> bool:
         """``known_approach_late_hold`` (the real truck; mock day 2026-12-17): an A mission's registered pallet is a map
         pose, not a capture made with one correction, so its approach follows the map's corrections like a transport
         and the hold begins where the first pocket frame's stand is asked (``follow``: the D5 straight plus its lead).
-        The dead reckoning is then that straight and the insert (about 1.43 m) at any distance to the pallet. B never
-        docks, and a C plan was accepted on a hold over its whole approach: both hold from the start as before."""
-        return bool(getattr(self.options, "known_approach_late_hold", False)) and self.mission_kind == "A" \
-            and self.state.get("planning_target_source") == "operator_input"
+        The dead reckoning is then that straight and the insert (about 1.43 m) at any distance to the pallet. B's stand
+        is a map pose too, and its way round to a turned pallet is many times the hold's 1.5 m: it holds for the last
+        ``B_HOLD_M`` (plan 2026-12-23-c-start-from-stand), or all of a short way close beside another pallet and of
+        C's move to read. A C plan was accepted on a hold over its whole approach: it holds from the start as before. ``kind``: the mission a plan is asked for, which the core has not taken."""
+        return bool(getattr(self.options, "known_approach_late_hold", False)) and (
+            kind == "B" or (self.mission_kind == "B" and not self.b_held_whole)
+            or (self.mission_kind == "A" and self.state.get("planning_target_source") == "operator_input"))
 
     def _known_first_frame(self, t: float, rear, speed_):
         """A known start's first pocket-check frame (design 2026-11-19-known-pallet-start 2): from KNOWN_FRAME_LEAD_M
@@ -3975,7 +3985,8 @@ class MissionCore:
         holding one: the real truck's registered A pallet (a map pose) with D5 bypassed, ``known_insert_follow`` on.
         The steering's play turns the truck with the motor standing, so a held 1.4 m goes where nobody sees."""
         return (bool(getattr(self.options, "known_insert_follow", False)) and self._real_vehicle()
-                and bool(getattr(self, "d5_bypassed", False)) and self.late_approach_hold())
+                and bool(getattr(self, "d5_bypassed", False)) and self.mission_kind == "A"
+                and self.late_approach_hold())
 
     _insert_base = (None, None)  # (the insert: its mission and start, the correction its depth is driven by)
 
@@ -4110,8 +4121,8 @@ class MissionCore:
             and self.slam["tracker"].mode == "tracking"
             and self.trackers[ms.phase].remaining_to_goal_m()
             <= max(0.5 + signed_speed**2 / (2 * self.settings["drive_acceleration_mps2"]),
-                   self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M
-                   if ms.phase == "approach" and self.late_approach_hold() else 0.0)
+                   0.0 if ms.phase != "approach" or not self.late_approach_hold() else self.B_HOLD_M
+                   if self.mission_kind == "B" else self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M)
         )
 
     def follow(self, t: float, rear, signed_speed: float, dt: float) -> SimpleNamespace:
@@ -12783,7 +12794,7 @@ class MissionCore:
         b = self.b_request["b"]
         poses = np.asarray(path.poses, float)
         fp = self.geometry.unloaded_footprint
-        hull = Rectangle(*(float(v) for v in b["hull"]))
+        hull = self.b_hull(b)
         if (ba.fork_clearance(poses[-1], fp, hull) < float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
                 or not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0)))):
             return "b_fork_clearance"
@@ -12792,10 +12803,23 @@ class MissionCore:
             return "b_outside_area"
         return None
 
+    def b_hull(self, b: dict):
+        """What a B keeps off, in the map: its confirmed range rectangle; C's move to read, what its look saw instead
+        (``hull_odom``, plan 2026-12-23-c-near-read 3) under the correction the truck itself is put there by."""
+        from forklift_core.planning.geometry import Rectangle
+
+        if b.get("hull_odom") is None:
+            return Rectangle(*(float(v) for v in b["hull"]))
+        cx, cy, length, width, yaw = (float(v) for v in b["hull_odom"])
+        x, y, yaw = compose(tuple(self._applied_now() or (0.0, 0.0, 0.0)), (cx, cy, yaw))
+        return Rectangle(float(x), float(y), length, width, float(yaw))
+
     def _b_approach_payload(self, inputs: dict, start: PlanningPose, world=None) -> dict:
-        """The ``plan_approach`` job of a B request: the range rectangle as the target obstacle on the mission grid of
-        now (no docking grid: B never enters the pallet), the pallets beside it under the correction of now."""
+        """The ``plan_approach`` job of a B request: the range rectangle (``search_hull``) as the target obstacle on the
+        mission grid of now (no docking grid: B never enters the pallet), the pallets beside it under the correction of
+        now."""
         hooks = self.hooks
+        from forklift_core.planning.b_approach import search_hull
         from forklift_core.planning.geometry import Rectangle
 
         b = inputs["b"]
@@ -12803,7 +12827,12 @@ class MissionCore:
         target = PlanningPose(float(pick[0]), float(pick[1]), float(pick[2]))
         grid_ = dict(hooks.grid_kwargs("mission", target))
         grid_.pop("docking_occupancy", None)
-        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in b["hull"]))
+        hull_ = self.b_hull(b)
+        if b.get("relook_m") is None:  # (the relook's straight has its own rules for how near it goes)
+            gap_ = float(b["c_stop_distance_m"]) - float(b["lens_to_fork_tip_m"])
+            hull_ = search_hull(hull_, float(b.get("hull_reach_m", 0.0)),
+                                min(float(self.options.planner_config.clearance_m), gap_ / 2))
+        grid_["pickup_obstacle"] = hull_
         kwargs_ = dict(geometry=self.geometry, target_pickup=target, start_rear=start,
                        pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
@@ -12812,8 +12841,11 @@ class MissionCore:
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             from forklift_core.planning.other_pallets import OtherPallet
 
-            # under the correction of this request, as its grid: a later one asks again (Codex round 2 P1-1)
-            applied_ = tuple(self._applied_now() or (0.0, 0.0, 0.0))
+            # under the correction of this request, as its grid: a later one asks again (Codex round 2 P1-1). A B that
+            # follows the SLAM goes to a place in the map: they stay where they stood beside it, whatever the wheels
+            # drift on the way
+            applied_ = tuple((b.get("others_correction") if self.late_approach_hold("B") else None)
+                             or self._applied_now() or (0.0, 0.0, 0.0))
             kwargs_.update(others=tuple(OtherPallet(o["name"], *(float(v) for v in compose(applied_, o["odom"])),
                                                     o["depth_m"], o["width_m"], o["error_m"], o["error_deg"])
                                         for o in b["others"]),
@@ -12831,12 +12863,17 @@ class MissionCore:
         b = inputs.get("b") or {}
         poses = np.asarray(plan.approach.poses, float)
         fp = self.geometry.unloaded_footprint
-        hull = Rectangle(*(float(v) for v in b["hull"]))
+        hull = self.b_hull(b)
         need = float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
-        if not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0))):
+        shape = b.get("stop_shape")  # C's move to read (plan 2026-12-23-c-near-read 2): the stop's own shape
+        if not (ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0))) if shape is None
+                else ba.stop_shape_clear(poses, fp, hull, *shape)):
             return "b_fork_clearance"  # a pose the transmit sweep would stop at (Codex 10b-2 impl round 4 P2)
+        if shape is not None:
+            inside = ba.stop_shape_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])), *shape)
+            return None if inside else "b_plan_changed"
         h = ba.b_path_hash(poses)
         # the outline grown by the transmit sweep's stopping reach (Codex 10b-2 impl round 3 P2): a plan the sweep would
         # refuse near an edge becomes a preview before the ARM, never a b_sweep_bound mid-run
@@ -12881,10 +12918,10 @@ class MissionCore:
                           c: dict) -> str | None:
         """10b-3b: a C submit's whole mission plan (the worker's ``plan_transport``), asked as A's known start is
         (``known_pallet_refusal``, the frozen revision) on the C geometry -- the registered spec's deck depth and
-        width, C's final straight and approach gap -- with the frozen ``c_region`` as the approach's target obstacle
-        and the stage grids of ``hooks.c_grid_kwargs(c)`` (the raw raster for the approach, the region cleared for
+        width, C's final straight and approach gap -- with its outline (``approach_rect``) as the approach's target
+        obstacle and the stage grids of ``hooks.c_grid_kwargs(c)`` (the raw raster for the approach, the region cleared for
         the insert, the lifted target's returns only from the extract on). ``c``: ``region``, ``pose_rect``,
-        ``deck_depth_m``, ``deck_width_m``, ``approach_gap_m``, ``alignment_straight_m``, ``stop_error_m``,
+        ``approach_rect``, ``deck_depth_m``, ``deck_width_m``, ``approach_gap_m``, ``alignment_straight_m``, ``stop_error_m``,
         ``register_serial``, ``warnings``."""
         hooks, options, cmds = self.hooks, self.options, self.commands
         why = self.known_pallet_refusal()
@@ -12898,9 +12935,13 @@ class MissionCore:
 
         target = PlanningPose(float(pickup[0]), float(pickup[1]), float(pickup[2]))
         inputs = {**inputs, "known_pickup": [target.x_m, target.y_m, target.yaw_rad], "kind": "C", "c": dict(c)}
+        c = inputs["c"]
+        c["straight_in"] = self._c_straight_in(rear, c)
+        if c["straight_in"].get("target") is not None:
+            target = PlanningPose(*c["straight_in"]["target"])  # the way only: ``known_pickup`` stays the pallet's place
         geometry_ = self.c_geometry(c)
         grid_ = dict(hooks.c_grid_kwargs(c))
-        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in c["region"]))
+        grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in c["approach_rect"]))
         kwargs_ = dict(geometry=geometry_, target_pickup=target,
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
@@ -12910,6 +12951,40 @@ class MissionCore:
                                                "kwargs": kwargs_}, job="plan_transport",
                              targets_revision=targets_revision, kind="C")
         return None
+
+    _c_straight_failed = None  # the mission whose straight way in could not be planned
+    C_STRAIGHT_IN_LEAST_M = 0.02  # less than this before the approach's end is no straight to drive
+
+    def _c_straight_in(self, rear, c: dict) -> dict:
+        """docs/plans/2026-12-23-c-near-read.md 5: the truck standing in line with the pallet goes straight in from there --
+        the way is its own axis -- instead of backing up for C's ``C_ALIGNMENT_STRAIGHT_M``. ``c["line_up"]`` (the
+        loop's: the pallet as registered, the blades' room, the checks the insert will be asked) says whether. Carried on,
+        the load's outline and its place at the drop are reckoned as if it lay square and centred on the forks
+        (``_pallet_at``): a run that does not end at the lift goes straight in only where it will lie on that seat
+        (``on_the_seat``; docs/plans/2026-12-23-c-load-pose.md). {"why": None | the reason for the plan as ever, "target":
+        [x, y, yaw] on the axis, "straight_m", "load_rel" the pallet from the axle at the insert's end, what was judged}."""
+        before = c.get("straight_in") or {}
+        if self._c_straight_failed is not None and self._c_straight_failed == self.commands.mission_id:
+            # failed once in this mission: a request made anew for a newer map knows nothing of it
+            return before if before.get("why") == "not_planned" else {"why": "not_planned"}
+        if before.get("why") == "not_planned" or c.get("line_up") is None:
+            return before or {"why": "off"}
+        said = dict(c["line_up"](rear, float(c["approach_gap_m"])))
+        if said["why"] is not None:
+            return said
+        straight = said.pop("tips_to_face_m") - float(c["approach_gap_m"])
+        if straight < self.C_STRAIGHT_IN_LEAST_M:
+            return {**said, "why": "too_near"}
+        if straight >= float(c["alignment_straight_m"]):
+            return {**said, "why": "far"}
+        x, y, yaw = (float(v) for v in rear)
+        geometry_ = self.c_geometry(c)  # the seat is the C mission's own: its deck and its depth
+        ahead = straight + float(c["approach_gap_m"]) + geometry_.axle_to_fork_tip_m + float(c["deck_depth_m"]) / 2.0
+        seat = float(geometry_.inserted_offset_m)
+        said["load_rel"] = list(compose(invert(compose((x, y, yaw), (ahead - seat, 0.0, 0.0))), said.pop("pallet")))
+        if not getattr(self.options, "s10_stop_at_lift", False) and not on_the_seat(said["load_rel"], seat):
+            return {**said, "why": "load_off_seat"}
+        return {**said, "straight_m": straight, "target": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw]}
 
     C_GAP_STEP_M = 0.03  # a C approach end short of the region is moved back by this ...
     C_GAP_PUSHES = 3  # ... at most this many times (plan "Grids": moved back and re-planned)
@@ -12955,7 +13030,12 @@ class MissionCore:
         inputs = p.ctx["inputs"]
         c = {k: v for k, v in inputs["c"].items() if k != "adoption"}
         retries = list(c.get("retries", []))
-        if res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
+        if res is not None and not res.success and (c.get("straight_in") or {}).get("target") is not None:
+            c["straight_in"] = {**{k: v for k, v in c["straight_in"].items() if k not in ("target", "straight_m")},
+                                "why": "not_planned", "status": str(res.status)}
+            self._c_straight_failed = self.commands.mission_id
+            retries.append({"rule": "straight_in_failed", "status": str(res.status)})
+        elif res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
             # Codex 3b-1 impl r2 P2-1 / r3 P2: the shorter straight could not be planned -- C's own straight is asked
             # again on the grids of now (never the earlier answer: the grid may have changed since); planned, its
             # hold over the budget is the ``hold_budget`` warning
@@ -13989,9 +14069,14 @@ class MissionCore:
 
     def c_geometry(self, c: dict):
         """The C mission's geometry: the assembly's truck with the spec's deck and C's straight and gap."""
-        base = self._geometry_outside_c if self._geometry_outside_c is not None else self.geometry
-        return replace(base, pallet_depth_m=float(c["deck_depth_m"]), pallet_width_m=float(c["deck_width_m"]),
-                       approach_gap_m=float(c["approach_gap_m"]), alignment_straight_m=float(c["alignment_straight_m"]))
+        straight = (c.get("straight_in") or {}).get("straight_m")
+        return replace(self.geometry_for_c(), pallet_depth_m=float(c["deck_depth_m"]),
+                       pallet_width_m=float(c["deck_width_m"]), approach_gap_m=float(c["approach_gap_m"]),
+                       alignment_straight_m=float(c["alignment_straight_m"] if straight is None else straight))
+
+    def geometry_for_c(self):
+        """The assembly's truck, whatever mission's geometry runs."""
+        return self._geometry_outside_c if self._geometry_outside_c is not None else self.geometry
 
     def start_mission(self, t: float, plan, inputs: dict, ladder: dict, ready=None) -> None:
         """The adoption (D2 start processing): the mission-owned state back to the session's baseline (D0), the
@@ -14099,6 +14184,10 @@ class MissionCore:
         self.b_plan = None if self.mission_kind != "B" else {**(b or {}), "kind": "B"}
         self.b_request = None if self.mission_kind != "B" else inputs  # 3b-1: what a stop replan asks again
         self.b_replanned = False
+        # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end)
+        self.b_held_whole = (self.mission_kind == "B" and float(plan.approach.length_m) <= self.B_HOLD_WHOLE_M
+                             and ("other_pallet_close" in self.b_plan.get("warnings", ())
+                                  or (inputs.get("b") or {}).get("relook_m") is not None))
         if self.b_plan is not None:
             state["b_approach"] = dict(self.b_plan)
         # 10b-3b: C is A's known-pallet mission on the registered C pose; its frozen region is the D5 check's
@@ -14110,6 +14199,7 @@ class MissionCore:
                                   "register_serial": self.c_plan.get("register_serial"),
                                   "approach_gap_m": self.c_plan.get("approach_gap_m"),
                                   "alignment_straight_m": self.c_plan.get("alignment_straight_m"),
+                                  "straight_in": self.c_plan.get("straight_in"),
                                   "retries": list(self.c_plan.get("retries", [])), "adoption": adopted_,
                                   "warnings": list(dict.fromkeys(list(self.c_plan.get("warnings", []))
                                                                  + list(adopted_.get("warnings", []))))}

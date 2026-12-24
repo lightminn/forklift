@@ -49,7 +49,7 @@ test("ended: complete or not, from the recorder's close result; problems are lis
   assert.equal(ok.result.cls, "ok");
   assert.equal(ok.buttons.length, 0);
   const bad = surveyCard(view({ state: "ended", record: { complete: false }, dropped: 2, write_errors: 1 }));
-  assert.equal(bad.result.cls, "crit");
+  assert.equal(bad.result.cls, "warn"); // a map is made of it all the same
   assert.deepEqual(bad.problems, ["버린 줄 2", "쓰기 오류 1"]);
 });
 
@@ -125,6 +125,13 @@ test("[자동 탐사] needs the explorer waiting for the truck", () => {
   assert.equal(auto("started", { state: "attached" }, all).buttons[3].enabled, false);
   assert.equal(auto("started", { state: "ended", end: "no_start_pose" }, all).buttons[3].enabled, false);
   assert.match(auto("started", { state: "driving" }, all).explorer.text, /멈추려면 STOP/);
+});
+
+test("a driving explorer that stands and waits says for what, and that it goes on by itself", () => {
+  const line = auto("started", { state: "driving", waits: "scans" }).explorer;
+  assert.equal(line.cls, "warn");
+  assert.equal(line.text, "자동 탐사가 멈춰 기다립니다: 라이다 스캔 · 돌아오면 스스로 이어 갑니다");
+  assert.match(auto("started", { state: "attached", waits: "pose" }).explorer.text, /바퀴로 잰 위치를 기다립니다/);
 });
 
 test("why the explorer ended, in the operator's words, with what to do next", () => {

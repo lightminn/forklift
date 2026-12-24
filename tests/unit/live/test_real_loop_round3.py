@@ -38,14 +38,23 @@ def slow_transmit(r, cost_ns):
     return real
 
 
-def test_a_drive_whose_first_byte_comes_too_late_is_not_written_and_disarms_the_same_tick():
+def test_a_drive_whose_first_byte_comes_too_late_is_not_written_and_a_zero_one_goes_out_instead():
     r = driving()
     k = len(r.transport.sent)
-    slow_transmit(r, 105 * MS)
+    slow_transmit(r, 65 * MS)
+    rec = r.tick()
+    assert (rec.branch, rec.reason) == ("wait", "tick_late") and r.permit.state == ra.DRIVING
+    assert [m.left_wheel_rad_s for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)] == [0.0]
+
+
+def test_a_drive_later_than_the_boards_command_lives_disarms_the_same_tick():
+    r = driving()
+    k = len(r.transport.sent)
+    slow_transmit(r, 135 * MS)
     rec = r.tick()
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)]
     assert any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k:])
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and rec is not None
+    assert r.permit.state == ra.REARMING and rec is not None  # it stands and arms anew (the user, 2026-12-24)
 
 
 def test_s10s_stop_frame_whose_first_byte_is_late_is_not_written():

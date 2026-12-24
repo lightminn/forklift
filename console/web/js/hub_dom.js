@@ -122,6 +122,13 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
       drive.textContent = f.build.go.label;
       drive.disabled = f.build.go.disabled;
     }
+    const again = $("hub-build-again");
+    again.hidden = !f.build.again;
+    if (f.build.again) {
+      again.textContent = f.build.again.label;
+      again.disabled = f.build.again.disabled;
+      again.title = f.build.again.title;
+    }
   }
 
   // the 펌웨어 control: the image list from GET /hub/firmware, read again on every open (plan 7.4)
@@ -244,6 +251,10 @@ export async function startHub({ clientId, leaseId, log = () => {}, onEntered = 
   $("hub-build-drive").addEventListener("click", () => {
     const go = surveyFlow(st, { clientId, live })?.build?.go;
     if (go && !go.disabled) send("drive_map", null, { build: go.build });
+  });
+  $("hub-build-again").addEventListener("click", () => {
+    const again = surveyFlow(st, { clientId, live })?.build?.again;
+    if (again && !again.disabled) send("survey_build", null, { folder: again.folder });
   });
   draw();
   open();

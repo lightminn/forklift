@@ -37,6 +37,7 @@ class Entry:
     blocked: bool = False        # the registration blockage of this read (``registration_blocked``)
     evidence_only: bool = False  # a failed fit with a finite face pose: never a vote, only a member's evidence
     blockage: tuple = ()         # ``opening_blockage`` of this read, for the record only (design 6.5)
+    deck_span_m: float | None = None  # how wide the deck was read; no rule here reads it
 
 
 @dataclass(frozen=True)
@@ -553,6 +554,8 @@ def mostly_blocked(reads) -> bool:
 
 
 HARD_REASONS = ("material_fill", "seen_through", "exterior", "opening_blocked")
+UNSEEN = ("opening_unobserved", "lane_unobserved")  # of the openings: not seen, neither free nor blocked
+OPENINGS = ("b_openings_unverified", *UNSEEN, "opening_blocked")  # what is said of the openings alone
 NON_PALLET = ("material_fill", "seen_through", "exterior")  # what says the thing read is not a pallet at all
 
 
@@ -602,14 +605,19 @@ def _tie_key(e: Entry, win: Range, centre_depth_m: float | None = None):
 
 
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
-             frames_wanted: int | None = None, centre_depth_m: float | None = None) -> CDecision:
+             frames_wanted: int | None = None, centre_depth_m: float | None = None,
+             openings_apart: bool = False) -> CDecision:
     """C over its frames (reads, ``b_face`` and ``rng`` in one frame): window, one vote per frame, identity, spread.
 
     Plan docs/plans/2026-12-06-recognition-bc-open.md 10b-3a (Codex 10b-3a impl round 1 and plan check). The votes are
     the window's confirmed faces, or without one every finite read there without an observed physical contradiction
     (``HARD_REASONS``). The members are every finite read near a vote of the chosen cluster; a blocked one is the
     physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``). Shortfalls warn on
-    the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence."""
+    the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence.
+
+    ``openings_apart`` (docs/plans/2026-12-23-c-near-read.md 4): what is said of the openings alone (``OPENINGS``) takes
+    no frame's vote for the place away. Seen blocked is ``blocked`` as ever; not seen in most votes warns
+    ``openings_unseen``, which says nothing of the place."""
     half_m, half_deg = (float(v) for v in window)
     # the relook's window on B's pallet centre (``centre_depth_m``): B's centre and each read's (design 2.5)
     anchor = b_face if centre_depth_m is None else pallet_centre(b_face, centre_depth_m)
@@ -631,12 +639,17 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         return _in_window((e.x, e.y, e.yaw), win, centre_depth_m)
 
     every = [(k, e) for k, r in enumerate(reads) for e in r.entries if finite(e)]
-    confirmed = any(e.identity == "confirmed_shape" and not e.evidence_only and in_win(e) for _, e in every)
+    apart = set(OPENINGS) if openings_apart else set()
+
+    def settled(e):
+        return e.identity == "confirmed_shape" or (openings_apart and bool(e.reasons) and set(e.reasons) <= apart)
+
+    confirmed = any(settled(e) and not e.evidence_only and in_win(e) for _, e in every)
 
     def votable(e):
         if e.evidence_only or not in_win(e):
             return False
-        return e.identity == "confirmed_shape" if confirmed else not set(e.reasons) & set(HARD_REASONS)
+        return settled(e) if confirmed else not set(e.reasons) & (set(HARD_REASONS) - apart)
 
     votes, ambiguous = [], 0
     for k, r in enumerate(reads):
@@ -682,30 +695,39 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     if n < wanted:
         flags.append("frames_short")
     blocked = sum(1 for _, e in members if e.blocked)
-    low = any(f != "c_competitor_seen" for f in flags)
+    if openings_apart and 2 * sum(1 for _, e in best if set(e.reasons) & set(UNSEEN)) > len(best):
+        flags.append("openings_unseen")
+    low = any(f not in ("c_competitor_seen", "openings_unseen") for f in flags)
     return CDecision("c_result", face, len(best), ambiguous, spread, tuple(flags), "low" if low else "high",
                      blocked, frames, reasons, rivals, tuple((k, e.blocked, e.blockage) for k, e in members))
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
-               b_openings_through: bool | None = None, crop=None) -> FrameRead:
+               b_openings_through: bool | None = None, crop=None, shared: dict | None = None) -> FrameRead:
     """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
     ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
     and read whole as before, so ``_outlines`` (all components) needs no crop. With ``params.floor_refit`` the frame is
     read over its own floor (``FrameRead.floor`` says how far off the stated one was), by the stated one where none is
-    found. Stage ``W``: no pallet is read, only the returns at the blades' height (the look just before the insert)."""
+    found. Stage ``W``: no pallet is read, only the returns at the blades' height (the look just before the insert).
+    ``shared``: an empty dict for one frame read under more than one stage with the same ``spec``, ``params`` and ``crop``:
+    its floor, proposals, fits and evidence are made once (``shared["scene"]``: the frame over its own floor)."""
     from forklift_core.perception import blade_way
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.floor_refit import refit
     from forklift_core.perception.instance_fit import camera_xyz
 
-    scene, floor = refit(scene) if params.floor_refit else (scene, None)
+    shared = {} if shared is None else shared
+    if "scene" not in shared:
+        shared["scene"] = refit(scene) if params.floor_refit else (scene, None)
+    scene, floor = shared["scene"]
     low = blade_way.low_points(scene) if stage in ("C", "W") and params.blade_way else None
     if stage == "W":
         return FrameRead((), floor=floor, low=low)
-    found = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
+    if "found" not in shared:
+        shared["found"] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
+    found = shared["found"]
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
-                               proposals=found.proposals)
+                               proposals=found.proposals, shared=shared.setdefault("fits", {}))
     cam = np.asarray(camera_xyz(scene), float)
     ents, counts = [], {}
     for c in cands:
@@ -723,7 +745,8 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
         along = (fx - cam[0]) * math.cos(f.yaw_rad) + (fy - cam[1]) * math.sin(f.yaw_rad)
         ents.append(Entry(fx, fy, float(f.yaw_rad), c.identity, tuple(c.reasons), bool(c.openings_through),
                           float(along), blocked=registration_blocked(c.evidence, params, stage=stage), evidence_only=not f.ok,
-                          blockage=opening_blockage(c.evidence)))
+                          blockage=opening_blockage(c.evidence),
+                          deck_span_m=None if f.deck_span_m is None else float(f.deck_span_m)))
     big = [o for o in found.failures if o.reason == "oversize" and o.centre_xy is not None]
     outlines = _outlines(scene, [o.centre_xy for o in big], found=found) if big else ()
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)

@@ -21,7 +21,7 @@ def setup():
     a.goto_request = lambda kind, msg, now, cid: s.request(kind, msg, now, cid, a)
     a.goto_handoff_ok = lambda cid: s.handoff_ok(cid, a)  # as the bridge wires it
     a.goto_taker_ok = lambda cid: s.taker_ok(cid, a)
-    a.goto_watch = s.watch
+    a.goto_watch = lambda cid, msg, now: s.watch(cid, msg, now, a.conns.get(cid))
     a.connect("page", 0.0)
     a.connect("child", 0.0)
     rid = itertools.count(1)
@@ -42,6 +42,16 @@ def test_only_the_token_is_the_goto_client():
     a, s, send = setup()
     assert send("page", "goto_localize", status="accepted", child_token="guess")["reason"] == "not_goto_client"
     assert localized(send)["t"] == "ack" and s.child == "child" and s.view()["ready"]
+
+
+def test_a_client_that_read_another_drive_area_is_not_bound():
+    """Codex area r1 P2: the same map with another area to drive on -- its plan and the bridge's permit would differ."""
+    _a, s, send = setup()
+    s.area_id = "here"
+    for other in ({}, {"area_id": "there"}):
+        assert localized(send, **other)["reason"] == "wrong_area"
+        assert s.child is None and not s.view()["ready"] and s.view()["refused"] == "wrong_area"
+    assert localized(send, area_id="here")["t"] == "ack" and s.view()["ready"] and s.view()["refused"] is None
 
 
 def test_the_handover_needs_a_goal_a_localized_client_and_its_snap():
@@ -103,16 +113,110 @@ def test_the_status_is_the_goto_lease_holders_and_names_the_goal():
     assert r["t"] == "ack" and s.view()["status"]["remaining_m"] == 2.5
 
 
-def test_the_watch_lost_or_the_page_gone_stops_the_truck():
+def _watch(a, now, who="page", **kw):
+    if a.lease is not None:
+        a.lease.renewed_mono = now  # the client's echoes go on
+    a.handle(who, {"t": "goto_watch", "session_epoch": EPOCH, "goal_id": "g1", **kw}, now)
+
+
+def test_the_watch_lost_or_the_page_gone_makes_the_truck_wait_with_its_goal():
     a, s, send = setup()
     handed(a, s, send)
     a.handle("page", {"t": "goto_watch", "session_epoch": EPOCH, "goal_id": "g1"}, 0.8)
     assert s.step(1.5, a) is None
-    assert s.step(1.9, a) == "goto_watch_lost" and s.goal is None and s.ended["reason"] == "goto_watch_lost"
+    assert s.waits() is None and s.view()["goal"]["waiting"] is None
+    assert s.step(1.9, a) is None and s.waits() == "goto_watch_lost" and s.goal is not None and s.ended is None
+    assert s.view()["goal"]["waiting"] == {"why": "goto_watch_lost", "press": False}
     a2, s2, send2 = setup()
     handed(a2, s2, send2)
     a2.disconnect("page", 0.2)
-    assert s2.step(0.2, a2) == "goto_page_gone"
+    assert s2.step(0.2, a2) is None and s2.waits() == "goto_page_gone"
+
+
+@pytest.mark.parametrize("away_s", (1.1, 1.5, 5.0, 9.9))
+def test_the_page_back_within_ten_seconds_is_enough(away_s):
+    a, s, send = setup()
+    handed(a, s, send)
+    _watch(a, 1.0)
+    t = 1.0 + away_s
+    for k in range(1, int(away_s / 0.1)):
+        s.step(1.0 + 0.1 * k, a)
+    _watch(a, t)
+    assert s.step(t, a) is None and s.waits() is None and s.goal.lost_mono is None
+
+
+@pytest.mark.parametrize("seen", (True, False), ids=("a step before it", "its watch first"))
+@pytest.mark.parametrize("away_s", (10.1, 60.0, 1700.0))
+def test_the_page_away_longer_is_asked_for_a_press_and_keeps_its_goal(away_s, seen):
+    a, s, send = setup()
+    handed(a, s, send)
+    _watch(a, 1.0)
+    s.step(2.05, a)
+    t = 1.0 + away_s
+    if seen:
+        s.step(t, a)
+    _watch(a, t)
+    assert s.step(t, a) is None and s.waits() == "goto_watch_lost", "the page back does not start it by surprise"
+    assert s.view()["goal"]["waiting"]["press"] is True
+    _watch(a, t + 0.1, resume=True)
+    assert s.step(t + 0.1, a) is None and s.waits() is None and s.goal is not None
+    assert [e["event"] for e in s.events][-2:] == ["resume_pressed", "watch_back"]
+
+
+def test_another_page_may_press_and_watches_from_then_on():
+    a, s, send = setup()
+    handed(a, s, send)
+    a.disconnect("page", 0.2)
+    s.step(0.2, a)
+    s.step(11.0, a)
+    a.lease.renewed_mono = 11.0
+    a.connect("third", 11.0)
+    _watch(a, 11.0, who="third")
+    s.step(11.0, a)
+    assert s.waits() == "goto_page_gone"
+    _watch(a, 11.1, who="third", resume=True)
+    assert s.step(11.1, a) is None and s.waits() is None and s.view()["goal"]["watcher"] == "third"
+    assert s.view()["goal"]["setter"] == "page", "who takes the lease back at the end stays the same"
+    s.step(12.5, a)
+    assert s.waits() == "goto_watch_lost"  # it is watched as the first one was
+
+
+def test_a_press_before_it_is_asked_for_is_only_a_watch_and_from_a_viewer_nothing():
+    a, s, send = setup()
+    handed(a, s, send)
+    s.step(2.05, a)
+    _watch(a, 2.1, who="child", resume=True)
+    s.step(2.1, a)
+    assert s.waits() == "goto_watch_lost" and s.goal.watcher is None
+    a.lease.renewed_mono = 20.0
+    s.step(20.0, a)
+    a.connect("viewer", 20.0, control=False)
+    _watch(a, 20.0, who="viewer", resume=True)
+    s.step(20.0, a)
+    assert s.waits() == "goto_watch_lost"
+
+
+def test_a_wait_past_its_limit_ends_the_goal_and_a_watched_one_has_none():
+    from forklift_core.live.goto_session import GOAL_WAIT_S
+
+    a, s, send = setup()
+    handed(a, s, send)
+    t = 0.0
+    while t < GOAL_WAIT_S + 60.0:
+        t += 5.0
+        _watch(a, t)
+    assert s.step(t + 0.5, a) is None and s.waits() is None
+    assert s.step(t + 3.0, a) is None and s.waits() == "goto_watch_lost", "a drive that long goes on after a gap too"
+    assert s.step(t + GOAL_WAIT_S - 1.0, a) is None and s.goal is not None
+    assert s.step(t + GOAL_WAIT_S + 1.0, a) == "goto_time_over" and s.ended["reason"] == "goto_time_over"
+
+
+def test_a_stop_while_it_waits_ends_the_goal():
+    a, s, send = setup()
+    handed(a, s, send)
+    s.step(2.05, a)
+    a.stop(3.0, "stop:goto_cancel")
+    assert s.step(3.0, a) is None and s.goal is None and s.ended["end"] == "stopped"
 
 
 def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_phase():
@@ -127,9 +231,15 @@ def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_ph
     handed(a2, s2, send2)
     send2("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06)
     send2("child", "lease_release", 0.5)
+    gen = a2.control_gen
     s2.step(0.5, a2)
     assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "why": None, "error_m": 0.06,
-                                            "warning": None}
+                                            "control_gen": gen, "warning": None}
+    # it stays the end's own: another page's lease given back meanwhile moves the generation on, not this
+    send2("page", "lease_request", 0.6)
+    send2("page", "lease_release", 0.7)
+    s2.step(0.7, a2)
+    assert a2.control_gen > gen and s2.view()["ended"]["control_gen"] == gen
 
 
 def test_no_new_goal_while_the_truck_is_handed_over():
@@ -153,6 +263,7 @@ def test_a_client_of_another_map_or_another_connection_is_not_the_goto_client():
     its client id is no taker until it shows the token again."""
     a, s, send = setup()
     assert send("child", "goto_localize", child_token=TOKEN, map_id="other", status="accepted")["reason"] == "wrong_map"
+    assert s.view()["refused"] == "wrong_map" and s.child is None
     localized(send)
     assert s.taker_ok("child", a)
     a.connect("child", 0.1, conn_id="c2")  # a new connection with the same client id
@@ -182,11 +293,16 @@ def test_the_handover_is_the_setting_pages_and_no_stop_since():
     assert send2("page", "lease_request", 0.1)["t"] == "ack"  # the page that handed it over takes it back
 
 
-def test_the_pressing_page_reconnected_is_gone():
+def test_the_pressing_page_reconnected_counts_from_its_first_watch_there():
     a, s, send = setup()
     handed(a, s, send)
     a.connect("page", 0.2, conn_id="new")  # a reload: the same client id on a new connection
-    assert s.step(0.2, a) == "goto_page_gone"
+    assert s.step(0.2, a) is None and s.waits() == "goto_watch_lost"
+    _watch(a, 0.4)
+    assert s.step(0.4, a) is None and s.waits() is None
+    a.connect("page", 0.5, conn_id="newer")
+    _watch(a, 0.5)  # heard there before the next step: nothing was missed
+    assert s.step(0.5, a) is None and s.waits() is None
 
 
 def test_no_handover_before_both_wheel_encoders_are_measured():
@@ -292,6 +408,43 @@ def test_the_status_carries_the_looks_fix_for_the_permit_and_a_new_goal_drops_it
         assert s.fix["status"] == "refused" and s.fix["corr"] is None  # unreadable: FREE off, as a refused look
     assert s._status({**st, "fix": ok}) == (None, {})
     assert s._status(st) == (None, {}) and s.fix["look_id"] == "k3"  # a status without a fix keeps it
+
+
+def test_a_goal_carries_the_boxes_to_go_round_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    box = [3.0, 0.5, 0.1, 0.295, 0.455]
+    for bad in ([box] * 5, [[1.0, 2.0]], [[3.0, 0.5, 0.1, 0.0, 0.4]], [[3.0, 0.5, 0.1, 9.0, 0.4]], [[3.0, None, 0.1, 0.3, 0.4]], "x", {}):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=bad)["reason"] == "invalid", bad
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", avoid=[box])["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == [box]
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.view()["goal"]["avoid"] == []  # the next goal's own, none
+
+
+def test_a_goal_carries_the_loaded_trucks_outline_and_its_way_back_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    for bad in (dict(outline=[1.35, 0.17]), dict(outline=[1.35, 0.17, 0.0]), dict(outline=[2.5, 0.17, 0.36]), dict(outline=[1.35, None, 0.36]),
+                dict(outline="x"), dict(back_m=-0.1), dict(back_m=2.5), dict(back_m=None), dict(back_m="1")):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", **bad)["reason"] == "invalid", bad
+    assert s.outline() is None
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", outline=[1.35, 0.17, 0.36], back_m=0.75)["t"] == "ack"
+    assert s.outline() == s.view()["goal"]["outline"] == [1.35, 0.17, 0.36] and s.view()["goal"]["back_m"] == 0.75
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.outline() is None and s.view()["goal"]["back_m"] == 0.0  # the next goal's own: the empty truck
+
+
+def test_an_ended_goal_leaves_where_the_client_stands_and_not_its_snap():
+    """What tools/hwday/pallet_put.py goes on from once the drive is over."""
+    a, s, send = setup()
+    handed(a, s, send)
+    send("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.06, pose=[4.05, -0.03, 0.02])
+    send("child", "lease_release", 0.5)
+    s.step(0.5, a)
+    v = s.view()
+    assert v["snap"] is None and v["goal"] is None and v["ended"]["goal_id"] == v["status"]["goal_id"] == "g1"
+    assert v["status"]["pose"] == [4.05, -0.03, 0.02]
 
 
 LOST = {"status": "refused", "reason": "few_inliers"}
