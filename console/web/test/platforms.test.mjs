@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
 import { asDrawn, createPlatforms, edgeAt, inside, into, outOf, platformView, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
 import { BOX } from "../js/moves.js";
+import { clearOf } from "../js/pagemap.js";
 
 const line = (deg, off, n = 60) => Array.from({ length: n }, (_, i) => { // a wall through off beside (0, 0)
   const [c, s] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
@@ -162,4 +163,11 @@ test("the card says what may be done on it once the truck can", () => {
   assert.match(platformView(p, { max: 0.199 }).mid, /내려놓기는 아직 바닥에만/);
   assert.match(platformView(p, { put: 0.15 }).mid, /이 위에 내려놓을 수 있습니다. 집기는 아직 바닥에서만/);
   assert.match(platformView(p, { max: 0.1, put: 0.08 }).mid, /warn.*집기는 높이 10 cm 까지, 내려놓기는 높이 8 cm 까지/);
+});
+test("the height is written where no marked place covers it", () => {
+  const P = (x, y) => [x * 80, -y * 80];
+  const at = [[0, 0], [0, 100], [150, 0]];
+  assert.deepEqual(clearOf(at, [], P, 80), [0, 0]);
+  assert.deepEqual(clearOf(at, [[-0.2, 0, 0]], P, 80), [0, 100]);
+  assert.deepEqual(clearOf(at, [[5, 5, 0]], P, 80), [0, 0]);
 });

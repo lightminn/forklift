@@ -66,7 +66,7 @@ export function drawPageMap(cv, m, tok, view) {
       c.fillRect(x - q / 2, y - q / 2, q, q);
     }
   }
-  if (m.platforms) drawPlatforms(c, P, s, m.platforms, tok);
+  if (m.platforms) drawPlatforms(c, P, s, m.platforms, [m.move?.pallet, m.move?.drop].filter(Boolean), tok);
   if (m.move) drawMarks(c, P, s, m.move, tok);
   if (m.pose) {
     const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
@@ -121,9 +121,10 @@ function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its t
   c.fill();
   c.stroke();
 }
+const markNameY = (y, s) => y - 34 - 0.24 * s;
 function drawMarks(c, P, s, m, tok) {
   c.lineJoin = c.lineCap = "round";
-  const beside = (f) => { const [x, y] = P(...ahead(f, 0.15)); return [x, y - 34 - 0.24 * s]; };
+  const beside = (f) => { const [x, y] = P(...ahead(f, 0.15)); return [x, markNameY(y, s)]; };
   if (m.path?.length > 1) {
     c.beginPath();
     for (const [x, y] of m.path) c.lineTo(...P(x, y));
@@ -181,7 +182,15 @@ export function wallCells(site) {
   }
   return cells.get(site.bitmap);
 }
-function drawPlatforms(c, P, s, { list, picked, over = null }, tok) {
+// the first of ``at`` (screen places of a label) with no marked place under it, its name and arrow counted in; else the first
+export function clearOf(at, marks, P, s) {
+  const taken = marks.flatMap((f) => {
+    const [x, y] = P(...ahead(f, 0.15));
+    return [[x, y], [x, markNameY(y, s)], P(...ahead(f, -tailM(s) / 2)), P(...ahead(f, -tailM(s)))];
+  });
+  return at.find(([x, y]) => taken.every(([u, v]) => Math.abs(u - x) > 78 || Math.abs(v - y) > 28)) ?? at[0];
+}
+function drawPlatforms(c, P, s, { list, picked, over = null }, marks, tok) {
   c.lineJoin = c.lineCap = "round";
   for (const p of list) {
     const [a, b] = [p.deep / 2, p.wide / 2];
@@ -227,7 +236,10 @@ function drawPlatforms(c, P, s, { list, picked, over = null }, tok) {
       c.stroke();
       for (const e of Object.keys(EDGES)) hold(P(...edgeAt(p, e)), 7);
     }
-    tag(c, [x0, y0], `높이 ${Math.round(p.high * 100)} cm`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
+    const ends = box.map((q) => P(...outOf(p, q)));
+    const [xs, ys] = [0, 1].map((i) => ends.map((q) => q[i]));
+    const place = clearOf([[x0, y0], [x0, Math.max(...ys) + 20], [Math.max(...xs) + 56, y0], [Math.min(...xs) - 56, y0], [x0, Math.min(...ys) - 20]], marks, P, s);
+    tag(c, place, `높이 ${Math.round(p.high * 100)} cm`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
   }
 }
 
