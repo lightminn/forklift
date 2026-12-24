@@ -290,13 +290,13 @@ def test_a_stop_of_the_operators_on_the_way_is_not_gone_on_from():
     assert len(r.loop.session.results) <= 1 and notes(r) == []
 
 
-def test_an_approach_the_loop_itself_latched_calls_the_person_with_its_reason():
+def test_an_approach_the_loop_itself_latched_calls_the_person_with_its_reason(monkeypatch):
     """Codex: a latch counts as a stop, as the operator's does, and the call was held back with it (UBAI 1174181)."""
     r = press_rig()
     put(r)
     pressed(r)
-    run_until(r, lambda: r.core.commands.status == "running")
-    r.tick(20)
+    run_until(r, lambda: r.core.commands.status == "running")  # nothing has moved: the pallet may be registered at once
+    monkeypatch.setattr(r.loop.recognition, "registration_why", lambda view: "vehicle_moved")  # its stand ended with it
     r.loop.permit.latch(r.now, "first_drive_unproven")
     r.tick(200)
     assert notes(r)[-1:] == ["person"] and r.loop.relook_last["why"] == "real:first_drive_unproven", r.loop.relook_last
