@@ -25,12 +25,14 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("websockets")
 
 from websockets.asyncio.client import connect  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+LAYER_BUDGET_S = yaml.safe_load((REPO / "config/real/obstacle_layer.yaml").read_text())["latency_budget"]["seconds"]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 import rt_evidence  # noqa: E402
 
@@ -674,7 +676,7 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
 @pytest.mark.parametrize("name", ["scan", "slam"])
 def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
     """The layer's scans or the SLAM replies stop while moving. With F the expiry the gate judges by (scan: the last
-    scan the layer received + period + budget; SLAM: the last processed reply's first beam + 0.5 s): no normal DRIVE
+    scan the layer received + period + the layer file's budget; SLAM: the last processed reply's first beam + 0.5 s): no normal DRIVE
     (wheels, lift or steering alike) decided after F, every one written judged <= F - A, <= its decision + W - A and
     written <= F + 1 ms; every holding DRIVE written within its own decision + W; the latch names exactly this
     source's expiry, at or after F; that latch's DISARM is written by the tick deadline after F (scan: after the
@@ -693,7 +695,7 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
     _active_moving(rows, acc, inj["ns"], axis_rows(tmp_path / "axis.log"))
     if name == "scan":
         assert inj["scan_delivered_s"] is not None
-        f_ns = head["start_ns"] + int((inj["scan_delivered_s"] + 0.1 + 0.1) * 1e9)
+        f_ns = head["start_ns"] + int((inj["scan_delivered_s"] + 0.1 + LAYER_BUDGET_S) * 1e9)
     else:
         assert inj["slam_fresh_ns"] is not None
         f_ns = inj["slam_fresh_ns"] + int(0.5 * 1e9)

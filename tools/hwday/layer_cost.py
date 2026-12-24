@@ -74,7 +74,7 @@ def measure(length_m: float, reach_m: float, scans: int) -> tuple:
     grid, perm = rl.real_layer_configs(layer, error_table=table, budget_s=budget_s, scan_period_s=0.1, state_delay_s=0.045,
                                        v_scan_mps=0.3, kappa_max_inv_m=0.3616, hall=hall)
     x0 = 5.0
-    lay = rl.RealLayer(replace(grid, rho_bands_m=rl.LINKED_RHO_BANDS_M), perm,
+    lay = rl.RealLayer(grid, perm,
                        sensors={"lidar": (lidar.no_return.mount_xy_yaw, True, {"measured": False})},
                        unloaded=Footprint(1.29, 0.17, 0.36), loaded=Footprint(1.56, 0.17, 0.40),
                        body=Footprint(0.94, 0.17, 0.36), placer=lambda a, b: (x0, 0.0, 0.0), budget_s=budget_s,

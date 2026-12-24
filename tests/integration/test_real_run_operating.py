@@ -67,7 +67,7 @@ RUN = mr.RUN
 EVIDENCE = "tests/fixtures/operating/evidence.md"
 BOUND = "tests/fixtures/operating/bound.md"
 PALLET = [2.6, 0.0, 0.0]  # as the HIL S10: about 1.34 m of rear-axle travel to the lift, under the 1.5 m hold
-D5_CAP = 0.06  # real_loop.DECLARED_SPEED_MPS: the cap while d5_pocket is bypassed
+D5_CAP = 0.06  # real_loop.DECLARED_SPEED_MPS: the cap at the pallet while d5_pocket is bypassed
 
 
 def _sha(path) -> str:
@@ -621,7 +621,7 @@ def _ready_to_submit(c):
 # --- case 3: the normal path -------------------------------------------------------------------------------------
 def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_path):
     """Plan 6.1 case 3: relocalization confirmed -> pallet registered -> d5_pocket and imu overridden -> pallet
-    confirmed -> submitted -> ARM -> moving DRIVEs, all at most 0.06 m/s -> lift -> the lifted check confirmed ->
+    confirmed -> submitted -> ARM -> moving DRIVEs, at most 0.20 m/s on the way and 0.06 m/s in the insert -> lift -> the lifted check confirmed ->
     s10_lifted, the S10 stop's DISARM confirmed on the board -> the run's own closing DISARM confirmed, exit 0."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
@@ -666,11 +666,15 @@ def test_the_operating_run_drives_to_the_lift_stops_and_disarms(mcu_model, tmp_p
         assert any(p["event"] == "control_stop_confirmed" for p in perm), perm[-6:]  # the S10 stop DRIVE taken
         disarmed = [p for p in perm if p["event"] == "disarmed"]
         assert disarmed and disarmed[0]["ns"] < end["closing_started_ns"], perm[-6:]  # the S10 DISARM answered
-        # a start alone may ask 0.09 m/s (lead 2026-12-22); every other DRIVE keeps the bypass's cap
+        # a start alone may ask 0.09 m/s (lead 2026-12-22); every other DRIVE of the insert keeps the bypass's cap, and
+        # the approach the site's own (lead 2026-12-24)
         starts = {q["seq"] for q in _events(rows, "frame_queued") if q.get("wheel_start")}
-        moving = _written_moving([r for r in rows if r.get("t") != "frame_queued" or r["seq"] not in starts])
+        at_pallet = {q for r in _events(rows, "tick") if r.get("phase") == "insert" for q in r["seqs"]}
+        insert = [r for r in rows if r.get("t") != "frame_queued" or r["seq"] in at_pallet]
+        moving = _written_moving([r for r in insert if r.get("t") != "frame_queued" or r["seq"] not in starts])
         assert moving and max(abs(v) for v in moving) <= D5_CAP + 1e-9, moving
-        assert max(abs(v) for v in _written_moving(rows)) <= 0.09 + 1e-9
+        assert max(abs(v) for v in _written_moving(insert)) <= 0.09 + 1e-9
+        assert max(abs(v) for v in _written_moving(rows)) <= 0.20 + 1e-9
         grants = [r for r in rows if r.get("t") == "real_operating"]
         assert grants and grants[0]["granted"] is True and grants[0]["boot"] == BOOT, grants
         assert run.bridge.error is None and run.bridge.digest is not None
@@ -1046,8 +1050,8 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
 
 def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_model, tmp_path):
     """Bundle 5a (Codex plan r6): scans with every beam missing are no obstacle evidence -- never placed, the scan
-    deadline unmet -- so past the layer's deadline and its overdue end no moving DRIVE is written, and the warning names
-    the empty scan."""
+    deadline unmet. The map in use is driven on from only as far as its age, held against the stop, allows (lead 2026-12-24),
+    so soon no moving DRIVE is written, and the warning names the empty scan."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
         assert run.wait_console() is not None, _explain(run)
@@ -1065,11 +1069,12 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         w = [x for x in _events(rows, "warning") if x["kind"] == "scan_sparse"]
         assert w and w[0]["reason"] == "empty_scan" and w[0]["sensor"] == "lidar", _events(rows, "warning")
         # Codex impl r1 P2-5, r2-r3 P2: the stop is the layer's own -- the first hold after the first empty
-        # revolution names the layer's deadline (wait:layer_overdue), not the snapshot's staleness or SLAM's, which
-        # come later; no moving DRIVE is queued after it
+        # revolution is the old map's (what it no longer shows, the way it still allows, or its deadline), not SLAM's
+        # staleness, which comes later; no moving DRIVE is queued after it
         holds = [q for q in _events(rows, "frame_queued")
                  if q.get("purpose") == "hold" and q["decided_ns"] >= run.scan.first_empty_ns]
-        assert holds and str(holds[0].get("why")).endswith("layer_overdue"), [q.get("why") for q in holds[:5]]
+        assert holds and holds[0].get("why") in ("hold:unknown", "hold:limit", "hold:scan_stale", "wait:layer_overdue"), [
+            q.get("why") for q in holds[:5]]
         moved = [q for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"
                  and q["speed_mps"] != 0.0 and q["decided_ns"] > holds[0]["decided_ns"]]
         assert moved == [], moved[:3]

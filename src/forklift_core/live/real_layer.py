@@ -210,13 +210,6 @@ def inside_free_gate_from(layer: dict, *, counts_per_m: float | None, lidar_sha2
                           speed_bound_mps=_opt_real(m, "lift_speed_bound_mps"), lidar_sha256=lidar_sha256)
 
 
-# with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
-# over free_r_cap_m whole (0.222 m at the operating timing): nothing past 1.5 m was FREE and a loaded truck (front 1.56 m)
-# never moved (mock day 31888, 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap: 0.196 m
-# at 2.0 m; 1.85 m for a layer budget over 0.15 s (its corner cells at the next leg's entry lie past 1.8 m)
-LINKED_RHO_BANDS_M = (1.5, 1.85, 2.0, 2.25, 2.5, 3.25, 4.0)
-
-
 def free_reach_m(grid: GridConfig) -> float:
     """How far from the rear axle the grid can hold FREE at all: the last band edge whose shrink is within the cap."""
     bound, reach = grid.error.at(grid.use_age_s), 0.0
@@ -245,6 +238,15 @@ def scan_motion_s(scan_period_s: float, state_delay_s: float) -> float:
     return float(scan_period_s) + float(state_delay_s)
 
 
+# with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
+# over free_r_cap_m whole (0.222 m at the operating timing): nothing past 1.5 m was FREE and a loaded truck (front 1.56 m)
+# never moved (mock day 31888, 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap: 0.196 m
+# at 2.0 m; 1.85 m for a layer budget over 0.15 s (its corner cells at the next leg's entry lie past 1.8 m). The runs without
+# that table take them too: under the budget of 0.20 s the one band left a loaded truck's front corners unknown where it
+# stood (the operating HIL's extract, 2026-12-25)
+RHO_BANDS_M = (1.5, 1.85, 2.0, 2.25, 2.5, 3.25, 4.0)
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing
@@ -266,6 +268,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
         free_rho_m=float(g["free_rho_m"]), close_gap_m=float(g.get("close_gap_m", 0.0)),
         free_min_width_m=float(g.get("free_min_width_m", 0.0)), taper_m=float(g.get("taper_m", 0.0)),
         inside_free_observed=_inside_free_flag(g),
+        rho_bands_m=RHO_BANDS_M,
         # the configured range error model (Codex 5a impl round 5 P2-2: a2_spec widens the far returns' bound)
         range_bound_model=str((layer.get("range_noise") or {}).get("model", "const")),
     )

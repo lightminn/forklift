@@ -183,7 +183,6 @@ def on_the_trucks_files():
     grid, perm = rl.real_layer_configs(files, error_table=table, budget_s=REAL_B, scan_period_s=0.1, state_delay_s=0.045,
                                        v_scan_mps=0.225, kappa_max_inv_m=0.3616,
                                        hall=SimpleNamespace(x_min_m=-3.0, x_max_m=5.0, y_min_m=-3.5, y_max_m=3.5))
-    grid = replace(grid, rho_bands_m=rl.LINKED_RHO_BANDS_M)
     empty, body, load = Footprint(1.29, 0.17, 0.36), Footprint(0.94, 0.17, 0.36), Footprint(1.56, 0.17, 0.40)
     lay = RealLayer(grid, perm, sensors={"lidar": (cfg.no_return.mount_xy_yaw, True, {"measured": False})},
                     unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=REAL_B,

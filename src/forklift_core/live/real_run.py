@@ -2468,9 +2468,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         # how much wider the stop arc's outline ends than the layer file's at the speed cap and the worst motor angle,
         # the side the wheels rest on not known: worked out again for every ask (``RealLayer.wheel_band``), warned only
         from forklift_core.control.drive_permission import DrivePermission
-        from forklift_core.live.real_layer import LINKED_RHO_BANDS_M, free_reach_m
+        from forklift_core.live.real_layer import free_reach_m
 
-        grid_cfg = replace(grid_cfg, rho_bands_m=LINKED_RHO_BANDS_M)
         load_, reach_ = prep.geometry.loaded_footprint, free_reach_m(grid_cfg)
         # a loaded truck whose own corner and stop do not fit in it holds ``unknown`` wherever it stands: said at the start
         short_ = reach_ < math.hypot(load_.front_m, load_.half_width_m) + perm_cfg.stopping.distance_m(
