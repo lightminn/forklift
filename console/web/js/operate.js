@@ -7,7 +7,7 @@
 
 import { steps } from "./moves.js";
 import { waitView } from "./operatorwait.js";
-import { missionActive, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
+import { missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
 import { under } from "./platforms.js";
 import { startFields, submitRevision } from "./realpanel.js";
 import { goesOnWhy, relookLine, submitFields } from "./realrecognition.js";
@@ -254,7 +254,6 @@ function endWords(st) {
   return [title, text];
 }
 
-const CARRIES = ["lift", "extract", "transport", "lower"];
 const FORKS = { label: "포크 비었음, 시작", act: "start_clear", moves: true };
 
 // v: {st: the operating run's state, or the last one kept, hub, task, marks, hasLease, live, doing, anew: new places were
@@ -350,7 +349,7 @@ function markCard({ st, marks, notes: told = [], task }, { stopped, why }) {
   // the forks may still hold something: the button says what pressing it tells the vehicle
   if (why === "forks") {
     const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요. 팔레트가 포크에 있으면 운전하기로 내려놓고 빠져나온 뒤에 누르세요.";
-    const up = CARRIES.includes(st.mission?.phase);
+    const up = onForks(st, true);
     const [title, text] = faulted(st) ? endWords(st) : up ? ["팔레트를 들고 있을 수 있습니다", "팔레트를 옮기다가 일이 끝났습니다."] : ["포크가 비어 있나요?", "앞서 하던 일이 중간에 끝났거나 처음 켠 차입니다."];
     return { ...RED, title, text: text ? `${text} ${empty}` : empty, mid, go: FORKS, side: [], stage: null, stopped, marks: base.marks };
   }
