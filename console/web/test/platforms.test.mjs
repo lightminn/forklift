@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
-import { asDrawn, createPlatforms, edgeAt, inside, platformView, toKeep, turnAt, wallAngle } from "../js/platforms.js";
+import { asDrawn, createPlatforms, edgeAt, inside, platformView, toKeep, turnAt, wallAngle, putOnto } from "../js/platforms.js";
 
 const line = (deg, off, n = 60) => Array.from({ length: n }, (_, i) => { // a wall through off beside (0, 0)
   const [c, s] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
@@ -114,4 +114,10 @@ test("one only pressed is not told again, and a second finger puts it back where
   assert.equal(ps.up(), null);
   ps.size("deep", 1e20);
   assert.equal(ps.picked.deep, 100);
+});
+test("what another page changed or removed meanwhile stands", () => {
+  const was = { id: "a", x: 0, y: 0, deg: 0, deep: 1, wide: 1, high: 0.1 };
+  assert.deepEqual(putOnto(was, { ...was, x: 2 }, { ...was, high: 0.2 }), { ...was, x: 2, high: 0.2 });
+  assert.equal(putOnto(was, { ...was, x: 2 }, undefined), null);
+  assert.deepEqual(putOnto(null, was, undefined), was);
 });

@@ -13,7 +13,7 @@ import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
 import { ahead, createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
-import { asDrawn, createPlatforms, inside, LOST, platformView, toKeep } from "./platforms.js";
+import { asDrawn, createPlatforms, inside, LOST, platformView, putOnto, toKeep } from "./platforms.js";
 import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
@@ -84,10 +84,17 @@ const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null,
 const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false };
 const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: () => `p${Date.now().toString(36)}` });
 const tellPlatform = (what, kind, platform) => {
-  P.sent += 1;
-  said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1, failed: !r.ok }, r.ok ? {} : { kept: null })); // not kept: the hub's list again
+  Object.assign(P, { sent: P.sent + 1, failed: false }); // said until the next change
+  said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1 }, r.ok ? {} : { failed: true, kept: null })); // not kept: the hub's list again
 };
-const keepPlatform = (p) => { if (p) tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); };
+const keepPlatform = (p) => {
+  if (!p) return;
+  const kept = hub.status?.survey?.platforms?.[P.id]?.find((q) => q.id === p.id);
+  const q = P.sent || !(kept || P.kept?.includes(`"${p.id}"`)) ? p : putOnto(platforms.was, p, kept && asDrawn(kept)); // one on its way, or not told of yet: what the hub tells is older
+  if (!q) return P.kept = null; // another page removed it meanwhile
+  platforms.put(q);
+  tellPlatform("플랫폼", "platform_put", { platform: toKeep(q) });
+};
 function ofTheMap(site, id) { // the map shown now, and what was drawn on it: taken over when the hub's list changes, not under a hand
   P.site = site;
   const kept = JSON.stringify([id, hub.status?.survey?.platforms?.[id] ?? []]);

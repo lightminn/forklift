@@ -46,6 +46,13 @@ export function wallAngle(cells, [x, y], within = NEAR_M) {
 export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high });
 export const asDrawn = ({ id, pose, depth_m, width_m, surface_m }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m });
 
+// what one hand changed, put onto what is kept by now (another page may have changed the rest); null: removed meanwhile
+export function putOnto(was, p, kept) {
+  if (!was) return p;
+  if (!kept) return null;
+  return { ...kept, ...Object.fromEntries(Object.entries(p).filter(([k, v]) => was[k] !== v)) };
+}
+
 export function createPlatforms({ walls = () => [], newId }) {
   let list = [];
   let picked = null;
@@ -73,6 +80,7 @@ export function createPlatforms({ walls = () => [], newId }) {
       list = next.map((p) => ({ ...p }));
       if (!of(picked)) picked = null;
     },
+    get was() { return was; },
     pick(id) { picked = of(id)?.id ?? null; },
     remove(id = picked) {
       list = list.filter((p) => p.id !== id);
@@ -80,6 +88,7 @@ export function createPlatforms({ walls = () => [], newId }) {
     },
     size(what, v) { // typed, metres
       const p = of(picked);
+      was = p && { ...p };
       if (p && ["deep", "wide", "high"].includes(what) && Number.isFinite(v) && v > 0) p[what] = Math.min(MOST, Math.max(0.01, cm(v)));
       return p;
     },
@@ -141,6 +150,7 @@ export function createPlatforms({ walls = () => [], newId }) {
       if (how === "draw" && (p.deep < LEAST || p.wide < LEAST)) { this.remove(p.id); return null; }
       return was && JSON.stringify(was) === JSON.stringify(p) ? null : p; // only looked at: another page's change of it stands
     },
+    put(p) { list = list.map((q) => (q.id === p.id ? { ...p } : q)); },
     letgo() { // a second finger: the map is meant, the platform is where it was
       if (drag?.how === "draw") this.remove(drag.id);
       else if (drag) list = list.map((p) => (p.id === drag.id ? was : p));
