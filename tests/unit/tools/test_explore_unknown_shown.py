@@ -373,13 +373,16 @@ def test_the_rule_follows_the_explorers_lease():
     b = bridge(survey_advisory=True)
     b._explore_step(0)  # noqa: SLF001
     assert b.core.survey_advisory and b.scan_permit.calls == [] and b.explore_unseen_shown is False
+    assert not b.core.unattended
     b.arbiter.lease, b.arbiter.lease_handoff = object(), "explore"
     b._explore_step(1)  # noqa: SLF001
     b._explore_step(2)  # noqa: SLF001
     assert not b.core.survey_advisory and b.scan_permit.calls == [True] and b.explore_unseen_shown is True
+    assert b.core.unattended  # nobody presses an escape: the wheels' own word starts it away from a wall
     b.arbiter.lease, b.arbiter.lease_handoff = None, None
     b._explore_step(3)  # noqa: SLF001
     assert b.core.survey_advisory and b.scan_permit.calls == [True, False] and b.explore_unseen_shown is False
+    assert not b.core.unattended
 
 
 @pytest.mark.parametrize("how, offered", [("expired", True), ("gone", True), ("released", False), ("stopped", False)])

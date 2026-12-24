@@ -1062,6 +1062,7 @@ class TeleopBridge:
         # drive to a spot (docs/plans/2026-12-22-drive-to-spot.md D6): True while the goto client drives -- the floor
         # permit is obeyed as it answers (no advisory, an unjudgeable permit is 0); the bridge sets it each cycle
         self.strict = False
+        self.unattended = False  # the explorer holds the lease: nobody presses an escape (``_stood``)
         self.from_stand = FromStand(params)  # the goto's drive: which way the wheels turned since the truck stood
         # drive to a spot (plan D6): (q -> (k_lo, k_hi)) the curvatures the wheels may hold behind the loose steering
         # link; its band joins both permit checks' arcs. Set by the bridge with --drive-map only.
@@ -2332,7 +2333,7 @@ class TeleopBridge:
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
-        if not self.strict:
+        if not (self.strict or self.unattended):
             self.from_stand.end()  # another hand drives: the next goto starts at its own stand
         self._perm_arcs = None
         self._speed_valid = bool(reading.speed.valid)
@@ -2731,9 +2732,10 @@ class TeleopBridge:
         self._events_out.append(entry)  # the cycle's record carries it (Codex impl review P2-2)
 
     def _stood(self, now_ns: int, reading: EncoderReading, requested: float, commanded: float) -> bool:
-        """``FromStand`` for this cycle's output, while the goto client drives (``strict``): elsewhere the operator's
-        approved escape is the way out (design 4) or an obstacle is only shown (DEGRADE by hand)."""
-        if not self.strict or requested == 0.0 or not reading.speed.valid or not self.samples:
+        """``FromStand`` for this cycle's output, while the goto client (``strict``) or the explorer (``unattended``)
+        drives: elsewhere the operator's approved escape is the way out (design 4) or an obstacle is only shown (DEGRADE
+        by hand). Without it a wall ahead held the explorer's way back at 0 for as long as it stood there (2026-12-25)."""
+        if not (self.strict or self.unattended) or requested == 0.0 or not reading.speed.valid or not self.samples:
             return False
         standing = (commanded == 0.0 and counts_still(self.samples, self.params)
                     and not self.port.older_nonzero_may_act(now_ns))
