@@ -21,6 +21,7 @@ class OpenLoopMcu(FreshMcu):
 
     up, down, reads_until_us, cut_low_s = 1.0, 1.0, None, None
     way, on_us, off, duty = 0, 0, False, 0.0
+    least = 0.0  # the forks go down no further: the floor, or a support under them
 
     def receive(self, msg, seq):
         super().receive(msg, seq)
@@ -47,7 +48,7 @@ class OpenLoopMcu(FreshMcu):
         if self.way and not self.off:
             if self.on_us >= 100_000:
                 v = TABLE.up_mps * self.up if self.way > 0 else -TABLE.down_mps * self.down
-                self.lift = max(0.0, self.lift + v * dt_us / 1e6)
+                self.lift = max(self.least, self.lift + v * dt_us / 1e6)
             self.on_us += dt_us
             self.off = self.on_us >= 3_000_000 or (self.way < 0 and self.cut_low_s is not None
                                                    and self.on_us >= self.cut_low_s * 1e6)
@@ -279,7 +280,7 @@ def self_checked(monkeypatch, floor_amps=5.4, held_at=0.0, out=True, **mcu):
 
     def state(self):
         s = plain(self)
-        amps = 0.0 if not s.duty_e4[3] else floor_amps if self.way < 0 and self.lift <= held_at else 0.6
+        amps = 0.0 if not s.duty_e4[3] else floor_amps if self.way < 0 and self.lift <= max(held_at, self.least) else 0.6
         return replace(s, current_ma=(0, 0, 0, round(1000 * amps)))
 
     monkeypatch.setattr(OpenLoopMcu, "state", state)

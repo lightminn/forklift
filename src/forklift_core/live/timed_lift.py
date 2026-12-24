@@ -39,6 +39,7 @@ class TimedLift:
         self.lost = False  # the encoder read in this run and then stopped
         self.short = False  # the last drive ended before the time it needed
         self.landed_m: float | None = None  # the height counted where the last lowering was held; None: nothing held it
+        self.support_m = 0.0  # what the forks are lowered onto, over the floor: held there is no short drive
         self._cut_arm: tuple | None = None
         self._read: float | None = None
         self._heights: OrderedDict = OrderedDict()
@@ -200,7 +201,8 @@ class TimedLift:
         if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
             self.landed_m = float(self.est.height_m)
-            self.short = d["goal"] > 0.0 or self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M
+            self.short = d["goal"] > 0.0 or (not self.support_m > 0.0
+                                             and self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M)
         elif d["phase"] == "press":
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)

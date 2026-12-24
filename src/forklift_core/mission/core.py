@@ -69,6 +69,7 @@ from forklift_core import determinism
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.plant.kinematics import AckermannKinematics
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
+from forklift_core.plant.put_down import FLOAT_M
 from forklift_core.plant.real_play import condition_of
 from forklift_core.plant.steer_push import slew_start
 from forklift_core.control.steering_play import SteeringPlayLearner
@@ -418,7 +419,7 @@ class MissionCore:
         self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
         self.placed_pallet = None  # PR-b 1: where the pallet was put down (pose, correction, time)
         self.lift_plan_spent = None  # 17-a: the job's raised plan is over (``_spend_lift_plan``)
-        self.lower_nudge = None  # {"goal_m", "way"}: the operator's last step while lowering onto a support
+        self.lower_nudge = None  # {"goal_m", "way"}: the operator's last step while lowering onto a support, or the way up off it
         # PR-b 1 (Codex PR-b round 7): a taken check held to the first DRIVE that moves its stage (``withdraw_guard``)
         self.withdraw_guard: dict | None = None
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
@@ -1311,7 +1312,10 @@ class MissionCore:
         """The operator confirmed the pallet where it is put down. On the floor the plan is over; on a support (raised
         drop 4) the forks stay at the drop height until they are out."""
         if self._raised_drop_real():
-            self.lower_nudge = None  # the drive there is over: the drop height is the goal again
+            # the drive there is over: the drop height is the goal again; by drive time the blades stand on the support,
+            # and go up off it before they come out
+            self.lower_nudge = (None if self._lift_drive() is None else
+                                {"goal_m": float(self._raised_plan().drop_command_m) + FLOAT_M, "way": 1})
             warn_ = getattr(self.hooks, "warn", None)
             if warn_ is not None:
                 warn_(t, "withdraw_clearance_unmeasured", {"measured_lift_m": float(self.hooks.lift_position())},
@@ -1945,6 +1949,11 @@ class MissionCore:
         self.operator_watch(t)
         return None
 
+    def _afloat(self) -> bool:
+        """The pallet is down and the forks may leave: off the support again, by drive time, or never on it."""
+        drive_ = self._lift_drive()
+        return drive_ is None or self.lower_nudge is None or bool(drive_.done(self.lower_nudge["goal_m"], 1))
+
     @property
     def lower_way(self) -> int:
         return -1 if self.lower_nudge is None else self.lower_nudge["way"]
@@ -2039,6 +2048,8 @@ class MissionCore:
             return self.settings["lift_target_m"] if phase in ("lift", "extract", "transport") else 0.0
         if phase == "lower" and self.lower_nudge is not None:
             return self.lower_nudge["goal_m"]
+        if phase == "lower" and self._raised_drop_real() and self._lift_drive() is not None:
+            return 0.0  # down until the support holds the motor (plant/put_down.py), as onto the floor
         return self._raised_lift_target(raised_, phase)
 
     def lift_on_while_stale(self, dt: float) -> None:
@@ -2116,9 +2127,14 @@ class MissionCore:
                 transition("extract", t)
         if ms.phase == "lower" and ramp_s_ > self.REAL_LIFT_RAMP_S:
             real_core_ = self._real_vehicle() and self.real_transport_core() and self.jobs is not None
-            if real_core_ and self.settled_at is not None:
-                # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
-                self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+            if self.settled_at is not None:
+                if not self._afloat():
+                    pass
+                elif real_core_:
+                    # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
+                    self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+                else:
+                    transition("withdraw", t)
             elif self._real_vehicle():
                 verdict_ = self._operator_gate(t, "settled", self._operator_reached("settled"))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
@@ -2131,10 +2147,14 @@ class MissionCore:
                     self._settled_down(t)
                     self._place_pallet(t)
                     self.settled_at = float(t)
-                    self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+                    if self._afloat():
+                        self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
                 elif verdict_ == "confirm":
                     self._settled_down(t)
-                    transition("withdraw", t)
+                    if self._afloat():
+                        transition("withdraw", t)
+                    else:
+                        self.settled_at = float(t)
             else:
                 hooks.require(
                     abs(hooks.pallet_z()) < 0.008, "Pallet did not settle onto destination floor"
