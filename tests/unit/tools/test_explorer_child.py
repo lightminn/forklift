@@ -233,7 +233,7 @@ def test_the_survey_ends_by_itself_once_the_explorer_is_back_and_nobody_took_the
     assert rec.state in ("ending", "ended") and rec.wait_closed(20.0)["record"]["complete"] is True
 
 
-@pytest.mark.parametrize("kw", [{"end": "left_teleop"}, {"handed_back": False}, {"finish": False}])
+@pytest.mark.parametrize("kw", [{"end": "left_teleop"}, {"end": "drive:left_teleop"}, {"handed_back": False}, {"finish": False}])
 def test_a_survey_that_was_stopped_or_not_asked_to_finish_waits_for_a_person(rig, kw):
     _b, _c, rec, cycles = explored(rig, **kw)
     cycles(200)

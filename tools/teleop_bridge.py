@@ -727,7 +727,8 @@ class Bridge:
         once nobody has taken the truck for ``EXPLORED_STAND_S`` (the page may be closed). One that was stopped, or whose
         explorer died, is a person's to go on with or to end."""
         a, x = self.arbiter, self.explorer
-        if not (x is not None and x.state == "ended" and x.handed_back and x.end not in ("left_teleop", "closed")
+        if not (x is not None and x.state == "ended" and x.handed_back
+                and str(x.end).removeprefix("drive:") not in ("left_teleop", "closed")
                 and self.survey.state == "started" and a.lease is None and a.mode == "PAUSED"):
             self._explored_ns = None
             return

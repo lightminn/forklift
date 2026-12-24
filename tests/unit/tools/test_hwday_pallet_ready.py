@@ -113,3 +113,29 @@ def test_a_look_asked_of_a_camera_that_was_started_again_is_asked_again(tmp_path
         return await r.pg.ask(c, SimpleNamespace(looks=tmp_path), None, camera)
 
     assert asyncio.run(go())["lens_m"] == 0.335
+
+
+@pytest.mark.parametrize("counts_at, code", [(1, None), (2, None), (3, None), (9, "End")])
+def test_wheels_that_do_not_count_are_rolled_the_other_way_and_farther(monkeypatch, counts_at, code):
+    rolled = []
+    c = SimpleNamespace(state={"parts": {"mt": {"measured": False}}}, put=lambda *_, **__: None)
+
+    async def quiet(*_):
+        pass
+
+    async def run(c, st, a):
+        rolled.append((a.kind, a.number))
+        c.state["parts"]["mt"]["measured"] = len(rolled) == counts_at
+        if len(rolled) != counts_at:
+            raise r.d.Again("바퀴 카운트가 안 늘음")
+
+    c.neutral = quiet
+    monkeypatch.setitem(r.OWN, "run", run)
+    go = lambda: asyncio.run(r.roll(c, None, SimpleNamespace(kind=None, number=None)))  # noqa: E731
+    if code is None:
+        go()
+        assert rolled == list(r.ROLLS[:counts_at])
+    else:
+        with pytest.raises(r.End, match="3번 굴려") as e:
+            go()
+        assert not isinstance(e.value, r.d.Again)
