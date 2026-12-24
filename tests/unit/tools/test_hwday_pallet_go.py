@@ -1189,7 +1189,7 @@ def test_a_truck_that_backed_out_of_the_pallet_after_the_board_began_again_does_
 def test_the_steering_gone_as_an_align_ends_hides_neither_why_nor_where(go, monkeypatch, why):
     """A link gap ended a round with a TypeError in place of the stop that is begun again from (mock, 2026-12-24)."""
     async def run():
-        go.pose, go.last = (-2.0, 0.0, 0.0), [0, 0]
+        go.pose, go.last = (-2.0, 0.0, 0.0), [1000, 1000]
         go.counts[:] = [2000, 2000]  # 0.1 m on
         raise why
 
