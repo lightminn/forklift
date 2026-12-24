@@ -809,7 +809,7 @@ test("every button of the page has one thing it does", async () => {
   const asked = new Set();
   for (const f of ["page.js", "cards.js", "moves.js", "surveys.js"].filter((x) => readdirSync(dir).includes(x))) {
     const text = readFileSync(new URL(f, dir), "utf8");
-    for (const m of text.matchAll(/data-act="([a-z-]+)"|act: "([a-z-]+)"|\["([a-z]+)", "[^"]*[가-힣]/g)) asked.add(m[1] ?? m[2] ?? m[3]);
+    for (const m of text.matchAll(/data-act="([a-z-]+)"|act: "([a-z-]+)"|side: \[\["([a-z-]+)"/g)) asked.add(m[1] ?? m[2] ?? m[3]);
   }
   assert.ok(asked.size > 8 && names.length > 8);
   assert.deepEqual([...asked].filter((n) => !names.includes(n)), []);
