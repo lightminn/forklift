@@ -1209,7 +1209,8 @@ class GotoClient:
         """``survey.goto.short_move`` from here, none made from here before; None: none is left."""
         tried = [m for at, m in shorts if near(at, pose)]
         return self.G.short_move(pose, held, tried, grid, footprint, self.bounds,
-                                 min(self.planner.curvature_limit_inv_m, self.track_k))
+                                 min(self.planner.curvature_limit_inv_m, self.track_k),
+                                 clearance_m=self.planner.clearance_m + 0.02, platforms=self.platforms())  # the look moves it a little
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -1296,8 +1297,8 @@ class GotoClient:
         planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
         waits_out = False
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
-        shorts, no_way, held_turn = [], None, 0  # the short moves made since a leg last got on; where there was no way round
-        rec["searches"] = []
+        shorts, no_way, held_turn, in_row = [], None, 0, 0  # the short moves made since a leg last got on; where there was no way round
+        rec["searches"], freed = [], 0  # freed: short moves that got it out
         while end is None and p.closed_code is None:
             st = await self.look_again("goal", everywhere=not rec["legs"], gid=gid)
             told = await self.send_fix(gid)
@@ -1337,7 +1338,7 @@ class GotoClient:
             # blocked it: forgotten and planned once more -- it may have been a person (lead 2026-12-22)
             costs = (planner,) if planner is self.planner else (planner, self.planner)
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
-            nudge, late = None, False
+            nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
                     if not left_out or not late:
@@ -1352,11 +1353,14 @@ class GotoClient:
                 late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late
                 if plan is not None and plan.success:
                     waits_out = bool(bars) and not left_out  # no way round: the leg stands as long as any other
+                    again = waits_out and no_way is not None and near(pose, no_way)
                     if waits_out:
                         # forgotten once here already and held again: a short move first, the way is planned anew from
                         # its end (HIL 2026-12-25: the same 6 m way back three times, with room straight back and ahead)
-                        if no_way is not None and near(pose, no_way):
+                        # -- and the way itself again after every third, what held it may be gone
+                        if again and in_row < 3:
                             nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint)
+                            again = nudge is not None or bool(in_row)
                         no_way = pose
                     if nudge is not None:
                         plan, move = nudge
@@ -1364,16 +1368,26 @@ class GotoClient:
                         waits_out = False
                     else:
                         bars = list(left_out)
+                        waits_out = waits_out and not again  # stood here for its whole time already
                     break
+            if (plan is None or not plan.success) and rec["legs"] and getattr(plan, "status", None) == "invalid_start":
+                # too near something for any plan to begin where it stands (the look moved it, or a short move)
+                nudge = self.short_move(pose, (rec["legs"][-1]["gear"], 0), shorts, grid, footprint)
+                if nudge is not None:
+                    plan, move = nudge
+                    shorts.append((pose, move))
+                    waits_out = again = False
+            in_row = 0 if nudge is None else in_row + 1
             if plan is None or not plan.success:
                 end, reason = "failed", "no_path" if plan is None or plan.status != "timeout" else "plan_timeout"
                 break
             limits = s.get("limits") or {}
+            stall_s = self.args.stall_s if nudge is None else min(self.args.stall_s, 2 * BLOCKED_STALL_S)  # held by anything
             driver = TourDriver(np.asarray(plan.poses), np.asarray(plan.directions),
                                 np.asarray(plan.curvatures_inv_m), forward_mps=float(limits.get("forward_mps", 0.5)),
                                 cusp_release_s=CUSP_RELEASE_S,
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
-                                cruise_mps=self.args.cruise_mps, stall_s=self.args.stall_s, waypoints=None,
+                                cruise_mps=self.args.cruise_mps, stall_s=stall_s, waypoints=None,
                                 lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
                                 steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf)
             driver.start(time.monotonic())
@@ -1439,7 +1453,7 @@ class GotoClient:
                         "push_deg": round(math.degrees(self.push.push), 2)})
                 early = stood.over(time.monotonic(), not waits_out and held_way(s.get("permit"), held) is not None,
                                    self.belief.path_m)
-                driver.stall_s = 0.0 if early else self.args.stall_s
+                driver.stall_s = 0.0 if early else stall_s
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
@@ -1497,7 +1511,7 @@ class GotoClient:
                     fix = {} if fix_out is None else {"fix": fix_out}
                     if self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn, **fix):
                         fix_sent = fix_tried = fix_out
-            if nudge is not None and leg_end == "at_goal":
+            if nudge is not None and leg_end == "arrived":
                 leg_end = "look"  # its own end, not the goal's
             rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best),
                                 "short_move": None if nudge is None else list(nudge[1]),
@@ -1511,7 +1525,9 @@ class GotoClient:
                 way = None  # the place's bar is there already; no short move counts as a way tried
             elif way is not None:
                 held_turn = int(np.sign(round((held or {}).get("kappa") or 0.0, 2)))
-            blocked_legs += way is not None
+            blocked_legs += way is not None and not again
+            if nudge is not None and driver.best > 0.05 and freed < BLOCKED_LEGS_MAX:
+                blocked_legs, freed = max(0, blocked_legs - 1), freed + 1  # out of there: the next may be held once more
             if nudge is None and driver.best > SHORTS_ANEW_M:
                 shorts, no_way = [], None if way is None else no_way
             at = self.belief.pose(self.state())
@@ -1525,7 +1541,9 @@ class GotoClient:
             # (one ended early for what blocks it is no such try: its way may be driven again, for as long as before)
             # (nor is one that stood for want of scans: the look waits for them)
             blind = leg_end == "stalled" and unseen_now(driver.events)
-            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early and not blind and nudge is None)
+            if blind and nudge is not None:
+                shorts.pop()  # not tried: no scan judged it
+            fails = 0 if leg_end in ("look", "at_goal") or driver.best > 0.10 else fails + (not early and not blind and nudge is None and not again)
             # a stand at the goal the look then puts elsewhere is driven on from, but not for ever (lead 2026-12-22)
             goal_stands += leg_end == "at_goal"
             if leg_end == "state_stale":

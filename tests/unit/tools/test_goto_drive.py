@@ -1813,6 +1813,47 @@ def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatc
     rec = _go(c, 0.8)
     tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
     assert len(tried) == len(set(tried)) == 12 and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+    row = [leg["short_move"] is not None for leg in rec["legs"]]
+    assert row[2:9] == [True, True, True, False, True, True, True]  # the way itself again after every third
+
+
+def test_a_place_no_plan_can_begin_at_is_left_by_a_short_move(monkeypatch):
+    """Codex on #1201: ``invalid_start`` ended the goal, with room to move."""
+    from forklift_core.planning import hybrid_astar
+
+    c = _cornered_client(monkeypatch, opens=0.0)
+    plan, tight = hybrid_astar.plan_hybrid_astar, [False, True, False]
+
+    def near_a_wall(*a, **k):
+        got = plan(*a, **k)
+        if tight and tight.pop(0):
+            got.success, got.status = False, "invalid_start"
+        return got
+
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", near_a_wall)
+    c.args.look_m = 0.3
+    rec = _go(c, 0.8)
+    assert rec["end"] == "arrived" and [leg["short_move"] for leg in rec["legs"]][:2] == [None, [1, 0, 0.4]], rec
+
+
+def test_a_short_moves_own_end_is_not_the_goals(monkeypatch):
+    """It ended ``arrived`` 0.13 m from the goal, and the goal read ``short`` with a way on left (Codex on #1201)."""
+    from forklift_core.planning import hybrid_astar
+
+    c = _cornered_client(monkeypatch, opens=0.0)
+    plan, tight = hybrid_astar.plan_hybrid_astar, [True, False]
+    c.args.look_m = 9.0
+
+    def at_first(*a, **k):
+        got = plan(*a, **k)
+        if len(c.legs) == 1 and tight.pop(0):
+            got.success, got.status = False, "invalid_start"
+        return got
+
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", at_first)
+    c.args.look_m = 0.2
+    rec = _go(c, 0.7)
+    assert rec["legs"][1]["short_move"] and rec["legs"][1]["end"] != "arrived" and rec["warning"] is None and rec["end"] == "arrived"
 
 
 def test_a_search_with_the_bars_out_of_time_is_made_once_more_with_twice_the_time(monkeypatch):
