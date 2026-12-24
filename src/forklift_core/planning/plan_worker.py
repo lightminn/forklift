@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 import os
 import pickle
 import queue
@@ -166,6 +167,38 @@ def _out_of_time(result) -> bool:
     return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
 
+# the last leg planned ahead (``leg_ahead``) in this process: its tag and its answer
+_ahead: dict = {}
+AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the core's own drift between asking and taking a plan
+
+
+def _leg_ahead(payload: dict) -> dict:
+    """The carry planned while the forks still go in (docs/plans/2026-12-24-carry-ahead.md), kept here for the ``leg``
+    job that names its tag."""
+    _ahead.clear()
+    started = time.monotonic()
+    got = _run("leg", payload["leg"])
+    if getattr(got["result"], "success", False):
+        _ahead.update(tag=payload["tag"], answer=got)
+    return {"status": got["result"].status, "wall_s": time.monotonic() - started}
+
+
+def _take_ahead(pm, payload: dict) -> tuple:
+    """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from and
+    the way passes this job's own first checks -- its grid, its clearance, never those of a retry the leg planned ahead
+    needed; otherwise the leg is searched as ever."""
+    if _ahead.get("tag") != payload["ahead"]:
+        return None, "none"
+    way, start = _ahead["answer"]["result"], payload["args"][1]
+    x, y, yaw = (float(v) for v in way.poses[0])
+    if (math.hypot(start.x_m - x, start.y_m - y) > AHEAD_START_M
+            or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AHEAD_START_RAD):
+        return None, "start"
+    if not pm.leg_still_clear(way, *payload["args"], **payload["kwargs"]):
+        return None, "blocked"
+    return {"result": way, "tight": False}, "taken"
+
+
 def _run(name: str, payload: dict):
     from forklift_core.planning import pallet_mission as pm
 
@@ -202,6 +235,13 @@ def _run(name: str, payload: dict):
                       # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),
                       **({} if not got.blocking_pallets else {"blocking_pallets": list(got.blocking_pallets)})}}
+    if name == "leg_ahead":
+        return _leg_ahead(payload)
+    if name == "leg" and payload.get("ahead") is not None:
+        got, why = _take_ahead(pm, payload)
+        if got is None:
+            got = _run("leg", {k: v for k, v in payload.items() if k != "ahead"})
+        return {**got, "ahead": why}
     if name == "leg":
         fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
               "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan

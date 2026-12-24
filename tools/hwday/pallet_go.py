@@ -108,6 +108,7 @@ class Leg(ir.Drive):
         self.roll_out, self.stopping = ROLL_OUT_M, False
         self.fresh()
         self.touching = 0  # pushes made at the pallet
+        self.carrying = False  # the pallet goes along on the forks: the rules of the way out of it are not this leg's
         self.patient = False  # the drive to line up: going back it waits longer for the wheels (blind_most)
 
     def fresh(self):
@@ -145,6 +146,8 @@ class Leg(ir.Drive):
 
     def at_pallet(self):
         """"in": going on with a tip within TOUCH_M of the face or past it; "out": coming back with a blade in; None."""
+        if self.carrying:
+            return None
         tip = self.go.shape.nearer_tip(self.go.pose)
         return "in" if self.way > 0 and tip < TOUCH_M else "out" if self.way < 0 and tip < 0.0 else None
 
@@ -254,6 +257,98 @@ def marked(a, shape):
             [x + mid * math.cos(w), y + mid * math.sin(w), w, shape.depth, shape.width])
 
 
+OVER_M, OVER_OFF_M, OVER_LEAST_M = 0.006, 0.004, 0.02  # the forks over the platform: 25 mm blades in a 37.5 mm hole; from there on a surface is one
+EDGE_M, LOW_M = 0.08, 0.02  # the pallet this far past the platform's edge, drawn to a few cm, before it is lowered; the least it then stands off the floor
+LIP_M = 0.08  # the platform before the pallet, at most: the blades are 0.36 m long and go 0.275 in
+TRIMS, TURNED_DEG = 6, 8.0  # a pallet may stand so far off the way it was marked
+
+
+def stands_on(drawn, pallet, shape, slack=0.0):
+    """(the platform of ``drawn`` ([x, y, yaw, depth, width, surface], map frame) the pallet's middle is on, or nearest to within
+    ``slack``; its surface m; how far it reaches before the pallet's face) or None: the pallet is on the floor."""
+    x, y, w = pallet[0], pallet[1], math.radians(pallet[2])
+    mx, my = x + shape.depth / 2 * math.cos(w), y + shape.depth / 2 * math.sin(w)
+    best = None
+    for p in drawn or ():
+        px, py, pw, depth, width, high = p
+        c, s_ = math.cos(pw), math.sin(pw)
+        beside = max(abs((mx - px) * c + (my - py) * s_) - depth / 2, abs((my - py) * c - (mx - px) * s_) - width / 2, 0.0)
+        if beside > slack or high < OVER_LEAST_M or best is not None and beside >= best[0]:
+            continue
+        u, v = (x - px) * c + (y - py) * s_, (y - py) * c - (x - px) * s_
+        du, dv = -math.cos(w - pw), -math.sin(w - pw)  # out of the face, in the platform's frame
+        lip = min((h - q * math.copysign(1.0, k)) / abs(k) for q, k, h in ((u, du, depth / 2), (v, dv, width / 2)) if abs(k) > 1e-9)
+        best = beside, p, float(high), max(0.0, lip)
+    return None if best is None else best[1:]
+
+
+def way_off(platform, pallet, shape):
+    """How far straight back the pallet goes until no part of it is over ``platform``, its heading as marked or TURNED_DEG off it."""
+    px, py, pw, depth, width, _ = platform
+    x, y = pallet[:2]
+
+    def apart(back, w):
+        corners = [(x - back * math.cos(w) + u * math.cos(w) - v * math.sin(w) - px, y - back * math.sin(w) + u * math.sin(w) + v * math.cos(w) - py)
+                   for u in (0.0, shape.depth) for v in (-shape.width / 2, shape.width / 2)]
+        for angle, half in ((pw, depth / 2), (pw + math.pi / 2, width / 2)):  # the sides of either: on one of them they part
+            q = [cx * math.cos(angle) + cy * math.sin(angle) for cx, cy in corners]
+            if min(q) >= half or max(q) <= -half:
+                return True
+        for angle, half, mid in ((w, shape.depth / 2, shape.depth / 2 - back), (w + math.pi / 2, shape.width / 2, 0.0)):
+            reach = depth / 2 * abs(math.cos(angle - pw)) + width / 2 * abs(math.sin(angle - pw))
+            at = (px - x) * math.cos(angle) + (py - y) * math.sin(angle)
+            if abs(at - mid) >= half + reach:
+                return True
+        return False
+
+    far = 0.0
+    for turn in (-TURNED_DEG, 0.0, TURNED_DEG):
+        w, back = math.radians(pallet[2] + turn), 0.0
+        while back < 3.0 and not apart(back, w):
+            back += 0.01
+        far = max(far, back)
+    return far
+
+
+def keep_pallet(a, **what):
+    """What the drive to the pallet and the raise found, for the round's later stages (pallet.json)."""
+    path = a.looks / "pallet.json"
+    try:
+        was = json.loads(path.read_text())
+    except (OSError, ValueError):
+        was = {}
+    path.with_suffix(".tmp").write_text(json.dumps({**was, "at": time.time(), **what}))
+    os.replace(path.with_suffix(".tmp"), path)
+
+
+async def tap(c, a, way, m):
+    """The empty forks up or down by about ``m``: the lift's key held for that long. The camera tells how far it was."""
+    t = lift_table(a)
+    volts, end = (c.state.get("battery") or {}).get("v"), None
+    left = t.start_delay_s + m / t.speed(1 if way == "up" else -1, loaded=False, volts=volts)
+    c.put("lift_tap", way=way, m=m, press_s=left)
+    end = time.monotonic() + left
+    try:
+        while time.monotonic() < end:
+            c.check()
+            await c.teleop(c.hold, live=True, lift=1 if way == "up" else -1)
+            await asyncio.sleep(min(0.02, max(0.0, end - time.monotonic())))
+    finally:
+        if not c.closed:
+            await c.teleop(c.hold, live=False)
+    await c.neutral(0.6)
+
+
+async def trim(c, a, over):
+    """The forks brought to OVER_M over the platform from ``over``; False: they are there."""
+    off = OVER_M - over
+    if abs(off) <= OVER_OFF_M:
+        return False
+    say(f"  포크가 플랫폼 면에서 {over * 1000:+.0f} mm — {abs(off) * 1000:.0f} mm {'올립니다' if off > 0.0 else '내립니다'}")
+    await tap(c, a, "up" if off > 0.0 else "down", abs(off))
+    return True
+
+
 def holder(c):
     return (c.state.get("lease") or {}).get("holder")
 
@@ -283,7 +378,7 @@ async def free(c):
 
 async def ready(c, a):
     """What a run is sure to need, before the lease: nothing has moved yet."""
-    if a.kind != "lift":
+    if a.kind not in ("lift", "clear"):
         await camera_on(c, a)
     if a.until == "lift":
         lift_table(a)
@@ -310,7 +405,10 @@ async def drop_ahead(c, a, until):
     import pallet_put as pp
 
     sh, gid = pp.shape(a), f"{s.ME}-drop-{time.time():.0f}"
-    at = pp.standing(a.then, sh)
+    put = pp.on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.then, sh)
+    if put is not None and put["on_m"] > (top := pp.high_put_m(lift_table(a))):
+        raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
+    at = pp.standing(a.then if put is None else put["before"], sh)
     await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), back_m=pp.BACK_M)
     await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "놓을 자리를 묻는 답이 안 옴")
     snap = (c.state.get("goto") or {})["snap"]
@@ -346,12 +444,14 @@ async def warned(c):
     await c.neutral(0.1)
 
 
-async def ask(c, a, expect, wait):
-    """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there."""
+async def ask(c, a, expect, wait, on_m=0.0):
+    """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there. ``on_m``: the height of
+    the platform the forks are raised to."""
     await camera_on(c, a, wait)
     me = f"{os.getpid()}-{time.time()}"
     tmp = a.looks / "ask.json.tmp"
-    tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
+    question = json.dumps({"id": me, "teach": None, "far": True, "expect": expect, "on_m": on_m})
+    tmp.write_text(question)
     os.replace(tmp, a.looks / "ask.json")
     end, said, away = time.monotonic() + ASK_S, None, False
     while said is None:
@@ -363,7 +463,7 @@ async def ask(c, a, expect, wait):
         beat = a.looks / "live.jpg"
         there = beat.exists() and time.time() - beat.stat().st_mtime <= 5.0
         if there and away and not (a.looks / "ask.json").exists():  # the camera process is another one now: the question went with the old
-            tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
+            tmp.write_text(question)
             os.replace(tmp, a.looks / "ask.json")
         away = not there
         try:
@@ -494,9 +594,22 @@ async def goto(c, a, way=None, wait=True):
         far = shape.axle_tip + a.ahead
         a.pallet = [x + far * math.cos(w), y + far * math.sin(w), math.degrees(w)]
         a.ahead = None  # begun again from elsewhere, it is still that pallet
-        (a.looks / "pallet.json").write_text(json.dumps({"at": time.time(), "pallet": a.pallet}))  # for the round's later stages
+        keep_pallet(a, pallet=a.pallet)  # for the round's later stages
         say(f"차는 지도 ({x:.2f}, {y:.2f}) {a.pallet[2]:.0f}°, 팔레트 앞면은 그 앞 --pallet {a.pallet[0]:.2f} {a.pallet[1]:.2f} {a.pallet[2]:.0f}")
     goal, box = marked(a, shape)
+    if a.kind == "go":
+        on = stands_on((view().get("localize") or {}).get("platforms"), a.pallet, shape)
+        high, limit = 0.0 if on is None else on[1], lift_table(a).raise_limit_m if on else 0.0
+        a.on_cm = high * 100.0
+        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape))
+        if noted(a).get("stage"):  # an earlier round's raise or clear
+            note(a, stage=None, clear=None, left_s=None, press=None)
+        if on is not None:
+            if high + OVER_LEAST_M > limit:
+                raise End(f"플랫폼 면 {high * 100:.0f} cm 는 포크가 들 수 있는 높이({limit * 100:.0f} cm)에 너무 가까워 못 집음")
+            say(f"팔레트가 그려 둔 플랫폼({high * 100:.0f} cm) 위에 있습니다. 앞에 서면 포크를 그 높이로 올립니다", big=True)
+            if on[2] > LIP_M:
+                say(f"  주의: 플랫폼이 팔레트 앞으로 {on[2] * 100:.0f} cm 나와 있음 — {LIP_M * 100:.0f} cm 를 넘으면 차가 먼저 닿아 포크가 덜 들어갈 수 있습니다")
 
     def seen_from_face(at):
         return from_mark(a, goal, at)
@@ -678,6 +791,7 @@ class Go:
         self.amps = ir.Amps(Path(a.runs_dir))
         self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
         self.hold_cmd = None  # deg: the command the steering stands on
+        self.on_m, self.trims = getattr(a, "on_cm", 0.0) / 100.0, 0
 
     # ---------------------------------------------------------------- what is measured
     def counted(self):
@@ -705,7 +819,7 @@ class Go:
             while True:  # one look that failed, or in which the truck still rolled, is that look's alone
                 self.looked_at = before = c.counts()
                 try:
-                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait), "보는 동안 바퀴가 돌았음"
+                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait, self.on_m), "보는 동안 바퀴가 돌았음"
                     if not self.moved():
                         break
                 except NoLook as exc:
@@ -717,6 +831,12 @@ class Go:
         self.looked_at = before
         if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
+        self.measured(g)
+        if self.on_m and g.get("over_m") is not None and self.shape.nearer_tip(self.pose) > 0.0:
+            if self.trims < TRIMS and await trim(c, a, g["over_m"]):
+                self.trims += 1
+                return await self.look()
+            self.trims = 0
         face = g.get("face")
         lens = None if face is None else self.shape.lens(self.pa.from_face(face, self.rear_x))
         self.sure = lens is not None and lens <= SURE_LENS_M
@@ -729,6 +849,12 @@ class Go:
         if g.get("forks_up"):  # told, not held: the person may stop it
             say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
         return face is not None
+
+    def measured(self, g):
+        """The platform's height as the camera measured it with its top and the room's floor in one picture, in place of the drawn one:
+        where the top alone is hidden later, the floor tells the forks' height over it."""
+        if self.on_m and g.get("step_m") is not None:
+            self.on_m = g["step_m"]
 
     def moved(self):
         c = self.c
@@ -880,10 +1006,14 @@ class Go:
         if not drawn or here.get("status") != "accepted" or not here.get("pose"):
             return []
         (x, y, w), (px, py, pw), out = here["pose"], self.pose, []
-        for bx, by, bw, depth, width, _ in drawn:
+        own = stands_on([[px + (b[0] - x) * math.cos(pw - w) - (b[1] - y) * math.sin(pw - w), py + (b[0] - x) * math.sin(pw - w) + (b[1] - y) * math.cos(pw - w),
+                          b[2] - w + pw, *b[3:]] for b in drawn], (0.0, 0.0, 0.0), self.shape, 0.15) if self.on_m else None
+        for bx, by, bw, depth, width, high in drawn:
             u, v = (bx - x) * math.cos(w) + (by - y) * math.sin(w), (by - y) * math.cos(w) - (bx - x) * math.sin(w)
-            out.append(Rectangle(px + u * math.cos(pw) - v * math.sin(pw), py + u * math.sin(pw) + v * math.cos(pw),
-                                 depth + 2 * PLATFORM_PAD_M, width + 2 * PLATFORM_PAD_M, math.remainder(bw - w + pw, math.tau)))
+            at = [px + u * math.cos(pw) - v * math.sin(pw), py + u * math.sin(pw) + v * math.cos(pw)]
+            if own is not None and math.dist(at, own[0][:2]) < 1e-6:
+                continue  # the pallet's own: the raised forks go over it, and the pallet on it is gone round
+            out.append(Rectangle(*at, depth + 2 * PLATFORM_PAD_M, width + 2 * PLATFORM_PAD_M, math.remainder(bw - w + pw, math.tau)))
         return out
 
     async def align(self):
@@ -1068,31 +1198,45 @@ async def raise_forks(c, st, a, go):
         raise End(f"포크 끝이 팔레트 뒤로 {out * 100:.1f} cm 나와 있어 들지 않음 — 뒤에 무엇이 있는지 보세요")
     if deep < go.shape.insert - 0.03:
         say(f"  주의: 포크가 {deep * 100:.1f} cm 들어감(목표 {go.shape.insert * 100:.1f} cm) — 그대로 듭니다")
-    t, rise = lift_table(a), a.lift_cm / 100.0
+    t = lift_table(a)
+    rise = carried_height(t, go.on_m, a.lift_cm / 100.0)[0] if go.on_m else a.lift_cm / 100.0  # off a platform the top is nearer
+    if go.on_m and noted(a).get("stage"):
+        note(a, stage=None, left_s=None, press=None)  # the raise's, over
+    if rise < a.lift_cm / 100.0 - 1e-6:
+        say(f"  플랫폼 위라 {rise * 100:.0f} cm 만 듭니다")
     m = noted(a)
-    left = m.get("left_s")  # of a raise that was cut
+    c.put("lift", rise_m=rise, on_m=go.on_m, deep_m=deep)
+    await press_all(c, st, a, "up", (0.0 if go.on_m else t.floor_delay_s) + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+
+
+async def press_all(c, st, a, way, whole_s):
+    """The loaded forks up or down for ``whole_s`` of driving, or for what on_forks.json says is left of it: a press that was cut
+    is gone on with, by this program or the next."""
+    m = noted(a)
+    left = m.get("left_s")  # of one that was cut
     if m.get("press"):  # this program ended in the press itself
-        drove = lift_drove(a, *m["press"])
+        drove = lift_drove(a, *m["press"], way=way)
         if drove is None:
-            raise End("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 pallet_round.py next --from in")
+            raise End("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 팔레트가 다시 놓일 때까지 포크를 내린 뒤 pallet_round.py next --from in" if way == "up" else
+                      "내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 이어 가기: pallet_round.py next --from carry")
         left = max(0.0, left - drove)
         note(a, left_s=left, press=None)
     if left is None:
-        left = t.floor_delay_s + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
-    c.put("lift", rise_m=rise, press_s=left, deep_m=deep)
+        left = whole_s
+    c.put("lift_s", way=way, press_s=left)
     moved = time.monotonic()  # when the lift was last driven
     while left > 0.02:
         one = round(min(PRESS_S, left), 2)
         since, c.press, shown, begun = time.monotonic_ns(), None, None, None
         note(a, left_s=left, press=[since, since + int((s.FREE_S + one + s.PRESS_LATE_S + 1.0) * 1e9)])
         try:
-            await s.run_lift(c, st, "up", one)
+            await s.run_lift(c, st, way, one)
         except s.NotBegun as why:  # cut right at the press, before a state of the page (one per 0.1 s) showed it begun, or never begun
             begun, shown = why, str(why)
             await c.neutral(0.5)
         except BaseException as exc:  # a STOP or Ctrl+C in the press: what is still to press, for ``next``
             if c.press is not None:
-                drove = lift_drove(a, since, time.monotonic_ns(), last=PRESS_ROWS)
+                drove = lift_drove(a, since, time.monotonic_ns(), way=way, last=PRESS_ROWS)
                 if drove is None and isinstance(exc, s.Passing):  # begun again by itself: from the record then, whole by that time
                     note(a, press=[since, time.monotonic_ns() + int(s.PRESS_LATE_S * 1e9)])
                 else:
@@ -1100,23 +1244,155 @@ async def raise_forks(c, st, a, go):
             raise
         # cut short and still armed, with nobody's STOP and no fault (each of them ends the run in ``check``): the rest is pressed
         if begun is not None or c.press[2] < one - 0.1:
-            drove, why = await press_told(c, a, since, shown or c.cut)
+            drove, why = await press_told(c, a, since, shown or c.cut, way=way)
             c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut)
             if drove is None and begun is not None:
                 raise begun
             one = min(one, c.press[2] + PAGE_S) if drove is None else drove
             if one <= 0.0 and time.monotonic() - moved > STILL_S:
                 raise End(f"승강이 {STILL_S:.0f} s 동안 안 움직임: {why}")
-            say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 올라감) — 남은 만큼 이어 누릅니다")
+            say(f"  승강이 잠깐 끊김({why}, {one:.2f} s {'올라감' if way == 'up' else '내려감'}) — 남은 만큼 이어 누릅니다")
         if one > 0.0:
             moved = time.monotonic()
         left -= one
         note(a, left_s=max(0.0, left), press=None)
 
 
+async def raise_to(c, st, a, go):
+    """The empty forks up to the platform the pallet stands on, before the way to it: by drive time first, then by the camera, which
+    measures how high over it they are. Begun again, a raise that was cut is pressed on with, not begun anew."""
+    t = lift_table(a)
+
+    async def wait():
+        go.see(c.q())
+        await c.teleop(c.hold, live=True)
+
+    async def seen(on_m):
+        try:
+            return await ask(c, a, go.pa.to_face(go.pose, go.rear_x), wait, on_m)
+        except NoLook as why:
+            say(f"  {why}")
+            return {}
+
+    def by_time(rise):
+        whole = t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
+        return press_all(c, st, a, "up", whole)
+
+    over, blind, down, trims = None, 0, 0, 0
+    for _ in range(TRIMS + 6):
+        g = await seen(go.on_m)
+        over = g.get("over_m")
+        go.measured(g)
+        c.put("raised", on_m=go.on_m, over_m=over)
+        if over is not None:
+            if not await trim(c, a, over):
+                break
+            continue
+        m = noted(a)
+        begun = m.get("stage") == "raise"
+        if begun and m.get("press") and lift_drove(a, *m["press"], way="up") is None:  # nothing says how high they are: from the floor anew
+            say("올리다 끊겼는데 얼마나 올라갔는지 기록이 없어, 바닥까지 내렸다가 다시 올립니다")
+            note(a, stage=None, left_s=None, press=None)
+            await press_all(c, st, a, "down", t.lower_s(t.raise_limit_m, loaded=False, volts=(c.state.get("battery") or {}).get("v")))
+            note(a, left_s=None, press=None)
+            blind = 2
+            continue
+        if begun and (m.get("press") or (m.get("left_s") or 0.0) > 0.02):
+            await by_time(0.0)  # what is left of it
+            continue
+        low = (await seen(0.0)).get("lens_m")
+        if begun:  # raised by time already: nothing more is pressed on a look that saw nothing
+            off = 0.0 if low is None else low - pl.LENS_DOWN_M - go.on_m
+            if off > OVER_M + 2 * OVER_OFF_M and trims < TRIMS:  # over what the reader looks for the platform in; the room's floor tells how far
+                blind, trims = 0, trims + 1
+                await trim(c, a, off)
+                continue
+            blind, down = blind + 1, down + (low is not None and low - pl.LENS_DOWN_M <= pl.FORKS_UP_M)
+            if blind <= 3:
+                continue
+            if down < 3:
+                break
+            note(a, stage=None, left_s=None, press=None)  # let down since, by hand
+            blind = down = 0
+        elif low is None and blind < 2:  # looked at again before they are taken to be down
+            blind += 1
+            continue
+        high = 0.0 if low is None else max(0.0, low - pl.LENS_DOWN_M)
+        rise, blind = go.on_m + OVER_M - high, 0
+        say(f"포크를 플랫폼 높이까지 {max(0.0, rise) * 100:.0f} cm 올립니다", big=True)
+        note(a, stage="raise", left_s=None, press=None)
+        await by_time(max(0.0, rise) + (t.floor_delay_s * t.up_mps if high <= pl.FORKS_UP_M else 0.0))
+    if over is None:
+        say("  주의: 카메라가 플랫폼 면을 못 봐 포크 높이는 올린 시간으로만 맞췄습니다", big=True)
+    elif abs(OVER_M - over) > OVER_OFF_M and (last := (await seen(go.on_m)).get("over_m")) is not None and abs(OVER_M - last) > 2 * OVER_OFF_M:
+        raise End(f"포크를 플랫폼 높이에 못 맞춤(면에서 {last * 1000:+.0f} mm)")
+    else:
+        say("포크가 플랫폼 면 바로 위에 있습니다", big=True)
+    keep_pallet(a, on_m=go.on_m)
+
+
+def carried_height(t, on_m, lift_m):
+    """(how far the forks go up off the platform, how far down beside it, how high they are then): never within the lift's own
+    error of the floor, the whole way down reckoned with (LOW_M is left)."""
+    from forklift_core.plant.lift_timed import SPEED_ERROR as err
+
+    rise = min(lift_m, t.raise_limit_m - on_m)
+    top = on_m + OVER_M + rise
+    down = max(0.0, min(top - lift_m, (top - rise * err - LOW_M) / (1.0 + err)))
+    return rise, down, top - down
+
+
+async def clear(c, st, a, go):
+    """Off the platform with the pallet on the forks: straight back until all of it is past the edge, then down to the height it is
+    carried at. Begun again, it goes on from where the wheels and the presses say it is."""
+    m = noted(a)
+    done = m.get("clear") or {}
+    at = since(a, c, go.pa, done if done else m) if m.get("pose") else None
+    if at is None and not done.get("off"):
+        raise End("팔레트를 실은 뒤 차가 얼마나 움직였는지 모름(보드 기록이 없음) — 화면에서 플랫폼 밖으로 곧게 물러난 뒤 이어 가기: pallet_round.py next --from carry")
+    go.pose = at or go.pose
+    x0 = done.get("x0", m["pose"][0])
+    x1 = x0 - (a.off_cm / 100.0 + EDGE_M)  # the pallet goes along with the truck: from where it stood until none of it is over the platform
+
+    def keep(off=False):
+        note(a, clear={"x0": x0, "pose": list(go.pose), "counts": c.counts(), "boot": boot(a), "off": off})
+
+    if done.get("low"):
+        return
+    if not done.get("off"):
+        for _ in range(JUMPS + 1):
+            if go.pose[0] <= x1 + 0.02:
+                break
+            hold = await go.straight() or await go.straight()
+            if hold is None:
+                raise d.Again("조향 유격을 못 밀어 곧게 물러날 수 없음")
+            leg = Leg(go, "플랫폼에서 물러나기", go.pose[0] - x1, steer_at=hold)
+            leg.carrying = True
+            try:
+                await go.roll(leg, hold, -1, lambda p, on: p[0] - on <= x1)
+            finally:
+                go.counted()
+                keep()
+        if go.pose[0] > x1 + 0.02:
+            raise d.Again("플랫폼에서 다 물러나지 못함")
+        keep(off=True)
+    t = lift_table(a)
+    _, down, low = carried_height(t, go.on_m, a.lift_cm / 100.0)
+    if m.get("stage") != "clear":
+        note(a, stage="clear", left_s=None, press=None)
+    if down > OVER_OFF_M:
+        say(f"포크를 {down * 100:.0f} cm 내려 옮길 높이로 맞춥니다", big=True)
+        await press_all(c, st, a, "down", t.start_delay_s + down / t.speed(-1, loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+    note(a, height_m=low, left_s=None, clear={**(noted(a).get("clear") or {}), "low": True})
+
+
 def plan(a):
     from forklift_core.survey import pallet_align as pa
 
+    if a.kind == "raise":
+        return f"빈 포크를 플랫폼 높이 {a.on_cm:.0f} cm 로 올리기", 0.0
+    if a.kind == "clear":
+        return "플랫폼에서 곧게 물러나 옮길 높이로 내리기", 0.0
     if a.kind == "lift":
         return f"들어가 있는 포크를 {a.lift_cm:.0f} cm 들기", 0.0
     what = {"there": "팔레트 앞까지", "far": "먼 보기까지", "stand": "앞 28 cm 자리까지", "near": "앞 13 cm 까지", "in": "넣기까지", "lift": f"넣고 {a.lift_cm:.0f} cm 들기까지"}[a.until]
@@ -1136,6 +1412,12 @@ async def run(c, st, a):
         c.put("result", end="there", pose=a.start)
         return
     go = Go(c, st, a)
+    if a.kind == "raise":
+        if at := kept_where(a, c, go.pa):
+            go.pose = at[0]
+        return await raise_to(c, st, a, go)
+    if a.kind == "clear":
+        return await clear(c, st, a, go)
     if a.kind == "lift":
         m = noted(a)
         if not m.get("pose"):
@@ -1154,9 +1436,11 @@ async def run(c, st, a):
     try:
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
         on_forks(a, clear=True)
+        if a.kind == "go" and go.on_m:
+            await raise_to(c, st, a, go)
         end = await go.run()
         if end == "in":
-            note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False)
+            note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None)
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
@@ -1174,7 +1458,7 @@ async def run(c, st, a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("kind", choices=("align", "go", "lift"))
+    ap.add_argument("kind", choices=("align", "go", "lift", "raise", "clear"))
     ap.add_argument("--pallet", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="go: the face's middle on the map (m), the way in (deg)")
     ap.add_argument("--ahead", type=float, metavar="M", help="go: instead, the face this far straight ahead of the fork tips (m)")
     ap.add_argument("--then", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="go: first ask the map whether the loaded truck "
@@ -1182,6 +1466,8 @@ def main():
     ap.add_argument("--go-on", action="store_true", help="align: begin with where the last run left the truck to the pallet")
     ap.add_argument("--until", choices=("there", "far", "stand", "near", "in", "lift"), help="align: in; go: lift")
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks go up, from the floor")
+    ap.add_argument("--on-cm", type=float, default=0.0, help="the height of the platform the pallet stands on, the forks raised to it (raise)")
+    ap.add_argument("--off-cm", type=float, default=0.0, help="clear: how far back until none of the pallet is over the platform")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
     ap.add_argument("--counted", action="store_true", help="somebody has been counted down to already: not again")
@@ -1203,7 +1489,9 @@ def main():
         ap.error("go never clears a STOP: clear it on the console first")
     if not 2.0 <= a.lift_cm <= 22.0:
         ap.error("--lift-cm takes 2 to 22")
-    a.until = a.until or {"align": "in", "go": "lift", "lift": "lift"}[a.kind]
+    if not 0.0 <= a.on_cm <= 22.0 or not 0.0 <= a.off_cm <= 300.0 or (a.kind in ("raise", "clear")) and (a.on_cm <= 0.0 or a.until):
+        ap.error("--on-cm takes 0 to 22, --off-cm 0 to 300; raise and clear take --on-cm and no --until")
+    a.until = a.until or {"align": "in", "go": "lift", "lift": "lift"}.get(a.kind, a.kind)
     d.plan, d.run, d.before, s.MAX_DEG = plan, run, goto if a.kind == "go" else ready, Q_MAX_DEG
     d.arrived = lambda a: a.until == "there"
     if a.counted:

@@ -98,16 +98,18 @@ _SETUP = None
 
 def one(task):
     """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor). A true
-    fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time)."""
+    fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time). A sixth: the
+    height (m) of the platform the pallet stands on, the forks raised to it."""
     global _SETUP
-    repo, z16, scale, k, *far = task
+    repo, z16, scale, k, *more = task
+    far, on_m = (*more, False, 0.0)[:2]
     if _SETUP is None:
         _SETUP = setup(Path(repo))
     s = _SETUP
     from forklift_core.geometry import RigidTransform
     from forklift_core.perception import blade_way as bw
     from forklift_core.perception import bundled_decision as bd
-    from forklift_core.perception import floor_refit
+    from forklift_core.perception import floor_refit, raised_level
     from forklift_core.perception.scene_dataset import SceneInput
     from forklift_core.sensors.rgbd import PinholeIntrinsics
 
@@ -117,6 +119,9 @@ def one(task):
     m = s["mount"]
     scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
                        RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+    level = None
+    if on_m > 0.0:
+        scene, level = raised_level.raised(scene, on_m, LENS_DOWN_M)
     shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
 
     def faces_at(stage, wide=False):
@@ -131,9 +136,9 @@ def one(task):
     kind = [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in read.entries
             if e.evidence_only and not e.blocked and set(e.reasons) == KIND and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
-    more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far and far[0] else {}
+    more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far else {}
     return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
-            "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
+            "floor_found": bool(fl.found), "level": None if level is None else (level.lens_m, level.surface, level.room, level.room_m), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
 
@@ -141,6 +146,19 @@ def one(task):
 def lens_height(rows):
     """The lens's height (m) by the frames' median floor; None: too few of them found it."""
     high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
+    return None if len(high) < min(2, len(rows)) else float(np.median(high))
+
+
+def over(rows):
+    """How high (m) the forks stand over the platform they were raised to, by the frames' median; None: too few saw it. The
+    room's floor under it has to be seen too: the forks still down take that for the platform."""
+    high = [r["level"][0] for r in rows if r.get("level") and r["level"][2]]
+    return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M
+
+
+def step(rows):
+    """The platform's height over the room's floor (m) by the frames that saw both; None: too few did."""
+    high = [r["level"][3] - r["level"][0] for r in rows if r.get("level") and r["level"][1] and r["level"][2]]
     return None if len(high) < min(2, len(rows)) else float(np.median(high))
 
 
