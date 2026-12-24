@@ -218,6 +218,32 @@ def test_a_start_in_the_crawl_has_the_crawls_own_way(run, monkeypatch):
     assert 0.18 < float(str(e.value).split("카운트 없이 ")[1].split(" m")[0]) < 0.22
 
 
+@pytest.mark.parametrize("want, began", [(0.018, True), (0.018, False), (0.029, True)])
+def test_wheels_that_stand_in_a_slow_leg_are_driven_harder_before_the_crawls_way_is_used_up(run, want, began):
+    """The truck, 12-23 21:15: asked for 0.018 m/s in front of the pallet, the push grew by that alone, 0.014 m/s each second;
+    the wheels, that let go at about 0.10, still stood when the 0.20 m were used up."""
+    c, drive = run
+    drive.started, drive.v = began, want
+
+    def step():
+        if drive.cmd >= 0.10:
+            c.m = [x + drive.cmd * d.SEND_S for x in c.m]
+
+    ticks(drive, 300, want=want, step=step)
+    assert min(c.m) > 0.004 and max(c.sent) <= want + d.TRIM_HI + 1e-9
+
+
+def test_wheels_that_turn_slowly_are_not_driven_harder(run):
+    c, drive = run
+    drive.started, drive.v, c.speed = True, 0.018, lambda: 0.018
+
+    def step():
+        c.m = [x + 0.018 * d.SEND_S for x in c.m]
+
+    ticks(drive, 100, want=0.018, step=step)
+    assert max(c.sent) == pytest.approx(0.018, abs=2e-3)
+
+
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
     c, drive = run
 
