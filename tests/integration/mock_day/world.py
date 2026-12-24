@@ -54,6 +54,8 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 # the room of tests/integration/test_teleop_explore_handoff.py (walls at the zone's edge, two blocks), x0 x1 y0 y1
 ROOM = (-1.5, 7.5, -3.0, 3.0)
 BLOCKS = [(5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9)]
+# "scale,1/m": the way the truck really goes against what its wheels say ("1.05,0.02": 0.4 m and 9 degrees after 8 m)
+WHEEL_ERROR = tuple(float(v) for v in os.environ.get("MOCK_WHEEL_ERROR", "1,0").split(","))
 MAPPED = None  # mock_demo.sbatch: a real room, its map's occupied cells as boxes in the start's frame (a json file, never in the repository)
 if os.environ.get("MOCK_ROOM", "").endswith(".json"):
     MAPPED = json.loads(Path(os.environ["MOCK_ROOM"]).read_text())
@@ -204,11 +206,12 @@ class Truth:
         t_us, lift, motor, wl, wr, host = int(f[0]), float(f[3]), float(f[4]), float(f[5]), float(f[6]), int(f[7])
         wheel = float(f[9]) if len(f) > 9 else motor
         r = self.cfg.wheel_radius_m
-        self.v = (wl * r[0] + wr * r[1]) / 2
+        self.v = (wl * r[0] + wr * r[1]) / 2 * WHEEL_ERROR[0]
         k = math.tan(wheel) / self.link_base_m if self.link_base_m else self.cfg.steering.curvature(wheel)
         if k is None:  # past the map's end: the end's own curvature
             lo, hi = self.cfg.steering.angle_range
             k = self.cfg.steering.curvature(min(max(wheel, lo), hi))
+        k += WHEEL_ERROR[1]
         if self.last is not None:
             self.pose = advance_arc(*self.pose, self.v * (t_us - self.last) * 1e-6, k)
         self.last, self.lift, self.steer = t_us, lift, wheel
