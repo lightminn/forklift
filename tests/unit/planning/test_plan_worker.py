@@ -615,3 +615,58 @@ def test_a_b_answer_out_of_time_in_its_near_retry_is_late(monkeypatch):
     assert "late" not in pw._run("plan_approach", {"args": (), "kwargs": {}})
     answers[:] = [_b_answer("approach:invalid_goal")]
     assert pw._run("plan_approach", {"args": (), "kwargs": {"deadline": time.monotonic() - 1.0}})["late"] is True
+
+
+# --- docs/plans/2026-12-24-carry-ahead.md: the carry planned as the forks go in -----------------------------------
+def _carry_job(occupied=(), start=(0.0, 0.0), **scene):
+    """A carry in an empty 8 m hall on a 5 cm grid, as the core asks it; ``occupied``: (x, y) of 20 cm blocks."""
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.pallet_mission import (
+        PalletSite, SyntheticMissionGeometry, TransportScenario, make_transport_planner_config)
+
+    grid = np.zeros((160, 160), bool)
+    for x, y in occupied:
+        i, j = int((x + 4.0) / 0.05), int((y + 4.0) / 0.05)
+        grid[i - 2:i + 2, j - 2:j + 2] = True
+    world = TransportScenario(0, Pose2D(0.0, 0.0, 0.0), PalletSite(1.5, 0.0, 0.0),
+                              scene.get("destination", PalletSite(3.0, 1.0, 0.0)), (), Bounds(-4.0, 4.0, -4.0, 4.0))
+    config = make_transport_planner_config()
+    kwargs = {"geometry": SyntheticMissionGeometry(), "travel_config": config,
+              "occupancy": OccupancyGrid(-4.0, -4.0, 0.05, grid)}
+    args = (world, Pose2D(start[0], start[1], 0.0), config)
+    return {"kind": "transport", "args": args, "kwargs": kwargs, "retry_on": ("invalid_start", "no_path"),
+            "tight_args": args, "tight_kwargs": kwargs}
+
+
+@pytest.fixture
+def ahead():
+    pw._ahead.clear()
+    said = pw._run("leg_ahead", {"tag": 7, "leg": _carry_job()})
+    assert said["status"] == "success" and said["wall_s"] > 0.0
+    yield pw._ahead["answer"]["result"]
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("start", [(0.0, 0.0), (0.015, -0.01)])
+def test_the_carry_planned_ahead_is_the_answer_where_it_still_holds(ahead, monkeypatch, start):
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", None)  # nothing is searched
+    out = pw._run("leg", {**_carry_job(start=start), "ahead": 7})
+    assert out["ahead"] == "taken" and out["result"] is ahead
+
+
+def test_the_carry_is_searched_where_the_one_planned_ahead_does_not_hold(ahead):
+    from forklift_core.planning.pallet_mission import PalletSite
+
+    on_it = ahead.poses[len(ahead.poses) // 2]
+    # the block stands on the path itself, 5 cm more than the drift aside, another drop, another mission's path
+    for why, job, tag in (("blocked", _carry_job(occupied=[on_it[:2]]), 7), ("start", _carry_job(start=(0.0, 0.05)), 7),
+                          ("scene", _carry_job(destination=PalletSite(3.0, 1.2, 0.0)), 7), ("none", _carry_job(), 8)):
+        out = pw._run("leg", {**job, "ahead": tag})
+        assert out["ahead"] == why and out["result"] is not ahead
+
+
+def test_a_carry_not_found_ahead_leaves_nothing_behind(ahead):
+    from forklift_core.planning.pallet_mission import PalletSite
+
+    said = pw._run("leg_ahead", {"tag": 8, "leg": _carry_job(destination=PalletSite(9.0, 0.0, 0.0))})
+    assert said["status"] != "success" and not pw._ahead

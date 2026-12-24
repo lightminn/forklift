@@ -1572,6 +1572,16 @@ def plan_transport_leg(
     return _append_straight(search, tail)
 
 
+def leg_still_clear(way: PlanResult, start_rear: Pose2D, scenario: TransportScenario, config: PlannerConfig,
+                    geometry: SyntheticMissionGeometry, occupancy) -> bool:
+    """Whether a transport leg planned earlier in the same ``scenario`` is clear on the grid of now, driven from
+    ``start_rear``: the loaded outline at the planner's clearance (docs/plans/2026-12-24-carry-ahead.md). The scenario's
+    own props and pallets stood when it was planned."""
+    here = np.array([[start_rear.x_m, start_rear.y_m, start_rear.yaw_rad]])
+    return collision_free_path(np.vstack((here, np.asarray(way.poses, dtype=float))), [], geometry.loaded_footprint,
+                               scenario.bounds, margin_m=config.clearance_m, max_step_m=0.04, occupancy=occupancy)
+
+
 def plan_approach_leg(
     scenario: TransportScenario,
     start_rear: Pose2D,

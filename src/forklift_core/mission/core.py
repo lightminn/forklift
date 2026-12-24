@@ -397,6 +397,7 @@ class MissionCore:
         # worker (the runner sets ``jobs``); a batch run leaves it None and plans in the tick, as before.
         self.jobs = None
         self.pending: SimpleNamespace | None = None  # the plan being waited for
+        self.ahead: SimpleNamespace | None = None  # the carry planned while the forks go in: nobody waits for it
         self.release_replan_needed: dict | None = None  # a discarded release replan to ask again when running
         # transport plan PR-b 3 (real_transport_core): a plan waiting for the planning grid of the applied correction
         # (``site``, ``submit(t, rear)``, ``undo()``) and the first need's time of the wait it belongs to
@@ -2248,6 +2249,8 @@ class MissionCore:
                         sc_ = slam.get("transport_scenario", scenario) if slam is not None else scenario
                         payload = self._leg_payload("transport", grid_world(sc_), start_, grid_kwargs(None),
                                                     retry_on=("invalid_start", "no_path"))
+                        if self.ahead is not None and self.ahead.gen == self.commands.mission_gen:
+                            payload["ahead"] = self.ahead.gen
                     else:
                         sc_ = scenario if slam is None else slam.get("return_scenario", slam.get("transport_scenario", scenario))
                         sc_ = self._placed_world(sc_)  # transport plan PR-b 1: around the put-down pallet
@@ -11710,6 +11713,8 @@ class MissionCore:
             state.setdefault("live_leg_tries", []).append(
                 {"phase": ms.phase, "asked_s": float(p.t), "taken_s": float(t), "status": live.status,
                  "near_try": value["near_try"]})
+        if "ahead" in value and self.ahead is not None:  # whether the carry planned ahead was taken, or why not
+            self.ahead.row.setdefault("used", value["ahead"])
         if ms.phase == "return_home":  # plan 2026-10-27 R6
             note_return_backoff(state, "live_leg", value.get("first_backoff"), False)
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
@@ -12389,6 +12394,9 @@ class MissionCore:
         slam = self.slam
         if self.pending is not None:  # one plan waited for at a time (Codex D8 implementation P1)
             self._drop(self.pending, t, "superseded", count=False)
+        if site != "live_leg" and self.ahead is not None and self.ahead.row.get("status") is None:
+            self.jobs.discard(self.ahead.job)  # somebody waits for this one
+            self.ahead.row["status"] = "discarded"
         # a plan of the grid wait: whether its search tries with steering room first (``job_hold``'s drop)
         roomy_ = self._asking is not None and steering_room(payload, drop=getattr(self._asking, "bare", False))
         job = self.jobs.submit(name, payload)
@@ -12404,6 +12412,36 @@ class MissionCore:
         self.state.setdefault("async_plans", []).append(
             {"site": site, "job": job, "requested_s": float(t), "phase": self.ms.phase,
              "asked": self._plan_context(rear, applied)})
+
+    def _carry_ahead(self, t: float) -> None:
+        """docs/plans/2026-12-24-carry-ahead.md: as the forks go in, the worker is asked for the carry from where the
+        extract will end, on the grid without the target pallet's own cells. The truck waits for nothing here; the
+        carry's own request takes that path when it still holds, and searches as ever when not."""
+        ms, options, slam = self.ms, self.options, self.slam
+        a = self.ahead
+        if a is not None and a.row.get("status") is None:
+            out = self.jobs.poll(a.job)
+            if out is not None:
+                a.row.update(answered_s=float(t), **(out[1] if out[0] else {"status": "failed"}))
+        if (ms.phase != "insert" or self.commands.status != "running" or self.job_pending()
+                or not getattr(options, "grid_planning", False) or getattr(options, "s10_stop_at_lift", False)
+                or not self.leg_unsearched("transport") or a is not None and a.gen == self.commands.mission_gen):
+            return
+        target = self.pocket.get("planning_pickup")
+        if target is None:
+            return
+        end = self.paths["extract"].poses[-1]
+        scenario = options.scenario if slam is None else slam.get("transport_scenario", options.scenario)
+        grid = self.hooks.grid_kwargs("mission", target)
+        grid = {"occupancy": grid.get("docking_occupancy", grid.get("occupancy"))}
+        leg = self._leg_payload("transport", self.hooks.grid_world(scenario),
+                                PlanningPose(float(end[0]), float(end[1]), float(end[2])), grid,
+                                retry_on=("invalid_start", "no_path"))
+        leg["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # as the carry's own request
+        gen = self.commands.mission_gen
+        row = {"asked_s": float(t), "start": [float(v) for v in end]}
+        self.ahead = SimpleNamespace(gen=gen, job=self.jobs.submit("leg_ahead", {"tag": gen, "leg": leg}), row=row)
+        self.state["carry_ahead"] = row
 
     def _plan_context(self, rear, applied) -> dict:
         """What a plan was asked on and taken on, for the run's record (Codex real-time D8 round 10: the async
@@ -12461,6 +12499,8 @@ class MissionCore:
         hooks, state = self.hooks, self.state
         if self.stop_need is not None and self._stop_need_owned(t):
             self._stop_need_deadline(t)  # PR-b 4+0: from the first need, whatever the state (Codex PR-b round 15 P2-1)
+        if adopt and not paused and self.jobs is not None and self.real_transport_core():
+            self._carry_ahead(t)
         p = self.pending
         if p is not None and paused:
             # A pause or a cancel: the plan belongs to the mission as it was; drop it, ask again when running.
