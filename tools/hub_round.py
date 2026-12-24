@@ -15,6 +15,7 @@ import re
 import signal
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +32,13 @@ STAMPED = re.compile(r"^\s*\[\d\d:\d\d:\d\d\.\d{3}\] (.*)$")
 STAGE = re.compile(r"^=== (\w+): .* ===$")
 WAITS = re.compile(r"^\s*(.*?)\s*\(\d+ s 까지(?: 기다립니다)?\)$")
 FROM = re.compile(r"pallet_round\.py next --from (\w+)")
+# what it is at right now, for the page's words: the last line said that fits; the first that does names it
+DOING = (("line_up", re.compile(r"맞추러 갑니다 \((?P<n>\d+)/(?P<of>\d+)\)")), ("go_in", re.compile(r"→ in ")), ("step_back", re.compile(r"→ (?:shift -|back)")),
+         ("step_nearer", re.compile(r"→ shift ")), ("look", re.compile(r"(?:서서|다시|먼저) 봅니다")), ("find_place", re.compile(r"이동: looking")),
+         ("drive", re.compile(r"이동: driving|앞서 가던 이동을")), ("plan", re.compile(r"길을 찾습니다|이동: planning|다시 찾습니다")),
+         ("raise", re.compile(r"승강 올림")), ("lower", re.compile(r"승강 내림")), ("pull_out", re.compile(r"포크를 곧게 뺍니다")),
+         ("roll", re.compile(r"굴립니다|굴려 봅니다")), ("arm", re.compile(r"조종권 받음\. 무장합니다")))
+COUNT = re.compile(r"^(\d) \.\.\.$")
 TOLD = ("콘솔에 연결이 안 됨", "출발 자리 기록이 없음")  # pallet_round.py's own ends, without a clock
 # the scripts speak to somebody at a terminal; on the page the same thing is a button
 WORDS = ((re.compile(r"다른 자리로: pallet_round\.py next --drop X Y YAW"), "내릴 자리를 다시 찍고 [이어 가기]"),
@@ -67,13 +75,21 @@ class Said:
     """What the round's output says, line by line."""
 
     def __init__(self) -> None:
-        self.stage = self.wait = self.why = self.again_from = None
+        self.stage = self.wait = self.why = self.again_from = self.doing = self.stage_at = None
+        self._step = None
+        self.begun = 0  # how often the stage was begun again by itself
 
     def line(self, text: str) -> bool:
         """Takes one line in; True when what is shown changed."""
-        was = (self.stage, self.wait, self.why, self.again_from)
+        was = (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun)
         if (m := STAGE.match(text)) is not None:
-            self.stage, self.wait, self.why, self.again_from = m[1], None, None, None
+            if m[1] != "wheels":  # looked at in between: the page's step is the one it goes on with
+                self.begun = self.begun + 1 if m[1] == self._step else 0
+                if m[1] != self._step or self.stage_at is None:
+                    self._step, self.stage_at = m[1], time.time()
+            self.stage, self.wait, self.why, self.again_from, self.doing = m[1], None, None, None, None
+        elif (m := COUNT.match(text)) is not None:
+            self.doing = {"code": "countdown", "n": int(m[1]), "of": 3}
         elif (m := STAMPED.match(text)) is not None:
             said = m[1]
             if said.startswith("중단: "):
@@ -81,9 +97,13 @@ class Said:
             else:
                 w = WAITS.match(said)
                 self.wait = None if w is None else plain(w[1])
+                for code, p in DOING:
+                    if (m := p.search(said)) is not None:
+                        self.doing = {"code": code, **{k: int(v) for k, v in m.groupdict().items()}}
+                        break
         elif text.startswith(TOLD):
             self._ended(text)
-        return was != (self.stage, self.wait, self.why, self.again_from)
+        return was != (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun)
 
     def _ended(self, why: str) -> None:
         m = FROM.search(why)
@@ -93,6 +113,7 @@ class Said:
 @dataclass
 class RoundConfig:
     port: int  # the hub's own: the scripts are clients of it like any page
+    map_id: Callable[[], str | None] = lambda: None  # of the map driven on now: a round's places are places on its map
     looks: Path = field(default_factory=lambda: Path.home() / "hwday_looks")
     logs: Path = field(default_factory=lambda: Path.home() / "hwday_logs")
     runs: Path = field(default_factory=lambda: Path(os.environ.get("TELEOP_RUNS", str(Path.home() / "teleop_runs"))))
@@ -136,6 +157,16 @@ class Round:
             return self._kept if self.running else {}
         return self._kept
 
+    def other_map(self, r: dict) -> bool:
+        """The round kept is one on another map than the one driven on now: nothing of it holds here."""
+        on, now = r.get("map"), self.cfg.map_id() if r.get("map") and not self.running else None
+        return on is not None and now is not None and on != now
+
+    def carrying(self) -> bool:
+        """A pallet is on the forks by the round kept, whatever map it was on."""
+        done = self.kept().get("done") or []
+        return "lift" in done and "down" not in done
+
     def home(self, r: dict) -> list | None:
         """[x, y, deg] it comes back to: given, or where the truck stood at the first drive over the map."""
         if (h := place(r.get("home"))) is not None:
@@ -151,6 +182,8 @@ class Round:
 
     def status(self) -> dict:
         r = self.kept()
+        if self.other_map(r):
+            r = {}
         done = [x for x in r.get("done") or [] if isinstance(x, str)]
         stages = [x for x in STAGES if (x != "home" or not r.get("no_home")) and (x != "ready" or r.get("ready", True))]
         at = r.get("at") if isinstance(r.get("at"), (int, float)) else 0.0
@@ -158,14 +191,19 @@ class Round:
         tried = max((t.get("at", 0.0) for t in r.get("tries") or [] if isinstance(t, dict)), default=at)
         going, stage = self.running, self.said.stage
         more = bool(r) and not going and not finished and time.time() - max(at, tried) < OLD_S
+        if not going and not r:
+            stage = None
         if stage is None and more:  # the hub was started again since
             stage = next((x for x in stages if x not in done), None)
         shown = {"wheels": next((x for x in stages if x not in done), None), "far": "in", "near": "in", "out": "down"}.get(stage, stage)
-        why = None if going else self.said.why or (self.ended(r).get("why") if more else None)
+        why = None if going or not r and self.kept() else self.said.why or (self.ended(r).get("why") if more else None)
+        doing, since = (self.said.doing or {}, self.said.stage_at) if going else ({}, None)
         return {
             "state": "stopping" if self.stopping and going else "running" if going else "stopped" if more else "done" if finished and r else "idle",
             "stage": None if finished and not going else stage, "step": stages.index(shown) + 1 if shown in stages and (going or more) else None, "steps": len(stages),
-            "stages": stages, "done": done, "carrying": "lift" in done and "down" not in done,
+            "stages": stages, "done": done, "carrying": self.carrying(),
+            "doing": doing.get("code"), "doing_n": doing.get("n"), "doing_of": doing.get("of"),
+            "stage_at": since, "stage_s": None if since is None else round(max(0.0, time.time() - since), 1), "begun_again": self.said.begun if going else 0,
             "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
             "why": why, "why_code": None if why is None else code_of(why),
             "can": {"start": not going and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
@@ -179,12 +217,15 @@ class Round:
             return False, "round_places_missing"
         if lift_cm is not None and not (isinstance(lift_cm, (int, float)) and 2.0 <= lift_cm <= 22.0):
             return False, "round_lift_cm"
-        more = [*(() if h is None else ("--home", *(f"{v:.3f}" for v in h))), *(() if lift_cm is None else ("--lift-cm", f"{lift_cm:g}"))]
+        more = [*(() if h is None else ("--home", *(f"{v:.3f}" for v in h))), *(() if lift_cm is None else ("--lift-cm", f"{lift_cm:g}")),
+                *(() if (m := self.cfg.map_id()) is None else ("--map", m))]
         return await self._run(["start", "--ready", "--pallet", *(f"{v:.3f}" for v in a), "--drop", *(f"{v:.3f}" for v in b), *more])
 
     async def next(self, drop=None, home=None) -> tuple[bool, str | None]:
         if not self.kept():
             return False, "round_none"
+        if self.other_map(self.kept()):
+            return False, "round_other_map"
         more = []
         for name, v in (("--drop", drop), ("--home", home)):
             if v is not None:
