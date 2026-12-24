@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import yaml
 
-from forklift_core.live.inside_free_gate import BareForksGate
+from forklift_core.live.inside_free_gate import CleanScanGate
 from forklift_core.live.real_layer import FIRST_MAP_MAX_S, LayerKey, ManualWorker, RealLayer, RealScan, real_layer_configs
 from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable
 from forklift_core.planning.geometry import Footprint
@@ -66,11 +66,11 @@ def test_the_configs_take_b_and_the_scan_timing_error():
     assert math.isclose(grid.error.yaw_rad[0], TABLE.yaw_rad[0] + 0.225 * 0.5 * dt)
 
 
-def test_the_inside_rule_is_bare_forks_in_the_real_file_and_read_strictly():
+def test_the_inside_rule_is_clean_scan_in_the_real_file_and_read_strictly():
     # the real layer file frees the inside for clean bare-fork scans only (2026-12-24), never run-wide; the key takes a
     # real boolean, the 4b mapping or that one word (a quoted "false" would read True through bool()) and the grid's
     # positional fields keep their order
-    assert LAYER["grid"]["inside_free_observed"] == "bare_forks"
+    assert LAYER["grid"]["inside_free_observed"] == "clean_scan"
     assert configs()[0].inside_free_observed is False
     args = dict(error_table=TABLE, budget_s=B, scan_period_s=PERIOD, state_delay_s=0.03, v_scan_mps=0.225,
                 kappa_max_inv_m=0.5, hall=HALL)
@@ -817,8 +817,8 @@ def test_each_placed_scan_takes_the_gates_verdict_and_records_it():
     assert lay.take_inside_free_events() == []
 
 
-def test_a_bare_fork_scan_with_a_return_from_inside_the_outline_frees_nothing():
-    """2026-12-24: with ``bare_forks`` the scan itself must be clean -- a return inside the truck's outline, or one too
+def test_a_scan_with_a_return_from_inside_the_outline_frees_nothing():
+    """2026-12-24: with ``clean_scan`` the scan itself must be clean -- a return inside the truck's outline, or one too
     close to read, leaves that scan as before; one just outside it, a beam marked invalid and the 4b gate do not."""
     def verdict(change, clean_only=True):
         lay = layer()
@@ -854,7 +854,7 @@ def test_the_operating_client_refuses_a_plain_true_and_builds_the_gate_from_the_
     assert inside_free_for_run(on, Client.HIL, counts_per_m=None, lidar_sha256="aa") is None
     assert inside_free_for_run(OFF, Client.REAL, counts_per_m=None, lidar_sha256="aa") is None
     bare = inside_free_for_run(LAYER, Client.REAL, counts_per_m=None, lidar_sha256="aa")
-    assert isinstance(bare, BareForksGate)  # the file as it is: no approval, no count needed
+    assert isinstance(bare, CleanScanGate)  # the file as it is: no approval, no count needed
     assert bare.transition_margin_s > 0.0 and set(bare.start_issues(None)) == {"loaded", "unloaded"}
     m = {**LAYER, "grid": {**LAYER["grid"], "inside_free_observed": APPROVED}}
     g = inside_free_for_run(m, Client.REAL, counts_per_m=16384.0, lidar_sha256="aa")

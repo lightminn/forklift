@@ -144,7 +144,7 @@ def test_approve_writes_the_state_into_a_layer_file_the_operating_reader_takes(t
     layer = layer_copy(tmp_path)
     assert tool.main(approve_argv(lo, hi, layer)) == 2  # not seen clean: nothing written
     assert json.loads(capsys.readouterr().out)["refused"] == "not_seen_clean"
-    assert yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"] == "bare_forks"
+    assert yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"] == "clean_scan"
     assert tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean")) == 0
     printed = json.loads(capsys.readouterr().out)
     m = yaml.safe_load(layer.read_text())["grid"]["inside_free_observed"]
@@ -176,7 +176,7 @@ def test_the_board_calibration_is_the_given_vehicle_files():
 def test_approve_never_writes_a_layer_file_it_cannot_read_back(tmp_path, monkeypatch, capsys):
     lo, hi = shots(tmp_path, monkeypatch, capsys)
     layer = layer_copy(tmp_path)
-    text = layer.read_text().replace("  inside_free_observed: bare_forks",
+    text = layer.read_text().replace("  inside_free_observed: clean_scan",
                                      "  inside_free_observed:\n    reading_error_m: 0.002")
     layer.write_text(text)
     code = tool.main(approve_argv(lo, hi, layer, "unloaded", "--seen-clean"))

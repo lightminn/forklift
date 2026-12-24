@@ -2522,10 +2522,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           scan_max_age_s=layer_max_age_s(lc), worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
         if inside_gate is not None:
-            from forklift_core.live.inside_free_gate import BareForksGate
+            from forklift_core.live.inside_free_gate import CleanScanGate
 
             layer.inside_free_gate = inside_gate.verdict
-            layer.inside_free_clean_only = isinstance(inside_gate, BareForksGate)
+            layer.inside_free_clean_only = isinstance(inside_gate, CleanScanGate)
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         if linked_play(kin) is not None:
             def wheel_band():

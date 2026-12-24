@@ -242,11 +242,12 @@ class InsideFreeGate:
         return "on"
 
 
-class BareForksGate(InsideFreeGate):
-    """``inside_free_observed: bare_forks`` (lead 2026-12-24; docs/plans/2026-12-24-bare-forks-free.md): the truck's lift
-    has no height reading, so row 4b's range can never be shown. Nothing hangs on bare forks: a scan taken on an
-    unloaded travel segment, with the lift undriven since ``LIFT_STILL_S`` before it, frees the cells under the body on
-    its beams -- unless one of them came back from inside the outline (the layer's own check, ``RETURNS_OFF``).
+class CleanScanGate(InsideFreeGate):
+    """``inside_free_observed: clean_scan`` (lead 2026-12-24; docs/plans/2026-12-24-clean-scan-free.md): the truck's lift
+    has no height reading, so row 4b's range can never be shown. The scan itself is asked instead: taken on a travel
+    segment, loaded or not, with the lift undriven since ``LIFT_STILL_S`` before it, it frees the cells under the body
+    on its beams -- unless one of them came back from inside the outline (the layer's own check, ``RETURNS_OFF``): a load
+    or a fork raised into the beams does.
     Anything else is the obstacle handling as it was. It is no row-4b approval: ``start_issues`` names both cargo states."""
 
     LIFT_STILL_S = 0.5
@@ -267,7 +268,7 @@ class BareForksGate(InsideFreeGate):
         if self.confirmed_s is None or end > self.confirmed_s:
             return "off:segment"
         seg = self._segment(start, end)
-        if seg is None or seg[1] not in APPROVED_PHASES or seg[2] or seg[3]:
+        if seg is None or seg[1] not in APPROVED_PHASES or seg[3]:
             return "off:segment"
         if self.heard_s < end:
             return "off:samples"
