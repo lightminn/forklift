@@ -67,6 +67,8 @@ export function drawPageMap(cv, m, tok, view) {
     }
   }
   if (m.platforms) drawPlatforms(c, P, s, m.platforms, [m.move?.pallet, m.move?.drop].filter(Boolean), tok);
+  for (const u of m.unseen ?? []) drawUnseen(c, P(...u.at), Math.max(15, (u.size_m / 2) * s), tok);
+  if (m.stood) drawStood(c, P(...m.stood), tok);
   if (m.move) drawMarks(c, P, s, m.move, tok);
   if (m.pose) {
     const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
@@ -181,6 +183,24 @@ export function wallCells(site) {
     cells.set(site.bitmap, out);
   }
   return cells.get(site.bitmap);
+}
+function drawStood(c, [x, y], tok) { // where the truck stopped short of home; which way it faces is not told
+  c.beginPath();
+  c.arc(x, y, 9, 0, 7);
+  Object.assign(c, { fillStyle: tok.go, strokeStyle: tok.dark, lineWidth: 2.5 });
+  c.fill();
+  c.stroke();
+  tag(c, [x, y - 28], "차가 멈춘 곳", tok.ink, tok);
+}
+function drawUnseen(c, [x, y], r, tok) { // a place the look round left out
+  c.beginPath();
+  c.arc(x, y, r, 0, 7);
+  Object.assign(c, { strokeStyle: tok.ink, lineWidth: 2.5 });
+  c.setLineDash([7, 5]);
+  c.stroke();
+  c.setLineDash([]);
+  Object.assign(c, { font: `700 18px ${FACE}`, fillStyle: tok.ink, textAlign: "center", textBaseline: "middle" });
+  c.fillText("?", x, y + 1);
 }
 // the first of ``at`` (screen places of a label) with no marked place under it, its name and arrow counted in; else the first
 export function clearOf(at, marks, P, s) {
