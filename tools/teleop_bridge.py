@@ -2091,7 +2091,10 @@ def start_explorer(args, port: int, survey_folder, record):
     import explorer_child
 
     report = explorer_child.report_path(args.record, survey_folder)
-    child = explorer_child.ExplorerChild(explorer_child.explorer_argv(port, report), report=report, record=record)
+    from teleop_site_map import rear_offset_from
+
+    child = explorer_child.ExplorerChild(explorer_child.explorer_argv(port, report), report=report, record=record,
+                                         unseen=explorer_child.unseen_path(survey_folder), ahead_m=rear_offset_from(VEHICLE_YAML))
     child.start()
     return child
 

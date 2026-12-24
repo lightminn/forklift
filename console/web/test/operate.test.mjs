@@ -30,7 +30,7 @@ function truck(state, { hub = HUB, job = {}, answer = null } = {}) {
     fault_clear: () => { s.state = { ...s.state, control_gen: s.state.control_gen + 1, ...(s.held ? {} : { why: { tone: "bad", text: "정지: 결함 지움", faults: [], clear: false } }) }; },
     rearm: () => { s.state = { ...s.state, mode: "PAUSED", control_gen: s.state.control_gen + 1, why: null, permit: { state: "OFF", reason: null, start_rearms: false } }; },
     recovery: () => { s.state = { ...s.state, field_recovery: null, relocalize_generation: 9, relocalize_ready: false, placement: { ...s.state.placement, pallet: null } }; s.soon = () => { s.state = { ...s.state, relocalize_ready: true }; }; },
-    relocalize_declare: () => { s.state = { ...s.state, relocalize_ready: true }; },
+    relocalize_declare: () => { s.state = { ...s.state, ...(s.declared ?? { relocalize_ready: true }) }; },
     mission_resume: () => { s.state = { ...s.state, operator_wait: { ...s.state.operator_wait, resume: true } }; },
     relocalize: () => { s.state = { ...s.state, relocalize_generation: null }; },
     place: (f) => { const p = s.state.placement; s.state = { ...s.state, placement: { ...p, rev: p.rev + 1, check: { rev: p.rev + 1, item: null, state: "ok" }, [f.item]: { id: f.id, pose: f.pose, register_serial: 2, ...(f.camera === false ? { no_camera: true } : {}) } },
@@ -299,6 +299,17 @@ test("the truck's place is never said to be the map's start but by a person", as
   assert.deepEqual(s.sent[0], { to: "truck", type: "relocalize_declare", fields: { generation: 5 } });
 });
 
+test("a person's word goes with one declaration: the truck moved, and it is asked for again", async () => {
+  const s = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: null, relocalize: { state: "idle", generation: null, attempt: null } }));
+  s.press("start", { here: true });
+  s.declared = { relocalize: { state: "waiting", generation: 5, attempt: 1 } };
+  assert.deepEqual(await s.run(3), ["declare"]);
+  assert.notEqual(s.task.job, null);
+  s.state = { ...s.state, relocalize: { state: "refused", reason: "relocalize_moved", generation: 5, attempt: 1 } };
+  assert.deepEqual(await s.run(5), ["declare"]);
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true }).go.act, "start_here");
+});
+
 test("the forks' word is asked for before the place's, and is not lost with it", async () => {
   const s = truck(real({ lease: { holder: ME }, field_recovery: 3, relocalize_ready: null }));
   assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).go.act, "start_clear");
@@ -327,7 +338,9 @@ test("the control is kept for the screen that had it: another one says where to 
   await s.run(1);
   const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS });
   assert.match(card.text, /처음 조종하던 화면에서/);
-  assert.equal(card.go?.act ?? null, null);
+  assert.equal(card.go.act, "resume");
+  assert.deepEqual(await s.run(8), ["lease"]); // asked once: it does not take the control over by itself later
+  assert.equal(s.task.job, null);
 });
 
 test("a job that broke off with the pallet up says what to do with it", () => {

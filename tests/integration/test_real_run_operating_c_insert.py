@@ -9,15 +9,15 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import DEPTH, pallet_centre, relooking  # noqa: E402
+from relook_hil import DEPTH, SURE_M, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 
 @pytest.mark.parametrize(("yaw_deg", "near"), [(0.0, False), (25.0, False), (0.0, True)])
 def test_c_goes_in_and_lifts_from_where_it_is_read(mcu_model, tmp_path, yaw_deg, near):
-    """``near``: the camera is sure inside 0.70 m only, so C is read from nearer than B's stand
+    """``near``: the camera is sure inside ``SURE_M`` only, so C is read from nearer than B's stand
     (docs/plans/2026-12-23-c-near-read.md)."""
-    camera = {"c_sure_m": 0.70, "c_far_frames": 3} if near else {}
+    camera = {"c_sure_m": SURE_M, "c_far_frames": 3} if near else {}
     with relooking(mcu_model, tmp_path, linked=True, yaw_deg=yaw_deg, duration_s=900 if yaw_deg else 300,
                    **camera) as r:
         r.b_driven()

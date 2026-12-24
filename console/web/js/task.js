@@ -20,8 +20,8 @@ export function liftStop(job, st, hasLease) {
 
 // next({job, st, hub, hasLease, doing, asked, again, use}): what to ask for now, or null; done(job, st, hub): nothing more
 // to ask for; last: the requests a job ends with once
-// answered, unless keeps(what, job) says a refused one is asked again
-export function createTask({ now, next: order, done, last, keeps = () => false }) {
+// answered, unless keeps(what, job) says a refused one is asked again; ends(what, why): a refusal that ends the job
+export function createTask({ now, next: order, done, last, keeps = () => false, ends = () => false }) {
   let open = false; // the screen is on
   let job = null; // {kind, fields, pose, ...}
   let busy = false;
@@ -105,6 +105,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false }
           mine.pose = null;
           if (no && job === mine) end(); // the places changed meanwhile: they are asked for anew
         }
+        if (no && job === mine && ends(what, why)) end();
         if (last.includes(what) && job === mine && !(no && keeps(what, mine))) end();
         nextAt = now() + (no ? SLOW_MS : what === "clear" ? 1200 : GAP_MS);
       }).finally(() => { busy = false; });
