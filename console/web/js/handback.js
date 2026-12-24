@@ -7,8 +7,25 @@ import { standWhy } from "./profile.js";
 export const BACK_TEXT = "연결이 돌아와 다시 준비하는 중";
 const AGAIN_MS = 300; // between two asks: a refused one is asked again on a later state
 
-export function createHandBack({ clientId }) {
-  let stopped = false; // this page's operator stopped or let go of the truck: a person arms next
+const KEY = "console.let_go";
+
+export function createHandBack({ clientId, store = null }) {
+  // this page's operator stopped or let go of the truck: a person arms next. Kept over a reload of the tab, as its id is
+  let stopped = false;
+  try {
+    stopped = store?.getItem(KEY) === clientId;
+  } catch {
+    /* storage unavailable */
+  }
+  const setStopped = (v) => {
+    stopped = v;
+    try {
+      if (v) store?.setItem(KEY, clientId);
+      else store?.removeItem(KEY);
+    } catch {
+      /* storage unavailable */
+    }
+  };
   let pressed = null; // the offer [이어 가기] was pressed for
   let busy = false;
   let askedAt = -Infinity;
@@ -19,11 +36,11 @@ export function createHandBack({ clientId }) {
   return {
     // STOP, 조종 준비 풀기, 수동 조종 끝, 권한 놓기
     letGo() {
-      stopped = true;
+      setStopped(true);
     },
     // the operator arms or enters by hand: what was let go before is over
     byHand() {
-      stopped = false;
+      setStopped(false);
     },
     press(st) {
       const o = mine(st);

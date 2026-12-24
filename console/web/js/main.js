@@ -204,11 +204,14 @@ function cameraWithdrawn(why, final = false) {
   frames.hidden();
   videoLostNow(why);
 }
+const SILENT_MS = 500; // the vehicle's ticks come every 50 ms
 function videoLostNow(why) {
   if (!m.teleop.gate.videoLost()) return;
   m.teleop.mustDisarm = true;
   m.teleop.byVideo = true; // a drive that goes on by itself (handback.js) goes on with the picture, not without it
-  inputs.latch("video_lost"); // inputs held through the loss never drive after the next ARM (r2 P2-1, r3 P2-2)
+  // inputs held through the loss never drive after the next ARM (r2 P2-1, r3 P2-2); a picture lost because the whole
+  // connection stood is no loss of its own: the drive goes on with the lever as it is, once the picture is back
+  if (!(performance.now() - (m.link.lastTickAt ?? 0) > SILENT_MS)) inputs.latch("video_lost");
   if (m.session.armed && m.session.hasLease) pageDisarm(why);
   else log(`영상 조종 해제 · ${why}`, "warn");
 }
@@ -283,7 +286,7 @@ const askLease = () => {
 const benchLease = askLease;
 
 // hand driving after a short silence: this page asks for the truck again (handback.js); nothing the operator presses
-m.handBack = createHandBack({ clientId });
+m.handBack = createHandBack({ clientId, store: storage("sessionStorage") });
 function handBackStep(st) {
   const picture = !m.teleop.byVideo || currentVideoReady();
   const step = m.handBack.step(st, performance.now(), { hasLease: m.session.hasLease, picture,

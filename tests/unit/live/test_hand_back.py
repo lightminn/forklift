@@ -73,7 +73,8 @@ def test_a_silence_that_goes_on_past_the_commands_and_the_lease_is_one_offer_tim
     a.ends("expired")
     step(h, a, 0.2)
     a.lose(armed=False, now=1.0)
-    assert step(h, a, 1.0)["id"] == 1
+    step(h, a, 1.0)
+    assert [r["what"] for r in h.rows] == ["offered"]
     assert step(h, a, 10.9)["how"] == "auto" and step(h, a, 11.1)["how"] == "press"
 
 
@@ -114,6 +115,20 @@ def test_a_stop_that_ends_the_drive_itself_and_an_explorers_drive_make_no_offer(
     step(h, a, 0.0, driving=True)
     a.lose()
     assert step(h, a, 1.0) is None
+
+
+def test_a_second_silence_after_the_press_is_another_one():
+    a, h = rig()
+    a.lose(now=1.0)
+    step(h, a, 1.0)
+    first = step(h, a, 13.0)
+    assert first["how"] == "press"
+    a.take(ME)  # pressed
+    step(h, a, 13.1)
+    a.lose(armed=False, now=14.0)
+    again = step(h, a, 14.0)
+    assert again["id"] != first["id"] and again["how"] == "auto"
+    assert step(h, a, 44.0)["how"] == "press"  # not taken by the press before
 
 
 def test_gone_again_while_coming_back_starts_its_time_again():

@@ -22,7 +22,7 @@ ASKED = ("disarm", "mode_request", "lease_released", "session_request", "input_s
 class HandBack:
     def __init__(self, auto_s: float = AUTO_S):
         self.auto_s = float(auto_s)
-        self.offer: dict | None = None  # id, client_id, why, since, until, back (when that page had the lease again)
+        self.offer: dict | None = None  # id, client_id, why, since, until, back (when that page had the lease in time), held (it has had it)
         self._n = 0
         self._driver: str | None = None  # who held the lease by hand at the end of the last cycle
         self._seen = 0
@@ -50,12 +50,16 @@ class HandBack:
                 elif self.offer is None:
                     self._n += 1
                     self.offer = {"id": self._n, "client_id": self._driver, "why": why, "since": now,
-                                  "until": now + self.auto_s, "back": None}
+                                  "until": now + self.auto_s, "back": None, "held": False}
                     self.rows.append({"what": "offered", "id": self._n, "why": why})
             elif what == "control_gen" and self.offer is not None:
                 if why in ("lease_expired", "disconnected"):
-                    if self.offer["back"] is not None or a.reserved is not None and now <= self.offer["until"]:
-                        self.offer.update(until=now + self.auto_s, back=None)  # gone (again): its time runs from here
+                    # gone (again): its time runs from here, and after a return it is another silence -- a press of
+                    # [이어 가기] was for the one before
+                    if self.offer["held"]:
+                        self._n += 1
+                        self.offer["id"] = self._n
+                    self.offer.update(until=now + self.auto_s, back=None, held=False)
                 elif why.split(":", 1)[0] in ASKED and a.mode != "TELEOP":  # into TELEOP: that page coming back
                     self._end(now, "over", why=why)
         o = self.offer
@@ -70,8 +74,10 @@ class HandBack:
                 self._end(now, "over", why="taken")
             elif driving:
                 self._end(now, "resumed", why=o["why"])
-            elif lease is not None and o["back"] is None and now <= o["until"]:
-                o["back"] = now
+            elif lease is not None:
+                o["held"] = True
+                if o["back"] is None and now <= o["until"]:
+                    o["back"] = now
         self._driver = a.lease.client_id if a.lease is not None and a.lease_handoff is None else None
 
     def how(self, now: float) -> str | None:

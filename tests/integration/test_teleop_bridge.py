@@ -1367,16 +1367,17 @@ class _Page:
         self.waiting: list = []
         self.away = False
         self._message = r.c.ch.message
-        r.c.ch.message = lambda *a: self.waiting.append(a) if self.away else self._message(*a)
+        r.c.ch.message = lambda *a: self.waiting.append(a) if self.away or self.waiting else self._message(*a)
 
     def back(self):
         self.away = False
-        waiting, self.waiting = self.waiting, []
-        for a in waiting:
-            self._message(*a)
 
     def turn(self):
         c = self.c
+        if not self.away:  # what waited comes in its order over several cycles: a later one does not hide the old
+            now, self.waiting = self.waiting[:8], self.waiting[8:]
+            for a in now:
+                self._message(*a)
         if not self.away:
             c.pump()  # the bridge's own queue keeps what it sent meanwhile, as the socket did
             self.st = c.states[-1] if c.states else None

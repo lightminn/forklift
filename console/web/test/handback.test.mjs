@@ -57,6 +57,17 @@ test("the operator's own stop or letting go outlives the states that waited in t
   assert.equal(h.next(state(), { hasLease: false, live: true }), "lease");
 });
 
+test("letting go is kept over a reload of the tab, another tab's is not", () => {
+  const kept = new Map();
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  createHandBack({ clientId: "me", store }).letGo();
+  assert.equal(createHandBack({ clientId: "me", store }).next(state(), { hasLease: false, live: true }), null);
+  const copy = { ...state(), hand_back: { ...state().hand_back, client_id: "copy" } };
+  assert.equal(createHandBack({ clientId: "copy", store }).next(copy, { hasLease: false, live: true }), "lease");
+  createHandBack({ clientId: "me", store }).byHand();
+  assert.equal(createHandBack({ clientId: "me", store }).next(state(), { hasLease: false, live: true }), "lease");
+});
+
 test("a drive by video goes on with the picture", () => {
   const h = createHandBack({ clientId: "me" });
   const st = state({ ...mine, mode: "TELEOP" });
