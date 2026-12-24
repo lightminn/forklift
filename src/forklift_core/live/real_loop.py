@@ -8612,6 +8612,8 @@ class RealLoop:
             now = now_ns / 1e9
             a.operator_wait = OperatorWait(holder, now, math.inf, now, why)
             if self.permit.state != ra.REARMING:
+                if self._cause is None:
+                    self._cause = (int(now_ns), why)  # the instant this end was judged at, later than the tick's start
                 self._mark_stop()
                 self._bind_permit(now_ns)
                 self.permit.let_go(now_ns, why)
