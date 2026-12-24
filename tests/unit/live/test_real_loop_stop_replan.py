@@ -653,3 +653,20 @@ def test_a_stop_replans_answer_keeps_its_near_try():
     answers = r.core.state["stop_replans"][0]["answers"]
     assert answers[0]["status"] == "no_path" and answers[0]["near_try"] == NEAR_TRY
     assert all("near_try" not in a for a in answers[1:])
+
+
+def test_a_carry_with_no_way_yet_goes_on_looking_while_it_stands(monkeypatch):
+    """docs/plans/2026-12-24-c-start-without-carry.md (lead 2026-12-24): no way found with the load lifted ends nothing and
+    calls nobody -- asked again each second, shown from the fifth on -- and the carry goes on when there is one."""
+    r = transport_cusp()
+    asked = []
+
+    def leg(rear):
+        asked.append(r.now)
+        return no_path(None) if len(asked) <= 9 else CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.0)
+
+    r.live_legs = {"transport": leg}
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and len(asked) == 10
+    rows = warnings(r, "leg_search_goes_on")
+    assert [(w["phase"], w["tries"], w["status"]) for w in rows] == [("transport", 5, "no_path")]

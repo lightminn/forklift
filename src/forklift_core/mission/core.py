@@ -6196,7 +6196,7 @@ class MissionCore:
         }
         hooks.write_paths()
         hooks.show_path(paths["approach"], "Approach", (0.05, 0.45, 1.0))
-        if "transport" in paths:  # 10b-2: an approach-only mission has none
+        if "transport" in paths and paths["transport"].status != "not_searched":  # 10b-2: an approach-only mission has none
             hooks.show_path(paths["transport"], "Transport", (1.0, 0.65, 0.04))
         if not self._real_vehicle():  # sim-to-real 4d-2a: a simulation export, none on the real truck
             hooks.export_scene()
@@ -11713,7 +11713,14 @@ class MissionCore:
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
+            if self.real_transport_core():
+                # docs/plans/2026-12-24-c-start-without-carry.md (lead): no way yet ends nothing and calls nobody -- the
+                # truck stands and asks again; STOP and the other ends stay the operator's
+                if tries >= 5:
+                    hooks.warn(t, "leg_search_goes_on", {"phase": ms.phase, "tries": tries,
+                                                         "status": named_failure(live)}, key=ms.phase)
+            else:
+                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
@@ -12946,6 +12953,9 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **grid_,
+                       # docs/plans/2026-12-24-c-start-without-carry.md: a stop at the lift drives no later leg, and
+                       # a carry's are planned again from where the truck stands (``live_leg``)
+                       search_later_legs=not options.grid_planning,
                        **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_transport",
