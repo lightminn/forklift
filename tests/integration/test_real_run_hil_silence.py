@@ -16,7 +16,7 @@ from test_real_run_hil import Runner, events, start_s10
 from test_real_run_hil_transport import (FULL_DURATION_S, answer_until_ended, args_for, closed_record, explained, judge_full, last_end,
                                          record_status, session, transport_story)
 
-CUT_MS = 16_000  # moving in the approach, as test_real_run_hil.py's STATE cut
+CUT_MS = 1500  # after the wheels first turn: in the approach, as test_real_run_hil.py's STATE cut
 
 
 @pytest.mark.parametrize("ms, press", [(300, False), (1000, False), (5000, False), (12_000, True)])
@@ -25,7 +25,7 @@ def test_a_silence_of_the_board_and_the_transport_completes(mcu_model, tmp_path,
     out.mkdir()
     closed_record(state)
     run = Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state), mode="default",
-                 model_args=("--state-silent-at-ms", str(CUT_MS), "--state-silent-ms", str(ms)))
+                 model_args=("--state-silent-moving-ms", str(CUT_MS), "--state-silent-ms", str(ms)))
     opened_seen, code, pressed = False, None, False
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
