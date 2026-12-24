@@ -5,7 +5,7 @@ import math
 
 import pytest
 from real_loop_rig import Path_, Plan
-from test_real_loop_b_mission import b_rig, ended, run_until
+from test_real_loop_b_mission import b_rig, ended, moving_drives, run_until
 from test_real_loop_c_mission import answered_until
 from test_real_loop_c_observe import N_C, c_grid
 from test_real_loop_recognition import PID, REAR, ask, submit_
@@ -489,6 +489,34 @@ def test_a_stand_broken_by_a_slow_tick_before_the_way_is_taken_calls_nobody():
     camera_at_the_stand(r)
     run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
     assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+def stand_broken_while_the_way_is_drawn(r, moved_m=0.0):
+    """The stand's record ends after the submit and before the first frame of the way is written."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status in r.loop.MISSION_ACTIVE)
+    assert not moving_drives(r)
+    r.loop._span_base["bad"] = True  # noqa: SLF001
+    if moved_m:
+        fz = r.loop.recognition.registration.result.frozen
+        object.__setattr__(fz, "start_ref_odom", (fz.start_ref_odom[0] - moved_m, *fz.start_ref_odom[1:]))
+
+
+def test_a_stand_whose_record_broke_while_the_way_was_drawn_is_still_the_same_stand():
+    """UBAI 1174181: half a second lost while a slow computer planned ended the stand on record; the truck had not moved, and
+    the way's first frame ended the run (``rec_write:stop_changed``)."""
+    r = press_rig()
+    stand_broken_while_the_way_is_drawn(r)
+    run_until(r, lambda: ended(r), limit=6000)
+    assert r.core.commands.end_reason == "approach_only_done", r.core.commands.end_reason
+
+
+def test_a_truck_moved_while_the_way_was_drawn_does_not_take_it():
+    r = press_rig()
+    stand_broken_while_the_way_is_drawn(r, moved_m=0.03)
+    run_until(r, lambda: ended(r), limit=6000)
+    assert "rec_write:stop_changed" in str(r.core.commands.end_reason) and not moving_drives(r)
 
 
 def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_drives():
