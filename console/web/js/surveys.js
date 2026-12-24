@@ -74,6 +74,7 @@ export const createSurveyTask = ({ now }) => createTask({ now, next: nextOfSurve
 const PLAN = [["go", "방 둘러보기"], ["draw", "지도 그리기"], ["done", "지도 보고 쓰기"]];
 const plan = (k, hand) => steps(PLAN, k, [], ([x, name]) => (x === "go" && hand ? "방을 한 바퀴 돌기" : name));
 const DRAW = (hand) => ["draw", hand ? "여기까지로 지도 그리기" : "여기까지로 지도 만들기"];
+const finishes = (hub) => hub.teleop_variant?.finish === true; // the map is made by itself once the look round ends; the old page's surveys wait for a press
 const SEEN = '<p class="note"><span data-live="seen"></span></p>';
 // why the explorer ended before it was through (its report's end) -> what a person reads
 const EXPLORE_ENDED = {
@@ -114,12 +115,13 @@ export const stoodOf = (hub, m) => {
   return e?.at && !persons(e.end) ? e.at : null;
 };
 const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
-  far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "시간이 다 되어 가지 못한 곳입니다" };
+  far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "둘러보기가 끝날 때까지 가지 못한 곳입니다" };
+const MOST = 40; // the truck sends no more than the 40 longest (live_console_probe.py)
 export function unseenWords(list) {
   if (!Array.isArray(list)) return "";
   if (!list.length) return "방을 다 둘러봤습니다. ";
-  const why = [...new Set(list.map((u) => u.why))];
-  return `못 본 곳이 ${list.length}군데 있습니다. 지도에 표시했습니다. ${why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
+  const why = [...new Set(list.map((u) => u.why))], more = list.length >= MOST;
+  return `못 본 곳이 ${list.length}군데 ${more ? "넘게 " : ""}있습니다. ${more ? "큰 곳부터 " : ""}지도에 표시했습니다. ${!more && why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
 }
 
 // v: {st, hub, task, dismissed, name, handedAt, startAt, now, hasLease, doing, drive: () => the driving card, choices(list)}
@@ -156,7 +158,7 @@ export function mapView(v) {
       return { ...RED, title: w.title, text: `${w.text ? `${w.text} ` : ""}이어 가면 남은 곳을 마저 둘러봅니다.`, mid: SEEN + plan(0), go: { label: "이어 가기", act: "surveyon", moves: true }, side: [DRAW(false)] };
     }
     if (x.state === "ended") {
-      return { ...STILL, title: Array.isArray(x.left) && !x.left.length ? "다 둘러봤습니다" : "갈 수 있는 곳을 둘러봤습니다", text: "곧 스스로 지도를 그립니다.", mid: SEEN + plan(0), side: [DRAW(false)] };
+      return { ...STILL, title: Array.isArray(x.left) && !x.left.length ? "다 둘러봤습니다" : "갈 수 있는 곳을 둘러봤습니다", text: finishes(hub) ? "곧 스스로 지도를 그립니다." : "아래를 누르면 지도를 그립니다.", mid: SEEN + plan(0), side: [DRAW(false)] };
     }
     const handed = now - (v.handedAt ?? -Infinity) < HANDED_MS;
     if (waits(x) && !handed) {
@@ -177,7 +179,7 @@ export function mapView(v) {
       return { ...d, side };
     }
     // not home, and nobody at the controls: the truck's program ends the survey here and the map is made (teleop_bridge.py _explored_step)
-    if (x?.handed_back && !persons(x.end) && !stopped && st.mode === "PAUSED" && !taken && !v.hasLease) {
+    if (finishes(hub) && x?.handed_back && !persons(x.end) && !stopped && st.mode === "PAUSED" && !taken && !v.hasLease) {
       const said = EXPLORE_ENDED[String(x.end ?? "").replace(/^drive:/, "")];
       return { ...STILL, title: "둘러보기가 끝났습니다", text: `${said ? `${said}. ` : ""}차는 지금 자리에 서 있습니다. 여기까지 본 것으로 곧 스스로 지도를 그립니다.`, mid: SEEN + plan(0),
         side: [["surveyhand", "직접 몰아 마저 돌기"], DRAW(false)] };

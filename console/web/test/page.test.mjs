@@ -745,7 +745,7 @@ test("the explorer gave up: said in plain words, and a person can go on", () => 
 });
 
 test("not home, nobody at the controls: the map is made all the same, and only a person's stop waits for a person", () => {
-  const s = mapper({ state: st(), hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  const s = mapper({ state: st(), hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x", finish: true }, survey: MAPS } });
   const at = (end, more = {}, x = {}) => { s.state = { ...st(), survey: SV({ state: "started", explorer: { state: "ended", end, handed_back: true, ...x } }), mode: "PAUSED", lease: { holder: null }, ...more }; return s.view(); };
   for (const end of ["return_failed", "aborted", "drive:match_lost", "some_new_code"]) {
     const v = at(end);
@@ -755,6 +755,9 @@ test("not home, nobody at the controls: the map is made all the same, and only a
     assert.deepEqual(v.side.map(([act]) => act), ["surveyhand", "draw"]);
   }
   for (const v of [at("left_teleop"), at("drive:closed"), at("return_failed", { mode: "STOPPED" }), at("return_failed", {}, { handed_back: null })]) assert.equal(v.title, "스스로 둘러보기를 멈췄습니다");
+  s.hub = { ...s.hub, teleop_variant: { kind: "survey", name: "map_x" } }; // begun on the old page: nothing draws it but a press
+  assert.equal(at("return_failed").title, "스스로 둘러보기를 멈췄습니다");
+  assert.match(at("complete").text, /누르면 지도를 그립니다/);
 });
 
 test("another map is opened at one press", async () => {
