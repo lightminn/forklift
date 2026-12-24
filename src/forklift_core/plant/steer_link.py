@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -39,13 +40,15 @@ class SteerLink:
                     or not np.all(np.diff(b[:, 0]) > 0)
                     or not np.all(np.diff(b[:, 1]) > 0)):
                 raise ValueError("steer link: each branch 2-8 finite points (q, wheel), q and wheel strictly increasing")
-        object.__setattr__(self, "_pts", tuple(tuple(tuple(float(v) for v in b[:, i]) for i in (0, 1))
-                                               for b in (self.up, self.down)))
         # over the mechanism, the end slopes' continuations included: the difference of two piecewise-linear branches
         # is piecewise linear, so its knots (both branches') and the range's ends decide it exactly (Codex A r2 P2-3)
         for q in check_points(self.up, self.down):
             if self.branch(0, q) > self.branch(1, q) + 1e-12:
                 raise ValueError(f"steer link: up above down at q {q:.4f} rad")
+
+    @cached_property
+    def _pts(self) -> tuple:
+        return tuple(tuple(tuple(float(v) for v in b[:, i]) for i in (0, 1)) for b in (self.up, self.down))
 
     def branch(self, b: int, q: float) -> float:
         return _interp(*self._pts[0 if b == 0 else 1], float(q))

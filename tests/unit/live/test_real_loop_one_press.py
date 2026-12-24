@@ -497,7 +497,7 @@ def test_a_stand_broken_by_a_slow_tick_before_the_way_is_taken_calls_nobody():
     was = r.loop.recognition.registration.register_serial
     run_until(r, lambda: r.core.commands.end_reason == "approach_only_done" or notes(r)[-1:] == ["person"], limit=6000)
     assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
-    assert r.loop.recognition.registration.register_serial > was
+    assert r.loop.recognition.registration.register_serial == was  # nothing has moved: the same stand
     camera_at_the_stand(r)
     run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
     assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
@@ -531,6 +531,45 @@ def test_a_truck_moved_while_the_way_was_drawn_does_not_take_it():
     assert "rec_write:stop_changed" in str(r.core.commands.end_reason) and not moving_drives(r)
 
 
+def record_lapses(r):
+    """Half a second lost: the STATEs come late, the stand is not shown for a moment, and the wheels have not turned."""
+    r.loop.stand_since_ns = None
+    r.loop._span_base["bad"] = True  # noqa: SLF001
+
+
+def test_a_stand_not_shown_for_a_moment_does_not_end_the_step_the_loop_takes():
+    """UBAI 1174251, 1174252: ``rec_write:relook:handoff_gone`` before the step's first frame."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (0.15, None)  # noqa: SLF001
+    run_until(r, lambda: r.loop.recognition.handoff is not None)
+    x0 = float(r.loop.recognition.handoff["end_odom_rear"][0])
+    r.plan = Plan(approach_to=x0 + 0.15)
+    r.plan.approach = Path_(x0, x0 + 0.15, 1)
+    run_until(r, lambda: "submitted" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    record_lapses(r)
+    run_until(r, lambda: "moved" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert notes(r)[-1] != "person", r.loop.relook_last
+    assert r.core.hooks.rear()[0] == pytest.approx(x0 + 0.15, abs=0.03)
+
+
+def test_a_stand_not_shown_for_a_moment_does_not_end_the_way_in():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    run_until(r, lambda: "gone_in" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    before = len(moving_drives(r))
+    assert r.loop.frozen.kind == "C" and r.core.commands.status in r.loop.MISSION_ACTIVE
+    record_lapses(r)
+    run_until(r, lambda: len(moving_drives(r)) > before or len(r.loop.session.results) >= 2, limit=4000)
+    assert goes_in(r, 2) == "complete"
+
+
 def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_drives():
     """UBAI 1174183: at every status, 5 ms of a 20 ms cycle, and the slow cycles let go of the board."""
     r = press_rig()
@@ -546,6 +585,20 @@ def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_
     r.tick(5)
     r.loop.real_status(r.now)
     assert asked  # with nothing under way it is drawn from where things are now
+
+
+def test_an_approach_of_the_loops_own_that_ends_before_its_record_is_made_calls_the_person():
+    """Codex: taken, and ended while the record was still the one that asked for it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05, 3.0)
+    run_until(r, lambda: r.core.commands.status == "running", limit=8000)
+    r.loop._relook.update(state="gone_in", step="way")  # noqa: SLF001
+    r.loop.permit.latch(r.now, "layer_missing")
+    r.tick(200)
+    assert notes(r)[-1:] == ["person"] and r.loop.relook_last["why"] == "real:layer_missing", r.loop.relook_last
 
 
 def test_registered_again_from_where_it_stopped_the_pallets_seen_beside_it_stay():
