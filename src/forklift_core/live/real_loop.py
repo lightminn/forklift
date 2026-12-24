@@ -1457,6 +1457,8 @@ class RealLoop:
             return False
         if rl.get("goes_on") and rl.get("state") is None and self.core.commands.end_reason in ("b_plan_changed", *GO_STOPS):
             return False  # the way drawn anew is about to be taken (``_go_way``)
+        if self._relook_open() and self._go_failure(rl, int(self.clock())) is not None:
+            return False  # the person is told of this one first (``_go_failed``)
         if stage == "B" and not rec_.from_map(pallet_id):
             return False  # the camera's own: the operator's to look again
         return (self.registration_revision() != int(self.core.targets.revision)
@@ -3772,15 +3774,22 @@ class RealLoop:
     def _go_failed(self, rl: dict, now_ns: int) -> bool:
         """The approach of the joined start ended by something it cannot go on from by itself (no way from here, a stand
         too near): the person is told, never left with a truck that only stands there."""
+        why = self._go_failure(rl, now_ns)
+        if why is not None:
+            self._relook_person(rl, why, step="way")
+        return why is not None
+
+    def _go_failure(self, rl: dict, now_ns: int) -> str | None:
+        """Why the approach of the joined start failed, while nobody was told."""
         last = self.session.results[-1] if self.session.results else {}
-        if (last.get("mission_id") is None or last["mission_id"] != rl.get("way_mission") or last["outcome"] == "done"
+        if (not rl.get("goes_on") or rl.get("state") is not None or rl["handled"] is not None or rl.get("looked")
+                or last.get("mission_id") is None or last["mission_id"] != rl.get("way_mission") or last["outcome"] == "done"
                 or self.core.commands.status in self.MISSION_ACTIVE or last["reason"] in GO_PERSONS
                 # a latch of the loop's own counts as a stop too (UBAI 1174181: ``rec_write:stop_changed``)
                 or self._relook_why(rl, now_ns) in ("relook_unbound", "registration_changed", "session_changed",
                                                     "lease_changed")):
-            return False
-        self._relook_person(rl, str(last["reason"]), step="way")
-        return True
+            return None
+        return str(last["reason"])
 
     def _go_out(self, rl: dict, now_ns: int, **extra) -> None:
         """The approach, asked by the loop from where the truck stands (``_go_due``)."""
