@@ -747,9 +747,9 @@ SLAM_SAME_CORRECTION = 1e-6  # m and rad: a correction this near the applied one
 SLAM_STAND_CORRECTION = (0.03, math.radians(0.5))
 HOLD_MAX_M = 1.5  # the travel a mission's hold may cover before it is no longer trusted (provisional)
 # the installed snapshot's newest scan, from its first beam (lead 2026-12-24, docs/validation/2026-12-24-layer-budget-020.md):
-# one revolution, the 0.20 s budget and the next scan's 0.10 s, with the tick and the write after them. Past the 0.35 s
-# the stop counts on, the stop takes the rest of the age too (``RealLayer.limit``)
-SCAN_MAX_AGE_S = 0.45
+# past the revolution and the budget the stop counts on, the stop takes the rest of the age too (``RealLayer.limit``), so
+# this only ends driving on a map no longer renewed: 99 of 100 maps of a round slowed to the truck computer were younger
+SCAN_MAX_AGE_S = 0.60
 
 
 @dataclass(frozen=True)

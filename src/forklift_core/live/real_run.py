@@ -2237,12 +2237,12 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
     return gate
 
 
-SCAN_AGE_ROOM_S = 0.10
+SCAN_AGE_ROOM_S = 0.25
 
 
 def layer_max_age_s(lc) -> float:
-    """The layer's map age limit: the age the stop counts on (the configured one) and ``SCAN_AGE_ROOM_S`` more, which
-    costs its own distance; never past the readiness's own limit (it would latch first)."""
+    """The layer's map age limit: the configured one and ``SCAN_AGE_ROOM_S`` more, an older map's stop being that much
+    longer; never past the readiness's own limit (it would latch first)."""
     return min(round(float(lc["permission"]["sensor_timeout_s"]) + SCAN_AGE_ROOM_S, 9), ra.SCAN_MAX_AGE_S)
 
 
@@ -2525,7 +2525,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           placer=lambda a, b_: box["loop"].place_scan(a, b_), budget_s=prep.budget_s,
                           overdue_end_s=prep.overdue_end_s, scan_period_s=scan_period_s,
                           scan_max_age_s=layer_max_age_s(lc),
-                          scan_age_in_stop_s=float(lc["permission"]["sensor_timeout_s"]), worker=worker,
+                          late_maps=True, worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
         if inside_gate is not None:
             from forklift_core.live.inside_free_gate import CleanScanGate

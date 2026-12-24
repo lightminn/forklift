@@ -188,7 +188,7 @@ def on_the_trucks_files():
     lay = RealLayer(grid, perm, sensors={"lidar": (cfg.no_return.mount_xy_yaw, True, {"measured": False})},
                     unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=REAL_B,
                     overdue_end_s=1.0, scan_period_s=0.1, scan_max_age_s=layer_max_age_s(files),
-                    scan_age_in_stop_s=float(files["permission"]["sensor_timeout_s"]), worker=ManualWorker())
+                    late_maps=True, worker=ManualWorker())
     lay.map_view = MapView(EMPTY, cfg.no_return, 12.0)
     clear = cfg.no_return.clear_m
     for k in range(3):
@@ -253,21 +253,49 @@ def test_no_map_is_gone_on_with_past_the_place_its_beams_were_opened_at():
     assert not lay.carried() and asked(lay, 1.34, pose) == (0.0, "snapshot_installing")
 
 
-def test_a_scan_older_than_the_stop_counts_on_costs_its_age_in_distance_not_a_stand():
-    """The lead 2026-12-24: on the Jetson a map is about 130 ms old at its first use, and one tick in five was past
-    0.35 s. Each 0.1 s more is that much longer a stop, up to the limit."""
+def test_an_older_map_costs_its_age_in_distance_not_a_stand():
+    """The lead 2026-12-24: with a map five times as slow the truck stood 109 s of 405 for maps past their 0.20 s. What
+    came since the newest scan's first beam is unseen: 0.30 s of it is in the stop already, each 0.1 s more is that much
+    longer a stop, up to the limit; a map that comes late is driven on from at once."""
     lay = on_the_trucks_files()
     pose = go(lay, 1.32)
     lay.worker.step()
     lay.install_ready(1.33)
     newest, stop = lay.installed_newest_s(), lay.permission.config.stopping
-    young = asked(lay, newest + 0.34, pose, cap=5.0)[0]
-    old = asked(lay, newest + 0.40, pose, cap=5.0)[0]  # the next scan's last beam and its budget: no later is in time
-    assert replace(stop, latency_s=stop.latency_s + 0.05).distance_m(old) == pytest.approx(stop.distance_m(young), abs=1e-6)
-    assert 0.2 < old < young - 0.01
+    assert lay.scan_age_in_stop_s == pytest.approx(0.30) and lay.scan_max_age_s == pytest.approx(0.60)
+    young = asked(lay, newest + 0.30, pose, cap=5.0)[0]
+    for age in (0.40, 0.50, 0.59):
+        old = asked(lay, newest + age, pose, cap=5.0)[0]
+        longer = replace(stop, latency_s=stop.latency_s + age - 0.30)
+        assert 0.2 < old < young and longer.distance_m(old) == pytest.approx(stop.distance_m(young), abs=1e-6)
     assert lay.permission.config.stopping is stop
-    assert asked(lay, newest + 0.46, pose) == (0.0, "scan_stale")
-    assert lay.watchdog(newest + 0.46) == "layer_overdue"
+    assert asked(lay, newest + 0.61, pose) == (0.0, "scan_stale")
+    assert lay.watchdog(newest + 0.61) == "layer_overdue"
+
+
+def test_a_map_past_its_deadline_is_driven_on_from():
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()  # the map of the scan of 1.20-1.30 s, handed over 0.28 s after its last beam
+    lay.install_ready(1.58)
+    assert lay.watchdog(1.58) is None
+    assert asked(lay, 1.58, pose)[0] > 0.0
+
+
+def test_the_ways_end_is_no_farther_off_for_an_older_map():
+    """What an older map does not show is what stands in the way: the way's own end does not move meanwhile."""
+    lay = on_the_trucks_files()
+    pose = go(lay, 1.32)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    newest, perm = lay.installed_newest_s(), lay.permission
+    path = perm.path_check
+    path.reached_end, path.blocked, path.first_unknown_m = True, None, None
+    path.verified_m = perm._driven_since_m + 0.05
+    kw = dict(current_pose=pose, curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.2, path_end_slack_m=0.02,
+              against_path_arc_only=False)
+    young, old = (lay.limit(newest + a, **kw)[0] for a in (0.30, 0.55))
+    assert 0.0 < young == pytest.approx(old)
 
 
 def test_the_closed_warning_leaves_out_what_the_map_opened():

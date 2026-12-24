@@ -371,7 +371,7 @@ class RealLayer:
 
     def __init__(self, grid_config: GridConfig, permission_config: PermissionConfig, *, sensors: dict,
                  unloaded: Footprint, loaded: Footprint, body: Footprint, placer, budget_s: float,
-                 overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None, scan_age_in_stop_s: float | None = None,
+                 overdue_end_s: float, scan_period_s: float, scan_max_age_s: float, worker=None, late_maps: bool = False,
                  valid_fraction_min: float = VALID_FRACTION_MIN, odom_now=None, place_wait_s: float = 0.10) -> None:
         self.grid_config = grid_config
         self.grid = ObstacleGrid(grid_config)
@@ -387,8 +387,11 @@ class RealLayer:
         self.odom_now = odom_now  # () -> the raw odometry's path length now (the install's travel since the request)
         self.budget_s, self.overdue_end_s = float(budget_s), float(overdue_end_s)
         self.scan_period_s, self.scan_max_age_s = float(scan_period_s), float(scan_max_age_s)
-        # the age the stopping distance counts on; an older map's stop is that much longer (None: none is older)
-        self.scan_age_in_stop_s = self.scan_max_age_s if scan_age_in_stop_s is None else float(scan_age_in_stop_s)
+        # ``late_maps`` (the operating run; lead 2026-12-24): what came since the newest scan's first beam is unseen, and
+        # the stop counts a revolution and the budget of that; an older map's stop is longer by the rest, so one past its
+        # deadline is driven on from, up to ``scan_max_age_s``. Else a late one stands the truck
+        self.late_maps = bool(late_maps)
+        self.scan_age_in_stop_s = self.scan_period_s + self.budget_s if late_maps else self.scan_max_age_s
         self.valid_fraction_min = float(valid_fraction_min)
         self.worker = worker if worker is not None else ThreadWorker()
         self.snapshot = None
@@ -1010,8 +1013,9 @@ class RealLayer:
         newest = self._installed["newest_scan_s"]
         older = 0.0 if self.timing_bypassed or newest is None else ev - newest - self.scan_age_in_stop_s
         if older > 0.0:  # what came since is unseen for longer: a longer stop, not a stand (lead 2026-12-24)
-            perm.config = replace(cfg, sensor_timeout_s=cfg.sensor_timeout_s + older, stopping=replace(
-                cfg.stopping, latency_s=cfg.stopping.latency_s + older))
+            perm.config = replace(cfg, sensor_timeout_s=cfg.sensor_timeout_s + older,
+                                  evidence_max_age_s=cfg.evidence_max_age_s + older, end_stopping=cfg.stopping,
+                                  stopping=replace(cfg.stopping, latency_s=cfg.stopping.latency_s + older))
         try:
             return perm.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
                                       curvature_inv_m=curvature_inv_m, direction=direction,
@@ -1045,7 +1049,8 @@ class RealLayer:
         newest = None if self._installed is None else self._installed["newest_scan_s"]
         old = newest is not None and now_s - newest > self.scan_max_age_s - (
             1e-6 if self._overdue_since is None else AGE_RELEASE_S)
-        overdue = passed or old or self._missed_expected is not None or self._first_use_late
+        late = passed or self._missed_expected is not None or self._first_use_late
+        overdue = old or (late and not (self.late_maps and self._first_map))
         reason = None
         if overdue and not self._first_map:
             # the operating start: the scans queued before the first tick are past their deadlines as they come in and
