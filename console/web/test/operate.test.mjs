@@ -154,6 +154,10 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.equal(card(on("transport")).go, undefined);
   assert.match(card(on("transport", { self_checks: [{ kind: "lifted", how: "not_checked", mission_id: "M1" }] })).mid, /들렸는지는 확인하지 않았습니다/);
   assert.doesNotMatch(card(on("transport", { self_checks: [{ kind: "lifted", how: "not_checked", mission_id: "M0" }] })).mid, /확인하지 않았습니다/);
+  const down = (c) => card(on("withdraw", { self_checks: [{ kind: "settled", mission_id: "M1", ...c }] })).mid;
+  assert.match(down({ how: "not_felt" }), /느끼지 못했습니다/);
+  assert.match(down({ how: "current_off", off_m: -0.072 }), /7 cm 아래에서 닿았습니다/);
+  assert.doesNotMatch(down({ how: "current" }), /닿/);
   const asks = on("lower", { operator_request: { kind: "settled", serial: 8 } });
   assert.deepEqual([card(asks).go.act, card(asks).side], ["yes", [["no", "아니오"]]]);
   assert.deepEqual(operateRequest("no", { st: asks }).fields, { kind: "settled", serial: 8, verdict: "reject" });

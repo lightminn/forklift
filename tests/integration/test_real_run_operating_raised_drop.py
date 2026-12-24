@@ -1,13 +1,16 @@
 """A pallet from the floor onto a 10 cm stand and home, then that pallet back to the floor and home, in one operating
 run (docs/plans/2026-12-17-raised-drop.md 4, 6). Judged on the model board's own fork height: at the stand's height
-from the put-down until the forks are out, on the floor before the way home. The LiDAR of this run sees neither the
+from the put-down until the forks are out, on the floor before the way home. ``truck``: the lift as the truck's, by drive
+time with no encoder, and the stand holding the forks up while their tips are over it (``--lift-platform``). The LiDAR of this run sees neither the
 pallet nor the stand. CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
 
 import contextlib
+import math
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -17,13 +20,17 @@ pytest.importorskip("websockets")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rt_evidence  # noqa: E402
+from relook_hil import TRUCK_LIFT  # noqa: E402
+from test_goto_drive_hil import Truth  # noqa: E402
 from test_real_run_hil import axis_rows, mcu_model  # noqa: E402,F401 -- the module's fixture
 from test_real_run_operating import (  # noqa: E402
-    FULL_S, LIFT_COUNTED, LIFT_STALL_PROOF, PALLET, OperatingConsole, Site, _approved_inside_free, _board_lift_identity,
+    FULL_S, LIFT_COUNTED, LIFT_STALL_PROOF, PALLET, PRODUCT, OperatingConsole, Site, _approved_inside_free, _board_lift_identity,
     _closed_record, _events, _explain, _ready_to_submit, operating, self_answers)
 from test_real_run_operating_next_pallet import carry  # noqa: E402
 
 DROP_M = 0.10
+SUPPORT = (0.6, 0.4)  # depth and width (m)
+TIP_M = 1.29  # the fork tips from the rear axle
 # the stand straight ahead of the pallet: no cusp on the way to either pick (ws1 job 30116: the second pick's approach to
 # the S10-A's drop at (4.0, -1.5, -90 deg) stopped on a cusp off tolerance), and no turn over the stand, which the body
 # cannot pass (raised drop 5)
@@ -48,19 +55,37 @@ def true_heights(rows, axis) -> list:
     return out
 
 
-def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
-    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries)
+def hold_up(truth, there: Path, stop) -> None:
+    """The stand under the forks while their tips are over it, by the model's own wheels."""
+    while not stop.is_set():
+        x, y, yaw = truth.now()
+        over = abs(x + TIP_M * math.cos(yaw) - STAND[0]) <= SUPPORT[0] / 2 and abs(y + TIP_M * math.sin(yaw)) <= SUPPORT[1] / 2
+        if over != there.exists():
+            there.touch() if over else there.unlink()
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("lift", ["encoder", "truck"])
+def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, lift):
+    timed, there, stop = lift == "truck", tmp_path / "under_the_forks", threading.Event()
+    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries,
+                **({"product": f"{PRODUCT} ol=1"} if timed else {}))
     state = tmp_path / "state"
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
-                   recovery_state=state, raised_drop=True,
-                   model_args=(*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
+                   recovery_state=state,
+                   model_args=(*TRUCK_LIFT, "--lift-platform", f"{DROP_M}:{there}") if timed
+                   else (*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
+        if timed:
+            truth = Truth(run.axis_log, 0.66)
+            for what in ((truth.run, ()), (hold_up, (truth, there, stop))):
+                threading.Thread(target=what[0], args=what[1], daemon=True).start()
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         answered, seen = [], set()
         try:
             reg = _ready_to_submit(c)
-            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=DROP_M, support_m=[0.6, 0.4])
+            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=DROP_M, support_m=list(SUPPORT))
             assert r["t"] == "ack", r
             carry(run, c, {**reg, "targets_revision": r["targets_revision"]}, 1, answered, seen)
             time.sleep(2.0)
@@ -78,6 +103,9 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
             run.model.terminate()  # its axis log flushed and closed: the close's kill would cut the last line (ws1 30118)
             assert run.model.wait(10) == 0, "the model's axis log was not written whole"
         finally:
+            stop.set()
+            if timed:
+                truth.stop.set()
             with contextlib.suppress(Exception):
                 c.close()
             if run.proc.poll() is None:
@@ -95,8 +123,10 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
     span = {k: {p: (round(min(v), 4), round(max(v), 4)) for p, v in h.items()} for k, h in (("up", up), ("down", down))}
     print(span)
     assert min(up["transport"]) > DROP_M + 0.05 and min(up["lower"]) > DROP_M - 0.01, span
-    assert all(abs(h - DROP_M) < 0.01 for h in up["withdraw"]), span  # held there until the forks are out
-    assert abs(up["settle"][0] - DROP_M) < 0.01 and up["settle"][-1] < 0.012, span
+    if timed:  # off the stand, the pallet not lifted
+        assert all(0.005 < h - DROP_M < 0.0125 for h in up["withdraw"]), span
+    assert all(abs(h - DROP_M) < 0.0125 for h in up["withdraw"]), span  # held there until the forks are out
+    assert abs(up["settle"][0] - DROP_M) < 0.0125 and up["settle"][-1] < 0.012, span
     assert max(up["return_home"]) < 0.012 and max(down["return_home"]) < 0.012, span
     assert all(abs(h - DROP_M) < 0.01 for h in down["insert"]) and min(down["transport"]) > DROP_M + 0.05, span
     assert max(down["withdraw"]) < 0.012, span
