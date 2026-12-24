@@ -125,7 +125,7 @@ export function mapView(v) {
       text: taken && !x ? `다른 화면이 차를 몰고 있어 기다립니다. ${NEAR}` : late || (job.fields.name && (job.program || !sv) ? "지도 만들 채비를 하고 있습니다. 20초쯤 걸립니다." : "곧 움직입니다. 차 둘레를 비워 주세요."),
       mid: plan(0, job.kind === "hand" || job.kind === "begin") };
   }
-  if (job && taken && job.stopped && stopped) return { ...RED, title: "다른 화면이 차를 쥐고 있습니다", text: "차는 멈췄습니다. 그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
+  if (job && taken && job.stopped) return { ...(stopped ? RED : { tone: "idle", word: "다른 화면이 몰고 있습니다" }), title: "다른 화면이 차를 쥐고 있습니다", text: "그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
   if (job) return { ...STILL, title: "지도 그릴 준비를 하고 있습니다", text: "차를 세우고 본 것을 저장하고 있습니다.", mid: plan(0), picture: true };
   if (begun && sv.state !== "started") return { ...STILL, title: "본 것을 저장하고 있습니다", text: "곧 지도를 그립니다.", mid: plan(0), side: sv.state === "ended" && sv.record ? [DRAW(false)] : [] };
   if (begun && x && !(x.state === "ended" && !["complete", "partial"].includes(x.end))) {
@@ -167,6 +167,10 @@ export function mapView(v) {
     return { ...STILL, title: "지도가 되지 않았습니다", text: FIX[fix] ?? FIX.rebuild, mid: plan(1), go: redo ? { label: "다시 그리기", act: "draw" } : { label: "다시 둘러보기", act: "dismiss" }, side: redo ? [["dismiss", "처음부터 다시 만들기"]] : [], made };
   }
   // --- how
+  if (sv?.state === "ready" && stopped && x?.state !== "ended") {
+    const w = stopWords(st.why);
+    return { ...RED, title: w.title, text: `${w.text ? `${w.text} ` : ""}이어 가면 지도 만들기를 시작합니다.`, mid: plan(0, !x), go: { label: "이어 가기", act: "surveygo", moves: true } };
+  }
   if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 지도를 만들 수 있습니다." };
   const unled = sv?.state === "ready" && x?.state === "ended" ? '<p class="note">차가 스스로 돌 준비를 하지 못했습니다. 다시 누르거나, 직접 몰면서 만드세요.</p>' : "";
   const [no1, off] = [task.refused, !hub.child?.listening && !hub.switching && hub.failed];

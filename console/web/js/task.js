@@ -64,8 +64,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false }
       if (!job) return;
       if (job.program) {
         if (!job.program(st)) return;
-        // it comes up standing free: a STOP on it is a person's, pressed since
-        if (st.mode === "STOPPED" && !st.why?.clear) return end();
+        if (st.mode === "STOPPED") return end(); // it comes up free: stopped since the press, a person's STOP may be among it
         Object.assign(job, { program: null, gen: null, holder: null, up: false });
       } else if (silent) return end();
       if (st.mode === "STOPPED") {

@@ -78,7 +78,7 @@ const marks = createMarks();
 const M = { watched: false, anew: false, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
 // truck stands before a person drives, hands: a person drives for the map}
-const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, ready: null, hands: false, pic: null };
+const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, stood: null, hands: false, pic: null };
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -377,8 +377,7 @@ function leaveMove() {
 // a survey begun for a person to drive: the truck stands first (its start is measured), then it is in their hands
 function startByHand(st) {
   const sv = st.survey;
-  if (sv?.state === "ready") B.ready = sv.folder;
-  if (sv?.state === "started" && B.ready === sv.folder) Object.assign(B, { ready: null, startAt: now() + START_MS }); // whoever drives, and from whatever screen (frame)
+  if (sv?.state === "started" && B.stood !== sv.folder) Object.assign(B, { stood: sv.folder, startAt: now() + START_MS }); // whoever drives, from whatever screen, opened late too (frame)
   if (S.screen !== "map" || S.care || !B.hands || hands.want || st.survey?.state !== "started" || survey.job) return;
   if (st.mode === "STOPPED") { // a STOP came first: a press goes on
     B.hands = false;
@@ -420,6 +419,11 @@ const ACT = {
   auto() { beginMap("auto", { explore: true, finish: true }); },
   byhand() { beginMap("hand"); },
   surveyon() { survey.press("on", nowState()); },
+  surveygo() { // the program stands ready, stopped before it began
+    const alone = Boolean(session.state?.survey?.explorer);
+    B.hands = !alone;
+    survey.press(alone ? "auto" : "begin", nowState());
+  },
   surveyhand() {
     const sv = session.state?.survey;
     B.hands = true;
