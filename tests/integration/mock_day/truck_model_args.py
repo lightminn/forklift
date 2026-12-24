@@ -28,6 +28,14 @@ def lift_args() -> list:
     return list(relook_hil.TRUCK_LIFT)
 
 
+def product() -> str:
+    """The board's USB product string (a pty has none), as the truck's own image d0440c8b5 has it: the e-stop waiver,
+    without which nothing arms on a STATE that says estop_unwired; ``ol=1`` with the lift going up and down without its
+    sensor -- without it the run knows no fork height and never counts as standing (ws1 32364)."""
+    timed = os.environ.get("MOCK_LIFT") == "timed"
+    return "forklift-mcu normal OPEN 0123456789ab rec=1f4207f4 waiver=17b73d71" + (" ol=1" if timed else "")
+
+
 def main() -> None:
     args = ["--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", WHEEL_FRICTION,
             "--wheel-together", "1", "--estop-waived", "1", "--battery-adc", BATTERY_ADC, *lift_args()]
