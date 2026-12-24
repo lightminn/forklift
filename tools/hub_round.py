@@ -52,7 +52,7 @@ WORDS = ((re.compile(r"다른 자리로: pallet_round\.py next --drop X Y YAW"),
 
 # why it ended, for the page to choose its words and its button by; the first that fits. ``why`` is the sentence in any case
 CODES = (("stop", r"STOP|정지"), ("carrying", r"팔레트가 실려 있는 것으로"), ("forks_not_down", r"포크가 바닥까지 안 내려감|포크를 내리지 못함"),
-         ("drop_unreachable", r"놓을 자리에"), ("no_path", r"갈 길이 없음|도착하지 못함|도착으로 끝나지 않음"),
+         ("drop_unreachable", r"놓을 자리에"), ("front_taken", r"설 자리가 없"), ("no_path", r"갈 길이 없음|도착하지 못함|도착으로 끝나지 않음"),
          ("place_unknown", r"차 위치를 모름|자리가 여럿|구역 밖|이동 준비가 안 됨"), ("lease", r"조종권"),
          ("pallet_unread", r"팔레트를 읽지 못함|보기가 실패|보기의 답이|다시 봐도"), ("no_room", r"틈이|물러날 자리가"),
          ("camera", r"카메라"), ("wheels_stand", r"바퀴가 섬|바퀴 전류"), ("wheel_encoder", r"엔코더|카운트"), ("fault", r"결함"),
