@@ -32,19 +32,26 @@ def test_three_start_intervals_over_30_ms_stand_the_truck():
     assert (recs[2].branch, recs[2].reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 
 
-def test_one_start_interval_over_60_ms_is_the_emergency():
+def test_one_start_interval_over_60_ms_stands_the_truck():
     r = driving()
     r.step_ns = 70 * MS
-    assert r.tick().reason == "loop_slow"
+    rec = r.tick()
+    assert (rec.branch, rec.reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 
 
-def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_is_the_emergency():
+def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_sends_the_zero():
     r = driving()
     r.tick_cost_ns = 35 * MS
     rec = r.tick()
     assert (rec.branch, rec.reason) == ("wait", "tick_slow")
     r.tick_cost_ns = 65 * MS
-    assert r.tick().reason == "tick_late" and r.permit.state in (ra.DISARMING, ra.LATCHED)
+    n = len(r.transport.sent)
+    rec = r.tick()
+    assert (rec.branch, rec.reason) == ("wait", "tick_late") and r.permit.state == ra.DRIVING
+    assert [m.left_wheel_rad_s for _, _, _, m in r.transport.sent[n:]] == [0.0]
+    r.tick_cost_ns = 0
+    rec = r.tick()  # and stands from the next one on
+    assert rec.reason == "wait:loop_slow" and r.transport.sent[-1][3].left_wheel_rad_s == 0.0
 
 
 def test_the_layer_watchdog_holds_the_lift_and_its_end_is_the_emergency():
@@ -76,25 +83,29 @@ def test_the_safety_watch_runs_on_each_state_and_its_trip_is_the_emergency():
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive) and m.left_wheel_rad_s]
 
 
-def test_a_slow_tick_while_a_moving_drive_may_still_act_stays_the_emergency():
-    """Codex transport round 33 P1-1: a slow tick is the emergency.
-    While an older moving DRIVE may still act, a STATE aged past its limit at the write is ① as before -- a hold not
-    written would leave that command running."""
+def test_a_slow_tick_while_a_moving_drive_may_still_act_sends_the_zero():
+    """The zero takes the moving DRIVE's place on the MCU. Until 2026-12-24 this was the emergency (Codex transport round 33 P1-1)."""
     r = driving()
     assert r.port.older_nonzero_may_act(r.now)
     r.tick_cost_ns = 52 * MS  # under LATE_TICK_S (60 ms); 52 + the 5 ms read window is past the 50 ms STATE age
+    n = len(r.transport.sent)
     rec = r.tick()
-    assert rec.branch == "emergency" and "stale" in str(rec.reason), (rec.branch, rec.reason)
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert (rec.branch, rec.reason) == ("wait", "tick_late") and [m.left_wheel_rad_s for _, _, _, m in r.transport.sent[n:]] == [0.0]
+    r.tick_cost_ns = 0
+    r.tick()
+    assert r.transport.sent[-1][3].left_wheel_rad_s == 0.0 and r.permit.state == ra.DRIVING
 
 
-def test_a_link_that_stops_sending_states_still_latches():
-    """The aged-STATE wait above never covers a link gone quiet: no STATE at a tick's start is the link's own stale
-    latch within a few ticks, nothing written meanwhile."""
+def test_a_link_that_stops_sending_states_is_let_go():
+    """The aged-STATE wait above never covers a link gone quiet: no STATE at a tick's start disarms within a few ticks,
+    nothing written meanwhile; the mission stands for the new ARM (the user, 2026-12-24)."""
     r = driving()
     r.transport.silent = True  # no STATE from here on
     for _ in range(10):
         r.tick()
-        if r.permit.state in (ra.DISARMING, ra.LATCHED):
+        if r.permit.state == ra.REARMING:
             break
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and "stale" in str(r.loop._cause[1])  # noqa: SLF001
+    assert r.permit.state == ra.REARMING
+    k = len(r.transport.sent)
+    r.tick(5)
+    assert r.permit.state == ra.REARMING and not [m for *_, m in r.transport.sent[k:] if getattr(m, "left_wheel_rad_s", 0.0)]
