@@ -322,12 +322,13 @@ def test_a_current_that_never_rises_is_lowered_once_more_and_then_the_person_is_
     assert r.shown == {r.told[-1]["serial"]}  # not for the moment before it was lowered again
 
 
-def test_a_lowering_held_high_up_is_lowered_once_more_and_then_the_person_is_asked(monkeypatch):
-    r = self_checked(monkeypatch, held_at=0.05)
+def test_a_lowering_held_high_up_is_lowered_once_more_and_then_told_and_gone_on_from(monkeypatch):
+    r = self_checked(monkeypatch, held_at=0.08)
     monkeypatch.setattr(OpenLoopMcu, "down", 1.0)
     until_asked_or_over(r)
-    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
-    assert [e["how"] for e in r.told] == ["not_checked", "again", "person"]
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.operator_open()
+    assert [e["how"] for e in r.told] == ["not_checked", "again", "current_off", "distance"] and not r.shown
+    assert r.told[2]["off_m"] > 0.05 and r.told[2]["on_m"] == 0.0
 
 
 def test_forks_still_in_by_the_distance_are_the_persons_to_see(monkeypatch):

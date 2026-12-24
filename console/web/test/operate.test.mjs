@@ -157,6 +157,7 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   const down = (c) => card(on("withdraw", { self_checks: [{ kind: "settled", mission_id: "M1", ...c }] })).mid;
   assert.match(down({ how: "not_felt" }), /느끼지 못했습니다/);
   assert.match(down({ how: "current_off", off_m: -0.072 }), /7 cm 아래에서 닿았습니다/);
+  assert.match(down({ how: "current_off", off_m: 0.081, on_m: 0 }), /바닥보다 8 cm쯤 위에서/);
   assert.doesNotMatch(down({ how: "current" }), /닿/);
   const asks = on("lower", { operator_request: { kind: "settled", serial: 8 } });
   assert.deepEqual([card(asks).go.act, card(asks).side], ["yes", [["no", "아니오"]]]);

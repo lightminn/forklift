@@ -191,7 +191,7 @@ const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌
 // what the run went on without anybody or anything having told it
 const UNSURE = { lifted: { not_checked: () => "팔레트가 들렸는지는 확인하지 않았습니다." }, settled: {
   not_felt: () => "플랫폼에 닿은 것을 느끼지 못했습니다. 끝까지 내렸으니 놓은 것으로 보고 이어 갑니다.",
-  current_off: (c) => `적어 둔 플랫폼 높이보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm ${c.off_m > 0 ? "위" : "아래"}에서 닿았습니다. 높이나 자리가 다를 수 있습니다.` } };
+  current_off: (c) => c.on_m === 0 ? `바닥보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm쯤 위에서 멈춘 것으로 보입니다. 팔레트가 무언가에 얹혔을 수 있으니 살펴 주세요. 놓은 것으로 보고 이어 갑니다.` : `적어 둔 플랫폼 높이보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm ${c.off_m > 0 ? "위" : "아래"}에서 닿았습니다. 높이나 자리가 다를 수 있습니다.` } };
 export function uncheckedLines(st) {
   const id = st?.mission?.mission_id ?? null;
   return (st?.self_checks ?? []).filter((c) => UNSURE[c.kind]?.[c.how] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind][c.how](c));

@@ -1781,17 +1781,18 @@ class RealLoop:
             on_m = float(request.get("drop_surface_m") or 0.0)
             if tl is None:
                 how, verdict = "measured", "confirm"
-            elif on_m > 0.0:
-                # the person's own steps, once begun, are theirs to end
-                there = None if self.core.lower_nudge is not None else on_platform(
-                    felt=tl.landed_m is not None, driven=not tl.short, platform_m=on_m,
-                    counted_m=float(tl.height_m if tl.landed_m is None else tl.landed_m),
-                    from_m=float(self.core._raised_plan().carry_command_m))  # noqa: SLF001
-                if there is not None:
+            else:
+                # onto the floor only where something held the motor; the person's own steps, once begun, are theirs to end
+                felt = tl.landed_m is not None
+                there = None if on_m > 0.0 and self.core.lower_nudge is not None else on_platform(
+                    felt=felt, driven=on_m > 0.0 and not tl.short, platform_m=on_m,
+                    counted_m=float(tl.landed_m if felt else tl.height_m),
+                    from_m=self.core._carry_target_m())  # noqa: SLF001
+                # held well above the floor: pressed on once, and if it is held there again told and gone on from (lead
+                # 2026-12-25)
+                if there is not None and (there.sure or on_m > 0.0 or stage in self._self_again):
                     how, verdict = "current" if there.sure else "current_off" if there.felt else "not_felt", "confirm"
-                    seen["off_m"] = there.off_m
-            elif self._landed(tl):
-                how, verdict = "current", "confirm"
+                    seen.update(off_m=there.off_m, on_m=on_m)
         elif kind == "withdrawn":
             out = self._tips_out_m()
             seen = {"tips_out_m": out}
@@ -1827,13 +1828,6 @@ class RealLoop:
         """The question a person is to answer now; None with none open or one the vehicle answered itself."""
         open_, told = self.core.operator_open(), self._self_told
         return None if open_ is not None and told in ((open_["serial"], "confirm"), (open_["serial"], "again")) else open_
-
-    @staticmethod
-    def _landed(tl) -> bool:
-        """The lift's motor was held on the floor, by the height counted to there."""
-        from forklift_core.live.timed_lift import SHORT_OF_FLOOR_M
-
-        return tl.landed_m is not None and abs(tl.landed_m) <= tl.error_m + SHORT_OF_FLOOR_M
 
     def _tips_out_m(self) -> float | None:
         """How far the fork tips stand in front of the pallet just put down, by the way driven since; None: not known."""
