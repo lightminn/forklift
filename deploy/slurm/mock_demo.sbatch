@@ -90,7 +90,7 @@ import truck_model_args as t
 from forklift_core.plant import steer_link
 from test_goto_drive_hil import STIFF
 from test_pallet_round_hil import LIFT
-for a in ("--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", t.WHEEL_FRICTION, "--steer-friction", STIFF,
+for a in ("--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", t.WHEEL_FRICTION, "--wheel-together", "1", "--steer-friction", STIFF,
           *LIFT, "--kth-invalid-at-ms", "H:500"):
     print(f"--model-arg={a}")
 P

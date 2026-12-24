@@ -108,7 +108,7 @@ def test_the_lidar_yaml_section_reads_and_refuses():
            "timing": {"scan_period_s": 0.12, "first_beam_err_s": None, "basis": None}}
     assert lc.lidar_config_from(raw).no_return_clear_m == 0.0  # no section: no clearing (an older file)
     c = lc.lidar_config_from({**raw, "no_return": {"clear_m": 1.5, "ring_margin_m": 0.05}})
-    assert (c.no_return_clear_m, c.no_return_ring_margin_m) == (2.0, 0.05) and c.no_return is None
+    assert (c.no_return_clear_m, c.no_return_ring_margin_m) == (1.5, 0.05) and c.no_return is None
     for bad in (-1.0, math.nan, math.inf):
         with pytest.raises(ValueError):
             lc.lidar_config_from({**raw, "no_return": {"clear_m": bad, "ring_margin_m": 0.05}})
@@ -265,7 +265,7 @@ def test_the_run_policy_takes_the_lidar_file_the_chassis_and_the_layers_minimum_
     out = lc.run_no_return_policy(lidar, chassis=_yaml("sim/models/dls08_measured/parameters.yaml"),
                                   layer_cfg=_yaml("config/real/obstacle_layer_real.yaml"))
     p = out.no_return
-    assert (p.clear_m, p.ring_m, p.range_min_m) == pytest.approx((1.5, 0.25, 0.2))
+    assert (p.clear_m, p.ring_m, p.range_min_m) == pytest.approx((2.0, 0.25, 0.2))
     assert p.body == pytest.approx(BODY) and p.mount_xy_yaw == pytest.approx((0.21, 0.0, math.pi))
     assert p.ring_ok(angles()).all()  # the measured mount: every direction too
     head = lc.policy_head(out)

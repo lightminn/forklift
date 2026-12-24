@@ -465,6 +465,12 @@ def test_the_two_models_of_the_drive_wheels_are_not_given_together(mcu_model):
     assert r.returncode == 2 and "give one" in r.stderr
 
 
+def test_the_wheels_turn_as_one_only_under_friction(mcu_model):
+    for args in (("--wheel-together", "1"), ("--wheel-friction", "0.06:0.09", "--wheel-together", "2")):
+        r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+        assert r.returncode == 2 and "--wheel-together" in r.stderr
+
+
 def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):
     """SIGUSR2 stands the drive wheels whatever the duty, --wheel-load's as well, and the next one lets them go."""
     m = Model(mcu_model, "--wheel-load", "0.04:0.04:0:0:0:0")
