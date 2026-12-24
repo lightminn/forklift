@@ -234,7 +234,8 @@ def test_a_drifting_run_with_matched_look_stops_stays_off_the_walls_and_ends_hom
     ex, path, legs = run(REAL_ROOM, REAL_ZONE, (4.0, 0.0, 0.0), factory(cfg), home=(0.0, 0.0, 0.0),
                          heading_bias_per_m=math.radians(deg_per_m), matcher=StandingMatcher(FOOTPRINT, MOUNT),
                          looks=looks, look_every_m=1.0, return_look_every_m=3.0)
-    assert ex.end == "complete", ex.events[-5:]
+    assert ex.end in ("complete", "partial") and ex.events[-1]["event"] == "home", ex.events[-5:]
+    assert sum(u["size_m"] for u in ex.left()) <= 1.0, ex.left()  # a corner no plan leads to, by where the looks were
     assert legs >= 2 and not REAL_ROOM.overlaps(path)
     assert any(e["event"] == "look_stop" for e in ex.events)
     accepted = [(t, a) for t, _b, a, s in looks if s == "accepted"]
@@ -447,7 +448,8 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     assert not room.overlaps(path)
     refused = sum(s == "refused" for *_, s in looks)
     assert refused <= 1, refused
-    assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= 0.1
+    # up to 4 m of the way home without a look: 1.5 deg a metre are 0.2 m beside at its end
+    assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= (0.1 if deg_per_m == 0.0 else 0.2)
 
 
 WIDE = Room(-1.5, 12.5, -6.0, 6.0, boxes=[(3.0, 3.8, -4.0, -3.2), (4.2, 5.0, 3.0, 3.8), (8.5, 9.2, -2.4, -1.6)])
