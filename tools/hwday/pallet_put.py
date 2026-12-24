@@ -52,6 +52,7 @@ BEFORE_M = 0.15  # the pallet this far before the platform's edge while the fork
 DEEP_M, BLADE_M, BODY_M = 0.07, 0.36, 0.015  # the face at most this far past the platform's edge, and the truck itself, behind the blades, so far off it
 OVER_M, SLOW = 0.03, 0.85  # raised so far over it, 0.0125 of it the pallet's own under the blades, were the lift as slow as this share of its table
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
+LET_GO_S = 0.5
 FLOAT_M = 0.010  # up again off the platform before the way out, less than the 0.0125 above the blades: the pallet is not lifted
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
@@ -558,6 +559,22 @@ def inside(go, kept):
     go.room0 = go.shape.room(go.pose)
 
 
+async def afloat(c, a):
+    """The blades a little off the platform, not to drag it along. The console takes a press up only once the one down was let go
+    of; the steering stays on its command meanwhile, as in ``held``."""
+    teleop = c.teleop
+
+    async def still(_, *, live, **f):
+        await teleop(c.hold, live=True, **f)
+
+    c.teleop = still
+    try:
+        await c.neutral(LET_GO_S)
+        await pg.tap(c, a, "up", FLOAT_M)
+    finally:
+        c.teleop = teleop
+
+
 async def withdraw(c, go):
     """Straight back with the steering where it stands: out of the pallet as Go backs out, and on until a turn is clear of it."""
     sh = go.shape
@@ -647,7 +664,7 @@ async def run(c, st, a):
                 await nearer(c, go)
             await lower(c, st, a, None if put is None else put["on_m"])
             if put:
-                await pg.tap(c, a, "up", FLOAT_M)  # off the platform, not to drag it along
+                await afloat(c, a)
             inside(go, kept)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
         go.on_m = put["on_m"] if put else 0.0
         if a.until == "out":

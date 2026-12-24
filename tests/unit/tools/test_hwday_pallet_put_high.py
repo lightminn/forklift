@@ -100,7 +100,10 @@ def high(rig, monkeypatch):  # noqa: F811
     async def quiet(*_, **__):
         pass
 
-    r.c.check, r.c.teleop, r.c.hold = lambda: None, quiet, 0.0
+    async def neutral(s):
+        r.did.append("let_go")
+
+    r.c.check, r.c.teleop, r.c.hold, r.c.neutral = lambda: None, quiet, 0.0, neutral
     r.at, r.put = at, {"at": at, "before": face, "on_m": 0.12, "platform": platform(at, 0.05, 0.12)}
     pp.pg.note(r.a, pose=[-0.998, 0.0, 0.0], put=r.put, short=dict(pose=[-0.5, 0.0, 0.0], counts=[1000, 1000], boot=5, face=face))
     return r
@@ -113,7 +116,7 @@ def names(r):
 def test_up_in_down_off_it_out_and_the_forks_to_the_floor(high):
     high.run()
     got = names(high)
-    assert got == ["straight", *["up"] * got.count("up"), "in", "lower", "tap", "back", "back", "home"]
+    assert got == ["straight", *["up"] * got.count("up"), "in", "lower", "let_go", "tap", "back", "back", "home"]
     up = min(T.raise_limit_m, (0.12 + pp.OVER_M) / pp.SLOW)
     assert sum(s for _, s in high.pressed) == pytest.approx((up - 0.06) / T.up_mps, abs=0.03)
     assert high.lowered == [(0.12, pytest.approx(up * 100.0))]
@@ -214,7 +217,7 @@ def test_far_outside_is_asked_once_before_the_lowering(high):
     assert "lower" not in high.did
     high.a.lift_cm = 17.6  # the round's: as the record says
     high.run()
-    assert names(high)[-5:] == ["lower", "tap", "back", "back", "home"] and high.lowered[0][0] == 0.12
+    assert names(high)[-6:] == ["lower", "let_go", "tap", "back", "back", "home"] and high.lowered[0][0] == 0.12
 
 
 def test_nothing_telling_how_far_it_is_puts_it_on_the_floor_there(high, monkeypatch, capsys):
