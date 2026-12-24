@@ -19,6 +19,7 @@ for p in ("tools", "tests/integration"):
 import fence  # noqa: E402
 import logins  # noqa: E402
 import real_autonomy as tool  # noqa: E402
+import truck_model_args  # noqa: E402
 
 from forklift_core.hostclock import PairClock, mono_ns  # noqa: E402
 from forklift_core.live.model_peer import (  # noqa: E402
@@ -26,11 +27,7 @@ from forklift_core.live.model_peer import (  # noqa: E402
     model_peer_refusal,
 )
 
-SERIAL, PRODUCT = "E2E0OPERATING0000000001", "forklift-mcu normal OPEN 0123456789ab rec=1f4207f4"  # test_real_run_operating
-if os.environ.get("MOCK_LIFT") == "timed":
-    # the truck's own image's tags (d0440c8b5, 2026-12-24): the e-stop's waiver, and ol=1, the lift going up and down
-    # without its sensor -- without it the run knows no fork height and never counts as standing (ws1 32364)
-    PRODUCT += " waiver=17b73d71 ol=1"
+SERIAL, PRODUCT = "E2E0OPERATING0000000001", truck_model_args.product()
 
 
 def log_poses(path: Path) -> None:

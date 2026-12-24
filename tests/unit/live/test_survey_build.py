@@ -462,5 +462,7 @@ def test_the_tracks_odometry_turns_on_the_table_its_header_names(tmp_path, env):
         return poses[out][2] / sum(math.dist(a[:2], b[:2]) for a, b in pairwise(poses[:out + 1]))
 
     assert per_m({}) == pytest.approx(steering.curvature(q), rel=0.02)
-    assert per_m({"steer_link": link.spec()}) == pytest.approx(
-        math.tan(sl.middle(link, q)) / steering.wheelbase_m, rel=0.02)
+    by_table = math.tan(sl.middle(link, q)) / steering.wheelbase_m
+    assert per_m({"steer_link": link.spec()}) == pytest.approx(by_table, rel=0.02)
+    # a survey driven by hand: half by the rear wheels, which rolled this record straight
+    assert per_m({"steer_link": link.spec(), "turn_wheels": True}) == pytest.approx(by_table / 2.0, rel=0.05)

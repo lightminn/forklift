@@ -159,6 +159,41 @@ def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
         core.permission(70.1, REAR, 0.0, 0.3, False, None)
 
 
+def test_a_covered_lidar_is_waited_for_and_the_truck_goes_on_by_itself():
+    """Lead 2026-12-24: no beam from where the map has a wall -- the stand is told and not counted; the limits run
+    again once the beams are back."""
+    core, obstacle, _, calls = make("approach", limit=(0.0, "unknown"), velocity=(0.0, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    shut = [(8, 9)]
+    obstacle["layer"].shut_hold = lambda way: shut[0]
+    core.trackers["approach"].here_to_goal_m = lambda: 5.0
+    core.tracking_limit = lambda t: 30.0
+    for t in range(200):
+        core.permission(float(t), REAR, 0.0, 0.3, False, None)
+    core.tracking_time(199.0)
+    w = warns(calls, "lidar_covered")
+    assert len(w) == 1 and w[0][2] == {"phase": "approach", "sectors": [8, 9]}
+    assert core.covered_wait(199.0) == {"phase": "approach", "since_s": 199.0, "sectors": [8, 9]}
+    shut[0] = ()
+    for t in range(200, 259):
+        core.permission(float(t), REAR, 0.0, 0.3, False, None)
+    assert core.covered_wait(258.0) is None
+    with pytest.raises(RuntimeError, match="obstacle_no_progress in approach"):
+        for t in range(259, 262):  # still held, by something else: a minute from the beams' return
+            core.permission(float(t), REAR, 0.0, 0.3, False, None)
+
+
+def test_a_covered_lidar_behind_another_reason_is_not_the_wait():
+    core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
+    real(core, calls)
+    core._blocked_tick = lambda *a: None
+    obstacle["layer"].shut_hold = lambda way: (8,)
+    core.permission(10.0, REAR, 0.0, 0.3, False, None)
+    core.permission(20.0, REAR, 0.0, 0.3, False, None)
+    assert core.covered_wait(20.0) is None and not warns(calls, "lidar_covered")
+
+
 def test_a_truck_driving_or_off_the_approach_waits_for_nothing():
     for phase, limit in (("approach", (0.5, "ok")), ("transport", (0.0, "occupied"))):
         core, _, _, calls = make(phase, limit=limit, velocity=(0.0, 0.0))

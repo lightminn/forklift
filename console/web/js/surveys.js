@@ -16,6 +16,9 @@ export const newName = (d) => `map_${two(d.getMonth() + 1)}${two(d.getDate())}_$
 export const newTitle = (d) => `${d.getMonth() + 1}월 ${d.getDate()}일 ${d.getHours() < 12 ? "오전" : "오후"} ${d.getHours() % 12 || 12}시 ${two(d.getMinutes())}분`;
 export function titleOf(m) {
   if (m?.title) return m.title;
+  // a survey named on the page before this one or by hand: NAME_sN, N counting the surveys of that name
+  const [, given, n] = /^(.+)_s(\d+)$/.exec(m?.folder ?? "") ?? [];
+  if (given && !/^map_\d{4}_\d{6}$/.test(given)) return n === "1" ? given : `${given} (${n})`;
   const d = new Date((m?.made_at ?? 0) * 1000);
   return m?.made_at ? `${newTitle(d)}에 만든 지도` : "이름 없는 지도";
 }
