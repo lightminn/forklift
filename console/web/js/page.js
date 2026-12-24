@@ -778,7 +778,7 @@ function madePicture(made) {
 function drawOperate() {
   const run = operatingNow(hub.status, session.realStatus);
   const dm = hub.status?.survey?.drive_map;
-  const other = otherMap(run, hub.status);
+  const other = otherMap(run ?? ran.shown(hub.status), hub.status);
   const has = run && !other ? displayState(run) : null;
   const own = has?.site_map ? siteMapToDraw(has.pose ? has : { ...has, pose: { frame: "map" } }, siteFetch.site, siteFetch.off) : null;
   const site = own ?? (dm?.ready && (!has?.site_map || has.site_map.map_id === dm.map_id) ? madePicture(dm) : null);
