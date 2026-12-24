@@ -498,6 +498,12 @@ class HandoffVehicle(FakeVehicle):
                     self.holder, self.handoff, self.mode, self.armed = None, "explore", "PAUSED", False
                 elif kind == "taken":  # run out, and the page took the truck
                     self.holder, self.handoff, self.mode, self.armed = "page", None, "PAUSED", False
+                elif kind == "moved":  # driven by hand where the page has it: (x, y, yaw), the odometry with it
+                    self.driven += math.dist(self.true[:2], step[2:4])
+                    self.true = self.odom_rel = tuple(step[2:5])
+                    self.path.append(self.true)
+                elif kind == "end":
+                    self.survey["state"] = "ended"
                 elif kind == "close":
                     self.closed_code = 1006
         super().advance(dt)
@@ -659,7 +665,7 @@ def test_no_handover_no_lease(monkeypatch, script, state, why):
 
 @pytest.mark.parametrize("script, state, steps", [
     ([(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "stop", "moving")], "ready",
-     ["attached", "waiting", "driving", ("ended", "left_teleop", True)]),
+     ["attached", "waiting", "driving", "driving", ("ended", "left_teleop", True)]),  # the second: it waits for a person
     ([(1.0, "start"), (3.0, "m3", 4.0, 0.0, 0.0)], "ready",
      ["attached", "waiting", ("ended", "handoff_timeout", None)]),  # it never had the truck: nothing to hand back
     ([], "started", [("ended", "survey_started_before_explorer", None)]),
@@ -695,14 +701,46 @@ def _told(monkeypatch, script, **kw):
 
 
 @pytest.mark.parametrize("vehicle", [HandoffVehicle, LooseVehicle])
-def test_a_stop_during_a_leg_ends_it_and_the_truck_is_handed_back(monkeypatch, vehicle):
+def test_a_stop_during_a_leg_stops_it_and_without_a_person_it_waits_until_the_survey_ends(monkeypatch, vehicle):
     # a STOP takes the lease with it: the explorer's PAUSED and release are refused, and that is the truck given back
-    v, last = _told(monkeypatch, [*TO_M3, (18.0, "stop", "moving")], vehicle=vehicle)
+    v, last = _told(monkeypatch, [*TO_M3, (18.0, "stop", "moving"), (60.0, "end")], vehicle=vehicle)
     rep = v.report["explore"]
     assert rep["hand_looks"][0]["status"] == "accepted" and ("steer_table" in rep) == (vehicle is LooseVehicle)
     assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "no_lease"
     assert last == {"explorer": "ended", "end": "left_teleop", "handed_back": True}
-    assert v.released and v.released[-1] - v.stopped_at < 2.0
+    assert v.released and v.released[-1] >= 60.0 and _left_alone(v)
+
+
+def _left_alone(v):
+    """Nothing asked for and nothing driven since the STOP."""
+    return max(v.lease_requests) < v.stopped_at and not [c for c in v.timed if c[0] > v.stopped_at + 1.0 and any(c[1:])]
+
+
+@pytest.mark.parametrize("between", [[], [(25.0, "moved", 3.0, 0.0, 0.0)]])
+def test_after_a_stop_the_survey_goes_on_once_it_is_handed_over_again(monkeypatch, between):
+    """STOP on a leg, the operator frees it (and drives it a metre), [자동 탐사] again: the same survey goes to its end."""
+    r, w = os.pipe()
+    try:
+        _room, v = _handoff(monkeypatch, [*TO_M3, (18.0, "stop", "moving"), (24.0, "rearm"), *between, (300.0, "release")],
+                            status_fd=w)
+    finally:
+        os.close(w)
+        with os.fdopen(r) as f:
+            said = [json.loads(x) for x in f]
+    rep = v.report["explore"]
+    assert rep["end"] in ("complete", "partial") and said[-1]["handed_back"] is True and rep["leases"] == 2
+    assert {"explorer": "driving", "waits": "person"} in said
+    assert said[said.index({"explorer": "driving", "waits": "person"}) + 1] == {"explorer": "driving", "waits": None}
+    assert len(v.lease_requests) == 2 and v.lease_requests[1] >= 300.0
+    assert not [c for c in v.timed if v.stopped_at + 1.0 < c[0] < 300.0]  # the truck is theirs meanwhile
+    assert [leg["end"] for leg in rep["legs"]].count("left_teleop") == 1 and rep["legs"][-1]["end"] != "left_teleop"
+    assert math.dist(v.true[:2], (0.0, 0.0)) < 0.5  # home, by the truth
+
+
+def test_the_time_a_stop_took_is_not_the_surveys(monkeypatch):
+    v, last = _told(monkeypatch, [*TO_M3, (18.0, "stop", "moving"), (24.0, "rearm"), (520.0, "release")], time_s=200.0)
+    legs = v.report["explore"]["legs"]
+    assert last["end"] in ("complete", "partial") and "goto" in [leg["kind"] for leg in legs[1:]], legs
 
 
 def test_a_stop_before_the_explorer_took_the_truck_ends_the_handover_and_a_second_press_starts_it(monkeypatch):
@@ -716,7 +754,7 @@ def test_a_stop_before_the_explorer_took_the_truck_ends_the_handover_and_a_secon
 
 def test_a_lease_the_page_took_is_not_the_explorers_to_give_back(monkeypatch):
     v, last = _told(monkeypatch, [*TO_M3, (18.0, "taken")])
-    assert last["end"] == "left_teleop" and len(v.lease_requests) == 1 and v.holder == "page"
+    assert last["end"] == "left_teleop" and len(v.lease_requests) == 1 and v.holder == "page"  # the wait's own end
     assert v.report["explore"]["lease_release"]["reason"] == "no_lease" and last["handed_back"] is True
 
 
@@ -858,8 +896,7 @@ def test_a_stop_while_it_decides_gives_the_truck_back_at_once(monkeypatch, nth, 
 
     monkeypatch.setattr(decide_apart, "DecideApart", Stops)
     v, last = _told(monkeypatch, TO_M3, vehicle=Kept)
-    assert len(seen) == nth and last["end"] == "left_teleop" and last["handed_back"] is True
-    assert v.released[-1] - v.stopped_at < 2.0
+    assert len(seen) == nth and last["end"] == "left_teleop" and last["handed_back"] is True and _left_alone(v)
 
 
 class ThreadedExecutor(InlineExecutor):
@@ -876,7 +913,7 @@ class ThreadedExecutor(InlineExecutor):
         return concurrent.futures.ThreadPoolExecutor.submit(self, fn, *args, **kwargs)
 
 
-def test_a_stop_ends_a_survey_whose_planning_process_died(monkeypatch):
+def test_a_stop_holds_a_survey_whose_planning_process_died(monkeypatch):
     """The planning process gone, the decision runs in this process's thread, which nothing can end: a STOP then does
     not wait for it, and one pressed as the process died starts no second plan."""
     import threading
@@ -909,7 +946,7 @@ def test_a_stop_ends_a_survey_whose_planning_process_died(monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "InlineExecutor", lambda: ThreadedExecutor(vehicle[-1]))
     v, last = _told(monkeypatch, TO_M3, vehicle=Kept)
     assert len(planned) == 1 and last["end"] == "left_teleop" and last["handed_back"] is True
-    assert v.released[-1] - v.stopped_at < 2.0
+    assert _left_alone(v)
 
     class Dies(InlineApart):
         def decide(self, *a):
@@ -927,7 +964,7 @@ def test_a_stop_ends_a_survey_whose_planning_process_died(monkeypatch):
 def test_a_stop_while_it_looks_gives_the_truck_back(monkeypatch, pose):
     v, last = _told(monkeypatch, [*TO_M3, (10.6, "stop")], explore_pose=pose)
     assert not v.report["explore"]["legs"] and last["end"] == "left_teleop" and last["handed_back"] is True
-    assert v.released[-1] - v.stopped_at < 5.0
+    assert _left_alone(v)
 
 
 @pytest.mark.parametrize("at", [10.6, 18.0])

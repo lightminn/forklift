@@ -19,6 +19,7 @@ import io
 import json
 import math
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -905,6 +906,44 @@ def test_the_board_unheard_on_the_way_twice_and_the_truck_goes_on_to_the_goal(ru
     assert told["ended"] and told["ended"]["end"] == "arrived", told
     snap = a["page"]["snap"]["pose"]
     assert math.hypot(a["truth"][0] - snap[0], a["truth"][1] - snap[1]) <= 0.15, told
+    assert _touched(a["truth_path"]) is None, told
+
+
+@pytest.mark.parametrize("held_s", [0.06, 0.3, 1.5])
+def test_the_board_held_up_on_the_way_and_the_truck_goes_on_to_the_goal(run, tmp_path, held_s):  # noqa: F811
+    """The board itself late on the way: it stops for want of commands and tells a gap of its encoders for a second. The
+    wheels stayed ``missing`` after that, so the truck never read as standing: the goal stood 315 s and failed without
+    the page being told (UBAI 1173400, 2026-12-24)."""
+    made, was = [], {"way": 0.0}
+
+    def kept(*args, **kw):
+        made.append(run(*args, **kw))
+        return made[-1]
+
+    def trouble(now_ns, core):
+        if "from" not in was:
+            if core.strict and core.arbiter.armed and core.reading is not None and core.reading.speed.valid:
+                was["way"] += abs(core.reading.speed.signed_mps) * 0.02
+                if was["way"] >= 0.6:
+                    was["from"] = now_ns / 1e9
+                    made[0].model.proc.send_signal(signal.SIGSTOP)
+        elif "end" not in was and now_ns / 1e9 - was["from"] >= held_s:
+            was["end"] = now_ns / 1e9
+            made[0].model.proc.send_signal(signal.SIGCONT)
+
+    try:
+        a = _attempt(kept, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
+    finally:
+        made[0].model.proc.send_signal(signal.SIGCONT)
+    recs, ended = a["r"].recs, (a["page"].get("view") or {}).get("ended")
+    faults = sorted({f for x in recs if x["now_ns"] / 1e9 >= was["from"] for f in x.get("faults") or []}, key=str)
+    path = [(t, q[:2]) for t, q in a["truth_path"] if t >= was["from"]]
+    on = next((t for t, q in path if t > was["end"] + 0.5 and math.dist(q, a["truth_at"](was["end"] + 0.5)[:2]) > 0.02), None)
+    told = {"held": was, "on_after_s": None if on is None else round(on - was["end"], 2), "ended": ended, "truth": a["truth"], "faults": faults,
+            "stops": a["mcu_stops"], "legs": [g["end"] for g in a["client"]["goto"]["goals"][0]["legs"]]}
+    print("HELD " + json.dumps(told, default=str))
+    assert on is not None and on - was["end"] < 25.0, told
+    assert ended and ended["end"] == "arrived", told
     assert _touched(a["truth_path"]) is None, told
 
 
