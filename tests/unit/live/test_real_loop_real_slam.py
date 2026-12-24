@@ -153,7 +153,7 @@ def test_a_break_in_a_tick_that_never_polls_the_source_still_cancels_the_seed():
     run_until(r, lambda rec: any(isinstance(f, rl.Seed) for f in bridge.got), 50)
     step = r.step_ns
     r.step_ns = 80 * MS
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     r.tick()
     r.mcu.faults = FaultFlag(0)
     r.step_ns = step

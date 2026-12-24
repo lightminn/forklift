@@ -463,6 +463,9 @@ def lift_of(loop, state):
     return state.lift_m if tl is None else tl.of(state)
 
 
+GAP_REPORT_US = 1_000_000  # how long the board repeats one gap (firmware DRIVE_PART_REPORT_HOLD_MS)
+
+
 class RealLoop:
     def __init__(self, *, core, session: RealSession, permit, port, host, link, channels, transport, params,
                  odometry, kinematics, max_speed_mps: float, start_ns: int, slam_source, evidence: ra.Evidence,
@@ -697,6 +700,7 @@ class RealLoop:
         self._rebooted = False  # a boot change seen (not the first boot)
         self._disconnects = host.disconnects  # the host's device losses seen so far
         self._last_seen = None  # the newest STATE's (boot, MCU time)
+        self._gap_from: tuple[int, int] | None = None  # (boot, MCU time) a gap report began at with the wheels standing
         self._lift_before = None  # the lift target before this tick's ramp
         self._written_now: list = []
         self._written_all: list = []
@@ -3708,6 +3712,33 @@ class RealLoop:
         self.handover = gate
         self.permit.handover = gate
 
+    @property
+    def gap_standing(self) -> bool:
+        """The gap the board reports now is one the wheels stood over."""
+        return self._gap_from is not None
+
+    def _gap_while_standing(self, state, rx_ns: int):
+        """The STATE without its ``ENCODER_GAP`` where that report began with the wheels standing: the board's cycle came
+        late once and dropped that cycle's step while nothing turned, so no motion was lost -- neither the position nor
+        the stand ends on it (2026-12-24: a mission cancelled as moved with both wheels at 0). The board repeats one gap
+        for ``GAP_REPORT_US``, over an ARM too: the counts of that second are good and followed as any. A report going on
+        past it is another gap: judged by the wheels again, a break as before unless they stand."""
+        flags = int(state.fault_flags)
+        if not flags & int(FaultFlag.ENCODER_GAP):
+            self._gap_from = None
+            return state
+        if flags & int(ENCODER_CUT) & ~int(FaultFlag.ENCODER_GAP):
+            return state
+        clean = dataclasses.replace(state, fault_flags=FaultFlag(flags & ~int(FaultFlag.ENCODER_GAP)))
+        boot, us = int(state.boot_id), int(state.mcu_time_us)
+        if self._gap_from is None or self._gap_from[0] != boot or us - self._gap_from[1] > GAP_REPORT_US:
+            self._gap_from = None
+            if not counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params):
+                return state
+            self._gap_from = (boot, us)
+            self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)
+        return clean
+
     def _on_state(self, state, rx_ns: int) -> None:
         last = self._last_seen  # (boot, MCU time) of the newest STATE taken -- kept across sample clears
         if last is not None and state.boot_id == last[0] and state.mcu_time_us <= last[1]:
@@ -3729,6 +3760,7 @@ class RealLoop:
             self._wheel_mcu_until = None
             self._raise_reset = True
         self._last_seen = (state.boot_id, state.mcu_time_us)
+        raw_faults, state = int(state.fault_flags), self._gap_while_standing(state, rx_ns)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
         self.from_stand.observe(state)
@@ -3763,7 +3795,7 @@ class RealLoop:
             sd_ = self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us)))
             self._emit({"t": "state", "boot": int(state.boot_id), "mcu_us": int(state.mcu_time_us), "rx_ns": int(rx_ns),
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
-                        "faults": int(state.fault_flags), "reject": int(state.reject_reason),
+                        "faults": raw_faults, "reject": int(state.reject_reason),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
                         # whether the wheels turned across a gap of these rows (lead 2026-12-17)

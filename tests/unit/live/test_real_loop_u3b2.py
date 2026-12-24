@@ -349,3 +349,102 @@ def test_a_sample_past_the_tolerance_is_not_hidden_by_a_later_one():
     run_until(r, lambda rec: r.core.commands.end_reason is not None, 400)
     assert r.core.commands.end_reason == "operator_start_moved", r.core.commands.end_reason
     assert r.loop._d5_armed_for != "m1"  # noqa: SLF001
+
+
+# --- the board's late tick while the truck stands (2026-12-24) -------------------------------------------------------
+def _gap_for(r, ticks, each=lambda: None):
+    """The board reports one late tick for a second: the gap bit in every STATE of it, the wheels as they are."""
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    r.mcu.faults = FaultFlag.ENCODER_GAP
+    for _ in range(ticks):
+        each()
+        r.tick()
+
+
+def test_a_late_board_tick_before_the_first_arm_only_waits():
+    """wn2_c3, 2026-12-24: the wheels at 0 the whole time, the gap bit once -- the mission was cancelled as moved."""
+    r = rig()
+    pid, rev = _confirmed(r)
+    r.transport.eagain = {"ARM"}
+    assert submit(r, rev)["t"] == "ack"
+    r.tick()
+    _gap_for(r, 3)
+    r.transport.eagain = set()  # the link takes it while the board still reports its late tick
+    _gap_for(r, 47)
+    r.mcu.faults = type(r.mcu.faults)(0)
+    assert r.core.commands.end_reason is None and r.core.relocalize_generation() is None
+    assert sum(e.get("kind") == "gap_standing" for e in r.events) == 1  # told, once per gap
+    run_until(r, lambda rec: r.loop._d5_armed_for == r.core.commands.mission_id  # noqa: SLF001
+              or r.core.commands.end_reason is not None, 400)
+    assert r.core.commands.end_reason is None and r.loop._d5_armed_for == "m1"  # noqa: SLF001
+
+
+def test_a_late_board_tick_does_not_undo_a_check_not_yet_used():
+    r = rig()
+    pid, rev = _confirmed(r)
+    _gap_for(r, 50)
+    assert r.loop.real_status(r.now)["operator_start"] is True
+    assert submit(r, rev)["t"] == "ack"
+
+
+def test_a_truck_pushed_while_the_report_lasts_still_ends_the_mission():
+    r = rig()
+    pid, rev = _confirmed(r)
+    r.transport.eagain = {"ARM"}
+    assert submit(r, rev)["t"] == "ack"
+    r.tick()
+    _gap_for(r, 2)
+
+    def push():
+        r.mcu.counts[0] += 4000
+        r.mcu.counts[1] += 4000
+
+    _gap_for(r, 3, push)
+    assert r.core.commands.end_reason == "operator_start_moved"
+
+
+@pytest.mark.parametrize("ticks", [1, 70])
+def test_a_gap_with_the_wheels_turning_is_a_break_as_before(ticks):
+    """At once when the wheels turn at its start; a report longer than the board repeats one gap is another gap."""
+    r = rig()
+    r.tick(20)
+
+    def turn():
+        r.mcu.counts[0] += 40
+        r.mcu.counts[1] += 40
+
+    if ticks == 1:
+        for _ in range(3):
+            turn()
+            r.tick()
+    else:
+        _gap_for(r, 1)
+        _gap_for(r, 40, turn)
+        assert r.core.relocalize_generation() is None
+    _gap_for(r, ticks, turn)
+    assert r.core.relocalize_generation() is not None
+
+
+def test_the_start_check_takes_the_standing_gap_as_the_loop_does():
+    from forklift_core.live.real_run import measurement_view
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    r = rig()
+    r.tick(20)
+    _gap_for(r, 1)
+    assert r.loop.gap_standing and measurement_view(r.host, None, r.loop.gap_standing).counts_ok
+    assert not measurement_view(r.host).counts_ok
+    r.mcu.faults = FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L
+    r.tick()
+    assert not measurement_view(r.host, None, r.loop.gap_standing).counts_ok
+
+
+def test_the_boards_report_time_is_the_firmwares():
+    import re
+    from pathlib import Path
+
+    from forklift_core.live.real_loop import GAP_REPORT_US
+
+    text = (Path(__file__).parents[3] / "firmware/core/include/fw/drive.h").read_text()
+    assert int(re.search(r"DRIVE_PART_REPORT_HOLD_MS (\d+)u", text)[1]) * 1000 == GAP_REPORT_US

@@ -2336,13 +2336,14 @@ def wire_timed_lift(loop, prep, sources) -> None:
     loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
 
 
-def measurement_view(host, timed_lift=None):
+def measurement_view(host, timed_lift=None, gap_standing=False):
     """The production measurement evidence from the newest STATE (design 10.1): steering and lift valid and in range,
-    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too."""
+    the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too.
+    ``gap_standing``: the gap the board reports was one the wheels stood over (``RealLoop.gap_standing``), no fault."""
     s = host.state
     if s is None:
         return ra.MeasurementView(False, False, False, False)
-    f = FaultFlag(int(s.fault_flags))
+    f = FaultFlag(int(s.fault_flags) & ~(int(FaultFlag.ENCODER_GAP) if gap_standing else 0))
     steer = not (f & (FaultFlag.STEER_SENSOR_INVALID | FaultFlag.STEER_OUT_OF_RANGE)) and math.isfinite(
         float(s.steering_rad))
     lift = not (f & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(float(s.lift_m))
@@ -2630,7 +2631,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         evidence = ra.Evidence(
             worker_ok=worker_ok, baseline_ok=lambda n: core.baseline is not None,
             layer_ok=lambda n: layer.ok(t_of(n)), link_reason=link_reason,
-            measurement=lambda n: measurement_view(host, box["loop"].timed_lift),
+            measurement=lambda n: measurement_view(host, box["loop"].timed_lift, box["loop"].gap_standing),
             odometry_continuous=lambda n: box["loop"].odom_continuous,
             # the loop replaces pose_reply_ns with its own epoch's freshness (an epoch-contract source, 5c-2 design 6, 4)
             # the hold's owner is the mission it began in (core.hold_slam) against the running mission -- both mission

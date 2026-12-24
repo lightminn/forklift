@@ -33,7 +33,7 @@ def test_a_stand_needs_samples_measured_after_the_settlement():
 
 def test_an_encoder_cut_breaks_the_odometry_for_its_tick():
     r = standing_rig()
-    r.mcu.faults = FaultFlag.ENCODER_GAP
+    r.mcu.faults = FaultFlag.ENCODER_JUMP_L
     r.tick(1)
     assert not r.loop.odom_continuous and r.loop.pose_history[-1][2] is False
     assert not r.core.slam["stop_now"] and r.loop.still_since_ns is None
