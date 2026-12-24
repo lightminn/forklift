@@ -61,14 +61,15 @@ export function operateCard(v) {
   return said(operateView(hub.child || !missionActive(st) ? v : { ...v, st: null }));
 }
 
-// what drawPageMap takes of the pallet move: moves.js's places, and the vehicle's way while it goes
+// what drawPageMap takes of the pallet move: moves.js's places. No way is drawn: the run tells the one looked up when the
+// places were judged, not the one it drives
 export function operatePicture(st, { marks, keep, edit = [] }) {
   const runs = missionActive(st);
   const done = !runs && st?.mission?.end_reason === "complete" && !keep.anew;
-  const { path, stage } = st ? operateScene(st) : { path: null, stage: null };
+  const stage = st ? operateScene(st).stage : null;
   const at = runs || done ? keep.places : marks;
   const load = Boolean(st && onForks(st));
   // it stands where it was put: told so, or already off the vehicle's map
   const down = done || runs && !load && (stage === "home" || stage === "down");
-  return { pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places: null, path: runs ? path : null };
+  return { pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places: null, path: null };
 }

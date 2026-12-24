@@ -37,7 +37,7 @@ test("the operating run's cards say so, from the marks to the end, and the pictu
   assert.equal(on.running, true);
   for (const v of [none, ready, on, screen({ hub: TELEOP, press: true })]) assert.match(v.mid, /운용 모드로 옮깁니다/);
   const way = operatePicture(k.shown(HUB), { marks: { pallet: null, drop: null }, keep: k });
-  assert.deepEqual([way.pallet, way.drop, way.load, way.path.length], [MARKS.pallet, MARKS.drop, true, 2]); // the vehicle's places, on a page opened late
+  assert.deepEqual([way.pallet, way.drop, way.load, way.path], [MARKS.pallet, MARKS.drop, true, null]); // the vehicle's places, on a page opened late
   k.take(done()); // the vehicle took the pallet off its map
   assert.equal(screen({ keep: k }).title, "다 옮겼습니다");
   assert.deepEqual([operatePicture(done(), { marks: MARKS, keep: k }).pallet, operatePicture(done(), { marks: MARKS, keep: k }).down], [MARKS.pallet, true]);

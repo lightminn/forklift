@@ -34,6 +34,7 @@ function fault(name) {
 const STOPS = [
   ["STOP 버튼(이동 중 차량 상태", ["차 소식이 끊겨 멈췄습니다", ""]],
   ["STOP 버튼", ["STOP 을 눌러 멈췄습니다", ""]],
+  ["emergency_event", ["STOP 을 눌렀거나 연결이 끊겨 멈췄습니다", ""]], // it came between the judgement and the write: the run does not tell which
   ["비상정지", ["비상정지 단추가 눌려 있습니다", "차의 비상정지 단추를 풀고 누르세요."]],
   ["바퀴가 안 돌아감", ["바퀴가 돌지 않아 멈췄습니다", "바퀴에 걸린 것을 빼고 누르세요."]],
   ["바퀴가 명령한 속도로", ["바퀴가 제대로 돌지 않아 멈췄습니다", "바퀴에 걸린 것을 빼고 누르세요."]],
