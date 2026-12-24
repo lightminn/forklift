@@ -124,9 +124,8 @@ async def goto(c, a):
     short = None if here is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
                                        + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here, short_m=short)
-    if short is not None:
-        with contextlib.suppress(OSError):  # not written down: put down where it stands
-            pg.note(a, short=dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a)))
+    with contextlib.suppress(OSError):  # not written down: put down where it stands
+        pg.note(a, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
 
 
@@ -135,17 +134,21 @@ async def nearer(c, go):
     a, m = go.a, pg.noted(go.a).get("short")
     if not m:
         return
-    pg.note(a, short=None)
+    try:
+        pg.note(a, short=None)
+    except OSError:  # it could be driven twice
+        return
+    if getattr(a, "placed", None) is None:  # the drive was another program's
+        a.placed, a.placed_by = m["face"], "arrived"
     at = pg.since(a, c, go.pa, m)
     if at is None or not NEARER_M[0] <= -at[0] <= NEARER_M[1]:
         return
     leg, x0 = pg.Leg(go, "놓을 자리까지 조금 더", -at[0], steer_at=go.hold_cmd), go.pose[0]
     say(f"놓을 자리까지 {-at[0] * 100:.0f} cm 더 갑니다")
     how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= -at[0])
-    went, placed = go.pose[0] - x0, getattr(a, "placed", None)
-    if placed is not None:
-        w = math.radians(placed[2])
-        a.placed = [round(placed[0] + went * math.cos(w), 3), round(placed[1] + went * math.sin(w), 3), placed[2]]
+    went, (x, y, deg) = go.pose[0] - x0, a.placed
+    w = math.radians(deg)
+    a.placed = [round(x + went * math.cos(w), 3), round(y + went * math.sin(w), 3), deg]
     if how == "steer":
         go.hold_cmd = await go.straight() or go.hold_cmd
 

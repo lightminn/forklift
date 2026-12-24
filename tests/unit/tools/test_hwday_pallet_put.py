@@ -95,12 +95,32 @@ def test_the_face_is_where_the_way_in_left_it_and_what_the_drive_fell_short_is_k
     a = there(c, looks=tmp_path)
     assert a.placed == pytest.approx([4.0 + 0.02, 1.0 - 0.04 - 0.017, 90.0], abs=0.002)
     m = pp.pg.noted(a)
-    assert m["short"] == dict(pose=[pytest.approx(-0.057, abs=1e-6), 0.0, 0.0], counts=[70, 80], boot=5) and m["pose"] == [-0.998, 0.02, 0.0]
+    assert m["short"] == dict(pose=[pytest.approx(-0.057, abs=1e-6), 0.0, 0.0], counts=[70, 80], boot=5, face=a.placed) and m["pose"] == [-0.998, 0.02, 0.0]
 
 
 def test_a_place_only_planned_is_said_to_be(capsys):
     a = there(Console(at=None))
     assert a.placed == pytest.approx(AT, abs=0.002) and a.placed_by == "planned" and "계획한 자리" in capsys.readouterr().out
+
+
+def test_what_an_earlier_drive_fell_short_is_not_kept_for_the_next(tmp_path):
+    pp.pg.note(SimpleNamespace(looks=tmp_path), short=dict(pose=[-0.08, 0.0, 0.0], counts=[0, 0], boot=5, face=AT))
+    a = there(Console(at=None), looks=tmp_path)
+    assert pp.pg.noted(a)["short"] is None
+
+
+def test_a_record_that_cannot_be_written_does_not_keep_it_from_putting_down(rig, monkeypatch):
+    pp.pg.note(rig.a, pose=[-0.998, 0.0, 0.0], short=dict(pose=[-0.06, 0.0, 0.0], counts=[1000, 1000], boot=5, face=AT))
+    note = pp.pg.note
+
+    def full(a, **what):
+        if "short" in what:
+            raise OSError("no space")
+        note(a, **what)
+
+    monkeypatch.setattr(pp.pg, "note", full)
+    rig.run()
+    assert rig.did[:2] == ["straight", "lower"]
 
 
 def test_a_place_moved_a_little_is_taken_and_told(capsys):
@@ -487,6 +507,7 @@ def rig(tmp_path, monkeypatch):
         r.began = r.began or self.pose
         assert cmd == r.cmd
         if way == 1:
+            r.began = None  # what counts is where the way out begins
             while not arrived(self.pose, 0.0):
                 self.pose = (self.pose[0] + 0.005, *self.pose[1:])
             return r.ends_nearer
@@ -521,13 +542,14 @@ def test_the_little_way_it_fell_short_is_driven_once_before_the_lowering(rig, mo
     """``rolled``: counts of 0.1 mm since the drive ended -- 5 cm of the 6.5 are no way worth it any more. However it ends, down it goes."""
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     rig.ends_nearer = ends
-    pp.pg.note(rig.a, pose=[-0.998, 0.0, 0.0], short=dict(pose=[-short, 0.0, 0.0], counts=[1000 - rolled] * 2, boot=5))
+    pp.pg.note(rig.a, pose=[-0.998, 0.0, 0.0], short=dict(pose=[-short, 0.0, 0.0], counts=[1000 - rolled] * 2, boot=5, face=[2.0, 1.0, 90.0]))
     rig.run()
     kinds = [x if isinstance(x, str) else x[2] for x in rig.did]
     assert kinds[:3 + goes + (goes and ends == "steer")] == ["straight", *([1] if goes else []), *(["straight"] if goes and ends == "steer" else []), "lower", -1]
     if goes:
         assert rig.did[1][3] == pytest.approx(short - rolled * 1e-4 + 0.05, abs=0.006)  # the way's cap
-    assert rig.began == (-0.998, 0.0, 0.0) or goes  # out of the pallet from where the pick left the forks
+        assert rig.a.placed == pytest.approx([2.0, 1.0 + short - rolled * 1e-4, 90.0], abs=0.006)  # what is told of it
+    assert rig.began == (-0.998, 0.0, 0.0)  # out of the pallet from where the pick left the forks
     assert pp.pg.noted(rig.a).get("short") is None
     rig.did.clear()
     pp.pg.note(rig.a, pose=[-0.998, 0.0, 0.0], down=False, leaving=False)
