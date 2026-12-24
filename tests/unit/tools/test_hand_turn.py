@@ -11,6 +11,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dataclasses  # noqa: E402
 
+import pytest  # noqa: E402
 import teleop_bridge as tb  # noqa: E402
 from test_bridge_scan_degrade import VEH, DWorld, Sample, dstate  # noqa: E402
 
@@ -82,10 +83,41 @@ def test_what_had_gathered_before_a_break_is_gone_after_it():
     t.drive(1.0, 0.0)
     t.slip = [1.0, 1.15]
     t.drive(0.2, 0.0)
-    assert abs(t.w.permit._turn_win[1]) > 0.01
+    assert abs(t.w.permit._turn_mix.win[1]) > 0.01
     t.slip, t.missing = [1.0, 1.0], (False, True)
     t.drive(0.02, 0.0)
-    assert t.w.permit._turn_win == (0.0, 0.0)
+    assert t.w.permit._turn_mix.win == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("wheels", [True, False])
+def test_the_map_build_turns_a_survey_driven_by_hand_as_the_console_did(monkeypatch, wheels):
+    """The two read the same STATEs: through turns and a slipping wheel. The table alone is another heading."""
+    from forklift_core.live import survey_build as sb
+
+    t, off = Truck(True), []
+    steps, live = sb.OdomSteps(VEH, sb.odom_params(VEH)), t.w.permit.on_state
+    steps.use_link(LINK, wheels=wheels)
+
+    def both(sample, **kw):
+        live(sample, **kw)
+        step, _, _ = steps.advance(sample, 1)
+        assert step.pose == steps.odo.pose
+        off.append(max(abs(a - b) for a, b in zip(step.pose, t.w.permit.pose, strict=True)))
+
+    monkeypatch.setattr(t.w.permit, "on_state", both)
+    around(t)
+    t.slip = [1.0, 1.3]
+    t.drive(1.0, 0.0)
+    t.slip = [1.0, 1.0]
+    around(t)
+    assert max(off) < 1e-6 if wheels else max(off) > 0.02, max(off)
+
+
+def test_a_surveys_header_says_what_its_pose_turns_by(tmp_path):
+    hand = tb.survey_turns(None, (LINK, None))
+    assert hand == {"steer_link": LINK.spec(), "turn_wheels": True} and sl.from_spec(hand["steer_link"]).spec() == LINK.spec()
+    assert tb.survey_turns(LINK, None) == {"steer_link": LINK.spec()}  # exploring: the table alone, as its drive
+    assert tb.survey_turns(None, tb.hand_table(tmp_path / "none.yaml")) == {}  # by the motor's angle, as the console's then
 
 
 def test_only_the_pose_reads_the_table():
@@ -98,14 +130,14 @@ def test_only_the_pose_reads_the_table():
 def test_hand_driving_takes_it_and_a_table_that_cannot_be_read_is_a_warning(tmp_path, capsys):
     rows = SimpleNamespace(rows=[], put_row=lambda r: rows.rows.append(r))
     p = DWorld().permit
-    assert tb.hand_turn_link({"map_id": "m"}, p, VEH, surveying=False) is False
-    assert tb.hand_turn_link(None, p, VEH, surveying=True) is False and p._turn_link is None
-    assert tb.hand_turn_link(None, None, VEH, surveying=False) is False
+    assert tb.hand_turn_link({"map_id": "m"}, p, VEH, exploring=False) is False
+    assert tb.hand_turn_link(None, p, VEH, exploring=True) is False and p._turn_link is None
+    assert tb.hand_turn_link(None, None, VEH, exploring=False) is False
     bad = tmp_path / "bad.yaml"
     for text in (None, "unit: deg\nup: [[0, 0]]\n", ": ["):
         if text is not None:
             bad.write_text(text)
-        assert tb.hand_turn_link(None, p, VEH, surveying=False, record=rows, link_path=bad) is False
+        assert tb.hand_turn_link(None, p, VEH, exploring=False, record=rows, table=tb.hand_table(bad)) is False
         assert p._turn_link is None and rows.rows[-1]["ok"] is False and "motor's angle" in capsys.readouterr().err
-    assert tb.hand_turn_link(None, p, VEH, surveying=False, record=rows) is True
+    assert tb.hand_turn_link(None, p, VEH, exploring=False, record=rows) is True
     assert p._turn_link is not None and rows.rows[-1]["ok"] is True
