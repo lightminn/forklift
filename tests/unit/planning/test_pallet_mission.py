@@ -6,6 +6,7 @@ from dataclasses import asdict, astuple, replace
 import numpy as np
 import pytest
 
+from forklift_core.control.path_tracking import RearAxlePathTracker
 from forklift_core.planning import (
     Bounds,
     Footprint,
@@ -17,6 +18,7 @@ from forklift_core.planning import (
     pallet_mission,
 )
 from forklift_core.planning.pallet_mission import (
+    NOT_SEARCHED,
     AssetSpec,
     PalletSite,
     PlacedProp,
@@ -1661,3 +1663,21 @@ def test_stage_occupancy_none_or_the_shared_grid_changes_nothing():
 def test_stage_occupancy_rejects_an_unknown_stage():
     with pytest.raises(ValueError, match="stage_occupancy"):
         plan_transport(_stage_grids_scenario(), occupancy=_grid(False), stage_occupancy={"lift": _grid(False)})
+
+
+@pytest.mark.parametrize("home", [False, True])
+def test_the_legs_after_the_extract_may_be_left_unsearched(home):
+    """docs/plans/2026-12-24-c-start-without-carry.md: what the travel legs' search says before the start is thrown away
+    (the runner plans them again from where the truck stands), and a way not found then refuses nothing now."""
+    scenario = make_scenario(0, ASSETS)
+    kw = {"return_to": scenario.start_rear} if home else {}
+    whole, trace = plan_transport(scenario, **kw), []
+    lines = plan_transport(scenario, search_later_legs=False, trace=trace, **kw)
+    assert lines.success and [row["stage"] for row in trace] == ["approach_search", "approach_straight", "insert", "extract"]
+    for name in ("approach", "insert", "extract"):
+        np.testing.assert_array_equal(getattr(lines, name).poses, getattr(whole, name).poses)
+    assert lines.transport.status == NOT_SEARCHED and (lines.return_home is None) == (not home)
+    np.testing.assert_allclose(lines.transport.poses[[0, -1], :2], whole.transport.poses[[0, -1], :2], atol=1e-9)
+    np.testing.assert_allclose(lines.withdraw.poses, whole.withdraw.poses)  # a straight of the drop: driven as planned
+    for leg in (lines.transport, lines.withdraw, *([lines.return_home] if home else [])):
+        RearAxlePathTracker(leg.poses, leg.directions, leg.curvatures_inv_m)
