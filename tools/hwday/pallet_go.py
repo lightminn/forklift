@@ -63,6 +63,7 @@ WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to 
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
+ROOM_BACK_M = 0.10  # a way back shorter than this, a platform behind, shows the camera nothing new
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
@@ -799,10 +800,21 @@ class Go:
             pushed_out(self.a, over=True)
         return out
 
+    def room_back(self, m):
+        """``m`` straight back, or as much of it as the platforms drawn on the map leave."""
+        room = self.pa.straight_back(self.pose, m, self.platforms(), self.footprint)
+        if room < min(m, ROOM_BACK_M):
+            raise End(f"뒤에 그려 둔 플랫폼이 있어 물러날 자리가 {room * 100:.0f} cm 뿐임")
+        if room < m:
+            say(f"  뒤의 플랫폼 때문에 {m:.2f} m 대신 {room:.2f} m 만 물러납니다")
+        return room
+
     async def shift(self, m):
         x0, leg = self.pose[0], None
         if m < 0.0 and x0 + m < self.bounds.x_min_m + 0.25:
             raise End("뒤에 물러날 자리가 없음")
+        if m < 0.0:
+            m = -self.room_back(-m)
         leg = Leg(self, f"다시 보려고 {m:+.2f} m", abs(m))
         cmd, q = await leg.aimed(0.0)
         leg.steer_at = q
@@ -850,9 +862,27 @@ class Go:
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
         return how
 
+    def platforms(self) -> list:
+        """The platforms drawn on the console's map, as Rectangles of the pallet's frame: the map's pose of the truck and the
+        camera's are the same truck. None with no place on the map (the console without one)."""
+        from forklift_core.planning.geometry import Rectangle
+        from forklift_core.survey.goto import PLATFORM_PAD_M
+
+        here = (self.c.state.get("goto") or {}).get("localize") or {}
+        drawn = here.get("platforms") or []
+        if not drawn or here.get("status") != "accepted" or not here.get("pose"):
+            return []
+        (x, y, w), (px, py, pw), out = here["pose"], self.pose, []
+        for bx, by, bw, depth, width, _ in drawn:
+            u, v = (bx - x) * math.cos(w) + (by - y) * math.sin(w), (by - y) * math.cos(w) - (bx - x) * math.sin(w)
+            out.append(Rectangle(px + u * math.cos(pw) - v * math.sin(pw), py + u * math.sin(pw) + v * math.cos(pw),
+                                 depth + 2 * PLATFORM_PAD_M, width + 2 * PLATFORM_PAD_M, math.remainder(bw - w + pw, math.tau)))
+        return out
+
     async def align(self):
-        p, sure = self.pose, self.sure
-        run = asyncio.create_task(asyncio.to_thread(self.pa.plan_to_stand, p, sure, self.bounds, self.footprint, self.k, self.shape))
+        p, sure, others = self.pose, self.sure, self.platforms()
+        self.c.put("platforms", n=len(others), at=[[o.x_m, o.y_m, o.yaw_rad, o.length_m, o.width_m] for o in others])
+        run = asyncio.create_task(asyncio.to_thread(self.pa.plan_to_stand, p, sure, self.bounds, self.footprint, self.k, self.shape, others=others))
         while not run.done():  # up to 20 s a try: the steering stays held
             self.c.check()
             self.see(self.c.q())

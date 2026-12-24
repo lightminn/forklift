@@ -292,3 +292,23 @@ def test_the_path_is_followed_to_its_end():
         p = pa._on(p, v * dt, math.tan(q) / 0.66)
     assert how == "arrived"
     assert p[:2] == pytest.approx(tuple(poses[-1][:2]), abs=0.03) and p[2] == pytest.approx(poses[-1][2], abs=math.radians(1.5))
+
+
+def test_the_line_up_goes_round_a_platform_and_off_one_it_stands_at():
+    b, start = Bounds(-4.2, 0.8, -1.5, 1.5), (-(1.7 + S.axle_lens), 0.5, 0.0)
+    beside = Rectangle(-3.3, 0.45, 0.4, 0.3, 0.0)  # where the way without it backs to
+    without = pa.plan_to_stand(start, True, b, FP, 0.45)
+    got = pa.plan_to_stand(start, True, b, FP, 0.45, others=[beside])
+    free = FootprintCollisionChecker([beside], FP, Bounds(-9, 9, -9, 9))
+    assert not all(free.free(tuple(p)) for p in without[0]) and all(free.free(tuple(p)) for p in got[0])
+    ahead = (start[0], 0.0, 0.0)
+    at = Rectangle(start[0] - FP.rear_m - 0.20, 0.0, 0.4, 0.6, 0.0)  # it stands with its back to it
+    assert not FootprintCollisionChecker([at], FP, Bounds(-9, 9, -9, 9)).free(ahead, 0.08)
+    assert not isinstance(pa.plan_to_stand(ahead, True, b, FP, 0.45, others=[at]), str)
+
+
+@pytest.mark.parametrize("gap,room", [(None, 0.30), (1.0, 0.30), (0.20, 0.15), (0.02, 0.0)])
+def test_the_way_straight_back_ends_before_a_platform(gap, room):
+    p = (-2.0, 0.1, 0.0)
+    others = [] if gap is None else [Rectangle(p[0] - FP.rear_m - gap - 0.3, 0.1, 0.6, 0.8, 0.0)]
+    assert pa.straight_back(p, 0.30, others, FP) == pytest.approx(room, abs=0.021)

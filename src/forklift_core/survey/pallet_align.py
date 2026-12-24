@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
-from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
+from forklift_core.planning.geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 
 STAND_TIP_M = 0.28  # the tips before the face at the stand (the lens at 0.61 m, the 2026-12-21 first stand)
@@ -44,6 +44,7 @@ FAR_LENS_M, FAR_TO_M, FAR_STEP_M = 1.75, 1.45, 0.60  # nothing reads it from far
 UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
 SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.68, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
 # its face stands no farther across the truck's axis. The rough read is 6-12 cm off (the truck, 2026-12-23): a drive on it was always made twice
+BACK_CLEAR_M = 0.05  # m between the truck going straight back and a platform: 0.30 m by the wheels alone
 NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 
 
@@ -272,15 +273,40 @@ class Loop:
         return ("end", "rounds") if self.outs > self.rounds else ("look",)
 
 
+def clear_of(p, others, footprint: Footprint, margin_m: float) -> list:
+    """``others`` with each that the truck at ``p`` stands on or nearer to than ``margin_m`` made smaller until it does not: a
+    way off it is found, and what is left of it is still gone round."""
+    far, out = Bounds(-1e3, 1e3, -1e3, 1e3), []
+    for o in others:
+        while not FootprintCollisionChecker([o], footprint, far).free(p, margin_m):
+            o = Rectangle(o.x_m, o.y_m, o.length_m - 0.04, o.width_m - 0.04, o.yaw_rad) if min(o.length_m, o.width_m) > 0.05 else None
+            if o is None:
+                break
+        out += [] if o is None else [o]
+    return out
+
+
+def straight_back(p, m: float, others, footprint: Footprint) -> float:
+    """How far of ``m`` the truck at ``p`` can go straight back before it is within BACK_CLEAR_M of one of ``others``."""
+    check, d = FootprintCollisionChecker(clear_of(p, others, footprint, BACK_CLEAR_M), footprint, Bounds(-1e3, 1e3, -1e3, 1e3)), 0.0
+    while d < m:
+        on = min(m, d + 0.02)
+        if not check.free((p[0] - on * math.cos(p[2]), p[1] - on * math.sin(p[2]), p[2]), BACK_CLEAR_M):
+            return d
+        d = on
+    return m
+
+
 def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: float, shape: Shape = BUNDLED, *,
-                  straights=STRAIGHTS_M, plan_s: float = 20.0):
+                  straights=STRAIGHTS_M, plan_s: float = 20.0, others=()):
     """(poses, directions, curvatures) to the stand STAND_TIP_M before the face, its end straight and forward (FAR_MORE_M
     farther off after a rough look); or
-    "no_path:..." . The pallet is in the way, larger after a rough look; ``k_max``: 1/m the steering holds."""
+    "no_path:..." . The pallet is in the way, larger after a rough look; ``k_max``: 1/m the steering holds; ``others``: Rectangles
+    of the pallet's frame to go round (the platforms drawn on the map)."""
     cfg = PlannerConfig(curvature_limit_inv_m=0.84 * k_max, clearance_m=0.08, max_expansions=20000, primitive_length_m=0.3,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp", yaw_resolution_rad=math.radians(5.0))
     stand, pad, why = -(STAND_TIP_M + (0.0 if sure else FAR_MORE_M) + shape.axle_tip), 0.0 if sure else FAR_PAD_M, "no_path"
-    pallet = [Rectangle(shape.depth / 2, 0.0, shape.depth + 2 * pad, shape.width + 2 * pad, 0.0)]
+    pallet = [Rectangle(shape.depth / 2, 0.0, shape.depth + 2 * pad, shape.width + 2 * pad, 0.0), *clear_of(p, others, footprint, cfg.clearance_m)]
     for straight in straights:
         plan = plan_hybrid_astar(Pose2D(*p), Pose2D(stand - straight, 0.0, 0.0), pallet, footprint, bounds, cfg,
                                  deadline=time.monotonic() + plan_s)

@@ -1480,3 +1480,28 @@ def test_the_wait_before_the_next_try_ends_when_somebody_takes_the_lease():
     t0 = time.monotonic()
     asyncio.run(pg.rest(c, 20.0))
     assert 0.9 < time.monotonic() - t0 < 3.0
+
+
+def test_the_platforms_of_the_map_are_put_where_the_camera_says_the_pallet_is(go):
+    """The truck at (2, 1) looking along +y on the map, 1.5 m before a pallet by the camera and 0.1 m aside: a platform 1 m
+    ahead of the axle and 0.5 m to its left."""
+    go.pose = (-1.5, 0.1, 0.0)
+    go.c.state = {"goto": {"localize": {"status": "accepted", "pose": [2.0, 1.0, math.pi / 2], "platforms": [[1.5, 2.0, math.pi / 2, 0.4, 0.6, 0.12]]}}}
+    (o,) = go.platforms()
+    assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx((-0.5, 0.6, 0.0)) and (o.length_m, o.width_m) == pytest.approx((0.5, 0.7))
+    go.c.state["goto"]["localize"]["status"] = "lost"  # no place on the map: lined up without, as before
+    assert go.platforms() == []
+    go.c.state = {}
+    assert go.platforms() == [] and go.room_back(0.30) == 0.30
+
+
+def test_a_platform_behind_shortens_the_way_back_and_right_behind_is_a_persons(go):
+    go.pose = (-2.0, 0.0, 0.0)
+    for gap, back in ((0.25, 0.14), (0.08, None)):  # the platform is planned 5 cm larger, and 5 cm more are kept from it
+        mid = 0.0 - 0.17 - gap - 0.2
+        go.c.state = {"goto": {"localize": {"status": "accepted", "pose": [0.0, 0.0, 0.0], "platforms": [[mid, 0.0, 0.0, 0.4, 0.6, 0.12]]}}}
+        if back is None:
+            with pytest.raises(pg.End, match="플랫폼"):
+                go.room_back(0.30)
+        else:
+            assert go.room_back(0.30) == pytest.approx(back, abs=0.02)
