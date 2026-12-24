@@ -444,3 +444,28 @@ def test_the_hub_hands_the_picture_on_with_its_age(rig, tmp_path):
         assert (await ask(ch.Hub({}, device="x", child_port=1, web_root=None, origins=frozenset()))).status_code == 204  # no rounds here
 
     asyncio.run(go())
+
+
+def test_what_moves_the_pallets_is_the_round_until_changed_and_stays_while_either_is_there(rig, tmp_path):
+    from types import SimpleNamespace
+
+    cfg, looks = rig
+    (looks / "how").write_text("in hang")
+
+    def hub(*modes):
+        return ch.Hub({m: ["true"] for m in modes}, device=str(tmp_path / "none"), child_port=1, web_root=None, origins=frozenset(), rounds=cfg)
+
+    async def go():
+        h = hub("teleop", "operating")
+        assert h.status()["move_by"] == "round"
+        assert await hub("teleop").set_move_by("operating") == (False, "move_by_unknown")  # this truck has no operating mode
+        assert await h.set_move_by("operating") == (True, None) and h.status()["move_by"] == "operating"
+        h.mode, h.child = "operating", SimpleNamespace()
+        assert await h.set_move_by("round") == (False, "move_by_busy") and h.move_by == "operating"
+        h.mode, h.child, h.variant = "teleop", None, {"kind": "drive"}
+        assert await h.set_move_by("round") == (True, None)
+        assert await h.round_start({"pallet": A, "drop": B}) == (True, None)
+        assert await h.set_move_by("operating") == (False, "move_by_busy")
+        await h.round_stop()
+
+    asyncio.run(go())
