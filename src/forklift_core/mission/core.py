@@ -4114,7 +4114,7 @@ class MissionCore:
     def _goal_hold_due(self, signed_speed: float) -> bool:
         """The SLAM is tracking and the phase's final goal within its hold's window (``follow``'s last rule)."""
         ms = self.ms
-        if ms.phase == "approach" and self.docking_follows_slam():
+        if ms.phase == "approach" and self.docking_follows_slam() or self.leg_unsearched(ms.phase):
             return False
         return (
             ms.phase in ("observe", "approach", "transport", "return_home")
@@ -6196,7 +6196,7 @@ class MissionCore:
         }
         hooks.write_paths()
         hooks.show_path(paths["approach"], "Approach", (0.05, 0.45, 1.0))
-        if "transport" in paths:  # 10b-2: an approach-only mission has none
+        if "transport" in paths and paths["transport"].status != "not_searched":  # 10b-2: an approach-only mission has none
             hooks.show_path(paths["transport"], "Transport", (1.0, 0.65, 0.04))
         if not self._real_vehicle():  # sim-to-real 4d-2a: a simulation export, none on the real truck
             hooks.export_scene()
@@ -10414,8 +10414,8 @@ class MissionCore:
         slam = self.slam
         trackers = self.trackers
         docking = slam["docking"]
-        if docking["status"] not in ("pending", "armed"):
-            return
+        if docking["status"] not in ("pending", "armed") or self.leg_unsearched("transport"):
+            return  # (the live leg arms it on its own path)
         full = paths["transport"]
         # The current round's stop: 1.5 m, then 0.4 m (Codex 5de6c3a P2).
         prefix = final_straight_prefix(full, docking.get("keep_m", geometry.delivery_straight_m))
@@ -11274,6 +11274,8 @@ class MissionCore:
                     )
                     event["pallet_frame_change"] = list(frame_change)
                     slam["return_scenario"] = return_scenario
+            if self.leg_unsearched(leg):
+                return  # the live leg plans it from the released pose; its own replan here would be a second search
             need_ = {"leg": leg, "event": event, "after": tuple(float(v) for v in after),
                      "return_scenario": return_scenario, "redo": False}
             if self.real_transport_core():
@@ -11713,7 +11715,14 @@ class MissionCore:
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
+            if self.real_transport_core():
+                # docs/plans/2026-12-24-c-start-without-carry.md (lead): no way yet ends nothing and calls nobody -- the
+                # truck stands and asks again; STOP and the other ends stay the operator's
+                if tries >= 5:
+                    hooks.warn(t, "leg_search_goes_on", {"phase": ms.phase, "tries": tries,
+                                                         "status": named_failure(live)}, key=ms.phase)
+            else:
+                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
@@ -12361,6 +12370,11 @@ class MissionCore:
         hooks.set_rear(rear_)
         slam["control"][-1][1:4] = rear_.tolist()
 
+    def leg_unsearched(self, leg: str) -> bool:
+        """Whether ``leg`` still is the placeholder of ``plan_transport(search_later_legs=False)``: no path to follow, hold
+        or arm by -- the live leg plans it (docs/plans/2026-12-24-c-start-without-carry.md)."""
+        return leg in ("transport", "return_home") and getattr(self.paths.get(leg), "status", None) == "not_searched"
+
     def job_pending(self) -> bool:
         return self.pending is not None or self.grid_need is not None
 
@@ -12505,7 +12519,8 @@ class MissionCore:
                         self._moving_carry = None  # a stand ends the motion watch (Codex impl round 1 P2-3)
                 return SimpleNamespace(hold=running_ and (self.release_replan_needed is not None
                                                           or self.observe_failed_needed is not None
-                                                          or self.stop_need is not None))
+                                                          or self.stop_need is not None
+                                                          or self.leg_unsearched(self.ms.phase)))
             if self.release_replan_needed is not None and not paused and self.commands.status == "running":
                 need, self.release_replan_needed = self.release_replan_needed, None
                 self._ask("release", lambda t_, rear_, need_=need: self._release_request(t_, need_),
@@ -12517,6 +12532,11 @@ class MissionCore:
                 return SimpleNamespace(hold=True)
             if self.stop_need is not None and not paused and self.commands.status == "running":
                 return self._stop_need_tick(t, rear, truth_speed)
+            if (self.leg_unsearched(self.ms.phase) and not paused and self.commands.status == "running"
+                    and (self.slam is None or self.slam.get("pending_release") is None)):
+                # the leg is asked here and the truck stands between the tries too: nothing follows the placeholder
+                self.live_leg(t, rear, self.ms.phase == "transport")
+                return SimpleNamespace(hold=True)
             return SimpleNamespace(hold=False)
         moving_ = (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
         if moving_:  # 4d-1: a safety speed (the runner passes the true speed exactly in the simulation)
@@ -12946,6 +12966,9 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **grid_,
+                       # docs/plans/2026-12-24-c-start-without-carry.md: a stop at the lift drives no later leg, and
+                       # a carry's are planned again from where the truck stands (``live_leg``)
+                       search_later_legs=not (options.grid_planning and self.real_transport_core()),
                        **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_transport",

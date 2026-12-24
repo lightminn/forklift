@@ -1986,6 +1986,27 @@ def goto_permit_link(drive_meta, scan_permit, vehicle, core=None, link_path=None
     return True
 
 
+def hand_turn_link(drive_meta, scan_permit, vehicle, *, surveying: bool, record=None, link_path=None) -> bool:
+    """Hand driving without a map: the pose turns on the loose link's table and the rear wheels (``ScanPermit.set_turn``),
+    not on the motor's angle. A table that cannot be read is a warning: it drives on as before. A drive map and a survey
+    have their own rule (``goto_permit_link``; the map build reads a survey's odometry from its header)."""
+    if drive_meta is not None or surveying or scan_permit is None or not hasattr(scan_permit, "set_turn"):
+        return False
+    from forklift_core.plant import steer_link
+
+    try:
+        link = steer_link.load(link_path) if link_path else steer_link.load()
+    except Exception as exc:  # noqa: BLE001 -- whatever is wrong with the file, the truck drives on
+        print(f"teleop_bridge: the steering table is not read ({exc}): the pose turns by the motor's angle", file=sys.stderr)
+        if record is not None:
+            record.put_row({"t": "turn_table", "ok": False, "why": str(exc)})
+        return False
+    scan_permit.set_turn(link, vehicle.steering.wheelbase_m)
+    if record is not None:
+        record.put_row({"t": "turn_table", "ok": True, "label": link.label})
+    return True
+
+
 def set_wheel_split(core, vehicle, link_path=None) -> bool:
     """Every closed-loop session: the rear wheels' speeds split for the turn the measured steering makes through the
     loose link's table, not the commanded angle's (2026-12-22, three current stops at full lock). True when set."""
@@ -2451,6 +2472,7 @@ def _main(argv, stop_asked: dict) -> int:
                             area_id=drive_dmap.area_id))
         goto_permit_link(drive_meta, scan_permit, bridge.vehicle, bridge.core, explore=bool(args.survey_explore),
                          link=explore_link)
+        hand_turn_link(drive_meta, scan_permit, bridge.vehicle, surveying=surveying, record=record)
         set_wheel_split(bridge.core, bridge.vehicle)
         goto_permit_fallback(drive_meta, scan_permit, real=synthetic is None, dmap=drive_dmap)
         bridge.survey_explore = bool(args.survey_explore)
