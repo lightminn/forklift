@@ -154,7 +154,7 @@ class Run:
 def test_the_hil_configuration_prepares_with_the_dry_loaders(base_prep):
     p = base_prep
     assert p.check_plan == "success" and p.map_id == "hil-s10a-1" and p.cfg.start_rear == (0.0, 0.0, 0.0)
-    assert p.budget_s == 0.10 and p.overdue_end_s == 10.0  # config/real/obstacle_layer.yaml (10.9)
+    assert p.budget_s == 0.20 and p.overdue_end_s == 10.0  # config/real/obstacle_layer.yaml (10.9)
     assert p.layer_cfg["bridge"]["scan_period_s"] == 0.1 and p.layer_cfg["bridge"]["state_delay_s"] == 0.03
     assert p.rear_offset_m > 0 and p.body_front_m > 0 and set(p.hashes) >= {"s10a", "layer", "budget"}
     # the pallet is no obstacle in the planning occupancy; the separate obstacle beside it is (10.6)

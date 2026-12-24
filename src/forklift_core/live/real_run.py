@@ -2621,7 +2621,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             return ra.SnapshotView(None if key is None else layer.installed_correction(), applied_c,
                                    None if newest is None else int(prep.start_ns + newest * 1e9),
                                    layer.installing(), None if key is None else key.correction_gen, applied_v,
-                                   wait_ if wait_ == "layer_overdue" else None)
+                                   carried=layer.carried(applied_c),
+                                   layer_wait=wait_ if wait_ == "layer_overdue" else None)
 
         def worker_ok(n):
             return bool(prep.jobs.alive) and worker.alive

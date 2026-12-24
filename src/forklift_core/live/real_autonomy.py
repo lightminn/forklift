@@ -771,6 +771,7 @@ class SnapshotView:
     applied_generation: int | None = None  # two generations are two corrections
     layer_wait: str | None = None  # the layer watchdog's wait ("layer_overdue"): a scan late within its end is a
     # wait, not a stale-scan latch (Codex 5a impl P2-7); past the end the loop latches on the watchdog itself
+    carried: bool = False  # the installed snapshot is an earlier correction's and still answers (``RealLayer.carried``)
 
 
 @dataclass(frozen=True)
@@ -868,6 +869,8 @@ def auto_ready_refusal(now_ns: int, stage: str, ev: Evidence, bypass=frozenset()
     # mission, path, exemption, load) stays a wait (5c-1 r2 P2-3: the view's ``installing`` ignores the correction then)
     if sn.installing:
         return "wait:snapshot_installing"
+    if sn.carried:
+        return None
     # the values always match (5c-1 r6 P2-3: another correction's grid with this correction's pose mixes frames); the
     # snapshot bypass skips only the generation number
     if sn.installed_correction is None or tuple(sn.installed_correction) != tuple(sn.applied_correction):

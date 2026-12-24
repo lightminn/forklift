@@ -47,6 +47,7 @@ from forklift_core.live.inside_free_gate import (
     span_margin,
 )
 from forklift_core.live.scan_valid_stats import ScanValidStats
+from forklift_core.localization.slam_pose import invert
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -69,6 +70,8 @@ __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealS
 VALID_FRACTION_MIN = 0.5
 # a beam the map opened (``map_view``) is asked again once the truck is known to have been this far from where it was asked
 FAR_MOVED_M, FAR_TURNED_RAD = 0.10, math.radians(2.0)
+# a SLAM correction smaller than this keeps the map in use until the next scan's (``RealLayer.carried``)
+CARRY_M, CARRY_RAD = FAR_MOVED_M, FAR_TURNED_RAD
 
 
 @dataclass(frozen=True)
@@ -483,8 +486,41 @@ class RealLayer:
                          "version": int(version), "current_pose": tuple(float(v) for v in current_pose),
                          "path_ahead": None if path_ahead is None else np.asarray(path_ahead, dtype=float).copy(),
                          "loaded": bool(loaded), "direction": int(direction), "odom_pose": None}
+        if self.carried():
+            self.counts["corrections_carried"] = self.counts.get("corrections_carried", 0) + 1
+            return None  # the map in use still answers: the next scan's computation takes the new correction in
         self._submit(now_s)
         return None
+
+    def _near(self, key, correction) -> bool:
+        """Whether a result of ``key`` made with ``correction`` answers for the current key: the same one, or one that
+        differs in the SLAM correction alone, by less than ``CARRY_M`` and ``CARRY_RAD`` where the truck is (lead
+        2026-12-24). The scans it was made of keep their age limits; ``_as_installed`` takes the poses into its map."""
+        cur = self.current_key()
+        if cur is None or key == cur:
+            return cur is not None
+        if replace(key, correction_gen=0) != replace(cur, correction_gen=0):
+            return False
+        now = self._request["current_pose"]
+        was = compose(correction, compose(invert(self._request["correction"]), now))
+        return math.hypot(was[0] - now[0], was[1] - now[1]) < CARRY_M and \
+            abs(math.remainder(was[2] - now[2], 2 * math.pi)) < CARRY_RAD
+
+    def carried(self, applied=None) -> bool:
+        """The installed result is of an earlier SLAM correction, and near enough to go on with. ``applied``: only
+        while the correction the layer was last asked with is that one."""
+        inst = self._installed
+        if applied is not None and (self._request is None or self._request["correction"] != tuple(applied)):
+            return False
+        return inst is not None and inst["key"] != self.current_key() and self._near(inst["key"], inst["correction"])
+
+    def _as_installed(self, pose) -> tuple:
+        """``pose`` of the current correction's map in the installed result's: the truck and what its scans saw keep
+        their places to each other, whatever the correction moved both by."""
+        inst, pose = self._installed, tuple(float(v) for v in pose)
+        if inst is None or inst["key"] == self.current_key() or inst["correction"] == self._request["correction"]:
+            return pose
+        return compose(inst["correction"], compose(invert(self._request["correction"]), pose))
 
     def track(self, current_pose, path_ahead, direction: int = 0) -> None:
         """Each control tick (the loop): the pose, the path still ahead and its gear leg's direction the next
@@ -539,6 +575,8 @@ class RealLayer:
         if self.snapshot is None:
             return "no_snapshot"
         footprint, own = self.footprints(loaded, direction)
+        current_pose = self._as_installed(current_pose)
+        way = np.asarray([self._as_installed(p) for p in way], dtype=float)
         cfg = self.permission.config
         near, past = (self.permission.check_path(self.snapshot, way, footprint, own, current_pose=current_pose,
                                                  direction=direction, unknown_passes=passes)
@@ -817,10 +855,10 @@ class RealLayer:
                     "t": "layer_compute", "ms": round(1e3 * job["compute_s"], 2),
                     "planning": job.get("planning_pallet") is not None, "scan_id": job["scan_id"],
                     # its newest scan's first use, as the budget judges it: once for each scan
-                    "first_use_ms": None if last_ is None or job["key"] != self.current_key()
+                    "first_use_ms": None if last_ is None or not self._near(job["key"], job["correction"])
                     or job["scan_id"] <= self._first_used_id else round(1e3 * (now_s - last_), 2)})
                 del self._compute_rows[:-256]
-            if job["key"] != self.current_key():
+            if not self._near(job["key"], job["correction"]):
                 self.counts["stale_results"] += 1
                 continue
             self.snapshot = result["snapshot"]
@@ -879,8 +917,11 @@ class RealLayer:
     def installing(self, ignore_correction: bool | None = None) -> bool:
         """No result yet, or the installed one is not the current key's. ``ignore_correction``: only a different
         correction generation does not count (the operator's snapshot bypass, 5c-1 r2 P2-3) -- a different mission,
-        path, exemption or load still does."""
+        path, exemption or load still does. False: the current correction's own result only; None: one ``carried``
+        answers too."""
         if ignore_correction is None:
+            if self.carried():
+                return False
             ignore_correction = self.correction_bypassed
         if self._installed is None:
             return True
@@ -919,6 +960,7 @@ class RealLayer:
             self.permission.last_answer = {"branch": early, "value": 0.0}
             return 0.0, early
         footprint, own = self.footprints(loaded, direction)
+        current_pose = self._as_installed(current_pose)
         kw = {}
         if path_end_slack_m > 0.0:
             kw["path_end_slack_m"] = float(path_end_slack_m)

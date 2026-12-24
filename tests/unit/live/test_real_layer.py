@@ -11,7 +11,7 @@ import yaml
 
 from forklift_core.live.inside_free_gate import CleanScanGate
 from forklift_core.live.real_layer import FIRST_MAP_MAX_S, LayerKey, ManualWorker, RealLayer, RealScan, real_layer_configs
-from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable
+from forklift_core.perception.obstacle_grid import OCCUPIED, AgeErrorTable, compose
 from forklift_core.planning.geometry import Footprint
 
 from test_teleop_bridge_cycle import MS  # noqa: F401 -- the shared test conventions
@@ -499,7 +499,7 @@ def test_a_re_projection_of_a_scan_first_used_in_time_is_not_late():
     lay.add_scan(wall(1.0), 1.1)
     lay.worker.step()
     lay.install_ready(1.12)
-    ask(lay, 1.24, version=1)  # a correction change re-projects the same scan
+    corrected(lay, 1.24, (0.2, 0.0, 0.0))  # a large correction re-projects the same scan
     lay.worker.step()
     assert lay.install_ready(1.24) == 1
     assert lay.watchdog(1.24) is None
@@ -559,7 +559,7 @@ def test_installing_may_ignore_only_the_correction_generation():
     lay.worker.step()
     lay.install_ready(1.12)
     ask(lay, 1.13, version=1)  # a new correction generation with the same values, not installed
-    assert lay.installing() and not lay.installing(ignore_correction=True)
+    assert lay.installing(ignore_correction=False) and not lay.installing(ignore_correction=True)
     lay.exempt = (2.0, 0.0, 0.4, 0.6, 0.0)  # another exemption too
     assert lay.installing(ignore_correction=True)
     lay2 = layer()
@@ -570,6 +570,87 @@ def test_installing_may_ignore_only_the_correction_generation():
     assert lay2.installing(ignore_correction=True)  # 5c-1 r3 P1: other correction values -- still waited for
 
 
+def corrected(lay, t, correction, version=1, pose=None):
+    """The same truck under another SLAM correction: its pose in the map is the correction of its own odometry."""
+    pose = compose(correction, (0.0, 0.0, 0.0)) if pose is None else pose
+    path = [compose(correction, (x, 0.0, 0.0)) for x in (0.0, 0.5, 1.0, 1.5, 2.0)]
+    lay.refresh(t, correction, version, current_pose=pose, path_ahead=np.array(path), loaded=False)
+    return pose
+
+
+def seen():
+    """A layer with the map of one scan installed."""
+    lay = layer()
+    lay.add_scan(wall(1.0), 1.1)
+    corrected(lay, 1.11, (0.0, 0.0, 0.0), 0)
+    lay.worker.step()
+    lay.install_ready(1.12)
+    return lay
+
+
+def asked(lay, t, pose):
+    return lay.limit(t, current_pose=pose, curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=1.0)
+
+
+def test_a_small_correction_goes_on_until_the_next_scans_map():
+    lay = seen()
+    corrected(lay, 1.13, (0.05, -0.03, math.radians(1.5)))
+    assert lay.carried() and not lay.installing() and lay.counts["corrections_carried"] == 1
+    lay.worker.step()
+    assert lay.install_ready(1.14) == 0  # no computation of its own
+    lay.add_scan(wall(1.1), 1.2)
+    lay.worker.step()
+    assert lay.install_ready(1.21) == 1 and not lay.carried() and not lay.installing(ignore_correction=False)
+
+
+@pytest.mark.parametrize("correction", ((0.11, 0.0, 0.0), (0.0, 0.0, math.radians(2.1))))
+def test_a_large_correction_waits_for_its_own_map(correction):
+    lay = seen()
+    pose = corrected(lay, 1.13, correction)
+    assert not lay.carried() and lay.installing()
+    assert asked(lay, 1.13, pose) == (0.0, "snapshot_installing")
+    lay.worker.step()  # computed at once, on the scan at hand
+    assert lay.install_ready(1.14) == 1 and not lay.installing()
+
+
+def test_the_shift_is_judged_where_the_truck_is_not_at_the_maps_origin():
+    """20 m from the origin a turn of 1 deg taken back by the correction's own x, y moves the truck by nothing."""
+    lay = layer(placer=lambda a, b: (20.0, 0.0, 0.0))
+    turn = math.radians(1.0)
+    still = (20.0 - 20.0 * math.cos(turn), -20.0 * math.sin(turn), turn)
+    lay.refresh(1.11, (0.0, 0.0, 0.0), 0, current_pose=(20.0, 0.0, 0.0), path_ahead=None, loaded=False)
+    lay.add_scan(wall(1.0), 1.12)
+    lay.worker.step()
+    lay.install_ready(1.13)
+    lay.refresh(1.14, still, 1, current_pose=compose(still, (20.0, 0.0, 0.0)), path_ahead=None, loaded=False)
+    assert math.hypot(*still[:2]) > 0.3 and lay.carried()
+    lay.refresh(1.14, (0.0, 0.0, turn), 2, current_pose=compose((0.0, 0.0, turn), (20.0, 0.0, 0.0)), path_ahead=None,
+                loaded=False)
+    assert not lay.carried()  # the same turn about the origin alone: 0.35 m here
+
+
+def test_a_small_correction_carries_nothing_else_over():
+    for change in (lambda lay: setattr(lay, "exempt", (2.0, 0.0, 0.4, 0.6, 0.0)),
+                   lambda lay: setattr(lay, "context", (7, ("other",)))):
+        lay = seen()
+        change(lay)
+        corrected(lay, 1.13, (0.02, 0.0, 0.0))
+        assert not lay.carried() and lay.installing()
+
+
+def test_a_result_begun_before_a_small_correction_is_used():
+    """On the Jetson a computation takes about as long as the corrections are apart: thrown away, none would be left."""
+    lay = seen()
+    lay.add_scan(wall(1.1), 1.2)
+    pose = corrected(lay, 1.21, (0.02, 0.0, 0.0))
+    lay.worker.step()  # the scan's own, asked before the correction
+    assert lay.install_ready(1.25) == 1 and lay.counts["stale_results"] == 0 and lay.carried()
+    assert lay.watchdog(1.25) is None and asked(lay, 1.25, pose)[1] not in ("snapshot_installing", "scan_stale")
+    assert lay.installed_newest_s() == 1.1
+    # its scans keep their age: no map is gone on with past it
+    assert asked(lay, 1.46, pose) == (0.0, "scan_stale")
+
+
 def test_the_path_end_slack_reaches_the_permission_after_the_layers_own_checks():
     """U3e-1b (docs/plans/2026-11-27-real-path-end-hold.md 3): ``path_end_slack_m`` goes to ``allowed_speed`` only when
     given, and only after the layer's own refusals -- an old scan at the evidence instant is still ``scan_stale``."""
@@ -577,7 +658,7 @@ def test_the_path_end_slack_reaches_the_permission_after_the_layers_own_checks()
     seen = []
     lay.permission.allowed_speed = lambda *a, **k: seen.append(k) or (0.3, "ok")
     lay.installing = lambda ignore_correction=None: False
-    lay._installed = {"newest_scan_s": 1.0}
+    lay._installed = {"newest_scan_s": 1.0, "key": lay.current_key()}
     lay.watchdog = lambda now_s: None
     kw = dict(current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.05)
     assert lay.limit(1.0, evidence_s=1.035, **kw) == (0.3, "ok") and "path_end_slack_m" not in seen[-1]
