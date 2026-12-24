@@ -123,6 +123,7 @@ class GridConfig:
     rho_bands_m: tuple[float, ...] = (1.5, 2.5, 3.25, 4.0)  # free shrink computed per band edge
     close_gap_m: float = 0.0  # fill gaps in the occupied cells narrower than twice this (0: off)
     free_min_width_m: float = 0.0  # FREE only where a disk this wide fits in free space or the truck (0: off)
+    exact_marks: bool = False  # a hit's disk around its own point, not around any point of its cell
     taper_m: float = 0.0  # no FREE within this of an OCCUPIED cell: an object wider below the plane (0: off)
     # the range error bound: "const" -- sensor_bound_m for every range (as every earlier run); "a2_spec" -- P3a's,
     # read from the measured range (sensor_bound_at)
@@ -927,6 +928,9 @@ class ObstacleGrid:
         nx, ny = cfg.shape
         ci = np.floor((px - cfg.x_min_m) / res).astype(int)
         cj = np.floor((py - cfg.y_min_m) / res).astype(int)
+        if cfg.exact_marks:
+            self._mark_exact(state, ci, cj, (px - cfg.x_min_m) / res - ci, (py - cfg.y_min_m) / res - cj, radii / res)
+            return
         # The point sits anywhere in its cell: mark every cell whose square a
         # disk of radius r around any point of that cell can touch.
         levels = np.ceil(radii / (res / 4)) * (res / 4)
@@ -937,6 +941,22 @@ class ObstacleGrid:
             cj_ = (at + (1 << 31)) % (1 << 32) - (1 << 31)
             ti = (((at - cj_) >> 32)[:, None] + offsets[None, :, 0]).ravel()
             tj = (cj_[:, None] + offsets[None, :, 1]).ravel()
+            inside = (ti >= 0) & (ti < nx) & (tj >= 0) & (tj < ny)
+            state[ti[inside], tj[inside]] = OCCUPIED
+
+
+    def _mark_exact(self, state, ci, cj, fx, fy, radii) -> None:
+        """OCCUPIED in every cell whose square comes within each radius of the point itself: ``ci, cj`` its cell, ``fx,
+        fy`` where in it, all in cells. A subset of the cells drawn for the point's whole cell."""
+        nx, ny = self.config.shape
+        levels = np.ceil(radii * 4) / 4
+        for level in np.unique(levels):
+            sel = levels == level
+            di, dj = _offsets_cached(level).T
+            gap_x = np.maximum(np.maximum(di - fx[sel, None], fx[sel, None] - di - 1), 0.0)
+            gap_y = np.maximum(np.maximum(dj - fy[sel, None], fy[sel, None] - dj - 1), 0.0)
+            n, k = np.nonzero(np.hypot(gap_x, gap_y) <= radii[sel, None] + 1e-9)
+            ti, tj = ci[sel][n] + di[k], cj[sel][n] + dj[k]
             inside = (ti >= 0) & (ti < nx) & (tj >= 0) & (tj < ny)
             state[ti[inside], tj[inside]] = OCCUPIED
 
