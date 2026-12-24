@@ -355,15 +355,4 @@ def play_outline_deviation_m(comp: PlayCompensation, steering, stopping, *, foot
     return (s * s / 2.0 + r * s) * dk
 
 
-def play_outline_refusal(comp: PlayCompensation, steering, stopping, *, envelope_m: float, footprints,
-                         max_speed_mps: float) -> str | None:
-    """D1's outline margin: ``play_outline_deviation_m`` must stay within the permit's outline envelope. None: within;
-    else the reason."""
-    dev = play_outline_deviation_m(comp, steering, stopping, footprints=footprints, max_speed_mps=max_speed_mps)
-    if dev > float(envelope_m) + 1e-12:
-        return (f"play_compensation_outline:e={_outline_error_rad(comp):.4f}rad,dev={dev * 1000:.1f}mm>"
-                f"{float(envelope_m) * 1000:.1f}mm")
-    return None
-
-
-__all__ = ["condition_of", "play_outline_deviation_m", "play_outline_refusal", "unmeasured_error_rad", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]
+__all__ = ["condition_of", "play_outline_deviation_m", "unmeasured_error_rad", "CONDITIONS", "PlayCompensation", "RealPlayModel", "parse_play_compensation", "play_for_vehicle"]

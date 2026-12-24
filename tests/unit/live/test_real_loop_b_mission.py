@@ -180,12 +180,29 @@ def test_nothing_moves_after_the_approach_only_end():
     assert any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k - 1:]) or r.mcu.mode == Mode.DISARMED
 
 
-def test_b_runs_at_as_supervised_cap():
+def test_b_drives_at_the_sessions_cap_where_its_stop_fits_and_slower_where_it_does_not():
+    """Lead 2026-12-24: 0.06 m/s at the pallet alone. On the way B takes the fastest speed whose stop still fits
+    (``_b_sweep_at``, what the write check asks), so none of its pieces is refused for its speed."""
     r = b_rig()
     b_submitted(r)
     run_until(r, lambda: r.core.ms.phase == "approach" and r.core.mission_kind == "B")
-    assert r.loop._speed_cap() == pytest.approx(min(r.loop.max_speed_mps, r.loop.declared_speed_mps))
-
+    loop, read = r.loop, r.loop._b_read_at
+    low, full, sweep = loop._b_speed_cap(), loop.max_speed_mps, loop._b_sweep_at
+    assert loop._speed_cap() == pytest.approx(full) and full > low
+    for room in (0.0, low, 0.08, 0.11, full):  # the fastest speed whose stop fits here
+        loop._b_sweep_at = lambda v, room=room: None if v <= read(room) + 1e-9 else "b_sweep_bound"
+        cap = loop._speed_cap()
+        assert low <= cap <= max(low, room) + 1e-9 and cap >= room - (full - low) / 8 - 1e-9, room
+    loop._b_sweep_at = lambda v: None
+    loop.frozen.b["relook_m"] = 0.1  # C's move to read: confirmed for the low speed's stop
+    assert loop._speed_cap() == pytest.approx(low)
+    del loop.frozen.b["relook_m"]
+    loop._b_sweep_at, before = sweep, len(r.transport.sent)
+    run_until(r, lambda: ended(r), limit=4000)
+    radius = r.loop.kin.cfg.wheel_radius_m[0]
+    sent = [abs(m.left_wheel_rad_s + m.right_wheel_rad_s) / 2 * radius for _, _, _, m in r.transport.sent[before:]
+            if isinstance(m, Drive)]
+    assert low * 1.3 < max(sent) <= full * 1.01
 
 def test_a_b_submit_needs_the_bound_approach_confirmation_even_with_the_bypass():
     r = b_rig()
@@ -997,24 +1014,24 @@ def test_the_planner_stop_is_the_moved_stands():
 def test_the_hull_reach_is_sized_for_a_valid_moving_reading():
     """Codex 10b-2 impl round 5 P2: the cap plus the slack (0.081 m/s seen at a 45 ms delay bound is under it)."""
     r = b_rig()
-    assert r.loop._b_hull_reach() == pytest.approx(r.loop._b_preview_reach())  # noqa: SLF001
+    assert r.loop._b_hull_reach() < r.loop._b_preview_reach()  # noqa: SLF001 -- the way there may be driven faster
     assert r.loop._b_speed_cap() + r.loop.B_PREVIEW_SPEED_SLACK_MPS >= 0.081  # noqa: SLF001
 
 
 def test_the_confirmation_sizes_bs_reach_by_bs_own_cap():
-    """Codex 10b-2 impl round 6 P2: before any B mission runs (the cap then the session's own), the confirmation's
-    reach is B's -- the cap B's commands are held to."""
+    """Codex 10b-2 impl round 6 P2: before any B mission runs, the confirmation's reach at the pallet is B's low cap's,
+    and the area's is the session cap's, the fastest B may drive on its way (lead 2026-12-24)."""
     from forklift_core.planning import b_approach as ba
 
     r = b_rig()
     loop = r.loop
     loop.max_speed_mps = 0.15
     assert loop.core.mission_kind != "B" and loop._speed_cap() == pytest.approx(0.15)  # noqa: SLF001
-    want = ba.sweep_reach(r.core.geometry.unloaded_footprint,
-                          speed_mps=min(0.15, loop.declared_speed_mps) + loop.B_PREVIEW_SPEED_SLACK_MPS,
-                          **loop._b_stop_model())  # noqa: SLF001
-    assert loop._b_preview_reach() == pytest.approx(want)  # noqa: SLF001
-    assert loop._b_hull_reach() == pytest.approx(want)  # noqa: SLF001
+    for cap, got in ((0.15, loop._b_preview_reach()), (loop.declared_speed_mps, loop._b_hull_reach())):  # noqa: SLF001
+        assert got == pytest.approx(ba.sweep_reach(
+            r.core.geometry.unloaded_footprint, speed_mps=loop._b_read_at(cap), **loop._b_stop_model()))  # noqa: SLF001
+    # the slack over what is driven: a reading of 0.264 m/s was seen at 0.210 (Codex 2026-12-24)
+    assert loop._b_read_at(0.06) == pytest.approx(0.12) and loop._b_read_at(0.20) == pytest.approx(0.288)  # noqa: SLF001
 
 
 def test_the_b_stop_model_turns_from_the_measured_steering():

@@ -35,6 +35,7 @@ HOME_STAND = (1.8769255546206358, 0.3294634692076155, 0.20923551239239796)
 FAR_STANDS = ((2.06029704828112, 0.33437510988363983, 0.24911999057529788),
               (2.144436289356169, 0.36674651632273275, 0.23114384766933285))
 AGED_S = 0.31
+RUN_DELAY_S = 0.05 + 0.10  # the STATE's delay, and the second revolution the runs' layer counted (until 2026-12-24)
 BOX = (2.6, 1.4, 0.3, 0.2, 0.0)  # config/real/s10a_hil.yaml hil.obstacles[0]
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)
 BOUNDS = Bounds(-1.0, 6.0, -2.5, 2.5)
@@ -48,8 +49,8 @@ def stall_occupancy(with_box: bool = True, start=STALL, age_s: float = 0.05) -> 
     t = json.loads((REPO / "config/obstacle_odometry_age_team_spec.json").read_text())
     table = AgeErrorTable(tuple(t["ages_s"]), tuple(t["position_max_m"]), tuple(t["yaw_max_rad"]))
     hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.5, y_max_m=3.5)
-    # the HIL run's layer: max_speed 0.15 (v_scan 1.5x), scan period 0.1 s, state delay 0.05 s
-    g, _ = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=0.05,
+    # the HIL run's layer: max_speed 0.15 (v_scan 1.5x), ``RUN_DELAY_S``
+    g, _ = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=RUN_DELAY_S,
                               v_scan_mps=0.225, kappa_max_inv_m=CURVATURE, hall=hall)
     scan = ss.SyntheticScan.__new__(ss.SyntheticScan)
     scan.odom_pose, scan.mount, scan.sensor = (lambda: start), (0.22, 0.0, 0.0), "lidar"
@@ -207,7 +208,7 @@ def drive_home(got, start, kappa, held):
     tb = json.loads((REPO / "config/obstacle_odometry_age_team_spec.json").read_text())
     table = AgeErrorTable(tuple(tb["ages_s"]), tuple(tb["position_max_m"]), tuple(tb["yaw_max_rad"]))
     hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.5, y_max_m=3.5)
-    gcfg, pcfg = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=0.05,
+    gcfg, pcfg = real_layer_configs(layer, error_table=table, budget_s=0.1, scan_period_s=0.10, state_delay_s=RUN_DELAY_S,
                                     v_scan_mps=0.225, kappa_max_inv_m=CURVATURE, hall=hall)
     perm, grid = DrivePermission(pcfg), ObstacleGrid(gcfg)
 

@@ -86,27 +86,44 @@ def nominal_base_from_optical(xyz, tilt_down_rad: float) -> np.ndarray:
     return m
 
 
-def _nominal_mount(mount: dict, base_z_m: float) -> Mount | None:
+def _taped(mount: dict) -> tuple[np.ndarray, str] | None:
+    """(4x4 in base_link, its date) of ``mount.taped``: what sets a reading through the nominal mount onto the tape."""
+    row = mount.get("taped")
+    if row is None:
+        return None
+    x, y, yaw = (float(v) for v in row["move"])
+    if not all(math.isfinite(v) for v in (x, y, yaw)):
+        raise FeedRefused("mount_not_finite")
+    m = np.eye(4)
+    m[:2, :2] = ((math.cos(yaw), -math.sin(yaw)), (math.sin(yaw), math.cos(yaw)))
+    m[:2, 3] = x, y
+    return m, str(row["date"])
+
+
+def _nominal_mount(mount: dict, base_z_m: float, taped: bool = False) -> Mount | None:
     nom = mount.get("nominal")
     if not isinstance(nom, dict) or nom.get("xyz_m") is None or nom.get("tilt_down_rad") is None:
         return None
     xyz = [float(v) for v in nom["xyz_m"]]
     if len(xyz) != 3 or not all(math.isfinite(v) for v in xyz) or not math.isfinite(float(nom["tilt_down_rad"])):
         raise FeedRefused("mount_not_finite")
-    return Mount(transform=nominal_base_from_optical(xyz, nom["tilt_down_rad"]),
-                 record=f"nominal:{nom.get('source', 'model')}", rides_lift=bool(nom.get("rides_lift")),
+    at, record = nominal_base_from_optical(xyz, nom["tilt_down_rad"]), f"nominal:{nom.get('source', 'model')}"
+    if taped and (tape := _taped(mount)) is not None:
+        at, record = tape[0] @ at, f"{record}+taped:{tape[1]}"
+    return Mount(transform=at, record=record, rides_lift=bool(nom.get("rides_lift")),
                  base_z_m=float(base_z_m), serial=None, lift_ref_m=None, nominal=True)
 
 
 def mount_from_depth(raw: dict, *, base_z_m: float, opened_serial: str | None = None,
-                     lower_stop_m: float | None = None) -> Mount:
+                     lower_stop_m: float | None = None, taped: bool = False) -> Mount:
     """The measured mount from ``depth.yaml`` (parsed), checked against the camera actually opened (Codex feed round 2
     P2-2: a camera swapped under an unchanged file would be read through the old camera's mount). Unmeasured: the
-    file's nominal mount (10b-2, plan 7a: recognition runs with mount_unmeasured), else refused."""
+    file's nominal mount (10b-2, plan 7a: recognition runs with mount_unmeasured), else refused. ``taped``: the nominal
+    one set onto the tape (``mount.taped``) -- the operating run's; a tool with a correction of its own leaves it off."""
     mount = (raw or {}).get("mount") or {}
     rec = mount.get("record") or {}
     if mount.get("measured") is not True or mount.get("base_from_optical") is None or not rec.get("sha12"):
-        nominal = _nominal_mount(mount, base_z_m)
+        nominal = _nominal_mount(mount, base_z_m, taped)
         if nominal is None:
             raise FeedRefused("mount_unmeasured")
         return nominal

@@ -17,6 +17,7 @@ from test_real_loop_console import ask, replies, run_until
 def written_speeds(r):
     """A spy on the loop's book: (core time, booked speed) of every DRIVE written whole."""
     booked, written = {}, []
+    r.written_at = []  # the phase of each, and what was left of an approach's leg
     ob, ow = r.loop._book, r.loop.book.written
 
     def book(now_ns, seq, speed, *a, **k):
@@ -25,6 +26,9 @@ def written_speeds(r):
 
     def wrote(seq, written_ns):
         written.append((r.loop._t(r.now), booked.get(int(seq) & 0xFFFF)))
+        tr = r.core.trackers.get(r.core.ms.phase)
+        left = tr.leg_remaining_m() if r.core.ms.phase == "approach" and hasattr(tr, "leg_remaining_m") else None
+        r.written_at.append((r.core.ms.phase, left))
         return ow(seq, written_ns)
 
     r.loop._book, r.loop.book.written = book, wrote
@@ -172,6 +176,16 @@ def test_without_frames_and_without_the_bypass_the_first_frame_ends_it():
     assert "pocket_first_frame" in str(r.core.commands.end_reason)
 
 
+def assert_slow_at_the_pallet_alone(r, written):
+    """Lead 2026-12-24: 0.06 m/s for the insert and an approach's last 0.5 m, the session's cap on the way there."""
+    rows = [(abs(v), phase, left) for (_, v), (phase, left) in zip(written, r.written_at) if v]
+    at = [v for v, phase, left in rows if phase != "approach" or (left is not None and left < r.loop.NEAR_PALLET_M - 0.02)]
+    assert at and max(at) <= 0.06 + 1e-9, max(at, default=None)
+    assert any(phase == "insert" for _, phase, _ in rows)
+    way = [v for v, phase, _ in rows if phase == "approach"]
+    assert 0.06 < max(way) <= r.loop.max_speed_mps + 1e-9
+
+
 def test_the_bypass_runs_s10_without_depth_capped_and_marked():
     r = bypass_rig(operator=[(1, "confirm")])
     written = written_speeds(r)
@@ -188,8 +202,8 @@ def test_the_bypass_runs_s10_without_depth_capped_and_marked():
     assert r.core.ms.phase == "lift" or "s10" in str(r.core.commands.end_reason), r.core.commands.end_reason
     first = r.core.state["pocket_check"]["first_frame"]
     assert first["source"] == "d5_bypass" and r.core.state["d5_bypass_check"]
-    moving = [abs(v) for _, v in written if v]
-    assert moving and max(moving) <= 0.06 + 1e-9 and max(asked) > 0.06
+    assert_slow_at_the_pallet_alone(r, written)
+    assert max(asked) > 0.06
     assert "d5_pocket" in r.loop.real_status(r.now)["bypassed"]
     run_until(r, lambda rec: r.core.ms.phase != "insert" and r.core.pocket.get("check") is None, 2000)
     assert r.core.obstacle["layer"].exempt is None  # cleared with the insert's end
@@ -274,8 +288,7 @@ def test_the_bypass_runs_through_the_s10_stop_on_the_real_layer():
     assert reply["t"] == "ack"
     run_until(r, lambda rec: r.permit.state == ra.LATCHED and r.loop.session.results, 4000)
     assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
-    moving = [abs(v) for _, v in written if v]
-    assert moving and max(moving) <= 0.06 + 1e-9
+    assert_slow_at_the_pallet_alone(r, written)
     assert r.core.obstacle["layer"].exempt is None
 
 

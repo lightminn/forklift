@@ -685,9 +685,10 @@ def test_the_first_insert_piece_judges_the_region_again_on_the_exemption_snapsho
 
 
 # --- 10b-3b-2: the cap, the start depth and the support before the lift ----------------------------------------------
-def test_a_c_mission_runs_under_the_supervised_cap_with_the_session_toggle_off(c_open):
-    """Plan "The check": C is always the bypass form, so its sends are capped at 0.06 m/s (``_b_speed_cap``) with
-    no session bypass set -- every moving drive piece of the mission, the insert's included."""
+def test_a_c_mission_is_at_the_low_cap_at_the_pallet_with_the_session_toggle_off(c_open):
+    """Plan "The check": C is always the bypass form, so its sends at the pallet are capped at 0.06 m/s
+    (``_b_speed_cap``) with no session bypass set: the approach's last 0.5 m, the insert, the extract and the withdraw.
+    The carry and the way home are not (lead 2026-12-24)."""
     r = c_rig()
     assert r.loop.max_speed_mps > r.loop._b_speed_cap() and not r.loop._tick_bypass
     c_submitted(r)
@@ -703,6 +704,24 @@ def test_a_c_mission_runs_under_the_supervised_cap_with_the_session_toggle_off(c
     assert r.loop._speed_cap() == pytest.approx(r.loop._b_speed_cap())
     run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
     assert speeds and max(speeds) <= r.loop._b_speed_cap() + 1e-9
+    low, full, was = r.loop._b_speed_cap(), r.loop.max_speed_mps, r.core.ms.phase
+    try:
+        for phase, cap in (("insert", low), ("extract", low), ("withdraw", low), ("transport", full),
+                           ("return_home", full)):
+            r.core.ms.phase = phase
+            assert r.loop._speed_cap() == pytest.approx(cap), phase
+        r.core.ms.phase, tracker = "approach", r.core.trackers.get("approach")
+        for left, cap in ((3.0, full), (0.5, low), (0.1, low), (0.6, math.sqrt(low ** 2 + 2 * 0.1 * 0.1))):
+            r.core.trackers["approach"] = SimpleNamespace(leg_remaining_m=lambda left=left: left)
+            assert r.loop._speed_cap() == pytest.approx(min(cap, full)), left
+        r.core.trackers["approach"] = SimpleNamespace(leg_remaining_m=lambda: 3.0)
+        for name in ("slam", "f1"):  # the position itself is in doubt: every leg
+            r.loop._tick_bypass = {name}
+            assert r.loop._speed_cap() == pytest.approx(low), name
+        r.loop._tick_bypass = set()
+        r.core.trackers["approach"] = tracker
+    finally:
+        r.core.ms.phase = was
 
 
 def test_the_insert_depth_starts_at_the_tips_measured_distance_to_the_face(c_open):

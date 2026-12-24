@@ -70,6 +70,9 @@ class PermissionConfig:
     # Start-band release (docs/plans/2026-10-24-start-band-release.md): an occupied cell outside the outline at the
     # start but within this distance of it does not block while the swept outline stays as far from it; 0: off.
     start_band_m: float = 0.0
+    # the stop short of the way's own verified end, when ``stopping`` is longer for an older map (``RealLayer.limit``):
+    # what the map does not show yet stands in the way, it does not move the end. None: ``stopping``
+    end_stopping: StoppingModel | None = None
 
 
 @dataclass
@@ -1081,16 +1084,17 @@ class DrivePermission:
             ans.update(branch="stop_arc_only" if stop_arc_only else "against_path_arc", value=float(arc_limit),
                        limited_by="arc")
             return arc_limit, estop.blocked or ("ok" if arc_limit > 0 else "limit")
+        end_ = cfg.end_stopping or cfg.stopping
         if path_end_slack_m > 0.0 and path.reached_end and path.blocked is None and path.first_unknown_m is None:
             # only a clear end's target moves; a blocked or unverified end stays as it is
             left_ = path_left if path_end_ahead_m is None else min(path_left, float(path_end_ahead_m))
-            path_limit = cfg.stopping.speed_for(left_ + float(path_end_slack_m) + cfg.stopping.margin_m)
+            path_limit = end_.speed_for(left_ + float(path_end_slack_m) + end_.margin_m)
             ans.update(branch="slack_end", left_m=float(left_), slack_m=float(path_end_slack_m),
                        limited_by="end_ahead" if left_ < path_left else "path_left")
         elif path.reached_end:
             # Stopping at the goal needs no margin past it; the arc check
             # still covers the actual stopping volume beyond the end.
-            stop_ = cfg.stopping.speed_for(path_left + cfg.stopping.margin_m)
+            stop_ = end_.speed_for(path_left + end_.margin_m)
             floor_ = cfg.end_creep_mps if path_left > 0 else 0.0
             path_limit = max(stop_, floor_)
             ans.update(branch="clear_end", limited_by="creep_floor" if floor_ > stop_ else "stopping")
