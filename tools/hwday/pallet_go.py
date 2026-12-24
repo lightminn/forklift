@@ -1160,7 +1160,8 @@ async def run(c, st, a):
     if end != {"lift": "in"}.get(a.until, a.until):
         out = go.shape.tip(go.pose) > 0.0 and (end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read)
         raise (d.Again if out else End)({"not_read": "팔레트를 읽지 못함", "rounds": "정한 횟수 안에 못 맞춤", "play": "조향 유격을 못 밀었음 — 사람이 봅니다",
-                   "person": "물러날 틈이 좁음 — 사람이 봅니다"}
+                   "person": "물러날 틈이 좁음 — 사람이 봅니다",
+                   "platform_ahead": "지도에 그린 플랫폼이 바로 앞이라 팔레트로 갈 길이 없음", "no_path:platform": "지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음"}
                   .get(end, f"끝: {end}") + f" ({go.loop.said})")
     if a.until == "lift":
         await raise_forks(c, st, a, go)
