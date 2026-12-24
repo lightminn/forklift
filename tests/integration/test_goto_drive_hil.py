@@ -194,7 +194,10 @@ SWEPT_LAG_S = 0.085  # from the end of a turn to the scan's arrival, the truck's
 
 class TruthFeed:
     """The scan permit's feed: a scan every 100 ms cast from the true pose against the room. ``swept``: as the truck's
-    LiDAR gives it, each part of the turn from where the truck was by then, the whole of it 85 ms after its end."""
+    LiDAR gives it, each part of the turn from where the truck was by then, the whole of it 85 ms after its end.
+    ``late()``: how late (s) the scan of this moment is taken; None: none is."""
+
+    late = staticmethod(lambda: 0.0)
 
     def __init__(self, truth: Truth, view: str = "round", swept: bool = False) -> None:
         self.truth, self.permit, self.last, self.k, self.swept = truth, None, None, 0, swept
@@ -204,12 +207,17 @@ class TruthFeed:
         now = time.monotonic_ns()
         if self.permit is None or not self.permit.hist or (self.last is not None and now - self.last < 100_000_000):
             return []
+        late = self.late()
+        if late is None:
+            return []
         self.last = now
-        angles, ranges = self.sweep(now / 1e9 - SWEPT_LAG_S) if self.swept else bscan_t.cast(self.truth.now(), MOUNT, boxes())
+        lag = late + (SWEPT_LAG_S if self.swept else 0.0)
+        angles, ranges = self.sweep(now / 1e9 - lag) if self.swept else bscan_t.cast(
+            (self.truth.at(now / 1e9 - lag) if lag else None) or self.truth.now(), MOUNT, boxes())
         for lo, hi in self.unseen:
             ranges = np.where((angles >= lo) & (angles <= hi), np.nan, ranges)
         self.k += 1
-        return [bscan_t.scan(self.k, now, ranges, angles, **({"lag_ms": round(1e3 * SWEPT_LAG_S)} if self.swept else {}))]
+        return [bscan_t.scan(self.k, now, ranges, angles, **({"lag_ms": round(1e3 * lag)} if lag else {}))]
 
     def sweep(self, end_s: float, parts: int = 10):
         """The turn of the 0.1 s before ``end_s``."""
@@ -233,14 +241,14 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
              yaw: float | None = None, drive=None, load: str | None = None, cruise_mps: float | None = None, assist: bool = True,
              bend: float = 0.0, lift: tuple = ("--lift-open", "0.02:0.02"), time_s: float = 600.0,
              wheel_err: tuple = (1.0, 0.0), carried: tuple | None = None, roll_m: float | None = None,
-             zone=ZONE, erased=None, q_max_deg: float | None = None, trouble=None, platforms=()) -> dict:
+             zone=ZONE, erased=None, q_max_deg: float | None = None, trouble=None, platforms=(), late=None) -> dict:
     """One run. ``zone``: the site record's; ``erased``: the site cells the build's mask took out, a list for each chain
     (None: no mask is left, the zone is all there is to drive on). ``load``: the drive wheels' friction (the MCU model's --wheel-load), ``assist`` False: without the added
     duty of a wheel that falls behind. ``bend``: 1/m the truck turns more to the left than its wheels and its steering say (the
     real one was 0.55 m and 9.3 deg off after 8 m, 2026-12-22: 0.0203). ``lift``: ``drive``'s model's; ``time_s``: how long it may take.
     ``wheel_err``: ``Truth``'s. ``roll_m``: goto_page.py's GOTO_PAGE_ROLL_M. ``carried``: once the client knows where the truck is
     it is put down so far from there, before the page clicks. ``trouble(now_ns, core)``: called before every cycle, to spoil it. ``platforms``: drawn on the map
-    (``site_platforms``), nothing of them in the scans.
+    (``site_platforms``), nothing of them in the scans. ``late(core)``: ``TruthFeed.late``.
     ``yaw``: the goal's heading, dragged on the page (None: a plain click). ``real``: the survey fallback on the real truck's look bounds. ``view``: UNSEEN_DEG's. ``browser``: the
     demo (PR-F) -- the console page itself is served (console/web) with the drive map shown, the port written to ``browser/port``, and a person (or a browser driven for the recording) clicks instead
     of goto_page.py; the true pose goes to ``browser/truth.json`` every 0.1 s and the run ends when the goto ends
@@ -284,6 +292,8 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     stuck += [] if load is None else ["--wheel-load", load]
     # the truck's board of 2026-12-21 for ``drive``: the lift's sensor invalid, the open-loop press allowed
     press = [] if drive is None else ["--kth-invalid-at-ms", "H:500", *lift]
+    if late is not None:
+        feed.late = lambda: late(r.b.core)
     r = run("--steer-link", link.model_arg(), *stuck, *press, "--axis-log", str(axis), scan_permit=permit, goto=goto, degrade=True,
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
@@ -733,6 +743,44 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
         return
     assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
+
+
+# how the scans are late while the goto client drives: (s they are away, s they come between or before the
+# one long time), or how old they come (s), a little more and less
+LATE = {"0.2s": (0.2, 1.5), "1s": (1.0, 4.0), "5s": (5.0, 8.0), "edge": 0.17, "edge-heavy": 0.17, "3 min": (180.0, 6.0)}
+
+
+@pytest.mark.parametrize("how", list(LATE))
+def test_scans_that_come_late_hold_the_truck_and_it_goes_on(run, tmp_path, how):  # noqa: F811
+    """The round of teleop_20261224_224243: the permit's evidence a cycle or two too old over and over, the start begun anew
+    each time, and at last the drive ended for a speed "not measured" of wheels that never got going."""
+    began, was = [None], LATE[how]
+
+    def late(core):
+        if began[0] is None and core.strict and core.arbiter.armed:
+            began[0] = time.monotonic()
+        if began[0] is None:
+            return 0.0
+        if isinstance(was, float):
+            return was + 0.06 * math.sin(7.0 * (time.monotonic() - began[0]))
+        t = time.monotonic() - began[0]
+        away = was[1] <= t < sum(was) if how == "3 min" else t % sum(was) >= was[1]
+        return None if away else 0.0
+
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, late=late, time_s=600.0 if how == "3 min" else 300.0,
+                 **({"load": STALL, "cruise_mps": 0.1} if how == "edge-heavy" else {}))
+    recs, ended = a["r"].recs, a["page"]["view"]["ended"]
+    stops = stood_for(recs)
+    reasons = [(rec.get("permit") or {}).get("reason") for rec in recs if rec.get("armed")]
+    why = {"how": how, "stops": stops, "ended": ended, "reasons": {str(k): reasons.count(k) for k in set(reasons)}, "truth": a["truth"],
+           "legs": [leg["end"] for g in a["client"]["goto"]["goals"] for leg in g["legs"]] if "client" in a else None,
+           "timing": a["timing"], "mcu": a["mcu_stops"]}
+    print(json.dumps(why, default=str))
+    assert "loop_slow" not in stops and not a["mcu_stops"], why
+    late_n = sum(str(x).split(":")[-1] in ("evidence_stale", "scan_stale") for x in reasons)
+    assert how == "0.2s" or late_n > (6000 if how == "3 min" else 40), why  # the permit was shut for it
+    assert "speed_invalid" not in stops and "wheel_stalled" not in stops, why
+    assert ended["end"] == "arrived", why
 
 
 @pytest.mark.parametrize("gap", [0.50])

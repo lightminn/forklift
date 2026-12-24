@@ -22,6 +22,30 @@ export const outOf = (p, [a, b]) => {
   return [p.x + a * c - b * s, p.y + a * s + b * c];
 };
 export const inside = (p, at) => { const [a, b] = into(p, at); return Math.abs(a) <= p.deep / 2 && Math.abs(b) <= p.wide / 2; };
+// The platform a pallet marked at [x, y, deg] (the middle of its face, the way the forks go in) stands on, by the pallet's middle
+// as tools/hwday/pallet_go.py stands_on; null: the floor
+const LEAST_HIGH = 0.02;
+export const under = (list, [x, y, deg], box) => list.find((p) => p.high >= LEAST_HIGH && inside(p, [x + (box.deep / 2) * Math.cos(rad(deg)), y + (box.deep / 2) * Math.sin(rad(deg))])) ?? null;
+// A place to put down on ``p``, set square to it with the face just inside the edge the truck comes over: further in than 8 cm the
+// truck meets the platform before the forks are in. The way it was marked says which edge. As it was on one too small for that.
+const LIP = [0.01, 0.07];
+const mm = (v) => Math.round(v * 1000) / 1000;
+export function settle(p, at, box) {
+  const turn = 90 * Math.round((at[2] - p.deg) / 90);
+  const [c, s] = [Math.round(Math.cos(rad(turn))), Math.round(Math.sin(rad(turn)))];
+  const [a, b] = into(p, at);
+  const [long, across] = c ? [p.deep / 2, p.wide / 2] : [p.wide / 2, p.deep / 2];
+  const most = Math.min(LIP[1], 2 * long - box.deep / 2 - 0.01); // the pallet's middle stays over it
+  if (most < LIP[0]) return at;
+  const deg = Math.round((((p.deg + turn + 540) % 360) - 180) * 10) / 10;
+  const side = Math.max(0, across - box.half);
+  let [u, v] = [a * c + b * s, b * c - a * s];
+  const fits = (eps) => u + long >= LIP[0] - eps && u + long <= most + eps && Math.abs(v) <= side + eps;
+  if (deg === at[2] && fits(0.002)) return at; // as it was set before, its millimetres rounded
+  if (u + long < LIP[0] || u + long > most) u = (LIP[0] + most) / 2 - long;
+  if (Math.abs(v) > side) v = Math.sign(v) * side;
+  return [...outOf(p, [u * c - v * s, u * s + v * c]).map(mm), deg];
+}
 export const EDGES = { front: [-1, 0], back: [1, 0], left: [0, 1], right: [0, -1] };
 export const edgeAt = (p, e) => outOf(p, [EDGES[e][0] * p.deep / 2, EDGES[e][1] * p.wide / 2]);
 export const turnAt = (p, scale) => outOf(p, [p.deep / 2 + 34 / scale, p.wide / 2 + 34 / scale]);
@@ -162,19 +186,26 @@ export function createPlatforms({ walls = () => [], newId }) {
 
 export const LOST = '<p class="warn">플랫폼을 저장하지 못해 되돌렸습니다. 연결을 보고 다시 하세요.</p>';
 const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-size="${what}" aria-label="${label} cm">cm</span></label>`;
-// max: the highest surface a pallet is picked up from (metres), null where none is
-export function platformView(p, { max = null, count = 0, failed = false }) {
+// what the truck does with a pallet on a platform so high, picking up and putting down each by its own limit
+function goodFor(high, max, put) {
+  const [picks, puts] = [max, put].map((most) => most !== null && high <= most + 1e-9);
+  const upTo = (most) => `높이 ${Math.floor(most * 100 + 1e-6)} cm 까지`;
+  if (picks && puts) return '<p class="note">이 위의 팔레트를 집고, 이 위에 내려놓을 수 있습니다.</p>';
+  if (picks) return `<p class="note">이 위에 놓인 팔레트를 집을 수 있습니다. 내려놓기는 ${put === null ? "아직 바닥에만" : `${upTo(put)}만`} 됩니다.</p>`;
+  if (puts) return `<p class="note">이 위에 내려놓을 수 있습니다. 집기는 ${max === null ? "아직 바닥에서만" : `${upTo(max)}만`} 됩니다.</p>`;
+  if (max === null && put === null) return '<p class="note">아직은 피해 다니기만 합니다. 팔레트는 바닥에서만 집고 내립니다.</p>';
+  const can = [max !== null && `집기는 ${upTo(max)}`, put !== null && `내려놓기는 ${upTo(put)}`].filter(Boolean).join(", ");
+  return `<p class="warn">플랫폼이 높습니다. ${can} 됩니다. 이 플랫폼은 피해 다니기만 합니다.</p>`;
+}
+// max, put: the highest surface a pallet is picked up from and put down on (metres), null where none is
+export function platformView(p, { max = null, put = null, count = 0, failed = false }) {
   const lost = failed ? LOST : "";
   if (!p) {
     return { title: "플랫폼을 그리세요", text: "지도에서 플랫폼이 놓인 자리를 모서리에서 맞은편 모서리까지 끕니다.",
       mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" } };
   }
   const flat = Math.abs(Math.cos(rad(p.deg))) >= Math.SQRT1_2 - 1e-9; // 가로 is the side that lies across the picture
-  const high = max !== null && p.high > max + 1e-9;
   return { title: "플랫폼", text: "차는 이 자리를 피해 다닙니다. 크기를 재서 적으면 더 정확합니다.",
-    mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${
-      high ? `<p class="warn">높이 ${Math.floor(max * 100 + 1e-6)} cm 까지의 플랫폼에서만 팔레트를 집을 수 있습니다. 이 플랫폼은 피해 다니기만 합니다.</p>`
-        : max !== null ? '<p class="note">이 위에 놓인 팔레트를 집을 수 있습니다. 내려놓기는 아직 바닥에만 됩니다.</p>'
-        : '<p class="note">아직은 피해 다니기만 합니다. 팔레트는 바닥에서만 집고 내립니다.</p>'}`,
+    mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${goodFor(p.high, max, put)}`,
     go: { label: "다 그렸습니다", act: "platdone" }, side: [["platdel", "이 플랫폼 지우기"]] };
 }

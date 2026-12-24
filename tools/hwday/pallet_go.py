@@ -707,14 +707,15 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             others = (view().get("goal") or view().get("ended") or {}).get("goal_id") not in (None, gid)
             if others:  # set by somebody while the state did not come
                 raise End("그사이 다른 곳으로 가는 이동이 시작됨")
-            end, last = end + (now - last if waits else 0.0), now  # standing for its page: not on the way
+            st = view().get("status") or {}
+            blind = st.get("warning") == "no_scans"
+            end, last = end + (now - last if waits or blind else 0.0), now  # standing for its page or for the lidar: not on the way
             if now > end:
                 raise End(f"{GOTO_S:.0f} s 안에 도착하지 못함")
-            st = view().get("status") or {}
-            if (told := (st.get("phase"), bool(waits), bool(waits and waits.get("press")))) != said:
+            if (told := (st.get("phase"), bool(waits), bool(waits and waits.get("press")), blind)) != said:
                 said = told
                 say(f"  이동: {told[0]} (남은 거리 {st.get('remaining_m')})" + (
-                    "" if not waits else " — 이 프로그램의 신호가 끊겼던 동안 서 있음" + (": 화면의 [이어 가기]를 누르면 갑니다" if told[2] else "")), big=told[2])
+                    " — 라이다 값이 들어오지 않아 서서 기다립니다. 다시 들어오면 이어 갑니다" if blind else "" if not waits else " — 이 프로그램의 신호가 끊겼던 동안 서 있음" + (": 화면의 [이어 가기]를 누르면 갑니다" if told[2] else "")), big=told[2] or blind)
             await asyncio.sleep(0.05)
         ended = view()["ended"]
         c.first_gen = ended["control_gen"]

@@ -133,7 +133,12 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
                           : applied(out, i);
         double stands = one ? (p->wheel_break[0] + p->wheel_break[1]) / 2.0 : p->wheel_break[i];
         if (p->wheel_break[i] > 0.0) {
-            if (fabs(duty) < stands && fabs(p->wheel_rad_s[i]) < p->wheel_stands_rad_s) {
+            /* the motor's current is what holds against it: all its duty's while it stands, the friction's while it turns */
+            bool held = fabs(duty) < stands && fabs(p->wheel_rad_s[i]) < p->wheel_stands_rad_s;
+            for (int k = i; k < (one ? 2 : i + 1); k++) {
+                p->wheel_amps[k] = (held ? fabs(applied(out, k)) : fmin(fabs(applied(out, k)), p->wheel_drag)) * PLANT_WHEEL_A_PER_DUTY;
+            }
+            if (held) {
                 p->wheel_rad_s[i] = 0.0;
                 continue;
             }
@@ -217,8 +222,8 @@ void plant_inputs(const plant *p, drive_inputs *in)
     in->abs_fresh[0] = in->abs_fresh[1] = true;
     in->abs_time_us[0] = in->abs_time_us[1] = in->now_us; /* acquired in this tick */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
-        in->adc_raw[ch] = 0; /* no current, but the loaded wheels' */
-        if (p->wheel_load && ch < 2) {
+        in->adc_raw[ch] = 0; /* no current, but that of wheels with a load or with friction */
+        if (ch < 2 && (p->wheel_load || p->wheel_break[ch] > 0.0)) {
             in->adc_raw[ch] = (uint32_t)fmin(65535.0, p->wheel_amps[ch] * p->amps_to_raw);
         }
         in->nfault_low[ch] = p->nfault_low[ch];
