@@ -76,6 +76,7 @@ from forklift_core.live.handover_gate import (  # noqa: E402
 )
 
 sys.path.insert(0, str(REPO / "tools"))
+import hub_round  # noqa: E402
 import hub_survey  # noqa: E402
 
 MODES = ("teleop", "bench", "operating")
@@ -234,7 +235,7 @@ class Hub:
                  stop_limits: dict | None = None, start_limit_s: float = START_LIMIT_S,
                  lock_wait_s: float = LOCK_WAIT_S, restart_delay_s: float = RESTART_DELAY_S,
                  flash: FlashConfig | None = None, surveys: hub_survey.SurveyConfig | None = None,
-                 read_bundle=None, stuck_poll_s: float = STUCK_POLL_S) -> None:
+                 read_bundle=None, stuck_poll_s: float = STUCK_POLL_S, rounds: hub_round.RoundConfig | None = None) -> None:
         self.stuck_poll_s = stuck_poll_s
         self.runners = {m: list(a) for m, a in runners.items() if a}
         self.device, self.child_port, self.web_root, self.origins = device, child_port, web_root, origins
@@ -275,6 +276,7 @@ class Hub:
         self.variant: dict | None = None
         self.previous_variant: dict | None = None
         self.teleop_args: list = []
+        self.round = hub_round.Round(rounds, self.changed, log) if rounds is not None else None  # the pallet round
 
     # --- status ------------------------------------------------------------------------------------------------------
     def status(self) -> dict:
@@ -289,7 +291,7 @@ class Hub:
             "flash": None if self.store is None else {"job": None if self.job is None else self.job.public(),
                                                       "dfu_seen": self.dfu_seen},
             "teleop_variant": self.variant, "previous_variant": self.previous_variant,
-            "survey": self._survey_status(),
+            "survey": self._survey_status(), "round": None if self.round is None else self.round.status(),
         }
 
     def _survey_status(self) -> dict | None:
@@ -710,6 +712,8 @@ class Hub:
             self.switching = {"from": frm, "to": to, "step": "stopping" if old is not None else "lock", "why": why}
             self.failed, self.stuck_restart = None, None
             self.changed()
+            if self.round is not None and self.round.running:
+                await self.round.stop()
             if old is not None:
                 self._close_relays(1012, "mode switch")
                 self.last_stop = await self._stop_child(old)
@@ -825,12 +829,38 @@ class Hub:
         return await self.switch("teleop", client_id=client_id, lease_id=lease_id, epoch=epoch,
                                  teleop={"kind": "drive"}, prepare=prepare)
 
+    # --- the pallet round (hub_round.py) -----------------------------------------------------------------------------
+    async def round_start(self, msg: dict) -> tuple[bool, str | None]:
+        """The round begun. No lease is asked for here: the round's scripts wait for it and say whose it is."""
+        if (why := self._no_round()) is not None:
+            return False, why
+        return await self.round.start(msg.get("pallet"), msg.get("drop"), home=msg.get("home"), lift_cm=msg.get("lift_cm"))
+
+    async def round_next(self, msg: dict) -> tuple[bool, str | None]:
+        if (why := self._no_round()) is not None:
+            return False, why
+        return await self.round.next(msg.get("drop"), msg.get("home"))
+
+    async def round_stop(self) -> tuple[bool, str | None]:
+        return (False, "round_not_configured") if self.round is None else await self.round.stop()
+
+    def _no_round(self) -> str | None:
+        if self.round is None:
+            return "round_not_configured"
+        if self._lock.locked() or self._closing:
+            return "switching"
+        if self.mode != "teleop" or (self.variant or {}).get("kind") != "drive":
+            return "round_not_drive_mode"
+        return None
+
     def request_close(self) -> None:
         """The service's stop, from the signal handler: a switch under way (the boot one too) starts nothing more."""
         self._closing = True
 
     async def shutdown(self) -> None:
         self._closing = True
+        if self.round is not None:  # while its page's connection still is: it disarms and gives the lease back
+            await self.round.close()
         self._close_relays(1001, "hub stopping")
         if self.builder is not None:  # the build's group too (its runner's EXIT trap removes its containers)
             await self.builder.stop()
@@ -956,6 +986,8 @@ class Hub:
                 return False, f"flash_refused:상태 파일 쓰기 실패: {exc}"
             shutil.rmtree(incoming, ignore_errors=True)
             self.job = job
+            if self.round is not None and self.round.running:
+                await self.round.stop()
             self.epoch += 1
             frm = self.mode
             if frm != "off":
@@ -1410,6 +1442,12 @@ class Hub:
                 elif t == "drive_map":
                     fn = self.drive_mode(folder=msg.get("folder"), build=msg.get("build"),
                                          report_sha256=msg.get("report_sha256"), **kw)
+                elif t == "round_start":
+                    fn = self.round_start(msg)
+                elif t == "round_next":
+                    fn = self.round_next(msg)
+                elif t == "round_stop":
+                    fn = self.round_stop()
                 elif t == "revert":
                     fn = self.revert(**kw)
                 elif t == "flash":
@@ -1548,7 +1586,8 @@ async def amain(args) -> int:
             site_layout=Path(args.site_layout).expanduser() if args.site_layout else None,
             **({"build_cmd": args.survey_build.split()} if args.survey_build else {}))
     hub = Hub(dict(args.child), device=args.device, child_port=args.child_port, web_root=web_root, origins=origins,
-              default_mode=args.mode, flash=flash, surveys=surveys)
+              default_mode=args.mode, flash=flash, surveys=surveys,
+              rounds=hub_round.RoundConfig(args.port) if surveys is not None else None)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

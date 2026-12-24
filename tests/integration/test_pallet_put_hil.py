@@ -31,7 +31,7 @@ UP, DOWN = 0.06258 * 0.15 / 0.6, 0.07051 * 0.06 / 0.6  # m/s at the model's duti
 HELD_A = 4.0  # over timed_lift.HELD_MA, under the model board's 5 A
 
 
-def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None, late=None):
+def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None, late=None, model_args=""):
     """The forks up by one second's press (or ``first(hub, page's counts, looks)`` instead), then ``tool`` (pallet_put.py) ``args``: (its exit code, its text, the wheels' mean way in m,
     the H rows of the record after it began)."""
     from forklift_core.plant import steer_link as sl
@@ -39,11 +39,11 @@ def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None,
 
     runs, looks = tmp_path / "runs" / "one", tmp_path / "looks"
     for p in (runs, looks, tmp_path / "state"):
-        p.mkdir(parents=True)
+        p.mkdir(parents=True, exist_ok=True)
     (tmp_path / "mcu").write_text("")
     env = dict(os.environ, HUB_MCU_MODEL=str(model), HUB_RECORD=str(runs / "teleop.jsonl"), FORKLIFT_STATE_DIR=str(tmp_path / "state"),
                HUB_LIFT_OPEN=f"{UP:.6f}:{DOWN:.6f}:0:{held_a}",
-               HUB_MODEL_ARGS=f"--lift-wired-reverse 1 --steer-link {sl.load(use='loose').model_arg()}")
+               HUB_MODEL_ARGS=f"--lift-wired-reverse 1 --steer-link {sl.load(use='loose').model_arg()} {model_args}".strip())
     if late is not None:
         env["HUB_LATE"] = late
     car = load_real_vehicle(REPO / "config/real/vehicle.yaml")
