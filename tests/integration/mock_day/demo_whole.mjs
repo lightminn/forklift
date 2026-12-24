@@ -18,7 +18,7 @@ const t0 = Date.now();
 let presses = 0;
 const say = (...a) => console.log(((Date.now() - t0) / 1000).toFixed(1), ...a);
 const title = async () => (await page.locator('#card h2').innerText()).trim();
-const shot = (what) => page.screenshot({ path: `${out}/${what}.png` });
+const shot = (what) => page.screenshot({ path: `${out}/${what}.png` }).catch((e) => say('  no picture', what, e.message.split('\n')[0]));
 async function press(act) {
   await page.locator(`[data-act="${act}"]`).first().click({ timeout: 30000 });
   say(`press ${presses += 1}: ${act}`);
