@@ -157,7 +157,7 @@ const ran = createOperateKeep();
 const O = { targetsAt: -Infinity, by: null };
 const runNow = () => (linkDown() ? null : operatingNow(hub.status, session.realStatus));
 const operates = () => byOperating(hub.status) && !round.opens && round.refused?.step !== "use"; // another map is opened as ever
-const operateMarks = () => (marks.pallet && marks.drop ? marks : ran.places);
+const operateMarks = () => ran.marks(marks);
 function askOperate(what, job = null) {
   const r = operateRequest(what, { job, st: runNow(), targets: session.targets });
   if (r === null) return Promise.resolve({ ok: false, why: "stale" }); // gone meanwhile: the next state says what is due
@@ -209,7 +209,7 @@ function askNext() {
   if (S.screen === "move" && operates()) {
     const { pallet, drop } = marks;
     if (oper.job?.kind === "start" && pallet && drop && !marks.held) Object.assign(oper.job, { pallet: [...pallet], drop: [...drop] }); // moved while a way is looked for
-    oper.step(runNow(), { ...view, doing: doing === "operating" ? null : doing, targets: session.targets }, askOperate);
+    oper.step(runNow(), { ...view, doing: doing === "operating" ? null : doing, targets: session.targets }, (what, _, job) => askOperate(what, job));
   } else if (S.screen === "move") round.step(st, view, (what, f) => ASK_MOVE[what](f));
   else if (S.screen === "map" && survey.job) survey.step(st, view, (what, f, job) => ASK_MAP[what](f, job));
   else hands.step(st, { hasLease: session.hasLease, live: live(), hub: hub.live ? hub.status : null }, (what) => ASK[what]());
@@ -775,7 +775,9 @@ function madePicture(made) {
 function drawOperate() {
   const run = operatingNow(hub.status, session.realStatus);
   const dm = hub.status?.survey?.drive_map;
-  const has = run && displayState(run);
+  // the places are marked on the map in use: one the run holds instead is shown only while it drives on it
+  const other = run?.map?.site_map && dm?.ready && run.map.site_map.map_id !== dm.map_id && !holdsJob(run);
+  const has = run && !other ? displayState(run) : null;
   const own = has?.site_map ? siteMapToDraw(has.pose ? has : { ...has, pose: { frame: "map" } }, siteFetch.site, siteFetch.off) : null;
   const site = own ?? (dm?.ready && (!has?.site_map || has.site_map.map_id === dm.map_id) ? madePicture(dm) : null);
   const move = S.screen === "move" || run && holdsJob(run) ? operatePicture(ran.shown(hub.status), { marks, keep: ran, edit: M.can ?? [] }) : null;
@@ -919,13 +921,13 @@ const NO_CHANGE = { move_by_busy: "팔레트를 옮기는 중에는 바꿀 수 �
 function moveBy() { // which of the two [팔레트 옮기기] uses
   const by_ = hub.status?.move_by;
   if (!by_ || !hub.status.modes?.includes("operating")) return "";
-  return `<h3>팔레트 옮기는 방법</h3><div class="press narrow">${MOVE_BY.map(([by, name, say]) => `<button class="mapitem" type="button" data-act="moveby" data-by="${by}" aria-pressed="${by === by_}"><span><b>${name}</b><small>${say}</small></span></button>`).join("")}</div>${O.by ? `<p class="note">${NO_CHANGE[O.by] ?? "바꾸지 못했습니다. 조금 뒤 다시 누르세요."}</p>` : ""}`;
+  return `<h3>팔레트 옮기는 방법</h3><div class="maps ways">${MOVE_BY.map(([by, name, say]) => `<button class="mapitem way" type="button" data-act="moveby" data-by="${by}" aria-pressed="${by === by_}"><span><b>${name}</b><small>${say}</small></span></button>`).join("")}</div>${O.by ? `<p class="note">${NO_CHANGE[O.by] ?? "바꾸지 못했습니다. 조금 뒤 다시 누르세요."}</p>` : ""}`;
 }
 function drawCare(st) {
   const time = (d) => [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
-  const html = `<h2>정비</h2><p>차를 고치거나 시험할 때 씁니다. 아래 기능은 예전 화면에 그대로 있습니다.</p>
+  const ways = moveBy();
+  const html = `<h2>정비</h2>${ways}${ways ? "<h3>고치기와 시험</h3>" : ""}<p>차를 고치거나 시험할 때 씁니다. 아래 기능은 예전 화면에 그대로 있습니다.</p>
     <div class="press narrow"><button class="go" type="button" data-act="old">예전 화면 열기</button></div>
-    ${moveBy()}
     <table>${CARE.map(([a, b]) => `<tr><th>${a}</th><td>${b}</td></tr>`).join("")}</table>
     <h3>차가 보낸 말</h3><table class="said">${S.said.map((x) => `<tr><th>${time(x.at)}</th><td>${esc(x.text)}</td></tr>`).join("") || "<tr><td>아직 없습니다.</td></tr>"}</table>`;
   if (html !== careShown) $("care").innerHTML = careShown = html;
@@ -961,7 +963,7 @@ setInterval(() => {
   askNext();
   if (live()) S.leftAt = null;
   else S.leftAt ??= now();
-  if (S.leftAt !== null && now() - S.leftAt > LET_GO_MS && session.hasLease && !session.armed && oper.job === null && !holdsJob(runNow())) session.request("lease_release");
+  if (S.leftAt !== null && now() - S.leftAt > LET_GO_MS && session.hasLease && !session.armed && oper.job === null && !holdsJob(ran.shown(hub.status))) session.request("lease_release");
   draw();
 }, 100);
 connectControl();

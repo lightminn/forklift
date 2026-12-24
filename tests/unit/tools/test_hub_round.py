@@ -470,9 +470,10 @@ def test_what_moves_the_pallets_is_the_round_until_changed_and_stays_while_one_g
         assert await h.set_move_by("operating") == (True, None) and h.status()["move_by"] == "operating"
         h.mode, h.child = "operating", SimpleNamespace(mode="operating", pid=1, port=1, since=0.0, listening=True, stopping=False, stuck=None)
         assert await h.set_move_by("round", "me") == (True, None) and await h.set_move_by("operating", "me") == (True, None)  # it only stands
-        h.lease_holder = "me"
+        h.lease_holder, h.lease_ids = "me", {"me": "L1"}
         assert await h.set_move_by("round", "other") == (False, "move_by_busy") and h.move_by == "operating"
-        assert await h.set_move_by("round", "me") == (True, None)
+        assert await h.set_move_by("round", "me") == (False, "move_by_busy")  # its id alone, read off the status
+        assert await h.set_move_by("round", "me", "L1") == (True, None)
         h.lease_holder = None
         h.mode, h.child, h.variant = "teleop", None, {"kind": "drive"}
         assert await h.round_start({"pallet": A, "drop": B}) == (True, None)

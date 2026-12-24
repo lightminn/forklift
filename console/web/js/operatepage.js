@@ -28,6 +28,8 @@ export function createOperateKeep() {
     ask() { anew = true; },
     get anew() { return anew; },
     get places() { return places; },
+    // the places to start with: the page's, or the last job's while nothing was marked since (a page opened late)
+    marks: (mine) => (anew || mine.pallet || mine.drop || !places.pallet || !places.drop ? mine : places),
     // the state to show: the newest one, its program ended too; none of the one before while the next comes up
     shown: (hub) => (hub?.mode === "operating" && !hub.switching && (!hub.child || hub.child.listening) ? last : null),
   };
@@ -59,5 +61,8 @@ export function operatePicture(st, { marks, keep, edit = [] }) {
   const done = !runs && st?.mission?.end_reason === "complete" && !keep.anew;
   const { path, stage } = st ? operateScene(st) : { path: null, stage: null };
   const at = runs || done ? keep.places : marks;
-  return { pallet: at.pallet, drop: at.drop, home: null, load: Boolean(st && onForks(st)), down: done || stage === "home", edit, places: null, path: runs ? path : null };
+  const load = Boolean(st && onForks(st));
+  // it stands where it was put: told so, or already off the vehicle's map
+  const down = done || runs && !load && (stage === "home" || ["withdraw", "settle"].includes(st.mission.phase) || !at.pallet && Boolean(at.drop));
+  return { pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places: null, path: runs ? path : null };
 }

@@ -953,7 +953,7 @@ class Hub:
     async def round_stop(self) -> tuple[bool, str | None]:
         return (False, "round_not_configured") if self.round is None else await self.round.stop()
 
-    async def set_move_by(self, by, client_id=None) -> tuple[bool, str | None]:
+    async def set_move_by(self, by, client_id=None, lease_id=None) -> tuple[bool, str | None]:
         """The pallets marked on the page moved by the round or by the operating run; not changed during a round, nor while
         another page has the operating run's truck (a job of the asking page's own is for that page to see: console/web)."""
         if by not in ("round", "operating") or by == "operating" and by not in self.runners:
@@ -961,7 +961,7 @@ class Hub:
         if self._lock.locked() or self._closing:
             return False, "switching"
         if self.round is not None and self.round.running or (
-                self.mode == "operating" and self.lease_holder not in (None, client_id)):
+                self.mode == "operating" and self._lease_refusal(client_id, lease_id) is not None):
             return False, "move_by_busy"
         if by != self.move_by:
             self.move_by = by
@@ -1593,7 +1593,7 @@ class Hub:
                 elif t == "round_stop":
                     fn = self.round_stop()
                 elif t == "move_by":
-                    fn = self.set_move_by(msg.get("by"), kw["client_id"])
+                    fn = self.set_move_by(msg.get("by"), kw["client_id"], kw["lease_id"])
                 elif t == "revert":
                     fn = self.revert(**kw)
                 elif t == "flash":

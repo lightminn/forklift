@@ -41,7 +41,16 @@ test("the operating run's cards say so, from the marks to the end, and the pictu
   k.take(done()); // the vehicle took the pallet off its map
   assert.equal(screen({ keep: k }).title, "다 옮겼습니다");
   assert.deepEqual([operatePicture(done(), { marks: MARKS, keep: k }).pallet, operatePicture(done(), { marks: MARKS, keep: k }).down], [MARKS.pallet, true]);
+  const late = kept({ ...runs("return_home"), placement: { ...PLACE, pallet: null } }); // a page opened after it was put down
+  const seen = operatePicture(late.shown(HUB), { marks: { pallet: null, drop: null }, keep: late });
+  assert.deepEqual([seen.pallet, seen.down], [MARKS.drop, true]);
+  assert.equal(operatePicture(runs("withdraw"), { marks: MARKS, keep: kept(runs("withdraw")) }).down, true);
+  assert.equal(operatePicture(runs("approach"), { marks: MARKS, keep: kept(runs("approach")) }).down, false);
+  const none2 = { pallet: null, drop: null };
+  assert.deepEqual(k.marks(none2), MARKS);
+  assert.deepEqual(k.marks({ pallet: [1, 1, 0], drop: null }).pallet, [1, 1, 0]);
   k.ask();
+  assert.equal(k.marks(none2), none2); // new places were asked for: never the old job again
   assert.match(screen({ keep: k }).title, /이대로 옮길까요/);
   assert.equal(operatePicture(done(), { marks: MARKS, keep: k }).down, false);
 });
