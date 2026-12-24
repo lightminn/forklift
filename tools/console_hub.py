@@ -1212,6 +1212,9 @@ class Hub:
         if upgrade:
             # a page the hub did not serve is refused here; no Origin (a tool) goes on to the child's own rule
             return None if self._origin_ok(request, required=False) else connection.respond(403, "origin not allowed\n")
+        if self.web_root is not None and request.path.split("?", 1)[0] == "/" and (self.web_root / "page.html").is_file():
+            request.path = "/new"  # the page is the hub's, whatever runs under it
+            return wire.static_response(connection, request, self.web_root)
         c = self.child
         if c is not None and c.listening and self.switching is None:
             resp = await self._http_get(c.port, request.path)

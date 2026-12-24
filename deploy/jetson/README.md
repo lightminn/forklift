@@ -90,6 +90,11 @@ starts the other; a console that does not let go or does not start is shown at t
 with one button back to the previous mode. Every console the hub starts holds any motion until it has seen the truck
 stand still on its own connection (the hand-over gate). `GET /hub/status` answers the hub's state as JSON.
 
+The hub's address opens on the page of 2026-12-24 (`console/web/page.html`): 운전하기 in one press, STOP and the connection
+always in the same place, everything for repair behind [정비]. The page before it, with the mode bar and every card named in
+this file, is `/old` on the same address ([정비] → 예전 화면 열기). 지도 만들기 and 팔레트 옮기기 still open `/old`. A console
+served without the hub (Isaac live, the mock vehicle, a bridge by itself) opens on the old page; the new one is `/new`.
+
 One line sets the mode a power-up starts in (`CONSOLE_MODE` in `~/.config/forklift-console/env`) and restarts the hub;
 it also installs the hub, its start script and the three consoles' start scripts from this checkout, and stops and disables
 the two old per-console units (`forklift-teleop-console`, `forklift-bench-console`), which are no longer installed:
