@@ -254,7 +254,11 @@ def _run(name: str, payload: dict):
         tight, first = False, result.status
         first_backoff, permit, permit_late = None, False, False
         if "permit_args" in payload and _no_way(result):
-            again = fn(*payload["permit_args"], **payload["permit_kwargs"])
+            kw, until = dict(payload["permit_kwargs"]), payload.get("permit_until")
+            if until is not None:
+                now = time.monotonic()
+                kw["deadline"] = min(kw.get("deadline", math.inf), now + max(until - now, 0.0) / 2)
+            again = fn(*payload["permit_args"], **kw)
             permit_late = _out_of_time(again)
             if again.success:
                 result, permit = again, True
