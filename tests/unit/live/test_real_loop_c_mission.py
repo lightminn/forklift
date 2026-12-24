@@ -941,3 +941,138 @@ def test_an_unfinished_insert_piece_is_judged_again_before_its_continuation(c_op
         assert seq not in written and r.transport.resyncs == resyncs + 1
     else:
         assert seq in written and r.transport.resyncs == resyncs
+
+
+# --- straight in when lined up (docs/plans/2026-12-23-c-near-read.md 5) -----------------------------------------------
+def near(*, tips_m=0.33, side_m=0.0, yaw_deg=0.0, full=False, relook=True, c_of=None):
+    """A C registration of the rig and its plan asked from a stand with the tips ``tips_m`` before the face (on the
+    truck's axis), the axle ``side_m`` left of the pallet's line and turned ``yaw_deg``: (rig, the stand, asked)."""
+    r = c_rig(rig_kw={"full_transport": full, "core_options": {"real_c_relook": relook}})
+    c_submitted(r)
+    fz, g = r.loop.frozen, r.core.geometry_for_c()
+    px, py, pyaw = fz.pose
+    yaw = pyaw + math.radians(yaw_deg)
+    fx, fy = px - 0.15 * math.cos(pyaw), py - 0.15 * math.sin(pyaw)
+    along = (g.axle_to_fork_tip_m + tips_m) * math.cos(yaw - pyaw)
+    rear = (fx - along * math.cos(pyaw) - side_m * math.sin(pyaw), fy - along * math.sin(pyaw) + side_m * math.cos(pyaw), yaw)
+    asked = []
+    r.core.known_pallet_refusal = lambda: None
+    r.core.prepare_request = lambda t, rear, inputs, payload, **k: asked.append((inputs, payload["kwargs"]))
+    inputs = {"known_pickup": list(fz.pose), "wait_pose": None, "pickup_bounds": None,
+              "scenario": r.core.options.scenario, "c": {**fz.c, **(c_of or {})}}
+    r.core.c_mission_request(1.0, rear, inputs, fz.pose, None, inputs["c"])
+    return r, rear, asked
+
+
+def test_lined_up_before_the_face_the_truck_goes_straight_in_from_where_it_stands(c_open):
+    """The way is the truck's own line: the target on its axis, turned as it stands, the straight from the stand. What is
+    registered stays where it is: the pallet's place and its outline."""
+    r, (x, y, yaw), ((inputs, kw),) = near(side_m=-0.006, yaw_deg=0.4)
+    g, target, said = kw["geometry"], kw["target_pickup"], inputs["c"]["straight_in"]
+    assert said["why"] is None and said["gap_m"] >= 0.020 and said["side_m"] == pytest.approx(-0.006), said
+    assert target.yaw_rad == pytest.approx(yaw)
+    assert -math.sin(yaw) * (target.x_m - x) + math.cos(yaw) * (target.y_m - y) == pytest.approx(0.0, abs=1e-9)
+    ahead = math.cos(yaw) * (target.x_m - x) + math.sin(yaw) * (target.y_m - y)
+    assert ahead == pytest.approx(g.prealign_offset_m, abs=1e-9)  # the straight starts at the stand
+    assert g.alignment_straight_m == pytest.approx(0.33 - g.approach_gap_m, abs=1e-6) and g.alignment_straight_m >= 0.02
+    assert ahead - 0.15 - g.axle_to_fork_tip_m == pytest.approx(0.33, abs=1e-6)  # the pallet's own depth of way
+    assert inputs["known_pickup"] == pytest.approx(list(r.loop.frozen.pose))
+    assert kw["pickup_obstacle"] == Rectangle(*inputs["c"]["approach_rect"])
+    assert r.core.c_geometry(inputs["c"]) == g  # what the adoption sets is what was planned
+
+
+@pytest.mark.parametrize(("case", "why"), [
+    ({"side_m": 0.035}, "gap"), ({"yaw_deg": 5.0}, "gap"), ({"tips_m": 0.15}, "too_near"), ({"tips_m": 1.2}, "far"),
+    ({"full": True}, "carries_on"), ({"relook": False}, "off")])
+def test_not_lined_up_or_carried_on_afterwards_the_plan_is_todays(c_open, case, why):
+    r, _, ((inputs, kw),) = near(**case)
+    assert inputs["c"]["straight_in"]["why"] == why, inputs["c"]["straight_in"]
+    assert kw["geometry"].alignment_straight_m == pytest.approx(0.50)
+    assert [getattr(kw["target_pickup"], k) for k in ("x_m", "y_m", "yaw_rad")] == pytest.approx(list(r.loop.frozen.pose))
+
+
+def test_the_checks_the_insert_will_be_asked_are_asked_before_it_is_chosen(c_open, monkeypatch):
+    """20 mm of room is not enough where the send check's envelope takes more: the plan as ever, not a truck stopped with
+    its forks before the pallet."""
+    from forklift_core.live.real_loop import RealLoop
+
+    kept = RealLoop._stop_envelope
+    monkeypatch.setattr(RealLoop, "_stop_envelope", staticmethod(
+        lambda v, kappa, model: {**kept(v, kappa, model), "lateral_m": 0.05}))
+    _, _, ((inputs, kw),) = near()
+    assert inputs["c"]["straight_in"]["why"] == "lateral" and inputs["c"]["straight_in"]["gap_m"] > 0.020
+    assert kw["geometry"].alignment_straight_m == pytest.approx(0.50)
+
+
+def test_a_straight_way_in_that_cannot_be_planned_is_todays_plan(c_open):
+    """Whatever keeps it from being planned, once: C's own straight and the registered target, its rules as ever."""
+    r, rear, asked = near()
+    inputs = asked[0][0]
+    prep = SimpleNamespace(ctx={"kind": "C", "inputs": inputs, "targets_revision": None}, rear=rear)
+    assert r.core._c_replan(prep, _failed("insert:straight_collision"), 1.0)
+    again, kw = asked[1]
+    assert kw["geometry"].alignment_straight_m == pytest.approx(0.50)
+    assert again["c"]["straight_in"]["why"] == "not_planned"
+    assert kw["target_pickup"].yaw_rad == pytest.approx(r.loop.frozen.pose[2]) and "gap_pushes" not in again["c"]
+    assert [x["rule"] for x in again["c"]["retries"]] == ["straight_in_failed"]
+    prep.ctx["inputs"] = again
+    assert not r.core._c_replan(prep, _failed("insert:straight_collision"), 1.0)
+
+
+def test_the_planner_makes_the_straight_way_in_one_drive_forward(c_open):
+    """The worker's own ``plan_transport`` on what was asked: no reverse, the approach the short straight, the insert on
+    from it on the truck's line to the depth."""
+    r, rear, ((inputs, kw),) = near(side_m=-0.006, yaw_deg=0.4)
+    scenario, config = r.core.hooks.grid_world(inputs["scenario"]), r.core.options.planner_config
+    trace = []
+    res = plan_transport(scenario, config, **{**kw, "trace": trace, "return_to": None, "pickup_bounds": None})
+    said = {row["stage"]: row for row in trace}
+    assert said["insert"]["status"] == "success", (res.status, trace)
+    assert said["approach_search"]["length_m"] == pytest.approx(0.0, abs=1e-6)
+    assert said["approach_straight"]["length_m"] == pytest.approx(kw["geometry"].alignment_straight_m, abs=1e-6)
+
+
+def test_the_stop_judged_beforehand_is_from_the_speed_the_wheels_may_read(c_open):
+    """Codex csi round 1 P2-1: the send check takes the encoders' upper bound (0.088 m/s read at a commanded 0.06 in the
+    HIL), so a truck chosen at 0.06 was stopped at its insert."""
+    r, _, _ = near()
+    env = r.loop._c_straight_envelope()  # noqa: SLF001
+    assert env["speed_mps"] == pytest.approx(r.core.options.speeds["insert"] + 0.03)
+    assert env["speed_mps"] >= 0.088
+
+
+def test_lined_up_is_judged_with_the_truck_and_the_pallet_under_one_correction(c_open, monkeypatch):
+    """P2-2: the pallet by the registration's correction and the truck by the one of now were 27 mm apart, read as 18."""
+    from forklift_core.live.recognition_worker import compose
+
+    r = c_rig(rig_kw={"core_options": {"real_c_relook": True}})
+    c_submitted(r)
+    fz, g = r.loop.frozen, r.core.geometry_for_c()
+    px, py, pyaw = fz.pose
+    back = 0.15 + g.axle_to_fork_tip_m + 0.33
+    stand = (px - back * math.cos(pyaw), py - back * math.sin(pyaw), pyaw)
+    was = fz.c["line_up"](stand, float(fz.c["approach_gap_m"]))
+    shift = (0.02, 0.03, 0.0)
+    applied = tuple(r.core._applied_now())  # noqa: SLF001
+    monkeypatch.setattr(r.core, "_applied_now", lambda: compose(shift, applied))
+    now = fz.c["line_up"](tuple(float(v) for v in compose(shift, stand)), float(fz.c["approach_gap_m"]))
+    for key in ("side_m", "yaw_deg", "gap_m", "tips_to_face_m"):
+        assert now[key] == pytest.approx(was[key], abs=1e-9), (key, was, now)
+
+
+def test_a_straight_way_that_failed_is_not_asked_again_when_the_map_moves_on(c_open):
+    """P2-3: the answer of today's plan dropped for a newer map: the request made anew starts from the frozen inputs, which
+    know nothing of the failure. A new mission may try it again."""
+    r, rear, asked = near()
+    prep = SimpleNamespace(ctx={"kind": "C", "inputs": asked[0][0], "targets_revision": None}, rear=rear)
+    assert r.core._c_replan(prep, _failed("insert:straight_collision"), 1.0)
+    fz = r.loop.frozen
+
+    def again():
+        inputs = {**asked[0][0], "c": dict(fz.c)}
+        r.core.c_mission_request(2.0, rear, inputs, fz.pose, None, inputs["c"])
+        return asked[-1][0]["c"]["straight_in"]["why"]
+
+    assert again() == "not_planned"
+    r.core.commands.mission_id = "another"
+    assert again() is None
