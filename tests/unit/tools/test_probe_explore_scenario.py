@@ -708,6 +708,7 @@ def test_a_stop_during_a_leg_stops_it_and_without_a_person_it_waits_until_the_su
     assert rep["hand_looks"][0]["status"] == "accepted" and ("steer_table" in rep) == (vehicle is LooseVehicle)
     assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "no_lease"
     assert last.pop("left") == rep["left"]
+    assert math.dist(last.pop("at"), v.true[:2]) < 0.3  # where it stands, away from home
     assert last == {"explorer": "ended", "end": "left_teleop", "handed_back": True}
     assert v.released and v.released[-1] >= 60.0 and _left_alone(v)
 
