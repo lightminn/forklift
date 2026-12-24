@@ -11,7 +11,7 @@ import { missionActive, placeFields, placementOf, registeredNow, startRearms } f
 import { under } from "./platforms.js";
 import { startFields, submitRevision } from "./realpanel.js";
 import { goesOnWhy, relookLine, submitFields } from "./realrecognition.js";
-import { createTask } from "./task.js";
+import { CLEARS, createTask } from "./task.js";
 import { RED, SELF, STILL, stopWords } from "./words.js";
 
 const rad = (d) => (d * Math.PI) / 180;
@@ -82,7 +82,7 @@ function overlap(a, b, { depth_m: d, width_m: w }) {
 }
 
 // ------------------------------------------------------------------ what to ask for next
-// The board holds a fault: the operating run has no request that lets it go.
+// The board holds a fault: the press asks the vehicle to let it go, and the board decides. One that stays is a person's.
 const faulted = (st) => (st.mode === "STOPPED" || st.permit.state === "LATCHED") && Boolean(st.why?.clear);
 const recoveryOpen = (st) => Number.isInteger(st?.field_recovery);
 const isCamera = (reg) => reg?.stage === "B" || reg?.stage === "C";
@@ -91,7 +91,7 @@ const isCamera = (reg) => reg?.stage === "B" || reg?.stage === "C";
 function stuck(job, st, hub) {
   if (st.restart_required) return "restart";
   if (otherMap(st, hub)) return "other_map";
-  if (faulted(st)) return "fault";
+  if (faulted(st) && job.clears >= CLEARS) return "fault";
   if (recoveryOpen(st) && !job.forksClear) return "forks";
   if (job.kind !== "start" || recoveryOpen(st) || Number.isInteger(st.relocalize_generation) || misplaced(st, job)) return null;
   const p = placementOf(st);
@@ -112,6 +112,7 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (missionActive(st)) return null;
   if (stuck(job, st, hub)) return null;
   if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (faulted(st)) return "clear";
   if (recoveryOpen(st)) return "recovery";
   if (st.mode === "STOPPED" || st.permit.state === "LATCHED") return st.standing === false ? null : "rearm";
   if (job.kind === "look") return st.recognition_handoff ? "look" : null;
@@ -144,6 +145,7 @@ export function operateRequest(what, { job = null, st, targets = null }) {
   switch (what) {
     case "mode": return { to: "hub", type: "mode", fields: { to: "operating" } };
     case "lease": return truck("lease");
+    case "clear": return truck("fault_clear");
     case "rearm": return truck("rearm");
     case "recovery": return recoveryOpen(st) ? truck("recovery", { recovery_id: st.field_recovery, action: "done" }) : null;
     case "relocalize": return truck("relocalize_confirm", { generation: st.relocalize_generation });
@@ -223,10 +225,10 @@ const ENDS = [
   [/plan|route/, ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."]],
   [/hold_expired|slam|locali/, ["차의 자리를 놓쳐 멈췄습니다", "차 둘레를 보고 누르세요."]],
 ];
-const DRIVE_FIRST = "[처음]의 운전하기에서 멈춤을 푼 뒤 돌아와 시작하세요.";
 function endWords(st) {
-  if (st.why?.clear) { // the board holds a fault: only the driving screen lets it go
-    return [stopWords(st.why).title, DRIVE_FIRST];
+  if (st.why?.clear) {
+    const { title, text } = stopWords(st.why);
+    return [title, text];
   }
   const own = String(st.permit?.reason ?? "").startsWith("mission_end:");
   const said = own ? ENDS.find(([re]) => re.test(String(st.mission?.end_reason ?? "")))?.[1] : null;
@@ -326,14 +328,17 @@ function markCard({ st, marks, notes: told = [], task }, { stopped, why }) {
   const p = placementOf(st);
   const mid = tags + notes([...told, ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle
-  if (why === "forks") return { ...RED, title: "포크가 비어 있나요?", text: "앞서 하던 일이 중간에 끝났거나 처음 켠 차입니다. 포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요.", mid, go: FORKS, side: [], stage: null, stopped, marks: base.marks };
+  if (why === "forks") {
+    const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요.";
+    const [title, text] = faulted(st) ? endWords(st) : ["포크가 비어 있나요?", "앞서 하던 일이 중간에 끝났거나 처음 켠 차입니다."];
+    return { ...RED, title, text: text ? `${text} ${empty}` : empty, mid, go: FORKS, side: [], stage: null, stopped, marks: base.marks };
+  }
   if (why === "place") {
     const [title, text] = badPlace(st);
     return { ...RED, title, text, mid, go: { label: "시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
   }
   if (stopped) {
     const [title, text] = endWords(st);
-    if (st.why?.clear) return { ...RED, title, text, mid, side: [["home", "처음으로"]], stage: null, stopped, marks: base.marks };
     return { ...RED, title, text, mid, go: { label: "정지 풀고 시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
   }
   const no = ["confirm", "submit"].includes(task?.refused?.step) ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";

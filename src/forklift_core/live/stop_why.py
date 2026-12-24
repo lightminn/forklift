@@ -6,7 +6,7 @@ user had to ask every time; the fixed start guidance took the top line instead).
 
 from __future__ import annotations
 
-from forklift_core.mcu_link.messages import PART_FAULTS, FaultFlag, Mode
+from forklift_core.mcu_link.messages import PART_FAULTS, FaultFlag, Mode, RejectReason
 
 CLEAR = "결함 지우기"
 RESET = "보드 리셋(전원 껐다 켜기)"
@@ -216,6 +216,34 @@ def stop_text(reason: str) -> str:
     return reason
 
 
+CLEAR_JUDGE_NS = 100_000_000
+
+
+def clear_answer(st, rx_ns: int | None, sent_ns: int | None, seq: int | None, dropped_seq: int | None, *,
+                 disarms_after: bool = False) -> str | None:
+    """What became of a CLEAR_FAULTS, for the top line (Codex r2/r3 P2: a time alone proves no answer). ``st``, ``rx_ns``: the
+    newest STATE and when it came; ``sent_ns``, ``seq``: the clear's queueing; ``dropped_seq``: the newest one dropped unsent.
+    NOT_SENT -- dropped from the queue before the write (a DISARM drops a queued CLEAR_FAULTS);
+    TAKEN -- the board accepted it (its last_rx_seq reached the clear's seq with no refusal: drive.c sets both) and
+    is in FAULT again, e.g. the driver re-initialisation failed;
+    the refusal's name -- a STATE read at least 100 ms after it shows a refusal and the seq not reached;
+    UNANSWERED -- 100 ms later neither. ``disarms_after``: DISARMs went out behind it and nothing else, and those move
+    last_rx_seq in a FAULT too; a clear taken leaves no refusal standing, so one that stands is the answer.
+    None: no clear in this FAULT episode, or too early."""
+    if st is None or sent_ns is None:
+        return None
+    if seq is not None and dropped_seq == seq:
+        return "NOT_SENT"
+    if rx_ns is None or rx_ns < sent_ns + CLEAR_JUDGE_NS:
+        return None
+    reached = seq is not None and ((int(st.last_rx_seq) - seq) & 0xFFFF) < 0x8000
+    if reached and st.reject_reason == RejectReason.NONE:
+        return "TAKEN"
+    if st.reject_reason != RejectReason.NONE and (disarms_after or not reached):
+        return st.reject_reason.name
+    return "UNANSWERED"
+
+
 def why_view(*, mcu_mode: Mode | None, fault_flags: int, mode: str, stop: tuple[str, int] | None,
              arm_wait: str | None, clock_progress: tuple[float, float] | None = None,
              degrade: bool = False, clear_answer: str | None = None,
@@ -285,4 +313,4 @@ def _why_line(*, mcu_mode, fault_flags, mode, stop, arm_wait, clock_progress, de
     return None
 
 
-__all__ = ["ARM_WAIT_TEXT", "CLEAR_OUTCOME_TEXT", "CLEAR_REFUSED_TEXT", "CURRENT_WATCH_OFF", "FAULT_TEXT", "PART_OFF_TEXT", "STOP_TEXT", "fault_line", "fault_names", "stop_text", "why_view"]
+__all__ = ["ARM_WAIT_TEXT", "CLEAR_JUDGE_NS", "CLEAR_OUTCOME_TEXT", "CLEAR_REFUSED_TEXT", "CURRENT_WATCH_OFF", "FAULT_TEXT", "PART_OFF_TEXT", "STOP_TEXT", "fault_line", "clear_answer", "fault_names", "stop_text", "why_view"]

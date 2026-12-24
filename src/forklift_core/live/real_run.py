@@ -2603,7 +2603,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)
         arbiter = Arbiter(prep.epoch, ArbiterConfig(tick_s=0.02, auto_lease_loss="wait", external_stop=True,
-                                                    disarm_ignores_control_gen=True, real_requests=True),
+                                                    disarm_ignores_control_gen=True, real_requests=True,
+                                                    fault_clear_requests=True),
                           lambda: f"{token_prefix}-{next(tokens)}", mission=core.commands)
         link = RealLink(arbiter, prep.channels, tick_period_s=0.05, state_period_s=0.1)
         permit = ra.AutoPermit(host, port, outstanding=port.outstanding,

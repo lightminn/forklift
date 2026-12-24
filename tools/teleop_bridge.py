@@ -1397,33 +1397,14 @@ class Bridge:
         r = core.resumed
         return (r["why"], "resumed") if r is not None and 0 <= now_ns - r["ns"] <= self.RESUMED_TOLD_NS else None
 
-    CLEAR_JUDGE_NS = 100_000_000
-
     def _advisory(self) -> str | None:
         """The obstacle a DEGRADE or hand-driven survey session only shows (``advisory:<why>``), while armed."""
         return self.core.advisory_now() if self.core.phase == rt.READY else None
 
     def _clear_answer(self, st) -> str | None:
-        """What became of this clear, for the top line (Codex r2/r3 P2: a time alone proves no answer):
-        NOT_SENT -- dropped from the queue before the write (a DISARM drops a queued CLEAR_FAULTS);
-        TAKEN -- the board accepted it (its last_rx_seq reached the clear's seq with no refusal: drive.c sets both) and
-        is in FAULT again, e.g. the driver re-initialisation failed;
-        the refusal's name -- a STATE read at least 100 ms after it shows a refusal and the seq not reached;
-        UNANSWERED -- 100 ms later neither. None: no clear in this FAULT episode, or too early."""
-        if st is None or self._clear_sent_ns is None:
-            return None
-        seq = self._clear_seq
-        if seq is not None and getattr(self.host, "last_dropped", {}).get("CLEAR_FAULTS") == seq:
-            return "NOT_SENT"
-        rx = getattr(self.host, "_state_rx_ns", None)
-        if rx is None or rx < self._clear_sent_ns + self.CLEAR_JUDGE_NS:
-            return None
-        reached = seq is not None and ((int(st.last_rx_seq) - seq) & 0xFFFF) < 0x8000
-        if reached and st.reject_reason == RejectReason.NONE:
-            return "TAKEN"
-        if st.reject_reason != RejectReason.NONE and not reached:
-            return st.reject_reason.name
-        return "UNANSWERED"
+        """What became of this clear, for the top line (``stop_why.clear_answer``)."""
+        return stop_why.clear_answer(st, getattr(self.host, "_state_rx_ns", None), self._clear_sent_ns, self._clear_seq,
+                                     getattr(self.host, "last_dropped", {}).get("CLEAR_FAULTS"))
 
     def degrade_notes(self) -> list[str]:
         """The DEGRADE session's lines (plan 2.7, 2.8): open loop and the cap always, then what is switched off."""
