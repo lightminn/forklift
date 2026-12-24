@@ -307,8 +307,37 @@ def test_the_line_up_goes_round_a_platform_and_off_one_it_stands_at():
     assert not isinstance(pa.plan_to_stand(ahead, True, b, FP, 0.45, others=[at]), str)
 
 
-@pytest.mark.parametrize("gap,room", [(None, 0.30), (1.0, 0.30), (0.20, 0.15), (0.02, 0.0)])
-def test_the_way_straight_back_ends_before_a_platform(gap, room):
-    p = (-2.0, 0.1, 0.0)
-    others = [] if gap is None else [Rectangle(p[0] - FP.rear_m - gap - 0.3, 0.1, 0.6, 0.8, 0.0)]
-    assert pa.straight_back(p, 0.30, others, FP) == pytest.approx(room, abs=0.021)
+@pytest.mark.parametrize("m", [-0.30, 0.60])
+@pytest.mark.parametrize("gap", [None, 1.0, 0.20, 0.02, -0.10])
+def test_the_way_straight_on_or_back_ends_before_a_platform(gap, m):
+    """However thin it is, and one the truck stands on already is gone no farther onto; away from it is free."""
+    p, way, far = (-2.0, 0.1, 0.0), math.copysign(1.0, m), Bounds(-9, 9, -9, 9)
+    for deep in (0.10, 0.60):
+        edge = (p[0] + FP.front_m if m > 0 else p[0] - FP.rear_m) + way * (gap or 0.0)
+        others = [] if gap is None else [Rectangle(edge + way * deep / 2, 0.1, deep, 0.8, 0.0)]
+        room = abs(m) if gap is None else min(abs(m), max(0.0, gap - pa.STRAIGHT_CLEAR_M))
+        if gap is not None and gap < 0.0 and deep < 0.2:
+            continue  # it stands over the whole of it
+        assert pa.straight_room(p, m, others, FP) == pytest.approx(room, abs=0.021)
+        if gap is not None and gap > 0.0:
+            assert pa.straight_room(p, -m, others, FP) == pytest.approx(abs(m))
+            on = way * pa.straight_room(p, m, others, FP)
+            assert FootprintCollisionChecker(others, FP, far).free((p[0] + on, p[1], 0.0))
+
+
+def test_only_what_the_truck_stands_on_is_left_out_of_a_platform():
+    p, big = (0.0, 0.0, 0.3), Rectangle(-FP.rear_m - 0.8, 0.0, 2.0, 3.0, 0.2)
+    left = pa.clear_of(p, [big], FP, 0.08)
+    assert FootprintCollisionChecker(left, FP, Bounds(-9, 9, -9, 9)).free(p, 0.08)
+    assert 0.0 < 6.0 - sum(o.length_m * o.width_m for o in left) < 1.2 and 2 <= len(left) <= 4
+
+
+def test_the_straight_end_of_the_line_up_keeps_off_a_platform_too():
+    """The last 0.8 m are none of the planner's (Codex, 2026-12-24): a small platform beside the blades there."""
+    b, start = Bounds(-5.2, 0.8, -1.5, 1.5), (-(3.0 + S.axle_lens), 0.0, 0.0)
+    stand = -(pa.STAND_TIP_M + S.axle_tip)
+    o = Rectangle(stand - FP.rear_m - 0.25, FP.half_width_m, 0.10, 0.10, 0.0)  # beside where it stands before the last 0.4 m
+    free = FootprintCollisionChecker([o], FP, Bounds(-9, 9, -9, 9))
+    assert not all(free.free(tuple(p)) for p in pa.plan_to_stand(start, True, b, FP, 0.45)[0])
+    got = pa.plan_to_stand(start, True, b, FP, 0.45, others=[o])
+    assert isinstance(got, str) or all(free.free(tuple(p)) for p in got[0])

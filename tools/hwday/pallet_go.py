@@ -63,7 +63,7 @@ WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to 
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
-ROOM_BACK_M = 0.10  # a way back shorter than this, a platform behind, shows the camera nothing new
+ROOM_M = 0.03  # a way shorter than this shows the camera nothing new
 ROLL_OUT_M = 0.02  # past a leg's cap while it stops, nothing driven: ending there would not stop it sooner. At the deepest 29 cm
 # the truck's own front is still 5.6 cm off the face
 ON_FORKS_S = 7200.0  # how long the pose a pallet was picked at is taken for the one on the forks
@@ -800,26 +800,28 @@ class Go:
             pushed_out(self.a, over=True)
         return out
 
-    def room_back(self, m):
-        """``m`` straight back, or as much of it as the platforms drawn on the map leave."""
-        room = self.pa.straight_back(self.pose, m, self.platforms(), self.footprint)
-        if room < min(m, ROOM_BACK_M):
-            raise End(f"뒤에 그려 둔 플랫폼이 있어 물러날 자리가 {room * 100:.0f} cm 뿐임")
-        if room < m:
-            say(f"  뒤의 플랫폼 때문에 {m:.2f} m 대신 {room:.2f} m 만 물러납니다")
-        return room
+    def room(self, m):
+        """``m`` straight on (back when negative), or as much of it as the platforms drawn on the map and the ground behind leave."""
+        room = self.pa.straight_room(self.pose, m, self.platforms(), self.footprint)
+        if m < 0.0:
+            room = min(room, max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25))
+        if room < abs(m) - 1e-6:
+            say(f"  {'뒤' if m < 0.0 else '앞'}에 자리가 모자라 {abs(m):.2f} m 대신 {room:.2f} m 만 갈 수 있습니다")
+        return math.copysign(room, m)
 
     async def shift(self, m):
-        x0, leg = self.pose[0], None
-        if m < 0.0 and x0 + m < self.bounds.x_min_m + 0.25:
-            raise End("뒤에 물러날 자리가 없음")
-        if m < 0.0:
-            m = -self.room_back(-m)
+        """Straight on by ``m``, or by what there is room for; False with next to none."""
+        x0, asked = self.pose[0], m
+        m = self.room(m)
+        self.c.put("shift", asked=asked, m=m)
+        if abs(m) < min(abs(asked), ROOM_M):
+            return False
         leg = Leg(self, f"다시 보려고 {m:+.2f} m", abs(m))
         cmd, q = await leg.aimed(0.0)
         leg.steer_at = q
         if await self.roll(leg, cmd, 1 if m > 0.0 else -1, lambda p, on: abs(p[0] - x0) + on >= abs(m)) == "stood":
             await self.shift(-self.pa.BACK_M)
+        return True
 
     async def follow(self, plan):
         from forklift_core.plant.steer_push import SteerPush
@@ -912,8 +914,7 @@ class Go:
                 elif do[0] == "in" and (self.a.until == "stand" or self.a.until == "near" and do[1] < 0.0):
                     do = ("end", self.a.until)
             elif do[0] == "shift":
-                await self.shift(do[1])
-                do = ("look",)
+                do = ("look",) if await self.shift(do[1]) else loop.shut(do[1])
             elif do[0] == "drive":
                 say(f"맞추러 갑니다 ({loop.drives}/{loop.rounds})", big=True)
                 how = await self.align()

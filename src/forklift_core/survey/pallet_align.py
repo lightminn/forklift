@@ -44,7 +44,7 @@ FAR_LENS_M, FAR_TO_M, FAR_STEP_M = 1.75, 1.45, 0.60  # nothing reads it from far
 UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar only: on by this
 SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.68, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
 # its face stands no farther across the truck's axis. The rough read is 6-12 cm off (the truck, 2026-12-23): a drive on it was always made twice
-BACK_CLEAR_M = 0.05  # m between the truck going straight back and a platform: 0.30 m by the wheels alone
+STRAIGHT_CLEAR_M = 0.05  # m between the truck going straight and a platform: 0.6 m at most, by the wheels alone
 NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 
 
@@ -240,6 +240,15 @@ class Loop:
         where it stands."""
         return self.shape.way_in_gap(p) >= (self.gap_near if goal < 0.0 and self.near else self.gap_go)
 
+    def shut(self, m: float):
+        """No room for the shift by ``m``: a platform drawn on the map (or the end of the ground) right there."""
+        if m < 0.0:
+            return ("look",)  # from here once more: as often as looks are missed and drives made
+        if not self.read or self.drives >= self.rounds:
+            return "end", "platform_ahead"
+        self.drives += 1
+        return ("drive",)  # round it
+
     def drove(self, how: str):
         if how == "stood":  # at the pallet: off it before it is looked at anew
             return "shift", -BACK_M
@@ -274,27 +283,36 @@ class Loop:
 
 
 def clear_of(p, others, footprint: Footprint, margin_m: float) -> list:
-    """``others`` with each that the truck at ``p`` stands on or nearer to than ``margin_m`` made smaller until it does not: a
-    way off it is found, and what is left of it is still gone round."""
+    """``others`` without what the truck at ``p`` stands on or nearer to than ``margin_m``: a way off is found, and all the
+    rest of each (up to four pieces round what is left out) is still gone round."""
     far, out = Bounds(-1e3, 1e3, -1e3, 1e3), []
+    m, f = margin_m + 0.01, footprint
+    c, s = math.cos(p[2]), math.sin(p[2])
+    corners = [(p[0] + c * u - s * v, p[1] + s * u + c * v) for u in (-f.rear_m - m, f.front_m + m) for v in (-f.half_width_m - m, f.half_width_m + m)]
     for o in others:
-        while not FootprintCollisionChecker([o], footprint, far).free(p, margin_m):
-            o = Rectangle(o.x_m, o.y_m, o.length_m - 0.04, o.width_m - 0.04, o.yaw_rad) if min(o.length_m, o.width_m) > 0.05 else None
-            if o is None:
-                break
-        out += [] if o is None else [o]
+        if FootprintCollisionChecker([o], footprint, far).free(p, margin_m):
+            out.append(o)
+            continue
+        c, s, a, b = math.cos(o.yaw_rad), math.sin(o.yaw_rad), o.length_m / 2, o.width_m / 2
+        us, vs = zip(*(((x - o.x_m) * c + (y - o.y_m) * s, (y - o.y_m) * c - (x - o.x_m) * s) for x, y in corners), strict=True)
+        u0, u1, v0, v1 = max(-a, min(us)), min(a, max(us)), max(-b, min(vs)), min(b, max(vs))
+        for x0, x1, y0, y1 in ((-a, u0, -b, b), (u1, a, -b, b), (u0, u1, -b, v0), (u0, u1, v1, b)):
+            if x1 - x0 > 0.01 and y1 - y0 > 0.01:
+                x, y = (x0 + x1) / 2, (y0 + y1) / 2
+                out.append(Rectangle(o.x_m + c * x - s * y, o.y_m + s * x + c * y, x1 - x0, y1 - y0, o.yaw_rad))
     return out
 
 
-def straight_back(p, m: float, others, footprint: Footprint) -> float:
-    """How far of ``m`` the truck at ``p`` can go straight back before it is within BACK_CLEAR_M of one of ``others``."""
-    check, d = FootprintCollisionChecker(clear_of(p, others, footprint, BACK_CLEAR_M), footprint, Bounds(-1e3, 1e3, -1e3, 1e3)), 0.0
-    while d < m:
-        on = min(m, d + 0.02)
-        if not check.free((p[0] - on * math.cos(p[2]), p[1] - on * math.sin(p[2]), p[2]), BACK_CLEAR_M):
+def straight_room(p, m: float, others, footprint: Footprint) -> float:
+    """How far of ``m`` (forward, or back when negative) the truck at ``p`` can go straight before it is within
+    STRAIGHT_CLEAR_M of one of ``others``; never negative."""
+    check, way, d = FootprintCollisionChecker(clear_of(p, others, footprint, STRAIGHT_CLEAR_M), footprint, Bounds(-1e3, 1e3, -1e3, 1e3)), math.copysign(1.0, m), 0.0
+    while d < abs(m):
+        on = min(abs(m), d + 0.02)
+        if not check.free((p[0] + way * on * math.cos(p[2]), p[1] + way * on * math.sin(p[2]), p[2]), STRAIGHT_CLEAR_M):
             return d
         d = on
-    return m
+    return d
 
 
 def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: float, shape: Shape = BUNDLED, *,
@@ -306,8 +324,13 @@ def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: fl
     cfg = PlannerConfig(curvature_limit_inv_m=0.84 * k_max, clearance_m=0.08, max_expansions=20000, primitive_length_m=0.3,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp", yaw_resolution_rad=math.radians(5.0))
     stand, pad, why = -(STAND_TIP_M + (0.0 if sure else FAR_MORE_M) + shape.axle_tip), 0.0 if sure else FAR_PAD_M, "no_path"
-    pallet = [Rectangle(shape.depth / 2, 0.0, shape.depth + 2 * pad, shape.width + 2 * pad, 0.0), *clear_of(p, others, footprint, cfg.clearance_m)]
+    round_ = clear_of(p, others, footprint, cfg.clearance_m)
+    pallet = [Rectangle(shape.depth / 2, 0.0, shape.depth + 2 * pad, shape.width + 2 * pad, 0.0), *round_]
+    on_end = FootprintCollisionChecker(round_, footprint, Bounds(-1e3, 1e3, -1e3, 1e3))
     for straight in straights:
+        if round_ and not all(on_end.free((x, 0.0, 0.0), cfg.clearance_m) for x in np.arange(stand, stand - straight - 0.01, -0.02)):
+            why = "no_path:platform"  # the straight end is none of the plan's: looked at here, a shorter one is tried
+            continue
         plan = plan_hybrid_astar(Pose2D(*p), Pose2D(stand - straight, 0.0, 0.0), pallet, footprint, bounds, cfg,
                                  deadline=time.monotonic() + plan_s)
         if not plan.success:
