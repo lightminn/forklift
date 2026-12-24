@@ -121,4 +121,4 @@ def test_a_wait_frame_refused_too_leaves_no_unwritten_seq_in_the_record():
     r.transport.transmit = slower
     rec = r.tick()
     written = {seq for _, kind, seq, _ in r.transport.sent if kind == "DRIVE"}
-    assert rec.branch == "emergency" and set(rec.seqs) <= written
+    assert rec.branch == "wait" and set(rec.seqs) <= written
