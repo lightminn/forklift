@@ -85,7 +85,7 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -96,6 +96,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
     def drive(port, truth):
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
+        cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
         threading.Thread(target=cam.loop, daemon=True).start()
         asyncio.run(rolled_a_little(port))
         kept["began"] = truth.now()
@@ -133,8 +134,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone,
-                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone, platforms=platforms,
+                         lift=(*lift, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
@@ -200,6 +201,55 @@ def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F8
     monkeypatch.setattr(hil.bscan_t, "WALLS", DEMO_WALLS)
     x, y, w = on(off(DEMO_FACE, *(-v for v in by)), (-BACK_M, 0.0, 0.0))  # the pallet is off, the mark where it was to stand
     judge(*round_(run, tmp_path, ((x, y, math.degrees(w)), by, bend, load, "demo"), seed=seed, zone=[-5.9, 11.5, -2.9, 4.9], room=DEMO_BLOCKS))
+
+
+class Forks:
+    """The forks' height by the model board's own duty, as its lift moves with it (``--lift-open``)."""
+
+    def __init__(self, record, up, down):
+        self.record, self.up, self.down, self.at, self.high, self.last, self.off, self.way = record, up, down, [], 0.0, None, 0, None
+        self.guard = threading.Lock()
+
+    def __call__(self):
+        with self.guard, open(self.record, "rb") as f:
+            f.seek(self.off)
+            *whole, rest = f.read().split(b"\n")
+            self.off = f.tell() - len(rest)
+            for m in (json.loads(x) for x in whole if b'"t": "state"' in x):
+                t, duty = m["host_ns"] / 1e9, m["duty_e4"][3]
+                self.way = self.way or (duty > 0) - (duty < 0)  # the first time up
+                if duty and self.last is not None:
+                    up = (duty > 0) == (self.way > 0)
+                    self.high = max(0.0, self.high + (self.up if up else -self.down) * min(0.05, t - self.last))
+                    self.at.append((t, self.high))
+                self.last = t
+            return self.high
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("high, fast", [(0.05, 1.1), (0.12, 1.1), (0.18, 0.9)])
+def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast):  # noqa: F811
+    """The lift a tenth faster or slower than its table: the camera brings the forks over the platform, and the pallet comes down past its edge."""
+    case, lip = ROUNDS["0"], 0.05
+    face = before(case[0])
+    x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
+    platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
+
+    def forks(record):
+        kept.append(Forks(record, UP * fast, DOWN * fast))
+        return kept[0]
+
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks,
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{HELD_A}"))
+    kept[0]()
+    path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_go_*.jsonl")) for q in f.read_text().splitlines()]
+    print("PLATFORM", json.dumps({"high": high, "fast": fast, "taps": [(m["way"], round(m["m"], 4)) for m in path if m["e"] == "lift_tap"],
+                                  "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
+                                  "highest_m": round(max(h for _, h in kept[0].at), 3), "at_the_end_m": round(kept[0].high, 3)}), flush=True)
+    judge(a, cam, ev)
+    assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
+    over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
+    assert abs(over - 0.006) <= 0.0045 and kept[0].high < 0.01
 
 
 # the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had. The

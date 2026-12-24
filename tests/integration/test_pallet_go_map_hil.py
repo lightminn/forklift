@@ -146,6 +146,7 @@ class Eye(Camera):
         self.near, self.far, self.refuse, self.fail, self.near_refused = near, far, refuse, fail, near_refused
         self.noise, self.rng = noise, np.random.default_rng(seed)
         self.at = []  # when each look was asked (monotonic s)
+        self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
 
     def place(self, face):
         self.faces.append((time.monotonic(), face))
@@ -196,6 +197,9 @@ class Eye(Camera):
             if how is not None:
                 face = self.reads(self.pose, how)
                 g.update({"face": face} if how == "near" else {"rough": {"face": face}})
+            if self.forks is not None:
+                high, on_m = self.forks(), me.get("on_m") or 0.0
+                g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high})
             (self.looks / "latest.json").write_text(json.dumps(g))
         (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]}))
 

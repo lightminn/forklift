@@ -216,7 +216,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
             g["rough"] = pl.rough(rows, move, a.setup, asked.get("expect"))
         good = [r for r in rows if "rot" in r]
         if asked.get("on_m"):  # raised to a platform: how high over it is pallet_go.py's to put right
-            g["on_m"], g["over_m"], g["forks_up"] = asked["on_m"], None if g["lens_m"] is None else g["lens_m"] - pl.LENS_DOWN_M, None
+            g.update(on_m=asked["on_m"], over_m=pl.over(rows), forks_up=None)
         g.update({"from": begun}, id=me, live=True, counts=counts, at=time.time(), lines=pl.lines(g),
                  took_s=round(time.monotonic() - t0, 1),
                  camera=[{x: round(r[x], 3) for x in ("height_m", "pitch_deg", "roll_deg", "valid")} for r in good[:1]])

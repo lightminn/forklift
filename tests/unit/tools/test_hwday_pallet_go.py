@@ -885,7 +885,7 @@ def near(tmp_path, monkeypatch, at, *, seen=None, fails=False, snap=(0.0, 0.0, 0
     c, looks = Console(localize={"status": "accepted", "pose": list(at)}, snap=snap), []
     c.counts, c.m_per_count, c.track = lambda: [5, 5], None, None
 
-    async def ask(c, a, expect, wait):
+    async def ask(c, a, expect, wait, on_m=0.0):
         looks.append(expect)
         if fails:
             raise pg.NoLook("x")
@@ -958,7 +958,7 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
     """Not looked twice from one place (8 to 16 s on the truck)."""
     asked = []
 
-    async def ask(c, a, expect, wait):
+    async def ask(c, a, expect, wait, on_m=0.0):
         asked.append(expect)
         return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
 
@@ -978,7 +978,7 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
 def test_a_look_that_failed_or_the_wheels_turned_in_is_taken_again_for_a_while(go, monkeypatch, what, bad):
     asked = []
 
-    async def ask(c, a, expect, wait):
+    async def ask(c, a, expect, wait, on_m=0.0):
         asked.append(expect)
         await asyncio.sleep(0.01)
         if len(asked) <= bad:

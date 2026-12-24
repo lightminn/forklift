@@ -26,7 +26,7 @@ CAM_KEPT_S = 600.0  # our camera runs on so long for a round that stands unfinis
 STOP_S = 20.0  # the script's own way out (disarm, the lease back) before it is killed
 OLD_S = 7200.0  # a round left unfinished is offered so long after the hub was started again
 
-STAGES = ("ready", "goto", "in", "lift", "carry", "down", "home")  # the page's steps; pallet_round.py's ``wheels`` is the next one's
+STAGES = ("ready", "goto", "raise", "in", "lift", "clear", "carry", "down", "home")  # the page's steps; pallet_round.py's ``wheels`` is the next one's
 
 STAMPED = re.compile(r"^\s*\[\d\d:\d\d:\d\d\.\d{3}\] (.*)$")
 STAGE = re.compile(r"^=== (\w+): .* ===$")
@@ -192,7 +192,7 @@ class Round:
         if self.other_map(r):
             r = {}
         done = [x for x in r.get("done") or [] if isinstance(x, str)]
-        stages = [x for x in STAGES if (x != "home" or not r.get("no_home")) and (x != "ready" or r.get("ready", True))]
+        stages = [x for x in STAGES if (x != "home" or not r.get("no_home")) and (x != "ready" or r.get("ready", True)) and (x not in ("raise", "clear") or r.get("on_m"))]
         at = r.get("at") if isinstance(r.get("at"), (int, float)) else 0.0
         finished = stages[-1] in done
         tried = max((t.get("at", 0.0) for t in r.get("tries") or [] if isinstance(t, dict)), default=at)

@@ -119,8 +119,9 @@ def one(task):
     m = s["mount"]
     scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
                        RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+    level = None
     if on_m > 0.0:
-        scene, _ = raised_level.raised(scene, on_m, LENS_DOWN_M)
+        scene, level = raised_level.raised(scene, on_m, LENS_DOWN_M)
     shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
 
     def faces_at(stage, wide=False):
@@ -137,7 +138,7 @@ def one(task):
     # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
     more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far else {}
     return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
-            "floor_found": bool(fl.found), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
+            "floor_found": bool(fl.found), "level": None if level is None else (level.lens_m, level.surface, level.room), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
 
@@ -146,6 +147,13 @@ def lens_height(rows):
     """The lens's height (m) by the frames' median floor; None: too few of them found it."""
     high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
     return None if len(high) < min(2, len(rows)) else float(np.median(high))
+
+
+def over(rows):
+    """How high (m) the forks stand over the platform they were raised to, by the frames' median; None: too few saw it. The
+    room's floor under it has to be seen too: the forks still down take that for the platform."""
+    high = [r["level"][0] for r in rows if r.get("level") and r["level"][2]]
+    return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M
 
 
 def forks_up(rows):
