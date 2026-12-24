@@ -225,6 +225,7 @@ def parsed(argv=None):
     ap.add_argument("--no-home", action="store_true", help="end before the pallet put down")
     ap.add_argument("--ready", action="store_true", help="start: first the forks to the floor and the wheels rolled once")
     ap.add_argument("--lift-cm", type=float, default=10.0)
+    ap.add_argument("--map", metavar="ID", help="start: the map the places are on, kept with them (the console's hub)")
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--from", dest="stage", choices=STAGES)
     ap.add_argument("--port", type=int, default=8765)
@@ -251,7 +252,7 @@ def main(argv=None, run=child):
             if old != "on_forks.json" or not a.ready:  # pallet_ready.py asks it whether the raised forks carry a pallet
                 (a.looks / old).unlink(missing_ok=True)
         r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "home": a.home,
-             "no_home": a.no_home, "ready": a.ready, "done": [], "tries": []}
+             "no_home": a.no_home, "ready": a.ready, "map": a.map, "done": [], "tries": []}
     else:
         r = read(path)
         if not r:
