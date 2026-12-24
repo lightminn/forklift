@@ -146,6 +146,13 @@ teleop start script takes the variant's arguments from `CONSOLE_HUB_TELEOP_ARGS`
 registry and `current_site.json` are not touched. The real truck's goto final approach still waits on the obstacle
 layer's 4b check (`inside_free_observed`), as the operating loop does.
 
+A survey asked for with `finish` (`{"kind": "survey", "name", "explore": true, "finish": true, "title"}`) needs no page to its
+end: the bridge (`--survey-finish`) ends the record 2 s after the explorer came back and gave the lease up, and the hub builds
+the map of the record that ended, a hand-driven one too, once nobody holds the lease. A survey that was stopped waits for a
+person. The hub's state lists every map there is to drive on (`survey.maps`: folder, build, report hash, title, picture), each
+picture is `GET /hub/map/<map id>.png`, `drive_map` takes any of them, and `{"t": "map_title", "folder", "title"}` names one
+(kept in `map_titles.json` under the bundle root, `tools/hub_maps.py`).
+
 ### Operating run (the hub's 운용 mode)
 
 `operating_console_run.sh` → `tools/real_autonomy.py --run --client real --full-transport` (`OPERATING_MODE=s10`:
