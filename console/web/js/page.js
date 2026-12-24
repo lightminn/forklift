@@ -12,7 +12,8 @@ import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
 import { createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
-import { drawPageMap } from "./pagemap.js";
+import { drawPageMap, wallCells } from "./pagemap.js";
+import { createPlatforms, platformView } from "./platforms.js";
 import { pageView } from "./cards.js";
 import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
@@ -21,7 +22,7 @@ import { createScanMap, driftOf, scanEnds } from "./scanmap.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createSurveyTask, madeOf, newName, newTitle, START_MS, titleOf } from "./surveys.js";
-import { batteryWords, forkWords } from "./words.js";
+import { batteryWords, forkWords, STILL } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -31,7 +32,7 @@ const CHILD_MS = 4000; // the hub's next program was started: this page's connec
 const LET_GO_MS = 10000; // this window left for longer: the lease is given back
 
 const css = getComputedStyle(document.documentElement);
-const readColours = () => Object.fromEntries(["ink", "on-ink", "dark", "soft", "panel", "unseen", "floor", "wall", "go", "go-deep", "pallet", "drop", "bar"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
+const readColours = () => Object.fromEntries(["ink", "on-ink", "dark", "soft", "panel", "unseen", "floor", "wall", "go", "go-deep", "pallet", "drop", "bar", "edge", "alarm"].map((k) => [k, css.getPropertyValue(`--${k}`).trim()]));
 let tok = readColours();
 function wearTheme() {
   tok = readColours();
@@ -79,6 +80,10 @@ const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, do
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
 // truck stands before a person drives, hands: a person drives for the map}
 const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, stood: null, hands: false, pic: null };
+// the map's platforms: on: they are drawn now; site: the map under them, max: the highest surface the forks serve
+const P = { on: false, site: null, max: null };
+const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: () => `p${Date.now().toString(36)}` });
+const keepPlatform = (p) => { if (p) said("플랫폼", hub.send("platform_put", { platform: { id: p.id, pose: [p.x, p.y, (p.deg * Math.PI) / 180], depth_m: p.deep, width_m: p.wide, surface_m: p.high } })); };
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -463,6 +468,17 @@ const ACT = {
     Object.assign(M, { anew: true, watched: false });
   },
   oldround() { M.anew = false; },
+  plat() { P.on = true; },
+  platdone() {
+    P.on = false;
+    platforms.pick(null);
+  },
+  platdel() {
+    const p = platforms.picked;
+    if (!p) return;
+    platforms.remove();
+    said("플랫폼 지우기", hub.send("platform_del", { id: p.id }));
+  },
   unmark() { marks.clear(); },
   reopen() { round.reopen(); },
   drive() {
@@ -501,7 +517,11 @@ const ACT = {
   "zoom-out"() { zoom(1 / 1.3); },
   fit() { Object.assign(S.view, { fitted: false, auto: true }); },
 };
-document.addEventListener("input", (e) => { if (e.target.id === "mapname-in") B.name = e.target.value; });
+document.addEventListener("input", (e) => {
+  if (e.target.id === "mapname-in") B.name = e.target.value;
+  if (e.target.dataset?.size) platforms.size(e.target.dataset.size, Number(e.target.value) / 100);
+});
+document.addEventListener("change", (e) => { if (e.target.dataset?.size) keepPlatform(platforms.picked); });
 document.addEventListener("click", (e) => {
   const b = e.target.closest?.("[data-act]");
   if (!b) return;
@@ -530,7 +550,11 @@ map.addEventListener("pointerdown", (e) => {
   const to = at(e);
   ptr.set(e.pointerId, to);
   M.down = null;
-  if (ptr.size > 1) return marks.drop_new();
+  if (ptr.size > 1) {
+    platforms.letgo();
+    return marks.drop_new();
+  }
+  if (P.on && e.button === 0 && S.view.fitted) return platforms.down(world(to), S.view.scale);
   if (S.screen !== "move" || S.care || e.button !== 0 || !S.view.fitted) return;
   if (M.pick) Object.assign(M, { down: to, gen: session.state?.control_gen });
   else if (M.can) marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
@@ -540,7 +564,8 @@ map.addEventListener("pointermove", (e) => {
   if (!was) return;
   const to = at(e);
   if (M.down && Math.hypot(to[0] - M.down[0], to[1] - M.down[1]) > 10) M.down = null; // the map is dragged
-  if (marks.held && ptr.size === 1) marks.move(world(to), S.view.scale);
+  if (platforms.held && ptr.size === 1) platforms.move(world(to));
+  else if (marks.held && ptr.size === 1) marks.move(world(to), S.view.scale);
   else if (ptr.size === 1) panBy(S.view, to[0] - was[0], to[1] - was[1]);
   else {
     const other = [...ptr].find(([id]) => id !== e.pointerId)[1];
@@ -551,6 +576,7 @@ map.addEventListener("pointermove", (e) => {
 for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
   ptr.delete(e.pointerId);
   marks.up();
+  keepPlatform(platforms.up());
   if (t === "pointerup" && M.down && M.pick && M.gen === session.state?.control_gen) { // where the truck is: on the release of a press that stayed, no STOP come under it
     const k = candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
     if (k !== null) round.press(M.pickFor, nowState(), { pose: M.pick[k] });
@@ -607,7 +633,9 @@ function drawMap() {
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
-  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move }, tok, S.view);
+  if (st.goto) P.site = site;
+  const flat = site && st.goto ? { list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: P.max } : null;
+  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: flat }, tok, S.view);
 }
 
 // ------------------------------------------------------------------ the task column
@@ -620,7 +648,10 @@ function draw() {
   else S.downAt ??= now();
   if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status, session.realStatus));
   if (S.screen === "move" && M.anew === null && hub.status?.round) M.anew = setAside(hub.status.round);
-  const v = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
+  const drawable = S.screen === "move" && P.site && st?.goto && !S.care && !["running", "stopping"].includes(hub.status?.round?.state);
+  if (!drawable) P.on = false;
+  $("tool").hidden = P.on || !drawable;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: P.max, count: platforms.list.length }) } : pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew } });
   const r = hub.status?.round;
@@ -644,6 +675,10 @@ function draw() {
     $("card").innerHTML = card;
     if (B.name !== null && $("mapname-in")) $("mapname-in").value = B.name;
     $("press").innerHTML = press;
+  }
+  for (const e of document.querySelectorAll("[data-size]")) { // not under the person typing
+    const cm = Math.round((platforms.picked?.[e.dataset.size] ?? 0) * 100);
+    if (e !== document.activeElement && Number(e.value) !== cm) e.value = cm;
   }
   $("tape").dataset.tone = v.tone;
   if ($("tapeword").textContent !== v.word) $("tapeword").textContent = v.word;
@@ -737,4 +772,4 @@ connectControl();
 connectMedia();
 requestAnimationFrame(frame);
 window.pageStarted = true; // page.html's own watch on this code ends
-if (new URLSearchParams(location.search).has("test")) window.page = { S, M, session, hands, hub, round, survey, B, marks, drivable };
+if (new URLSearchParams(location.search).has("test")) window.page = { S, M, session, hands, hub, round, survey, B, marks, drivable, P, platforms };

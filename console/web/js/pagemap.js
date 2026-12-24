@@ -4,6 +4,7 @@
 import { siteGridLike } from "./sitemap.js";
 import { placeNumbers } from "./goto.js";
 import { BOX, ahead, tailM } from "./moves.js";
+import { EDGES, edgeAt, outOf, turnAt } from "./platforms.js";
 import { contentBounds, syncView, worldToScreen } from "./mapview.js";
 
 const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
@@ -64,6 +65,7 @@ export function drawPageMap(cv, m, tok, view) {
       c.fillRect(x - q / 2, y - q / 2, q, q);
     }
   }
+  if (m.platforms) drawPlatforms(c, P, s, m.platforms, tok);
   if (m.move) drawMarks(c, P, s, m.move, tok);
   if (m.pose) {
     const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
@@ -159,6 +161,71 @@ function drawMarks(c, P, s, m, tok) {
     if (!m.down) arrow(c, P, s, f, tok.pallet, tok, m.edit.includes("pallet"));
     drawBox(c, P, f, tok);
     tag(c, beside(f), m.down ? "옮긴 팔레트" : "팔레트", tok.pallet, tok);
+  }
+}
+
+// low boxes the truck goes round: hatched as something that stands there; the one being changed has its edges and its turn to hold
+// the middles of a made map's wall cells, on the map
+const cells = new WeakMap();
+export function wallCells(site) {
+  if (!site) return [];
+  if (!cells.has(site.bitmap)) {
+    const { origin_m: o, width, height, resolution_m: r } = siteGridLike(site.decl).head;
+    const c = canvas(width, height).getContext("2d", { willReadFrequently: true });
+    c.drawImage(site.bitmap, 0, 0);
+    const d = c.getImageData(0, 0, width, height).data;
+    const out = [];
+    for (let i = 3; i < d.length; i += 4) if (classify(d[i]) === "wall") { const k = (i - 3) / 4; out.push([o[0] + (k % width + 0.5) * r, o[1] + (height - Math.floor(k / width) - 0.5) * r]); }
+    cells.set(site.bitmap, out);
+  }
+  return cells.get(site.bitmap);
+}
+function drawPlatforms(c, P, s, { list, picked, over = null }, tok) {
+  c.lineJoin = c.lineCap = "round";
+  for (const p of list) {
+    const [a, b] = [p.deep / 2, p.wide / 2];
+    const f = [p.x, p.y, p.deg];
+    const box = [[a, b], [a, -b], [-a, -b], [-a, b]];
+    c.save();
+    shape(c, P, f, box);
+    c.fillStyle = tok.panel;
+    c.fill();
+    c.clip();
+    Object.assign(c, { strokeStyle: tok.edge, lineWidth: 2 });
+    const [x0, y0] = P(p.x, p.y);
+    const r = (Math.hypot(a, b) + 0.1) * s;
+    for (let d = -r; d <= r; d += 11) {
+      c.beginPath();
+      c.moveTo(x0 + d - r, y0 + r);
+      c.lineTo(x0 + d + r, y0 - r);
+      c.stroke();
+    }
+    c.restore();
+    shape(c, P, f, box);
+    Object.assign(c, { strokeStyle: p.id === picked ? tok.ink : tok.wall, lineWidth: p.id === picked ? 3.5 : 2.5 });
+    c.stroke();
+    if (p.id === picked) {
+      const hold = (q, r2) => {
+        c.beginPath();
+        c.arc(...q, r2, 0, 7);
+        Object.assign(c, { fillStyle: tok.panel, strokeStyle: tok.ink, lineWidth: 3 });
+        c.fill();
+        c.stroke();
+      };
+      const [cx, cy] = P(...outOf(p, [a, b]));
+      const [tx, ty] = P(...turnAt(p, s));
+      c.beginPath();
+      c.moveTo(cx, cy);
+      c.lineTo(tx, ty);
+      c.stroke();
+      hold([tx, ty], 11);
+      c.beginPath(); // the turn's own sign
+      c.arc(tx, ty, 5, 0.6, 5.4);
+      c.lineWidth = 2;
+      c.stroke();
+      for (const e of Object.keys(EDGES)) hold(P(...edgeAt(p, e)), 7);
+    }
+    tag(c, [x0, y0], `높이 ${Math.round(p.high * 100)} cm`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
   }
 }
 
