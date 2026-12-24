@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, zoomAt } from "./mapview.js";
-import { createMarks, createRoundTask, onDrive, placesOf } from "./moves.js";
+import { createMarks, createRoundTask, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { drawPageMap } from "./pagemap.js";
 import { pageView } from "./cards.js";
@@ -75,7 +75,7 @@ const round = createRoundTask({ now });
 const survey = createSurveyTask({ now });
 const tasks = [round, survey];
 const marks = createMarks();
-const M = { watched: false, anew: false, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: which marks may change, a place asked for
+const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, down: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
 // truck stands before a person drives, hands: a person drives for the map}
 const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, stood: null, hands: false, pic: null };
@@ -445,7 +445,7 @@ const ACT = {
   move() {
     S.care = false;
     S.screen = "move";
-    Object.assign(M, { watched: false, anew: false });
+    Object.assign(M, { watched: false, anew: null });
     round.enter();
   },
   start() { round.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop } }); },
@@ -462,6 +462,7 @@ const ACT = {
     marks.clear();
     Object.assign(M, { anew: true, watched: false });
   },
+  resume() { M.anew = false; },
   unmark() { marks.clear(); },
   reopen() { round.reopen(); },
   drive() {
@@ -618,6 +619,7 @@ function draw() {
   if (!down) S.downAt = null;
   else S.downAt ??= now();
   if (!down && st) S.doingBefore = Boolean(selfDriving(st, hub.status, session.realStatus));
+  if (S.screen === "move" && M.anew === null && hub.status?.round) M.anew = setAside(hub.status.round);
   const v = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew } });
@@ -668,6 +670,9 @@ function draw() {
   // the parts of a card that change by themselves
   const set = (k, text) => document.querySelectorAll(`[data-live="${k}"]`).forEach((e) => { if (e.textContent !== text) e.textContent = text; });
   const lift = liftControls(st);
+  if (r?.stage !== S.step?.stage || !["running", "stopping"].includes(r?.state)) S.step = { stage: r?.stage, at: now() };
+  if (Number.isFinite(r?.stage_s) && r !== S.step.of) Object.assign(S.step, { of: r, at: now() - r.stage_s * 1000 }); // the hub's own clock, once a status
+  set("took", tookWords((now() - S.step.at) / 1000));
   set("gone", S.downAt === null ? "" : `${Math.floor((now() - S.downAt) / 1000)}초`);
   set("wake", S.wait ? `${S.wait.left}초` : "");
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");

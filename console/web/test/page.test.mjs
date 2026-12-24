@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView } from "../js/cards.js";
-import { createMarks, createRoundTask, tailM } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, setAside, tailM, tookWords } from "../js/moves.js";
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
@@ -761,4 +761,37 @@ test("the growing map in a bare corridor is not held back by the walls it sees f
     thick += n > 3 ? 1 : 0;
   }
   assert.ok(thick < 60, `${thick} of 560 places have more than three cells of wall`);
+});
+
+test("a round the person ended gives way to new places when they come back, not with the pallet on the forks", () => {
+  const ended = (over) => ENDED("ended_by_person", { carrying: false, stage: "in", done: STAGES.slice(0, 2), ...over });
+  assert.equal(setAside(ended()), true);
+  assert.equal(setAside(ended({ carrying: true })), false);
+  assert.equal(setAside(ENDED("stop", { carrying: false })), false); // stopped, not ended: it is gone on with
+  assert.equal(setAside(round()), false);
+  const s = mover({ hub: { ...DRIVE, round: ended() } });
+  assert.equal(s.view().go.act, "goon");
+  s.anew = true;
+  assert.match(s.view().title, /팔레트가 있는 자리/);
+  assert.deepEqual(s.view().side, [["resume", "하던 작업 보기"]]);
+});
+
+test("a round of another map is not offered; the pallet it left on the forks is said", () => {
+  const s = mover({ hub: { ...DRIVE, round: round({ carrying: true }) } });
+  const v = s.view();
+  assert.match(v.title, /팔레트가 있는 자리/);
+  assert.match(v.mid, /먼저 내려놓으세요/);
+  assert.equal(v.side, null);
+});
+
+test("a step done over and over says what it does, which time and for how long", () => {
+  const s = mover({ hub: { ...DRIVE, round: { ...RUNS, stage: "in", step: 3, carrying: false, doing: "line_up", doing_n: 3 } } });
+  assert.equal(s.view().title, "포크를 팔레트에 맞추고 있습니다 (3번째)");
+  assert.match(s.view().mid, /data-live="took"/);
+  assert.equal(doingWords({ doing: "line_up", doing_n: 1 }), "포크를 팔레트에 맞추고 있습니다");
+  assert.equal(doingWords({ doing: "countdown", doing_n: 3 }), "곧 움직입니다");
+  assert.equal(doingWords({ doing: "a_new_one", doing_n: 2 }), null); // a word the page does not know: the step's own
+  assert.equal(tookWords(8), "");
+  assert.equal(tookWords(42), "이 단계를 42초째 하고 있습니다.");
+  assert.equal(tookWords(130.4), "이 단계를 2분 10초째 하고 있습니다.");
 });
