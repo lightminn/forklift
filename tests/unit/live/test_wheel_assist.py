@@ -367,6 +367,47 @@ def test_what_keeps_it_from_adding(why):
     assert ramp(a, t, 50, rates, 0.8 if why == "ceiling" else 3.0, **kw) == rates
 
 
+@pytest.mark.parametrize("off_s, on_s", [(0.02, 0.3), (0.06, 0.4), (0.3, 0.5), (0.9, 0.6)])
+def test_a_permit_that_comes_and_goes_does_not_begin_the_start_anew(off_s, on_s):
+    """A scan late for a moment, over and over (teleop_20261224_224243: 80 s of it, the wheels never got going): each time
+    the command is zero and climbs again, but what was added goes on."""
+    mcu = LoadedMcu(run=(0.03, 0.03))
+    r = goto(mcu)
+    roll(r, 0.1)
+    drive(r, 0.0, 1.5)
+    assert mcu.w == [0.0, 0.0]
+    mcu.extra, at = (lambda travel, t: (0.055, 0.055)), mcu.travel
+    t0 = r.now
+
+    def floor(arcs, d, v):
+        return (0.0, "evidence_stale") if ((r.now - t0) / 1e9) % (on_s + off_s) >= on_s else (abs(v), "ok")
+
+    r.bridge.floor_permit = floor
+    k = len(mcu.log)
+    drive(r, 0.09, 6.0)
+    assert not [x["stop"] for x in r.recs if x.get("stop")], r.recs[-1]
+    went = next((i / 1000 for i, x in enumerate(mcu.log[k:]) if abs(x[1]) > 0.1), None)
+    assert went is not None and (mcu.travel - at) * R > 0.05, (went, mcu.travel - at)
+
+
+@pytest.mark.parametrize("stood, way, kept", [(0.3, 1, True), (0.9, 1, True), (1.2, 1, False), (0.3, -1, False)])
+def test_what_was_added_outlives_a_short_stand_the_same_way_only(stood, way, kept):
+    a = make()
+    t = standing(a, 0.0, 0.3)
+    ramp(a, t, 20)
+    had, t = a.w[0].duty, t + 0.4
+    assert had > 0.01
+    for k in range(round(stood / 0.02)):
+        a.on_state(S(t + 0.02 * k, (0, 0), (0.0, 0.0), (0, 0)))
+        a.pause(round((t + 0.02 * k) * 1e9))
+    t += stood
+    out = a.step(round(t * 1e9), (0.2 * way, 0.2 * way), (3.0, 3.0))  # climbing: not added to a command that small
+    assert out == (0.2 * way, 0.2 * way)
+    standing(a, t, 0.02, duty=0.08 * way)
+    out = a.step(round((t + 0.02) * 1e9), (0.8 * way, 0.8 * way), (3.0, 3.0))
+    assert out[0] == pytest.approx(way * (0.8 + (had / 0.1 if kept else 0.0)), abs=0.05)
+
+
 def test_a_gap_a_reset_and_a_boot_begin_anew():
     for how in ("gap", "reset", "boot"):
         a = make()
