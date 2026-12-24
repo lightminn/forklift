@@ -260,10 +260,10 @@ def accept_rows(path: Path):
 
 
 def axis_rows(path: Path):
-    """(MCU us, wall gap ns, mode, lift m, steering rad, wheel L, R rad/s, host monotonic ns, pushed) per model tick."""
+    """(MCU us, wall gap ns, mode, lift m, steering rad, wheel L, R rad/s, host monotonic ns, pushed) per model tick;
+    the wheel's own angle, a tenth field when the model writes it, is not taken."""
     out = []
-    for p in rt_evidence.axis_lines(path):
-        assert len(p) == 9, f"inconclusive: malformed axis-log row {p!r}"
+    for p in rt_evidence.axis_lines(path):  # fails on a row that is not a whole one
         out.append((int(p[0]), int(p[1]), int(p[2]), float(p[3]), float(p[4]), float(p[5]), float(p[6]), int(p[7]),
                     int(p[8])))
     return out
