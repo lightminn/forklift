@@ -37,8 +37,8 @@ from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_assembly import AssemblyRefused
 from forklift_core.live.real_channels import RealChannels, RealLink
 from forklift_core.live.real_placement import make_placement
-from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, RealLoop, RealSession, lift_of,
-                                              motion_allowed)
+from forklift_core.live.real_loop import (BYPASSABLE, ENCODER_CUT, STEER_RESPONSE_NOMINAL_RAD, RealLoop, RealSession,
+                                              lift_of, motion_allowed)
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.plant.mcu_host import HostConfig
@@ -2526,7 +2526,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         if linked_play(kin) is not None:
             def wheel_band():
-                return kin.play.curvature_band(*box["loop"].steer_reach())
+                # the axis' response too, as in B's and C's bounds: while armed the motor went up to 0.82 deg past the known
+                # angles (0.02 rad is 1.15). A DISARM may let it turn up to 2.7 deg: that is not covered
+                return kin.play.curvature_band(*box["loop"].steer_reach(), past=STEER_RESPONSE_NOMINAL_RAD)
 
             layer.wheel_band = wheel_band
         hooks = asm.RealHooks(lift_m=lambda: float("nan") if host.state is None

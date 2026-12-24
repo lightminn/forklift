@@ -168,34 +168,40 @@ def test_with_the_table_the_run_reads_the_band_and_the_strong_trucks_yaw(base_pr
     prep = _linked(base_prep)
     run, events = _assemble(prep)
     play, lay = prep.kin.play, run.loop.real_layer
-    assert lay.wheel_band() == play.curvature_band(math.nan)  # nothing read yet: any angle
+
+    def band(*angles):  # the motor may be 0.02 rad past any of them, as in B's and C's bounds, within its own range
+        if not all(map(math.isfinite, angles)):
+            return play.curvature_band(math.nan)
+        return play.curvature_band(max(min(angles) - 0.02, -play.q_max), min(max(angles) + 0.02, play.q_max))
+
+    assert lay.wheel_band() == band(math.nan)  # nothing read yet: any angle
     step = 0.02  # rad: what this tick may turn (Codex 2b r2 P2-2)
     run.loop.host = SimpleNamespace(state=SimpleNamespace(steering_rad=math.radians(12.5), fault_flags=0))
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(12.5) + step)
+    assert lay.wheel_band() == band(math.radians(12.5) - step, math.radians(12.5) + step)
     run.loop.steering_command = np.array([math.radians(14.2)])  # still being turned to (Codex 2b r1 P2)
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(14.2) + step)
+    assert lay.wheel_band() == band(math.radians(12.5), math.radians(14.2) + step)
     # a DRIVE back to +12.5 deg written, the one to +14.2 still the MCU's (r2 P2-1); then its time is over
     run.loop.steering_command = np.array([math.radians(12.5)])
     now = int(run.loop.clock())
     run.loop.book.confirmed = Frame(7, None, None, now + 10**9, 0.0, 0.0, (math.radians(14.2),), 0.0, True)
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(14.2))
+    assert lay.wheel_band() == band(math.radians(12.5) - step, math.radians(14.2))
     run.loop.book.confirmed.expires_ns = now - 1
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5) - step, math.radians(12.5) + step)
+    assert lay.wheel_band() == band(math.radians(12.5) - step, math.radians(12.5) + step)
     run.loop.book.frames = [Frame(8, None, None, now + 10**9, 0.0, 0.0, (math.radians(-9.0),), 0.0, True)]
-    assert lay.wheel_band() == play.curvature_band(math.radians(-9.0), math.radians(12.5) + step)
+    assert lay.wheel_band() == band(math.radians(-9.0), math.radians(12.5) + step)
     run.loop.book.frames = [Frame(8, None, None, now + 10**9, 0.0, 0.0, (math.radians(-9.0),), 0.0, False)]
-    assert lay.wheel_band()[0] == play.curvature_band(math.radians(-9.0))[0]  # a standing DRIVE turns the motor too
+    assert lay.wheel_band()[0] == band(math.radians(-9.0))[0]  # a standing DRIVE turns the motor too
     run.loop.book.frames = []
     # the path's request known: only that way, and not at all where the wheels already are (Codex 2b r3)
     run.loop._steer_wanted = 0.3
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(12.5) + step)
+    assert lay.wheel_band() == band(math.radians(12.5), math.radians(12.5) + step)
     run.loop._steer_wanted = prep.kin.cfg.steering.curvature(play.wheel(math.radians(12.5)))
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5))
+    assert lay.wheel_band() == band(math.radians(12.5))
     run.loop._steer_wanted = None
     run.loop.steering_command = np.array([math.radians(30.0)])  # no new target goes past the cut
-    assert lay.wheel_band() == play.curvature_band(math.radians(12.5), math.radians(30.0))
+    assert lay.wheel_band() == band(math.radians(12.5), math.radians(30.0))
     run.loop.host.state.fault_flags = int(FaultFlag.STEER_SENSOR_INVALID)
-    assert lay.wheel_band() == play.curvature_band(math.nan)
+    assert lay.wheel_band() == band(math.nan)
     assert run.loop.kappa_max == pytest.approx(play.curvature_max(0.3616)) and run.loop.kappa_max > 0.5
     row, = [e for e in events if e.get("t") == "steer_link"]
     assert row["scan_curvature_inv_m"] == pytest.approx(run.loop.kappa_max)
@@ -281,3 +287,14 @@ def test_the_ticks_own_steering_is_inside_what_the_permit_was_asked_with(base_pr
             reach, sent = loop.steer_reach(), np.array([float(q)])
             kin.slew_steering(sent, np.array([kin.play.motor_target(kin.steering_targets(k)[0], float(q))]), 0.02)
             assert min(reach) - 1e-12 <= sent[0] <= max(reach) + 1e-12
+
+
+def test_past_the_angles_known_the_motor_may_be_its_response_further_within_its_range(base_prep):
+    play = _linked(base_prep).kin.play
+    q, end = math.radians(12.5), play.q_max
+    low, high = play.curvature_band(q)
+    wide = play.curvature_band(q, past=0.02)
+    assert wide[0] < low and wide[1] > high
+    assert wide == play.curvature_band(q - 0.02, q + 0.02)
+    assert play.curvature_band(end, past=0.02) == play.curvature_band(end - 0.02, end)  # no farther than it goes
+    assert play.curvature_band(math.nan, past=0.02) == play.curvature_band(math.nan)

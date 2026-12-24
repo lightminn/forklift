@@ -81,13 +81,15 @@ class LinkPlay:
         lo, hi = sorted(self._mapped(w) for w in ends)
         return lo, hi
 
-    def curvature_band(self, *angles: float) -> tuple[float, float]:
+    def curvature_band(self, *angles: float, past: float = 0.0) -> tuple[float, float]:
         """The curvatures the wheels may really hold with the motor at any of ``angles`` or between them (the permit's
         stop arc, 2b): both branches, by the table's uncertainty either way. The history is not asked: the floor may push
-        a standing wheel across the play with the motor held (Codex 2b r1 P1). One not read: any the motor is sent to."""
+        a standing wheel across the play with the motor held (Codex 2b r1 P1). One not read: any the motor is sent to.
+        ``past``: how far the motor may go beyond the outermost of them, within its range (the axis' response)."""
         qs = [float(q) for q in angles]
         if not qs or not all(self.valid(q) for q in qs):
             qs = [-self.q_max, self.q_max]
+        qs += [max(min(qs) - float(past), min(-self.q_max, *qs)), min(max(qs) + float(past), max(self.q_max, *qs))]
         bands = [wheel_curvature_band(self.link, q, float(self.steering.wheelbase_m)) for q in qs]
         return min(b[0] for b in bands), max(b[1] for b in bands)
 
