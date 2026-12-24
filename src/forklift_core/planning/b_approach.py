@@ -154,9 +154,11 @@ def _local(r: Rectangle, p) -> tuple[float, float]:
 
 
 def _seg_dist(p, a, b) -> float:
-    ab = b - a
-    t = 0.0 if not ab.any() else min(1.0, max(0.0, float(np.dot(p - a, ab) / np.dot(ab, ab))))
-    return float(np.hypot(*(a + t * ab - p)))
+    (px, py), (ax, ay) = p, a
+    dx, dy = b[0] - ax, b[1] - ay
+    dd = dx * dx + dy * dy
+    t = 0.0 if dd == 0.0 else min(1.0, max(0.0, ((px - ax) * dx + (py - ay) * dy) / dd))
+    return math.hypot(ax + t * dx - px, ay + t * dy - py)
 
 
 def _convex_overlap(pa: np.ndarray, pb: np.ndarray) -> bool:
@@ -174,7 +176,7 @@ def polygon_distance(pa: np.ndarray, pb: np.ndarray) -> float:
     """The distance between two convex polygons (0 when they touch or overlap)."""
     if _convex_overlap(pa, pb):
         return 0.0
-    out = math.inf
+    out, pa, pb = math.inf, pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
     for p, q in ((pa, pb), (pb, pa)):
         for v in p:
             for i in range(len(q)):

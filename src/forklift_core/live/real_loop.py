@@ -6338,6 +6338,17 @@ class RealLoop:
         o = rec_.origin.get(reg["pallet_id"])
         if o is None or o.stage != "B" or o.register_serial != reg["register_serial"]:
             return None
+        # under a mission nothing can be confirmed: what was last shown stays, not worked out again at every status
+        # while the truck drives (UBAI 1174183: 5 ms of a 20 ms cycle)
+        kept, serial = self._b_confirm_kept, (reg["pallet_id"], reg["register_serial"])
+        if self.core.commands.status in self.MISSION_ACTIVE and kept is not None and kept[0] == serial:
+            return kept[1]
+        self._b_confirm_kept = (serial, self._b_confirm_of(reg))
+        return self._b_confirm_kept[1]
+
+    _b_confirm_kept = None  # ((pallet, registration), its last shown)
+
+    def _b_confirm_of(self, reg) -> dict:
         got = self._b_inputs_for(reg["pallet_id"])
         base = {"pallet_id": reg["pallet_id"], "register_serial": reg["register_serial"]}
         if isinstance(got, str):

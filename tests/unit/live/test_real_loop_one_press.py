@@ -489,3 +489,20 @@ def test_a_stand_broken_by_a_slow_tick_before_the_way_is_taken_calls_nobody():
     camera_at_the_stand(r)
     run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
     assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_drives():
+    """UBAI 1174183: at every status, 5 ms of a 20 ms cycle, and the slow cycles let go of the board."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running")
+    before, asked, inputs = r.loop.real_status(r.now)["b_confirm"], [], r.loop._b_inputs_for  # noqa: SLF001
+    r.loop._b_inputs_for = lambda *a: asked.append(a) or inputs(*a)  # noqa: SLF001
+    r.tick(40)
+    assert r.core.commands.status == "running"
+    assert r.loop.real_status(r.now)["b_confirm"] == before and asked == []
+    arrived_again(r, 1)
+    r.tick(5)
+    r.loop.real_status(r.now)
+    assert asked  # with nothing under way it is drawn from where things are now
