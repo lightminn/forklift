@@ -11,7 +11,9 @@ import math
 import signal
 import time
 
-from test_real_run_operating import (OperatingConsole, _bypass, _confirm_start, _events, _explain, _lease,
+import rt_evidence
+from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, OperatingConsole, _approved_inside_free,
+                                     _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
                                      _motion_bytes, operating)
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
@@ -108,9 +110,9 @@ class Relook:
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
-    def c_lifted(self, relooks=False):
-        """C looked for at B's stand (``relooks``: read from where the truck then goes by itself), registered, confirmed and submitted; driven in and lifted, the lift confirmed by
-        the operator: the mission's result (the operating stop at the lift, ``s10_lifted``)."""
+    def c_submitted(self, relooks=False):
+        """C looked for at B's stand (``relooks``: read from where the truck then goes by itself), registered, confirmed and
+        submitted."""
         c = self.c
         time.sleep(2.0)
         again = self.asked("rearm")  # B's end left the truck stopped
@@ -131,6 +133,28 @@ class Relook:
                    register_serial=reg["register_serial"], still_serial=s["still_serial"])
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, targets_revision=reg["targets_revision"],
                    register_serial=reg["register_serial"])
+
+    def carried(self, timeout):
+        """The whole transport of the C mission just submitted, each question answered as the operator would once the truck
+        shows it: the mission's result."""
+        seen, end = set(), time.monotonic() + timeout
+        while time.monotonic() < end:
+            assert self.run.proc.poll() is None, self.rows("mission_result")
+            op = self.c.status["operator_request"]
+            if op is not None and op["serial"] not in seen:
+                seen.add(op["serial"])
+                self.c.ask("operator_answer", kind=op["kind"], serial=op["serial"],
+                           verdict=rt_evidence.looked_at(self.run.axis_log, op))
+            if self.c.status["permit"]["state"] == "LATCHED" and self.c.status["mission"]["status"] == "idle":
+                break
+            time.sleep(0.05)
+        return self.until(lambda: [r for r in self.rows("mission_result") if r.get("c_mission")], 30)[-1]
+
+    def c_lifted(self, relooks=False):
+        """C submitted (``c_submitted``), driven in and lifted, the lift confirmed by the operator: the mission's result (the
+        operating stop at the lift, ``s10_lifted``)."""
+        c = self.c
+        self.c_submitted(relooks)
         # (the record is not read here: long enough by now to keep the console's own signals waiting)
         s = c.wait(lambda s: s["operator_request"] is not None or s["permit"]["state"] == "LATCHED", 150)
         op = s["operator_request"]
@@ -174,17 +198,24 @@ class Relook:
 
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_sure_m=9.0, c_far_frames=0, c_says=(), duration_s=300,
-              linked=False, yaw_deg=0.0, **run_kw):
+              linked=False, yaw_deg=0.0, whole=False, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
-    starts where the truck stands (a taped one's starts at the stand drawn for it)."""
+    starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
+    whose inside-free clearing is approved for the model board."""
     pallet, square = pallet_centre(yaw_deg), pallet_centre()
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), lens_x=LENS_BASE_X)
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), lens_x=LENS_BASE_X,
+                      also=_approved_inside_free(_board_lift_identity(mcu_model)) if whole else None)
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says), "log": str(tmp_path / "reads.jsonl")}
+    if whole:
+        _closed_record(tmp_path / "state")
+        run_kw["recovery_state"] = tmp_path / "state"
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
-                   extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ())),
-                   model_args=("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else (),
+                   extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
+                               *(("--full-transport",) if whole else ())),
+                   model_args=(*(("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
+                               *((*LIFT_COUNTED, *LIFT_STALL_PROOF) if whole else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1]), **run_kw) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)

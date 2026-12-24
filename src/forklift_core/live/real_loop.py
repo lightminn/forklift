@@ -4072,6 +4072,7 @@ class RealLoop:
         way in and over the stop from the insert's speed with the wheels straight. {"why": None | "gap" | the check's,
         "tips_to_face_m" along the truck's axis, the offset, the angle and the room}."""
         from forklift_core.live import c_region as cr, fork_trial as ft
+        from forklift_core.perception.bundled_decision import pallet_centre
         from forklift_core.perception.pallet_geometry import target_insertion_depth_m
 
         rec_, region = self.recognition, reg.extra["c_region"]
@@ -4085,7 +4086,7 @@ class RealLoop:
             x, y, yaw = (float(v) for v in rear)
             along, side, turn = cr.relative_pose(rear, face)
             out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None,
-                   "applied": list(applied)}
+                   "applied": list(applied), "pallet": list(pallet_centre(face, rec_.s.spec.deck_depth_m))}
             fit = self._c_fit(self._c_stop_error_m())
             if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
                 return {**out, "why": "gap"}
@@ -4402,6 +4403,8 @@ class RealLoop:
         verdict is kept in ``state["c_mission"]["insert_end_fit"]``."""
         from forklift_core.live import c_region as cr
         from forklift_core.live.recognition_worker import compose
+        from forklift_core.localization.slam_pose import invert
+        from forklift_core.perception.bundled_decision import pallet_centre
 
         fz, rec_ = self.frozen, self.recognition
         reg = None if rec_ is None else rec_.registration
@@ -4413,7 +4416,10 @@ class RealLoop:
         rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
         fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
-        record = {"time_s": float(t), "fit": fit_}
+        # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
+        # is not measured; docs/plans/2026-12-23-c-load-pose.md)
+        record = {"time_s": float(t), "fit": fit_, "load_rel": [float(v) for v in compose(
+            invert(self.odom_pose), pallet_centre(reg.candidate.face_odom, rec_.s.spec.deck_depth_m))]}
         self.core.state.setdefault("c_mission", {})["insert_end_fit"] = record
         if fit_["why"] is not None:
             record["why"] = {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]]
