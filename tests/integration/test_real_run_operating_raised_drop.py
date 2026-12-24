@@ -74,7 +74,8 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
                    recovery_state=state,
-                   model_args=(*TRUCK_LIFT, "--lift-platform", f"{DROP_M}:{there}") if timed
+                   # (no play: the axis log then has the wheel's angle, which Truth reads)
+                   model_args=(*TRUCK_LIFT, "--lift-platform", f"{DROP_M}:{there}", "--steer-play", "0:0:0") if timed
                    else (*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         if timed:
             truth = Truth(run.axis_log, 0.66)
