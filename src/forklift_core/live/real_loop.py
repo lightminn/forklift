@@ -589,6 +589,7 @@ class RealLoop:
         self._sent_late = False  # the last tick was too late to move (``_own_late``)
         self._slow_times: collections.deque = collections.deque()  # when the starts were slow in a row, the window's
         self._late_lift: tuple | None = None  # (since when the obstacle map is late, the lift measured then)
+        self._slow_at: dict[int, tuple] = {}  # each of those times: the mission, its phase, the path driven
         self._slow_hold: dict | None = None  # the hold open on the newest of them: its ``slow_hold`` row
         self._lift_seen, self._lift_was = None, None  # the measured lift at this tick's and the last tick's start
         self._let_go: dict | None = None  # the board let go and the mission stands for the new ARM
@@ -8800,6 +8801,28 @@ class RealLoop:
     SLOW_HOLDS_WINDOW_S = 60.0
     SLOW_HOLD_S = 10.0  # standing this long without going on ends the mission
 
+    SLOW_PROGRESS_M = 0.05  # gone on this far since the first of them: slow, but getting there
+
+    def _slow_count(self, now_ns: int) -> None:
+        """One more stand for slowness, with how far the mission was at it."""
+        times = self._slow_times
+        times.append(int(now_ns))
+        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
+            times.popleft()
+        self._slow_at = {ns: v for ns, v in self._slow_at.items() if ns >= times[0]}
+        self._slow_at[int(now_ns)] = (self.core.commands.mission_id, self.core.ms.phase, self.odom_travel)
+
+    def _slow_stuck(self) -> bool:
+        """``SLOW_HOLDS_MAX`` stands within the window and the mission no further over them: in the phase of the first of
+        them still, and not ``SLOW_PROGRESS_M`` driven since. A truck that goes on after each is slow and arrives (the
+        lead, 2026-12-24: an end is for want of progress, not for a count)."""
+        times = self._slow_times
+        if len(times) < self.SLOW_HOLDS_MAX:
+            return False
+        was = self._slow_at.get(times[0])
+        return was is None or was[:2] == (self.core.commands.mission_id, self.core.ms.phase) \
+            and self.odom_travel - was[2] < self.SLOW_PROGRESS_M
+
     def _slow_start(self, now_ns: int, t: float) -> str | None:
         """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
         driving truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
@@ -8811,9 +8834,7 @@ class RealLoop:
             self.slow_starts = 0
             self._slow_hold_open(now_ns, t, len(times), "loop_slow")  # it stands already: for newer evidence, and no longer
             return None
-        times.append(int(now_ns))
-        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-            times.popleft()
+        self._slow_count(now_ns)
         self.slow_starts = 0
         n = len(times)
         self.warn(t, "loop_slow", {"count": n, "window_s": self.SLOW_HOLDS_WINDOW_S, "phase": self.core.ms.phase}, key=float(t))
@@ -8822,7 +8843,7 @@ class RealLoop:
             return None
         if not self._may_stand(ra.READY, ra.DRIVING) and not self.permit.rearming:
             return "loop_slow"
-        if n >= self.SLOW_HOLDS_MAX:
+        if self._slow_stuck():
             return "computer_too_slow"
         if self.link.a.operator_wait is not None or permit != ra.DRIVING:
             return None  # it stands already: goes on after the operator's own loss only, or has not begun to move
@@ -8921,13 +8942,11 @@ class RealLoop:
             self._insert_moving = False  # its next moving frame is a resume, whatever the board was told in between
             times = self._slow_times
             if self._slow_hold is None:  # one stand, one count
-                times.append(int(now_ns))
-                while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-                    times.popleft()
+                self._slow_count(now_ns)
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
                 self._slow_hold_open(now_ns, t, len(times), "board_let_go")
-                if len(times) >= self.SLOW_HOLDS_MAX:
+                if self._slow_stuck():
                     self._keep_for_person(now_ns, "computer_too_slow")
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
@@ -8986,10 +9005,8 @@ class RealLoop:
         if t - since <= self.LAYER_HOLD_AFTER_S:
             return None
         times = self._slow_times
-        times.append(int(now_ns))
-        while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
-            times.popleft()
-        if len(times) >= self.SLOW_HOLDS_MAX:
+        self._slow_count(now_ns)
+        if self._slow_stuck():
             return "computer_too_slow"
         self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
         return None

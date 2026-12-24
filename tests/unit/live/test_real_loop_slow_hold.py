@@ -86,6 +86,7 @@ def test_the_tenth_time_in_a_minute_is_a_computer_too_slow(every_s, ends):
     r = at("transport")
     r.loop.SLOW_HOLDS_MAX = 3  # the rule itself, in a transport of the rig's length
     r.loop.SLOW_HOLDS_WINDOW_S = 12.0
+    r.loop.SLOW_PROGRESS_M = 99.0  # as a truck that gets nowhere
     for k in range(3):
         assert r.core.commands.status == "running", k
         slow(r)
@@ -96,10 +97,34 @@ def test_the_tenth_time_in_a_minute_is_a_computer_too_slow(every_s, ends):
         assert r.loop.records[-1].reason == "computer_too_slow"
 
 
+def test_a_truck_that_goes_on_between_its_stands_is_not_given_to_a_person():
+    """2026-12-24: the tenth late map in a minute stopped a carrying truck that had gone on after each of the nine."""
+    r = at("transport")
+    r.loop.SLOW_HOLDS_MAX = 3
+    for k in range(6):
+        slow(r)
+        run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+        seconds(r, 2.0)
+        assert r.core.commands.status == "running" and not r.loop.kept_for_person, k
+    assert max(e["in_window"] for e in rows(r)) >= 6  # each still counted and shown
+
+
+def test_a_truck_that_gets_nowhere_over_its_stands_is_given_to_a_person():
+    r = at("transport")
+    r.loop.SLOW_HOLDS_MAX = 3
+    for k in range(3):
+        assert not r.loop.kept_for_person, k
+        slow(r)
+        if k < 2:
+            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert r.loop.kept_for_person and r.loop.records[-1].reason == "computer_too_slow"
+
+
 def test_the_shipped_numbers():
     from forklift_core.live.real_loop import RealLoop
 
-    assert (RealLoop.SLOW_HOLDS_MAX, RealLoop.SLOW_HOLDS_WINDOW_S, RealLoop.SLOW_HOLD_S) == (10, 60.0, 10.0)
+    assert (RealLoop.SLOW_HOLDS_MAX, RealLoop.SLOW_HOLDS_WINDOW_S, RealLoop.SLOW_HOLD_S,
+            RealLoop.SLOW_PROGRESS_M) == (10, 60.0, 10.0, 0.05)
 
 
 def test_a_stop_in_the_hold_ends_at_once():
