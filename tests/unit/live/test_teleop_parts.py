@@ -2,6 +2,8 @@
 missing (diagnosis bits, host polarity, not installed, off), moving-unconfirmed (a), (b), (c) and their release,
 unobserved, and the rule that a speed is measured only when both MT readings are ok."""
 
+import dataclasses
+
 import pytest
 
 from forklift_core.live.teleop_parts import MtTracker, PartsConfig
@@ -73,6 +75,21 @@ def test_diagnosis_bits_make_the_wheel_missing_for_the_arming(bits, missing):
     tr.on_state(state(40, c[0] + 5, c[1] + 5))  # the bit gone, the counts moving: still missing this arming
     assert tuple(tr.status(w).state == "missing" for w in (0, 1)) == missing
     tr.on_state(state(50, c[0] + 9, c[1] + 9, gen=2))  # the next arming starts afresh
+    assert tr.measured()
+
+
+@pytest.mark.parametrize("states", [1, 50, 500])  # a STATE's worth to 5 s of the board's report
+def test_a_gap_while_disarmed_is_over_when_the_board_says_so(states):
+    """A client that wants its wheels readable before it arms never armed again after one gap between two stages."""
+    def at(k, faults=FaultFlag(0)):
+        return dataclasses.replace(state(30 + 10 * k, 1, -1, faults=faults), mode=Mode.DISARMED)
+
+    tr = MtTracker(PartsConfig())
+    observed(tr)
+    for k in range(states):
+        tr.on_state(at(k, FaultFlag.ENCODER_GAP))
+        assert [tr.status(w).state for w in (0, 1)] == ["missing", "missing"] and not tr.measured()
+    tr.on_state(at(states))
     assert tr.measured()
 
 
