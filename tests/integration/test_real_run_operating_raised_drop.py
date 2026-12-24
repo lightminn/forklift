@@ -20,7 +20,7 @@ import rt_evidence  # noqa: E402
 from test_real_run_hil import axis_rows, mcu_model  # noqa: E402,F401 -- the module's fixture
 from test_real_run_operating import (  # noqa: E402
     FULL_S, LIFT_COUNTED, LIFT_STALL_PROOF, PALLET, OperatingConsole, Site, _approved_inside_free, _board_lift_identity,
-    _closed_record, _events, _explain, _ready_to_submit, operating)
+    _closed_record, _events, _explain, _ready_to_submit, operating, self_answers)
 from test_real_run_operating_next_pallet import carry  # noqa: E402
 
 DROP_M = 0.10
@@ -89,7 +89,8 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path):
                                 run.rows(), run.out)
     end = _events(run.rows(), "end")[-1]
     assert [e["reason"] for e in end["results"]] == ["complete", "complete"], end["results"]
-    assert answered == ["lifted", "settled", "withdrawn"] * 2 and code == 0, (answered, end)
+    assert not answered and [k for k, _ in self_answers(run.rows())] == ["lifted", "settled", "withdrawn"] * 2, answered
+    assert code == 0, end
     up, down = true_heights(run.rows(), axis_rows(run.axis_log))[:2]
     span = {k: {p: (round(min(v), 4), round(max(v), 4)) for p, v in h.items()} for k, h in (("up", up), ("down", down))}
     print(span)

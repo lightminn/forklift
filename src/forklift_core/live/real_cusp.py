@@ -76,8 +76,8 @@ class RealCuspMonitor:
         # whose same-tick ``no_progress`` is withdrawn, as a replan phase's, with PR-a's stop order kept (no off-path
         # or end-stall ordering): the real A approach, whose cusp stop is replanned before the D5 lead
         self.window_phases = tuple(p for p in window_phases if p not in self.replan_phases)
-        # ... and only while ``window_open()`` says so (Codex impl r2 P2: the core's approach_replan_open -- B, C, the
-        # option off and the D5 lead keep PR-a's window); None: always
+        # ... and only while ``window_open()`` says so (Codex impl r2 P2: the core's approach_waits_known -- an A past
+        # its D5 lead or with the option off keeps PR-a's window); None: always
         self.window_open = window_open
         # docs/plans/2026-12-18-swing-creep.md (lead 2026-12-18): ``swing_release(now_s, phase, tracker)`` -- True when the
         # core gave a leg whose creep it halved its creep back instead of the stall about to stop (once a leg);
