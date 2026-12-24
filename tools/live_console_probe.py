@@ -2274,7 +2274,7 @@ async def explore_scenario(p: Probe, args):
 
     # the operator's drive to M3: ``stand`` the one the truck is at now ({odom, tries, over, used}), ``placed`` the last
     # one matched, ``job`` the chain of looks being matched
-    hand = {"stand": None, "placed": None, "job": None}
+    hand = {"stand": None, "placed": None, "job": None, "from": None}  # from: where a person took the truck, not placed
 
     def off_stand(a, b):
         return math.hypot(a[0] - b[0], a[1] - b[1]) > 0.02 or abs(math.remainder(a[2] - b[2], 2 * math.pi)) > 0.01
@@ -2286,7 +2286,7 @@ async def explore_scenario(p: Probe, args):
         here, in the drive's order, so it does not depend on how long a match takes (r2 P2)."""
         if before is not None:
             await before
-        at_ = hand["placed"]["odom"] if hand["placed"] is not None else start_t
+        at_ = hand["from"] or (hand["placed"]["odom"] if hand["placed"] is not None else start_t)
         if restarts_of(p.state) != stand_["restarts"]:
             return
         if math.dist(stand_["odom"][:2], at_[:2]) < HAND_LOOK_EVERY_M:
@@ -2310,6 +2310,7 @@ async def explore_scenario(p: Probe, args):
             matcher().commit(res)
             corr[0] = correction_of(from_site(res.rear, start_t), stand_["odom"])
             hand["placed"], stand_["over"], unplaced[0], unseen[0] = stand_, True, False, 0
+            hand["from"] = None
 
     def hand_look(ask=True):
         """While the operator drives to M3, every stand (the marks are pressed standing) is matched and joins the
@@ -2448,21 +2449,20 @@ async def explore_scenario(p: Probe, args):
 
     # the time and the path that were a person's since the handover (a STOP, their own driving), not the survey's
     theirs_s, theirs_m = [0.0], [0.0]
+    theirs_from = [None]  # (time, odometry's path) when the truck was first seen out of the explorer's hands
 
     async def person_hands_back():
         """After a STOP, or with the truck in a person's hands: nothing is asked until they give it to the explorer again
         ([자동 탐사] once more, the arbiter's handoff "explore"). Their stands are matched as on the drive to M3, so the
         survey goes on where they leave the truck. None, or why the survey is over."""
         waiting("person")
-        since, driven_ = time.monotonic(), odom_driven_of(p.state)
-        o_ = odom_of(p.state)
-        hand["stand"], hand["job"] = None, None
-        if o_ is not None:
-            hand["placed"] = {"odom": o_, "path": path_now()}
+        began = time.monotonic()
+        since, driven_ = theirs_from[0] or (began, odom_driven_of(p.state))
+        hand["stand"], hand["job"], hand["from"] = None, None, odom_of(p.state)
         out = "closed"
         while p.closed_code is None:
             if (survey_of(p.state) or {}).get("state") != "started" or (
-                    time.monotonic() - since > args.explore_handoff_wait_s):
+                    time.monotonic() - began > args.explore_handoff_wait_s):
                 out = "left_teleop"
                 break
             lease_ = (p.state or {}).get("lease") or {}
@@ -2470,7 +2470,7 @@ async def explore_scenario(p: Probe, args):
             if free and p.standing(p.state) and (hand["job"] is None or hand["job"].done()):
                 out = None
                 break
-            if (rep.get("t_reference") or {}).get("status") == "first" and hand["placed"] is not None:
+            if (rep.get("t_reference") or {}).get("status") == "first" and (hand["from"] or hand["placed"]):
                 hand_look(ask=not free)
             path_now()
             for kept in (getattr(p, "states", None), getattr(p, "frames", None)):
@@ -2484,6 +2484,7 @@ async def explore_scenario(p: Probe, args):
         now_ = odom_driven_of(p.state)
         if driven_ is not None and now_ is not None:
             theirs_m[0] += max(0.0, now_ - driven_)
+        theirs_from[0] = None
         return out
 
     async def take_control(limit_mono):
@@ -2644,7 +2645,12 @@ async def explore_scenario(p: Probe, args):
 
     def taken_back():
         """Not the explorer's to drive now: a STOP, the operator's lease, or its own run out (``take_control`` tells)."""
-        return handoff and not in_control(p.state)
+        gone = handoff and not in_control(p.state)
+        if not gone:
+            theirs_from[0] = None
+        elif theirs_from[0] is None:
+            theirs_from[0] = (time.monotonic(), odom_driven_of(p.state))
+        return gone
 
     # the start T's reference: pending until a look at the handover meets it (or it is given up there)
     t_ref = ["pending" if (rep.get("t_reference") or {}).get("status") == "first" else None]
@@ -2842,12 +2848,16 @@ async def explore_scenario(p: Probe, args):
         explore-goes-on P2: the next look and plan ran beside it on the same explorer)."""
         job, left_over[0] = left_over[0], None
         if job is None:
-            return
+            return True
         while not job.done() and p.closed_code is None:
+            if taken_back():  # a STOP again, or the survey's end: seen by the loop, the plan still left over
+                left_over[0] = job
+                return False
             await p.teleop(0.0, 0.0, True)
             await asyncio.sleep(0.05)
         if job.done() and job.exception() is None and job.result().kind not in ("wait", "done"):
             ex.report("paused")
+        return True
 
     async def decide(rear, elapsed, driven):
         nonlocal apart
@@ -2914,7 +2924,8 @@ async def explore_scenario(p: Probe, args):
                         begun_again(p.state)
                     else:
                         waiting("pose")
-                await settled()
+                if not await settled():
+                    continue
             n = await look()
             if handoff and halt[0] == "left_teleop":
                 halt[0] = None
@@ -3100,6 +3111,7 @@ async def explore_scenario(p: Probe, args):
             # seconds -- an older block that cleared before an unrelated tracker failure is not it (r1 P2-2)
             stop_block = held_block[0] if held_block[0] is not None and time.monotonic() - held_block[0][0] <= max(
                 3.0, float(args.tour_stall_s) + 1.0) else None
+            taken_back()  # from here on a person's path, when it was taken from the explorer
             await hold_until_standing(15.0)
             driven_m = float(driver.best)
             if not restarted(p.state):
@@ -3107,7 +3119,7 @@ async def explore_scenario(p: Probe, args):
                 if odom_of(p.state) is not None:
                     driven_m = leg_driven_m(d.plan, leg_state(p.state), driven_m, segment_now())
             moved = float(d.plan.length_m) if leg_end == "arrived" else float(driver.best)
-            now_driven = odom_driven_of(p.state)
+            now_driven = odom_driven_of(p.state) if theirs_from[0] is None else theirs_from[0][1]
             if driven0 is not None and now_driven is not None:
                 driven = max(driven, now_driven - driven0)  # the odometry's own path since the handover (r1 P2-4)
             else:
