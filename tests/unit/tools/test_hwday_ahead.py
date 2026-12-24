@@ -81,7 +81,7 @@ def test_while_it_waits_it_has_no_connection_and_no_file_open_and_is_one_process
 def test_the_one_that_waits_ends_with_the_round_however_that_ends(tmp_path):
     (tmp_path / "stage.py").write_text(STAGE)
     code = (f"import sys; sys.path.insert(0, {str(HWDAY)!r}); import pallet_round as pr; a = pr.Ahead({str(REPO)!r}); print(a.p.pid, flush=True)\n"
-            f"p = a.start([{str(tmp_path / 'stage.py')!r}, {str(tmp_path / 'out')!r}, '0', '--wait']); print(a.p.pid, p.pid, flush=True); p.wait()")
+            f"p = a.start([{str(tmp_path / 'stage.py')!r}, {str(tmp_path / 'out')!r}, '0', '--wait']); a.next(); print(a.p.pid, p.pid, flush=True); p.wait()")
     for how in (signal.SIGKILL, signal.SIGTERM):
         me = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
         me.stdout.readline()
@@ -98,6 +98,29 @@ def test_one_that_died_is_started_anew(ahead, tmp_path):
     ahead.p.wait()
     assert ahead([str(tmp_path / "stage.py"), str(tmp_path / "out"), "0"]) == 0
     assert not json.loads((tmp_path / "out").read_text())["had"] and ahead.p.poll() is None
+
+
+def test_no_program_can_be_started_ahead_and_the_stage_goes_on(ahead, tmp_path, monkeypatch):
+    (tmp_path / "stage.py").write_text(STAGE)
+
+    def none():
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as m:
+        m.setattr(pr.os, "pipe", none)
+        assert ahead([str(tmp_path / "stage.py"), str(tmp_path / "out"), "3"]) == 3
+        assert ahead.p is None
+    assert ahead([str(tmp_path / "stage.py"), str(tmp_path / "out"), "0"]) == 0 and ahead.p.poll() is None
+
+
+def test_a_kill_reaches_the_stage_from_its_first_moment(ahead, tmp_path):
+    """The round is killed while it starts the program after this one: the stage, told already, is not left driving."""
+    (tmp_path / "stage.py").write_text(STAGE)
+    ran, was = [], (ahead.start, ahead.next)
+    ahead.start = lambda cmd: ran.append(was[0](cmd)) or ran[0]
+    ahead.next = lambda: (os.kill(os.getpid(), signal.SIGTERM), was[1]())
+    assert ahead([str(tmp_path / "stage.py"), str(tmp_path / "out"), "0", "--wait"]) == -signal.SIGTERM
+    assert ran[0].returncode == -signal.SIGTERM and ahead.p.poll() is None
 
 
 def test_a_round_that_is_over_or_stopped_leaves_none_and_as_before_starts_none(tmp_path, monkeypatch, capsys):

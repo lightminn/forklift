@@ -105,12 +105,14 @@ def show(r):
         print(f"  {t['stage']:6s} {t['s']:6.0f} s  {'됨' if t['code'] == 0 else '안 됨(' + str(t['code']) + ')'}")
 
 
-def child(cmd, start=None):
+def child(cmd, start=None, meanwhile=None):
     """The stage's script as a child of this one; Ctrl+C and a kill go on to it, and its own way out is waited for."""
     p = (start or fresh)(cmd)
     was = {x: signal.signal(x, lambda n, _: p.send_signal(n) if p.poll() is None else None) for x in (signal.SIGTERM, signal.SIGHUP)}
     was[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None if sys.stdin.isatty() else p.send_signal(signal.SIGINT))
     try:
+        if meanwhile is not None:
+            meanwhile()
         return p.wait()
     finally:
         for x, how in was.items():
@@ -134,7 +136,11 @@ class Ahead:
         self.next()
 
     def next(self):
-        fd, self.tell = os.pipe()
+        self.p = self.tell = None
+        try:
+            fd, self.tell = os.pipe()
+        except OSError:
+            return  # the stage's own program is started when it is its turn
         try:
             self.p = subprocess.Popen([sys.executable, str(HERE / "ahead.py"), str(fd), self.repo], env=its_env(), pass_fds=(fd,))
         except OSError:
@@ -153,11 +159,11 @@ class Ahead:
             p = fresh(cmd)
         else:
             os.close(self.tell)
-        self.next()  # now: the truck stands while the stage takes the lease and arms
+            self.p = self.tell = None
         return p
 
     def __call__(self, cmd):
-        return child(cmd, self.start)
+        return child(cmd, self.start, self.next)  # the next one now: the truck stands while this one takes the lease and arms
 
     def close(self):
         """The one that waits ends: its pipe is closed."""
