@@ -54,7 +54,7 @@ def test_stop_is_on_the_page_whatever_it_shows():
     assert not re.search(r'id="stop"[^>]*(hidden|disabled)', html)
     page = (WEB / "js" / "page.js").read_text(encoding="utf-8")
     assert not re.search(r"stop[\"')]*\)?\.(disabled|hidden)", page)
-    for name in ("page.js", "cards.js", "hands.js", "moves.js"):
+    for name in ("page.js", "cards.js", "hands.js", "moves.js", "surveys.js", "task.js"):
         assert not re.search(r"\b(confirm|alert|prompt)\(", (WEB / "js" / name).read_text(encoding="utf-8"))
 
 

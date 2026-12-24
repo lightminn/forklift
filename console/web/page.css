@@ -130,3 +130,4 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 @media (hover: none), (max-width: 900px) { .stop .key { display: none; } }
 @media (prefers-reduced-motion: reduce) { .tape { animation: none !important; } }
 .press.narrow { max-width: 320px; padding: 0; margin: 18px 0; } .care .said td { font-size: 15px; color: var(--soft); } .care h3 { margin: 28px 0 0; font-size: 18px; }
+.mapitem i { width: 58px; height: 42px; background: var(--ink); -webkit-mask: var(--pic, none) center / contain no-repeat; mask: var(--pic, none) center / contain no-repeat; } .mapitem small { display: block; font-size: 14px; color: var(--soft); }

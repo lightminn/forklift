@@ -118,7 +118,7 @@ const ENDED = {
 export const endedWords = (code) => ENDED[code] ?? ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
 const WAITING = { lease: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다.", place_unknown: "차가 지도 어디에 있는지 찾고 있습니다.", camera: "카메라가 켜지기를 기다립니다." };
 
-export const steps = (list, now, done) => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${NAME[x] ?? ""}</li>`).join("")}</ol>`;
+export const steps = (list, now, done, name = (x) => NAME[x] ?? "") => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${name(x)}</li>`).join("")}</ol>`;
 const GO = { label: "이어 가기", act: "goon", moves: true };
 const FINISH = ["finish", "그만하기"];
 const ANEW = ["anew", "처음부터 다시 찍기"];
@@ -139,6 +139,7 @@ export function moveView(v) {
   }
   if (!going && (!onDrive(hub) || task.opens)) {
     if (!hub.survey?.drive_map?.ready && !task.opens) return { ...STILL, title: "지도가 먼저 있어야 합니다", text: "지도를 한 번 만들어 두면 그 위에서 팔레트와 내릴 곳을 찍을 수 있습니다.", go: { label: "지도 만들기", act: v.mapAct ?? "map" } };
+    if (v.unfinished) return { ...STILL, title: "만들던 지도가 남아 있습니다", text: "팔레트를 옮기려면 지금 지도를 마저 만들거나 그만두어야 합니다.", go: { label: "지도 마저 만들기", act: "map" }, side: [["letmap", "만들던 지도 그만두기"]] };
     if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 팔레트를 옮길 수 있습니다." };
     if (["mode", "use"].includes(task.refused?.step) && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
   }
@@ -175,7 +176,7 @@ export function moveView(v) {
   if (where) return { ...ask, pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.` };
   const jobs = `<ul class="jobs"><li>${marks.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
   const both = ["pallet", "drop"];
-  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", marks: both };
+  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: v.placed ? "" : '<p class="note">차는 출발한 뒤에 지도에 나타납니다.</p>', marks: both };
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
   return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
