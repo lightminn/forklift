@@ -276,16 +276,18 @@ def test_a_pallet_on_a_platform_has_the_forks_raised_to_it_and_is_brought_down_b
     def run(cmd):
         if cmd[1] == "go":
             (looks / "home.json").write_text(json.dumps({"pose": [0.5, -0.25, 0.1]}))
-            (looks / "pallet.json").write_text(json.dumps({"pallet": [5.4, 0.3, 20.0], "on_m": 0.12, "lip_m": 0.05}))
+            (looks / "pallet.json").write_text(json.dumps({"pallet": [5.4, 0.3, 20.0], "on_m": 0.12, "off_m": 0.41}))
+        if cmd[1] == "raise":  # as the camera measured it
+            (looks / "pallet.json").write_text(json.dumps({"pallet": [5.4, 0.3, 20.0], "on_m": 0.124, "off_m": 0.41}))
         did.append(cmd[:next(i for i, x in enumerate(cmd) if x.startswith("--port"))])
         return codes.pop(0) if codes else 0
 
     codes += [0, 0, 1]
     assert pr.main([*START, "--looks", str(looks)], run) == 1
-    assert short(did)[1:] == ["pallet_go.py raise --on-cm 12.0", "pallet_go.py align --go-on --until in --on-cm 12.0"]
+    assert short(did)[1:] == ["pallet_go.py raise --on-cm 12.0", "pallet_go.py align --go-on --until in --on-cm 12.4"]
     did.clear()
     assert pr.main(["next", "--looks", str(looks)], run) == 0
-    assert short(did)[:3] == ["pallet_go.py align --go-on --until in --on-cm 12.0", "pallet_go.py lift --lift-cm 10 --on-cm 12.0",
-                              "pallet_go.py clear --lift-cm 10 --on-cm 12.0 --lip-cm 5.0"]
+    assert short(did)[:3] == ["pallet_go.py align --go-on --until in --on-cm 12.4", "pallet_go.py lift --lift-cm 10 --on-cm 12.4",
+                              "pallet_go.py clear --lift-cm 10 --on-cm 12.4 --off-cm 41.0"]
     assert did[3][:2] == ["pallet_put.py", "put"] and pr.child is was
     assert json.loads((looks / "round.json").read_text())["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down"]

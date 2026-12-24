@@ -247,6 +247,26 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
                                   "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
                                   "highest_m": round(max(h for _, h in kept[0].at), 3), "at_the_end_m": round(kept[0].high, 3)}), flush=True)
     judge(a, cam, ev)
+    # the blades in the pallet's hole as they went in, the pallet over the platform's edge while any of it is above it, and off the floor on its way
+    (_, face0), (t_up, _), (t_down, _) = cam.faces[:3]
+    heights, sh, least, inside = np.array(kept[0].at), cam.shape, math.inf, []
+    rel = None
+    for t, q in a["truth_path"]:
+        h = float(heights[max(0, np.searchsorted(heights[:, 0], t) - 1), 1])
+        own = seen_from(q, face0)
+        if t < t_up:
+            if 0.0 < -sh.tip(own) and abs(own[1]) < 0.3:
+                inside.append(h - high)
+            rel = own
+        elif t < t_down:
+            c, s = math.cos(own[2] - rel[2]), math.sin(own[2] - rel[2])
+            moved = [(own[0] + (u - rel[0]) * c - (v - rel[1]) * s, own[1] + (u - rel[0]) * s + (v - rel[1]) * c)
+                     for u in np.linspace(0.0, sh.depth, 7) for v in np.linspace(-sh.width / 2, sh.width / 2, 9)]
+            over_it = any(-lip <= x_ <= 0.5 - lip and abs(y_) <= 0.35 for x_, y_ in moved)
+            least = min(least, h - (high if over_it else 0.0))
+    print("CLEARANCES", json.dumps({"in_the_hole_mm": [round(min(inside) * 1000, 1), round(max(inside[:max(1, len(inside) // 2)]) * 1000, 1)],
+                                    "least_under_the_pallet_mm": round(least * 1000, 1)}), flush=True)
+    assert 0.0 < min(inside) and max(inside[:max(1, len(inside) // 2)]) < 0.0125 and least > 0.005
     assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
     over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
     assert abs(over - 0.006) <= 0.0045 and kept[0].high < 0.01

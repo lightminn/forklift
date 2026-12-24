@@ -59,7 +59,7 @@ def command(stage, r, on_forks):
     if stage in ("far", "near", "in"):
         return [go, "align", "--go-on", "--until", stage, *on]
     if stage in ("lift", *HIGH):
-        return [go, stage, *([] if stage == "raise" else ["--lift-cm", high]), *on, *(["--lip-cm", f"{r.get('lip_m', 0.0) * 100:.1f}"] if stage == "clear" else [])]
+        return [go, stage, *([] if stage == "raise" else ["--lift-cm", high]), *on, *(["--off-cm", f"{r.get('off_m', 0.0) * 100:.1f}"] if stage == "clear" else [])]
     if stage == "carry":
         return [put, "put", "--at", *(f"{v:.3f}" for v in r["drop"]), "--until", "there", "--lift-cm", high]
     if stage == "home":
@@ -206,9 +206,9 @@ def go_on(path, r, a, run=child):
         if stage == "wheels":
             continue
         r["done"].append(stage)
-        if stage == "goto":
+        if stage in ("goto", "raise"):  # as drawn, then as the camera measured it
             at = read(a.looks / "pallet.json")
-            r["on_m"], r["lip_m"] = at.get("on_m") or 0.0, at.get("lip_m") or 0.0
+            r["on_m"], r["off_m"] = at.get("on_m") or 0.0, at.get("off_m") or 0.0
         keep(path, r)
         if r["pause"]:
             break

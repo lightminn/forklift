@@ -2,7 +2,6 @@
 import asyncio
 import json
 import math
-import time
 
 import pytest
 
@@ -23,32 +22,65 @@ def test_which_platform_a_pallet_stands_on(go, platform, high, lip, at):  # noqa
     assert (got is None) == (high is None) and (got is None or got[1:] == pytest.approx((high, lip), abs=1e-9))
 
 
-class Lift:
-    """The forks' true height, moved by the presses ``fast`` times as fast as the table says; the looks as the camera's."""
+@pytest.mark.parametrize("turn, want", [(0.0, 0.10 + 0.295), (20.0, None), (90.0, 0.2 + 0.4 + 0.295 / 2 - 0.05)])
+def test_how_far_back_until_no_corner_is_over_the_platform(go, turn, want):  # noqa: F811
+    """The platform 0.6 deep along the way in, its edge 0.1 before the face, 0.8 wide; ``turn``: the pallet's way against it."""
+    platform, far = [0.2, 0.0, math.radians(turn), 0.6, 0.8, 0.12], pg.way_off([0.2, 0.0, math.radians(turn), 0.6, 0.8, 0.12], (0.0, 0.0, 0.0), go.shape)
+    s = go.shape
+    for deg in range(-8, 9):  # no corner over it any more, whichever way the pallet stands
+        w = math.radians(deg)
+        for u in (0.0, s.depth / 2, s.depth):
+            for v in (-s.width / 2, 0.0, s.width / 2):
+                x, y = (u - far) * math.cos(w) - v * math.sin(w), (u - far) * math.sin(w) + v * math.cos(w)
+                dx, dy, c, q = x - platform[0], y, math.cos(platform[2]), math.sin(platform[2])
+                assert abs(dx * c + dy * q) > 0.3 - 0.012 or abs(dy * c - dx * q) > 0.4 - 0.012, (deg, u, v)
+    if turn == 0.0:
+        assert want < far < want + 0.08
+    assert far < 1.0
 
-    def __init__(self, go, monkeypatch, on, *, high=0.0, fast=1.0, blind=0, unseen=False):  # noqa: F811
-        self.high, self.on, self.fast, self.blind, self.unseen, self.taps, self.looks = high, on, fast, blind, unseen, [], []
+
+class Lift:
+    """The forks' true height, moved by the presses ``fast`` times as fast as the table says; the looks as the camera's. The
+    platform is ``off`` higher than drawn. ``cut``: the first press ends after that share of it, and the program with it."""
+
+    def __init__(self, go, monkeypatch, on, *, high=0.0, fast=1.0, blind=0, unseen=False, off=0.0, cut=None):  # noqa: F811
+        self.high, self.on, self.fast, self.blind, self.unseen, self.cut = high, on + off, fast, blind, unseen, cut
+        self.taps, self.looks, self.pressed = [], [], 0.0
         go.on_m = on
         go.a.on_cm, go.a.lift_cm = on * 100.0, 10.0
         go.c.state = {"battery": {"v": None}}
         monkeypatch.setattr(pg, "tap", self.tap)
         monkeypatch.setattr(pg, "ask", self.ask)
+        monkeypatch.setattr(pg.s, "run_lift", self.run_lift)
+        self.go = go
+
+    def moved(self, way, s):
+        if way == "up" and self.high <= 0.0:
+            s -= T.floor_delay_s
+        self.high = min(T.top_m, max(0.0, self.high + (s * T.up_mps if way == "up" else -s * T.down_mps) * self.fast))
+
+    async def run_lift(self, c, st, way, seconds):
+        share, self.cut = self.cut or 1.0, None
+        self.pressed += seconds * share
+        self.moved(way, seconds * share)
+        c.press, c.cut = (0, 0, seconds * share), None
+        if share < 1.0:
+            raise pg.End("cut")
 
     async def tap(self, c, a, way, m):
         self.taps.append((way, m))
-        if way == "up" and self.high <= 0.0:
-            m -= T.floor_delay_s * T.up_mps
-        self.high = max(0.0, self.high + (m if way == "up" else -m) * self.fast)
+        self.moved(way, m / (T.up_mps if way == "up" else T.down_mps))
 
     async def ask(self, c, a, expect, wait, on_m=0.0):
         self.looks.append(on_m)
         if self.blind:
             self.blind -= 1
             raise pg.NoLook("x")
-        if not on_m:
-            return {"lens_m": pg.pl.LENS_DOWN_M + self.high}
+        if not on_m:  # the floor's own reader finds it within 12 cm of where the camera hangs with the forks down
+            return {"lens_m": pg.pl.LENS_DOWN_M + self.high if self.high < 0.12 else None}
         over = self.high - self.on
-        return {"over_m": over if abs(over) < min(0.04, 0.012 + 0.15 * on_m) and not self.unseen else None}
+        seen = abs(over) < min(0.04, 0.012 + 0.15 * on_m) and abs(self.on - on_m) <= 0.025 and not self.unseen
+        return {"over_m": over if seen else None, "step_m": self.on if seen else None}
 
 
 @pytest.mark.parametrize("on", [0.04, 0.10, 0.18])
@@ -60,23 +92,51 @@ def test_the_forks_come_to_the_platform_by_time_and_then_by_the_camera(go, monke
     assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9 and len(lift.taps) <= 4
 
 
+@pytest.mark.parametrize("off", [-0.015, 0.015])
+def test_a_platform_drawn_too_high_or_low_is_taken_as_the_camera_measures_it(go, monkeypatch, off):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.10, off=off)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert abs(lift.high - lift.on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9
+    assert go.on_m == pytest.approx(0.10 + off) == json.loads((go.a.looks / "pallet.json").read_text())["on_m"]
+
+
+@pytest.mark.parametrize("on, share", [(0.18, 0.8), (0.18, 0.3), (0.05, 0.5)])
+@pytest.mark.parametrize("blind", [0, 1, 4])
+def test_a_raise_broken_off_is_pressed_on_with_and_never_begun_from_the_floor_again(go, monkeypatch, on, share, blind):  # noqa: F811
+    lift = Lift(go, monkeypatch, on, cut=share)
+    with pytest.raises(pg.End, match="cut"):
+        asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    lift.blind = blind
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9
+    assert lift.pressed <= T.floor_delay_s + (on + pg.OVER_M) / T.up_mps + 0.03
+
+
 def test_forks_there_already_are_not_raised_again(go, monkeypatch):  # noqa: F811
     lift = Lift(go, monkeypatch, 0.10, high=0.107)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
-    assert lift.taps == []
+    assert lift.taps == [] and lift.pressed == 0.0
 
 
 def test_a_platform_the_camera_never_sees_leaves_the_height_to_the_time(go, monkeypatch, capsys):  # noqa: F811
-    lift = Lift(go, monkeypatch, 0.10, unseen=True)
+    lift = Lift(go, monkeypatch, 0.13, unseen=True)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
-    assert len(lift.taps) == 1 and lift.high == pytest.approx(0.106, abs=0.001) and "시간으로만" in capsys.readouterr().out
+    assert lift.taps == [] and lift.high == pytest.approx(0.136, abs=0.002) and "시간으로만" in capsys.readouterr().out
+
+
+def test_forks_let_down_by_hand_since_go_up_again(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.10)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    lift.high = 0.0
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert abs(lift.high - 0.106) <= pg.OVER_OFF_M
 
 
 def test_the_drive_to_it_says_on_which_platform_it_stands_and_a_too_high_one_is_not_driven_to(tmp_path):
     low = {"status": "accepted", "pose": [4.0, -2.0, math.pi / 2], "platforms": [[4.0, 1.2, math.pi / 2, 0.5, 0.8, 0.12]]}
     a = there(tmp_path, Console(localize=low))
     kept = json.loads((tmp_path / "pallet.json").read_text())
-    assert kept["on_m"] == 0.12 and kept["lip_m"] == pytest.approx(0.05) and a.on_cm == pytest.approx(12.0)
+    assert kept["on_m"] == 0.12 and kept["off_m"] == pytest.approx(0.05 + 0.295, abs=0.06) and a.on_cm == pytest.approx(12.0)
     high = Console(localize={**low, "platforms": [[4.0, 1.2, math.pi / 2, 0.5, 0.8, 0.21]]})
     with pytest.raises(pg.End, match="너무 가까워"):
         there(tmp_path, high)
@@ -93,39 +153,42 @@ def test_the_pallets_own_platform_is_no_obstacle_once_the_forks_are_over_it(go):
     assert o.y_m == pytest.approx(2.0)
 
 
-@pytest.mark.parametrize("on, cm, up", [(0.12, 6.0, 0.06), (0.16, 10.0, T.raise_limit_m - 0.16)])
-def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it_is_carried_at(go, monkeypatch, on, cm, up):  # noqa: F811
-    presses, rolls = [], []
-
-    async def run_lift(c, st, way, seconds):
-        presses.append((way, seconds))
-        c.press, c.cut = (0, 0, seconds), None
+@pytest.mark.parametrize("on, cm", [(0.12, 6.0), (0.16, 10.0), (0.19, 2.0), (0.04, 10.0)])
+@pytest.mark.parametrize("fast", [0.85, 1.15])
+def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it_is_carried_at(go, monkeypatch, on, cm, fast):  # noqa: F811
+    lift, rolls, off = Lift(go, monkeypatch, on, high=on + pg.OVER_M, fast=fast), [], 0.40
+    counts = [0]
 
     async def roll(leg, cmd, way, arrived, watch=None):
         rolls.append(way)
+        x0 = go.pose[0]
         while not arrived(go.pose, 0.0):
             go.pose = (go.pose[0] + 0.01 * way, *go.pose[1:])
+            if len(rolls) == 1 and abs(go.pose[0] - x0) > 0.25:
+                raise pg.End("cut")
         return "arrived"
 
     async def straight():
         return 0.0
 
-    monkeypatch.setattr(pg.s, "run_lift", run_lift)
-    monkeypatch.setattr(pg, "Leg", lambda *a, **k: None)
+    monkeypatch.setattr(pg, "Leg", lambda *a, **k: type("L", (), {})())
     monkeypatch.setattr(pg, "boot", lambda a: 7)
-    go.roll, go.straight, go.on_m, go.a.lift_cm, go.a.lip_cm = roll, straight, on, cm, 5.0
-    go.c.state = {"battery": {"v": None}}
+    monkeypatch.setattr(go, "counted", lambda: None)
+    monkeypatch.setattr(pg, "since", lambda a, c, pa, m: tuple(m["pose"]))  # nothing has turned since the last note
+    go.roll, go.straight, go.a.lift_cm, go.a.off_cm = roll, straight, cm, off * 100.0
     go.pose = at = (0.27 - go.shape.axle_tip, 0.0, 0.0)
-    pg.note(go.a, pose=list(at), counts=go.c.counts(), boot=7, left_s=None, down=False)
+    pg.note(go.a, pose=list(at), counts=counts, boot=7, left_s=None, down=False, stage="raise")
     asyncio.run(pg.raise_forks(go.c, None, go.a, go))
-    assert sum(x for _, x in presses) == pytest.approx(up / T.up_mps, abs=0.03)  # they hang free: nothing to wind up first
-    presses.clear()
+    assert on + pg.OVER_M + 0.01 < lift.high <= T.top_m
+    with pytest.raises(pg.End, match="cut"):
+        asyncio.run(pg.clear(go.c, None, go.a, go))
+    assert lift.high > on + pg.OVER_M  # not let down over the edge
+    go.pose = (9.0, 9.0, 0.0)  # another program: the note alone tells
     asyncio.run(pg.clear(go.c, None, go.a, go))
-    assert rolls == [-1] and go.shape.tip(go.pose) > 0.05 + go.shape.depth - go.shape.insert  # tips and pallet past the edge
-    assert {w for w, _ in presses} == {"down"} and sum(x for _, x in presses) * T.down_mps == pytest.approx(on + up - cm / 100.0, abs=0.003)
+    assert rolls == [-1, -1] and at[0] - go.pose[0] == pytest.approx(off + pg.EDGE_M, abs=0.03)
+    kept = pg.noted(go.a)["height_m"]
+    assert lift.high > 0.008 and abs(lift.high - kept) < 0.05 and kept >= cm / 100.0 - 1e-9
     # begun again once it is all done: nothing is driven a second time
-    went = go.pose
-    presses.clear()
-    monkeypatch.setattr(pg, "since", lambda *_: went)
+    was, high = lift.pressed, lift.high
     asyncio.run(pg.clear(go.c, None, go.a, go))
-    assert presses == [] and rolls == [-1] and time.time() - pg.noted(go.a)["at"] < 60
+    assert lift.pressed == was and lift.high == high and rolls == [-1, -1]

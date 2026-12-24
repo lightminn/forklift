@@ -138,7 +138,7 @@ def one(task):
     # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
     more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far else {}
     return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
-            "floor_found": bool(fl.found), "level": None if level is None else (level.lens_m, level.surface, level.room), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
+            "floor_found": bool(fl.found), "level": None if level is None else (level.lens_m, level.surface, level.room, level.room_m), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
 
@@ -154,6 +154,12 @@ def over(rows):
     room's floor under it has to be seen too: the forks still down take that for the platform."""
     high = [r["level"][0] for r in rows if r.get("level") and r["level"][2]]
     return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M
+
+
+def step(rows):
+    """The platform's height over the room's floor (m) by the frames that saw both; None: too few did."""
+    high = [r["level"][3] - r["level"][0] for r in rows if r.get("level") and r["level"][1] and r["level"][2]]
+    return None if len(high) < min(2, len(rows)) else float(np.median(high))
 
 
 def forks_up(rows):
