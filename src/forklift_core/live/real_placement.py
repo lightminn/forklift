@@ -16,6 +16,7 @@ from dataclasses import replace
 
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_placements as sp
+from forklift_core.live import site_platforms
 from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
 from forklift_core.planning.other_pallets import Support, SupportsOnRoute
@@ -102,6 +103,23 @@ def median_pose(poses) -> tuple:
     return (x, y, math.remainder(ref + dyaw, math.tau)), spread
 
 
+class DrawnPlatforms:
+    """The platforms a person drew on this map (``site_platforms``), as the file is now: read again when it changed."""
+
+    def __init__(self, root, map_id: str) -> None:
+        self._root, self._map, self._was, self._got = root, map_id, (), ([], None)
+
+    def __call__(self) -> tuple[list, str | None]:
+        try:
+            st = site_platforms.platforms_path(self._root, self._map).stat()
+            now = (st.st_mtime_ns, st.st_ino, st.st_size)
+        except OSError:
+            now = None
+        if now != self._was:
+            self._was, self._got = now, site_platforms.read_platforms(self._root, self._map)
+        return self._got
+
+
 class MapPlacement:
     """What is placed now, the ``place`` request and what ``real_status`` says of it. ``kind`` / ``size`` / the two
     pallet are the run's own. The heights are chosen here (plan D9; docs/plans/2026-12-17-raised-drop.md 3): ``chosen`` and
@@ -140,6 +158,7 @@ class MapPlacement:
         self._told = self._pair  # the pair the record, the warnings and the registration were last made for
         self.support_size = {item: list(self._kept.get(sp.SIZES, {}).get(item, self.size)) for item in ITEMS}
         self.stands: list = [dict(p) for p in self._kept.get(sp.STANDS, [])]  # what earlier jobs' pallets stood on
+        self.platforms = lambda: ([], None)  # the ones drawn on the map (``DrawnPlatforms``), gone round as the stands are
         self._lift_told: list | None = None  # a newly chosen plan's warnings, for the next tick
         self._stood, self._stood_of = deque(), None  # (time, map pose) of the stand going on (``_stand``)
         self.judge, self._first = judge, "pallet"  # PlacementJudge on an operating run; the item placed last
@@ -261,7 +280,7 @@ class MapPlacement:
 
     def route_supports(self, loop):
         """The supports for the plans of the job placed now (raised drop 5): the two it uses and what earlier jobs left,
-        one standing where the job's own is being that one. A pallet put up there earlier is picked off the very one it
+        one standing where the job's own is being that one, and the platforms drawn on the map. A pallet put up there earlier is picked off the very one it
         was put on. None: none."""
         own, out = [], []
         for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
@@ -285,7 +304,8 @@ class MapPlacement:
             own.append(it["pose"])
             out.append(Support(f"{item}_support", *pose, depth, width, height, role, ahead))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
-                        float(p["surface_m"])) for p in self.stands if not any(stands_on(p, at, self.size) for at in own)]
+                        float(p["surface_m"])) for p in (*self.stands, *self.platforms()[0])
+                if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
             return None
         plan = None if loop.raised_lift is None else loop.raised_lift.plan
@@ -684,6 +704,9 @@ class MapPlacement:
         if warning is not None and warning != self._warned:
             self._warned = warning
             loop.warn(t, warning.split(":", 1)[0], {"detail": warning}, key="placements")
+        drawn = self.platforms()[1]
+        if drawn is not None:  # driven without them, and told
+            loop.warn(t, "platforms_unreadable", {"detail": drawn}, key="platforms")
         told, self._lift_told = self._lift_told, None
         for w in told or ():
             loop.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", self.rev))
@@ -787,10 +810,13 @@ def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=No
     if bundle_root is not None and map_id:
         saved, warning = sp.read_placements(bundle_root, map_id)
         writer = sp.PlacementWriter(bundle_root, map_id)
-    return MapPlacement(pallet_id=cfg.pallet_id, drop_id=cfg.destination_id, kind=cfg.pallet_kind,
-                        size=(cfg.pallet_depth_m, cfg.pallet_width_m),
-                        pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
-                        drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
-                        drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
-                        warning=warning, judge=judge, fork_spacing_m=fork_spacing_m, lift_inputs=lift_inputs,
-                        lift_off=lift_off)
+    placement = MapPlacement(pallet_id=cfg.pallet_id, drop_id=cfg.destination_id, kind=cfg.pallet_kind,
+                             size=(cfg.pallet_depth_m, cfg.pallet_width_m),
+                             pick_surface_m=ra.surface_value(cfg.pallet_surface_m) or 0.0,
+                             drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
+                             drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
+                             warning=warning, judge=judge, fork_spacing_m=fork_spacing_m, lift_inputs=lift_inputs,
+                             lift_off=lift_off)
+    if bundle_root is not None and map_id:
+        placement.platforms = DrawnPlatforms(bundle_root, map_id)
+    return placement

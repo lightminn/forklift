@@ -6,6 +6,7 @@ import math
 import pytest
 
 from forklift_core.live import real_lift_plan as rlp
+from forklift_core.live import site_platforms
 from forklift_core.live.real_placement import stands_on, support_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
 from forklift_core.planning.other_pallets import OthersOnRoute
@@ -301,3 +302,52 @@ def test_a_job_raised_only_at_its_drop_starts_as_a_floor_one():
 def test_a_step_of_the_forks_goes_with_the_question_it_was_drawn_on():
     for verdict, ok in (("lift_down", True), ("lift_up", True), ("lift", False)):
         assert _real_payload_ok("operator_answer", {"kind": "settled", "serial": 3, "verdict": verdict}) is ok
+
+
+@pytest.mark.parametrize("raised", [False, True])
+def test_the_platforms_drawn_on_the_map_are_gone_round(tmp_path, monkeypatch, raised):
+    """What the page draws counts from the next plan on, whether or not a pallet may be put on one."""
+    monkeypatch.setattr(rlp, "RAISED_DROP", raised)
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    pl.platforms = lambda: site_platforms.read_platforms(tmp_path, "m1")
+    assert ask(r, "pallet", list(PALLET))[0] is None and pl.route_supports(r.loop) is None
+    site_platforms.put(tmp_path, "m1", {"id": "platform-1", "pose": [2.0, 1.0, 0.3], "surface_m": 0.1, "depth_m": 0.5,
+                                        "width_m": 0.6})
+    (s,) = pl.route_supports(r.loop).supports
+    assert (s.name, s.role, s.height_m, s.depth_m, s.width_m) == ("platform-1", "left", 0.1, 0.5, 0.6)
+    assert (s.x_m, s.y_m, s.yaw_rad) == (2.0, 1.0, 0.3)
+    assert not any(o.body_only for leg in ("approach", "transport", "return") for o in pl.route_supports(r.loop).on(leg))
+    if raised:  # the job's own support stands where one was drawn: one thing, the job's
+        assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+        site_platforms.put(tmp_path, "m1", {"id": "platform-1", "pose": support_pose(AT, pl.size[0], 0.5), "surface_m": 0.1,
+                                            "depth_m": 0.5, "width_m": 0.6})
+        assert [s.role for s in pl.route_supports(r.loop).supports] == ["drop"]
+        assert ask(r, "drop", None)[0] is None
+    site_platforms.remove(tmp_path, "m1", "platform-1")
+    assert pl.route_supports(r.loop) is None
+
+
+def test_platforms_that_cannot_be_read_are_told_once_and_nothing_stops():
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    pl.platforms = lambda: ([], "platforms_unreadable:broken")
+    assert ask(r, "pallet", list(PALLET))[0] is None
+    r.tick(3)
+    assert pl.route_supports(r.loop) is None
+    assert [w["kind"] for w in status(r)["warnings"]].count("platforms_unreadable") == 1
+
+
+def test_the_drawn_platforms_file_is_read_again_only_when_it_changed(tmp_path, monkeypatch):
+    from forklift_core.live import real_placement
+
+    reads, read = [], site_platforms.read_platforms
+    monkeypatch.setattr(site_platforms, "read_platforms", lambda *a: reads.append(1) or read(*a))
+    drawn = real_placement.DrawnPlatforms(tmp_path, "m1")
+    assert drawn() == ([], None) and drawn() == ([], None)
+    row = {"id": "a", "pose": [1.0, 0.0, 0.0], "surface_m": 0.1, "depth_m": 0.5, "width_m": 0.6}
+    site_platforms.put(tmp_path, "m1", row)
+    before = len(reads)
+    assert drawn() == ([row], None) and drawn() == ([row], None) and len(reads) == before + 1
+    site_platforms.put(tmp_path, "m1", {**row, "surface_m": 0.2})
+    assert drawn()[0][0]["surface_m"] == 0.2
