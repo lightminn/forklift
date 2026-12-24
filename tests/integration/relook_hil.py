@@ -163,7 +163,12 @@ class Relook:
         s = c.wait(lambda s: s["operator_request"] is not None or s["permit"]["state"] == "LATCHED", 150)
         assert s["operator_request"] is None and [q["kind"] for q in s["self_checks"]] == ["lifted"], \
             (s["operator_request"], self.rows("mission_result")[1:], s["permit"])
+        self.really(s["self_checks"][-1])
         return self.until(lambda: [r for r in self.rows("mission_result") if r.get("c_mission")], 30)[-1]
+
+    def really(self, told):
+        """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
+        assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
 
     def one_press(self, timeout):
         """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
@@ -184,11 +189,14 @@ class Relook:
         self.asked("operator_start", pallet_id=PID, still_serial=s["still_serial"], b_key=s["b_confirm"]["key"], relook=True,
                    goes_on=True, **reg)
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, **reg)
-        read_at = 0.0
+        read_at, seen = 0.0, 0
         while time.monotonic() - t0 < timeout:
             assert self.run.proc.poll() is None, _explain(self.run)
             st = self.c.status
             assert st["operator_request"] is None, (st["operator_request"], st["self_checks"])
+            for told in st["self_checks"][seen:]:
+                self.really(told)
+            seen = len(st["self_checks"])
             assert (st.get("c_relook") or {}).get("state") != "person", (st["c_relook"], self.relook_rows())
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:

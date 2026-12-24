@@ -1762,7 +1762,9 @@ class RealLoop:
             if "drop_room_m" in request:
                 pass  # carried this low over its support: the person's choice
             elif tl is None:
-                how, verdict = "measured", "confirm"
+                mode = (self.core._operator.get("lift_memo") or (None, None))[1]  # noqa: SLF001
+                if mode is None or mode[0] == "target":  # a stand short of the height is the person's to judge
+                    how, verdict = "measured", "confirm"
             elif not tl.short:
                 how, verdict = "not_checked", "confirm"  # the time went by; what the forks hold nothing here sees
         elif kind == "settled":

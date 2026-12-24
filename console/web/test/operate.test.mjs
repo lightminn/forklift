@@ -29,6 +29,8 @@ function truck(state, { hub = HUB, job = {}, answer = null } = {}) {
     lease: () => { s.state = { ...s.state, lease: { holder: ME } }; },
     rearm: () => { s.state = { ...s.state, mode: "PAUSED", control_gen: s.state.control_gen + 1, why: null, permit: { state: "OFF", reason: null, start_rearms: false } }; },
     recovery: () => { s.state = { ...s.state, field_recovery: null, relocalize_generation: 9, relocalize_ready: false, placement: { ...s.state.placement, pallet: null } }; s.soon = () => { s.state = { ...s.state, relocalize_ready: true }; }; },
+    relocalize_declare: () => { s.state = { ...s.state, relocalize_ready: true }; },
+    mission_resume: () => { s.state = { ...s.state, operator_wait: { ...s.state.operator_wait, resume: true } }; },
     relocalize: () => { s.state = { ...s.state, relocalize_generation: null }; },
     place: (f) => { const p = s.state.placement; s.state = { ...s.state, placement: { ...p, rev: p.rev + 1, check: { rev: p.rev + 1, item: null, state: "ok" }, [f.item]: { id: f.id, pose: f.pose, register_serial: 2, ...(f.camera === false ? { no_camera: true } : {}) } },
       ...(f.camera === false ? { recognition: { ...s.state.recognition, registration: null } } : {}) }; },
@@ -201,4 +203,26 @@ test("a way that does not come is told after a while, and the places may be move
   const at = (now) => operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, now });
   assert.match(at(s.task.job.at + 1000).title, /찾고 있습니다/);
   assert.match(at(s.task.job.at + 60000).title, /아직 없습니다/);
+});
+
+test("a place nobody is looking for any more is declared again; one still looked for is waited for, and told", async () => {
+  const s = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: null }));
+  const long = truck(real({ lease: { holder: ME }, relocalize_generation: 5, relocalize_ready: false, relocalize: { state: "refused", generation: 5 } }));
+  s.press();
+  assert.equal((await s.run(1))[0], "declare");
+  assert.deepEqual(s.sent[0], { to: "truck", type: "relocalize_declare", fields: { generation: 5 } });
+  long.press();
+  assert.deepEqual(await long.run(3), []);
+  assert.match(operateView({ st: long.state, hub: HUB, task: long.task, marks: MARKS, hasLease: true, now: long.task.job.at + 60000 }).text, /아직 찾지 못했습니다/);
+});
+
+test("the page's connection broke on the way: the truck stands, and one press takes the control back and goes on", async () => {
+  const s = truck(real({ mode: "AUTO", mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, operator_wait: { id: 77, left_s: null, reason: "loop_slow", resume: false, loaded: true } }));
+  const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS });
+  assert.deepEqual([card.go.act, card.go.label], ["resume", "이어 가기"]);
+  assert.match(card.text, /팔레트를 들고 있습니다/);
+  s.press("resume");
+  assert.deepEqual(await s.run(), ["lease", "resume"]);
+  assert.deepEqual(s.sent[1].fields, { mission_id: "M1", wait_id: 77 });
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).title, "내릴 곳으로 가고 있습니다");
 });

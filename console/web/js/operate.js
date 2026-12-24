@@ -6,6 +6,7 @@
 // is the pallet's centre, in radians.
 
 import { steps } from "./moves.js";
+import { waitView } from "./operatorwait.js";
 import { missionActive, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
 import { under } from "./platforms.js";
 import { startFields, submitRevision } from "./realpanel.js";
@@ -100,10 +101,15 @@ function stuck(job, st, hub) {
 const badNow = (p) => p?.check?.rev === p?.rev && p?.check?.state === "bad";
 const seen = (st, targets = null) => { const reg = registeredNow(st, targets); return isCamera(reg) && !reg.invalid; };
 
-// job.kind: "start" ({pallet, drop, camera, forksClear}) or "look" (the pallet put right: look again and go in)
+// the truck stands in the middle of its job until a person says to go on
+const lostWait = (st) => (missionActive(st) && st.operator_wait && !st.operator_wait.resume ? st.operator_wait : null);
+
+// job.kind: "start" ({pallet, drop, camera, forksClear}), "look" (the pallet put right: look again and go in) or "resume"
 export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false }) {
   if (hub.mode !== "operating" || !hub.child || again && !hub.child.listening) return job && !doing && !asked ? "mode" : null;
-  if (!job || !hub.child.listening || !isOperating(st) || missionActive(st)) return null;
+  if (!job || !hub.child.listening || !isOperating(st)) return null;
+  if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (missionActive(st)) return null;
   if (stuck(job, st, hub)) return null;
   if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
   if (recoveryOpen(st)) return "recovery";
@@ -111,7 +117,8 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (job.kind === "look") return st.recognition_handoff ? "look" : null;
   if (Number.isInteger(st.relocalize_generation)) {
     const r = st.relocalize ?? {};
-    return st.relocalize_ready === true && !(r.state === "waiting" && r.generation === st.relocalize_generation) ? "relocalize" : null;
+    if (r.state === "waiting" && r.generation === st.relocalize_generation) return null;
+    return st.relocalize_ready === true ? "relocalize" : st.relocalize_ready === null ? "declare" : null; // null: no place is being looked for
   }
   const put = misplaced(st, job);
   if (put) return put;
@@ -124,8 +131,8 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
 }
 const missingBypass = (st) => (placementOf(st)?.start_bypass ?? []).find((c) => !st.bypassed?.includes(c)) ?? null;
 
-const operateDone = (job, st, hub) => !isOperating(st) ? false : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
-export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look"], keeps: (what) => what === "submit" });
+const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
+export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look" });
 
 // The request a name stands for: {to: "hub" | "truck", type, fields}; null when the state no longer has what it names.
 // job: the task's; targets: the session's newest target list.
@@ -140,6 +147,8 @@ export function operateRequest(what, { job = null, st, targets = null }) {
     case "rearm": return truck("rearm");
     case "recovery": return recoveryOpen(st) ? truck("recovery", { recovery_id: st.field_recovery, action: "done" }) : null;
     case "relocalize": return truck("relocalize_confirm", { generation: st.relocalize_generation });
+    case "declare": return truck("relocalize_declare", { generation: st.relocalize_generation });
+    case "resume": return truck("mission_resume", { mission_id: st.mission.mission_id, wait_id: st.operator_wait.id });
     case "place_pallet": return truck("place", placeFields(st, "pallet", centreOf(job.pallet, sizeOf(p)), { kind: p.default_kind, ...(job.camera === false ? { camera: false } : {}) }));
     case "place_drop": return truck("place", placeFields(st, "drop", centreOf(job.drop, sizeOf(p))));
     case "bypass": return truck("check_bypass", { check: missingBypass(st), on: true, for_start: true });
@@ -239,7 +248,7 @@ export function operateView(v) {
   if (hub?.failed && !hub.child?.listening && !hub.switching) {
     return { ...RED, title: "운용 모드를 켜지 못했습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 켜기", act: "reopen" }, stage: null, stopped };
   }
-  if (run && (missionActive(st) || looking(st))) return runningCard(st, { stopped, live });
+  if (run && (missionActive(st) || looking(st))) return runningCard(st, { stopped, live, job });
   if (run && !v.anew) {
     const rl = st.c_relook;
     if (!job && rl?.goes_on && rl.state === "person" && st.recognition_handoff && !recoveryOpen(st)) {
@@ -260,12 +269,17 @@ function goesOnText(st) {
   return /[가-힣]/.test(says) ? `${says}.` : "카메라로 팔레트를 읽지 못했습니다.";
 }
 
-function runningCard(st, { stopped, live }) {
+function runningCard(st, { stopped, live, job }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
   const mid = notes(uncheckedLines(st)) + list(stage);
   if (ask) {
     return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
+  }
+  const w = lostWait(st);
+  if (w && live && job?.kind !== "resume") {
+    const { title, text } = waitView(st);
+    return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
   }
   const line = looking(st) ? relookLine(st) : "";
   return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
@@ -278,10 +292,11 @@ function waitingCard({ st, hub, task, hasLease, now = null }, { stopped }) {
   if (hub?.mode !== "operating" || !hub.child?.listening || !isOperating(st)) return { ...base, title: "운용 모드를 켜고 있습니다", text: "차는 아직 움직이지 않습니다." };
   if (!hasLease && (st.lease?.holder ?? null) !== null) return { ...base, text: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다." };
   if (st.standing === false) return { ...base, text: "차가 다 멈추기를 기다립니다." };
-  if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: "차를 그대로 세워 두세요." };
+  const long = now !== null && now - task.job.at > LONG_MS;
+  if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 차를 처음 켠 자리에 세워 두었는지, 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };
   if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
   const s = placementOf(st).check?.for_s ?? 0;
-  if (s < 20 && now !== null && now - task.job.at > LONG_MS) return { ...base, title: "팔레트 앞으로 갈 길이 아직 없습니다", text: "차 둘레와 팔레트 앞에 놓인 것을 치우면 스스로 이어 갑니다. 지도에서 팔레트 자리를 옮겨도 됩니다.", marks: ["pallet", "drop"] };
+  if (s < 20 && long) return { ...base, title: "팔레트 앞으로 갈 길이 아직 없습니다", text: "차 둘레와 팔레트 앞에 놓인 것을 치우면 스스로 이어 갑니다. 지도에서 팔레트 자리를 옮겨도 됩니다.", marks: ["pallet", "drop"] };
   return { ...base, title: "갈 길을 찾고 있습니다", text: s >= 20 ? `${Math.floor(s)}초째 찾고 있습니다. 좁은 자리는 오래 걸리거나 안 될 수 있습니다.` : "길을 찾으면 바로 움직입니다. 차 둘레를 비워 주세요." };
 }
 

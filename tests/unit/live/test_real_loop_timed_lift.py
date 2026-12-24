@@ -330,3 +330,12 @@ def test_forks_still_in_by_the_distance_are_the_persons_to_see(monkeypatch):
     r = self_checked(monkeypatch, out=False)
     until_asked_or_over(r)
     assert r.loop.real_status(r.now)["operator_request"]["kind"] == "withdrawn"
+
+
+@pytest.mark.parametrize("stand, answer", [(("target",), "confirm"), (("residual", 13), None)])
+def test_a_lift_encoder_that_reads_short_of_the_height_is_the_persons_to_see(monkeypatch, stand, answer):
+    r = self_checked(monkeypatch)
+    monkeypatch.setattr(r.loop, "lift_drive", lambda: None)
+    r.core._operator["lift_memo"] = (1.0, stand)  # noqa: SLF001 -- as the raise's own judgement left it this tick
+    assert r.loop._self_check({"kind": "lifted", "serial": 1, "mission_id": "M"}) == answer  # noqa: SLF001
+    assert r.told[-1]["how"] == ("measured" if answer else "person")
