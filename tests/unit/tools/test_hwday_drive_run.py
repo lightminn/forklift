@@ -244,6 +244,18 @@ def test_wheels_that_turn_slowly_are_not_driven_harder(run):
     assert max(c.sent) == pytest.approx(0.018, abs=2e-3)
 
 
+def test_wheels_that_turn_faster_than_asked_after_a_push_are_let_down(run):
+    """Codex: 4 mm of counts make a wheel moved; one that already turned faster than asked was pushed on until then."""
+    c, drive = run
+    drive.started, drive.v, drive.trim, c.speed = True, 0.018, 0.087, lambda: 0.024
+
+    def step():
+        c.m = [x + 0.024 * d.SEND_S for x in c.m]
+
+    ticks(drive, 100, want=0.018, step=step)
+    assert max(c.sent) <= 0.105 + 1e-3 and drive.trim < 0.087
+
+
 def test_one_wheel_that_never_counts_does_not_start_the_run(run):
     c, drive = run
 
