@@ -89,23 +89,49 @@ def test_the_way_back_is_taken_from_where_the_match_puts_the_truck(monkeypatch):
         assert min(math.hypot(q[0] - w[0], q[1] - w[1]) for w in was) < 0.01
 
 
-def test_the_retreats_are_counted_and_then_the_return_fails_as_before(monkeypatch):
+def test_no_way_planned_home_is_the_way_it_came_each_time_farther_back_until_it_is_there(monkeypatch):
     ex = explorer(monkeypatch, [NO_PATH])
-    here, ends = drive(ex, arc(100)), []
+    here, ends = drive(ex, arc(120)), []
     for k in range(20):
-        d = ex.decide(here, float(k), 5.0)
+        d = ex.decide(here, float(k), 10.0)
         if d.kind == "done":
             break
-        if d.kind == "return":
-            for q in d.plan.poses:
-                ex.drove(q)
-            here = tuple(d.plan.poses[-1])
-            ends.append(round(here[0], 2))
-            ex.report("arrived")
-    # each goes on back along the same way, never forward again over the last one
-    assert len(ends) == ex.cfg.return_retreats == 2 and ends == pytest.approx([4.0, 3.0], abs=0.06)
-    assert ex.end == "return_failed"
-    assert [e["status"] for e in ex.events if e["event"] == "return_plan_failed"][-1] == "no_path"
+        assert d.kind == "return", (ends, here, ex.events[-3:])
+        assert (np.asarray(d.plan.directions) == -1).all()  # never forward again over the last one
+        for q in d.plan.poses:
+            ex.drove(q)
+        here = tuple(d.plan.poses[-1])
+        ends.append(round(here[0], 2))
+        ex.report("arrived")
+    assert ends == pytest.approx([5.0, 4.0, 2.0, 0.0], abs=0.25) and ex.end == "partial", (ends, ex.end)
+
+
+@pytest.mark.parametrize("outcome", ("stalled", "blocked"))
+def test_a_way_back_held_where_the_truck_stands_ends_after_so_many_tries(monkeypatch, outcome):
+    ex = explorer(monkeypatch, [NO_PATH])
+    here, n = drive(ex, arc(100)), 0
+    while ex.decide(here, float(n), 5.0).kind == "return":
+        n += 1
+        assert n < 10
+        ex.report(outcome)
+    assert ex.end == "return_failed" and n == ex.cfg.return_attempts
+
+
+def test_a_way_back_held_for_a_while_goes_on(monkeypatch):
+    ex = explorer(monkeypatch, [NO_PATH])
+    here = drive(ex, arc(100))
+    for k in range(2):
+        assert ex.decide(here, float(k), 5.0).kind == "return"
+        ex.report("stalled")
+    for k in range(9):
+        d = ex.decide(here, 5.0 + k, 5.0)
+        if d.kind == "done":
+            break
+        for i, q in enumerate(d.plan.poses):
+            ex.drove(q, max(0, i - 1))
+        here = tuple(d.plan.poses[-1])
+        ex.report("arrived")
+    assert ex.end == "partial"
 
 
 @pytest.mark.parametrize("off", (0.0, 0.08, -0.08))

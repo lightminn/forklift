@@ -56,7 +56,9 @@ def zone_of(room):
 def test_rooms_complete_cover_and_return(name):
     room, start = ROOMS[name]
     ex, path, legs = run(room, zone_of(room), start, factory())
-    assert ex.end == "complete", ex.events[-5:]
+    left = ex.left()
+    assert ex.end == ("partial" if left else "complete"), ex.events[-5:]
+    assert sum(u["size_m"] for u in left) <= 1.5, left  # corners not worth their way, told
     assert coverage(room, ex) >= 0.90
     assert not room.overlaps(path)
     x, y, yaw = path[-1]
@@ -73,7 +75,7 @@ def test_real_zone_handover_at_m3_returns_to_start_t(mast_deg):
     # the explorer is told what its own body hides, as the probe tells it from the bridge's self mask: without that it
     # drove twice to stands whose cells lay behind the mast, saw nothing there and parked them (2026-12-22)
     blind = ((-math.radians(mast_deg), math.radians(mast_deg)),) if mast_deg else ()
-    ex, path, legs = run(room, (-1.0, 7.0, -2.5, 2.5), (4.0, 0.0, 0.0), factory(ExploreConfig(blind_rad=blind)),
+    ex, path, legs = run(room, (-1.0, 7.0, -2.5, 2.5), (4.0, 0.0, 0.0), factory(ExploreConfig(blind_rad=blind, worth_cells_per_m=0.0)),
                          home=home, mast_deg=mast_deg)
     assert ex.end == "complete", ex.events[-5:]
     assert legs >= 2  # at least one exploring leg besides the return
@@ -97,6 +99,31 @@ def test_heading_bias_keeps_clear_of_walls(matched):
                      "metre. The real survey matches its looks (--explore-pose match, the default); --explore-pose "
                      "odom warns on the page and the terminal (2026-12-22)")
     assert not room.overlaps(path)
+
+
+def _left_by(worth, reach=0.0, room=None, start=(1.0, 0.0, 0.0), zone=None):
+    room = room or Room(-1.0, 13.0, -3.0, 3.0, boxes=[(11.4, 12.4, -3.0, -2.2), (3.2, 4.4, 2.4, 3.0)])
+    ex, path, _ = run(room, zone or zone_of(room), start, factory(ExploreConfig(worth_cells_per_m=worth, reach_m=reach, path_budget_m=1e3)))
+    p = np.asarray(path)
+    assert not room.overlaps(path)
+    return ex, float(np.hypot(*np.diff(p[:, :2], axis=0).T).sum()), p
+
+
+def test_a_corner_that_shows_little_for_its_way_is_left_and_told():
+    every, every_m, _ = _left_by(0.0)
+    ex, m, _ = _left_by(ExploreConfig().worth_cells_per_m)
+    left, few = ex.left(), sum(u["size_m"] for u in every.left())
+    assert m <= every_m + 0.5 and few <= sum(u["size_m"] for u in left) <= few + 2.0, (m, every_m, left)
+    assert all(u["why"] in ("far", "no_way", "looked") for u in left), left
+
+
+def test_an_open_door_is_driven_through_no_farther_than_the_reach():
+    # a room of 6 x 5 m whose door opens on a corridor 24 m long each way
+    room = Room(-20.0, 28.0, -2.6, 5.4, boxes=[(-20.0, -1.4, -2.6, 2.6), (6.0, 28.0, -2.6, 2.6), (-1.4, 2.8, 2.4, 2.6), (4.8, 6.0, 2.4, 2.6)])
+    ex, _m, p = _left_by(8.0, reach=8.0, room=room, start=(0.0, 0.0, 0.0), zone=(-8.0, 8.0, -8.0, 8.0))
+    assert ex.end in ("complete", "partial"), ex.end
+    assert p[:, 1].max() > 2.6  # it went through
+    assert np.hypot(p[:, 0], p[:, 1]).max() <= 8.0
 
 
 def test_unreachable_frontier_parks_and_ends_partial():
@@ -445,7 +472,7 @@ def test_two_frontiers_on_one_key_are_tried_together_and_fail_once_a_round(monke
     # pillars' first look: 141 and 12 cells, both on key (9, 5); the second got no standing place of its own and the
     # pair counted two failures in one decision, which parks a cluster
     room, start = ROOMS["pillars"]
-    ex = _looked(room, start)
+    ex = _looked(room, start, ExploreConfig(stand_plans=99, worth_cells_per_m=0.0))
     keys = [ex._key(m) for m in frontier_clusters(ex.map.states(), ex.map.in_zone, 3)]
     twin = next(k for k in keys if keys.count(k) > 1)
     monkeypatch.setattr(ex, "_plan", lambda *a, **k: _fake_plan(0))

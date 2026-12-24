@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import tempfile
@@ -25,6 +26,19 @@ TITLES = "map_titles.json"
 TITLE_MAX = 40
 URL_PREFIX = "/hub/map/"
 REPORT = re.compile(r"site_survey_b([1-9][0-9]*)\.json")
+
+
+def unseen_of(folder: Path, start) -> list | None:
+    """The places the explorer left out of this survey (``explorer_child.unseen_path``) in the map's frame, ``[]`` when it
+    saw all; None when nobody counted them (a survey by hand, an older one)."""
+    try:
+        rows = json.loads((folder.parent / f"{folder.name}_unseen.json").read_text(encoding="utf-8"))["unseen"]
+        x, y, yaw = (float(v) for v in start)
+        c, s = math.cos(yaw), math.sin(yaw)
+        return [{"at": [round(x + c * u["at"][0] - s * u["at"][1], 2), round(y + s * u["at"][0] + c * u["at"][1], 2)],
+                 "size_m": float(u["size_m"]), "why": str(u["why"])} for u in rows]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
 
 
 def clean_title(title) -> str | None:
@@ -95,7 +109,8 @@ class Maps:
         r = dmf.judge_build(folder, k, read)
         if not r["drivable"]:
             return None
-        out = {"folder": r["folder"], "build": r["build"], "report_sha256": r["report_sha256"], "map_id": r["map_id"],
+        unseen = unseen_of(folder, r["start_pose"])
+        out = {**({} if unseen is None else {"unseen": unseen}), "folder": r["folder"], "build": r["build"], "report_sha256": r["report_sha256"], "map_id": r["map_id"],
                "made_at": round(made_at, 1), "warnings": len(r["warnings"]), "picture": None}
         try:
             _map_id, data, origin, res = seen[-1]

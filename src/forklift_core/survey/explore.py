@@ -43,9 +43,9 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
 - **End**: no cluster left -> "complete"; clusters left but all parked, or the time or path budget spent ->
   "partial". Both return to the start area
   (``return_attempts`` plans, else "return_failed"). A return found by no plan first backs the truck up to
-  ``return_retreat_m`` along the way it just drove, as it believes it drove it (``drove``; at most
-  ``return_retreats`` times), looks and plans again: a stand the map leaves no room at was driven into, so it is
-  driven out of the same way. The drive permit judges that leg on live scans as any other. ``abort_after`` decisions in a row with no plan -> "aborted".
+  ``return_retreat_m`` along the way it just drove, as it believes it drove it (``drove``), looks and plans again: a
+  stand the map leaves no room at was driven into, so it is driven out of the same way. After ``return_retreats`` of
+  them each goes twice as far, back to where the way began: what was driven in is a way home that needs no plan. The drive permit judges that leg on live scans as any other. ``abort_after`` decisions in a row with no plan -> "aborted".
 - **Odometry guard** (PR-4b, the real truck without a map pose): the inset grows with the path driven,
   ``zone_inset_m + zone_inset_per_m`` x driven, up to ``zone_inset_max_m`` -- the odometry's position error grows with
   the distance and the zone is the floor's edge. A grown inset never shuts the home pose out: the bounds always hold
@@ -56,6 +56,7 @@ floor pallets, which the field procedure clears from the zone (plan 6.5).
 from __future__ import annotations
 
 import math
+import time
 from collections import deque
 from dataclasses import dataclass, field, replace
 
@@ -82,7 +83,7 @@ PREFIX_PAST_M = 0.12  # a backoff leg is driven this far past its checked distan
 HELD_DEADLINE_FACTOR = 2.0  # a plan with the permit's region in it gets this many times its deadline
 NEAR_M = 3.0  # a goal nearer than this is offered at the headings of the truck and its opposite too
 TRAIL_STEP_M = 0.05  # the way driven is kept at this spacing (``drove``), this much of it
-TRAIL_KEEP_M = 20.0
+TRAIL_KEEP_M = 1000.0  # all of a survey: back to where it began
 HELD_BACKOFFS = 2  # backoff legs for one permit region (PR-4d): a second when the first stopped short of its end
 
 
@@ -132,9 +133,10 @@ class ExploreConfig:
     view_rays: int = 180
     # past a frontier a ray counts this much of the unknown: behind a gap in a far wall there is no more than that to see
     gain_depth_m: float = 1.0
-    # a look shows at least so many cells for each metre it adds to the way home, or it is left and told (0: any)
-    worth_cells_per_m: float = 0.0
-    wide_m: float = 1.5  # but a frontier as wide as the truck passes through is looked into wherever it is
+    # a look shows at least so many cells (0.01 m2) for each metre it adds to the way home, or it is left and told (0:
+    # any). The mock room (2026-12-24): 0 saw all of it in 43.5 m, 4 left 0.3 m of frontier for 34.2 m, 6 to 16 alike two
+    # places, 0.9 m together, for 21.9 m: from the middle of that stretch
+    worth_cells_per_m: float = 8.0
     better_plans: int = 3  # more goals planned after the first way found, while one might see more for its length
     # the LiDAR's own-hit sectors ((from, to) rad about the truck's heading, from <= to): a goal is not sent to see
     # what the truck's own body hides there (2026-12-22; the real truck's mask is empty so far)
@@ -143,6 +145,7 @@ class ExploreConfig:
     max_plans: int = 12
     max_plans_per_cluster: int = 4
     slow_plans: int = 2  # of a cluster timed out in one decision: the others first, the truck not kept standing for it
+    decide_s: float = 10.0  # planned this long with a way in hand: that one is driven, no better one looked for
     stand_plans: int = 4  # goals of one cluster planned in vain from one stand: a failure, though more are left to try
     min_leg_m: float = 0.2
     min_used_beams: int = 20
@@ -647,14 +650,15 @@ class Explorer:
         return out
 
     def left(self) -> list:
-        """What was never looked into, longest first: ``{"at": [x, y] (site), "length_m", "why"}`` -- ``time`` (the time or the
-        way for it was used up), ``no_way`` (none was found that sees it), ``looked`` (looked at, nothing more came back)."""
+        """What was never looked into, longest first: ``{"at": [x, y] (site), "size_m", "why"}`` -- ``time`` (the time or the
+        way for it was used up), ``no_way`` (none was found that sees it), ``looked`` (looked at, nothing more came back),
+        ``far`` (little to see for the way there: ``worth_cells_per_m``)."""
         r, out = self.cfg.resolution_m, []
         for m in self._clusters(self.map.states()):
             c = m[np.argmin(np.hypot(*(m - m.mean(axis=0)).T))]  # one of its own cells, not the middle of a bow
             out.append({"at": [round(float(self.map.x0 + (c[0] + 0.5) * r), 2), round(float(self.map.y0 + (c[1] + 0.5) * r), 2)],
-                        "length_m": round(len(m) * r, 1), "why": self.parked_why.get(self._key(m), "time") if self._key(m) in self.parked else "time"})
-        return sorted(out, key=lambda o: -o["length_m"])
+                        "size_m": round(len(m) * r, 1), "why": self.parked_why.get(self._key(m), "time") if self._key(m) in self.parked else "time"})
+        return sorted(out, key=lambda o: -o["size_m"])
 
     def _score(self, states: np.ndarray, rear: tuple, goal: tuple, gain_rear: int) -> tuple | None:
         """``(score, gain)`` of a goal pose, None when it sees too little: the gain is the smaller of the views from the
@@ -807,8 +811,7 @@ class Explorer:
         cands.sort(key=lambda r: -r[0])
         aside = set()  # clusters no stand of which is worth its way from here: neither tried nor failed
         if cfg.worth_cells_per_m > 0.0:
-            wide = {k for k, ms in groups.items() if max(map(len, ms)) * cfg.resolution_m >= cfg.wide_m}
-            worthy = [c for c in cands if c[1] in wide or c[3] >= cfg.worth_cells_per_m * self._more_m(rear, c[2])]
+            worthy = [c for c in cands if c[3] >= cfg.worth_cells_per_m * self._more_m(rear, c[2])]
             if cands and not worthy:
                 # by the shortest ways there could be: none of them is worth what going there adds to the way home
                 for key in dict.fromkeys(c[1] for c in cands):
@@ -824,12 +827,12 @@ class Explorer:
         most = cfg.stand_plans if self.trail and self.outs < cfg.outs else cfg.max_plans  # then sooner back than searched on
         best, more = None, cfg.better_plans  # the way found that shows most for its length, and how many more are tried
         exhausted: list = []  # clusters whose every candidate has now been planned without a leg
-        order = list(dict.fromkeys(k for _, k, _, _ in cands))
+        order, began = list(dict.fromkeys(k for _, k, _, _ in cands)), time.monotonic()
         for key in sorted(order, key=self.slow.__contains__):  # clusters in their best candidate's order, the slow ones last
             done = self.tried_goals.setdefault(key, set())
             mine = [c for c in cands if c[1] == key and self._goal_key(c[2]) not in done]
             for score, _, goal, gain in mine[:cfg.max_plans_per_cluster]:
-                if best is not None and (more <= 0 or score <= best[0]):
+                if best is not None and (more <= 0 or score <= best[0] or time.monotonic() - began > cfg.decide_s):
                     break  # the score is of the shortest way there could be: none of the rest can be better
                 same = tuple(round(v, 6) for v in goal)
                 if same not in planned:
@@ -920,7 +923,7 @@ class Explorer:
         if self.outs >= self.cfg.outs:
             return None
         most = 0.0
-        while self.legs and most < self.cfg.out_m:
+        while self.outs and self.legs and most < self.cfg.out_m:  # a little way first, then to the stand before
             most += self.legs.pop()
         if (back := self._retreat(states, rear, max(most, self.cfg.out_m))) is None:
             return None
@@ -959,7 +962,7 @@ class Explorer:
             self.return_tries -= 1
             self._held_refund = False
             return Decision("wait", note={"return_try": self.return_tries})
-        back = self._retreat(states, rear, self.cfg.return_retreat_m) if self.return_retreats < self.cfg.return_retreats else None
+        back = self._retreat(states, rear, self.cfg.return_retreat_m * 2 ** max(0, self.return_retreats + 1 - self.cfg.return_retreats))
         if back is not None:
             self.return_retreats += 1
             self.return_tries -= 1  # the plan from the retreat's end is this attempt's
@@ -1037,6 +1040,8 @@ class Explorer:
             if outcome == "paused" and p["at"] == 0:  # cut by the truck's own state before it drove: not one of its retreats
                 self.outs -= out
                 self.return_retreats -= not out
+            elif not out and p["at"] == 0 and outcome != "arrived":
+                self.return_tries += 1  # held where it stood: so many of these, not one for ever
             # however far it got, the next decision looks for a way from there (the retreats are counted)
             self._event("out_done" if out else "return_retreat_done", outcome=outcome)
             return

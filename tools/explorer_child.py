@@ -25,7 +25,7 @@ PROBE = Path(__file__).resolve().parent / "live_console_probe.py"
 ATTACH_LIMIT_S = 60.0
 WAIT_S = 28800  # for the start and for the handover: a recording session's length (TELEOP_ROTATE_S)
 STATES = ("starting", "attached", "waiting", "driving", "ended")
-LINE_MAX = 4096
+LINE_MAX = 16384  # the last line names the places left out (live_console_probe.LEFT_TOLD)
 
 
 def report_path(record, survey_folder) -> Path:
@@ -44,24 +44,32 @@ def report_path(record, survey_folder) -> Path:
     return path
 
 
-def explorer_argv(port: int, report: Path) -> list[str]:
-    """The field sheet's command (4b, 4-1).
+def unseen_path(survey_folder) -> Path:
+    folder = Path(survey_folder).resolve()
+    return folder.parent / f"{folder.name}_unseen.json"
 
-    80 m: this room's survey simulated over its whole floor (2026-12-22) knew 66-82 % of the zone at 30 m (2 seeds),
-    84-85 % at 80 m and 85-88 % at 150 m (3 each). A small zone ends before it, as complete.
+
+def explorer_argv(port: int, report: Path) -> list[str]:
+    """The field sheet's command (4b, 4-1), with no zone: the walls it finds, up to 18 m from the start (the whole of the
+    room of 2026-12-22 is within it, a corridor behind an open door goes on past it). It ends when no place worth the
+    way is left, not at a time or a path driven (lead 2026-12-24): those here are far past any room's.
     """
     return [sys.executable, str(PROBE), "--port", str(int(port)), "--scenario", "explore", "--explore-handoff",
-            "--explore-inset-per-m", "0.05", "--explore-inset-max-m", "0.6", "--explore-path-m", "80",
+            "--explore-inset-per-m", "0.05", "--explore-inset-max-m", "0.6", "--explore-path-m", "1000",
+            "--explore-time-s", "7200", "--explore-reach-m", "18",
             "--explore-handoff-wait-s", str(WAIT_S), "--report", str(report)]
 
 
 class ExplorerChild:
-    def __init__(self, argv: list[str], *, report: Path | None = None, record=None, clock=time.monotonic_ns,
+    def __init__(self, argv: list[str], *, report: Path | None = None, unseen: Path | None = None, ahead_m: float = 0.0,
+                 record=None, clock=time.monotonic_ns,
                  attach_limit_s: float = ATTACH_LIMIT_S) -> None:
         self.argv, self.report, self.record, self.clock = list(argv), report, record, clock
         self.attach_limit_ns = int(attach_limit_s * 1e9)
         self.state, self.end, self.code = "starting", None, None
         self.handed_back: bool | None = None  # the explorer no longer holds the lease, by the console's answer
+        self.left: list | None = None  # the places it left out, about the start's rear axle; None: not told
+        self.unseen, self.ahead_m = unseen, float(ahead_m)  # where they are kept for the map, about the start's base_link
         self.waits: str | None = None  # what it stands and waits for (scans, pose, lease)
         self.late = False  # not attached within the limit: [조사 시작] no longer waits for it
         self.proc = None
@@ -106,7 +114,7 @@ class ExplorerChild:
     def view(self) -> dict:
         """The survey card's (state.survey.explorer)."""
         return {"state": self.state, "end": self.end, "code": self.code, "handed_back": self.handed_back,
-                "holds_start": self.holds_start, "late": self.late, "waits": self.waits}
+                "holds_start": self.holds_start, "late": self.late, "waits": self.waits, "left": self.left}
 
     def stop(self, wait_s: float = 5.0) -> None:
         """With the bridge: asked first (its report is still written), killed after ``wait_s``."""
@@ -139,10 +147,25 @@ class ExplorerChild:
                 continue
             if msg["explorer"] == "ended":
                 self.handed_back = msg.get("handed_back") if isinstance(msg.get("handed_back"), bool) else None
+                self._keep_left(msg.get("left"))
                 self._ended(str(msg.get("end")))
             elif (msg["explorer"], msg.get("waits")) != (self.state, self.waits):
                 self.state, self.waits = msg["explorer"], msg.get("waits") if isinstance(msg.get("waits"), str) else None
                 self._row(**({} if self.waits is None and self.state != "driving" else {"waits": self.waits}))
+
+    def _keep_left(self, left) -> None:
+        """``ROOT/<survey folder>_unseen.json`` beside the folder, never in it: the hub shows them on the map made of it
+        (``hub_maps``)."""
+        if not isinstance(left, list):
+            return
+        self.left = left
+        if self.unseen is None:
+            return
+        rows = [{**u, "at": [round(u["at"][0] - self.ahead_m, 2), u["at"][1]]} for u in left]
+        tmp = self.unseen.with_suffix(".tmp")
+        with contextlib.suppress(OSError):  # a map without them is still a map
+            tmp.write_text(json.dumps({"about": "start_base", "unseen": rows}), encoding="utf-8")
+            os.replace(tmp, self.unseen)
 
     def _ended(self, end: str) -> None:
         self.state, self.end, self.waits = "ended", end, None

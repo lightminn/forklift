@@ -587,7 +587,7 @@ class LooseVehicle(HandoffVehicle):
 
 def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE_SITE, path_m=30.0, driven_scale=1.0,
              time_s=1e6, explore_pose=None, handoff=True, boxes=HANDOFF_ROOM, vehicle=HandoffVehicle,
-             status_fd=None, **kw):
+             status_fd=None, reach_m=None, **kw):
     room = Room(*explore_scenes.ROOM_SITE, boxes=boxes)
     clock = Clock()
     v = vehicle(room, clock, script, survey_state=survey_state, zone=zone, driven_scale=driven_scale, **kw)
@@ -609,7 +609,7 @@ def _handoff(monkeypatch, script, survey_state="ready", zone=explore_scenes.ZONE
                            explore_curvature_inv_m=None, explore_plan_deadline_s=5.0, explore_handoff=handoff,
                            explore_handoff_wait_s=600.0, explore_inset_per_m=0.05, explore_inset_max_m=0.6,
                            explore_look_every_m=1.0,
-                           explore_return_look_every_m=3.0, status_fd=status_fd)
+                           explore_return_look_every_m=3.0, status_fd=status_fd, explore_reach_m=reach_m)
     try:
         asyncio.run(run())
     finally:
@@ -996,6 +996,21 @@ def test_a_survey_without_its_zone_is_no_handover(monkeypatch):
     room, v = _handoff(monkeypatch, [(1.0, "start")], zone=None)
     rep = v.report["explore"]
     assert rep["end"] == "survey_without_zone" and v.lease_requests == [] and v.holder == "page"
+
+
+def test_with_a_reach_there_is_no_zone_the_walls_bound_it_and_what_is_left_is_told(monkeypatch):
+    """As the console starts it (explorer_child.explorer_argv): the zone of the record, a small one here, does not stop it."""
+    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
+    said = []
+    monkeypatch.setattr(lcp, "explorer_status", lambda args, state, **f: said.append((state, f)))
+    room, v = _handoff(monkeypatch, script, zone=(-1.0, 4.5, -1.0, 1.0), path_m=1000.0, reach_m=18.0)
+    rep = v.report["explore"]
+    assert rep["zone_site"] == [-18.0, 18.0, -18.0, 18.0] and rep["end"] in ("complete", "partial"), rep["end"]
+    assert not room.overlaps(v.path) and max(p[1] for p in v.path) - min(p[1] for p in v.path) > 0.5
+    state, f = said[-1]
+    assert state == "ended" and f["left"] == rep["left"][:lcp.LEFT_TOLD]
+    assert all(set(u) == {"at", "size_m", "why"} and u["why"] in ("no_way", "looked", "far", "time") for u in rep["left"])
+    assert sum(u["size_m"] for u in rep["left"]) < 3.0, rep["left"]
 
 
 def test_the_site_records_zone_is_the_explorers(monkeypatch):
