@@ -67,6 +67,7 @@ export function drawPageMap(cv, m, tok, view) {
     }
   }
   if (m.platforms) drawPlatforms(c, P, s, m.platforms, tok);
+  for (const u of m.unseen ?? []) drawUnseen(c, P(...u.at), Math.max(15, (u.size_m / 2) * s), tok);
   if (m.move) drawMarks(c, P, s, m.move, tok);
   if (m.pose) {
     const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
@@ -180,6 +181,16 @@ export function wallCells(site) {
     cells.set(site.bitmap, out);
   }
   return cells.get(site.bitmap);
+}
+function drawUnseen(c, [x, y], r, tok) { // a place the look round left out
+  c.beginPath();
+  c.arc(x, y, r, 0, 7);
+  Object.assign(c, { strokeStyle: tok.ink, lineWidth: 2.5 });
+  c.setLineDash([7, 5]);
+  c.stroke();
+  c.setLineDash([]);
+  Object.assign(c, { font: `700 18px ${FACE}`, fillStyle: tok.ink, textAlign: "center", textBaseline: "middle" });
+  c.fillText("?", x, y + 1);
 }
 function drawPlatforms(c, P, s, { list, picked, over = null }, tok) {
   c.lineJoin = c.lineCap = "round";

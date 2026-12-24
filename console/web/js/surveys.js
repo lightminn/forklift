@@ -102,6 +102,16 @@ export function madeOf(hub, dismissed) {
   return r && r.folder !== dismissed && !sameMap(hub.survey.drive_map, r) ? r : null;
 }
 
+// the places the look round left out ([{at, size_m, why}]), null where nobody counted them: then nothing is said of it
+export const unseenOf = (hub, m) => hub?.survey?.maps?.find((x) => sameMap(x, m))?.unseen ?? null;
+const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다" };
+export function unseenWords(list) {
+  if (!Array.isArray(list)) return "";
+  if (!list.length) return "방을 다 둘러봤습니다. ";
+  const why = [...new Set(list.map((u) => u.why))];
+  return `못 본 곳이 ${list.length}군데 있습니다. 지도에 표시했습니다. ${why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
+}
+
 // v: {st, hub, task, dismissed, name, handedAt, startAt, now, hasLease, doing, drive: () => the driving card, choices(list)}
 export function mapView(v) {
   const { st, hub, task, now } = v;
@@ -125,7 +135,8 @@ export function mapView(v) {
       text: taken && !x ? `다른 화면이 차를 몰고 있어 기다립니다. ${NEAR}` : late || (job.fields.name && (job.program || !sv) ? "지도 만들 채비를 하고 있습니다. 20초쯤 걸립니다." : "곧 움직입니다. 차 둘레를 비워 주세요."),
       mid: plan(0, job.kind === "hand" || job.kind === "begin") };
   }
-  if (job && taken && job.stopped) return { ...(stopped ? RED : { tone: "idle", word: "다른 화면이 몰고 있습니다" }), title: "다른 화면이 차를 쥐고 있습니다", text: "그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
+  // the explorer lets go a moment after the STOP: another page's hand is what stays
+  if (job && taken && job.stopped && !(now - job.stoppedAt < 2000)) return { ...(stopped ? RED : { tone: "idle", word: "다른 화면이 몰고 있습니다" }), title: "다른 화면이 차를 쥐고 있습니다", text: "그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
   if (job) return { ...STILL, title: "지도 그릴 준비를 하고 있습니다", text: "차를 세우고 본 것을 저장하고 있습니다.", mid: plan(0), picture: true };
   if (begun && sv.state !== "started") return { ...STILL, title: "본 것을 저장하고 있습니다", text: "곧 지도를 그립니다.", mid: plan(0), side: sv.state === "ended" && sv.record ? [DRAW(false)] : [] };
   if (begun && x && !(x.state === "ended" && !["complete", "partial"].includes(x.end))) {
@@ -135,7 +146,7 @@ export function mapView(v) {
       return { ...RED, title: w.title, text: `${w.text ? `${w.text} ` : ""}이어 가면 남은 곳을 마저 둘러봅니다.`, mid: SEEN + plan(0), go: { label: "이어 가기", act: "surveyon", moves: true }, side: [DRAW(false)] };
     }
     if (x.state === "ended") {
-      return { ...STILL, title: x.end === "complete" ? "다 둘러봤습니다" : "갈 수 있는 곳을 다 둘러봤습니다", text: "곧 스스로 지도를 그립니다.", mid: SEEN + plan(0), side: [DRAW(false)] };
+      return { ...STILL, title: Array.isArray(x.left) && !x.left.length ? "다 둘러봤습니다" : "갈 수 있는 곳을 둘러봤습니다", text: "곧 스스로 지도를 그립니다.", mid: SEEN + plan(0), side: [DRAW(false)] };
     }
     const handed = now - (v.handedAt ?? -Infinity) < HANDED_MS;
     if (waits(x) && !handed) {
@@ -160,7 +171,7 @@ export function mapView(v) {
       mid: SEEN + plan(0, true), go: { label: "직접 몰아 마저 돌기", act: "surveyhand", moves: true }, side };
   }
   const made = madeOf(hub, v.dismissed);
-  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: "지도의 벽 모양이 방과 같으면 그대로 쓰세요.", mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
+  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: `${unseenWords(unseenOf(hub, made))}지도의 벽 모양이 방과 같으면 그대로 쓰세요.`, mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
   if (made) {
     const fix = made.refusals?.[0]?.fix;
     const redo = fix === undefined || fix === "rebuild";
