@@ -12773,6 +12773,8 @@ class MissionCore:
                       taken=self._plan_context(rear, self._applied_now()))
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
+        if ok and why is None and isinstance(value, dict) and value.get("confirmed"):
+            record["confirmed"] = value["confirmed"]  # the way found crossed cells not seen empty (2026-12-25)
         if p.site == "prepare":
             if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
                 record["lead_retry"] = value["lead_retry"]

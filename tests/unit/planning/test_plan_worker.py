@@ -743,3 +743,57 @@ def test_a_carry_found_ahead_with_less_room_is_held_to_the_first_clearance():
     out = pw._run("leg", {**_carry_job(occupied=[(3.0, 1.0 + beside)], clearance_m=0.10), "ahead": 7})
     assert out["ahead"] == "blocked"
     pw._ahead.clear()
+
+
+# ---------------------------------------------------------------- docs/plans/2026-12-25-confirmed-way.md: a way over cells
+# nobody has seen empty is asked once more round them
+def _way(*points, ok=True):
+    poses = np.array([(x, y, 0.0) for x, y in points], dtype=float) if ok else np.empty((0, 3))
+    return SimpleNamespace(status="success" if ok else "no_path", success=ok, poses=poses, length_m=3.0 + len(points))
+
+
+def _leg_over(monkeypatch, unseen, round_=None, permit=True):
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    grid = OccupancyGrid(-1.0, -2.0, 0.05, np.zeros((120, 80), bool)).with_near(None, unseen)
+    geo, calls = SimpleNamespace(unloaded_footprint=Footprint(0.3, 0.2, 0.2), loaded_footprint=Footprint(0.6, 0.2, 0.3)), []
+
+    def fake(*args, **kw):
+        calls.append((args[-1].clearance_m, int(kw["occupancy"].occupied.sum())))
+        return _way((0, 0), (4, 0)) if len(calls) == 1 else round_ if round_ is not None else _way(ok=False)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg", fake)
+    config = PlannerConfig(1.5, clearance_m=0.2)
+    kw = {"geometry": geo, "occupancy": grid}
+    got = pw._run("leg", {"kind": "return", "args": (config,), "kwargs": kw, "retry_on": (), **(
+        {"permit_args": (replace(config, clearance_m=0.06),), "permit_kwargs": dict(kw)} if permit else {})})
+    return got, calls
+
+
+def _dark(x0, x1, y0=-2.0, y1=2.0):
+    u = np.zeros((120, 80), bool)
+    u[round((x0 + 1) / 0.05):round((x1 + 1) / 0.05), round((y0 + 2) / 0.05):round((y1 + 2) / 0.05)] = True
+    return u
+
+
+def test_a_way_over_cells_not_seen_empty_gives_way_to_one_round_them(monkeypatch):
+    dark = _dark(1.5, 2.0, -0.3, 0.3)
+    got, calls = _leg_over(monkeypatch, dark, _way((0, 0), (1, 1), (4, 0)))
+    assert len(got["result"].poses) == 3 and got["confirmed"]["taken"] is True
+    assert calls == [(0.2, 0), (0.06, int(dark.sum()))]
+
+
+def test_with_no_way_round_them_the_first_one_is_taken(monkeypatch):
+    got, calls = _leg_over(monkeypatch, _dark(1.5, 2.0))
+    assert len(got["result"].poses) == 2 and got["result"].success and len(calls) == 2
+    assert got["confirmed"]["taken"] is False
+
+
+@pytest.mark.parametrize("dark, permit", [(_dark(1.5, 2.0, 0.6, 2.0), True), (_dark(-0.3, 0.3, 0.22, 0.4), True),
+                                          (_dark(3.8, 4.6), True), (_dark(1.5, 2.0), False)],
+                         ids=["beside the way", "beside the truck where it stands", "at the goal", "the simulation"])
+def test_a_second_search_is_made_only_where_it_can_help(monkeypatch, dark, permit):
+    got, calls = _leg_over(monkeypatch, dark, permit=permit)
+    assert len(calls) == 1 and got["result"].success
+    assert got.get("confirmed", {}).get("why") == ("goal" if dark[100, 40] else None)

@@ -290,3 +290,25 @@ def test_the_taper_allowance_keeps_free_off_the_cells_around_a_mark():
     assert (a.state[ring] == FREE).any()
     assert not (b.state[ring] == FREE).any()
     assert (b.state == OCCUPIED).sum() == occ.sum()
+
+
+def test_unseen_is_what_the_permission_would_still_stop_at_from_near():
+    """docs/plans/2026-12-25-confirmed-way.md: behind what a beam hit and in the ring FREE keeps off it; not what is only far."""
+    pillar = np.full(len(ANGLES), np.inf)
+    pillar[np.abs(ANGLES) < math.radians(5)] = 2.0
+    grid = ObstacleGrid(config(max_clear_m=5.0, free_min_width_m=0.5, free_use_age_s=1.0))
+    grid.add_scan(scan(1.0, pillar))
+    snap = grid.snapshot(1.05, (0.0, 0.0, 0.0))
+    unseen = grid.unseen(1.05, (0.0, 0.0, 0.0), snap.occupied)
+
+    def at(x, y):
+        return bool(unseen[int((x + 1) / 0.05), int((y + 3) / 0.05)])
+    assert at(3.0, 0.0) and cell(snap, 3.0, 0.0) == UNKNOWN  # behind it
+    assert at(2.225, 0.325) and cell(snap, 2.225, 0.325) == UNKNOWN  # beside its shadow, where FREE has not begun
+    assert not at(3.025, 0.575) and cell(snap, 3.025, 0.575) == UNKNOWN  # only the distance keeps it from being FREE
+    assert not at(2.0, 0.0) and cell(snap, 2.0, 0.0) == OCCUPIED
+    assert not at(3.0, 1.5)  # seen empty
+    assert not at(4.9, 2.5)  # past the beams' reach
+    near = (snap.state == FREE)
+    assert not (near & unseen).any()  # what is FREE already is never called unseen
+    assert not ObstacleGrid(config()).unseen(1.0, (0.0, 0.0, 0.0), snap.occupied).any()

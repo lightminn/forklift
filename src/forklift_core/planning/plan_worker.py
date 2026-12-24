@@ -204,6 +204,50 @@ def _take_ahead(pm, payload: dict) -> tuple:
     return {"result": way, "tight": False}, "taken"
 
 
+CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take
+
+
+def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
+    """docs/plans/2026-12-25-confirmed-way.md: a way found with the cells not seen empty as free, asked once more with them as
+    obstacles at the drive permission's own clearance, for that is where the truck would stand. (the way to take, what is told
+    of it; None: the way crosses none, or nothing says which cells they are)."""
+    from forklift_core.planning.geometry import Bounds, Footprint, collision_free_path
+
+    grid, geometry = payload["kwargs"].get("occupancy"), payload["kwargs"].get("geometry")
+    unseen = getattr(grid, "unseen", None)
+    if "permit_args" not in payload or geometry is None or unseen is None or not unseen.any():
+        return result, None
+    body = geometry.loaded_footprint if payload["kind"] == "transport" else geometry.unloaded_footprint
+    config = payload["permit_args"][-1]
+    # around the truck where it stands nothing is asked: it is there
+    x, y, yaw = (float(v) for v in result.poses[0])
+    grow, res = config.clearance_m + 2 * grid.half_diagonal_m + grid.resolution_m, grid.resolution_m
+    dx = grid.origin_x_m + (np.arange(unseen.shape[0]) + 0.5) * res - x
+    dy = grid.origin_y_m + (np.arange(unseen.shape[1]) + 0.5) * res - y
+    along = dx[:, None] * math.cos(yaw) + dy[None, :] * math.sin(yaw)
+    aside = -dx[:, None] * math.sin(yaw) + dy[None, :] * math.cos(yaw)
+    unseen = unseen & ~((along <= body.front_m + grow) & (along >= -body.rear_m - grow) & (np.abs(aside) <= body.half_width_m + grow))
+    dark = dataclasses.replace(grid, occupied=unseen, near=None, unseen=None)
+
+    def crosses(poses) -> bool:
+        return not collision_free_path(poses, (), Footprint(body.front_m, body.rear_m, body.half_width_m),
+                                       Bounds(-1e4, 1e4, -1e4, 1e4), margin_m=max(0.0, config.clearance_m - 0.02),
+                                       max_step_m=0.04, occupancy=dark)
+    if not crosses(result.poses):
+        return result, None
+    if crosses(result.poses[-1:]):
+        return result, {"taken": False, "why": "goal"}  # no way there avoids them
+    marks = grid.near if near and grid.near is not None else grid.occupied
+    now, kwargs = time.monotonic(), dict(payload["permit_kwargs"])
+    left = kwargs.get("deadline")
+    kwargs["occupancy"] = dataclasses.replace(grid, occupied=marks | unseen, near=None, unseen=None)
+    kwargs["deadline"] = now + (CONFIRM_S if left is None else min(CONFIRM_S, max(0.0, left - now) / 2))
+    again = fn(*payload["permit_args"], **kwargs)
+    told = {"taken": bool(again.success), "why": again.status, "wall_s": time.monotonic() - now,
+            "length_m": [float(result.length_m), float(again.length_m) if again.success else None]}
+    return (again if again.success else result), told
+
+
 def _run(name: str, payload: dict):
     from forklift_core.planning import pallet_mission as pm
 
@@ -288,6 +332,9 @@ def _run(name: str, payload: dict):
                 near_try = {"far": first, "far_tight": result.status if tight else None, "near": near_first,
                             "near_tight": again.status if near_tight else None, "late": bool(near_late),
                             "ladder": near_ladder, **({"tight_ladder": _ladder(again)} if near_tight else {})}
+        confirmed = None
+        if getattr(result, "success", False) and not tight:  # none: not even the permission's clearance had a way
+            result, confirmed = _confirmed(fn, payload, result, near_from is not None)
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
@@ -298,6 +345,7 @@ def _run(name: str, payload: dict):
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
         return {"result": result, "tight": tight, **({"permit_clearance": True} if permit else {}),
+                **({} if confirmed is None else {"confirmed": confirmed}),
                 **({} if near_from is None else {"near_growth": near_from}),
                 **({} if near_try is None else {"near_try": near_try}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
