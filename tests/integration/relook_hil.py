@@ -10,6 +10,7 @@ import json
 import math
 import signal
 import time
+from pathlib import Path
 
 import rt_evidence
 from test_pallet_put_hil import DOWN, HELD_A, UP
@@ -19,6 +20,7 @@ from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, Op
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
 from forklift_core.plant import steer_link
+from forklift_core.plant.lift_timed import load_lift_timed
 
 LINK = steer_link.DEFAULT_PATH
 
@@ -27,8 +29,11 @@ LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
 # the truck's lift: no encoder that reads, a board with the open-loop press, the motor wired the other way, the speeds of
-# config/real/lift_timed.yaml
-TRUCK_LIFT = ("--kth-invalid-at-ms", "H:0", "--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
+# config/real/lift_timed.yaml, and the slack that file counts wound off at the floor before the forks leave it (without
+# it every raise from the floor went 2 cm past what was asked, 2026-12-25)
+FLOOR_MS = round(1000 * load_lift_timed(Path(__file__).resolve().parents[2] / "config/real/lift_timed.yaml").floor_delay_s)
+TRUCK_LIFT = ("--kth-invalid-at-ms", "H:0", "--lift-wired-reverse", "1", "--lift-open",
+              f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:{FLOOR_MS}")
 PID, DEST = "P-S10", "D-S10"
 
 
