@@ -15,6 +15,8 @@
 # MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
 # judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
+# MOCK_ATTENDED=1: as mock_day.sbatch's. The lift is the truck's, by drive time with no encoder that reads;
+# MOCK_LIFT="" has the encoder's, to compare.
 set -u
 umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
@@ -26,6 +28,7 @@ export HOME=$J/home XDG_RUNTIME_DIR=$J/x
 export GRAPH_DUMP_CACHE=${GRAPH_DUMP_CACHE:-/home/projects/forklift/cache/slam_graph_dump}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export BENCH_LIDAR_VIEW=${BENCH_LIDAR_VIEW-measured}  # the truck's beams; "": every beam answers up to 12 m
+export MOCK_LIFT=${MOCK_LIFT-timed}
 unset XDG_CONFIG_HOME
 PORT=${PORT:-$((20000 + 2 * (${SLURM_JOB_ID:-1} % 10000)))}  # two ports a job
 export FORKLIFT_STATE_DIR=$J/home/.local/state/forklift  # this truck's own recovery record: none yet, as on day 2
@@ -126,6 +129,7 @@ C
 # one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
 ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 [ "${MOCK_TWO:-0}" != 0 ] && ONE=
+[ "${MOCK_ATTENDED:-0}" = 0 ] || ONE="$ONE --attended lead-2026-12-22-attended"
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
 OPERATING_EXTRA="$ONE $LINK ${MOCK_OPERATING_EXTRA:-}"
@@ -140,7 +144,7 @@ for m in console teleop operating; do
 done
 grep -q -- "^TELEOP_DEVICE=$DEV$" "$HOME/.config/forklift-teleop/env" && grep -q -- "^CONSOLE_DEVICE=$DEV$" "$HOME/.config/forklift-console/env" \
   && grep -q -- "--bench $W/bench.json" "$HOME/.config/forklift-teleop/env" || { echo "the settings do not name the model's port"; exit 1; }
-[ -n "${MOCK_PLAY_ENTRY:-}${MOCK_TWO_SPOTS:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+[ "${MOCK_ATTENDED:-0}" = 0 ] && [ -n "${MOCK_PLAY_ENTRY:-}${MOCK_TWO_SPOTS:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }

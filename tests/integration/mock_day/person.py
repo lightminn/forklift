@@ -210,7 +210,8 @@ async def survey(port: int, out: Path, log: dict) -> None:
         for name, x in MARKS:
             await p.drive_to(x, name)
             await asyncio.sleep(1.5)
-            await p.press("survey_mark", mark=name)
+            if os.environ.get("MOCK_NO_MARKS", "0") == "0":
+                await p.press("survey_mark", mark=name)
             await asyncio.sleep(2.5)
         log["survey_before_explore"] = sv()
         await p.press("lease_release", handoff="explore")
