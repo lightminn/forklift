@@ -251,7 +251,8 @@ def test_the_operating_script_runs_the_registered_site_into_a_new_run_folder_wit
     assert cwd == str(repo) and pypath == str(repo / "src") and blas == "1" and runs.is_dir()
     assert made[0].parent == runs and made[0].name.startswith("run_") and not made[0].exists() and hub == ""
     w_fd = args[args.index("--hub-fd") + 1]
-    assert args == ["tools/real_autonomy.py", "--run", "--client", "real", "--full-transport", "--device", "/dev/forklift-mcu",
+    assert args == ["tools/real_autonomy.py", "--c-relook", "on",  # one start covers the camera's look and the insert
+                    "--run", "--client", "real", "--full-transport", "--device", "/dev/forklift-mcu",
                     "--scan-socket", "/scan/dir/scan_sdk.sock", "--s10a", str(tmp_path / "survey" / "s10a.yaml"),
                     "--site-record", str(tmp_path / "survey" / "site_record.yaml"),
                     "--registry", str(bundles / "site_registry.yaml"), "--bundle-root", str(bundles),
