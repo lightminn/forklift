@@ -192,3 +192,102 @@ def test_the_operators_own_look_keeps_its_candidates():
     r.tick(80)
     st = r.loop.real_status(r.now)["recognition"]
     assert st["observe"]["status"] == "candidate" and len(st["candidates"]) == 1, st
+
+
+def called_for(r, off=1.0):
+    """At the stand with nothing to read and no room to move: the person is called."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r, off=off)
+    r.loop._relook_step = lambda rl: (None, "hull_too_close")  # noqa: SLF001
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") == "person", limit=4000)
+
+
+def test_a_look_of_the_persons_own_after_the_call_moves_nothing():
+    r = press_rig()
+    called_for(r)
+    camera_at_the_stand(r)
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
+    assert reply["t"] == "ack", reply
+    r.tick(300)
+    assert r.loop.recognition.observe["status"] == "c_result"
+    assert notes(r)[-1] == "person" and len(r.loop.session.results) == 1, notes(r)
+
+
+def test_read_after_a_move_of_its_own_it_goes_in():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (-0.10, None)  # noqa: SLF001
+    run_until(r, lambda: "waiting" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    assert "waiting" in notes(r), r.loop.relook_last
+    x0 = float(r.loop.recognition.handoff["end_odom_rear"][0])
+    r.plan = Plan(approach_to=x0 - 0.10)
+    r.plan.approach = Path_(x0, x0 - 0.10, -1)
+    run_until(r, lambda: "moved" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    assert "moved" in notes(r), r.loop.relook_last
+    camera_at_the_stand(r)
+    run_until(r, lambda: notes(r)[-1] in ("gone_in", "person"), limit=4000)
+    assert notes(r)[-1] == "gone_in", r.loop.relook_last
+
+
+def test_a_stop_between_the_registration_and_the_submit_is_gone_on_from_with_one_press():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.loop.registration_stage(PID) == "C", limit=4000)
+    r.say("stop")
+    r.tick(20)
+    assert notes(r)[-1] == "person" and len(r.loop.session.results) == 1, notes(r)
+    reply, _ = ask(r, "rearm")
+    assert reply["t"] == "ack", reply
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    run_until(r, lambda: notes(r)[-1] in ("gone_in", "person"), limit=4000)
+    assert notes(r)[-1] == "gone_in", r.loop.relook_last
+
+
+def test_a_drop_put_elsewhere_while_it_looks_calls_the_person():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    run_until(r, lambda: notes(r)[-1:] == ["observing"], limit=2000)
+    at = r.loop.placement.drop["pose"]
+    reply, _ = ask(r, "place", item="drop", id=DROP, pose=[at[0], at[1] + 0.3, at[2]])
+    assert reply["t"] == "ack", reply
+    camera_at_the_stand(r)
+    r.tick(300)
+    assert notes(r)[-1] == "person" and r.loop.relook_last["why"] == "drop_changed", notes(r)
+    assert len(r.loop.session.results) == 1
+
+
+def test_without_a_camera_the_status_says_so_until_the_person_goes_without_it():
+    r = press_rig()
+    r.loop.recognition = None
+    put(r)
+    assert r.loop.real_status(r.now)["placement"]["camera_missing"] is True
+    put(r, camera=False)
+    assert r.loop.real_status(r.now)["placement"]["camera_missing"] is False
+
+
+def test_a_pallet_to_take_without_the_camera_is_that_after_a_restart(tmp_path):
+    from forklift_core.live import site_placements as sp
+
+    r = press_rig()
+    r.loop.placement._writer = sp.PlacementWriter(tmp_path, "m1")  # noqa: SLF001
+    put(r, camera=False)
+    r.loop.placement._writer.close()  # noqa: SLF001
+    saved, why = sp.read_placements(tmp_path, "m1")
+    assert why is None and saved["pallet"]["no_camera"] is True
+    r2 = press_rig()
+    r2.loop.placement._saved = saved  # noqa: SLF001
+    r2.loop.placement._kept.update(saved)  # noqa: SLF001
+    r2.loop.placement.restore(r2.loop)
+    r2.tick(60)
+    assert r2.loop.registration_stage(PID) == "A" and r2.loop.placement.pallet["no_camera"]

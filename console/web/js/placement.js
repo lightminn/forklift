@@ -477,6 +477,11 @@ function stepOf(ctx) {
   }
   const rec = recognitionOf(status);
   const reg = registeredNow(status, targets);
+  if (p.camera_missing) { // the pallet's spot on the map alone only when the person says so
+    return step("camera_missing", 1, "카메라가 켜지지 않았습니다", { tone: "bad",
+      text: "운용을 다시 켜면 카메라도 다시 켭니다 · 카메라 없이 가면 지도에 찍은 자리 그대로 포크를 넣습니다",
+      buttons: [{ do: "skip_camera", label: "카메라 없이 시작" }] });
+  }
   // without the camera: only while the placed pallet's own registration is the one in force
   // D9: a pallet standing above the floor is picked from its own spot only, never from the camera's
   const raised = p.pick_height?.now_m > 0;

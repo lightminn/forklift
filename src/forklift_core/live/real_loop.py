@@ -1813,7 +1813,9 @@ class RealLoop:
             "targets_revision": core.targets.revision,
             # the survey map, the truck on it (its rear axle; None while its place is not known) and what is placed
             "map": None if self.placement is None else self.placement.map_view(self.rear_in_map()),
-            "placement": None if self.placement is None else self.placement.view(start_bypass=self._start_bypass()),
+            "placement": None if self.placement is None else self.placement.view(
+                start_bypass=self._start_bypass(), camera_missing=self.recognition is None and not self._raised_pick()
+                and bool(getattr(self.core.options, "real_c_relook", False))),
             "last_refusal": self.last_refusal,
             "restart_required": self.session.collect_failed,  # 6a: a mission collection raised (restart the executor)
             "bypassed": sorted(self._shown_bypass(self.bypass)),
@@ -3177,14 +3179,14 @@ class RealLoop:
             return
         rl["auth"]["stops"] = int(self._clean_end_stops)
 
-    def _relook_why(self, rl: dict, now_ns: int, serial: int | None = None) -> str | None:
+    def _relook_why(self, rl: dict, now_ns: int) -> str | None:
         """2.2: the relook record alive (None) -- at the move's submit, in the operator confirmation's place at the
-        preparation, at ARM and at the first DRIVE."""
+        preparation, at ARM and at the first DRIVE. ``c_serial``: the C registration this record's own going on made."""
         auth, rec_, a, core = rl.get("auth"), self.recognition, self.link.a, self.core
         if auth is None:
             return "relook_unbound"
         reg = rec_.registration
-        if reg is None or int(reg.register_serial) != int(rl["serial"] if serial is None else serial) \
+        if reg is None or int(reg.register_serial) != int(rl.get("c_serial") or rl["serial"]) \
                 or reg.pallet_id != rl["pallet_id"]:
             return "registration_changed"
         if int(a.session_epoch) != auth["session_epoch"]:
@@ -3275,7 +3277,8 @@ class RealLoop:
             if why != "read":
                 self._relook_person(rl, why, **base)
             elif rl.get("goes_on"):
-                self._go_in(rl, o, now_ns, base)
+                if rl.get("state") != "person":  # called for: only the press that says so goes on
+                    self._go_in(rl, o, now_ns, base)
             elif o.get("relook_asked"):
                 rl["state"] = "read"
                 self._relook_note(rl, "read", **base)
@@ -3284,6 +3287,9 @@ class RealLoop:
             self._relook_person(rl, "relook_spent", **base)
             return
         if self.core.commands.status in self.MISSION_ACTIVE:
+            return
+        if rl.get("c_serial"):  # read once already: the moves are B's, whose registration that read has replaced
+            self._relook_person(rl, "not_read_again", **base)
             return
         if rl["looks"] == 0 and rl["moves"] == 0:  # 2.6 1: once more from the same stand, nothing moves
             rl["looks"] += 1
@@ -3607,6 +3613,13 @@ class RealLoop:
         rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
+    def go_ends(self, why: str) -> None:
+        """What the one press confirmed is another job now: the rest waits for the person's."""
+        rl = self._relook
+        if (rl is not None and rl.get("goes_on") and rl.get("state") not in ("person", "gone_in")
+                and (self.recognition is not None and self.recognition.handoff is not None or rl.get("state") is not None)):
+            self._relook_person(rl, why)
+
     def _go_way(self, rl: dict | None, now_ns: int) -> bool:
         """B's way leaves the area drawn around it (``b_plan_changed``; nothing has moved): drawn now, and taken by the same
         press. Until ``GO_WAY_S`` goes by with no way kept."""
@@ -3619,7 +3632,7 @@ class RealLoop:
         if int(now_ns) - int(rl["way_ns"]) > int(GO_WAY_S * 1e9):
             self._relook_person(rl, "b_plan_changed")
             return True
-        rl.update(state="going", step="way", since_ns=int(now_ns), c_serial=None)
+        rl.update(state="going", step="way", since_ns=int(now_ns), registered=None, request_id=None, confirmed=None)
         self._relook_note(rl, "going", step="way")
         return True
 
@@ -3629,8 +3642,8 @@ class RealLoop:
         if cand is None or int(cand.votes) < GO_VOTES:
             self._relook_person(rl, "few_reads", **base)
             return
-        rl.update(state="going", step="in", since_ns=int(now_ns), candidate_id=cand.candidate_id, c_serial=None,
-                  observe_id=o["observe_id"])
+        rl.update(state="going", step="in", since_ns=int(now_ns), candidate_id=cand.candidate_id, registered=None,
+                  request_id=None, confirmed=None, observe_id=o["observe_id"])
         self._relook_note(rl, "going", step="in", **base)
 
     def _go_due(self, rl: dict, now_mono: float) -> None:
@@ -3640,7 +3653,7 @@ class RealLoop:
         now_ns = int(self.clock())
         if rl.get("request_id") is not None:
             return  # its answer is waited for (``_go_tick``)
-        why = self._relook_why(rl, now_ns, rl.get("c_serial"))
+        why = self._relook_why(rl, now_ns)
         if why is None and (core.commands.status in self.MISSION_ACTIVE or any(
                 p.get("kind") in ("mission_submit", "mission_resume") and not p.get("settled") for p in a.pending)):
             why = "mission_submitted"
@@ -3652,13 +3665,13 @@ class RealLoop:
             why = ("latched" if not (self.permit.state == ra.LATCHED and self._clean_end_stops == a.stops)
                    else a.internal_rearm(float(now_mono)))
         pid = rl["pallet_id"]
-        if why is None and rl["step"] == "in" and (rl["c_serial"] is None or self.registration_revision()
+        if why is None and rl["step"] == "in" and (rl["registered"] is None or self.registration_revision()
                                                    != int(core.targets.revision)):
             why, fields = self._real_request_("pallet_register", {"pallet_id": pid, "candidate_id": rl["candidate_id"]})
             if why is None:
-                rl["c_serial"] = int(fields["register_serial"])
+                rl["registered"] = rl["c_serial"] = int(fields["register_serial"])
         if why is None:
-            serial = int(rl["serial"] if rl["step"] == "way" else rl["c_serial"])
+            serial = int(rl["serial"] if rl["step"] == "way" else rl["registered"])
             msg = {"session_epoch": int(a.session_epoch), "pallet_id": pid, "targets_revision": int(core.targets.revision),
                    "register_serial": serial, "still_serial": self._still_serial}
             if rl["step"] == "way":

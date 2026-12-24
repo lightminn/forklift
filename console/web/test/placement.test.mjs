@@ -619,3 +619,12 @@ test("without the camera is said to the vehicle with the place", () => {
   s.placement.pallet.no_camera = true;
   assert.equal(step(s).key, "start");
 });
+
+test("a run whose camera did not come up goes from the map's spot only when told to", () => {
+  const s = base();
+  s.recognition = null;
+  s.placement.camera_missing = true;
+  assert.deepEqual([step(s).key, step(s).buttons.map((b) => b.do)], ["camera_missing", ["skip_camera"]]);
+  s.placement.camera_missing = false;
+  assert.equal(step(s).key, "start");
+});

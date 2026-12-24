@@ -174,8 +174,12 @@ class Relook:
         c = self.c
         _lease(c)
         _confirm_start(c)
-        self.asked("place", item="pallet", id=PID, pose=self.picked)
-        s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int), 20)
+        put = self.asked("place", item="pallet", id=PID, pose=self.picked)
+        # the status that shows this very place, its registration in force: what the page's button waits for
+        s = c.wait(lambda s: (s.get("placement") or {}).get("rev") == put["placement_rev"]
+                   and (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int)
+                   and ((s.get("recognition") or {}).get("registration") or {}).get("valid") is True
+                   and s["b_confirm"].get("register_serial") == s["register_serial"], 30)
         assert s["b_confirm"].get("goes_on") is True and not s["placement"]["start_bypass"], (s["b_confirm"], s["placement"])
         reg = {"targets_revision": s["targets_revision"], "register_serial": s["register_serial"]}
         t0 = time.monotonic()

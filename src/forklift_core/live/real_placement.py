@@ -162,6 +162,8 @@ class MapPlacement:
             self._kept[item] = None if it is None else {k: it[k] for k in ("id", "kind", "support", "pose") if k in it}
             if it is not None and ("forks" in it or "gaps" in it):
                 self._kept[item]["by"] = "forks"  # the camera's search width comes back with it
+            if it is not None and it.get("no_camera"):
+                self._kept[item]["no_camera"] = True
         self._kept[sp.PUT] = [dict(p) for p in self.put]
         self._kept[sp.STANDS] = [dict(p) for p in self.stands]
         if self._writer is not None:
@@ -626,6 +628,7 @@ class MapPlacement:
         self._reckon(loop)
         if loop.operator_start is not None:
             loop.operator_start.void("placed")
+        loop.go_ends("drop_changed")
 
     def _set_drop(self, loop) -> None:
         tb, was = loop.core.targets, int(loop.core.targets.revision)
@@ -662,8 +665,10 @@ class MapPlacement:
         if pallet is None:
             self.place_pallet(loop, None)
         else:
-            by_hand = "pallet" in saved and saved["pallet"].get("by") != "forks"
-            self.place_pallet(loop, pallet, source="map" if by_hand else "site")
+            kept = saved.get("pallet") or {}
+            by_hand = "pallet" in saved and kept.get("by") != "forks"
+            self.place_pallet(loop, pallet, source="map" if by_hand else "site",
+                              camera=not (kept.get("no_camera") or kept.get("by") == "forks"))
         self._lift_told = None  # the session's start tells it
         for item, it in (("pallet", self.pallet), ("drop", self.drop)):
             if it is not None and item in saved:
@@ -784,7 +789,7 @@ class MapPlacement:
         return self._writer is None or self._writer.close()
 
     # --- real_status -------------------------------------------------------------------------------------------
-    def view(self, *, start_bypass=()) -> dict:
+    def view(self, *, start_bypass=(), camera_missing: bool = False) -> dict:
         depth, width = self.size
         return {"rev": self.rev, "pallet_id": self.pallet_id, "drop_id": self.drop_id, "default_kind": self.kind,
                 "fork_spacing_m": self.fork_spacing_m,
@@ -803,7 +808,10 @@ class MapPlacement:
                 # D8: what was put down before; ``under``: the placed item that lies over it
                 "put_down": [{**p, "under": self.under.get(p["id"])} for p in self.put],
                 # what a start without the camera needs on first (plan D5): the page turns it on, then confirms
-                "start_bypass": list(start_bypass), "check": None if self.judge is None else self.judge.check}
+                "start_bypass": list(start_bypass),
+                # a run that goes in by the camera has none: the pallet's spot alone only when the person says so
+                "camera_missing": bool(camera_missing and self.pallet is not None and not self.pallet.get("no_camera")),
+                "check": None if self.judge is None else self.judge.check}
 
     def map_view(self, rear) -> dict:
         """``rear``: the rear-axle pose in the map, or None while the truck's place is not known."""
