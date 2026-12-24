@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView } from "../js/cards.js";
+import { createMarks, createRoundTask, doingWords, setAside, tailM, tookWords } from "../js/moves.js";
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
+import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
 import { batteryWords, forkWords, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
@@ -353,4 +355,462 @@ test("a scan taken while the truck turns is straightened: its ends lie on the wa
   };
   assert.ok(worst(drift) < 0.03, `${worst(drift)}`);
   assert.ok(worst([0, 0, 0]) > 0.2);
+});
+
+// ------------------------------------------------------------------ moving a pallet
+const DRIVE = { ...HUB, teleop_variant: { kind: "drive" }, survey: { drive_map: { ready: true } } };
+const STAGES = ["ready", "goto", "in", "lift", "carry", "down", "home"];
+const round = (over = {}) => ({ state: "idle", stage: null, step: null, steps: 7, stages: STAGES, done: [], carrying: false, wait: null, wait_code: null, why: null, why_code: null,
+  can: { start: true, next: false, stop: false }, pallet: null, drop: null, home: null, ...over });
+const RUNS = round({ state: "running", stage: "carry", step: 5, done: STAGES.slice(0, 4), carrying: true, can: { start: false, next: false, stop: true }, pallet: [4, -1, 0], drop: [7, 0, 20] });
+const ENDED = (why_code, over = {}) => ({ ...RUNS, state: "stopped", why_code, can: { start: true, next: true, stop: false }, ...over });
+
+function mover({ hub = { ...DRIVE, round: round() }, state = st() } = {}) {
+  let t = 10000;
+  const s = { hub, state, lease: false, asked: [], sent: {}, task: createRoundTask({ now: () => t }), marks: createMarks(), anew: false, watched: false };
+  const take = { mode: () => { s.hub = { ...DRIVE, round: round() }; }, lease: () => { s.lease = true; s.state = { ...s.state, lease: { holder: ME } }; },
+    rearm: () => { s.state = { ...s.state, mode: "PAUSED", why: null }; }, clear: () => { s.state = { ...s.state, control_gen: s.state.control_gen + 1, why: null }; }, place: () => {},
+    release: () => { s.lease = false; s.state = { ...s.state, lease: { holder: null } }; }, start: () => { s.hub = { ...s.hub, round: RUNS }; }, next: () => { s.hub = { ...s.hub, round: RUNS }; } };
+  s.run = async (n = 15, answer = null) => {
+    for (let i = 0; i < n; i += 1) {
+      t += 2000;
+      s.task.observe(s.state, s.hub);
+      s.task.step(s.state, { hub: s.hub, hasLease: s.lease, doing: null }, (what, f) => {
+        s.asked.push(what);
+        s.sent[what] = f;
+        const r = answer?.(what);
+        if (r) return Promise.resolve(r);
+        take[what]();
+        return Promise.resolve({ t: "ack", ok: true });
+      });
+      await new Promise((r) => setImmediate(r));
+    }
+    return s.asked.splice(0);
+  };
+  s.pass = (ms) => { t += ms; };
+  s.view = () => pageView({ screen: "move", hands: createHands({ clientId: ME, now: () => t }), st: s.state, hub: s.hub, link: { down: false, ever: true }, now: t, hasLease: s.lease, clientId: ME,
+    move: { task: s.task, marks: s.marks, placed: true, watched: s.watched, anew: s.anew } });
+  return s;
+}
+const mark = (m, a, b, over = {}) => { const took = m.down(a, { scale: 70, ...over }); if (b) m.move(b, 70); m.up(); return took; };
+
+test("four presses: the screen, the pallet, where to, start", async () => {
+  const s = mover({ hub: { ...HUB, survey: DRIVE.survey, teleop_variant: null, round: round() } });
+  s.task.enter();
+  assert.deepEqual(await s.run(), ["mode"]); // the drive over the map, by itself
+  assert.equal(s.view().title, "팔레트가 있는 자리를 누르세요");
+  mark(s.marks, [4, -1], [5, -1]);
+  assert.equal(s.view().title, "내릴 곳을 누르세요");
+  mark(s.marks, [7, 0], [7, 1]);
+  assert.equal(s.view().go.act, "start");
+  s.task.press("start", s.state, { fields: { pallet: s.marks.pallet, drop: s.marks.drop } });
+  assert.deepEqual(await s.run(), ["start"]);
+  assert.deepEqual(s.sent.start, { pallet: [4, -1, 0], drop: [7, 0, 90] });
+  assert.equal(s.view().title, "내릴 곳으로 가고 있습니다");
+});
+
+test("a place is dragged for its way in, moved by its body and turned by its tail; a mere press points away from the truck", () => {
+  const m = createMarks();
+  assert.ok(mark(m, [4, 4], null, { truck: [0, 0, 0] }));
+  assert.deepEqual(m.pallet, [4, 4, 45]);
+  mark(m, [8, 0], [9, 0]);
+  assert.equal(mark(m, [1, 3], [2, 3]), false); // both are there: the map moves
+  mark(m, [8, 0], [7, 1]);
+  assert.deepEqual(m.drop, [7, 1, 0]);
+  mark(m, [7 - tailM(70), 1], [7, 0]); // its tail, now below it
+  assert.deepEqual(m.drop, [7, 1, 90]);
+  assert.equal(mark(m, [4, 4], [5, 5], { only: ["drop"] }), false);
+  m.clear("drop");
+  m.down([2, 2], { scale: 70 });
+  m.drop_new(); // a second finger: the map was meant
+  assert.deepEqual([m.pallet, m.drop], [[4, 4, 45], null]);
+});
+
+test("after a STOP one press lifts it, gives the lease back and goes on", async () => {
+  const s = mover({ hub: { ...DRIVE, round: ENDED("stop") }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" } }) });
+  s.task.enter();
+  assert.deepEqual(await s.run(), []);
+  const v = s.view();
+  assert.deepEqual([v.title, v.go.act, v.side[0][0]], ["STOP 을 눌러 멈췄습니다", "goon", "anew"]); // nothing runs: there is no round to end
+  assert.match(v.text, /팔레트를 들고 있습니다/);
+  s.task.press("next", s.state);
+  assert.deepEqual(await s.run(), ["lease", "rearm", "release", "next"]);
+});
+
+test("[그만하기] is not called a STOP though the truck was stopped for it", () => {
+  const s = mover({ hub: { ...DRIVE, round: ENDED("ended_by_person") }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" } }) });
+  assert.deepEqual([s.view().title, s.view().go.act], ["그만두었습니다", "goon"]);
+});
+
+test("a round that still runs under the STOP goes on by itself once it is lifted", async () => {
+  const s = mover({ hub: { ...DRIVE, round: RUNS }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" } }) });
+  s.task.enter();
+  assert.equal(s.view().side[0][0], "finish");
+  s.task.press("next", s.state);
+  assert.deepEqual(await s.run(), ["lease", "rearm", "release"]);
+  assert.equal(s.task.job, null);
+});
+
+test("a STOP pressed again, or a long silence, ends what was asked for", async () => {
+  const stopped = st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" } });
+  const s = mover({ hub: { ...DRIVE, round: ENDED("stop") }, state: stopped });
+  s.task.enter();
+  s.task.press("next", s.state);
+  s.state = { ...stopped, control_gen: 6 };
+  assert.deepEqual(await s.run(), []);
+  s.task.press("next", s.state);
+  s.task.observe(s.state, s.hub);
+  s.pass(30000);
+  assert.deepEqual(await s.run(), []);
+});
+
+test("a fault is cleared once with its own count, and an emergency button held keeps saying so", async () => {
+  const s = mover({ hub: { ...DRIVE, round: ENDED("fault") }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "보드 고장", faults: ["OVERCURRENT_L"], clear: true } }) });
+  s.task.enter();
+  s.task.press("next", s.state);
+  assert.deepEqual(await s.run(), ["lease", "clear", "rearm", "release", "next"]);
+  const e = mover({ hub: { ...DRIVE, round: ENDED("fault") }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "비상정지", faults: ["ESTOP_INPUT"] } }) });
+  e.task.enter();
+  e.task.press("next", e.state);
+  await e.run(4, (what) => (what === "rearm" ? { t: "reject", reason: "estop" } : null));
+  assert.equal(e.view().title, "비상정지 단추가 눌려 있습니다");
+});
+
+test("each end of a round says what happened and what to do, with one press", () => {
+  for (const code of ["stop", "carrying", "forks_not_down", "drop_unreachable", "no_path", "place_unknown", "lease", "pallet_unread", "no_room", "camera", "wheels_stand", "wheel_encoder",
+    "fault", "steering", "lift", "console", "ended_by_person", "other", "something_new", null]) {
+    const v = mover({ hub: { ...DRIVE, round: ENDED(code) } }).view();
+    assert.equal(v.go.act, "goon", code);
+    assert.doesNotMatch(v.title + v.text + v.mid.replace(/<[^>]*>/g, ""), /[a-z_]{4,}|null|undefined/, code);
+  }
+  assert.deepEqual(mover({ hub: { ...DRIVE, round: ENDED("drop_unreachable") } }).view().marks, ["drop"]);
+});
+
+test("where the truck stands is asked when the map fits it in several places, and the round goes on", async () => {
+  const at = [[0, 0, 0], [5, 0, 3.14]];
+  const s = mover({ hub: { ...DRIVE, round: { ...RUNS, wait_code: "place_unknown", wait: "x" } }, state: st({ goto: { localize: { candidates: at } } }) });
+  s.task.enter();
+  assert.deepEqual([s.view().title, s.view().pick], ["차가 어디에 있나요?", "next"]);
+  s.task.press("next", s.state, { pose: at[1] });
+  assert.deepEqual(await s.run(), ["lease", "place", "release"]);
+  assert.deepEqual(s.sent.place, { pose: at[1] });
+});
+
+test("telling where the truck is starts nothing by itself while new places are marked", async () => {
+  const at = [[0, 0, 0], [5, 0, 3.14]];
+  const s = mover({ hub: { ...DRIVE, round: ENDED("stop") }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" }, goto: { localize: { candidates: at } } }) });
+  s.task.enter();
+  s.anew = true;
+  assert.equal(s.view().pick, "place");
+  s.task.press("place", s.state, { pose: at[0] });
+  assert.deepEqual(await s.run(), ["lease", "place", "release"]); // the STOP stands, the old round is not gone on with
+  assert.equal(s.task.job, null);
+  s.task.press("place", s.state, { pose: at[0] });
+  await s.run(15, (what) => (what === "place" ? { t: "reject", reason: "stale_place" } : null));
+  assert.equal(s.task.job, null); // not asked again and again with the lease in hand
+  assert.match(s.view().mid, /다시 누르세요/);
+});
+
+test("a map that did not open is opened again by a press; a round with no way back known ends where it is", async () => {
+  const s = mover({ hub: { ...DRIVE, child: null, failed: { step: "start" }, round: round() } });
+  s.task.enter();
+  assert.deepEqual(await s.run(), []);
+  assert.equal(s.view().go.act, "reopen");
+  s.task.reopen();
+  assert.deepEqual(await s.run(), ["mode"]);
+  const late = mover({ hub: { ...DRIVE, child: { mode: "teleop", listening: false }, failed: { step: "start" }, round: round() } }); // there, and not answering
+  late.task.enter();
+  assert.equal(late.view().go.act, "reopen");
+  late.task.reopen();
+  assert.deepEqual(await late.run(), ["mode"]);
+  assert.equal(mover({ hub: { ...DRIVE, round: ENDED("other", { stage: "down", done: STAGES.slice(0, 6), home: null }) } }).view().go.act, "anew");
+});
+
+test("a silence ends what waited though no state has come yet", async () => {
+  const s = mover();
+  s.task.enter();
+  s.task.observe(s.state, s.hub);
+  s.task.press("start", s.state);
+  s.pass(20000);
+  assert.equal(s.task.step(s.state, { hub: s.hub, hasLease: false, doing: null }, () => assert.fail("asked")), null);
+});
+
+test("without a map the map comes first; another who drives is said, not raced", async () => {
+  const s = mover({ hub: { ...HUB, teleop_variant: null, survey: { drive_map: { ready: false } }, round: round() } });
+  s.task.enter();
+  assert.deepEqual(await s.run(), []);
+  assert.equal(s.view().title, "지도가 먼저 있어야 합니다");
+  const o = mover({ state: st({ mode: "STOPPED", control_gen: 1, lease: { holder: "other" }, why: { text: "STOP 버튼" } }), hub: { ...DRIVE, round: ENDED("stop") } });
+  o.task.enter();
+  o.task.press("next", o.state);
+  assert.deepEqual(await o.run(3), []);
+  assert.match(o.view().text, /다른 화면이 차를 몰고/);
+});
+
+// ------------------------------------------------------------------ making a map
+const SV = (over = {}) => ({ state: "ready", folder: "map_x_s1", record: null, explorer: null, ...over });
+const MAPS = { problem: null, drive_map: { ready: false }, maps: [], build: null };
+const PIC = { url: "/hub/map/a.png", origin_m: [0, 0], resolution_m: 0.05, width: 10, height: 10 };
+const MADE = { folder: "map_x_s1", build: 1, report_sha256: "f", map_id: "a", drivable: true, refusals: [], warnings: [] };
+
+function mapper({ hub = { ...HUB, teleop_variant: null, survey: MAPS, round: round() }, state = st({ survey: null }), explorer = true, name = "map_x" } = {}) {
+  let t = 10000;
+  const s = { hub, state, lease: false, asked: [], sent: {}, task: createSurveyTask({ now: () => t }), hands: createHands({ clientId: ME, now: () => t }), map: {} };
+  const x = (over) => ({ ...s.state, survey: { ...s.state.survey, ...over } });
+  const free = () => { s.lease = false; s.state = { ...s.state, lease: { holder: null } }; };
+  const take = {
+    mode: () => {
+      s.hub = { ...s.hub, mode: "teleop", child: { mode: "teleop", listening: true }, teleop_variant: { kind: "survey", name } };
+      s.state = st({ survey: SV({ folder: `${name}_s1`, explorer: explorer ? { state: "starting", holds_start: true } : null }) });
+      free();
+    },
+    lease: () => { s.lease = true; s.state = { ...s.state, lease: { holder: ME } }; },
+    rearm: () => { s.state = { ...s.state, mode: "PAUSED", why: null }; }, clear: () => {},
+    begin: () => { s.state = x({ state: "started", explorer: explorer ? { state: "waiting", holds_start: false } : null }); },
+    handoff: () => { free(); s.state = x({ explorer: { state: "driving", waits: null } }); s.state.lease = { holder: "explorer" }; },
+    halt: () => { s.state = { ...x({ explorer: { state: "driving", waits: "person" } }), mode: "STOPPED", control_gen: (s.state.control_gen ?? 0) + 1, lease: { holder: null } }; },
+    end: () => { s.state = x({ state: "ended", record: { complete: true } }); },
+    build: () => { s.hub = { ...s.hub, survey: { ...s.hub.survey, build: { state: "running", folder: `${name}_s1`, step: 1, steps: 4 } } }; },
+  };
+  s.x = x;
+  s.press = (kind) => s.task.press(kind, s.state, { fields: { name, title: "작업실" }, program: (q) => Boolean(q.survey?.folder?.startsWith(`${name}_`)) });
+  s.run = async (n = 15, answer = null) => {
+    for (let i = 0; i < n; i += 1) {
+      t += 700;
+      s.task.observe(s.state, s.hub);
+      s.task.step(s.state, { hub: s.hub, hasLease: s.lease, doing: null }, (what, f, job) => {
+        s.asked.push(what);
+        s.sent[what] = f;
+        if (what === "halt") job.stopped = true;
+        const r = answer?.(what);
+        if (r) return Promise.resolve(r);
+        take[what]();
+        return Promise.resolve({ t: "ack", ok: true });
+      });
+      await new Promise((r) => setImmediate(r));
+    }
+    return s.asked.splice(0);
+  };
+  s.pass = (ms) => { t += ms; };
+  s.view = (over = {}) => pageView({ screen: "map", hands: s.hands, st: s.state, hub: s.hub, link: { down: false, ever: true }, now: t, hasLease: s.lease, clientId: ME,
+    map: { task: s.task, dismissed: null, name: "12월 24일 오후 3시 10분", handedAt: null, startAt: null, handsOn: false, ...s.map, ...over } });
+  s.task.enter();
+  return s;
+}
+
+test("one press and the truck looks round the room by itself", async () => {
+  const s = mapper();
+  assert.match(s.view().mid, /data-act="auto"[\s\S]*data-act="byhand"[\s\S]*value="12월 24일 오후 3시 10분"/);
+  s.press("auto");
+  assert.deepEqual(await s.run(), ["mode", "lease"]); // the explorer is not there yet: nothing begins
+  assert.deepEqual(s.sent.mode, { name: "map_x", title: "작업실" });
+  assert.equal(s.view().title, "차를 준비하고 있습니다");
+  s.state = s.x({ explorer: { state: "attached", holds_start: false } });
+  assert.deepEqual(await s.run(), ["begin", "handoff"]);
+  assert.equal(s.task.job, null);
+  assert.equal(s.view().title, "방을 둘러보고 있습니다");
+  assert.equal(s.view().tone, "self");
+  assert.deepEqual(s.view().side, [["draw", "여기까지로 지도 만들기"]]);
+});
+
+test("a STOP while it looks round: one press goes on, and nothing goes on without it", async () => {
+  const s = mapper({ state: { ...st({ mode: "STOPPED", control_gen: 4, why: { kind: "stop", clear: false } }), survey: SV({ state: "started", explorer: { state: "driving", waits: "person" } }) }, hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  assert.deepEqual(await s.run(), []);
+  assert.equal(s.view().go.act, "surveyon");
+  s.task.press("on", s.state);
+  assert.deepEqual(await s.run(), ["lease", "rearm", "handoff"]);
+  // pressed, and stopped again before the truck was handed over
+  s.state = { ...s.state, mode: "STOPPED", control_gen: 7, lease: { holder: null }, survey: SV({ state: "started", explorer: { state: "driving", waits: "person" } }) };
+  s.task.press("on", s.state);
+  s.state = { ...s.state, control_gen: 8 };
+  assert.deepEqual(await s.run(), []);
+  assert.equal(s.view().go.act, "surveyon");
+});
+
+test("a map of what was seen so far: the explorer is stopped, the record ends after a stand, the hub draws", async () => {
+  const s = mapper({ state: { ...st({ control_gen: 1 }), lease: { holder: "explorer" }, survey: SV({ state: "started", explorer: { state: "driving", waits: null } }) }, hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  s.task.press("draw", s.state, { fields: { folder: "map_x_s1" } });
+  assert.deepEqual(await s.run(2), ["halt", "lease"]);
+  s.state = { ...s.state, stopped_confirmed: false };
+  assert.deepEqual(await s.run(6), []); // still rolling
+  s.state = { ...s.state, stopped_confirmed: true };
+  assert.deepEqual(await s.run(), ["end", "build"]);
+  assert.deepEqual(s.sent.build, { folder: "map_x_s1" });
+  assert.equal(s.view().title, "지도를 그리고 있습니다");
+});
+
+test("a build refused while the truck is let go is asked again, and not for ever", async () => {
+  const s = mapper({ state: { ...st(), survey: SV({ state: "ended", record: { complete: true } }) }, hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  s.task.press("draw", s.state, { fields: { folder: "map_x_s1" } });
+  let n = 0;
+  assert.equal((await s.run(20, () => (++n < 3 ? { ok: false, why: "busy" } : null))).length, 3);
+  s.hub = { ...s.hub, survey: MAPS };
+  s.task.press("draw", s.state, { fields: { folder: "map_x_s1" } });
+  assert.equal((await s.run(60, () => ({ ok: false, why: "busy" }))).length, 8);
+  assert.equal(s.task.job, null);
+});
+
+test("by hand: begun at one press, and the person has the truck after it stood", async () => {
+  const s = mapper({ explorer: false });
+  s.press("hand");
+  assert.deepEqual(await s.run(), ["mode", "lease", "begin"]);
+  assert.equal(s.task.job, null);
+  s.hands.enter(s.state);
+  s.state = { ...s.state, mode: "TELEOP", armed: true };
+  s.lease = true;
+  assert.equal(s.view({ handsOn: true, startAt: 1e9 }).title.endsWith("초만 그대로 두세요"), true);
+  const v = s.view({ handsOn: true, startAt: 0 });
+  assert.equal(v.title, "벽을 따라 한 바퀴 도세요");
+  assert.deepEqual([v.go.act, v.driving], ["draw", true]);
+  // left half way: the map is there to be gone on with, and opening another is asked first
+  assert.equal(s.view().go.act, "surveyhand");
+  const mv = pageView({ screen: "move", hands: s.hands, st: { ...s.state, mode: "PAUSED", armed: false }, hub: { ...s.hub, survey: { ...MAPS, drive_map: { ready: true } }, round: round() }, link: { down: false, ever: true }, now: 0, hasLease: false, clientId: ME, move: { task: createRoundTask({ now: () => 0 }), marks: createMarks() } });
+  assert.equal(mv.title, "만들던 지도가 남아 있습니다");
+});
+
+test("the map made: used at one press; one that did not come out says what to do", () => {
+  const hub = (build, over = {}) => ({ ...HUB, mode: "off", child: null, teleop_variant: null, survey: { ...MAPS, build, ...over } });
+  const s = mapper({ hub: hub({ state: "done", result: MADE }), state: null });
+  assert.equal(s.view().go.act, "adopt");
+  assert.equal(s.view({ dismissed: "map_x_s1" }).title, "지도를 만들까요?");
+  s.hub = hub({ state: "failed", result: { ...MADE, drivable: false, refusals: [{ what: "l4", fix: "resurvey" }] } });
+  assert.deepEqual([s.view().text, s.view().go.act], ["방을 다시 둘러봐야 합니다.", "dismiss"]);
+  s.hub = hub({ state: "failed", result: { ...MADE, drivable: false, refusals: [{ what: "no_map", fix: "rebuild" }] } });
+  assert.equal(s.view().go.act, "draw");
+  s.hub = hub({ state: "done", result: MADE }, { drive_map: { ready: true, folder: "map_x_s1", build: 1 }, maps: [{ ...MADE, title: "<작업실>", picture: PIC }, { ...MADE, folder: "b_s1", made_at: 1798092600 }] });
+  assert.match(s.view().mid, /&lt;작업실&gt;<\/b><small>지금 쓰는 지도[\s\S]*data-k="1"[\s\S]*에 만든 지도/);
+});
+
+test("the explorer gave up: said in plain words, and a person can go on", () => {
+  const s = mapper({ state: { ...st(), survey: SV({ state: "started", explorer: { state: "ended", end: "match_lost", code: 3 } }) }, hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  assert.match(s.view().text, /제 자리를 찾지 못했습니다/);
+  assert.deepEqual([s.view().go.act, s.view().side[0][0]], ["surveyhand", "draw"]);
+  s.state = s.x({ explorer: { state: "ended", end: "some_new_code", code: 9 } });
+  assert.doesNotMatch(s.view().text, /some_new_code/);
+  s.state = { ...st(), survey: SV({ explorer: { state: "ended", end: "not_started" } }) };
+  assert.match(s.view().mid, /스스로 돌 준비를 하지 못했습니다/);
+});
+
+test("another map is opened at one press", async () => {
+  const s = mover();
+  s.task.enter({ map: { folder: "b_s1", build: 1, report_sha256: "f" } });
+  assert.equal(s.view().title, "지도를 여는 중입니다");
+  const sent = [];
+  for (let i = 0; i < 4; i += 1) {
+    s.pass(2000);
+    s.task.step(s.state, { hub: s.hub, hasLease: false, doing: null }, (what, f) => { sent.push([what, f.folder]); return Promise.resolve({ ok: true }); });
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.deepEqual(sent, [["use", "b_s1"]]);
+  assert.equal(s.view().title, "팔레트가 있는 자리를 누르세요");
+});
+
+test("a STOP on the new program before its first word stands, a board's fault beside it too; one press goes on", async () => {
+  for (const clear of [false, true]) {
+    const s = mapper();
+    s.press("auto");
+    assert.deepEqual(await s.run(1), ["mode"]);
+    s.state = { ...s.state, mode: "STOPPED", control_gen: 1, why: { clear } };
+    assert.deepEqual(await s.run(4), []);
+    assert.equal(s.view().go.act, "surveygo");
+    s.task.press("auto", s.state);
+    s.state = s.x({ explorer: { state: "attached", holds_start: false } });
+    assert.deepEqual((await s.run(2)).slice(0, 2), ["lease", clear ? "clear" : "rearm"]); // the program is not begun again
+  }
+});
+
+test("a map of what was seen while another page drives: its lease is waited for, and the wait can be left", async () => {
+  const s = mapper({ state: { ...st({ control_gen: 1 }), lease: { holder: "other" }, survey: SV({ state: "started" }) }, hub: { ...HUB, teleop_variant: { kind: "survey", name: "map_x" }, survey: MAPS } });
+  s.task.press("draw", s.state, { fields: { folder: "map_x_s1" } });
+  assert.deepEqual(await s.run(1), ["halt"]);
+  s.state = { ...s.state, lease: { holder: "other" } }; // a STOP leaves a hand's lease
+  assert.deepEqual(await s.run(), []);
+  assert.deepEqual(s.view().side, [["unpress", "그리기 그만두기"]]);
+  s.state = { ...s.state, mode: "TELEOP", armed: true }; // and it drives on
+  assert.deepEqual(s.view().side, [["unpress", "그리기 그만두기"]]);
+  s.state = { ...s.state, mode: "PAUSED", armed: false, lease: { holder: null } };
+  assert.deepEqual((await s.run()).slice(0, 2), ["lease", "end"]);
+});
+
+test("the growing map in a bare corridor is not held back by the walls it sees first, and its walls are one cell thick", () => {
+  const N = 720;
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed + 1) / 2147483649; };
+  const noise = () => 0.015 * Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd());
+  const m = createScanMap({ keepS: 1e9 });
+  let [x, y, yaw] = [0, 0, 0];
+  let [ox, oy, oyaw] = [0, 0, 0];
+  for (let i = 0; i < 280; i += 1) { // 17 m along it; the lidar sees 12 m
+    const k = 0.25 * Math.sin(i / 12);
+    x += 0.06 * Math.cos(yaw); y += 0.06 * Math.sin(yaw); yaw += 0.06 * k;
+    ox += 0.063 * Math.cos(oyaw); oy += 0.063 * Math.sin(oyaw); oyaw += 0.06 * (k + 0.03);
+    const scan = Float32Array.from({ length: N }, (_, j) => {
+      const a = yaw + (j * 2 * Math.PI) / N;
+      const [dx, dy] = [Math.cos(a), Math.sin(a)];
+      const r = Math.min(dx > 0 ? (28 - x) / dx : (-2 - x) / dx, dy > 0 ? (1 - y) / dy : (-1 - y) / dy);
+      return r > 12 ? NaN : r + noise();
+    });
+    assert.ok(m.add({ pose: { x_m: ox, y_m: oy, yaw_rad: oyaw }, angle_min_rad: 0, angle_increment_rad: (2 * Math.PI) / N }, scan, i * 0.2));
+  }
+  const p = m.place([ox, oy, oyaw]);
+  assert.ok(Math.hypot(p[0] - x, p[1] - y) < 0.6, `off by ${Math.hypot(p[0] - x, p[1] - y)}`);
+  let thick = 0;
+  for (let gx = 1; gx < 15; gx += 0.05) for (const side of [1, -1]) {
+    let n = 0;
+    for (let d = -0.3; d < 0.3; d += 0.05) n += m.at(gx + 0.01, side + d + 0.01) === "wall" ? 1 : 0;
+    thick += n > 3 ? 1 : 0;
+  }
+  assert.ok(thick < 60, `${thick} of 560 places have more than three cells of wall`);
+});
+
+test("a round the person ended gives way to new places when they come back, not with the pallet on the forks", () => {
+  const ended = (over) => ENDED("ended_by_person", { carrying: false, stage: "in", done: STAGES.slice(0, 2), ...over });
+  assert.equal(setAside(ended()), true);
+  assert.equal(setAside(ended({ carrying: true })), false);
+  assert.equal(setAside(ENDED("stop", { carrying: false })), false); // stopped, not ended: it is gone on with
+  assert.equal(setAside(round()), false);
+  const s = mover({ hub: { ...DRIVE, round: ended() } });
+  assert.equal(s.view().go.act, "goon");
+  s.anew = true;
+  assert.match(s.view().title, /팔레트가 있는 자리/);
+  assert.deepEqual(s.view().side, [["oldround", "하던 작업 보기"]]);
+});
+
+test("a round of another map is not offered; the pallet it left on the forks is said", () => {
+  const s = mover({ hub: { ...DRIVE, round: round({ carrying: true }) } });
+  const v = s.view();
+  assert.match(v.title, /팔레트가 있는 자리/);
+  assert.match(v.mid, /먼저 내려놓으세요/);
+  assert.equal(v.side, null);
+});
+
+test("a step done over and over says what it does, which time and for how long", () => {
+  const s = mover({ hub: { ...DRIVE, round: { ...RUNS, stage: "in", step: 3, carrying: false, doing: "line_up", doing_n: 3 } } });
+  assert.equal(s.view().title, "포크를 팔레트에 맞추고 있습니다 (3번째)");
+  assert.match(s.view().mid, /data-live="took"/);
+  assert.doesNotMatch(s.view().mid, /다시 하고/);
+  s.hub = { ...DRIVE, round: { ...RUNS, stage: "ready", step: 1, carrying: false, begun_again: 2 } };
+  assert.match(s.view().mid, /다시 하고 있습니다 \(3번째\)/);
+  assert.equal(doingWords({ doing: "line_up", doing_n: 1 }), "포크를 팔레트에 맞추고 있습니다");
+  assert.equal(doingWords({ doing: "countdown", doing_n: 3 }), "곧 움직입니다");
+  assert.equal(doingWords({ doing: "a_new_one", doing_n: 2 }), null); // a word the page does not know: the step's own
+  assert.equal(tookWords(8), "");
+  assert.equal(tookWords(42), "이 단계를 42초째 하고 있습니다.");
+  assert.equal(tookWords(130.4), "이 단계를 2분 10초째 하고 있습니다.");
+});
+
+test("every button of the page has one thing it does", async () => {
+  const { readFileSync, readdirSync } = await import("node:fs");
+  const dir = new URL("../js/", import.meta.url);
+  const page = readFileSync(new URL("page.js", dir), "utf8");
+  const body = page.slice(page.indexOf("const ACT = {"), page.indexOf("\n};", page.indexOf("const ACT = {")));
+  const names = [...body.matchAll(/^  (?:async )?"?([a-z-]+)"?\(/gm)].map((m) => m[1]);
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []); // a second one of the same name takes the first one's place
+  const asked = new Set();
+  for (const f of ["page.js", "cards.js", "moves.js", "surveys.js"].filter((x) => readdirSync(dir).includes(x))) {
+    const text = readFileSync(new URL(f, dir), "utf8");
+    for (const m of text.matchAll(/data-act="([a-z-]+)"|act: "([a-z-]+)"|side: \[\["([a-z-]+)"/g)) asked.add(m[1] ?? m[2] ?? m[3]);
+  }
+  assert.ok(asked.size > 8 && names.length > 8);
+  assert.deepEqual([...asked].filter((n) => !names.includes(n)), []);
 });

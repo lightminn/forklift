@@ -92,7 +92,7 @@ stand still on its own connection (the hand-over gate). `GET /hub/status` answer
 
 The hub's address opens on the page of 2026-12-24 (`console/web/page.html`): 운전하기 in one press, STOP and the connection
 always in the same place, everything for repair behind [정비]. The page before it, with the mode bar and every card named in
-this file, is `/old` on the same address ([정비] → 예전 화면 열기). 지도 만들기 and 팔레트 옮기기 still open `/old`. A console
+this file, is `/old` on the same address ([정비] → 예전 화면 열기). A console
 served without the hub (Isaac live, the mock vehicle, a bridge by itself) opens on the old page; the new one is `/new`.
 
 On the drive map (이동 모드) the hub also runs a pallet round (`tools/hub_round.py`): `round_start` with the pallet's and the
@@ -151,6 +151,13 @@ survey card says how far it is and why it ended; its report is `teleop_explore.j
 teleop start script takes the variant's arguments from `CONSOLE_HUB_TELEOP_ARGS` (one JSON list). The operating
 registry and `current_site.json` are not touched. The real truck's goto final approach still waits on the obstacle
 layer's 4b check (`inside_free_observed`), as the operating loop does.
+
+A survey asked for with `finish` (`{"kind": "survey", "name", "explore": true, "finish": true, "title"}`) needs no page to its
+end: the bridge (`--survey-finish`) ends the record 2 s after the explorer came back and gave the lease up, and the hub builds
+the map of the record that ended, a hand-driven one too, once nobody holds the lease. A survey that was stopped waits for a
+person. The hub's state lists every map there is to drive on (`survey.maps`: folder, build, report hash, title, picture), each
+picture is `GET /hub/map/<map id>.png`, `drive_map` takes any of them, and `{"t": "map_title", "folder", "title"}` names one
+(kept in `map_titles.json` under the bundle root, `tools/hub_maps.py`).
 
 ### Operating run (the hub's 운용 mode)
 
