@@ -572,7 +572,8 @@ class ObstacleGrid:
             group = groups[stamp]
             clearing = [g for g in group if g[0].may_clear]
             if clearing:
-                self._clear_group(clearing, state, free_stamp, (float(now_s), tuple(float(v) for v in map_from_odom), stamp))
+                key = () if self.clears is None else ((float(now_s), tuple(float(v) for v in map_from_odom), stamp),)
+                self._clear_group(clearing, state, free_stamp, *key)
             for scan, age, geo in group:
                 marks = self._marks(scan, age, geo, suppress)
                 if marks is not None:
