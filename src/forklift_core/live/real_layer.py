@@ -1044,8 +1044,10 @@ def _compute(job: dict) -> dict:
         grid = _baseline_grid(grid, job["moved"])
     promoted = job.get("promoted")
     plan_grid = grid
+    grid.clears = {}  # the job's own copy: its snapshots differ by the hits only, so the clearing is worked out once
     if promoted:
         plan_grid = _baseline_grid(grid, promoted)
+        plan_grid.clears = {}
         base = plan_grid.snapshot(now_s, job["correction"], job["version"])
         raw = grid.snapshot(now_s, job["correction"], job["version"], keep_occupied=base.state == OCCUPIED)
     else:
