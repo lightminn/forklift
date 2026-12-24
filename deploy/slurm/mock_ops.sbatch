@@ -14,7 +14,7 @@
 # After a failed step only the hub's end runs.
 # MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
-# judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
+# judge_two.py; --time=01:20:00). It writes DIR's placements; the next run on DIR sets them aside.
 # MOCK_ATTENDED=1: as mock_day.sbatch's. The lift is the truck's, by drive time with no encoder that reads;
 # MOCK_LIFT="" has the encoder's, to compare.  MOCK_BUILD: the board model's own build folder (another tree on the same DIR).
 set -u
@@ -57,6 +57,8 @@ export MOCK_KIND=$DAY_KIND
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
+# the pallets a run before put on this map go with that run's world: kept beside its log, not placed in this one's
+[ -d "$J/home/maps/placements" ] && mv "$J/home/maps/placements" "$W/placements_before"
 pids=()
 finish() {
   for p in "${pids[@]}"; do kill -TERM "$p" 2>/dev/null; done
