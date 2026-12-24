@@ -9,5 +9,6 @@ test("what the look round left out is counted, and all is said to be seen only w
   assert.equal(unseenWords(null), ""); // nobody counted: nothing is claimed
   assert.match(unseenWords([]), /다 둘러봤습니다/);
   assert.match(unseenWords([{ why: "no_way" }, { why: "no_way" }]), /2군데.*길을 찾지 못한/);
+  assert.match(unseenWords([{ why: "far" }]), /1군데.*두고 온 곳/);
   assert.doesNotMatch(unseenWords([{ why: "no_way" }, { why: "looked" }]), /길을 찾지 못한|가려진/);
 });

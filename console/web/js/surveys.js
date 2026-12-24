@@ -104,7 +104,8 @@ export function madeOf(hub, dismissed) {
 
 // the places the look round left out ([{at, size_m, why}]), null where nobody counted them: then nothing is said of it
 export const unseenOf = (hub, m) => hub?.survey?.maps?.find((x) => sameMap(x, m))?.unseen ?? null;
-const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다" };
+const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
+  far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "시간이 다 되어 가지 못한 곳입니다" };
 export function unseenWords(list) {
   if (!Array.isArray(list)) return "";
   if (!list.length) return "방을 다 둘러봤습니다. ";
