@@ -46,6 +46,7 @@ ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended:
 ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held further above the floor than this, the pallet may
 # still be up on something, or on the blades
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
+NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
 
@@ -115,9 +116,38 @@ async def goto(c, a):
     a.placed_by = "planned" if here is None else "arrived"
     x, y, w = spot if here is None else here
     ahead, off = sh.axle_tip - sh.insert, math.dist(spot[:2], standing(a.at, sh)[:2])
-    a.placed = [round(x + ahead * math.cos(w), 3), round(y + ahead * math.sin(w), 3), round(math.degrees(w), 1)]
-    c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here)
+    # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
+    px, py, pw = (None if pg.noted(a).get("leaving") else pg.on_forks(a)) or (-ahead, 0.0, 0.0)
+    turn = w - pw
+    face = (x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn))
+    a.placed = [round(face[0], 3), round(face[1], 3), round(math.degrees(turn), 1)]
+    short = None if here is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
+                                       + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))
+    c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here, short_m=short)
+    if short is not None:
+        with contextlib.suppress(OSError):  # not written down: put down where it stands
+            pg.note(a, short=dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a)))
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
+
+
+async def nearer(c, go):
+    """The little way the drive ended short of the drop place, straight on, once: however it ends the pallet is put down there."""
+    a, m = go.a, pg.noted(go.a).get("short")
+    if not m:
+        return
+    pg.note(a, short=None)
+    at = pg.since(a, c, go.pa, m)
+    if at is None or not NEARER_M[0] <= -at[0] <= NEARER_M[1]:
+        return
+    leg, x0 = pg.Leg(go, "놓을 자리까지 조금 더", -at[0], steer_at=go.hold_cmd), go.pose[0]
+    say(f"놓을 자리까지 {-at[0] * 100:.0f} cm 더 갑니다")
+    how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= -at[0])
+    went, placed = go.pose[0] - x0, getattr(a, "placed", None)
+    if placed is not None:
+        w = math.radians(placed[2])
+        a.placed = [round(placed[0] + went * math.cos(w), 3), round(placed[1] + went * math.sin(w), 3), placed[2]]
+    if how == "steer":
+        go.hold_cmd = await go.straight() or go.hold_cmd
 
 
 def put_down(c, a, sh, drop):
@@ -448,6 +478,7 @@ async def run(c, st, a):
         if go.hold_cmd is None:
             raise End("조향 유격을 못 밀어 곧게 뺄 수 없음 — " + ("포크는 그대로 둡니다" if a.kind == "out" else "내리지 않았습니다"))
         if a.kind != "out":
+            await nearer(c, go)
             await lower(c, st, a)
             inside(go, kept)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
         if a.until == "out":
