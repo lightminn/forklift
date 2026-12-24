@@ -200,6 +200,7 @@ def go(lay, t, correction=(0.0, 0.0, 0.0), version=1, loaded=False):
     way = np.array([compose(correction, (x, 0.0, 0.0)) for x in np.arange(0.0, 1.01, 0.05)])
     pose = compose(correction, (0.0, 0.0, 0.0))
     lay.refresh(t, correction, version, current_pose=pose, path_ahead=way, loaded=loaded, direction=1)
+    lay.track(pose, way, 1)
     return pose
 
 
@@ -237,6 +238,17 @@ def test_a_small_correction_goes_on_with_the_map_in_use_and_keeps_its_distance_t
     # asked in the old map at its new pose it would stand 8 cm further on there, where it is not
     lay._as_installed = lambda p: p  # noqa: SLF001
     assert abs(asked(lay, 1.34, pose, cap=5.0)[0] - before[0]) > 0.01
+
+
+def test_no_map_is_gone_on_with_past_the_place_its_beams_were_opened_at():
+    """Codex 2026-12-24 P1-2: two small corrections, the second within the limit of the map in use but not of the place
+    the registered map was asked at: those beams clear nothing any more."""
+    lay = on_the_trucks_files()
+    go(lay, 1.32, (0.06, 0.0, 0.0))
+    lay.worker.step()
+    lay.install_ready(1.33)
+    pose = go(lay, 1.34, (0.12, 0.0, 0.0), 2)
+    assert not lay.carried() and asked(lay, 1.34, pose) == (0.0, "snapshot_installing")
 
 
 def test_the_closed_warning_leaves_out_what_the_map_opened():

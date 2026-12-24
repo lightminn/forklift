@@ -575,6 +575,7 @@ def corrected(lay, t, correction, version=1, pose=None):
     pose = compose(correction, (0.0, 0.0, 0.0)) if pose is None else pose
     path = [compose(correction, (x, 0.0, 0.0)) for x in (0.0, 0.5, 1.0, 1.5, 2.0)]
     lay.refresh(t, correction, version, current_pose=pose, path_ahead=np.array(path), loaded=False)
+    lay.track(pose, np.array(path))  # the loop's, each tick, after the tick's corrections
     return pose
 
 
@@ -623,6 +624,7 @@ def test_the_shift_is_judged_where_the_truck_is_not_at_the_maps_origin():
     lay.worker.step()
     lay.install_ready(1.13)
     lay.refresh(1.14, still, 1, current_pose=compose(still, (20.0, 0.0, 0.0)), path_ahead=None, loaded=False)
+    lay.track(compose(still, (20.0, 0.0, 0.0)), None)
     assert math.hypot(*still[:2]) > 0.3 and lay.carried()
     lay.refresh(1.14, (0.0, 0.0, turn), 2, current_pose=compose((0.0, 0.0, turn), (20.0, 0.0, 0.0)), path_ahead=None,
                 loaded=False)
@@ -636,6 +638,45 @@ def test_a_small_correction_carries_nothing_else_over():
         change(lay)
         corrected(lay, 1.13, (0.02, 0.0, 0.0))
         assert not lay.carried() and lay.installing()
+
+
+def test_a_correction_let_in_after_the_ticks_pose_was_read_stands_that_tick():
+    """Codex 2026-12-24 P1-1: the follower lets one in at the start of a drive; the permission of the same tick is still
+    asked with the pose read before it, and taken back by the correction it would stand where the truck is not."""
+    lay = seen()
+    lay.refresh(1.13, (0.02, 0.0, 0.0), 1, current_pose=(0.02, 0.0, 0.0), path_ahead=None, loaded=False)
+    assert asked(lay, 1.13, (0.0, 0.0, 0.0)) == (0.0, "snapshot_installing") and lay.installing()
+    assert lay.next_leg_blocked([(0.0, 0.0, 0.0), (0.5, 0.0, 0.0)], current_pose=(0.0, 0.0, 0.0), direction=1,
+                                loaded=False, speed_mps=0.1) == "no_snapshot"
+    lay.track((0.02, 0.0, 0.0), None)  # the next tick reads its pose anew
+    assert not lay.installing() and lay.carried()
+
+
+def test_nothing_is_carried_while_a_box_is_exempted():
+    """Codex 2026-12-24 P1-3: the box stands in the map and what the scans saw moves with the correction: an obstacle at
+    its edge, inside it on the old map, may be outside now."""
+    lay = layer()
+    lay.exempt = (2.0, 0.0, 0.4, 0.6, 0.0)
+    lay.add_scan(wall(1.0), 1.1)
+    corrected(lay, 1.11, (0.0, 0.0, 0.0), 0)
+    lay.worker.step()
+    lay.install_ready(1.12)
+    assert not lay.installing()
+    corrected(lay, 1.13, (0.02, 0.0, 0.0))
+    assert not lay.carried() and lay.installing()
+
+
+def test_who_needs_the_corrections_own_map_has_it_drawn_at_once():
+    """Codex 2026-12-24 P2-4: a plan and the word on where the truck stands take no carried map; with a correction for
+    every scan they waited for ever for one that was always a correction old."""
+    lay = seen()
+    for k, x in enumerate((0.02, 0.04, 0.02)):
+        t = 1.13 + 0.04 * k
+        corrected(lay, t, (x, 0.0, 0.0), 1 + k)
+        assert lay.carried() and lay.installing(ignore_correction=False)
+        lay.flush(t)
+        lay.worker.step()
+        assert lay.install_ready(t + 0.01) == 1 and not lay.installing(ignore_correction=False)
 
 
 def test_a_result_begun_before_a_small_correction_is_used():

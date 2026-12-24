@@ -405,6 +405,8 @@ class RealLayer:
         self._timing_bypassed = False
         self.correction_bypassed = False  # the operator's snapshot bypass (5c-1): installing()'s default
         self._dirty = False
+        self._submitted = None  # the key of the last computation asked for
+        self._settled = False  # the loop read the truck's pose since the last request (``track``)
         # bundle 5b: (first beam, sensor) of a placed scan -> its promoted no-return beams, kept while the grid keeps it
         self._promoted: dict = {}  # id(placed ObstacleScan) -> (that scan, its promoted mask)
         # bundle 5b: sensor -> the newest taken scan's range format and closed guard sectors (the console's row); the
@@ -486,7 +488,8 @@ class RealLayer:
                          "version": int(version), "current_pose": tuple(float(v) for v in current_pose),
                          "path_ahead": None if path_ahead is None else np.asarray(path_ahead, dtype=float).copy(),
                          "loaded": bool(loaded), "direction": int(direction), "odom_pose": None}
-        if self.carried():
+        self._settled = False
+        if self._carries():
             self.counts["corrections_carried"] = self.counts.get("corrections_carried", 0) + 1
             return None  # the map in use still answers: the next scan's computation takes the new correction in
         self._submit(now_s)
@@ -495,11 +498,14 @@ class RealLayer:
     def _near(self, key, correction) -> bool:
         """Whether a result of ``key`` made with ``correction`` answers for the current key: the same one, or one that
         differs in the SLAM correction alone, by less than ``CARRY_M`` and ``CARRY_RAD`` where the truck is (lead
-        2026-12-24). The scans it was made of keep their age limits; ``_as_installed`` takes the poses into its map."""
+        2026-12-24). The scans it was made of keep their age limits; ``_as_installed`` takes the poses into its map. Not
+        with a box exempted (it stands in the map, what the scans saw moves), nor once the truck is off the place a
+        beam was opened at (``_moved``): Codex 2026-12-24 P1-2, P1-3."""
         cur = self.current_key()
         if cur is None or key == cur:
             return cur is not None
-        if replace(key, correction_gen=0) != replace(cur, correction_gen=0):
+        if replace(key, correction_gen=0) != replace(cur, correction_gen=0) or self._exempt is not None \
+                or self._moved(self._request["correction"]) is not None:
             return False
         now = self._request["current_pose"]
         was = compose(correction, compose(invert(self._request["correction"]), now))
@@ -508,10 +514,14 @@ class RealLayer:
 
     def carried(self, applied=None) -> bool:
         """The installed result is of an earlier SLAM correction, and near enough to go on with. ``applied``: only
-        while the correction the layer was last asked with is that one."""
-        inst = self._installed
+        while the correction the layer was last asked with is that one. Not before the loop read the truck's pose under
+        it (``track``): one let in amid a tick stands the rest of that tick, whose pose is the one before it."""
         if applied is not None and (self._request is None or self._request["correction"] != tuple(applied)):
             return False
+        return self._settled and self._carries()
+
+    def _carries(self) -> bool:
+        inst = self._installed
         return inst is not None and inst["key"] != self.current_key() and self._near(inst["key"], inst["correction"])
 
     def _as_installed(self, pose) -> tuple:
@@ -526,6 +536,7 @@ class RealLayer:
         """Each control tick (the loop): the pose, the path still ahead and its gear leg's direction the next
         scan-driven computation checks from -- the Isaac runner refreshes with them at every scan; the key does not
         change (the leg is in it, so the direction within it is fixed)."""
+        self._settled = True
         if self._request is not None:
             self._request["direction"] = int(direction)
             self._request["current_pose"] = tuple(float(v) for v in current_pose)
@@ -544,7 +555,7 @@ class RealLayer:
         self._dirty = False
         job = dict(r)
         job["now_s"] = max(float(now_s), r["now_s"])
-        job["key"] = self._key(r["version"], r["loaded"])
+        job["key"] = self._submitted = self._key(r["version"], r["loaded"])
         job["exempt"] = copy.deepcopy(self._exempt)
         job["scan_id"] = getattr(self, "_placed_id", 0)  # the newest scan the copy holds
         job["newest_scan_s"] = max(self.last_scan_s.values(), default=None)
@@ -572,7 +583,7 @@ class RealLayer:
         permission as it is; None: it may. Occupied anywhere on the checked length (walking past unknown cells), or
         unknown nearer than the stop needs at ``speed_mps`` -- the Isaac cusp stall's two sensor checks; what lies
         farther the permission judges on the way, as on every leg."""
-        if self.snapshot is None:
+        if self.snapshot is None or (self._carries() and not self._settled):
             return "no_snapshot"
         footprint, own = self.footprints(loaded, direction)
         current_pose = self._as_installed(current_pose)
@@ -933,7 +944,16 @@ class RealLayer:
             # older correction's grid with the newer correction's pose would mix two frames)
             same = self._installed.get("correction") == self._request["correction"]
             return not same or replace(self._installed["key"], correction_gen=0) != replace(cur, correction_gen=0)
-        return self._installed["key"] != cur
+        if self._installed["key"] != cur:
+            self._draw_exact()
+            return True
+        return False
+
+    def _draw_exact(self) -> None:
+        """Somebody waits for the current correction's own map: asked for with the next ``flush``, not at the next scan
+        (with a correction for every scan it would be one behind for ever)."""
+        if self._carries() and self._submitted != self.current_key():
+            self._dirty = True
 
     def limit(self, now_s: float, *, current_pose, curvature_inv_m: float, direction: int, loaded: bool,
               cap_mps: float, ignore_correction: bool | None = None, evidence_s: float | None = None,
@@ -1086,6 +1106,7 @@ class RealLayer:
         None when not ready (design 1.2: the hook refuses ``planning_grid_not_ready``)."""
         inst = self._installed
         if inst is None or inst["planning"] is None or inst["planning"][0] != pallet_key:
+            self._draw_exact()
             return None
         return inst["planning"][1]
 
