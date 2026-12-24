@@ -197,6 +197,8 @@ def main(argv=None) -> int:
     if why in OLD:
         print(OLD[why])
     print(f"오늘의 정지 확인: {'통과' if why is None else '통과 못 함'} → {a.out}")
+    if why is not None:
+        print("실패한 정지가 있어 운영이 시작되지 않습니다" if why == "failed" else "운영은 경고를 보이고 시작됩니다")
     return 0 if why is None else 2
 
 

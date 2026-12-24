@@ -4,6 +4,7 @@ numbers and say ``measured`` -- what the day-1 sheet will fill. No judgement cod
 repository that is committed from: it refuses a folder with a .git.
 
     python truck_config.py day1                 config/real measured, the LiDAR's timing bound given
+    python truck_config.py lidar                the LiDAR's timing bound alone, the rest as committed (MOCK_ATTENDED)
     python truck_config.py play                 ``MOCK_PLAY_ENTRY`` alone, before anything reads vehicle.yaml
     python truck_config.py s10 BUNDLE_ROOT      after the registration: config/real/s10_preconditions.yaml filled for
                                                 the registered site (current_site.json)
@@ -53,6 +54,10 @@ def fill() -> None:
         if name == "vehicle.yaml":
             d["lift"]["travel_m"]["provenance"]["measured"] = False  # the model is the single-turn lift (as op.Site)
         (REAL / name).write_text(yaml.safe_dump(d, sort_keys=False))
+    lidar_bound()
+
+
+def lidar_bound() -> None:
     lidar = yaml.safe_load((REAL / "lidar.yaml").read_text())
     lidar["timing"].update(first_beam_err_s=0.002, basis="engineering", decision_id="D-MOCK-DAY", basis_doc=op.BOUND,
                            applies_to=dict(op.SDK_FACTS))
@@ -112,6 +117,8 @@ def main() -> int:
         return 2
     if sys.argv[1:] == ["day1"]:
         day1()
+    elif sys.argv[1:] == ["lidar"]:
+        lidar_bound()
     elif sys.argv[1:] == ["play"]:
         play_from_environment()
     elif len(sys.argv) == 3 and sys.argv[1] == "s10":
