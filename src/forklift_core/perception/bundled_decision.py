@@ -604,6 +604,9 @@ def _tie_key(e: Entry, win: Range, centre_depth_m: float | None = None):
     return len(e.reasons), round(math.hypot(a, b), 9), round(abs(d), 9), round(b, 9), round(a, 9), round(d, 9)
 
 
+LEGS_SHARE = 0.5
+
+
 def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None, deck_depth_m: float | None = None,
              frames_wanted: int | None = None, centre_depth_m: float | None = None,
              openings_apart: bool = False) -> CDecision:
@@ -617,7 +620,8 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
     ``openings_apart`` (docs/plans/2026-12-23-c-near-read.md 4): what is said of the openings alone (``OPENINGS``) takes
     no frame's vote for the place away. Seen blocked is ``blocked`` as ever; not seen in most votes warns
-    ``openings_unseen``, which says nothing of the place."""
+    ``openings_unseen``, which says nothing of the place. Where fewer than two frames agree that way, the reads that
+    doubt the legs' depth alone count too, half the frames agreeing at least (``c_legs_unseen``, a warning)."""
     half_m, half_deg = (float(v) for v in window)
     # the relook's window on B's pallet centre (``centre_depth_m``): B's centre and each read's (design 2.5)
     anchor = b_face if centre_depth_m is None else pallet_centre(b_face, centre_depth_m)
@@ -644,6 +648,9 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     def settled(e):
         return e.identity == "confirmed_shape" or (openings_apart and bool(e.reasons) and set(e.reasons) <= apart)
 
+    def legs_alone(e):
+        return e.evidence_only and set(e.reasons) - apart == {"setback_mismatch"}
+
     confirmed = any(settled(e) and not e.evidence_only and in_win(e) for _, e in every)
 
     def votable(e):
@@ -651,19 +658,29 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
             return False
         return settled(e) if confirmed else not set(e.reasons) & (set(HARD_REASONS) - apart)
 
-    votes, ambiguous = [], 0
-    for k, r in enumerate(reads):
-        inside = [e for e in r.entries if finite(e) and votable(e)]
-        # same-face fits of one frame are one face only when every pair agrees within c_cluster (Codex 10b-3a impl
-        # round 2 P2-3, round 3 P2: no chaining through a middle fit); the vote is the fewest reasons, ties broken in
-        # B's face frame -- nearest to B's face -- so the map correction cannot change the choice (round 4 P2)
-        if any(not _near_entry(a, b, cm, cdeg) for i, a in enumerate(inside) for b in inside[i + 1:]):
-            ambiguous += 1
-        elif inside:
-            votes.append((k, min(inside, key=lambda e: _tie_key(e, win, centre_depth_m))))
+    def grouped(votable):
+        votes, ambiguous = [], 0
+        for k, r in enumerate(reads):
+            inside = [e for e in r.entries if finite(e) and votable(e)]
+            # same-face fits of one frame are one face only when every pair agrees within c_cluster (Codex 10b-3a impl
+            # round 2 P2-3, round 3 P2: no chaining through a middle fit); the vote is the fewest reasons, ties broken in
+            # B's face frame -- nearest to B's face -- so the map correction cannot change the choice (round 4 P2)
+            if any(not _near_entry(a, b, cm, cdeg) for i, a in enumerate(inside) for b in inside[i + 1:]):
+                ambiguous += 1
+            elif inside:
+                votes.append((k, min(inside, key=lambda e: _tie_key(e, win, centre_depth_m))))
+        return _cluster(votes, cm, cdeg), ambiguous
+
+    groups, ambiguous = grouped(votable)
+    legs = False
+    if openings_apart and max(map(len, groups), default=0) < 2:
+        # the round tool's rule (tools/hwday/pallet_look.py KIND, docs/validation/2026-12-25-operating-near-read.md):
+        # the legs' 14 mm drown in a noisy depth while the face stands where a sure read puts it
+        more, amb = grouped(lambda e: in_win(e) and (not e.evidence_only and settled(e) or legs_alone(e)))
+        if max(map(len, more), default=0) >= max(2, LEGS_SHARE * n - SHARE_TOL):
+            groups, ambiguous, legs = more, amb, True
     if ambiguous / n > float(decision["c_ambiguous_share"]) + SHARE_TOL:
         return CDecision("c_ambiguous", None, 0, ambiguous, frames=frames)
-    groups = _cluster(votes, cm, cdeg)
     if not groups:
         # a read in the window held for not a pallet: the person, never a relook (design 2.1)
         non_pallet = any(in_win(e) and not e.evidence_only and set(e.reasons) & set(NON_PALLET) for _, e in every)
@@ -682,12 +699,14 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     yaws = [math.degrees(_wrap(e.yaw - win.yaw)) for _, e in best]
     spread = (max(lateral) - min(lateral), max(along) - min(along), max(yaws) - min(yaws))
     reasons: dict = {}
-    if not confirmed:
+    if legs:
+        flags.append("c_legs_unseen")
+    elif not confirmed:
         flags.append("c_unconfirmed")
         for _, e in best:
             for why in e.reasons:
                 reasons[why] = reasons.get(why, 0) + 1
-    if len(best) / n < float(decision["c_vote_share"]) - SHARE_TOL:
+    if not legs and len(best) / n < float(decision["c_vote_share"]) - SHARE_TOL:
         flags.append("c_low_votes")
     if (spread[0] > float(decision["c_spread_lateral_m"]) + 1e-12 or spread[1] > float(decision["c_spread_along_m"])
             + 1e-12 or spread[2] > float(decision["c_spread_deg"]) + 1e-9):
@@ -697,7 +716,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     blocked = sum(1 for _, e in members if e.blocked)
     if openings_apart and 2 * sum(1 for _, e in best if set(e.reasons) & set(UNSEEN)) > len(best):
         flags.append("openings_unseen")
-    low = any(f not in ("c_competitor_seen", "openings_unseen") for f in flags)
+    low = any(f not in ("c_competitor_seen", "openings_unseen", "c_legs_unseen") for f in flags)
     return CDecision("c_result", face, len(best), ambiguous, spread, tuple(flags), "low" if low else "high",
                      blocked, frames, reasons, rivals, tuple((k, e.blocked, e.blockage) for k, e in members))
 

@@ -1483,7 +1483,7 @@ def _real_recognition(prep, owner, spec_pair, closers, clock, box, record_dir=No
         depth_raw = yaml.safe_load(files["depth"].decode("utf-8"))
         lower_stop = feed.lower_stop_reading_m(getattr(getattr(prep, "vehicle", None), "lift", None))
         mount = feed.mount_from_depth(depth_raw, base_z_m=prep.base_z_m, opened_serial=getattr(owner, "serial", None),
-                                      lower_stop_m=lower_stop)
+                                      lower_stop_m=lower_stop, taped=True)
         cfg_bytes = RECOGNITION_CONFIG.read_bytes()  # one read: hashed and parsed (round 3 P2-4)
         recognition = load_recognition_config(RECOGNITION_CONFIG, data=cfg_bytes)
         spec, spec_hash = spec_pair

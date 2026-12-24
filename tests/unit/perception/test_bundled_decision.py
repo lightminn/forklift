@@ -466,6 +466,35 @@ def test_what_is_said_of_the_place_still_does():
     assert "c_low_votes" in bd.c_decide(three, B_FACE, WIN, DEC, openings_apart=True).flags
 
 
+def _legs(*more, x=0.80, blocked=False):
+    return bd.Entry(x, 0.0, 0.0, "unconfirmed", ("setback_mismatch", *more), True, x, blocked=blocked, evidence_only=True)
+
+
+def test_reads_that_doubt_the_legs_depth_alone_place_the_pallet():
+    """The truck's looks of 2026-12-23 evening (docs/validation/2026-12-25-operating-near-read.md): 9-12 of 12 frames
+    say only that and one or none is sure -- the round tool went in on them, the operating run called a person."""
+    sure = _f(_said("b_openings_unverified", x=0.803))
+    for reads in ([_f(_legs("b_openings_unverified"))] * 5 + [sure], [_f(_legs())] * 3 + [_f()] * 3):
+        got = bd.c_decide(reads, B_FACE, WIN, DEC, openings_apart=True)
+        assert got.status == "c_result" and got.confidence == "high" and got.flags == ("c_legs_unseen",), got
+        assert abs(got.face[0] - 0.80) < 1e-3
+        assert bd.c_decide(reads, B_FACE, WIN, DEC).status != "c_result" or "c_low_votes" in bd.c_decide(
+            reads, B_FACE, WIN, DEC).flags  # a run without the near look: as it was
+
+
+def test_the_legs_doubt_does_not_stand_in_for_anything_else():
+    few = [_f(_legs())] * 2 + [_f()] * 4
+    assert bd.c_decide(few, B_FACE, WIN, DEC, openings_apart=True).status == "c_unresolved"
+    for why in ("material_fill", "floor_mismatch", "exterior"):
+        got = bd.c_decide([_f(_legs(why))] * 6, B_FACE, WIN, DEC, openings_apart=True)
+        assert got.status == "c_unresolved", why
+    # two sure reads say where it is: the doubtful ones add nothing
+    got = bd.c_decide([_f(_said("b_openings_unverified"))] * 5 + [_f(_legs(x=0.86))], B_FACE, WIN, DEC, openings_apart=True)
+    assert got.votes == 5 and "c_legs_unseen" not in got.flags
+    blocked = [_f(_legs("opening_blocked", blocked=True))] * 6
+    assert bd.mostly_blocked(bd.c_decide(blocked, B_FACE, WIN, DEC, openings_apart=True).blockage)
+
+
 def test_openings_unseen_in_a_few_frames_are_no_warning():
     reads = [_f(_said("opening_unobserved"))] * 2 + [_f(_said("b_openings_unverified"))] * 4
     got = bd.c_decide(reads, B_FACE, WIN, DEC, openings_apart=True)

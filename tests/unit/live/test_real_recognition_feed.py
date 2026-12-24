@@ -288,6 +288,21 @@ def test_an_unmeasured_mount_with_the_nominal_one_recognises_through_it():
     assert not measured.nominal and measured.record == MOUNT
 
 
+def test_the_operating_reader_puts_the_nominal_mount_onto_the_tape():
+    """docs/validation/2026-12-25-operating-near-read.md: a point read through the nominal mount, turned and then moved in
+    base_link, as pallet_look does with its own teach.json -- which asks for the mount without it."""
+    real = yaml.safe_load(Path(__file__).resolve().parents[3].joinpath("config/real/depth.yaml").read_text())
+    x, y, yaw = real["mount"]["taped"]["move"]
+    plain, taped = (feed.mount_from_depth(real, base_z_m=BASE_Z, **kw) for kw in ({}, {"taped": True}))
+    assert taped.nominal and taped.record != plain.record and "taped" not in plain.record
+    at = np.array([0.1, 0.05, 0.9, 1.0])  # in front of the camera
+    p, q = plain.transform @ at, taped.transform @ at
+    assert np.allclose(q[:3], [math.cos(yaw) * p[0] - math.sin(yaw) * p[1] + x,
+                               math.sin(yaw) * p[0] + math.cos(yaw) * p[1] + y, p[2]])
+    del real["mount"]["taped"]
+    assert np.allclose(feed.mount_from_depth(real, base_z_m=BASE_Z, taped=True).transform, plain.transform)
+
+
 def test_an_unmeasured_mount_turns_recognition_off():
     with pytest.raises(feed.FeedRefused, match="mount_unmeasured"):
         feed.mount_from_depth({"mount": {"base_from_optical": None, "measured": False,
