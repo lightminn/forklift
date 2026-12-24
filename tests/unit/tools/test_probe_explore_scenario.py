@@ -419,7 +419,7 @@ class HandoffVehicle(FakeVehicle):
     (t, "drop") the lease freed otherwise (a plain release, a dropped page), (t, "restart") the odometry's history
     begins again, (t, "lose", s) no odometry pose for s seconds (the bridge's history cleared), (t, "stop") the STOP
     (the mode locked, the explorer's lease or its handover gone; "moving" after it: once the truck drives), (t, "rearm")
-    the operator's after one, the truck his again, (t, "expire") the explorer's lease run out, (t, "close") the connection gone.
+    the operator's after one, the truck his again, (t, "expire") the explorer's lease run out, (t, "taken") the page's since, (t, "close") the connection gone.
     The state's pose is
     the odometry's (no map pose in a real survey) with its restart count and the path it drove; the survey gives the
     site record's zone; the LiDAR mount comes from the bridge."""
@@ -433,6 +433,7 @@ class HandoffVehicle(FakeVehicle):
         if zone is not None:
             self.survey["zone"] = [float(v) for v in zone]
         self.holder, self.handoff, self.restarts, self.script, self.released = "page", None, 0, list(script), []
+        self.client_id = "explorer"
         self.asked = []  # what each lease request carried
         self.said = []  # what each lease release said of the position
         self.lease_requests, self.timed, self.lost_until = [], [], -1.0
@@ -493,8 +494,10 @@ class HandoffVehicle(FakeVehicle):
                     self.stop()
                 elif kind == "rearm":
                     self.holder, self.mode = "page", "PAUSED"
-                elif kind == "expire":
-                    self.holder, self.mode, self.armed = None, "PAUSED", False
+                elif kind == "expire":  # the bridge offers it to the explorer again (_explore_step)
+                    self.holder, self.handoff, self.mode, self.armed = None, "explore", "PAUSED", False
+                elif kind == "taken":  # run out, and the page took the truck
+                    self.holder, self.handoff, self.mode, self.armed = "page", None, "PAUSED", False
                 elif kind == "close":
                     self.closed_code = 1006
         super().advance(dt)
@@ -655,8 +658,8 @@ def test_no_handover_no_lease(monkeypatch, script, state, why):
 
 
 @pytest.mark.parametrize("script, state, steps", [
-    ([(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")], "ready",
-     ["attached", "waiting", "driving", ("ended", "drive:odometry_restart", True)]),
+    ([(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "stop", "moving")], "ready",
+     ["attached", "waiting", "driving", ("ended", "left_teleop", True)]),
     ([(1.0, "start"), (3.0, "m3", 4.0, 0.0, 0.0)], "ready",
      ["attached", "waiting", ("ended", "handoff_timeout", None)]),  # it never had the truck: nothing to hand back
     ([], "started", [("ended", "survey_started_before_explorer", None)]),
@@ -698,7 +701,7 @@ def test_a_stop_during_a_leg_ends_it_and_the_truck_is_handed_back(monkeypatch, v
     rep = v.report["explore"]
     assert rep["hand_looks"][0]["status"] == "accepted" and ("steer_table" in rep) == (vehicle is LooseVehicle)
     assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "no_lease"
-    assert last == {"explorer": "ended", "end": "drive:left_teleop", "handed_back": True}
+    assert last == {"explorer": "ended", "end": "left_teleop", "handed_back": True}
     assert v.released and v.released[-1] - v.stopped_at < 2.0
 
 
@@ -711,9 +714,123 @@ def test_a_stop_before_the_explorer_took_the_truck_ends_the_handover_and_a_secon
     assert last["end"] in ("complete", "partial") and v.report["explore"]["legs"] and last["handed_back"] is True
 
 
-def test_a_lost_lease_is_not_the_explorers_to_give_back(monkeypatch):
-    v, last = _told(monkeypatch, [*TO_M3, (18.0, "expire")])
+def test_a_lease_the_page_took_is_not_the_explorers_to_give_back(monkeypatch):
+    v, last = _told(monkeypatch, [*TO_M3, (18.0, "taken")])
+    assert last["end"] == "left_teleop" and len(v.lease_requests) == 1 and v.holder == "page"
     assert v.report["explore"]["lease_release"]["reason"] == "no_lease" and last["handed_back"] is True
+
+
+HOME = ("complete", "partial")
+
+
+def _home(v, end=HOME):
+    rep = v.report["explore"]
+    assert rep["end"] in end and rep["legs"][-1]["kind"] == "return" and rep["legs"][-1]["end"] == "arrived", rep["end"]
+    assert math.hypot(*v.true[:2]) <= 0.3 and not v.room.overlaps(v.path)
+    return rep
+
+
+@pytest.mark.parametrize("times", [(18.0,), (12.0, 18.0, 40.0, 60.0)])
+def test_a_lease_that_ran_out_is_asked_for_again_and_the_survey_goes_on(monkeypatch, times):
+    """The explorer silent for a second (a loaded Jetson, 2026-12-23) ended the whole survey, though nobody had stopped
+    it: the bridge offers the lease to it again."""
+    v, last = _told(monkeypatch, [*TO_M3, *((t, "expire") for t in times)])
+    rep = _home(v)
+    assert len(v.lease_requests) == 1 + len(times) == rep["leases"] and last["handed_back"] is True
+    assert not [e for e in rep["events"] if e.get("event") == "failed"]
+
+
+class DrivenByHand(HandoffVehicle):
+    """The operator's drive to M3 with its speed told, as the bridge tells it."""
+
+    def _publish(self):
+        super()._publish()
+        if 3.5 <= self.clock.t < 7.0:
+            self.state["rear_axle_speed_mps"] = 0.2
+
+
+@pytest.mark.parametrize("gone_s", [0.0, 0.6, 3.0])
+def test_the_start_is_where_the_truck_stood_at_the_button_not_the_next_stand(monkeypatch, gone_s):
+    """Codex explore-goes-on P1: the pose gone at [조사 시작], the operator drives on, and the first two seconds it stood
+    again (at M3) were taken for the start T -- the zone and the way home 4 m off. And P2: a drive by hand was counted
+    as a break of the odometry at every look for a stand."""
+    script = [(1.0, "start"), *([(1.3, "lose", gone_s)] if gone_s else []), *TO_M3[1:]]
+    v, last = _told(monkeypatch, script, vehicle=DrivenByHand)
+    rep = _home(v)
+    assert math.dist(rep["handover_site"][:2], (4.0, 0.0)) < 0.05
+    names = [w["warning"] for w in rep["warnings"]]
+    told = [names.count(w) for w in ("start_window_short", "odometry_restart")]
+    assert max(told) == (1 if gone_s else 0), names  # what cut the window is told once, whole windows nothing
+
+
+def test_a_start_never_placed_before_the_truck_drove_on_is_no_start(monkeypatch):
+    class V(DrivenByHand):
+        def _publish(self):
+            super()._publish()
+            if self.clock.t < 6.0:
+                self.state["pose"] = None
+
+    v, last = _told(monkeypatch, TO_M3, vehicle=V)
+    assert last["end"] == "no_start_pose" and v.lease_requests == []
+
+
+def test_breaks_with_no_look_accepted_between_are_no_path_driven_without_one(monkeypatch):
+    """Codex explore-goes-on P2: each break counted as 2 m driven without a match, so five of them standing sent the
+    explorer home, or ended it on the way home (``match_lost`` at 10 m)."""
+    from forklift_core.survey import standing_match
+
+    real, made = standing_match.StandingMatcher.look, []
+
+    class V(HandoffVehicle):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    def look(self, believed, scans, driven_m, commit=True, **kw):
+        res = real(self, believed, scans, driven_m, commit=commit, **kw)
+        if 30.0 <= made[0].clock.t < 60.0:
+            return standing_match.LookMatch("refused", "not_converged", tuple(believed), (0.0, 0.0, 0.0), {},
+                                            res.points, res.along, float(driven_m))
+        return res
+
+    monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
+    v, last = _told(monkeypatch, [*TO_M3, *((30.0 + 2.0 * k, "restart") for k in range(8))], vehicle=V, explore_pose="match")
+    rep = _home(v)
+    assert len([w for w in rep["warnings"] if w["warning"] == "odometry_restart"]) >= 6
+    assert not [e for e in rep["events"] if "match_lost" in json.dumps(e)]
+
+
+@pytest.mark.parametrize("refused", ["not_stopped", "speed_invalid", "whatever"])
+def test_teleop_refused_for_a_while_is_asked_for_again(monkeypatch, refused):
+    class V(HandoffVehicle):
+        async def request(self, kind, timeout=5.0, **fields):
+            if kind == "mode_request" and fields.get("to") == "TELEOP" and self.clock.t < 45.0 and self.holder == "explorer":
+                return {"t": "reject", "reason": refused}
+            return await super().request(kind, timeout, **fields)
+
+    v, last = _told(monkeypatch, TO_M3, vehicle=V)
+    _home(v)
+
+
+@pytest.mark.parametrize("still", [5.0, 60.0])
+def test_no_scan_for_a_while_is_waited_for_standing(monkeypatch, still):
+    class V(HandoffVehicle):
+        def _scan(self):
+            n = len(self.in_flight)
+            super()._scan()
+            if 14.0 <= self.clock.t < 14.0 + still:
+                del self.in_flight[n:]
+
+    r, w = os.pipe()
+    try:
+        _room, v = _handoff(monkeypatch, TO_M3, vehicle=V, status_fd=w)
+    finally:
+        os.close(w)
+        with os.fdopen(r) as f:
+            said = [json.loads(x) for x in f]
+    _home(v)
+    waited = [m.get("waits") for m in said if m["explorer"] == "driving"]
+    assert waited == ([None] if still < 10.0 else [None, "scans", None])
 
 
 @pytest.mark.parametrize("vehicle_type", [HandoffVehicle, LooseVehicle])
@@ -860,22 +977,34 @@ def test_the_site_records_zone_is_the_explorers(monkeypatch):
     assert zone[2] - 1e-6 <= min(ys) and max(ys) <= zone[3] + 1e-6, (min(ys), max(ys))
 
 
-def test_an_odometry_pose_gone_mid_leg_ends_the_survey(monkeypatch):
+@pytest.mark.parametrize("gone_s", [0.1, 1.0, 5.0, 60.0])
+def test_an_odometry_pose_gone_mid_leg_stands_the_truck_until_it_is_back(monkeypatch, gone_s):
     # the bridge's history cleared (no pose, no restart count for a while): the same break as a restart -- the
-    # explorer does not drive on through it on its last command (Codex PR-4b r1 P2-5)
-    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "lose", 5.0)]
+    # explorer does not drive on through it on its last command (Codex PR-4b r1 P2-5), and goes on once it is back
+    script = [*TO_M3, (30.0, "lose", gone_s)]
     room, v = _handoff(monkeypatch, script)
-    rep = v.report["explore"]
-    assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
-    assert len(v.released) == 1 and abs(v.v) < 0.01
-    # it was driving when the pose went, and drove no more from the first states without one on (not only once the pose
-    # was back and its count had moved)
-    lost = v.lost_until - 5.0
+    lost = v.lost_until - gone_s
     assert any(u for t, u, _ in v.timed if lost - 0.3 <= t < lost), "not driving when the pose went"
-    assert not [(t, u) for t, u, _ in v.timed if t > lost + 0.3 and u], (lost, v.timed[-5:])
-    # the path since the last match says nothing once the odometry it was summed on is gone
-    assert v.said == [rep["position"]] and rep["position"]["uncertain"]
-    assert "odometry_broken" in rep["position"]["why"] and rep["position"]["path_since_match_m"] is None
+    assert not [(t, u) for t, u, _ in v.timed if lost + 0.3 < t < v.lost_until and u]
+    rep = _home(v)
+    assert [x["outcome"] for x in rep["legs"] if x["end"] == "odometry_restart"] == ["paused"]
+    assert len([w for w in rep["warnings"] if w["warning"] == "odometry_restart"]) == 1
+    assert len(v.released) == 1 and not rep["position"]["uncertain"]  # a look matched since
+
+
+def test_odometry_breaks_all_along_do_not_end_the_survey(monkeypatch):
+    # what each break lost of the motion (0.1 m here) is found by the looks
+    class V(HandoffVehicle):
+        def advance(self, dt):
+            n = self.restarts
+            super().advance(dt)
+            if self.restarts != n:
+                x, y, yaw = self.odom_rel
+                self.odom_rel = (x - 0.1 * math.cos(yaw), y - 0.1 * math.sin(yaw), yaw)
+
+    room, v = _handoff(monkeypatch, [*TO_M3, *((20.0 + 15.0 * k, "restart") for k in range(8))], vehicle=V)
+    rep = _home(v)
+    assert len([w for w in rep["warnings"] if w["warning"] == "odometry_restart"]) >= 5
 
 
 @pytest.mark.parametrize("pose, warned", [("odom", True), ("match", False), (None, False)])
@@ -916,22 +1045,10 @@ def test_the_explorer_is_told_the_sector_its_own_body_hides_in_the_trucks_frame(
 def test_a_survey_with_no_scan_at_all_ends_unsure_of_its_position(monkeypatch):
     # nothing ever looked at: no matcher was made, and the note still goes out with the lease
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
-    room, v = _handoff(monkeypatch, script, stamps=False)
+    room, v = _handoff(monkeypatch, script, stamps=False, time_s=100.0)
     rep = v.report["explore"]
     assert rep["end"] == "no_scans" and v.said == [rep["position"]] and rep["position"]["uncertain"]
     assert {"never_matched", "no_start_reference"} <= set(rep["position"]["why"])
-
-
-def test_an_odometry_restart_ends_the_survey_where_the_truck_stands(monkeypatch):
-    # the odometry's origin moved under the start T: the explorer stops, stands and hands the lease back
-    script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release"), (30.0, "restart")]
-    room, v = _handoff(monkeypatch, script)
-    rep = v.report["explore"]
-    assert rep["end"] in ("odometry_restart", "drive:odometry_restart"), rep["end"]
-    assert len(v.released) == 1 and abs(v.v) < 0.01
-    # the path since the last match says nothing once the odometry it was summed on is gone
-    assert v.said == [rep["position"]] and rep["position"]["uncertain"]
-    assert "odometry_broken" in rep["position"]["why"] and rep["position"]["path_since_match_m"] is None
 
 
 def test_the_path_cap_stops_a_goto_while_it_drives_and_the_truck_still_comes_home(monkeypatch):
@@ -1009,18 +1126,20 @@ def test_the_bridges_self_mask_keeps_the_trucks_own_returns_out(monkeypatch):
 
 def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     # Codex PR-4c plan r1 P2-6: the answer is for the stand it was computed at -- the odometry restarted meanwhile,
-    # so it is not taken and the survey ends where the truck stands
+    # so it is not taken and the truck looks again
     from forklift_core.survey import standing_match as sm
     look_ = sm.StandingMatcher.look
     calls, refs = [], []
 
     def look(self, believed, scans, driven, **kw):
+        before = len(self.reference), self.driven_at_accept
         out = look_(self, believed, scans, driven, **kw)
         calls.append(out.status)
-        if vehicle[0].holder == "explorer" and not refs:  # the first look of the handover, the lease the explorer's
-            refs.append((self, len(self.reference), self.driven_at_accept))
-            vehicle[0].restarts += 1
-            vehicle[0]._publish()
+        if vehicle[0].holder == "explorer":  # the looks under the explorer's lease: the second is the one spoiled
+            refs.append(before)
+            if len(refs) == 2:
+                vehicle[0].restarts += 1
+                vehicle[0]._publish()
         return out
 
     vehicle = []
@@ -1035,11 +1154,12 @@ def test_a_match_computed_while_the_odometry_restarted_is_dropped(monkeypatch):
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
     room, v = _handoff(monkeypatch, script, explore_pose="match")
     rep = v.report["explore"]
-    assert rep["match_discarded"] == 1 and rep["end"] == "odometry_restart", rep["end"]
-    assert not any(look_["match"] for look_ in rep["looks"])
+    assert rep["match_discarded"] == 1 and rep["end"] in ("complete", "partial"), rep["end"]
+    matched = [bool(look["match"]) for look in rep["looks"]]
+    k = matched.index(False)
+    assert matched.count(False) == 1 and rep["looks"][k + 1]["match"]["status"] == "accepted"  # it looked again
     # the dropped answer left the matcher as it was (Codex PR-4c r2 P2-1): its points are not in the reference
-    m, n, at = refs[0]
-    assert (len(m.reference), m.driven_at_accept) == (n, at) and m.counts["accepted"] == 1  # the drive's look at M3
+    assert refs[1] == refs[2]
 
 
 def test_a_start_t_reference_m3_never_meets_gives_the_truck_back_at_m3(monkeypatch):
@@ -1061,7 +1181,8 @@ def test_a_start_t_reference_m3_never_meets_gives_the_truck_back_at_m3(monkeypat
     x, y, _ = v.true
     assert math.hypot(x - 4.0, y) <= 0.05  # where the operator left it
 
-def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch):
+@pytest.mark.parametrize("by", ["page", "itself"])
+def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch, by):
     # Codex PR-4c r3 P2-3: the page took the truck back (PAUSED) while the first M3 look matched -- the answer is not
     # taken and the survey ends there, not at the next leg's teleop_not_entered
     from forklift_core.survey import standing_match as sm
@@ -1072,6 +1193,10 @@ def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch):
         calls.append(out.status)
         if vehicle[0].holder == "explorer" and vehicle[0].mode == "TELEOP":  # the handover's own look, not the drive's
             vehicle[0].mode = "PAUSED"
+            if by == "page":
+                vehicle[0].holder = "page"
+            elif len(calls) > 3:
+                vehicle[0].mode = "TELEOP"
             vehicle[0]._publish()
         return out
 
@@ -1086,8 +1211,11 @@ def test_a_match_finished_after_the_lease_was_lost_is_not_taken(monkeypatch):
     script = [(1.0, "start"), (5.0, "m3", 4.0, 0.0, 0.0), (8.0, "marks"), (10.0, "release")]
     room, v = _handoff(monkeypatch, script, explore_pose="match")
     rep = v.report["explore"]
-    assert rep["match_discarded"] == 1 and rep["end"] == "left_teleop" and not rep["legs"], rep["end"]
-    assert not any(look_["match"] for look_ in rep["looks"])
+    if by == "page":
+        assert rep["match_discarded"] == 1 and rep["end"] == "left_teleop" and not rep["legs"], rep["end"]
+        assert not any(look_["match"] for look_ in rep["looks"])
+    else:  # PAUSED with nobody else there: each such answer is dropped, then the survey goes on home
+        assert rep["match_discarded"] >= 1 and rep["end"] in ("complete", "partial") and rep["legs"], rep["end"]
 
 
 def test_scan_numbers_that_come_back_are_told_apart_by_their_stamps(monkeypatch):
@@ -1234,7 +1362,7 @@ def test_a_truck_already_matched_at_m3_explores_although_the_handovers_own_looks
 
         async def teleop(self, speed, curvature, deadman=True, mode="direct", lift_dir=0):
             if speed:
-                self.mode = "PAUSED"  # its first leg is all that is looked at
+                self.holder, self.mode = "page", "PAUSED"  # its first leg is all that is looked at
             await super().teleop(speed, curvature, deadman, mode, lift_dir)
 
     def look(self, believed, scans, driven_m, commit=True):
@@ -1250,7 +1378,7 @@ def test_a_truck_already_matched_at_m3_explores_although_the_handovers_own_looks
     rep = _handoff(monkeypatch, script, explore_pose="match", vehicle=V, time_s=60.0)[1].report["explore"]
     assert [h["status"] for h in rep["hand_looks"]] == ["accepted"]
     assert rep["looks"][0]["match"]["status"] == "refused" and rep["looks"][0]["counted"] > 0
-    assert rep["legs"] and rep["end"] == "drive:left_teleop", rep["end"]
+    assert rep["legs"] and rep["end"] == "left_teleop", rep["end"]
     assert any(w["warning"] == "match_refused" for w in rep["warnings"])
 
 
@@ -1386,8 +1514,8 @@ def test_a_drives_look_finished_after_the_odometry_began_again_is_not_taken(monk
 
     monkeypatch.setattr(standing_match.StandingMatcher, "look", look)
     rep = _hand_drive(monkeypatch, HAND_STANDS, vehicle=V)
-    assert seen[1][0] == "accepted" and [h["taken"] for h in rep["hand_looks"]] == [False]
-    assert rep["end"] == "odometry_restart" or "restart" in str(rep["end"]), rep["end"]
+    assert seen[1][0] == "accepted" and rep["hand_looks"][0]["taken"] is False
+    assert any(h["taken"] for h in rep["hand_looks"][1:]) and rep["end"] in ("complete", "partial"), rep["end"]
 
 
 @pytest.mark.parametrize("stands, accepted", [

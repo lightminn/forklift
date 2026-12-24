@@ -382,6 +382,7 @@ class Bridge:
         self.survey_zone = None  # the site record's zone the explorer must keep to (the record the survey copied)
         # the hand-driven survey's rule holds until the explorer has the lease and after it (``_explore_step``)
         self.survey_by_hand = bool(survey_advisory) and not degrade
+        self._explorer_had = False  # the explorer held the lease in the cycle before
         self.explore_unseen_shown = False  # the explorer drives past what the LiDAR has not seen (lead 2026-12-22)
         self.degrade = bool(degrade)
         self.lidar_note = lidar_note
@@ -697,7 +698,16 @@ class Bridge:
         """Before the core's cycle: whose rule the floor permit goes by in a ``--survey-explore`` session. A person
         drives the marks: the hand-driven survey's rule. The explorer holds the lease: the permit is obeyed, and only
         what the LiDAR saw is in it (``ScanPermit.set_explorer``). With ``--obstacle-stop`` neither."""
-        on = self.survey_by_hand and self.arbiter.lease is not None and self.arbiter.lease_handoff == "explore"
+        a = self.arbiter
+        on = self.survey_by_hand and a.lease is not None and a.lease_handoff == "explore"
+        had, self._explorer_had = self._explorer_had, a.lease is not None and a.lease_handoff == "explore"
+        if had and a.lease is None and a.reserved is not None and a.mode == "PAUSED" and a.handoff is None:
+            # its lease ran out or its connection went, nobody stopped it or took the truck: offered to it again, so that
+            # a second's silence is not the survey's end (``live_console_probe.take_control``). Anyone's plain request
+            # still takes the truck once the reserve is over, a STOP ends the offer
+            a.handoff = "explore"
+            if self.record is not None:
+                self.record.put_row({"t": "explore_offered_again", "host_ns": now_ns})
         if on == self.explore_unseen_shown:
             return
         self.explore_unseen_shown = on
