@@ -790,6 +790,47 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
     assert asyncio.run(d.look_again("goal", everywhere=True)) == "accepted" and asked == [True, True]
 
 
+@pytest.mark.parametrize("missed", (1, gd.LOOK_TRIES, 40))
+@pytest.mark.parametrize("stop", (False, True))
+def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop):
+    """2026-12-24: the scans away for two minutes, and the goal ended "lost" though nothing spoke against the place."""
+    import asyncio
+    from types import SimpleNamespace
+
+    told, n = [], [0]
+
+    async def look(where, whole=True, everywhere=False):
+        n[0] += 1
+        st = "no_scans" if n[0] <= missed else "refused" if n[0] == missed + 1 else "accepted"
+        d.blind = st == "no_scans"
+        d.report["goto"]["looks"].append({"status": st})
+        return st
+
+    async def status(gid, phase, **f):
+        told.append((gid, phase, f["warning"]))
+
+    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {},
+                        in_control=lambda s: not (stop and n[0] >= missed), belief=SimpleNamespace(pose=lambda s: (1.0, 2.0, 0.0)),
+                        status=status, report={"goto": {"looks": [], "warnings": []}})
+    st = asyncio.run(gd.GotoClient.look_again(d, "goal", gid="g1"))
+    looks = [r["status"] for r in d.report["goto"]["looks"]]
+    if stop:
+        assert st == "no_scans" and n[0] == missed
+    else:
+        assert st == "accepted" and d.refused_row == 1 and looks == ["no_scans", "refused", "accepted"]
+        assert told == [("g1", "looking", "no_scans")] * missed
+        assert [w["warning"] for w in d.report["goto"]["warnings"]] == ["no_scans"]
+
+
+def test_a_leg_that_stood_for_want_of_scans_is_told_from_one_held():
+    from forklift_core.live.real_teleop import UNJUDGEABLE
+
+    ev = lambda why: [{"event": "stalled", "permit": {"reason": why}}, {"event": "settled"}]  # noqa: E731
+    assert all(gd.unseen_now(ev(w)) for w in ("scan_stale", "evidence_stale", "unjudgeable:scan_stale", "layer_pending"))
+    assert not any(gd.unseen_now(e) for e in (ev("path_blocked"), ev("ok"), ev(None), [], None, [{"event": "stalled"}]))
+    assert set(gd.NO_SIGHT) - {"evidence_stale", "layer_pending"} <= set(UNJUDGEABLE)
+
+
 def _repeats(room):
     """(the map, the look's points, the truth's x): #1094's two repeated rooms, for ``_bays_client``."""
     from test_standing_match import _square_wave
@@ -1453,7 +1494,7 @@ def test_a_place_gone_too_far_from_the_encoders_stands_for_a_look_and_is_kept_ti
     c, at, told = _live_client(monkeypatch, [aside, lambda corr, d: {"look": "far_from_look"}], 9.0)
     seen, look = [], c.look_again
 
-    async def looked(where, whole=True, everywhere=False):
+    async def looked(where, whole=True, everywhere=False, gid=None):
         seen.append((c.belief.corr, c.doubt))
         c.doubt = None
         return await look(where)
