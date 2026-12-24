@@ -613,6 +613,7 @@ static void reset_control(drive *d)
     for (int i = 0; i < 2; i++) {
         d->wheel_target[i] = 0.0f;
         d->wheel_duty[i] = 0.0f;
+        d->wheel_regen[i] = 0.0f;
         pi_reset(&d->wheel_pi[i]);
     }
     d->cm_axis = CM_AXIS_NONE;
@@ -1788,7 +1789,9 @@ void drive_begin(drive *d, const drive_inputs *in)
         d->overrun_streak = 0;
         clear_encoder_episodes(d);
     }
-    if (d->mode == DRIVE_MODE_STOPPING && d->time_us >= d->stop_until_us) {
+    /* While a wheel's duty is still held up behind its speed the stop goes on (4 s at the most, regen_range): let go in
+       the middle, the truck rolls on and an ARM meets wheels at speed, whose braking latches the overcurrent. */
+    if (d->mode == DRIVE_MODE_STOPPING && d->time_us >= d->stop_until_us && d->wheel_regen[0] <= 0.0f && d->wheel_regen[1] <= 0.0f) {
         d->mode = DRIVE_MODE_DISARMED;
         reset_control(d);
     }
@@ -3111,7 +3114,8 @@ void drive_finish(drive *d, drive_outputs *out)
                                         d->wheel[i].rate_rad_s, dt, lo, hi);
             }
             d->wheel_duty[i] = duty[i];
-            d->wheel_regen[i] = fabsf(duty[i]) <= keep ? keep : 0.0f; /* held there, or free of it */
+            /* held there (within the rate's count noise), or free of it: a driven wheel's duty is over it by the winding's drop */
+            d->wheel_regen[i] = keep > 0.0f && fabsf(duty[i]) <= keep + 0.02f ? keep : 0.0f;
         }
         d->steer_ref = slew_step(d->steer_ref, d->steer_target, c->steer_rate_max, dt);
 #if defined(FW_CORE_LIFT_MULTITURN)

@@ -243,7 +243,7 @@ typedef struct {
 typedef struct {
     uint32_t period_us;          /* control period */
     uint32_t command_timeout_ms; /* upper bound on any command's validity, <= 65535 */
-    uint32_t stop_grace_ms;      /* controlled stop before outputs go to their safe state */
+    uint32_t stop_grace_ms;      /* controlled stop before outputs go to their safe state; longer while wheel_regen holds a duty */
     uint32_t driver_retry_ms;    /* wait before retrying a failed driver initialisation */
     uint32_t driver_wake_us;     /* DRV8244 tREADY before the first SPI frame */
     uint32_t spi_timeout_us;     /* lost-transaction detection, >= 2 * period_us */

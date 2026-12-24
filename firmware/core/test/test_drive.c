@@ -6156,7 +6156,7 @@ static void lg_tick(void)
 }
 
 /* The truck at full duty in DEGRADE, every constant the board's; ``floor`` 0: the board of the 24th at noon. */
-static void lg_world(float fall, float floor)
+static void lg_world_armed(float fall, float floor, uint8_t flags)
 {
     boot(0);
     cfg.wheel_duty_slew_per_s = 2.0f;
@@ -6177,7 +6177,7 @@ static void lg_world(float fall, float floor)
     lg_give = 2.24;
     lg_pos[0] = lg_pos[1] = 0.0;
     lg_reads[0] = lg_reads[1] = NAN;
-    dg_arm(LINK_ARM_DEGRADE);
+    dg_arm(flags);
     for (int i = 0; i < 6000; i++) {
         if (i % 20 == 0) { /* up by the host's own slope */
             float x = fminf(10.0f, 0.0118f * (float)i);
@@ -6186,10 +6186,17 @@ static void lg_world(float fall, float floor)
         lg_tick();
     }
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
-    CHECK_NEAR(d.wheel_duty[0], 1.0, 1e-6);
-    CHECK(lg[0].w > 11.5 && lg[0].w < 13.0); /* 12.3 on the truck */
+    if (d.degrade) {
+        CHECK_NEAR(d.wheel_duty[0], 1.0, 1e-6);
+        CHECK(lg[0].w > 11.5 && lg[0].w < 13.0); /* 12.3 on the truck */
+    }
     CHECK_NEAR(d.wheel[0].rate_rad_s, lg[0].w, 0.2);
     lg[0].peak = lg[1].peak = lg_v_peak = lg_way = 0.0;
+}
+
+static void lg_world(float fall, float floor)
+{
+    lg_world_armed(fall, floor, LINK_ARM_DEGRADE);
 }
 
 static void lg_drive(float target, int n)
@@ -6200,7 +6207,7 @@ static void lg_drive(float target, int n)
         }
         float was = fabsf(d.wheel_duty[0]);
         lg_tick();
-        if (d.mode == DRIVE_MODE_ARMED) {
+        if (d.mode == DRIVE_MODE_ARMED && d.degrade) {
             CHECK(was - fabsf(d.wheel_duty[0]) <= cfg.wheel_duty_fall_per_s * 0.001f + 1e-6f);
         }
     }
@@ -6260,6 +6267,17 @@ static void letting_go_at_full_duty_stops_without_a_latch(void)
     lg_grip = 0.0;
     lg_drive(0.0f, 1500);
     CHECK(lg_v_peak < 16.0 && d.wheel_duty[0] == 0.0f && fabs(lg[0].w) < 0.1);
+}
+
+/* The same with both wheels in their closed loop, let go at once. */
+static void letting_go_in_the_closed_loop(void)
+{
+    lg_world_armed(5.0f, 0.06f, 0);
+    CHECK(!d.degrade && !d.wheel_ol[0]);
+    lg_drive(0.0f, 2500);
+    CHECK(lg_v_peak < 16.0 && lg[0].peak < 10.0);
+    CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    CHECK(fabs(lg[0].w) < 0.2 && fabs(lg[0].truck) < 0.2);
 }
 
 /* The duty held back by a rate that is not there: it comes to 0 and stays, whatever a count shows. */
@@ -6337,15 +6355,17 @@ static void a_lost_command_at_full_duty_ends_without_an_overcurrent(void)
             CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
             continue;
         }
-        CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
-        CHECK(d.wheel_duty[0] < 0.75f);
-        for (t = 0; t < 150; t++) {
+        for (t = 0; t < 2500 && d.mode == DRIVE_MODE_STOPPING; t++) {
             lg_tick();
         }
-        CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* inside the grace the timeout always had; the truck rolls on */
+        CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* the stop went on until the wheels were slow */
+        CHECK(lg[0].w < 3.1 && lg[0].w > 1.0 && t > 300);
         CHECK(all_drvoff());
         CHECK_EQ_U(d.fault_flags & (DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L) | DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R)), 0);
         CHECK(lg[0].peak < 6.0 && lg_v_peak < 16.0);
+        dg_arm(LINK_ARM_DEGRADE); /* and the restart by itself meets slow wheels (Codex P2) */
+        lg_drive(0.0f, 100);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     }
 }
 
@@ -6782,6 +6802,7 @@ static void degrade_tests(void)
     degrade_slew_and_sign();
     the_two_records_of_letting_go();
     letting_go_at_full_duty_stops_without_a_latch();
+    letting_go_in_the_closed_loop();
     letting_go_with_a_wheel_count_gone_wrong();
     turning_about_at_full_duty_passes_through_zero();
     a_lost_command_at_full_duty_ends_without_an_overcurrent();
