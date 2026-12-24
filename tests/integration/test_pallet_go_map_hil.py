@@ -538,7 +538,7 @@ def test_on_the_mock_days_wheels(run, tmp_path):  # noqa: F811
     words = subprocess.run([sys.executable, str(REPO / "tests/integration/mock_day/truck_model_args.py")], capture_output=True, text=True,
                            check=True).stdout.split()
     wheels = [w.removeprefix("--model-arg=") for w in words]
-    wheels = wheels[wheels.index("--wheel-friction"):]
+    wheels = wheels[wheels.index("--wheel-friction"):wheels.index("--wheel-together") + 2]  # the board and the battery are this file's own
     a, cam, job = go(lambda *args, **kw: run(*args, *wheels, **kw), tmp_path, until="in", mark=off(FACE, 0.036, -0.057, -0.4), friction=STIFF)
     drives = job.did().count("drive")
     print("LINED UP", drives, wheels, [(e["how"], e["pose"]) for e in job.rows() if e["e"] == "followed"])

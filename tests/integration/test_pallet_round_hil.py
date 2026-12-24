@@ -107,7 +107,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def pallet():  # with the truck from raised to about to be lowered
-            rel = None
+            rel, before_ = None, 0
+            lowerings = lambda: sum(f.read_text().count('"e": "lower"') for f in (base / "logs").glob("*_pallet_put_*.jsonl"))  # noqa: E731
             while p.poll() is None:
                 try:
                     done = json.loads((looks / "round.json").read_text())["done"]
@@ -116,7 +117,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                 if "lift" in done and rel is None:
                     rel = seen_from(truth.now(), cam.faces[-1][1])
                     cam.place(None)
-                if "carry" in done and cam.faces[-1][1] is None:
+                    before_ = lowerings()
+                if "carry" in done and cam.faces[-1][1] is None and lowerings() > before_:
                     cam.place(on(truth.now(), rel))
                 time.sleep(0.02)
         threading.Thread(target=pallet, daemon=True).start()
@@ -291,7 +293,7 @@ def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg)
         while k.p.poll() is None and tip() > -0.05:
             time.sleep(0.01)
         jump(k)
-        while k.p.poll() is None and "carry" not in stages(k):
+        while k.p.poll() is None and ("carry" not in stages(k) or k.cam.faces[-1][1] is None):
             time.sleep(0.05)
         time.sleep(0.5)  # the pallet stands where it is put
         deep = tip()
@@ -362,7 +364,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     by the current's guard where the push draws 4 A before that; nothing begins it again."""
     def then(k):
         tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
-        while k.p.poll() is None and "carry" not in stages(k):
+        while k.p.poll() is None and ("carry" not in stages(k) or k.cam.faces[-1][1] is None):
             time.sleep(0.05)
         time.sleep(0.5)
         deep = tip()
