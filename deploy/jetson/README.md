@@ -90,6 +90,11 @@ starts the other; a console that does not let go or does not start is shown at t
 with one button back to the previous mode. Every console the hub starts holds any motion until it has seen the truck
 stand still on its own connection (the hand-over gate). `GET /hub/status` answers the hub's state as JSON.
 
+The hub's address opens on the page of 2026-12-24 (`console/web/page.html`): 운전하기 in one press, STOP and the connection
+always in the same place, everything for repair behind [정비]. The page before it, with the mode bar and every card named in
+this file, is `/old` on the same address ([정비] → 예전 화면 열기). 지도 만들기 and 팔레트 옮기기 still open `/old`. A console
+served without the hub (Isaac live, the mock vehicle, a bridge by itself) opens on the old page; the new one is `/new`.
+
 On the drive map (이동 모드) the hub also runs a pallet round (`tools/hub_round.py`): `round_start` with the pallet's and the
 drop place's marks starts `tools/hwday/pallet_round.py start --ready` as its child -- forks to the floor, one roll of the wheels
 back by some 5 to 12 cm if they have not counted since the console began (ahead 10 cm, then back 20 cm, while they still do

@@ -796,6 +796,16 @@ def test_with_the_full_transport_the_same_c_goes_on_past_the_lift(c_open):
     assert stages(r) == ["approach", "insert", "lift", "extract"] and r.core.mission_kind == "C"
 
 
+@pytest.mark.parametrize("core", [True, False])  # without the real transport core nothing plans the withdraw again
+def test_the_c_start_does_not_wait_for_the_carry_s_search(c_open, core):
+    """docs/plans/2026-12-24-c-start-without-carry.md: 4 to 52 s of the wait before the start were the transport search."""
+    r = c_rig(rig_kw={"core_options": {"real_transport_core": core}})
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach", limit=200)
+    asked = [p for name, p in r.jobs.submitted if name == "plan_transport"]
+    assert asked and all(p["kwargs"]["search_later_legs"] is not core for p in asked)
+
+
 def test_the_operating_adoption_corridor_is_a_s_not_c_s():
     """Plan "Start guards": ``_case_a_started`` judges A's taped corridor; a C plan is the core's to judge."""
     from forklift_core.live import real_run as rr

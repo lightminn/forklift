@@ -15,6 +15,7 @@
 # MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
 # judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
+# MOCK_ATTENDED=1: as mock_day.sbatch's. MOCK_LIFT=timed: the truck's lift, by drive time with no encoder that reads.
 set -u
 umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
@@ -125,6 +126,7 @@ C
 # one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
 ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
 [ "${MOCK_TWO:-0}" != 0 ] && ONE=
+[ "${MOCK_ATTENDED:-0}" = 0 ] || ONE="$ONE --attended lead-2026-12-22-attended"
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
 OPERATING_EXTRA="$ONE $LINK ${MOCK_OPERATING_EXTRA:-}"
@@ -139,7 +141,7 @@ for m in console teleop operating; do
 done
 grep -q -- "^TELEOP_DEVICE=$DEV$" "$HOME/.config/forklift-teleop/env" && grep -q -- "^CONSOLE_DEVICE=$DEV$" "$HOME/.config/forklift-console/env" \
   && grep -q -- "--bench $W/bench.json" "$HOME/.config/forklift-teleop/env" || { echo "the settings do not name the model's port"; exit 1; }
-[ -n "${MOCK_PLAY_ENTRY:-}${MOCK_TWO_SPOTS:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+[ "${MOCK_ATTENDED:-0}" = 0 ] && [ -n "${MOCK_PLAY_ENTRY:-}${MOCK_TWO_SPOTS:-}" ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
 bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB")
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }

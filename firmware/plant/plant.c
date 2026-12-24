@@ -122,10 +122,18 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
         }
         p->wheel_travel += fabs(p->wheel_rad_s[0] + p->wheel_rad_s[1]) / 2.0 * dt;
     }
+    bool one = p->wheel_together && p->wheel_break[0] > 0.0; /* dry friction, the floor holding the two to each other */
     for (int i = 0; i < 2 && !p->wheel_load; i++) {
-        double duty = applied(out, i);
+        if (one && i == 1) {
+            p->wheel_rad_s[1] = p->wheel_rad_s[0];
+            break;
+        }
+        double duty = one ? (applied(out, 0) * (double)p->wheel_wiring[0] + applied(out, 1) * (double)p->wheel_wiring[1]) / 2.0 *
+                                (double)p->wheel_wiring[0]
+                          : applied(out, i);
+        double stands = one ? (p->wheel_break[0] + p->wheel_break[1]) / 2.0 : p->wheel_break[i];
         if (p->wheel_break[i] > 0.0) {
-            if (fabs(duty) < p->wheel_break[i] && fabs(p->wheel_rad_s[i]) < p->wheel_stands_rad_s) {
+            if (fabs(duty) < stands && fabs(p->wheel_rad_s[i]) < p->wheel_stands_rad_s) {
                 p->wheel_rad_s[i] = 0.0;
                 continue;
             }

@@ -41,7 +41,7 @@ const lease = async (on) => {
 const from = process.env.PAGE_FROM ?? 'survey'; // 'drive': the map is built already
 let code = 0;
 try {
-  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.goto(`http://127.0.0.1:${port}/old`);
   if (from === 'survey') {
   await step('조사 이름, 자동 탐사 체크, [조사 모드]', async () => {
     await page.locator('#hub-survey-name').fill(name);

@@ -208,8 +208,17 @@ function recordWhy(line) {
 }
 // lead 2026-12-22 (--attended): what the try with a person beside the truck goes on without, and what stands in for it
 const cm = (e) => Number.isFinite(Number(e?.distance_m ?? NaN)) ? `${(Number(e.distance_m) * 100).toFixed(1)} cm` : "거리 기록 없음";
+const NO_CHECK = { missing: "없음", old: "12시간이 지남", incomplete: "일부만 있음", board_serial: "다른 보드의 것", product: "다시 굽기 전의 것",
+  clock: "시계가 안 맞아 날짜를 모름" };
+function stopCheckText(w) {
+  const c = w.stop_check ?? {};
+  const made = [c.console_stop && `콘솔 ${cm(c.console_stop)}`, c.command_loss && `명령 끊김 ${cm(c.command_loss)}`, c.power_cut && "전원 끄기 확인"]
+    .filter(Boolean).join(" · ");
+  if (!w.stop_check_why) return `안전 정지 시험은 오늘의 정지 확인으로 대신함(${made})`;
+  return `오늘의 정지 확인 ${NO_CHECK[w.stop_check_why] ?? "기록을 읽지 못함"}${made ? `(${made})` : ""} · 달리기 전에 STOP 을 한 번 눌러 보세요`;
+}
 const ATTENDED_TEXT = {
-  "record:s5_safety": (w) => `안전 정지 시험은 오늘의 정지 확인으로 대신함(콘솔 ${cm(w.stop_check?.console_stop)} · 명령 끊김 ${cm(w.stop_check?.command_loss)} · 전원 끄기 확인)`,
+  "record:s5_safety": stopCheckText,
   "record:iwdg_evidence": () => "보드 감시 타이머 시험 기록 없음 · 다음 굽기 때 확인",
   "record:fault_detection": () => "고장 감지 시험 기록 없음 · 이상하면 STOP",
   "record:lift": () => "승강 시험 기록 없음 · 첫 승강 때 포크와 차를 지켜보세요",
@@ -611,6 +620,7 @@ const WARN_TEXT = {
     timeout: "10 s 안에 조향이 맞지 않아 지금 조향으로 출발합니다 · 계속 진행",
     ended: "조향 맞추기를 그만둡니다 (경로가 바뀜)",
   }[w.status] ?? w.status),
+  leg_search_goes_on: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 길을 ${w.tries}번 찾았으나 아직 없습니다 (${w.status}) · 선 채로 계속 찾는 중 · 길이 막혔으면 치우고, 그만두려면 정지를 누르세요`,
   swing_creep_stalled: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 조향하는 동안 줄인 속도로 바퀴가 2 s 움직이지 않아 이 구간은 원래 속도로 갑니다 · 계속 진행`,
   tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,
   // 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md D5-D6): an occupied cell held the transport / return 1 s
