@@ -188,21 +188,25 @@ def test_the_explorer_backs_away_from_a_wall_ahead(ahead, unattended):
     truck stood before the wall -- three ways home given up. By hand (not ``unattended``) it stays the escape's."""
     way = [False]
     r = armed(Rig(floor=lambda c, d, v: (ahead, "occupied") if way[0] and d > 0 else (0.23, "ok")))  # a survey's session
+    was = list(r.mcu.counts)
     r.run(40, teleop=FWD)
     r.run(40, teleop=STAND)
     way[0], zero, n = True, list(r.mcu.counts), len(r.recs)
+    ahead_ = [math.copysign(1.0, z - w) for z, w in zip(zero, was, strict=True)]  # each wheel's counts going forward
     r.bridge.unattended = unattended
     r.run(140, teleop=BACK)
-    moved = max(abs(c - z) for c, z in zip(r.mcu.counts, zero, strict=True)) > 0.02 * COUNTS_PER_M
-    assert moved is unattended, r.recs[-1]
+    back = [(z - c) * s for c, z, s in zip(r.mcu.counts, zero, ahead_, strict=True)]
+    assert (min(back) > 0.02 * COUNTS_PER_M) if unattended else (max(map(abs, back)) < 0.001 * COUNTS_PER_M), r.recs[-1]
     assert any(x.get("direction_cut") for x in r.recs[n:]) is not unattended
 
 
-def test_by_hand_nothing_changes():
+def test_by_hand_where_an_obstacle_holds_and_no_escape_is_offered():
+    """A DEGRADE session with --obstacle-stop: it stood before a wall for good, whatever was asked."""
     r = goto_rig()
-    for _ in range(40):
+    for _ in range(140):
         r.cycle(teleop=BACK)
-    assert not any(x.get("from_stand") for x in r.recs) and r.bridge.from_stand.d is None
+    assert not any(x.get("escape_offer") for x in r.recs)
+    assert max(c - z for c, z in zip(r.mcu.counts, r.zero, strict=True)) < -0.02 * COUNTS_PER_M
 
 
 def test_forward_with_something_behind_starts_too():

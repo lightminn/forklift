@@ -2333,7 +2333,7 @@ class TeleopBridge:
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait
-        if not (self.strict or self.unattended):
+        if not self._no_escape():
             self.from_stand.end()  # another hand drives: the next goto starts at its own stand
         self._perm_arcs = None
         self._speed_valid = bool(reading.speed.valid)
@@ -2731,11 +2731,16 @@ class TeleopBridge:
         self.escape_log.append(entry)
         self._events_out.append(entry)  # the cycle's record carries it (Codex impl review P2-2)
 
+    def _no_escape(self) -> bool:
+        """The goto client (``strict``) or the explorer (``unattended``) drives, or a DEGRADE session, where a person is
+        offered none (with ``--obstacle-stop`` alone an obstacle holds there; it is only shown otherwise)."""
+        return self.strict or self.unattended or self.degrade
+
     def _stood(self, now_ns: int, reading: EncoderReading, requested: float, commanded: float) -> bool:
-        """``FromStand`` for this cycle's output, while the goto client (``strict``) or the explorer (``unattended``)
-        drives: elsewhere the operator's approved escape is the way out (design 4) or an obstacle is only shown (DEGRADE
-        by hand). Without it a wall ahead held the explorer's way back at 0 for as long as it stood there (2026-12-25)."""
-        if not (self.strict or self.unattended) or requested == 0.0 or not reading.speed.valid or not self.samples:
+        """``FromStand`` for this cycle's output, wherever no escape is offered (``_no_escape``): elsewhere the operator's
+        approved escape is the way out (design 4). Without it a wall ahead held the explorer's way back at 0 for as long
+        as it stood there (2026-12-25)."""
+        if not self._no_escape() or requested == 0.0 or not reading.speed.valid or not self.samples:
             return False
         standing = (commanded == 0.0 and counts_still(self.samples, self.params)
                     and not self.port.older_nonzero_may_act(now_ns))

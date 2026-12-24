@@ -347,14 +347,16 @@ WALL = lambda c, d, v: (1.0, "ok") if d > 0 else (0.0, "blocked_behind")  # noqa
 
 
 def test_no_escape_is_offered_in_a_degrade_session():
-    """A measured stand with a wall behind (the escape's case, test_teleop_bridge_escape): no offer in DEGRADE."""
+    """A measured stand with a wall behind (the escape's case, test_teleop_bridge_escape): no offer in DEGRADE, the
+    truck starts away from it by the wheels' own word (``FromStand``; it was held there for good until 2026-12-25)."""
     r = armed(drig())
     r.run(30, teleop=FWD)
     r.run(120, teleop={"speed_ratio": 0.0, "curvature_ratio": 0.0})
     assert r.recs[-1]["speed_invalid"] is None and r.arbiter.stop_confirmed  # measured, standing
     r.bridge.floor_permit = WALL
+    n = len(r.sent)
     r.run(20, teleop=FWD)
-    assert r.recs[-1].get("direction_cut") is not None  # held by the unasked direction, as the escape's case
+    assert r.recs[-1].get("direction_cut") is None and r.nonzero_sent(n)
     assert r.bridge.offer is None and r.bridge.offer_view() is None
 
 
