@@ -231,7 +231,7 @@ def steering_room(payload: dict, drop: bool = False) -> bool:
             return c
         found = True
         return replace(c, margin_ratio=None)
-    for args_, kwargs_ in (("args", "kwargs"), ("tight_args", "tight_kwargs")):
+    for args_, kwargs_ in (("args", "kwargs"), ("permit_args", "permit_kwargs"), ("tight_args", "tight_kwargs")):
         if args_ not in payload:
             continue
         asked = tuple(bare(v) for v in payload[args_]), {k: bare(v) for k, v in payload[kwargs_].items()}
@@ -409,7 +409,8 @@ class MissionCore:
         self.stop_replans_at: list = []  # (phase, x, y) of each charged one
         # 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md): the blocked replans' count, the accumulated
         # occupied hold, the last blocked need's close (the next waits BLOCKED_RETRY_S) and the final goal hold's key
-        self.blocked_replans_used = 0
+        self.blocked_replans_used = 0  # at one stand (BLOCKED_PROGRESS_M)
+        self._blocked_from, self._blocked_stands = None, 0
         self._blocked_acc: dict | None = None
         self._blocked_retry_s = None
         self._goal_hold_key = None
@@ -3998,12 +3999,16 @@ class MissionCore:
             or trail[0][1] - now_ >= TRACKING_GOES_ON_M - 1e-9
 
     def blocked_wait(self, t: float) -> dict | None:
-        """The truck of the real core stands before an occupied way that ends the mission: the phase, the work time
-        counted towards that end, and its limit. None in the phases that go on, and for a stand just begun."""
+        """The truck of the real core stands before an occupied way: the phase, the work time, and the limit at which it
+        ends the mission -- None in the phases that go on, with the ways looked for at this stand. None for a stand just
+        begun."""
         ms, watch = self.ms, (self.obstacle or {}).get("progress") or {}
-        if (self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0 or watch.get("phase") != ms.phase
-                or ms.phase in REAL_PROGRESS_WARN_PHASES):
+        if self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0 or watch.get("phase") != ms.phase:
             return None
+        if ms.phase in REAL_PROGRESS_WARN_PHASES:
+            stood_ = 0.0 if self._blocked_since_s is None else float(self.commands.work_elapsed(self._blocked_since_s, t))
+            return None if stood_ < BLOCKED_SHOWN_S else {"phase": ms.phase, "since_s": stood_, "limit_s": None,
+                                                          "tries": int(self.blocked_replans_used)}
         since_, trail = watch["since_s"], self._near_trail
         if ms.phase in ("approach", "insert") and trail:
             since_ = trail[-1][0]  # back to where the truck was not yet within TRACKING_GOES_ON_M of here
@@ -11636,7 +11641,14 @@ class MissionCore:
         else:
             args = (scenario_, start, options.return_to_pose, cfg)
             tight_args = (scenario_, start, options.return_to_pose, tight_cfg)
-        return {"kind": kind, "args": args,
+        # docs/plans/2026-12-25-return-in-narrow.md 1: between the planner's own clearance and none, what the drive
+        # permission asks on the same marks -- a way with none is drawn where the permission then holds the truck
+        permit_m, permit = float(getattr(options, "real_permit_clearance_m", 0.0) or 0.0), {}
+        if 0.0 < permit_m < float((travel or cfg).clearance_m):
+            near_travel = replace(travel, clearance_m=permit_m) if travel is not None else None
+            permit = {"permit_args": (*args[:-1], replace(cfg, clearance_m=permit_m)),
+                      "permit_kwargs": dict(geometry=self.geometry, travel_config=near_travel, **grid_kw, **exit_kw)}
+        return {"kind": kind, "args": args, **permit,
                 "kwargs": dict(geometry=self.geometry, travel_config=travel, **grid_kw, **exit_kw),
                 "retry_on": tuple(retry_on), "tight_args": tight_args,
                 "tight_kwargs": dict(geometry=self.geometry, travel_config=tight_travel, **grid_kw, **exit_kw)}
@@ -12015,7 +12027,7 @@ class MissionCore:
         steering_room(payload, drop=True)
         others_ = getattr(payload["args"][0], "others", None) is not None or bool(payload["kwargs"].get("others"))
         if others_:
-            for kw_ in (payload["kwargs"], payload.get("tight_kwargs", {})):
+            for kw_ in (payload["kwargs"], payload.get("permit_kwargs", {}), payload.get("tight_kwargs", {})):
                 kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
@@ -12027,6 +12039,8 @@ class MissionCore:
             sn["charged"] = True
             if blocked_:
                 self.blocked_replans_used += 1
+                if self._blocked_from is None:
+                    self._blocked_from = self._blocked_odom(rear)
             else:
                 self.stop_replans_used += 1
                 self.stop_replans_at.append((sn["phase"], *sn["at"]))
@@ -12142,6 +12156,10 @@ class MissionCore:
     BLOCKED_RESET_S = 2.0  # work time without the hold that starts the accumulation again
     BLOCKED_RESET_M = 0.10  # odometry travel since the accumulation's start that starts it again
     BLOCKED_RETRY_S = 5.0  # a closed blocked need: the next one not before this much work time (and a fresh 1 s)
+    # docs/plans/2026-12-25-return-in-narrow.md 2: the tries are one stand's -- the truck this far on, they are counted
+    # anew; all used, it goes on trying, each time after twice as long up to the last
+    BLOCKED_PROGRESS_M = 0.30
+    BLOCKED_SLOW_RETRY_S = (10.0, 30.0)
     BLOCKED_DROPS = 3  # adoption drops (moving, drift, slam_mode) that close a blocked need
 
     def _blocked_odom(self, rear) -> tuple:
@@ -12149,6 +12167,18 @@ class MissionCore:
         pose = self.hooks.slam_odom_base()
         pose = rear if pose is None else pose
         return float(pose[0]), float(pose[1])
+
+    def _blocked_retry_gap_s(self) -> float:
+        over = self.blocked_replans_used - int(getattr(self.options, "real_blocked_replans", 0) or 0)
+        first, most = self.BLOCKED_SLOW_RETRY_S
+        return self.BLOCKED_RETRY_S if over < 0 else min(most, first * 2.0 ** min(over, 8))
+
+    def _blocked_count_moved(self, rear) -> None:
+        """The tries begin anew once the truck is ``BLOCKED_PROGRESS_M`` from where the first of them was asked."""
+        odom, at = self._blocked_odom(rear), self._blocked_from
+        if at is not None and math.hypot(odom[0] - at[0], odom[1] - at[1]) > self.BLOCKED_PROGRESS_M:
+            self.blocked_replans_used, self._blocked_from = 0, None
+            self._blocked_stands += 1
 
     def _blocked_tick(self, t: float, rear, held: bool, *, at_goal: bool = False) -> None:
         """D1: one tick of the real core's accumulated occupied hold -- ``held``: the permission held the output at
@@ -12178,7 +12208,7 @@ class MissionCore:
         if not held:
             return
         if (not at_goal and self._blocked_retry_s is not None
-                and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S):
+                and cmds.work_elapsed(self._blocked_retry_s, t) < self._blocked_retry_gap_s()):
             # D3 (Codex impl r1 P2-3): after a close the fresh second is counted from the retry time on -- not the
             # goal's warning, which keeps its own second (impl r2 P2-3)
             return
@@ -12296,7 +12326,7 @@ class MissionCore:
 
     def _blocked_due(self, t: float, rear, tracker, limit: int, at_goal: bool) -> None:
         """D1-D5 at 1 s of accumulated hold: inside the final goal hold a warning only; otherwise, unless refused or
-        before the retry time, a blocked need -- or, the budget spent, its warning once per (mission, phase)."""
+        before the retry time, a blocked need; the tries of one stand spent, a warning and the next ones further apart."""
         ms, cmds, hooks = self.ms, self.commands, self.hooks
         values = {"phase": ms.phase, "leg": int(getattr(tracker, "leg_index", -1)),
                   "pose": [float(v) for v in tuple(rear)[:3]]}
@@ -12306,7 +12336,9 @@ class MissionCore:
             return
         if self._blocked_refusal() is not None:
             return
-        if self._blocked_retry_s is not None and cmds.work_elapsed(self._blocked_retry_s, t) < self.BLOCKED_RETRY_S:
+        self._blocked_count_moved(rear)
+        if (self._blocked_retry_s is not None
+                and cmds.work_elapsed(self._blocked_retry_s, t) < self._blocked_retry_gap_s()):
             return
         rows = self.state.setdefault("blocked_replans", [])
         if self.blocked_replans_used >= limit:
@@ -12314,8 +12346,7 @@ class MissionCore:
                                                      "last_status": rows[-1]["status"] if rows else None,
                                                      **(self._blocked_why(rows[-1]) if self._same_stand(rows, values)
                                                         else {})},
-                       key=(ms.phase,))
-            return
+                       key=(ms.phase, self._blocked_stands))
         row = {"time_s": float(t), "phase": ms.phase, "leg": values["leg"], "rear": values["pose"],
                "count": len(rows) + 1, "status": "asked", "submits": []}
         if self._occupied_cells is not None:
@@ -14439,6 +14470,7 @@ class MissionCore:
             self.ahead = None
         self.stop_need, self.stop_replans_used, self.stop_replans_at = None, 0, []  # PR-b 4+0: per mission
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
+        self._blocked_from, self._blocked_stands = None, 0
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
         self.covered_stands, self.covered_sectors = (), ()

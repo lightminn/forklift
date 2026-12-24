@@ -3,7 +3,7 @@ whose output the obstacle permission holds at zero for an occupied cell for 1 s 
 direction) asks a plan from the measured pose to the stage's final goal (a blocked need, ``real_blocked_replans`` per
 mission). A different path is installed; the same path, no path, the grid wait's limit and three adoption drops close
 the need without ending the mission, and the next opens after 5 s and a fresh 1 s of hold. With the budget spent the
-loop warns ``obstacle_replans_spent`` once and the truck stands under the permission. Inside the final goal hold (and
+loop warns ``obstacle_replans_spent`` once and goes on asking further apart; the budget is one stand's. Inside the final goal hold (and
 on the delivery straight's C1 cap) an occupied hold is warned ``obstacle_at_goal`` and asks nothing."""
 
 import dataclasses
@@ -222,7 +222,7 @@ def test_a_failed_backoff_is_recorded_and_told_with_the_cell_in_the_way():
     r.stop_answers = [no_room] * 5
     first_hold(r)
     run_until(r, lambda rec: warnings(r, "obstacle_replans_spent") or now(r) > 200.0, limit=40000)
-    assert all(x["status"] == "invalid_start" and x["start_backoff"] == NO_ROOM for x in rows(r)) and len(rows(r)) == 5
+    assert all(x["status"] == "invalid_start" and x["start_backoff"] == NO_ROOM for x in rows(r)[:5]) and len(rows(r)) == 6
     answered = [w for w in warnings(r, "obstacle_replan") if w["stage"] == "answered"]
     for w in (answered[0], warnings(r, "obstacle_replans_spent")[0]):
         assert (w["backoff_status"], w["backoff_limit_m"], w["backoff_need_m"]) == ("unmet:no_advice", 1.2, None)
@@ -253,20 +253,29 @@ def test_the_spent_budget_tells_only_its_own_stand():
         assert MissionCore._same_stand(core, rows_, {"phase": phase, "pose": [x, 0.0, 0.0]}) is same  # noqa: SLF001
 
 
-def test_with_the_budget_spent_the_hold_is_warned_once_and_nothing_ends():
-    r, block = blocked_return()
-    r.stop_answers = [no_path] * 5
+def test_with_the_budget_spent_it_is_warned_once_and_asked_on_further_apart():
+    """docs/plans/2026-12-25-return-in-narrow.md 2: five tries at one stand, then after 10 s, 20 s, 30 s and every 30 s;
+    a way found then is driven."""
+    r, _ = blocked_return()
+    r.stop_answers = [no_path] * 8 + [other_path]
     first_hold(r)
-    run_until(r, lambda rec: warnings(r, "obstacle_replans_spent") or now(r) > 200.0, limit=40000)
-    assert len(rows(r)) == 5 and r.core.blocked_replans_used == 5
-    t_spent = now(r)
-    run_until(r, lambda rec: now(r) - t_spent > 15.0)
+    run_until(r, lambda rec: len(rows(r)) == 9 or now(r) > 400.0, limit=40000)
+    gaps = [b["time_s"] - a["closed_s"] for a, b in zip(rows(r), rows(r)[1:])]
+    assert gaps == pytest.approx([6.0] * 4 + [11.0, 21.0, 31.0, 31.0], abs=0.2)  # a fresh second of hold each
     spent = warnings(r, "obstacle_replans_spent")
     assert len(spent) == 1 and spent[0]["phase"] == "return_home" and spent[0]["last_status"] == "no_path"
-    assert len(rows(r)) == 5 and r.core.commands.status == "running"
-    block["on"] = False
     run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert [x["status"] for x in r.loop.session.results[-1]["blocked_replans"]] == ["no_path"] * 8 + ["success"]
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+@pytest.mark.parametrize("moved, used", [(0.25, 3), (0.35, 0)])
+def test_the_tries_are_counted_anew_once_the_truck_has_gone_on(moved, used):
+    core = SimpleNamespace(_blocked_from=(1.0, 0.0), blocked_replans_used=3, _blocked_stands=0,
+                           BLOCKED_PROGRESS_M=MissionCore.BLOCKED_PROGRESS_M,
+                           _blocked_odom=lambda rear: (float(rear[0]), float(rear[1])))
+    MissionCore._blocked_count_moved(core, (1.0 - moved, 0.0, 0.0))  # noqa: SLF001
+    assert core.blocked_replans_used == used and core._blocked_stands == (used == 0)  # noqa: SLF001
 
 
 def test_the_grid_wait_limit_closes_a_blocked_need_without_ending():

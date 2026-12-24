@@ -194,14 +194,16 @@ def test_a_covered_lidar_behind_another_reason_is_not_the_wait():
     assert core.covered_wait(20.0) is None and not warns(calls, "lidar_covered")
 
 
-def test_a_truck_driving_or_off_the_approach_waits_for_nothing():
+def test_a_truck_driving_waits_for_nothing_and_a_blocked_transport_has_no_limit():
     for phase, limit in (("approach", (0.5, "ok")), ("transport", (0.0, "occupied"))):
         core, _, _, calls = make(phase, limit=limit, velocity=(0.0, 0.0))
         real(core, calls)
         core._blocked_tick = lambda *a: None
         core.permission(10.0, REAR, 0.0, 0.3, False, None)
         core.permission(30.0, REAR, 0.0, 0.3, False, None)
-        assert core.blocked_wait(30.0) is None, phase
+        # the transport and the return do not end on it: told without a limit (docs/plans/2026-12-25-return-in-narrow.md 3)
+        want = None if phase == "approach" else {"phase": phase, "since_s": 20.0, "limit_s": None, "tries": 0}
+        assert core.blocked_wait(30.0) == want, phase
 
 
 def test_off_the_real_core_no_progress_still_ends_the_return():
