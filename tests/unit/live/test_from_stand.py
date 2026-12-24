@@ -200,11 +200,13 @@ def test_the_explorer_backs_away_from_a_wall_ahead(ahead, unattended):
     assert any(x.get("direction_cut") for x in r.recs[n:]) is not unattended
 
 
-def test_by_hand_nothing_changes():
+def test_by_hand_where_an_obstacle_holds_and_no_escape_is_offered():
+    """A DEGRADE session with --obstacle-stop: it stood before a wall for good, whatever was asked."""
     r = goto_rig()
-    for _ in range(40):
+    for _ in range(140):
         r.cycle(teleop=BACK)
-    assert not any(x.get("from_stand") for x in r.recs) and r.bridge.from_stand.d is None
+    assert not any(x.get("escape_offer") for x in r.recs)
+    assert max(c - z for c, z in zip(r.mcu.counts, r.zero, strict=True)) < -0.02 * COUNTS_PER_M
 
 
 def test_forward_with_something_behind_starts_too():
