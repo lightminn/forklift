@@ -1762,7 +1762,7 @@ class RealLoop:
         request, with how it was known: ``not_checked`` says nothing measured it."""
         kind, serial = request.get("kind"), int(request["serial"])
         if self._self_told is not None and self._self_told[0] == serial:
-            return self._self_told[1]
+            return "confirm" if self._self_told[1] == "confirm" else None
         tl, stage = self.lift_drive(), (kind, request.get("mission_id"), request.get("phase_started"))
         how, verdict, seen = "person", None, {}
         if kind in ("lifted", "settled") and tl is not None:
@@ -1791,9 +1791,9 @@ class RealLoop:
         if verdict is None and tl is not None and kind in ("lifted", "settled") and "drop_room_m" not in request \
                 and stage not in self._self_again:
             self._self_again.add(stage)
-            how = "again"
-            (tl.press_on if kind == "settled" else tl.again)()
-        self._self_told = (serial, verdict)
+            if (tl.press_on if kind == "settled" else tl.again)():
+                how = "again"  # this question closes with the next tick
+        self._self_told = (serial, verdict or how)
         row = {"kind": kind, "how": how, "serial": serial, "mission_id": request.get("mission_id"), **seen}
         self.self_check_rows = [*self.self_check_rows, row][-self.SELF_CHECKS_KEPT:]
         self._emit({"t": "self_check", "time_s": self._t(int(self.clock())), **row})
@@ -1815,7 +1815,7 @@ class RealLoop:
     def _question_open(self) -> dict | None:
         """The question a person is to answer now; None with none open or one the vehicle answered itself."""
         open_, told = self.core.operator_open(), self._self_told
-        return None if open_ is not None and told == (open_["serial"], "confirm") else open_
+        return None if open_ is not None and told in ((open_["serial"], "confirm"), (open_["serial"], "again")) else open_
 
     @staticmethod
     def _landed(tl, surface_m: float) -> bool:

@@ -82,24 +82,25 @@ class TimedLift:
                 self._heights[key] = None if h is None else h - off
         return off
 
-    def again(self) -> None:
-        """The drive that ended before its time goes on with what is left of it."""
+    def again(self) -> bool:
+        """The drive that ended before its time goes on with what is left of it. False: there is none."""
         d, self.short = self._drive, False
         if d is not None and d["ended"]:
             moved = self.est.moved_m
             d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
                      ended=False, cut_us=None, spent_us=0)
             d["cap_us"] = self._cap_us(d)
+        return d is not None
 
-    def press_on(self) -> None:
+    def press_on(self) -> bool:
         """A lowering that is over, with nothing to say the forks stand on the floor: what is left of it, and the time
         over the height again (:data:`LOWER_EXTRA_S`)."""
-        self.again()
-        d = self._drive
+        on, d = self.again(), self._drive
         if d is not None and d["way"] < 0:
             self.landed_m = None
             d["need_m"] = max(0.0, d["need_m"]) + LOWER_EXTRA_S * d["speed"]
             d["cap_us"] = self._cap_us(d)
+        return on
 
     def let_go(self) -> None:
         """This tick's frame holds the axes for the loop's own reasons (a late map, a slow tick, the wheels): a press it
