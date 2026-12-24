@@ -602,3 +602,18 @@ def test_finish_goes_to_the_bridge_only_with_the_explorer(tmp_path):
     by_hand = {"kind": "survey", "name": "room", "finish": True}
     assert "--survey-finish" not in hub_survey.variant_args(cfg, by_hand)[0]
     assert hub_survey.clean_variant({**by_hand, "title": "  "}) == by_hand
+
+
+def test_the_status_names_the_map_of_the_registered_site(tmp_path):
+    from forklift_core.live import site_pointer
+
+    cfg = config(tmp_path)
+    root = Path(cfg.bundle_root)
+    assert hub_survey.registered(cfg) is None
+    (root / site_pointer.PENDING).write_text("")
+    assert hub_survey.registered(cfg) == {"map_id": None, "pending": True}  # the first one, under way
+    (root / site_pointer.PENDING).unlink()
+    (root / site_pointer.POINTER).write_bytes(site_pointer.pointer_bytes(**{**dict.fromkeys(site_pointer.POINTER_FIELDS, "x"), "map_id": "ab" * 32}))
+    assert hub_survey.registered(cfg) == {"map_id": "ab" * 32, "pending": False}
+    (root / site_pointer.POINTER).write_text("{")
+    assert hub_survey.registered(cfg) is None
