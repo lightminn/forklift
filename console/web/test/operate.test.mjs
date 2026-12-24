@@ -229,6 +229,10 @@ test("two places alike: the one a person picks starts the run anew, and the same
   const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true });
   assert.deepEqual(card.choice, spots);
   assert.match(card.text, /2곳과 비슷합니다/);
+  const none = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, elsewhere: true });
+  assert.deepEqual([card.side.map(([act]) => act), none.choice], [["elsewhere", "reopen"], []]);
+  const one = { ...s.state, start_choice: { ...s.state.start_choice, candidates: spots.slice(0, 1), why: "search_timeout" } };
+  assert.match(operateView({ st: one, hub: HUB, task: null, marks: MARKS, hasLease: true }).text, /이곳과 비슷합니다/);
   const { id, places } = startPlaces(s.state);
   s.press("start", { pick: places[1], pickId: id });
   assert.deepEqual(await s.run(), ["lease", "start_place", "mode", "lease", "relocalize", "confirm", "submit"]);
