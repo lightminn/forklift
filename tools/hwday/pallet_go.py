@@ -352,13 +352,19 @@ async def ask(c, a, expect, wait):
     tmp = a.looks / "ask.json.tmp"
     tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
     os.replace(tmp, a.looks / "ask.json")
-    end, said = time.monotonic() + ASK_S, None
+    end, said, away = time.monotonic() + ASK_S, None, False
     while said is None:
         if time.monotonic() > end:
             raise End(f"보기의 답이 {ASK_S:.0f} s 안에 없음")
         c.check()
         await wait()
         await asyncio.sleep(SEND_S)
+        beat = a.looks / "live.jpg"
+        there = beat.exists() and time.time() - beat.stat().st_mtime <= 5.0
+        if there and away and not (a.looks / "ask.json").exists():  # the camera process is another one now: the question went with the old
+            tmp.write_text(json.dumps({"id": me, "teach": None, "far": True, "expect": expect}))
+            os.replace(tmp, a.looks / "ask.json")
+        away = not there
         try:
             said = json.loads((a.looks / "answer.json").read_text())
         except (OSError, ValueError):

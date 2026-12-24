@@ -95,6 +95,14 @@ always in the same place, everything for repair behind [정비]. The page before
 this file, is `/old` on the same address ([정비] → 예전 화면 열기). 지도 만들기 and 팔레트 옮기기 still open `/old`. A console
 served without the hub (Isaac live, the mock vehicle, a bridge by itself) opens on the old page; the new one is `/new`.
 
+On the drive map (이동 모드) the hub also runs a pallet round (`tools/hub_round.py`): `round_start` with the pallet's and the
+drop place's marks starts `tools/hwday/pallet_round.py start --ready` as its child -- forks to the floor, one roll of the wheels
+back by some 5 to 12 cm if they have not counted since the console began (ahead 10 cm, then back 20 cm, while they still do
+not), then the round -- and `pallet_cam.py` if no camera process
+runs (ended with the round; 10 min later if the round stopped on the way). `status()["round"]` tells the stage, what is waited
+for, why it stopped and which of start / next / stop apply; `round_next` goes on, `round_stop` ends it. The operator's STOP is
+the bridge's as always. Output: `~/hwday_logs/*_round_*.out`.
+
 One line sets the mode a power-up starts in (`CONSOLE_MODE` in `~/.config/forklift-console/env`) and restarts the hub;
 it also installs the hub, its start script and the three consoles' start scripts from this checkout, and stops and disables
 the two old per-console units (`forklift-teleop-console`, `forklift-bench-console`), which are no longer installed:
