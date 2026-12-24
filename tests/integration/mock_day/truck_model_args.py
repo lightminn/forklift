@@ -4,7 +4,9 @@ LEFT:RIGHT duties a standing wheel needs (0.06:0.09, inside the 2026-12-21/22 re
 0.03, and 0.15 rad/s under which a rolling wheel stands (the truck's stop dead from 20-40 mm/s; without it the model
 crept on for seconds after a stop). The two wheels turn and stand as one, as on the floor: apart, the left one alone counted
 at every start and stop, up to 24 mm (2.4 deg) the truck's true pose never made, and a pallet was lined up to eight times
-over (2026-12-24; the truck's own drives to line up: 5 to 23 mm, 0.2 to 1.7 deg off). MOCK_ARGS="" runs the exact model as before."""
+over (2026-12-24; the truck's own drives to line up: 5 to 23 mm, 0.2 to 1.7 deg off). STATE has the truck's own words (its
+image of 2026-12-23): no e-stop input with the waiver (estop_unwired), and the battery's reading. MOCK_ARGS="" runs the exact
+model as before."""
 import os
 import sys
 from pathlib import Path
@@ -12,6 +14,7 @@ from pathlib import Path
 from forklift_core.plant import steer_link
 
 WHEEL_FRICTION = "0.06:0.09:0.03:0.15"
+BATTERY_ADC = "22536"  # the median of 60,000 STATEs, 2026-12-23
 
 
 def lift_args() -> list:
@@ -25,9 +28,17 @@ def lift_args() -> list:
     return list(relook_hil.TRUCK_LIFT)
 
 
+def product() -> str:
+    """The board's USB product string (a pty has none), as the truck's own image d0440c8b5 has it: the e-stop waiver,
+    without which nothing arms on a STATE that says estop_unwired; ``ol=1`` with the lift going up and down without its
+    sensor -- without it the run knows no fork height and never counts as standing (ws1 32364)."""
+    timed = os.environ.get("MOCK_LIFT") == "timed"
+    return "forklift-mcu normal OPEN 0123456789ab rec=1f4207f4 waiver=17b73d71" + (" ol=1" if timed else "")
+
+
 def main() -> None:
     args = ["--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", WHEEL_FRICTION,
-            "--wheel-together", "1", *lift_args()]
+            "--wheel-together", "1", "--estop-waived", "1", "--battery-adc", BATTERY_ADC, *lift_args()]
     print(" ".join(f"--model-arg={a}" for a in args))
 
 

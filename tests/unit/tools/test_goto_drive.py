@@ -1870,3 +1870,30 @@ def test_a_truck_another_program_moves_is_followed_and_looked_for_where_it_stand
     assert len(seen) >= looks and (looks or not seen) and all(q == ("moved", True, True) for q in seen)
     assert misses or len(seen) == looks
     assert {e for e, _h in hand} == {gd.HAND_MOVING_S, gd.HAND_STANDING_S} and {h for _e, h in hand} == {"pallet_go"}
+
+
+@pytest.mark.parametrize("wheel_s,least,most", [(0.0, 314.0, 316.0), (10.0, 314.0, 316.0), (400.0, 59.0, 61.0)],
+                         ids=["the link lost", "a wheel back after 10 s", "a wheel gone for good"])
+def test_the_wait_for_a_stand_is_short_where_a_wheel_is_what_is_missing(monkeypatch, wheel_s, least, most):
+    """Disarmed, no speed: the link may come back for 300 s; a board that is heard and does not read a wheel has 45."""
+    now = [100.0]
+    monkeypatch.setattr(gd.time, "monotonic", lambda: now[0])
+    by, n = gd.StandBy(15.0), 0
+    while by.left({"mode": "TELEOP", "armed": False, "parts": {"mt": {"wheels": [
+            {"state": "ok"}, {"state": "missing" if n * 0.05 < wheel_s else "ok"}]}}}):
+        now[0], n = now[0] + 0.05, n + 1
+    assert least < now[0] - 100.0 < most
+
+
+def test_a_goal_that_waited_for_a_stand_in_vain_does_not_wait_again_before_it_says_so(monkeypatch):
+    """315 s twice before the page heard of it (UBAI 1173400, 2026-12-24)."""
+    c, at = _drive_client(monkeypatch, [0.5])
+    waits = []
+
+    async def hold(limit_s):
+        waits.append(limit_s)
+        return False
+
+    c.hold_standing = hold
+    rec = _go(c, 1.0)
+    assert (rec["end"], rec["reason"]) == ("failed", "not_standing") and len(waits) == 1

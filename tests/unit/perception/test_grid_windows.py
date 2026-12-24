@@ -65,6 +65,53 @@ def test_the_windows_give_the_whole_grids_snapshot(mode, monkeypatch, inside_fre
     assert free > 10_000 and occupied > 1_000
 
 
+@pytest.mark.parametrize("inside_free", [False, True])
+def test_a_clearing_worked_out_once_gives_the_same_snapshots(mode, monkeypatch, inside_free):
+    """The real layer's worker (2026-12-24): the obstacles alone, the map to drive on and the one to plan on differ by the hits."""
+    monkeypatch.setattr(og, "CLEAR_KERNEL", True)
+    asks = ({}, {"suppress": [(1.0, 0.5, 0.3, 1.5, 1.5, True)]}, {"keep": True})
+    for seed in range(12):
+        g = og.ObstacleGrid(og.GridConfig(x_min_m=-HALF, x_max_m=HALF, y_min_m=-HALF, y_max_m=HALF, error=TABLE, max_mark_m=5.0,
+                                          max_clear_m=5.0, free_max_age_s=0.35, free_use_age_s=0.35, occupied_max_age_s=0.35,
+                                          close_gap_m=0.25, free_min_width_m=0.5, free_r_cap_m=0.2))
+        for s in scans(seed, inside_free):
+            g.add_scan(s)
+        worked, plain = [], og.ObstacleGrid._clear_group_cells
+        monkeypatch.setattr(og.ObstacleGrid, "_clear_group_cells", lambda self, group: worked.append(1) or plain(self, group))
+        for at in ((0.37, (0.0, 0.0, 0.0)), (0.37, (0.02, -0.01, 0.01)), (0.41, (0.02, -0.01, 0.01))):
+            got = []
+            for clears in (None, {}):
+                g.clears = clears
+                for kw in asks:
+                    kw = {"keep_occupied": got[0].state == og.OCCUPIED} if kw.get("keep") else kw
+                    got.append(g.snapshot(*at, **kw))
+            for a, b in zip(got[:3], got[3:]):
+                np.testing.assert_array_equal(a.state, b.state, err_msg=str(seed))
+                np.testing.assert_array_equal(a.free_stamp, b.free_stamp, err_msg=str(seed))
+        fresh = 3 * 3  # at each of the three instants the first scan is already older than free_max_age_s
+        assert len(worked) == 4 * fresh  # three times plain, once shared
+        monkeypatch.setattr(og.ObstacleGrid, "_clear_group_cells", plain)
+
+
+def test_the_disks_cover_the_cells_of_each_point_drawn_alone():
+    """The points of one cell are drawn once: the same cells as every point by itself, over the border too."""
+    g = og.ObstacleGrid(og.GridConfig(x_min_m=-2.0, x_max_m=2.0, y_min_m=-1.5, y_max_m=1.5, error=TABLE))
+    rng = np.random.default_rng(3)
+    x, y = rng.uniform(-2.6, 2.6, 60).repeat(5), rng.uniform(-2.1, 2.1, 60).repeat(5)
+    x, y = x + rng.normal(0.0, 0.02, 300), y + rng.normal(0.0, 0.02, 300)
+    r = rng.choice([0.04, 0.09, 0.2], 300)
+    res, want, got = g.config.resolution_m, np.zeros(g.config.shape, np.uint8), np.zeros(g.config.shape, np.uint8)
+    for px, py, pr in zip(x, y, r):
+        level = np.ceil(pr / (res / 4)) * (res / 4)
+        for di, dj in og._reach_offsets(level / res):
+            i, j = int(np.floor((px + 2.0) / res)) + di, int(np.floor((py + 1.5) / res)) + dj
+            if 0 <= i < want.shape[0] and 0 <= j < want.shape[1]:
+                want[i, j] = og.OCCUPIED
+    g._mark_disks(got, x, y, r)
+    np.testing.assert_array_equal(got, want)
+    assert 500 < int((want == og.OCCUPIED).sum()) < want.size
+
+
 def test_a_named_switch_is_kept(mode, monkeypatch):
     monkeypatch.setenv(og.CLEAR_ENV, "0")
     assert not og.prefer_cells() and not og.CLEAR_KERNEL and not og.WINDOWS
