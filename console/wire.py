@@ -27,6 +27,7 @@ from websockets.http11 import Request, Response
 
 CONTROL_PATH = "/api/v1/control"
 MEDIA_PATH = "/api/v1/media"
+PAGES = {"/": "index.html", "/index.html": "index.html", "/old": "index.html", "/new": "page.html"}
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -117,13 +118,15 @@ def frame(head: dict, body: bytes) -> bytes:
 def static_response(
     connection: ServerConnection, request: Request, web_root: Path
 ) -> Response | None:
-    """index.html, app.css and js/*.js from web_root; None lets the WebSocket through."""
+    """The console's files from web_root; None lets the WebSocket through. ``/old`` is the page of before 2026-12-24
+    (index.html), ``/new`` the one that followed it (page.html); which of the two ``/`` is, the server says (the console
+    hub: the new one; a back end by itself: the old one)."""
     path = request.path.split("?", 1)[0]
     if path in (CONTROL_PATH, MEDIA_PATH):
         return None
-    if path in ("/", "/index.html"):
-        rel = "index.html"
-    elif path == "/app.css" or (
+    if path in PAGES:
+        rel = PAGES[path]
+    elif path in ("/app.css", "/page.css") or (
         path.startswith("/js/") and path.endswith(".js") and ".." not in path
     ):
         rel = path.lstrip("/")

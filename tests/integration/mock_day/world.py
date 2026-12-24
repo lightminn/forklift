@@ -54,6 +54,8 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config  # noqa: E402
 # the room of tests/integration/test_teleop_explore_handoff.py (walls at the zone's edge, two blocks), x0 x1 y0 y1
 ROOM = (-1.5, 7.5, -3.0, 3.0)
 BLOCKS = [(5.6, 6.0, 1.0, 3.0), (1.5, 2.5, -3.0, -1.9)]
+# "scale,1/m": the way the truck really goes against what its wheels say ("1.05,0.02": 0.4 m and 9 degrees after 8 m)
+WHEEL_ERROR = tuple(float(v) for v in os.environ.get("MOCK_WHEEL_ERROR", "1,0").split(","))
 MAPPED = None  # mock_demo.sbatch: a real room, its map's occupied cells as boxes in the start's frame (a json file, never in the repository)
 if os.environ.get("MOCK_ROOM", "").endswith(".json"):
     MAPPED = json.loads(Path(os.environ["MOCK_ROOM"]).read_text())
@@ -65,7 +67,12 @@ WALL = 0.2
 PALLET = tuple(f(float(v)) for f, v in zip((float, float, math.radians),
                                           os.environ.get("MOCK_PALLET", "3.6,0,0").split(",")))
 NOISE_M = 0.01
-BEAMS, SAMPLE_US = 397, 252  # lidar.yaml's Standard mode at 10 Hz
+# the A2M12's own frames (1,108 scans of 2026-12-22, docs/validation/2026-12-24-mock-against-truck.md): a turn of
+# 90.3 ms, a sample each 252 us laid on two of the driver's 720 slots, the last sample 1.4 ms before the receipt
+SLOTS, SAMPLES, SAMPLE_US, TURN_NS, RECEIPT_NS = 720, 358, 252, 90_300_000, 1_400_000
+# MOCK_COVER="X:SECONDS:FROM:TO": once the truck has come to X m, something covers the LiDAR from bearing FROM to TO (deg
+# from ahead, left positive) for that long
+COVER = [float(v) for v in os.environ["MOCK_COVER"].split(":")] if os.environ.get("MOCK_COVER") else None
 # the forks' top (parameters.yaml: centre 0.04, 0.025 thick) meets the top deck (EPAL 6: the opening ends at 0.100)
 PLACED_LIFT_M = 0.100 - (0.04 + 0.025 / 2)
 BLADE_BOTTOM_M = 0.04 - 0.025 / 2  # with the lift down
@@ -204,11 +211,12 @@ class Truth:
         t_us, lift, motor, wl, wr, host = int(f[0]), float(f[3]), float(f[4]), float(f[5]), float(f[6]), int(f[7])
         wheel = float(f[9]) if len(f) > 9 else motor
         r = self.cfg.wheel_radius_m
-        self.v = (wl * r[0] + wr * r[1]) / 2
+        self.v = (wl * r[0] + wr * r[1]) / 2 * WHEEL_ERROR[0]
         k = math.tan(wheel) / self.link_base_m if self.link_base_m else self.cfg.steering.curvature(wheel)
         if k is None:  # past the map's end: the end's own curvature
             lo, hi = self.cfg.steering.angle_range
             k = self.cfg.steering.curvature(min(max(wheel, lo), hi))
+        k += WHEEL_ERROR[1]
         if self.last is not None:
             self.pose = advance_arc(*self.pose, self.v * (t_us - self.last) * 1e-6, k)
         self.last, self.lift, self.steer = t_us, lift, wheel
@@ -307,35 +315,55 @@ class Lidar(threading.Thread):
                                                                                        "baudrate")}}))
         assert why is None, why
         self.raw_gen, self.rng, self.n, self.late = secrets.randbits(62) + 1, np.random.default_rng(1), 0, 0
+        self.covered_ns = None
         assert facts["sample_period_us"] == SAMPLE_US
 
     def run(self) -> None:
-        span_ns = (BEAMS - 1) * SAMPLE_US * 1000
-        due = time.monotonic_ns() + 100_000_000
+        span_ns = (SAMPLES - 1) * SAMPLE_US * 1000
+        due = time.monotonic_ns() + TURN_NS
         while not self.halt.is_set():
             time.sleep(max(0.0, (due - time.monotonic_ns()) * 1e-9))
-            self._scan(time.monotonic_ns() - 2_000_000 - span_ns, span_ns)
-            due += 100_000_000
+            self._scan(time.monotonic_ns() - RECEIPT_NS - span_ns, span_ns)
+            due += TURN_NS
             if time.monotonic_ns() > due:  # late by a whole turn: the sensor does not catch up
                 self.late += 1
-                due = time.monotonic_ns() + 100_000_000
+                due = time.monotonic_ns() + TURN_NS
+
+    def _cover(self, now_ns: int, x: float, bearing) -> np.ndarray:
+        """The slots ``MOCK_COVER`` hides now."""
+        if COVER is None or (self.covered_ns is None and x < COVER[0]):
+            return np.zeros(len(bearing), dtype=bool)
+        if self.covered_ns is None:
+            self.covered_ns = now_ns
+            self.truth.event("lidar_covered", x=round(float(x), 3), for_s=COVER[1])
+        if now_ns - self.covered_ns > COVER[1] * 1e9:
+            return np.zeros(len(bearing), dtype=bool)
+        return np.remainder(np.degrees(bearing) - COVER[2], 360.0) <= (COVER[3] - COVER[2]) % 360.0
 
     def _scan(self, first: int, span_ns: int) -> None:
-        idx = np.arange(BEAMS)
+        idx = np.arange(SAMPLES)
+        # which slot the turn's first sample falls on differs from turn to turn, as on the truck: no slot is always empty
+        shift = self.rng.uniform(0.0, 2.0)
+        at = np.minimum(((np.arange(SLOTS) + shift) * SAMPLES / SLOTS).astype(int), SAMPLES - 1)
         poses = self.truth.at(first + idx * SAMPLE_US * 1000)
         mx, my, _mz, myaw = self.lidar.mount
         c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
-        ang = -math.pi + idx * (2 * math.pi / BEAMS)
+        step = 2 * math.pi / (SLOTS - 1)  # the driver's: its last slot is +180 deg again
+        ang = -math.pi + ((idx + 0.5) * SLOTS / SAMPLES - shift - 0.5) * step  # the middle of the slots it fills
         rays = poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang
         rmax = bench_lidar.SEEN_TO_M if self.view == "measured" else 12.0
         r = bench_lidar.cast(*rays, self.rects, rmax) if self.room is None else self.room.cast(*rays, rmax)
         # hidden or missed: NaN, the driver's word for a slot it has no sample of (+inf: a beam with no return)
-        r = bench_lidar.seen(ang, r + self.rng.normal(0.0, NOISE_M, BEAMS), self.lidar, self.view, self.rng)
+        slots = (r + self.rng.normal(0.0, NOISE_M, SAMPLES))[at]
+        ang = -math.pi + np.arange(SLOTS) * step
+        r = bench_lidar.seen(ang, slots, self.lidar, self.view, self.rng)
+        r[self._cover(first, poses[0, 0], ang + myaw)] = np.nan
         recv, pair = ra.clock_pair()
         msg = SimpleNamespace(
-            ranges=r.astype(np.float32), intensities=[], angle_min=-math.pi, angle_increment=2 * math.pi / BEAMS,
-            time_increment=SAMPLE_US * 1e-6, scan_time=float(np.float32(span_ns * 1e-9)), range_min=0.15,
-            range_max=12.0, header=SimpleNamespace(
+            ranges=r.astype(np.float32), intensities=[], angle_min=-math.pi, angle_increment=step,
+            time_increment=span_ns * 1e-9 / (SLOTS - 1), scan_time=float(np.float32(span_ns * 1e-9)), range_min=0.05,
+            range_max=16.0,  # the host drops a return past it
+            header=SimpleNamespace(
                 stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
                 frame_id=f"laser{ra.SDK_FORMAT_V2}#{self.run_id}.{self.start_id}"))
         out, why = self.stream.on_scan(first, msg.scan_time, recv, pair, frame_id=msg.header.frame_id)

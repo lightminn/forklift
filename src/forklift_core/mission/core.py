@@ -120,6 +120,7 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
 REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
+COVERED_GAP_S = 1.0  # a scan with a beam or two between two without any does not end the stand
 PROGRESS_LIMIT_S = 60.0  # work time without a metre nearer (near the pallet on the real core: TRACKING_GOES_ON_M)
 BLOCKED_SHOWN_S = 5.0  # a shorter stand before a blocked way is not told
 TRACKING_GOES_ON_M = 0.05  # nearer by this in a stretch of the time limit: a slow approach or insert, not a standing one
@@ -3264,7 +3265,9 @@ class MissionCore:
                         pocket.pop("zero_since", None)
                         pocket["zero_stage"] = stage_
                 pocket.setdefault("zero_since", t)
-                hooks.require(self.commands.work_elapsed(pocket["zero_since"], t) < 5.0, f"pocket_stop in {ms.phase}: {why}")
+                # a covered LiDAR is waited for here too (lead 2026-12-24)
+                hooks.require(self._elapsed_without(self.covered_stands, pocket["zero_since"], t) < 5.0,
+                              f"pocket_stop in {ms.phase}: {why}")
             else:
                 pocket.pop("zero_since", None)
         # Plan D4: an occupied cell on the path ahead stops the truck where
@@ -3341,6 +3344,8 @@ class MissionCore:
         elif not gate_only:
             obstacle["blocked_ticks"] = 0
         # (a restart-confirmation tick neither counts nor resets the blocked stop: the raw limit allowed a restart)
+        if self.real_transport_core():
+            self._note_covered(t, allowed, why)
         if self.real_transport_core() and not gate_only:
             # 8.1 follow-up D1: the real core's own accumulated hold (blocked_ticks stays the Isaac runner's)
             blocked_now_ = bool(acting and obstacle_hold and why == "occupied")
@@ -3934,11 +3939,46 @@ class MissionCore:
         else:
             self.steer_stands = [*self.steer_stands, [float(since), float(t)]]
 
+    covered_stands = ()  # [from, to] of the stands before a direction the LiDAR gets nothing from though the map has a wall
+    covered_sectors = ()
+
+    def _note_covered(self, t: float, allowed: float, why: str | None) -> None:
+        """The wheels are held by unknown cells in a direction no beam came back from, where the registered map has
+        something (``RealLayer.shut_hold``): warned, and not counted by the no-progress and tracking limits. The truck
+        waits for the beams and goes on by itself (lead 2026-12-24)."""
+        ask = getattr((self.obstacle or {}).get("layer"), "shut_hold", None)
+        trace_ = self._limit_trace or {}
+        qs_, k_ = trace_.get("questions") or [], trace_.get("decided_by")
+        way_ = qs_[k_]["direction"] if k_ is not None and k_ < len(qs_) else trace_.get("direction") or 1
+        sectors = ask(way_) if ask is not None and allowed == 0.0 and why == "unknown" else ()
+        if not sectors:
+            return
+        self.covered_sectors = sectors
+        if not self.covered_stands or t - self.covered_stands[-1][1] > COVERED_GAP_S:
+            self.covered_stands = [*self.covered_stands, [float(t), float(t)]]
+            self.hooks.warn(t, "lidar_covered", {"phase": self.ms.phase, "sectors": list(sectors)}, key=(float(t),))
+        self.covered_stands[-1][1] = float(t)
+
+    def covered_wait(self, t: float) -> dict | None:
+        """The stand before such a direction now: the phase, how long, and the sectors."""
+        if not self.covered_stands or t - self.covered_stands[-1][1] > COVERED_GAP_S:
+            return None
+        since_ = float(t) - self.covered_stands[-1][0]
+        return None if since_ < BLOCKED_SHOWN_S else {"phase": self.ms.phase, "since_s": since_,
+                                                      "sectors": list(self.covered_sectors)}
+
     def docking_elapsed(self, since: float, now: float) -> float:
-        """``work_elapsed`` without the approach's standing steers inside that interval."""
-        return self.commands.work_elapsed(since, now) - sum(
-            self.commands.work_elapsed(max(a, since), min(b, now)) for a, b in self.steer_stands
-            if min(b, now) > max(a, since))
+        """``work_elapsed`` without the approach's standing steers and the covered LiDAR's stands inside that interval."""
+        return self._elapsed_without([*self.steer_stands, *self.covered_stands], since, now)
+
+    def _elapsed_without(self, stands, since: float, now: float) -> float:
+        """``work_elapsed`` without the ``[from, to]`` stands inside that interval."""
+        out, end = self.commands.work_elapsed(since, now), float(since)
+        for a, b in sorted(stands):
+            a, b = max(a, end), min(b, now)
+            if b > a:
+                out, end = out - self.commands.work_elapsed(a, b), b
+        return out
 
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
@@ -4114,7 +4154,7 @@ class MissionCore:
     def _goal_hold_due(self, signed_speed: float) -> bool:
         """The SLAM is tracking and the phase's final goal within its hold's window (``follow``'s last rule)."""
         ms = self.ms
-        if ms.phase == "approach" and self.docking_follows_slam():
+        if ms.phase == "approach" and self.docking_follows_slam() or self.leg_unsearched(ms.phase):
             return False
         return (
             ms.phase in ("observe", "approach", "transport", "return_home")
@@ -6196,7 +6236,7 @@ class MissionCore:
         }
         hooks.write_paths()
         hooks.show_path(paths["approach"], "Approach", (0.05, 0.45, 1.0))
-        if "transport" in paths:  # 10b-2: an approach-only mission has none
+        if "transport" in paths and paths["transport"].status != "not_searched":  # 10b-2: an approach-only mission has none
             hooks.show_path(paths["transport"], "Transport", (1.0, 0.65, 0.04))
         if not self._real_vehicle():  # sim-to-real 4d-2a: a simulation export, none on the real truck
             hooks.export_scene()
@@ -10414,8 +10454,8 @@ class MissionCore:
         slam = self.slam
         trackers = self.trackers
         docking = slam["docking"]
-        if docking["status"] not in ("pending", "armed"):
-            return
+        if docking["status"] not in ("pending", "armed") or self.leg_unsearched("transport"):
+            return  # (the live leg arms it on its own path)
         full = paths["transport"]
         # The current round's stop: 1.5 m, then 0.4 m (Codex 5de6c3a P2).
         prefix = final_straight_prefix(full, docking.get("keep_m", geometry.delivery_straight_m))
@@ -11274,6 +11314,8 @@ class MissionCore:
                     )
                     event["pallet_frame_change"] = list(frame_change)
                     slam["return_scenario"] = return_scenario
+            if self.leg_unsearched(leg):
+                return  # the live leg plans it from the released pose; its own replan here would be a second search
             need_ = {"leg": leg, "event": event, "after": tuple(float(v) for v in after),
                      "return_scenario": return_scenario, "redo": False}
             if self.real_transport_core():
@@ -11713,7 +11755,14 @@ class MissionCore:
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
-            hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
+            if self.real_transport_core():
+                # docs/plans/2026-12-24-c-start-without-carry.md (lead): no way yet ends nothing and calls nobody -- the
+                # truck stands and asks again; STOP and the other ends stay the operator's
+                if tries >= 5:
+                    hooks.warn(t, "leg_search_goes_on", {"phase": ms.phase, "tries": tries,
+                                                         "status": named_failure(live)}, key=ms.phase)
+            else:
+                hooks.require(tries < 5, f"obstacle_live_plan_failed in {ms.phase}: {named_failure(live)}")
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
@@ -12361,6 +12410,11 @@ class MissionCore:
         hooks.set_rear(rear_)
         slam["control"][-1][1:4] = rear_.tolist()
 
+    def leg_unsearched(self, leg: str) -> bool:
+        """Whether ``leg`` still is the placeholder of ``plan_transport(search_later_legs=False)``: no path to follow, hold
+        or arm by -- the live leg plans it (docs/plans/2026-12-24-c-start-without-carry.md)."""
+        return leg in ("transport", "return_home") and getattr(self.paths.get(leg), "status", None) == "not_searched"
+
     def job_pending(self) -> bool:
         return self.pending is not None or self.grid_need is not None
 
@@ -12505,7 +12559,8 @@ class MissionCore:
                         self._moving_carry = None  # a stand ends the motion watch (Codex impl round 1 P2-3)
                 return SimpleNamespace(hold=running_ and (self.release_replan_needed is not None
                                                           or self.observe_failed_needed is not None
-                                                          or self.stop_need is not None))
+                                                          or self.stop_need is not None
+                                                          or self.leg_unsearched(self.ms.phase)))
             if self.release_replan_needed is not None and not paused and self.commands.status == "running":
                 need, self.release_replan_needed = self.release_replan_needed, None
                 self._ask("release", lambda t_, rear_, need_=need: self._release_request(t_, need_),
@@ -12517,6 +12572,11 @@ class MissionCore:
                 return SimpleNamespace(hold=True)
             if self.stop_need is not None and not paused and self.commands.status == "running":
                 return self._stop_need_tick(t, rear, truth_speed)
+            if (self.leg_unsearched(self.ms.phase) and not paused and self.commands.status == "running"
+                    and (self.slam is None or self.slam.get("pending_release") is None)):
+                # the leg is asked here and the truck stands between the tries too: nothing follows the placeholder
+                self.live_leg(t, rear, self.ms.phase == "transport")
+                return SimpleNamespace(hold=True)
             return SimpleNamespace(hold=False)
         moving_ = (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
         if moving_:  # 4d-1: a safety speed (the runner passes the true speed exactly in the simulation)
@@ -12946,6 +13006,9 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **grid_,
+                       # docs/plans/2026-12-24-c-start-without-carry.md: a stop at the lift drives no later leg, and
+                       # a carry's are planned again from where the truck stands (``live_leg``)
+                       search_later_legs=not (options.grid_planning and self.real_transport_core()),
                        **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_transport",
@@ -14314,6 +14377,7 @@ class MissionCore:
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
+        self.covered_stands, self.covered_sectors = (), ()
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()

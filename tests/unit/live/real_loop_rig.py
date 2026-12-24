@@ -421,7 +421,7 @@ class Rig:
 
         self.layer = None
         if real_layer:
-            from forklift_core.live.real_layer import ManualWorker, RealLayer, real_layer_configs
+            from forklift_core.live.real_layer import V_SCAN_SHARE_PLAIN, ManualWorker, RealLayer, real_layer_configs
             from forklift_core.live.real_teleop import DelayBound
             from forklift_core.perception.obstacle_grid import AgeErrorTable
             from forklift_core.planning.geometry import Footprint
@@ -443,7 +443,7 @@ class Rig:
             hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.0, y_max_m=3.0)
             # scan_period_s: 0.12 is the operating lidar.yaml's (its stop latency 0.52 s, U3e-1b)
             grid_cfg, perm_cfg = real_layer_configs(layer_cfg, error_table=table, budget_s=0.10, scan_period_s=scan_period_s,
-                                                    state_delay_s=0.05, v_scan_mps=0.225, kappa_max_inv_m=kappa_,
+                                                    state_delay_s=0.05, v_scan_mps=V_SCAN_SHARE_PLAIN * 0.20, kappa_max_inv_m=kappa_,
                                                     hall=hall)
             # the hull with the forks is what the permission checks; the scans' own outline is the body alone (the
             # Isaac layer's rule) -- the cells under the forks may be FREE
@@ -566,7 +566,7 @@ class Rig:
             imu_unqualified=(lambda n: True) if imu_unqualified else None)  # U3a: as the operating assembly gives it
         self.loop = RealLoop(core=core, session=RealSession(core, self.link), permit=self.permit, port=self.port,
                              host=self.host, link=self.link, channels=self.channels, transport=self.transport,
-                             params=params, odometry=self.odo, kinematics=KIN, max_speed_mps=0.15,
+                             params=params, odometry=self.odo, kinematics=KIN, max_speed_mps=0.20,
                              start_ns=10_000 * MS,
                              slam_source=FakeSlam(self) if reloc else SimpleNamespace(replies=lambda n: []),
                              evidence=evidence, base_scenario=core.options.scenario, wait_pose=None,

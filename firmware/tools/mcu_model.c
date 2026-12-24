@@ -8,7 +8,7 @@
                     [--hand-turn-wheel 0|1 --hand-turn-revs N --hand-turn-ms T
    --hand-turn-duration-ms D]
                     [--commission-build 1 [--commission-time-ms N] [--commission-single 1 | --bench 1]]
-                    [--outputs-locked 1]
+                    [--outputs-locked 1] [--estop-waived 1] [--battery-adc N]
                     [--encoder-sign-flip 0|1] [--encoder-frozen 0|1] [--encoder-test-thresholds 1]
                     [--stop-grace-ms N] [--lift-turns STEP:GAP]
                     [--lift-open UP:DOWN[:DELAY_MS[:HELD_A]]] [--lift-wired-reverse 1]
@@ -22,6 +22,8 @@
    --commission-build 1: an FW_COMMISSION build (COMMISSION only; synthetic duty limit 0.15 and time
    limit 2000 ms, the plan's proposals, or --commission-time-ms). --outputs-locked 1: the
    outputs_locked build bit (the model's plant still follows the outputs the core computes).
+   --estop-waived 1: no e-stop input and the waiver, as the truck's image (2026-12-23): STATE carries estop_unwired.
+   --battery-adc N: the board's battery reading in every STATE (0, the default: none).
    --commission-single 1: the fw-single image (partial-parts plan 2026-11-25 PR-B): an open
    commissioning model with one axis per arming; the product string ends " lim=lr1 sa1".
   --bench 1: the bench image (bench console plan A1, mcu-link contract 8): an open commissioning model that takes
@@ -106,7 +108,7 @@
    --wheel-load FL:FR:EL:ER:AT:LEN: the drive wheels under friction (plant.h wheel_load): FL, FR the duty it takes from a
    turning left / right wheel, EL, ER more of it from AT to AT + LEN of the wheels' mean travel (rad, both ways added);
    the ADC then reads the two motors' currents.
-   --wheel-together 1 (with --wheel-load): the two wheels turn and stand as one, as on the floor (the truck's own starts,
+   --wheel-together 1 (with --wheel-load or --wheel-friction): the two wheels turn and stand as one, as on the floor (the truck's own starts,
    16 legs of 2026-12-21 and 22: at most 4 mm between them).
    --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
    (0 < D < 1), none to go back; it is gone 0.4 rad back.
@@ -139,6 +141,7 @@ typedef struct {
     uint8_t tx[TX_CAP];
     size_t tx_len;
     long fault_at_ms, estop_at_ms, estop_release_ms, silent_at_ms;
+    long battery_adc;
     long hand_wheel, hand_revs, hand_at_ms, hand_duration_ms;
     bool fault_fired;
     long state_silent_at_ms, state_silent_ms; /* 6a: STATE writes withheld in [at, at + ms) */
@@ -290,6 +293,7 @@ static void hal_read(void *ctx, drive_inputs *in)
             in->adc_raw[B.cur_ch[k]] = (uint16_t)fmin(65535.0, raw);
         }
     }
+    in->battery_adc = (uint16_t)B.battery_adc;
     in->estop_active = B.estop_at_ms >= 0 && t >= B.estop_at_ms &&
                        (B.estop_release_ms < 0 || t < B.estop_release_ms);
     /* bench7: an update event passes between every two calls here (20 kHz PWM, 1 kHz ticks); the frames are read
@@ -720,6 +724,11 @@ int main(int argc, char **argv)
     }
     B.fault_at_ms = arg_long(argc, argv, "--fault-at-ms", -1);
     B.estop_at_ms = arg_long(argc, argv, "--estop-at-ms", -1);
+    B.battery_adc = arg_long(argc, argv, "--battery-adc", 0);
+    if (B.battery_adc < 0 || B.battery_adc > 65535) {
+        fprintf(stderr, "--battery-adc: 0 to 65535\n");
+        return 2;
+    }
     B.estop_release_ms = arg_long(argc, argv, "--estop-release-ms", -1);
     B.silent_at_ms = arg_long(argc, argv, "--silent-at-ms", -1);
     B.hand_wheel = arg_long(argc, argv, "--hand-turn-wheel", -1);
@@ -762,6 +771,10 @@ int main(int argc, char **argv)
     static drive_config cfg;
     static fw_app app;
     cfg = make_config(commission, commission_time_ms, locked || hil_plant, enc_test, stop_grace_ms);
+    if (arg_long(argc, argv, "--estop-waived", 0) != 0) {
+        cfg.estop_wired = false;
+        cfg.estop_waived = true; /* fw_app_init refuses it with a commissioning or a locked build */
+    }
     cfg.hil_plant = hil_plant; /* 6a: with outputs_locked; fw_app_init refuses it with a commissioning build */
     const char *lift_turns_arg = NULL;
     int lift_turns_n = arg_all(argc, argv, "--lift-turns", &lift_turns_arg, 1);
@@ -1012,8 +1025,8 @@ int main(int argc, char **argv)
         B.p.load_len = v[5];
     }
     const char *together = arg_str(argc, argv, "--wheel-together");
-    if (together && (strcmp(together, "1") != 0 || !load)) {
-        fprintf(stderr, "--wheel-together 1: with --wheel-load\n");
+    if (together && (strcmp(together, "1") != 0 || (!load && !wheel_friction))) {
+        fprintf(stderr, "--wheel-together 1: with --wheel-load or --wheel-friction\n");
         return 2;
     }
     B.p.wheel_together = together != NULL;
