@@ -665,6 +665,7 @@ const newPlaces = () => {
 const ACT_OPERATE = {
   start: () => start(),
   start_clear: () => start({ forksClear: true }),
+  start_here: () => start({ here: true }), // the person says it stands where the map begins
   blind: () => start({ camera: false }),
   look: () => oper.press("look", runNow()),
   resume: () => oper.press("resume", runNow()),
