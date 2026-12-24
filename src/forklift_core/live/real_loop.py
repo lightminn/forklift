@@ -2809,6 +2809,8 @@ class RealLoop:
         at = max(ns, int(limit_ns))
         if base is not None and self._fd_moved(base):
             return "rec_write:stop_ended"  # a later piece: the truck must still stand where the first one passed
+        if base is None:
+            self._handoff_guard(ns)
         if fz.kind == "B" and (fz.b or {}).get("relook_m") is not None:
             # C's relook move stands on its own record, not on B's registration (observed again by C): design 2.2
             rl_ = self._relook
@@ -2828,10 +2830,7 @@ class RealLoop:
             return None
         # a later piece of the first frame: the still window closed when it was queued -- the frozen baseline above
         # stands in for it (Codex 10b-2 impl round 1 P2-1); the rest of the identity is judged again as at its start
-        # A place put on the map was seen from no stand: its own record may have ended (a slow computer lost half a second
-        # while it planned, UBAI 1174181) as long as the truck stands where it stood by its wheels.
-        view = self._rec_view(at)
-        why = rec_.registration_why(view, token=False, stop=base is None and not rec_.map_stand_kept(view))
+        why = rec_.registration_why(self._rec_view(at), token=False, stop=base is None)
         if why is not None:
             return f"rec_write:{why}"
         why = self._c_face_nearer(fz) if fz.kind == "C" and fz.c is not None and base is None else None
@@ -2907,9 +2906,10 @@ class RealLoop:
 
     def _handoff_guard(self, now_ns: int) -> None:
         """A published handoff lives only while its odometry, relocalization, the absence of a field recovery
-        (Codex 10b-2 impl round 1 P2-3), its MCU stand and its own span last (10b-3a: ``parent_moved`` once the stand
-        differs or the span went out, an out-and-back included; a SLAM freshness loss alone keeps it). Run before
-        the recognition tick, every request and every register."""
+        (Codex 10b-2 impl round 1 P2-3) and its own span last: ``parent_moved`` once the span went out, an out-and-back
+        included. Every STATE goes through the span, so the MCU stand beginning anew tells nothing more: STATEs come late
+        end it with the wheels where they were (UBAI 1174251). A SLAM freshness loss alone keeps it too. Run before the
+        recognition tick, every request, every register and the first pass of a first frame."""
         rec_ = self.recognition
         h = None if rec_ is None else rec_.handoff
         if h is None:
@@ -2921,8 +2921,7 @@ class RealLoop:
             why_ = "relocalized"
         elif getattr(self.core, "field_recovery", None) is not None:
             why_ = "field_recovery"
-        elif self.stand_since_ns != h.get("stand_since_ns") or self._handoff_span is None \
-                or self._handoff_span["bad"] or self._span_out(self._handoff_span):
+        elif self._handoff_span is None or self._span_out(self._handoff_span):
             why_ = "parent_moved"
         if why_ is not None:
             rec_.invalidate_handoff(why_)

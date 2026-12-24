@@ -851,6 +851,10 @@ class Recognition:
             reloc_key, stop = tuple(rt["reloc_key"]), False
         elif reg.stage == "C" and (self.handoff is None or reg.extra.get("handoff_gen") != self.handoff_gen):
             return "parent_invalid"  # 10b-3a: C's start reference is the handoff
+        if stop and (reg.stage == "C" or self.map_stand_kept(view)):
+            # the stand's record may have ended (a slow computer lost half a second, UBAI 1174181, 1174251) with the truck
+            # where it stood: C's is told by the handoff's span, every STATE through it; a place on the map was seen from none
+            stop = False
         if not self._range_current(fz):
             return "range_revision_changed"  # round 1 P2-4
         why = self.currency(reg.candidate, reg.result, view, stop=stop, reloc_key=reloc_key)
