@@ -101,6 +101,8 @@ const ENDED = {
   carrying: ["팔레트가 포크에 실려 있는 것 같습니다", "포크와 팔레트를 보고 누르세요."],
   forks_not_down: ["포크가 바닥까지 내려가지 않았습니다", "포크 밑에 걸린 것이 없는지 보고 누르세요."],
   drop_unreachable: ["내릴 곳에 차가 들어갈 자리가 없습니다", "지도에서 내릴 곳을 끌어 옮긴 뒤 누르세요."],
+  front_taken: ["팔레트 앞에 차가 설 자리가 없습니다", "팔레트 앞 2 m 안에 놓인 것이나 그려 둔 플랫폼이 없는지 보고 누르세요."],
+  platform: ["그려 둔 플랫폼에 막혀 갈 길이 없습니다", "지도의 플랫폼이 실제 자리와 크기에 맞는지 보고 누르세요."],
   no_path: ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."],
   place_unknown: ["차가 지도 어디에 있는지 모릅니다", "차를 손으로 조금 옮기거나, 벽이 잘 보이게 둘레를 치우고 누르세요."],
   lease: ["다른 화면이 차를 몰고 있어 멈췄습니다", "그 화면에서 [처음] 으로 나간 뒤 누르세요."],
@@ -187,6 +189,7 @@ export function moveView(v) {
   const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
   if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차는 출발한 뒤에 지도에 나타납니다.</p>'), side: old, marks: both };
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
+  const raised = v.raised ? '<p class="note">플랫폼 위에서는 아직 집거나 내리지 못합니다. 바닥에 있는 자리를 찍으세요.</p>' : "";
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
+  return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
 }

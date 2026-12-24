@@ -41,8 +41,9 @@ import dataclasses
 import itertools
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from forklift_core.mcu_link.messages import wheel_count_delta
 from forklift_core.live.odom_history import odom_entry, odometry_step
 from forklift_core.hostclock import NAME as LINK_CLOCK, mono_budget_s
 from forklift_core.live.real_run import RUN_STATE_DELAY_S
@@ -56,7 +57,7 @@ from forklift_core.localization.slam_real_scan import (
 from forklift_core.localization.start_reloc import base_from_rear
 from forklift_core.plant.real_vehicle import RealOdometry
 from forklift_core.plant.record_rows import sample_from_row
-from forklift_core.plant.steer_link import LinkOdometry, from_spec
+from forklift_core.plant.steer_link import LinkOdometry, TurnMix, from_spec
 
 STILL_POS_M = 0.01  # plan 2.2-4
 STILL_YAW_RAD = math.radians(0.5)
@@ -114,17 +115,38 @@ class OdomSteps:
         self.play = None  # the loose steering link's wheel (``use_link``), else the motor's angle
         self.odo = RealOdometry(vehicle, max_gap_s=ODOM_MAX_GAP_S)
         self.params, self.state_delay_s = params, float(state_delay_s)
+        self._mix = self._counts = None  # by the rear wheels' difference too (``use_link``); the counts of the last STATE taken
         self._prev = self._key = None
         self._has = False
 
-    def use_link(self, link) -> None:
+    def use_link(self, link, *, wheels: bool = False) -> None:
         """The steering table the bridge drove the survey with (its header's ``steer_link``): this odometry turns on the
-        same wheel (plan 2026-12-22-explore-steer-link)."""
-        self.play = LinkOdometry(link, self.odo.cfg.steering)
+        same wheel (plan 2026-12-22-explore-steer-link). ``wheels`` (its ``turn_wheels``, a survey driven by hand): and by
+        the rear wheels' difference, as the console's own pose did (``bridge_scan.ScanPermit.set_turn``)."""
+        self.play, self._mix = LinkOdometry(link, self.odo.cfg.steering), TurnMix() if wheels else None
+
+    def _turned(self, was, state, step):
+        """The step with half of its turn by the rear wheels."""
+        if step.reason == "time_not_increasing":
+            return step
+        before, self._counts = self._counts, (int(state.wheel_count_left), int(state.wheel_count_right))
+        if not step.integrated or before is None:
+            self._mix.clear()
+            return step
+        c = self.odo.cfg
+        left, right = (wheel_count_delta(self._counts[w], before[w]) * 2.0 * math.pi / c.counts_per_wheel_rev[w] * c.wheel_radius_m[w]
+                       for w in (0, 1))
+        x, y, yaw = step.pose
+        pose = (x, y, yaw + self._mix.more(math.hypot(x - was[0], y - was[1]), (right - left) / c.track_m - (yaw - was[2])))
+        self.odo.pose = pose
+        return replace(step, pose=pose)
 
     def advance(self, sample, conn):
         k = (conn, int(sample.state.boot_id))
+        was = self.odo.pose
         step = odometry_step(self.odo, sample.state, self.play)
+        if self._mix is not None:
+            step = self._turned(was, sample.state, step)
         # a step that only re-references (after a cut or a steering reading off the map) did not measure the
         # motion since the STATE before it: not continuous either (Codex C2a re-review 5 P2)
         continuous = not step.continuity_broken and step.reason != "rereference"
@@ -160,7 +182,7 @@ def read_track(rows, *, vehicle, params, state_delay_s: float = RUN_STATE_DELAY_
                 # delay_bound_s converted from the RAW clock (hostclock, v3): the budget is stated for the RAW bound
                 steps.state_delay_s = mono_budget_s(state_delay_s)
             if row.get("steer_link") is not None:
-                steps.use_link(from_spec(row["steer_link"]))
+                steps.use_link(from_spec(row["steer_link"]), wheels=row.get("turn_wheels") is True)
         elif t == "survey_start":
             if start is not None:
                 raise ValueError("the record has two survey_start rows")
