@@ -836,10 +836,10 @@ class Hub:
             return False, why
         return await self.round.start(msg.get("pallet"), msg.get("drop"), home=msg.get("home"), lift_cm=msg.get("lift_cm"))
 
-    async def round_next(self, drop=None) -> tuple[bool, str | None]:
+    async def round_next(self, msg: dict) -> tuple[bool, str | None]:
         if (why := self._no_round()) is not None:
             return False, why
-        return await self.round.next(drop)
+        return await self.round.next(msg.get("drop"), msg.get("home"))
 
     async def round_stop(self) -> tuple[bool, str | None]:
         return (False, "round_not_configured") if self.round is None else await self.round.stop()
@@ -1442,7 +1442,7 @@ class Hub:
                 elif t == "round_start":
                     fn = self.round_start(msg)
                 elif t == "round_next":
-                    fn = self.round_next(msg.get("drop"))
+                    fn = self.round_next(msg)
                 elif t == "round_stop":
                     fn = self.round_stop()
                 elif t == "revert":

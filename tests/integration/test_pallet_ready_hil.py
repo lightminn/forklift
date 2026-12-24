@@ -15,6 +15,8 @@ sys.path.insert(0, str(REPO / "tools"))
 import hub_round as hr  # noqa: E402
 
 UP_M = 0.0626  # one second's press (lift_timed.yaml)
+MODEL = 0.25  # test_pallet_put_hil's speeds are at the model's duties, 0.15 of the 0.6 up; down 0.06 of 0.6
+UP, DOWN = 0.06258 * MODEL, 0.07051 * MODEL
 LENS = 0.335
 
 
@@ -28,9 +30,15 @@ class Lens:
         threading.Thread(target=self.loop, daemon=True).start()
 
     def lowered(self):
+        """By how long the motor was driven each way, as fast as lift_timed.yaml's; the first press was up."""
         rows = [json.loads(x) for x in self.record.read_text().splitlines() if '"t": "state"' in x and x.endswith("}")]
-        signs = [(r["duty_e4"][3] > 0) - (r["duty_e4"][3] < 0) for r in rows if r["duty_e4"][3]]
-        return bool(signs) and signs[-1] != signs[0]  # the first press was up
+        high, up = 0.0, None
+        for a, b in zip(rows, rows[1:], strict=False):
+            if d := b["duty_e4"][3]:
+                up = d > 0 if up is None else up
+                s = min(0.1, (b["mcu_time_us"] - a["mcu_time_us"]) / 1e6)
+                high = max(0.0, high + (UP if (d > 0) == up else -DOWN) * s / MODEL)
+        return high < 0.01
 
     def loop(self):
         while not self.ends.wait(0.05):
@@ -57,7 +65,7 @@ def test_raised_forks_come_down_and_the_wheels_roll_once(mcu_model, tmp_path, bl
         eye.ends.set()
     print(text)
     assert code == 0 and "포크가 바닥에 있음" in text and len(eye.asked) == 2
-    assert -0.45 < went < -0.15 and "정리: disarm ack, lease_release ack" in text
+    assert -0.25 < went < -0.02 and "정리: disarm ack, lease_release ack" in text
 
 
 def test_forks_that_stay_up_are_a_persons_and_nothing_rolls(mcu_model, tmp_path):  # noqa: F811
@@ -75,7 +83,7 @@ def test_forks_on_the_floor_are_not_pressed_again(mcu_model, tmp_path):  # noqa:
         code, text, went, _ = on_the_hub(mcu_model, tmp_path, HELD_A, "all", "--counted", tool="pallet_ready.py")
     finally:
         eye.ends.set()
-    assert code == 0 and "누름" not in text and went < -0.15, text
+    assert code == 0 and "누름" not in text and -0.25 < went < -0.02, text
 
 
 def test_forks_that_carry_a_pallet_are_not_lowered(mcu_model, tmp_path):  # noqa: F811

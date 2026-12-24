@@ -111,7 +111,8 @@ class Round:
         self.cfg, self.changed, self.log = cfg, changed, log
         self.proc = self.cam = None
         self.said, self.code, self.ended_at, self.tail = Said(), None, None, collections.deque(maxlen=20)
-        self.stopping = False
+        self.stopping = self.starting = False
+        self._ended = {}  # how the last round ended, over a restart of the hub too (hub_round.json)
         self.cam_why: str | None = None
         self._tasks: set = set()
         self._cam_task: asyncio.Task | None = None
@@ -121,7 +122,7 @@ class Round:
     # --- what the page is told ------------------------------------------------------------------------------------
     @property
     def running(self) -> bool:
-        return self.proc is not None
+        return self.proc is not None or self.starting
 
     def kept(self) -> dict:
         """round.json as pallet_round.py keeps it."""
@@ -151,7 +152,7 @@ class Round:
     def status(self) -> dict:
         r = self.kept()
         done = [x for x in r.get("done") or [] if isinstance(x, str)]
-        stages = [x for x in STAGES if x != "home" or not r.get("no_home")]
+        stages = [x for x in STAGES if (x != "home" or not r.get("no_home")) and (x != "ready" or r.get("ready", True))]
         at = r.get("at") if isinstance(r.get("at"), (int, float)) else 0.0
         finished = stages[-1] in done
         tried = max((t.get("at", 0.0) for t in r.get("tries") or [] if isinstance(t, dict)), default=at)
@@ -160,7 +161,7 @@ class Round:
         if stage is None and more:  # the hub was started again since
             stage = next((x for x in stages if x not in done), None)
         shown = {"wheels": next((x for x in stages if x not in done), None), "far": "in", "near": "in", "out": "down"}.get(stage, stage)
-        why = None if going else self.said.why
+        why = None if going else self.said.why or (self.ended(r).get("why") if more else None)
         return {
             "state": "stopping" if self.stopping and going else "running" if going else "stopped" if more else "done" if finished and r else "idle",
             "stage": None if finished and not going else stage, "step": stages.index(shown) + 1 if shown in stages and (going or more) else None, "steps": len(stages),
@@ -181,29 +182,54 @@ class Round:
         more = [*(() if h is None else ("--home", *(f"{v:.3f}" for v in h))), *(() if lift_cm is None else ("--lift-cm", f"{lift_cm:g}"))]
         return await self._run(["start", "--ready", "--pallet", *(f"{v:.3f}" for v in a), "--drop", *(f"{v:.3f}" for v in b), *more])
 
-    async def next(self, drop=None) -> tuple[bool, str | None]:
+    async def next(self, drop=None, home=None) -> tuple[bool, str | None]:
         if not self.kept():
             return False, "round_none"
-        b = place(drop)
-        more = [] if b is None else ["--drop", *(f"{v:.3f}" for v in b)]
-        if self.said.again_from is not None:
-            more += ["--from", self.said.again_from]
+        more = []
+        for name, v in (("--drop", drop), ("--home", home)):
+            if v is not None:
+                if (b := place(v)) is None:
+                    return False, "round_places_missing"
+                more += [name, *(f"{x:.3f}" for x in b)]
+        if (stage := self.said.again_from or self.ended(self.kept()).get("again_from")) is not None:
+            more += ["--from", stage]
         return await self._run(["next", *more])
+
+    def ended(self, r: dict) -> dict:
+        """What was kept of how this round last ended, unless it went on since (from a terminal)."""
+        path = self.cfg.looks / "hub_round.json"
+        if not self._ended:
+            with contextlib.suppress(OSError, ValueError):
+                self._ended = json.loads(path.read_text())
+        e = self._ended if isinstance(self._ended, dict) else {}
+        return e if e.get("round") == [r.get("at"), len(r.get("tries") or [])] else {}
+
+    def keep_end(self) -> None:
+        r = self.kept()
+        self._ended = {"round": [r.get("at"), len(r.get("tries") or [])], "why": self.said.why, "again_from": self.said.again_from}
+        with contextlib.suppress(OSError):
+            tmp = self.cfg.looks / "hub_round.tmp"
+            tmp.write_text(json.dumps(self._ended, ensure_ascii=False))
+            os.replace(tmp, self.cfg.looks / "hub_round.json")
 
     async def _run(self, args: list) -> tuple[bool, str | None]:
         if self.running or self.stopping:
             return False, "round_running"
+        self.starting = True  # a stop or a mode switch asked for from here on waits for it to be there, and ends it
+        try:
+            return await self._begin(args)
+        finally:
+            self.starting = False
+
+    async def _begin(self, args: list) -> tuple[bool, str | None]:
         c = self.cfg
         c.logs.mkdir(parents=True, exist_ok=True)
         cmd = [*c.round_cmd, *args, "--port", str(c.port), "--looks", str(c.looks), "--runs-dir", str(c.runs), "--log-dir", str(c.logs)]
-        self.stopping = True  # nothing else begins while this one does
         try:
             proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                         stderr=asyncio.subprocess.STDOUT, start_new_session=True)
         except OSError as exc:
             return False, f"round_not_started:{exc}"
-        finally:
-            self.stopping = False
         self.proc, self.said, self.code, self.ended_at = proc, Said(), None, None
         self.tail.clear()
         self.log(f"round {args[0]}: pid {proc.pid}, {' '.join(args[1:])}")
@@ -236,6 +262,7 @@ class Round:
             self.said.why = f"카메라가 안 열림: {self.cam_why}"
         self.said.wait = None
         self._cam_until = 0.0 if self.code == 0 else time.monotonic() + CAM_KEPT_S
+        self.keep_end()
         self.log(f"round ended: {self.code}" + (f", {self.said.stage}: {self.said.why}" if self.code else ""))
         if self.proc is proc:
             self.proc = None
@@ -243,6 +270,8 @@ class Round:
 
     async def stop(self) -> tuple[bool, str | None]:
         """The round ended where it stands: its script disarms, gives the lease back and ends; ``next`` goes on."""
+        while self.starting:
+            await asyncio.sleep(0.01)
         proc = self.proc
         if proc is None:
             return False, "round_none"
@@ -293,6 +322,7 @@ class Round:
             while self.running or time.monotonic() < self._cam_until:
                 if self.cam is not None and self.cam.returncode is not None:
                     self.log(f"round camera ended: {self.cam.returncode}, {out[-1] if out else ''}")
+                    self._clear(self.cam)
                     self.cam_why, self.cam = (out[-1] if out else f"exit {self.cam.returncode}"), None
                     await asyncio.sleep(CAM_AGAIN_S)
                 elif self.cam is None and self.running and not self._seen():
@@ -317,10 +347,15 @@ class Round:
                 while cam.returncode is None and time.monotonic() < end:
                     await asyncio.sleep(0.05)
             if cam is not None:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(cam.pid, signal.SIGKILL)  # its reading processes too
-                (self.cfg.looks / "live.jpg").unlink(missing_ok=True)  # its picture says no longer that one runs
+                self._clear(cam)
                 self.log("round camera ended")
+
+    def _clear(self, cam) -> None:
+        """What our camera process leaves, however it ended: its reading processes, and a picture that says one still runs."""
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(cam.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            (self.cfg.looks / "live.jpg").unlink(missing_ok=True)
 
     @staticmethod
     async def _drain(proc, out) -> None:

@@ -205,6 +205,46 @@ def test_one_that_stops_says_why_and_goes_on_after_the_hub_was_started_again_too
     assert json.loads((looks / "args").read_text())[:5] == ["next", "--drop", "9.000", "-1.000", "0.000"]
 
 
+def test_the_stage_to_go_on_from_outlives_the_hub(rig):
+    """pallet_go.py's own word: in again, not up again."""
+    cfg, looks = rig
+    (looks / "how").write_text("lift fail")
+    fake = Path(cfg.round_cmd[1])
+    fake.write_text(fake.read_text().replace("팔레트를 읽지 못함 (x)", "포크가 지금 얼마나 들어가 있는지 모름(보드 기록이 없음) — 빼고 다시 넣기: pallet_round.py next --from in"))
+
+    async def go():
+        r = hr.Round(cfg, lambda: None, lambda x: None)
+        await r.start(A, B)
+        await until(lambda: not r.running)
+        why = r.status()["why"]
+        await r.close()
+        again = hr.Round(cfg, lambda: None, lambda x: None)
+        assert again.status()["why"] == why == "포크가 지금 얼마나 들어가 있는지 모름(보드 기록이 없음) — [이어 가기]를 누르면 다시 넣습니다"
+        await again.next(home=[1.0, 2.0, 3.0])
+        await until(lambda: not again.running)
+        args = json.loads((looks / "args").read_text())
+        assert args[:7] == ["next", "--home", "1.000", "2.000", "3.000", "--from", "in"]
+        assert again.status()["why"] is None and await again.next([1.0, 2.0]) == (False, "round_places_missing")
+        await again.close()
+
+    asyncio.run(go())
+
+
+def test_a_stop_asked_while_the_round_is_still_being_started_ends_it(rig):
+    cfg, looks = rig
+    (looks / "how").write_text("ready hang")
+
+    async def go():
+        r = hr.Round(cfg, lambda: None, lambda x: None)
+        begun = asyncio.create_task(r.start(A, B))
+        await asyncio.sleep(0)
+        assert r.running and r.proc is None and await r.start(A, B) == (False, "round_running")
+        assert await r.stop() == (True, None) and not r.running and await begun == (True, None)
+        await r.close()
+
+    asyncio.run(go())
+
+
 def test_a_round_ended_by_the_person_goes_its_own_way_out(rig):
     cfg, looks = rig
     (looks / "how").write_text("in hang")

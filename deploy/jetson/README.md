@@ -92,7 +92,7 @@ stand still on its own connection (the hand-over gate). `GET /hub/status` answer
 
 On the drive map (이동 모드) the hub also runs a pallet round (`tools/hub_round.py`): `round_start` with the pallet's and the
 drop place's marks starts `tools/hwday/pallet_round.py start --ready` as its child -- forks to the floor, one roll of the wheels
-back by about 25 cm if they have not counted since the console began, then the round -- and `pallet_cam.py` if no camera process
+back by some 5 to 12 cm if they have not counted since the console began, then the round -- and `pallet_cam.py` if no camera process
 runs (ended with the round; 10 min later if the round stopped on the way). `status()["round"]` tells the stage, what is waited
 for, why it stopped and which of start / next / stop apply; `round_next` goes on, `round_stop` ends it. The operator's STOP is
 the bridge's as always. Output: `~/hwday_logs/*_round_*.out`.

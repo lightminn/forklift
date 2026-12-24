@@ -2,7 +2,7 @@
 """Hardware day: what a round needs before its first drive, done by itself: the forks on the floor and the wheels seen to count.
 
   pallet_ready.py all       the forks down if the camera sees them up (or sees no floor), then the wheels
-  pallet_ready.py wheels    the wheels alone: straight back once, about 25 cm, unless they have rolled since the console began
+  pallet_ready.py wheels    the wheels alone: straight back once, some 5 to 12 cm, unless they have rolled since the console began
 
 pallet_round.py runs it (start --ready). Nothing that is right already is done again. Forks that carry a pallet by
 on_forks.json are not lowered: that is told, and gone on with once they are down. Exit codes as pallet_go.py's."""
@@ -26,7 +26,8 @@ import pallet_put as pp  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-BACK_M = 0.2  # as on the truck, 2026-12-24 17:45: it went 0.27 m and the wheels counted
+BACK_M = 0.05  # a count of each wheel is enough; told 0.2 the truck went 0.27 m (2026-12-24 17:45), and it may stand loaded before a wall
+BLINDS = 5  # the lift's current not told in the middle of the way down: so often gone on with
 EXTRA_S = 1.0  # pressed longer than the way down takes: ended by the floor (the held motor's current), not by the time
 
 
@@ -56,7 +57,15 @@ async def before(c, a):
     async def nothing():
         pass
 
-    await pg.person(c, lambda: c.state["mode"] != "STOPPED", lambda: "STOP 상태 — 화면에서 정지를 풀면 바로 이어 갑니다", pg.CLEAR_S)
+    while True:
+        await pg.person(c, lambda: c.state["mode"] != "STOPPED", lambda: "STOP 상태 — 화면에서 정지를 풀면 바로 이어 갑니다", pg.CLEAR_S)
+        await pg.free(c)
+        await judge(c, a, nothing)
+        if pg.holder(c) is None and c.state["mode"] != "STOPPED":
+            break  # else somebody came between: judged anew once they are done
+
+
+async def judge(c, a, nothing):
     a.rolled, a.up, a.high = measured(c), False, None
     if a.what == "all":
         got = await height(c, a, nothing)
@@ -64,50 +73,66 @@ async def before(c, a):
         if a.up is not False and carrying(a):
             raise End("포크에 팔레트가 실려 있는 것으로 기록돼 있음 — 화면의 포크 내림으로 바닥까지 내려놓고 포크를 뺀 뒤 이어 가세요")
         say("  포크가 바닥에 있음" if a.up is False else "  바닥이 안 보여 포크를 내려 확인합니다" if a.up is None else f"  포크가 약 {a.high * 100:.0f} cm 떠 있음")
-    say(f"  바퀴 카운트 {'확인됨' if a.rolled else '아직 확인 안 됨: 뒤로 한 번 굴립니다'}")
-    await pg.free(c)
+    say(f"  바퀴 카운트 {'확인됨' if a.rolled else '아직 확인 안 됨: 뒤로 조금 굴립니다'}")
+
+
+async def press_down(c, a, t, sign, high, volts):
+    """One way down: True once the floor holds the motor, False when the whole time was pressed without that. The current not
+    told for a while ends the press (``held``), and what is left of it is pressed once it is told again."""
+    left, blinds, late = t.lower_s(high, loaded=False, volts=volts) + EXTRA_S, 0, 0
+    c.put("lower_empty", height_m=high, press_s=left, volts=volts)
+    while left > 0.02:
+        floor = pp.Floor(Path(a.runs_dir), t, sign, high, volts)
+        one, c.press, cut = round(min(pg.PRESS_S, left), 2), None, False
+        try:
+            with pp.held(c, floor):
+                await s.run_lift(c, None, "down", one)
+        except pp.Enough:
+            cut = not floor.landed
+        except s.NotBegun as why:
+            late += 1
+            if late > 5:
+                raise s.Passing(f"포크를 내리지 못함: {why}") from None
+        finally:
+            floor.close()
+        c.put("lowered_empty", landed=floor.landed, blind=floor.blind, top_ma=floor.top_ma, rows=floor.rows, press=c.press)
+        if floor.landed:
+            return True
+        left -= 0.0 if c.press is None else max(0.05, c.press[2])
+        if cut:
+            blinds += 1
+            if blinds > BLINDS:
+                raise s.Passing("승강 전류 기록이 자꾸 끊겨 포크가 바닥에 닿았는지 모름")
+            say("  승강 전류 기록이 잠깐 끊김 — 남은 만큼 이어 내립니다")
+        await c.neutral(0.5)
+    return False
 
 
 async def lower(c, a):
     """The empty forks down until the floor holds the motor, or for as long as the whole way takes; the camera's look after it
-    is what counts."""
+    is what counts, and one that still sees them up is not the last word: down and looked at once more."""
     from forklift_core.plant.lift_timed import load_lift_timed
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     t, lift = load_lift_timed(Path(a.repo) / "config" / "real" / "lift_timed.yaml"), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
     if t is None:
         raise End("승강 속도를 아직 안 쟀음 — 화면의 포크 내림으로 바닥까지 내린 뒤 이어 가세요")
-    volts, high = (c.state.get("battery") or {}).get("v"), t.raise_limit_m if a.high is None else a.high
-    floor = pp.Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
-    left, tries = t.lower_s(high, loaded=False, volts=volts) + EXTRA_S, 0
-    c.put("lower_empty", height_m=high, press_s=left, volts=volts)
-    try:
-        with pp.held(c, floor):
-            while left > 0.02:
-                one, c.press = round(min(pg.PRESS_S, left), 2), None
-                try:
-                    await s.run_lift(c, None, "down", one)
-                except s.NotBegun as why:
-                    tries += 1
-                    if tries > 5:
-                        raise End(f"포크를 내리지 못함: {why}") from None
-                    await c.neutral(0.5)
-                    continue
-                left -= max(0.05, c.press[2])
-    except pp.Enough:
-        pass
-    finally:
-        floor.close()
-        c.put("lowered_empty", landed=floor.landed, blind=floor.blind, top_ma=floor.top_ma, rows=floor.rows, press=c.press)
+    volts, sign = (c.state.get("battery") or {}).get("v"), 1 if lift is None else int(lift.value("duty_sign"))
 
     async def hold():
         await c.teleop(c.hold, live=True)
 
-    await c.neutral(0.5)
-    got = await height(c, a, hold)
-    if got is not None and got[0] > pl.FORKS_UP_M:
-        raise End(f"포크가 바닥까지 안 내려감(아직 약 {got[0] * 100:.0f} cm) — 포크 밑에 무엇이 있는지 보고 이어 가세요")
-    say("포크가 바닥에 있음" if got is not None or floor.landed else "포크를 끝까지 내렸음(바닥은 못 봄)", big=True)
+    high = t.raise_limit_m if a.high is None else a.high
+    for last in (False, True):
+        landed = await press_down(c, a, t, sign, high, volts)
+        await c.neutral(0.5)
+        got = await height(c, a, hold)
+        if got is None or got[0] <= pl.FORKS_UP_M:
+            break
+        high = got[0]
+        if last:
+            raise End(f"포크가 바닥까지 안 내려감(아직 약 {high * 100:.0f} cm) — 포크 밑에 무엇이 있는지 보고 이어 가세요")
+    say("포크가 바닥에 있음" if got is not None or landed else "포크를 끝까지 내렸음(바닥은 못 봄)", big=True)
 
 
 async def run(c, st, a):

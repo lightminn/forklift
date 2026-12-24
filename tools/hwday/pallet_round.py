@@ -137,10 +137,13 @@ def count():
 
 
 def go_on(path, r, a, run=child):
-    warned = rolled = False
+    warned, at_stage = False, None
+    rolled = False  # the wheels seen to count since the console was last heard to go on without a break
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
-        stage, tries, troubled = left[0], 0, None  # troubled: when the first trouble that passes by itself ended it
+        stage = left[0]
+        if stage != at_stage:  # the wheels looked at in between begin nothing anew
+            at_stage, tries, troubled = stage, 0, None  # troubled: when the first trouble that passes by itself ended it
         was = read(a.looks / "on_forks.json")
         if stage in ("down", "out") and was.get("out"):  # done, and ended before it was written here
             r["done"] += [x for x in left if x != "home"]
@@ -161,9 +164,8 @@ def go_on(path, r, a, run=child):
                 keep(path, r)
                 break
         (a.looks / "out_pushes.json").unlink(missing_ok=True)  # pallet_go.pushed_out: a new call, somebody has looked
-        rolled = rolled or stage == "ready"
         if r.get("ready") and stage in OVER_MAP and not rolled:  # gone on with: the console may have been started again since
-            stage, rolled = "wheels", True
+            stage = "wheels"
         while True:
             r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where the drive to it found it on the map
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
@@ -179,6 +181,7 @@ def go_on(path, r, a, run=child):
                 cmd.append("--counted")
             t0 = time.time()
             code = run(cmd)
+            rolled = code != PASSING_CODE and (rolled or code == 0 and stage in ("ready", "wheels"))
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
             keep(path, r)
             if code == PASSING_CODE:
@@ -193,6 +196,8 @@ def go_on(path, r, a, run=child):
                 tries += 1
                 print(f"--- {stage} 를 선 자리에서 다시 합니다 ({tries}/{AGAIN})", flush=True)
             time.sleep(1.0)
+            if r.get("ready") and stage in OVER_MAP and code == PASSING_CODE:
+                stage = "wheels"  # the console may have been started again under it: then on with the stage from the top
         if code != 0:
             print(f"\n{stage} 에서 섰습니다. 보고 나서 이어 가기: pallet_round.py next", flush=True)
             return code
