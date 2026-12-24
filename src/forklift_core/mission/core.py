@@ -120,6 +120,7 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
 REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
+COVERED_GAP_S = 1.0  # a scan with a beam or two between two without any does not end the stand
 PROGRESS_LIMIT_S = 60.0  # work time without a metre nearer (near the pallet on the real core: TRACKING_GOES_ON_M)
 BLOCKED_SHOWN_S = 5.0  # a shorter stand before a blocked way is not told
 TRACKING_GOES_ON_M = 0.05  # nearer by this in a stretch of the time limit: a slow approach or insert, not a standing one
@@ -3341,6 +3342,8 @@ class MissionCore:
         elif not gate_only:
             obstacle["blocked_ticks"] = 0
         # (a restart-confirmation tick neither counts nor resets the blocked stop: the raw limit allowed a restart)
+        if self.real_transport_core():
+            self._note_covered(t, allowed, why)
         if self.real_transport_core() and not gate_only:
             # 8.1 follow-up D1: the real core's own accumulated hold (blocked_ticks stays the Isaac runner's)
             blocked_now_ = bool(acting and obstacle_hold and why == "occupied")
@@ -3934,11 +3937,39 @@ class MissionCore:
         else:
             self.steer_stands = [*self.steer_stands, [float(since), float(t)]]
 
+    covered_stands = ()  # [from, to] of the stands before a direction the LiDAR gets nothing from though the map has a wall
+    covered_sectors = ()
+
+    def _note_covered(self, t: float, allowed: float, why: str | None) -> None:
+        """The wheels are held by unknown cells in a direction no beam came back from, where the registered map has
+        something (``RealLayer.shut_hold``): warned, and not counted by the no-progress and tracking limits. The truck
+        waits for the beams and goes on by itself (lead 2026-12-24)."""
+        ask = getattr((self.obstacle or {}).get("layer"), "shut_hold", None)
+        sectors = ask() if ask is not None and allowed == 0.0 and why == "unknown" else ()
+        if not sectors:
+            return
+        self.covered_sectors = sectors
+        if not self.covered_stands or t - self.covered_stands[-1][1] > COVERED_GAP_S:
+            self.covered_stands = [*self.covered_stands, [float(t), float(t)]]
+            self.hooks.warn(t, "lidar_covered", {"phase": self.ms.phase, "sectors": list(sectors)}, key=(float(t),))
+        self.covered_stands[-1][1] = float(t)
+
+    def covered_wait(self, t: float) -> dict | None:
+        """The stand before such a direction now: the phase, how long, and the sectors."""
+        if not self.covered_stands or t - self.covered_stands[-1][1] > COVERED_GAP_S:
+            return None
+        since_ = float(t) - self.covered_stands[-1][0]
+        return None if since_ < BLOCKED_SHOWN_S else {"phase": self.ms.phase, "since_s": since_,
+                                                      "sectors": list(self.covered_sectors)}
+
     def docking_elapsed(self, since: float, now: float) -> float:
-        """``work_elapsed`` without the approach's standing steers inside that interval."""
-        return self.commands.work_elapsed(since, now) - sum(
-            self.commands.work_elapsed(max(a, since), min(b, now)) for a, b in self.steer_stands
-            if min(b, now) > max(a, since))
+        """``work_elapsed`` without the approach's standing steers and the covered LiDAR's stands inside that interval."""
+        out, end = self.commands.work_elapsed(since, now), float(since)
+        for a, b in sorted([*self.steer_stands, *self.covered_stands]):
+            a, b = max(a, end), min(b, now)
+            if b > a:
+                out, end = out - self.commands.work_elapsed(a, b), b
+        return out
 
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last

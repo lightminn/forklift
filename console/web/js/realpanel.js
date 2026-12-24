@@ -738,6 +738,9 @@ export function runWarningRows(status) {
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
     text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s / ${Math.round(Number(b.limit_s))} s · 치우면 이어서 갑니다` });
+  const cv = status.covered_wait;  // no beam from a direction the map has a wall in: it waits, and goes on (lead 2026-12-24)
+  if (cv) rows.push({ key: "covered_wait", cls: "warn",
+    text: `라이다 앞이 가려졌는지 봐 주세요 · 지도에는 벽이 있는데 돌아오는 빛이 없습니다 · ${Math.round(Number(cv.since_s))} s 째 서 있고, 치우면 스스로 이어서 갑니다` });
   const c = status.cap_zero;
   if (c) rows.push({ key: "cap_zero", cls: "note", text: `장애물 층이 멈춤 유지 중 · ${c.check} · ${c.reason}` });
   const pending = Array.isArray(status.record_close_pending) ? status.record_close_pending : [];

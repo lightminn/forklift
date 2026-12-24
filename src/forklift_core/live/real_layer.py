@@ -46,6 +46,7 @@ from forklift_core.live.inside_free_gate import (
     span_margin,
 )
 from forklift_core.live.scan_valid_stats import ScanValidStats
+from forklift_core.localization.slam_pose import compose
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
@@ -107,6 +108,12 @@ class RealScan:
     # the adapter's receipt of the frame, core seconds (plan 2026-12-07 D2a: a receipt gap ends a sparse stretch --
     # the loop's tick time hides it, Codex impl r2 P2-1); None: not known (synthetic, HIL), the add_scan time is used
     recv_s: float | None = None
+    # the map's word on beams without a value (plan 2026-12-24-far-empty-front): the vehicle bearing (rad) of every beam
+    # that has none and may be cleared (NaN: any other beam), how far, and the sectors no return of this scan opens;
+    # None / (): no policy
+    silent_rad: np.ndarray | None = None
+    no_return_limit_m: float | None = None
+    shut_sectors: tuple = ()
 
 
 def exempt_region(snapshot, region):
@@ -380,6 +387,10 @@ class RealLayer:
         # assembly sets ``no_return_static`` to the run's policy view (``real_run.no_return_static``) or leaves None
         self.no_return_state: dict = {}
         self.no_return_static = None
+        # what the registered map has around the truck (``map_view.MapView``, the run assembly's; plan
+        # 2026-12-24-far-empty-front); None: a beam without a value stays as the scan alone says
+        self.map_view = None
+        self._shut_at = None  # (rear pose in the map, sectors shut though the map has something there) of the last scan
         self.counts = {"scans": 0, "scans_dropped": 0, "stale_results": 0, "installs": 0, "scans_sparse": 0,
                        "scans_empty": 0}
         # bundle 5a: sensor -> the open sparse episode (since_s, reason, fraction, usable_fraction, min_fraction, scans,
@@ -536,7 +547,8 @@ class RealLayer:
             self.valid_stats.refused(scan.sensor, why)
             self._drop(sid)
             return why
-        self._note_no_return(scan, float(now_s))
+        if self.map_view is None:
+            self._note_no_return(scan, float(now_s))
         evidence = beam_evidence(scan, self.grid_config, self.sensors[scan.sensor][1])
         fraction = slam_fraction(scan)  # 5b: the sparse warning is about SLAM's count (the promoted beams left out)
         self._note_sparse(scan.sensor, float(now_s), fraction, float(np.mean(evidence)), not evidence.any())
@@ -646,6 +658,9 @@ class RealLayer:
             if pose is None:
                 keep.append((sid, scan, received))
                 continue
+            if self.map_view is not None:
+                scan = self._open_far(scan, pose)
+                self._note_no_return(scan, float(now_s))
             self._place(sid, scan, pose)
             placed = True
         self._unplaced = keep
@@ -659,6 +674,44 @@ class RealLayer:
                 self._dirty = True
             else:
                 self._submit(now_s)
+
+    def _open_far(self, scan: RealScan, pose) -> RealScan:
+        """The scan with the beams without a value cleared as a no-return is, where the registered map has nothing
+        within the LiDAR's reach that way; the sectors without any return though the map has something in them are kept
+        for ``shut_hold``."""
+        shut = tuple(scan.shut_sectors or ())
+        correction = self._initial[0] if self._request is None else self._request["correction"]
+        rear = compose(correction, tuple(float(v) for v in pose))
+        expected = self.map_view.expected(rear, shut) if shut else frozenset()
+        self._shut_at = (rear, expected)
+        silent = None if scan.silent_rad is None else np.asarray(scan.silent_rad, dtype=float)
+        if silent is None or not np.isfinite(silent).any():
+            return scan
+        take = np.isfinite(silent)
+        take[take] = self.map_view.empty(rear, silent[take])
+        take &= ~np.asarray(scan.no_return, dtype=bool)
+        if not take.any():
+            return scan
+        limit = scan.limit_m
+        if limit is not None:
+            limit = np.where(take, float(scan.no_return_limit_m), np.asarray(limit, dtype=float))
+        return replace(scan, valid=np.asarray(scan.valid, dtype=bool) | take, limit_m=limit,
+                       ranges_m=np.where(take, np.inf, np.asarray(scan.ranges_m, dtype=float)),
+                       no_return=np.asarray(scan.no_return, dtype=bool) | take,
+                       no_return_closed=tuple(v for v in scan.no_return_closed if v in expected))
+
+    def shut_hold(self) -> tuple:
+        """The closed sectors that hold the last answer's cells (map frame, the truck at rest): the newest scan has no
+        return from them where the map has something. (): none, or the answer was not about unknown cells."""
+        if self._shut_at is None or not self._shut_at[1] or self._installed is None:
+            return ()
+        ans = self.permission.last_answer or {}
+        cells = [c for kind in ("arc", "path") if ans.get(f"{kind}_blocked") == "unknown" for c in ans[f"{kind}_cells"]]
+        if not cells:
+            return ()
+        snap = self.snapshot
+        xy = (np.asarray(cells, dtype=float) + 0.5) * snap.resolution_m + (snap.origin_x_m, snap.origin_y_m)
+        return tuple(sorted(self.map_view.sectors_of(self._shut_at[0], xy) & self._shut_at[1]))
 
     def _place(self, sid: int, scan: RealScan, pose) -> None:
         valid = _beam_valid(scan)

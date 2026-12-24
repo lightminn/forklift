@@ -174,18 +174,36 @@ def test_a_return_within_the_edge_band_does_not_open_its_sector():
     assert convert(scan(r)).valid[deg_index(10.0)]
 
 
-def test_a_no_return_beam_within_the_edge_band_is_not_promoted():
+def test_a_no_return_beam_within_the_edge_band_needs_both_sectors_open():
     r = walls_everywhere()
     r[deg_index(-0.6):deg_index(0.6) + 1] = np.inf
+    out = convert(scan(r))  # 0 degrees is straight ahead: these beams alone kept the truck from starting (12-24 mock)
+    assert out.valid[deg_index(0.0)] and out.valid[deg_index(-0.2)]
+    r[deg_index(0.0) + 1:deg_index(20.0)] = np.inf  # [0, 20) covered: its edge beams may hold a neighbour's slot
     out = convert(scan(r))
-    assert not out.valid[deg_index(0.0)] and not out.valid[deg_index(-0.2)]
+    assert not out.valid[deg_index(0.2)] and not out.valid[deg_index(-0.2)] and out.valid[deg_index(-2.4)]
 
 
 def test_the_plus_and_minus_180_edge_is_an_edge():
     r = walls_everywhere()
     r[-3:] = np.inf  # +179.4 .. +179.8: within a degree of the +-180 edge
-    out = convert(scan(r))
-    assert not out.valid[-3:].any()
+    assert convert(scan(r)).valid[-3:].all()
+    r[:deg_index(-160.0)] = np.inf  # the sector over the edge covered
+    assert not convert(scan(r)).valid[-3:].any()
+
+
+def test_the_beams_without_a_value_are_named_by_their_bearing_from_the_truck():
+    r = walls_everywhere()
+    r[deg_index(30.0)], r[deg_index(40.2)] = np.nan, np.inf
+    c = cfg(mask_deg=((50.0, 60.0),), pol=policy(mount=(0.22, 0.0, math.pi)))
+    out = convert(scan(r, no_return=np.isposinf(r)), c)
+    named = np.isfinite(out.silent_rad)
+    assert named[deg_index(30.0)] and named[deg_index(40.2)]
+    assert named[::10].sum() == 1  # every tenth slot has its return but the one at 30 degrees
+    assert math.cos(out.silent_rad[deg_index(30.0)] - math.radians(210.0)) == pytest.approx(1.0, abs=1e-5)
+    assert not named[deg_index(52.0):deg_index(58.0)].any()  # the truck's own
+    assert out.no_return_limit_m == 1.5 and out.shut_sectors == ()
+    assert convert(scan(r, nr1=False)).silent_rad is None  # a format without the mark: nothing is told apart
 
 
 def test_a_short_return_does_not_open_a_sector():
