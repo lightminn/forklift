@@ -370,10 +370,11 @@ class Drive:
         say(f"  조향이 섬: {q:+.1f}° (조향 명령 {cmd:+.1f}°, {s_m:.2f} m 굴림, 명령 {self.cmd:.2f} m/s, 실제 {c.speed():+.2f} m/s)")
         return s_m, cmd
 
-    async def roll(self, deg, cmd, way, *, metres=None, seconds=None, held=False):
+    async def roll(self, deg, cmd, way, *, metres=None, seconds=None, held=False, turned=False):
         """The run itself: the target ``deg``, held there with the command ``cmd`` the crawl ended with;
         returns the last command. ``held`` (a curve): the measured angle is kept within half a degree of the target,
-        whatever command that takes (on the truck the angle followed the bias back: -9.1 became -8.4 deg)."""
+        whatever command that takes (on the truck the angle followed the bias back: -9.1 became -8.4 deg). ``turned``: over only
+        once both wheels have turned (a few cm are less than the room taken for braking: over before they moved)."""
         c = self.c
         self.way, self.stand, t0 = way, None, time.monotonic()
         way_of_bias, most = math.copysign(1.0, cmd - deg), abs(cmd - deg)
@@ -397,7 +398,7 @@ class Drive:
             if not held:
                 cmd = deg + way_of_bias * bias
             brake = self.v * self.v / (2.0 * ACC)
-            if metres is not None and s_m >= metres - brake - 0.02:
+            if metres is not None and s_m >= metres - brake - 0.02 and (self.started or not turned):
                 break
             if seconds is not None and time.monotonic() - t0 >= seconds:
                 break
@@ -679,7 +680,7 @@ def plan(a):
         return f"sweep ±{n:g}° ({a.legs}번, {'오른쪽' if not a.down else '왼쪽'} 끝에서, 1 m 에 {a.per_m:g}°)", far
     if a.kind == "stand":
         return f"stand {n}/3 (선 채로 왼쪽에서 {a.aim:+.1f}° 에 맞춤{', 구르지 않음' if n == 0 else ''})", STAND_M if n else 0.0
-    return f"back {n} m", float(n)
+    return f"{a.kind} {n} m", float(n)  # back, or ahead (pallet_ready.py's)
 
 
 def at_the_curves_angle(c, target):
@@ -741,7 +742,7 @@ async def run(c, st, a):
         target = 0.0
     d.begin()
     await countdown_hold(c)
-    if a.kind == "back":
+    if a.kind in ("back", "ahead"):
         s0, cmd = 0.0, target
     elif a.kind in ("curve", "curveback"):
         s0, cmd = await d.settle(target, way, tol=0.5, loose=1.0, most_m=CURVE_CRAWL_M)
@@ -754,7 +755,7 @@ async def run(c, st, a):
     elif a.kind == "curve":
         await d.roll(target, cmd, way, seconds=a.seconds, held=True)
     else:
-        await d.roll(target, cmd, way, metres=far)
+        await d.roll(target, cmd, way, metres=far, turned=a.kind in ("back", "ahead"))
     await c.neutral(1.0)
 
 

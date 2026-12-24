@@ -550,6 +550,22 @@ def test_a_stop_on_the_loaded_drive_is_gone_on_from_once_a_person_has_cleared_it
     judge(a, cam, ev)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("where", ["half_in", "loaded"])
+def test_a_stop_cleared_and_next_once_ends_the_round(run, tmp_path, where):  # noqa: F811
+    """The page's one press after a STOP: the lock let go and ``next``. The forks half in the pallet, or the pallet on them."""
+    def then(k):
+        way = on_the_way(k, "lift", 0.3) if where == "loaded" else \
+            lambda: k.p.poll() is not None or k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > 0.10
+        press_stop(k, way, clear_s=3.0)
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0-near"], calls=(("start",), ("next",)), then=then, seed=8)
+    k = ev["kit"]
+    moved, watched = hil._moved_from([x for x in a["truth_path"] if x[0] < k.cleared], k.at + 1.5)
+    print("STOPPED", where, moved, watched, ev["tries"])
+    assert (k.said or {}).get("t") == "ack" and moved < 0.01, (k.said, moved, watched)
+    judge(a, cam, ev)
+
+
 def driven(k, before_, motor=3):
     """Whether the board drives the lift (or the wheel ``motor``) in the stage after ``before_``, by the console's own record."""
     def drives():
