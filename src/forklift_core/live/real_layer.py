@@ -368,6 +368,7 @@ class ThreadWorker:
 class RealLayer:
     known_enabled = False  # the known-pallet layer stays off on the real truck (4a refuses it on)
     memory = None
+    AGE_HELD_S = 2.0  # the stop holds the largest map age of this long (``limit``)
 
     def __init__(self, grid_config: GridConfig, permission_config: PermissionConfig, *, sensors: dict,
                  unloaded: Footprint, loaded: Footprint, body: Footprint, placer, budget_s: float,
@@ -391,6 +392,7 @@ class RealLayer:
         # the stop counts a revolution and the budget of that; an older map's stop is longer by the rest, so one past its
         # deadline is driven on from, up to ``scan_max_age_s``. Else a late one stands the truck
         self.late_maps = bool(late_maps)
+        self._older = []  # (time, age past the stop's own share), falling: the first is the largest of AGE_HELD_S
         self.scan_age_in_stop_s = self.scan_period_s + self.budget_s if late_maps else self.scan_max_age_s
         self.valid_fraction_min = float(valid_fraction_min)
         self.worker = worker if worker is not None else ThreadWorker()
@@ -1012,6 +1014,10 @@ class RealLayer:
         perm, cfg = self.permission, self.permission.config
         newest = self._installed["newest_scan_s"]
         older = 0.0 if self.timing_bypassed or newest is None else ev - newest - self.scan_age_in_stop_s
+        if self.late_maps:  # the next map comes as late as the last ones did: what this one does not show stops it then
+            self._older = [(t_, o_) for t_, o_ in self._older if 0.0 <= ev - t_ < self.AGE_HELD_S and o_ > older]
+            self._older.append((ev, older))
+            older = self._older[0][1]
         if older > 0.0:  # what came since is unseen for longer: a longer stop, not a stand (lead 2026-12-24)
             perm.config = replace(cfg, sensor_timeout_s=cfg.sensor_timeout_s + older,
                                   evidence_max_age_s=cfg.evidence_max_age_s + older, end_stopping=cfg.stopping,
