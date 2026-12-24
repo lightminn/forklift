@@ -81,17 +81,18 @@ def test_slow_again_while_standing_waits_for_newer_evidence_and_gives_no_more_ti
     assert [first, rows(r)[-1]["time"]] in r.core.commands.waits
 
 
-@pytest.mark.parametrize("every_s, ends", [(5.0, True), (7.0, False)])
+@pytest.mark.parametrize("every_s, ends", [(2.0, True), (3.0, False)])
 def test_the_tenth_time_in_a_minute_is_a_computer_too_slow(every_s, ends):
     r = at("transport")
     r.loop.SLOW_HOLDS_MAX = 3  # the rule itself, in a transport of the rig's length
-    r.loop.SLOW_HOLDS_WINDOW_S = 12.0
+    r.loop.SLOW_HOLDS_WINDOW_S = 5.0  # all three within the rig's short transport: a next phase is getting on
     r.loop.SLOW_PROGRESS_M = 99.0  # as a truck that gets nowhere
     for k in range(3):
         assert r.core.commands.status == "running", k
         slow(r)
         if k < 2:
             seconds(r, every_s)
+    assert r.core.ms.phase == "transport"
     assert r.core.commands.status == "running" and r.loop.kept_for_person is ends
     if ends:
         assert r.loop.records[-1].reason == "computer_too_slow"
