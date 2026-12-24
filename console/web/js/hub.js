@@ -234,10 +234,11 @@ export function handoverText(h) {
 // The request a press sends on /hub/api: the hub's own epoch, this page's client id and, while this page holds the
 // lease, the lease id its backend gave it (the hub never shows it; Codex PR-1b r1 P2-6).
 export function hubRequest(kind, st, { to = null, clientId = null, leaseId = null, requestId = null, label = null,
-                                      sha256 = null, jobId = null, teleop = null, folder = null, build = null, round = null, platform = null } = {}) {
+                                      sha256 = null, jobId = null, teleop = null, folder = null, build = null, round = null, platform = null, by = null } = {}) {
   const msg = { t: kind, epoch: st?.epoch ?? null, client_id: clientId, request_id: requestId };
   if (kind === "mode") msg.to = to;
   if (kind === "mode" && teleop) msg.teleop = teleop;
+  if (kind === "move_by") msg.by = by; // "round" | "operating"
   if (kind === "survey_build") msg.folder = folder;
   if (kind === "drive_map" && build) Object.assign(msg, build); // {folder, build, report_sha256}
   if (round) Object.assign(msg, round); // round_start, round_next: {pallet, drop, home, lift_cm}
