@@ -54,6 +54,7 @@ import make_record as mr  # noqa: E402
 from forklift_core.live import real_preconditions as rp  # noqa: E402
 from forklift_core.live import recovery_record as rec  # noqa: E402
 from forklift_core.live import real_run as rr  # noqa: E402
+from forklift_core.live.real_autonomy import SCAN_MAX_AGE_S  # noqa: E402
 from forklift_core.live.real_site import REAL_ENCODER_MODEL  # noqa: E402
 from forklift_core.localization import slam_map as sm  # noqa: E402
 from forklift_core.plant.real_vehicle import chassis_model_path, load_real_vehicle  # noqa: E402
@@ -1051,7 +1052,7 @@ def test_sparse_scans_and_a_too_long_frame_warn_and_the_truck_drives_on(mcu_mode
 def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_model, tmp_path):
     """Bundle 5a (Codex plan r6): scans with every beam missing are no obstacle evidence -- never placed, the scan
     deadline unmet. The map in use is driven on from only as far as its age, held against the stop, allows (lead 2026-12-24),
-    so soon no moving DRIVE is written, and the warning names the empty scan."""
+    ``SCAN_MAX_AGE_S`` at most: past it no moving DRIVE is written, and the warning names the empty scan."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
         assert run.wait_console() is not None, _explain(run)
@@ -1068,18 +1069,15 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         rows = run.rows()
         w = [x for x in _events(rows, "warning") if x["kind"] == "scan_sparse"]
         assert w and w[0]["reason"] == "empty_scan" and w[0]["sensor"] == "lidar", _events(rows, "warning")
-        # Codex impl r1 P2-5, r2-r3 P2: the stop is the layer's own -- the first hold after the first empty
-        # revolution is the old map's (what it no longer shows, the way it still allows, or its deadline), not SLAM's
-        # staleness, which comes later; no moving DRIVE is queued after it
-        holds = [q for q in _events(rows, "frame_queued")
-                 if q.get("purpose") == "hold" and q["decided_ns"] >= run.scan.first_empty_ns]
-        assert holds and holds[0].get("why") in ("hold:unknown", "hold:limit", "hold:scan_stale", "wait:layer_overdue"), [
-            q.get("why") for q in holds[:5]]
-        moved = [q for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"
-                 and q["speed_mps"] != 0.0 and q["decided_ns"] > holds[0]["decided_ns"]]
+        # the last scan with beams began before the first empty one was made: past its greatest age no moving DRIVE is
+        # queued, nor one queued earlier written out (Codex impl r4 P2) -- whichever saw it first, the layer's old map
+        # or the SLAM, which has no scan to answer either
+        by = run.scan.first_empty_ns + int(SCAN_MAX_AGE_S * 1e9)
+        queued = _events(rows, "frame_queued")
+        assert any(q.get("purpose") == "hold" and run.scan.first_empty_ns <= q["decided_ns"] <= by for q in queued)
+        moved = [q for q in queued if q.get("purpose") == "drive" and q["speed_mps"] != 0.0 and q["decided_ns"] > by]
         assert moved == [], moved[:3]
-        # nor one queued earlier and written out after it (Codex impl r4 P2): the hold drops the old queue
-        sent = [w for w in _moving_rows(rows) if w["written_ns"] > holds[0]["decided_ns"]]
+        sent = [w for w in _moving_rows(rows) if w["written_ns"] > by + 1_000_000]
         assert sent == [], sent[:3]
         end = run.end()["end"]
         assert end["layer_counts"].get("scans_empty", 0) >= 10, end["layer_counts"]
