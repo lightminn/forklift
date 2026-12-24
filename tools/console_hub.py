@@ -1350,6 +1350,12 @@ class Hub:
                 return connection.respond(404, "no such map\n")
             return Response(200, "OK", Headers([("Content-Type", "image/png"), ("Content-Length", str(len(body))),
                                                 ("Cache-Control", "max-age=86400")]), body)
+        if path == hub_round.PICTURE:
+            got = None if self.round is None else await asyncio.to_thread(self.round.picture)
+            if got is None:
+                return Response(204, "No Content", Headers([("Content-Length", "0"), ("Cache-Control", "no-store")]), b"")
+            return Response(200, "OK", Headers([("Content-Type", "image/jpeg"), ("Content-Length", str(len(got[0]))),
+                                                ("Cache-Control", "no-store"), ("Picture-Age", f"{got[1]:.2f}")]), got[0])
         upgrade = request.headers.get("Upgrade", "").lower() == "websocket"
         if path == HUB_API:
             return None if self._origin_ok(request, required=True) else connection.respond(403, "origin not allowed\n")

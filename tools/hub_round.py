@@ -22,6 +22,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 FRESH_S = 5.0  # pallet_go.camera_on's: the camera's live picture this new says that it runs
 CAM_AGAIN_S = 5.0
+PICTURE = "/hub/round.jpg"  # what the round's camera sees, for the page
+PICTURE_S = 1.5  # one that has not changed for so long is not shown: four are drawn a second
 CAM_KEPT_S = 600.0  # our camera runs on so long for a round that stands unfinished (about 2.5 MB/s at 2 frames a second)
 STOP_S = 20.0  # the script's own way out (disarm, the lease back) before it is killed
 OLD_S = 7200.0  # a round left unfinished is offered so long after the hub was started again
@@ -140,6 +142,7 @@ class Round:
         self._tasks: set = set()
         self._cam_task: asyncio.Task | None = None
         self._cam_until = 0.0
+        self._drawn: tuple[bytes | None, float, float] = (None, -math.inf, -math.inf)  # the last picture read, when it was new, when read
         self._key, self._kept = None, {}
         self._map: str | None = None  # the last one read: one failed reading neither hides a round nor begins one without its map
 
@@ -358,6 +361,20 @@ class Round:
             return time.time() - (self.cfg.looks / "live.jpg").stat().st_mtime < FRESH_S
         except OSError:
             return False
+
+    def picture(self) -> tuple[bytes, float] | None:
+        """The picture the camera process draws anyway, as it is, and its age in seconds; None when there is none and while none is drawn: with the
+        truck driving over the map the camera rests and only touches its file, so the time of the file does not tell.
+        Reads a file: off the event loop."""
+        try:
+            got = (self.cfg.looks / "live.jpg").read_bytes() if self._seen() else None
+        except OSError:
+            got = None
+        (was, at, read), now = self._drawn, time.monotonic()
+        if got != was:  # new since the last reading, when that was not long ago: else it may have stood there for long
+            at = now if was is not None and now - read < PICTURE_S else -math.inf
+        self._drawn = got, at, now
+        return (got, now - at) if got and now - at < PICTURE_S else None
 
     async def _camera(self) -> None:
         while self.running or time.monotonic() < self._cam_until:  # a round begun while the last one's camera was closing
