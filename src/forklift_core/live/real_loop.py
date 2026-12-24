@@ -31,6 +31,7 @@ from forklift_core.live import real_case_a as rca
 from forklift_core.live import real_slam_end
 from forklift_core.live.link_rate import LinkRate
 from forklift_core.live.real_hold import HoldAllowance
+from forklift_core.live.real_layer import V_SCAN_SHARE_PLAIN, scan_motion_s
 from forklift_core.safety.real_watch import current_skip
 from forklift_core.live.odom_history import ENCODER_CUT, odom_entry, odometry_step
 from forklift_core.live.output_book import Frame, OutputBook
@@ -634,7 +635,7 @@ class RealLoop:
         # its session DISARM and its ARM until this connection saw the truck stand -- the ARM through the same hold
         self.handover = None
         self.state_delay_s = float(state_delay_s)
-        self.v_scan_mps = (1.5 * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
+        self.v_scan_mps = (V_SCAN_SHARE_PLAIN * float(max_speed_mps)) if v_scan_mps is None else float(v_scan_mps)
         self.kappa_max = float(kappa_max_inv_m)
         # U3b-2: pose -> the D5 bypass region on the assembly's own geometry (RealHooks.bypass_region, the one source
         # the confirmation and the mission's bypass check share); None: no D5 confirmation on this run
@@ -1987,12 +1988,12 @@ class RealLoop:
         fz = self.frozen
         if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None:
             return low
-        if self._b_sweep_at(full + self.B_PREVIEW_SPEED_SLACK_MPS) is None:
+        if self._b_sweep_at(self._b_read_at(full)) is None:
             return full
         fits, over = low, full  # (half a millisecond each: three looks, to within an eighth of the way between)
         for _ in range(3):
             v = 0.5 * (fits + over)
-            if self._b_sweep_at(v + self.B_PREVIEW_SPEED_SLACK_MPS) is None:
+            if self._b_sweep_at(self._b_read_at(v)) is None:
                 fits = v
             else:
                 over = v
@@ -2487,6 +2488,12 @@ class RealLoop:
     # the preview's speed above the cap: the standing reading's error width (about 0.021 m/s at a 27.8 ms delay
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
     B_PREVIEW_SPEED_SLACK_MPS = 0.06  # round 3 P2: a valid standing bound reaches 0.054 m/s (real-parts harness)
+    B_SPEED_SLACK_SHARE = 0.2  # over the low cap the reading's error grows too: 0.264 m/s read at 0.210 (Codex 2026-12-24)
+
+    def _b_read_at(self, cap_mps: float) -> float:
+        """The most a valid reading shows of B driving at ``cap_mps``: what the write check asks its sweep with."""
+        return (float(cap_mps) + self.B_PREVIEW_SPEED_SLACK_MPS
+                + self.B_SPEED_SLACK_SHARE * max(0.0, float(cap_mps) - self._b_speed_cap()))
 
     def _b_stop_model(self, *, mechanical: bool = False) -> dict:
         """The B sweep's stopping model: the link's own latency and the drive deceleration, never shorter than the
@@ -4735,11 +4742,11 @@ class RealLoop:
     def place_scan(self, first_s: float, last_s: float):
         """The layer's placer (design 1.1, the teleop scan bridge's way): a continuous, included history whose
         entries reach before the first beam and after the last, every entry in between within the motion bounds;
-        the bounds checked from the first beam less the timing uncertainty ``dt = 2 period + state_delay_s`` (the
+        the bounds checked from the first beam less the timing uncertainty ``scan_motion_s`` (the
         age table's, Codex 5a impl P1-4); the pose interpolated at the first beam (entry interval midpoints), or
         None."""
         h = list(self.odom_history)
-        dt = 2.0 * float(self.real_layer.scan_period_s) + self.state_delay_s
+        dt = scan_motion_s(self.real_layer.scan_period_s, self.state_delay_s)
         before = [k for k, e in enumerate(h) if e[1] <= first_s]
         early = [k for k, e in enumerate(h) if e[1] <= first_s - dt]
         after = [k for k, e in enumerate(h) if e[0] >= last_s]
@@ -5966,7 +5973,7 @@ class RealLoop:
         from forklift_core.planning import b_approach as ba
 
         return ba.sweep_reach(self.core.geometry.unloaded_footprint,
-                              speed_mps=float(cap_mps) + self.B_PREVIEW_SPEED_SLACK_MPS, **self._b_stop_model())
+                              speed_mps=self._b_read_at(cap_mps), **self._b_stop_model())
 
     def _c_confirm_status(self):
         """real_status.c_confirm: the newest registration's frozen C region and its nominal budget and warnings, for

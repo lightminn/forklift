@@ -186,11 +186,11 @@ def test_b_drives_at_the_sessions_cap_where_its_stop_fits_and_slower_where_it_do
     r = b_rig()
     b_submitted(r)
     run_until(r, lambda: r.core.ms.phase == "approach" and r.core.mission_kind == "B")
-    loop, slack = r.loop, r.loop.B_PREVIEW_SPEED_SLACK_MPS
+    loop, read = r.loop, r.loop._b_read_at
     low, full, sweep = loop._b_speed_cap(), loop.max_speed_mps, loop._b_sweep_at
     assert loop._speed_cap() == pytest.approx(full) and full > low
     for room in (0.0, low, 0.08, 0.11, full):  # the fastest speed whose stop fits here
-        loop._b_sweep_at = lambda v, room=room: None if v <= room + slack + 1e-9 else "b_sweep_bound"
+        loop._b_sweep_at = lambda v, room=room: None if v <= read(room) + 1e-9 else "b_sweep_bound"
         cap = loop._speed_cap()
         assert low <= cap <= max(low, room) + 1e-9 and cap >= room - (full - low) / 8 - 1e-9, room
     loop._b_sweep_at = lambda v: None
@@ -1029,8 +1029,9 @@ def test_the_confirmation_sizes_bs_reach_by_bs_own_cap():
     assert loop.core.mission_kind != "B" and loop._speed_cap() == pytest.approx(0.15)  # noqa: SLF001
     for cap, got in ((0.15, loop._b_preview_reach()), (loop.declared_speed_mps, loop._b_hull_reach())):  # noqa: SLF001
         assert got == pytest.approx(ba.sweep_reach(
-            r.core.geometry.unloaded_footprint, speed_mps=cap + loop.B_PREVIEW_SPEED_SLACK_MPS,
-            **loop._b_stop_model()))  # noqa: SLF001
+            r.core.geometry.unloaded_footprint, speed_mps=loop._b_read_at(cap), **loop._b_stop_model()))  # noqa: SLF001
+    # the slack over what is driven: a reading of 0.264 m/s was seen at 0.210 (Codex 2026-12-24)
+    assert loop._b_read_at(0.06) == pytest.approx(0.12) and loop._b_read_at(0.20) == pytest.approx(0.288)  # noqa: SLF001
 
 
 def test_the_b_stop_model_turns_from_the_measured_steering():

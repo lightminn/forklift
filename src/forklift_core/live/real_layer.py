@@ -216,15 +216,29 @@ def free_reach_m(grid: GridConfig) -> float:
     return reach
 
 
+# the motion a scan's placement is held to and the map's error is worked out for, over the run's speed cap: what the
+# encoders read of the truck at the cap on its sharpest curve, their error with it (measured in test_link_play_permit:
+# 1.56 of the cap's own yaw rate at 0.20 m/s with the steering table's 0.528 1/m, 1.80 with AUTO's plain 0.362)
+V_SCAN_SHARE = 1.7
+V_SCAN_SHARE_PLAIN = 1.85  # a run without the steering table
+
+
+def scan_motion_s(scan_period_s: float, state_delay_s: float) -> float:
+    """How long the truck may have moved between a beam and the pose its scan is placed with: from the first beam's
+    earliest time to the last one's latest -- ``scan_period_s`` holds both ends' error, and a scan longer than it never
+    comes here (``lidar_cfg`` ``scan_too_long``) -- and a STATE's delay. (The teleop scan bridge has a second period: its
+    driver stamp may be a whole turn off.)"""
+    return float(scan_period_s) + float(state_delay_s)
+
+
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,
                        state_delay_s: float, v_scan_mps: float, kappa_max_inv_m: float, hall) -> tuple:
     """(GridConfig, PermissionConfig) for the real layer (design 1.1-1.2): the age table takes the scan timing
-    error (``v_scan * dt``, ``v_scan * kappa_max * dt``, ``dt = 2 period + state_delay``, the teleop scan bridge's
-    formula), the grid's FREE use age is ``free_max_age_s + B`` and the permission takes that same value as its
+    error (``v_scan * dt``, ``v_scan * kappa_max * dt``, ``dt`` = ``scan_motion_s``), the grid's FREE use age is ``free_max_age_s + B`` and the permission takes that same value as its
     evidence age, and the stopping latency takes a revolution plus B (the first beam's obstacle waits one revolution
     and then the processing)."""
     g, p = layer["grid"], layer["permission"]
-    dt = 2.0 * float(scan_period_s) + float(state_delay_s)
+    dt = scan_motion_s(scan_period_s, state_delay_s)
     d_e, d_psi = float(v_scan_mps) * dt, float(v_scan_mps) * float(kappa_max_inv_m) * dt
     table = AgeErrorTable(error_table.ages_s, tuple(v + d_e for v in error_table.position_m),
                           tuple(v + d_psi for v in error_table.yaw_rad))

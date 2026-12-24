@@ -2359,7 +2359,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                  layer_worker=None, rate_rho: float | None = None) -> "RealRun":
     """The loop on the given sources (design 10.1), or ``AssemblyRefused``. ``layer_worker``: the layer's worker
     (default a ``ThreadWorker``; the fake-clock tests pass a synchronous one -- the only thing they replace)."""
-    from forklift_core.live.real_layer import RealLayer, ThreadWorker, real_layer_configs
+    from forklift_core.live.real_layer import V_SCAN_SHARE, V_SCAN_SHARE_PLAIN, RealLayer, ThreadWorker, real_layer_configs
     from forklift_core.planning import Pose2D
     from forklift_core.hostclock import mono_budget_s
     from forklift_core.live.real_teleop import DelayBound, EncoderSpeedParams, real_auto_refusal
@@ -2440,6 +2440,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     kappa = max(abs(k) for k in vehicle.auto_command_curvature_range)
     if linked_play(kin) is not None:
         kappa = kin.play.curvature_max(kappa)  # the strong truck's at those commands (operating-link-play 2b)
+    v_scan = (V_SCAN_SHARE if linked_play(kin) is not None else V_SCAN_SHARE_PLAIN) * float(cfg.max_speed_mps)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
     x0, x1, y0, y1 = _odom_bounds(cfg)
@@ -2459,7 +2460,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     state_delay_s = RUN_STATE_DELAY_S if raw_of is None else mono_budget_s(RUN_STATE_DELAY_S)
     grid_cfg, perm_cfg = real_layer_configs(lc, error_table=table, budget_s=prep.budget_s,
                                             scan_period_s=scan_period_s, state_delay_s=state_delay_s,
-                                            v_scan_mps=1.5 * float(cfg.max_speed_mps), kappa_max_inv_m=kappa,
+                                            v_scan_mps=v_scan, kappa_max_inv_m=kappa,
                                             hall=hall)
     play_ = getattr(kin, "play", None)
     if linked_play(kin) is not None:
@@ -2574,7 +2575,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         core = asm.assemble(
             cfg=cfg, loaded_map_id=prep.map_id, geometry=prep.geometry, pallet_geometry=None, kinematics=kin,
             settings=prep.settings, planner_config=prep.planner, travel_config=prep.planner,
-            speeds=prep.data["speeds"], mission_stages=prep.data["mission_stages"],
+            # (a map registered under a lower cap keeps it: its stages go at that, not refused)
+            speeds={k: min(float(v), float(cfg.max_speed_mps)) for k, v in prep.data["speeds"].items()}, mission_stages=prep.data["mission_stages"],
             curvatures={"preview": prep.cap}, layer=layer, applied=(0.0, 0.0, 0.0), slam_tracker=tracker,
             jobs=prep.jobs, hooks=hooks,
             extra_options=core_options(prep.settings, prep.rear_offset_m,
@@ -2693,7 +2695,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                         # the transport's PairClock (hostclock, v3): the delay bound's anchors on its stamps' RAW twins
                         delay_bound=DelayBound(raw_of=raw_of),
                         rate_rho=RUN_RATE_RHO if rate_rho is None else float(rate_rho),
-                        state_delay_s=state_delay_s,
+                        state_delay_s=state_delay_s, v_scan_mps=v_scan,
                         pallet_size=(float(cfg.pallet_depth_m), float(cfg.pallet_width_m)), kappa_max_inv_m=kappa,
                         operator_start=asm.OperatorStart(prep.epoch), start_rear=tuple(cfg.start_rear),
                         rear_offset_m=prep.rear_offset_m, watches=prep.watches,
