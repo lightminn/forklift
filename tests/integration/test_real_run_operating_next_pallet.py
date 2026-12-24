@@ -20,13 +20,12 @@ import rt_evidence  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401 -- the module's fixture
 from test_real_run_operating import (  # noqa: E402
     FULL_S, LIFT_COUNTED, LIFT_STALL_PROOF, PALLET, OperatingConsole, Site, _approved_inside_free, _board_lift_identity,
-    _closed_record, _confirm_pallet, _events, _explain, _ready_to_submit, operating)
+    _closed_record, _confirm_pallet, _events, _explain, _ready_to_submit, operating, self_answers)
 
 
 def carry(run, c, reg, put: int, answered: list, seen: set) -> None:
-    """The registered pallet confirmed, carried and put down, the operator's questions answered; ``put``: how many are
-    down then. A question taken back as its answer comes in (the truck not quite still) is asked and answered again: it
-    counts once in ``answered`` (ws1 29874: both transports done, one answer too many)."""
+    """The registered pallet confirmed, carried and put down; ``put``: how many are down then. A question left to the
+    operator is answered, and counted once in ``answered`` even if it was taken back as its answer came in."""
     kinds = set()
     r = _confirm_pallet(c, reg)
     assert r["t"] == "ack", r
@@ -97,6 +96,6 @@ def test_the_next_pallet_goes_in_the_same_operating_run(mcu_model, tmp_path):
     end = _events(run.rows(), "end")[-1]
     assert [e["reason"] for e in end["results"]] == ["complete", "complete"], end["results"]
     assert [r["reason"] for r in _events(run.rows(), "mission_result")] == ["complete", "complete"]
-    assert answered == ["lifted", "settled", "withdrawn"] * 2
+    assert not answered and [k for k, _ in self_answers(run.rows())] == ["lifted", "settled", "withdrawn"] * 2, answered
     assert code == 0 and end["reason"] == "signal" and end["verdict"] == "done", end
     assert end["insert_record"]["state"] == "closed", end

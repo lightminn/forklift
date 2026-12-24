@@ -38,6 +38,7 @@ class TimedLift:
         self.active = False
         self.lost = False  # the encoder read in this run and then stopped
         self.short = False  # the last drive ended before the time it needed
+        self.landed_m: float | None = None  # the height counted where the last lowering was held; None: nothing held it
         self._cut_arm: tuple | None = None
         self._read: float | None = None
         self._heights: OrderedDict = OrderedDict()
@@ -72,7 +73,7 @@ class TimedLift:
         Returns how far the height given out was off. The forks did not move: the heights kept for the earlier STATEs
         move with it, or a stand would read as a lift that moved. While the encoder reads only the count behind it
         starts again."""
-        self._drive, self.short = None, False
+        self._drive, self.short, self.landed_m = None, False, None
         off = float(self.est.height_m or 0.0) - float(height_m) if self.active else 0.0
         if self.est is not None:
             self.est.set_height(height_m)
@@ -81,14 +82,25 @@ class TimedLift:
                 self._heights[key] = None if h is None else h - off
         return off
 
-    def again(self) -> None:
-        """The drive that ended before its time goes on with what is left of it."""
+    def again(self) -> bool:
+        """The drive that ended before its time goes on with what is left of it. False: there is none."""
         d, self.short = self._drive, False
         if d is not None and d["ended"]:
             moved = self.est.moved_m
             d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
                      ended=False, cut_us=None, spent_us=0)
             d["cap_us"] = self._cap_us(d)
+        return d is not None
+
+    def press_on(self) -> bool:
+        """A lowering that is over, with nothing to say the forks stand on the floor: what is left of it, and the time
+        over the height again (:data:`LOWER_EXTRA_S`)."""
+        on, d = self.again(), self._drive
+        if d is not None and d["way"] < 0:
+            self.landed_m = None
+            d["need_m"] = max(0.0, d["need_m"]) + LOWER_EXTRA_S * d["speed"]
+            d["cap_us"] = self._cap_us(d)
+        return on
 
     def let_go(self) -> None:
         """This tick's frame holds the axes for the loop's own reasons (a late map, a slow tick, the wheels): a press it
@@ -165,7 +177,7 @@ class TimedLift:
         if goal == 0.0:
             need = need * LOWER_FACTOR + LOWER_EXTRA_S * speed  # to the floor whatever the errors of both ways
         each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
-        self.short = False
+        self.short, self.landed_m = False, None
         d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
@@ -188,6 +200,7 @@ class TimedLift:
         d["spent_us"] += 0 if d["held"] else max(0, now - last)
         if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
+            self.landed_m = float(self.est.height_m)
             self.short = d["goal"] > 0.0 or self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M
         elif d["phase"] == "press":
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
