@@ -18,6 +18,7 @@ from forklift_core.live.site_placements import placements_path
 KIND = "site_platforms/1"
 FOLDER = "platforms"
 MOST = 100
+MOST_M = 100.0  # a size beyond this is a slip of the keys, not a platform
 _SIZES = ("surface_m", "depth_m", "width_m")
 
 
@@ -35,11 +36,11 @@ def checked(value) -> dict:
     if not isinstance(value.get("id"), str) or not 0 < len(value["id"]) <= 64:
         raise ValueError("a platform has no id")
     pose = value.get("pose")
-    if not (isinstance(pose, (list, tuple)) and len(pose) == 3 and all(_number(v) for v in pose)):
+    if not (isinstance(pose, (list, tuple)) and len(pose) == 3 and all(_number(v) and abs(v) <= 1e4 for v in pose)):
         raise ValueError("a platform's pose is not [x, y, yaw]")
     for key in _SIZES:
-        if not _number(value.get(key)) or value[key] <= 0.0:
-            raise ValueError(f"a platform's {key} is not above 0")
+        if not _number(value.get(key)) or not 0.0 < value[key] <= MOST_M:
+            raise ValueError(f"a platform's {key} is not above 0 and within {MOST_M:g} m")
     return {"id": value["id"], "pose": [float(v) for v in pose], **{key: float(value[key]) for key in _SIZES}}
 
 
