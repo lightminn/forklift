@@ -2,12 +2,17 @@
 holds its motor (test_pallet_put_hil.py's rig): raised forks come down, the wheels roll once and count, and what is right
 already is left alone. The camera is a stand-in that tells the lens's height by what the lift has done."""
 
+import asyncio
 import json
+import sys
 import threading
 import time
 
 import pytest
-from test_pallet_put_hil import HELD_A, mcu_model, on_the_hub  # noqa: F401
+from test_pallet_put_hil import HELD_A, REPO, mcu_model, on_the_hub  # noqa: F401
+
+sys.path.insert(0, str(REPO / "tools"))
+import hub_round as hr  # noqa: E402
 
 UP_M = 0.0626  # one second's press (lift_timed.yaml)
 LENS = 0.335
@@ -82,3 +87,29 @@ def test_forks_that_carry_a_pallet_are_not_lowered(mcu_model, tmp_path):  # noqa
     finally:
         eye.ends.set()
     assert code == 1 and "팔레트가 실려 있는 것으로" in text and "조종권 받음" not in text and abs(went) < 0.02, text
+
+
+def test_the_hubs_round_with_the_real_scripts_tells_its_stage_and_why_it_stopped(mcu_model, tmp_path):  # noqa: F811
+    """This rig's console has no map: the round readies itself, and the drive over the map says why it does not begin; asked to
+    go on it finds the wheels in order and says the same."""
+    eye, seen, ends = Lens(tmp_path, up=False), [], []
+
+    async def first(hub, _, looks):
+        port = int(next(iter(hub.origins)).rsplit(":", 1)[1])
+        r = hr.Round(hr.RoundConfig(port, looks, tmp_path / "round_logs", tmp_path / "runs"), lambda: seen.append(r.status()), print)
+        for go in (lambda: r.start([3.0, 0.0, 0.0], [5.0, 1.0, 90.0]), r.next):
+            assert await go() == (True, None)
+            while r.running:
+                await asyncio.sleep(0.1)
+            ends.append(r.status())
+        await r.close()
+
+    try:
+        code, text, went, _ = on_the_hub(mcu_model, tmp_path, HELD_A, "wheels", "--counted", tool="pallet_ready.py", first=first)
+    finally:
+        eye.ends.set()
+    for st in ends:
+        assert (st["state"], st["stage"], st["step"], st["done"], st["why"], st["can"]["next"]) == ("stopped", "goto", 2, ["ready"], "콘솔이 지도 이동 모드가 아님", True)
+    stages = [x["stage"] for x in seen if x["state"] == "running" and x["stage"]]
+    assert list(dict.fromkeys(stages)) == ["ready", "goto", "wheels"], stages
+    assert code == 0 and abs(went) < 0.02 and "확인됨" in text, text  # rolled by the round already
