@@ -407,11 +407,11 @@ WINDOWS = False
 
 def prefer_cells() -> bool:
     """The real run's and the bridge's choice (2026-12-24): the erosion at the beams' cells and the windows, unless
-    ``FORKLIFT_GRID_CLEAR_KERNEL`` names one. Returns whether they are taken."""
+    ``FORKLIFT_GRID_CLEAR_KERNEL`` names one. Returns whether both are taken."""
     global CLEAR_KERNEL, WINDOWS
     if CLEAR_ENV not in os.environ:
         CLEAR_KERNEL = WINDOWS = True
-    return CLEAR_KERNEL
+    return WINDOWS
 
 
 def _window(mask: np.ndarray, pad: int):
