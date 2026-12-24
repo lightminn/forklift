@@ -206,8 +206,9 @@ const WAITING = { lease: "다른 화면이 차를 몰고 있어 기다립니다.
 
 export const steps = (list, now, done) => `<ol class="steps">${list.map((x, i) => `<li class="${i === now ? "now" : done.includes(x) || (now >= 0 && i < now) ? "done" : ""}"${i === now ? ' aria-current="step"' : ""}>${NAME[x] ?? ""}</li>`).join("")}</ol>`;
 // what a step does over and over (the hub's ``doing``), and how long the step has taken: a minute of the same words reads as a hang
-const DOING = { look: "팔레트를 보고 있습니다", align: "자리를 다시 맞추고 있습니다", back: "맞추려고 물러나고 있습니다", push: "포크를 넣고 있습니다", plan: "갈 길을 찾고 있습니다" };
-export const doingWords = (r) => (DOING[r.doing] ? `${DOING[r.doing]}${r.doing_n > 1 ? ` (${r.doing_n}번째)` : ""}` : null);
+const DOING = { countdown: "곧 움직입니다", arm: "움직일 준비를 하고 있습니다", roll: "바퀴를 조금 굴려 보고 있습니다", plan: "갈 길을 찾고 있습니다", find_place: "차가 어디 있는지 지도에서 찾고 있습니다",
+  look: "서서 팔레트를 보고 있습니다", line_up: "포크를 팔레트에 맞추고 있습니다", step_back: "다시 보려고 물러나고 있습니다", step_nearer: "다시 보려고 다가가고 있습니다", go_in: "포크를 넣고 있습니다", pull_out: "포크를 빼고 있습니다" };
+export const doingWords = (r) => (DOING[r.doing] ? `${DOING[r.doing]}${r.doing === "line_up" && r.doing_n > 1 ? ` (${r.doing_n}번째)` : ""}` : null);
 export const tookWords = (s) => (!(s >= 20) ? "" : `이 단계를 ${s < 60 ? "" : `${Math.floor(s / 60)}분 `}${Math.floor(s % 60)}초째 하고 있습니다.`);
 // come back to later, a round the person ended starts with new places; with the pallet on the forks it is gone on with first
 export const setAside = (r) => Boolean(r?.can?.next && r.why_code === "ended_by_person" && !r.carrying);
