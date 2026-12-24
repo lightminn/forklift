@@ -6102,14 +6102,20 @@ static void degrade_slew_and_sign(void)
 }
 
 /* ---- letting go at full duty (user 2026-12-24) --------------------------------------------------------------------
-   The truck's drive motors as its records of 2026-12-23 have them: I = 26 A x duty - 2.33 A x wheel rad/s, the rotor's
-   time constant 18 ms at zero duty, and the truck's mass pulling on it through the tyres until they slip (3.3 A worth,
-   the most seen: driving backwards). */
+   The truck's drive motors and supply as its records of 2026-12-23/24 have them: a motor of 0.91 V s/rad and
+   0.44 ohm, the rotor, the truck pulling on it through the tyres until they slip, its drag (rolling out at 0.4 m/s2);
+   the battery behind an ideal diode, 2.7 mF and 41 W of electronics on the supply. The truck, the capacitance and the
+   load are a fit, the rest is in docs/validation/2026-12-24-release-supply-voltage.md. */
 typedef struct {
     double w, truck, peak;
 } let_go_motor;
 static let_go_motor lg[2];
-static link_msg lg_next; /* taken in the next tick */
+static double lg_v, lg_v_peak, lg_load_w, lg_way; /* the supply, its peak, the electronics on it, the way gone (m) */
+static double lg_pos[2];                           /* counts */
+static double lg_reads[2];                         /* a wheel's count: NAN true, else the rate it shows (0: dead) */
+static double lg_give = 2.24;                     /* the truck's rad/s2 per ampere of pull */
+static double lg_grip;                             /* what the tyres pass on, 0: the wheels in the air */
+static link_msg lg_next;                                    /* taken in the next tick */
 static bool lg_has;
 
 static void queue(link_msg m)
@@ -6120,28 +6126,43 @@ static void queue(link_msg m)
 
 static void lg_tick(void)
 {
-    for (int i = 0; i < 2; i++) {
-        double u = out.drvoff[i] ? 0.0 : (double)out.duty[i] * (double)cfg.duty_sign[i];
-        double amps = 0.0;
-        for (int k = 0; k < 10; k++) { /* 0.1 ms */
-            amps = out.drvoff[i] ? 0.0 : 26.0 * u - 2.33 * lg[i].w;
-            double pull = fmax(-3.3, fmin(3.3, (lg[i].truck - lg[i].w) * 8.0));
-            lg[i].w += (amps + pull) / (2.33 * 0.018) * 1e-4;
-            lg[i].truck -= pull * 8.35 * 1e-4;
+    double amps[2] = {0.0, 0.0};
+    for (int k = 0; k < 20; k++) { /* 0.05 ms */
+        const double dt = 5e-5;
+        double bus = lg_load_w / lg_v;
+        for (int i = 0; i < 2; i++) {
+            double u = (double)out.duty[i] * (double)cfg.duty_sign[i];
+            amps[i] = out.drvoff[i] ? 0.0 : (u * lg_v - 0.91 * lg[i].w) / 0.44;
+            bus += out.drvoff[i] ? 0.0 : u * amps[i];
+            double pull = fmax(-lg_grip, fmin(lg_grip, (lg[i].truck - lg[i].w) * 8.0));
+            double drag = lg[i].truck > 0.01 ? 1.4 : (lg[i].truck < -0.01 ? -1.4 : 0.0);
+            lg[i].w += (amps[i] + pull) / 0.042 * dt;
+            lg[i].truck -= (pull + drag) * lg_give * dt;
+            lg[i].peak = fmax(lg[i].peak, fabs(amps[i]));
         }
-        lg[i].peak = fmax(lg[i].peak, fabs(amps));
-        in.adc_raw[i] = adc_for(fmin(fabs(amps), 15.7)); /* the ADC's end */
+        double battery = 12.95 - 0.17 * fmax(bus, 0.0);
+        lg_v = bus > 0.0 && lg_v <= battery + 1e-4 ? battery : fmax(lg_v - bus / 2.7e-3 * dt, bus > 0.0 ? battery : 0.0);
+        lg_v_peak = fmax(lg_v_peak, lg_v);
+        lg_way += 0.5 * (lg[0].truck + lg[1].truck) * 0.127 * dt;
+    }
+    for (int i = 0; i < 2; i++) {
+        in.adc_raw[i] = adc_for(fmin(fabs(amps[i]), 15.6) * (double)cfg.ipropi_ohm / 1500.0); /* the ADC's end */
+        /* the wheel's counts, for the board's own rate */
+        lg_pos[i] += (isnan(lg_reads[i]) ? lg[i].w : lg_reads[i]) * 1e-3 * 4096.0 / 6.283185307;
+        in.wheel_hw[i] = (uint16_t)(long)llround(lg_pos[i]);
     }
     tick_msgs(&lg_next, lg_has ? 1 : 0);
     lg_has = false;
 }
 
-/* The truck at full duty in DEGRADE, every constant the board's. */
-static void lg_world(float fall)
+/* The truck at full duty in DEGRADE, every constant the board's; ``floor`` 0: the board of the 24th at noon. */
+static void lg_world_armed(float fall, float floor, uint8_t flags)
 {
     boot(0);
     cfg.wheel_duty_slew_per_s = 2.0f;
     cfg.wheel_duty_fall_per_s = fall;
+    cfg.wheel_regen_floor_per_rad_s = floor;
+    cfg.wheel_regen_from_rad_s = 3.0f;
     cfg.stop_grace_ms = 300;
     cfg.wheel_pi.kff = 0.1f; /* 10 rad/s: duty 1.0 */
     cfg.ipropi_ohm = 1000.0f;
@@ -6150,17 +6171,32 @@ static void lg_world(float fall)
         cfg.overcurrent_a[ch] = 10.0f;
     }
     memset(lg, 0, sizeof lg);
-    dg_arm(LINK_ARM_DEGRADE);
-    for (int i = 0; i < 1500; i++) {
-        if (i % 20 == 0) {
-            queue(drive_msg(dg_seq++, 10.0f, 10.0f, 0.0f, 150, echo_now()));
+    lg_v = 12.5;
+    lg_load_w = 41.0;
+    lg_grip = 6.0;
+    lg_give = 2.24;
+    lg_pos[0] = lg_pos[1] = 0.0;
+    lg_reads[0] = lg_reads[1] = NAN;
+    dg_arm(flags);
+    for (int i = 0; i < 6000; i++) {
+        if (i % 20 == 0) { /* up by the host's own slope */
+            float x = fminf(10.0f, 0.0118f * (float)i);
+            queue(drive_msg(dg_seq++, x, x, 0.0f, 150, echo_now()));
         }
         lg_tick();
     }
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
-    CHECK_NEAR(d.wheel_duty[0], 1.0, 1e-6);
-    CHECK(lg[0].w > 9.0);
-    lg[0].peak = lg[1].peak = 0.0;
+    if (d.degrade) {
+        CHECK_NEAR(d.wheel_duty[0], 1.0, 1e-6);
+        CHECK(lg[0].w > 11.5 && lg[0].w < 13.0); /* 12.3 on the truck */
+    }
+    CHECK_NEAR(d.wheel[0].rate_rad_s, lg[0].w, 0.2);
+    lg[0].peak = lg[1].peak = lg_v_peak = lg_way = 0.0;
+}
+
+static void lg_world(float fall, float floor)
+{
+    lg_world_armed(fall, floor, LINK_ARM_DEGRADE);
 }
 
 static void lg_drive(float target, int n)
@@ -6171,69 +6207,142 @@ static void lg_drive(float target, int n)
         }
         float was = fabsf(d.wheel_duty[0]);
         lg_tick();
-        if (d.mode == DRIVE_MODE_ARMED) {
+        if (d.mode == DRIVE_MODE_ARMED && d.degrade) {
             CHECK(was - fabsf(d.wheel_duty[0]) <= cfg.wheel_duty_fall_per_s * 0.001f + 1e-6f);
         }
     }
 }
 
-static void letting_go_at_full_duty_stops_without_a_latch(void)
+/* The host's own way down, 1.18 duty/s, as in the record */
+static void lg_ease(float from, float to)
 {
-    lg_world(1000.0f); /* down in one cycle, the board until now: the user's stop */
+    for (float x = from; x > to; x -= 0.236f) {
+        lg_drive(x, 20);
+    }
+}
+
+#define LG_CUT_OFF_V 19.5 /* the Jetson supply's overvoltage cut-off */
+
+static void the_two_records_of_letting_go(void)
+{
+    lg_world(5.0f, 0.0f); /* 2026-12-24 13:07: duty 1.0 eased down to 0.34, then nothing more from the Jetson */
+    lg_ease(10.0f, 5.75f);
+    lg_ease(5.5f, 3.4f);
+    CHECK(lg_v_peak > 15.3 && lg_v_peak < 19.5); /* the last 160 ms mean read 15.3 V, rising */
+    CHECK(lg[0].peak < 6.0);
+    lg_ease(3.4f, 0.0f);
+    CHECK(lg_v_peak > LG_CUT_OFF_V);
+
+    lg_world(1000.0f, 0.0f); /* 2026-12-23: cut in one row, 15.7 A (the ADC's end), OVERCURRENT, no rise */
     lg_drive(0.0f, 60);
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK(d.fault_flags & (DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L) | DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R)));
+    CHECK(lg[0].peak > 15.7 && lg_v_peak < 13.0);
 
-    lg_world(5.0f);
-    lg_drive(0.0f, 100);
-    CHECK_NEAR(d.wheel_duty[0], 0.5, 1e-3);
-    CHECK_NEAR(out.duty[DRIVE_CH_R], -0.5, 1e-3);
-    lg_drive(0.0f, 101);
-    CHECK(d.wheel_duty[0] == 0.0f && d.wheel_duty[1] == 0.0f);
-    lg_drive(0.0f, 400);
+    lg_world(5.0f, 0.0f); /* the fall alone, let go at once: worse than the host's */
+    lg_drive(0.0f, 300);
+    CHECK(lg_v_peak > LG_CUT_OFF_V);
+}
+
+static void letting_go_at_full_duty_stops_without_a_latch(void)
+{
+    static const double load[] = {41.0, 10.0};
+    for (int k = 0; k < 4; k++) { /* at once and by the host's slope; the Jetson busy and idle */
+        lg_world(5.0f, 0.06f);
+        lg_load_w = load[k / 2];
+        if (k % 2) {
+            lg_ease(10.0f, 0.0f);
+        }
+        lg_drive(0.0f, 2500);
+        CHECK(lg_v_peak < 16.0);
+        CHECK(lg[0].peak < 6.0 && lg[1].peak < 6.0);
+        CHECK(d.wheel_duty[0] == 0.0f && d.wheel_duty[1] == 0.0f);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+        CHECK_EQ_U(d.latched & ~DG_PART_FAULTS, 0);
+        CHECK(fabs(lg[0].w) < 0.1 && fabs(lg[0].truck) < 0.1); /* it stands */
+        CHECK(lg_way < 2.4); /* 3 m rolling free */
+    }
+
+    lg_world(5.0f, 0.06f); /* the wheels in the air: nothing but the motors turns them, and they run down */
+    lg_grip = 0.0;
+    lg_drive(0.0f, 1500);
+    CHECK(lg_v_peak < 16.0 && d.wheel_duty[0] == 0.0f && fabs(lg[0].w) < 0.1);
+}
+
+/* The same with both wheels in their closed loop, let go at once. */
+static void letting_go_in_the_closed_loop(void)
+{
+    lg_world_armed(5.0f, 0.06f, 0);
+    CHECK(!d.degrade && !d.wheel_ol[0]);
+    lg_drive(0.0f, 2500);
+    CHECK(lg_v_peak < 16.0 && lg[0].peak < 10.0);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
-    CHECK_EQ_U(d.latched & ~DG_PART_FAULTS, 0);
-    CHECK(lg[0].peak < 6.0 && lg[1].peak < 6.0);
-    CHECK(fabs(lg[0].w) < 0.5); /* it stands */
+    CHECK(fabs(lg[0].w) < 0.2 && fabs(lg[0].truck) < 0.2);
+}
+
+/* The duty held back by a rate that is not there: it comes to 0 and stays, whatever a count shows. */
+static void letting_go_with_a_wheel_count_gone_wrong(void)
+{
+    lg_world(5.0f, 0.06f); /* one dead: by the other's */
+    lg_reads[1] = 0.0;
+    lg_drive(10.0f, 100);
+    lg_drive(0.0f, 2500);
+    CHECK(lg_v_peak < 16.0 && lg[1].peak < 6.0);
+    CHECK(d.wheel_duty[0] == 0.0f && d.wheel_duty[1] == 0.0f && fabs(lg[1].w) < 0.1);
+
+    lg_world(5.0f, 0.06f); /* both dead: down in 0.2 s as before, the supply unwatched */
+    lg_reads[0] = lg_reads[1] = 0.0;
+    lg_drive(10.0f, 100);
+    lg_drive(0.0f, 202);
+    CHECK(d.wheel_duty[0] == 0.0f && d.wheel_duty[1] == 0.0f);
+
+    for (int k = 0; k < 2; k++) { /* one, or both, showing full speed for ever */
+        lg_world(5.0f, 0.06f);
+        lg_reads[0] = 12.3;
+        lg_reads[1] = k ? 12.3 : NAN;
+        lg_drive(0.0f, 3100);
+        CHECK(d.wheel_duty[0] == 0.0f && d.wheel_duty[1] == 0.0f);
+        CHECK(fabs(lg[0].w) < 0.1 && fabs(lg[1].w) < 0.1);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
+    }
 }
 
 static void turning_about_at_full_duty_passes_through_zero(void)
 {
-    lg_world(1000.0f);
+    lg_world(1000.0f, 0.0f);
     lg_drive(-10.0f, 60);
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
 
-    lg_world(5.0f);
-    lg_drive(-10.0f, 199);
-    CHECK(d.wheel_duty[0] > 0.0f && d.wheel_duty[0] < 0.01f);
-    lg_drive(-10.0f, 1);
-    if (d.wheel_duty[0] > 0.0f) { /* the last of the float's dust */
+    lg_world(5.0f, 0.06f);
+    int n = 0;
+    while (d.wheel_duty[0] > 0.0f && n++ < 2500) {
         lg_drive(-10.0f, 1);
     }
     CHECK(d.wheel_duty[0] == 0.0f && out.duty[DRIVE_CH_R] == 0.0f); /* a cycle at 0 itself (Codex P2-1) */
-    lg_drive(-10.0f, 100); /* and grows the other way by the slew */
-    CHECK_NEAR(d.wheel_duty[0], -0.2, 0.005);
-    lg_drive(-10.0f, 1000);
+    for (float x = 0.0f; x > -10.0f; x -= 0.236f) { /* and the other way as the host asks for it */
+        lg_drive(x, 20);
+    }
+    lg_drive(-10.0f, 2000);
     CHECK_NEAR(d.wheel_duty[0], -1.0, 1e-6);
     CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
-    CHECK(lg[0].peak < 10.0);
-    for (int i = 0; i < 400 && d.wheel_duty[0] < 0.0f; i++) { /* and back */
+    CHECK(lg[0].peak < 10.0 && lg_v_peak < 16.0);
+    for (int i = 0; i < 2500 && d.wheel_duty[0] < 0.0f; i++) { /* and back */
         lg_drive(10.0f, 1);
     }
     CHECK(d.wheel_duty[0] == 0.0f);
+    CHECK(lg[0].peak < 10.0 && lg_v_peak < 16.0);
 
-    lg_world(5.0f); /* the cap halved under a wheel at full duty: down to it at the same rate */
+    lg_world(5.0f, 0.06f); /* the cap halved under a wheel at full duty: down to it as the wheel slows */
     cfg.open_loop_wheel_rad_s = cfg.max_wheel_rad_s = 5.0f;
-    lg_drive(5.0f, 50);
-    CHECK_NEAR(d.wheel_duty[0], 0.75, 0.01);
-    lg_drive(5.0f, 100);
+    lg_drive(5.0f, 1500);
     CHECK_NEAR(d.wheel_duty[0], 0.5, 1e-6);
+    CHECK(lg_v_peak < 16.0);
 }
 
 static void a_lost_command_at_full_duty_ends_without_an_overcurrent(void)
 {
     for (int ramp = 0; ramp < 2; ramp++) {
-        lg_world(ramp ? 5.0f : 1000.0f);
+        lg_world(ramp ? 5.0f : 1000.0f, ramp ? 0.06f : 0.0f);
         int t = 0;
         while (d.mode == DRIVE_MODE_ARMED && t++ < 400) {
             lg_tick();
@@ -6246,39 +6355,41 @@ static void a_lost_command_at_full_duty_ends_without_an_overcurrent(void)
             CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
             continue;
         }
-        CHECK_EQ_U(d.mode, DRIVE_MODE_STOPPING);
-        CHECK(d.wheel_duty[0] >= 0.0f && d.wheel_duty[0] < 0.01f);
-        for (t = 0; t < 150; t++) {
+        for (t = 0; t < 2500 && d.mode == DRIVE_MODE_STOPPING; t++) {
             lg_tick();
         }
-        CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* inside the grace the timeout always had */
+        CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED); /* the stop went on until the wheels were slow */
+        CHECK(lg[0].w < 3.1 && lg[0].w > 1.0 && t > 300);
         CHECK(all_drvoff());
         CHECK_EQ_U(d.fault_flags & (DRIVE_FAULT_OVERCURRENT(DRIVE_CH_L) | DRIVE_FAULT_OVERCURRENT(DRIVE_CH_R)), 0);
-        CHECK(lg[0].peak < 6.0);
+        CHECK(lg[0].peak < 6.0 && lg_v_peak < 16.0);
+        dg_arm(LINK_ARM_DEGRADE); /* and the restart by itself meets slow wheels (Codex P2) */
+        lg_drive(0.0f, 100);
+        CHECK_EQ_U(d.mode, DRIVE_MODE_ARMED);
     }
 }
 
 static void a_stop_at_full_duty_cuts_the_outputs_at_once(void)
 {
-    lg_world(5.0f);
+    lg_world(5.0f, 0.06f);
     queue(simple(LINK_DISARM, dg_seq++)); /* the operator's STOP */
     lg_tick();
     CHECK_EQ_U(d.mode, DRIVE_MODE_DISARMED);
     CHECK(all_drvoff() && d.wheel_duty[0] == 0.0f);
 
-    lg_world(5.0f);
+    lg_world(5.0f, 0.06f);
     in.estop_active = true;
     lg_tick();
     CHECK_EQ_U(d.mode, DRIVE_MODE_ESTOP);
     CHECK(all_drvoff());
 
-    lg_world(5.0f);
+    lg_world(5.0f, 0.06f);
     in.nfault_low[DRIVE_CH_L] = true;
     lg_tick();
     CHECK_EQ_U(d.mode, DRIVE_MODE_FAULT);
     CHECK(out.drvoff[DRIVE_CH_L] && out.duty[DRIVE_CH_R] == 0.0f);
 
-    lg_world(5.0f); /* a wheel held fast: ten amperes over 20 ms stay the board's own stop */
+    lg_world(5.0f, 0.06f); /* a wheel held fast: ten amperes over 20 ms stay the board's own stop */
     for (int i = 0; i < 25 && d.mode == DRIVE_MODE_ARMED; i++) {
         in.adc_raw[DRIVE_CH_L] = adc_for(12.0);
         tick();
@@ -6689,7 +6800,10 @@ static void degrade_tests(void)
     degrade_wheels_are_open_loop();
     degrade_reaches_the_full_duty();
     degrade_slew_and_sign();
+    the_two_records_of_letting_go();
     letting_go_at_full_duty_stops_without_a_latch();
+    letting_go_in_the_closed_loop();
+    letting_go_with_a_wheel_count_gone_wrong();
     turning_about_at_full_duty_passes_through_zero();
     a_lost_command_at_full_duty_ends_without_an_overcurrent();
     a_stop_at_full_duty_cuts_the_outputs_at_once();

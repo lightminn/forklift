@@ -153,7 +153,7 @@ int main(void)
         CHECK(c->steer_pi.kp == 8.0f && c->steer_pi.ki == 0.0f && c->steer_pi.out_max == 1.0f);
         CHECK(c->steer_rate_max == 3.0f);
         CHECK(c->wheel_duty_slew_per_s == 2.0f && c->wheel_duty_fall_per_s == 5.0f);
-        CHECK(1000.0f / c->wheel_duty_fall_per_s < (float)c->stop_grace_ms); /* full duty is down before the grace ends */
+        CHECK(c->wheel_regen_floor_per_rad_s == 0.06f && c->wheel_regen_from_rad_s == 3.0f);
         for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
             CHECK(c->overcurrent_a[ch] == 10.0f); /* the 10 A stall figure: 5 A tripped every floor start (2026-12-08) */
         }
