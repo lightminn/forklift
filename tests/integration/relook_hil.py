@@ -86,7 +86,9 @@ class Relook:
         got = self.observed("B")
         assert got["observe"]["status"] == "candidate", got
         reg = self.asked("pallet_register", pallet_id=PID, candidate_id=got["candidates"][0]["candidate_id"])
-        s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int), 20)
+        # the status that shows this very registration: the map's own of the pallet was in force until now
+        s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int)
+                   and s["b_confirm"].get("register_serial") == reg["register_serial"], 20)
         assert s["b_confirm"].get("relook") is True, s["b_confirm"]  # the option on: the relook is part of the start
         self.asked("operator_start", pallet_id=PID, targets_revision=reg["targets_revision"],
                    register_serial=reg["register_serial"], still_serial=s["still_serial"], b_key=s["b_confirm"]["key"],
