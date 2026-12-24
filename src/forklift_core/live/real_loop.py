@@ -8802,7 +8802,7 @@ class RealLoop:
     SLOW_HOLDS_WINDOW_S = 60.0
     SLOW_HOLD_S = 10.0  # standing this long without going on ends the mission
 
-    SLOW_PROGRESS_M = 0.05  # gone on this far since the first of them: slow, but getting there
+    SLOW_PROGRESS_M, SLOW_PROGRESS_LIFT_M = 0.05, 0.01  # driven, or the forks moved, this far over them: slow, but getting there
 
     def _slow_count(self, now_ns: int) -> None:
         """One more stand for slowness, with how far the mission was at it."""
@@ -8811,18 +8811,22 @@ class RealLoop:
         while times[0] <= now_ns - self.SLOW_HOLDS_WINDOW_S * 1e9:
             times.popleft()
         self._slow_at = {ns: v for ns, v in self._slow_at.items() if ns >= times[0]}
-        self._slow_at[int(now_ns)] = (self.core.commands.mission_id, self.core.ms.phase, self.odom_travel)
+        self._slow_at[int(now_ns)] = (self.core.commands.mission_id, self.core.ms.phase, self.odom_travel, self._slow_lift())
+
+    def _slow_lift(self) -> float:
+        return 0.0 if self.host.state is None else float(lift_of(self, self.host.state))
 
     def _slow_stuck(self) -> bool:
-        """``SLOW_HOLDS_MAX`` stands within the window and the mission no further over them: in the phase of the first of
-        them still, and not ``SLOW_PROGRESS_M`` driven since. A truck that goes on after each is slow and arrives (the
+        """``SLOW_HOLDS_MAX`` stands within the window and the mission no further over the last so many: in the phase of the first
+        of them still, and neither driven nor lifted on since (``SLOW_PROGRESS_M``, ``SLOW_PROGRESS_LIFT_M``). A truck that goes on after each is slow and arrives (the
         lead, 2026-12-24: an end is for want of progress, not for a count)."""
         times = self._slow_times
         if len(times) < self.SLOW_HOLDS_MAX:
             return False
-        was = self._slow_at.get(times[0])
+        was = self._slow_at.get(times[-self.SLOW_HOLDS_MAX])
         return was is None or was[:2] == (self.core.commands.mission_id, self.core.ms.phase) \
-            and self.odom_travel - was[2] < self.SLOW_PROGRESS_M
+            and self.odom_travel - was[2] < self.SLOW_PROGRESS_M \
+            and abs(self._slow_lift() - was[3]) < self.SLOW_PROGRESS_LIFT_M
 
     def _slow_start(self, now_ns: int, t: float) -> str | None:
         """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
