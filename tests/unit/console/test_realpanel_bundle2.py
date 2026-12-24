@@ -152,6 +152,20 @@ console.log(JSON.stringify(P.preconditionRows({{preconditions: {{passed: [], run
     assert "첫 승강" in text[3] and "포크" in text[3]
 
 
+def test_a_stop_check_not_whole_says_what_is_there_and_asks_for_one_press(tmp_path):
+    """lead 2026-12-24: none, old or with a stop not made: the run starts and the line says so."""
+    rows = [{"precondition": "C2", "file": "record", "key": "s5_safety", "attended": "lead-2026-12-22-attended", "line": "x",
+             "stop_check_why": why, "stop_check": {"console_stop": None, "command_loss": made, "power_cut": None}}
+            for why, made in (("missing", None), ("incomplete", {"distance_m": 0.041}), ("unreadable", None))]
+    script = tmp_path / "s.mjs"
+    script.write_text(f'''import * as P from "file://{ROOT / "console/web/js/realpanel.js"}";
+console.log(JSON.stringify({json.dumps(rows)}.map((w) => P.preconditionRows({{preconditions: {{passed: [], runtime: [], warned: [w]}}}})[0].text)));''')
+    none, part, unread = json.loads(subprocess.run([NODE, str(script)], capture_output=True, text=True, check=True).stdout)
+    assert "정지 확인 없음 ·" in none and "STOP" in none
+    assert "일부만 있음(명령 끊김 4.1 cm)" in part and "undefined" not in part
+    assert "읽지 못함" in unread
+
+
 def test_a_lowering_that_ended_early_says_how_far_is_left_and_asks_once_more(tmp_path):
     """lead 2026-12-23 (HIL 1166799): the count had 13 cm left when the settled question came."""
     def st(kind="settled", h=0.1327, **req):
