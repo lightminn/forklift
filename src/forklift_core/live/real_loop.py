@@ -3653,7 +3653,7 @@ class RealLoop:
         now_ns = int(self.clock())
         if rl.get("request_id") is not None:
             return  # its answer is waited for (``_go_tick``)
-        why = self._relook_why(rl, now_ns)
+        why = self._go_stand(rl, now_ns) or self._relook_why(rl, now_ns)
         if why is None and (core.commands.status in self.MISSION_ACTIVE or any(
                 p.get("kind") in ("mission_submit", "mission_resume") and not p.get("settled") for p in a.pending)):
             why = "mission_submitted"
@@ -3676,8 +3676,9 @@ class RealLoop:
                    "register_serial": serial, "still_serial": self._still_serial}
             if rl["step"] == "way":
                 got = self._b_inputs_for(pid)
-                msg.update(b_key=None if isinstance(got, str) else got["key"], b_preview=core.b_preview["hash"],
-                           relook=True, goes_on=True)
+                key_, prev = None if isinstance(got, str) else got["key"], core.b_preview
+                msg.update(b_key=key_, relook=True, goes_on=True,  # a way drawn from another stand is not this one's
+                           **({"b_preview": prev["hash"]} if prev is not None and prev.get("b_key") == key_ else {}))
             key = (serial, msg["targets_revision"], msg["still_serial"])
             if rl.get("confirmed") != key:
                 why, _ = self._real_request_("operator_start", msg)
@@ -3693,6 +3694,21 @@ class RealLoop:
                 rl.update(request_id=rid, asked_ns=now_ns)
                 return
         self._go_refused(rl, why, now_ns)
+
+    def _go_stand(self, rl: dict, now_ns: int) -> str | None:
+        """The stand the placed pallet was registered from ended (a slow tick is enough) and no camera has seen the pallet
+        yet: registered from the stand of now. ``not_still`` until there is one."""
+        rec_, pid = self.recognition, rl["pallet_id"]
+        if rl["step"] != "way" or not rec_.from_map(pid) or self.placement is None:
+            return None
+        if self._relook_why(rl, now_ns) is not None \
+                or rec_.registration_why(self._rec_view(now_ns)) != "stop_changed":
+            return None
+        fields = self.placement.register_from_here(self)
+        if fields is None:
+            return "not_still"
+        rl["serial"] = int(fields["register_serial"])
+        return None
 
     def _go_refused(self, rl: dict, why: str, now_ns: int) -> None:
         passing = why in GO_WAITS or why.startswith("not_ready:wait:")

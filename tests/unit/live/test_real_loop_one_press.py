@@ -291,3 +291,29 @@ def test_a_pallet_to_take_without_the_camera_is_that_after_a_restart(tmp_path):
     r2.loop.placement.restore(r2.loop)
     r2.tick(60)
     assert r2.loop.registration_stage(PID) == "A" and r2.loop.placement.pallet["no_camera"]
+
+
+def test_a_stand_broken_by_a_slow_tick_before_the_way_is_taken_calls_nobody():
+    """UBAI 1174081: 160 ms lost while the way was drawn ended the stand the placed pallet was registered from."""
+    r = press_rig()
+    put(r)
+    inside, said = r.core._b_adoption_refusal, []  # noqa: SLF001
+
+    def first_outside(plan, inputs):
+        if said:
+            return inside(plan, inputs)
+        said.append(True)
+        b = inputs["b"]
+        r.core.b_preview = {"hash": "way", "poses": [], "pallet_id": PID, "area": list(b["area"]), "b_key": b.get("key")}
+        r.loop._span_base["bad"] = True  # noqa: SLF001 -- the stand ends with nothing moved, and the next one begins
+        return "b_plan_changed"
+
+    r.core._b_adoption_refusal = first_outside  # noqa: SLF001
+    pressed(r)
+    was = r.loop.recognition.registration.register_serial
+    run_until(r, lambda: r.core.commands.end_reason == "approach_only_done" or notes(r)[-1:] == ["person"], limit=6000)
+    assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
+    assert r.loop.recognition.registration.register_serial > was
+    camera_at_the_stand(r)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
