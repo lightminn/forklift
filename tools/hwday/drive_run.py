@@ -68,6 +68,8 @@ ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
 # this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+NO_COUNT_M = 0.01  # m driven without a count of either wheel: in the crawl they stand, and the push grows as for the crawl's speed
+STANDS_MPS = 0.005  # and no faster than this by the counts
 PUSH_ON_M = 0.10  # m rolled since the last start for wheels that stood under the drive: counted anew
 KEPT_ON_M = 0.10  # m rolled since the last such stop, back and forth alike: counted anew
 HELD_STATE_S = 0.05  # the counts' age in a state just made, at most: the bound's budget (0.03) and a cycle
@@ -322,6 +324,8 @@ class Drive:
         if self.v > 1e-6:
             if want > 0.0:
                 step = TRIM_KI * (self.v - self.way * c.speed()) * SEND_S
+                if not rolling and min(self.blind) > NO_COUNT_M and abs(c.speed()) < STANDS_MPS:
+                    step = max(step, TRIM_KI * CRAWL * SEND_S)  # both stand: a small speed asked for is no reason to push slowly
                 if not (self.started and rolling and blind > 0.02 and step > 0.0):  # no more push while the counts stand
                     self.trim += step
                 self.trim = max(TRIM_LO, min(TRIM_HI, self.trim))
