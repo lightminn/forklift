@@ -166,7 +166,7 @@ def test_a_covered_lidar_is_waited_for_and_the_truck_goes_on_by_itself():
     real(core, calls)
     core._blocked_tick = lambda *a: None
     shut = [(8, 9)]
-    obstacle["layer"].shut_hold = lambda: shut[0]
+    obstacle["layer"].shut_hold = lambda way: shut[0]
     core.trackers["approach"].here_to_goal_m = lambda: 5.0
     core.tracking_limit = lambda t: 30.0
     for t in range(200):
@@ -188,7 +188,7 @@ def test_a_covered_lidar_behind_another_reason_is_not_the_wait():
     core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
     real(core, calls)
     core._blocked_tick = lambda *a: None
-    obstacle["layer"].shut_hold = lambda: (8,)
+    obstacle["layer"].shut_hold = lambda way: (8,)
     core.permission(10.0, REAR, 0.0, 0.3, False, None)
     core.permission(20.0, REAR, 0.0, 0.3, False, None)
     assert core.covered_wait(20.0) is None and not warns(calls, "lidar_covered")

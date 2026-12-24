@@ -3265,7 +3265,9 @@ class MissionCore:
                         pocket.pop("zero_since", None)
                         pocket["zero_stage"] = stage_
                 pocket.setdefault("zero_since", t)
-                hooks.require(self.commands.work_elapsed(pocket["zero_since"], t) < 5.0, f"pocket_stop in {ms.phase}: {why}")
+                # a covered LiDAR is waited for here too (lead 2026-12-24)
+                hooks.require(self._elapsed_without(self.covered_stands, pocket["zero_since"], t) < 5.0,
+                              f"pocket_stop in {ms.phase}: {why}")
             else:
                 pocket.pop("zero_since", None)
         # Plan D4: an occupied cell on the path ahead stops the truck where
@@ -3945,7 +3947,10 @@ class MissionCore:
         something (``RealLayer.shut_hold``): warned, and not counted by the no-progress and tracking limits. The truck
         waits for the beams and goes on by itself (lead 2026-12-24)."""
         ask = getattr((self.obstacle or {}).get("layer"), "shut_hold", None)
-        sectors = ask() if ask is not None and allowed == 0.0 and why == "unknown" else ()
+        trace_ = self._limit_trace or {}
+        qs_, k_ = trace_.get("questions") or [], trace_.get("decided_by")
+        way_ = qs_[k_]["direction"] if k_ is not None and k_ < len(qs_) else trace_.get("direction") or 1
+        sectors = ask(way_) if ask is not None and allowed == 0.0 and why == "unknown" else ()
         if not sectors:
             return
         self.covered_sectors = sectors
@@ -3964,8 +3969,12 @@ class MissionCore:
 
     def docking_elapsed(self, since: float, now: float) -> float:
         """``work_elapsed`` without the approach's standing steers and the covered LiDAR's stands inside that interval."""
+        return self._elapsed_without([*self.steer_stands, *self.covered_stands], since, now)
+
+    def _elapsed_without(self, stands, since: float, now: float) -> float:
+        """``work_elapsed`` without the ``[from, to]`` stands inside that interval."""
         out, end = self.commands.work_elapsed(since, now), float(since)
-        for a, b in sorted([*self.steer_stands, *self.covered_stands]):
+        for a, b in sorted(stands):
             a, b = max(a, end), min(b, now)
             if b > a:
                 out, end = out - self.commands.work_elapsed(a, b), b
@@ -14368,6 +14377,7 @@ class MissionCore:
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
+        self.covered_stands, self.covered_sectors = (), ()
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()

@@ -103,26 +103,102 @@ def test_a_thing_seen_in_an_empty_direction_is_still_an_obstacle():
     assert looked(lay, s, t_end=1.15) not in (FREE,)
 
 
-def test_a_covered_sector_is_named_only_while_it_holds_the_way_and_the_map_has_something_there():
-    held = {"branch": "stop_arc", "arc_blocked": "unknown", "arc_cells": None}
+EMPTY = OccupancyGrid(-5.0, -5.0, 0.05, np.zeros((500, 200), dtype=bool))
 
-    def hold(view, s):
+
+def test_a_covered_sector_is_named_on_the_way_driven_where_the_map_has_something():
+    def hold(view, s, way=1):
         lay = layer(view)
         looked(lay, s, t_end=1.15)
-        snap = lay.snapshot
-        cell = int((1.0 - snap.origin_x_m) / snap.resolution_m), int((0.1 - snap.origin_y_m) / snap.resolution_m)
-        lay.permission.last_answer = {**held, "arc_cells": [cell]}
-        first = lay.shut_hold()
-        lay.permission.last_answer = {**held, "arc_cells": [cell], "arc_blocked": "occupied"}
-        assert lay.shut_hold() == ()
-        lay.permission.last_answer = {**held, "arc_cells": [(cell[0], 0)]}  # far to the right: another sector
-        assert lay.shut_hold() == ()
-        return first
+        return lay.shut_hold(way)
 
-    covered = scan(1.0, 21.0, shut=(8, 9))
-    assert hold(MapView(hall(11.0), POLICY, 12.0), covered) == (9,)
-    assert hold(MapView(OccupancyGrid(-5.0, -5.0, 0.05, np.zeros((500, 200), bool)), POLICY, 12.0), covered) == ()
-    assert hold(MapView(hall(11.0), POLICY, 12.0), scan(1.0, 5.0)) == ()  # uncovered: returns either side
+    covered, near = scan(1.0, 21.0, shut=(8, 9)), MapView(hall(11.0), POLICY, 12.0)
+    assert hold(near, covered) == (8, 9)
+    assert hold(near, covered, way=-1) == ()  # backing out: what is covered is behind the way
+    assert hold(MapView(EMPTY, POLICY, 12.0), covered) == ()
+    assert hold(near, scan(1.0, 5.0)) == ()  # uncovered: returns either side
+
+
+def test_which_sectors_are_on_the_way():
+    view = MapView(EMPTY, POLICY, 12.0)  # sector 0 begins straight behind, 20 degrees each
+    assert view.toward(frozenset(range(18)), 1) == (7, 8, 9, 10)
+    assert view.toward(frozenset(range(18)), -1) == (0, 1, 16, 17)
+    assert view.toward(frozenset(), 1) == ()
+
+
+def test_the_cover_is_told_of_the_snapshot_in_use_not_of_a_scan_only_placed():
+    """Codex 2026-12-24 P2-5: the next scan sees again, but the permission still judges on the covered one."""
+    lay = layer(MapView(hall(11.0), POLICY, 12.0))
+    looked(lay, scan(1.0, 21.0, shut=(8, 9)), t_end=1.15)
+    s = scan(1.1, 0.0)
+    lay.add_scan(s, s.last_s + 0.01)
+    lay.place_pending(1.25)
+    assert lay.shut_hold() == (8, 9)
+    ask(lay, 1.25)
+    lay.worker.step()
+    lay.install_ready(1.27)
+    assert lay.shut_hold() == ()
+
+
+def test_beams_opened_at_a_place_the_truck_was_not_at_are_dropped():
+    """Codex 2026-12-24 P1-1: the correction moves the truck to where the mapped wall is within the reach."""
+    lay = layer(MapView(hall(12.5), POLICY, 12.0))
+    s = scan(1.0, 13.0)
+    assert looked(lay, s, t_end=1.15) == FREE
+
+    def after(dx):
+        lay.refresh(1.17, (dx, 0.0, 0.0), 2, current_pose=(dx, 0.0, 0.0), path_ahead=None, loaded=False)
+        lay.worker.step()
+        lay.install_ready(1.19)
+        snap = lay.snapshot
+        return snap.state[int((1.0 + dx - snap.origin_x_m) / snap.resolution_m), int((0.02 - snap.origin_y_m) / snap.resolution_m)]
+
+    assert after(0.05) == FREE  # an ordinary correction keeps them
+    assert after(1.0) != FREE
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_a_truck_starts_where_nothing_ahead_answers(loaded):
+    """The truck's own files: the clearing distance covers the stop of a loaded truck too (the 12-22 scans: at 1.5 m an
+    empty one started in 51 of 61 stands and a loaded one in none)."""
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from forklift_core.live import real_layer as rl
+    from forklift_core.perception.obstacle_grid import AgeErrorTable
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.sensors import lidar_cfg as lc
+
+    root = Path(__file__).resolve().parents[3]
+    files = yaml.safe_load((root / "config/real/obstacle_layer_real.yaml").read_text())
+    cfg = lc.run_no_return_policy(
+        lc.load_lidar_config(root / "config/real/lidar.yaml"), layer_cfg=files,
+        chassis=yaml.safe_load((root / "sim/models/dls08_measured/parameters.yaml").read_text()))
+    age = json.loads((root / files["odometry_age"]).read_text())
+    table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
+    grid, perm = rl.real_layer_configs(files, error_table=table, budget_s=0.1, scan_period_s=0.1, state_delay_s=0.045,
+                                       v_scan_mps=0.225, kappa_max_inv_m=0.3616,
+                                       hall=SimpleNamespace(x_min_m=-3.0, x_max_m=5.0, y_min_m=-3.5, y_max_m=3.5))
+    grid = replace(grid, rho_bands_m=rl.LINKED_RHO_BANDS_M)
+    empty, body, load = Footprint(1.29, 0.17, 0.36), Footprint(0.94, 0.17, 0.36), Footprint(1.56, 0.17, 0.40)
+    lay = RealLayer(grid, perm, sensors={"lidar": (cfg.no_return.mount_xy_yaw, True, {"measured": False})},
+                    unloaded=empty, loaded=load, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=0.1,
+                    overdue_end_s=1.0, scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
+    lay.map_view = MapView(EMPTY, cfg.no_return, 12.0)
+    clear = cfg.no_return.clear_m
+    for k in range(3):
+        s = replace(scan(1.0 + 0.1 * k, 60.0), no_return_limit_m=clear)
+        lay.add_scan(s, s.last_s + 0.01)
+    way = np.array([[x, 0.0, 0.0] for x in np.arange(0.0, 1.01, 0.05)])
+    lay.refresh(1.32, (0.0, 0.0, 0.0), 1, current_pose=(0.0, 0.0, 0.0), path_ahead=way, loaded=loaded, direction=1)
+    lay.worker.step()
+    lay.install_ready(1.33)
+    allowed, why = lay.permission.allowed_speed(
+        1.33, {"lidar": 1.2}, current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1,
+        footprint=load if loaded else empty, own_footprint=load if loaded else body, speed_cap_mps=0.2)
+    assert allowed >= 0.2, (allowed, why)
 
 
 def test_the_closed_warning_leaves_out_what_the_map_opened():

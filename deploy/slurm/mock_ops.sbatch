@@ -16,7 +16,7 @@
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
 # judge_two.py; --time=01:20:00). It writes DIR's placements: a DIR of its own.
 # MOCK_ATTENDED=1: as mock_day.sbatch's. The lift is the truck's, by drive time with no encoder that reads;
-# MOCK_LIFT="" has the encoder's, to compare.
+# MOCK_LIFT="" has the encoder's, to compare.  MOCK_BUILD: the board model's own build folder (another tree on the same DIR).
 set -u
 umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
@@ -101,7 +101,7 @@ MOCK_ARGS=${MOCK_ARGS-$(run "$HERE/truck_model_args.py")} || { echo "no model ar
 read -r -a margs <<< "$MOCK_ARGS"
 # the operating run steers through the truck's table by default: off for a model without the link
 case " $MOCK_ARGS " in *" --model-arg=--steer-link "*) LINK="" ;; *) LINK="--steer-link none" ;; esac
-PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "$J/build" "${margs[@]}" \
+PYTHONPATH=$PP "$MOCK_DAY_PY" "$HERE/world.py" "$W" "$XDG_RUNTIME_DIR/forklift" --build "${MOCK_BUILD:-$J/build}" "${margs[@]}" \
   > "$J/log/world.log" 2>&1 & pids+=($!)
 for _ in $(seq 180); do [ -s "$W/truth_now" ] && break; sleep 1; done
 [ -s "$W/truth_now" ] || { echo "the world did not come up"; cat "$J/log/world.log"; exit 1; }

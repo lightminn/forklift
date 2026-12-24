@@ -335,21 +335,23 @@ class Lidar(threading.Thread):
             self.truth.event("lidar_covered", x=round(float(x), 3), for_s=COVER[1])
         if now_ns - self.covered_ns > COVER[1] * 1e9:
             return np.zeros(len(bearing), dtype=bool)
-        return np.remainder(np.degrees(bearing) - COVER[2], 360.0) <= COVER[3] - COVER[2]
+        return np.remainder(np.degrees(bearing) - COVER[2], 360.0) <= (COVER[3] - COVER[2]) % 360.0
 
     def _scan(self, first: int, span_ns: int) -> None:
         idx = np.arange(SAMPLES)
+        # which slot the turn's first sample falls on differs from turn to turn, as on the truck: no slot is always empty
+        shift = self.rng.uniform(0.0, 2.0)
+        at = np.minimum(((np.arange(SLOTS) + shift) * SAMPLES / SLOTS).astype(int), SAMPLES - 1)
         poses = self.truth.at(first + idx * SAMPLE_US * 1000)
         mx, my, _mz, myaw = self.lidar.mount
         c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
         step = 2 * math.pi / (SLOTS - 1)  # the driver's: its last slot is +180 deg again
-        ang = -math.pi + (2 * idx + 0.5) * step
+        ang = -math.pi + ((idx + 0.5) * SLOTS / SAMPLES - shift - 0.5) * step  # the middle of the slots it fills
         rays = poses[:, 0] + mx * c - my * s, poses[:, 1] + mx * s + my * c, poses[:, 2] + myaw + ang
         rmax = bench_lidar.SEEN_TO_M if self.view == "measured" else 12.0
         r = bench_lidar.cast(*rays, self.rects, rmax) if self.room is None else self.room.cast(*rays, rmax)
         # hidden or missed: NaN, the driver's word for a slot it has no sample of (+inf: a beam with no return)
-        slots = np.full(SLOTS, np.nan)
-        slots[:2 * SAMPLES] = np.repeat(r + self.rng.normal(0.0, NOISE_M, SAMPLES), 2)
+        slots = (r + self.rng.normal(0.0, NOISE_M, SAMPLES))[at]
         ang = -math.pi + np.arange(SLOTS) * step
         r = bench_lidar.seen(ang, slots, self.lidar, self.view, self.rng)
         r[self._cover(first, poses[0, 0], ang + myaw)] = np.nan

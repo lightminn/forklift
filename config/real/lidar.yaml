@@ -34,8 +34,10 @@ timing:
 # in a 20 degree sector some return of the same scan opens (lidar_cfg.run_no_return_policy). 0 turns clearing off.
 # Black or glass objects missed this way are covered by a person beside the truck with STOP; the working area must
 # hold no protrusion at mast height (the operating conditions, docs/design/2026-11-19-real-safety-wiring.md premise 3).
+# 2.0 m (2026-12-24, docs/plans/2026-12-24-far-empty-front.md): at the 1.5 m of 2026-12-06 a loaded truck, whose load ends
+# 1.56 m ahead of the rear axle, could not start where nothing ahead answers.
 no_return:
-  clear_m: 1.5
+  clear_m: 2.0
   ring_margin_m: 0.05
 # the A2M12 scan mode the driver runs (sllidar_node scan_mode; tools/ros2_dev.sh reads it through
 # tools/scan_image.py scan-mode). Lead decision 2026-12-07 (docs/plans/2026-12-07-scan-standard-mode-c14-key.md): if the

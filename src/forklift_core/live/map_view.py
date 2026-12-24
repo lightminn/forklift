@@ -17,6 +17,9 @@ STEP_M = 0.1  # along a ray; what is mapped is grown by a cell first, so no cell
 # mapped things must fill this much of a sector before a scan without any return there is odd: about three beams (each
 # misses one time in nine, bench_lidar.MISS_SHARE; a thin post or a wall seen along its face may send none back)
 EXPECT_DEG = 3.0
+# a closed sector this near the way driven holds the truck: the cells it leaves unknown reach past its own edges (the free
+# space is shrunk; a loaded truck with 20 degrees either side covered was held by cells 21-31 degrees off)
+TOWARD_DEG = 40.0
 
 
 class MapView:
@@ -68,9 +71,9 @@ class MapView:
         hit = self.mapped(rear)
         return frozenset(int(k) for k in sectors if hit[own == int(k)].sum() * 360.0 / RAYS >= EXPECT_DEG)
 
-    def sectors_of(self, rear, xy) -> set:
-        """The sectors, seen from the LiDAR of a truck at ``rear``, that hold the map points ``xy``."""
-        sx, sy = self.sensor(rear)
-        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
-        u = np.mod(np.arctan2(xy[:, 1] - sy, xy[:, 0] - sx) - float(rear[2]) - self.base, 2 * math.pi)
-        return {int(v) for v in np.minimum(np.floor(u / self.width), round(2 * math.pi / self.width) - 1)}
+    def toward(self, sectors, direction: int) -> tuple:
+        """Those of ``sectors`` the truck looks into when it goes forward (``direction`` 1) or back (-1)."""
+        way = 0.0 if direction >= 0 else math.pi
+        mid = self.base + (np.asarray(sorted(sectors), dtype=float) + 0.5) * self.width
+        off = np.abs(np.mod(mid - way + math.pi, 2 * math.pi) - math.pi)
+        return tuple(int(k) for k, o in zip(sorted(sectors), off) if o < math.radians(TOWARD_DEG) + self.width / 2 - 1e-9)
