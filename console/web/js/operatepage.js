@@ -35,6 +35,12 @@ export function createOperateKeep() {
   };
 }
 
+// the run holds another map than the one in use, where places are marked: it is shown only while the truck drives on it
+export const otherMap = (run, hub) => {
+  const [mine, used] = [run?.map?.site_map?.map_id, hub?.survey?.drive_map];
+  return Boolean(mine && used?.ready && mine !== used.map_id && !holdsJob(run));
+};
+
 const NOTE = '<p class="note">운용 모드로 옮깁니다.</p>';
 const said = (card) => ({ ...card, mid: NOTE + (card.mid ?? "") });
 
@@ -63,6 +69,6 @@ export function operatePicture(st, { marks, keep, edit = [] }) {
   const at = runs || done ? keep.places : marks;
   const load = Boolean(st && onForks(st));
   // it stands where it was put: told so, or already off the vehicle's map
-  const down = done || runs && !load && (stage === "home" || ["withdraw", "settle"].includes(st.mission.phase) || !at.pallet && Boolean(at.drop));
+  const down = done || runs && !load && (stage === "home" || stage === "down");
   return { pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places: null, path: runs ? path : null };
 }

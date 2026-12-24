@@ -13,7 +13,7 @@ import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./ma
 import { BOX, createMarks, createRoundTask, dropTooHigh, onDrive, placesOf, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { createOperateTask, isOperating, limitsOf, operateRequest } from "./operate.js";
-import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow } from "./operatepage.js";
+import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { drawPageMap, wallCells } from "./pagemap.js";
 import { asDrawn, createPlatforms, LOST, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
 import { pageView } from "./cards.js";
@@ -658,6 +658,10 @@ const start = (more = {}) => {
   const st = runNow();
   oper.press("start", st, { pallet, drop, camera: true, ...more, ...(st ? {} : { program: isOperating }) });
 };
+const newPlaces = () => {
+  marks.clear();
+  ran.ask();
+};
 const ACT_OPERATE = {
   start: () => start(),
   start_clear: () => start({ forksClear: true }),
@@ -671,10 +675,8 @@ const ACT_OPERATE = {
     oper.enter();
     said("운용 모드", hub.send("mode", { to: "operating" })); // the same mode asked for again: started anew
   },
-  anew() {
-    marks.clear();
-    ran.ask();
-  },
+  anew: () => newPlaces(),
+  unmark: () => newPlaces(),
 };
 document.addEventListener("input", (e) => {
   if (e.target.id === "mapname-in") B.name = e.target.value;
@@ -703,7 +705,8 @@ const at = (e) => { const r = map.getBoundingClientRect(); return [e.clientX - r
 function zoom(f, x = map.clientWidth / 2, y = map.clientHeight / 2) { if (S.view.fitted) zoomAt(S.view, map.clientWidth, map.clientHeight, x, y, f); }
 const world = ([x, y]) => screenToWorld(S.view, map.clientWidth, map.clientHeight, x, y);
 const truckAt = () => {
-  const p = operatingNow(hub.status, session.realStatus)?.map?.pose;
+  const run = operatingNow(hub.status, session.realStatus);
+  const p = otherMap(run, hub.status) ? null : run?.map?.pose;
   return session.state?.goto ? gotoPose(session.state.goto) : p ? [p.x_m, p.y_m, p.yaw_rad] : null;
 };
 map.addEventListener("pointerdown", (e) => {
@@ -775,12 +778,11 @@ function madePicture(made) {
 function drawOperate() {
   const run = operatingNow(hub.status, session.realStatus);
   const dm = hub.status?.survey?.drive_map;
-  // the places are marked on the map in use: one the run holds instead is shown only while it drives on it
-  const other = run?.map?.site_map && dm?.ready && run.map.site_map.map_id !== dm.map_id && !holdsJob(run);
+  const other = otherMap(run, hub.status);
   const has = run && !other ? displayState(run) : null;
   const own = has?.site_map ? siteMapToDraw(has.pose ? has : { ...has, pose: { frame: "map" } }, siteFetch.site, siteFetch.off) : null;
   const site = own ?? (dm?.ready && (!has?.site_map || has.site_map.map_id === dm.map_id) ? madePicture(dm) : null);
-  const move = S.screen === "move" || run && holdsJob(run) ? operatePicture(ran.shown(hub.status), { marks, keep: ran, edit: M.can ?? [] }) : null;
+  const move = S.screen === "move" || run && holdsJob(run) ? operatePicture(other ? null : ran.shown(hub.status), { marks, keep: ran, edit: M.can ?? [] }) : null;
   ofTheMap(site, own ? has.site_map.map_id : dm?.map_id ?? null);
   S.onMap = [[has?.pose && [has.pose.x_m, has.pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1]].filter(([p]) => p).map(([p, weight]) => [p[0], p[1], weight]);
   drawPageMap(map, { site, pose: site && has?.pose, chassis: S.chassis, move: site && move, platforms: site && flat(), held: ptr.size > 0 }, tok, S.view);

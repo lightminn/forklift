@@ -4,7 +4,7 @@ import { pageView } from "../js/cards.js";
 import { createHands } from "../js/hands.js";
 import { hubRequest } from "../js/hub.js";
 import { createOperateTask } from "../js/operate.js";
-import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow } from "../js/operatepage.js";
+import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "../js/operatepage.js";
 
 const HUB = { move_by: "operating", mode: "operating", child: { pid: 1, listening: true }, switching: null, failed: null, survey: { drive_map: { ready: true, map_id: "m1" }, registered: { map_id: "m1", pending: false } } };
 const TELEOP = { ...HUB, mode: "teleop", teleop_variant: { kind: "drive" } };
@@ -46,6 +46,9 @@ test("the operating run's cards say so, from the marks to the end, and the pictu
   assert.deepEqual([seen.pallet, seen.down], [MARKS.drop, true]);
   assert.equal(operatePicture(runs("withdraw"), { marks: MARKS, keep: kept(runs("withdraw")) }).down, true);
   assert.equal(operatePicture(runs("approach"), { marks: MARKS, keep: kept(runs("approach")) }).down, false);
+  const freed = { ...runs("lower"), placement: { ...PLACE, pallet: null } };
+  assert.equal(operatePicture(freed, { marks: MARKS, keep: kept(runs("lower"), freed) }).down, true); // let go, still lowering
+  assert.equal(operatePicture(runs("lower"), { marks: MARKS, keep: kept(runs("lower")) }).load, true);
   const none2 = { pallet: null, drop: null };
   assert.deepEqual(k.marks(none2), MARKS);
   assert.deepEqual(k.marks({ pallet: [1, 1, 0], drop: null }).pallet, [1, 1, 0]);
@@ -84,4 +87,6 @@ test("which state counts, and when the lease is kept", () => {
   assert.equal(operatingNow(HUB, { t: "real_status" }), null);
   assert.deepEqual([null, real(), done(), runs("lower"), real({ c_relook: { goes_on: true, state: "going" } }), real({ c_relook: { goes_on: true, state: "person" }, recognition_handoff: {} })].map(holdsJob), [false, false, false, true, true, true]);
   assert.equal(hubRequest("move_by", { epoch: 3 }, { by: "operating" }).by, "operating");
+  const away = { ...HUB, survey: { drive_map: { ready: true, map_id: "m2" } } };
+  assert.deepEqual([otherMap(real(), HUB), otherMap(real(), away), otherMap(runs("transport"), away), otherMap(null, away)], [false, true, false, false]);
 });
