@@ -3731,9 +3731,10 @@ class RealLoop:
             return state
         clean = dataclasses.replace(state, fault_flags=FaultFlag(flags & ~int(FaultFlag.ENCODER_GAP)))
         boot, us = int(state.boot_id), int(state.mcu_time_us)
-        if self._gap_from is None or self._gap_from[0] != boot or us - self._gap_from[1] > GAP_REPORT_US:
+        if self._gap_from is None or not self.samples or self._gap_from[0] != boot or us - self._gap_from[1] > GAP_REPORT_US:
             self._gap_from = None
-            if not counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params):
+            until = self._wheel_mcu_until  # a wheel command still acting: the step dropped may be its start (Codex P1)
+            if until is not None and us <= until or not counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params):
                 return state
             self._gap_from = (boot, us)
             self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)

@@ -448,3 +448,12 @@ def test_the_boards_report_time_is_the_firmwares():
 
     text = (Path(__file__).parents[3] / "firmware/core/include/fw/drive.h").read_text()
     assert int(re.search(r"DRIVE_PART_REPORT_HOLD_MS (\d+)u", text)[1]) * 1000 == GAP_REPORT_US
+
+
+def test_a_gap_with_a_wheel_command_still_acting_is_a_break():
+    """Codex: the first cycle of a drive off may be the late one -- the step it dropped was the truck's."""
+    r = rig()
+    r.tick(20)
+    r.loop._wheel_mcu_until = int(r.loop.samples[-1].state.mcu_time_us) + 100_000  # noqa: SLF001
+    _gap_for(r, 1)
+    assert not r.loop.gap_standing and r.core.relocalize_generation() is not None
