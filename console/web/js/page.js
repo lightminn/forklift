@@ -395,6 +395,7 @@ function connectMedia() {
 
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
+  M.down = M.aim = null; // a place being pressed starts nothing after it
   hands.halt("stop");
   for (const t of tasks) t.halt();
   if (!hands.want) B.hands = false; // not driving yet: a press goes on
@@ -734,7 +735,7 @@ map.addEventListener("pointermove", (e) => {
   const byHand = M.down && M.pickId !== null && M.pick?.length < 2; // no two places to tell apart: the truck may be set down where it is
   if (byHand) M.aim = far ? placeFromGesture(S.view, map.clientWidth, map.clientHeight, { x: M.down[0], y: M.down[1] }, { x: to[0], y: to[1] }) : null;
   else if (far) M.down = null; // the map is dragged
-  if (byHand) { /* not the map */ }
+  if (byHand || M.down) { /* not the map: a press on a place holds it still, or another place comes under it */ }
   else if (platforms.held && ptr.size === 1) platforms.move(world(to));
   else if (marks.held && ptr.size === 1) marks.move(world(to), S.view.scale);
   else if (ptr.size === 1) panBy(S.view, to[0] - was[0], to[1] - was[1]);
@@ -749,7 +750,7 @@ for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
   marks.up();
   keepPlatform(platforms.up());
   settleDrop();
-  if (t === "pointerup" && M.down && M.pick && M.gen === genNow() && M.downId === M.pickId) { // where the truck is: on the release of a press that stayed, no STOP come under it
+  if (t === "pointerup" && M.down && M.pick && S.screen === "move" && !S.care && M.gen === genNow() && M.downId === M.pickId) { // where the truck is: on the release of a press that stayed, no STOP come under it
     const k = M.aim ? null : candidateHit(S.view, map.clientWidth, map.clientHeight, M.pick, { x: M.down[0], y: M.down[1] });
     const pose = M.aim ?? M.pick[k];
     if (pose && M.pickId !== null) start({ pick: pose, pickId: M.pickId });
