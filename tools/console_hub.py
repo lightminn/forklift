@@ -115,6 +115,20 @@ HUB_FIRMWARE = "/hub/firmware"
 BOOT0_PROMPT = "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다). 켜진 뒤 BOOT0 를 떼세요"
 
 
+def lift_max_m() -> float | None:
+    """The highest platform a pallet is picked up from (pallet_go.py goto's own rule); None: the lift was not measured."""
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    try:
+        t = load_lift_timed(REPO / "config" / "real" / "lift_timed.yaml")
+    except (OSError, ValueError):
+        return None
+    return None if t is None else round(t.raise_limit_m - 0.02, 3)
+
+
+LIFT_MAX_M = lift_max_m()
+
+
 @dataclass
 class FlashConfig:
     """Where the hub keeps its flash job and finds images, and the system it reads (tests point these elsewhere)."""
@@ -318,6 +332,7 @@ class Hub:
               "drive_map": {"ready": problem is None, "problem": problem, **hub_survey.drive_map_names(cfg)},
               "maps": self.maps.status(), **self.builder.status()}
         st["platforms"] = {m: self.platforms_of(m) for m in self._map_ids()}
+        st["lift_max_m"] = LIFT_MAX_M
         if st["build"] is not None:
             st["build"]["title"] = self.maps.title(st["build"]["folder"])
         return st
