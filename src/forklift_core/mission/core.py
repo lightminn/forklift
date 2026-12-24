@@ -12029,6 +12029,10 @@ class MissionCore:
         if others_:
             for kw_ in (payload["kwargs"], payload.get("permit_kwargs", {}), payload.get("tight_kwargs", {})):
                 kw_["deadline"] = time.monotonic() + max(left_, rest_ / 2, 0.0)
+        if retry_ and "permit_kwargs" in payload:
+            # the need ends the mission with its limit: the try at the permission's clearance has half of what the first
+            # search left, the rest is the way's at none
+            payload["permit_until"] = time.monotonic() + max(left_, 0.0)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)
@@ -12177,7 +12181,7 @@ class MissionCore:
         """The tries begin anew once the truck is ``BLOCKED_PROGRESS_M`` from where the first of them was asked."""
         odom, at = self._blocked_odom(rear), self._blocked_from
         if at is not None and math.hypot(odom[0] - at[0], odom[1] - at[1]) > self.BLOCKED_PROGRESS_M:
-            self.blocked_replans_used, self._blocked_from = 0, None
+            self.blocked_replans_used, self._blocked_from, self._blocked_retry_s = 0, None, None
             self._blocked_stands += 1
 
     def _blocked_tick(self, t: float, rear, held: bool, *, at_goal: bool = False) -> None:
@@ -12207,6 +12211,7 @@ class MissionCore:
             acc = self._blocked_acc = None
         if not held:
             return
+        self._blocked_count_moved(rear)
         if (not at_goal and self._blocked_retry_s is not None
                 and cmds.work_elapsed(self._blocked_retry_s, t) < self._blocked_retry_gap_s()):
             # D3 (Codex impl r1 P2-3): after a close the fresh second is counted from the retry time on -- not the
@@ -12336,7 +12341,6 @@ class MissionCore:
             return
         if self._blocked_refusal() is not None:
             return
-        self._blocked_count_moved(rear)
         if (self._blocked_retry_s is not None
                 and cmds.work_elapsed(self._blocked_retry_s, t) < self._blocked_retry_gap_s()):
             return
@@ -12355,6 +12359,10 @@ class MissionCore:
         self.stop_need = {"kind": "blocked", "phase": ms.phase, "reason": "occupied", "mission_id": cmds.mission_id,
                           "tracker_id": id(tracker), "first_s": float(t), "charged": False, "asked": False,
                           "retry_after_s": float(t), "newer_than": None, "released": None, "row": row}
+        here_ = rows[-1 - int(self.blocked_replans_used):-1]
+        if here_ and here_[-1]["status"] == "timeout" and not any("second_try_s" in r_ for r_ in here_):
+            # the last one ran out of its ten seconds: this one has the longer limit, once a stand
+            self.stop_need["limit_s"], row["second_try_s"] = self.STOP_LONG_S, float(t)
         self._blocked_acc = None
         hooks.warn(t, "obstacle_replan", {**values, "stage": "asked", "count": row["count"]},
                    key=(ms.phase, row["count"], "asked"))

@@ -86,6 +86,31 @@ def test_between_its_own_clearance_and_none_a_leg_is_asked_at_the_permissions(mo
     assert out["tight"] is (taken == "tight") and out.get("permit_clearance", False) is (taken == "permit")
 
 
+def test_a_search_at_the_permissions_clearance_short_of_time_is_told(monkeypatch):
+    """Codex 2026-12-25: with no way at its own clearance and no time at the permission's, more time may help."""
+    says = {"own": "no_path", "permit": "timeout"}
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg",
+                        lambda which, **kw: SimpleNamespace(status=says[which], success=False))
+    out = pw._run("leg", {"kind": "return", "args": ("own",), "kwargs": {}, "permit_args": ("permit",),
+                          "permit_kwargs": {}, "retry_on": ()})
+    assert out["result"].status == "no_path" and out["late"] is True
+
+
+def test_the_search_at_the_permissions_clearance_has_half_of_what_the_first_one_left(monkeypatch):
+    clock, seen = [100.0], []
+    monkeypatch.setattr(pw.time, "monotonic", lambda: clock[0])
+
+    def fake(which, **kwargs):
+        seen.append((which, kwargs.get("deadline")))
+        clock[0] += 5.0 if which == "own" else 1.0
+        return SimpleNamespace(status="no_path", success=False)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", fake)
+    pw._run("leg", {"kind": "transport", "args": ("own",), "kwargs": {}, "permit_args": ("permit",), "permit_kwargs": {},
+                    "permit_until": 109.0, "retry_on": ("no_path",), "tight_args": ("tight",), "tight_kwargs": {}})
+    assert seen == [("own", None), ("permit", 107.0), ("tight", None)]
+
+
 def _far_and_near():
     far, near = np.ones((4, 4), bool), np.zeros((4, 4), bool)
     return OccupancyGrid(0.0, 0.0, 0.05, far, near=near)
