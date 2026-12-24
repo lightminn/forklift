@@ -297,16 +297,18 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  
     high = np.interp([t for t, _ in poses], rows[:, 0], rows[:, 1])
     going_in = [h for (t, _), h in zip(poses, high, strict=True) if t < down]
     out = [h for (t, _), h in zip(poses, high, strict=True) if t > felt + 1.0]
+    # the drive there alone: the one home is written by the same program
+    spots = [m["snap"].get("reason") for m in path if m["e"] == "snap" and m["mono_ns"] / 1e9 < down]
     print("PUT_ON", json.dumps({"drawn": drawn, "real": real, "fast": fast, "in_least_mm": round((min(going_in) - real) * 1000, 1),
                                 "out_mm": [round((min(out) - real) * 1000, 1), round((max(out) - real) * 1000, 1)], "end_mm": round(rows[-1, 1] * 1000, 1),
-                                "put_off": ev["put_off"], "moved": [m["snap"].get("reason") for m in path if m["e"] == "snap"],
+                                "put_off": ev["put_off"], "moved": spots,
                                 "said": [m for m in path if m["e"] in ("on_platform", "over_platform")]}), flush=True)
     judge(a, cam, ev)
     assert ev["done"] == ["goto", "in", "lift", "carry", "down", "home"], ev
     assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
     assert real + 0.005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
     assert math.hypot(*ev["put_off"][:2]) < 0.08
-    assert [m["snap"].get("reason") for m in path if m["e"] == "snap"] == ["as_clicked"]
+    assert spots == ["as_clicked"]
 
 
 def kept_axis(base):

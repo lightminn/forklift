@@ -2,6 +2,7 @@
 the platform is felt, and off it again; each part begun again where it broke off."""
 import asyncio
 import math
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -96,6 +97,40 @@ def test_put_down_beside_the_mark_is_said(tmp_path, monkeypatch, capsys, left_m,
     there(c, looks=tmp_path)
     said = capsys.readouterr().out
     assert (words in said) if words else ("옆에 놓입니다" not in said)
+
+
+def test_beside_is_said_of_where_the_straight_way_ends(tmp_path, monkeypatch, capsys):
+    """Come to stand 3 deg off: the pallet ends as much farther to that side as the way in is long (Codex)."""
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console(at=(0.0, 0.0, math.radians(6.0)))
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)]}
+    there(c, looks=tmp_path)
+    assert re.search(r"왼쪽으로 (1[5-9]|2[0-5]) cm 옆에 놓입니다", capsys.readouterr().out)
+
+
+def test_an_arrival_that_does_not_say_where_goes_in_from_where_it_was_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console(at=None)
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)]}
+    a = there(c, looks=tmp_path)
+    put = pp.pg.noted(a)["put"]
+    assert a.placed_by == "planned" and -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(math.dist(put["before"][:2], put["at"][:2]), abs=0.01)
+
+
+def test_the_pallet_goes_the_way_the_truck_goes():
+    # 3 deg in the pockets: 1.5 m on is 7.9 cm to the side of where the pallet looks (Codex)
+    skew, face = math.radians(3.0), [2.0, 1.0, 90.0]
+    was = (-1.0, 0.02, skew)
+    now = (was[0] + 1.5 * math.cos(skew), was[1] + 1.5 * math.sin(skew), skew)
+    got = pp.along(face, was, now)
+    assert got == pytest.approx([2.0 - 1.5 * math.sin(skew), 1.0 + 1.5 * math.cos(skew), 90.0], abs=0.002)
+    assert got == pytest.approx(pp.straight_on(face, 1.5, turn=skew), abs=0.002)
+    # and turned on the way: the face is as far from the axle as before, on the same side
+    x, y, w = 0.4, 0.1, math.radians(12.0)
+    face, was = [1.0, 0.0, 0.0], (-1.0, 0.0, 0.0)  # the axle at the map's own zero
+    fx, fy, fw = pp.along(face, was, (x - 0.0, y, w))
+    axle = (x + 1.0, y)
+    assert math.dist((fx, fy), axle) == pytest.approx(1.0, abs=0.002) and fw == pytest.approx(12.0)
 
 
 def test_a_platform_the_forks_do_not_reach_is_said_before_it_drives():

@@ -328,7 +328,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
             cost = float(getattr(res, "length_m", 0.0)) + SNAP_GEAR_M * gears
             if cost < best_cost:
                 best_cost, best_ring = cost, ring
-                best = Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M + 1e-6)
+                best = Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M)
             if gears == 0:
                 break
             continue
