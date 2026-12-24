@@ -19,6 +19,7 @@ import { releasedField } from "./parts.js";
 import { liftControls, rejectText, scanDrawable } from "./profile.js";
 import { API, createSession } from "./protocol.js";
 import { createScanMap, driftOf, scanEnds } from "./scanmap.js";
+import { createGlide, createPlacing } from "./glide.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createSurveyTask, madeOf, newName, newTitle, START_MS, titleOf } from "./surveys.js";
@@ -106,6 +107,8 @@ function ofTheMap(site, id) { // the map shown now, and what was drawn on it: ta
   platforms.set((hub.status?.survey?.platforms?.[id] ?? []).map(asDrawn));
 }
 const flat = () => ({ list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: hub.status?.survey?.lift_max_m ?? null });
+const glide = createGlide(); // the truck as drawn: between two states too
+let placing = createPlacing();
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
   if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
@@ -180,6 +183,8 @@ session.subscribe((msg) => {
   if (msg.t === "welcome") {
     if (msg.session_epoch !== S.epoch) Object.assign(S, { epoch: msg.session_epoch, scan: null, viewGen: null, cameraOff: false });
     siteFetch.reset();
+    glide.reset();
+    placing = createPlacing();
     dropCamera();
     S.chassis = msg.capabilities?.chassis ?? null;
     subscribeMedia();
@@ -191,6 +196,7 @@ session.subscribe((msg) => {
     S.stateAt = now();
     S.ever = true;
     siteFetch.onState(msg);
+    follow(msg);
     note(msg.why?.text);
     hands.observe(msg, session.hasLease);
     for (const t of tasks) t.observe(msg, hub.status);
@@ -205,6 +211,21 @@ session.subscribe((msg) => {
     }
   }
 });
+
+// the truck's newest place, for the picture: its own, or on a made map the wheels' with the drive client's placing
+function follow(st) {
+  const p = st.goto ? st.odom_wheel : st.pose;
+  const stamp = (st.goto ? p?.stamp_s : p?.odom?.stamp_s) ?? now() / 1000 - (p?.age_s ?? 0); // a vehicle that tells no stamp: as it came
+  if (![p?.x_m, p?.y_m, p?.yaw_rad, stamp].every(Number.isFinite)) return;
+  const pose = [p.x_m, p.y_m, p.yaw_rad];
+  const odometry = st.goto ? `wheels ${p.restarts}` : `${p.frame} ${st.view?.gen} ${p.odom?.restarts}`;
+  const sentS = !st.goto && !p.odom ? now() / 1000 : (st.pose?.odom?.stamp_s ?? NaN) + (st.pose?.age_s ?? NaN); // the same clock
+  glide.feed(pose, stamp, now(), { sentS: Number.isFinite(sentS) ? sentS : stamp, speed: st.rear_axle_speed_mps, odometry });
+  if (!st.goto) return;
+  placing.wheels(pose, odometry);
+  S.placing = placing.word(gotoPose(st.goto), [st.goto.localize?.pose, st.goto.status?.pose]);
+  if (S.placing) glide.put(S.placing, now());
+}
 
 function connectControl() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/v1/control`);
@@ -257,6 +278,8 @@ async function showCamera(head, body) {
 function laySeen(head, ranges, drift) {
   const map = session.state?.survey?.folder ?? null; // one that is being made keeps all it saw
   const of = `${head.session_epoch} ${head.frame} ${head.view_gen} ${map}`;
+  if (of === S.seenOf && now() - S.seenAt < 150) return; // every other one: all are drawn, to find a place takes longer
+  S.seenAt = now();
   if (of !== S.seenOf) Object.assign(S, { seenOf: of, seen: createScanMap(map ? { keepS: 1e9 } : {}), stood: null, seenM2: 0, madeIn: map ? now() : null });
   S.seen.add(head, ranges, now() / 1000, drift);
 }
@@ -270,8 +293,7 @@ function connectMedia() {
     const { head, body } = parseFrame(ev.data);
     if (head.session_epoch !== session.epoch) return;
     if (head.t === "camera") showCamera(head, body).catch(() => {});
-    else if (head.t === "scan" && now() - S.seenAt >= 200) { // five a second: each one drawn is one put onto the map
-      S.seenAt = now();
+    else if (head.t === "scan") {
       const ranges = new Float32Array(body.slice(0, head.count * 4));
       const pose = [head.pose.x_m, head.pose.y_m, head.pose.yaw_rad];
       const at = now() - (Number.isFinite(head.age_s) ? head.age_s * 1000 : 0);
@@ -649,12 +671,13 @@ function drawMap() {
   }
   const site = st.goto ? driveSiteMap(st, siteFetch.site, siteFetch.off) : siteMapToDraw(st, siteFetch.site, siteFetch.off);
   const placed = st.goto ? gotoPose(st.goto) : null; // on a made map the truck is where the drive client found it
-  const said = st.goto || !st.pose ? null : [st.pose.x_m, st.pose.y_m, st.pose.yaw_rad];
-  const own = said === null || site ? said : S.seen.place(said); // on the growing picture; a site's map has the vehicle's own places
+  if (!st.goto) glide.put(site ? [0, 0, 0] : S.seen.fix, now()); // on the growing picture; a site's map has the vehicle's own places
+  const own = !st.goto && st.pose ? glide.at(now()) : null;
   if (own) S.stood = { at: now(), pose: { x_m: own[0], y_m: own[1], yaw_rad: own[2] } };
   // the vehicle tells no place for some half a second where it turns about: drawn where it was
   const kept = !st.goto && S.stood && now() - S.stood.at < 2000 ? S.stood.pose : null;
-  const pose = kept ?? (placed ? { x_m: placed[0], y_m: placed[1], yaw_rad: placed[2] } : null);
+  const on = placed && S.placing ? glide.at(now()) ?? placed : placed;
+  const pose = kept ?? (on ? { x_m: on[0], y_m: on[1], yaw_rad: on[2] } : null);
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
   const move = S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : null;
@@ -799,4 +822,4 @@ connectControl();
 connectMedia();
 requestAnimationFrame(frame);
 window.pageStarted = true; // page.html's own watch on this code ends
-if (new URLSearchParams(location.search).has("test")) window.page = { S, M, session, hands, hub, round, survey, B, marks, drivable, P, platforms };
+if (new URLSearchParams(location.search).has("test")) window.page = { S, M, glide, session, hands, hub, round, survey, B, marks, drivable, P, platforms };
