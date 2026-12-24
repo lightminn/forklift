@@ -591,7 +591,7 @@ const WARN_TEXT = {
     ? `승인 통로 밖 경로 ${Math.round(Number(w.max_off_m) * 100)} cm — 스캔 커버리지 미확인, 지도에 표시`
     : reverseText(w))).join(" · "),
   placements_unreadable: () => "저장해 둔 배치를 읽지 못했습니다 · 지도에 다시 놓으면 됩니다",
-  platforms_unreadable: () => "지도에 그린 플랫폼을 읽지 못했습니다 · 플랫폼을 모르는 채로 움직입니다. 지도에서 다시 그려 주세요",
+  platforms_unreadable: () => "지도에 그린 플랫폼을 읽지 못했습니다 · 전에 읽은 것만 피해 갑니다. 지도에서 다시 그려 주세요",
   placements_not_saved: () => "놓은 자리를 저장하지 못했습니다 · 이번 실행에는 그대로 쓰고, 다음 실행에는 다시 놓아야 합니다",
   case_a_placement: (w) => `팔레트가 승인 배치에서 ${Math.round(Number(w.d_m) * 100)} cm·${Number(w.yaw_deg).toFixed(1)}° 벗어남`,
   gap_correction_far: (w) => `잰 틈으로 팔레트를 ${Math.round(Number(w.moved_m) * 1000)} mm 옮겼습니다 (보통 ${Math.round(Number(w.of_m) * 1000)} mm 안) · 잰 값을 확인하세요`,

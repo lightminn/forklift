@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 import math
 import statistics
+import time
 from collections import deque
 from dataclasses import replace
 
@@ -104,19 +105,26 @@ def median_pose(poses) -> tuple:
 
 
 class DrawnPlatforms:
-    """The platforms a person drew on this map (``site_platforms``), as the file is now: read again when it changed."""
+    """The platforms a person drew on this map (``site_platforms``), as the file is now: looked at once a second, read
+    when it changed. One that cannot be read leaves what was read before, and is tried again."""
+    EVERY_S = 1.0
 
-    def __init__(self, root, map_id: str) -> None:
-        self._root, self._map, self._was, self._got = root, map_id, (), ([], None)
+    def __init__(self, root, map_id: str, clock=time.monotonic) -> None:
+        self._root, self._map, self._clock = root, map_id, clock
+        self._was, self._due, self._got = (), -math.inf, ([], None)
 
     def __call__(self) -> tuple[list, str | None]:
+        if self._clock() < self._due:
+            return self._got
+        self._due = self._clock() + self.EVERY_S
         try:
             st = site_platforms.platforms_path(self._root, self._map).stat()
             now = (st.st_mtime_ns, st.st_ino, st.st_size)
         except OSError:
             now = None
-        if now != self._was:
-            self._was, self._got = now, site_platforms.read_platforms(self._root, self._map)
+        if now != self._was or self._got[1] is not None:
+            got, why = site_platforms.read_platforms(self._root, self._map)
+            self._was, self._got = now, (got if why is None else self._got[0], why)
         return self._got
 
 
@@ -280,31 +288,33 @@ class MapPlacement:
 
     def route_supports(self, loop):
         """The supports for the plans of the job placed now (raised drop 5): the two it uses and what earlier jobs left,
-        one standing where the job's own is being that one, and the platforms drawn on the map. A pallet put up there earlier is picked off the very one it
-        was put on. None: none."""
-        own, out = [], []
+        one standing where the job's own is being that one, and the platforms drawn on the map. A pallet put up there
+        earlier is picked off the very one it was put on, and one on a drawn platform stands on that as it was drawn.
+        None: none."""
+        own, out, drawn = [], [], self.platforms()[0]
         for item, it, height in (("pallet", self.pallet, self._pair[0]), ("drop", self.drop, self.drop_m)):
             if it is None or not height > 0.0:
                 continue
-            role, same = "pick" if item == "pallet" else "drop", None
-            if item == "pallet":
-                same = next((p for p in self.stands if p["surface_m"] == height and stands_on(p, it["pose"], self.size)), None)
-            if out and height == out[0].height_m:  # put down on the very one it is picked off
-                s = out[0]
-                if stands_on({"pose": (s.x_m, s.y_m, s.yaw_rad), "depth_m": s.depth_m, "width_m": s.width_m}, it["pose"],
-                             self.size):
-                    out[0] = replace(s, role="pick+drop")
-                    own.append(it["pose"])
-                    continue
-            depth, width = self.support_size[item]
-            pose, ahead = support_pose(it["pose"], self.size[0], depth), 0.0
-            if same is not None:
-                pose, depth, width = (float(v) for v in same["pose"]), float(same["depth_m"]), float(same["width_m"])
-                ahead = self._ahead_m(same, it["pose"])
+            role = "pick" if item == "pallet" else "drop"
+            shared = [k for k, s in enumerate(out) if s.height_m == height and stands_on(
+                {"pose": (s.x_m, s.y_m, s.yaw_rad), "depth_m": s.depth_m, "width_m": s.width_m}, it["pose"], self.size)]
             own.append(it["pose"])
-            out.append(Support(f"{item}_support", *pose, depth, width, height, role, ahead))
+            if shared:  # put down on the very one it is picked off
+                for k in shared:
+                    out[k] = replace(out[k], role="pick+drop")
+                continue
+            under = [p for p in drawn if stands_on(p, it["pose"], self.size)]
+            if item == "pallet" and not under:
+                under = [p for p in self.stands if p["surface_m"] == height and stands_on(p, it["pose"], self.size)][:1]
+            if not under:
+                depth, width = self.support_size[item]
+                under = [{"pose": support_pose(it["pose"], self.size[0], depth), "depth_m": depth, "width_m": width}]
+            for k, p in enumerate(under):
+                out.append(Support(f"{item}_support" if k == 0 else p["id"], *(float(v) for v in p["pose"]),
+                                   float(p["depth_m"]), float(p["width_m"]), height, role,
+                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
-                        float(p["surface_m"])) for p in (*self.stands, *self.platforms()[0])
+                        float(p["surface_m"])) for p in (*self.stands, *drawn)
                 if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
             return None

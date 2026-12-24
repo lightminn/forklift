@@ -338,16 +338,44 @@ def test_platforms_that_cannot_be_read_are_told_once_and_nothing_stops():
     assert [w["kind"] for w in status(r)["warnings"]].count("platforms_unreadable") == 1
 
 
-def test_the_drawn_platforms_file_is_read_again_only_when_it_changed(tmp_path, monkeypatch):
+def test_a_job_on_a_drawn_platform_goes_by_it_as_drawn(tmp_path, monkeypatch):
+    """Codex 2026-12-25: the job's own support, no wider than its pallet, stood for a wider drawn one, and a way ran
+    over what sticks out."""
+    monkeypatch.setattr(rlp, "RAISED_DROP", True)
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    pl.platforms = lambda: site_platforms.read_platforms(tmp_path, "m1")
+    assert ask(r, "pallet", list(PALLET))[0] is None
+    assert ask(r, "drop", AT, surface_m=0.1, support_m=[0.5, 0.6])[0] is None
+    site_platforms.put(tmp_path, "m1", {"id": "wide", "pose": support_pose(AT, pl.size[0], 0.7), "surface_m": 0.1,
+                                        "depth_m": 0.7, "width_m": 1.8})
+    (s,) = pl.route_supports(r.loop).supports
+    assert (s.role, s.depth_m, s.width_m, s.height_m) == ("drop", 0.7, 1.8, 0.1)
+    assert [s.x_m, s.y_m, s.yaw_rad] == pytest.approx(support_pose(AT, pl.size[0], 0.7))
+
+
+def test_the_drawn_platforms_file_is_looked_at_once_a_second_and_a_broken_one_keeps_the_last(tmp_path, monkeypatch):
     from forklift_core.live import real_placement
 
-    reads, read = [], site_platforms.read_platforms
+    reads, read, now = [], site_platforms.read_platforms, [0.0]
     monkeypatch.setattr(site_platforms, "read_platforms", lambda *a: reads.append(1) or read(*a))
-    drawn = real_placement.DrawnPlatforms(tmp_path, "m1")
-    assert drawn() == ([], None) and drawn() == ([], None)
+    drawn = real_placement.DrawnPlatforms(tmp_path, "m1", clock=lambda: now[0])
+
+    def later():
+        now[0] += 1.0
+        return drawn()
+    assert drawn() == ([], None) and later() == ([], None)
     row = {"id": "a", "pose": [1.0, 0.0, 0.0], "surface_m": 0.1, "depth_m": 0.5, "width_m": 0.6}
     site_platforms.put(tmp_path, "m1", row)
     before = len(reads)
-    assert drawn() == ([row], None) and drawn() == ([row], None) and len(reads) == before + 1
+    assert drawn() == ([], None) and len(reads) == before  # not before the second is over
+    assert later() == ([row], None) and later() == ([row], None) and len(reads) == before + 1
+    path = site_platforms.platforms_path(tmp_path, "m1")
+    good = path.read_bytes()
+    path.write_bytes(b"{")
+    got, why = later()
+    assert got == [row] and why.startswith("platforms_unreadable")
+    path.write_bytes(good)
+    assert later() == ([row], None)
     site_platforms.put(tmp_path, "m1", {**row, "surface_m": 0.2})
-    assert drawn()[0][0]["surface_m"] == 0.2
+    assert later()[0][0]["surface_m"] == 0.2
