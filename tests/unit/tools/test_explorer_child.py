@@ -205,6 +205,41 @@ def test_an_explorer_that_died_does_not_hold_the_start(rig):
     assert c.replies[-1]["t"] == "ack" and rec.state == "started"
 
 
+def explored(rig, end="complete", handed_back=True, finish=True):
+    """A survey under way whose explorer has ended so."""
+    b, c, rec, cycles = rig
+    b.survey_finish = finish
+    c.request("lease_request")
+    cycles(2)
+    c.request("survey_start")
+    cycles(2)
+    assert rec.state == "started"
+    c.request("lease_release")
+    cycles(2)
+    b.explorer = child(f"say(explorer='ended', end={end!r}, handed_back={handed_back})")
+    poll_until(b.explorer, lambda: b.explorer.state == "ended")
+    return b, c, rec, cycles
+
+
+def test_the_survey_ends_by_itself_once_the_explorer_is_back_and_nobody_took_the_truck(rig):
+    b, c, rec, cycles = explored(rig)
+    cycles(50)  # 1 s of the 2
+    assert rec.state == "started"
+    c.request("lease_request")  # somebody takes the truck: it is theirs to end
+    cycles(150)
+    assert rec.state == "started"
+    c.request("lease_release")
+    cycles(110)
+    assert rec.state in ("ending", "ended") and rec.wait_closed(20.0)["record"]["complete"] is True
+
+
+@pytest.mark.parametrize("kw", [{"end": "left_teleop"}, {"end": "drive:left_teleop"}, {"handed_back": False}, {"finish": False}])
+def test_a_survey_that_was_stopped_or_not_asked_to_finish_waits_for_a_person(rig, kw):
+    _b, _c, rec, cycles = explored(rig, **kw)
+    cycles(200)
+    assert rec.state == "started"
+
+
 def test_start_explorer_needs_the_exploring_survey(capsys):
     assert tb.main(["--device", "/dev/null", "--start-explorer"]) == 2
     assert "--start-explorer needs --survey-explore" in capsys.readouterr().err
