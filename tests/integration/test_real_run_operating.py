@@ -120,8 +120,8 @@ class Site:
     to it, the S10 precondition record bound to the board this test gives."""
 
     def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True, bounds=None,
-                 pallet=None, pallet_size=(0.6, 0.4)):
-        self.root = root
+                 pallet=None, pallet_size=(0.6, 0.4), product=PRODUCT):
+        self.root, self.product = root, product
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
         shutil.copy(REAL / "imu.yaml", cfg / "imu.yaml")
@@ -217,14 +217,14 @@ class Site:
 
     def full_record(self):
         self.write_record({"schema": rp.SCHEMA, "items": {}, "config_exceptions": []})
-        board = {"usb_product": PRODUCT, "usb_serial": SERIAL, "state_seen": True, "drive_refusal": None, "boot_id": BOOT}
+        board = {"usb_product": self.product, "usb_serial": SERIAL, "state_seen": True, "drive_refusal": None, "boot_id": BOOT}
         f = rp.gather(board=board, **self.paths())
         stop = dict(f.stop_files)
         common = {"status": "pass", "evidence": EVIDENCE, "date": "2026-12-01"}
         binds = {
-            "s5_safety": {"board_serial": SERIAL, "product": PRODUCT, "stop_files": stop},
+            "s5_safety": {"board_serial": SERIAL, "product": self.product, "stop_files": stop},
             "iwdg_evidence": {"commit": ABBREV + "cdef0123", "board_serial": SERIAL},
-            "fault_detection": {"board_serial": SERIAL, "product": PRODUCT},
+            "fault_detection": {"board_serial": SERIAL, "product": self.product},
             "port_review": {},
             "scan_load": {"lidar_sha256": f.lidar_sha256, "scan_image": mr.FACTS["image_id"]},
             "scan_coverage": {"lidar_sha256": f.lidar_sha256, "start_rear": list(f.s10a.start_rear),
@@ -236,7 +236,7 @@ class Site:
                      "lift_rate_mps": f.settings["lift_rate_mps"], "test_pallet": f.s10a.pallet_id,
                      "lift_mechanism": f"test only, {EVIDENCE}", "pallet_mass_kg": 4.5,
                      "vehicle_calibration_id": f.vehicle_calibration_id},
-            "firmware_build": {"product": PRODUCT, "firmware_vehicle_calibration_id": f.vehicle_calibration_id,
+            "firmware_build": {"product": self.product, "firmware_vehicle_calibration_id": f.vehicle_calibration_id,
                                "readback_sha256": "0" * 64, "board_lift_rate_max_mps": 0.10},
             "stop_model": {"stop_files": stop, "lidar_sha256": f.lidar_sha256},
             "jetson_load": {"stop_files": stop, "scan_image_tag": f.scan_image_tag, "scan_mode": f.scan_mode,
@@ -376,7 +376,7 @@ class Operating:
     """The model on the test's pty, the scan producer, the fake bridge and the run's child."""
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
-                 product=PRODUCT, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
+                 product=None, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
                  recovery_state=None, raised_drop=False, scan_ranges=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
@@ -397,7 +397,7 @@ class Operating:
         cfg = tmp_path / "child.json"
         cfg.write_text(json.dumps({"argv": site.argv(self.slave_name, self.out, duration_s, tmp_path / "scan.sock",
                                                      slam_path or self.bridge.path, *extra_argv),
-                                   "product": product, "serial": SERIAL,
+                                   "product": site.product if product is None else product, "serial": SERIAL,
                                    "writes_log": str(self.writes_log), "fake_owner": fake_owner,
                                    "record_close_fails": record_close_fails, "raised_drop": raised_drop,
                                    "recovery_state": None if recovery_state is None else str(recovery_state),

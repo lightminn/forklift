@@ -12,7 +12,8 @@ import signal
 import time
 
 import rt_evidence
-from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, OperatingConsole, _approved_inside_free,
+from test_pallet_put_hil import DOWN, HELD_A, UP
+from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, OperatingConsole, _approved_inside_free,
                                      _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
                                      _motion_bytes, operating)
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
@@ -25,6 +26,9 @@ LINK = steer_link.DEFAULT_PATH
 LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
+# the truck's lift: no encoder that reads, a board with the open-loop press, the motor wired the other way, the speeds of
+# config/real/lift_timed.yaml
+TRUCK_LIFT = ("--kth-invalid-at-ms", "H:0", "--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}")
 PID, DEST = "P-S10", "D-S10"
 
 
@@ -198,14 +202,18 @@ class Relook:
 
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_sure_m=9.0, c_far_frames=0, c_says=(), duration_s=300,
-              linked=False, yaw_deg=0.0, whole=False, **run_kw):
+              linked=False, yaw_deg=0.0, whole=False, lift="truck", **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
-    whose inside-free clearing is approved for the model board."""
+    of its own state. ``lift``: ``truck``, by drive time as the truck's (config/real/lift_timed.yaml); ``encoder`` for a
+    comparison only -- a whole transport then has its inside-free clearing approved, which the truck cannot have."""
+    assert lift in ("truck", "encoder"), lift
+    counted = whole and lift == "encoder"
     pallet, square = pallet_centre(yaw_deg), pallet_centre()
     site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), lens_x=LENS_BASE_X,
-                      also=_approved_inside_free(_board_lift_identity(mcu_model)) if whole else None)
+                      also=_approved_inside_free(_board_lift_identity(mcu_model)) if counted else None,
+                      **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says), "log": str(tmp_path / "reads.jsonl")}
     if whole:
@@ -215,7 +223,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, c_sure_m=9.0, c_far_frames=
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
                                *(("--full-transport",) if whole else ())),
                    model_args=(*(("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
-                               *((*LIFT_COUNTED, *LIFT_STALL_PROOF) if whole else ())),
+                               *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1]), **run_kw) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
