@@ -908,6 +908,52 @@ def test_the_board_unheard_on_the_way_twice_and_the_truck_goes_on_to_the_goal(ru
     assert _touched(a["truth_path"]) is None, told
 
 
+def test_the_page_unheard_twice_on_the_way_and_the_truck_goes_on_to_the_same_goal(run, tmp_path):  # noqa: F811
+    """Lead 2026-12-24: the pressing page's watch lost for 3 s -- it goes on by itself; for 14 s -- the page back does
+    not start it, [이어 가기] does (pressed here 2 s after the page is back). The goal is never pressed again."""
+    cuts, was = [{"at": 0.6, "s": 3.0}, {"at": 1.4, "s": 14.0, "press": 2.0}], {"way": 0.0}
+
+    def trouble(now_ns, core):
+        ab, now = core.arbiter, now_ns / 1e9
+        if ab.goto_watch is None:
+            return
+        cut = next((c for c in cuts if "end" not in c or ("press" in c and "pressed" not in c)), None)
+        if cut is None:
+            return
+        if "from" not in cut:
+            if core.strict and ab.armed and core.reading is not None and core.reading.speed.valid:
+                was["way"] += abs(core.reading.speed.signed_mps) * 0.02
+                if was["way"] >= cut["at"]:
+                    cut["from"], was["watch"], was["goal"] = now, ab.goto_watch, None
+
+                    def unheard(client_id, msg, _now):
+                        was["page"], was["goal"] = client_id, msg["goal_id"]
+
+                    ab.goto_watch = unheard
+        elif "end" not in cut:
+            if now - cut["from"] >= cut["s"]:
+                cut["end"], ab.goto_watch = now, was["watch"]
+        elif now - cut["end"] >= cut["press"]:
+            cut["pressed"] = now
+            ab.goto_watch(was["page"], {"goal_id": was["goal"], "resume": True}, now)
+
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
+    recs = a["r"].recs
+    told = {"cuts": cuts, "ended": (a["page"].get("view") or {}).get("ended"), "truth": a["truth"], "stood_for": stood_for(recs),
+            "resumed": [x["resumed"] for x in recs if x.get("resumed")], "mcu": a["mcu_stops"]}
+    print(json.dumps(told, default=str))
+    assert told["stood_for"] == ["goto_watch_lost"] * 2 and not a["mcu_stops"], told
+    for c, free in zip(cuts, (cuts[0]["end"], cuts[1]["pressed"]), strict=True):
+        again = next(x["now_ns"] / 1e9 for x in recs if x.get("resumed") and x["now_ns"] / 1e9 > c["from"])
+        assert free <= again < free + 12.0, (c, again, told)
+        stood = [q[:2] for t, q in a["truth_path"] if c["from"] + 1.0 + 1.5 <= t <= again]
+        assert len(stood) > 3 and max(math.dist(stood[0], q) for q in stood) <= 0.01, (c, len(stood))
+    assert told["ended"] and told["ended"]["end"] == "arrived", told
+    snap = a["page"]["snap"]["pose"]
+    assert math.hypot(a["truth"][0] - snap[0], a["truth"][1] - snap[1]) <= 0.15, told
+    assert _touched(a["truth_path"]) is None, told
+
+
 def test_demo_in_a_browser(run, tmp_path):  # noqa: F811
     """PR-F's recording: only with GOTO_DEMO_DIR set (a person or a driven browser clicks on the served page)."""
     import pytest
