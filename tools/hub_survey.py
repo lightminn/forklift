@@ -6,7 +6,9 @@ Two teleop variants and one background build, all from the console's buttons; th
 - **Variants** of the teleop mode (not new modes): ``{"kind": "survey", "name": N}`` starts the teleop console with
   ``--survey N --site-record R --survey-socket S --bundle-root ROOT`` (the hub's own settings: one site), and with
   ``"explore": true`` also ``--survey-explore --start-explorer`` (the bridge starts the explorer beside itself and ends
-  it with the mode; the hand part to M3 stays); ``{"kind": "drive"}`` with ``--drive-map ROOT/drive_map.json
+  it with the mode; the hand part to M3 stays); with ``"finish": true`` the map is made without anybody pressing: the
+  bridge ends the record once the explorer is back (``--survey-finish``), the hub builds the record that ended (its
+  ``_finish_loop``), and ``"title"`` is the name a person gave the map (``hub_maps.py``); ``{"kind": "drive"}`` with ``--drive-map ROOT/drive_map.json
   --bundle-root ROOT``. The arguments go to the child as one JSON list in ``CONSOLE_HUB_TELEOP_ARGS`` (no word
   splitting); a plain teleop request has none.
 - **The build** of a survey folder the bridge closed cleanly (its ``.ok``: [조사 끝] and the end's stop -- a SIGTERM
@@ -38,6 +40,7 @@ for p in (REPO, REPO / "src", REPO / "tools"):
 
 from forklift_core.live.survey_record import NAME, closed, survey_complete  # noqa: E402
 from forklift_core.survey import drive_map_file as dmf  # noqa: E402
+from hub_maps import clean_title  # noqa: E402
 
 FOLDER = re.compile(r"(?P<name>[A-Za-z0-9][A-Za-z0-9_.-]{0,47})_s(?P<n>[1-9][0-9]{0,5})")
 TAIL = 8
@@ -97,6 +100,15 @@ _DM_CACHE: dict = {}
 DM_RECHECK_S = 5.0  # the status is pushed on every change: the drive map is read again at most this often
 
 
+def drive_map_id(cfg: SurveyConfig) -> str | None:
+    """The id of the map the drive mode is on; None without one that reads."""
+    try:
+        got = json.loads(cfg.drive_map.read_text(encoding="utf-8")).get("map_id")
+        return got if isinstance(got, str) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def drive_map_problem(cfg: SurveyConfig, *, cached: bool = False) -> str | None:
     """None when ``ROOT/drive_map.json`` reads and is its report's (the client's own reader). ``cached``: the last
     answer for the same file (size, mtime) within ``DM_RECHECK_S`` (the hub's pushed status; a switch reads it anew)."""
@@ -120,6 +132,15 @@ def drive_map_problem(cfg: SurveyConfig, *, cached: bool = False) -> str | None:
     return problem
 
 
+def drive_map_names(cfg: SurveyConfig) -> dict:
+    """``{folder, build}`` of the map the drive mode starts on, for the list to mark it; empty without one."""
+    try:
+        meta = json.loads(cfg.drive_map.read_text(encoding="utf-8"))
+        return {"folder": meta.get("folder"), "build": meta.get("build")}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | None]:
     """``(the teleop child's extra arguments, None)`` or ``(None, refusal)``."""
     if variant is None:
@@ -137,7 +158,8 @@ def variant_args(cfg: SurveyConfig | None, variant) -> tuple[list | None, str | 
             return None, why
         return ["--survey", name, "--site-record", str(Path(cfg.site_record).resolve()), "--survey-socket",
                 str(cfg.survey_socket), "--bundle-root", root,
-                *(["--survey-explore", "--start-explorer"] if variant.get("explore") is True else [])], None
+                *(["--survey-explore", "--start-explorer"] if variant.get("explore") is True else []),
+                *(["--survey-finish"] if variant.get("explore") is True and variant.get("finish") is True else [])], None
     if variant.get("kind") == "drive":
         if (why := drive_map_problem(cfg)) is not None:
             return None, why
@@ -151,7 +173,8 @@ def clean_variant(variant) -> dict | None:
         return None
     if variant.get("kind") == "survey":
         return {"kind": "survey", "name": variant.get("name"),
-                **({"explore": True} if variant.get("explore") is True else {})}
+                **{key: True for key in ("explore", "finish") if variant.get(key) is True},
+                **({"title": title} if (title := clean_title(variant.get("title"))) else {})}
     if variant.get("kind") == "drive":
         return {"kind": "drive"}
     return None
@@ -196,6 +219,7 @@ class Builder:
         self.proc = None
         self._task: asyncio.Task | None = None
         self._stop = False
+        self.on_end = None  # called once a build is over, however it ended
 
     @property
     def busy(self) -> bool:
@@ -231,6 +255,10 @@ class Builder:
         path = Path(self.cfg.bundle_root) / folder / "survey.jsonl"
         return await asyncio.to_thread(lambda: closed(path))
 
+    def ok_written(self, folder: str) -> bool:
+        """The clean end's marker is there (its hash is ``complete``'s to check)."""
+        return (Path(self.cfg.bundle_root) / folder / "survey.jsonl.ok").exists()
+
     def argv(self, folder: str) -> list:
         return [*self.cfg.build_cmd, "all", str(Path(self.cfg.bundle_root) / folder), "--site-layout",
                 str(self.cfg.site_layout)]
@@ -264,6 +292,8 @@ class Builder:
             self._changed()
         finally:
             self.proc = None
+            if self.on_end is not None:
+                self.on_end()
 
     async def _run_build(self, folder: str) -> None:
         tail: collections.deque = collections.deque(maxlen=TAIL)

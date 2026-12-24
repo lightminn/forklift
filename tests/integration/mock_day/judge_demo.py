@@ -38,7 +38,7 @@ def main() -> int:
         r["put_off"] = [round(math.hypot(fx - dx, fy - dy), 3), round(math.degrees(math.remainder(w - math.radians(dw), 2 * math.pi)), 1)]
     x, y, w = t[-1, 1:4]
     r["home_off"] = [round(math.hypot(x - hx, y - hy), 3), round(math.degrees(math.remainder(w - math.radians(hw), 2 * math.pi)), 1)]
-    r["ok"] = bool(r["taken"] == [True] and r["carried"] == [True] and min(r["fork_gap_m"], default=-1.0) >= 0.0 and r["wall_m"] > 0.0
+    r["ok"] = bool(r["taken"] and all(r["taken"]) and len(r["carried"]) == len(r["taken"]) and all(r["carried"]) and min(r["fork_gap_m"], default=-1.0) >= 0.0 and r["wall_m"] > 0.0
                    and r["put_off"][0] < 0.35 and abs(r["put_off"][1]) < 12 and r["home_off"][0] < 0.35 and abs(r["home_off"][1]) < 12)
     (d / "judge.json").write_text(json.dumps(r, indent=1))
     print(json.dumps(r))

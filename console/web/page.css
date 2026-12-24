@@ -61,6 +61,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .card h2 { font-size: 28px; line-height: 1.28; font-weight: 700; margin: 0 0 8px; letter-spacing: -0.01em; text-wrap: balance; }
 .card > p { margin: 0 0 18px; font-size: 17px; }
 .card .note { color: var(--soft); font-size: 15px; margin: 0 0 12px; }
+.card .note:empty { display: none; }
 .card h3 { font-size: 16px; margin: 24px 0 8px; }
 
 .choices { display: grid; gap: 12px; margin-top: 20px; }
@@ -130,3 +131,4 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 @media (hover: none), (max-width: 900px) { .stop .key { display: none; } }
 @media (prefers-reduced-motion: reduce) { .tape { animation: none !important; } }
 .press.narrow { max-width: 320px; padding: 0; margin: 18px 0; } .care .said td { font-size: 15px; color: var(--soft); } .care h3 { margin: 28px 0 0; font-size: 18px; }
+.mapitem i { width: 58px; height: 42px; background: var(--ink); -webkit-mask: var(--pic, none) center / contain no-repeat; mask: var(--pic, none) center / contain no-repeat; } .mapitem small { display: block; font-size: 14px; color: var(--soft); }

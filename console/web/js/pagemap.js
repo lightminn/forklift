@@ -2,6 +2,8 @@
 // scan, and the truck to scale. Display only.
 
 import { siteGridLike } from "./sitemap.js";
+import { placeNumbers } from "./goto.js";
+import { BOX, ahead, tailM } from "./moves.js";
 import { contentBounds, syncView, worldToScreen } from "./mapview.js";
 
 const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
@@ -62,7 +64,102 @@ export function drawPageMap(cv, m, tok, view) {
       c.fillRect(x - q / 2, y - q / 2, q, q);
     }
   }
-  if (m.pose) drawTruck(c, P, s, m.pose, m.chassis, tok);
+  if (m.move) drawMarks(c, P, s, m.move, tok);
+  if (m.pose) {
+    const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
+    if (m.move?.load) drawBox(c, P, [...ahead(p, 0.96), p[2]], tok); // on its forks
+    drawTruck(c, P, s, m.pose, m.chassis, tok);
+  }
+  const places = m.move?.places ?? [];
+  for (const [x, y, yaw] of places) drawTruck(c, P, s, { x_m: x, y_m: y, yaw_rad: yaw }, m.chassis, tok);
+  placeNumbers(places).forEach((at, i) => tag(c, P(...at), `${i + 1}`, tok.ink, tok)); // where a press is told apart by (candidateHit)
+}
+
+// ------------------------------------------------------------------ the places of a pallet move
+const FACE = '"IBM Plex Sans KR", "Pretendard", "Noto Sans KR", "Noto Sans CJK KR", sans-serif';
+const shape = (c, P, [x, y, deg], pts, close = true) => {
+  const [cs, sn] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+  c.beginPath();
+  for (const [a, b] of pts) c.lineTo(...P(x + a * cs - b * sn, y + a * sn + b * cs));
+  if (close) c.closePath();
+};
+function tag(c, [x, y], text, color, tok, hollow = false) {
+  c.font = `600 15px ${FACE}`;
+  const w = c.measureText(text).width + 16;
+  c.beginPath();
+  c.roundRect(x - w / 2, y - 13, w, 26, 4);
+  c.fillStyle = hollow ? tok.panel : color;
+  c.fill();
+  if (hollow) Object.assign(c, { strokeStyle: color, lineWidth: 2 }), c.stroke();
+  Object.assign(c, { fillStyle: hollow ? color : tok["on-ink"], textAlign: "center", textBaseline: "middle" });
+  c.fillText(text, x, y + 1);
+}
+function drawBox(c, P, f, tok) { // its boards across the forks
+  const { deep, half } = BOX;
+  shape(c, P, f, [[0, half], [deep, half], [deep, -half], [0, -half]]);
+  c.fillStyle = tok.pallet;
+  c.fill();
+  Object.assign(c, { strokeStyle: tok["on-ink"], lineWidth: 1.5 });
+  for (const a of [0.33, 0.66]) {
+    shape(c, P, f, [[deep * a, half], [deep * a, -half]], false);
+    c.stroke();
+  }
+}
+function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its tail turns the mark
+  Object.assign(c, { strokeStyle: color, lineWidth: 4 });
+  shape(c, P, f, [[-tailM(s), 0], [-0.08, 0]], false);
+  c.stroke();
+  shape(c, P, f, [[-0.24, 0.12], [-0.08, 0], [-0.24, -0.12]], false);
+  c.stroke();
+  if (!held) return;
+  c.beginPath();
+  c.arc(...P(...ahead(f, -tailM(s))), 9, 0, 7);
+  c.fillStyle = tok.panel;
+  c.fill();
+  c.stroke();
+}
+function drawMarks(c, P, s, m, tok) {
+  c.lineJoin = c.lineCap = "round";
+  const beside = (f) => { const [x, y] = P(...ahead(f, 0.15)); return [x, y - 34 - 0.24 * s]; };
+  if (m.path?.length > 1) {
+    c.beginPath();
+    for (const [x, y] of m.path) c.lineTo(...P(x, y));
+    Object.assign(c, { strokeStyle: tok.ink, lineWidth: 3 });
+    c.stroke();
+  }
+  if (m.home) {
+    shape(c, P, m.home, [[1.29, 0.33], [1.29, -0.33], [-0.17, -0.33], [-0.17, 0.33]]);
+    Object.assign(c, { strokeStyle: tok["go-deep"], lineWidth: 3 });
+    c.setLineDash([9, 6]);
+    c.stroke();
+    c.setLineDash([]);
+  }
+  if (m.pallet && m.drop && m.edit.length) {
+    c.beginPath();
+    c.moveTo(...P(...m.pallet));
+    c.lineTo(...P(...m.drop));
+    Object.assign(c, { strokeStyle: tok.soft, lineWidth: 2 });
+    c.setLineDash([2, 8]);
+    c.stroke();
+    c.setLineDash([]);
+  }
+  if (m.drop && !m.down) {
+    arrow(c, P, s, m.drop, tok.drop, tok, m.edit.includes("drop"));
+    const [d, h] = [BOX.deep + 0.05, BOX.half + 0.05];
+    shape(c, P, m.drop, [[0, h], [d, h], [d, -h], [0, -h]]);
+    Object.assign(c, { fillStyle: tok.panel, strokeStyle: tok.drop, lineWidth: 3 });
+    c.fill();
+    c.setLineDash([7, 5]);
+    c.stroke();
+    c.setLineDash([]);
+    tag(c, beside(m.drop), "내릴 곳", tok.drop, tok, true);
+  }
+  if (m.pallet && !m.load) {
+    const f = m.down ? m.drop : m.pallet;
+    if (!m.down) arrow(c, P, s, f, tok.pallet, tok, m.edit.includes("pallet"));
+    drawBox(c, P, f, tok);
+    tag(c, beside(f), m.down ? "옮긴 팔레트" : "팔레트", tok.pallet, tok);
+  }
 }
 
 function drawTruck(c, P, s, p, chassis, tok) {
