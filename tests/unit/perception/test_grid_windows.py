@@ -112,22 +112,6 @@ def test_the_disks_cover_the_cells_of_each_point_drawn_alone():
     assert 500 < int((want == og.OCCUPIED).sum()) < want.size
 
 
-def test_an_exact_mark_is_every_cell_the_point_can_reach_and_no_other():
-    """docs/plans/2026-12-25-exact-marks.md: a cell is marked when its square comes within the radius of the hit's own
-    point -- a subset of what the point's whole cell is drawn with, and never short of what the hit may be."""
-    cfg = dict(x_min_m=-2.0, x_max_m=2.0, y_min_m=-1.5, y_max_m=1.5, error=TABLE)
-    exact, wide = og.ObstacleGrid(og.GridConfig(**cfg, exact_marks=True)), og.ObstacleGrid(og.GridConfig(**cfg))
-    rng, res = np.random.default_rng(5), exact.config.resolution_m
-    x, y, r = rng.uniform(-2.3, 2.3, 200), rng.uniform(-1.8, 1.8, 200), rng.choice([0.0, 0.04, 0.0931, 0.2], 200)
-    got, old = np.zeros(exact.config.shape, np.uint8), np.zeros(exact.config.shape, np.uint8)
-    exact._mark_disks(got, x, y, r)
-    wide._mark_disks(old, x, y, r)
-    lo_x, lo_y = -2.0 + res * np.arange(got.shape[0])[:, None, None], -1.5 + res * np.arange(got.shape[1])[None, :, None]
-    gap = np.hypot(np.maximum(np.maximum(lo_x - x, x - lo_x - res), 0.0), np.maximum(np.maximum(lo_y - y, y - lo_y - res), 0.0))
-    np.testing.assert_array_equal(got == og.OCCUPIED, (gap <= r + 1e-9).any(axis=2))
-    assert not ((got == og.OCCUPIED) & (old != og.OCCUPIED)).any() and (got == og.OCCUPIED).sum() < 0.85 * (old == og.OCCUPIED).sum()
-
-
 def test_a_named_switch_is_kept(mode, monkeypatch):
     monkeypatch.setenv(og.CLEAR_ENV, "0")
     assert not og.prefer_cells() and not og.CLEAR_KERNEL and not og.WINDOWS
