@@ -123,6 +123,18 @@ def test_a_stand_not_shown_for_a_moment_keeps_the_handoff():
     assert ask(r, "recognize", stage="C", pallet_id=PID)[0]["t"] == "ack"
 
 
+def test_a_read_taken_before_the_stand_was_not_shown_for_a_moment_is_registered():
+    """Codex: a valid C waiting for its registration ended ``stop_changed`` with its handoff intact."""
+    r = rig()
+    c_ready(r)
+    c = c_candidate(r)
+    r.loop.stand_since_ns = None
+    r.loop._span_base["bad"] = True  # noqa: SLF001
+    r.tick(3)
+    (now,) = [x for x in status(r)["candidates"] if x["candidate_id"] == c["candidate_id"]]
+    assert now["registrable"] is True and now["why"] is None
+
+
 def test_a_new_observation_stop_alone_keeps_the_handoff():
     """P2-3: a SLAM freshness loss restarts the observation stop, not the MCU stand; the handoff stays."""
     r = rig()

@@ -3689,7 +3689,8 @@ class RealLoop:
     def _go_failure(self, rl: dict, now_ns: int) -> str | None:
         """Why the approach of the joined start failed, while nobody was told."""
         last = self.session.results[-1] if self.session.results else {}
-        if (not rl.get("goes_on") or rl.get("state") is not None or rl["handled"] is not None or rl.get("looked")
+        begun = rl.get("state") is None or (rl["state"] == "gone_in" and rl["step"] == "way")  # its own, or its record's yet
+        if (not rl.get("goes_on") or not begun or rl["handled"] is not None or rl.get("looked")
                 or last.get("mission_id") is None or last["mission_id"] != rl.get("way_mission") or last["outcome"] == "done"
                 or self.core.commands.status in self.MISSION_ACTIVE or last["reason"] in GO_PERSONS
                 # a latch of the loop's own counts as a stop too (UBAI 1174181: ``rec_write:stop_changed``)

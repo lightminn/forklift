@@ -743,7 +743,8 @@ class Recognition:
             return "relocalized"
         if not self.s.ring.token_valid(cand.token, view.now_ns):
             return "camera_changed"
-        stale = self.currency(cand, res, view)
+        # C's stand is its handoff's, just judged: its span, every STATE of it (``registration_why``)
+        stale = self.currency(cand, res, view, stop=cand.stage != "C")
         if stale is not None:
             return stale
         # the pick gates on the very pallet centre to be registered (the frozen face projected now) and the

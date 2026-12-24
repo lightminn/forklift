@@ -497,7 +497,7 @@ def test_a_stand_broken_by_a_slow_tick_before_the_way_is_taken_calls_nobody():
     was = r.loop.recognition.registration.register_serial
     run_until(r, lambda: r.core.commands.end_reason == "approach_only_done" or notes(r)[-1:] == ["person"], limit=6000)
     assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
-    assert r.loop.recognition.registration.register_serial > was
+    assert r.loop.recognition.registration.register_serial == was  # nothing has moved: the same stand
     camera_at_the_stand(r)
     run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
     assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
@@ -585,6 +585,20 @@ def test_what_a_confirmation_would_bind_is_not_worked_out_again_while_the_truck_
     r.tick(5)
     r.loop.real_status(r.now)
     assert asked  # with nothing under way it is drawn from where things are now
+
+
+def test_an_approach_of_the_loops_own_that_ends_before_its_record_is_made_calls_the_person():
+    """Codex: taken, and ended while the record was still the one that asked for it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05, 3.0)
+    run_until(r, lambda: r.core.commands.status == "running", limit=8000)
+    r.loop._relook.update(state="gone_in", step="way")  # noqa: SLF001
+    r.loop.permit.latch(r.now, "layer_missing")
+    r.tick(200)
+    assert notes(r)[-1:] == ["person"] and r.loop.relook_last["why"] == "real:layer_missing", r.loop.relook_last
 
 
 def test_registered_again_from_where_it_stopped_the_pallets_seen_beside_it_stay():
