@@ -188,7 +188,8 @@ def test_c_is_judged_around_bs_pallet_under_any_correction():
 
     from forklift_core.live import recognition_worker as rw
 
-    fz = SimpleNamespace(relook_window=None, range_map=bd.Range(2.4, 0.4, 0.0, 0.5, 45.0, picked=True), deck_depth_m=0.30,
+    fz = SimpleNamespace(range_map=bd.Range(2.4, 0.4, 0.0, 0.5, 45.0, picked=True), deck_depth_m=0.30,
+                         relook_window=None,
                          handoff=rw.Handoff((0, 0, 0), True, 1, b_face_odom=(1.75, 0.0, 0.0)),
                          decision={"range_half_m": 0.15, "range_half_deg": 15.0})
     for corr in ((0.0, 0.0, 0.0), (0.3, -0.2, 0.5)):
