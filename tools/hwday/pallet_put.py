@@ -47,6 +47,12 @@ ROOM_ABOVE_M = 0.0125  # above the blades in the bundled pallet's openings: held
 # still be up on something, or on the blades
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
+# on a platform drawn on the map: raised before it, straight in over it, down until the lift's current says the blades are on it
+BEFORE_M = 0.15  # the pallet this far before the platform's edge while the forks go up
+DEEP_M = 0.07  # the face at most this far past the platform's edge (pg.LIP_M less a little): the blades are 0.36 m, then the truck itself is there
+OVER_M, SLOW = 0.03, 0.85  # raised so far over it, 0.0125 of it the pallet's own under the blades, were the lift as slow as this share of its table
+FLOAT_M = 0.010  # up again off the platform before the way out, less than the 0.0125 above the blades: the pallet is not lifted
+OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
 
@@ -72,6 +78,36 @@ def standing(at, sh):
     return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
 
 
+def high_put_m(t):
+    """The highest platform a pallet is put down on."""
+    return t.raise_limit_m - OVER_M
+
+
+def on_platform(drawn, at, sh):
+    """For a drop place ``at`` on one of ``drawn`` (pg.stands_on's), None on the floor: ``at``, drawn nearer where the truck itself would
+    meet the platform; ``before``, where the face is while the forks go up; the platform and its surface."""
+    got = pg.stands_on(drawn, at, sh)
+    if got is None:
+        return None
+    platform, high, lip = got
+    w = math.radians(at[2])
+    back = lambda p, m: [p[0] - m * math.cos(w), p[1] - m * math.sin(w), p[2]]  # noqa: E731
+    at = back(at, max(0.0, lip - DEEP_M))
+    return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M), "on_m": high, "platform": list(platform)}
+
+
+def outside_m(platform, face, sh):
+    """How far the pallet's corners are past the platform's edges, its face at ``face`` (x, y, deg)."""
+    px, py, pw, depth, width, _ = platform
+    x, y, w = face[0], face[1], math.radians(face[2])
+    far = 0.0
+    for u in (0.0, sh.depth):
+        for v in (-sh.width / 2, sh.width / 2):
+            dx, dy = x + u * math.cos(w) - v * math.sin(w) - px, y + u * math.sin(w) + v * math.cos(w) - py
+            far = max(far, abs(dx * math.cos(pw) + dy * math.sin(pw)) - depth / 2, abs(dy * math.cos(pw) - dx * math.sin(pw)) - width / 2)
+    return far
+
+
 async def no_camera(*_):
     """``pg.camera_on`` where nothing is looked at."""
 
@@ -82,8 +118,18 @@ async def goto(c, a):
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
-    a.pallet, must = a.at, c.must
-    spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or standing(a.at, sh)  # a goal this stage left waiting: its own
+    must, put = c.must, None
+
+    def drop():
+        """Asked at every way planned: the platforms come with the truck's place on the map."""
+        nonlocal put
+        put = on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.at, sh)
+        if put is not None and put["on_m"] > (top := high_put_m(pg.lift_table(a))):
+            raise End(f"플랫폼 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
+        return standing(a.at if put is None else put["before"], sh)
+
+    a.pallet = a.at
+    spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or drop()  # a goal this stage left waiting: its own
 
     async def loaded(kind, **f):
         nonlocal spot
@@ -95,7 +141,7 @@ async def goto(c, a):
             f = {**f, "avoid": [], "outline": outline(sh), "back_m": BACK_M}
         return await must(kind, **f)
 
-    mine = {"camera_on": no_camera, "marked": lambda a, _: (standing(a.at, sh), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+    mine = {"camera_on": no_camera, "marked": lambda a, _: (drop(), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh)
@@ -114,8 +160,11 @@ async def goto(c, a):
     st = g.get("status") or {}
     here = st.get("pose") if st.get("goal_id") == g["ended"]["goal_id"] else None
     a.placed_by = "planned" if here is None else "arrived"
+    drop()  # as drawn now
     x, y, w = spot if here is None else here
-    ahead, off = sh.axle_tip - sh.insert, math.dist(spot[:2], standing(a.at, sh)[:2])
+    if put is not None:
+        spot = standing(put["at"], sh)  # the rest of the way is straight on, the forks up
+    ahead, off = sh.axle_tip - sh.insert, 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh)[:2])
     # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
     px, py, pw = (None if pg.noted(a).get("leaving") else pg.on_forks(a)) or (-ahead, 0.0, 0.0)
     turn = w - pw
@@ -125,7 +174,11 @@ async def goto(c, a):
                                        + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here, short_m=short)
     with contextlib.suppress(OSError):  # not written down: put down where it stands
-        pg.note(a, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))
+        pg.note(a, put=put, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))
+    if put is not None:
+        say(f"플랫폼 앞에 도착, 지도로 {g['ended'].get('error_m')} m 어긋남. 포크를 {put['on_m'] * 100:.0f} cm 위로 올린 뒤 "
+            f"{'곧게' if short is None else f'{short * 100:.0f} cm 곧게'} 들어가 내려놓습니다", big=True)
+        return
     say("놓을 자리에 도착" + (f" (표시한 곳에서 {off:.2f} m 옮긴 자리)" if off > 0.05 else "") + f", 지도로 {g['ended'].get('error_m')} m 어긋남. {place(a)}", big=True)
 
 
@@ -151,6 +204,72 @@ async def nearer(c, go):
     a.placed = [round(x + went * math.cos(w), 3), round(y + went * math.sin(w), 3), deg]
     if how == "steer":
         go.hold_cmd = await go.straight() or go.hold_cmd
+
+
+async def onto(c, st, a, go, put):
+    """Before the platform: the loaded forks up over it, then straight on until the pallet is over its place. Begun again, both go on
+    from where the record says. False: nothing says how far it is, and the pallet goes to the floor right here."""
+    t, m = pg.lift_table(a), pg.noted(a)
+    if not put.get("up"):
+        if not put.get("from_m"):
+            put["from_m"] = a.lift_cm / 100.0
+            pg.note(a, put=put, left_s=None, press=None)
+        high = min(t.raise_limit_m, (put["on_m"] + OVER_M) / SLOW)
+        if high > put["from_m"]:
+            say(f"포크를 플랫폼({put['on_m'] * 100:.0f} cm) 위로 올립니다", big=True)
+            await pg.press_all(c, st, a, "up", t.raise_s(high - put["from_m"], loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+        put["up"] = max(high, put["from_m"])
+        pg.note(a, put=put, height_m=put["up"], left_s=None, press=None)
+    a.lift_cm = (pg.noted(a).get("height_m") or put["up"]) * 100.0  # lower, where a lowering was broken off
+    m = pg.noted(a).get("short")
+    at = pg.since(a, c, go.pa, m) if m else None
+    if at is None and not put.get("there"):
+        return False
+    if m and getattr(a, "placed", None) is None:
+        a.placed, a.placed_by = list(m["face"]), "arrived"
+    left, kept = 0.0 if at is None else -at[0], go.pose
+    for n in range(pg.JUMPS + 2):
+        if put.get("there") or left < NEARER_M[0]:
+            break
+        if n == 0:
+            say(f"플랫폼 위로 {left * 100:.0f} cm 곧게 들어갑니다", big=True)
+        leg, x0 = pg.Leg(go, "플랫폼 위로", left, steer_at=go.hold_cmd), go.pose[0]
+        leg.carrying = True  # the pallet goes along
+        try:
+            how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= left)  # noqa: B023 -- asked during this leg only
+        finally:
+            left -= go.pose[0] - x0
+            a.placed = ahead(m["face"], -m["pose"][0] - left)
+            pg.note(a, short={**m, "pose": [-left, 0.0, 0.0], "counts": list(c.counts()), "boot": pg.boot(a), "face": a.placed})
+            m = pg.noted(a)["short"]
+        if how == "steer":
+            go.hold_cmd = await go.straight() or go.hold_cmd
+    put["there"] = True
+    pg.note(a, put=put)
+    go.pose = kept
+    out = outside_m(put["platform"], a.placed, go.shape) if getattr(a, "placed", None) else 0.0
+    c.put("over_platform", placed=getattr(a, "placed", None), left_m=left, outside_m=out)
+    if out > OUTSIDE_M and not put.get("asked"):
+        put["asked"] = True
+        pg.note(a, put=put)
+        raise End(f"팔레트가 플랫폼 밖으로 {out * 100:.0f} cm 나갑니다. 그대로 내릴까요? 내리려면 이어 가기: pallet_round.py next")
+    return True
+
+
+def ahead(face, m):
+    w = math.radians(face[2])
+    return [round(face[0] + m * math.cos(w), 3), round(face[1] + m * math.sin(w), 3), face[2]]
+
+
+async def forks_home(c, a, high):
+    """The empty forks, clear of the platform, down to the floor."""
+    import pallet_ready as pr
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    t, lift = pg.lift_table(a), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
+    say("포크가 플랫폼을 벗어남 — 바닥까지 내립니다", big=True)
+    await pr.press_down(c, a, t, 1 if lift is None else int(lift.value("duty_sign")), high, (c.state.get("battery") or {}).get("v"))
+    await c.neutral(0.5)
 
 
 def put_down(c, a, sh, drop):
@@ -326,10 +445,10 @@ def held(c, floor):
         c.teleop, c.check = teleop, check
 
 
-async def lower(c, st, a):
+async def lower(c, st, a, on_m=None):
     """Down by drive time until the floor holds the motor; a press cut short is gone on with, as in the raise, unless the current
     had risen before: it may stand on something, not told which. That and every other end is the person's: the forks are left as
-    they are."""
+    they are. ``on_m``: onto a platform of that height by the map; wherever it is felt, and if it is not felt at all, the pallet is down."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     t, high = pg.lift_table(a), a.lift_cm / 100.0
@@ -380,9 +499,17 @@ async def lower(c, st, a):
         raise
     finally:
         floor.close()
-        pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0, left_s=None)
+        pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0 or on_m is not None and (floor.landed or floor.stood), left_s=None)
     c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press)
+    if on_m is not None and (floor.landed or floor.stood or cut is None and not floor.blind):
+        felt, off = floor.landed or floor.stood, floor.held_m + floor.untold_m - on_m
+        sure = OVER_M + (1.0 / SLOW - 1.0) * high  # what the time alone may be off by
+        c.put("on_platform", felt=felt, off_m=off)
+        pg.note(a, down=True)
+        say("플랫폼에 닿음" if felt and abs(off) <= sure else f"  주의: 플랫폼 높이({on_m * 100:.0f} cm)보다 {abs(off) * 100:.0f} cm {'위' if off > 0.0 else '아래'}에서 닿음 — "
+            "적은 높이나 자리가 다를 수 있습니다. 놓은 것으로 보고 이어 갑니다" if felt else "  주의: 끝까지 내렸는데 닿은 것을 못 느낌 — 놓은 것으로 보고 이어 갑니다", big=True)
+        return
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
     if not floor.landed and floor.blind:
         raise End(f"누르는 동안 승강 전류 기록이 끊겨 멈춤 — {look}")
@@ -431,6 +558,8 @@ async def withdraw(c, go):
             await pg.Leg(go, "조향", 0.0).aimed(go.hold_cmd)
         if go.pose[0] > x1 + 0.05:
             raise d.Again(f"포크는 다 빠졌지만 돌 자리까지 못 물러남({how}, 포크 끝이 앞면 앞 {sh.tip(go.pose) * 100:.0f} cm)")
+        if go.on_m:
+            await forks_home(c, go.a, pg.noted(go.a).get("height_m") or go.on_m)
     except BaseException:  # a STOP too: where it stands now and that the forks are down, for the next out
         pg.note(go.a, **here())
         raise
@@ -480,10 +609,19 @@ async def run(c, st, a):
         go.hold_cmd = await go.straight()  # before the lowering: the truck may shift a little as the wheel turns
         if go.hold_cmd is None:
             raise End("조향 유격을 못 밀어 곧게 뺄 수 없음 — " + ("포크는 그대로 둡니다" if a.kind == "out" else "내리지 않았습니다"))
+        put = m.get("put")
         if a.kind != "out":
-            await nearer(c, go)
-            await lower(c, st, a)
+            if put and not await onto(c, st, a, go, put):
+                say("  주의: 플랫폼까지 얼마나 남았는지 기록이 없어 지금 자리의 바닥에 내려놓습니다", big=True)
+                put = None
+                pg.note(a, put=None)
+            if put is None:
+                await nearer(c, go)
+            await lower(c, st, a, None if put is None else put["on_m"])
+            if put:
+                await pg.tap(c, a, "up", FLOAT_M)  # off the platform, not to drag it along
             inside(go, kept)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
+        go.on_m = put["on_m"] if put else 0.0
         if a.until == "out":
             await withdraw(c, go)
     finally:

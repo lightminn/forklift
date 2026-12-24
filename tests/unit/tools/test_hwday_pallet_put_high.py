@@ -1,0 +1,174 @@
+"""tools/hwday/pallet_put.py onto a platform drawn on the map: where the truck stands before it, the forks up and straight in, down until
+the platform is felt, and off it again; each part begun again where it broke off."""
+import asyncio
+import math
+from types import SimpleNamespace
+
+import pytest
+from test_hwday_pallet_put import (  # noqa: F401 -- rig is a fixture
+    AT,
+    REPO,
+    SETUP,
+    Console,
+    Lift,
+    lowered,
+    pp,
+    rig,
+    there,
+)
+
+from forklift_core.plant.lift_timed import load_lift_timed
+
+T = load_lift_timed(REPO / "config/real/lift_timed.yaml")
+SH = pp.shape(SimpleNamespace(setup=SETUP))
+
+
+def platform(at, lip, high, *, depth=0.6, width=0.8, turn=0.0, aside=0.0):
+    """Drawn so that its edge is ``lip`` before the face ``at`` (x, y, deg)."""
+    w = math.radians(at[2])
+    u = depth / 2 - lip
+    return [at[0] + u * math.cos(w) - aside * math.sin(w), at[1] + u * math.sin(w) + aside * math.cos(w), w + math.radians(turn), depth, width, high]
+
+
+@pytest.mark.parametrize("deg", [90.0, -25.0])
+@pytest.mark.parametrize("lip, deep", [(0.03, 0.03), (0.07, 0.07), (0.16, 0.07)])
+def test_the_place_is_drawn_nearer_where_the_truck_would_meet_the_platform(deg, lip, deep):
+    at = [4.0, 1.0, deg]
+    put = pp.on_platform([platform(at, lip, 0.12)], at, SH)
+    assert math.dist(put["at"][:2], at[:2]) == pytest.approx(lip - deep, abs=0.002) and put["on_m"] == 0.12
+    off = math.dist(put["before"][:2], put["at"][:2])
+    assert deep + SH.depth + pp.BEFORE_M <= off < deep + SH.depth + pp.BEFORE_M + 0.08
+    assert pp.on_platform([], at, SH) is None and pp.on_platform([platform(at, 0.03, 0.12, aside=1.0)], at, SH) is None
+
+
+@pytest.mark.parametrize("aside, out", [(0.0, 0.0), (0.10, 0.0), (0.25, 0.0775)])
+def test_how_far_a_corner_is_outside(aside, out):
+    assert pp.outside_m(platform(AT, 0.03, 0.12, aside=aside), AT, SH) == pytest.approx(out, abs=1e-6)
+
+
+def test_it_stands_before_the_platform_and_keeps_how_far_is_left(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Console()
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)]}
+    a = there(c, looks=tmp_path)
+    put, f = pp.pg.noted(a)["put"], next(f for k, f in c.asked if k == "goto_set")
+    off = math.dist(put["before"][:2], AT[:2])
+    assert f["goal"] == pytest.approx([4.0, 1.0 - 1.015 - off], abs=0.01) and off > 0.45
+    assert -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(off, abs=0.01) and "플랫폼 앞에 도착" in capsys.readouterr().out
+
+
+def test_a_platform_the_forks_do_not_reach_is_said_before_it_drives():
+    c = Console()
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.20)]}
+    with pytest.raises(pp.End, match="너무 가까워 못 놓음"):
+        there(c)
+    assert "goto_set" not in [k for k, _ in c.asked]
+
+
+# ---------------------------------------------------------------- the whole
+@pytest.fixture
+def high(rig, monkeypatch):  # noqa: F811
+    """``rig`` with the pallet before a platform 0.12 high, 0.5 m to go; ``pressed``: the presses (way, s), ``cut``: the next one ends so."""
+    r, rig.pressed, rig.cut, rig.lowered = rig, [], None, []
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+
+    async def run_lift(c, st, way, seconds):
+        share, r.cut = r.cut or 1.0, None
+        r.pressed.append((way, seconds * share))
+        r.did.append(way)
+        c.press, c.cut = (0, 0, seconds * share), None
+        if share < 1.0:
+            raise pp.End("STOP")
+
+    async def lower(c, st, a, on_m=None):
+        r.did.append("lower")
+        r.lowered.append((on_m, a.lift_cm))
+        pp.pg.note(a, down=True, height_m=on_m, left_s=None)
+
+    async def tap(c, a, way, m):
+        r.did.append(("tap", way, m))
+
+    async def home(c, a, high_m):
+        r.did.append(("home", high_m, r.go.pose))
+
+    monkeypatch.setattr(pp.s, "run_lift", run_lift)
+    monkeypatch.setattr(pp.pg, "lift_drove", lambda a, since, until, way="up", last=0: r.pressed[-1][1])
+    monkeypatch.setattr(pp, "lower", lower)
+    monkeypatch.setattr(pp.pg, "tap", tap)
+    monkeypatch.setattr(pp, "forks_home", home)
+    face, at = [2.0, 1.0, 90.0], [2.0, 1.5, 90.0]
+    r.at, r.put = at, {"at": at, "before": face, "on_m": 0.12, "platform": platform(at, 0.05, 0.12)}
+    pp.pg.note(r.a, pose=[-0.998, 0.0, 0.0], put=r.put, short=dict(pose=[-0.5, 0.0, 0.0], counts=[1000, 1000], boot=5, face=face))
+    return r
+
+
+def names(r):
+    return [x if isinstance(x, str) else x[0] if x[0] != "roll" else ("back", "", "in")[x[2] + 1] for x in r.did]
+
+
+def test_up_in_down_off_it_out_and_the_forks_to_the_floor(high):
+    high.run()
+    got = names(high)
+    assert got == ["straight", *["up"] * got.count("up"), "in", "lower", "tap", "back", "back", "home"]
+    up = min(T.raise_limit_m, (0.12 + pp.OVER_M) / pp.SLOW)
+    assert sum(s for _, s in high.pressed) == pytest.approx((up - 0.06) / T.up_mps, abs=0.03)
+    assert high.lowered == [(0.12, pytest.approx(up * 100.0))]
+    assert high.a.placed == pytest.approx(high.at, abs=0.02)
+    _, h, pose = high.did[-1]
+    assert h == 0.12 and high.go.shape.tip(pose) > pp.DEEP_M + 0.05  # clear of the platform before they go down
+    assert pp.pg.noted(high.a)["out"]
+
+
+@pytest.mark.parametrize("share", [0.3, 0.8])
+def test_a_stop_as_the_forks_go_up_is_gone_on_with(high, share):
+    high.cut = share
+    with pytest.raises(pp.End):
+        high.run()
+    high.run()
+    up = min(T.raise_limit_m, (0.12 + pp.OVER_M) / pp.SLOW)
+    assert sum(s for _, s in high.pressed) == pytest.approx((up - 0.06) / T.up_mps, abs=0.06) and names(high).count("lower") == 1
+
+
+def test_a_way_in_broken_off_is_driven_to_its_end_by_the_wheels(high, monkeypatch):
+    c, whole = high.c, pp.pg.Go.roll
+
+    async def half(self, leg, cmd, way, arrived, watch=None):
+        self.pose = (self.pose[0] + 0.2, *self.pose[1:])
+        c.counts = lambda: [3000, 3000]
+        raise pp.End("STOP")
+
+    monkeypatch.setattr(pp.pg.Go, "roll", half)
+    with pytest.raises(pp.End):
+        high.run()
+    assert "lower" not in high.did
+    monkeypatch.setattr(pp.pg.Go, "roll", whole)
+    high.a.placed = None  # another program
+    high.did.clear()
+    high.run()
+    assert "up" not in high.did and high.did[1][3] == pytest.approx(0.3 + 0.05, abs=0.01)
+    assert high.a.placed == pytest.approx(high.at, abs=0.02)
+
+
+def test_far_outside_is_asked_once_before_the_lowering(high):
+    put = {**high.put, "platform": platform(high.at, 0.05, 0.12, aside=0.27)}
+    pp.pg.note(high.a, put=put)
+    with pytest.raises(pp.End, match="플랫폼 밖으로 10 cm 나갑니다. 그대로 내릴까요"):
+        high.run()
+    assert "lower" not in high.did
+    high.a.lift_cm = 17.6  # the round's: as the record says
+    high.run()
+    assert names(high)[-5:] == ["lower", "tap", "back", "back", "home"] and high.lowered[0][0] == 0.12
+
+
+def test_nothing_telling_how_far_it_is_puts_it_on_the_floor_there(high, monkeypatch, capsys):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: None)
+    high.run()
+    assert "in" not in names(high) and high.lowered[0][0] is None and "home" not in names(high) and "지금 자리의 바닥" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- the lowering
+@pytest.mark.parametrize("floor, on, said", [(0.12, 0.12, "플랫폼에 닿음"), (0.12, 0.05, "위에서 닿음"), (0.02, 0.12, "아래에서 닿음"), (-9.0, 0.12, "못 느낌")])
+def test_wherever_the_platform_is_felt_the_pallet_is_down(tmp_path, monkeypatch, capsys, floor, on, said):
+    lift = Lift(tmp_path, high=0.17, floor=floor)
+    lowered(monkeypatch, lift, 17.0, on_m=on)
+    assert said in capsys.readouterr().out and pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]

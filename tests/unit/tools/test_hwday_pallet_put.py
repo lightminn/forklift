@@ -305,9 +305,9 @@ class Lift:
             raise pp.s.NotBegun("누름이 시작되지 않음: release_first")
 
 
-def lowered(monkeypatch, lift, cm=6.0):
+def lowered(monkeypatch, lift, cm=6.0, **f):
     monkeypatch.setattr(pp.s, "run_lift", lift.run_lift)
-    asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(lift.runs), looks=lift.runs, lift_cm=cm)))
+    asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(lift.runs), looks=lift.runs, lift_cm=cm), **f))
 
 
 @pytest.mark.parametrize("cm", [6.0, 20.0])

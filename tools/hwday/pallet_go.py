@@ -405,7 +405,10 @@ async def drop_ahead(c, a, until):
     import pallet_put as pp
 
     sh, gid = pp.shape(a), f"{s.ME}-drop-{time.time():.0f}"
-    at = pp.standing(a.then, sh)
+    put = pp.on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.then, sh)
+    if put is not None and put["on_m"] > (top := pp.high_put_m(lift_table(a))):
+        raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
+    at = pp.standing(a.then if put is None else put["before"], sh)
     await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), back_m=pp.BACK_M)
     await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "놓을 자리를 묻는 답이 안 옴")
     snap = (c.state.get("goto") or {})["snap"]

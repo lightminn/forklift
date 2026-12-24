@@ -88,6 +88,8 @@ def test_a_wait_shows_until_the_next_word_and_an_end_stays(capsys):
      "들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 [이어 가기]", "by_hand", "in"),
     ("내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 이어 가기: pallet_round.py next --from carry",
      "내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 [이어 가기]", "by_hand", "carry"),
+    ("팔레트가 플랫폼 밖으로 10 cm 나갑니다. 그대로 내릴까요? 내리려면 이어 가기: pallet_round.py next",
+     "팔레트가 플랫폼 밖으로 10 cm 나갑니다. 그대로 내릴까요? 내리려면 [이어 가기]", "put_outside", None),
     ("플랫폼 면 21 cm 는 포크가 들 수 있는 높이(22 cm)에 너무 가까워 못 집음", "플랫폼 면 21 cm 는 포크가 들 수 있는 높이(22 cm)에 너무 가까워 못 집음", "too_high", None),
     ("바닥보다 약 3 cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. 포크와 팔레트를 보고, 다 내려와 있으면 pallet_put.py out 으로 빼고, "
      "아직 떠 있으면 pallet_put.py down --lift-cm <지금 높이> 로 다시 내리세요",
