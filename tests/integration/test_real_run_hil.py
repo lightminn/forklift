@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import re
 import os
 import shutil
@@ -644,9 +645,10 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
     _active_moving(rows, acc, cut_ns, axis)
     before = [s_ for s_ in events(rows, "state") if s_["mcu_us"] < cut_us]
     f_ns = before[-1]["rx_ns"] + 50_000_000
+    back_ns = next((s_["rx_ns"] for s_ in events(rows, "state") if s_["mcu_us"] >= cut_us), math.inf)
     written = {(e["kind"], e["seq"]): e for e in events(rows, "frame_written")}
     for q in events(rows, "frame_queued"):
-        if q["purpose"] == "drive":
+        if q["purpose"] == "drive" and q["decided_ns"] < back_ns:  # after it the run goes on by itself (2026-12-24)
             assert q["decided_ns"] < f_ns, (q, f_ns)
             w = written.get(("DRIVE", q["seq"]))
             if w is not None:  # its last gate judgement and its write within F too (round 3 P2-2)
@@ -654,7 +656,7 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
                 assert w["written_ns"] <= f_ns + 1_000_000, (w, f_ns)
     normal = {q["seq"] for q in events(rows, "frame_queued") if q["purpose"] == "drive"}
     late = [r for r in acc if r["kind"] == "DRIVE" and r["seq"] in normal and r["verdict"] == "accepted"
-            and r["mono_ns"] > f_ns + 1_000_000]
+            and r["mono_ns"] > f_ns + 1_000_000 and r["mono_ns"] < back_ns]
     assert not late, late[:1]  # the model took no normal DRIVE after F
     latch = [p for p in events(rows, "permit") if p["event"] in ("disarm", "latched", "let_go") and p["ns"] >= cut_ns
              and p["reason"] != "signal"]

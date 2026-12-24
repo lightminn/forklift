@@ -44,7 +44,7 @@ def odometry_step(odometry, state, play=None):
                            int(state.wheel_count_right), angle, encoder_cut=bool(flags & int(ENCODER_CUT)))
     if hasattr(play, "undo") and step.reason == "time_not_increasing":
         play.undo()  # an old STATE (a reconnect's) moves the link's wheel no more than the bridge's permit's
-    if play is not None and step.continuity_broken:
+    if play is not None and (step.continuity_broken or step.reason == "carried"):
         play.lost()  # a gap, a new boot, an encoder cut: what the wheel did meanwhile is not known
     return step
 
@@ -82,7 +82,8 @@ def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev,
                 speed_ok = False
             if (abs(v[1] - v[0]) + e[0] + e[1]) / p.track_m > v_scan_mps * max(kappa_max, 1e-9) + 1e-9:
                 yaw_ok = False
-    return (lo, hi_s, pose, not step.continuity_broken, included, speed_ok, yaw_ok), nxt
+    # a silence carried over by the counts: the pose goes on, no scan is placed inside it
+    return (lo, hi_s, pose, not step.continuity_broken and step.reason != "carried", included, speed_ok, yaw_ok), nxt
 
 
 __all__ = ["ENCODER_CUT", "odom_entry", "odometry_step"]

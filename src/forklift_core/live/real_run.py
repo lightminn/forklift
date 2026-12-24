@@ -2382,7 +2382,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop_.mark_fatal(why, sys.exc_info()[1])
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
-    odo = RealOdometry(vehicle, max_gap_s=0.2)
+    odo = RealOdometry(vehicle, max_gap_s=0.2, carry_gaps=True)
     tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
                               same_correction=ra.SLAM_SAME_CORRECTION, stand_correction=ra.SLAM_STAND_CORRECTION)
     # the real SLAM source starts by relocalizing (PR 7 design 6.1, 6, 7c-2c): no identity
