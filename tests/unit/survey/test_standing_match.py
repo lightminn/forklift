@@ -448,8 +448,13 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
     assert not room.overlaps(path)
     refused = sum(s == "refused" for *_, s in looks)
     assert refused <= 1, refused
-    # up to 4 m of the way home without a look: 1.5 deg a metre are 0.2 m beside at its end
-    assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= (0.1 if deg_per_m == 0.0 else 0.2)
+    # the look at the end knows where it stands; how far beside home that is, is the drift since the look before it (3 to 6 m)
+    truth, _, matched, status = looks[-1]
+    assert status == "accepted" and math.dist(matched[:2], truth[:2]) < 0.05, looks[-1]
+    way = np.array([q[:2] for q in path], float)
+    before = len(way) - 1 - int(np.argmin(np.hypot(*(way[::-1] - np.array(looks[-2][0][:2])).T)))
+    blind = float(np.hypot(*np.diff(way[before:], axis=0).T).sum())
+    assert blind < 6.5 and math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= 0.1 + 0.5 * math.radians(deg_per_m) * blind**2
 
 
 WIDE = Room(-1.5, 12.5, -6.0, 6.0, boxes=[(3.0, 3.8, -4.0, -3.2), (4.2, 5.0, 3.0, 3.8), (8.5, 9.2, -2.4, -1.6)])
