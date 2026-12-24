@@ -85,7 +85,7 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT):  # noqa: F811
     """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -96,6 +96,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
     def drive(port, truth):
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
+        cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
         threading.Thread(target=cam.loop, daemon=True).start()
         asyncio.run(rolled_a_little(port))
         kept["began"] = truth.now()
@@ -107,7 +108,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def pallet():  # with the truck from raised to about to be lowered
-            rel = None
+            rel, before_ = None, 0
+            lowerings = lambda: sum(f.read_text().count('"e": "lower"') for f in (base / "logs").glob("*_pallet_put_*.jsonl"))  # noqa: E731
             while p.poll() is None:
                 try:
                     done = json.loads((looks / "round.json").read_text())["done"]
@@ -116,7 +118,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                 if "lift" in done and rel is None:
                     rel = seen_from(truth.now(), cam.faces[-1][1])
                     cam.place(None)
-                if "carry" in done and cam.faces[-1][1] is None:
+                    before_ = lowerings()
+                if "carry" in done and cam.faces[-1][1] is None and lowerings() > before_:
                     cam.place(on(truth.now(), rel))
                 time.sleep(0.02)
         threading.Thread(target=pallet, daemon=True).start()
@@ -131,8 +134,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone,
-                         lift=(*LIFT, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone, platforms=platforms,
+                         lift=(*lift, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:
                 kept["cam"].ends.set()
@@ -198,6 +201,69 @@ def test_the_demonstrations_round(run, tmp_path, name, monkeypatch):  # noqa: F8
     monkeypatch.setattr(hil.bscan_t, "WALLS", DEMO_WALLS)
     x, y, w = on(off(DEMO_FACE, *(-v for v in by)), (-BACK_M, 0.0, 0.0))  # the pallet is off, the mark where it was to stand
     judge(*round_(run, tmp_path, ((x, y, math.degrees(w)), by, bend, load, "demo"), seed=seed, zone=[-5.9, 11.5, -2.9, 4.9], room=DEMO_BLOCKS))
+
+
+class Forks:
+    """The forks' true height: the model board's axis log (its 1 ms ticks; ``at``: host monotonic s, m)."""
+
+    def __init__(self, record):
+        self.log, self.at, self.high, self.off = Path(record).parents[2] / "axis.log", [], 0.0, 0
+        self.guard = threading.Lock()
+
+    def __call__(self):
+        with self.guard, open(self.log, "rb") as f:
+            f.seek(self.off)
+            *whole, rest = f.read().split(b"\n")
+            self.off = f.tell() - len(rest)
+            self.at += [(int(m[7]) / 1e9, float(m[3])) for m in (x.split() for x in whole) if len(m) >= 10]
+            self.high = self.at[-1][1] if self.at else 0.0
+            return self.high
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
+def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms):  # noqa: F811
+    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table: the camera brings the forks over the platform, and the pallet comes down past its edge."""
+    case, lip = ROUNDS["0"], 0.05
+    face = before(case[0])
+    x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
+    platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
+
+    def forks(record):
+        kept.append(Forks(record))
+        return kept[0]
+
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks,
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{HELD_A}:{slack_ms}"))
+    kept[0]()
+    path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_go_*.jsonl")) for q in f.read_text().splitlines()]
+    print("PLATFORM", json.dumps({"high": high, "fast": fast, "taps": [(m["way"], round(m["m"], 4)) for m in path if m["e"] == "lift_tap"],
+                                  "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
+                                  "highest_m": round(max(h for _, h in kept[0].at), 3), "at_the_end_m": round(kept[0].high, 3)}), flush=True)
+    judge(a, cam, ev)
+    # the blades in the pallet's hole as they went in, the pallet over the platform's edge while any of it is above it, and off the floor on its way
+    (_, face0), (t_up, _), (t_down, _) = cam.faces[:3]
+    heights, sh, least, inside = np.array(kept[0].at), cam.shape, math.inf, []
+    rel = None
+    for t, q in a["truth_path"]:
+        h = float(heights[max(0, np.searchsorted(heights[:, 0], t) - 1), 1])
+        own = seen_from(face0, q)
+        if t < t_up:
+            if 0.0 < -sh.tip(own) and abs(own[1]) < 0.3:
+                inside.append(h - high)
+            rel = own
+        elif t < t_down:
+            c, s = math.cos(own[2] - rel[2]), math.sin(own[2] - rel[2])
+            moved = [(own[0] + (u - rel[0]) * c - (v - rel[1]) * s, own[1] + (u - rel[0]) * s + (v - rel[1]) * c)
+                     for u in np.linspace(0.0, sh.depth, 7) for v in np.linspace(-sh.width / 2, sh.width / 2, 9)]
+            over_it = any(-lip <= x_ <= 0.5 - lip and abs(y_) <= 0.35 for x_, y_ in moved)
+            least = min(least, h - (high if over_it else 0.0))
+    print("CLEARANCES", json.dumps({"in_the_hole_mm": [round(min(inside) * 1000, 1), round(max(inside[:max(1, len(inside) // 2)]) * 1000, 1)],
+                                    "least_under_the_pallet_mm": round(least * 1000, 1)}), flush=True)
+    assert 0.0 < min(inside) and max(inside[:max(1, len(inside) // 2)]) < 0.0125 and least > 0.005
+    assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
+    over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
+    assert abs(over - 0.006) <= 0.0045 and kept[0].high < 0.01
 
 
 # the truck stands before the pallet to begin with (the lens 0.8 and 1.4 m off): the goal the drive over the map would have had. The
@@ -291,7 +357,7 @@ def test_a_steering_that_jumps_with_the_blades_in_the_pallet(run, tmp_path, deg)
         while k.p.poll() is None and tip() > -0.05:
             time.sleep(0.01)
         jump(k)
-        while k.p.poll() is None and "carry" not in stages(k):
+        while k.p.poll() is None and ("carry" not in stages(k) or k.cam.faces[-1][1] is None):
             time.sleep(0.05)
         time.sleep(0.5)  # the pallet stands where it is put
         deep = tip()
@@ -362,7 +428,7 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     by the current's guard where the push draws 4 A before that; nothing begins it again."""
     def then(k):
         tip = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0))  # noqa: E731
-        while k.p.poll() is None and "carry" not in stages(k):
+        while k.p.poll() is None and ("carry" not in stages(k) or k.cam.faces[-1][1] is None):
             time.sleep(0.05)
         time.sleep(0.5)
         deep = tip()
