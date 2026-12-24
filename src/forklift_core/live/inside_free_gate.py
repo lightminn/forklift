@@ -59,6 +59,7 @@ class LiftSample:
     # widened to a MONOTONIC length (``mono_per_mcu``) and a MONOTONIC span to real time for the lift's travel
     # (``ELAPSED_SCALE``, ``height_bands``); False for records taken before (as they were)
     raw_link: bool = False
+    lift_duty_e4: int = 0  # what the board drove the lift with at this STATE (STATE.duty_e4, axis H)
 
     def interval(self) -> tuple[float, float]:
         age_s = self.age_us * 1e-6 * (mono_per_mcu() if self.raw_link else 1.0)
@@ -239,3 +240,36 @@ class InsideFreeGate:
             if h - band < lo or h + band > hi:
                 return "off:height"
         return "on"
+
+
+class CleanScanGate(InsideFreeGate):
+    """``inside_free_observed: clean_scan`` (lead 2026-12-24; docs/plans/2026-12-24-clean-scan-free.md): the truck's lift
+    has no height reading, so row 4b's range can never be shown. The scan itself is asked instead: taken on a travel
+    segment, loaded or not, with the lift undriven since ``LIFT_STILL_S`` before it, it frees the cells under the body
+    on its beams -- unless one of them came back from inside the outline (the layer's own check, ``RETURNS_OFF``): a load
+    or a fork raised into the beams does.
+    Anything else is the obstacle handling as it was. It is no row-4b approval: ``start_issues`` names both cargo states."""
+
+    LIFT_STILL_S = 0.5
+    RETURNS_OFF = "off:returns"
+
+    def __init__(self, **kw) -> None:
+        super().__init__(approvals={}, counts_per_m=None, reading_error_m=None, speed_bound_mps=None, lidar_sha256=None,
+                         **kw)
+        self.heard_s = self.driven_s = -float("inf")  # the newest STATE, and the newest that drove the lift
+
+    def note_sample(self, s: LiftSample) -> None:
+        self.heard_s = max(self.heard_s, float(s.rx_s))
+        if s.lift_duty_e4:
+            self.driven_s = max(self.driven_s, float(s.rx_s))
+
+    def verdict(self, first_s: float, last_s: float, margin_s: float = 0.0) -> str:
+        start, end = float(first_s) - float(margin_s), float(last_s) + float(margin_s)
+        if self.confirmed_s is None or end > self.confirmed_s:
+            return "off:segment"
+        seg = self._segment(start, end)
+        if seg is None or seg[1] not in APPROVED_PHASES or seg[3]:
+            return "off:segment"
+        if self.heard_s < end:
+            return "off:samples"
+        return "off:lift" if self.driven_s > start - self.LIFT_STILL_S else "on"
