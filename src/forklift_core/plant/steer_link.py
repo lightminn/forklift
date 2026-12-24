@@ -151,6 +151,29 @@ class LinkOdometry:
         return math.nan if a is None else float(a)
 
 
+# the turn by the table and by the wheels (TurnMix): over the last 0.2 m they are apart by less than this curvature on every
+# record against the gyro but where a wheel slipped (2026-12-21 mainc: 30 deg in one roll by the wheels alone)
+TURN_WIN_M, TURN_APART_INV_M = 0.2, 0.4
+
+
+class TurnMix:
+    """Hand driving: the heading turned by the mean of what the table and the rear wheels' difference say
+    (docs/validation/2026-12-24-hand-drive-heading.md) -- the console's pose and the map build of a survey driven by hand."""
+
+    def __init__(self) -> None:
+        self.win = (0.0, 0.0)  # m rolled, the wheels' turn less the table's: fading over TURN_WIN_M
+
+    def clear(self) -> None:
+        self.win = (0.0, 0.0)
+
+    def more(self, rolled_m: float, apart: float) -> float:
+        """What to add to a heading just turned by the table, the wheels having turned it ``apart`` farther: half of it,
+        unless the two have gone apart over the last ``TURN_WIN_M`` as only a slipping or miscounting wheel does."""
+        fade = math.exp(-rolled_m / TURN_WIN_M)
+        rolled, gone = self.win = (self.win[0] * fade + rolled_m, self.win[1] * fade + apart)
+        return apart / 2.0 if abs(gone) <= TURN_APART_INV_M * max(rolled, TURN_WIN_M / 4.0) else 0.0
+
+
 # the tightest turn the wheels are split for: at the mechanism ends (+-36 deg) the open-loop drives of 2026-12-22 (the
 # wheels not held to each other) rolled 0.51-0.59 1/m forward by their counts, both sides, and 0.58-0.64 in reverse;
 # the table's end slope, past its measured reach, says 0.48 left and 0.80 right
