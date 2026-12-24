@@ -28,6 +28,9 @@ LINK = steer_link.DEFAULT_PATH
 LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
+# the lens-to-face distance the fake camera is sure of the pallet within: the truck's own frames of 2026-12-23, as the
+# operating run reads them since 2026-12-25, are counted at 0.73 m (8 of 12) and nearer, and are not at 0.83 m (2 of 11)
+SURE_M = 0.74
 # the truck's lift: no encoder that reads, a board with the open-loop press, the motor wired the other way, the speeds of
 # config/real/lift_timed.yaml, and the slack that file counts wound off at the floor before the forks leave it (without
 # it every raise from the floor went 2 cm past what was asked, 2026-12-25)

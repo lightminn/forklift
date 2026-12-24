@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import pallet_centre, relooking  # noqa: E402
+from relook_hil import SURE_M, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 from forklift_core.localization.slam_pose import compose, invert  # noqa: E402
@@ -20,7 +20,7 @@ OFF = {"right_on": (0.0, 0.0, 0.0), "near_left": (-0.05, 0.05, 3.0), "far_right"
 
 
 def taken(mcu_model, tmp_path, off, **kw):
-    with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=0.70, c_far_frames=3, duration_s=WHOLE_S,
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=WHOLE_S,
                    placed=off, **kw) as r:
         end, took = r.one_press(WHOLE_S)
         c = end.get("c_mission") or {}

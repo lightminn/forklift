@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import pallet_centre, relooking  # noqa: E402
+from relook_hil import SURE_M, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 from forklift_core.localization.slam_pose import compose, invert  # noqa: E402
@@ -19,7 +19,7 @@ WHOLE_S = 1200
 
 
 def test_a_c_mission_that_carries_on_goes_straight_in_and_puts_the_pallet_down(mcu_model, tmp_path):
-    with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=0.70, c_far_frames=3, duration_s=WHOLE_S) as r:
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=WHOLE_S) as r:
         r.b_driven()
         r.c_submitted(relooks=True)
         end = r.carried(WHOLE_S)
