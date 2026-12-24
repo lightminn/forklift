@@ -35,3 +35,21 @@ def test_a_bridge_without_the_models_port_or_its_record_is_refused():
     assert logins.model_port_refusal([*run, "/dev/pts/3"]) == "mock_day_no_bench_record"
     assert logins.model_port_refusal([*run, "/dev/forklift-mcu", "--bench", "b"]) == "mock_day_not_a_pty:/dev/forklift-mcu"
     assert logins.model_port_refusal(["tools/teleop_bridge.py", "--bench", "b"]) == "mock_day_not_a_pty:none"
+
+
+def test_the_mock_bridge_reads_the_trucks_board_name(monkeypatch, tmp_path):
+    """The model's STATE says estop_unwired as the truck's does: without the waiver in the name no arm goes through
+    (ws1 32403, 2026-12-24)."""
+    import sys
+
+    from forklift_core.mcu_link.build_policy import estop_waived
+
+    monkeypatch.setenv("MOCK_DAY_BENCH", str(tmp_path / "world" / "bench.json"))
+    (tmp_path / "world").mkdir()
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.syspath_prepend(str(Path(logins.__file__).resolve().parents[3] / "tools"))
+    import real_mcu_link as rml
+
+    monkeypatch.setattr(rml.ReconnectingLink, "__init__", rml.ReconnectingLink.__init__)
+    logins.name_the_board(["bridge.py"])
+    assert estop_waived(rml.ReconnectingLink("/dev/pts/0").product_reader(3))
