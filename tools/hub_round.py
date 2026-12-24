@@ -267,9 +267,9 @@ class Round:
     async def close(self) -> None:
         if self.running:
             await self.stop()
-        if self._cam_task is not None:
-            self._cam_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+        self._cam_until = 0.0
+        if self._cam_task is not None:  # not cancelled: that would cut its own closing short and leave the camera's processes
+            with contextlib.suppress(Exception):
                 await self._cam_task
         for t in list(self._tasks):
             with contextlib.suppress(Exception):
