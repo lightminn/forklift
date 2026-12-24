@@ -70,7 +70,7 @@ export const onDrive = (hub) => hub?.mode === "teleop" && hub.teleop_variant?.ki
 function nextOfRound({ job, st, hub, hasLease, doing, asked, again, use }) {
   const round = hub.round;
   if (use) return doing || asked ? null : "use"; // another map to drive on
-  if (!onDrive(hub) || again && !hub.child) return hub.survey?.drive_map?.ready && !doing && !asked ? "mode" : null;
+  if (!onDrive(hub) || again && !hub.child?.listening) return hub.survey?.drive_map?.ready && !doing && !asked ? "mode" : null;
   if (!job || !hub.child?.listening || !st) return null;
   const other = (st.lease?.holder ?? null) !== null && !hasLease;
   if (job.kind === "place") return other ? null : !hasLease ? "lease" : job.pose ? "place" : "release";
@@ -134,15 +134,15 @@ export function moveView(v) {
   const list = steps(r.stages, r.step === null ? -1 : r.step - 1, r.done);
   const load = r.carrying ? "팔레트를 들고 있습니다. " : "";
   const stopped = st?.mode === "STOPPED";
-  if (!going && !hub.child && !hub.switching && hub.failed || task.refused?.step === "mode" && task.refused.why !== "lease_held_by_another") {
+  if (!going && !hub.child?.listening && !hub.switching && hub.failed || ["mode", "use"].includes(task.refused?.step) && task.refused.why !== "lease_held_by_another") {
     return { ...RED, title: "지도를 열지 못했습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 열기", act: "reopen" } };
   }
-  if (!going && !onDrive(hub)) {
-    if (!hub.survey?.drive_map?.ready) return { ...STILL, title: "지도가 먼저 있어야 합니다", text: "지도를 한 번 만들어 두면 그 위에서 팔레트와 내릴 곳을 찍을 수 있습니다.", go: { label: "지도 만들기", act: v.mapAct ?? "map" } };
+  if (!going && (!onDrive(hub) || task.opens)) {
+    if (!hub.survey?.drive_map?.ready && !task.opens) return { ...STILL, title: "지도가 먼저 있어야 합니다", text: "지도를 한 번 만들어 두면 그 위에서 팔레트와 내릴 곳을 찍을 수 있습니다.", go: { label: "지도 만들기", act: v.mapAct ?? "map" } };
     if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 팔레트를 옮길 수 있습니다." };
-    if (task.refused?.step === "mode" && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
+    if (["mode", "use"].includes(task.refused?.step) && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
   }
-  if (!going && (!onDrive(hub) || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: "10초쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  if (!going && (!onDrive(hub) || task.opens || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: "10초쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
   const where = placesOf(st);
   const job = task.job;
   const held = job && stopped && task.refused && !refusedWords(task.refused.why) ? stopWords(st.why) : null; // what keeps it: gone, it goes on by itself
@@ -166,7 +166,7 @@ export function moveView(v) {
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
     const [title, text] = endedWords(r.why_code);
-    if (stage === "home" && !r.home) return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
+    if (!r.home && r.stages.find((x) => !r.done.includes(x)) === "home") return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
     if (where) return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [ANEW] };
     return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: `${text ? `${text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [ANEW], marks: r.why_code === "drop_unreachable" ? ["drop"] : null };
   }

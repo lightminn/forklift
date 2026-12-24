@@ -517,7 +517,12 @@ test("a map that did not open is opened again by a press; a round with no way ba
   assert.equal(s.view().go.act, "reopen");
   s.task.reopen();
   assert.deepEqual(await s.run(), ["mode"]);
-  assert.equal(mover({ hub: { ...DRIVE, round: ENDED("other", { stage: "home", home: null }) } }).view().go.act, "anew");
+  const late = mover({ hub: { ...DRIVE, child: { mode: "teleop", listening: false }, failed: { step: "start" }, round: round() } }); // there, and not answering
+  late.task.enter();
+  assert.equal(late.view().go.act, "reopen");
+  late.task.reopen();
+  assert.deepEqual(await late.run(), ["mode"]);
+  assert.equal(mover({ hub: { ...DRIVE, round: ENDED("other", { stage: "down", done: STAGES.slice(0, 6), home: null }) } }).view().go.act, "anew");
 });
 
 test("a silence ends what waited though no state has come yet", async () => {
