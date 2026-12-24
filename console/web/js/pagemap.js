@@ -2,6 +2,7 @@
 // scan, and the truck to scale. Display only.
 
 import { siteGridLike } from "./sitemap.js";
+import { placeNumbers } from "./goto.js";
 import { BOX, ahead, tailM } from "./moves.js";
 import { contentBounds, syncView, worldToScreen } from "./mapview.js";
 
@@ -69,10 +70,9 @@ export function drawPageMap(cv, m, tok, view) {
     if (m.move?.load) drawBox(c, P, [...ahead(p, 0.96), p[2]], tok); // on its forks
     drawTruck(c, P, s, m.pose, m.chassis, tok);
   }
-  (m.move?.places ?? []).forEach(([x, y, yaw], i) => {
-    drawTruck(c, P, s, { x_m: x, y_m: y, yaw_rad: yaw }, m.chassis, tok);
-    tag(c, P(...ahead([x, y, (yaw * 180) / Math.PI], 0.4)), `${i + 1}`, tok.ink, tok);
-  });
+  const places = m.move?.places ?? [];
+  for (const [x, y, yaw] of places) drawTruck(c, P, s, { x_m: x, y_m: y, yaw_rad: yaw }, m.chassis, tok);
+  placeNumbers(places).forEach((at, i) => tag(c, P(...at), `${i + 1}`, tok.ink, tok)); // where a press is told apart by (candidateHit)
 }
 
 // ------------------------------------------------------------------ the places of a pallet move
