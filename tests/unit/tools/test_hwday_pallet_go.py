@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 pytest.importorskip("websockets")
@@ -27,7 +28,7 @@ def go(tmp_path, monkeypatch):
     """A Go whose legs only say what they would do: each way in ends at its goal."""
     monkeypatch.setattr(pg.ir, "Amps", lambda runs: SimpleNamespace(top=0.0, rows=1, check=lambda: None))
     counts = [1000, 1000]
-    c = SimpleNamespace(counts=lambda: list(counts), m_per_count=[1e-4, 1e-4], track=0.30, put=lambda *a, **k: None, neutral=lambda _s: asyncio.sleep(0.001))
+    c = SimpleNamespace(counts=lambda: list(counts), m_per_count=[1e-4, 1e-4], track=0.30, state={}, put=lambda *a, **k: None, neutral=lambda _s: asyncio.sleep(0.001))
     a = SimpleNamespace(repo=str(REPO), setup=pg.pl.setup(REPO), wheelbase_m=0.66, runs_dir=str(tmp_path), looks=tmp_path, until="in")
     g = pg.Go(c, None, a)
     g.did, g.counts, g.seen = [], counts, {"stops": []}
@@ -1501,3 +1502,53 @@ def test_the_wait_before_the_next_try_ends_when_somebody_takes_the_lease():
     t0 = time.monotonic()
     asyncio.run(pg.rest(c, 20.0))
     assert 0.9 < time.monotonic() - t0 < 3.0
+
+
+def test_the_platforms_of_the_map_are_put_where_the_camera_says_the_pallet_is(go):
+    """The truck at (2, 1) looking along +y on the map, 1.5 m before a pallet by the camera and 0.1 m aside: a platform 1 m
+    ahead of the axle and 0.5 m to its left."""
+    go.pose = (-1.5, 0.1, 0.0)
+    go.c.state = {"goto": {"localize": {"status": "accepted", "pose": [2.0, 1.0, math.pi / 2], "platforms": [[1.5, 2.0, math.pi / 2, 0.4, 0.6, 0.12]]}}}
+    (o,) = go.platforms()
+    assert (o.x_m, o.y_m, o.yaw_rad) == pytest.approx((-0.5, 0.6, 0.0)) and (o.length_m, o.width_m) == pytest.approx((0.5, 0.7))
+    go.c.state["goto"]["localize"]["status"] = "lost"  # no place on the map: lined up without, as before
+    assert go.platforms() == []
+    go.c.state = {}
+    assert go.platforms() == [] and go.room(-0.30) == -0.30 and go.room(0.60) == 0.60
+
+
+def _drawn(at_m):
+    """A platform's near edge ``at_m`` before (behind when negative) the rear axle, on the map and by the camera alike."""
+    mid = at_m + math.copysign(0.2, at_m)
+    return {"goto": {"localize": {"status": "accepted", "pose": [0.0, 0.0, 0.0], "platforms": [[mid, 0.0, 0.0, 0.4, 0.6, 0.12]]}}}
+
+
+def test_a_platform_shortens_the_way_and_right_beside_it_is_looked_from_where_it_stands(go, monkeypatch):
+    legs = []
+
+    async def aimed(self, want, **_):
+        return want, 0.0
+
+    async def roll(leg, cmd, way, done, watch=None):
+        legs.append(way * next(m for m in np.arange(0.0, 1.0, 0.01) if done(go.pose, m)))
+        return "arrived"
+
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.roll, go.pose = roll, (-2.0, 0.0, 0.0)
+    fp = go.footprint
+    for m, gap, went in ((-0.30, 0.25, -0.14), (-0.30, 0.18, -0.08), (-0.30, 0.10, None), (0.60, 0.40, 0.30), (0.60, 0.08, None)):
+        go.c.state = _drawn(-fp.rear_m - gap if m < 0 else fp.front_m + gap)  # planned 5 cm larger, 5 cm more kept from it
+        legs.clear()
+        assert asyncio.run(go.shift(m)) is (went is not None)
+        assert legs == ([] if went is None else [pytest.approx(went, abs=0.03)])
+    go.c.state, go.pose = {}, (go.bounds.x_min_m + 0.40, 0.0, 0.0)  # the end of the ground behind: as far as there is
+    legs.clear()
+    assert asyncio.run(go.shift(-0.30)) and legs == [pytest.approx(-0.15, abs=0.01)]
+
+
+def test_no_room_ahead_is_gone_round_and_none_behind_looked_from_where_it_stands(go):
+    loop = go.loop
+    assert loop.shut(-0.30) == ("look",) and loop.shut(0.60) == ("end", "platform_ahead")  # nothing read: no way to plan
+    loop.read = True
+    assert [loop.shut(0.60) for _ in range(loop.rounds + 1)] == [("drive",)] * loop.rounds + [("end", "platform_ahead")]
+
