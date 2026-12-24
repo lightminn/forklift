@@ -244,14 +244,20 @@ def test_a_camera_that_runs_already_is_left_alone_and_one_that_dies_is_opened_ag
 
 def test_the_next_pallet_is_taken_right_after_the_last_with_a_camera_of_its_own(rig):
     cfg, looks = rig
+    (looks / "how").write_text("home hang")
 
     async def go():
-        r = hr.Round(cfg, lambda: None, lambda x: None)
-        for n in (1, 2):
-            (looks / "how").write_text("home hang" if n == 2 else "none none")
+        r, seen = hr.Round(cfg, lambda: None, lambda x: None), []
+        for _ in range(2):
             assert await r.start(A, B) == (True, None)
-            await until(lambda: not r.running if n == 1 else r.cam is not None and r.cam.returncode is None and len((looks / "cam_runs").read_text()) == 2)
+            await until(lambda: r.said.stage == "home" and r.cam is not None and r.cam.pid not in seen and (looks / "live.jpg").exists())
+            seen.append(r.cam.pid)
+            r.proc.terminate()
+            await until(lambda: not r.running)
+            r._cam_until = 0.0  # as after a round that is done
+            await until(lambda: r.cam is None)  # it is being closed: the next round begins right then
         await r.close()
+        assert not (looks / "live.jpg").exists()
 
     asyncio.run(go())
 
