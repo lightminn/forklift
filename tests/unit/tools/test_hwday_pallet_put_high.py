@@ -108,6 +108,20 @@ def test_beside_is_said_of_where_the_straight_way_ends(tmp_path, monkeypatch, ca
     assert re.search(r"왼쪽으로 (1[5-9]|2[0-5]) cm 옆에 놓입니다", capsys.readouterr().out)
 
 
+def test_the_look_ahead_asks_the_room_the_way_there_asks():
+    """In a small room the truck stood off a platform has no 0.75 m more behind it, and needs none (Codex)."""
+    put = pp.on_platform([platform(AT, 0.05, 0.12)], AT, SH)
+    assert pp.room_asked(put) == {"back_m": 0.0, "line_m": pp.LINE_M} and pp.room_asked(None) == {"back_m": pp.BACK_M}
+    c = Console(localize={"status": "accepted", "pose": [0.0, 0.0, 0.0], "platforms": [platform(AT, 0.05, 0.12)]})
+
+    async def until(*_):
+        """The answer is there."""
+
+    asyncio.run(pp.pg.drop_ahead(c, SimpleNamespace(setup=SETUP, repo=str(REPO), then=AT, lift_cm=0.0), until))
+    f = next(f for k, f in c.asked if k == "goto_set")
+    assert (f["back_m"], f["line_m"]) == (0.0, pp.LINE_M)
+
+
 def test_an_arrival_that_does_not_say_where_goes_in_from_where_it_was_sent(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console(at=None)
