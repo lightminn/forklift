@@ -399,3 +399,48 @@ def test_the_hub_takes_a_round_only_on_the_drive_map_and_ends_it_before_a_switch
         assert ch.Hub({}, device="x", child_port=1, web_root=None, origins=frozenset()).status()["round"] is None
 
     asyncio.run(go())
+
+
+def test_the_pages_picture_is_the_cameras_newest_and_none_while_it_draws_none(rig, monkeypatch):
+    cfg, looks = rig
+    r, live, t = hr.Round(cfg, lambda: None, lambda x: None), looks / "live.jpg", [100.0]
+    monkeypatch.setattr(hr.time, "monotonic", lambda: t[0])
+    assert r.picture() is None
+    live.write_bytes(b"one")
+    assert r.picture() is None  # it may have stood there for long
+    live.write_bytes(b"two")
+    assert r.picture() == (b"two", 0.0)
+    t[0] += 1.0
+    assert r.picture() == (b"two", 1.0)
+    t[0] += 1.0
+    os.utime(live)  # the camera rests while the truck drives over the map: only the file's time goes on
+    assert r.picture() is None
+    live.write_bytes(b"three")
+    assert r.picture() == (b"three", 0.0)
+    live.write_bytes(b"four")
+    t[0] += 30.0  # nobody looked: when the new one was drawn is not known
+    assert r.picture() is None
+    live.write_bytes(b"five")
+    assert r.picture() == (b"five", 0.0)
+    live.write_bytes(b"six")
+    os.utime(live, (1.0, 1.0))  # its process is gone
+    assert r.picture() is None
+
+
+def test_the_hub_hands_the_picture_on_with_its_age(rig, tmp_path):
+    from websockets.datastructures import Headers
+    from websockets.http11 import Request
+
+    cfg, looks = rig
+
+    async def go():
+        hub = ch.Hub({}, device=str(tmp_path / "none"), child_port=1, web_root=None, origins=frozenset(), rounds=cfg)
+        ask = lambda h: h.process_request(None, Request("/hub/round.jpg?1", Headers()))  # noqa: E731
+        assert (await ask(hub)).status_code == 204
+        for data in (b"one", b"two"):
+            (looks / "live.jpg").write_bytes(data)
+            got = await ask(hub)
+        assert (got.status_code, got.body, got.headers["Content-Type"]) == (200, b"two", "image/jpeg") and 0.0 <= float(got.headers["Picture-Age"]) < 1.5
+        assert (await ask(ch.Hub({}, device="x", child_port=1, web_root=None, origins=frozenset()))).status_code == 204  # no rounds here
+
+    asyncio.run(go())
