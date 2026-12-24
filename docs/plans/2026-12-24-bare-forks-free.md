@@ -18,7 +18,7 @@ The height was asked for because a raised load can hide what is behind it. Bare 
 
 - one travel segment over the whole scan: `observe`, `approach` or `return_home`, unloaded, no job pending;
 - the board reported no lift duty since 0.5 s before the scan, and a STATE was heard past its end;
-- no beam came back from inside the outline, or from too close to read.
+- no beam came back from inside the outline (a source that says "too close" counts too).
 
 Else that scan clears as before. No refusal, no stop, no warning and no handwork is added. Loaded legs are unchanged. It is not a
 row 4b approval: the start warning and the teleop-assisted return read both cargo states as not approved, as today.
@@ -28,6 +28,13 @@ row 4b approval: the start warning and the teleop-assisted return read both carg
 `data/a2m12_check/7a3_2026-12-22_122759`, the LiDAR on the truck: 1,108 scans, 950 with no return inside 0.85 x 0.50 m. The
 other 158 come in 11 stretches of 0.1 to 3.4 s, so they are something passing, not the truck. The forks' height then is not
 recorded; a part that did come into view would return from inside the outline and turn the rule off.
+
+## Limits (Codex review, 2026-12-24)
+
+- The real scan conversion drops a return under the driver's 0.05 m minimum, so something that close to the lens does not turn
+  the rule off. Its own beams clear nothing; the others did pass. From 0.05 m on a return reaches the check.
+- FREE cells live 0.35 s, so the last approach scan's may still be used just after the insertion starts. They are cells its
+  beams crossed. The insertion takes no new ones.
 
 ## Measure
 
