@@ -2446,20 +2446,65 @@ async def explore_scenario(p: Probe, args):
         holder, mine = (s.get("lease") or {}).get("holder"), getattr(p, "client_id", None)
         return holder is not None and (mine is None or holder == mine)
 
+    # the time and the path that were a person's since the handover (a STOP, their own driving), not the survey's
+    theirs_s, theirs_m = [0.0], [0.0]
+
+    async def person_hands_back():
+        """After a STOP, or with the truck in a person's hands: nothing is asked until they give it to the explorer again
+        ([자동 탐사] once more, the arbiter's handoff "explore"). Their stands are matched as on the drive to M3, so the
+        survey goes on where they leave the truck. None, or why the survey is over."""
+        waiting("person")
+        since, driven_ = time.monotonic(), odom_driven_of(p.state)
+        o_ = odom_of(p.state)
+        hand["stand"], hand["job"] = None, None
+        if o_ is not None:
+            hand["placed"] = {"odom": o_, "path": path_now()}
+        out = "closed"
+        while p.closed_code is None:
+            if (survey_of(p.state) or {}).get("state") != "started" or (
+                    time.monotonic() - since > args.explore_handoff_wait_s):
+                out = "left_teleop"
+                break
+            lease_ = (p.state or {}).get("lease") or {}
+            free = lease_.get("holder") is None and lease_.get("handoff") == "explore"
+            if free and p.standing(p.state) and (hand["job"] is None or hand["job"].done()):
+                out = None
+                break
+            if (rep.get("t_reference") or {}).get("status") == "first" and hand["placed"] is not None:
+                hand_look(ask=not free)
+            path_now()
+            for kept in (getattr(p, "states", None), getattr(p, "frames", None)):
+                if kept:
+                    del kept[:-600]
+            await asyncio.sleep(0.2)
+        if out is not None and hand["job"] is not None:
+            hand["job"].cancel()
+            await asyncio.gather(hand["job"], return_exceptions=True)
+        theirs_s[0] += time.monotonic() - since
+        now_ = odom_driven_of(p.state)
+        if driven_ is not None and now_ is not None:
+            theirs_m[0] += max(0.0, now_ - driven_)
+        return out
+
     async def take_control(limit_mono):
         """TELEOP under this client's lease, asked for until it is given: the bridge offers a lease that only ran out (this
-        client silent for a second) to the explorer again. None, or why not: a STOP or another's lease is the
-        operator's word, and the time is up."""
+        client silent for a second) to the explorer again; after a STOP or another's lease a person does
+        (``person_hands_back``). None, or why not: the survey ended, or the time is up."""
         held, refused_since, asked = p.lease_id is not None, None, False
+        limit_mono -= theirs_s[0]
         mine = getattr(p, "client_id", None)
         while p.closed_code is None:
             s = p.state or {}
             holder = (s.get("lease") or {}).get("holder")
-            if s.get("mode") == "STOPPED" or (mine is not None and holder not in (None, mine)):
-                return "left_teleop"
             if (survey_of(s) or {}).get("state") != "started":
                 return "left_teleop"  # [조사 끝]: nothing to explore for
-            if time.monotonic() > limit_mono:
+            if s.get("mode") == "STOPPED" or (mine is not None and holder not in (None, mine)):
+                end_ = await person_hands_back()
+                if end_ is not None:
+                    return end_
+                held, refused_since = False, None
+                continue
+            if time.monotonic() > limit_mono + theirs_s[0]:
                 return "teleop_refused"
             if asked:
                 waiting("lease")  # not the first asking: it is not at once
@@ -2473,7 +2518,10 @@ async def explore_scenario(p: Probe, args):
                 elif (got or {}).get("reason") == "no_handoff":
                     refused_since = refused_since or time.monotonic()
                     if time.monotonic() - refused_since > 2.0:  # offered within a cycle of its end, or not at all
-                        return "left_teleop"
+                        end_ = await person_hands_back()
+                        if end_ is not None:
+                            return end_
+                        refused_since = None
                     await asyncio.sleep(0.2)
                     continue
                 else:
@@ -2485,10 +2533,9 @@ async def explore_scenario(p: Probe, args):
                 arm = await p.request("arm")
                 p.arm_gen = (arm or {}).get("arm_gen", p.arm_gen)
                 await p.until(in_control, 1.0, label="in_control")
+                waiting(None)
                 return None
-            why = (entered or {}).get("reason")
-            if why == "stopped_locked":
-                return "left_teleop"
+            why = (entered or {}).get("reason")  # a STOP meanwhile: the next state says so
             held = why not in ("no_lease", "stale_lease")
             await asyncio.sleep(0.5 if held else 0.1)
         return "closed"
@@ -2851,11 +2898,17 @@ async def explore_scenario(p: Probe, args):
         last_mono = t0 + 2.0 * args.explore_time_s
         while p.closed_code is None:
             if handoff:
+                was_s, was_m = theirs_s[0], theirs_m[0]
                 # what ended the survey before and may pass: waited for at zero, then on from a new look
                 if not in_control(p.state):
                     end = await take_control(last_mono)
                     if end is not None:
                         break
+                    # neither the survey's budgets: the time stood stopped, the path a person drove
+                    t0, last_mono = t0 + theirs_s[0] - was_s, last_mono + theirs_s[0] - was_s
+                    driven0 = None if driven0 is None else driven0 + theirs_m[0] - was_m
+                    if theirs_s[0] > was_s:
+                        blind_since = None
                 if restarted(p.state):
                     if restarts_of(p.state) is not None and odom_of(p.state) is not None:
                         begun_again(p.state)
