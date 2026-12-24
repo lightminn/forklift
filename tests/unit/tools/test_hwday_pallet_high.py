@@ -112,6 +112,17 @@ def test_a_raise_broken_off_is_pressed_on_with_and_never_begun_from_the_floor_ag
     assert lift.pressed <= T.floor_delay_s + (on + pg.OVER_M) / T.up_mps + 0.03
 
 
+@pytest.mark.parametrize("on, share", [(0.18, 0.8), (0.18, 0.5), (0.05, 0.3)])
+def test_a_raise_no_record_tells_of_begins_from_the_floor_by_itself(go, monkeypatch, on, share, capsys):  # noqa: F811
+    """The machine went off in the press: where the camera does not tell, down to the floor and up again, nobody asked to."""
+    lift = Lift(go, monkeypatch, on, high=on * share)
+    pg.note(go.a, stage="raise", left_s=2.0, press=[1, 2])
+    monkeypatch.setattr(pg, "lift_drove", lambda *a, **k: None)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9
+    assert ("다시 올립니다" in capsys.readouterr().out) == (abs(on - on * share) >= min(0.04, 0.012 + 0.15 * on))  # nearer than that the camera tells
+
+
 def test_forks_there_already_are_not_raised_again(go, monkeypatch):  # noqa: F811
     lift = Lift(go, monkeypatch, 0.10, high=0.107)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))

@@ -34,9 +34,12 @@ def ended(why):
     return lambda: sl.say(f"중단: {why}", big=True)
 
 
+FLOOR = tuple(x for x in hr.STAGES if x not in ("raise", "clear"))  # of a pallet standing on the floor
+
+
 def test_the_steps_are_the_rounds_own():
     r = {"pause": False, "ready": True, "done": []}
-    assert tuple(pr.stages(r)) == hr.STAGES
+    assert tuple(pr.stages(r)) == FLOOR and tuple(pr.stages({**r, "on_m": 0.1})) == hr.STAGES
 
 
 def test_a_wait_shows_until_the_next_word_and_an_end_stays(capsys):
@@ -82,7 +85,10 @@ def test_a_wait_shows_until_the_next_word_and_an_end_stays(capsys):
      "팔레트 앞에 설 자리가 없어 옮겨진 자리에서는 못 맞춤: 앞면까지 1.01 m, 옆 -1.20 m, +0°", "front_taken", None),
     ("지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음", "지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음", "platform", None),
     ("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 pallet_round.py next --from in",
-     "들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 [이어 가기]", "lift", "in"),
+     "들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 포크를 바닥까지 내린 뒤 [이어 가기]", "by_hand", "in"),
+    ("내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 이어 가기: pallet_round.py next --from carry",
+     "내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 [이어 가기]", "by_hand", "carry"),
+    ("플랫폼 면 21 cm 는 포크가 들 수 있는 높이(22 cm)에 너무 가까워 못 집음", "플랫폼 면 21 cm 는 포크가 들 수 있는 높이(22 cm)에 너무 가까워 못 집음", "too_high", None),
     ("바닥보다 약 3 cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. 포크와 팔레트를 보고, 다 내려와 있으면 pallet_put.py out 으로 빼고, "
      "아직 떠 있으면 pallet_put.py down --lift-cm <지금 높이> 로 다시 내리세요",
      "바닥보다 약 3 cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. 포크와 팔레트를 보고 [이어 가기]", "lift", None),
@@ -175,8 +181,8 @@ def test_a_round_from_the_button_to_its_end(rig):
         assert (st["doing"], st["doing_n"], st["doing_of"], st["stage"]) == ("line_up", 3, 8, "ready") and 0.0 <= st["stage_s"] < 5.0
         assert st["stage_at"] == pytest.approx(time.time(), abs=5.0) and st["begun_again"] == 0
         await until(lambda: not r.running)
-        assert list(dict.fromkeys(x["stage"] for x in seen if x["state"] == "running" and x["stage"])) == list(hr.STAGES)
-        assert {x["stage"]: x["step"] for x in seen if x["step"]} == {n: k + 1 for k, n in enumerate(hr.STAGES)}
+        assert list(dict.fromkeys(x["stage"] for x in seen if x["state"] == "running" and x["stage"])) == list(FLOOR)
+        assert {x["stage"]: x["step"] for x in seen if x["step"]} == {n: k + 1 for k, n in enumerate(FLOOR)}
         st = r.status()
         assert (st["doing"], st["doing_n"], st["stage_at"], st["stage_s"]) == (None,) * 4
         assert st["state"] == "done" and st["why"] is None and st["can"] == {"start": True, "next": False, "stop": False}

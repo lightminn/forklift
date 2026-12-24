@@ -1286,6 +1286,13 @@ async def raise_to(c, st, a, go):
             continue
         m = noted(a)
         begun = m.get("stage") == "raise"
+        if begun and m.get("press") and lift_drove(a, *m["press"], way="up") is None:  # nothing says how high they are: from the floor anew
+            say("올리다 끊겼는데 얼마나 올라갔는지 기록이 없어, 바닥까지 내렸다가 다시 올립니다")
+            note(a, stage=None, left_s=None, press=None)
+            await press_all(c, st, a, "down", t.lower_s(t.raise_limit_m, loaded=False, volts=(c.state.get("battery") or {}).get("v")))
+            note(a, left_s=None, press=None)
+            blind = 2
+            continue
         if begun and (m.get("press") or (m.get("left_s") or 0.0) > 0.02):
             await by_time(0.0)  # what is left of it
             continue
