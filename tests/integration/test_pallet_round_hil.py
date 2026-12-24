@@ -216,12 +216,12 @@ class Forks:
             *whole, rest = f.read().split(b"\n")
             self.off = f.tell() - len(rest)
             for m in (json.loads(x) for x in whole if b'"t": "state"' in x):
-                t, duty = m["host_ns"] / 1e9, m["duty_e4"][3]
+                t, duty = m["mcu_time_us"] / 1e6, m["duty_e4"][3]  # the board's clock: the rows come in bursts
                 self.way = self.way or (duty > 0) - (duty < 0)  # the first time up
                 if duty and self.last is not None:
                     up = (duty > 0) == (self.way > 0)
-                    self.high = max(0.0, self.high + (self.up if up else -self.down) * min(0.05, t - self.last))
-                    self.at.append((t, self.high))
+                    self.high = max(0.0, self.high + (self.up if up else -self.down) * max(0.0, t - self.last))
+                    self.at.append((m["host_ns"] / 1e9, self.high))
                 self.last = t
             return self.high
 
