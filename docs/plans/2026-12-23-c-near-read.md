@@ -78,9 +78,9 @@ gap, the stand, the transition check, `blade_way`, the insert, the lift.
   10 mm and 1.5 deg this asks for more than the 20 mm where the angle and the offset add up on the same side.
 - Less than 0.02 m before the approach's end, or 0.50 m and more: the plan of today.
 - Planned and failed, whatever the stage: the plan of today, once, with all its own retries.
-- Only a run that ends at the lift. What stands in the way of one that carries on is the load after the insert, not the way
-  out: its outline and its place at the drop are reckoned as if it lay square and centred on the forks (`_pallet_at`),
-  and straight in it lies as far aside and as turned as it was taken. The real truck's C does not keep that.
+- A run that carries on only where the load will lie on its nominal seat (`2026-12-23-c-load-pose.md`): after the insert
+  its outline and its place at the drop are reckoned as if it lay square and centred on the forks (`_pallet_at`),
+  and straight in it lies as far aside and as turned as it was taken. The real truck's C only records that.
 - Only with the relook on (`--c-relook on`).
 
 ## 6. The test bench
