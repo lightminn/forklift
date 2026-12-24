@@ -321,12 +321,15 @@ def judge(records, *, radius_m, counts_per_rev, stop_model, power_cut_stopped: b
             "pass": not missing and all(e["pass"] for k in KINDS for e in items[k])}
 
 
+FAILED = ("too_far", "not_stopped", "moved_again", "still_armed")
+
+
 def made_and_failed(check) -> bool:
-    """Whether a stop was made and failed (it went too far, was not seen to stand, moved again, stayed armed), in a check
-    of any form. ``not_said`` is no failed stop: nobody told whether the wheels stood."""
+    """Whether a stop was made and failed (``FAILED``), in a check of any form. ``not_said`` is no failed stop: nobody
+    told whether the wheels stood."""
     items = check.get("items") if isinstance(check, dict) else None
     return isinstance(items, dict) and any(
-        isinstance(e, dict) and e.get("pass") is not True and e.get("why") != "not_said"
+        isinstance(e, dict) and e.get("pass") is not True and e.get("why") in FAILED
         for events in items.values() if isinstance(events, list) for e in events)
 
 

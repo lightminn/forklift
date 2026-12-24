@@ -287,7 +287,7 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 def real_inputs(args) -> dict:
     """The operating run's configuration and record files (checked as regular files before the device opens). The day's
     stop check is one only when it is there: without it the attended try is warned (lead 2026-12-24)."""
-    check = args.stop_check if args.stop_check is not None and os.path.lexists(args.stop_check) else None
+    check = args.stop_check if args.stop_check is not None and os.path.exists(args.stop_check) else None
     return {"s10a": args.s10a or REPO / "config/real/s10a.yaml", "settings": args.settings, "vehicle": args.vehicle,
             "watch": args.watch, "layer": args.layer, "budget": args.budget, "lidar_config": args.lidar_config,
             "imu_config": args.imu_config,

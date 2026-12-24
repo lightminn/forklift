@@ -543,6 +543,20 @@ def test_a_stop_made_and_failed_refuses(site, tmp_path, why, change):
     assert refused == ["precondition:C2:s5_safety:stop_check:failed"]
 
 
+def test_an_event_without_its_verdict_is_no_failed_stop(site, tmp_path):
+    assert unchecked(site, day(tmp_path, items={"console_stop": [{}], "command_loss": [], "power_cut": []}))["stop_check_why"]
+
+
+def test_a_failed_stop_outlives_a_check_that_could_not_be_made(asc, tmp_path):
+    out = tmp_path / "c.json"
+    failed = judge(*whole_day(), power_cut_stopped=True)
+    failed["items"]["console_stop"][0].update({"pass": False, "why": "too_far"})
+    for before, why in ((failed, "failed"), (judge(*whole_day(), power_cut_stopped=True), "unreadable")):
+        out.write_text(json.dumps(before))
+        assert asc.main([str(tmp_path / "none.jsonl"), "--out", str(out)]) == 2
+        assert st.refusal(out, {"usb_serial": SERIAL, "usb_product": PRODUCT}, NOW)[0] == why
+
+
 def test_a_power_cut_nobody_spoke_for_is_not_made(site, tmp_path):
     w = unchecked(site, day(tmp_path, judge(*whole_day(), power_cut_stopped=False)))
     assert w["stop_check_why"] == "incomplete" and w["stop_check"]["power_cut"] is None

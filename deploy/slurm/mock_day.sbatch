@@ -158,7 +158,8 @@ step build env VENV_PY="$MOCK_DAY_PY" PYTHONPATH=$PP nice -n 10 "$MOCK_DAY_PY" t
 BUILD_N=$(grep '^{' "$J/log/build.log" | tail -n 1 | run -c 'import json,sys; print((json.loads(sys.stdin.read() or "{}").get("build") or "b1").rsplit("b", 1)[1])')
 step register run "$HERE/register_mock.py" "$SURVEY" --build "$BUILD_N" --site-layout "$HOME/site_layout.yaml" \
   --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml
-[ "${MOCK_ATTENDED:-0}" = 0 ] && step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+if [ "${MOCK_ATTENDED:-0}" = 0 ]; then step config_s10 run "$HERE/truck_config.py" s10 "$SLAM_BUNDLE_ROOT"
+else step config_s10 true; fi  # the record as committed
 if [ "${MOCK_END:-}" = register ]; then
   step hub_off2 run "$HERE/person.py" mode "$PORT" "$W" off
   echo "=== steps"; cat "$J/steps.tsv"
