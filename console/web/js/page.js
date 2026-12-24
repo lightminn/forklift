@@ -113,6 +113,7 @@ const flat = () => { // over: higher than this it is only driven round
 };
 // how high the platform under a marked place is, and the highest such the truck serves
 const standing = (m, most) => m && { on: under(platforms.list, m, BOX)?.high ?? null, most };
+const goes = (s) => Boolean(s && s.on !== null && s.most !== null && s.on <= s.most + 1e-9);
 function settleDrop() { // on a platform the truck puts down on, the place goes to its edge
   const p = marks.drop && under(platforms.list, marks.drop, BOX);
   if (p && M.can?.includes("drop") && mostHigh().put !== null && p.high <= mostHigh().put + 1e-9) marks.set("drop", settle(p, marks.drop, BOX));
@@ -740,6 +741,7 @@ function draw() {
   const card0 = pageView({ screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
+      high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) } } });
   // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? st?.goto && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);

@@ -365,6 +365,14 @@ const round = (over = {}) => ({ state: "idle", stage: null, step: null, steps: 7
 const RUNS = round({ state: "running", stage: "carry", step: 5, done: STAGES.slice(0, 4), carrying: true, can: { start: false, next: false, stop: true }, pallet: [4, -1, 0], drop: [7, 0, 20] });
 const ENDED = (why_code, over = {}) => ({ ...RUNS, state: "stopped", why_code, can: { start: true, next: true, stop: false }, ...over });
 
+test("the steps at a platform are listed from the beginning, before the round has them", () => {
+  const at = (r, high) => { const m = mover({ hub: { ...DRIVE, round: { ...RUNS, carrying: false, ...r } } }); return (m.view({ high }).mid.match(/<li[^>]*>[^<]*/g) ?? []).map((x) => x.replace(/<li class="(\w*)"[^>]*>/, "$1 ")); };
+  const early = at({ stage: "goto", step: 2, done: ["ready"] }, true);
+  assert.equal(early.length, 9);
+  assert.deepEqual(early.slice(0, 3), ["done 포크와 바퀴 확인하기", "now 팔레트 앞으로 가기", " 포크 올리기"]);
+  assert.equal(at({ stage: "goto", step: 2, done: ["ready"] }, false).length, 7);
+  assert.equal(at({ stage: "in", step: 3, done: ["ready", "goto"] }, true).length, 7); // it went in from the floor: as the round says
+});
 test("a place on a platform says what cannot be done there, and nothing when all can", () => {
   const on = (h, most) => ({ on: h, most });
   assert.deepEqual(highNotes({ pallet: on(null, null), drop: on(null, null) }), []);
@@ -375,7 +383,7 @@ test("a place on a platform says what cannot be done there, and nothing when all
 });
 test("a step cut with nothing to tell how far it got: what the person does first, whatever else has stopped the truck", () => {
   for (const [why, says] of [["들다가 끊겼는데 얼마나 올라갔는지 기록이 없음", /다시 놓일 때까지 포크를 내린/], ["내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음", /10 cm 쯤 뜨게/],
-    ["팔레트를 실은 뒤 차가 얼마나 움직였는지 모름", /곧게 물러나고/]]) {
+    ["팔레트를 실은 뒤 차가 얼마나 움직였는지 모름", /곧게 물러나고/], ["플랫폼 위로 얼마나 들어갔는지 모름", /곧게 몰아 맞춘/]]) {
     const hub = { ...DRIVE, round: ENDED("by_hand", { why }) };
     for (const state of [st(), { ...st(), mode: "STOPPED", why: { code: "stop" } }]) {
       const v = mover({ hub, state }).view();
@@ -386,6 +394,9 @@ test("a step cut with nothing to tell how far it got: what the person does first
     const two = { ...st(), goto: { localize: { candidates: [[0, 0, 0], [1, 1, 0]] } } };
     assert.match(mover({ hub, state: two }).view().text, says); // where it is, is asked once it goes on
   }
+  const out = mover({ hub: { ...DRIVE, round: ENDED("put_outside", { why: "팔레트가 플랫폼 밖으로 7 cm 나갑니다. 그대로 내릴까요?" }) } }).view();
+  assert.match(out.title, /밖으로 7 cm 나갑니다/);
+  assert.match(out.text, /^그대로 내리려면/);
   assert.match(mover({ hub: { ...DRIVE, round: ENDED("by_hand", { why: "새 문장" }) } }).view().title, /하던 일이 멈췄습니다/);
 });
 
@@ -424,8 +435,8 @@ function mover({ hub = { ...DRIVE, round: round() }, state = st() } = {}) {
     return s.asked.splice(0);
   };
   s.pass = (ms) => { t += ms; };
-  s.view = () => pageView({ screen: "move", hands: createHands({ clientId: ME, now: () => t }), st: s.state, hub: s.hub, link: { down: false, ever: true }, now: t, hasLease: s.lease, clientId: ME,
-    move: { task: s.task, marks: s.marks, placed: true, watched: s.watched, anew: s.anew } });
+  s.view = (more = {}) => pageView({ screen: "move", hands: createHands({ clientId: ME, now: () => t }), st: s.state, hub: s.hub, link: { down: false, ever: true }, now: t, hasLease: s.lease, clientId: ME,
+    move: { task: s.task, marks: s.marks, placed: true, watched: s.watched, anew: s.anew, ...more } });
   return s;
 }
 const mark = (m, a, b, over = {}) => { const took = m.down(a, { scale: 70, ...over }); if (b) m.move(b, 70); m.up(); return took; };
