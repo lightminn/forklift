@@ -555,6 +555,29 @@ def test_the_survey_record_is_a_whole_real_survey_drive(tmp_path, adapter_frames
         reg.main(argv)
 
 
+NO_MARKS = {"ok": False, "points": 0, "marks": {}, "why": "no_marks", "limits": {"position_m": 0.10, "yaw_rad": 0.0524}}
+
+
+def _unmarked(p, marks):
+    """The survey as driven with ``marks`` marks and the report the build writes of it: none of them used."""
+    p["body"]["site_check"].update(points=0, position_max_m=None, yaw_max_rad=None, ok=False, loo=dict(NO_MARKS),
+                                   direct=dict(NO_MARKS))
+    p["body"].update(ok=False, reasons=["fit_not_ok", "site_check_not_ok"])
+    p["body"]["fit"].update(ok=False, transform=[0.0, 0.0, 0.0])
+    _rewrite(p, _survey_rows(_survey_head(p), p["frames"], marks=marks))
+
+
+@pytest.mark.parametrize("marks", [0, 2])
+def test_a_survey_without_its_marks_is_registered_with_a_warning(tmp_path, adapter_frames, marks):
+    """Lead 2026-12-24: the day's map was driven on without marks, and the registry refused it."""
+    argv, p = _site_setup(tmp_path, adapter_frames)
+    _unmarked(p, marks)
+    assert reg.main(argv) == 0
+    (row,) = reg.read(p["book"])["bundles"]
+    assert [w["what"] for w in row["warnings"]] == ["marks_missing"]
+    assert row["v2"] == {"position_max_m": None, "yaw_max_rad": None}
+
+
 def test_the_refusal_of_a_rehearsals_record_names_no_option_this_tool_lacks(tmp_path, adapter_frames):
     """The measurement tools' wording offers --allow-synthetic; the registration has no such option (mock day
     2026-12-17)."""
