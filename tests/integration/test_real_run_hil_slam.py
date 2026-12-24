@@ -28,7 +28,7 @@ from fake_slam_bridge import FakeBridge  # noqa: E402
 import rt_evidence  # noqa: E402
 from test_real_run_hil import Console, Runner, complete, end_of, events, explained, mcu_model  # noqa: E402,F401
 
-CUT = "0:9000:60"  # a wheel's reads fail for 60 ms: the board says its counts are cut, a relocalization generation
+CUT = "M:9000:400"  # the steering angle is unreadable for 0.4 s: the odometry breaks, a relocalization generation
 
 
 # bundle 5a: the synthetic HIL's hello carries the layer file's LiDAR mount in base_link (the dls08_measured rear axle
@@ -282,7 +282,7 @@ def test_an_undeclared_approach_on_the_real_source_drives_past_the_declared_cap(
 
 
 def test_declarations_on_the_real_source_through_a_lease_loss_and_a_stop(mcu_model, tmp_path):
-    """A generation opened by a cut of a wheel's counts. The bridge holds the scan in flight's reply across the first
+    """A generation opened by an unreadable steering angle. The bridge holds the scan in flight's reply across the first
     declaration's acceptance (released once the console shows the seed's mark): the stopped instance's reply comes
     after the seed -- dropped, never evidence.
     Declaration 1: its seed held 1.5 s, the lease released while the bridge reports seeding -- the attempt ends, the
@@ -291,7 +291,7 @@ def test_declarations_on_the_real_source_through_a_lease_loss_and_a_stop(mcu_mod
     seed's ready then completes nothing. Declaration 3 completes on its own seed; the approach after it, with no
     bypass, writes every moving DRIVE within 0.06 m/s (above it without the declaration: the test before)."""
     bridge = _bridge(tmp_path, seed_delay_s=1.5, hold_end=(2, 3))
-    run = _runner(mcu_model, tmp_path, bridge, 200, model_args=("--encoder-read-fail", CUT),
+    run = _runner(mcu_model, tmp_path, bridge, 200, model_args=("--kth-invalid-at-ms", CUT),
                   config=_far_config(tmp_path))
     with explained(run):
         c = Console(run.port)
