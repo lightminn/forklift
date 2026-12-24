@@ -919,7 +919,7 @@ def _cusp_monitor(core_options=None, loop_box=None):
     swing = bool((core_options or {}).get("real_swing_creep")) and loop_box is not None
     return RealCuspMonitor(replan_phases=("transport", "return_home") if on else (),
                            window_phases=("approach",) if on else (),
-                           window_open=None if loop_box is None else lambda: loop_box["loop"].core.approach_replan_open(),
+                           window_open=None if loop_box is None else lambda: loop_box["loop"].core.approach_waits_known(),
                            **swing_hooks(lambda: loop_box["loop"].core, swing))
 
 

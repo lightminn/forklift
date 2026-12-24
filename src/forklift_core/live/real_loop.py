@@ -174,6 +174,13 @@ GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "arm
             "no_feedback:rear_axle_speed", "real_rearm_refused",
             "not_ready:operator_start:unconfirmed")
 GO_WAY_S = 120.0
+# the approach's own ends the way is drawn anew after, from where it stopped; until GO_WAY_S goes by with the truck no
+# GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet: GO_WAYS times, or
+# twice when the second left no more room beside the blades than the first
+GO_STOPS = ("cusp_off_tolerance", "b_off_path", "mid_leg_stall", "cross_track_off")
+GO_NEARER_M = 0.05
+GO_WAYS = 3
+GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
 START_TOL_RAD = math.radians(5.0)
 
@@ -1437,7 +1444,7 @@ class RealLoop:
         rl = self._relook or {}
         if rl.get("state") in ("waiting", "submitted", "moving", "moved", "going"):
             return False
-        if rl.get("goes_on") and rl.get("state") is None and self.core.commands.end_reason == "b_plan_changed":
+        if rl.get("goes_on") and rl.get("state") is None and self.core.commands.end_reason in ("b_plan_changed", *GO_STOPS):
             return False  # the way drawn anew is about to be taken (``_go_way``)
         if stage == "B" and not rec_.from_map(pallet_id):
             return False  # the camera's own: the operator's to look again
@@ -3609,7 +3616,7 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        rl.update(state=None, looks=0, moves=0, steps=[], looked=True)
+        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None)
         rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
@@ -3620,20 +3627,62 @@ class RealLoop:
                 and (self.recognition is not None and self.recognition.handoff is not None or rl.get("state") is not None)):
             self._relook_person(rl, why)
 
+    def _go_stopped(self, row: dict) -> bool:
+        """An approach of the joined start ended by a stop of its own on the way (``GO_STOPS``)."""
+        rl = self._relook
+        return (rl is not None and bool(rl.get("goes_on")) and self.frozen is not None and self.frozen.kind == "B"
+                and int(self.frozen.register_serial or -1) == int(rl["serial"]) and row.get("reason") in GO_STOPS)
+
     def _go_way(self, rl: dict | None, now_ns: int) -> bool:
-        """B's way leaves the area drawn around it (``b_plan_changed``; nothing has moved): drawn now, and taken by the same
-        press. Until ``GO_WAY_S`` goes by with no way kept."""
-        cmds, prev = self.core.commands, self.core.b_preview
+        """B's way leaves the area drawn around it (``b_plan_changed``; nothing has moved), or B stopped on it: drawn now,
+        and taken by the same press. Until ``GO_WAY_S`` goes by with no way kept, or no ground gained."""
+        cmds = self.core.commands
+        why = cmds.end_reason
         if (rl is None or not rl.get("goes_on") or rl.get("state") is not None or cmds.status in self.MISSION_ACTIVE
-                or cmds.end_reason != "b_plan_changed" or prev is None or self.recognition.handoff is not None):
+                or self.recognition.handoff is not None or rl["handled"] is not None or rl.get("looked")
+                or not (why in GO_STOPS or (why == "b_plan_changed" and self.core.b_preview is not None))):
             return False
-        if rl.get("way_ns") is None:
-            rl["way_ns"] = int(now_ns)
-        if int(now_ns) - int(rl["way_ns"]) > int(GO_WAY_S * 1e9):
-            self._relook_person(rl, "b_plan_changed")
+        if why in GO_STOPS:
+            rl["way_ns"] = None
+            at = self.core.targets.pallets[rl["pallet_id"]].pose
+            rear = self.core.hooks.rear()
+            d, near = math.hypot(at.x_m - rear[0], at.y_m - rear[1]), rl.get("near")
+            if near is None or d < near[0] - GO_NEARER_M:
+                near = rl["near"] = (d, int(now_ns))
+            since = near[1]
+        else:
+            since = rl["way_ns"] = int(now_ns) if rl.get("way_ns") is None else int(rl["way_ns"])
+        if int(now_ns) - int(since) > int(GO_WAY_S * 1e9):
+            self._relook_person(rl, why)
             return True
+        self._go_out(rl, now_ns, **({"why": why} if why in GO_STOPS else {}))
+        return True
+
+    def _go_out(self, rl: dict, now_ns: int, **extra) -> None:
+        """The approach, asked by the loop from where the truck stands (``_go_due``)."""
         rl.update(state="going", step="way", since_ns=int(now_ns), registered=None, request_id=None, confirmed=None)
-        self._relook_note(rl, "going", step="way")
+        self._relook_note(rl, "going", step="way", **extra)
+
+    def _go_line(self, rl: dict, now_ns: int) -> bool:
+        """The pallet read and registered, the truck not in line with it: going in from here would back up and come on again
+        on the wheels alone, farther than they are trusted. True: the approach, which follows the map, brings it up again to
+        where the camera has the pallet -- or the person is called, the figures shown."""
+        got = self._c_inputs_for(rl["pallet_id"], rl["registered"])
+        said = {"why": None} if isinstance(got, str) else self.core.c_in_line(got)
+        if said.get("why") in GO_IN_LINE or self.placement is None:
+            return False
+        lines = [*(rl.get("lines") or ()), {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}]
+        rl["lines"] = lines
+        room = [-1.0 if x["gap_m"] is None else float(x["gap_m"]) for x in lines]
+        if len(lines) > GO_WAYS or (len(lines) == GO_WAYS and room[-1] <= room[-2]):
+            self._relook_person(rl, "not_in_line", lines=lines)
+            return True
+        fields = self.placement.register_from_here(self)
+        if fields is None:
+            self._go_refused(rl, "not_still", now_ns)
+            return True
+        rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None)
+        self._go_out(rl, now_ns, why="not_in_line", lines=lines)
         return True
 
     def _go_in(self, rl: dict, o: dict, now_ns: int, base: dict) -> None:
@@ -3670,6 +3719,8 @@ class RealLoop:
             why, fields = self._real_request_("pallet_register", {"pallet_id": pid, "candidate_id": rl["candidate_id"]})
             if why is None:
                 rl["registered"] = rl["c_serial"] = int(fields["register_serial"])
+                if self._go_line(rl, now_ns):
+                    return
         if why is None:
             serial = int(rl["serial"] if rl["step"] == "way" else rl["registered"])
             msg = {"session_epoch": int(a.session_epoch), "pallet_id": pid, "targets_revision": int(core.targets.revision),
@@ -3696,13 +3747,14 @@ class RealLoop:
         self._go_refused(rl, why, now_ns)
 
     def _go_stand(self, rl: dict, now_ns: int) -> str | None:
-        """The stand the placed pallet was registered from ended (a slow tick is enough) and no camera has seen the pallet
-        yet: registered from the stand of now. ``not_still`` until there is one."""
+        """The stand the placed pallet was registered from ended (a slow tick is enough; a way that stopped moved the truck
+        and the list): registered from the stand of now. ``not_still`` until there is one."""
         rec_, pid = self.recognition, rl["pallet_id"]
         if rl["step"] != "way" or not rec_.from_map(pid) or self.placement is None:
             return None
-        if self._relook_why(rl, now_ns) is not None \
-                or rec_.registration_why(self._rec_view(now_ns)) != "stop_changed":
+        if self._relook_why(rl, now_ns) is not None or (
+                self.registration_revision() == int(self.core.targets.revision)
+                and rec_.registration_why(self._rec_view(now_ns)) != "stop_changed"):
             return None
         fields = self.placement.register_from_here(self)
         if fields is None:
@@ -7023,12 +7075,13 @@ class RealLoop:
                 # an operator's B: whatever relook an earlier B left goes first (Codex 5b-2 round 2 P1-1); a new one only
                 # when this confirmation named the relook moves
                 last_ = self._relook or {}
-                way_ns_ = last_.get("way_ns") if last_.get("state") in ("going", "gone_in") else None
+                kept_ = ({k: last_.get(k) for k in ("way_ns", "near", "lines")}
+                         if last_.get("goes_on") and last_.get("state") in ("going", "gone_in") else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
                     self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
                     self._relook["goes_on"] = bool(used_.get("goes_on"))
-                    self._relook["way_ns"] = way_ns_
+                    self._relook.update(kept_)
             if kind_ == "B":
                 self._emit({"t": "b_mission", "ns": int(now_ns), "mission_id": cmds.mission_id,
                             "pallet_id": cmds.mission.pallet_id, "register_serial": self.frozen.register_serial,
@@ -8873,7 +8926,7 @@ class RealLoop:
             row_ = dict(self.session.results[-1]) if len(self.session.results) > n_ else {}
             self._emit({"t": "mission_result", **row_})  # on disk at once: the run may go on for an hour
             # latched by this end and by nothing before it (a late send latches in the same tick)
-            if row_.get("outcome") == "done" and not row_.get("collect_failed") \
+            if (row_.get("outcome") == "done" or self._go_stopped(row_)) and not row_.get("collect_failed") \
                     and str(self.permit.reason).startswith("mission_end:"):
                 self._clean_end_stops = self.link.a.stops
                 self._relook_clean_end()

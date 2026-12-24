@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { gapsFields, gapsNote, gapsOfOldStand, forksFields, forksNote, candidateCentre, candidatePick, checkLine, displayState, dragItem, guideText, handlePoint, hitItem, leftText, moveText, nextStep, placeFields, placeGesture, poseWaiting, pressKey, putDown, markHit, putMark, registeredNow, shownItems, shownMode, standMark, startLines, supportsFor, supportUnder } from "../js/placement.js";
 import { worldToScreen } from "../js/mapview.js";
 import { liftEstimateText, preconditionRows, runWarningRows, startFields } from "../js/realpanel.js";
+import { relookLine } from "../js/realrecognition.js";
 
 const view = { cx: 4, cy: 3, scale: 100, fitted: true };
 const [W, H] = [800, 600];
@@ -611,6 +612,18 @@ test("not read, the reason and one press that looks again and goes on", () => {
   const st = step(s);
   assert.deepEqual([st.key, st.buttons.map((b) => b.do)], ["look_again", ["go_on", "skip_camera"]]);
   assert.match(st.text, /포크 구멍이 막혀 있습니다/);
+});
+
+test("out of line: it says it comes up again, and in the end by how much", () => {
+  const lines = [{ why: "gap", side_m: -0.052, yaw_deg: 3.02, gap_m: -0.011 }];
+  const s = mapReg();
+  s.recognition_handoff = { pallet_id: "P1" };
+  s.c_relook = { goes_on: true, state: "going", step: "way", why: "not_in_line", lines, moves: 0 };
+  assert.equal(relookLine(s), "팔레트와 반듯하게 서려고 다시 다가가는 중 · 1번째 (옆 5 cm, 3° 어긋남)");
+  s.c_relook = { goes_on: true, state: "going", step: "way", why: "cusp_off_tolerance", moves: 0 };
+  assert.equal(relookLine(s), "가던 길에서 멈춰 길을 다시 정하는 중");
+  s.c_relook = { goes_on: true, state: "person", why: "not_in_line", lines, moves: 0 };
+  assert.match(step(s).text, /다시 다가가도 팔레트와 반듯하게 서지 못했습니다 \(옆 5 cm, 3° 어긋남\)/);
 });
 
 test("without the camera is said to the vehicle with the place", () => {

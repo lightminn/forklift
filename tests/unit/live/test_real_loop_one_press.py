@@ -9,6 +9,7 @@ from test_real_loop_b_mission import b_rig, ended, run_until
 from test_real_loop_c_mission import answered_until
 from test_real_loop_c_observe import N_C, c_grid
 from test_real_loop_recognition import PID, REAR, ask, submit_
+from test_real_loop_stop_replan import inject
 from test_real_placement import DROP, PlacedRanges
 
 from forklift_core.live import fork_trial as ft
@@ -67,6 +68,22 @@ def camera_at_the_stand(r, off=0.0, side=0.0):
     r.plan.return_home = Path_(to - 0.8, to - 1.3, -1)
 
 
+def off_the_line(r, side, deg=0.0):
+    """The camera has the pallet ``side`` m aside and turned from where the truck stands; the approach's way is as ever."""
+    way = r.plan
+    camera_at_the_stand(r, 0.0, side)
+    r.reads.yaw, r.plan = math.radians(deg), way
+
+
+def goes_in(r, n):
+    """Straight in front now: in, up, away and down, ``n`` ends in all; the last one's reason."""
+    camera_at_the_stand(r)
+    r.reads.yaw = 0.0
+    answered_until(r, lambda: (ended(r) and len(r.loop.session.results) >= n) or notes(r)[-1:] == ["person"])
+    assert notes(r)[-1:] != ["person"], r.loop.relook_last
+    return r.loop.session.results[-1]["reason"]
+
+
 def notes(r):
     return [e["state"] for e in r.got if e.get("t") == "c_relook"]
 
@@ -102,20 +119,95 @@ def test_one_press_goes_all_the_way(off):
     assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"]
 
 
-@pytest.mark.parametrize("side, deg", [(0.05, 3.0), (-0.05, 3.0), (0.20, 0.0)])
-def test_it_goes_for_where_the_camera_reads_it_not_where_it_was_placed(side, deg):
+def arrived_again(r, n):
+    """Run to the truck's next stand (``n`` ends so far) or the person called."""
+    run_until(r, lambda: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+    assert notes(r)[-1:] != ["person"], r.loop.relook_last
+    return [e["reason"] for e in r.loop.session.results]
+
+
+@pytest.mark.parametrize("side, deg", [(0.05, 3.0), (-0.05, 3.0), (0.12, 0.0)])
+def test_out_of_line_it_comes_up_again_to_where_the_camera_reads_it_and_goes_straight_in(side, deg):
+    """UBAI 1174080: 5 cm and 3 degrees off, the way in backed up 1.5 m on the wheels alone and the hold ran out."""
     r = press_rig()
     put(r)
     pressed(r)
-    run_until(r, lambda: ended(r))
-    camera_at_the_stand(r, 0.0, side)
-    r.reads.yaw = math.radians(deg)
-    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
-    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+    arrived_again(r, 1)
+    off_the_line(r, side, deg)
+    assert arrived_again(r, 2) == ["approach_only_done"] * 2  # by the approach, which follows the map, and no C before it
     at = r.core.targets.pallets[PID].pose
     assert at.y_m == pytest.approx(side + 0.15 * math.sin(math.radians(deg)), abs=0.005)
     assert math.degrees(at.yaw_rad) == pytest.approx(deg, abs=0.1)
-    assert r.loop.frozen is None or r.loop.frozen.kind == "C"
+    (way,) = [e for e in r.got if e.get("t") == "c_relook" and e.get("why") == "not_in_line"]
+    assert way["state"] == "going" and way["lines"][0]["why"] == "gap"
+    assert goes_in(r, 3) == "complete"
+
+
+def test_out_of_line_every_time_the_person_is_called_with_the_figures():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=20000)
+    last = r.loop.relook_last
+    assert last["why"] == "not_in_line" and len(last["lines"]) == 3  # two ways tried, the second no better than the first
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 3
+    camera_at_the_stand(r)
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    r.tick()
+    assert goes_in(r, 4) == "complete"
+
+
+def test_better_each_time_it_goes_on_up_to_three_ways():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    for n, side in enumerate((0.08, 0.06, 0.045, 0.035), 2):
+        off_the_line(r, side)
+        run_until(r, lambda n=n: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.relook_last["why"] == "not_in_line" and len(r.loop.relook_last["lines"]) == 4
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 4
+
+
+def test_an_approach_that_stopped_on_its_way_is_drawn_again_from_there(monkeypatch):
+    """UBAI 1174084: the approach stood out 2.8 cm before a gear change, and the joined start ended with it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    done = inject(r, monkeypatch, "no_progress", phase="approach")
+    assert arrived_again(r, 2) == ["cusp_off_tolerance", "approach_only_done"] and done
+    assert goes_in(r, 3) == "complete"
+
+
+def test_stopped_again_and_again_with_no_ground_gained_the_person_is_called(monkeypatch):
+    from forklift_core.live import real_loop
+
+    monkeypatch.setattr(real_loop, "GO_WAY_S", 5.0)
+    monkeypatch.setattr(real_loop, "GO_NEARER_M", 100.0)  # nothing counts as nearer
+    r = press_rig()
+    put(r)
+    pressed(r)
+    for n in range(1, 6):
+        inject(r, monkeypatch, "no_progress", phase="approach")
+        run_until(r, lambda n=n: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+        r.tick(5)
+        if notes(r)[-1:] == ["person"]:
+            break
+    assert r.loop.relook_last["why"] == "cusp_off_tolerance" and n >= 2, r.loop.relook_last
+
+
+def test_a_stop_of_the_operators_on_the_way_is_not_gone_on_from():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running")
+    r.tick(20)
+    r.say("stop")
+    r.tick(400)
+    assert len(r.loop.session.results) <= 1 and "going" not in notes(r)
 
 
 def test_a_way_outside_the_area_drawn_is_drawn_and_taken_by_the_same_press():

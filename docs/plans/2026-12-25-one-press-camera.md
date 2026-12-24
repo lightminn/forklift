@@ -16,10 +16,19 @@ drawn on the map. This joins the steps under one [시작].
    stays as it was). The pose the insert uses is the C read alone, never the map's.
 4. **It goes in on a read** by the usual requests: rearm, register the candidate, operator start, submit. Each is judged as a person's
    would be. A refusal that passes by itself (`GO_WAITS`) is asked again for 30 s.
+   **Out of line** (`_c_straight_in` says so of the registered read: too little room beside the blades, too near, the load off its seat):
+   it does not go in. That way in would back up about 1.5 m and come on again with the map's correction held, on the wheels alone,
+   which is the whole of what they are trusted for (`HOLD_MAX_M`). Instead the approach, which follows the map, comes up again to where
+   the camera had the pallet, and looks again. Up to three times; after two when the second left no more room than the first. Then the
+   person, with how far aside and turned on the page.
 5. **Not read:** once more from the same stand, then the two straight moves (0.10 m, 0.20 m the other way) with a look after each.
 6. **Still not read:** the reason on the page, state `person`. The run stays up. With the pallet put right, one press looks again and goes
    on (`recognize` with `goes_on`). The vehicle does not go on by itself after this: hands may still be at the pallet.
-7. A redrawn way to the front (`b_plan_changed`) is taken again for up to 120 s without a press.
+7. A redrawn way to the front (`b_plan_changed`) is taken again for up to 120 s without a press. An approach that stopped on its way
+   (`GO_STOPS`: at a gear change, mid-leg, off its path) is drawn again from where it stopped, until 120 s go by with the truck no
+   0.05 m nearer the pallet; then the person, with that stop's reason.
+8. A stand the loop asked for itself (a slow tick's hold, a map waited for) is not counted as "no progress" at a gear change for B and C
+   either (`approach_waits_known`); it was for A already.
 
 STOP, the emergency stop, a lost lease, a new relocalization and an odometry break end the joined start, as they end any start.
 
@@ -37,5 +46,7 @@ measured on the truck, standing, before the first drive.
 - Loop, placement and page: `tests/unit/live/test_real_loop_one_press.py`, `console/web/test/placement.test.mjs`.
 - Whole job on the bench with one start (`tests/integration/test_real_run_operating_one_press.py`): the place on the map right, and off by
   (−5 cm, +5 cm, +3°), (+5 cm, −5 cm, −3°), (0, +5 cm, −3°), (0, −5 cm, +3°). The sideways and turned errors at the lift are recorded.
+  One more with (0, +5 cm, −3°) on a slower computer: each plan four times as long, the loop stopped 0.5 s at a time while the truck
+  waits for the way.
 - The bench's camera readings are made from the simulated pallet, so the bench says nothing about the camera's own mount. That was
   compared on the truck's recorded depth frames ([record](../validation/2026-12-25-operating-near-read.md)).

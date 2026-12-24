@@ -19,20 +19,33 @@ OFF = {"right_on": (0.0, 0.0, 0.0), "near_left": (-0.05, 0.05, 3.0), "far_right"
        "left_turned_away": (0.0, 0.05, -3.0), "right_turned_away": (0.0, -0.05, 3.0)}
 
 
-@pytest.mark.parametrize("off", OFF.values(), ids=OFF.keys())
-def test_one_start_takes_a_pallet_placed_a_little_off(mcu_model, tmp_path, off):
+def taken(mcu_model, tmp_path, off, **kw):
     with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=0.70, c_far_frames=3, duration_s=WHOLE_S,
-                   placed=off) as r:
+                   placed=off, **kw) as r:
         end, took = r.one_press(WHOLE_S)
         c = end.get("c_mission") or {}
-        fit, looks = c.get("insert_end_fit") or {}, r.reads()
+        fit, looks, went = c.get("insert_end_fit") or {}, r.reads(), r.relook_rows()
         lift = next((t for t in r.rows("tick") if t.get("phase") == "lift"), None)
         rel = None if lift is None else compose(invert(tuple(lift["rear"])), tuple(pallet_centre()))
-        print("ONE_PRESS", json.dumps({"off": off, "reason": end["reason"], "took_s": round(took, 1), "looks": len(looks),
-                                       "lens_m": [round(q["lens_to_face_m"], 3) for q in looks],
-                                       "moves": len([q for q in r.relook_rows() if q["state"] == "moved"]),
-                                       "sideways_mm": None if rel is None else round(rel[1] * 1000, 1),
-                                       "turned_deg": None if rel is None else round(math.degrees(rel[2]), 2), "fit": fit}))
+        print("ONE_PRESS", json.dumps({
+            "off": off, **{k: bool(v) for k, v in kw.items()}, "reason": end["reason"], "took_s": round(took, 1),
+            "looks": len(looks), "lens_m": [round(q["lens_to_face_m"], 3) for q in looks],
+            "moves": len([q for q in went if q["state"] == "moved"]),
+            "came_up_again": [q["why"] for q in went if q["state"] == "going" and q.get("why")],
+            "lines": next((q["lines"] for q in reversed(went) if q.get("lines")), []),
+            "sideways_mm": None if rel is None else round(rel[1] * 1000, 1),
+            "turned_deg": None if rel is None else round(math.degrees(rel[2]), 2), "fit": fit}))
         assert end["reason"] == "complete", end
         assert "d5_pocket" not in (r.c.status.get("bypassed") or []) and r.reads("B") == []
         assert abs(rel[1]) < 0.02 and abs(math.degrees(rel[2])) < 2.0, rel
+
+
+@pytest.mark.parametrize("off", OFF.values(), ids=OFF.keys())
+def test_one_start_takes_a_pallet_placed_a_little_off(mcu_model, tmp_path, off):
+    taken(mcu_model, tmp_path, off)
+
+
+def test_one_start_on_a_computer_four_times_slower_at_the_way(mcu_model, tmp_path):
+    """The truck's computer plans about four times slower than this host, and the loop may lose half a second at a time to it
+    while the truck stands and waits for the way."""
+    taken(mcu_model, tmp_path, OFF["left_turned_away"], slow={"plan_x": 4.0, "stall_s": 0.5, "every_s": 3.0})

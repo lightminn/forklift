@@ -191,18 +191,28 @@ const RELOOK_WHY = {
   lease_lost: "조종 권한이 없습니다", relocalized: "차의 위치를 다시 잡았습니다", odometry_broken: "바퀴 위치가 끊겼습니다",
   drop_changed: "내려놓을 자리가 바뀌었습니다", not_read_again: "다시 봤을 때 팔레트를 못 읽었습니다",
   handoff_gone: "차가 선 자리에서 움직였습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
+  not_in_line: "다시 다가가도 팔레트와 반듯하게 서지 못했습니다", cusp_off_tolerance: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다",
+  mid_leg_stall: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다", b_off_path: "길에서 자꾸 벗어납니다", cross_track_off: "길에서 자꾸 벗어납니다",
 };
 // one press (docs/plans/2026-12-25-one-press-camera.md): what stopped the vehicle going on by itself, for the person
 export function goesOnWhy(status) {
   const why = status?.c_relook?.why ?? "";
-  return RELOOK_WHY[why] ?? RELOOK_WHY[why.split(":").at(-1)] ?? why;
+  const says = RELOOK_WHY[why] ?? RELOOK_WHY[why.split(":").at(-1)] ?? why;
+  return why === "not_in_line" ? `${says}${outOfLine(status.c_relook)}` : says;
+}
+// how far aside and turned the camera last had the pallet: " (옆 5 cm, 3° 어긋남)"
+function outOfLine(rl) {
+  const at = rl.lines?.at(-1);
+  if (!Number.isFinite(at?.side_m) || !Number.isFinite(at?.yaw_deg)) return "";
+  return ` (옆 ${Math.round(Math.abs(at.side_m) * 100)} cm, ${Math.round(Math.abs(at.yaw_deg))}° 어긋남)`;
 }
 export function relookLine(status) {
   const rl = status?.c_relook;
   if (!rl) return "";
   if (rl.goes_on) {
     if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
-    if (rl.state === "going") return rl.step === "way" ? "길을 다시 정하는 중" : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
+    if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;
+    if (rl.state === "going") return rl.step === "way" ? (rl.why ? "가던 길에서 멈춰 길을 다시 정하는 중" : "길을 다시 정하는 중") : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
     if (rl.state === "gone_in") return "";
   }
   const cm = Math.round(Math.abs(rl.step_m ?? 0) * 100);
