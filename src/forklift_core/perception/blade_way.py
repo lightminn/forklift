@@ -23,6 +23,10 @@ BLADE_M = 0.35               # a blade's length behind its tip
 # moves the tips' returns forward; a thing a centimetre ahead or beside, which a turn sweeps, is counted -- Codex)
 OWN_M = 0.005
 STEP_M, CELL_M = 0.01, 0.01
+# the nearest surface ahead, a pallet or not (docs/plans/2026-12-23-c-near-read.md 3): over the floor, a pallet's height
+TALL_Z_M = (LOW_Z_M[0], 0.15)
+AHEAD_X, AHEAD_Y, AHEAD_Y_M = 240, 18, 0.02  # its cells in base_link: 1 cm along from 0, 2 cm to either side together
+SEEN_SHARE = 0.5  # of the pixels toward the floor there must carry a depth (the truck's records: 0.92 to 1.00)
 
 
 def low_points(scene) -> np.ndarray:
@@ -38,6 +42,56 @@ def low_points(scene) -> np.ndarray:
     x, y = p @ r[0] + t[0], p @ r[1] + t[1]
     on = (x > t[0]) & (x < t[0] + AHEAD_M) & (np.abs(y - t[1]) < HALF_Y_M)
     return np.column_stack((x[on], y[on])).astype(np.float32)
+
+
+def ahead_cells(scene) -> np.ndarray:
+    """(3, AHEAD_X, AHEAD_Y) counts of the frame's pixels: the returns ``TALL_Z_M`` over the floor by where they are, and
+    by where each pixel's ray meets the floor, all of them and those with a depth."""
+    k, tf = scene.intrinsics, scene.base_from_optical
+    r, t = np.asarray(tf.rotation, np.float32), np.asarray(tf.translation_m, np.float32)
+    depth = np.asarray(scene.depth_m, np.float32)
+    rows, cols = depth.shape
+    a = ((np.arange(cols, dtype=np.float32) - k.cx) / k.fx)[None, :]
+    b = ((np.arange(rows, dtype=np.float32) - k.cy) / k.fy)[:, None]
+    dx, dy, dz = (r[i, 0] * a + r[i, 1] * b + r[i, 2] for i in range(3))
+    has = np.isfinite(depth) & (depth > 0)
+
+    def count(on, reach):
+        x, y = t[0] + reach * dx[on], np.abs(t[1] + reach * dy[on])
+        at = (x >= 0) & (x < AHEAD_X * CELL_M) & (y < AHEAD_Y * AHEAD_Y_M)
+        cell = (x[at] / CELL_M).astype(int) * AHEAD_Y + (y[at] / AHEAD_Y_M).astype(int)
+        return np.bincount(cell, minlength=AHEAD_X * AHEAD_Y)[:AHEAD_X * AHEAD_Y]
+
+    z = depth[has]
+    h = t[2] + z * dz[has]
+    tall = has.copy()
+    tall[has] = (h > TALL_Z_M[0]) & (h < TALL_Z_M[1])
+    down = dz < -1e-3
+    both = down & has
+    out = np.stack((count(tall, depth[tall]), count(down, -t[2] / dz[down]), count(both, -t[2] / dz[both])))
+    return np.minimum(out, 65535).astype(np.uint16).reshape(3, AHEAD_X, AHEAD_Y)
+
+
+def nearest_ahead(cells, *, tip_x_m: float, to_x_m: float, half_y_m: float) -> tuple:
+    """(base_link x of the nearest surface past the tips within ``half_y_m`` of the truck's axis or None, the frames that
+    saw the floor or a thing on it from the tips to ``to_x_m``). ``cells``: each frame's ``ahead_cells`` or None. A
+    surface is ``POINTS`` returns in 2 cm along, in ``FRAMES`` frames; fewer than ``FRAMES`` frames say nothing."""
+    first = int(math.ceil((float(tip_x_m) + OWN_M) / CELL_M))
+    last = min(AHEAD_X, int(math.ceil(float(to_x_m) / CELL_M)))
+    side = max(1, int(math.ceil(float(half_y_m) / AHEAD_Y_M - 1e-9)))
+    near, saw = [], 0
+    for c in cells:
+        if c is None:
+            continue
+        tall, rays, valid = np.asarray(c, int)[:, :, :side].sum(axis=2)
+        if not rays[first:last].sum() or valid[first:last].sum() < SEEN_SHARE * rays[first:last].sum():
+            continue
+        saw += 1
+        tall = tall[first:]
+        thick = np.nonzero(tall[:-1] + tall[1:] >= POINTS)[0]
+        if len(thick):
+            near.append((first + int(thick[0])) * CELL_M)
+    return (sorted(near)[FRAMES - 1] if len(near) >= FRAMES else None), saw
 
 
 def moved(points, pose) -> np.ndarray:
@@ -113,4 +167,4 @@ def judge(counts, *, seen: int, frames: int = FRAMES) -> dict:
             "warning": "blade_way_unseen" if not blocked and seen < frames else None}
 
 
-__all__ = ["FRAMES", "LOW_Z_M", "POINTS", "in_the_way", "judge", "low_points", "moved"]
+__all__ = ["FRAMES", "LOW_Z_M", "POINTS", "ahead_cells", "in_the_way", "judge", "low_points", "moved", "nearest_ahead"]

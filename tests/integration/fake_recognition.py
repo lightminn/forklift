@@ -12,6 +12,8 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
+- ``no_depth``: a C's frames carry no depth ahead; else they show the pallet's true face there (``blade_way.ahead_cells``).
+
 Everything after the read (the votes, the C window, the handoff, the plan, the gates) is the run's own."""
 
 from __future__ import annotations
@@ -21,8 +23,24 @@ import math
 import time
 from types import SimpleNamespace
 
+import numpy as np
+
+from forklift_core.perception import blade_way as bw
+
 MS = 1_000_000
 PERIOD_NS, TAKE_NS = 33 * MS, 10 * MS  # 30 Hz; a frame's acquisition
+
+
+def ahead_cells(surface_x_m=None, depth=True):
+    """``blade_way.ahead_cells`` of a frame that sees the floor ahead, and a surface ``surface_x_m`` before base_link's origin
+    across the forks' way; ``depth`` False: no depth in any pixel."""
+    c = np.zeros((3, bw.AHEAD_X, bw.AHEAD_Y), np.uint16)
+    c[1] = 10
+    if depth:
+        c[2] = 10
+        if surface_x_m is not None and 0 <= surface_x_m < bw.AHEAD_X * bw.CELL_M:
+            c[0, int(surface_x_m / bw.CELL_M)] = 10
+    return c
 
 
 class FakeRing:
@@ -92,7 +110,8 @@ def install(cfg: dict) -> None:
                                     "seen": seen, "n": len(frames)}) + "\n")
             entry = bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
                              blocked="opening_blocked" in says)
-            return feed.Reads([bd.FrameRead((entry,) if k < seen else ()) for k in range(len(frames))])
+            cells = None if stage == "B" else ahead_cells(x, not cfg.get("no_depth"))
+            return feed.Reads([bd.FrameRead((entry,) if k < seen else (), ahead=cells) for k in range(len(frames))])
 
         return read
 

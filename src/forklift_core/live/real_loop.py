@@ -171,6 +171,7 @@ RELOOK_LEAST_M = 0.03  # less than this to gain is no move
 # 2026-12-23-c-near-read 3; the largest seen: 32 mm at 0.83 m)
 RELOOK_FALSE_M, RELOOK_FALSE_RAD = 0.10, math.radians(5.0)
 RELOOK_TIP_KEEP_M = 0.10  # nor the fork tip nearer the face than this
+RELOOK_SURFACE_KEEP_M = 0.15  # nor, where nothing was read, nearer the nearest surface the depth shows (lead 2026-12-25)
 RELOOK_HANDOFF_S = 30.0  # after a move, the new handoff and its C within this or the person
 RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 # one press (docs/plans/2026-12-25-one-press-camera.md): refusals that pass by themselves, asked again for up to
@@ -3487,7 +3488,7 @@ class RealLoop:
         rl["low"] = (rec_.handoff_gen, [*kept, *([low] if oid == o["observe_id"] and low else [])])
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
-        rl["seen"] = self._relook_seen(o, now_ns)
+        rl["seen"] = self._relook_seen(rl, o, now_ns)
         if o.get("look_for") is not None and why is None and self._relook_nearer(rl, o, now_ns, base):
             return
         if why is not None:
@@ -3552,16 +3553,21 @@ class RealLoop:
                 return cand, res
         return None, None
 
-    def _relook_seen(self, o: dict, now_ns: int) -> dict | None:
+    def _relook_seen(self, rl: dict, o: dict, now_ns: int) -> dict | None:
         """What this stand's look saw of the pallet, for the move from this very stand: its face and the outline it may
-        fill, in odom -- the read's own errors, or ``RELOOK_FALSE_M`` where they are less. Nothing seen: B's read."""
+        fill, in odom -- the read's own errors, or ``RELOOK_FALSE_M`` where they are less. Nothing seen: B's read, unless
+        a look since B saw another pallet too."""
         from forklift_core.live import c_region as cr
 
         cand, res = self._relook_candidate(o)
+        two = o.get("two_seen") if cand is None else bool(cand.rivals)
+        rl["two_seen"] = bool(rl.get("two_seen") or two)
+        oid, ahead = self.recognition.observed_ahead or (None, ())
+        rl["ahead"] = None if cand is not None else tuple(ahead) if oid == o["observe_id"] else ()
         if cand is None:
-            return self._relook_far_read()
-        if cand.rivals:
-            return None  # another pallet seen too: which one is it is not known
+            return None if rl["two_seen"] else self._relook_far_read()
+        if two:
+            return None  # which one is it is not known
         spec = self.recognition.s.spec
         try:
             err = self.recognition.c_register_inputs(cand, res, self._rec_view(now_ns))["pose_error"]
@@ -3574,7 +3580,8 @@ class RealLoop:
 
     def _relook_far_read(self) -> dict | None:
         """The pallet where B's camera read it from afar, as wrong as such a read may be (lead 2026-12-25): B's range
-        rectangle ended the way at a lens distance of 0.72 m on the truck's figures, short of where it reads for sure."""
+        rectangle ended the way at a lens distance of 0.72 m or more, short of where it reads for sure. A place a person
+        put on the map, which no camera has read, the same: ``_relook_surface`` keeps the forks off what really stands there."""
         from forklift_core.live import c_region as cr
 
         rec_ = self.recognition
@@ -3650,7 +3657,7 @@ class RealLoop:
         d, why = self._relook_forward(rl) if self._relook_may_go_on(rl) else (None, "relook_spent")
         if d is not None:
             return d, None
-        if (why == "lens_too_close" or rl.get("unread") and why not in ("blade_way_blocked", "handoff_gone")) \
+        if (why == "lens_too_close" or rl.get("unread") and why not in ("blade_way_blocked", "handoff_gone", "ahead_unseen")) \
                 and not any(x < 0 for x in rl["steps"]):
             d, stop = self._relook_free(rl, self.recognition.handoff, -RELOOK_STEP_M)
             return (None, stop) if stop is not None else (d, None)
@@ -3682,12 +3689,32 @@ class RealLoop:
         room = {"lens_too_close": face_x - float(rec_.s.camera_xy[0]) - RELOOK_LENS_M,
                 "tip_too_close": face_x - (float(core.geometry.axle_to_fork_tip_m) - off_) - RELOOK_TIP_KEEP_M}
         why = min(room, key=room.get)
+        if room[why] >= RELOOK_LEAST_M and rl.get("ahead") is not None:
+            left = self._relook_surface(rl["ahead"], float(core.geometry.axle_to_fork_tip_m) - off_, room[why])
+            if left is None:
+                return None, "ahead_unseen"
+            if left < room[why]:
+                room, why = {"surface_too_close": left}, "surface_too_close"
         if room[why] < RELOOK_LEAST_M:
             return None, why
         d, stop = self._relook_free(rl, h, room[why])
         if d < RELOOK_LEAST_M:
             return None, stop or why
         return (None, "blade_way_blocked") if self._relook_way_blocked(rl, h, d) else (d, None)
+
+    def _relook_surface(self, ahead: tuple, tip_x_m: float, to: float) -> float | None:
+        """How far of ``to`` metres forward the fork tips keep ``RELOOK_SURFACE_KEEP_M`` to the nearest surface in the
+        blades' way, a pallet or not, by the depth of the look that read nothing (lead 2026-12-25: a pallet nearer than
+        it was put on the map, the camera not reading it). None: too little depth there to say."""
+        from forklift_core.perception import blade_way as bw
+
+        blades = self.recognition.s.fork_blades
+        half = (float(self.core.geometry.unloaded_footprint.half_width_m) if blades is None else
+                max(abs(at) + width / 2 for at, width in blades))
+        x, saw = bw.nearest_ahead(ahead, tip_x_m=tip_x_m, to_x_m=tip_x_m + to + RELOOK_SURFACE_KEEP_M, half_y_m=half)
+        if saw < bw.FRAMES:
+            return None
+        return to if x is None else min(to, x - tip_x_m - RELOOK_SURFACE_KEEP_M)
 
     def _relook_free(self, rl: dict, h: dict, to: float) -> tuple:
         """(how far of ``to`` metres, signed, the truck may go straight from the handoff's stand, what ends it): every stop

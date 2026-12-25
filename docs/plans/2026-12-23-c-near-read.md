@@ -38,10 +38,15 @@ One move, forward, to the lens at 0.68 m from the face; as far as the rules allo
   look, put in the map by the correction of now wherever it is asked (the plan, the adoption, every send), as the truck is.
 - Nothing at the blades' height in the forks' way there, by the frames of every look from this stand (`blade_way`), read or not. The
   move is held on one correction from its start, so it ends where that was judged.
-- Nothing seen: B's own read from afar, with 0.10 m and 5 deg of it as above (lead 2026-12-25). B's rectangle, which this
+- Nothing seen: B's place -- its own read from afar, or where a person put the pallet on the map (one press) -- with 0.10 m and 5 deg of it as above (lead 2026-12-25). B's rectangle, which this
   used before, stands 0.2 m and more before the face and ended the move at 0.72 m or farther, where the camera is not
   known to read. Wrong by 0.12 m along, the read still leaves the tips 0.19 m before the face. The stopping check is the
-  same.
+  same. B's rectangle stays once a look since B saw another pallet too.
+- Nothing seen, and the depth ahead (`blade_way.nearest_ahead`; lead 2026-12-25): a place on the map may be farther off than
+  any read, so the tips also keep 0.15 m to the nearest surface 2.5 to 15 cm over the floor within the blades' width, a
+  pallet or not, by the frames of the look that read nothing. Under half of the pixels there with a depth in all but two
+  frames: no nearer; two looks more from the stand, then the person with `ahead_unseen`. On the truck's frames of
+  12-21 to 12-23 the surface came out 2 to 3 cm before the read face (10 sets) and 92 % or more of the pixels had a depth.
 - The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
 - Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once, if the same checks let it. The way ahead is not free: the
   person, with the reason.
