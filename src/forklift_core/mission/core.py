@@ -13355,6 +13355,8 @@ class MissionCore:
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
+        else:
+            kwargs_.update(self._permit_clearance_kwargs())
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             kwargs_["others"], kwargs_["truck_parts"] = self._b_others(b)
         world = hooks.grid_world(inputs["scenario"]) if world is None else world

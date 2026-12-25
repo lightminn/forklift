@@ -417,6 +417,7 @@ def _run(name: str, payload: dict):
         from forklift_core.planning import b_approach as ba
 
         kwargs = dict(payload["kwargs"])
+        permit = kwargs.pop("permit_clearance_m", 0.0)  # asked for after both grids had no way at the planner's own
         trace = kwargs.get("trace")
         got = ba.plan_approach(*payload["args"], **kwargs)
         near = None if getattr(got.plan, "success", True) else near_kwargs(kwargs)
@@ -425,13 +426,19 @@ def _run(name: str, payload: dict):
         def late_(x) -> bool:  # its search ended with its time, not with no way
             return bool(getattr(x, "out_of_time", False)) or str(x.plan.status).endswith(":timeout")
         late = late_(got)
-        if near is not None:
+        tries = [] if near is None else [(near, True)]
+        if permit > 0.0 and kwargs.get("relook_m") is None:
+            tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
+        for ask, nearer in tries:
+            if got.plan.success or (late and "permit_clearance_m" in ask):  # out of time: asked again, longer, first
+                break
             if trace is not None:
-                near["trace"] = []
-            again = ba.plan_approach(*payload["args"], **near)
+                ask = {**ask, "trace": []}
+            again = ba.plan_approach(*payload["args"], **ask)
             late = late or late_(again)
             if again.plan.success:
-                got, trace, near_from = again, near.get("trace"), got.plan.status
+                near_from = got.plan.status if nearer else None
+                got, trace = again, ask.get("trace")
         deadline = kwargs.get("deadline")
         # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too
         late = late or (isinstance(deadline, (int, float)) and time.monotonic() >= float(deadline))

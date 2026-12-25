@@ -679,6 +679,32 @@ def test_a_b_answer_out_of_time_in_its_near_retry_is_late(monkeypatch):
     assert pw._run("plan_approach", {"args": (), "kwargs": {"deadline": time.monotonic() - 1.0}})["late"] is True
 
 
+@pytest.mark.parametrize("answers, asked, status, near", [
+    (["no_path", "ok"], [(0, 0), (1, 0)], "approach_only", True),
+    (["no_path", "no_path", "ok"], [(0, 0), (1, 0), (0, 1)], "approach_only", False),
+    (["no_path"] * 3 + ["ok"], [(0, 0), (1, 0), (0, 1), (1, 1)], "approach_only", True),
+    (["no_path"] * 4, [(0, 0), (1, 0), (0, 1), (1, 1)], "approach:no_path", False),
+    (["no_path", "timeout"], [(0, 0), (1, 0)], "approach:no_path", False),
+    (["timeout", "no_path"], [(0, 0), (1, 0)], "approach:timeout", False)])
+def test_b_is_asked_at_the_permissions_clearance_after_both_grids_had_no_way(monkeypatch, answers, asked, status, near):
+    """A way 6 cm by something on the grown grid, outside the area, was answered before the 10 cm one on the near grid
+    was looked for (Codex 2026-12-25). A search out of its time is asked again, longer, before it is asked nearer."""
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning import plan_worker as pw
+
+    left, seen = [_b_answer("approach_only" if a == "ok" else f"approach:{a}") for a in answers], []
+
+    def fake(*a, **k):
+        seen.append((int(k.get("near", 0)), int(k.get("permit_clearance_m", 0) == 0.06)))
+        return left.pop(0)
+
+    monkeypatch.setattr(ba, "plan_approach", fake)
+    monkeypatch.setattr(pw, "near_kwargs", lambda kw: {**kw, "near": 1})
+    out = pw._run("plan_approach", {"args": (), "kwargs": {"permit_clearance_m": 0.06}})
+    assert seen == asked and out["result"].status == status and ("near_growth" in out) is near
+    assert ("late" in out) is ("timeout" in answers)
+
+
 # --- docs/plans/2026-12-24-carry-ahead.md: the carry planned as the forks go in -----------------------------------
 def _carry_job(occupied=(), start=(0.0, 0.0), drop=(3.0, 1.0), others=None, clearance_m=None):
     """A carry in an empty 8 m hall on a 5 cm grid, as the core asks it; ``occupied``: (x, y) of 20 cm blocks."""
