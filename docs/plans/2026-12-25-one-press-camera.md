@@ -28,7 +28,8 @@ drawn on the map. This joins the steps under one [시작].
 7. A redrawn way to the front (`b_plan_changed`) is taken again for up to 120 s without a press: any way inside
    the area last drawn, which is only ever drawn larger (two searches seldom give the same way). An approach that stopped on its way
    (`GO_STOPS`: at a gear change, mid-leg, off its path) is drawn again from where it stopped, until 120 s go by with the truck no
-   0.05 m nearer the pallet; then the person, with that stop's reason. An approach that ended any other way calls the person at once.
+   0.05 m nearer the pallet; then the person, with that stop's reason. Both counts begin anew with each start of a person's: the
+   job before had been nearer (cam3slow: the second job's first stop called the person at once). An approach that ended any other way calls the person at once.
 8. A stand the loop asked for itself (a slow tick's hold, a map waited for) is not counted as "no progress" at a gear change for B and C
    either (`approach_waits_known`); it was for A already.
 9. The insertion asks 0.06 m/s, and the push that starts the wheels takes it over that for a moment (0.077 on the slowed mock day; the

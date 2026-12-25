@@ -7559,8 +7559,10 @@ class RealLoop:
                 # an operator's B: whatever relook an earlier B left goes first (Codex 5b-2 round 2 P1-1); a new one only
                 # when this confirmation named the relook moves
                 last_ = self._relook or {}
-                kept_ = ({k: last_.get(k) for k in ("way_ns", "near", "lines")}
-                         if last_.get("goes_on") and last_.get("state") in ("going", "gone_in") else {})
+                # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
+                own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
+                                                       and last_.get("way_mission") == cmds.mission_id)
+                kept_ = {k: last_.get(k) for k in ("way_ns", "near", "lines")} if last_.get("goes_on") and own_ else {}
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
                     self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
