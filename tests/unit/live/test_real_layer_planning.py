@@ -99,7 +99,7 @@ def test_a_box_beside_the_approach_still_blocks_with_the_split():
     assert not plan.success and plan.status.startswith("approach:"), plan.status
 
 
-def _c_layer(c_raw: bool, exempt=None):
+def _c_layer(c_raw: bool, exempt=None, less=None):
     age = json.loads((ROOT / LAYER["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
     hall = SimpleNamespace(x_min_m=-1.0, x_max_m=6.0, y_min_m=-2.5, y_max_m=2.5)
@@ -110,6 +110,7 @@ def _c_layer(c_raw: bool, exempt=None):
                     loaded=body, body=body, placer=lambda a, b: (0.2, -0.1, 0.05), budget_s=0.1, overdue_end_s=1.0,
                     scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
     lay.c_raw = c_raw
+    lay.scan_less = None if less is None else lambda _a, _b: less
     lay.exempt = exempt
     pallet = _corners(*PAL, G.pallet_depth_m, G.pallet_width_m)
     ang, r = _raycast([pallet])
@@ -128,12 +129,21 @@ def test_a_c_layer_job_returns_the_raw_snapshot_and_its_placed_scans():
     lay = _c_layer(True, exempt=region)
     got = lay.installed_c_raw()
     assert got is not None
-    raw, rears = got
+    raw, rears, planned = got
+    assert planned is raw  # no scan placed closer than the table
     assert raw.stamp_s == lay.snapshot.stamp_s and raw.correction == lay.snapshot.correction
     assert raw.occupied.any() and (raw.occupied & ~lay.snapshot.occupied).any()  # the exemption freed raw marks
     assert len(rears) == 1
     x, y, yaw, age = rears[0]
     assert (x, y, yaw) == (0.2, -0.1, 0.05) and abs(age - 0.1) < 1e-9
+
+
+def test_c_plans_with_the_marks_a_moving_truck_meets():
+    """Codex 2026-12-25 P2: planned standing (its scans placed closer), driven with the table's marks."""
+    lays = [_c_layer(True), _c_layer(True, less=(0.05, 0.02))]
+    (raw, _r, planned), (raw_less, _r, planned_less) = (lay.installed_c_raw() for lay in lays)
+    assert raw_less.occupied.sum() < raw.occupied.sum()
+    assert (planned_less.occupied == planned.occupied).all()
 
 
 def test_without_c_raw_the_job_carries_no_raw_snapshot():

@@ -15,6 +15,8 @@
 # MOCK_OPERATING_EXTRA: more real_autonomy.py arguments for the operating run (e.g. --cusp-presteer on).
 # MOCK_TWO=1: two pallets placed on the console's map, one after the other, in one operating run (person_two.py,
 # judge_two.py; --time=01:20:00). It writes DIR's placements; the next run on DIR sets them aside.
+# MOCK_CAMERA=1 (with MOCK_TWO=1): each pallet is taken from one start by a made-up camera (operating_pty.camera), as on
+# the truck; else the forks go in at the place on the map, the pocket check given up.
 # MOCK_ATTENDED=1: as mock_day.sbatch's. The lift is the truck's, by drive time with no encoder that reads;
 # MOCK_LIFT="" has the encoder's, to compare.  MOCK_BUILD: the board model's own build folder (another tree on the same DIR).
 set -u
@@ -54,6 +56,8 @@ DAY_KIND=$(run "$HERE/day_kind.py" "$J/home/maps") || { echo "DIR has no registr
 [ -n "${MOCK_KIND+x}" ] && [ "$MOCK_KIND" != "$DAY_KIND" ] && {
   echo "MOCK_KIND=$MOCK_KIND, but DIR's pallet is registered as '${DAY_KIND:-default}'"; exit 2; }
 export MOCK_KIND=$DAY_KIND
+[ "${MOCK_CAMERA:-0}" = 1 ] && [ "$DAY_KIND" != bundled ] && {
+  echo "MOCK_CAMERA=1 reads the bundled pallet, and DIR's is registered as '${DAY_KIND:-default}'"; exit 2; }
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
@@ -136,7 +140,7 @@ cat > "$HOME/.config/forklift-operating/env" <<C
 $common
 OPERATING_EXTRA="$ONE $LINK ${MOCK_OPERATING_EXTRA:-}"
 OPERATING_PY=$HERE/truck_python.sh
-OPERATING_IMU=none
+OPERATING_IMU=$([ "${MOCK_CAMERA:-0}" = 0 ] && echo none || echo d435i)
 OPERATING_RECORD_RECOGNITION=off
 C
 

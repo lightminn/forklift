@@ -312,3 +312,93 @@ def test_unseen_is_what_the_permission_would_still_stop_at_from_near():
     near = (snap.state == FREE)
     assert not (near & unseen).any()  # what is FREE already is never called unseen
     assert not ObstacleGrid(config()).unseen(1.0, (0.0, 0.0, 0.0), snap.occupied).any()
+
+
+# --- a scan's own speed (docs/plans/2026-12-25-scan-own-speed.md) ------------------------------------------------------
+DT_S, V_TABLE, KAPPA = 0.176, 0.34, 0.528  # the operating run's scan window, its bound, its sharpest curve
+
+
+@pytest.fixture(params=[False, True], ids=["whole-grid", "truck"])
+def cells(request, monkeypatch):
+    """Both ways the grid is worked out: the truck's run takes the second (``prefer_cells``)."""
+    from forklift_core.perception import obstacle_grid as og
+
+    monkeypatch.setattr(og, "CLEAR_KERNEL", request.param)
+    monkeypatch.setattr(og, "WINDOWS", request.param)
+
+
+def at_speed(v, w):
+    return AgeErrorTable(TABLE.ages_s, tuple(p + v * DT_S for p in TABLE.position_m), tuple(y + w * DT_S for y in TABLE.yaw_rad))
+
+
+def less(v, w, dt=DT_S):
+    return ((V_TABLE - v) * dt, (V_TABLE * KAPPA - w) * dt)
+
+
+@pytest.mark.parametrize("v,w", [(0.0, 0.0), (0.06, 0.03), (0.2, 0.1)])
+def test_a_scan_taken_slowly_is_judged_as_with_the_table_of_its_own_speed(v, w, cells):
+    from dataclasses import replace
+
+    states = []
+    for table, own in ((at_speed(v, w), (0.0, 0.0)), (at_speed(V_TABLE, V_TABLE * KAPPA), less(v, w))):
+        grid = ObstacleGrid(config(error=table, free_max_age_s=0.3, free_use_age_s=0.3, occupied_max_age_s=1.0))
+        for stamp, wall in ((0.0, 2.0), (0.6, 1.4), (0.8, 1.2)):
+            grid.add_scan(replace(scan(stamp, wall_ranges(wall)), less_error=own))
+        states.append(grid.snapshot(0.9, (0.0, 0.0, 0.0)).state)
+    assert (states[0] == FREE).any() and (states[0] == states[1]).all()
+
+
+SLOW_S = 0.5  # a longer scan than the truck's: a mark takes the cells beside its own, which hides 5 cm
+
+
+def moving_scan(v, w, x_wall, told):
+    """Beam after beam from a truck that goes on turning, the ones ahead and to its right last, all placed at the first
+    one's pose: (the grid's snapshot, where the wall at ``x_wall`` was really hit)."""
+    from dataclasses import replace
+
+    table = AgeErrorTable((0.1, 3.0), (V_TABLE * SLOW_S,) * 2, (V_TABLE * KAPPA * SLOW_S,) * 2)  # the motion's part alone
+    truth, ranges = [], np.full(len(ANGLES), np.inf)
+    for k, a in enumerate(ANGLES):
+        t = SLOW_S * (a % (2 * math.pi)) / (2 * math.pi)
+        x, yaw = v * t, w * t
+        if math.cos(yaw + a) > 0.05:
+            r = (x_wall - x) / math.cos(yaw + a)
+            if abs(r * math.sin(yaw + a)) < 1.5:
+                ranges[k] = r
+                truth.append(r * math.sin(yaw + a))
+    grid = ObstacleGrid(config(error=table, range_min_m=0.05, sensor_bound_m=0.0, free_r_cap_m=0.5))
+    grid.add_scan(replace(scan(0.0, ranges), less_error=less(*told, SLOW_S)))
+    return grid.snapshot(0.1, (0.0, 0.0, 0.0)), truth
+
+
+WALLS = [1.3 + 0.005 * k for k in range(1, 10)]  # across a cell
+
+
+@pytest.mark.parametrize("v,w", [(0.0, 0.0), (0.06, 0.03), (-0.06, 0.03), (0.2, 0.1), (0.34, -0.18)])
+def test_what_a_moving_scan_hit_stays_marked(v, w, cells):
+    for x_wall in WALLS:
+        snap, truth = moving_scan(v, w, x_wall, (abs(v), abs(w)))
+        assert len(truth) > 100 and (snap.state == FREE).any()
+        assert all(cell(snap, x_wall, h) == OCCUPIED for h in truth), x_wall
+
+
+def test_a_truck_wrongly_taken_for_standing_would_lose_the_wall():
+    """What the test above can see."""
+    assert any(cell(snap, x, h) != OCCUPIED for x in WALLS for snap, truth in [moving_scan(0.2, 0.1, x, (0.0, 0.0))]
+               for h in truth)
+
+
+def test_the_planners_marks_are_the_tables_whatever_the_truck_did(cells):
+    """A way planned standing is driven moving: its room is counted with the marks it will meet then."""
+    from dataclasses import replace
+
+    out = {}
+    for own in ((0.0, 0.0), less(0.0, 0.0)):
+        grid = ObstacleGrid(config(error=at_speed(V_TABLE, V_TABLE * KAPPA)))
+        grid.add_scan(replace(scan(0.0, wall_ranges(2.0)), less_error=own))
+        plan = grid.snapshot(0.1, (0.0, 0.0, 0.0), table_marks=True).occupied
+        near = grid.near_occupied(0.1, (0.0, 0.0, 0.0), plan)
+        out[own] = (plan, near, grid.unseen(0.1, (0.0, 0.0, 0.0), near), grid.snapshot(0.1, (0.0, 0.0, 0.0)).occupied)
+    a, b = out.values()
+    assert all((p == q).all() for p, q in zip(a[:3], b[:3]))
+    assert b[3].sum() < a[3].sum()  # the permission's own are narrower

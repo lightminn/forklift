@@ -5,6 +5,8 @@ the layer's faults, scans dropped for an over-bound motion, a same-boot odometry
 import math
 from types import SimpleNamespace
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.perception.obstacle_grid import OCCUPIED
@@ -457,3 +459,78 @@ def test_any_latch_before_the_arm_ends_the_mission():
     r.transport.receive = orig
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
     assert r.core.commands.status not in ("accepted", "preparing", "running", "paused"), r.core.commands.status
+
+
+def _reads(loop, speed, turn, n=101):
+    loop.odom_history.clear()
+    for k in range(n):
+        t = k * 0.01
+        loop.odom_history.append((t - 0.005, t, (0.0, 0.0, 0.0), True, True, True, True, speed, turn))
+
+
+def test_a_scans_own_error_is_what_the_wheels_read_while_it_was_taken():
+    """docs/plans/2026-12-25-scan-own-speed.md: the table counts the run's fastest; less by what this scan's truck did not
+    do. A faster command counts as driven, a reading missing anywhere in the window leaves the table's."""
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_layer import scan_motion_s
+
+    r = rig()
+    r.tick(5)
+    loop, (first, last) = r.loop, (0.60, 0.70)
+    dt = scan_motion_s(r.layer.scan_period_s, loop.state_delay_s)
+    v, w = loop.v_scan_mps, loop.v_scan_mps * loop.kappa_max
+    loop.book.confirmed = None
+    _reads(loop, 0.01, 0.02)
+    assert loop.scan_less_error(first, last) == pytest.approx(((v - 0.011) * dt, (w - 0.022) * dt))
+    h = loop.odom_history
+    k = next(i for i, e in enumerate(h) if abs(e[1] - (first - dt + 0.02)) < 0.006)
+    h[k] = h[k][:7] + (0.1, 0.02)  # faster just before the first beam: a late STATE's motion counts
+    assert loop.scan_less_error(first, last)[0] == pytest.approx((v - 0.11) * dt)
+    h[k] = h[k][:7] + (None, None)
+    assert loop.scan_less_error(first, last) == (0.0, 0.0)
+    _reads(loop, 9.0, 9.0)
+    assert loop.scan_less_error(first, last) == (0.0, 0.0)  # never more than the table's
+    _reads(loop, 0.01, 0.02)
+    loop.book.confirmed = SimpleNamespace(speed_mps=-0.1, curvature_inv_m=0.5)
+    assert loop.scan_less_error(first, last) == pytest.approx(((v - 0.11) * dt, max(w - 0.055, 0.0) * dt))
+    assert loop.scan_less_error(first, 9.0) == (0.0, 0.0) == loop.scan_less_error(0.01, 0.1)
+    assert [e[7] for e in list(rig_history(r))[-3:]] != [None] * 3
+
+
+def test_a_command_ended_before_the_scan_is_placed_still_counts():
+    """Codex 2026-12-25 P2: 0.2 m/s on a curve, stopped while the scan was taken; braked wheels read less than the truck did."""
+    from types import SimpleNamespace
+
+    r = rig()
+    r.loop.book.confirmed = SimpleNamespace(speed_mps=-0.2, curvature_inv_m=0.5, wheels=(0.0, 0.0))
+    state = SimpleNamespace(boot_id=1, mcu_time_us=1_000_000, wheel_count_left=0, wheel_count_right=0, steering_rad=0.0)
+    step = SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None)
+    r.loop.odom_history.clear()
+    r.loop._odom_prev = (1, 0.98, (0, 0))
+    r.loop.odom_history.append((0.0, 0.0, (0.0, 0.0, 0.0), True, True, True, True, 0.0, 0.0))
+    r.loop._odom_entry(state, 10**9, step)
+    assert r.loop.odom_history[-1][7] >= 0.2 and r.loop.odom_history[-1][8] >= 0.1
+
+
+def test_the_turn_counted_is_at_least_the_steered_one():
+    """Both wheels reading alike on a turned wheel (one slipping) is no straight drive."""
+    from forklift_core.live.odom_history import odom_entry
+
+    r = rig()
+    p = r.loop.params
+    per_m = p.counts_per_rev[0] / (2 * math.pi * p.radius_m[0])
+    state = SimpleNamespace(boot_id=1, mcu_time_us=1_020_000, wheel_count_left=round(0.004 * per_m),
+                            wheel_count_right=round(0.004 * per_m), steering_rad=0.3)
+    step = SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None)
+    entry, _ = odom_entry(state, step, hi_s=1.0, delay_b=0.0, state_delay_s=0.05, prev=(1, 1.0, (0, 0)), has_history=True,
+                          params=p, v_scan_mps=0.34, kappa_max=0.5)
+    kappa, _dk = p.turn_bound((0.3,), 0.02)
+    assert entry[8] >= entry[7] * kappa > 0.0
+
+
+def rig_history(r):
+    """The loop's own entries, not the ones put there."""
+    r.loop.odom_history.clear()
+    r.tick(5)
+    return r.loop.odom_history
