@@ -236,6 +236,16 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.match(card(real({ c_relook: line })).text, /반듯하게 서려고 다시 다가가는 중/);
 });
 
+test("a place moved while its way was looked for is sent first: the old one's way starts nothing", async () => {
+  const [x, y, deg] = MARKS.drop;
+  const s = truck(real({ lease: { holder: ME } }), { job: { drop: [x + 0.2, y, deg] } });
+  s.press();
+  assert.equal((await s.run())[0], "place_drop"); // the state still holds the old place, its check ok
+  const kept = truck(real({ lease: { holder: ME } }));
+  kept.press();
+  assert.equal((await kept.run())[0], "confirm");
+});
+
 test("a truck standing on its way says why, for how long and what helps", () => {
   const on = (more) => operateView({ st: real({ mission: { status: "running", mission_id: "M1", phase: "return_home", end_reason: null }, ...more }), hub: HUB, task: null, marks: MARKS });
   const blocked = on({ blocked_wait: { phase: "return_home", since_s: 1200.4, limit_s: null, tries: 7 } });
