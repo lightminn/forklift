@@ -61,7 +61,7 @@ export function pageView(v) {
   const place = doing ? null : placeNote(v);
   if (screen === "home") {
     const starts = v.starting !== null && v.starting !== undefined || link.down;
-    const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요</div>`
+    const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요${["goto", "round"].includes(doing) ? '<br><span data-live="way"></span>' : ""}</div>`
       : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>할 일을 고르면 다시 움직일 수 있습니다</div>`
       : starts ? `<div class="doing"><b>차의 프로그램을 준비하고 있습니다</b>${startsIn(v.starting)} <span data-live="starting"></span></div>`
       : place ? `<div class="doing"><b>${place.title}</b>${place.text}</div>` : "";
