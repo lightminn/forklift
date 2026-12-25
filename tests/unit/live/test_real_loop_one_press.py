@@ -17,10 +17,10 @@ from forklift_core.live import recognition_worker as rw
 from forklift_core.live.real_placement import MapPlacement
 
 
-def press_rig(**kw):
+def press_rig(rig_kw=None, **kw):
     """The rig with a placement and the camera's C stage ready, nothing placed yet; ``r.asked``: every console request."""
     r = b_rig(operating=True, rig_kw={"full_transport": True,
-                                      "core_options": {"real_transport_core": True, "real_c_relook": True}}, **kw)
+                                      "core_options": {"real_transport_core": True, "real_c_relook": True}, **(rig_kw or {})}, **kw)
     s = r.loop.recognition.s
     s.ranges = PlacedRanges(r.ranges)
     s.n_c, s.decision = N_C, {**s.decision, "n_c_frames": N_C}
