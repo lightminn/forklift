@@ -222,6 +222,9 @@ def check_route(pallet, drop, truck, home, *, geometry, bounds: Bounds, occupanc
     if plan.status == f"transport:{LADDER_STOPPED}" and not plan.blocking_pallets:  # a pallet's refusal stands
         return {"item": None, "state": "ok", "reason": None, "move": None, "path": [], "hard_route": True,
                 "unconfirmed": True}, plan
+    if plan.out_of_time:  # not found yet is not blocked: looked for again, longer (``live.placement_judge``)
+        return {"item": None, "state": "bad", "reason": "no_time", "move": None, "path": [], "status": plan.status,
+                "late": True}, plan
     if plan.blocking_pallets:
         return {"item": None, "state": "bad", "reason": PALLET_IN_WAY, "move": None, "path": [], "status": plan.status,
                 "pallets": list(plan.blocking_pallets)}, plan
@@ -240,13 +243,16 @@ def usable(answer: dict, plan) -> bool:
     return plan.success or (bool(answer.get("unconfirmed")) and getattr(plan, "approach", None) is not None)
 
 
-def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports=None) -> dict:
+def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports=None,
+          detour_s: float = JUDGE_DETOUR_S) -> dict:
     """The whole answer for the screen: both spots, then -- both placed and usable, the truck's place known -- the
     mission's route from where it stands, past the pallets ``put`` down earlier (``others_of``). ``too_close``: a usable
     route that backs up within the scene's ``lead_m`` of the pallet's front, which the start without the camera refuses
     (``real_case_a.path_check``) -- unless the one it plans instead, with the straight ``retry_straight_m`` long
     (``plan_worker.lead_retry``), backs up before that: then that one is the answer's path. ``pallets`` beside
-    ``too_close``: those put down earlier that take its way back."""
+    ``too_close``: those put down earlier that take its way back.
+    ``detour_s``: the time of the ways round those put down earlier. ``late``: it ran out before a way was found or none
+    was left -- no answer yet, to be asked again with more."""
     planner = scene.get("planner")
     parts, lead, longer = scene.get("parts", ()), scene.get("lead_m"), scene.get("retry_straight_m")
     got = {"path": [], **check_spots(spots, first, truck=truck,
@@ -255,7 +261,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
         def route(geometry, legs_of=None):
             return check_route(spots["pallet"], spots["drop"], truck, home, geometry=geometry, bounds=scene["bounds"],
                                occupancy=scene["occupancy"], planner=planner, stop_hard=True,
-                               others=others_of(put, scene["geometry"], parts, supports, JUDGE_DETOUR_S),
+                               others=others_of(put, scene["geometry"], parts, supports, detour_s),
                                legs_of=legs_of)
 
         got, plan = route(scene["geometry"])
@@ -265,6 +271,8 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                 again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)), plan)
             if second is not None and usable(again, second) and not reverse_within_end(second.approach, lead):
                 got, plan = again, second  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
+            elif again is not None and again.get("late"):
+                return again
             else:
                 on_ = [] if second is None else list(second.blocking_pallets)
                 got = {**got, "too_close": True, **({"pallets": on_} if on_ else {})}

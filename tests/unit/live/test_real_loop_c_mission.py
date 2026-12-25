@@ -1132,3 +1132,20 @@ def test_a_straight_way_that_failed_is_not_asked_again_when_the_map_moves_on(c_o
     assert again() == "not_planned"
     r.core.commands.mission_id = "another"
     assert again() is None
+
+
+def test_a_c_plan_out_of_time_keeps_its_terms_and_is_asked_with_more_time(c_open):
+    """Codex 2026-12-25 P2: C's rules (the gap, the straight) are for a way that is not there."""
+    from forklift_core.planning.pallet_mission import MissionPlan
+
+    r = c_rig()
+    c_submitted(r)
+    core, p = r.core, r.core.pending
+    p.ctx["inputs"]["c"] = {**p.ctx["inputs"]["c"], "gap_pushes": 1, "approach_gap_m": 0.33}
+    asked = []
+    core.c_mission_request = lambda t, rear, inputs, pickup, rev, c: asked.append((pickup, rev, dict(c)))
+    late = MissionPlan(False, "approach:straight_collision", out_of_time=True)
+    core._prepare_answer(p, None, True, {"result": late}, 1.0)
+    (pickup, _rev, c), = asked
+    assert pickup == p.ctx["inputs"]["known_pickup"] and (c["gap_pushes"], c["approach_gap_m"]) == (1, 0.33)
+    assert core.prepare_detour_s == 120.0 and core.commands.status == "preparing"

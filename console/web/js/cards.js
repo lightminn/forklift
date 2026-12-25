@@ -2,7 +2,7 @@
 // Everything a person reads there is made here. Pure module: page.js draws it.
 
 import { drivable, selfDriving } from "./hands.js";
-import { moveView } from "./moves.js";
+import { moveView, placesOf, startsIn, WAITING } from "./moves.js";
 import { byOperating, operateCard } from "./operatepage.js";
 import { madeOf, mapView } from "./surveys.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
@@ -21,6 +21,19 @@ export const KEYS = '<dl class="keys"><dt>키보드</dt><dd>W S 앞뒤, A D 방�
 const GO = { label: "이어 가기", act: "resume", moves: true };
 const DOING = { round: "팔레트를 옮기고 있습니다", operating: "팔레트를 옮기고 있습니다", goto: "지도에서 찍은 곳으로 가고 있습니다",
   survey: "지도를 만들고 있습니다" };
+
+// On a made map, the truck's place not known yet: what is said of it, null once it is. Several places fit: the person chooses.
+export function placeNote({ screen, st, finding, hasLease, move }) {
+  if (!st?.goto) return null;
+  const n = placesOf(st)?.length;
+  if (st.goto.place?.choose || n && move?.task?.job?.kind === "place") return { title: "알려준 자리에서 맞춰 보고 있습니다", text: st.lease?.holder && !hasLease ? WAITING.lease : screen === "drive" ? "" : "차는 움직이지 않습니다." };
+  if (n && screen === "drive" && !hasLease) return { title: `지도에 맞는 자리가 ${n}곳입니다`, text: "몰 수 있게 되면 차가 있는 쪽을 지도에서 고릅니다." };
+  if (n) return { title: "차가 어디에 있나요?", text: `지도에 맞는 자리가 ${n}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.${screen === "home" && move?.task?.refused?.step === "place" ? " 맞는 자리가 그새 바뀌었으니 다시 누르세요." : ""}`, pick: "here" };
+  if (!(finding >= 1000)) return null; // it is there before anyone could read this
+  if (st.armed && st.rear_axle_speed_mps == null) return { title: "차가 아직 지도에 없습니다", text: "차를 조금 몰았다 세우면 자리를 찾습니다." };
+  if (Math.abs(st.rear_axle_speed_mps ?? 0) > 0.02) return { title: "차가 아직 지도에 없습니다", text: "차를 세우면 자리를 찾습니다." };
+  return { title: "차가 지도 어디에 있는지 찾고 있습니다", text: '차를 그대로 세워 두세요. <span data-live="finding"></span>', still: "차를 그대로 세워 두세요." };
+}
 
 // The hub's own state that keeps the truck's program from answering; null when it runs.
 function program(hub) {
@@ -44,11 +57,15 @@ export function pageView(v) {
       text: v.doingBefore ? "차는 하던 일을 계속하고 있을 수 있습니다. 다시 잇고 있습니다." : "차는 1초 안에 스스로 섭니다. 다시 잇고 있습니다.",
       mid: `<p class="note">${screen === "drive" && hands.go && now - link.since < 10000 ? "10초 안에 돌아오면 누르지 않아도 이어집니다. " : ""}지도에 보이는 차는 끊기기 전 자리입니다.</p>` };
   }
-  if (link.down && !(["move", "map"].includes(screen) && hub)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  if (link.down && !(["move", "map"].includes(screen) && hub) && !(screen === "home" && hub?.child && now - link.since < 10000)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  const place = doing ? null : placeNote(v);
   if (screen === "home") {
+    const starts = v.starting !== null && v.starting !== undefined || link.down;
     const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요</div>`
-      : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>할 일을 고르면 다시 움직일 수 있습니다</div>` : "";
-    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: "",
+      : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>할 일을 고르면 다시 움직일 수 있습니다</div>`
+      : starts ? `<div class="doing"><b>차의 프로그램을 준비하고 있습니다</b>${startsIn(v.starting)} <span data-live="starting"></span></div>`
+      : place ? `<div class="doing"><b>${place.title}</b>${place.text}</div>` : "";
+    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: "", pick: note.includes(place?.title) ? place.pick : undefined,
       mid: `${note}<div class="choices">${choice("drive", "drive", "운전하기", "키보드, 게임패드, 화면으로 몹니다")}${
         choice("map", "map", "지도 만들기", hub?.survey?.build?.state === "running" ? "지도를 그리고 있습니다" : madeOf(hub, v.map?.dismissed) ? "그린 지도가 나왔습니다. 보고 쓰세요" : hub?.survey?.drive_map?.ready ? "새로 만들거나 다른 지도로 바꿉니다" : "아직 지도가 없습니다. 여기서 시작하세요")}${choice("move", "move", "팔레트 옮기기", !hub?.survey?.drive_map?.ready ? "지도를 먼저 만들어야 합니다" : byOperating(hub) ? "지도에서 자리를 찍으면 운용 모드로 옮깁니다" : "지도에서 자리를 찍으면 차가 옮깁니다")}</div>` };
   }
@@ -57,7 +74,8 @@ export function pageView(v) {
   if (screen === "move" && v.oper) return operateCard({ ...v, ...v.oper, doing: other("operating"), unfinished: st?.survey?.state === "started" && doing === null });
   if (screen === "move") return moveView({ ...v, ...v.move, doing: other("round"), unfinished: st?.survey?.state === "started" && doing === null });
   if (screen === "map") return mapView({ ...v, ...v.map, doing: other("survey"), drive: () => driveView(v, null), choices: (list) => `<div class="choices">${list.map((x) => choice(...x)).join("")}</div>` });
-  return driveView(v, doing);
+  const drive = driveView(v, doing);
+  return { ...drive, pick: place?.pick, mid: `${drive.mid ?? ""}<p class="note" data-live="place"></p>` }; // its words come and go while the stick is held: the card stays
 }
 
 // driving by hand
@@ -86,6 +104,6 @@ function driveView(v, doing) {
   // getting ready: what is waited for, with the time when the vehicle tells it
   const w = st?.armed ? waitWords(st.why) : null;
   const late = hands.refused && now - hands.refused.since > 1500 ? refusedWords(hands.refused.reason) : "";
-  const text = w?.left ? '<span data-live="wake"></span> 뒤에 몰 수 있습니다.' : w?.text || late || (hub?.switching || !hub?.child?.listening && hub ? "차의 프로그램을 켜고 있습니다. 10초쯤 걸립니다." : "곧 몰 수 있습니다.");
+  const text = w?.left ? '<span data-live="wake"></span> 뒤에 몰 수 있습니다.' : w?.text || late || (hub?.switching || !hub?.child?.listening && hub ? `차의 프로그램을 켜고 있습니다. ${startsIn(v.starting)}` : "곧 몰 수 있습니다.");
   return { ...STILL, title: "차를 준비하고 있습니다", text, mid: `${w?.part != null ? '<div class="meter"><i data-live="ready"></i></div>' : ""}${HANDS(false)}${KEYS}`, wait: w };
 }

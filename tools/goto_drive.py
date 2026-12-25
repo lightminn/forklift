@@ -96,6 +96,7 @@ def stood_still(w0, w1) -> bool:
             and math.hypot(w1[0] - w0[0], w1[1] - w0[1]) <= 0.02 and abs(math.remainder(w1[2] - w0[2], math.tau)) <= 0.01)
 
 
+STAND_COUNTS_S = 0.3  # no speed told yet: the wheels' counts the same for this long is a truck that stands
 HOLD_DISARMED_S = 300.0  # as the tour driver's rearm_wait_s
 WHEELS_WAIT_S = 45.0  # of it, while the board is heard and says itself that a wheel is not read: no link to wait for
 FIX_ACK_S = 10.0  # a look's fix the bridge has not taken for this long ends the goal
@@ -451,7 +452,20 @@ class GotoClient:
         return s
 
     def standing(self, s=None):
-        return self.p.standing(s if s is not None else self.state())
+        """Until a wheel has turned once in this session the vehicle tells no speed at all (its counts may as well be a
+        dead encoder's): with the drive off such a truck stands, its counts the ones of ``STAND_COUNTS_S`` ago -- else
+        nothing looked for it on the map before somebody had driven it (2026-12-25)."""
+        s = s if s is not None else self.state()
+        if s.get("rear_axle_speed_mps") is not None or s.get("stand_waiver") != "speed_unmeasured" or s.get("armed") is not False:
+            self._counts = None
+            return self.p.standing(s)
+        w, now = wheel_of(s), time.monotonic()
+        if w is None:
+            self._counts = None
+            return False
+        if getattr(self, "_counts", None) is None or self._counts[0] != w:
+            self._counts = (w, now)
+        return now - self._counts[1] >= STAND_COUNTS_S
 
     def mount(self):
         m = self.state().get("lidar_mount")

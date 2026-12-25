@@ -166,7 +166,8 @@ def named_failure(plan) -> str:
 def out_of_time(plan) -> bool:
     """A failed leg whose search ended with its time, not with no way (docs/plans/
     2026-12-17-standing-detour-second-try.md 2.1)."""
-    return plan.status == "timeout" or bool((getattr(plan, "other_pallets", None) or {}).get("out_of_time"))
+    return plan.status == "timeout" or bool(getattr(plan, "out_of_time", False)) \
+        or bool((getattr(plan, "other_pallets", None) or {}).get("out_of_time"))
 
 
 def boxed_backoff_kwargs(options) -> dict:
@@ -434,6 +435,7 @@ class MissionCore:
         self.far_leg_recaptures = 0  # a live far stop captured again after its leg ended (plan 2026-10-22 T1 (A) 3)
         self.capture_acquired_s: float | None = None  # D9c: its acquisition time, for the plan it asks
         self.prepare_attempts = 0  # persistent console plan D2: the current submit's preparation requests
+        self.prepare_detour_s = None  # its ways round the other pallets have this long (None: a plan's own)
         # 10b-2 (docs/plans/2026-12-06-recognition-bc-open.md): the adopted mission's kind -- "A" the operator's map
         # pose, "B" a recognition registration's approach-only mission (ends at the C stop, approach_stopped)
         self.mission_kind = "A"
@@ -13011,8 +13013,15 @@ class MissionCore:
         cmds = self.commands
         if cmds.status == "accepted":
             cmds.begin_prepare()
-            self.prepare_attempts = 0
+            self.prepare_attempts, self.prepare_detour_s = 0, None
         self.prepare_attempts += 1
+        if self.prepare_detour_s is not None:
+            world_, *rest_ = payload["args"]
+            others_ = getattr(world_, "others", None)
+            if others_ is not None:
+                payload["args"] = (replace(world_, others=replace(others_, budget_s=self.prepare_detour_s)), *rest_)
+            if job == "plan_approach":
+                payload["kwargs"]["budget_s"] = self.prepare_detour_s
         self._request("prepare", job, payload, t, rear, self._applied_now(),
                       {"inputs": inputs,
                        "targets_revision": self.targets.revision if targets_revision is None else targets_revision,
@@ -13385,6 +13394,26 @@ class MissionCore:
         self.c_mission_request(t, p.rear, inputs, inputs["known_pickup"], p.ctx.get("targets_revision"), c)
         return True
 
+    def _search_longer(self, p, value: dict, t: float) -> bool:
+        """A known start's plan whose time ran out is no "no way": it is asked again with twice the time for the ways
+        round the other pallets, and so on, until there is a way or none is left (lead 2026-12-25). The truck stands;
+        the wait is shown (``prepare_wait``), and a stop or a cancel ends it. The runner asks on the next tick; a C is
+        asked here, on the terms its rules have come to."""
+        res, lead = value["result"], value.get("lead_retry") or {}
+        late = bool(lead.get("late")) if res.success else bool(value.get("late")) or out_of_time(res)
+        if not late:
+            return False
+        self.prepare_detour_s = 2 * (self.prepare_detour_s or other_pallets.DETOUR_S)
+        self.prepare_attempts = 0
+        self.state.setdefault("prepare_searches", []).append(
+            {"time_s": float(t), "status": str(lead["status"] if res.success else res.status),
+             "next_s": self.prepare_detour_s})
+        if p.ctx.get("kind") == "C":
+            inputs = p.ctx["inputs"]
+            self.c_mission_request(t, p.rear, inputs, inputs["known_pickup"], p.ctx.get("targets_revision"),
+                                   {k: v for k, v in inputs["c"].items() if k != "adoption"})
+        return True
+
     def _prepare_answer(self, p, why: str | None, ok: bool, value, t: float) -> None:
         """A preparation's answer: dropped and asked again once when what it rests on changed (not counted as a
         plan drop), failed when it planned nothing, else adopted."""
@@ -13402,6 +13431,8 @@ class MissionCore:
             return  # the runner asks again on the next tick (preparing, nothing pending)
         if not ok:
             cmds.terminate("failed", t, f"prepare:error:{str(value).splitlines()[0] if value else ''}")
+        elif p.ctx.get("known") and self._search_longer(p, value, t):
+            return  # before C's rules: they are for a way that is not there (Codex 2026-12-25 P2)
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:

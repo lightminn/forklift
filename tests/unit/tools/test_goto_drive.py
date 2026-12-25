@@ -2049,3 +2049,33 @@ def test_a_goal_that_waited_for_a_stand_in_vain_does_not_wait_again_before_it_sa
     c.hold_standing = hold
     rec = _go(c, 1.0)
     assert (rec["end"], rec["reason"]) == ("failed", "not_standing") and len(waits) == 1
+
+
+def test_a_truck_no_wheel_of_which_has_turned_yet_stands(monkeypatch):
+    """The program just started: no speed is told until a wheel has turned once, and nothing looked for the truck on the
+    map before somebody drove it (2026-12-25)."""
+    import types
+    from types import SimpleNamespace
+
+    t = [100.0]
+    monkeypatch.setattr(gd.time, "monotonic", lambda: t[0])
+    c = _client(None)
+    c.p = SimpleNamespace(standing=lambda s: s.get("rear_axle_speed_mps") is not None and abs(s["rear_axle_speed_mps"]) < 0.01)
+    c.standing = types.MethodType(gd.GotoClient.standing, c)
+
+    def state(x=0.0, armed=False, waiver="speed_unmeasured", speed=None):
+        return {**_state(x, 0.0, 0.0), "armed": armed, "stand_waiver": waiver, "rear_axle_speed_mps": speed}
+
+    def after(s, *more, **k):
+        t[0] += s
+        return c.standing(state(*more, **k))
+
+    assert not c.standing(state()) and not after(0.1) and after(0.3)
+    assert not after(0.1, 0.02) and not after(0.1, 0.04) and after(0.4, 0.04)  # pushed by hand: once it has come to rest
+    assert not after(0.4, 0.04, armed=True)  # the drive on: only a speed that is told says so
+    assert not after(0.1, 0.04) and after(0.4, 0.04)
+    assert not after(0.4, 0.04, waiver=None)  # no speed for another reason (a stale link, an encoder's fault)
+    assert after(0.0, 0.04, waiver=None, speed=0.0) and not after(0.4, 0.04, waiver=None, speed=0.2)
+    lost = {**state(), "odom_wheel": None}
+    t[0] += 1.0
+    assert not c.standing(lost)
