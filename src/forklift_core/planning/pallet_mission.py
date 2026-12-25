@@ -107,6 +107,10 @@ FALLBACK_TAIL_YAW_RAD = pi / 36
 FALLBACK_TAIL_BUDGET_FACTOR = 4
 FALLBACK_TAIL_WALL_S = 30.0
 DEFAULT_TRANSPORT_PRIMITIVE_LENGTH_M = 0.25
+# A way round another pallet is connected to its goal with gear changes in the last piece too, none of its legs shorter than
+# this. Beside a pallet just put down the forward-only and reverse-only connections found none in the whole time the ways round
+# have, and the truck stood with its load (docs/plans/2026-12-25-round-a-pallet-sooner.md).
+ROUND_CONNECTION = {"goal_connection": "reeds_shepp", "rs_min_segment_m": 0.25}
 
 
 # The mission ladder's margin rung (docs/plans/2026-12-11-mission-curvature-ladder.md, Codex plan review 1 Q3): under a
@@ -219,6 +223,7 @@ def _search(
     way = deadline if isinstance(deadline, op.WayLimit) else None
     if way is not None:
         deadline = way.now()
+        config = replace(config, **ROUND_CONNECTION)
     margin = cap = None
     if getattr(config, "margin_ratio", None) is not None:
         if deadline is None and determinism.enabled():

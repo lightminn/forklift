@@ -471,11 +471,11 @@ def sooner(deadline, limit):
     if limit is None or deadline is None:
         return deadline if limit is None else limit
     own = time.monotonic() + deadline.seconds if hasattr(deadline, "seconds") else float(deadline)
-    if own <= limit:
-        return own
-    if isinstance(limit, WayLimit):
+    if isinstance(limit, WayLimit):  # still told to be a way round them, also where the caller's own comes first
+        limit = limit if own > limit else WayLimit(own)
         limit.cap = own
-    return limit
+        return limit
+    return min(own, limit)
 
 
 def cut(rect: Rectangle, free, step_m: float = 0.005) -> list:
