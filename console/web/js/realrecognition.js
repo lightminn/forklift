@@ -11,6 +11,7 @@ export const OBSERVE_TEXT = {
   low_confidence: "신뢰도가 낮은 후보입니다 · 경고를 보고 등록할 수 있습니다",
   none: "팔레트를 찾지 못했습니다",
   b_unresolved: "범위 안에 판정할 수 없는 물체가 있습니다",
+  registered_from_map: "지도에 놓은 자리로 등록해 이 관측은 쓰지 않습니다",
   b_distance_out: "관측 거리가 승인 구간 밖입니다",
   c_result: "후보 하나를 찾았습니다",
   c_unresolved: "팔레트를 찾지 못했습니다",
@@ -223,7 +224,7 @@ export function relookLine(status) {
   }
   const cm = Math.round(Math.abs(rl.step_m ?? 0) * 100);
   const dir = (rl.step_m ?? 0) > 0 ? "앞으로" : "뒤로";
-  const moves = `이동 ${rl.moves ?? 0}/2`;
+  const moves = `이동 ${rl.moves ?? 0}번`;
   switch (rl.state) {
     case "observing": return `C 를 스스로 다시 보는 중 · ${moves}`;
     case "waiting": return `${RELOOK_FOR[rl.look_for] ?? "C 를 못 읽어"} ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s === 0 ? "곧" : `${rl.wait_s ?? 5} 초 뒤`} 출발`;
