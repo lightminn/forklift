@@ -5751,6 +5751,11 @@ class RealLoop:
         most = max(self.kin.play.q_max, abs(want))
         return min(max(want + push, -most), most)
 
+    def _found_ways(self) -> dict | None:
+        """What the map's check found for the pair of the start (docs/plans/2026-12-25-start-with-found-way.md)."""
+        judge = getattr(self.placement, "judge", None)
+        return None if judge is None or self.frozen.kind != "A" else judge.ways(self.frozen.pose, self.frozen.destination)
+
     def _steer_sent(self, now_ns: int, want: float, speed: float) -> float:
         """The motor angle this tick's DRIVE carries for the slewed ``want`` (3b): with the play table and a target asked,
         past it by what the motor stops short -- never past what the permission was asked with, nothing on a frame that
@@ -7601,7 +7606,8 @@ class RealLoop:
         if cmds.status in ("accepted", "preparing") and not core.job_pending():
             if self.frozen is not None and self._planning_ready():
                 self._planning_gen = int(core.obstacle["version"]) if self.real_layer is not None else None
-                known_request(core, t, rear, self.frozen, base_scenario=self.base_scenario, wait_pose=self.wait_pose)
+                known_request(core, t, rear, self.frozen, base_scenario=self.base_scenario, wait_pose=self.wait_pose,
+                              found=self._found_ways())
         if core.end_release_due is not None:
             sl = self.evidence.slam(now_ns)
             if sl.mode == "holding" and sl.hold_travel_m > self.hold_limit_now():

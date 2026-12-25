@@ -3,6 +3,7 @@ to move it, and the route preview. A 7 x 5 m hall, the truck at the origin facin
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -147,7 +148,7 @@ def test_a_route_backing_up_right_before_the_pallet_is_told(truck, close):
     assert (again["path"] != got["path"]) is close and any(p[2] < 0 for p in again["path"][:3]) is close
     # no room for the longer one: the route stays, told as before
     stuck = pc.judge(**ask, scene={**given, "lead_m": lead, "retry_straight_m": 4.0})
-    assert stuck == got
+    assert {**stuck, "ways": None} == {**got, "ways": None}
     assert "too_close" not in pc.judge(**ask, scene=given)
     _, plan = pc.check_route(spot, drop, truck, TRUCK, **given)
     said = rca.path_check(plan, rca.corridor([0.0, 0.0, 0.0], spot, g.inserted_offset_m), d5_lead_m=lead).refusals
@@ -404,3 +405,60 @@ def test_a_longer_straight_there_was_no_time_for_is_no_answer_yet_either(monkeyp
     got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
                    home=TRUCK, scene={**_judge_scene(), "lead_m": 1.7, "retry_straight_m": 1.71})
     assert got.get("late") is True and "too_close" not in got
+
+
+def test_the_start_goes_on_with_the_ways_of_the_check_and_searches_what_is_no_longer_clear(monkeypatch):
+    """docs/plans/2026-12-25-start-with-found-way.md: the check's own ways, taken with no search from where it stands."""
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning import plan_worker
+
+    given = {k: v for k, v in scene().items() if k != "truck"}
+    spots = {"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}
+    ways = pc.judge(spots=spots, first="drop", truck=TRUCK, home=TRUCK, scene=given)["ways"]
+    searched, search = [], pm._search  # noqa: SLF001
+    monkeypatch.setattr(pm, "_search", lambda start, *a, **kw: searched.append(start) or search(start, *a, **kw))
+
+    def begin(truck=TRUCK, occupancy=given["occupancy"]):
+        searched.clear()
+        world = pm.TransportScenario(0, pm.Pose2D(*truck), pm.PalletSite(*spots["pallet"]),
+                                     pm.PalletSite(*spots["drop"]), (), given["bounds"])
+        got = plan_worker._run("plan_transport", {  # noqa: SLF001
+            "args": (world, pm.make_transport_planner_config()), "found": ways,
+            "kwargs": {"geometry": given["geometry"], "occupancy": occupancy, "return_to": pm.Pose2D(*truck),
+                       "search_return": False, "trace": []}})
+        assert got["result"].success
+        return got
+
+    got = begin()
+    assert got["found"] == "taken" and not searched
+    for leg in ("approach", "transport"):
+        assert np.allclose(getattr(got["result"], leg).poses, ways[leg].poses)
+    near = (TRUCK[0] + 0.01, TRUCK[1], TRUCK[2])
+    assert begin(near)["found"] == "taken" and not searched
+    assert begin((TRUCK[0] - 0.05, TRUCK[1], TRUCK[2]))["found"] == "blocked" and len(searched) == 1  # the carry is kept
+    x, y, yaw = min(ways["transport"].poses, key=lambda p: -p[0])  # where it turns, by the load's outer front corner
+    x, y = x + 1.2 * math.cos(yaw) - 0.3 * math.sin(yaw), y + 1.2 * math.sin(yaw) + 0.3 * math.cos(yaw)
+    occupied = given["occupancy"].occupied.copy()
+    grid = given["occupancy"]
+    i, j = int((x - grid.origin_x_m) / grid.resolution_m), int((y - grid.origin_y_m) / grid.resolution_m)
+    occupied[i, j] = True  # something stands on the carry since
+    got = begin(occupancy=dataclasses.replace(grid, occupied=occupied))
+    assert len(searched) >= 1 and not np.array_equal(got["result"].transport.poses, ways["transport"].poses)
+
+
+def test_a_way_found_before_another_pallet_came_beside_it_is_searched_again():
+    """Codex 2026-12-25: the LiDAR does not see a pallet, so one within its error of the way counts as the search's."""
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning import pallet_mission as pm
+
+    start, joint, end = pm.Pose2D(0.0, 0.0, 0.0), pm.Pose2D(4.0, 0.0, 0.0), pm.Pose2D(5.0, 0.0, 0.0)
+    way = pm._append_straight(pm._straight_path(start, joint, 1), pm._straight_path(joint, end, 1))  # noqa: SLF001
+    given, parts = scene(), [[0.0, 0.17, 0.36, 0.0]]
+
+    def found(way, *others):
+        return pm._found_search(way, start, joint, end, [], given["geometry"].unloaded_footprint,  # noqa: SLF001
+                                given["bounds"], 0.05, None, parts, others)
+
+    beside = op.OtherPallet("P-2", 2.0, 0.36 + 0.03 + 0.15, 0.0, 0.3, 0.3, error_m=0.05)  # 3 cm off, seen to 5 cm
+    assert found(way) is not None and found(way, beside) is None
+    assert found(dataclasses.replace(way, other_pallets={"close": ["P-2"]}), beside) is not None  # found beside it

@@ -616,10 +616,11 @@ def freeze_submit(core: MissionCore, *, kind: str = "A", start_rear=None, regist
 
 
 def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, base_scenario, wait_pose,
-                  pickup_bounds=None, pickup_zone=None):
+                  pickup_bounds=None, pickup_zone=None, found=None):
     """The preparation's request (and re-request) on the frozen submit: the mission's inputs built from it (the
     planning destination is the one the submit approved); a frozen submit that is not the accepted mission's (another
-    mission, pallet, destination or revision) ends the preparation instead."""
+    mission, pallet, destination or revision) ends the preparation instead. ``found``: the ways the map's check found for
+    these two spots (docs/plans/2026-12-25-start-with-found-way.md)."""
     cmds = core.commands
     mission = cmds.mission
     if mission is None or (cmds.mission_id, mission.pallet_id, mission.destination_id, mission.targets_revision) != (
@@ -633,7 +634,7 @@ def known_request(core: MissionCore, t: float, rear, frozen: FrozenSubmit, *, ba
         return core.b_approach_request(t, rear, inputs, frozen.pose, frozen.targets_revision, frozen.b)
     if frozen.kind == "C":  # 10b-3b: A's whole mission on the C geometry and grids
         return core.c_mission_request(t, rear, inputs, frozen.pose, frozen.targets_revision, frozen.c)
-    return core.known_pallet_request(t, rear, inputs, frozen.pose, targets_revision=frozen.targets_revision)
+    return core.known_pallet_request(t, rear, inputs, frozen.pose, targets_revision=frozen.targets_revision, found=found)
 
 
 class OperatorStart:

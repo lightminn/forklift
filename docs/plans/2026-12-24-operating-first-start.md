@@ -13,6 +13,7 @@
 |---|---|---|---|---|
 | 1 | main 을 차에 올리고 콘솔을 다시 켠다 (아래 가) | 노트북 | 마지막 줄 `synced`, 콘솔 `active` | 동기만 다시 |
 | 2 | 장애물 지도 계산 시간을 잰다. 바퀴는 돌지 않는다, 1 분 (아래 나) | Jetson | 세 줄 모두 `late` 가 거의 0 | 첫 사용의 90 % 가 200 ms 를 넘으면 값을 총괄에 보낸다. 차가 자주 서지만 가기는 한다 |
+| 2b | 길 찾기에 걸리는 시간을 잰다. 바퀴는 돌지 않는다, 1 분 안쪽 (아래 나) | Jetson | 두 줄의 `s` 를 적는다. 노트북은 0.8 초와 1.1 초, 12-21 의 Jetson 은 3.6 초와 4.6 초였다 | 6 초를 넘으면 값을 총괄에 보낸다. 모의의 '느린 판'은 4 배로 놓고 돌렸다 |
 | 3 | 차에 있는 지도를 운용 모드에 등록한다 (아래 다) | Jetson | 마지막 줄 `"ok": true` (`config_changed` 경고는 괜찮다) | `reason` 을 총괄에 보내고 3b |
 | 3b | 3 이 안 될 때만: 출발 자리에 차를 세우고 팔레트를 치운 뒤 콘솔에서 지도를 만들고 3 을 다시 한다 | 화면 | "지도 완성" | 다시 만든다 |
 | 4 | (할 일 없음) 차를 지도의 출발 자리로 옮기지 않아도 된다. 운용이 켜지면 지금 선 자리를 스스로 찾는다 | | | |
@@ -47,6 +48,7 @@ sshpass -e ssh -o ClearAllForwardings=yes zetin@$IP 'systemctl --user restart fo
 
 ```bash
 cd ~/forklift && .venv/bin/python tools/hwday/layer_cost.py
+PYTHONPATH=src OPENBLAS_NUM_THREADS=1 .venv/bin/python tools/hwday/plan_time_bench.py --places easy
 ```
 
 **다. 등록** (빌드가 가장 새로운 지도를 고른다. 첫 줄이 `261224-1_s1` 인지 본다. 아니면 `S=` 와 `K=` 를 직접 적는다)
