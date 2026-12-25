@@ -184,12 +184,13 @@ GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "arm
             "not_ready:operator_start:unconfirmed")
 GO_WAY_S = 120.0
 # the approach's own ends the way is drawn anew after, from where it stopped; until GO_WAY_S goes by with the truck no
-# GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet: GO_WAYS times, or
-# twice when the second left no more room beside the blades than the first
+# GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet, until GO_WAYS
+# ways left no more room beside the blades (by GO_ROOMIER_M) than the best before them: a way that helped is not counted
 GO_STOPS = ("cusp_off_tolerance", "b_off_path", "mid_leg_stall", "cross_track_off")
 GO_NEARER_M = 0.05
 GO_PERSONS = frozenset({"real:stop", "real:console_disarm", "real:signal"})  # an approach the person ended: nobody is called
-GO_WAYS = 3
+GO_WAYS = 2
+GO_ROOMIER_M = 0.002
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
@@ -4011,7 +4012,7 @@ class RealLoop:
         lines = [*(rl.get("lines") or ()), {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}]
         rl["lines"] = lines
         room = [-1.0 if x["gap_m"] is None else float(x["gap_m"]) for x in lines]
-        if len(lines) > GO_WAYS or (len(lines) == GO_WAYS and room[-1] <= room[-2]):
+        if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
         back = self._go_back_m(rl["pallet_id"], pose)
@@ -4786,7 +4787,7 @@ class RealLoop:
         """docs/plans/2026-12-23-c-near-read.md 5: is the truck, going straight ahead from ``rear``, in line with the pallet
         as registered? By the room beside the blades on the narrow side, and by the checks the insert is asked before and
         at every DRIVE (``c_transition_check``, ``_c_insert_write_refusal``: the fit, the reach), at both ends of the
-        way in and over the stop from the insert's speed with the wheels straight. {"why": None | "gap" | the check's,
+        way in and over the stop the insert goes on with (``_c_straight_envelope``), the wheels straight. {"why": None | "gap" | the check's,
         "tips_to_face_m" along the truck's axis, the offset, the angle and the room}."""
         from forklift_core.live import c_region as cr, fork_trial as ft
         from forklift_core.perception.bundled_decision import pallet_centre
@@ -4830,14 +4831,16 @@ class RealLoop:
         return line_up
 
     # what the encoders may read over the insert's own speed, as the send check takes their upper bound: 0.028 m/s at most
-    # in the HIL's inserts (2026-12-23). A bound past it is still the send check's to stop
+    # in the HIL's inserts (2026-12-23), 0.033 on the truck. A bound past it is still the send check's to slow or stop
     INSERT_READ_OVER_MPS = 0.03
 
     def _c_straight_envelope(self) -> dict:
-        """``_c_envelope`` before there is a piece to judge: the insert's own speed as the encoders may read it, the wheels
-        asked straight ahead."""
+        """``_c_envelope`` before there is a piece to judge: the insert's own speed as the encoders may read it, slowed as
+        the insert slows it where only that speed's stop does not fit (``_c_fit_at_stop``, ``_slowed_mps``; judged at
+        the full speed, a truck 1 mm and 0.5 deg off was brought up again three times and the person called, UBAI
+        1176741), the wheels asked straight ahead."""
         model = self._b_stop_model(mechanical=True)
-        v = float(self.core.options.speeds["insert"]) + self.INSERT_READ_OVER_MPS
+        v = self._slowed_mps(float(self.core.options.speeds["insert"]) + self.INSERT_READ_OVER_MPS)
         play = self._link_play()
         wide = STEER_RESPONSE_NOMINAL_RAD + (0.0 if play is not None else STEERING_BACKLASH_RAD)
         ks = [self._link_curvature_max(0.0)] if play is not None else [self.kin.held_curvature((q,)) for q in (-wide, wide)]

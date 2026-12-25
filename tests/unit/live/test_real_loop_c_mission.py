@@ -1228,13 +1228,48 @@ def test_the_planner_makes_the_straight_way_in_one_drive_forward(c_open):
     assert said["approach_straight"]["length_m"] == pytest.approx(kw["geometry"].alignment_straight_m, abs=1e-6)
 
 
-def test_the_stop_judged_beforehand_is_from_the_speed_the_wheels_may_read(c_open):
+def as_the_truck_inserts(monkeypatch):
+    """The operating run's own stop and insert speed (its record of 2026-12-25: 0.0247 m/s stopping over 16.4 mm, the
+    permission's margin 50 mm, 0.1025 1/m with the wheels asked straight)."""
+    from forklift_core.live.real_loop import RealLoop
+
+    model = {"latency_s": 0.62, "decel_mps2": 0.3, "kappa_max_inv_m": 0.1025, "margin_m": 0.05}
+    monkeypatch.setattr(RealLoop, "_b_stop_model", lambda self, *, mechanical=False: dict(model))
+    kept = RealLoop._c_line_up
+
+    def at_insert_speed(self, reg):
+        self.core.options.speeds["insert"] = 0.06
+        return kept(self, reg)
+
+    monkeypatch.setattr(RealLoop, "_c_line_up", at_insert_speed)
+
+
+@pytest.mark.parametrize(("side_m", "yaw_deg"), [(-0.0011, -0.505), (0.0, 0.6), (0.020, 0.0)])
+def test_in_line_but_for_the_starts_push_the_truck_goes_in(c_open, monkeypatch, side_m, yaw_deg):
+    """The operating mock of 2026-12-25 (UBAI 1176741, the third pallet): 1 mm and 0.5 deg off with 28 mm beside the blades
+    was refused three times over the stop from 0.09 m/s -- and the person called -- where the insert itself goes on at
+    ``INSERT_SLOW_MPS`` when only the speed of the moment does not fit (``_c_over_speed``)."""
+    as_the_truck_inserts(monkeypatch)
+    _, _, ((inputs, _),) = near(side_m=side_m, yaw_deg=yaw_deg)
+    said = inputs["c"]["straight_in"]
+    assert said["why"] is None and said["gap_m"] >= 0.020, said
+
+
+@pytest.mark.parametrize(("side_m", "yaw_deg", "why"), [(0.0, 0.85, "gap"), (0.030, 0.0, "gap"), (0.149, -2.6, "gap")])
+def test_out_of_line_is_refused_at_the_slower_speed_too(c_open, monkeypatch, side_m, yaw_deg, why):
+    as_the_truck_inserts(monkeypatch)
+    _, _, ((inputs, _),) = near(side_m=side_m, yaw_deg=yaw_deg)
+    assert inputs["c"]["straight_in"]["why"] == why, inputs["c"]["straight_in"]
+
+
+def test_the_stop_judged_beforehand_is_the_one_the_insert_goes_on_with(c_open):
     """Codex csi round 1 P2-1: the send check takes the encoders' upper bound (0.088 m/s read at a commanded 0.06 in the
-    HIL), so a truck chosen at 0.06 was stopped at its insert."""
+    HIL), and slows the insert down where only that speed's stop does not fit (``_c_fit_at_stop``): the same here."""
     r, _, _ = near()
     env = r.loop._c_straight_envelope()  # noqa: SLF001
-    assert env["speed_mps"] == pytest.approx(r.core.options.speeds["insert"] + 0.03)
-    assert env["speed_mps"] >= 0.088
+    read = r.core.options.speeds["insert"] + 0.03
+    assert env["speed_mps"] == pytest.approx(r.loop._slowed_mps(read))  # noqa: SLF001
+    assert r.loop.INSERT_SLOW_MPS < env["speed_mps"] < read
 
 
 def test_lined_up_is_judged_with_the_truck_and_the_pallet_under_one_correction(c_open, monkeypatch):

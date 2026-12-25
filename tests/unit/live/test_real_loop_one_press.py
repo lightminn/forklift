@@ -160,16 +160,34 @@ def test_out_of_line_every_time_the_person_is_called_with_the_figures():
     assert goes_in(r, 4) == "complete"
 
 
-def test_better_each_time_it_goes_on_up_to_three_ways():
+def test_better_each_time_it_goes_on_as_long_as_it_gets_better():
+    """A way that brought it nearer in line is not one of the tries (lead 2026-12-25)."""
     r = press_rig()
     put(r)
     pressed(r)
     arrived_again(r, 1)
-    for n, side in enumerate((0.08, 0.06, 0.045, 0.035), 2):
+    for n, side in enumerate((0.09, 0.075, 0.06, 0.045, 0.035), 2):
         off_the_line(r, side)
-        run_until(r, lambda n=n: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
-    assert r.loop.relook_last["why"] == "not_in_line" and len(r.loop.relook_last["lines"]) == 4
-    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 4
+        arrived_again(r, n)
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done"] * 6
+    assert goes_in(r, 7) == "complete"
+
+
+@pytest.mark.parametrize("sides", [(0.15, 0.040, 0.041, 0.039), (0.15, 0.040, 0.055, 0.040)])
+def test_the_first_way_that_put_a_wrong_place_right_is_not_one_of_the_tries(sides):
+    """UBAI 1176741: the place marked was 15 cm out and put right by the first way; two more no better call the person,
+    also where one between them was worse."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    for n, side in enumerate(sides[:3], 2):
+        off_the_line(r, side)
+        arrived_again(r, n)
+    off_the_line(r, sides[3])
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    last = r.loop.relook_last
+    assert last["why"] == "not_in_line" and [round(abs(x["side_m"]), 3) for x in last["lines"]] == pytest.approx(list(sides), abs=0.004)
 
 
 def moved_straight(r, step):
