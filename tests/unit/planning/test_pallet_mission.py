@@ -1650,8 +1650,8 @@ def test_stage_occupancy_gives_each_stage_its_own_grid(stage, failed):
 
 @pytest.mark.parametrize(("gap_m", "found"), [(0.30, "transport_search"), (0.15, "transport_search_permit"), (0.03, None)])
 def test_a_mark_nearer_the_put_down_than_the_planners_clearance_is_passed_at_the_permissions(gap_m, found):
-    """Mock stp1's second job (2026-12-25): marks 0.195 m from the pose before the put-down ended the first plan at
-    invalid_goal, where a replan of the same leg goes on at the permission's own clearance."""
+    """Mock stp1's second job (2026-12-25): a leg with no way at the planner's clearance ended the first plan, where a replan
+    of the same leg goes on at the permission's own. (0.20 m here, so that the three gaps lie well apart.)"""
     scenario = _stage_grids_scenario()
     config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)
     geometry = SyntheticMissionGeometry()
@@ -1683,6 +1683,22 @@ def test_the_way_back_from_nearer_the_put_down_pallet_than_the_planners_clearanc
     trace: list = []
     plan = plan_transport(scenario, config, **kw, trace=trace, permit_clearance_m=0.06)
     assert plan.success and trace[-1]["stage"] == "return_home_permit"
+
+
+def test_the_first_try_keeps_the_straights_own_clearance(monkeypatch):
+    """Codex 2026-12-25: the return's backoff straight keeps the planner's clearance until the try at the permission's."""
+    seen, real = [], pallet_mission._return_search
+
+    def spy(*a, **k):
+        seen.append((a[5].clearance_m, k["straight_clearance_m"]))
+        return real(*a, **k)
+
+    monkeypatch.setattr(pallet_mission, "_return_search", spy)
+    scenario = _stage_grids_scenario()
+    config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.25)
+    plan_transport(scenario, config, occupancy=_grid(False), return_to=scenario.start_rear, permit_clearance_m=0.06,
+                   travel_config=replace(config, clearance_m=0.20))
+    assert seen[0] == (0.20, 0.25) and seen[-1] == (0.06, 0.06)
 
 
 def test_stage_occupancy_none_or_the_shared_grid_changes_nothing():

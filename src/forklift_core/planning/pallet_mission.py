@@ -2558,7 +2558,8 @@ def plan_transport(
             occupancy=grid_of("later", docking_grid),
             deadline=op.sooner(deadline, limit),
             slot_props=slot_props,
-            straight_clearance_m=min(config.clearance_m, clearance_m),
+            straight_clearance_m=(config.clearance_m if clearance_m == travel_config.clearance_m
+                                  else min(config.clearance_m, clearance_m)),
             backoff_m=return_start_backoff_m,
             backoff_boxed=return_start_backoff_boxed,
         ), others("return"), empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), clearance_m,
