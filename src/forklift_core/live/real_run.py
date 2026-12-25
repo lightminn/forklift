@@ -782,6 +782,9 @@ class RunPrep:
     lift_timed: object = None  # plant.lift_timed.LiftTimedTable, None while not measured (or unreadable: the error)
     lift_timed_error: str | None = None
     lift_by_time: bool = False  # the operating judgement: the lift goes by drive time from the start (C11 waived)
+    # the truck's place on the map is a person's to say (docs/plans/2026-12-25-operating-start-place.md): {"id", "candidates",
+    # "why", "said"} until they have, None where its own scans found it (and on every run that does not look)
+    start_choice: dict | None = None
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -2035,7 +2038,7 @@ def placement_judge(prep):
                                  "occupancy": prep.occupancy, "planner": prep.planner,
                                  "parts": truck_parts(prep.geometry),
                                  "lead_m": lead, "retry_straight_m": lead + MissionCore.LEAD_RETRY_MARGIN_M},
-                          home=prep.cfg.wait_pose, make=prep.jobs_factory)
+                          make=prep.jobs_factory)
 
 
 def _case_a_started(prep, box=None):
@@ -2394,7 +2397,9 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             loop_.mark_fatal(why, sys.exc_info()[1])
 
     port = RealPlantPort(host, kin, lift_motion_counts=True)
-    odo = RealOdometry(vehicle, max_gap_s=0.2, carry_gaps=True)
+    # the odometry begins as the map where the start was found on it (2026-12-25 operating-start-place): the layer's grid,
+    # laid along the odometry's axes, stays the field's own size whichever way the truck stands
+    odo = RealOdometry(vehicle, max_gap_s=0.2, carry_gaps=True, initial_pose=_odom_start(prep))
     tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
                               same_correction=ra.SLAM_SAME_CORRECTION, stand_correction=ra.SLAM_STAND_CORRECTION)
     # the real SLAM source starts by relocalizing (PR 7 design 6.1, 6, 7c-2c): no identity
@@ -2452,7 +2457,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     v_scan = (V_SCAN_SHARE if linked_play(kin) is not None else V_SCAN_SHARE_PLAIN) * float(cfg.max_speed_mps)
     # the layer's grid over the S10-A field and a metre round it (the odometry frame is the map frame at the HIL start,
     # 10.5); the teleop bridge's +-hall_half_m square (800 x 800 cells) is far larger than the field it drives in
-    x0, x1, y0, y1 = _odom_bounds(cfg)
+    x0, x1, y0, y1 = _odom_bounds(cfg, _odom_start(prep))
     hall = SimpleNamespace(x_min_m=x0 - HALL_MARGIN_M, x_max_m=x1 + HALL_MARGIN_M, y_min_m=y0 - HALL_MARGIN_M,
                            y_max_m=y1 + HALL_MARGIN_M)
     # the STATE delay a measurement interval may have and still place scans (design 10.10): the layer file's 0.03 s is
@@ -2780,17 +2785,24 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         raise
 
 
-def _odom_bounds(cfg) -> tuple:
-    """The S10-A field (map frame) in the odometry frame, whose origin is the start's rear axle: the bounds themselves
-    at the HIL's zero start, else the box round the field's corners carried by the start's inverse (a replay starts
-    where its record did, 7r-2)."""
+def _odom_start(prep) -> tuple:
+    """The odometry's first pose: the start on the map for the operating run, zero for a HIL run and a replay (whose
+    record's odometry began at zero)."""
+    operating = not prep.paths.hil and prep.replay is None
+    return tuple(float(v) for v in prep.cfg.start_rear) if operating else (0.0, 0.0, 0.0)
+
+
+def _odom_bounds(cfg, odom_start=(0.0, 0.0, 0.0)) -> tuple:
+    """The S10-A field (map frame) in the odometry frame, which has the start's rear axle at ``odom_start``: the bounds
+    themselves where the two frames are one, else the box round the field's corners carried by the start's inverse (a
+    replay starts where its record did, 7r-2)."""
     from forklift_core.localization.slam_pose import compose, invert
 
     x0, x1, y0, y1 = (float(v) for v in cfg.bounds)
-    start = tuple(float(v) for v in cfg.start_rear)
-    if not any(start):
+    start, odom_start = tuple(float(v) for v in cfg.start_rear), tuple(float(v) for v in odom_start)
+    if start == odom_start:
         return x0, x1, y0, y1
-    inv = invert(start)
+    inv = compose(odom_start, invert(start))
     pts = [compose(inv, (x, y, 0.0))[:2] for x in (x0, x1) for y in (y0, y1)]
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
     return min(xs), max(xs), min(ys), max(ys)
