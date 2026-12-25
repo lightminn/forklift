@@ -38,8 +38,8 @@ class PlacementJudge:
     file, the process, its jobs and its end -- is one thread's, started here (before the run's first tick). ``make``: the
     planning process's handle (``plan_worker.PlanWorker``). ``check``: what ``real_status.placement.check`` shows."""
 
-    def __init__(self, *, scene: dict, home, make) -> None:
-        self.scene, self.home, self._make = dict(scene), tuple(float(v) for v in home), make
+    def __init__(self, *, scene: dict, make) -> None:
+        self.scene, self._make = dict(scene), make
         self.check: dict | None = None
         self.failure: tuple | None = None  # (placement rev, why), for one warning
         self._key = None
@@ -164,7 +164,7 @@ class PlacementJudge:
     def _judge(self, worker, ask: _Ask, path: str) -> dict | None:
         self._began = (ask, time.monotonic())
         job = worker.submit("placement_check", {"spots": ask.spots, "first": ask.first, "truck": ask.truck,
-                                                "home": self.home, "scene": path, "put": ask.put,
+                                                "home": ask.truck, "scene": path, "put": ask.put,
                                                 "supports": ask.supports})
         while (got := worker.poll(job)) is None:
             if self._closing.wait(POLL_S):

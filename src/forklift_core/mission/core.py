@@ -69,6 +69,7 @@ from forklift_core import determinism
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.plant.kinematics import AckermannKinematics
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, DriveRefusal
+from forklift_core.plant.put_down import FLOAT_M
 from forklift_core.plant.real_play import condition_of
 from forklift_core.plant.steer_push import slew_start
 from forklift_core.control.steering_play import SteeringPlayLearner
@@ -420,7 +421,7 @@ class MissionCore:
         self.settled_at = None  # PR-b 1: the operator's settled confirmation, its check (2) asked from it
         self.placed_pallet = None  # PR-b 1: where the pallet was put down (pose, correction, time)
         self.lift_plan_spent = None  # 17-a: the job's raised plan is over (``_spend_lift_plan``)
-        self.lower_nudge = None  # {"goal_m", "way"}: the operator's last step while lowering onto a support
+        self.lower_nudge = None  # {"goal_m", "way"}: the operator's last step while lowering onto a support, or the way up off it
         # PR-b 1 (Codex PR-b round 7): a taken check held to the first DRIVE that moves its stage (``withdraw_guard``)
         self.withdraw_guard: dict | None = None
         self._moving_carry: float | None = None  # a re-ask inside a grid plan's wait keeps the motion watch's start
@@ -1313,7 +1314,11 @@ class MissionCore:
         """The operator confirmed the pallet where it is put down. On the floor the plan is over; on a support (raised
         drop 4) the forks stay at the drop height until they are out."""
         if self._raised_drop_real():
-            self.lower_nudge = None  # the drive there is over: the drop height is the goal again
+            # the drive there is over: the drop height is the goal again; by drive time the blades stand on the support,
+            # and go up off it before they come out -- unless the person's last step was that way up
+            up_ = 0.0 if self.lower_nudge is not None and self.lower_nudge["way"] > 0 else FLOAT_M
+            self.lower_nudge = (None if self._lift_drive() is None else
+                                {"goal_m": float(self._raised_plan().drop_command_m) + up_, "way": 1})
             warn_ = getattr(self.hooks, "warn", None)
             if warn_ is not None:
                 warn_(t, "withdraw_clearance_unmeasured", {"measured_lift_m": float(self.hooks.lift_position())},
@@ -1947,6 +1952,19 @@ class MissionCore:
         self.operator_watch(t)
         return None
 
+    def _afloat(self, t: float) -> bool:
+        """The pallet is down and the forks may leave: off the support again, by drive time, or never on it."""
+        drive_ = self._lift_drive()
+        if drive_ is None or self.lower_nudge is None:
+            return True
+        if not drive_.done(self.lower_nudge["goal_m"], 1):
+            return False
+        if drive_.short:  # the board ended it early: the blades may still stand on the support
+            drive_.again()
+            self.hooks.warn(t, "withdraw_raise_again", {"goal_m": self.lower_nudge["goal_m"]}, key=("raised", "again"))
+            return False
+        return True
+
     @property
     def lower_way(self) -> int:
         return -1 if self.lower_nudge is None else self.lower_nudge["way"]
@@ -2041,6 +2059,8 @@ class MissionCore:
             return self.settings["lift_target_m"] if phase in ("lift", "extract", "transport") else 0.0
         if phase == "lower" and self.lower_nudge is not None:
             return self.lower_nudge["goal_m"]
+        if phase == "lower" and self._raised_drop_real() and self._lift_drive() is not None:
+            return 0.0  # down until the support holds the motor (plant/put_down.py), as onto the floor
         return self._raised_lift_target(raised_, phase)
 
     def lift_on_while_stale(self, dt: float) -> None:
@@ -2118,9 +2138,14 @@ class MissionCore:
                 transition("extract", t)
         if ms.phase == "lower" and ramp_s_ > self.REAL_LIFT_RAMP_S:
             real_core_ = self._real_vehicle() and self.real_transport_core() and self.jobs is not None
-            if real_core_ and self.settled_at is not None:
-                # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
-                self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+            if self.settled_at is not None:
+                if not self._afloat(t):
+                    pass
+                elif real_core_:
+                    # transport plan PR-b 1 (2): the check dropped (a pause) is asked again -- not the confirmation
+                    self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+                else:
+                    transition("withdraw", t)
             elif self._real_vehicle():
                 verdict_ = self._operator_gate(t, "settled", self._operator_reached("settled"))
                 hooks.require(verdict_ != "timeout", "Lift did not reach its position")
@@ -2133,10 +2158,14 @@ class MissionCore:
                     self._settled_down(t)
                     self._place_pallet(t)
                     self.settled_at = float(t)
-                    self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
+                    if self._afloat(t):
+                        self._withdraw_ask(t, hooks.rear(), "after_settled", newer_than=self.settled_at)
                 elif verdict_ == "confirm":
                     self._settled_down(t)
-                    transition("withdraw", t)
+                    if self._afloat(t):
+                        transition("withdraw", t)
+                    else:
+                        self.settled_at = float(t)
             else:
                 hooks.require(
                     abs(hooks.pallet_z()) < 0.008, "Pallet did not settle onto destination floor"
@@ -11666,6 +11695,12 @@ class MissionCore:
         limit = float(getattr(self.options, "return_start_backoff_m", 0.0) or 0.0)
         return {"return_start_backoff_m": limit, **boxed_backoff_kwargs(self.options)} if limit > 0.0 else {}
 
+    def _permit_clearance_kwargs(self) -> dict:
+        """docs/plans/2026-12-25-return-in-narrow.md 5: the first plan's legs after the extract have the leg jobs' try at
+        the permission's clearance too; none when off, so the calls are as before."""
+        limit = float(getattr(self.options, "real_permit_clearance_m", 0.0) or 0.0)
+        return {"permit_clearance_m": limit} if limit > 0.0 else {}
+
     def _return_backoff_kwargs(self, world) -> dict:
         """docs/plans/2026-10-27-return-start-withdraw-extension.md R2 2-3 / R5: the return-start backoff for a return
         replanned at the withdrawal end (the docking release's, the first live return), on ``world`` -- the scenario as
@@ -12955,7 +12990,8 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **hooks.grid_kwargs("mission", target),
-                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
+                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs(),
+                       **self._permit_clearance_kwargs())
         payload_ = {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config), "kwargs": kwargs_}
         if getattr(options, "known_approach_lead_retry", False):
             # the real truck (mock day 2026-12-17): a plan that reverses inside the D5 lead, which the adoption refuses,
@@ -13147,7 +13183,8 @@ class MissionCore:
                        # docs/plans/2026-12-24-c-start-without-carry.md: a stop at the lift drives no later leg, and
                        # a carry's are planned again from where the truck stands (``live_leg``)
                        search_later_legs=not (options.grid_planning and self.real_transport_core()),
-                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
+                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs(),
+                       **self._permit_clearance_kwargs())
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_transport",
                              targets_revision=targets_revision, kind="C")
@@ -13297,6 +13334,11 @@ class MissionCore:
         elif p.ctx.get("known") and not value["result"].success:
             names = (value.get("b") or value.get("c") or {}).get("blocking_pallets") \
                 or getattr(value["result"], "blocking_pallets", None) or ()
+            # which way was missing, on which marks and at which clearance (lead 2026-12-25)
+            ways_ = [{k: row[k] for k in ("stage", "status", "clearance_m", "near") if k in row}
+                     for row in value.get("trace") or () if isinstance(row, dict) and row.get("status", "success") != "success"]
+            if ways_:
+                self.hooks.warn(t, "prepare_no_way", {"ways": ways_})
             # a planned failure is no plan; the pallets in the way named for the operator (plan 2026-12-17)
             cmds.terminate("failed", t, "prepare:known:" + (f"blocked_by_pallet:{','.join(names)}:" if names else "")
                            + value["result"].status)

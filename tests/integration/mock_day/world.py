@@ -66,6 +66,8 @@ WALL = 0.2
 # reverse (planner table, 2026-12-17); nearer than 3.0 m a few millimetres do
 PALLET = tuple(f(float(v)) for f, v in zip((float, float, math.radians),
                                           os.environ.get("MOCK_PALLET", "3.6,0,0").split(",")))
+# where the truck stands when the world comes up, in the map the day before made (x, y, deg)
+START = tuple(f(float(v)) for f, v in zip((float, float, math.radians), os.environ.get("MOCK_START", "0,0,0").split(",")))
 NOISE_M = 0.01
 # the A2M12's own frames (1,108 scans of 2026-12-22, docs/validation/2026-12-24-mock-against-truck.md): a turn of
 # 90.3 ms, a sample each 252 us laid on two of the driver's 720 slots, the last sample 1.4 ms before the receipt
@@ -105,6 +107,14 @@ def surface_under(xy) -> float:
         if abs(c * dx + s * dy) <= half_d and abs(c * dy - s * dx) <= half_w:
             return h
     return 0.0
+
+
+def platform_args(args: list, out: Path) -> list:
+    """The stands under the truck's lift by drive time: the model's forks come down onto one while ``Truth`` says their
+    tips are over it. One height: the highest's."""
+    if not STANDS or "--lift-open" not in args or "--lift-platform" in args:
+        return []
+    return ["--lift-platform", f"{max(s[3] for s in STANDS)}:{out / 'under_the_forks'}"]
 
 
 LAG_MAX_S = 0.15  # the FIFO's own block is about 55 ms; what carrying a pose on cost is kept (guess_error_m)
@@ -167,7 +177,7 @@ class Truth:
         # the steering map's table (Codex A P2-4: at -24 deg the two differ by 0.005 1/m, a bias nobody injected)
         self.link_base_m = link_base_m
         self.fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # before the model opens it for writing
-        self.pose, self.last = (0.0, 0.0, 0.0), None
+        self.pose, self.last = START, None
         self.hist: deque = deque(maxlen=2000)  # host ns, x, y, yaw, v, kappa (2 s of 1 ms ticks)
         self.lift = self.steer = self.v = 0.0
         self.lock = threading.Lock()
@@ -179,7 +189,7 @@ class Truth:
         self.lag_max_s = 0.0  # the longest a scan's beams ran past the newest plant row: its poses were carried on
         self.gap = None  # the least fork-block gap while the forks are in the pallet, down
         self.guess, self.guess_error_m = None, 0.0  # a scan's last pose carried on, against the row that came later
-        self.next_csv = 0
+        self.next_csv, self.under, self.over = 0, out / "under_the_forks", False
         self.ended = False
 
     def event(self, kind: str, **kw) -> None:
@@ -225,6 +235,12 @@ class Truth:
             self.guess_error_m = max(self.guess_error_m, math.hypot(self.pose[0] - self.guess[1], self.pose[1] - self.guess[2]))
             self.guess = None
         self._pallet()
+        if STANDS and host >= self.next_csv:
+            x, y, yaw = self.pose
+            over = surface_under((x + FORK_TIP_M * math.cos(yaw), y + FORK_TIP_M * math.sin(yaw))) > 0.0
+            if over != self.over:
+                self.over = over
+                self.under.touch() if over else self.under.unlink(missing_ok=True)
         if host >= self.next_csv:
             self.next_csv = host + 20_000_000
             self._insertion()
@@ -417,7 +433,8 @@ def main() -> int:
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
     proc, _path, bench = rehearsal_bench.start("drive", args.out, args.build,
-                                               ["--axis-log", str(fifo), *args.model_arg], 3 * 3600 * 1000)
+                                               ["--axis-log", str(fifo), *args.model_arg, *platform_args(args.model_arg, args.out)],
+                                               3 * 3600 * 1000)
     hold = os.open(bench["pts"], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)  # the cable stays in between two programs
     reader = threading.Thread(target=truth.run, daemon=True)
     reader.start()

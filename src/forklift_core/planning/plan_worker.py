@@ -91,6 +91,10 @@ def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
         again = pm.plan_transport(*args, **near)
         if again.success:
             return again, near.get("trace"), result.status
+        if kwargs.get("trace") is not None:  # both plans' stages, for who asks where no way was found
+            kwargs["trace"].extend({**row, "near": True} for row in near["trace"])
+        if not _out_of_time(again):
+            result = again  # the one with less in its way says what is still missing
     return result, kwargs.get("trace"), None
 
 

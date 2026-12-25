@@ -193,6 +193,13 @@ class GotoSession:
     def undecided(self) -> bool:
         return bool((self.localize or {}).get("candidates"))
 
+    def place_now(self) -> tuple | None:
+        """Where the client knows the truck to stand, for the next console's start; None while it does not."""
+        loc = self.localize or {}
+        if loc.get("status") != "accepted" or self.undecided() or self.disputed() or self.place is not None:
+            return None
+        return loc.get("pose")
+
     def disputed(self) -> bool:
         """The client found the truck away from where the operator showed it: their word is taken again."""
         loc = self.localize or {}

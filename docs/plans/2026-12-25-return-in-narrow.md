@@ -43,7 +43,28 @@ use. The planner takes unknown for free, so its way came 5 cm nearer, into the s
 return of a mock stood five minutes 5 cm short of a cusp beside the pillar (ws1 32597), where the same mock with this change
 alone went home (32585). (A LiDAR 0.18 s old beside a wall 0.60-0.65 m from the axle, the real layer's settings.)
 
-## 5. Not here
+## 5. The first plan too
+
+A mission's first plan searched the carry and the way back at the planner's own 0.10 m alone, so a job was refused that its
+own replans would have driven. A mock's second job ended so (`prepare:known:transport:invalid_goal`, ws1 32654). Replayed
+off the truck from where it stood, with the real layer's marks and the truck's own curvature (0.30 1/m):
+
+| grid | stage that fails at 0.10 m | with the try at 0.06 m |
+|---|---|---|
+| far hits grown as seen from 5 m | the pose before the put-down lies in the pillar's marks | the same |
+| far hits grown as from near (the second whole plan) | the return, `no_path` | a way |
+
+The refusal names the first grid's failure only, so it read as the put-down's. The plan took 63 s on a laptop before and 78 s
+with the change, nearly all of it the return's search.
+
+The carry, its last straight, the withdraw and the return are now each tried once more at the permission's 0.06 m when they
+end with no way (not with their time). The approach and the insertion are as they were: they keep half the stopping gap
+already. A plan that is found at the planner's own clearance is the same as before.
+
+Known and left (Codex): on the grid with far hits grown a carry found at 0.06 m is taken before the whole plan on the near
+marks is tried, and a first search that ended past its ladder's time but not by its status is followed by the second.
+
+## 6. Not here
 
 - A truck held by unknown cells, or allowed less than its wheels turn at, asks for no way round: its own change.
 - Short moves where no way is found at the stand, shared with the map drive (#1201).

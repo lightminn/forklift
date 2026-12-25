@@ -2278,6 +2278,7 @@ def plan_transport(
     stage_occupancy: dict | None = None,
     legs_of: MissionPlan | None = None,
     search_later_legs: bool = True,
+    permit_clearance_m: float = 0.0,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
 
@@ -2325,6 +2326,8 @@ def plan_transport(
     search_later_legs False (docs/plans/2026-12-24-c-start-without-carry.md): the legs after the extract are not
     searched or checked, their status ``not_searched`` -- the transport and the return are straight lines, the
     withdraw the drop's own straight -- for a runner that plans each of them again before it drives it.
+    permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg after the extract with no way at its
+    clearance is tried once more at this smaller one, what the drive permission asks on the same marks.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -2463,6 +2466,19 @@ def plan_transport(
     loaded_travel = transport_travel_config if transport_travel_config is not None else travel_config
     exit_ = keepout_exit_prefix(scenario, geometry, loaded_travel.clearance_m, exit_prefix)
 
+    def kept(stage: str, plan, clearance_m: float) -> PlanResult:
+        """``plan(clearance)``, once more at the permission's own when the first ended with no way (not with its time)."""
+        got = note(stage, plan(clearance_m))
+        if trace:
+            trace[-1]["clearance_m"] = float(clearance_m)
+        late = got.status == "timeout" or bool((got.other_pallets or {}).get("out_of_time"))
+        if got.success or late or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
+            return got
+        closer = note(f"{stage}_permit", plan(permit_clearance_m))
+        if trace:
+            trace[-1]["clearance_m"] = float(permit_clearance_m)
+        return closer if closer.success else got
+
     def transport_from(cfg) -> PlanResult:
         return _round(scenario, lambda also, limit: _transport_search(
             pickup["extracted"],
@@ -2477,7 +2493,8 @@ def plan_transport(
             straight_props=props,
         ), others("transport"), loaded, geometry.loaded_footprint, (pickup["extracted"], destination["predelivery"]), cfg.clearance_m)
 
-    transport = note("transport_search", transport_from(loaded_travel))
+    transport = kept("transport_search", lambda c: transport_from(replace(loaded_travel, clearance_m=c)),
+                     loaded_travel.clearance_m)
     if transport.status == "invalid_start" and occupancy is not None:
         # The extracted pose sits where the pallet was: within the travel
         # clearance of a grid mark beside it (L3c seed 4). As the runner's
@@ -2489,34 +2506,36 @@ def plan_transport(
         return replace(_failed("transport", transport), approach=approach, insert=insert, extract=extract)
     if not transport.success:
         return _failed("transport", transport)
-    transport_tail = note(
+    transport_tail = kept(
         "transport_straight",
-        op.straight(_straight_plan(
+        lambda clearance_m: op.straight(_straight_plan(
             destination["predelivery"],
             destination["delivery"],
             1,
             slot_props,
             geometry.loaded_footprint,
             scenario.bounds,
-            config.clearance_m,
+            clearance_m,
             grid_of("later", docking_grid),
         ), others("delivery"), loaded),
+        config.clearance_m,
     )
     if not transport_tail.success:
         return _failed("transport", transport_tail)
     transport = _append_straight(transport, transport_tail)
-    withdraw = note(
+    withdraw = kept(
         "withdraw",
-        op.straight(_straight_plan(
+        lambda clearance_m: op.straight(_straight_plan(
             destination["delivery"],
             destination["withdrawn"],
             -1,
             slot_props,
             geometry.unloaded_footprint,
             scenario.bounds,
-            config.clearance_m,
+            clearance_m,
             grid_of("later", docking_grid),
         ), others("withdraw"), empty),
+        config.clearance_m,
     )
     if not withdraw.success:
         return _failed("withdraw", withdraw)
@@ -2531,23 +2550,25 @@ def plan_transport(
         geometry.pallet_width_m,
         scenario.destination.yaw_rad,
     )
-    return_home = note(
+    return_home = kept(
         "return_home",
-        _round(scenario, lambda also, limit: _return_search(
+        lambda clearance_m: _round(scenario, lambda also, limit: _return_search(
             destination["withdrawn"],
             return_to,
             search_props + [delivered, *also],
             geometry.unloaded_footprint,
             scenario.bounds,
-            travel_config,
+            replace(travel_config, clearance_m=clearance_m),
             occupancy=grid_of("later", docking_grid),
             deadline=op.sooner(deadline, limit),
             slot_props=slot_props,
-            straight_clearance_m=config.clearance_m,
+            straight_clearance_m=(config.clearance_m if clearance_m == travel_config.clearance_m
+                                  else min(config.clearance_m, clearance_m)),
             backoff_m=return_start_backoff_m,
             backoff_boxed=return_start_backoff_boxed,
-        ), others("return"), empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), travel_config.clearance_m,
+        ), others("return"), empty, geometry.unloaded_footprint, (destination["withdrawn"], return_to), clearance_m,
             even_failed=return_start_backoff_m > 0.0),
+        travel_config.clearance_m,
     )
     if not return_home.success:
         return _failed("return_home", return_home)

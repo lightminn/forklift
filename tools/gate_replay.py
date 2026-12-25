@@ -425,7 +425,7 @@ def face_delta(a: list, b: list):
 
 
 # --- the truth arm (plan 5.5; the field's truth line, docs/plans/2026-12-08-real-hwday-operating-lines.md #849) ----
-START_REAR_ODOM = (0.0, 0.0, 0.0)  # the operating odometry's start (RealOdometry(initial_pose=(0, 0, 0)))
+START_REAR_ODOM = (0.0, 0.0, 0.0)  # the operating odometry's start in a record without a ``start_place`` row
 ODOM_MAX_GAP_S = 0.2  # real_run's RealOdometry(max_gap_s=0.2): a longer STATE gap drops the motion across it
 TRUTH_KEYS = ("앞", "좌", "각")  # ahead cm, left cm (+ left of the truck's centre line), yaw deg (+ CCW from above)
 _NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)$")
@@ -672,10 +672,11 @@ def replay_run(run_dir: Path, names: list, short: bool, tape: dict | None = None
         elif breaks:  # the motion across a break is not in the odom pose: the tape no longer stands in odom
             out["truth"] = {"why": "odom_break", "line": tape_truth.line, "breaks": len(breaks), "first": breaks[0]}
         else:
-            # the tape was taken with the truck parked where the run starts, and the run's odometry starts there at
-            # the origin (RealOdometry, never reset): the truth stands in odom while the odometry is continuous
-            face = truth_face_odom(tape_truth, START_REAR_ODOM, axle_to_fork_tip_m)
-            out["truth"] = {"line": tape_truth.line, "label": tape_truth.label, "start_rear_odom": list(START_REAR_ODOM),
+            # the tape was taken with the truck parked where the run starts, and the run's odometry starts there (at the
+            # place found on the map since 2026-12-25): the truth stands in odom while the odometry is continuous
+            start = next((tuple(r["start_rear"]) for r in rows if r.get("t") == "start_place"), START_REAR_ODOM)
+            face = truth_face_odom(tape_truth, start, axle_to_fork_tip_m)
+            out["truth"] = {"line": tape_truth.line, "label": tape_truth.label, "start_rear_odom": list(start),
                             "axle_to_fork_tip_m": axle_to_fork_tip_m, "face_odom": list(face),
                             "assumes": "odometry continuous from the run start (state rows show no reboot, gap or "
                                        "encoder cut; an invalid steering read or a device loss is not in them)"}

@@ -232,6 +232,23 @@ def test_a_mission_plan_a_far_walls_growth_blocks_is_asked_once_on_the_near_grid
     assert not calls[1]["stage_occupancy"]["later"].occupied.any() and calls[1]["stage_occupancy"]["insert"] is None
 
 
+def test_a_mission_with_no_way_on_either_grid_names_both_and_answers_the_later(monkeypatch):
+    """Mock stp1 (2026-12-25): the far marks closed the put-down, the near ones only the way home; the record said the first."""
+    grid = _far_and_near()
+
+    def fake(*args, **kwargs):
+        far = kwargs["occupancy"].occupied.any()
+        stage, status = ("transport_search", "invalid_goal") if far else ("return_home", "no_path")
+        kwargs["trace"] += [{"stage": "insert", "status": "success"}, {"stage": stage, "status": status, "clearance_m": 0.1}]
+        return SimpleNamespace(status=f"{stage}:{status}", success=False)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport", fake)
+    out = pw._run("plan_transport", {"args": (), "kwargs": {"trace": [], "occupancy": grid}})
+    assert out["result"].status == "return_home:no_path" and "near_growth" not in out
+    assert [(r["stage"], r.get("near", False)) for r in out["trace"] if r["status"] != "success"] == [
+        ("transport_search", False), ("return_home", True)]
+
+
 def test_an_unknown_job_is_refused():
     with pytest.raises(ValueError):
         pw._run("plan_everything", {})

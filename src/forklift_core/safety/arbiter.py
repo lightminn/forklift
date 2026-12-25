@@ -39,7 +39,8 @@ RELIABLE = LEASED + ("stop", "lease_request", "lease_release", "targets_request"
 REAL_LEASED = ("pallet_register", "operator_start", "operator_answer", "check_bypass",
                "relocalize_confirm", "relocalize_declare",  # the last two: 5c-2 (real safety wiring design 6)
                "recognize",  # 10b plan 3.1: a still observation; it moves nothing, so no drive-refusal set holds it
-               "place")  # docs/plans/2026-12-17-map-placement.md 4: the pallet or its drop put on the survey map
+               "place",  # docs/plans/2026-12-17-map-placement.md 4: the pallet or its drop put on the survey map
+               "start_place")  # docs/plans/2026-12-25-operating-start-place.md: where on the map the truck stands
 # docs/plans/2026-11-27-bench-console.md 3.1 (B1): the bench session's requests, leased and reliable only with
 # ArbiterConfig.bench_requests (off: not reliable -- no answer, nothing sent), answered by ``bench_request``
 BENCH_LEASED = ("bench_run", "bench_stop", "bench_disarm", "clear_faults")
@@ -634,6 +635,9 @@ class Arbiter:
 
     def _on_check_bypass(self, client_id, request_id, msg, now_mono):
         return self._real("check_bypass", request_id, msg, now_mono)
+
+    def _on_start_place(self, client_id, request_id, msg, now_mono):
+        return self._real("start_place", request_id, msg, now_mono)
 
     def _on_relocalize_confirm(self, client_id, request_id, msg, now_mono):
         return self._real("relocalize_confirm", request_id, msg, now_mono)  # 5c-2 (design 6, 5)
@@ -1677,6 +1681,13 @@ def _real_payload_ok(kind: str, msg: dict) -> bool:
         return is_int(msg.get("recovery_id")) and msg.get("action") == "done"
     if kind in ("relocalize_confirm", "relocalize_declare"):
         return is_int(msg.get("generation"))  # 5c-2 (design 6, 5)
+    if kind == "start_place":
+        pose = msg.get("pose")
+        try:
+            return (isinstance(msg.get("id"), str) and isinstance(pose, list) and len(pose) == 3
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in pose))
+        except OverflowError:
+            return False
     if kind == "recognize":  # 10b plan 3.1
         return msg.get("stage") in ("B", "C") and isinstance(msg.get("pallet_id"), str) and bool(msg["pallet_id"])
     return False
