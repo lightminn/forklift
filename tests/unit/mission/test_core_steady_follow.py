@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
 from forklift_core.live import real_run
-from forklift_core.localization.slam_pose import compose
+from forklift_core.localization.slam_pose import compose, invert
 from forklift_core.mission.core import MissionCore
 
 DT = 0.02
@@ -40,9 +40,9 @@ def test_the_real_run_turns_it_on():
 
 def test_the_scan_matches_scatter_hardly_moves_the_followed_pose():
     rng = np.random.default_rng(0)
-    # about the truck, not about the odometry's origin 20 m away: a heading there is a side step here
-    noise = [compose(compose((20.0, 0.0, 0.0), (*rng.normal(0, 0.004, 2), rng.normal(0, 0.0015))), (-20.0, 0.0, 0.0))
-             for _ in range(300)]
+    # about the truck where it is then, not about the odometry's origin: a heading there is a side step here
+    at = [(20.0 + 0.2 * DT * 5 * k, 0.0, 0.0) for k in range(300)]
+    noise = [compose(compose(p, (*rng.normal(0, 0.004, 2), rng.normal(0, 0.0015))), invert(p)) for p in at]
     got = drive(core_(), noise)
     step = [(abs(b[0][1] - a[0][1]), abs(b[0][2] - a[0][2])) for a, b in zip(got, got[1:])]
     raw = [(abs(b[1][1] - a[1][1]), abs(b[1][2] - a[1][2])) for a, b in zip(got, got[1:])]
