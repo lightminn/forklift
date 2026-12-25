@@ -3391,7 +3391,8 @@ class MissionCore:
                            and not (self.covered_stands and self.covered_stands[-1][1] == float(t)))
             blocked_now_ = bool(acting and obstacle_hold and why == "occupied")
             self._blocked_tick(t, rear, blocked_now_ or unseen_, why=why)
-            blocked_now_ = blocked_now_ or unseen_ and ms.phase in REAL_PROGRESS_WARN_PHASES
+            waits_ = self.approach_blocked_on()
+            blocked_now_ = blocked_now_ or unseen_ and (ms.phase in REAL_PROGRESS_WARN_PHASES or waits_)
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
         # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
@@ -3410,6 +3411,10 @@ class MissionCore:
                 self._blocked_seen_s = float(t)
                 if stopped_now and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
+                if waits_ and stopped_now:
+                    if not self.blocked_stands or t - self.blocked_stands[-1][1] > 1.0:
+                        self.blocked_stands = [*self.blocked_stands, [float(t), float(t)]]
+                    self.blocked_stands[-1][1] = float(t)
         stalled_ = options.grid_planning and acting and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
         goes_on_ = ms.phase in REAL_PROGRESS_WARN_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
@@ -3417,7 +3422,7 @@ class MissionCore:
             # nearer over the last minute is the end, and so is a minute at rest before a blocked way (an applied SLAM
             # correction moves the pose, not the truck)
             goes_on_ = self._near_goes_on(t, trackers[ms.phase].here_to_goal_m()) and not (
-                self._blocked_since_s is not None
+                self._blocked_since_s is not None and not self.approach_blocked_on()
                 and self.commands.work_elapsed(self._blocked_since_s, t) > PROGRESS_LIMIT_S)
             stalled_ = stalled_ or (options.grid_planning and acting and not goes_on_)
         if stalled_ and self.real_transport_core() and goes_on_:
@@ -4010,8 +4015,24 @@ class MissionCore:
                                                       "sectors": list(self.covered_sectors)}
 
     def docking_elapsed(self, since: float, now: float) -> float:
-        """``work_elapsed`` without the approach's standing steers and the covered LiDAR's stands inside that interval."""
-        return self._elapsed_without([*self.steer_stands, *self.covered_stands], since, now)
+        """``work_elapsed`` without the approach's standing steers, the covered LiDAR's stands and the approach's own before
+        something in its way inside that interval."""
+        return self._elapsed_without([*self.steer_stands, *self.covered_stands, *self.blocked_stands], since, now)
+
+    blocked_stands = ()  # [from, to] of the approach's stands before something in its way (``real_approach_blocked``)
+
+    def approach_blocked_on(self) -> bool:
+        """The approach held before something in its way is waited out, as the carry and the way home (lead 2026-12-25)."""
+        return bool(getattr(self.options, "real_approach_blocked", False)) and self.ms.phase == "approach"
+
+    def approach_way_open(self) -> bool:
+        """... and another way to its end may be searched: a B's, not C's short move to read; an A's before its last
+        straight. C's own way in is that straight: it waits."""
+        if not self.approach_blocked_on() or "approach" not in self.paths:
+            return False
+        if self.mission_kind == "B":
+            return self.b_request is not None and (self.b_request.get("b") or {}).get("relook_m") is None
+        return self.approach_replan_open()
 
     def _elapsed_without(self, stands, since: float, now: float) -> float:
         """``work_elapsed`` without the ``[from, to]`` stands inside that interval."""
@@ -4043,7 +4064,7 @@ class MissionCore:
         ms, watch = self.ms, (self.obstacle or {}).get("progress") or {}
         if self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0 or watch.get("phase") != ms.phase:
             return None
-        if ms.phase in REAL_PROGRESS_WARN_PHASES:
+        if ms.phase in REAL_PROGRESS_WARN_PHASES or self.approach_blocked_on():
             stood_ = 0.0 if self._blocked_since_s is None else float(self.commands.work_elapsed(self._blocked_since_s, t))
             return None if stood_ < BLOCKED_SHOWN_S else {"phase": ms.phase, "since_s": stood_, "limit_s": None,
                                                           "tries": int(self.blocked_replans_used), "why": self._blocked_why_now}
@@ -12136,7 +12157,8 @@ class MissionCore:
             cur_ = self.trackers[sn["phase"]]
             payload["same_as"] = {"poses": np.asarray(self.paths[sn["phase"]].poses, dtype=float),
                                   "remaining_m": float(cur_.remaining_to_goal_m())}
-            self._ask_short(sn, payload, rear, left_)
+            if sn["phase"] != "approach":
+                self._ask_short(sn, payload, rear, left_)
         sn["search_base_s"] = float(sn.get("searched_s", 0.0))
         if not sn["charged"]:
             sn["charged"] = True
@@ -12216,6 +12238,8 @@ class MissionCore:
             self.arm_docking()
         if sn.get("b"):
             self.b_replanned = True  # 3b-1 (Codex design round 2 P1-2): the transmit sweep keeps to the confirmed area
+            if self.b_area_next is not None:
+                self.b_request["b"]["area"], self.b_area_next = self.b_area_next, None
         ms.phase_started = p.t
         if sn.get("kind") == "blocked" and self.obstacle is not None:
             # Codex impl r2 P2-1: the path from the measured pose on the grid of now is the stage's live leg too -- a
@@ -12297,8 +12321,10 @@ class MissionCore:
         judged (_blocked_due)."""
         ms, trackers, cmds = self.ms, self.trackers, self.commands
         limit = int(getattr(self.options, "real_blocked_replans", 0) or 0)
-        if limit <= 0 or ms.phase not in self.STOP_REPLAN_PHASES or ms.phase not in trackers:
+        if limit <= 0 or ms.phase not in trackers or not (ms.phase in self.STOP_REPLAN_PHASES or self.approach_way_open()):
             self._blocked_acc = None
+            if self.approach_blocked_on():
+                self._blocked_why_now = str(why) if held else self._blocked_why_now
             return
         tracker = trackers[ms.phase]
         leg_dir = tracker.leg_ahead()[1]
@@ -12465,7 +12491,8 @@ class MissionCore:
         rows.append(row)
         self.stop_need = {"kind": "blocked", "phase": ms.phase, "reason": self._blocked_why_now,
                           "mission_id": cmds.mission_id, "tracker_id": id(tracker), "first_s": float(t), "charged": False, "asked": False,
-                          "retry_after_s": float(t), "newer_than": None, "released": None, "row": row}
+                          "retry_after_s": float(t), "newer_than": None, "released": None, "row": row,
+                          "b": self.mission_kind == "B" and ms.phase == "approach"}
         here_ = rows[-1 - int(self.blocked_replans_used):-1]
         if here_ and here_[-1]["status"] == "timeout" and not any("second_try_s" in r_ for r_ in here_):
             # the last one ran out of its ten seconds: this one has the longer limit, once a stand
@@ -13168,10 +13195,18 @@ class MissionCore:
         if (ba.fork_clearance(poses[-1], fp, hull) < float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
                 or not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0)))):
             return "b_fork_clearance"
+        self.b_area_next = None
         if not ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])),
                               margin_m=float(b.get("stop_reach_m", 0.0))):
-            return "b_outside_area"
+            if not (b.get("goes_on") and self.approach_blocked_on()):
+                return "b_outside_area"
+            # the one press takes a way redrawn unasked (``b_plan_changed``): the area grows by this one
+            wide = ba.widened_area(Rectangle(*(float(v) for v in b["area"])), poses, fp,
+                                   grow_m=float(b.get("stop_reach_m", 0.0)))
+            self.b_area_next = [wide.x_m, wide.y_m, wide.length_m, wide.width_m, wide.yaw_rad]
         return None
+
+    b_area_next = None  # the area the last B answer needs beyond the request's
 
     def b_hull(self, b: dict):
         """What a B keeps off, in the map: its confirmed range rectangle; C's move to read, what its look saw instead
@@ -14730,7 +14765,7 @@ class MissionCore:
         self._shorts_made = []  # (phase, where the wheels had it, (gear, turn, length)): the mission's short moves
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
-        self.covered_stands, self.covered_sectors = (), ()
+        self.covered_stands, self.covered_sectors, self.blocked_stands = (), (), ()
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()

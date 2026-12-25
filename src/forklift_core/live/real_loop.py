@@ -2742,8 +2742,10 @@ class RealLoop:
             return "b_sweep_bound"
         # 3b-1 (Codex design round 2 P1-2): once a stop replan was taken, the confirmed area alone -- the preview's grown
         # area was confirmed for the first path only
+        asked = (self.core.b_request or {}).get("b") or b  # grown by a way round found on the way (``b_area_next``)
         area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
-                                              and not self.core.b_replanned else b["area"])))
+                                              and not self.core.b_replanned
+                                              else asked["area"] if self.core.b_replanned else b["area"])))
         if b.get("relook_m") is not None:  # C's move to read: the stop's own shape (plan 2026-12-23-c-near-read 2)
             model = self._b_stop_model()
             kappa, fp = float(model.pop("kappa_max_inv_m")), self.core.geometry.unloaded_footprint
