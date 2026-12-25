@@ -7474,6 +7474,10 @@ class MissionCore:
             path_ahead=leg_now, loaded=loaded, direction=leg_dir_now,
         )
 
+    def _way_searched(self) -> bool:
+        """A way is searched for from where the truck stands, or about to be: a new correction asks for it again."""
+        return self.real_transport_core() and (self.job_pending() or self.stop_need is not None)
+
     def slam_stand(self, t: float, standing: bool, loaded=None) -> bool:
         """The wheel stand for the tracker's stand width (the real truck's, ``SlamPoseTracker.stand_correction``), after
         the tick's replies (the pose read here is as fresh as they make it); the correction it lets in as the truck
@@ -7481,7 +7485,9 @@ class MissionCore:
         tracker, obstacle, hooks = self.slam["tracker"], self.obstacle, self.hooks
         self._slam_standing = bool(standing)
         set_stand = getattr(tracker, "set_stand", None)  # the tests' own trackers have none
-        if set_stand is None or not set_stand(hooks.slam_odom_base() if standing else None) or obstacle is None:
+        if set_stand is None or not set_stand(
+                hooks.slam_odom_base() if standing else None,
+                **({"searching": True} if standing and self._way_searched() else {})) or obstacle is None:
             return False
         self._reproject(t, tuple(float(v) for v in tracker.applied[0]), hooks.slam_rear(t),
                         hooks.loaded() if loaded is None else loaded)  # read only now: no new hook call on a recorded tick
@@ -13098,6 +13104,9 @@ class MissionCore:
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
+        result_ = value.get("result") if ok and isinstance(value, dict) else None
+        if getattr(result_, "status", None) is not None:
+            record["status"] = str(result_.status)
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if ok and why is None and isinstance(value, dict) and value.get("confirmed"):

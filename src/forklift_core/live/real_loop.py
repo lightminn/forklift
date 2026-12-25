@@ -7746,6 +7746,7 @@ class RealLoop:
         plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
                                                                          adopt=not self._stale_read).hold)
         self._prepare_note(t)  # after a drop and an adoption: the row and the status say the same
+        self._plan_jobs_note()
         if cmds.status in ("accepted", "preparing"):
             plan_wait_ = True
         if cmds.status in FINAL:
@@ -9469,6 +9470,28 @@ class RealLoop:
         """#23 C3: the evidence a return was stalling -- this mission's progress_stalled / tracking_slow in return_home."""
         return sum(n for (m, kind, phase), n in self.warn_counts.items()
                    if m == mission_id and phase == "return_home" and kind in ("progress_stalled", "tracking_slow"))
+
+    _plan_jobs = (None, 0, None)  # (the mission's list of plan jobs, how many were told, the last of them told open)
+
+    def _plan_jobs_note(self) -> None:
+        """``plan_job`` rows: each request to the planning worker as it is asked and as it ends -- the times, the status,
+        why an answer was thrown away (mock day 2026-12-26: 175 s at a stand with one answer in the record)."""
+        now = self.core.state.get("async_plans")
+        rows, told, open_ = self._plan_jobs
+        for list_ in ((rows, now) if rows is not now else (now,)):  # a mission's end puts its list away: its last row
+            if list_ is None:
+                continue
+            if list_ is not rows:
+                told, open_ = 0, None
+            while open_ is not None or told < len(list_):
+                if open_ is None:
+                    open_, told = list_[told], told + 1
+                    self._emit({"t": "plan_job", "stage": "asked", **self.core._diag_value(open_)})  # noqa: SLF001
+                if "finished_s" not in open_:
+                    break
+                self._emit({"t": "plan_job", "stage": "ended", **self.core._diag_value(open_)})  # noqa: SLF001
+                open_ = None
+        self._plan_jobs = (now, told if now is not None else 0, open_ if now is not None else None)
 
     def _emit(self, event: dict) -> None:
         if self.events is not None:

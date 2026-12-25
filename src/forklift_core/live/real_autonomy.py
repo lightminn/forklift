@@ -745,6 +745,10 @@ SLAM_SAME_CORRECTION = 1e-6  # m and rad: a correction this near the applied one
 # the same while the truck stands (m, rad): three steps of slam_toolbox's 10 mm search. Seen on a still truck: 10 mm and
 # 0.4 deg on the desk's A2M12 (2026-12-07 records through slam_toolbox), 22 x 14 mm and 0.13 deg on the model (2026-12-17)
 SLAM_STAND_CORRECTION = (0.03, math.radians(0.5))
+# and while a way is searched for at that stand: two answers each a stand's width off the place are this far apart. A new
+# place throws the search away, and it went between two 31 mm apart for 175 s (mock day 2026-12-26). What is kept back comes
+# in once the search is over, as any correction does while driving
+SLAM_SEARCH_CORRECTION = (0.06, math.radians(1.0))
 HOLD_MAX_M = 1.5  # the travel a mission's hold may cover before it is no longer trusted (provisional)
 # the installed snapshot's newest scan, from its first beam (lead 2026-12-24, docs/validation/2026-12-24-layer-budget-020.md):
 # past the revolution and the budget the stop counts on, the stop takes the rest of the age too (``RealLayer.limit``), so

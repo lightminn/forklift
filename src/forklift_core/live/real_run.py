@@ -2408,7 +2408,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
     # laid along the odometry's axes, stays the field's own size whichever way the truck stands
     odo = RealOdometry(vehicle, max_gap_s=0.2, carry_gaps=True, initial_pose=_odom_start(prep))
     tracker = SlamPoseTracker(max_age_s=ra.SLAM_MAX_AGE_S, hold_limit_m=ra.HOLD_MAX_M, bootstrap_scan_id=0,
-                              same_correction=ra.SLAM_SAME_CORRECTION, stand_correction=ra.SLAM_STAND_CORRECTION)
+                              same_correction=ra.SLAM_SAME_CORRECTION, stand_correction=ra.SLAM_STAND_CORRECTION,
+                              search_correction=ra.SLAM_SEARCH_CORRECTION)
     # the real SLAM source starts by relocalizing (PR 7 design 6.1, 6, 7c-2c): no identity
     # correction -- the session opens a generation the operator confirms (or declares) on the bridge's first instance
     from forklift_core.live.real_slam_source import RealSlamSource
