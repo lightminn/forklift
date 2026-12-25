@@ -12011,6 +12011,11 @@ class MissionCore:
             return "approach_end_moved"
         if reverse_within_end(path, self.approach_lead_m()):
             return "approach_reverse_in_lead"
+        if self.mission_kind == "C" and self.c_plan.get("judge") is not None:
+            # what its first plan was asked at adoption: the blades' way by the camera's look, the reach
+            why, _, record = self.c_plan["judge"](SimpleNamespace(approach=path, insert=self.paths.get("insert")), self.c_plan)
+            self.state.setdefault("c_mission", {})["approach_again"] = {"why": why, **dict(record)}
+            return why
         return None
 
     def stop_replan(self, t: float, reason: str, stop: dict) -> bool:
@@ -12238,8 +12243,8 @@ class MissionCore:
         options, geometry = self.options, self.geometry
         pick = self.pocket["planning_pickup"]
         target = PlanningPose(float(pick.x_m), float(pick.y_m), float(pick.yaw_rad))
-        if self.mission_kind == "C":  # its first plan's grids and outline
-            grid_ = dict(self.hooks.c_grid_kwargs(self.c_plan))
+        if self.mission_kind == "C":  # its first plan's grid for this stage, and outline
+            grid_ = {k: v for k, v in self.hooks.c_grid_kwargs(self.c_plan).items() if k != "stage_occupancy"}
             grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in self.c_plan["approach_rect"]))
         else:
             grid_ = dict(self.hooks.grid_kwargs("mission", target))

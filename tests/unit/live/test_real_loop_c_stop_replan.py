@@ -42,6 +42,32 @@ def test_it_plans_round_its_own_outline(c_open):
     assert np.allclose((o.x_m, o.y_m, o.length_m, o.width_m, o.yaw_rad), r.core.c_plan["approach_rect"])
 
 
+def test_its_request_is_one_the_worker_takes(c_open):
+    """The first plan's grids name one for each later stage, which the approach's own search does not take."""
+    import inspect
+
+    from forklift_core.planning.pallet_mission import plan_approach_leg
+    from forklift_core.planning.geometry import Pose2D
+    r = missed()
+    run_until(r, lambda: r.core.stop_need is not None or ended(r), limit=8000)
+    r.core.hooks.c_grid_kwargs = lambda c: {"occupancy": "raw", "stage_occupancy": {"insert": "cleared"}}
+    job = r.core._approach_payload(None, Pose2D(0.0, 0.0, 0.0))  # noqa: SLF001
+    assert job["kwargs"]["occupancy"] == "raw"
+    inspect.signature(plan_approach_leg).bind(*job["args"], **job["kwargs"])
+
+
+def test_a_way_the_camera_saw_blocked_is_not_taken(c_open):
+    r = missed()
+    run_until(r, lambda: r.core.stop_need is not None or ended(r), limit=8000)
+    asked = []
+    r.core.c_plan["judge"] = lambda plan, c: (asked.append(plan), ("blade_way_blocked", [], {}))[1]
+    run_until(r, lambda: ended(r) or r.core.ms.phase == "lift", limit=12000)
+    assert ended(r) and asked and all(len(p.approach.poses) and len(p.insert.poses) for p in asked)
+    (res,) = r.loop.session.results
+    assert res["c_mission"]["approach_again"]["why"] == "blade_way_blocked", res
+    assert not any(a["status"] == "success" for x in res.get("stop_replans", ()) for a in x.get("answers", ()))
+
+
 def test_with_the_option_off_it_ends_as_before(c_open):
     r = missed(real_approach_stop_replan=False)
     run_until(r, lambda: ended(r), limit=8000)

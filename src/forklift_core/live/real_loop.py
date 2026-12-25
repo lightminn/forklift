@@ -5127,13 +5127,13 @@ class RealLoop:
         record = {"time_s": float(t), "fit": fit_, "load_rel": [float(v) for v in compose(
             invert(self.odom_pose), pallet_centre(reg.candidate.face_odom, rec_.s.spec.deck_depth_m))]}
         self.core.state.setdefault("c_mission", {})["insert_end_fit"] = record
-        if fit_["why"] is not None:
-            record["why"] = {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]]
-            return record["why"]
         reach = self._c_reach(fit_, region, stop_m=0.0, yaw_rad=0.0)
         record["reach_m"] = reach
         if reach is not None and reach > float(rec_.s.fork_fit.usable_depth_m) + 1e-12:
-            record["why"] = "past_forward_limit"
+            record["why"] = "past_forward_limit"  # first: a fit that reads outside is lifted with a warning, this is not
+            return record["why"]
+        if fit_["why"] is not None:
+            record["why"] = {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]]
             return record["why"]
         return None
 
