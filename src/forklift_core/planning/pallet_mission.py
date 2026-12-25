@@ -2483,6 +2483,9 @@ def plan_transport(
     loaded_travel = transport_travel_config if transport_travel_config is not None else travel_config
     exit_ = keepout_exit_prefix(scenario, geometry, loaded_travel.clearance_m, exit_prefix)
 
+    def at_clearance(cfg, clearance_m: float):
+        return cfg if clearance_m == cfg.clearance_m else replace(cfg, clearance_m=clearance_m)
+
     def kept(stage: str, plan, clearance_m: float) -> PlanResult:
         """``plan(clearance)``, once more at the permission's own when the first ended with no way (not with its time)."""
         got = note(stage, plan(clearance_m))
@@ -2510,7 +2513,7 @@ def plan_transport(
             straight_props=props,
         ), others("transport"), loaded, geometry.loaded_footprint, (pickup["extracted"], destination["predelivery"]), cfg.clearance_m)
 
-    transport = kept("transport_search", lambda c: transport_from(replace(loaded_travel, clearance_m=c)),
+    transport = kept("transport_search", lambda c: transport_from(at_clearance(loaded_travel, c)),
                      loaded_travel.clearance_m)
     if transport.status == "invalid_start" and occupancy is not None:
         # The extracted pose sits where the pallet was: within the travel
@@ -2578,7 +2581,7 @@ def plan_transport(
             search_props + [delivered, *also],
             geometry.unloaded_footprint,
             scenario.bounds,
-            replace(travel_config, clearance_m=clearance_m),
+            at_clearance(travel_config, clearance_m),
             occupancy=grid_of("later", docking_grid),
             deadline=op.sooner(deadline, limit),
             slot_props=slot_props,
