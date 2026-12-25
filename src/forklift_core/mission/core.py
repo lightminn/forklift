@@ -4100,6 +4100,34 @@ class MissionCore:
         self.state["insert_along_max_m"] = max(abs(along), float(self.state.get("insert_along_max_m", 0.0)))
         return np.array([float(rear[0]) + along * c, float(rear[1]) + along * s, float(rear[2])])
 
+    STEADY_MOST = (0.03, math.radians(0.5))  # m, rad: a pose this far from the steady one is taken as it is, at once
+
+    def steady_follow_pose(self, rear, signed_speed: float, dt: float):
+        """The pose the steering follows its path by: the SLAM's corrections, taken over ``real_steady_follow_s`` (0: as
+        they come) while every check goes on reading the pose of now. The scan matches scatter by up to a centimetre and
+        0.2 deg, ten a second; each moved the steering's target, the motor ran after it and the wheels crept behind it
+        half of the way (docs/plans/2026-12-25-steady-follow.md). Not at a stand, where an end is judged, and never in the
+        insert, which has a rule of its own."""
+        tau, slam = float(getattr(self.options, "real_steady_follow_s", 0.0) or 0.0), self.slam
+        if tau <= 0.0 or slam is None or slam["tracker"].applied is None or self.ms.phase == "insert":
+            self._steady = None
+            return rear
+        now, applied = tuple(float(v) for v in rear), tuple(float(v) for v in slam["tracker"].applied[0])
+        was = getattr(self, "_steady", None)
+        self._steady = applied
+        if was is None or was == applied or abs(signed_speed) < 0.005:
+            return rear
+        old = compose(was, compose(invert(applied), now))  # where the steady correction puts the truck
+        dx, dy, dyaw = now[0] - old[0], now[1] - old[1], math.remainder(now[2] - old[2], math.tau)
+        if math.hypot(dx, dy) > self.STEADY_MOST[0] or abs(dyaw) > self.STEADY_MOST[1]:
+            return rear
+        w = float(dt) / (tau + float(dt))
+        pose = (old[0] + w * dx, old[1] + w * dy, old[2] + w * dyaw)
+        self._steady = compose(pose, invert(compose(invert(applied), now)))
+        off = math.hypot(now[0] - pose[0], now[1] - pose[1])
+        self.state["steady_off_max_m"] = max(off, float(self.state.get("steady_off_max_m", 0.0)))
+        return np.array(pose)
+
     def _docking_window(self) -> bool:
         """The insert, a raised pick's stand-and-lift or the approach's last straight before it, of a docking that follows
         the SLAM."""
@@ -4233,7 +4261,8 @@ class MissionCore:
             # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
             if self.slam_stand(t, False):
                 rear = hooks.slam_rear(t)
-        tracking = trackers[ms.phase].update(self.insert_follow_pose(rear), signed_speed, dt)
+        tracking = trackers[ms.phase].update(self.steady_follow_pose(self.insert_follow_pose(rear), signed_speed, dt),
+                                             signed_speed, dt)
         if real_diag_:
             tr_ = trackers[ms.phase]
             self._raw_tracking = {"t": float(t), "tracker": id(tr_), **(getattr(tr_, "last_endpoint", None) or {}),
