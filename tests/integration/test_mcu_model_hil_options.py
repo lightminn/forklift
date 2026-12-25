@@ -4,6 +4,7 @@ still taken), ``--accept-log`` (each frame the core handled: its prior mode and 
 ``--axis-log`` (each MCU tick's wall gap, mode, lift, steering and wheel speeds)."""
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -21,6 +22,7 @@ from forklift_core.mcu_link.messages import (
     ClearFaults,
     Disarm,
     Drive,
+    FaultFlag,
     LinkDecoder,
     McuState,
     StateFlag,
@@ -471,6 +473,26 @@ def test_the_wheels_turn_as_one_only_under_friction(mcu_model):
         assert r.returncode == 2 and "--wheel-together" in r.stderr
 
 
+def _board(name):
+    """``name``'s value in the truck's board_config.c."""
+    text = (REPO / "firmware/boards/weact_h743/src/board_config.c").read_text()
+    return float(re.search(rf"c\.{name}(?:\[ch\])? = ([0-9.]+)f?;", text)[1])
+
+
+@pytest.mark.parametrize("over", [-1.0, 1.0])
+def test_a_drive_motors_current_faults_at_the_boards_limit(mcu_model, over):
+    """At 5 A, half the truck's limit, a mock day ended on 2026-12-25 where the truck would have driven on."""
+    m = Model(mcu_model, "--wheel-friction", "0.06:0.09:0.03:0.15", "--wheel-current-at-ms",
+              f"L:0:{_board('overcurrent_a') + over}")
+    try:
+        s = m.states(0.4)[-1]
+        m.send(Arm(s.boot_id, s.mcu_time_us, ARM_DEGRADE), 9)
+        got = m.states(0.12)
+        assert any(x.fault_flags & FaultFlag.OVERCURRENT_L for x in got) == (over > 0), got[-1]
+    finally:
+        m.close()
+
+
 def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):
     """SIGUSR2 stands the drive wheels whatever the duty, --wheel-load's as well, and the next one lets them go."""
     m = Model(mcu_model, "--wheel-load", "0.04:0.04:0:0:0:0")
@@ -490,7 +512,7 @@ def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):
         s = m.states(0.4)[-1]
         m.send(Arm(s.boot_id, s.mcu_time_us, ARM_DEGRADE), 9)
         drive(0.2)
-        rate[0] = 1.0  # duty 0.1: held, 3.6 A, under the board's 5 A
+        rate[0] = 1.0  # duty 0.1: held, 3.6 A, under the board's 10 A
         rolling = drive(0.5)
         assert rolling[-1].wheel_count_left - rolling[0].wheel_count_left > 300
         m.proc.send_signal(signal.SIGUSR2)
