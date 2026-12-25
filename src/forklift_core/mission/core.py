@@ -12942,6 +12942,8 @@ class MissionCore:
         if p.site == "prepare":
             if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
                 record["lead_retry"] = value["lead_retry"]
+            if ok and isinstance(value, dict) and value.get("found") is not None:
+                record["found"] = value["found"]  # whether the way of the map's check was gone on with
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
@@ -13065,7 +13067,8 @@ class MissionCore:
             return "known_pallets_on"
         return None
 
-    def known_pallet_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None = None) -> str | None:
+    def known_pallet_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None = None,
+                             found: dict | None = None) -> str | None:
         """A submit whose pallet pose the operator entered in map coordinates (design 2026-11-19-known-pallet-start 1;
         the S10 case A): the mission plan asked from where the truck stands, as an observation's would be (the worker's
         ``plan_transport`` on the mission's inputs), through the preparation. ``pickup``: (x, y, yaw) in the map --
@@ -13096,6 +13099,8 @@ class MissionCore:
             # is planned once more with a straight just longer than the lead
             lead_ = float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
             payload_["lead_retry"] = {"lead_m": lead_, "straight_m": lead_ + self.LEAD_RETRY_MARGIN_M}
+        if found is not None:
+            payload_["found"] = found
         self.prepare_request(t, rear, inputs, payload_, job="plan_transport", targets_revision=targets_revision)
         return None
 

@@ -181,3 +181,26 @@ def test_either_grids_search_without_enough_time_leaves_the_answer_open(monkeypa
 def test_a_failed_stage_says_whether_its_time_ran_out(status, others, late):
     got = pm._failed("transport", SimpleNamespace(status=status, other_pallets=others))  # noqa: SLF001
     assert got.out_of_time is late and got.status == f"transport:{status}"
+
+
+def test_the_ways_of_the_maps_check_are_gone_on_with_and_searched_anew_only_where_one_is_blocked(monkeypatch):
+    """docs/plans/2026-12-25-start-with-found-way.md."""
+    asked = []
+
+    def planner(world, config, *, geometry, trace, found=None, legs_of=None):
+        asked.append((geometry.alignment_straight_m, found))
+        return blocked if "approach" in (found or {}) and not clear else good
+
+    monkeypatch.setattr(pm, "plan_transport", planner)
+    good, blocked = plan(1.2), SimpleNamespace(success=False, status="approach:found_blocked")
+    job = {"args": ("world", "cfg"), "kwargs": {"geometry": Geometry(), "trace": []}, "lead_retry": LEAD,
+           "found": {"approach": "way", "transport": "carry", "straight_m": 1.01}}
+    clear = True
+    got = plan_worker._run("plan_transport", job)  # noqa: SLF001
+    assert got["result"] is good and got["found"] == "taken"
+    assert asked == [(1.01, {"approach": "way", "transport": "carry"})]
+    asked.clear()
+    clear = False
+    got = plan_worker._run("plan_transport", job)  # noqa: SLF001
+    assert got["result"] is good and got["found"] == "blocked"
+    assert asked == [(1.01, {"approach": "way", "transport": "carry"}), (0.8, {"transport": "carry"})]
