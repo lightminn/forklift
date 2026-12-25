@@ -913,6 +913,7 @@ test("a truck not found on its map yet is said to be looked for, and one of seve
   const taking = placeNote({ screen: "home", st: st({ goto: { ...goto(two), place: { place_id: "g", pose: at, choose: true } } }), finding: 100 });
   assert.match(taking.title, /맞춰 보고 있습니다/);
   assert.equal(taking.pick, undefined);
+  assert.equal(placeNote({ screen: "drive", st: st({ goto: { ...goto(two), place: { choose: true } } }), finding: 100, hasLease: true }).text, ""); // it may be driven meanwhile
   // driving: the words change under a held stick, the card does not; a place is told only with the control in hand
   const cards = [null, two, { status: "accepted", pose: at }].map((l) => seen("drive", l, { hasLease: true }).mid);
   assert.equal(new Set(cards).size, 1);

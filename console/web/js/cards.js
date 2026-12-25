@@ -26,7 +26,7 @@ const DOING = { round: "팔레트를 옮기고 있습니다", operating: "팔레
 export function placeNote({ screen, st, finding, hasLease, move }) {
   if (!st?.goto) return null;
   const n = placesOf(st)?.length;
-  if (st.goto.place?.choose || n && move?.task?.job?.kind === "place") return { title: "알려준 자리에서 맞춰 보고 있습니다", text: st.lease?.holder && !hasLease ? WAITING.lease : "차는 움직이지 않습니다." };
+  if (st.goto.place?.choose || n && move?.task?.job?.kind === "place") return { title: "알려준 자리에서 맞춰 보고 있습니다", text: st.lease?.holder && !hasLease ? WAITING.lease : screen === "drive" ? "" : "차는 움직이지 않습니다." };
   if (n && screen === "drive" && !hasLease) return { title: `지도에 맞는 자리가 ${n}곳입니다`, text: "몰 수 있게 되면 차가 있는 쪽을 지도에서 고릅니다." };
   if (n) return { title: "차가 어디에 있나요?", text: `지도에 맞는 자리가 ${n}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.${screen === "home" && move?.task?.refused?.step === "place" ? " 맞는 자리가 그새 바뀌었으니 다시 누르세요." : ""}`, pick: "here" };
   if (!(finding >= 1000)) return null; // it is there before anyone could read this
