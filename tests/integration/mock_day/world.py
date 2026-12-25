@@ -107,6 +107,14 @@ def surface_under(xy) -> float:
     return 0.0
 
 
+def platform_args(args: list, out: Path) -> list:
+    """The stands under the truck's lift by drive time: the model's forks come down onto one while ``Truth`` says their
+    tips are over it. One height: the highest's."""
+    if not STANDS or "--lift-open" not in args or "--lift-platform" in args:
+        return []
+    return ["--lift-platform", f"{max(s[3] for s in STANDS)}:{out / 'under_the_forks'}"]
+
+
 LAG_MAX_S = 0.15  # the FIFO's own block is about 55 ms; what carrying a pose on cost is kept (guess_error_m)
 TRUTH = struct.Struct("<7d")
 
@@ -179,7 +187,7 @@ class Truth:
         self.lag_max_s = 0.0  # the longest a scan's beams ran past the newest plant row: its poses were carried on
         self.gap = None  # the least fork-block gap while the forks are in the pallet, down
         self.guess, self.guess_error_m = None, 0.0  # a scan's last pose carried on, against the row that came later
-        self.next_csv = 0
+        self.next_csv, self.under, self.over = 0, out / "under_the_forks", False
         self.ended = False
 
     def event(self, kind: str, **kw) -> None:
@@ -225,6 +233,12 @@ class Truth:
             self.guess_error_m = max(self.guess_error_m, math.hypot(self.pose[0] - self.guess[1], self.pose[1] - self.guess[2]))
             self.guess = None
         self._pallet()
+        if STANDS and host >= self.next_csv:
+            x, y, yaw = self.pose
+            over = surface_under((x + FORK_TIP_M * math.cos(yaw), y + FORK_TIP_M * math.sin(yaw))) > 0.0
+            if over != self.over:
+                self.over = over
+                self.under.touch() if over else self.under.unlink(missing_ok=True)
         if host >= self.next_csv:
             self.next_csv = host + 20_000_000
             self._insertion()
@@ -417,7 +431,8 @@ def main() -> int:
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
     proc, _path, bench = rehearsal_bench.start("drive", args.out, args.build,
-                                               ["--axis-log", str(fifo), *args.model_arg], 3 * 3600 * 1000)
+                                               ["--axis-log", str(fifo), *args.model_arg, *platform_args(args.model_arg, args.out)],
+                                               3 * 3600 * 1000)
     hold = os.open(bench["pts"], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)  # the cable stays in between two programs
     reader = threading.Thread(target=truth.run, daemon=True)
     reader.start()

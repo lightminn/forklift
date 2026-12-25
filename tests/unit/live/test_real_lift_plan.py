@@ -37,7 +37,9 @@ def test_a_surface_above_what_the_lift_reaches_is_refused():
     assert e.value.reasons == ["lift_plan:surface_too_high"]
 
 
-def test_putting_on_a_raised_surface_is_left_for_later():
+def test_putting_on_a_raised_surface_is_taken_with_the_switch_on_alone(monkeypatch):
+    assert plan(0.13, 0.13).plan.drop_command_m == pytest.approx(0.13)
+    monkeypatch.setattr(rlp, "RAISED_DROP", False)
     with pytest.raises(rlp.RealLiftRefused) as e:
         plan(0.13, 0.13)
     assert e.value.reasons == ["lift_plan:raised_drop_real_later"]
