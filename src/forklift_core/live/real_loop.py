@@ -5163,8 +5163,8 @@ class RealLoop:
     def _c_fit_at_stop(self, booked, reg) -> dict:
         """The fork fit over the stop this piece leaves room for (``_c_envelope``). ``over``: what of it is the speed's
         alone, the truck fitting as it stands here -- None (it does not), ``"outside"`` (the stop ends with the forks'
-        foremost corner still before the face, where there is no wall to meet), ``"speed"`` (at ``INSERT_SLOW_MPS`` its
-        stop fits) or ``"slow"`` (not at that either)."""
+        foremost corner still before the face, where there is no wall to meet), ``"speed"`` (slowed to
+        ``INSERT_SLOW_MPS`` its stop fits, ``_slowed_mps``) or ``"slow"`` (not at that either)."""
         from forklift_core.live import c_region as cr
         from forklift_core.live import fork_trial as ft
         from forklift_core.live.recognition_worker import compose
@@ -5189,8 +5189,19 @@ class RealLoop:
             if tips + env["stop_m"] + abs(float(recog[1])) + corner * swung <= 0.0:
                 over = "outside"
             else:
-                over = "speed" if at_stop(self._c_envelope(booked, self.INSERT_SLOW_MPS))["why"] is None else "slow"
+                over = "speed" if at_stop(self._c_envelope(booked, self._slowed_mps(env["speed_mps"])))["why"] is None \
+                    else "slow"
         return {"envelope": env, "fit": fit, "over": over, "tips_m": tips}
+
+    def _slowed_mps(self, v: float) -> float:
+        """The speed whose stop is as long as slowing down from ``v`` to ``INSERT_SLOW_MPS`` and stopping from there: the
+        frames go out this very tick, so the time without one (the stop model's latency) is driven at the slower speed
+        (Codex 2026-12-25: judged at the slower speed alone, the way there was left out)."""
+        model, slow = self._b_stop_model(mechanical=True), self.INSERT_SLOW_MPS
+        if v <= slow:
+            return v
+        late, a = float(model["latency_s"]), float(model["decel_mps2"])
+        return a * (math.sqrt(late ** 2 + 2.0 * (late * slow + v ** 2 / (2.0 * a)) / a) - late)
 
     def _c_over_speed(self, booked, got: dict, writes: dict):
         """The piece's stop does not fit for the speed the truck has at this moment (the push that starts the wheels: on
@@ -10115,10 +10126,6 @@ class RealLoop:
                 drive = self._redrive(start_, drive, steer)
                 speed = float(drive.speed_mps)
                 self._start_raised_ns = int(now_ns)
-        slow_ = speed if speed == 0.0 else self._c_insert_speed(speed, (float(np.asarray(steer, float)[0]) + self._pushed,))
-        if slow_ != speed:
-            drive = self._redrive(slow_, drive, steer)
-            speed = float(drive.speed_mps)
         lift = float(self.core.ms.lift_command)
         press = self._timed_lift_frame(self._t(now_ns))
         if press is not None and speed != 0.0:
@@ -10141,6 +10148,10 @@ class RealLoop:
         want_ = float(np.asarray(steer, dtype=float)[0])
         angle_ = self._steer_sent(now_ns, want_, speed)
         self._pushed = angle_ - want_  # (the slew goes on from the angle without it: ``steer``)
+        slow_ = speed if speed == 0.0 else self._c_insert_speed(speed, (angle_,))
+        if slow_ != speed:
+            drive = self._redrive(slow_, drive, steer)
+            speed = float(drive.speed_mps)
         if self._pushed != 0.0:
             drive = dataclasses.replace(drive, steering_rad=(angle_,))
         cmd = port.make_command(now_ns, now_ns + int(DRIVE_LIFE_S * 1e9), drive, steer, sent, mode)

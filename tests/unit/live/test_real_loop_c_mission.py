@@ -757,6 +757,20 @@ def test_a_truck_whose_stop_does_not_fit_at_the_slower_speed_either_is_held_at_o
     assert got["slowed"] == 0 and got["held"] >= 1
 
 
+def test_slowing_down_is_judged_with_the_way_it_takes(c_open):
+    loop = c_rig().loop
+    m, slow = loop._b_stop_model(mechanical=True), loop.INSERT_SLOW_MPS  # noqa: SLF001
+
+    def travel(v):
+        return loop._stop_envelope(v, 0.1, m)["travel_m"]  # noqa: SLF001
+
+    for v in (0.05, 0.09):
+        got = loop._slowed_mps(v)  # noqa: SLF001
+        assert slow < got < v
+        assert travel(got) == pytest.approx(m["latency_s"] * slow + v ** 2 / (2 * m["decel_mps2"]))
+    assert loop._slowed_mps(slow) == pytest.approx(slow)  # noqa: SLF001
+
+
 def test_where_the_push_was_held_three_times_the_next_one_is_half(c_open):
     r = c_rig()
     c_submitted(r)
