@@ -8,7 +8,7 @@ shared by the loop and the observe run's SLAM path (PR 7 design 6.1, 8: "the loo
   (the acceleration over half the interval and a count at each end -- ``EncoderSpeedParams.error``), so the largest
   speed inside the interval, not its mean (Codex 5a impl P1-4); the yaw rate from the wheel difference with both
   widths. An entry is ``(lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok, speed_mps, yaw_rate)``: the last two
-  are those bounds themselves, None without an interval to read them from.
+  are those bounds themselves (the turn at least the steering's), None without an interval to read them from.
 """
 
 from __future__ import annotations
@@ -85,6 +85,7 @@ def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev,
                 speed_ok = False
             if turn > v_scan_mps * max(kappa_max, 1e-9) + 1e-9:
                 yaw_ok = False
+            turn = max(turn, speed * kappa)  # the steered one: a slipping wheel can read as the other
     # a silence carried over by the counts: the pose goes on, no scan is placed inside it
     return (lo, hi_s, pose, not step.continuity_broken and step.reason != "carried", included, speed_ok, yaw_ok,
             speed, turn), nxt

@@ -4543,6 +4543,10 @@ class RealLoop:
             v_scan_mps=self.v_scan_mps, kappa_max=self.kappa_max,
             # the play compensation: the bound widened around the wheel estimate, not the motor q past it (PR-1b r2)
             steering_rad=None if play is None else play.odometry_angle(float(state.steering_rad)))
+        c = self.book.confirmed
+        if c is not None and entry[7] is not None:  # the command of now: ended, it is gone when the scan is placed
+            v = abs(float(c.speed_mps))
+            entry = (*entry[:7], max(entry[7], v), max(entry[8], v * abs(float(c.curvature_inv_m))))
         self.odom_history.append(entry)
         for listener in self.odom_listeners:
             listener(entry)
@@ -4704,7 +4708,7 @@ class RealLoop:
         later = self.real_layer.planning_grid(self._planning_key())
         if got is None or later is None:
             raise RealRequireFailed("c_grid_not_ready")
-        raw = got[0]
+        raw = got[2]  # with the marks of a truck in motion: this one may stand now
         raw_occ = snapshot_to_occupancy(raw)
         insert = snapshot_to_occupancy(exempt_region(raw, tuple(float(v) for v in c["region"])))
         return {"occupancy": raw_occ, "stage_occupancy": {"insert": insert, "extract": later, "later": later}}
@@ -5390,7 +5394,7 @@ class RealLoop:
     def scan_less_error(self, first_s: float, last_s: float) -> tuple[float, float]:
         """The layer's ``scan_less`` (docs/plans/2026-12-25-scan-own-speed.md): the error table counts ``v_scan`` for
         ``scan_motion_s``; what the wheels read over ``place_scan``'s own window, their error width with it, or the
-        commanded speed when that is more, is how fast the truck went. (0, 0), the table's, with any reading missing."""
+        speed commanded in it when that is more (``_odom_entry``), is how fast the truck went. (0, 0), the table's, with any reading missing."""
         dt = scan_motion_s(self.real_layer.scan_period_s, self.state_delay_s)
         h = list(self.odom_history)
         early = [k for k, e in enumerate(h) if e[1] <= first_s - dt]

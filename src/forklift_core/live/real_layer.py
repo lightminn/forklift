@@ -1206,7 +1206,14 @@ def _compute(job: dict) -> dict:
         path = np.asarray([job["current_pose"]], dtype=float)
     check = DrivePermission(job["permission_config"]).check_path(
         snapshot, path, job["footprint"], job["own"], current_pose=job["current_pose"], direction=job["direction"])
-    c_raw = (raw, placed_scans(grid, now_s, job["correction"])) if job.get("c_raw") else None
+    c_raw = None
+    if job.get("c_raw"):
+        planned = raw  # C's own planning grids: as raw, with the marks a truck in motion will meet (``table_marks``)
+        if any(max(s.less_error) > 0.0 for s in grid.scans):
+            kept = None if not promoted else plan_grid.snapshot(now_s, job["correction"], job["version"],
+                                                                table_marks=True).state == OCCUPIED
+            planned = grid.snapshot(now_s, job["correction"], job["version"], keep_occupied=kept, table_marks=True)
+        c_raw = (raw, placed_scans(grid, now_s, job["correction"]), planned)
     return {"snapshot": snapshot, "path_ahead": path, "planning": planning, "check": check, "c_raw": c_raw}
 
 

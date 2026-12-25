@@ -315,7 +315,7 @@ def test_unseen_is_what_the_permission_would_still_stop_at_from_near():
 
 
 # --- a scan's own speed (docs/plans/2026-12-25-scan-own-speed.md) ------------------------------------------------------
-DT_S, V_TABLE, KAPPA = 0.145, 0.34, 0.528  # the operating run's scan window, its bound, its sharpest curve
+DT_S, V_TABLE, KAPPA = 0.176, 0.34, 0.528  # the operating run's scan window, its bound, its sharpest curve
 
 
 @pytest.fixture(params=[False, True], ids=["whole-grid", "truck"])

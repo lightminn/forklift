@@ -498,6 +498,37 @@ def test_a_scans_own_error_is_what_the_wheels_read_while_it_was_taken():
     assert [e[7] for e in list(rig_history(r))[-3:]] != [None] * 3
 
 
+def test_a_command_ended_before_the_scan_is_placed_still_counts():
+    """Codex 2026-12-25 P2: 0.2 m/s on a curve, stopped while the scan was taken; braked wheels read less than the truck did."""
+    from types import SimpleNamespace
+
+    r = rig()
+    r.loop.book.confirmed = SimpleNamespace(speed_mps=-0.2, curvature_inv_m=0.5, wheels=(0.0, 0.0))
+    state = SimpleNamespace(boot_id=1, mcu_time_us=1_000_000, wheel_count_left=0, wheel_count_right=0, steering_rad=0.0)
+    step = SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None)
+    r.loop.odom_history.clear()
+    r.loop._odom_prev = (1, 0.98, (0, 0))
+    r.loop.odom_history.append((0.0, 0.0, (0.0, 0.0, 0.0), True, True, True, True, 0.0, 0.0))
+    r.loop._odom_entry(state, 10**9, step)
+    assert r.loop.odom_history[-1][7] >= 0.2 and r.loop.odom_history[-1][8] >= 0.1
+
+
+def test_the_turn_counted_is_at_least_the_steered_one():
+    """Both wheels reading alike on a turned wheel (one slipping) is no straight drive."""
+    from forklift_core.live.odom_history import odom_entry
+
+    r = rig()
+    p = r.loop.params
+    per_m = p.counts_per_rev[0] / (2 * math.pi * p.radius_m[0])
+    state = SimpleNamespace(boot_id=1, mcu_time_us=1_020_000, wheel_count_left=round(0.004 * per_m),
+                            wheel_count_right=round(0.004 * per_m), steering_rad=0.3)
+    step = SimpleNamespace(pose=(0.0, 0.0, 0.0), continuity_broken=False, reason=None)
+    entry, _ = odom_entry(state, step, hi_s=1.0, delay_b=0.0, state_delay_s=0.05, prev=(1, 1.0, (0, 0)), has_history=True,
+                          params=p, v_scan_mps=0.34, kappa_max=0.5)
+    kappa, _dk = p.turn_bound((0.3,), 0.02)
+    assert entry[8] >= entry[7] * kappa > 0.0
+
+
 def rig_history(r):
     """The loop's own entries, not the ones put there."""
     r.loop.odom_history.clear()
