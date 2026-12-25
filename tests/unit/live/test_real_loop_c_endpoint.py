@@ -16,9 +16,9 @@ from test_real_loop_c_mission import c_open, c_rig, c_submitted  # noqa: F401 --
 assert c_open
 
 
-def miss_in(r, phase, monkeypatch, yaw_off=0.04, past_m=0.0, within_m=0.05):
-    """The measured heading turns ``yaw_off`` in the last ``within_m`` of ``phase``'s path, the truck ``past_m`` further on
-    (and stays so in that phase)."""
+def miss_in(r, phase, monkeypatch, yaw_off=0.04, past_m=0.0, side_m=0.0, within_m=0.05):
+    """The measured heading turns ``yaw_off`` in the last ``within_m`` of ``phase``'s path, the truck ``past_m`` further on and
+    ``side_m`` to the left (and stays so in that phase)."""
     tick = r.core.hooks._base._tick  # noqa: SLF001
     orig = tick.slam_rear
     box = {"on": False}
@@ -30,7 +30,7 @@ def miss_in(r, phase, monkeypatch, yaw_off=0.04, past_m=0.0, within_m=0.05):
             box["on"] = True
         if box["on"] and r.core.ms.phase == phase:
             rear[2] += yaw_off
-            rear[:2] += past_m * np.array([np.cos(rear[2]), np.sin(rear[2])])
+            rear[:2] += past_m * np.array([np.cos(rear[2]), np.sin(rear[2])]) + side_m * np.array([-np.sin(rear[2]), np.cos(rear[2])])
         return rear
     monkeypatch.setattr(tick, "slam_rear", slam_rear)
 
@@ -72,6 +72,20 @@ def test_a_c_insert_rolled_a_little_past_its_end_lifts_from_there(c_open, monkey
     rows = warned(r, "endpoint_off_tolerance")
     assert [row["phase"] for row in rows] == ["insert"] and rows[0]["failure"] is None
     assert 0.008 < rows[0]["position_error_m"] < 0.021
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert"])
+def test_a_c_end_missed_sideways_goes_on_from_the_stand(phase, c_open, monkeypatch):
+    """A map job's rule since the insert follows the SLAM; a camera job drove at an end 12 mm beside it for its whole time."""
+    r = c_rig()
+    miss_in(r, phase, monkeypatch, yaw_off=0.0, side_m=0.012, within_m=0.02)
+    c_submitted(r)
+    nxt = {"approach": "insert", "insert": "lift"}[phase]
+    run_until(r, lambda: r.core.ms.phase == nxt or ended(r), limit=8000)
+    assert r.core.ms.phase == nxt, (r.core.commands.end_reason, stages(r))
+    assert [row["phase"] for row in warned(r, "endpoint_off_tolerance")] == [phase]
+    if phase == "approach":
+        assert "transition" in r.core.state["c_mission"]  # the fit judged at that stand
 
 
 def shifted(r, name, monkeypatch, lateral=0.08):

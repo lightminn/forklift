@@ -4552,19 +4552,20 @@ class MissionCore:
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
         c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
+            ends_beside_ = self.mission_kind == "C" or self.docking_follows_slam()
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):
                 self._end_miss = key_
-            elif (slam is not None and (self.docking_follows_slam() or ms.phase == "insert")
+            elif (slam is not None and ends_beside_
                     and tracking.status == "tracking" and tracking.speed_mps == 0.0
                     and not tracking.at_cusp and not tracking.off_path
                     and trackers[ms.phase].remaining_to_goal_m() <= 1e-6):
                 # the path is run out and the truck beside its end: no hold freezes the last centimetres here, and the
-                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1). In a C's insert too: wheels
-                # that rolled on past the end have nothing left to drive (ws1 33050)
+                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1). A C's too, its hold
+                # notwithstanding: wheels that rolled on past the insert's end have nothing left to drive (ws1 33050)
                 self._end_miss = key_
-            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
+            elif (slam is not None and ends_beside_ and tracking.status == "tracking"
                     and not tracking.at_cusp and not tracking.off_path
                     and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
                 # the last 8 mm of the way with the side outside them: nothing drives the side in there, and the
