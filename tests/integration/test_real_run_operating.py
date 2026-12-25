@@ -378,7 +378,7 @@ class Operating:
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
                  product=None, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
-                 recovery_state=None, raised_drop=False, scan_ranges=None, slow=None):
+                 recovery_state=None, scan_ranges=None, slow=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.logs = rt_evidence.memory_folder(tmp_path)  # in memory while it runs; close() brings them to tmp_path
@@ -400,7 +400,7 @@ class Operating:
                                                      slam_path or self.bridge.path, *extra_argv),
                                    "product": site.product if product is None else product, "serial": SERIAL,
                                    "writes_log": str(self.writes_log), "fake_owner": fake_owner,
-                                   "record_close_fails": record_close_fails, "raised_drop": raised_drop, "slow": slow,
+                                   "record_close_fails": record_close_fails, "slow": slow,
                                    "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),
@@ -694,7 +694,7 @@ def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_mo
         c = OperatingConsole(run.port)
         try:
             s = c.wait(lambda s: s.get("placement") is not None, 10)
-            assert s["map"]["pose"] is None  # its place is not confirmed yet
+            assert s["map"]["pose"] is None and s["path"] is None  # its place is not confirmed yet
             assert s["placement"]["pallet"] is None and s["placement"]["drop"] is None
             assert (s["placement"]["pallet_id"], s["placement"]["drop_id"]) == ("P-S10", "D-S10")
             site_map = s["map"]["site_map"]
@@ -726,6 +726,10 @@ def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_mo
             _moving_accepted(run)
             s = c.wait(lambda s: s["case_a_view"] is not None, 10)
             assert not [w for w in s["warnings"] if w["kind"] == "case_a_placement"], s["warnings"]
+            way, at = s["path"], s["map"]["pose"]  # from where the truck stood to before the pallet, on the same map
+            assert 2 <= len(way) <= 200 and math.hypot(way[0][0] - at["x_m"], way[0][1] - at["y_m"]) < 0.5, (way[:2], at)
+            assert way[-1][0] < spot[0] and math.dist(way[-1], spot[:2]) < 3.0, (way[-1], spot)
+            assert set(s["battery"]) == {"low_v", "v", "raw", "measured"} and s["battery"]["low_v"] == 11.3, s["battery"]
             assert c.ask("place", item="pallet", id="P-S10", pose=None)["reason"] == "mission_active"
         finally:
             with contextlib.suppress(Exception):

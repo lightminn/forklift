@@ -94,7 +94,12 @@ def test_a_run_without_the_inputs_says_so_and_goes_on_from_the_floor():
     assert place(r, "pallet", SPOT, surface_m=0.0)["t"] == "ack"
 
 
-def test_the_drop_is_on_the_floor_only():
+def test_the_drop_has_a_height_of_its_own_unless_raised_drops_are_off(monkeypatch):
+    r = placed(op_rig(), lift_inputs=inputs())
+    assert place(r, "drop", [3.8, -1.0, 0.0], surface_m=0.1)["t"] == "ack"
+    assert status(r)["placement"]["drop_height"]["chosen_m"] == 0.1
+    assert place(r, "drop", [3.8, -1.0, 0.0], surface_m=0)["t"] == "ack"
+    monkeypatch.setattr(rlp, "RAISED_DROP", False)
     r = placed(op_rig(), lift_inputs=inputs())
     assert place(r, "drop", [3.8, -1.0, 0.0], surface_m=0.1)["reason"] == "unsupported"
     assert place(r, "drop", [3.8, -1.0, 0.0], surface_m=0)["t"] == "ack"

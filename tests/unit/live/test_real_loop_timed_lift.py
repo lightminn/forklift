@@ -19,8 +19,9 @@ TABLE = LiftTimedTable(up_mps=0.04, down_mps=0.05, top_m=0.28, start_delay_s=0.1
 class OpenLoopMcu(FreshMcu):
     """A board whose lift sensor does not read: no target is followed, a press runs the motor for at most 3 s."""
 
-    up, down, reads_until_us, cut_low_s = 1.0, 1.0, None, None
+    up, down, reads_until_us, cut_low_s, cut_up_s = 1.0, 1.0, None, None, None
     way, on_us, off, duty = 0, 0, False, 0.0
+    least = 0.0  # the forks go down no further: the floor, or a support under them
 
     def receive(self, msg, seq):
         super().receive(msg, seq)
@@ -47,10 +48,10 @@ class OpenLoopMcu(FreshMcu):
         if self.way and not self.off:
             if self.on_us >= 100_000:
                 v = TABLE.up_mps * self.up if self.way > 0 else -TABLE.down_mps * self.down
-                self.lift = max(0.0, self.lift + v * dt_us / 1e6)
+                self.lift = max(self.least, self.lift + v * dt_us / 1e6)
             self.on_us += dt_us
-            self.off = self.on_us >= 3_000_000 or (self.way < 0 and self.cut_low_s is not None
-                                                   and self.on_us >= self.cut_low_s * 1e6)
+            cut_s = self.cut_low_s if self.way < 0 else self.cut_up_s
+            self.off = self.on_us >= 3_000_000 or (cut_s is not None and self.on_us >= cut_s * 1e6)
 
     def state(self):
         st = super().state()
@@ -279,7 +280,7 @@ def self_checked(monkeypatch, floor_amps=5.4, held_at=0.0, out=True, **mcu):
 
     def state(self):
         s = plain(self)
-        amps = 0.0 if not s.duty_e4[3] else floor_amps if self.way < 0 and self.lift <= held_at else 0.6
+        amps = 0.0 if not s.duty_e4[3] else floor_amps if self.way < 0 and self.lift <= max(held_at, self.least) else 0.6
         return replace(s, current_ma=(0, 0, 0, round(1000 * amps)))
 
     monkeypatch.setattr(OpenLoopMcu, "state", state)
@@ -321,12 +322,13 @@ def test_a_current_that_never_rises_is_lowered_once_more_and_then_the_person_is_
     assert r.shown == {r.told[-1]["serial"]}  # not for the moment before it was lowered again
 
 
-def test_a_lowering_held_high_up_is_lowered_once_more_and_then_the_person_is_asked(monkeypatch):
-    r = self_checked(monkeypatch, held_at=0.05)
+def test_a_lowering_held_high_up_is_lowered_once_more_and_then_told_and_gone_on_from(monkeypatch):
+    r = self_checked(monkeypatch, held_at=0.08)
     monkeypatch.setattr(OpenLoopMcu, "down", 1.0)
     until_asked_or_over(r)
-    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
-    assert [e["how"] for e in r.told] == ["not_checked", "again", "person"]
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.operator_open()
+    assert [e["how"] for e in r.told] == ["not_checked", "again", "current_off", "distance"] and not r.shown
+    assert r.told[2]["off_m"] > 0.05 and r.told[2]["on_m"] == 0.0
 
 
 def test_forks_still_in_by_the_distance_are_the_persons_to_see(monkeypatch):
