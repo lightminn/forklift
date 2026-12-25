@@ -269,6 +269,7 @@ class Hub:
         self.start_limit_s, self.lock_wait_s, self.restart_delay_s = start_limit_s, lock_wait_s, restart_delay_s
         self.mode = "off"  # the mode asked for (what runs, or what failed to)
         self.previous_mode: str | None = None
+        self.move_by = "round"  # what moves a pallet marked on the page: a new hub begins with the round again
         self.child: Child | None = None
         self.epoch = 0
         self.switching: dict | None = None
@@ -322,6 +323,7 @@ class Hub:
                                                       "dfu_seen": self.dfu_seen},
             "teleop_variant": self.variant, "previous_variant": self.previous_variant,
             "survey": self._survey_status(), "round": None if self.round is None else self.round.status(),
+            "move_by": self.move_by,
         }
 
     def _survey_status(self) -> dict | None:
@@ -331,7 +333,7 @@ class Hub:
         problem = hub_survey.drive_map_problem(cfg, cached=True)
         st = {"problem": cfg.survey_problem(), "site": cfg.site(),
               "drive_map": {"ready": problem is None, "problem": problem, **hub_survey.drive_map_names(cfg)},
-              "maps": self.maps.status(), **self.builder.status()}
+              "registered": hub_survey.registered(cfg), "maps": self.maps.status(), **self.builder.status()}
         st["platforms"] = {m: self.platforms_of(m) for m in self._map_ids()}
         st["lift_max_m"], st["put_max_m"] = LIFT_MAX_M, PUT_MAX_M
         if st["build"] is not None:
@@ -950,6 +952,21 @@ class Hub:
 
     async def round_stop(self) -> tuple[bool, str | None]:
         return (False, "round_not_configured") if self.round is None else await self.round.stop()
+
+    async def set_move_by(self, by, client_id=None, lease_id=None) -> tuple[bool, str | None]:
+        """The pallets marked on the page moved by the round or by the operating run; not changed during a round, nor while
+        another page has the operating run's truck (a job of the asking page's own is for that page to see: console/web)."""
+        if by not in ("round", "operating") or by == "operating" and by not in self.runners:
+            return False, "move_by_unknown"
+        if self._lock.locked() or self._closing:
+            return False, "switching"
+        if self.round is not None and self.round.running or (
+                self.mode == "operating" and self._lease_refusal(client_id, lease_id) is not None):
+            return False, "move_by_busy"
+        if by != self.move_by:
+            self.move_by = by
+            self.changed()
+        return True, None
 
     def _no_round(self) -> str | None:
         if self.round is None:
@@ -1575,6 +1592,8 @@ class Hub:
                     fn = self.round_next(msg)
                 elif t == "round_stop":
                     fn = self.round_stop()
+                elif t == "move_by":
+                    fn = self.set_move_by(msg.get("by"), kw["client_id"], kw["lease_id"])
                 elif t == "revert":
                     fn = self.revert(**kw)
                 elif t == "flash":

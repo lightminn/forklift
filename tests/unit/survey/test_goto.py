@@ -558,3 +558,44 @@ def test_a_platform_is_gone_round_and_one_the_truck_stands_at_does_not_hold_it()
         g = near.grid()
         assert g.occupied[int((3.29 - g.origin_x_m) / RES), int((0.0 - g.origin_y_m) / RES)]
     assert m.round_platforms([], (0.0, 0.0, 0.0), FP, 0.1) is m
+
+
+def test_a_short_move_out_of_a_place_goes_where_the_map_has_room():
+    """HIL 2026-12-25: backing turned held the nose's corner; straight back and 0.4 m ahead were free."""
+    from forklift_core.planning.geometry import Bounds, Footprint
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    fp, bounds, here = Footprint(1.29, 0.17, 0.36), Bounds(-5, 5, -5, 5), (0.0, 0.0, 0.0)
+    occ = np.zeros((200, 200), bool)
+    free = OccupancyGrid(-5.0, -5.0, 0.05, occ)
+    plan, move = goto.short_move(here, (-1, -1), [], free, fp, bounds, 0.24)
+    assert move == (-1, 0, 0.4) and plan.success and plan.poses[-1][0] == pytest.approx(-0.4) and set(plan.directions) == {-1}
+    made = []
+    while (got := goto.short_move(here, (-1, -1), made, free, fp, bounds, 0.24)) is not None:
+        made.append(got[1])
+    assert len(made) == len(set(made)) == 12 and made[1] == (-1, 1, 0.4)
+    wall = occ.copy()
+    wall[:int((5.0 - 0.17 - 0.05) / 0.05)] = True  # right behind
+    plan, move = goto.short_move(here, (-1, -1), [], OccupancyGrid(-5.0, -5.0, 0.05, wall), fp, bounds, 0.24)
+    assert move == (1, 0, 0.4) and plan.poses[-1][0] == pytest.approx(0.4)
+    assert goto.short_move(here, (1, 0), [], OccupancyGrid(-5.0, -5.0, 0.05, ~occ), fp, bounds, 0.24) is None
+
+
+def test_a_short_move_ends_where_a_plan_can_begin_and_touches_no_platform():
+    """Codex on #1201: the map the plans use leaves out a platform beside the truck, and no scan shows it."""
+    from forklift_core.planning.geometry import Bounds, Footprint
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    fp, bounds, here = Footprint(1.29, 0.17, 0.36), Bounds(-5, 5, -5, 5), (0.0, 0.0, 0.0)
+    occ = np.zeros((200, 200), bool)
+    free = OccupancyGrid(-5.0, -5.0, 0.05, occ)
+    low = [[1.3, 0.62, 0.0, 0.6, 0.4, 0.1]]  # beside the forks' tip, on the left
+    made = []
+    while (got := goto.short_move(here, (1, 1), made, free, fp, bounds, 0.24, platforms=low)) is not None:
+        made.append(got[1])
+    assert (1, 1, 0.4) not in made and (-1, -1, 0.4) not in made and (1, 0, 0.4) in made and (1, -1, 0.4) in made
+    wall = occ.copy()
+    wall[:int((5.0 - 0.17 - 0.45) / 0.05)] = True  # 0.45 m behind: 0.4 m back would leave no room to plan from
+    grid = OccupancyGrid(-5.0, -5.0, 0.05, wall)
+    assert goto.short_move(here, (-1, 0), [], grid, fp, bounds, 0.24)[1] == (-1, 0, 0.4)
+    assert goto.short_move(here, (-1, 0), [], grid, fp, bounds, 0.24, clearance_m=0.12)[1] == (1, 0, 0.4)
