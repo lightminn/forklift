@@ -318,6 +318,15 @@ def test_unseen_is_what_the_permission_would_still_stop_at_from_near():
 DT_S, V_TABLE, KAPPA = 0.145, 0.34, 0.528  # the operating run's scan window, its bound, its sharpest curve
 
 
+@pytest.fixture(params=[False, True], ids=["whole-grid", "truck"])
+def cells(request, monkeypatch):
+    """Both ways the grid is worked out: the truck's run takes the second (``prefer_cells``)."""
+    from forklift_core.perception import obstacle_grid as og
+
+    monkeypatch.setattr(og, "CLEAR_KERNEL", request.param)
+    monkeypatch.setattr(og, "WINDOWS", request.param)
+
+
 def at_speed(v, w):
     return AgeErrorTable(TABLE.ages_s, tuple(p + v * DT_S for p in TABLE.position_m), tuple(y + w * DT_S for y in TABLE.yaw_rad))
 
@@ -327,7 +336,7 @@ def less(v, w, dt=DT_S):
 
 
 @pytest.mark.parametrize("v,w", [(0.0, 0.0), (0.06, 0.03), (0.2, 0.1)])
-def test_a_scan_taken_slowly_is_judged_as_with_the_table_of_its_own_speed(v, w):
+def test_a_scan_taken_slowly_is_judged_as_with_the_table_of_its_own_speed(v, w, cells):
     from dataclasses import replace
 
     states = []
@@ -366,7 +375,7 @@ WALLS = [1.3 + 0.005 * k for k in range(1, 10)]  # across a cell
 
 
 @pytest.mark.parametrize("v,w", [(0.0, 0.0), (0.06, 0.03), (-0.06, 0.03), (0.2, 0.1), (0.34, -0.18)])
-def test_what_a_moving_scan_hit_stays_marked(v, w):
+def test_what_a_moving_scan_hit_stays_marked(v, w, cells):
     for x_wall in WALLS:
         snap, truth = moving_scan(v, w, x_wall, (abs(v), abs(w)))
         assert len(truth) > 100 and (snap.state == FREE).any()
@@ -379,7 +388,7 @@ def test_a_truck_wrongly_taken_for_standing_would_lose_the_wall():
                for h in truth)
 
 
-def test_the_planners_marks_are_the_tables_whatever_the_truck_did():
+def test_the_planners_marks_are_the_tables_whatever_the_truck_did(cells):
     """A way planned standing is driven moving: its room is counted with the marks it will meet then."""
     from dataclasses import replace
 
