@@ -324,6 +324,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     port = server.start()
     stop, mcu_stops, timing, strict_seen, permit_seen = threading.Event(), [], [], [], []
     slow = []  # the cycles over 20 ms and what took it
+    said = []  # (phase, warning) of the goto's status as the console's pages get it, each change
     trail = []  # what the permit judged on and answered while the client drove, each change: read when a run fails
     # every STATE the host took, not only the one each cycle ends on (Codex impl r2 P2-5): a fault stop is a move into
     # STOPPING or FAULT with a fault set
@@ -357,6 +358,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     def recorded(now_ns):
         if trouble is not None:
             trouble(now_ns, r.b.core)
+        now_said = ((goto.status or {}).get("phase"), (goto.status or {}).get("warning"))
+        if goto.status and (not said or said[-1] != now_said):
+            said.append(now_said)
         t0 = time.monotonic_ns()
         rec = cycle(now_ns)
         spent = time.monotonic_ns() - t0
@@ -471,7 +475,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     assert client_path.is_file(), out[-3000:]
     return {"r": r, "page": json.loads(page_path.read_text()), "client": json.loads(client_path.read_text()),
             "truth": final_truth, "truth_rows": truth.rows, "truth_at": truth.at, "truth_path": truth.track(),
-            "mcu_stops": mcu_stops,
+            "mcu_stops": mcu_stops, "said": said,
             "strict": strict_seen,
             "permit": permit_seen,
             "trail": trail, "goto_events": list(goto.events), "client_out": out[-3000:],
@@ -778,7 +782,7 @@ def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault
     stops = stood_for(recs)
     goal = json.loads((tmp_path / "attempt" / "goto_drive.json").read_text())["goto"]["goals"][-1]
     small = [rec for rec in recs if rec.get("applied_mps") and abs(rec["applied_mps"]) < 0.02]
-    why = {"for_s": for_s, "began": bool(began), "stops": stops, "ended": ended, "small": len(small), "truth": a["truth"], "mcu": a["mcu_stops"],
+    why = {"for_s": for_s, "began": bool(began), "stops": stops, "ended": ended, "small": len(small), "said": a["said"], "truth": a["truth"], "mcu": a["mcu_stops"],
            "legs": [(x["end"], x["gear"], round(x["progress_m"], 2), x["blocked_way"] is not None, x["short_move"]) for x in goal["legs"]],
            "times_s": goal.get("times_s"), "timing": a["timing"]}
     print(json.dumps(why, default=str))
@@ -788,7 +792,10 @@ def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault
         assert ended["end"] == "arrived", why
     else:  # nothing opens ahead again: it looked for other ways, and if none is left it says that the way is
         assert len(goal["legs"]) > 1 and (ended["end"] == "arrived" or ended["reason"] in ("way_blocked", "no_path")), why
+    if for_s is None or for_s > 1.0:
+        assert ("driving", "near_slow") in a["said"], why  # what the page shows of it
     if for_s is None or for_s > 5.0:
+        assert ("looking", "way_again") in a["said"], why
         assert any(x["end"] == "stalled" and x["blocked_way"] for x in goal["legs"]), why
 
 
