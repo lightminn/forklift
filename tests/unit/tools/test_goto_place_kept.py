@@ -50,7 +50,7 @@ def _round(case: str, settled: int | None = 0):
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track",
-                 "look_map", "corrected_m", "keep_place", "drove_here"):
+                 "look_map", "corrected_m", "keep_place", "drove_here", "found_here"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
 
     async def off_loop(fn):

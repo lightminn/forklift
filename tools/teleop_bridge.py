@@ -945,6 +945,8 @@ class Bridge:
                 site = self.media.site_declaration()
                 if site is not None:
                     msg["site_map"] = site
+            # the arm generation the board itself has armed for and drives by (None: not yet): what a script waits for
+            msg["board_ready"] = self.core.bound_gen if self.core.phase == rt.READY else None
             # battery plan 3: the board's averaged PC5 reading, in volts by the unmeasured scale (display only)
             msg["battery"] = battery_view(None if st is None else st.battery_adc, getattr(self, "battery_scale", None))
             if self.live_slam is not None:

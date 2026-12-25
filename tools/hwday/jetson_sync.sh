@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 12-07: the code (and the survey build's dumper) to the truck's Jetson, nothing else -- the light form of jetson_prep.sh
-# (no venv install, no image load), for a lidar.yaml written on the day or any change after the morning prep.
+# (no venv install, no image load; the searches compiled for the new files), for a lidar.yaml written on the day or any change after the morning prep.
 #   HW_DAY=<date> bash tools/hwday/jetson_sync.sh
 # Run it from the checkout that holds the preparation files (data/hwday/: the dumper, the image tarball) -- the main
 # checkout; a worktree has no data/hwday. The Jetson's ~/forklift is not a git checkout: jsync writes this checkout's
@@ -14,6 +14,11 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/jetson_lib.sh"
 echo "repo -> ~/forklift ($(cd "$HW_REPO" && git rev-parse --short HEAD))"
 jsync
 fails=()
+# the fast searches compiled again for the files just written (about a minute; seconds when they are as they were): else
+# the console's first start, and the truck's first look on the map, wait for it with somebody before the page
+echo "compiling for the first start (up to a minute or two)"
+jssh 'cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/hwday/runtime_env_check.py' \
+  || echo "WARN  the searches are not compiled or slow (above): the first start and the first look take longer"
 dumps="$HW_REPO/data/hwday/slam_graph_dump"
 if [[ -d "$dumps" ]] && find "$dumps" -mindepth 2 -maxdepth 2 -name slam_graph_dump -perm -u+x | grep -q .; then
   tar -C "$dumps" -cf - . | jssh 'mkdir -p ~/.cache/forklift/slam_graph_dump && tar -xf - -C ~/.cache/forklift/slam_graph_dump'
