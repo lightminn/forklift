@@ -14,6 +14,7 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
 
 from real_loop_rig import ROOT, VEH, FreshMcu, Rig
+from test_real_loop_c_relook import depth_ahead  # noqa: F401 -- every read here sees the way ahead, as the camera does
 from wheel_friction import StickyWheel
 
 
