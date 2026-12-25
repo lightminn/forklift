@@ -11,6 +11,7 @@ import { missionActive, onForks, placeFields, placementOf, registeredNow, startR
 import { under } from "./platforms.js";
 import { startFields, submitRevision } from "./realpanel.js";
 import { goesOnWhy, relookLine, submitFields } from "./realrecognition.js";
+import { reasonText } from "./results.js";
 import { CLEARS, createTask } from "./task.js";
 import { RED, SELF, STILL, stopWords } from "./words.js";
 
@@ -367,6 +368,7 @@ function markCard({ st, marks, notes: told = [], task }, { stopped, why }) {
     const [title, text] = endWords(st);
     return { ...RED, title, text, mid, go: { label: "정지 풀고 시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
   }
+  const never = String(st?.mission?.end_reason ?? "").startsWith("prepare:known:") ? notes([`${reasonText(st.mission.end_reason).text}. 그 길에 놓인 것을 치우거나 자리를 옮긴 뒤 누르세요.`]) : "";
   const no = ["confirm", "submit"].includes(task?.refused?.step) ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + mid, go: { label: "시작", act: "start", moves: true } };
+  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + never + mid, go: { label: "시작", act: "start", moves: true } };
 }

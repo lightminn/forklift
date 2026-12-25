@@ -230,6 +230,12 @@ export const REASONS = {
   "prepare:loaded:": "실린 팔레트의 운반을 계획하지 못했습니다",
   // a known-pallet start (design 2026-11-19-known-pallet-start): the operator's map pose, S10 case A
   "prepare:known:blocked_by_pallet:": "다른 팔레트가 길을 막아 시작하지 못했습니다",
+  "prepare:known:approach:": "팔레트 앞까지 가는 길이 없어 시작하지 못했습니다",
+  "prepare:known:insert:": "포크를 넣을 자리가 막혀 시작하지 못했습니다",
+  "prepare:known:extract:": "팔레트를 들고 빠져나올 자리가 막혀 시작하지 못했습니다",
+  "prepare:known:transport:": "내릴 곳까지 가는 길이 없어 시작하지 못했습니다",
+  "prepare:known:withdraw:": "내려놓고 빠져나올 자리가 막혀 시작하지 못했습니다",
+  "prepare:known:return_home:": "처음 자리로 돌아오는 길이 없어 시작하지 못했습니다",
   "prepare:known:": "입력한 팔레트 위치로 시작하지 못했습니다",
   "s10_lifted": "운반 높이 도달 · 현장 복구 필요",
   // docs/plans/2026-12-17-insert-follow-slam.md: the forks beside the pocket, or SLAM answers that never agree -- before
