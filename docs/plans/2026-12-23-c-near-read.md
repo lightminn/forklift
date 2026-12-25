@@ -43,7 +43,10 @@ One move, forward, to the lens at 0.68 m from the face; as far as the rules allo
 - The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
 - Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once, if the same checks let it. The way ahead is not free: the
   person, with the reason.
-- At most two moves, the 5 s, the authority, STOP and the lease as before.
+- At most two moves forward, the 5 s, the authority, STOP and the lease as before.
+- Nothing read and no nearer stand left, whatever ended the way there (2026-12-25; the pallet's outline ends it at 0.72 m on
+  the truck, and the person was called at once): two looks more from that stand, then the 0.10 m back and one look, then the
+  person. Openings seen blocked are not looked at again for that: the person, as before.
 
 ## 4. Sure of the place, and the openings (PR 1)
 
