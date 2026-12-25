@@ -123,6 +123,7 @@ def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_
 
 
 WAY_POINTS = 200  # real_status.path: the most points of the way shown
+SAME_HOME_M, SAME_HOME_RAD = 0.15, math.radians(5.0)  # a start pressed this near the last job's ends at that one
 RECORD_CLOSE_SHOWN_NS = 1_000_000_000  # P4b-2b-3 (§2 item 10): a close this long shows as pending on real_status
 
 
@@ -594,6 +595,7 @@ class RealLoop:
         self.start_choice: dict | None = None
         self.leave_place = None
         self._press_rear: tuple | None = None
+        self.home_pressed: tuple | None = None  # the last started job's
         self.delay_s = delay_s
         self.steering_ok = steering_ok or (lambda q: kinematics.cfg.steering.curvature(q) is not None)
         self.record = record or (lambda rec: None)
@@ -1599,10 +1601,19 @@ class RealLoop:
             # a person's press (the vehicle's own go through ``_real_request_``): the job ends where it began. The
             # insertion they start from an approach's stand is still that approach's job
             going_in = fields.get("stage") == "C" and self.recognition is not None and self.recognition.handoff is not None
-            self._press_rear = None if going_in else self.rear_in_map()
+            self._press_rear = None if going_in else self._home_of_press()
         if reason is not None and reason != DEFERRED:  # a deferred one is not a refusal (P4b-2b-3a round 1 P3-1)
             self.last_refusal = {"kind": kind, "reason": reason}
         return reason, fields
+
+    def _home_of_press(self):
+        """Where a job started now ends: here, or the last job's own start while the truck stands beside it. A way back
+        ends some 3 cm short, always the same way, and that would add up from job to job."""
+        here, last = self.rear_in_map(), self.home_pressed
+        if here is None or last is None or math.dist(here[:2], last[:2]) > SAME_HOME_M or (
+                abs(math.remainder(here[2] - last[2], math.tau)) > SAME_HOME_RAD):
+            return here
+        return last
 
     def _real_request_(self, kind: str, msg: dict, *, relook: bool = False):
         """``relook``: the loop's own C relook (``_relook_tick``) -- an argument, never a field a console can send."""
@@ -7559,7 +7570,8 @@ class RealLoop:
                 if self._press_rear is not None:
                     from forklift_core.planning.geometry import Pose2D
 
-                    self.wait_pose, self._press_rear = Pose2D(*self._press_rear), None
+                    self.home_pressed, self._press_rear = self._press_rear, None
+                    self.wait_pose = Pose2D(*self.home_pressed)
                 if self.operator_start.used is not None:
                     self._emit({"t": "operator_start_used", "ns": int(now_ns), **self.operator_start.used})
                     lift_ = float(lift_of(self, self.samples[-1].state)) if self.samples else None
