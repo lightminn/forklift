@@ -204,6 +204,11 @@ const LOST_ENDS = ["lost", "no_belief", "not_standing", "state_stale", "encoders
 export const WARNING_TEXT = {
   near_slow: "장애물이 가까워 느리게 갑니다",
   way_again: "길이 막혀 다시 찾습니다",
+  wait_scans: "라이다 값이 늦어 서서 기다립니다 · 들어오면 이어 갑니다",
+  wait_place: "차 위치를 잠깐 놓쳐 서서 기다립니다 · 다시 잡으면 이어 갑니다",
+  wait_state: "차의 답이 늦어 서서 기다립니다 · 돌아오면 이어 갑니다",
+  lidar_off: "라이다를 꺼 두어 갈 수 없습니다 · 부품 표에서 라이다를 켜세요",
+  layer_dead: "장애물 계산이 멈춰 갈 수 없습니다 · 원격조종 프로그램을 다시 켜세요",
   steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
   no_scans: "라이다 값이 들어오지 않아 서서 기다립니다 · 다시 들어오면 이어 갑니다",
   steer_estimate: "조향이 측정한 범위를 넘었습니다 · 여기서는 추정한 값으로 달립니다",
@@ -293,6 +298,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     chip = ["warn", PHASE_TEXT[st?.phase] ?? "자동 운전 중"];
     if (Number.isFinite(st?.remaining_m)) lines.push(`남은 거리 ${fmtM(st.remaining_m)}`);
     warning = st?.warning ? WARNING_TEXT[st.warning] ?? st.warning : null;
+    if (warning && Number.isFinite(st.waited_s)) warning += ` (${Math.floor(st.waited_s)}초째)`;
     // no page watches it: it stands with its goal kept. The page back within 10 s is enough, later somebody presses
     if (goal.waiting) {
       chip = ["warn", "멈춰 기다리는 중"];

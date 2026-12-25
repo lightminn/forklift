@@ -752,53 +752,106 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
 SLOW = 0.0193  # m/s: what the permit left beside a block on the way home (UBAI 1174825)
 
 
-@pytest.mark.parametrize("for_s", [1.0, 4.0, 12.0, None])
-def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault(run, tmp_path, for_s):  # noqa: F811
-    """After 1 m the way ahead is let go at 1.9 cm/s for ``for_s`` (None: from then on): the wheels stand under a duty that
-    turns none. Both wheels standing 1.5 s was "encoders that do not read" and a STOP for a person to clear."""
-    began, path = [], [0.0, None]
+def held_drive(run, tmp_path, goal, way, answer, at_m=1.0, **k) -> dict:  # noqa: F811
+    """A drive whose way (1 ahead, -1 behind) the permit answers for by ``answer(s since at_m were driven)`` -- (limit, reason,
+    what else the block says) -- where it gives one and the layer's own is no stricter. What came of it, for a test's judgement:
+    ``still``: the longest stand from there on (s, by the truth); ``held``: how long each leg stood held before it was ended."""
+    began, counts = [], [None]
 
     def trouble(now_ns, core):
         permit = core.floor_permit
         if not hasattr(permit, "_was_answer"):
             permit._was_answer = permit._answer
 
-            def answer(curvatures, direction, check_speed):
+            def answered(curvatures, direction, check_speed):
                 out, block = permit._was_answer(curvatures, direction, check_speed)
-                t = time.monotonic() - began[0] if began else -1.0
-                if core.strict and direction > 0 and t >= 0.0 and (for_s is None or t < for_s) and out[0] > SLOW:
-                    return (SLOW, "occupied"), {"blocked": "occupied", "direction": 1, "check": "test", "cells_xy_m": [[2.0, 0.0]],
-                                                "first_cell_xy_m": [2.0, 0.0]}
-                return out, block
-            permit._answer = answer
+                got = answer(time.monotonic() - began[0]) if began and core.strict and direction * way > 0 else None
+                if got is None or out[0] <= got[0]:
+                    return out, block
+                limit, reason, more = got
+                if more is None:
+                    return (limit, reason), None
+                at = [way * 2.0, 0.0]
+                return (limit, reason), {"blocked": reason, "direction": way, "check": "test", "cells_xy_m": [at], "first_cell_xy_m": at, **more}
+            permit._answer = answered
         st = core.host.state
         if st is not None and core.strict and not began:
-            path[1] = st.wheel_count_left if path[1] is None else path[1]
-            if abs(st.wheel_count_left - path[1]) * core.assist.rad[0] * 0.127 > 1.0:
+            counts[0] = st.wheel_count_left if counts[0] is None else counts[0]
+            if abs(st.wheel_count_left - counts[0]) * core.assist.rad[0] * 0.127 > at_m:
                 began.append(time.monotonic())
 
-    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble, load=STALL, time_s=300.0)
+    a = _attempt(run, tmp_path / "attempt", goal, trouble=trouble, time_s=300.0, **k)
     recs, ended = a["r"].recs, a["page"]["view"]["ended"]
-    stops = stood_for(recs)
-    goal = json.loads((tmp_path / "attempt" / "goto_drive.json").read_text())["goto"]["goals"][-1]
+    legs = json.loads((tmp_path / "attempt" / "goto_drive.json").read_text())["goto"]["goals"][-1]["legs"]
+    still, since = 0.0, None
+    for t, q in a["truth_path"] if began else ():
+        if t < began[0]:
+            continue
+        if since is None or math.dist(q[:2], since[1][:2]) > 0.02:
+            since = (t, q)
+        still = max(still, t - since[0])
     small = [rec for rec in recs if rec.get("applied_mps") and abs(rec["applied_mps"]) < 0.02]
-    why = {"for_s": for_s, "began": bool(began), "stops": stops, "ended": ended, "small": len(small), "said": a["said"], "truth": a["truth"], "mcu": a["mcu_stops"],
-           "legs": [(x["end"], x["gear"], round(x["progress_m"], 2), x["blocked_way"] is not None, x["short_move"]) for x in goal["legs"]],
-           "times_s": goal.get("times_s"), "timing": a["timing"]}
+    held, last = [], began[0] if began else 0.0
+    for x in legs:  # from its start, or from when the way was held, to its end for that
+        at = {e["event"]: e["wall"] for e in x["events"]}  # the last of each
+        since = max(last, at.get("departed", 0.0), at.get("permit_blocked", 0.0))
+        held.append(round(at["stalled"] - since, 1) if "stalled" in at else None)
+    why = {"held": held, "began": bool(began), "stops": stood_for(recs), "ended": ended, "still": round(still, 1), "small": len(small), "said": a["said"],
+           "truth": a["truth"], "mcu": a["mcu_stops"], "timing": a["timing"],
+           "legs": [(x["end"], x["gear"], round(x["progress_m"], 2), x["blocked_way"] is not None, x["short_move"]) for x in legs]}
     print(json.dumps(why, default=str))
-    assert began and "speed_invalid" not in stops and "wheel_stalled" not in stops and "loop_slow" not in stops, why
+    assert began and not {"speed_invalid", "wheel_stalled", "loop_slow"} & set(why["stops"]), why
     assert not a["mcu_stops"] and ended["end"] != "stopped", why
+    return why
+
+
+@pytest.mark.parametrize("for_s", [1.0, 4.0, 12.0, None])
+def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault(run, tmp_path, for_s):  # noqa: F811
+    """After 1 m the way ahead is let go at 1.9 cm/s for ``for_s`` (None: from then on): the wheels stand under a duty that
+    turns none. Both wheels standing 1.5 s was "encoders that do not read" and a STOP for a person to clear."""
+    why = held_drive(run, tmp_path, GOAL_OPEN, 1, lambda t: (SLOW, "occupied", {}) if for_s is None or t < for_s else None, load=STALL)
+    ended, legs, said = why["ended"], why["legs"], why["said"]
     if for_s is not None:
         assert ended["end"] == "arrived", why
     else:  # nothing opens ahead again: it looked for other ways, and if none is left it says that the way is
-        assert len(goal["legs"]) > 1 and (ended["end"] == "arrived" or ended["reason"] in ("way_blocked", "no_path")), why
-    assert len(small) >= 40 * min(for_s or 5.0, 5.0), why  # 20 ms each: it was held to that speed so long
+        assert len(legs) > 1 and (ended["end"] == "arrived" or ended["reason"] in ("way_blocked", "no_path")), why
+    assert why["small"] >= 40 * min(for_s or 5.0, 5.0), why  # 20 ms each: it was held to that speed so long
     if for_s is None or for_s > 1.0:
-        assert ("driving", "near_slow") in a["said"], why  # what the page shows of it
+        assert ("driving", "near_slow") in said, why  # what the page shows of it
     if for_s is None or for_s > 5.0:
-        assert all(a["said"][k + 1][0] != "looking" for k, x in enumerate(a["said"][:-1]) if x[1] == "way_again"), why  # until it drives on
-        assert ("looking", "way_again") in a["said"], why
-        assert any(x["end"] == "stalled" and x["blocked_way"] for x in goal["legs"]), why
+        assert all(said[k + 1][0] != "looking" for k, x in enumerate(said[:-1]) if x[1] == "way_again"), why  # until it drives on
+        assert ("looking", "way_again") in said and any(x[0] == "stalled" and x[3] for x in legs), why
+
+
+GOAL_BACK = (-2.2, 0.0)  # straight behind the start
+
+
+@pytest.mark.parametrize("what", ["wall behind", "wall behind 12 s", "unseen behind", "unseen ahead", "edge ahead"])
+def test_what_no_waiting_opens_is_gone_round_after_five_seconds(run, tmp_path, what):  # noqa: F811
+    """Lead 2026-12-25: a wall of the map behind, cells never seen and the grid's edge held a leg for 30 s before another way
+    was looked for, a truck that looks broken."""
+    way = -1 if "behind" in what else 1
+    kind, more = {"wall": ("occupied", {"map_cells": 3}), "unse": ("unknown", {}), "edge": ("edge", {})}[what[:4]]
+    for_s = 12.0 if "12 s" in what else math.inf
+    why = held_drive(run, tmp_path, GOAL_BACK if way < 0 else GOAL_OPEN, way, lambda t: (0.0, kind, more) if t < for_s else None, at_m=0.6)
+    ended = why["ended"]
+    assert ended["end"] == "arrived" or for_s == math.inf and ended["reason"] in ("way_blocked", "no_path"), why
+    assert len(why["legs"]) > 1 and why["legs"][0][0] == "stalled" and why["legs"][0][3], why
+    assert all(x is None or x < (8.0 if leg[2] < 0.1 else 20.0) for x, leg in zip(why["held"], why["legs"])), why
+    assert why["held"][0] < 8.0, why
+    if ended["end"] == "arrived":
+        assert why["still"] < 12.0, why  # 5 s, the look, the plan and the steering
+    short = [x for x in why["legs"] if x[4]]
+    print("short moves", [x[4] for x in short])
+
+
+@pytest.mark.parametrize("reason, word, for_s", [("scan_stale", "wait_scans", 0.5), ("scan_stale", "wait_scans", 8.0), ("evidence_stale", "wait_scans", 20.0),
+                                                 ("motion_uncovered", "wait_place", 8.0), ("state_delay_over_budget", "wait_state", 8.0)])
+def test_what_ends_by_itself_is_waited_for_and_told(run, tmp_path, reason, word, for_s):  # noqa: F811
+    why = held_drive(run, tmp_path, GOAL_OPEN, 1, lambda t: (0.0, reason, None) if t < for_s else None)
+    assert why["ended"]["end"] == "arrived" and why["still"] < for_s + 6.0, why
+    assert not any(x[3] for x in why["legs"]), why  # nothing was in its way
+    assert (("driving", word) in why["said"]) == (for_s > 2.0), why
 
 
 # how the scans are late while the goto client drives: (s they are away, s they come between or before the

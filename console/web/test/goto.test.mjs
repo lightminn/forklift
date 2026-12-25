@@ -229,6 +229,8 @@ test("a truck slowed or held by something near it says that, not a fault", () =>
   const said = (phase, warning) => gotoCard(view({ goal: goal({ handed: true }), status: { goal_id: "g1", phase, warning } })).warning;
   assert.equal(said("driving", "near_slow"), "장애물이 가까워 느리게 갑니다");
   assert.equal(said("looking", "way_again"), "길이 막혀 다시 찾습니다");
+  const waits = gotoCard(view({ goal: goal({ handed: true }), status: { goal_id: "g1", phase: "driving", warning: "wait_scans", waited_s: 7.4 } })).warning;
+  assert.equal(waits, "라이다 값이 늦어 서서 기다립니다 · 들어오면 이어 갑니다 (7초째)");
 });
 
 test("a goto that unseen floor does not hold says so all the time it drives, and warns while the look is gone", () => {

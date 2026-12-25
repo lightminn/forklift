@@ -354,7 +354,8 @@ class GotoSession:
                        "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                        "path": self._path(msg.get("path")), "pose": _pose(msg.get("pose")),
                        "error_m": float(msg["error_m"]) if _finite(msg.get("error_m")) else None,
-                       "warning": msg.get("warning") if isinstance(msg.get("warning"), str) else None}
+                       "warning": msg.get("warning") if isinstance(msg.get("warning"), str) else None,
+                       "waited_s": float(msg["waited_s"]) if _finite(msg.get("waited_s")) else None}  # what the warning waits for, so long
         if "fix" in msg:
             fx = _fix(msg.get("fix"))
             if fx is None:

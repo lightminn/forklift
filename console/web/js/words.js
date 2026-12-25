@@ -109,8 +109,12 @@ export function batteryWords(bat, wasLow = false) {
 }
 
 // what holds up a truck driving over the map by itself, of its own warnings (goto.status.warning): reasons, not faults
-const ON_THE_WAY = { near_slow: "장애물이 가까워 느리게 갑니다.", way_again: "길이 막혀 다시 찾습니다.", no_scans: "라이다 값이 들어오지 않아 서서 기다립니다. 다시 들어오면 이어 갑니다." };
+const ON_THE_WAY = { near_slow: "장애물이 가까워 느리게 갑니다.", way_again: "길이 막혀 다시 찾습니다.", no_scans: "라이다 값이 들어오지 않아 서서 기다립니다. 다시 들어오면 이어 갑니다.",
+  wait_scans: "라이다 값이 늦어 서서 기다립니다. 들어오면 이어 갑니다.", wait_place: "차 위치를 잠깐 놓쳐 서서 기다립니다. 다시 잡으면 이어 갑니다.",
+  wait_state: "차의 답이 늦어 서서 기다립니다. 돌아오면 이어 갑니다.", lidar_off: "라이다가 꺼져 있어 갈 수 없습니다. [정비]의 [예전 화면 열기]에서 라이다를 켜세요.",
+  layer_dead: "장애물 계산이 멈춰 갈 수 없습니다. 팔레트 옮기기 화면에서 [다시 켜기]를 누르세요." };
 export const onTheWay = (st) => {
   const { goal, status } = st?.goto ?? {};
-  return goal?.handed && status?.goal_id === goal.goal_id ? ON_THE_WAY[status.warning] ?? "" : "";
+  const said = goal?.handed && status?.goal_id === goal.goal_id ? ON_THE_WAY[status.warning] ?? "" : "";
+  return said && Number.isFinite(status.waited_s) ? `${said} (${Math.floor(status.waited_s)}초째)` : said;
 };
