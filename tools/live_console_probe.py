@@ -1945,6 +1945,9 @@ def place_rel(rel, rear) -> list:
             for u, v, length, width, yaw in rel]
 
 
+LEFT_TOLD = 40  # places left out told at the end, the largest first (all of them are in the report)
+
+
 def explorer_status(args, state: str, **fields) -> None:
     """One JSON line of how far the explorer is, for the bridge that started it (tools/explorer_child.py); nothing
     without ``--status-fd``, and a bridge that is gone stops nothing here."""
@@ -1981,6 +1984,7 @@ async def explore_scenario(p: Probe, args):
                                  "looks": []}
     # the real truck's survey (PR-4b, plan 6.3): attached from the start as an observer, the start T fixed after
     # [조사 시작], the lease taken only once the operator handed it over after the last mark ([자동 탐사])
+    reach = getattr(args, "explore_reach_m", None)
     handoff = bool(getattr(args, "explore_handoff", False))
     if handoff:
         # a lease lost after the handover (expired, taken back) is not taken again by a later request: the operator
@@ -2201,7 +2205,7 @@ async def explore_scenario(p: Probe, args):
             if sv.get("explore") is not True:
                 return None, None, "survey_without_explore"
             z = sv.get("zone")
-            if not (isinstance(z, list) and len(z) == 4 and z[0] < z[1] and z[2] < z[3]):
+            if reach is None and not (isinstance(z, list) and len(z) == 4 and z[0] < z[1] and z[2] < z[3]):
                 return None, None, "survey_without_zone"  # the site record's zone is the explorer's (r1 P1-2)
             if sv.get("state") == "ready":
                 if not seen_ready:
@@ -2391,12 +2395,14 @@ async def explore_scenario(p: Probe, args):
         return compose_(m, inv)
 
     end, start_t = None, None
-    zone_ = tuple(float(v) for v in args.explore_zone)
+    seen_by = [None]  # the Explorer once it is made: what it left is told at the end
+    zone_ = tuple(float(v) for v in args.explore_zone) if reach is None else (-reach, reach, -reach, reach)
     if handoff:
         start_t, epoch[0], end = await survey_start_t()
         if end is None:
             # the zone of the site record the bridge's survey copied, not the probe's default (Codex PR-4b r1 P1-2)
-            zone_ = tuple(float(v) for v in survey_of(p.state)["zone"])
+            if reach is None:
+                zone_ = tuple(float(v) for v in survey_of(p.state)["zone"])
             rep["zone_site"] = list(zone_)
             rep["start_t"] = {"frame": explore_pose, "pose": list(start_t), "restarts": epoch[0]}
             if explore_pose == "match":
@@ -2586,14 +2592,17 @@ async def explore_scenario(p: Probe, args):
         extra_ = {} if mount is None else {"lidar_ahead_m": mount[0]}
         turn_ = 0.0 if mount is None else mount[2]  # the mask is told in the scan's frame, the explorer's in the truck's
         extra_["blind_rad"] = tuple((lo + turn_, hi + turn_) for lo, hi in mask_of(p.state))
+        if getattr(args, "explore_worth", None) is not None:
+            extra_["worth_cells_per_m"] = args.explore_worth
         ex = Explorer(zone_, here_, Footprint(*args.explore_footprint), planner,
                       ExploreConfig(time_budget_s=args.explore_time_s, path_budget_m=args.explore_path_m,
                                     plan_deadline_s=args.explore_plan_deadline_s,
                                     zone_inset_per_m=getattr(args, "explore_inset_per_m", 0.0),
                                     zone_inset_max_m=max(0.3, getattr(args, "explore_inset_max_m", 0.3)),
-                                    home_in_bounds=handoff, **extra_),
+                                    home_in_bounds=handoff, reach_m=reach or 0.0, **extra_),
                       home_rear=(0.0, 0.0, 0.0))
         rep["events"] = ex.events
+        seen_by[0] = ex
 
         def laser_at(rear_):
             m_ = mount if mount is not None else (ex.cfg.lidar_ahead_m, 0.0, 0.0)
@@ -3156,7 +3165,8 @@ async def explore_scenario(p: Probe, args):
             # same goal is not chosen again and again from the same spot (Codex PR-2a round 1 P2-3)
             gave_up = leg_end == "replan" or str(leg_end).startswith("tracker_failed")
             outcome = leg_outcome(leg_end, off, float(driver.best),
-                                  blocked_retreat=stop_block is not None and bool((ex.pending or {}).get("retreat")))
+                                  blocked_retreat=stop_block is not None
+                                  and bool((ex.pending or {}).get("retreat") or (ex.pending or {}).get("other")))
             need_ = (ex.pending or {}).get("prefix_need_m")
             if (outcome == "arrived" and need_ is not None
                     and prefix_driven_m(d.plan.poses, here, float(driver.best)) < float(need_) - 0.02):
@@ -3211,7 +3221,12 @@ async def explore_scenario(p: Probe, args):
     # the lease alone says who has the truck: a STOP refuses the PAUSED (stopped_locked), and a lease that ran out is not
     # the explorer's to give back
     let_go = rep.get("lease_release") or {}
-    explorer_status(args, "ended", end=str(rep["end"]), **({} if not (handoff and p.lease_id is not None) else {
+    ex_ = seen_by[0]
+    if ex_ is not None:
+        rep["left"] = ex_.left()
+    stood = None if ex_ is None else ex_.trail_at  # where the truck stands, as it believes
+    explorer_status(args, "ended", end=str(rep["end"]), **({} if ex_ is None else {"left": rep["left"][:LEFT_TOLD]}),
+                    **({} if stood is None else {"at": [round(float(v), 2) for v in stood[:2]]}), **({} if not (handoff and p.lease_id is not None) else {
         "handed_back": let_go.get("t") == "ack" or let_go.get("reason") == "no_lease"}))
     if args.end_session and p.closed_code is None:
         await p.until(p.standing, 30, label="standing_before_end")
@@ -4074,6 +4089,12 @@ def main():
     ap.add_argument("--explore-zone", type=float, nargs=4, default=(-1.0, 7.0, -2.5, 2.5),
                     metavar=("X_MIN", "X_MAX", "Y_MIN", "Y_MAX"),
                     help="explore scenario: the zone in the site frame (the start's rear axle the origin, its heading +x)")
+    ap.add_argument("--explore-reach-m", type=float, default=None,
+                    help="explore scenario: no zone but this far from the start (m), along the walls as they are found; "
+                         "with --explore-handoff the site record's zone does not bound the explorer then")
+    ap.add_argument("--explore-worth", type=float, default=None,
+                    help="explore scenario: cells (0.01 m2) a look must show for each metre it adds (0: every corner; "
+                         "default the explorer's own)")
     ap.add_argument("--explore-footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36),
                     metavar=("FRONT", "REAR", "HALF_WIDTH"), help="explore scenario: the unloaded footprint (m)")
     ap.add_argument("--explore-clearance-m", type=float, default=0.10)

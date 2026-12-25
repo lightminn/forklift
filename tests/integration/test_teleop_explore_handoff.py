@@ -63,7 +63,7 @@ def _room():
 
 
 def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float = 30.0,
-             trouble=None) -> dict:  # noqa: F811
+             time_s: float = 600.0, more=(), trouble=None) -> dict:  # noqa: F811
     """One run of the scenario in ``base``: the bridge, its server and media in this process, the explorer and the
     page in their own (``started_by_bridge``: the explorer as ``--start-explorer`` starts it, tools/explorer_child.py,
     the bridge's cycle hearing its steps; ``trouble(now_ns, bridge, explorer)`` before each cycle); returns what the judgement reads (the reports, the bridge's records, the MCU's stop, the
@@ -118,7 +118,7 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float 
     probe_cmd = [sys.executable, str(REPO / "tools" / "live_console_probe.py"), "--port", str(port), "--report",
                  str(report_path), "--scenario", "explore", "--explore-handoff", "--explore-inset-per-m", "0.05",
                  "--explore-inset-max-m", "0.6", "--explore-path-m", f"{path_m:g}", "--explore-handoff-wait-s", "180",
-                 "--explore-time-s", "600"]
+                 "--explore-time-s", f"{time_s:g}", "--explore-worth", "0", *more]
     cycle = r.b.cycle
 
     def recorded(now_ns):
@@ -138,6 +138,11 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float 
             mcu_stops.append({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
                               "gap_ms": rec.get("cycle_gap_ms"), "last": {k: rec.get(k) for k in
                               ("speed", "steer", "drive", "stop", "scan", "delay_s")}})
+        if "mcu_fault" in (rec.get("stop"), rec.get("disarm")) and st is not None:  # which one: the report says only that
+            print("MCU_FAULT", json.dumps({"faults": [f.name for f in FaultFlag if int(st.fault_flags) & int(f)],
+                                           "mode": st.mode.name, "state": st, "was": [{k: x.get(k) for k in
+                                           ("speed", "steer", "drive", "stop", "mcu_mode")} for x in r.recs[-25:]]},
+                                          default=str), flush=True)
         r.recs.append(rec)
         return rec
 
@@ -177,11 +182,11 @@ def _attempt(run, base: Path, *, started_by_bridge: bool = False, path_m: float 
         page = subprocess.Popen([sys.executable, str(REPO / "tests" / "integration" / "explore_handoff_page.py"),
                                  str(port), str(page_path)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
-            out = explorer.communicate(timeout=480.0)[0] or b""  # (the bridge's child writes to this terminal)
+            out = explorer.communicate(timeout=time_s + 60.0)[0] or b""  # (the bridge's child writes to this terminal)
         except subprocess.TimeoutExpired:
             explorer.kill()
             out = explorer.communicate()[0] or b""
-            raise AssertionError(("the explorer did not end within 480 s", out[-2000:])) from None
+            raise AssertionError((f"the explorer did not end within {time_s + 60:.0f} s", out[-2000:])) from None
         page_out, _ = page.communicate(timeout=30.0)
         time.sleep(0.2)  # a few cycles: the bridge hears the explorer's end
     finally:
@@ -217,6 +222,31 @@ def _stalled(a: dict) -> bool:
     s = a["mcu_stops"]
     late = bool(s) and s[0]["faults"] == ["COMMAND_TIMEOUT"] and (s[0]["gap_ms"] or 0.0) >= 40.0
     return late or any("loop_slow" in (rec.get("stop"), rec.get("pause")) for rec in a["r"].recs)
+
+
+@pytest.mark.slow
+def test_a_long_survey_starts_tens_of_times_on_one_arming(run, tmp_path):  # noqa: F811
+    """Stood to look every 0.3 m: a start late in the survey goes as the first one. With what the wheels gave back at each
+    stop summed over the arming, the fifth start back before a wall stood for good (2026-12-25)."""
+    for k in range(2):
+        a = _attempt(run, tmp_path / f"attempt{k}", started_by_bridge=True, path_m=60.0, time_s=1500.0,
+                     more=("--explore-look-every-m", "0.3", "--explore-return-look-every-m", "0.3"))
+        if not _stalled(a):
+            break
+        rt_evidence.retry("explore_handoff_stall", final=k == 1, mcu_stop=a["mcu_stops"][:1], timing=a["timing"])
+    rep, recs = a["report"]["explore"], a["r"].recs
+    starts, was = {1: 0, -1: 0}, 0.0
+    for x in recs:
+        v = (x.get("applied") or {}).get("speed_mps") or 0.0
+        if v and not was:
+            starts[1 if v > 0 else -1] += 1
+        was = v
+    armed = len({x["arm_gen"] for x in recs if x.get("armed")})
+    print("LONG", json.dumps({"end": rep["end"], "starts": starts, "armings": armed, "legs": len(rep["legs"]),
+                              "driven_m": round(sum(g["progress_m"] for g in rep["legs"]), 1),
+                              "stalled": sum(g.get("outcome") == "stalled" for g in rep["legs"])}), flush=True)
+    assert rep["end"] in ("complete", "partial") and not a["touched"], (rep["end"], a["touched"], rep["legs"][-2:])
+    assert sum(starts.values()) > 30, starts
 
 
 @pytest.mark.parametrize("started_by_bridge", [False, True], ids=["terminal", "bridge"])
@@ -269,6 +299,7 @@ def test_the_explorer_takes_the_handover_explores_and_gives_the_truck_back(run, 
         rep["end"], rep.get("summary"), rep.get("events", [])[-10:], rep.get("handover_site"))
     assert rep["paused"]["t"] == "ack" and rep["lease_release"]["t"] == "ack"
     if started_by_bridge:  # the hub's 자동 탐사: what the survey card is told
+        assert (a["explorer"].pop("left", None) or []) == rep["left"]
         assert a["explorer"] == {"state": "ended", "end": rep["end"], "code": 0, "handed_back": True,
                                  "holds_start": False, "late": False, "waits": None}
     x, y, _ = a["truth"]  # the start T is the plant's origin
