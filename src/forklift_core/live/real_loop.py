@@ -3500,7 +3500,7 @@ class RealLoop:
                 rl["state"] = "read"
                 self._relook_note(rl, "read", **base)
             return
-        if rl.get("state") == "person" or rl["moves"] >= RELOOK_MOVES and any(x < 0 for x in rl["steps"]):
+        if rl.get("state") == "person" or any(x < 0 for x in rl["steps"]):  # not read a step back either: its last look
             self._relook_person(rl, "relook_spent", **base)
             return
         if self.core.commands.status in self.MISSION_ACTIVE:
@@ -3515,7 +3515,7 @@ class RealLoop:
         rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
         step, why_step = (None, None) if why is not None else self._relook_step(rl)
         if (why is None and why_step != "blade_way_blocked" and (step is None or step < 0) and rl["unread"]
-                and not any(x < 0 for x in rl["steps"]) and rl.get("stood", (None, 0)) != (rec_.handoff_gen, RELOOK_STAND_LOOKS)):
+                and rl.get("stood", (None, 0)) != (rec_.handoff_gen, RELOOK_STAND_LOOKS)):
             self._relook_same_stand(rl, base)
             return
         if why is not None or step is None:
@@ -3579,7 +3579,7 @@ class RealLoop:
         if self.core.commands.status in self.MISSION_ACTIVE or rl.get("state") == "person":
             return False
         base = {**base, "look_for": o["look_for"]}
-        if rl["moves"] < RELOOK_MOVES and self._relook_why(rl, now_ns) is None:
+        if self._relook_may_go_on(rl) and self._relook_why(rl, now_ns) is None:
             step, why = self._relook_forward(rl)
             if step is not None:
                 self._relook_wait(rl, o, step, now_ns, base)
@@ -3597,6 +3597,11 @@ class RealLoop:
         rl["state"] = "read"
         self._relook_note(rl, "read", unsure=o["look_for"], **base)
         return True
+
+    @staticmethod
+    def _relook_may_go_on(rl: dict) -> bool:
+        """Two moves forward at most, and none after the step back: it was not read there."""
+        return rl["moves"] < RELOOK_MOVES and not any(x < 0 for x in rl["steps"])
 
     def _relook_hull(self, rl: dict):
         """What the move keeps off, in the map now: what this stand's look saw, else B's range rectangle."""
@@ -3622,7 +3627,7 @@ class RealLoop:
         """docs/plans/2026-12-23-c-near-read.md 3: (signed metres, None) of the next move, or (None, why): forward to where
         the lens reads for sure, or as far that way as the rules let it. Already there and not read: 0.10 m back, once --
         also where the pallet's outline ends the way sooner (lead 2026-12-25: 0.72 m, and the person was called at once)."""
-        d, why = self._relook_forward(rl) if rl["moves"] < RELOOK_MOVES else (None, "relook_spent")
+        d, why = self._relook_forward(rl) if self._relook_may_go_on(rl) else (None, "relook_spent")
         if d is not None:
             return d, None
         if (why == "lens_too_close" or rl.get("unread") and why not in ("blade_way_blocked", "handoff_gone")) \

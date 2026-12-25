@@ -262,7 +262,7 @@ def test_a_stand_already_as_near_as_the_lens_should_be_backs_once(monkeypatch):
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
     r = b_done()
     end = relook_through(r, [False, False])
-    assert end["state"] == "person" and end["why"] == "lens_too_close" and end["steps"] == [pytest.approx(-0.10)], end
+    assert end["state"] == "person" and end["why"] == "relook_spent" and end["steps"] == [pytest.approx(-0.10)], end
 
 
 def test_a_move_the_hull_ends_short_of_the_lens_place_goes_on_only_with_room(monkeypatch):
@@ -295,15 +295,29 @@ def test_a_pallet_read_at_a_later_look_from_the_nearest_stand_or_a_step_back_cal
     assert end["state"] == "read" and end["moves"] == (2 if read_at == "back" else 1), end
 
 
-def test_openings_seen_blocked_there_are_not_looked_at_until_they_are_not(monkeypatch):
+def test_openings_seen_blocked_by_a_later_look_there_call_the_person_at_once(monkeypatch):
+    """Now that it is read a nearer stand is allowed, once; blocked there too: the person, with no look more and no step back."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
-    monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.25)
     r = b_done()
-    rl = {"moves": 0, "steps": [], "auth": None, "unread": False}
-    monkeypatch.setattr(r.loop, "_relook_forward", lambda rl: (None, "hull_too_close"))
-    assert r.loop._relook_step(rl) == (None, "hull_too_close")  # noqa: SLF001
+
+    said = []
+
+    def then(r, rl):
+        if rl is not None and rl["moves"] == 1 and rl["looks"] == 2 and not said:
+            said.append(1)
+            says(r, BLOCKED)
+            show(r, True, sum(rl["steps"]))
+    end = relook_through(r, [False, False, True], on_tick=then)
+    assert end["state"] == "person" and end["why"] == "opening_blocked" and (end["looks"], end["moves"]) == (2, 2), end
+
+
+def test_after_the_step_back_it_goes_forward_no_more():
+    from forklift_core.live.real_loop import RealLoop
+
+    assert [RealLoop._relook_may_go_on({"moves": len(s), "steps": s}) for s in ([], [0.1], [0.1, 0.1], [-0.1])] \
+        == [True, True, False, False]
 
 
 def test_a_forward_move_too_short_to_help_is_not_made(monkeypatch):
@@ -312,7 +326,7 @@ def test_a_forward_move_too_short_to_help_is_not_made(monkeypatch):
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
     monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.25)
     end = relook_through(b_done(), [False, False])
-    assert end["state"] == "person" and end["steps"] == [pytest.approx(-0.10)] and end["why"] == "hull_too_close", end
+    assert end["state"] == "person" and end["steps"] == [pytest.approx(-0.10)] and end["why"] == "relook_spent", end
 
 
 
