@@ -113,7 +113,7 @@ def test_a_way_gone_and_given_back_is_no_progress():  # Codex P2-2
 def test_a_correction_moves_no_truck_that_stands_before_a_blocked_way():  # Codex round 2 P2-1
     core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
     real(core, calls)
-    core._blocked_tick = lambda *a: None
+    core._blocked_tick = lambda *a, **k: None
     left = [5.0]
     core.trackers["approach"].here_to_goal_m = lambda: left[0]
     with pytest.raises(RuntimeError, match="obstacle_no_progress in approach: blocked"):
@@ -128,7 +128,7 @@ def test_a_correction_moves_no_truck_that_stands_before_a_blocked_way():  # Code
 def test_a_truck_creeping_between_blocked_looks_is_not_standing():
     core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.1, 0.0))
     real(core, calls)
-    core._blocked_tick = lambda *a: None
+    core._blocked_tick = lambda *a, **k: None
     core.trackers["approach"].here_to_goal_m = lambda: 5.0 - 0.002 * now[0]
     now = [0]
     for now[0] in range(80):
@@ -148,7 +148,7 @@ def test_a_short_correction_is_compared_with_the_very_pose_a_minute_ago():  # Co
 def test_the_wait_before_a_blocked_way_is_told_with_its_limit_while_it_lasts():
     core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
     real(core, calls)
-    core._blocked_tick = lambda *a: None
+    core._blocked_tick = lambda *a, **k: None
     core.permission(10.0, REAR, 0.0, 0.3, False, None)
     assert core.blocked_wait(11.0) is None  # a short stand is not told
     core.permission(32.0, REAR, 0.0, 0.3, False, None)
@@ -164,7 +164,7 @@ def test_a_covered_lidar_is_waited_for_and_the_truck_goes_on_by_itself():
     again once the beams are back."""
     core, obstacle, _, calls = make("approach", limit=(0.0, "unknown"), velocity=(0.0, 0.0))
     real(core, calls)
-    core._blocked_tick = lambda *a: None
+    core._blocked_tick = lambda *a, **k: None
     shut = [(8, 9)]
     obstacle["layer"].shut_hold = lambda way: shut[0]
     core.trackers["approach"].here_to_goal_m = lambda: 5.0
@@ -187,7 +187,7 @@ def test_a_covered_lidar_is_waited_for_and_the_truck_goes_on_by_itself():
 def test_a_covered_lidar_behind_another_reason_is_not_the_wait():
     core, obstacle, _, calls = make("approach", limit=(0.0, "occupied"), velocity=(0.0, 0.0))
     real(core, calls)
-    core._blocked_tick = lambda *a: None
+    core._blocked_tick = lambda *a, **k: None
     obstacle["layer"].shut_hold = lambda way: (8,)
     core.permission(10.0, REAR, 0.0, 0.3, False, None)
     core.permission(20.0, REAR, 0.0, 0.3, False, None)
@@ -198,7 +198,7 @@ def test_a_truck_driving_waits_for_nothing_and_a_blocked_transport_has_no_limit(
     for phase, limit in (("approach", (0.5, "ok")), ("transport", (0.0, "occupied"))):
         core, _, _, calls = make(phase, limit=limit, velocity=(0.0, 0.0))
         real(core, calls)
-        core._blocked_tick = lambda *a: None
+        core._blocked_tick = lambda *a, **k: None
         for k in range(41):
             core.permission(10.0 + 0.5 * k, REAR, 0.0, 0.3, False, None)
         # the transport and the return do not end on it: told without a limit (docs/plans/2026-12-25-return-in-narrow.md 3)
