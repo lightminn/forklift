@@ -665,3 +665,51 @@ def test_the_way_of_a_pallet_the_camera_registered_goes_on_from_a_stop_too(monke
     run_until(r, lambda: bool(r.loop.session.results), limit=8000)
     run_until(r, lambda: len(r.loop.session.results) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
     assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
+
+
+def ended_before_it_moved(r):
+    """The way in is submitted and driving is allowed; the truck still stands in front of the pallet as the job ends."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: len(r.loop.session.results) >= 1, limit=8000)
+    camera_at_the_stand(r)
+    run_until(r, lambda: notes(r)[-1:] == ["gone_in"] and r.permit.state == "DRIVING", limit=8000)
+    assert r.loop.recognition.handoff is not None
+    r.loop.permit.latch(r.now, "layer_missing")
+    r.tick(200)
+    assert [x["reason"] for x in r.loop.session.results] == ["approach_only_done", "real:layer_missing"]
+
+
+def test_a_way_in_that_ended_before_the_truck_moved_is_started_again_by_one_press():
+    """2026-12-26: the stand in front of the pallet was kept, nothing was registered anew, and the press waited for ever."""
+    r = press_rig()
+    ended_before_it_moved(r)
+    beside = r.loop.recognition.others = {"pallet_id": PID, "deck_depth_m": 0.3, "face_odom": (1.0, 0.0, 0.0), "rows": (),
+                                          "deck_width_m": 0.4, "correction": (0.0, 0.0, 0.0)}
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    r.tick(100)
+    st = r.loop.real_status(r.now)
+    reg = st["recognition"]["registration"]
+    assert reg["stage"] == "B" and reg["valid"] and reg["targets_revision"] == st["targets_revision"], reg
+    assert st["b_confirm"]["goes_on"] is True and st["recognition_handoff"] is None
+    assert r.loop.recognition.others is beside  # Codex: placed again by the page, the pallets seen beside it were forgotten
+    r.plan = Plan(approach_to=float(r.core.hooks.rear()[0]) + 0.001)
+    n = len(r.loop.session.results)
+    pressed(r)
+    run_until(r, lambda: len(r.loop.session.results) > n, limit=8000)
+    assert goes_in(r, n + 2) == "complete"
+
+
+@pytest.mark.parametrize("held", ["recovery", "retry", "look"])
+def test_with_a_recovery_a_retry_or_a_look_open_the_stand_in_front_of_the_pallet_stays(held):
+    """The forks may be in the pallet, or something goes on from there: those keep their own rules."""
+    r = press_rig()
+    ended_before_it_moved(r)
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    if held == "recovery":
+        r.core.field_recovery = 7
+    elif held == "retry":
+        r.loop.recognition.c_retry = {"root_serial": 1, "count": 1, "bound_reloc_gen": None, "register_serial": 0}
+    else:
+        r.loop._relook["state"] = "person"  # noqa: SLF001
+    assert not r.loop.map_registration_due(PID)
