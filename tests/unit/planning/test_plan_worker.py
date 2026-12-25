@@ -705,7 +705,7 @@ def _plan_ahead(**job):
     pw._ahead.clear()
     said = pw._run("leg_ahead", {"tag": 7, "leg": _carry_job(**job)})
     assert said["status"] == "success" and said["wall_s"] > 0.0
-    return pw._ahead["answer"]
+    return pw._ahead["transport"]["answer"]
 
 
 @pytest.fixture
@@ -733,6 +733,20 @@ def test_the_carry_is_searched_where_the_one_planned_ahead_does_not_hold(ahead):
 def test_a_carry_not_found_ahead_leaves_nothing_behind(ahead):
     said = pw._run("leg_ahead", {"tag": 8, "leg": _carry_job(drop=(9.0, 0.0))})
     assert said["status"] != "success" and not pw._ahead
+
+
+def test_a_way_sent_along_is_taken_by_a_worker_that_never_saw_it(ahead):
+    kept = pw._ahead.pop("transport")["answer"]
+    assert pw._run("leg", {**_carry_job(), "ahead": 7, "ahead_answer": kept})["ahead"] == "taken"
+    assert pw._run("leg", {**_carry_job(start=(0.0, 0.05)), "ahead": 7, "ahead_answer": kept})["ahead"] == "start"
+
+
+def test_the_way_back_looked_for_ahead_leaves_the_carry_where_it_is(ahead, monkeypatch):
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg", lambda *a, **k: _way())
+    assert pw._run("leg_ahead", {"tag": 8, "leg": _back_job()})["status"] == "success"
+    assert set(pw._ahead) == {"transport", "return"}
+    out = pw._run("leg", {**_carry_job(), "ahead": 7})
+    assert out["ahead"] == "taken" and out["result"] is ahead
 
 
 def test_a_pallet_the_load_stood_against_is_judged_from_where_the_truck_stands():
@@ -954,7 +968,7 @@ def _found_back(monkeypatch, **found):
     """The straight from the job's start to its goal as what was planned ahead, tag 3; nothing is searched but in ``searched``."""
     way, searched = _line(*np.linspace(-1.0, 2.5, 80)), []
     pw._ahead.clear()
-    pw._ahead.update(tag=3, answer={"result": way, "tight": False, **found})
+    pw._ahead["return"] = {"tag": 3, "answer": {"result": way, "tight": False, **found}}
     monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg",
                         lambda *a, **k: searched.append(1) or _way(ok=False))
     return way, searched
@@ -1018,7 +1032,7 @@ def test_a_way_back_another_pallet_has_come_near_to_is_searched(monkeypatch, bes
     """Taken only where it was found beside that pallet: round one, the search looks for a way first."""
     way, _ = _found_back(monkeypatch)
     if beside:
-        pw._ahead["answer"]["result"] = way = replace(way, other_pallets={"close": ["P2"]})
+        pw._ahead["return"]["answer"]["result"] = way = replace(way, other_pallets={"close": ["P2"]})
     monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"close": ["P2"]})
     assert pw._run("leg", {**_back_job(), "ahead": 3})["ahead"] == ("taken" if beside else "blocked")
     pw._ahead.clear()

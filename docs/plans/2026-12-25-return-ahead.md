@@ -9,8 +9,8 @@ survey's far marks. It is planned again from where the truck stands anyway befor
 1. **Before the start** only the way to the pallet and the carry to the drop are searched (with the put-down and the
    straight out of the pallet). `plan_transport(search_return=False)`; its return is `not_searched`, and nothing follows it.
 2. **While the truck goes and carries** the plan worker looks for the way back, as it does for the carry since #1195. It
-   starts when the carry is driven; until then the worker looks for the carry (on the mocks a way back found earlier was never used: it
-   was asked anew from where the withdraw really ends). Not found, it is
+   starts in the approach once the carry has been looked for, or when the carry is driven, not from the insert to the
+   carry: the truck soon stands for that one. Each way found is kept beside the other. Not found, it is
    looked for again every 5 s on the grid of then. A plan the truck waits for goes first: the search is dropped and asked again.
    When the withdraw's end has moved more than 2 cm or 1 deg (the pallet was put down elsewhere), it is asked anew from there.
 3. **Not found when the pallet goes down**: it is put down all the same. The page says "돌아가는 길을 아직 못 찾았습니다 · 팔레트는
