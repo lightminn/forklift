@@ -9779,7 +9779,7 @@ class RealLoop:
     def _may_rearm(self, now_ns: int) -> bool:
         """The authority lost now is the program's or the link's own doing: the running mission stands and arms anew by itself.
         Not after a STOP, a fault of the board, a new boot, or before B's or C's first move is proven (its checks were of
-        the stand before it)."""
+        the stand before it). C's move to read goes on too; it still ends with its lease (``_operator_may_wait``)."""
         a, s, fd, fz = self.link.a, self.host.state, self._first_drive, self.frozen
         permit, cmds = self.permit, self.core.commands
         if s is None or int(s.fault_flags) & ~int(FaultFlag.COMMAND_TIMEOUT) & int(FW_STOP_FAULTS) or s.mode in (Mode.FAULT, Mode.ESTOP):
@@ -9789,8 +9789,7 @@ class RealLoop:
                 or (self._let_go is not None and self._let_go["boot"] != int(s.boot_id)) \
                 or not self.host.authorized and str(getattr(self.host, "revoked_why", None) or "").startswith(REVOKED_FOR_GOOD):
             return False
-        if fz is not None and (fz.b or {}).get("relook_m") is not None \
-                or fz is not None and fz.kind in ("B", "C") and fd is None and self._moved_for != cmds.mission_id \
+        if fz is not None and fz.kind in ("B", "C") and fd is None and self._moved_for != cmds.mission_id \
                 or fd is not None and fd["mission_id"] == cmds.mission_id and not fd["proven"]:
             return False
         w = self._let_go
