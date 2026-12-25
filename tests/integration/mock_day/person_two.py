@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import person  # noqa: E402
 from person import Person, Stopped, console  # noqa: E402
 
+from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
+
 # (the pallet, its drop, a drop tried first that the map refuses), x m, y m, yaw deg: the world's first pallet is
 # MOCK_PALLET. The second is set down where the first one stood (2 m before the fork tips), its drop beside the first
 # one's by 1.1 m; nearer the block of the other side the truck has 0.1 m too little. A drop on something raised has three
@@ -134,7 +136,7 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
         if now[1] == "recovery_required":
             raise Stopped(f"pallet {n} ended in {now[0]}: {m.get('end_reason')}")
         permit = s.get("permit") or {}
-        on_way = CAMERA and m.get("end_reason") in ("approach_only_done", "b_plan_changed")  # the way there; its read is next
+        on_way = CAMERA and m.get("end_reason") in ("approach_only_done", "b_plan_changed", *GO_STOPS)  # the way there; its read is next
         if ran and not on_way and now[1] == "idle" and now[3] == "LATCHED" and (
                 permit.get("start_rearms") or str(permit.get("reason")).startswith("mission_end:")):
             break  # ended, or failed: only a finished one is let go by the next [시작] (29839 waited a failed one out)

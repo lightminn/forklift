@@ -4,6 +4,9 @@ start or turned."""
 
 import json
 import math
+import signal
+import threading
+import time
 
 import pytest
 
@@ -49,3 +52,44 @@ def test_c_goes_in_and_lifts_from_where_it_is_read(mcu_model, tmp_path, yaw_deg,
                                                                                "insert_fit_bound", "c_region"))]
         writes = end["c_mission"]["insert_writes"]
         assert writes["last"]["envelope"]["kappa_basis"] == "steer_bound", writes  # through the measured table
+
+
+def _held_at_the_start(r, held_s):
+    """The drive wheels stand for ``held_s`` as the insertion begins, then turn: the board's own control has pushed harder
+    meanwhile and they start faster than asked, as the truck's do."""
+    over = threading.Event()
+
+    def hold():
+        while not over.is_set():
+            if ((r.c.status or {}).get("mission") or {}).get("phase") == "insert":
+                r.run.model.send_signal(signal.SIGUSR2)
+                time.sleep(held_s)
+                r.run.model.send_signal(signal.SIGUSR2)
+                return
+            time.sleep(0.01)
+
+    threading.Thread(target=hold, daemon=True).start()
+    return over
+
+
+@pytest.mark.parametrize(("held_s", "peak"), [(0.10, (0.070, 0.088)), (0.20, (0.085, 0.108))], ids=["mock", "truck"])
+def test_c_goes_in_though_the_start_goes_faster_than_asked(mcu_model, tmp_path, held_s, peak):
+    """0.06 m/s asked, and at the insertion's start up to 0.077 (the slowed mock day of 2026-12-25) or 0.093 (the truck's
+    drives of 2026-12-22 to 24: up to 0.033 over), the truck 9 mm beside the pallet's middle line: the stop from that
+    speed no longer fitted and the mission ended (``insert_yaw_bound``) with the tips 24 cm before the pallet."""
+    with relooking(mcu_model, tmp_path, linked=True, duration_s=300, b_off_m=(0.0, 0.009)) as r:
+        over = _held_at_the_start(r, held_s)
+        try:
+            r.b_driven()
+            end = r.c_lifted()
+        finally:
+            over.set()
+            at = [(t["core_t"], t["odom"][0]) for t in r.rows("tick") if t.get("phase") == "insert"]
+            v = [(b[1] - a[1]) / (b[0] - a[0]) for a, b in zip(at, at[5:])][:100]
+            ends = [q["reason"] for q in r.rows("mission_result")]
+            print("START", json.dumps({"held_s": held_s, "peak_mps": round(max(v, default=0.0), 3), "ends": ends}))
+        assert end["reason"] == "s10_lifted", end
+        assert peak[0] <= max(v) <= peak[1]
+        writes = end["c_mission"]["insert_writes"]
+        print("OVER", json.dumps({"at": writes["last"]["fit"]["offset_at_face_m"], **(writes.get("over_speed") or {})}))
+        assert (writes.get("over_speed") or {}).get("held", 0) == 0, writes

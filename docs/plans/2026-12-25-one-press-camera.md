@@ -31,6 +31,11 @@ drawn on the map. This joins the steps under one [시작].
    0.05 m nearer the pallet; then the person, with that stop's reason. An approach that ended any other way calls the person at once.
 8. A stand the loop asked for itself (a slow tick's hold, a map waited for) is not counted as "no progress" at a gear change for B and C
    either (`approach_waits_known`); it was for A already.
+9. The insertion asks 0.06 m/s, and the push that starts the wheels takes it over that for a moment (0.077 on the slowed mock day; the
+   truck's drives of 2026-12-22 to 24 went up to 0.033 over what was asked). Where the stop from such a speed does not fit the pocket and
+   the truck does as it stands, the insertion does not end: with the tips still before the pallet at that stop it goes on; inside it goes on
+   at 0.03 m/s; not slower within 0.5 s, it is held and starts again, from the third time in one place (1 cm) with half the push; after the
+   sixth it ends, `insert_speed_bound`. The limits of the fit are unchanged. `insert_writes.over_speed` counts each.
 
 STOP, the emergency stop, a lost lease, a new relocalization and an odometry break end the joined start, as they end any start.
 
@@ -50,5 +55,7 @@ measured on the truck, standing, before the first drive.
   (−5 cm, +5 cm, +3°), (+5 cm, −5 cm, −3°), (0, +5 cm, −3°), (0, −5 cm, +3°). The sideways and turned errors at the lift are recorded.
   One more with (0, +5 cm, −3°) on a slower computer: each plan four times as long, the loop stopped 0.5 s at a time while the truck
   waits for the way.
+- The insertion's start too fast (`test_real_run_operating_c_insert.py`): the wheels held 0.1 s and 0.2 s, so that they start at about 0.077 and
+  0.095 m/s, the truck 9 mm beside the pallet's middle line. At 0.2 s the code before item 9 ended `insert_yaw_bound` both times it was run.
 - The bench's camera readings are made from the simulated pallet, so the bench says nothing about the camera's own mount. That was
   compared on the truck's recorded depth frames ([record](../validation/2026-12-25-operating-near-read.md)).

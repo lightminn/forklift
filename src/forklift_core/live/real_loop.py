@@ -892,6 +892,7 @@ class RealLoop:
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
+        self._c_slow = None  # an insert over its fit by its speed alone: since when, the last hold and where
         self._c_way = None  # the look at the blades' way before this mission's insert (``_c_way_before_insert``)
         # 10b-3b-3 (R7, Codex plan r1 P2-2): the running C's hold expiry before the insert, wherever it was found
         # (the transition, the recognition write gate, the readiness, the SLAM pose read) -- the end is classified
@@ -5153,6 +5154,75 @@ class RealLoop:
         fresh = all(math.isfinite(x) for x in lifts) and age <= float(self.host.cfg.state_max_age_s) + 1e-9
         return lift, rx_s, bound, bool(fresh), min(lifts), max(lifts)
 
+    INSERT_SLOW_MPS = 0.03  # what the insert goes on at while the speed it has does not fit
+    INSERT_SLOWING_S = 0.5  # ... for this long; not slower by then, it is held
+    INSERT_HOLDS_PUSH, INSERT_HOLDS_END = 3, 6  # holds in one place: half the start's push from then on; the end
+    INSERT_PLACE_M = 0.01
+
+    def _c_fit_at_stop(self, booked, reg) -> dict:
+        """The fork fit over the stop this piece leaves room for (``_c_envelope``). ``over``: what of it is the speed's
+        alone, the truck fitting as it stands here -- None (it does not), ``"outside"`` (the stop ends with the tips
+        still before the face, where there is no wall to meet) or ``"speed"``."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live.recognition_worker import compose
+
+        recog = reg.extra["c_region"]["recognition"]
+        applied = self.core._applied_now()  # noqa: SLF001
+        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        env = self._c_envelope(booked)
+        fit = cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
+                           envelope=(env["lateral_m"], env["yaw_rad"]))
+        tips = float(fit["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
+        over = None
+        if fit["why"] is not None and cr.fit_check(self._c_fit(0.0, rear, face), rear=rear, face=face,
+                                                   recog=recog)["why"] is None:
+            over = "outside" if tips + env["stop_m"] + abs(float(recog[1])) <= 0.0 else "speed"
+        return {"envelope": env, "fit": fit, "over": over, "tips_m": tips}
+
+    def _c_over_speed(self, booked, got: dict, writes: dict):
+        """The piece's stop does not fit for the speed the truck has at this moment (the push that starts the wheels: on
+        the truck up to 0.033 m/s over what was asked, 2026-12-23/24), and it does as it stands: None (let go) or the
+        verdict. Outside the pallet it goes on; inside slower (``_c_insert_speed``), held when that does not slow it,
+        and ended where it was held again and again in one place (``insert_speed_bound``)."""
+        now = int(self.clock())
+        o = writes.setdefault("over_speed", {"outside": 0, "slowed": 0, "held": 0, "here": 0, "most_mps": 0.0})
+        o["most_mps"] = max(float(o["most_mps"]), float(got["envelope"]["speed_mps"]))
+        if got["over"] == "outside":
+            o["outside"] += 1
+            return None
+        st = self._c_slow
+        if st is None or st["mission_id"] != self.core.commands.mission_id:
+            st = self._c_slow = {"mission_id": self.core.commands.mission_id, "since": now, "last": None, "held": None,
+                                 "held_from": None, "at": None}
+        if st["last"] is None or now - st["last"] > int(0.3e9):
+            st["since"] = now  # another time over
+        fresh, st["last"] = st["since"] == now, now
+        if abs(float(booked.speed_mps)) <= self.INSERT_SLOW_MPS + 1e-9 \
+                and now - st["since"] <= int(self.INSERT_SLOWING_S * 1e9):
+            o["slowed"] += int(fresh)
+            return None
+        if st["at"] is None or abs(got["tips_m"] - st["at"]) > self.INSERT_PLACE_M:
+            st["at"], o["here"] = got["tips_m"], 0
+        if st["held"] is None or now - st["held"] > int(0.3e9) or now - st["held_from"] > int(1e9):
+            o["held"], o["here"] = o["held"] + 1, o["here"] + 1  # another hold, or this one's next second
+            st["held_from"] = now
+        st["held"] = now
+        if o["here"] > self.INSERT_HOLDS_END:
+            return "insert_speed_bound", "alarm"
+        return "wait:insert_speed", "wait"
+
+    def _c_insert_speed(self, speed: float, steer) -> float:
+        """The insert's speed for this tick: ``INSERT_SLOW_MPS`` at most while the stop from the speed asked or had
+        does not fit inside the pallet and the truck does as it stands."""
+        rec_, fz = self.recognition, self.frozen
+        reg = None if rec_ is None else rec_.registration
+        if (abs(speed) <= self.INSERT_SLOW_MPS or self.core.mission_kind != "C" or self.core.ms.phase != "insert"
+                or fz is None or fz.kind != "C" or reg is None or reg.register_serial != fz.register_serial
+                or "c_region" not in reg.extra):
+            return speed
+        got = self._c_fit_at_stop(SimpleNamespace(speed_mps=speed, seq=None, steering=steer), reg)
+        return math.copysign(self.INSERT_SLOW_MPS, speed) if got["over"] == "speed" else speed
+
     def _c_envelope(self, booked) -> dict:
         """The stopping envelope of a C insert piece (plan "Refusal inputs", R3): B's transmit sweep model at the larger
         of the piece's speed and the motion the truck may still have -- the travel to a stop (latency and deceleration)
@@ -5169,7 +5239,8 @@ class RealLoop:
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
         v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
         kappa, basis, q_span = float(model["kappa_max_inv_m"]), "mechanical", None
-        q_meas, q_cmd = self._measured_steering(), self._steer_of.get(int(booked.seq) & 0xFFFF)
+        q_meas = self._measured_steering()
+        q_cmd = booked.steering if booked.seq is None else self._steer_of.get(int(booked.seq) & 0xFFFF)
         play = self._link_play()
         held = self.kin.held_curvature if play is None else self.kin.held_wheel_curvature
         k_meas = None if q_meas is None or not math.isfinite(q_meas) else held((q_meas,))
@@ -5198,11 +5269,10 @@ class RealLoop:
         proof), judged once the insert record is durable. The mission's first insert piece, until a byte of it is out,
         judges ``c_region`` again on the installed result of the current key -- the exemption's snapshot (a result
         still installing waits) -- with its placed scans' ages. Every piece: the measured fit over the stopping envelope
-        (``insert_fit_bound`` / ``insert_yaw_bound``) and, with a measured usable depth, the reach at the stop
-        (``past_forward_limit``). The pocket height has no measured entry or blade top yet: the warning
-        ``pocket_height_estimated`` (R4). (reason, class) or None."""
+        (``insert_fit_bound`` / ``insert_yaw_bound``; over it by the speed alone: ``_c_over_speed``) and, with a measured
+        usable depth, the reach at the stop (``past_forward_limit``). The pocket height has no measured entry or blade
+        top yet: the warning ``pocket_height_estimated`` (R4). (reason, class) or None."""
         from forklift_core.live import c_region as cr
-        from forklift_core.live.recognition_worker import compose
 
         fz, rec_ = self.frozen, self.recognition
         reg = None if rec_ is None else rec_.registration
@@ -5243,19 +5313,20 @@ class RealLoop:
                                              writes.setdefault("blade_way", {}))
             if why_ is not None:
                 return (why_, "wait") if why_.startswith("wait:") else (why_, "alarm")
-        env = self._c_envelope(booked)
+        fit = rec_.s.fork_fit
+        got = self._c_fit_at_stop(booked, reg)
+        env, fit_ = got["envelope"], got["fit"]
         if env["kappa_basis"] == "steer_bound" and "steer_response_nominal" not in cm.setdefault("warnings", []):
             cm["warnings"].append("steer_response_nominal")
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear = compose(applied, self.odom_pose)
-        face = compose(applied, reg.candidate.face_odom)
-        fit = rec_.s.fork_fit
-        fit_ = cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=region["recognition"],
-                            envelope=(env["lateral_m"], env["yaw_rad"]))
         writes["judged"] = int(writes.get("judged", 0)) + 1
         writes["last"] = {"envelope": env, "fit": fit_}
         if fit_["why"] is not None:
-            return {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]], "alarm"
+            why_ = {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]]
+            if got["over"] is None:
+                return why_, "alarm"
+            held = self._c_over_speed(booked, got, writes)
+            if held is not None:
+                return held
         reach = self._c_reach(fit_, region, stop_m=env["stop_m"], yaw_rad=env["yaw_rad"])
         if reach is not None:
             writes["last"]["reach_m"] = reach
@@ -10027,6 +10098,10 @@ class RealLoop:
                 drive = self._redrive(start_, drive, steer)
                 speed = float(drive.speed_mps)
                 self._start_raised_ns = int(now_ns)
+        slow_ = speed if speed == 0.0 else self._c_insert_speed(speed, steer)
+        if slow_ != speed:
+            drive = self._redrive(slow_, drive, steer)
+            speed = float(drive.speed_mps)
         lift = float(self.core.ms.lift_command)
         press = self._timed_lift_frame(self._t(now_ns))
         if press is not None and speed != 0.0:
@@ -10086,6 +10161,9 @@ class RealLoop:
                 kind == "B" and self.frozen is not None and self.frozen.kind == "B" and self._b_sweep_at(
                     self.wheel_start.cfg.start_mps + self.B_PREVIEW_SPEED_SLACK_MPS) is not None):
             cap = self._speed_cap()
+            if kind == "C" and ((self.core.state.get("c_mission") or {}).get("insert_writes") or {}).get(
+                    "over_speed", {}).get("here", 0) >= self.INSERT_HOLDS_PUSH:
+                cap /= 2.0  # the push that starts the wheels took it over the fit here before (``_c_over_speed``)
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
             cap = min(cap, self.START_CAP_SHARE * float(limit[1]))

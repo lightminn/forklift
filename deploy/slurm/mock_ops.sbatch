@@ -56,6 +56,8 @@ DAY_KIND=$(run "$HERE/day_kind.py" "$J/home/maps") || { echo "DIR has no registr
 [ -n "${MOCK_KIND+x}" ] && [ "$MOCK_KIND" != "$DAY_KIND" ] && {
   echo "MOCK_KIND=$MOCK_KIND, but DIR's pallet is registered as '${DAY_KIND:-default}'"; exit 2; }
 export MOCK_KIND=$DAY_KIND
+[ "${MOCK_CAMERA:-0}" = 1 ] && [ "$DAY_KIND" != bundled ] && {
+  echo "MOCK_CAMERA=1 reads the bundled pallet, and DIR's is registered as '${DAY_KIND:-default}'"; exit 2; }
 W=$J/$WN
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR"
 mkdir -p "$J/log.$WN"; [ -L "$J/log" ] || mv "$J/log" "$J/log.first"; ln -sfn "log.$WN" "$J/log"; : > "$J/steps.tsv"; rm -rf "$J/home/.local/state/forklift"
