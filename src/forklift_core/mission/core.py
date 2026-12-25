@@ -12895,6 +12895,9 @@ class MissionCore:
         if why is None and ok and p.site == "live_leg" and value.get("ahead") == "taken" and self._drifted(
                 value["result"].poses[0], rear):
             why = "drift"  # planned from there, not from where it was asked: the drift allowed is one, not two
+        if why is None and ok and p.site == "prepare" and value.get("found") == "taken" and self._drifted(
+                value["result"].approach.poses[0], rear):
+            why = "drift"  # as above: the way of the map's check begins where the truck stood then
         if not ok and getattr(self.jobs, "_dead", None) is not None:
             # No worker any more (its restart failed): not the plan's failure, the session's (Codex D6 P2-4).
             hooks.require(False, f"plan_worker_dead: {self.jobs._dead}")
@@ -12962,6 +12965,8 @@ class MissionCore:
         if p.site == "prepare":
             if ok and isinstance(value, dict) and value.get("lead_retry") is not None:
                 record["lead_retry"] = value["lead_retry"]
+            if ok and isinstance(value, dict) and value.get("found") is not None:
+                record["found"] = value["found"]  # whether the way of the map's check was gone on with
             self._prepare_answer(p, why, ok, value, t)
             return SimpleNamespace(hold=True)
         if why is not None:
@@ -13085,7 +13090,8 @@ class MissionCore:
             return "known_pallets_on"
         return None
 
-    def known_pallet_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None = None) -> str | None:
+    def known_pallet_request(self, t: float, rear, inputs: dict, pickup, targets_revision: int | None = None,
+                             found: dict | None = None) -> str | None:
         """A submit whose pallet pose the operator entered in map coordinates (design 2026-11-19-known-pallet-start 1;
         the S10 case A): the mission plan asked from where the truck stands, as an observation's would be (the worker's
         ``plan_transport`` on the mission's inputs), through the preparation. ``pickup``: (x, y, yaw) in the map --
@@ -13116,6 +13122,8 @@ class MissionCore:
             # is planned once more with a straight just longer than the lead
             lead_ = float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
             payload_["lead_retry"] = {"lead_m": lead_, "straight_m": lead_ + self.LEAD_RETRY_MARGIN_M}
+        if found is not None:
+            payload_["found"] = found
         self.prepare_request(t, rear, inputs, payload_, job="plan_transport", targets_revision=targets_revision)
         return None
 

@@ -251,6 +251,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
     (``real_case_a.path_check``) -- unless the one it plans instead, with the straight ``retry_straight_m`` long
     (``plan_worker.lead_retry``), backs up before that: then that one is the answer's path. ``pallets`` beside
     ``too_close``: those put down earlier that take its way back.
+    ``ways``: the approach and the transport of the route answered and its final straight, for the start to begin with.
     ``detour_s``: the time of the ways round those put down earlier. ``late``: it ran out before a way was found or none
     was left -- no answer yet, to be asked again with more."""
     planner = scene.get("planner")
@@ -265,12 +266,13 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                                legs_of=legs_of)
 
         got, plan = route(scene["geometry"])
+        straight = float(scene["geometry"].alignment_straight_m)
         if lead is not None and usable(got, plan) and reverse_within_end(plan.approach, lead):
             again, second = None, None
             if longer is not None:
                 again, second = route(dataclasses.replace(scene["geometry"], alignment_straight_m=float(longer)), plan)
             if second is not None and usable(again, second) and not reverse_within_end(second.approach, lead):
-                got, plan = again, second  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
+                got, plan, straight = again, second, float(longer)  # the taken plan judges the route's ease (Codex PR-1027 round 1 P3)
             elif again is not None and again.get("late"):
                 return again
             else:
@@ -291,4 +293,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                     if (third.success and not hard_route(third)
                             and not (lead is not None and reverse_within_end(third.approach, lead))):
                         got["easier"] = move  # reached at once, and straight in as the start without the camera goes
+        if got["state"] == "ok" and usable(got, plan) and not got.get("too_close"):  # that one a start looks for anew
+            got = {**got, "ways": {"approach": getattr(plan, "approach", None), "transport": getattr(plan, "transport", None),
+                                     "straight_m": straight}}
     return got

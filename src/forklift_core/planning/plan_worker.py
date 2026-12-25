@@ -78,13 +78,19 @@ def _test_death(name: str) -> None:
         os._exit(9)
 
 
+def _found_failed(kwargs: dict, plan) -> bool:
+    """The approach found before does not do, its search's part or its final straight: planned without it."""
+    return (kwargs.get("found") or {}).get("approach") is not None and not plan.success \
+        and str(plan.status).startswith("approach:")
+
+
 def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
     """(plan, its trace, None): ``plan_transport`` -- and where it plans nothing on grids that carry their ``near``
     ones, once more on those; a plan from them comes with the first failure (plan 2026-12-17-far-growth-replan).
     ``legs_of``: ``plan_transport``'s, a plan on the grids of ``kwargs`` (the near ones are planned whole)."""
     kwargs = dict(kwargs)
     result = pm.plan_transport(*args, **kwargs, **({} if legs_of is None else {"legs_of": legs_of}))
-    near = None if getattr(result, "success", True) else near_kwargs(kwargs)
+    near = None if getattr(result, "success", True) or _found_failed(kwargs, result) else near_kwargs(kwargs)
     if near is not None:
         if kwargs.get("trace") is not None:
             near["trace"] = []
@@ -99,6 +105,26 @@ def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
         elif not _out_of_time(result):
             result = dataclasses.replace(result, out_of_time=True)  # more time may find the one near
     return result, kwargs.get("trace"), None
+
+
+def _mission(pm, payload: dict) -> dict:
+    """The mission plan of a start. ``found`` (docs/plans/2026-12-25-start-with-found-way.md): the ways the map's check
+    found for the same spots, {approach, transport, straight_m}, looked at first -- on the grids of now, not the near ones --
+    with the final straight they were planned with; ``found`` in the answer: which of them the plan was made from."""
+    ways = payload.get("found")
+    if ways is None:
+        return lead_retry(pm, payload, *_mission_plan(pm, payload["args"], payload["kwargs"]))
+    kwargs = dict(payload["kwargs"])
+    kwargs["geometry"] = dataclasses.replace(kwargs["geometry"], alignment_straight_m=float(ways["straight_m"]))
+    if kwargs.get("trace") is not None:
+        kwargs["trace"] = []
+    legs = {k: ways[k] for k in ("approach", "transport") if ways.get(k) is not None}
+    kwargs["found"] = legs
+    first = _mission_plan(pm, payload["args"], kwargs)
+    if not _found_failed(kwargs, first[0]):
+        return {**lead_retry(pm, payload, *first), "found": "taken"}
+    again = {**payload, "kwargs": {**payload["kwargs"], "found": {k: v for k, v in legs.items() if k != "approach"}}}
+    return {**lead_retry(pm, again, *_mission_plan(pm, again["args"], again["kwargs"])), "found": "blocked"}
 
 
 def lead_retry(pm, payload: dict, first, trace, near_from=None) -> dict:
@@ -386,7 +412,7 @@ def _run(name: str, payload: dict):
     _test_death(name)
 
     if name == "plan_transport":
-        return lead_retry(pm, payload, *_mission_plan(pm, payload["args"], payload["kwargs"]))
+        return _mission(pm, payload)
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
 
