@@ -1666,7 +1666,10 @@ def return_dropped_by(way: PlanResult, scenario: TransportScenario, start_rear: 
     if not collision_free_path(poses, props, footprint, bounds, margin_m=margin, max_step_m=0.04, occupancy=occupancy):
         return "marks"
     # near no other pallet it was not found beside: round one that has come nearer a way is searched first
-    near = {n for names in op.judged(poses, empty, others("return")).values() for n in names}
+    judged = op.judged(poses, empty, others("return"))
+    if "blocking" in judged:
+        return "pallet"
+    near = {n for names in judged.values() for n in names}
     beside = {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names}
     return None if near <= beside else "pallet"
 

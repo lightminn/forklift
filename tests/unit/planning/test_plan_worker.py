@@ -1101,6 +1101,20 @@ def test_a_way_back_another_pallet_has_come_near_to_is_searched(monkeypatch, bes
         pw._ahead["return"]["answer"]["result"] = way = replace(way, other_pallets={"close": ["P2"]})
     monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"close": ["P2"]})
     assert pw._run("leg", {**_back_job(), "ahead": 3})["ahead"] == ("taken" if beside else "blocked")
+    # come into the way since (Codex): never, however it was found beside it
+    monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"blocking": ["P2"]})
+    out = pw._run("leg", {**_back_job(), "ahead": 3})
+    assert (out["ahead"], out["ahead_by"]) == ("blocked", "pallet")
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("near_on, taken", [(("no_path",), False), (("no_path", "invalid_start"), True)])
+def test_a_way_back_from_under_a_far_mark_is_taken_only_where_the_search_would_look_near(monkeypatch, near_on, taken):
+    """Codex: the leg asks for the near marks by how its searches on the far ones ended; a start under one is such an end."""
+    way, searched = _found_back(monkeypatch)
+    job = {**_back_job(wall=((-1.0, -0.6, 0.6),), near_wall=()), "near_on": near_on}
+    out = pw._run("leg", {**job, "ahead": 3})
+    assert (out["ahead"] == "taken" and out["result"] is way) is taken and bool(searched) is not taken
     pw._ahead.clear()
 
 

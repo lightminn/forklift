@@ -255,6 +255,19 @@ def _from_here(way, start):
                                length_m=float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()))
 
 
+def _near_asked(pm, payload: dict) -> bool:
+    """Whether the leg would look at the near marks at all: not where the far ones cover the truck's own place and
+    ``near_on`` leaves that end (``invalid_start``) out."""
+    from forklift_core.planning.geometry import collision_free_path
+
+    if "invalid_start" in payload.get("near_on", NEAR_ON):
+        return True
+    world, start, kwargs = payload["tight_args"][0], payload["tight_args"][1], payload["tight_kwargs"]
+    props, footprint, bounds = pm.leg_obstacles(payload["kind"], world, kwargs["geometry"])
+    return collision_free_path(np.array([[start.x_m, start.y_m, start.yaw_rad]]), props, footprint, bounds, margin_m=0.0,
+                               occupancy=kwargs.get("occupancy"))
+
+
 def _take_ahead(pm, payload: dict) -> tuple:
     """(the answer of the leg planned ahead or None, what is told of it): taken where the truck stands where it was planned
     from and the way is still clear on this job's grids, as it was found or as a later one of the leg's own searches would take
@@ -274,7 +287,7 @@ def _take_ahead(pm, payload: dict) -> tuple:
     if "near_growth" in answer:
         marks = (answer["near_growth"],)
     else:
-        marks = (None,) if near_kwargs(payload["kwargs"]) is None else (None, "ahead")
+        marks = (None, "ahead") if near_kwargs(payload["kwargs"]) is not None and _near_asked(pm, payload) else (None,)
     looks = [(room, near) for near in marks for room in rooms][1 if permit and len(rooms) > 1 else 0:]
     dropped_by, met = pm.return_dropped_by if payload["kind"] == "return" else pm.leg_dropped_by, []
     for room, near in looks:
