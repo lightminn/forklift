@@ -580,6 +580,8 @@ class MissionPlan:
     return_home: PlanResult | None = None
     # a refused plan's pallets in the way (PlanResult.other_pallets["blocking"])
     blocking_pallets: tuple = field(default=(), metadata={"record_omit_default": True})
+    # a refused plan's search ended with its time, not with no way: more time may find one
+    out_of_time: bool = field(default=False, metadata={"record_omit_default": True})
 
 
 def _others_of(scenario, geometry) -> tuple:
@@ -604,7 +606,12 @@ def _round(scenario, search, *a, even_failed: bool = False) -> PlanResult:
 
 def _failed(stage: str, result: PlanResult) -> MissionPlan:
     return MissionPlan(False, f"{stage}:{result.status}",
-                       blocking_pallets=tuple((result.other_pallets or {}).get("blocking", ())))
+                       blocking_pallets=tuple((result.other_pallets or {}).get("blocking", ())),
+                       out_of_time=_ran_out(result))
+
+
+def _ran_out(result: PlanResult) -> bool:
+    return result.status == "timeout" or bool((result.other_pallets or {}).get("out_of_time"))
 
 
 def site_poses(
@@ -2474,13 +2481,12 @@ def plan_transport(
         got = note(stage, plan(clearance_m))
         if trace:
             trace[-1]["clearance_m"] = float(clearance_m)
-        late = got.status == "timeout" or bool((got.other_pallets or {}).get("out_of_time"))
-        if got.success or late or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
+        if got.success or _ran_out(got) or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
             return got
         closer = note(f"{stage}_permit", plan(permit_clearance_m))
         if trace:
             trace[-1]["clearance_m"] = float(permit_clearance_m)
-        return closer if closer.success else got
+        return closer if closer.success or _ran_out(closer) else got
 
     def transport_from(cfg) -> PlanResult:
         return _round(scenario, lambda also, limit: _transport_search(
