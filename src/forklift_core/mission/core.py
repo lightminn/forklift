@@ -2282,7 +2282,7 @@ class MissionCore:
                         sc_ = slam.get("transport_scenario", scenario) if slam is not None else scenario
                         payload = self._leg_payload("transport", grid_world(sc_), start_, grid_kwargs(None),
                                                     retry_on=("invalid_start", "no_path"))
-                        payload.update(self._ahead_tag("transport"))
+                        payload.update(self._ahead_tag("transport", rear_))
                     else:
                         sc_ = scenario if slam is None else slam.get("return_scenario", slam.get("transport_scenario", scenario))
                         sc_ = self._placed_world(sc_)  # transport plan PR-b 1: around the put-down pallet
@@ -2291,7 +2291,7 @@ class MissionCore:
                                                      **return_turnaround_kwargs(frozen=True)},
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
-                        payload.update(self._ahead_tag("return_home"))
+                        payload.update(self._ahead_tag("return_home", rear_))
                     obstacle["deadline"] = None
                     payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
@@ -12577,9 +12577,17 @@ class MissionCore:
     AHEAD_RETURN_PHASES = ("approach", "insert", "lift", "extract", "transport", "lower", "settle", "withdraw")
     AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the worker's own: from farther off a way is not taken
 
-    def _ahead_tag(self, leg: str) -> dict:
-        """What names the way planned ahead for ``leg`` in its own request ({}: there is none)."""
+    def _ahead_off_start(self, a, at) -> bool:
+        off = np.asarray(at, float) - a.row["start"]
+        return (math.hypot(off[0], off[1]) > self.AHEAD_START_M
+                or abs(math.remainder(off[2], math.tau)) > self.AHEAD_START_RAD)
+
+    def _ahead_tag(self, leg: str, start) -> dict:
+        """What names the way planned ahead for ``leg`` in its own request from ``start`` ({}: there is none, or it is still
+        looked for from where the truck does not stand -- that search would only be waited for)."""
         a = self.ahead
+        if a is not None and a.row.get("status") is None and self._ahead_off_start(a, start):
+            return {}
         return {"ahead": a.tag} if a is not None and a.leg == leg and a.gen == self.commands.mission_gen else {}
 
     def _ahead_wanted(self) -> str | None:
@@ -12624,9 +12632,7 @@ class MissionCore:
             return
         end = np.asarray(self.paths["extract" if leg == "transport" else "withdraw"].poses[-1], float)
         if a is not None and a.leg == leg:
-            status, off = a.row.get("status"), end - a.row["start"]
-            moved = (math.hypot(off[0], off[1]) > self.AHEAD_START_M
-                     or abs(math.remainder(off[2], math.tau)) > self.AHEAD_START_RAD)
+            status, moved = a.row.get("status"), self._ahead_off_start(a, end)
             if status is None and not moved:
                 return
             if status == "success" and not moved and getattr(self.jobs, "restarts", 0) == a.restarts:

@@ -208,6 +208,8 @@ def _take_ahead(pm, payload: dict) -> tuple:
         # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for
         # the searches before it were gone through then and the truck shall not stand here for them again
         found = {k: _ahead["answer"][k] for k in ("permit_clearance", "near_growth") if k in _ahead["answer"]}
+        if (_ahead["answer"].get("confirmed") or {}).get("taken"):
+            found["permit_clearance"] = True  # ``_confirmed`` looks at that clearance
         which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
         kwargs = payload[which + "kwargs"]
         kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
@@ -389,7 +391,7 @@ def _run(name: str, payload: dict):
         if got is None:
             got = _run("leg", {k: v for k, v in payload.items() if k != "ahead"})
         else:  # planned before the truck could look this way
-            way, confirmed = _confirmed(_leg_fn(pm, payload), payload, got["result"], False)
+            way, confirmed = _confirmed(_leg_fn(pm, payload), payload, got["result"], "near_growth" in got)
             got = {**got, "result": way, **({} if confirmed is None else {"confirmed": confirmed})}
         return {**got, "ahead": why}
     if name == "leg":

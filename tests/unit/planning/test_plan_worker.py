@@ -982,3 +982,43 @@ def test_the_way_back_is_searched_where_the_one_planned_ahead_does_not_hold(monk
         out = pw._run("leg", {**job, "ahead": tag})
         assert out["ahead"] == why and out["result"] is not way and searched, why
     pw._ahead.clear()
+
+
+def test_what_the_search_ahead_found_is_what_the_way_backs_own_request_gets(monkeypatch):
+    way, calls = _line(*np.linspace(-1.0, 2.5, 80)), []
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg",
+                        lambda *a, **k: calls.append(a[-1].clearance_m) or (way if a[-1].clearance_m == 0.06 else _way(ok=False)))
+    pw._ahead.clear()
+    job = _back_job(wall=_gate(0.45))
+    assert pw._run("leg_ahead", {"tag": 5, "leg": job})["status"] == "success" and calls == [0.20, 0.06]
+    out = pw._run("leg", {**job, "ahead": 5})
+    assert out["ahead"] == "taken" and out["result"] is way and out["permit_clearance"] and len(calls) == 2
+    pw._ahead.clear()
+
+
+def test_a_way_back_confirmed_at_the_permissions_clearance_is_taken_at_it(monkeypatch):
+    way, searched = _found_back(monkeypatch, confirmed={"taken": True, "why": "success"})
+    out = pw._run("leg", {**_back_job(wall=_gate(0.45)), "ahead": 3})
+    assert out["ahead"] == "taken" and out["result"] is way and not searched
+    pw._ahead.clear()
+
+
+def test_a_way_back_found_on_the_near_marks_is_looked_at_again_on_them(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pw, "_confirmed", lambda fn, payload, result, near: seen.append(near) or (result, None))
+    for found in ({}, {"near_growth": "no_path"}):
+        _found_back(monkeypatch, **found)
+        pw._run("leg", {**_back_job(wall=() if not found else _gate(0.2), near_wall=()), "ahead": 3})
+    assert seen == [False, True]
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_way_back_another_pallet_has_come_near_to_is_searched(monkeypatch, beside):
+    """Taken only where it was found beside that pallet: round one, the search looks for a way first."""
+    way, _ = _found_back(monkeypatch)
+    if beside:
+        pw._ahead["answer"]["result"] = way = replace(way, other_pallets={"close": ["P2"]})
+    monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"close": ["P2"]})
+    assert pw._run("leg", {**_back_job(), "ahead": 3})["ahead"] == ("taken" if beside else "blocked")
+    pw._ahead.clear()

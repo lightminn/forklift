@@ -24,3 +24,9 @@ The job's result has `return_ahead`: when asked, how long it took, how many trie
 
 A drop from which there is no way back is found out after the start. The truck then stands beside the pallet it put down and
 says so.
+
+## Review (Codex, once: no P1, four P2, all fixed)
+
+A search still going on from where the truck does not stand is ended, not waited for. A way found on the near marks, or
+confirmed at the permission's clearance, is looked at again there. A way that another pallet has come near to since is
+searched anew, for round it a way may be found.

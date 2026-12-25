@@ -1608,7 +1608,9 @@ def return_still_clear(way: PlanResult, scenario: TransportScenario, start_rear:
     poses = np.vstack(([[start_rear.x_m, start_rear.y_m, start_rear.yaw_rad]], way.poses))
     margin = (travel_config if travel_config is not None else config).clearance_m
     return bool(collision_free_path(poses, props, footprint, bounds, margin_m=margin, max_step_m=0.04, occupancy=occupancy)
-                and "blocking" not in op.judged(poses, empty, others("return")))
+                # near no other pallet it was not found beside: round one that has come nearer a way is searched first
+                and {n for names in op.judged(poses, empty, others("return")).values() for n in names}
+                <= {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names})
 
 
 def plan_approach_leg(

@@ -862,3 +862,15 @@ def test_a_plan_the_truck_waits_for_ends_the_search_for_the_way_back_and_it_is_a
     t0 = r.now
     run_until(r, lambda rec: len(ahead_of(r, "return")) == 2)
     assert (r.now - t0) / 1e9 >= r.core.AHEAD_AGAIN_S - 0.1
+
+
+def test_a_search_still_going_on_from_where_the_truck_does_not_stand_is_not_waited_for():
+    """Codex: 3 cm off, its answer could not be used and the worker had to end it first."""
+    r = return_unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r, "return")))
+    (job, payload), = ahead_of(r, "return")
+    x, y, yaw = r.core.ahead.row["start"]
+    assert r.core._ahead_tag("return_home", (x + 0.01, y, yaw)) == {"ahead": payload["tag"]}
+    assert r.core._ahead_tag("return_home", (x + 0.03, y, yaw)) == {}
+    r.core._request("live_leg", "leg", {}, r.now / 1e9, (x + 0.03, y, yaw), None, {"leg": "return_home"})
+    assert r.jobs.discarded == [job]
