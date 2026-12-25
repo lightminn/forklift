@@ -219,6 +219,7 @@ function askNext() {
   if (S.screen === "move" && operates()) {
     const { pallet, drop } = marks;
     if (oper.job?.kind === "start" && pallet && drop && !marks.held) Object.assign(oper.job, { pallet: [...pallet], drop: [...drop] }); // moved while a way is looked for
+    if (oper.job?.kind === "start" && marks.held) return; // still being moved: nothing starts for where it was
     oper.step(runNow(), { ...view, doing: doing === "operating" ? null : doing, targets: session.targets }, (what, _, job) => askOperate(what, job));
   } else if (S.screen === "move" || S.screen === "home" && round.job?.kind === "place") round.step(st, view, (what, f) => ASK_MOVE[what](f));
   else if (S.screen === "map" && survey.job) survey.step(st, view, (what, f, job) => ASK_MAP[what](f, job));
