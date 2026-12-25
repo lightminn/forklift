@@ -198,6 +198,7 @@ def _leg_ahead(payload: dict) -> dict:
     if getattr(got["result"], "success", False):
         _ahead[kind] = {"tag": payload["tag"], "answer": got}
     return {"status": got["result"].status, "wall_s": time.monotonic() - started,
+            **{k: got[k] for k in ("permit_clearance", "near_growth", "confirmed") if got.get(k)},
             **({"answer": got} if getattr(got["result"], "success", False) else {})}
 
 
@@ -230,8 +231,7 @@ def _from_here(way, start):
 
 def _take_ahead(pm, payload: dict) -> tuple:
     """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from and
-    the way passes this job's own first checks -- its grid, its clearance, never those of a retry the leg planned ahead
-    needed; otherwise the leg is searched as ever."""
+    the way is still clear on this job's grids, at the clearance it was found at; otherwise the leg is searched as ever."""
     kept = _ahead.get(payload["kind"], {})
     answer = payload.get("ahead_answer") or (kept["answer"] if kept.get("tag") == payload["ahead"] else None)
     if answer is None:
@@ -239,21 +239,18 @@ def _take_ahead(pm, payload: dict) -> tuple:
     way = _from_here(answer["result"], payload["args"][1])
     if way is None:
         return None, "start"
-    if payload["kind"] == "return":
-        # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for
-        # the searches before it were gone through then and the truck shall not stand here for them again
-        found = {k: answer[k] for k in ("permit_clearance", "near_growth") if k in answer}
-        if (answer.get("confirmed") or {}).get("taken"):
-            found["permit_clearance"] = True  # ``_confirmed`` looks at that clearance
-        which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
-        kwargs = payload[which + "kwargs"]
-        kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
-        if not pm.return_still_clear(way, *payload[which + "args"], **kwargs):
-            return None, "blocked"
-        return {"result": way, "tight": False, **found}, "taken"
-    if not pm.leg_still_clear(way, *payload["args"], **payload["kwargs"]):
+    # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for the
+    # searches before it were gone through then and the truck shall not stand here for them again
+    found = {k: answer[k] for k in ("permit_clearance", "near_growth") if k in answer}
+    if (answer.get("confirmed") or {}).get("taken"):
+        found["permit_clearance"] = True  # ``_confirmed`` looks at that clearance
+    which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
+    kwargs = payload[which + "kwargs"]
+    kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
+    still = pm.return_still_clear if payload["kind"] == "return" else pm.leg_still_clear
+    if not still(way, *payload[which + "args"], **kwargs):
         return None, "blocked"
-    return {"result": way, "tight": False}, "taken"
+    return {"result": way, "tight": False, **found}, "taken"
 
 
 CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take

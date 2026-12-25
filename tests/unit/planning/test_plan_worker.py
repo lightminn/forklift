@@ -730,6 +730,29 @@ def test_the_carry_is_searched_where_the_one_planned_ahead_does_not_hold(ahead):
         assert out["ahead"] == why and out["result"] is not ahead
 
 
+def test_a_carry_that_had_a_way_only_at_the_permissions_clearance_is_judged_at_it(ahead):
+    """Slowed camera mock cam3slow (ws1 32814): judged at the full one it was searched again, the pallet up, for 79 s."""
+    from dataclasses import replace
+
+    from forklift_core.planning import pallet_mission as pm
+
+    x, y, yaw = ahead.poses[len(ahead.poses) // 2]
+
+    def beside(d):
+        job = _carry_job(occupied=[(x - d * np.sin(yaw), y + d * np.cos(yaw))], clearance_m=0.20)
+        permit = replace(job["args"][-1], clearance_m=0.06)
+        return {**job, "permit_args": (*job["args"][:-1], permit), "permit_kwargs": {**job["kwargs"], "travel_config": permit}}
+
+    def clear(job, which):
+        return pm.leg_still_clear(ahead, *job[which + "args"], **job[which + "kwargs"])
+
+    job = next(j for j in map(beside, np.arange(0.2, 1.2, 0.05)) if clear(j, "permit_") and not clear(j, ""))
+    assert pw._run("leg", {**job, "ahead": 7})["ahead"] == "blocked"
+    pw._ahead["transport"] = {"tag": 7, "answer": {"result": ahead, "tight": False, "permit_clearance": True}}
+    out = pw._run("leg", {**job, "ahead": 7})
+    assert out["ahead"] == "taken" and out["result"] is ahead and out["permit_clearance"]
+
+
 def test_a_carry_not_found_ahead_leaves_nothing_behind(ahead):
     said = pw._run("leg_ahead", {"tag": 8, "leg": _carry_job(drop=(9.0, 0.0))})
     assert said["status"] != "success" and not pw._ahead
