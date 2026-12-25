@@ -1393,6 +1393,11 @@ class MissionCore:
 
     _end_miss = None  # refusal bundle 4: (mission, generation, phase, start) whose final heading miss was taken
 
+    def _end_off_m(self, tracker) -> float:
+        """How far the truck stands from the end of ``tracker``'s path."""
+        end, rear = tracker.path_arrays()[0][-1], tuple(self.hooks.rear())
+        return math.hypot(float(end[0]) - float(rear[0]), float(end[1]) - float(rear[1]))
+
     def _real_latched_endpoint(self) -> bool:
         """Refusal bundle 4 item 2 and docs/plans/2026-12-07-a-endpoint-warn.md 1: a real A or C mission's approach or
         insert -- their final ends take the transport core's endpoint branch after a latched heading miss (wheels 0, a
@@ -4567,11 +4572,15 @@ class MissionCore:
                 self._end_miss = key_
             elif (slam is not None and ends_beside_ and tracking.status == "tracking"
                     and not tracking.at_cusp and not tracking.off_path
-                    and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
+                    and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m
+                    and (self.mission_kind != "C" or self._end_off_m(trackers[ms.phase])
+                         > trackers[ms.phase].config.position_tolerance_m)):
                 # the last 8 mm of the way with the side outside them: nothing drives the side in there, and the
                 # permission may not let the last millimetre be crept (mock day 29704 stood 1.1 mm before its end) --
                 # the end is here, as it is for a truck on the path. The way left is the present pose's: one a
                 # correction moved back drives on (Codex round 4)
+                # A C standing inside them arrives by its tracker: its retry begins there, and wheels stopped at once
+                # would leave its first DRIVE unproven
                 self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:
