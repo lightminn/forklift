@@ -750,14 +750,16 @@ def test_the_carry_planned_ahead_is_the_answer_where_it_still_holds(ahead, monke
 def test_the_carry_is_searched_where_the_one_planned_ahead_does_not_hold(ahead):
     on_it = ahead.poses[len(ahead.poses) // 2]
     # the block stands on the path itself, 5 cm more than the drift aside, another drop, another mission's path
-    for why, job, tag in (("blocked", _carry_job(occupied=[on_it[:2]]), 7), ("start", _carry_job(start=(0.0, 0.05)), 7),
-                          ("blocked", _carry_job(drop=(3.0, 1.2)), 7), ("none", _carry_job(), 8)):
+    for why, by, job, tag in (("blocked", "marks", _carry_job(occupied=[on_it[:2]]), 7),
+                              ("start", None, _carry_job(start=(0.0, 0.05)), 7),
+                              ("blocked", "goal", _carry_job(drop=(3.0, 1.2)), 7), ("none", None, _carry_job(), 8)):
         out = pw._run("leg", {**job, "ahead": tag})
-        assert out["ahead"] == why and out["result"] is not ahead
+        assert out["ahead"] == why and out.get("ahead_by") == by and out["result"] is not ahead
 
 
-def test_a_carry_that_had_a_way_only_at_the_permissions_clearance_is_judged_at_it(ahead):
-    """Slowed camera mock cam3slow (ws1 32814): judged at the full one it was searched again, the pallet up, for 79 s."""
+def test_a_carry_no_longer_clear_at_the_full_clearance_is_taken_at_the_permissions(ahead):
+    """Slowed camera mocks: searched again it came to that clearance too, with the pallet up for 79 s (cam3slow, ws1 32814)
+    and 74 s (dbgS, UBAI 1176741)."""
     from dataclasses import replace
 
     from forklift_core.planning import pallet_mission as pm
@@ -770,13 +772,26 @@ def test_a_carry_that_had_a_way_only_at_the_permissions_clearance_is_judged_at_i
         return {**job, "permit_args": (*job["args"][:-1], permit), "permit_kwargs": {**job["kwargs"], "travel_config": permit}}
 
     def clear(job, which):
-        return pm.leg_still_clear(ahead, *job[which + "args"], **job[which + "kwargs"])
+        return pm.leg_dropped_by(ahead, *job[which + "args"], **job[which + "kwargs"]) is None
 
     job = next(j for j in map(beside, np.arange(0.2, 1.2, 0.05)) if clear(j, "permit_") and not clear(j, ""))
-    assert pw._run("leg", {**job, "ahead": 7})["ahead"] == "blocked"
-    pw._ahead["transport"] = {"tag": 7, "answer": {"result": ahead, "tight": False, "permit_clearance": True}}
-    out = pw._run("leg", {**job, "ahead": 7})
-    assert out["ahead"] == "taken" and out["result"] is ahead and out["permit_clearance"]
+    for found in ({}, {"permit_clearance": True}):
+        pw._ahead["transport"] = {"tag": 7, "answer": {"result": ahead, "tight": False, **found}}
+        out = pw._run("leg", {**job, "ahead": 7})
+        assert out["ahead"] == "taken" and out["result"] is ahead and out["permit_clearance"]
+        assert out.get("ahead_by") == (None if found else "marks")  # what the first look met, for the record
+
+
+def test_a_carry_the_far_marks_grew_into_is_taken_on_the_near_ones(ahead):
+    """dbgS (UBAI 1176741): found on the far marks, a wall's grown one came over it, 18 cm clear as seen from near."""
+    x, y, _ = ahead.poses[len(ahead.poses) // 2]
+    job = _carry_job(occupied=[(x, y)])
+    grid = job["kwargs"]["occupancy"]
+    kwargs = {**job["kwargs"], "occupancy": replace(grid, near=np.zeros_like(grid.occupied))}
+    out = pw._run("leg", {**job, "kwargs": kwargs, "ahead": 7})
+    assert out["ahead"] == "taken" and out["result"] is ahead and out["near_growth"] and "permit_clearance" not in out
+    in_both = {**job["kwargs"], "occupancy": replace(grid, near=grid.occupied | (np.arange(160) == 0))}
+    assert pw._run("leg", {**job, "kwargs": in_both, "ahead": 7})["ahead"] == "blocked"
 
 
 def test_a_carry_not_found_ahead_leaves_nothing_behind(ahead):
@@ -1031,19 +1046,21 @@ def test_the_way_back_planned_ahead_is_taken_as_it_was_found(monkeypatch, wall, 
     out = pw._run("leg", {**job, "ahead": 3})
     assert out["ahead"] == "taken" and out["result"] is way and not searched
     assert {k: out[k] for k in found} == found
-    if found:  # and not where it was found another way: the opening is too narrow for that
-        _, searched = _found_back(monkeypatch)
-        assert pw._run("leg", {**job, "ahead": 3})["ahead"] == "blocked" and searched
+    if found:  # the same where it had more room when it was found: the search would come to this in its turn
+        way, searched = _found_back(monkeypatch)
+        out = pw._run("leg", {**job, "ahead": 3})
+        assert out["ahead"] == "taken" and out["result"] is way and not searched and all(out[k] for k in found)
     pw._ahead.clear()
 
 
 def test_the_way_back_is_searched_where_the_one_planned_ahead_does_not_hold(monkeypatch):
-    for why, job, tag in (("blocked", _back_job(wall=((1.0, -0.6, 0.6),)), 3), ("start", _back_job(start=(-1.0, 0.05)), 3),
-                          ("blocked", _back_job(goal=(2.5, 0.5)), 3), ("blocked", _back_job(drop=(0.9, 0.0)), 3),
-                          ("none", _back_job(), 4)):
+    for why, by, job, tag in (("blocked", "marks", _back_job(wall=((1.0, -0.6, 0.6),)), 3),
+                              ("start", None, _back_job(start=(-1.0, 0.05)), 3),
+                              ("blocked", "goal", _back_job(goal=(2.5, 0.5)), 3),
+                              ("blocked", "marks", _back_job(drop=(0.9, 0.0)), 3), ("none", None, _back_job(), 4)):
         way, searched = _found_back(monkeypatch)
         out = pw._run("leg", {**job, "ahead": tag})
-        assert out["ahead"] == why and out["result"] is not way and searched, why
+        assert out["ahead"] == why and out.get("ahead_by") == by and out["result"] is not way and searched, why
     pw._ahead.clear()
 
 
@@ -1084,6 +1101,20 @@ def test_a_way_back_another_pallet_has_come_near_to_is_searched(monkeypatch, bes
         pw._ahead["return"]["answer"]["result"] = way = replace(way, other_pallets={"close": ["P2"]})
     monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"close": ["P2"]})
     assert pw._run("leg", {**_back_job(), "ahead": 3})["ahead"] == ("taken" if beside else "blocked")
+    # come into the way since (Codex): never, however it was found beside it
+    monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"blocking": ["P2"]})
+    out = pw._run("leg", {**_back_job(), "ahead": 3})
+    assert (out["ahead"], out["ahead_by"]) == ("blocked", "pallet")
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("near_on, taken", [(("no_path",), False), (("no_path", "invalid_start"), True)])
+def test_a_way_back_from_under_a_far_mark_is_taken_only_where_the_search_would_look_near(monkeypatch, near_on, taken):
+    """Codex: the leg asks for the near marks by how its searches on the far ones ended; a start under one is such an end."""
+    way, searched = _found_back(monkeypatch)
+    job = {**_back_job(wall=((-1.0, -0.6, 0.6),), near_wall=()), "near_on": near_on}
+    out = pw._run("leg", {**job, "ahead": 3})
+    assert (out["ahead"] == "taken" and out["result"] is way) is taken and bool(searched) is not taken
     pw._ahead.clear()
 
 

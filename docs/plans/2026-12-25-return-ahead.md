@@ -19,7 +19,8 @@ survey's far marks. It is planned again from where the truck stands anyway befor
    of its start. Along its own heading it may be up to 10 cm: a truck stops a few centimetres short of or past the place
    reckoned, so the way is cut there, or a straight of that much leads to it (the carry's too). On the first mock it stood
    2.1 cm past, and the way was thrown away. It is judged as it was found: where only the drive permission's 0.06 m or the near marks had a
-   way, at those, for the searches before that one were gone through already. Else it is searched as before.
+   way, at those, for the searches before that one were gone through already. Where it no longer holds so, it is judged as each
+   later search would (`2026-12-24-carry-ahead.md`). Else it is searched as before.
 
 The job's result has `return_ahead`: when asked, how long it took, how many tries, and whether it was `taken` or why not.
 
