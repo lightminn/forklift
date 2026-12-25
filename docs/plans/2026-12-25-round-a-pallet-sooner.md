@@ -46,3 +46,20 @@
 ## 4. 남는 것
 
 앞의 14–19 초는 옆 팔레트 없이 먼저 찾아보는 시간이다. 그 길이 걸려야 돌아가는 길을 찾는다.
+
+## On a computer 4.5 times slower
+
+The same recorded searches on a clock 4.5 times faster, each asked with 60, then 120, then 240 s until one is found (seconds in all):
+
+| search | plain only | plain 20 s, then this |
+|---|---|---|
+| carry 345.35 | 88, 10.0 m, 4 changes | 104, the same way |
+| carry 382.42 | 0, 10.0 m, 4 changes | 0, the same way |
+| carry 871.81 | 663, none found | 531, 12.2 m, 6 changes |
+| carry 954.17 | 731, none found | 393, 9.4 m, 4 changes |
+| return 025.70 | 128, 8.9 m, 6 changes | 52, 12.5 m, 9 changes |
+| return 258.20 | 260, 14.0 m, 13 changes | 251, the same way |
+
+One search that the plain connections did find becomes a longer way: 3.6 m and 3 changes more, found 76 s sooner. A longer first look
+does not bring the short one back: with 33, 50 and 70 % of the time the answer stays 12.5 m, with 85 % it is 12.9 m and 7 changes. So
+the 20 s stay.
