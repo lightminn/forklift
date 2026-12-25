@@ -16,7 +16,9 @@ from forklift_core.localization.slam_pose import compose, invert  # noqa: E402
 WHOLE_S = 1200
 # (forward m, left m, turned deg) of the place on the map from the pallet's own
 OFF = {"right_on": (0.0, 0.0, 0.0), "near_left": (-0.05, 0.05, 3.0), "far_right": (0.05, -0.05, -3.0),
-       "left_turned_away": (0.0, 0.05, -3.0), "right_turned_away": (0.0, -0.05, 3.0)}
+       "left_turned_away": (0.0, 0.05, -3.0), "right_turned_away": (0.0, -0.05, 3.0),
+       # a stand so little beside and turned that an insertion planned from it backs up past the trusted distance
+       "a_little_left": (0.0, 0.006, -1.0), "a_little_right": (0.0, -0.006, 1.0)}
 
 
 def taken(mcu_model, tmp_path, off, **kw):

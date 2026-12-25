@@ -72,7 +72,7 @@ def _held_at_the_start(r, held_s):
     return over
 
 
-@pytest.mark.parametrize(("held_s", "peak"), [(0.10, (0.070, 0.088)), (0.20, (0.085, 0.108))], ids=["mock", "truck"])
+@pytest.mark.parametrize(("held_s", "peak"), [(0.12, (0.070, 0.088)), (0.24, (0.085, 0.108))], ids=["mock", "truck"])
 def test_c_goes_in_though_the_start_goes_faster_than_asked(mcu_model, tmp_path, held_s, peak):
     """0.06 m/s asked, and at the insertion's start up to 0.077 (the slowed mock day of 2026-12-25) or 0.093 (the truck's
     drives of 2026-12-22 to 24: up to 0.033 over), the truck 9 mm beside the pallet's middle line: the stop from that
