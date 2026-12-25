@@ -13,6 +13,7 @@ the model and the console server."""
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -2322,11 +2323,14 @@ def lift_timed_table(path) -> tuple:
 def wire_timed_lift(loop, prep, sources) -> None:
     """The lift by drive time on the loop (docs/plans/2026-12-17-lift-by-drive-time.md 4): nothing without a measured
     table, and nothing on a board whose product string does not name the open-loop press (``ol=1``) -- it would refuse
-    every one. A transport without a product string (the model's pty) is taken as having it."""
+    every one. A transport without a product string (the model's pty) is taken as having it. The battery's scale comes
+    with it, for the console also without a table."""
     from forklift_core.live.teleop_lift import open_press_board
     from forklift_core.live.timed_lift import TimedLift
     from forklift_core.mcu_link.battery import battery_volts, load_battery_scale
 
+    with contextlib.suppress(OSError, ValueError):  # no volts: the console shows the raw reading
+        loop.battery_scale = load_battery_scale()
     if prep.lift_timed_error is not None:
         loop.warn(0.0, "lift_timed_unreadable", {"why": prep.lift_timed_error})
     product = getattr(sources.transport, "usb_product", None)
@@ -2337,11 +2341,8 @@ def wire_timed_lift(loop, prep, sources) -> None:
     loop.timed_lift.waived = bool(prep.lift_by_time)
     loop.permit.lift_estimated = lambda: loop.timed_lift.active and loop.timed_lift.height_m is not None
     loop.port.lift_of = lambda state: lift_of(loop, state)  # the port's movable frames read the same height
-    try:
-        scale = load_battery_scale()
-    except (OSError, ValueError):
-        return  # no volts: the measured speeds as they are
-    loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
+    if (scale := loop.battery_scale) is not None:  # else the measured speeds as they are
+        loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
 
 
 def measurement_view(host, timed_lift=None, gap_standing=False):
