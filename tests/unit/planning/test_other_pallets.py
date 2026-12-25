@@ -210,7 +210,11 @@ def test_a_check_that_searches_one_step_only_is_not_searched_again(monkeypatch):
 
 
 def test_the_plain_searchs_try_with_steering_room_takes_none_of_the_ways_time(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
     def rung(start, goal, obstacles, footprint, bounds, config, occupancy, deadline):
+        clock[0] += 7.0
         return none, {"adopted": False, "wall_s": 7.0}
 
     none = PlanResult(False, "no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 5)

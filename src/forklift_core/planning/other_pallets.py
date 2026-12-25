@@ -398,9 +398,9 @@ def straight(plan, others, parts):
 
 
 class WayLimit(float):
-    """The end of one way's part of the time of ``ways``. What a try with steering room took of it and found nothing
-    (``pallet_mission._search``, which adds it to ``given_s``) is given back, so the search at the limit has the time it
-    had without that try -- never past the caller's own deadline (``cap``, from ``sooner``)."""
+    """The end of one way's part of the time of ``ways``. What a try with steering room, or the first short look, took of it
+    and found nothing (``pallet_mission._search``, which adds it to ``given_s``) is given back, so the search at the limit
+    has the time it had without that try -- never past the caller's own deadline (``cap``, from ``sooner``)."""
     given_s = 0.0
     cap = math.inf
     plain = False  # the first, short look for a way, by the plain connections alone

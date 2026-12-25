@@ -231,8 +231,9 @@ def _search(
             short.plain, short.cap = True, way.cap
             plain = _search(start, goal, obstacles, footprint, bounds, config, extended, occupancy, deadline=short)
             if plain.success or plain.status not in (*_RETRIED_STATUSES, "timeout"):  # a ladder stopped short stays so
+                way.given_s += short.given_s
                 return plain
-            way.given_s += short.given_s
+            way.given_s += time.monotonic() - now  # the second one starts anew: it has the whole time a way has
             deadline = way.now()
             config = replace(config, **ROUND_CONNECTION)
     margin = cap = None
