@@ -202,6 +202,8 @@ export const endText = (ended) => (!ended?.reason ? null
 // ends after which the truck's place is looked for anew
 const LOST_ENDS = ["lost", "no_belief", "not_standing", "state_stale", "encoders_restarted"];
 export const WARNING_TEXT = {
+  near_slow: "장애물이 가까워 느리게 갑니다",
+  way_again: "길이 막혀 다시 찾습니다",
   steer_short: "조향이 명령까지 다 안 돌아 선 각도로 달립니다",
   no_scans: "라이다 값이 들어오지 않아 서서 기다립니다 · 다시 들어오면 이어 갑니다",
   steer_estimate: "조향이 측정한 범위를 넘었습니다 · 여기서는 추정한 값으로 달립니다",

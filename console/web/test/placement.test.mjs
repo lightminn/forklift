@@ -496,6 +496,7 @@ test("a long search says how long, as the vehicle counts it, and what helps", ()
   assert.equal(said(1), "놓은 자리를 확인하고 있습니다");
   assert.equal(said(8), "길을 찾고 있습니다 · 8초째");
   assert.match(said(25), /25초째.*좁은 자리라 오래 걸리거나 안 될 수 있습니다.*더 띄워 보세요/);
+  assert.equal(said(75), "아직 길을 못 찾았습니다 · 75초째 찾고 있습니다 · 다른 자리를 찍어도 됩니다"); // still looking
 });
 
 test("an open field recovery is the one next thing, its button named and bound to that recovery", () => {
@@ -566,7 +567,7 @@ test("the vehicle's own relook is named on the card: the start lines include it,
   const s = base({ b_confirm: { pallet_id: "P1", register_serial: 2, key: "k", relook: true } });
   const lines = startLines(s, { stage: "B", pallet: "P1" });
   assert.equal(lines.length, 7);
-  assert.match(lines.at(-1), /스스로 두 번까지 곧게/);
+  assert.match(lines.at(-1), /스스로 세 번까지 곧게/);
   assert.equal(startLines(base(), { stage: "B", pallet: "P1" }).length, 6);
   const w = step({ ...s, recognition_handoff: { pallet_id: "P1" }, c_relook: { state: "waiting", step_m: -0.1, moves: 0, wait_s: 5 } });
   assert.equal(w.key, "relook");

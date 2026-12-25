@@ -56,8 +56,8 @@ RIG_IMU_MAX_AGE_S = 0.25
 
 
 def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], level=True, measured=True, bound=0.03,
-               watch_gap=RIG_IMU_GAP_MAX_S, stand=False, lens_x=None, also=None, **site_kw):
-    """``lens_x``: the nominal mount's forward place instead of depth.yaml's. ``also``: another change of the configuration folder. ``stand``: as ``real_calibrate imu-stand`` leaves the files with no camera mount measured."""
+               watch_gap=RIG_IMU_GAP_MAX_S, stand=False, also=None, **site_kw):
+    """``also``: another change of the configuration folder. ``stand``: as ``real_calibrate imu-stand`` leaves the files with no camera mount measured."""
     def over(cfg):
         imu = yaml.safe_load((cfg / "imu.yaml").read_text())
         imu["timing"].update(delay_bound_s=bound, measured=False)
@@ -90,9 +90,6 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
                          ("  record: {serial: null, sha12: null}", f"  record: {{serial: {serial}, sha12: '{MOUNT[1]}'}}")):
             assert text.count(old) == 1, old
             text = text.replace(old, new)
-        if lens_x is not None:
-            assert text.count("xyz_m: [0.619,") == 1
-            text = text.replace("xyz_m: [0.619,", f"xyz_m: [{lens_x},")
         (cfg / "depth.yaml").write_text(text)
         depth = yaml.safe_load(text)["mount"]
         assert depth["measured"] is measured and depth["record"] == {"serial": serial, "sha12": MOUNT[1]}
