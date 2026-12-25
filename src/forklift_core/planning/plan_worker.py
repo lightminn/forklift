@@ -256,15 +256,15 @@ def _from_here(way, start):
 
 
 def _take_ahead(pm, payload: dict) -> tuple:
-    """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from and
-    the way is still clear on this job's grids, at the clearance it was found at; otherwise the leg is searched as ever."""
+    """(the answer of the leg planned ahead or None, what is told of it): taken where the truck stands where it was planned
+    from and the way is still clear on this job's grids, at the clearance it was found at; otherwise the leg is searched as ever."""
     kept = _ahead.get(payload["kind"], {})
     answer = payload.get("ahead_answer") or (kept["answer"] if kept.get("tag") == payload["ahead"] else None)
     if answer is None:
-        return None, "none"
+        return None, {"ahead": "none"}
     way = _from_here(answer["result"], payload["args"][1])
     if way is None:
-        return None, "start"
+        return None, {"ahead": "start"}
     # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for the
     # searches before it were gone through then and the truck shall not stand here for them again
     found = {k: answer[k] for k in ("permit_clearance", "near_growth") if k in answer}
@@ -273,10 +273,11 @@ def _take_ahead(pm, payload: dict) -> tuple:
     which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
     kwargs = payload[which + "kwargs"]
     kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
-    still = pm.return_still_clear if payload["kind"] == "return" else pm.leg_still_clear
-    if not still(way, *payload[which + "args"], **kwargs):
-        return None, "blocked"
-    return {"result": way, "tight": False, **found}, "taken"
+    dropped_by = pm.return_dropped_by if payload["kind"] == "return" else pm.leg_dropped_by
+    by = dropped_by(way, *payload[which + "args"], **kwargs)
+    if by is not None:
+        return None, {"ahead": "blocked", "ahead_by": by}
+    return {"result": way, "tight": False, **found}, {"ahead": "taken"}
 
 
 CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take
@@ -455,13 +456,13 @@ def _run(name: str, payload: dict):
     if name == "leg_ahead":
         return _leg_ahead(payload)
     if name == "leg" and payload.get("ahead") is not None:
-        got, why = _take_ahead(pm, payload)
+        got, told = _take_ahead(pm, payload)
         if got is None:
             got = _run("leg", {k: v for k, v in payload.items() if k not in ("ahead", "ahead_answer")})
         else:  # planned before the truck could look this way
             way, confirmed = _confirmed(_leg_fn(pm, payload), payload, got["result"], "near_growth" in got)
             got = {**got, "result": way, **({} if confirmed is None else {"confirmed": confirmed})}
-        return {**got, "ahead": why}
+        return {**got, **told}
     if name == "leg":
         fn = _leg_fn(pm, payload)
         result = fn(*payload["args"], **payload["kwargs"])

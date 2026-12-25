@@ -750,10 +750,11 @@ def test_the_carry_planned_ahead_is_the_answer_where_it_still_holds(ahead, monke
 def test_the_carry_is_searched_where_the_one_planned_ahead_does_not_hold(ahead):
     on_it = ahead.poses[len(ahead.poses) // 2]
     # the block stands on the path itself, 5 cm more than the drift aside, another drop, another mission's path
-    for why, job, tag in (("blocked", _carry_job(occupied=[on_it[:2]]), 7), ("start", _carry_job(start=(0.0, 0.05)), 7),
-                          ("blocked", _carry_job(drop=(3.0, 1.2)), 7), ("none", _carry_job(), 8)):
+    for why, by, job, tag in (("blocked", "marks", _carry_job(occupied=[on_it[:2]]), 7),
+                              ("start", None, _carry_job(start=(0.0, 0.05)), 7),
+                              ("blocked", "goal", _carry_job(drop=(3.0, 1.2)), 7), ("none", None, _carry_job(), 8)):
         out = pw._run("leg", {**job, "ahead": tag})
-        assert out["ahead"] == why and out["result"] is not ahead
+        assert out["ahead"] == why and out.get("ahead_by") == by and out["result"] is not ahead
 
 
 def test_a_carry_that_had_a_way_only_at_the_permissions_clearance_is_judged_at_it(ahead):
@@ -770,7 +771,7 @@ def test_a_carry_that_had_a_way_only_at_the_permissions_clearance_is_judged_at_i
         return {**job, "permit_args": (*job["args"][:-1], permit), "permit_kwargs": {**job["kwargs"], "travel_config": permit}}
 
     def clear(job, which):
-        return pm.leg_still_clear(ahead, *job[which + "args"], **job[which + "kwargs"])
+        return pm.leg_dropped_by(ahead, *job[which + "args"], **job[which + "kwargs"]) is None
 
     job = next(j for j in map(beside, np.arange(0.2, 1.2, 0.05)) if clear(j, "permit_") and not clear(j, ""))
     assert pw._run("leg", {**job, "ahead": 7})["ahead"] == "blocked"
@@ -1038,12 +1039,13 @@ def test_the_way_back_planned_ahead_is_taken_as_it_was_found(monkeypatch, wall, 
 
 
 def test_the_way_back_is_searched_where_the_one_planned_ahead_does_not_hold(monkeypatch):
-    for why, job, tag in (("blocked", _back_job(wall=((1.0, -0.6, 0.6),)), 3), ("start", _back_job(start=(-1.0, 0.05)), 3),
-                          ("blocked", _back_job(goal=(2.5, 0.5)), 3), ("blocked", _back_job(drop=(0.9, 0.0)), 3),
-                          ("none", _back_job(), 4)):
+    for why, by, job, tag in (("blocked", "marks", _back_job(wall=((1.0, -0.6, 0.6),)), 3),
+                              ("start", None, _back_job(start=(-1.0, 0.05)), 3),
+                              ("blocked", "goal", _back_job(goal=(2.5, 0.5)), 3),
+                              ("blocked", "marks", _back_job(drop=(0.9, 0.0)), 3), ("none", None, _back_job(), 4)):
         way, searched = _found_back(monkeypatch)
         out = pw._run("leg", {**job, "ahead": tag})
-        assert out["ahead"] == why and out["result"] is not way and searched, why
+        assert out["ahead"] == why and out.get("ahead_by") == by and out["result"] is not way and searched, why
     pw._ahead.clear()
 
 
