@@ -671,7 +671,7 @@ def test_a_truck_moved_off_during_that_wait_still_ends_the_mission(monkeypatch, 
     assert r.core.commands.end_reason == "stop_ended" and len(moving_drives(r)) == n
 
 
-def test_a_first_drive_still_open_after_a_wait_is_not_armed_anew_nor_waits_for_a_lost_operator(monkeypatch):
+def test_a_first_drive_still_open_after_a_wait_starts_over_and_never_waits_for_a_lost_operator(monkeypatch):
     """Codex 2026-12-26: the next frame passed by the gate, no byte of it out."""
     r = b_rig()
     held = waits_before_the_proof(r, monkeypatch)
@@ -679,7 +679,7 @@ def test_a_first_drive_still_open_after_a_wait_is_not_armed_anew_nor_waits_for_a
     run_until(r, lambda: bool(held))
     loop = r.loop
     loop._fd_pending, loop._first_drive = {**loop._first_drive, "again": True}, None  # noqa: SLF001
-    assert not loop._may_rearm(r.now) and not loop._operator_may_wait(loop.link.a.lease)  # noqa: SLF001
+    assert loop._starts_over() and not loop._operator_may_wait(loop.link.a.lease)  # noqa: SLF001
 
 
 def test_the_b_end_leaves_an_in_memory_handoff_after_disarm_and_a_new_registration_clears_it():

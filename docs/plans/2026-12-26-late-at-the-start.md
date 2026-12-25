@@ -57,3 +57,18 @@ no place to stand before the pallet. A fault is told before a look that broke of
 Codex, once (2026-12-26): four P1 (another program's ARM taken for the start's, a fault cleared within one read, a lift moved and
 back, a tilt during the ARM) and six P2 (the limit begun anew by each ARM, the person's wait spending it, the re-arm on the way
 narrowed, the look's limit not read while it waits, two cards). All taken; each has a test.
+
+## 5. Changed expectations
+
+Eight tests of the live loop held the old rule, "a loss in the start ends the mission". What they guard is asserted as before:
+the exchange is given up within its 0.3 s, no ARM and no DRIVE goes out.
+
+| test | before | now |
+| --- | --- | --- |
+| `test_real_loop_6a_settle` (5): an ARM kept back, sent back or without its delay bound; the zero after it too late | latched, the mission over | the exchange over, the mission's start made again |
+| `test_real_loop_s10::test_an_operating_transport_writes_no_arm...` | latched after one try | ten tries, then kept for a person; still nothing written but DISARM |
+| `test_real_loop_c_relook::test_a_late_tick_before_its_first_drive...` | a person called | the move starts again and the pallet is read |
+| `test_real_loop_b_mission::test_a_first_drive_still_open...` | not armed anew | the start made again; a lost operator still not waited for |
+
+A job ended while its first way was planned (`prepare:correction`, main 3e84fb098): the same request asked again runs to its end
+in the rig. Since `2026-12-26-search-at-a-stand.md` it no longer ends there.

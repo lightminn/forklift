@@ -124,11 +124,11 @@ def test_an_operating_transport_writes_no_arm_and_no_drive_of_any_kind():
     r.transport.fake_mcu = False  # an operating link
     r.start()
     r.submit()
-    r.tick(300)
+    r.tick(600)
     kinds = [kind for _, kind, _, _ in r.transport.sent]
     assert "ARM" not in kinds and "DRIVE" not in kinds
     assert "DISARM" in kinds and r.mcu.mode == Mode.DISARMED
-    assert r.permit.state in (ra.LATCHED, ra.OFF)
+    assert r.permit.state == ra.REARMING and r.loop.kept_for_person  # ten starts within a minute, then a person's word
 
 
 def test_the_insert_end_waits_with_wheels_0_until_the_stand():
