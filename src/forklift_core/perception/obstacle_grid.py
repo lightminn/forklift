@@ -195,6 +195,10 @@ class ObstacleScan:
     # this scan's own inside-body verdict (transport plan PR-c1 C5): None -- the run-wide GridConfig flag; True / False
     # -- whether its beams may free the cells wholly inside the body (an approved travel segment and lift height)
     inside_free: bool | None = None
+    # how much less than the run's error table (GridConfig.error, worked out for the fastest the truck may go) this scan
+    # can be misplaced by, in metres and rad: the truck moved more slowly while it was taken (plan
+    # 2026-12-25-scan-own-speed). The planner's marks stay the table's: a way planned standing is driven moving
+    less_error: tuple[float, float] = (0.0, 0.0)
 
 
 def compose(a, b):
@@ -507,10 +511,14 @@ class ObstacleGrid:
         while self.scans and now_s - self.scans[0].stamp_s > keep:
             self.scans.popleft()
 
-    def radius_m(self, age_s: float, rho_m: float, *, sensor: bool = True) -> float | None:
-        """Placement error of a point: odometry over its age, plus (sensor=True)
-        the range error bound, which only moves points along their beam."""
+    def _error(self, age_s: float, less=(0.0, 0.0)) -> tuple[float, float] | None:
         bound = self.config.error.at(age_s)
+        return None if bound is None else (max(bound[0] - less[0], 0.0), max(bound[1] - less[1], 0.0))
+
+    def radius_m(self, age_s: float, rho_m: float, *, sensor: bool = True, less=(0.0, 0.0)) -> float | None:
+        """Placement error of a point: odometry over its age, plus (sensor=True)
+        the range error bound, which only moves points along their beam. ``less``: a scan's own ``less_error``."""
+        bound = self._error(age_s, less)
         if bound is None:
             return None
         e, psi = bound
@@ -521,12 +529,12 @@ class ObstacleGrid:
         bool((r.state == FREE).any())))
     @dual("grid_snapshot")
     def snapshot(self, now_s: float, map_from_odom, correction_version: int = 0, *, suppress=None,
-                 keep_occupied=None) -> GridSnapshot:
+                 keep_occupied=None, table_marks: bool = False) -> GridSnapshot:
         """``suppress`` (real safety wiring design 2, the real truck's planning grid only): map-frame rectangles
         ``(cx, cy, yaw, half_length, half_width)``, or with a sixth element True, grown for each hit by that hit's
         own range bound (``sensor_bound_at`` of its range: where the grid places it); a normal finite hit whose end
         point lies in one does not mark (clearing, the bounds and the near sector are as always). None: the
-        snapshot as before."""
+        snapshot as before. ``table_marks`` (the planner's): the hits grown by the run's error table alone."""
         cfg = self.config
         self.prune(now_s)
         nx, ny = cfg.shape
@@ -553,7 +561,7 @@ class ObstacleGrid:
             if age <= cfg.free_max_age_s:
                 fresh.append((scan, age, geo))
                 continue
-            marks = self._marks(scan, age, geo, suppress)
+            marks = self._marks(scan, age, geo, suppress, own=not table_marks)
             if marks is not None:
                 old_x.append(marks[0]), old_y.append(marks[1]), old_r.append(marks[2])
         if old_x:
@@ -575,7 +583,7 @@ class ObstacleGrid:
                 key = () if self.clears is None else ((float(now_s), tuple(float(v) for v in map_from_odom), stamp),)
                 self._clear_group(clearing, state, free_stamp, *key)
             for scan, age, geo in group:
-                marks = self._marks(scan, age, geo, suppress)
+                marks = self._marks(scan, age, geo, suppress, own=not table_marks)
                 if marks is not None:
                     self._mark_disks(state, *marks)
                     free_stamp[state == OCCUPIED] = np.nan
@@ -700,15 +708,17 @@ class ObstacleGrid:
         clear_to = np.where(finite & (ranges <= cfg.max_mark_m), clear_to - bound - cfg.resolution_m, clear_to)
         return self._ray_mask(laser, cos_a, sin_a, np.maximum(clear_to, 0.0))
 
-    def _marks(self, scan, age, geo, suppress=None, growth_range_m=None):
+    def _marks(self, scan, age, geo, suppress=None, growth_range_m=None, *, own: bool = False):
         """(x, y, radius) of every OCCUPIED disk this scan places, or None. ``suppress``: see ``snapshot``.
-        ``growth_range_m``: the radii of the hits beyond it as at it (``near_occupied``); None: each at its own range."""
+        ``growth_range_m``: the radii of the hits beyond it as at it (``near_occupied``); None: each at its own range.
+        ``own``: grown by this scan's own error (``less_error``), else by the table's."""
         cfg = self.config
         rear_map, laser, ranges, cos_a, sin_a, usable, limit = geo
-        r_occ = self.radius_m(age, 0.0)
+        less = scan.less_error if own else (0.0, 0.0)
+        r_occ = self.radius_m(age, 0.0, less=less)
         if r_occ is None:
             return None
-        r_odo = self.radius_m(age, 0.0, sensor=False)  # without the range bound, added per hit below
+        r_odo = self.radius_m(age, 0.0, sensor=False, less=less)  # without the range bound, added per hit below
         xs, ys, rs = [], [], []
         hit = (
             usable & np.isfinite(ranges) & (ranges >= cfg.range_min_m) & (ranges <= cfg.max_mark_m)
@@ -728,7 +738,7 @@ class ObstacleGrid:
             px = laser[0] + ranges[hit] * cos_a[hit]
             py = laser[1] + ranges[hit] * sin_a[hit]
             rho = np.hypot(px - rear_map[0], py - rear_map[1])
-            _, psi = cfg.error.at(age)
+            _, psi = self._error(age, less)
             grown_at = ranges[hit]
             if growth_range_m is not None:
                 rho, grown_at = np.minimum(rho, growth_range_m), np.minimum(grown_at, growth_range_m)
@@ -754,6 +764,10 @@ class ObstacleGrid:
         if all(f is None for f in flags):
             return bool(self.config.inside_free_observed)
         return all(f is True for f in flags)
+
+    @staticmethod
+    def _group_less(group) -> tuple[float, float]:
+        return tuple(min(float(scan.less_error[k]) for scan, _age, _geo in group) for k in (0, 1))
 
     def _clear_group(self, group, state, free_stamp, key=None):
         """FREE where the beams of same-instant scans passed, shrunk once by their error radius. ``key``: ``clears``'s."""
@@ -781,6 +795,7 @@ class ObstacleGrid:
         scan, age, geo = group[0]
         rear_map = geo[0]
         inside_free_ = self._inside_free(group)
+        less = self._group_less(group)
         # Support for the shrink: every cell the body may touch is not an
         # external obstacle. Withheld from FREE: only cells wholly inside the
         # body (centre inside it shrunk by a half diagonal) -- a subset of the
@@ -801,7 +816,7 @@ class ObstacleGrid:
                 continue
             # Sized for the oldest age this evidence may still be used at
             # (use_age_s), so it stays valid between snapshots (Codex L0 P1).
-            r_band = self.radius_m(max(age, cfg.use_age_s), edge, sensor=False)
+            r_band = self.radius_m(max(age, cfg.use_age_s), edge, sensor=False, less=less)
             if r_band is None or r_band > cfg.free_r_cap_m:
                 continue
             eroded = _erode(support, r_band / res) & raw & band
@@ -831,6 +846,7 @@ class ObstacleGrid:
         scan, age, geo = group[0]
         rear_map = geo[0]
         inside_free_ = self._inside_free(group)
+        less = self._group_less(group)
         ci, cj = np.nonzero(raw)
         support = raw
         keep = np.ones(len(ci), dtype=bool)
@@ -856,7 +872,7 @@ class ObstacleGrid:
             lower = edge
             if not in_band.any():
                 continue
-            r_band = self.radius_m(max(age, cfg.use_age_s), edge, sensor=False)
+            r_band = self.radius_m(max(age, cfg.use_age_s), edge, sensor=False, less=less)
             if r_band is None or r_band > cfg.free_r_cap_m:
                 continue
             if inside_free_:
