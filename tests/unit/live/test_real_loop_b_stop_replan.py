@@ -219,7 +219,7 @@ def test_a_monitor_stop_before_the_first_drives_proof_is_held_and_replanned(monk
     r = b_rig()
     b_submitted(r)
     run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
-    r.loop._first_drive.update(proven=False, superseded=True)  # noqa: SLF001
+    r.loop._first_drive.update(proven=False, superseded=True, superseded_ns=r.now)  # noqa: SLF001
     inject(r, monkeypatch, "no_progress", phase="approach")
     run_until(r, lambda: ended(r))
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
