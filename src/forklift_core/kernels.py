@@ -22,7 +22,8 @@ MODES = ("reference", "numpy", "numba")
 
 _PKG = Path(__file__).resolve().parent
 # the modules whose kernels numba compiles with cache=True (their cache files sit in each one's __pycache__)
-NUMBA_MODULES = ("control/permission_numba.py", "control/shadow_numba.py", "perception/grid_numba.py")
+NUMBA_MODULES = ("control/permission_numba.py", "control/shadow_numba.py", "perception/grid_numba.py",
+                 "planning/arc_numba.py")
 
 
 def find_numba() -> bool:
@@ -162,6 +163,9 @@ def warm_up() -> float:
 
     cells = np.zeros(1, dtype=np.int64)
     sn.retained(cells, cells, one * 0.1, mask, stamp, mask, cells, cells, one * 0.05)
+    from forklift_core.planning import arc_numba  # the route search's
+
+    arc_numba.warm()
     return time.perf_counter() - start
 
 
