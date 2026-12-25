@@ -766,6 +766,103 @@ def test_a_goal_asks_the_whole_map_before_its_first_plan_alone(monkeypatch):
     assert len(asked) >= 2 and asked[0] is True and not any(asked[1:])
 
 
+@pytest.fixture
+def found(monkeypatch, tmp_path):
+    """The truck found by the whole map at the bays' start, the other bay settled; ``go(truth, wheels, driven)``: a
+    goal's first look with the truck at ``truth`` and the encoders at ``wheels``."""
+    import asyncio
+    import types
+
+    monkeypatch.setattr(gd.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HWDAY_AS_BEFORE", raising=False)
+    c, look = _bays_client()
+    c.found = False
+    assert look((0.0, 0.0, 0.0)) == "accepted" and c.found is False  # its seed alone
+    c.rivals = []
+    assert look((0.0, 0.0, 0.0), everywhere=True) == "accepted" and c.found is True
+    c.rivals, c.live, c.in_control, c.limits = [], None, lambda s: True, []
+    rm = _two_bays()
+
+    def go(truth, wheels, driven):
+        s = _state(*wheels, driven=driven)
+
+        async def stand(limit=3, wait_s=3.0):
+            c.limits.append(limit)
+            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * limit, s
+
+        c.stand_scans, c.state = stand, lambda: s
+        c.belief.track(s)
+        c.report["goto"]["looks"].clear()
+        for name in ("look", "look_again", "found_here", "live_stood"):
+            setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+        st = asyncio.run(c.look_again("goal", everywhere=True))
+        return st, c.report["goto"]["looks"]
+
+    c.home = tmp_path
+    return c, go
+
+
+def test_a_goal_sets_out_from_the_place_found_before_on_one_scan_that_fits(found):
+    """Lead 2026-12-25: 2-4 s of whole-map search stood before every goal though the truck had been found and followed."""
+    c, go = found
+    st, looks = go((0.6, 0.0, 0.0), (0.58, 0.01, 0.0), 0.6)  # the pallet's 0.6 m since, the wheels 2 cm out
+    assert st == "accepted" and c.limits == [1] and len(looks) == 1 and "map" not in looks[0] and looks[0]["quick"]
+    assert c.belief.pose(c.state())[:2] == pytest.approx((0.6, 0.0), abs=0.02) and c.last_fix["status"] == "accepted"
+    assert c.found is True  # so on for the next
+
+
+def test_a_truck_carried_since_is_found_by_the_whole_map(found):
+    """The wheels did not turn: the one scan does not fit where it was, and the whole map is asked at once."""
+    c, go = found
+    st, looks = go((0.0, 2.6, 0.5), (0.0, 0.0, 0.0), 0.0)
+    assert [r["status"] for r in looks][:1] == ["refused"] and looks[0]["quick"] and c.limits[:2] == [1, 3]
+    assert looks[1]["map"] == "ok" and st == "accepted" and c.belief.pose(c.state())[:2] == pytest.approx((0.0, 2.6), abs=0.05)
+    assert c.refused_row == 0
+
+
+@pytest.mark.parametrize("why", ("rolled", "doubt", "rival", "not_found", "restarted", "far", "file", "env"))
+def test_the_whole_map_is_asked_as_ever_when_the_place_is_not_known_that_well(found, monkeypatch, why):
+    from forklift_core.survey.live_fix import FAR
+
+    c, go = found
+    at, driven = (0.3, 0.0, 0.0), 0.3
+    if why == "rolled":
+        driven = gd.ROLLED_M
+    elif why == "doubt":
+        c.doubt = FAR
+    elif why == "rival":
+        c.rivals = [gd.Belief()]
+        c.rivals[0].set((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0))
+        c.rivals[0].pose(_state(0.0, 0.0, 0.0))
+    elif why == "not_found":
+        c.found = False
+    elif why == "restarted":
+        c.belief.restarts = 7
+    elif why == "far":
+        c.stood_at = ((0.0, 0.3, 0.0), 0)
+    elif why == "file":
+        (c.home / "hwday_looks").mkdir()
+        (c.home / "hwday_looks" / "as_before").touch()
+    else:
+        monkeypatch.setenv("HWDAY_AS_BEFORE", "1")
+    _st, looks = go(at, at, driven)
+    assert c.limits[0] != 1 and "quick" not in looks[0] and looks[0]["map"] == "ok"
+
+
+def test_the_place_the_operator_shows_ends_what_was_found(found):
+    c, _go_ = found
+    c.take_place({"place_id": "p9", "pose": (0.0, 4.0, 0.0)}, c.state())
+    assert c.found is False
+
+
+def test_where_a_goals_time_went_is_one_line():
+    marks = {"entered": 11.0, "placed": 11.6, "planned": 11.9, "rolled": 12.4, "stood": 30.4}
+    assert gd.goal_times(10.0, marks, 33.0, asked=8.5) == {
+        "asked": 1.5, "entered": 1.0, "placed": 0.6, "planned": 0.3, "rolled": 0.5, "stood": 18.0, "ended": 2.6}
+    assert gd.goal_times(10.0, {"entered": 11.0}, 14.0) == {"entered": 1.0, "ended": 3.0}  # none planned
+    assert set(gd.TIMES_SAID) >= set(gd.goal_times(10.0, marks, 33.0, asked=8.5))
+
+
 def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_encoders_restarted():
     """Codex loc r2 P1-1, P1-2: either way the old place alone was asked, 4 m from the truck, and sure."""
     import asyncio
