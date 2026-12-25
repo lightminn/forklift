@@ -381,7 +381,7 @@ def test_a_return_over_a_pallet_needs_the_longer_time(slower, monkeypatch):
         sc = world(on_way)
         return pm.plan_return_leg(replace(sc, others=replace(sc.others, budget_s=budget_s)), start, HOME, CFG,
                                   geometry=GEO, deadline=time.monotonic() + limit_s)
-    short = ask(0.01, 30.0)
+    short = ask(1e-4, 30.0)  # 10 ms are enough since the last piece may change gear: 4.3 m found in 0.3 ms
     assert not short.success and short.other_pallets == {"blocking": ["other_1"], "out_of_time": True}
     got = ask(45.0, 50.0)
     assert got.success and op.gaps(got.poses, EMPTY, [on_way])["other_1"] > 0.0

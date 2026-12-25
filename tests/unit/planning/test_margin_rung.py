@@ -238,7 +238,11 @@ def test_the_try_with_room_takes_no_time_from_the_ways_round_other_pallets(monke
     Five seconds of room tried first in each left 25."""
     got, note, seen, _ = ways_round(monkeypatch, {"hopeless": 1e9, "way": 27.0})
     assert got is not None and got.success and note == {}, seen
-    assert seen == [("hopeless", True, 5.0), ("hopeless", False, 30.0), ("way", True, 5.0), ("way", False, 27.0)]
+    # each way: a short look first (a third of its time), then one that starts anew with the whole of it
+    def look(k):
+        return [(k, True, 2.5), (k, False, 10.0), (k, True, 5.0)]
+
+    assert seen == [*look("hopeless"), ("hopeless", False, 30.0), *look("way"), ("way", False, 27.0)]
 
 
 def test_the_ways_of_bs_approach_keep_their_time_too(monkeypatch):

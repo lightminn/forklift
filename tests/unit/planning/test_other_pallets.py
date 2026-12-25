@@ -1,11 +1,15 @@
 """The pallets seen beside the target on B's approach (docs/plans/2026-12-17-other-pallets-as-obstacles.md)."""
 import math
+import time
 
+import numpy as np
 import pytest
 
 from forklift_core.planning import b_approach as ba
 from forklift_core.planning import other_pallets as op
+from forklift_core.planning import pallet_mission as pm
 from forklift_core.planning.geometry import Bounds, Pose2D
+from forklift_core.planning.hybrid_astar import PlanResult
 from forklift_core.planning.pallet_mission import (PalletSite, SyntheticMissionGeometry, TransportScenario,
                                                    make_transport_planner_config)
 
@@ -154,3 +158,69 @@ def test_no_way_at_all_names_nobody():
 def test_the_grown_rectangle_holds_the_turned_and_moved_pallet():
     g = pallet(0.0, 0.0).grown
     assert g.length_m / 2 == pytest.approx(0.12 + D / 2 * math.cos(math.radians(15)) + W / 2 * math.sin(math.radians(15)))
+
+
+@pytest.mark.parametrize("own_s, first", [(None, "limit"), (5.0, "own"), (500.0, "limit")])
+def test_a_way_round_is_told_as_one_whichever_time_ends_first(own_s, first):
+    now = time.monotonic()
+    limit = op.WayLimit(now + 60.0)
+    got = op.sooner(None if own_s is None else now + own_s, limit)
+    assert isinstance(got, op.WayLimit)
+    assert got.now() == pytest.approx(now + (60.0 if first == "limit" else own_s))
+    got.given_s += 1000.0  # time given back never goes past the caller's own
+    assert got.now() <= (math.inf if own_s is None else now + own_s) + 1e-6
+
+
+@pytest.mark.parametrize("plain", ["found", "none", "goal_collision"])
+def test_a_way_round_is_joined_with_gear_changes_only_after_the_plain_search(monkeypatch, plain):
+    seen = []
+
+    def planned(start, goal, obstacles, footprint, bounds, config, deadline=None, **kw):
+        seen.append((config.goal_connection, config.rs_min_segment_m, deadline))
+        status = {"none": "timeout"}.get(plain, plain)
+        return PlanResult(plain == "found", status, np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+
+    monkeypatch.setattr(pm, "plan_hybrid_astar", planned)
+    config = make_transport_planner_config()
+    args = (Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5), config)
+    pm._search(*args)
+    pm._search(*args, deadline=time.monotonic() + 60.0)
+    assert {c for c, _, _ in seen} == {"dubins"}  # no other pallet to go round: as before
+    seen.clear()
+    now = time.monotonic()
+    pm._search(*args, deadline=op.WayLimit(now + 45.0))
+    assert [c for c, _, _ in seen] == ["dubins"] + ["reeds_shepp"] * (plain == "none")
+    assert seen[0][2] == pytest.approx(now + 15.0, abs=1.0)  # a third of its time, 20 s at most
+    if plain == "none":
+        assert seen[1][1] == 0.25 and seen[1][2] == pytest.approx(now + 45.0)
+
+
+def test_a_check_that_searches_one_step_only_is_not_searched_again(monkeypatch):
+    seen = []
+
+    def planned(start, goal, obstacles, footprint, bounds, config, **kw):
+        seen.append(config.goal_connection)
+        return PlanResult(False, "no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 5)
+
+    monkeypatch.setattr(pm, "plan_hybrid_astar", planned)
+    config = make_transport_planner_config(ladder_steps=1)
+    got = pm._search(Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5),
+                     config, deadline=op.WayLimit(time.monotonic() + 45.0))
+    assert got.status == pm.LADDER_STOPPED and seen == ["dubins"]
+
+
+def test_the_plain_searchs_try_with_steering_room_takes_none_of_the_ways_time(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def rung(start, goal, obstacles, footprint, bounds, config, occupancy, deadline):
+        clock[0] += 7.0
+        return none, {"adopted": False, "wall_s": 7.0}
+
+    none = PlanResult(False, "no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 5)
+    monkeypatch.setattr(pm, "_margin_rung", rung)
+    monkeypatch.setattr(pm, "plan_hybrid_astar", lambda *a, **k: none)
+    limit = op.WayLimit(time.monotonic() + 45.0)
+    pm._search(Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5),
+               make_transport_planner_config(margin_ratio=0.9), deadline=limit)
+    assert limit.given_s == pytest.approx(14.0)  # the plain search's and the second one's

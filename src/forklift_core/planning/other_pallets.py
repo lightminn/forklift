@@ -398,11 +398,12 @@ def straight(plan, others, parts):
 
 
 class WayLimit(float):
-    """The end of one way's part of the time of ``ways``. What a try with steering room took of it and found nothing
-    (``pallet_mission._search``, which adds it to ``given_s``) is given back, so the search at the limit has the time it
-    had without that try -- never past the caller's own deadline (``cap``, from ``sooner``)."""
+    """The end of one way's part of the time of ``ways``. What a try with steering room, or the first short look, took of it
+    and found nothing (``pallet_mission._search``, which adds it to ``given_s``) is given back, so the search at the limit
+    has the time it had without that try -- never past the caller's own deadline (``cap``, from ``sooner``)."""
     given_s = 0.0
     cap = math.inf
+    plain = False  # the first, short look for a way, by the plain connections alone
 
     def now(self) -> float:
         return min(float(self) + self.given_s, self.cap)
@@ -471,11 +472,11 @@ def sooner(deadline, limit):
     if limit is None or deadline is None:
         return deadline if limit is None else limit
     own = time.monotonic() + deadline.seconds if hasattr(deadline, "seconds") else float(deadline)
-    if own <= limit:
-        return own
-    if isinstance(limit, WayLimit):
+    if isinstance(limit, WayLimit):  # still told to be a way round them, also where the caller's own comes first
+        limit = limit if own > limit else WayLimit(own)
         limit.cap = own
-    return limit
+        return limit
+    return min(own, limit)
 
 
 def cut(rect: Rectangle, free, step_m: float = 0.005) -> list:
