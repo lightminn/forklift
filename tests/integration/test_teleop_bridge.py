@@ -1354,6 +1354,19 @@ def test_the_state_carries_the_battery_reading_for_display_only(run):
     assert r.c.states[-1]["battery"] == {"low_v": 11.3, "v": None, "raw": 0, "measured": False}
 
 
+def test_the_state_says_when_the_board_itself_has_armed(run):
+    """What a script waits for after its ARM (tools/hwday/steer_lift_run.py): the arbiter is armed some cycles before the board."""
+    r = run()
+    r.to_ready()
+    r.cycles(10)
+    told = [(s["armed"], s["arm_gen"], s["board_ready"]) for s in r.c.states]
+    assert told[0][2] is None and told[-1] == (True, r.b.arbiter.arm_gen, r.b.arbiter.arm_gen)
+    assert all(armed and gen == ready for armed, gen, ready in told if ready is not None)
+    r.c.request("disarm")
+    r.cycles(10)
+    assert r.c.states[-1]["board_ready"] is None
+
+
 # --- hand driving goes on by itself after a silence of the console (lead 2026-12-24, live/hand_back.py) ---
 
 class _Page:

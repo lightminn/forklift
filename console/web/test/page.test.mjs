@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
-import { pageView } from "../js/cards.js";
+import { pageView, placeNote } from "../js/cards.js";
 import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords } from "../js/moves.js";
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
-import { batteryWords, forkWords, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, forkWords, onTheWay, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
@@ -890,4 +890,59 @@ test("a map goes by the name a person gave it: its title, else the survey's own;
   assert.equal(titleOf({ folder: "261224-1_s1", made_at }), "261224-1");
   assert.equal(titleOf({ folder: "261224-1_s3", made_at }), "261224-1 (3)");
   assert.equal(titleOf({ folder: "map_1224_133300_s1", made_at }), "12월 24일 오후 1시 33분에 만든 지도");
+});
+
+test("a truck not found on its map yet is said to be looked for, and one of several like places is chosen on any screen", () => {
+  const goto = (localize) => ({ map_id: "m", localize });
+  const at = [1, 2, 0];
+  const seen = (screen, localize, over = {}, state = {}) => {
+    const s = truck({ hub: { ...DRIVE }, state: st({ goto: goto(localize), rear_axle_speed_mps: null, ...state }) });
+    return s.view({ screen, starting: null, finding: 5000, ...over });
+  };
+  const two = { status: "accepted", pose: at, candidates: [at, [5, 0, 1]] };
+  assert.match(seen("home", null).mid, /지도 어디에 있는지 찾고 있습니다.*data-live="finding"/s);
+  assert.doesNotMatch(seen("home", null, { finding: 300 }).mid, /찾고 있습니다/);
+  assert.doesNotMatch(seen("home", { status: "accepted", pose: at }, { finding: null }).mid, /어디에 있/);
+  assert.match(seen("home", two, { finding: null }).mid, /2곳/);
+  assert.equal(seen("home", two, { finding: null }).pick, "here");
+  assert.equal(seen("home", null).pick, undefined);
+  assert.match(seen("home", two, { finding: null, move: { task: { job: { kind: "place" } } } }).mid, /맞춰 보고 있습니다/);
+  assert.equal(seen("home", two, {}, { mode: "STOPPED", why: { text: "정지: STOP 버튼(화면)", faults: [] } }).pick, undefined); // what is said first is the stop
+  assert.match(seen("home", two, { finding: null, move: { task: { job: { kind: "place" } } } }, { lease: { holder: "someone" } }).mid, /다른 화면이 차를 몰고 있어/);
+  assert.match(seen("home", two, { finding: null, move: { task: { job: null, refused: { step: "place" } } } }).mid, /다시 누르세요/);
+  const taking = placeNote({ screen: "home", st: st({ goto: { ...goto(two), place: { place_id: "g", pose: at, choose: true } } }), finding: 100 });
+  assert.match(taking.title, /맞춰 보고 있습니다/);
+  assert.equal(taking.pick, undefined);
+  assert.equal(placeNote({ screen: "drive", st: st({ goto: { ...goto(two), place: { choose: true } } }), finding: 100, hasLease: true }).text, ""); // it may be driven meanwhile
+  // driving: the words change under a held stick, the card does not; a place is told only with the control in hand
+  const cards = [null, two, { status: "accepted", pose: at }].map((l) => seen("drive", l, { hasLease: true }).mid);
+  assert.equal(new Set(cards).size, 1);
+  assert.equal(seen("drive", two, { hasLease: true }).pick, "here");
+  assert.equal(seen("drive", two, { hasLease: false }).pick, undefined);
+  const state = (over) => st({ goto: goto(null), rear_axle_speed_mps: null, ...over });
+  assert.match(placeNote({ screen: "drive", st: state({ armed: true }), finding: 5000 }).text, /조금 몰았다 세우면/);
+  assert.match(placeNote({ screen: "drive", st: state({ armed: true, rear_axle_speed_mps: 0.4 }), finding: 5000 }).text, /차를 세우면/);
+});
+
+test("the first screen says that the truck's program is coming up, and a long first start why", () => {
+  const s = truck({ hub: { ...HUB, child: { mode: "teleop", listening: false } }, state: null });
+  const said = (ms, over = {}) => s.view({ screen: "home", starting: ms, finding: null, ...over });
+  assert.match(said(3000).mid, /프로그램을 준비하고 있습니다.*10초쯤/s);
+  assert.match(said(20000).mid, /1분쯤/);
+  s.hub = HUB; // it answers, this page's connection just follows
+  assert.match(said(null, { link: { down: true, ever: false, since: 9000 } }).mid ?? "", /준비하고 있습니다/);
+});
+
+test("what slows or holds a truck driving over the map is told under what it does", () => {
+  const on = (warning, over = {}) => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id: "g", phase: "driving", warning }, ...over } });
+  assert.match(onTheWay(on("near_slow")), /가까워 느리게/);
+  assert.match(onTheWay(on("way_again")), /다시 찾습니다/);
+  for (const none of [null, st(), on(null), on("steer_short"), on("near_slow", { goal: null }), on("near_slow", { status: { goal_id: "before", warning: "near_slow" } })]) assert.equal(onTheWay(none), "");
+  // words that come and go by themselves: the card, and a button being pressed on it, stay
+  for (const [hub, state] of [[{ ...DRIVE, round: RUNS }, on("near_slow")], [DRIVE, on("near_slow")]]) {
+    const s = truck({ hub, state });
+    assert.match(s.view({ screen: "home" }).mid, /data-live="way"/);
+  }
+  const m = mover({ hub: { ...DRIVE, round: RUNS }, state: on("near_slow") });
+  assert.match(m.view().text, /data-live="way"/);
 });

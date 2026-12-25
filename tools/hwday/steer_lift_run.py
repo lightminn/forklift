@@ -254,8 +254,10 @@ class Client:
             await asyncio.sleep(0.02)
         self.base_faults, self.events, self.watching = self.faults(), [], True
         told, quiet = None, None
-        while quiet is None or time.monotonic() - quiet < 1.0:  # the board's own ARM, and 1 s without a wait line
+        while quiet is None or time.monotonic() - quiet < 1.0:  # the board's own ARM: told by the bridge, else 1 s without a wait line
             self.check()
+            if self.state.get("board_ready") == self.arm_gen and not os.environ.get("HWDAY_AS_BEFORE"):
+                break
             await self.teleop(self.hold, live=False)
             text = (self.state.get("why") or {}).get("text") or ""
             waiting = "무장 대기" in text
