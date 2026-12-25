@@ -677,18 +677,38 @@ def test_short_holds_at_the_legs_end_do_not_put_it_off():
     assert s is not None and s <= 0.6
 
 
+def test_wheels_that_have_just_begun_to_turn_do_not_stand():
+    """Codex P2: 0.4 mm on the half second's last tick (2 cm/s) is under the half millimetre, and no stand."""
+    m, trk = stood_monitor(), BoundTrk(remaining=0.018)
+    rolled(m, trk)
+    assert near(m, trk, 1.4, travel=lambda s: 0.02 * max(0.0, s - 0.46)) is None
+
+
 @pytest.mark.parametrize("cusp, reason", [(True, "no_progress"), (False, "end_stall")])
-def test_a_stand_that_rolling_on_would_bring_in_has_the_time_a_wheel_needs(cusp, reason):
+def test_wheels_turning_at_the_windows_end_go_on_where_rolling_brings_the_truck_in(cusp, reason):
     """3.05 cm off, 2.9 of them along the way: the wheels had just begun to turn as the 2 s ended (UBAI 1176741, 462 s)."""
+    slow = lambda s: 0.004 * max(0.0, s - 1.9)  # noqa: E731
     m, trk = stood_monitor(), BoundTrk(remaining=0.029, cusp=cusp)
     rolled(m, trk)
-    s = near(m, trk, 7.0, pos=0.0305)
-    assert s is not None and 5.0 <= s <= 5.2 and m.stop["reason"] == reason and not m.stop["stood"]
+    assert near(m, trk, 3.0, pos=0.0305, travel=slow) is None
+    for wait in (None, 150):  # never in: at most the stall window and ROLL_MORE_S, whatever waits fall in between
+        m = stood_monitor()
+        rolled(m, trk)
+        s = near(m, trk, 12.0, pos=0.0305, travel=slow,
+                 every=lambda k: wait and k and k % wait == 0 and (m.note_obstacle(True), m._clear_mid()) or m.note_obstacle(False))
+        assert s is not None and s <= 7.3 and m.stop["reason"] == reason and not m.stop["stood"]
 
 
-@pytest.mark.parametrize("pos, yaw", [(0.037, 0.01), (0.0305, 0.06)])
-def test_a_stand_no_rolling_brings_in_is_judged_after_two_seconds_as_before(pos, yaw):
+@pytest.mark.parametrize("pos, yaw, turning", [(0.0305, 0.01, 0.0), (0.037, 0.01, 0.004), (0.0305, 0.06, 0.004)])
+def test_a_stand_no_rolling_brings_in_is_judged_after_two_seconds_as_before(pos, yaw, turning):
+    """Wheels held fast are not pushed longer (Codex P2); nor is a truck off to the side or turned."""
     m, trk = stood_monitor(), BoundTrk(remaining=0.0207)
     rolled(m, trk)
-    s = near(m, trk, 7.0, pos=pos, yaw=yaw)
+    s = near(m, trk, 7.0, pos=pos, yaw=yaw, travel=lambda s: turning * max(0.0, s - 1.9))
     assert s is not None and 2.0 <= s <= 2.2
+
+
+def test_a_stood_stops_own_zero_request_does_not_withdraw_it():
+    m, trk = stood_monitor(), BoundTrk(remaining=0.018)
+    rolled(m, trk)
+    assert near(m, trk, 3.0) is not None and m.new_end_stall() is True

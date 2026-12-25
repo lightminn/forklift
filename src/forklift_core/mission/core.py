@@ -4667,9 +4667,10 @@ class MissionCore:
         # (the synchronous stall replan, the docking retry) takes the stand first
         ms.slam_stall_ticks = ms.slam_stall_ticks + 1 if (stalled and not real_end_) else 0
         stand_since_ = slam.get("still_since") if (real_end_ and stalled) else None
-        if stand_since_ is not None and end_stall_ and mon_stop_.get("end_hold"):
+        if stand_since_ is not None and end_stall_ and (mon_stop_.get("end_hold") or mon_stop_.get("stood")):
             # 8.1 (Codex impl round 1 P2-3): the end watch stops a truck that has stood longer than the second -- its
             # arrival waits a second from the stop, the permission asked on those ticks, not on the stop's own tick
+            # (a ``stood`` stop too: docs/plans/2026-12-26-stand-at-a-legs-end.md, Codex P1)
             stand_since_ = max(float(stand_since_), float(mon_stop_["t"]))
         refused_ = getattr(self, "_end_refused_t", None)
         if stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"]):

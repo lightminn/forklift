@@ -25,10 +25,11 @@ would have brought them in, and the window cut them off as they began.
    within 3 cm, position and heading within the cusp's own acceptance, and the leg has been driven at least 1 cm: the stop is
    called at once, marked `stood`. At a gear change `_cusp_stand` then asks the core on the same tick, without the 0.5 s settle
    (the wheels have already stood for it); the core's checks are unchanged (errors, the next leg from here, other pallets, the
-   obstacle layer). A final end takes the existing `end_stall` way: 1 s stand, the warning, arrived.
-2. **Just outside it, only for the way left** (across at most 3 cm, heading within 0.05 rad): the stall window is 5 s instead
-   of 2 s, so that the wheels get the time they need to turn. Nothing new is commanded: the leg simply goes on being driven at
-   the leg end's own speeds and its own end check.
+   obstacle layer). A final end takes the existing
+   `end_stall` way: a second's stand from the stop, the warning, arrived.
+2. **Just outside it, only for the way left** (across at most 3 cm, heading within 0.05 rad): wheels that are turning as the
+   2 s window ends (2 mm/s within the last 0.25 s) go on, for at most 3 s more. Nothing new is commanded: the leg simply goes on
+   being driven at the leg end's own speeds and its own end check. Wheels held fast stop with the window, as before.
 3. **A refused release** is replanned at once; the rest of the 5 s stand changed nothing. With no replan left it stands out the
    5 s and ends as before.
 
@@ -39,7 +40,17 @@ for judgement, and a phase in which the core does not let a stand go on (`stand_
 
 The 3 cm and 0.05 rad are not changed. They keep the next leg close to the way that was checked; that leg is checked again from
 where the truck stands before it starts. The 2 s window kept a slow but moving truck from being called stalled: the new test
-asks for the wheels themselves (0.5 mm of odometry), which such a truck passes in 0.05 s at 1 cm/s. Cost: a truck that would have
+asks for the wheels themselves: no tick at 2 mm/s or more and under 0.5 mm in half a second. Cost: a truck that would have
 rolled the last 1-3 cm after a second now goes on from there; at a final end it stops that much short, as it did after 2 s.
 
 ## 4. Review record
+
+Codex, once (2026-12-26): P1 2, P2 2, each reproduced by a failing test and fixed.
+
+- P1: at a final end the second's stand was counted from before a stop that an occupied cell had withdrawn; the load was lowered
+  0.56 s after the last refusal. A `stood` stop's second starts at the stop, as the end-hold watch's does.
+- P1: a `stood` stop held by the leg end's slack was withdrawn by its own zero request, again and again (23 times in 12 s), and
+  kept the end-hold watch from ending it. It is now kept like that watch's stop.
+- P2: wheels that had begun to turn on the last 20 ms were called standing. A tick at 2 mm/s or more starts the half second over.
+- P2: a 5 s window (the first version of 2.) pushed wheels held fast for 5 s, and longer with waits in between. Only turning
+  wheels go on now, 3 s in all whatever waits fall in between.

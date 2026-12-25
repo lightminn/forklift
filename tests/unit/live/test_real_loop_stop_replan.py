@@ -588,6 +588,62 @@ def test_a_final_transport_end_stall_does_not_arrive_while_the_delivery_straight
     assert rows[0]["time_s"] - max(refused) >= 1.0 - 1e-6, (max(refused), rows[0])
 
 
+STOOD = {**ON, "real_cusp_stand_release": True}  # docs/plans/2026-12-26-stand-at-a-legs-end.md (Codex P1s)
+
+
+def test_a_truck_held_by_the_slack_within_a_cusps_acceptance_goes_on_and_its_stop_is_not_withdrawn(monkeypatch):
+    r = transport_cusp(yaw_c=0.0)
+    r.core.options.real_cusp_stand_release = True
+    orig = r.core.permission
+
+    def permission(t, *a, **kw):
+        p = orig(t, *a, **kw)
+        trk = r.core.trackers.get("transport")
+        if (r.core.ms.phase == "transport" and int(trk.leg_index) == 0 and float(trk.leg_remaining_m()) < 0.03):
+            slack, stop_ = float(a[2]) != 0.0, stop_of(r)
+            if not slack and stop_ is not None and float(t) > stop_["t"] + 0.3:
+                return p  # the reading has settled: a standing truck's zero is sure both ways
+            p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True
+            p.why = p.why if slack else "direction_unsure"
+            r.core.state["motion_hold"] = "measured_over_allowed" if slack else "direction_unsure"
+            r.core.end_hold_t = float(t) if slack else None
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    stops = [s for s in r.core.hooks.cusp_monitor().records if s["phase"] == "transport"]
+    assert stops[0]["stood"] and not any(s.get("withdrawn") for s in stops), stops
+    assert r.core.state["cusp_releases"][0]["decision"] == "released" and r.stop_asked == []
+
+
+def test_a_stood_final_end_lowers_a_second_after_the_last_refusal_of_an_occupied_cell(monkeypatch):
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=STOOD))
+    orig = r.core.permission
+    refused = []
+
+    def permission(t, *a, **kw):
+        p = orig(t, *a, **kw)
+        if r.core.ms.phase == "transport" and r.core.trackers["transport"].remaining_to_goal_m() < 0.03:
+            p.requested_speed, p.allowed, p.obstacle_hold = 0.0, 0.0, True
+            if float(a[2]) == 0.0 and len(refused) < 2:  # the first two stops meet an occupied cell on their own tick
+                p.why = "occupied"
+                r.core._limit_trace = {"hold": True, "decided_by": 0, "questions": [  # noqa: SLF001
+                    {"asked_mps": 0.02085, "answer": {"branch": "stop_arc", "arc_blocked": "occupied",
+                                                      "arc_limit": 0.01857}}]}
+                refused.append(float(t))
+            else:
+                r.core.state["motion_hold"] = "measured_over_allowed"
+                r.core.end_hold_t = float(t)
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    rows = [w for w in warnings(r, "endpoint_off_tolerance") if w.get("phase") == "transport"]
+    stops = [s for s in r.core.hooks.cusp_monitor().records if s["phase"] == "transport"]
+    assert len(refused) == 2 and rows and stops[-1]["stood"], (refused, stops, rows)
+    assert rows[0]["time_s"] - max(max(refused), stops[-1]["t"]) >= 1.0 - 1e-6, (refused, stops[-1], rows[0])
+
+
 def test_a_stops_replan_searches_at_the_limit_alone_the_legs_before_it_kept_their_room():
     """Codex 2026-12-17 P2: the need ends after ten seconds; a first try with steering room in front of the search may use
     them up, so a stopped truck's way is searched for at the full limit at once."""
