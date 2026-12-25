@@ -12875,6 +12875,9 @@ class MissionCore:
         if why is None and ok and p.site == "live_leg" and value.get("ahead") == "taken" and self._drifted(
                 value["result"].poses[0], rear):
             why = "drift"  # planned from there, not from where it was asked: the drift allowed is one, not two
+        if why is None and ok and p.site == "prepare" and value.get("found") == "taken" and self._drifted(
+                value["result"].approach.poses[0], rear):
+            why = "drift"  # as above: the way of the map's check begins where the truck stood then
         if not ok and getattr(self.jobs, "_dead", None) is not None:
             # No worker any more (its restart failed): not the plan's failure, the session's (Codex D6 P2-4).
             hooks.require(False, f"plan_worker_dead: {self.jobs._dead}")

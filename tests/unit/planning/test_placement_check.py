@@ -444,3 +444,21 @@ def test_the_start_goes_on_with_the_ways_of_the_check_and_searches_what_is_no_lo
     occupied[i, j] = True  # something stands on the carry since
     got = begin(occupancy=dataclasses.replace(grid, occupied=occupied))
     assert len(searched) >= 1 and not np.array_equal(got["result"].transport.poses, ways["transport"].poses)
+
+
+def test_a_way_found_before_another_pallet_came_beside_it_is_searched_again():
+    """Codex 2026-12-25: the LiDAR does not see a pallet, so one within its error of the way counts as the search's."""
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning import pallet_mission as pm
+
+    start, joint, end = pm.Pose2D(0.0, 0.0, 0.0), pm.Pose2D(4.0, 0.0, 0.0), pm.Pose2D(5.0, 0.0, 0.0)
+    way = pm._append_straight(pm._straight_path(start, joint, 1), pm._straight_path(joint, end, 1))  # noqa: SLF001
+    given, parts = scene(), [[0.0, 0.17, 0.36, 0.0]]
+
+    def found(way, *others):
+        return pm._found_search(way, start, joint, end, [], given["geometry"].unloaded_footprint,  # noqa: SLF001
+                                given["bounds"], 0.05, None, parts, others)
+
+    beside = op.OtherPallet("P-2", 2.0, 0.36 + 0.03 + 0.15, 0.0, 0.3, 0.3, error_m=0.05)  # 3 cm off, seen to 5 cm
+    assert found(way) is not None and found(way, beside) is None
+    assert found(dataclasses.replace(way, other_pallets={"close": ["P-2"]}), beside) is not None  # found beside it

@@ -204,3 +204,20 @@ def test_the_ways_of_the_maps_check_are_gone_on_with_and_searched_anew_only_wher
     got = plan_worker._run("plan_transport", job)  # noqa: SLF001
     assert got["result"] is good and got["found"] == "blocked"
     assert asked == [(1.01, {"approach": "way", "transport": "carry"}), (0.8, {"transport": "carry"})]
+
+
+def test_a_found_approach_whose_longer_straight_is_blocked_is_planned_anew_and_not_on_the_near_grid(monkeypatch):
+    """Codex 2026-12-25: the check's 1.01 m straight met something since; the 0.8 m one is free."""
+    asked = []
+
+    def planner(world, config, *, geometry, trace, found=None, legs_of=None):
+        asked.append(geometry.alignment_straight_m)
+        return good if geometry.alignment_straight_m == 0.8 else pm.MissionPlan(False, "approach:straight_collision")
+
+    monkeypatch.setattr(pm, "plan_transport", planner)
+    monkeypatch.setattr(plan_worker, "near_kwargs", lambda kwargs: pytest.fail("the near grid"))
+    good = plan(1.2)
+    got = plan_worker._run("plan_transport", {  # noqa: SLF001
+        "args": ("world", "cfg"), "kwargs": {"geometry": Geometry(), "trace": []}, "lead_retry": LEAD,
+        "found": {"approach": "way", "transport": "carry", "straight_m": 1.01}})
+    assert got["result"] is good and got["found"] == "blocked" and asked == [1.01, 0.8]

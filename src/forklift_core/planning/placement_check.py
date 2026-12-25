@@ -293,7 +293,7 @@ def judge(*, spots: dict, first: str, truck, home, scene: dict, put=(), supports
                     if (third.success and not hard_route(third)
                             and not (lead is not None and reverse_within_end(third.approach, lead))):
                         got["easier"] = move  # reached at once, and straight in as the start without the camera goes
-        if got["state"] == "ok" and usable(got, plan):
+        if got["state"] == "ok" and usable(got, plan) and not got.get("too_close"):  # that one a start looks for anew
             got = {**got, "ways": {"approach": getattr(plan, "approach", None), "transport": getattr(plan, "transport", None),
                                      "straight_m": straight}}
     return got

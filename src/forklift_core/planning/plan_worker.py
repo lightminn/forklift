@@ -78,7 +78,10 @@ def _test_death(name: str) -> None:
         os._exit(9)
 
 
-FOUND_BLOCKED = "approach:found_blocked"  # ``plan_transport``'s: the approach found before is not clear from here
+def _found_failed(kwargs: dict, plan) -> bool:
+    """The approach found before does not do, its search's part or its final straight: planned without it."""
+    return (kwargs.get("found") or {}).get("approach") is not None and not plan.success \
+        and str(plan.status).startswith("approach:")
 
 
 def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
@@ -87,7 +90,7 @@ def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
     ``legs_of``: ``plan_transport``'s, a plan on the grids of ``kwargs`` (the near ones are planned whole)."""
     kwargs = dict(kwargs)
     result = pm.plan_transport(*args, **kwargs, **({} if legs_of is None else {"legs_of": legs_of}))
-    near = None if getattr(result, "success", True) or result.status == FOUND_BLOCKED else near_kwargs(kwargs)
+    near = None if getattr(result, "success", True) or _found_failed(kwargs, result) else near_kwargs(kwargs)
     if near is not None:
         if kwargs.get("trace") is not None:
             near["trace"] = []
@@ -116,8 +119,9 @@ def _mission(pm, payload: dict) -> dict:
     if kwargs.get("trace") is not None:
         kwargs["trace"] = []
     legs = {k: ways[k] for k in ("approach", "transport") if ways.get(k) is not None}
-    first = _mission_plan(pm, payload["args"], {**kwargs, "found": legs})
-    if first[0].status != FOUND_BLOCKED:
+    kwargs["found"] = legs
+    first = _mission_plan(pm, payload["args"], kwargs)
+    if not _found_failed(kwargs, first[0]):
         return {**lead_retry(pm, payload, *first), "found": "taken"}
     again = {**payload, "kwargs": {**payload["kwargs"], "found": {k: v for k, v in legs.items() if k != "approach"}}}
     return {**lead_retry(pm, again, *_mission_plan(pm, again["args"], again["kwargs"])), "found": "blocked"}

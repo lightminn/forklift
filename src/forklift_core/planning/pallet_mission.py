@@ -1610,7 +1610,7 @@ FOUND_BLOCKED = "found_blocked"
 def _found_search(way: PlanResult | None, start: Pose2D, joint: Pose2D, end: Pose2D, props, footprint, bounds, margin_m,
                   occupancy, parts, others) -> PlanResult | None:
     """The searched part of ``way``, planned a while ago with the straight ``joint`` to ``end`` behind it, where it can be
-    driven from ``start`` on what is known now, judged as the search judges its own; else None."""
+    driven from ``start`` on what is known now, at the search's clearance (``leg_still_clear``'s check); else None."""
     if way is None or not way.success or not len(way.poses):
         return None
     tail = _straight_path(joint, end, 1).poses
@@ -1621,9 +1621,11 @@ def _found_search(way: PlanResult | None, start: Pose2D, joint: Pose2D, end: Pos
             or np.hypot(*(poses[0, :2] - here[0, :2])) > FOUND_START_M
             or abs(remainder(poses[0, 2] - here[0, 2], 2.0 * pi)) > FOUND_START_RAD):
         return None
-    if (not collision_free_path(np.vstack((here, poses[:cut])), props, footprint, bounds, margin_m=margin_m,
-                                max_step_m=0.04, occupancy=occupancy)
-            or "blocking" in op.judged(np.vstack((here, poses[:cut])), parts, others)):
+    whole = np.vstack((here, poses[:cut]))
+    if (not collision_free_path(whole, props, footprint, bounds, margin_m=margin_m, max_step_m=0.04, occupancy=occupancy)
+            # near no other pallet it was not found beside: round one that has come nearer a way is searched first
+            or not {n for names in op.judged(whole, parts, others).values() for n in names}
+            <= {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names}):
         return None
     return replace(way, poses=poses[:cut], directions=np.asarray(way.directions)[:cut],
                    curvatures_inv_m=np.asarray(way.curvatures_inv_m)[:cut],
