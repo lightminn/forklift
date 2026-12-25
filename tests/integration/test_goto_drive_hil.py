@@ -752,7 +752,7 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
 SLOW = 0.0193  # m/s: what the permit left beside a block on the way home (UBAI 1174825)
 
 
-def held_drive(run, tmp_path, goal, way, answer, at_m=1.0, **k) -> dict:
+def held_drive(run, tmp_path, goal, way, answer, at_m=1.0, **k) -> dict:  # noqa: F811
     """A drive whose way (1 ahead, -1 behind) the permit answers for by ``answer(s since at_m were driven)`` -- (limit, reason,
     what else the block says) -- where it gives one and the layer's own is no stricter. What came of it, for a test's judgement:
     ``still``: the longest stand from there on (s, by the truth)."""
