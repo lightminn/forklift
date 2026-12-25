@@ -9102,7 +9102,9 @@ class RealLoop:
         if core.commands.status != "running" or since is None or t - since < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"phase": core.ms.phase, "since_s": float(t - since), "detour": sn is not None,
-                "limit_s": None if sn is None else float(sn.get("limit_s") or core.GRID_WAIT_S)}
+                # a held stop's search has no end of its own (``_second_try``)
+                "limit_s": None if sn is None or sn.get("kind") != "blocked"
+                else float(sn.get("limit_s") or core.GRID_WAIT_S)}
 
     def _live_search_view(self, t: float) -> dict | None:
         """Mock day 30125: the stage's live plan failed and the core asks again (``live_plans``, its last answer of the

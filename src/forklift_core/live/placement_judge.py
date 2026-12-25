@@ -19,6 +19,7 @@ from forklift_core.planning.placement_check import JUDGE_DETOUR_S
 MOVED_M, MOVED_RAD = 0.005, math.radians(0.25)
 POLL_S = 0.02
 CLOSE_WAIT_S = 5.0
+DROP_AFTER_S = 5.0  # a new question waits this long for the search it replaces; a process started anew takes seconds itself
 LONGER = 2.0  # a route search whose time ran out is made again with this many times its time
 
 
@@ -182,7 +183,8 @@ class PlacementJudge:
             while (got := worker.poll(job)) is None:
                 if self._closing.wait(POLL_S):
                     return None
-                if detour_s is not None and self._want is not ask:
+                if (want := self._want) is not ask and (detour_s is not None or (
+                        want is not None and time.monotonic() - self._began[1] > DROP_AFTER_S)):
                     raise _Dropped
             ok, value = got
             if not ok:

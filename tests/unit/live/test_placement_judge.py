@@ -269,6 +269,7 @@ def test_a_pallet_taken_off_the_way_is_judged_anew(w):
 def test_the_seconds_are_of_this_questions_own_route_search(w, monkeypatch):
     now = [100.0]
     monkeypatch.setattr("forklift_core.live.placement_judge.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+    monkeypatch.setattr("forklift_core.live.placement_judge.DROP_AFTER_S", 60.0)  # the first is not given up here
     w.until(lambda: "for_s" in (w.j.check or {}))
     now[0] += 30.5
     w.tick()
@@ -326,3 +327,20 @@ def test_a_longer_search_ends_when_what_was_placed_is_taken_off(w):
     w.until(lambda: len(w.asked) == 2)
     w.until(lambda: w.closed == 1, spots={"pallet": None, "drop": None})
     assert w.j.check is None
+
+
+def test_a_place_put_down_anew_does_not_wait_for_the_first_search_either(w, monkeypatch):
+    """The lead, 2026-12-25: on the truck's computer the first try alone may take a minute, and the operator has moved the drop."""
+    import time
+
+    from forklift_core.live import placement_judge as pj
+
+    w.until(lambda: len(w.asked) == 1)
+    w.settle(rev=2)
+    assert len(w.asked) == 1 and w.closed == 0  # an easy one is about to answer: a new process would take longer
+    monkeypatch.setattr(pj, "DROP_AFTER_S", 0.0)
+    began = time.monotonic()
+    w.until(lambda: len(w.asked) == 2, rev=2)
+    assert w.closed == 1 and w.made == 2 and time.monotonic() - began < 1.0
+    w.answer(2, rev=2)
+    assert w.j.check["state"] == "ok" and w.j.failure is None
