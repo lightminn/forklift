@@ -43,7 +43,18 @@ use. The planner takes unknown for free, so its way came 5 cm nearer, into the s
 return of a mock stood five minutes 5 cm short of a cusp beside the pillar (ws1 32597), where the same mock with this change
 alone went home (32585). (A LiDAR 0.18 s old beside a wall 0.60-0.65 m from the axle, the real layer's settings.)
 
-## 5. Not here
+## 5. The first plan too
+
+A mission's first plan searched the carry and the way back at the planner's own 0.20 m alone, so a job was refused that its
+own replans would have driven. A mock's second job ended so (`prepare:known:transport:invalid_goal`, ws1 32654): from where
+that truck stood the pillar was in view 5 m off, its marks 17.5 cm wide, and the pose before the put-down cleared them by
+0.195 m. The same job started from the map's origin, the pillar hidden, was planned.
+
+The carry, its last straight, the withdraw and the return are now each tried once more at the permission's 0.06 m when they
+end with no way (not with their time). The approach and the insertion are as they were: they keep half the stopping gap
+already. A plan that is found at 0.20 m is the same as before.
+
+## 6. Not here
 
 - A truck held by unknown cells, or allowed less than its wheels turn at, asks for no way round: its own change.
 - Short moves where no way is found at the stand, shared with the map drive (#1201).
