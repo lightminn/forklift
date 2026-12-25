@@ -66,9 +66,8 @@ def proven_height_m(c11_lift) -> float | None:
     return best
 
 
-# docs/plans/2026-12-17-raised-drop.md 0: off until a mock day with a stand runs to its end (ws1 job 30124 did not: the
-# second, floor job's way home ended at a cusp); the S10-A file would open such a job past the page
-RAISED_DROP = False
+# docs/plans/2026-12-17-raised-drop.md 0: a job put down on a raised surface; False refuses it, on the page and from the S10-A file
+RAISED_DROP = True
 
 
 def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float, entry_height_m: float,

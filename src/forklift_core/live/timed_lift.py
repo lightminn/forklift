@@ -39,6 +39,8 @@ class TimedLift:
         self.lost = False  # the encoder read in this run and then stopped
         self.short = False  # the last drive ended before the time it needed
         self.landed_m: float | None = None  # the height counted where the last lowering was held; None: nothing held it
+        self.sensed = False  # the lift's current was measured in the last lowering: not feeling the end says something
+        self.support_m = 0.0  # what the forks are lowered onto, over the floor: held there is no short drive
         self._cut_arm: tuple | None = None
         self._read: float | None = None
         self._heights: OrderedDict = OrderedDict()
@@ -177,7 +179,7 @@ class TimedLift:
         if goal == 0.0:
             need = need * LOWER_FACTOR + LOWER_EXTRA_S * speed  # to the floor whatever the errors of both ways
         each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
-        self.short, self.landed_m = False, None
+        self.short, self.landed_m, self.sensed = False, None, False
         d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
@@ -201,7 +203,8 @@ class TimedLift:
         if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
             self.landed_m = float(self.est.height_m)
-            self.short = d["goal"] > 0.0 or self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M
+            self.short = d["goal"] > 0.0 or (not self.support_m > 0.0
+                                             and self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M)
         elif d["phase"] == "press":
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
@@ -220,14 +223,14 @@ class TimedLift:
             elif d["presses"] >= d["max"] or d["spent_us"] >= d["cap_us"]:
                 d["ended"], self.short = True, True
 
-    @staticmethod
-    def _held(d: dict, state, on: bool) -> bool:
+    def _held(self, d: dict, state, on: bool) -> bool:
         """The motor has been held for :data:`HELD_US` by this STATE, on currents measured without a hole."""
         now, last = int(state.mcu_time_us), d["seen_us"]
         d["seen_us"] = now
         if last is None or now - last > REPORT_GAP_US:
             d["held_us"] = None
         sensed = not FaultFlag(int(state.fault_flags)) & FaultFlag.CURRENT_SENSE_INVALID  # else the last one, repeated
+        self.sensed = self.sensed or on and sensed
         if not on or not sensed or abs(int(getattr(state, "current_ma", (0, 0, 0, 0))[H_CHANNEL])) < HELD_MA:
             d["held_us"] = None
             return False
