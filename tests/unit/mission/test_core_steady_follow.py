@@ -63,6 +63,13 @@ def test_a_large_correction_is_taken_at_once(jump):
     assert np.allclose(got[5][0], got[5][1]) and np.allclose(got[-1][0], got[-1][1])
 
 
+def test_a_jump_from_one_side_to_the_other_is_large_too():
+    """Codex round 2: 17 mm to the one side, still being taken, then 17 mm to the other: 34 mm between two answers."""
+    got = drive(core_(), [(0.0, 0.0, 0.0), (0.0, 0.017, 0.0), (0.0, -0.017, 0.0)], x0=0.0)
+    assert not np.allclose(got[9][0], got[9][1])  # the first, small: on its way
+    assert np.allclose(got[10][0], got[10][1])
+
+
 @pytest.mark.parametrize("tau, phase", [(0.0, "transport"), (0.5, "insert")])
 def test_off_and_in_the_insert_the_pose_is_the_newest(tau, phase):
     got = drive(core_(tau, phase), [(0.0, 0.0, 0.0), (0.01, 0.0, 0.0)])

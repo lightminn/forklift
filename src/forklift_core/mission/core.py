@@ -4100,8 +4100,9 @@ class MissionCore:
         self.state["insert_along_max_m"] = max(abs(along), float(self.state.get("insert_along_max_m", 0.0)))
         return np.array([float(rear[0]) + along * c, float(rear[1]) + along * s, float(rear[2])])
 
-    STEADY_MOST = (0.03, math.radians(0.5))  # m, rad: a correction leading the steady one by more is steered by at once
-    _steady = None  # the SLAM's correction as the steering has it
+    # m, rad: a correction this far from the steady one, or from the one before it, is steered by at once
+    STEADY_MOST = (0.03, math.radians(0.5))
+    _steady = None  # (the SLAM's correction as the steering has it, the one it was made from)
 
     def steady_aim(self, rear, dt: float) -> tuple | None:
         """What the steering's pose is off the one of now (``aim_offset``): the SLAM's corrections, taken over
@@ -4114,17 +4115,21 @@ class MissionCore:
             self._steady = None
             return None
         now, applied = tuple(float(v) for v in rear), tuple(float(v) for v in slam["tracker"].applied[0])
-        was, self._steady = self._steady, applied
-        if was is None or was == applied:
+        was, self._steady = self._steady, (applied, applied)
+        if was is None or was[0] == applied:
             return None
         odom = compose(invert(applied), now)
-        old = compose(was, odom)  # where the steering has the truck
-        off = old[0] - now[0], old[1] - now[1], math.remainder(old[2] - now[2], math.tau)
-        if math.hypot(off[0], off[1]) > self.STEADY_MOST[0] or abs(off[2]) > self.STEADY_MOST[1]:
-            return None
+
+        def from_now(correction) -> tuple:
+            old = compose(correction, odom)
+            return old[0] - now[0], old[1] - now[1], math.remainder(old[2] - now[2], math.tau)
+        off = from_now(was[0])  # where the steering has the truck
+        for d in (off, from_now(was[1])):
+            if math.hypot(d[0], d[1]) > self.STEADY_MOST[0] or abs(d[2]) > self.STEADY_MOST[1]:
+                return None
         keep = tau / (tau + float(dt))
         off = tuple(keep * v for v in off)
-        self._steady = compose((now[0] + off[0], now[1] + off[1], now[2] + off[2]), invert(odom))
+        self._steady = compose((now[0] + off[0], now[1] + off[1], now[2] + off[2]), invert(odom)), applied
         self.state["steady_off_max_m"] = max(math.hypot(off[0], off[1]), float(self.state.get("steady_off_max_m", 0.0)))
         return off
 
