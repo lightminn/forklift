@@ -35,14 +35,25 @@ and go on (2026-12-24).
 3. A look of the loop's own that ended with its stand while the truck has not left the place (the handoff is kept) is asked for
    again once the truck stands (`_relook_broken_off`), for 30 s from the first such end.
 
-Unchanged: a STOP, a fault, an over-current, a new boot, the board armed by another end the mission as before. A truck found
-moved is refused by the registration's own check at the new ARM. Ten such losses within a minute with no ground gained keep the
-mission for a person, whose press starts it again.
+What the first try saw still counts, so the second is no way around a stop:
+
+- A stop fault or an emergency stop shown by any STATE while the board was armed ends the mission, a clear in the same read or not.
+- One ARM of this program is one generation, counted from where it was asked. One more is another program's: the mission ends.
+- The operator's look at the start covers the first try too: the lift or the truck moved since (each STATE is compared, 1 cm or
+  0.5 degrees), or the first moving frame's own watch left its baseline, ends it. So does a tilt seen up to the loss.
+- An ARM the board refuses for its own state (latched, emergency stop, driver, sensor, wrong build) ends the mission as before.
+
+All tries of one start share the 30 s from its first loss. A person's press on a kept mission gives it 30 s anew. Ten losses within
+a minute with no ground gained keep the mission for a person, whose press starts it again. A STOP and a new boot end it as before.
 
 ## 3. The page
 
-A press on [시작] whose request the vehicle refuses for 5 s, and a pallet the vehicle has not registered for 8 s though the way
-was found, are told on the card with what to press, instead of a card that only waits.
+After [시작] the card tells within seconds what the start waits for and what to press, instead of only waiting: a request the
+vehicle refuses for 5 s; and, the way found for 8 s, a pallet the vehicle has not registered, its own place not confirmed yet, or
+no place to stand before the pallet. A fault is told before a look that broke off.
 
 ## 4. Review record
 
+Codex, once (2026-12-26): four P1 (another program's ARM taken for the start's, a fault cleared within one read, a lift moved and
+back, a tilt during the ARM) and six P2 (the limit begun anew by each ARM, the person's wait spending it, the re-arm on the way
+narrowed, the look's limit not read while it waits, two cards). All taken; each has a test.

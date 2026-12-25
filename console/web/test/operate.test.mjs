@@ -155,6 +155,27 @@ test("a way found and no registration from the vehicle: the card says so and wha
   assert.match(card().title, /길을 찾고/);
 });
 
+test("a registered pallet and a stand not known yet, or no place to stand before it: the card names that, not the registration", async () => {
+  for (const [over, said, marks] of [[{ still_serial: null }, /차가 선 자리를 확인/, undefined],
+    [{ b_confirm: { pallet_id: "P1", register_serial: 2, refusal: "x" } }, /팔레트 앞에 설 자리/, ["pallet", "drop"]]]) {
+    const s = truck(real(over));
+    s.press();
+    await s.run(15);
+    const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, now: s.now });
+    assert.match(card.title, said);
+    assert.deepEqual(card.marks, marks);
+  }
+});
+
+test("an over-current while the pallet was read is told before the look that broke off", () => {
+  const look = { recognition_handoff: { pallet_id: "P1" }, c_relook: { goes_on: true, state: "person", why: "stop_ended" } };
+  const card = (st) => operateView({ st, hub: HUB, task: null, marks: MARKS, hasLease: true, now: 1 });
+  assert.match(card(real(look)).title, /팔레트를 봐 주세요/);
+  const st = real({ ...look, mode: "STOPPED", permit: { state: "LATCHED", reason: "mcu_fault" }, why: { clear: true, code: "mcu_fault", faults: ["OVERCURRENT_L"] } });
+  assert.doesNotMatch(card(st).title, /팔레트를 봐 주세요/);
+  assert.match(card(st).go.label, /풀고 시작/);
+});
+
 test("a camera that did not come up, a place that cannot be, another map: the press ends and the card says which", async () => {
   const cases = [[real({}, { camera_missing: true }), /카메라가 켜지지/, "reopen"],
     [real({ recognition: { approved: true, candidates: [], registration: null } }, { check: { rev: 4, item: "drop", state: "bad", reason: "no_route_to_drop", move: [0.3, -0.2] } }), /내릴 곳을 옮겨야/, "start"],

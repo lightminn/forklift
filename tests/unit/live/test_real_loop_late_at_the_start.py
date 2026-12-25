@@ -7,15 +7,16 @@ from test_real_loop_b_mission import ended, moving_drives, run_until
 from test_real_loop_one_press import arrived_again, camera_at_the_stand, goes_in, notes, press_rig, pressed, put
 
 from forklift_core.live import real_autonomy as ra
-from forklift_core.mcu_link.messages import FaultFlag
+from forklift_core.live import real_loop as rl
+from forklift_core.mcu_link.messages import FaultFlag, Mode, encode
 
 MS = 1_000_000
 
 
-def starting(leg, at):
+def starting(leg, at, **kw):
     """A camera job in its approach's (``leg`` 1) or its insert's (2) start: the first ARM asked and unanswered (``arming``),
     or the first moving frame out and unproven (``unproven``)."""
-    r = press_rig()
+    r = press_rig(**kw)
     put(r)
     pressed(r)
     if leg == 2:
@@ -80,6 +81,95 @@ def test_what_a_person_clears_still_ends_it(why):
     assert why == "moved" or r.mcu.arms == arms
 
 
+def ends(r):
+    """The mission ends, nothing armed or driven since."""
+    arms, moves = r.mcu.arms, len(moving_drives(r))
+    run_until(r, lambda: r.core.commands.status != "running", limit=1500)
+    r.tick(100)
+    return r.permit.state == ra.LATCHED and (r.mcu.arms, len(moving_drives(r))) == (arms, moves)
+
+
+@pytest.mark.parametrize("other", [0, 1])
+def test_an_arm_of_another_program_is_not_taken_for_the_start_s_own(other):
+    """The start's own ARM was answered with its generation already: one more is not ours."""
+    r = starting(1, "arming")
+    gen = r.host.state.arm_gen
+    run_until(r, lambda: r.host.state.arm_gen != gen, limit=20)
+    assert r.permit.state == ra.ARMING
+    late(r, 300)
+    r.mcu.gen += other
+    if other:
+        assert ends(r)
+    else:
+        run_until(r, lambda: ended(r), limit=6000)
+        assert r.core.commands.end_reason == "approach_only_done"
+
+
+def test_a_fault_shown_and_cleared_within_one_read_still_ends_the_start():
+    r = starting(1, "unproven")
+    r.mcu.advance(1000)
+    r.mcu.trip(Mode.FAULT, FaultFlag.OVERCURRENT_L)
+    r.host.on_bytes(encode(r.mcu.state(), 1), r.now)
+    r.mcu.mode, r.mcu.faults = Mode.DISARMED, FaultFlag(0)
+    r.tick()
+    assert ends(r)
+
+
+@pytest.mark.parametrize("at", ["arming", "unproven"])
+def test_a_lift_seen_moved_while_the_start_waits_ends_it_though_it_came_back(at):
+    r = starting(1, at)
+    late(r, 300)
+    assert r.permit.state == ra.REARMING
+    r.mcu.lift += 0.025
+    r.tick()
+    r.mcu.lift -= 0.025
+    assert ends(r)
+
+
+@pytest.mark.parametrize("tilted", [False, True])
+def test_a_tilt_seen_in_the_start_s_loss_ends_it(tilted):
+    r = starting(1, "arming", rig_kw={"imu": True})
+    if tilted:
+        r.imu.accel = (3.36, 0.0, 9.22)
+        r.now += 40 * MS
+    r.now += 60 * MS
+    r.tick()
+    r.imu.accel = (0.0, 0.0, 9.81)
+    if tilted:
+        assert ends(r)
+    else:
+        run_until(r, lambda: ended(r), limit=6000)
+        assert r.core.commands.end_reason == "approach_only_done"
+
+
+def test_the_start_s_limit_counts_from_its_first_loss_over_the_arms_between():
+    r = starting(1, "unproven")
+    late(r, 300)
+    run_until(r, lambda: r.loop._start_retry is not None, limit=1500)  # noqa: SLF001
+    since = r.loop._start_retry["since_ns"]  # noqa: SLF001
+    run_until(r, r.loop._first_drive_open, limit=1500)  # noqa: SLF001
+    assert r.loop._start_retry is None  # noqa: SLF001 -- armed in between
+    late(r, 300)
+    run_until(r, lambda: r.loop._start_retry is not None, limit=1500)  # noqa: SLF001
+    assert r.loop._start_retry["since_ns"] == since  # noqa: SLF001
+
+
+def test_a_new_arm_on_the_way_whose_first_byte_came_late_is_asked_again():
+    r = starting(1, "unproven")
+    run_until(r, lambda: r.loop._first_drive["proven"], limit=100)  # noqa: SLF001
+    r.tick(20)
+    late(r, 300)
+    assert r.permit.state == ra.REARMING
+    r.transport.eagain = {"ARM"}
+    run_until(r, lambda: r.permit.state == ra.ARMING, limit=1500)
+    assert not r.permit.arm_written
+    r.loop._emergency(r.now, "first_byte:tick_late")  # noqa: SLF001 -- as the gate of that write says it
+    assert r.permit.state == ra.REARMING
+    r.transport.eagain = set()
+    run_until(r, lambda: r.permit.state == ra.DRIVING, limit=1500)
+    assert r.core.commands.status == "running" and "back_to_start" not in [e.event for e in r.permit.events]
+
+
 def test_a_start_lost_again_and_again_waits_for_a_person_and_their_press_starts_it():
     from test_real_loop_operator_wait import resume
 
@@ -91,7 +181,7 @@ def test_a_start_lost_again_and_again_waits_for_a_person_and_their_press_starts_
             break
     assert r.arbiter.operator_wait.reason == "computer_too_slow" and r.core.commands.status == "running"
     arms = r.mcu.arms
-    r.tick(500)
+    r.tick(1700)  # 34 s: longer than a start is tried for
     assert r.mcu.arms == arms  # nothing is asked meanwhile
     r.loop._fresh_ns = r.now  # noqa: SLF001 -- a scan of now (the rig has no processed ones)
     resume(r)
@@ -116,3 +206,17 @@ def test_a_look_broken_off_is_made_again(ticks, goes_on):
     assert notes(r)[-1] == ("gone_in" if goes_on else "person"), r.loop.relook_last
     if goes_on:
         assert goes_in(r, 2) == "complete"
+
+
+def test_a_look_that_cannot_be_asked_again_in_time_calls_the_person(monkeypatch):
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.loop.recognition.busy(), limit=4000)
+    late(r, "silent")
+    monkeypatch.setattr(r.loop, "_real_request_", lambda *a, **k: (sorted(rl.GO_WAITS)[0], {}))
+    r.tick(1400)
+    assert notes(r)[-1] == "observing"
+    run_until(r, lambda: notes(r)[-1] == "person", limit=250)
