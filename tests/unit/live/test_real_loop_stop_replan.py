@@ -5,6 +5,8 @@ final goal (``stop_replan``, at most ``real_stop_replans`` per mission) instead 
 from the first need, at most ``GRID_WAIT_S``; the work clock stands still from the stop to the new path; wheels 0 the
 whole time. A stall inside the final leg's end window is the endpoint branch's: warned and taken as the arrival."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from real_loop_rig import CuspPath, Path_, Rig
@@ -743,12 +745,17 @@ def ahead_of(r, kind="transport"):
             if name == "leg_ahead" and payload["leg"]["kind"] == kind]
 
 
-def test_the_carry_is_asked_as_the_forks_go_in_and_the_truck_waits_for_nothing():
-    """docs/plans/2026-12-24-carry-ahead.md: once, from the extract's end; the carry's own request names it."""
-    r = unsearched(transport_cusp(yaw_c=0.0))
+@pytest.mark.parametrize("known", (False, True), ids=("unsearched", "in_the_first_plan"))
+def test_the_carry_is_asked_on_the_way_to_the_pallet_and_the_truck_waits_for_nothing(known):
+    """docs/plans/2026-12-24-carry-ahead.md: once, from the extract's end; the carry's own request names it. One the first
+    plan had is planned again at its start as well: 55 to 110 s of standing on a slow computer (mock day, 2026-12-25)."""
+    r = transport_cusp(yaw_c=0.0)
+    r = r if known else unsearched(r)
     run_until(r, lambda rec: bool(ahead_of(r)))
     (job, payload), = ahead_of(r)
-    assert r.core.ms.phase == "insert" and r.core.pending is None and not r.core._wait_open()
+    assert r.core.ms.phase == "approach" and r.core.pending is None
+    run_until(r, lambda rec: r.core.ms.phase == "insert")  # not answered yet: driven to the pallet all the same
+    assert len(ahead_of(r)) == 1 and not r.core._wait_open()
     leg, end = payload["leg"], r.core.paths["extract"].poses[-1]
     assert leg["kind"] == "transport" and (leg["args"][1].x_m, leg["args"][1].y_m) == (float(end[0]), float(end[1]))
     r.jobs.answers[job] = (True, {"status": "success", "wall_s": 6.0})
@@ -757,16 +764,14 @@ def test_the_carry_is_asked_as_the_forks_go_in_and_the_truck_waits_for_nothing()
     assert (r.core.commands.status, len(ahead_of(r))) == ("done", 1)
     legs = [p for name, p in r.jobs.submitted if name == "leg"]
     assert [p.get("ahead") for p in legs if p["kind"] == "transport"] == [payload["tag"]]
-    back = ahead_of(r, "return")[-1][1]
-    assert [p["ahead"] for p in legs if p["kind"] == "return"] == [back["tag"]] != [payload["tag"]]
+    if not known:
+        back = ahead_of(r, "return")[-1][1]
+        assert [p["ahead"] for p in legs if p["kind"] == "return"] == [back["tag"]] != [payload["tag"]]
     row = r.loop.session.results[-1]["carry_ahead"]
     assert (row["status"], row["wall_s"], row["used"]) == ("success", 6.0, "taken")
 
 
-def test_a_carry_already_planned_or_never_driven_is_not_asked_ahead():
-    r = transport_cusp(yaw_c=0.0)
-    run_until(r, lambda rec: r.core.commands.status in ENDED)
-    assert r.core.commands.status == "done" and not ahead_of(r)
+def test_a_carry_never_driven_is_not_asked_ahead():
     r = unsearched(transport_cusp(yaw_c=0.0))
     r.core.options.s10_stop_at_lift = True
     run_until(r, lambda rec: r.core.ms.phase == "lift" or r.core.commands.status in ENDED)
@@ -778,7 +783,44 @@ def test_a_plan_somebody_waits_for_does_not_stand_behind_the_one_ahead():
     run_until(r, lambda rec: bool(ahead_of(r)))
     (job, _), = ahead_of(r)
     r.core._request("withdraw", "withdraw", {}, r.now / 1e9, (0.0, 0.0, 0.0), None, {"stage": "before_lower"})
-    assert r.jobs.discarded == [job] and r.core.ahead.row["status"] == "discarded"
+    assert r.jobs.discarded == [job] and r.core.aheads["transport"].row["status"] == "discarded"
+
+
+def test_nothing_is_looked_for_ahead_between_two_tries_of_a_plan_the_truck_stands_for():
+    """Codex: the next try would have to end that search first, and the worker with it."""
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    r.core.stop_need = need = {"phase": "approach"}
+    held = r.core._stop_need_owned
+    r.core._stop_need_owned = lambda t: False
+    for _ in range(5):
+        r.core._carry_ahead(r.now / 1e9)
+    assert r.core.stop_need is need and not ahead_of(r)
+    r.core.stop_need, r.core._stop_need_owned = None, held
+    run_until(r, lambda rec: bool(ahead_of(r)))
+
+
+def test_a_carry_not_found_is_looked_for_again_in_the_approach_alone_and_the_way_back_meanwhile():
+    """Codex: one begun again as the forks go in may still run when the truck stands for the carry."""
+    r = return_unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r)))
+    (job, _), = ahead_of(r)
+    r.jobs.answers[job] = (True, {"status": "no_path", "wall_s": 1.0})
+    run_until(r, lambda rec: bool(ahead_of(r, "return")))
+    assert r.core.ms.phase == "approach" and len(ahead_of(r)) == 1
+    answer_ahead(r, "success")
+    r.core.aheads["transport"].ended -= 60.0
+    run_until(r, lambda rec: len(ahead_of(r)) == 2)
+    assert r.core.ms.phase == "approach"
+
+    def never(rec):
+        r.jobs.answers.setdefault(ahead_of(r)[-1][0], (True, {"status": "no_path", "wall_s": 1.0}))
+        return r.core.ms.phase == "insert"
+    run_until(r, never)
+    r.tick()
+    r.core.aheads["transport"].ended -= 60.0
+    tried = len(ahead_of(r))
+    run_until(r, lambda rec: r.core.ms.phase == "lift")
+    assert len(ahead_of(r)) == tried
 
 
 def test_a_pause_in_the_insert_ends_the_search_ahead_and_the_resumed_one_asks_its_own():
@@ -790,7 +832,7 @@ def test_a_pause_in_the_insert_ends_the_search_ahead_and_the_resumed_one_asks_it
     r.tick()
     assert r.jobs.discarded == [job]
     (_, _), (_, second) = ahead_of(r)
-    assert second["tag"][0] == first["tag"][0] + 1 and r.core.ahead.row.get("status") is None
+    assert second["tag"][0] == first["tag"][0] + 1 and r.core.aheads["transport"].row.get("status") is None
 
 
 def test_a_carry_planned_ahead_is_not_taken_from_farther_off_than_a_plan_may_be(monkeypatch):
@@ -819,19 +861,35 @@ def answer_ahead(r, status, wall_s=3.0):
     r.jobs.answers[ahead_of(r, "return")[-1][0]] = (True, {"status": status, "wall_s": wall_s})
 
 
-def test_the_way_back_is_looked_for_from_the_approach_on_and_named_when_it_is_driven():
+def test_a_way_found_ahead_goes_along_with_the_legs_own_request_and_outlives_the_worker():
+    r = unsearched(transport_cusp(yaw_c=0.0))
+    run_until(r, lambda rec: bool(ahead_of(r)))
+    (job, payload), = ahead_of(r)
+    way = {"result": SimpleNamespace(success=True, status="success")}
+    r.jobs.answers[job] = (True, {"status": "success", "wall_s": 6.0, "answer": way})
+    r.tick()
+    r.jobs.restarts = 1  # a plan the truck waited for ended another search
+    r.answer_extras = [{"ahead": "taken"}]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.status == "done" and len(ahead_of(r)) == 1
+    leg = next(p for name, p in r.jobs.submitted if name == "leg" and p["kind"] == "transport")
+    assert leg["ahead"] == payload["tag"] and leg["ahead_answer"] is way
+    assert "answer" not in r.loop.session.results[-1]["carry_ahead"]
+
+
+def test_the_way_back_is_looked_for_once_the_carry_is_driven_and_named_when_it_is_driven():
     r = return_unsearched(transport_cusp(yaw_c=0.0))
     run_until(r, lambda rec: bool(ahead_of(r, "return")))
     (_, payload), = ahead_of(r, "return")
-    assert r.core.ms.phase == "approach" and r.core.pending is None
+    assert r.core.ms.phase == "transport" and r.core.pending is None and len(ahead_of(r)) == 1
     start, end = payload["leg"]["args"][1], r.core.paths["withdraw"].poses[-1]
     assert (start.x_m, start.y_m) == (float(end[0]), float(end[1]))
     answer_ahead(r, "success")
-    r.answer_extras = [{}, {"ahead": "taken"}]  # the carry's own request, then the way back's
+    r.answer_extras = [{"ahead": "taken"}]
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert r.core.commands.status == "done"
     legs = [p for name, p in r.jobs.submitted if name == "leg"]
-    assert [p.get("ahead") for p in legs] == [None, ahead_of(r, "return")[-1][1]["tag"]]
+    assert [p.get("ahead") for p in legs][1] == ahead_of(r, "return")[-1][1]["tag"]
     row = r.loop.session.results[-1]["return_ahead"]
     assert (row["status"], row["used"]) == ("success", "taken")
     assert not [w for w in r.warned if w[0] == "return_not_found_yet"]
@@ -872,7 +930,7 @@ def test_a_plan_the_truck_waits_for_ends_the_search_for_the_way_back_and_it_is_a
     run_until(r, lambda rec: bool(ahead_of(r, "return")))
     (job, _), = ahead_of(r, "return")
     r.core._request("withdraw", "withdraw", {}, r.now / 1e9, (0.0, 0.0, 0.0), None, {"stage": "before_lower"})
-    assert r.jobs.discarded == [job]
+    assert r.jobs.discarded[-1] == job
     r.core._drop(r.core.pending, r.now / 1e9, "test", count=False)
     t0 = r.now
     run_until(r, lambda rec: len(ahead_of(r, "return")) == 2)
@@ -884,13 +942,14 @@ def test_a_search_still_going_on_from_where_the_truck_does_not_stand_is_not_wait
     r = return_unsearched(transport_cusp(yaw_c=0.0))
     run_until(r, lambda rec: bool(ahead_of(r, "return")))
     (job, payload), = ahead_of(r, "return")
-    x, y, yaw = r.core.ahead.row["start"]
+    x, y, yaw = r.core.aheads["return_home"].row["start"]
     assert r.core._ahead_tag("return_home", (x + 0.01, y, yaw)) == {"ahead": payload["tag"]}
     ahead = lambda d, w=0.0: (x + d * np.cos(yaw) - w * np.sin(yaw), y + d * np.sin(yaw) + w * np.cos(yaw), yaw)  # noqa: E731
     assert r.core._ahead_tag("return_home", ahead(0.03)) == {"ahead": payload["tag"]}  # its way is begun there
     assert r.core._ahead_tag("return_home", ahead(0.0, 0.03)) == {} == r.core._ahead_tag("return_home", ahead(0.12))
     r.core._request("live_leg", "leg", {}, r.now / 1e9, ahead(0.12), None, {"leg": "return_home"})
-    assert r.jobs.discarded == [job]
+    # the carry's own search, never answered here, ended where the truck asked for the carry
+    assert r.jobs.discarded == [ahead_of(r)[0][0], job]
 
 
 def test_a_search_for_the_way_back_only_just_begun_is_not_told_as_not_found():
@@ -903,12 +962,13 @@ def test_a_search_for_the_way_back_only_just_begun_is_not_told_as_not_found():
             r.jobs.answers.setdefault(job, (True, {**known, "wall_s": 1.0}))
         if r.core.ms.phase == "lower" and known:
             known.clear()
-            r.core.ahead.row["start"] = [v + 0.05 for v in r.core.ahead.row["start"]]  # asked anew from here on
+            row = r.core.aheads["return_home"].row
+            row["start"] = [v + 0.05 for v in row["start"]]  # asked anew from here on
         return r.core.ms.phase == "lower"
     run_until(r, answer)
     for _ in range(3):
         r.tick()
-    a = r.core.ahead
+    a = r.core.aheads["return_home"]
     assert r.core.ms.phase == "lower" and a.row.get("status") is None and a.row["tries"] == 2
     assert not [w for w in r.warned if w[0] == "return_not_found_yet"]
     a.lacking -= r.core.AHEAD_AGAIN_S
