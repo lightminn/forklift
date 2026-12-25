@@ -76,7 +76,7 @@ class PlacementJudge:
         self._key = (rev, truck is not None, turn, None if pallet is None else tuple(float(v) for v in pallet),
                      tuple((str(n), tuple(float(v) for v in p)) for n, p in put), supports)
         if not any(spots.values()):
-            self.check = None
+            self.check = self._want = self._asked = None  # nobody waits for the search of what was placed
             return
         if self.check is None or (was != self._key and self._failed != rev):
             self.check = _empty(rev, "checking")  # placed again, or the truck's place lost or found: judged anew

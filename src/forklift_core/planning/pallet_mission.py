@@ -2229,7 +2229,10 @@ def plan_loaded_delivery(
 
     transport = note("transport_search", transport_from(loaded_travel))
     if transport.status == "invalid_start" and occupancy is not None:
+        late = _ran_out(transport)
         transport = note("transport_search_tight", transport_from(replace(loaded_travel, clearance_m=0.0)))
+        if late and not transport.success and not _ran_out(transport):  # a way round was not looked for to its end
+            transport = replace(transport, other_pallets={**(transport.other_pallets or {}), "out_of_time": True})
     if not transport.success:
         return _failed("transport", transport)
     tail = note("transport_straight", op.straight(

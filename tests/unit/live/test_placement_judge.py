@@ -318,3 +318,11 @@ def test_a_longer_search_is_dropped_for_the_next_question_or_a_mission(w, then):
         w.until(lambda: len(w.asked) == 3, **then)
         assert w.made == 2 and "detour_s" not in w.asked[2]  # the new question begins short again
     assert w.j.failure is None
+
+
+def test_a_longer_search_ends_when_what_was_placed_is_taken_off(w):
+    w.until(lambda: len(w.asked) == 1)
+    w.answers[1] = (True, {"result": LATE})
+    w.until(lambda: len(w.asked) == 2)
+    w.until(lambda: w.closed == 1, spots={"pallet": None, "drop": None})
+    assert w.j.check is None

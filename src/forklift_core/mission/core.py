@@ -13279,10 +13279,11 @@ class MissionCore:
         self.c_mission_request(t, p.rear, inputs, inputs["known_pickup"], p.ctx.get("targets_revision"), c)
         return True
 
-    def _search_longer(self, value: dict, t: float) -> bool:
+    def _search_longer(self, p, value: dict, t: float) -> bool:
         """A known start's plan whose time ran out is no "no way": it is asked again with twice the time for the ways
         round the other pallets, and so on, until there is a way or none is left (lead 2026-12-25). The truck stands;
-        the wait is shown (``prepare_wait``), and a stop or a cancel ends it."""
+        the wait is shown (``prepare_wait``), and a stop or a cancel ends it. The runner asks on the next tick; a C is
+        asked here, on the terms its rules have come to."""
         res, lead = value["result"], value.get("lead_retry") or {}
         late = bool(lead.get("late")) if res.success else bool(value.get("late")) or out_of_time(res)
         if not late:
@@ -13292,6 +13293,10 @@ class MissionCore:
         self.state.setdefault("prepare_searches", []).append(
             {"time_s": float(t), "status": str(lead["status"] if res.success else res.status),
              "next_s": self.prepare_detour_s})
+        if p.ctx.get("kind") == "C":
+            inputs = p.ctx["inputs"]
+            self.c_mission_request(t, p.rear, inputs, inputs["known_pickup"], p.ctx.get("targets_revision"),
+                                   {k: v for k, v in inputs["c"].items() if k != "adoption"})
         return True
 
     def _prepare_answer(self, p, why: str | None, ok: bool, value, t: float) -> None:
@@ -13311,10 +13316,10 @@ class MissionCore:
             return  # the runner asks again on the next tick (preparing, nothing pending)
         if not ok:
             cmds.terminate("failed", t, f"prepare:error:{str(value).splitlines()[0] if value else ''}")
+        elif p.ctx.get("known") and self._search_longer(p, value, t):
+            return  # before C's rules: they are for a way that is not there (Codex 2026-12-25 P2)
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
-        elif p.ctx.get("known") and self._search_longer(value, t):
-            return  # asked again on the next tick, as above
         elif p.ctx.get("known") and not value["result"].success:
             names = (value.get("b") or value.get("c") or {}).get("blocking_pallets") \
                 or getattr(value["result"], "blocking_pallets", None) or ()
