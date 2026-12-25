@@ -11981,9 +11981,8 @@ class MissionCore:
         if not short:
             return False
         if sn.get("kind") != "blocked":
-            sn["search_s"] = 2 * sn["search_s"] if "search_s" in sn else self.STOP_LONG_S
-            sn.update(limit_s=t - sn["first_s"] - float(sn.get("searched_s", 0.0)) + sn["search_s"], asked=False,
-                      retry_after_s=float(t), newer_than=None)
+            sn["search_s"] = 2 * sn["search_s"] if "search_s" in sn else self.STOP_LONG_S  # the search's, not the wait's
+            sn.update(asked=False, retry_after_s=float(t), newer_than=None)
             row.setdefault("second_try_s", float(t))
             row.setdefault("search_limits_s", []).append(sn["search_s"])
             return True
@@ -12052,8 +12051,9 @@ class MissionCore:
         # with other pallets a search may be long: the whole answer keeps the need's limit (Codex PR B round 2 P2-4)
         # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
         limit_ = float(sn.get("limit_s") or self.GRID_WAIT_S)
-        long_ = limit_ > self.GRID_WAIT_S  # the second try: a longer limit, most of it for the ways round
-        rest_ = limit_ - (t - float(sn["first_s"]) - float(sn.get("searched_s", 0.0)))
+        long_ = "search_s" in sn or limit_ > self.GRID_WAIT_S  # another try: longer, most of it for the ways round
+        rest_ = float(sn["search_s"]) if "search_s" in sn else \
+            limit_ - (t - float(sn["first_s"]) - float(sn.get("searched_s", 0.0)))
         left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
