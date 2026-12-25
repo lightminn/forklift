@@ -8,9 +8,14 @@ to drive it back there first, or the run stood without its place on the map.
 1. **It looks.** After the first STATE and before its loop is made, the run takes a few standing scans and matches them with
    the whole registered map (`survey.goto.localize_map`, the search driving to a spot uses, with the same settings).
 2. **One place fits**: the run starts there. Within 10 cm / 5 deg of the survey's start, that start is kept as it is written.
-3. **More than one fits as well** (a symmetric room): the place the driving page left decides, and only while the board's
-   wheel counts say that the truck has not rolled since (same boot, each wheel under 2 cm). Else the person is asked.
-4. **None fits**, or the search was not gone through to its end: the person is asked.
+3. **Another place fits too**, however much worse: the place the driving page left decides, and only while the board's wheel
+   counts say that the truck has not rolled since (same boot, each wheel under 2 cm). Else the person is asked -- also when one
+   of the places is the survey's start: that the map was begun there says nothing of where the truck is now (lead 2026-12-25).
+   A place that fits worse counts because the room may have changed at the truck's own one. In a bare rectangular room the
+   place half a turn round nearly always fits at 0.84-0.93 of the best, so there the person is asked; for the 24 standing
+   looks taken in the user's room on 2026-12-22 no other place fitted at all.
+4. **None fits**, or the search was not gone through to its end: the person is asked. A place that was handed over and still
+   fits is taken even when the time ran out. A search that was told to stop names no place.
 5. **The person picks** on the map. The pick is written down, the run starts anew and begins there. A press of [시작] goes on
    through the restart to the mission; nothing is pressed twice.
 
@@ -45,5 +50,10 @@ the truck at a place nobody has seen it at.
 - The start's own confirmation by the SLAM's scans, and the person's word when they do not fit (#1206).
 - `start_rear` and `wait_pose` in the registration: the first is one of the places tried, the second serves the reference plan
   and the time budget.
-- `tools/gate_replay.py` reads a recorded odometry as starting at zero; a replay of an operating record made after this needs
-  the record's `start_place` row.
+- `tools/gate_replay.py` begins the tape's truth at the record's `start_place` row; a record without one begins at zero.
+- An insertion pressed by itself after a drive to the pallet's stand returns to where that drive was pressed.
+
+## Known limits
+
+- A truck lifted by hand, without a wheel turning, onto another place that fits its scans just as well is taken to stand where
+  it was left.

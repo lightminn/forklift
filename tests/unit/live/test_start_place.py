@@ -49,15 +49,24 @@ def test_the_truck_is_found_where_it_stands_with_nothing_handed_over():
     assert got["status"] == "found" and near(got["pose"], truth) and got["candidates"] == []
 
 
-def test_a_bare_room_is_asked_about_away_from_the_maps_start_and_not_at_it():
+def test_a_bare_room_is_asked_about_at_the_maps_start_too_unless_the_place_was_handed_over():
     """Its twin half a turn round takes nine beams in ten: which of the two is the moved box, no scan can say."""
     truth = (3.0, 0.4, -1.4)
     got = look(ODD, truth)
     assert got["status"] == "choose" and near(got["candidates"][0], truth) and len(got["candidates"]) == 2
     got = look(ODD, truth, left=place(truth), now=board())  # handed over: nothing to ask
     assert got["status"] == "found" and near(got["pose"], truth)
-    got = look(ODD, (0.02, 0.01, 0.0))
-    assert got["status"] == "found" and near(got["pose"], (0.02, 0.01, 0.0))
+    # that the map was begun here is no word of where the truck is (lead 2026-12-25)
+    at = (0.02, 0.01, 0.0)
+    got = look(ODD, at)
+    assert got["status"] == "choose" and near(got["candidates"][0], at) and len(got["candidates"]) == 2
+    got = look(ODD, at, left=place(at), now=board())
+    assert got["status"] == "found" and near(got["pose"], at)
+
+
+def test_the_maps_start_alone_is_taken_without_a_question():
+    got = look(LAB, (0.02, 0.01, 0.0))
+    assert got["status"] == "found" and near(got["pose"], (0.02, 0.01, 0.0)) and got["candidates"] == []
 
 
 def test_a_place_left_by_the_driving_page_that_no_longer_holds_is_not_taken():

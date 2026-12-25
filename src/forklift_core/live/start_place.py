@@ -4,8 +4,9 @@ The run used to begin at the survey's start, wherever the truck was. Now, before
 standing scans with the whole registered map (``survey.goto.localize_map``, as driving to a spot does):
 
 - **one place fits**: the run starts there;
-- **another place fits too**, however much worse (the room may have changed at the truck's own one): the place the last console left (``last_place.json``) decides, and only while the
-  board's wheel counts say that the truck has not rolled since. Else nothing is assumed: the person picks on the map;
+- **another place fits too**, however much worse (the room may have changed at the truck's own one): the place the last
+  console left (``last_place.json``) decides, and only while the board's wheel counts say that the truck has not rolled
+  since. Else nothing is assumed, not the survey's start either: the person picks on the map;
 - **none fits**: the run comes up at the survey's start as before, held until a person says where the truck is.
 
 ``last_place.json`` in the bundle root is a candidate and never more: the teleop bridge and an ending operating run
@@ -149,8 +150,9 @@ def find_place(dmap, footprint, mount, scans, *, start, left: dict | None, rolle
         return {**out, "why": "no_fit"}
     at = _pose(got.result.rear)
     # a place that fits clearly worse is no rival while driving to a spot. Here it may be the truck's own with something
-    # moved since the survey (Codex start-place P1-2) -- but for a truck found where every map begins
-    others = [] if G.same_place(at, start) else sorted(got.tried, key=lambda nr: -G.share_of(nr[1]))
+    # moved since the survey (Codex start-place P1-2). The survey's start is no better known than another place: that the
+    # map was begun there says nothing of where the truck is now (lead 2026-12-25)
+    others = sorted(got.tried, key=lambda nr: -G.share_of(nr[1]))
     places = [at]
     for p in [*got.rivals, *(G.fits_at(r) for _n, r in others)]:
         if p is not None and not any(G.same_place(p, q) for q in places):
@@ -227,5 +229,5 @@ def at_start(pose, start, tol_m: float, tol_rad: float) -> bool:
             and abs(math.remainder(pose[2] - start[2], math.tau)) <= tol_rad)
 
 
-__all__ = ["FRESH_LOOKS", "NAME", "SCANS_WAIT_S", "at_start", "board_of", "find_place", "forget_place", "leave_drive", "look_matcher", "look_now", "read_place", "rolled",
-           "scan_of", "write_place"]
+__all__ = ["FRESH_LOOKS", "NAME", "SCANS_WAIT_S", "at_start", "board_of", "find_place", "forget_place", "leave_drive", "look_matcher",
+           "look_now", "read_place", "rolled", "scan_of", "write_place"]
