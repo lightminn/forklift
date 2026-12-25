@@ -9,7 +9,7 @@ the distinct insertion, loading, transport, unloading, and withdrawal stages.
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from math import atan2, ceil, cos, floor, hypot, inf, pi, sin
+from math import atan2, ceil, cos, floor, hypot, inf, pi, remainder, sin
 
 import numpy as np
 
@@ -1603,6 +1603,23 @@ def leg_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Po
             (tail.poses, scenario_props(scenario, "slot"), config.clearance_m, "delivery")))
 
 
+def return_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, return_to: Pose2D,
+                       config: PlannerConfig, *, geometry: SyntheticMissionGeometry,
+                       travel_config: PlannerConfig | None = None, occupancy=None, **_) -> bool:
+    """``leg_still_clear`` for ``plan_return_leg`` (docs/plans/2026-12-25-return-ahead.md)."""
+    end = np.asarray(way.poses)[-1] - (return_to.x_m, return_to.y_m, return_to.yaw_rad)
+    if max(abs(end[0]), abs(end[1]), abs(remainder(end[2], 2.0 * pi))) > 1e-3:
+        return False  # to another place
+    props, footprint, bounds = leg_obstacles("return", scenario, geometry)
+    others, empty, _ = _others_of(scenario, geometry)
+    poses = np.vstack(([[start_rear.x_m, start_rear.y_m, start_rear.yaw_rad]], way.poses))
+    margin = (travel_config if travel_config is not None else config).clearance_m
+    return bool(collision_free_path(poses, props, footprint, bounds, margin_m=margin, max_step_m=0.04, occupancy=occupancy)
+                # near no other pallet it was not found beside: round one that has come nearer a way is searched first
+                and {n for names in op.judged(poses, empty, others("return")).values() for n in names}
+                <= {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names})
+
+
 def plan_approach_leg(
     scenario: TransportScenario,
     start_rear: Pose2D,
@@ -2288,6 +2305,7 @@ def plan_transport(
     stage_occupancy: dict | None = None,
     legs_of: MissionPlan | None = None,
     search_later_legs: bool = True,
+    search_return: bool = True,
     permit_clearance_m: float = 0.0,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
@@ -2336,6 +2354,7 @@ def plan_transport(
     search_later_legs False (docs/plans/2026-12-24-c-start-without-carry.md): the legs after the extract are not
     searched or checked, their status ``not_searched`` -- the transport and the return are straight lines, the
     withdraw the drop's own straight -- for a runner that plans each of them again before it drives it.
+    search_return False (docs/plans/2026-12-25-return-ahead.md): the return alone is left unsearched, as above.
     permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg after the extract with no way at its
     clearance is tried once more at this smaller one, what the drive permission asks on the same marks.
     """
@@ -2555,6 +2574,9 @@ def plan_transport(
         return MissionPlan(
             True, "success", approach, insert, extract, transport, withdraw
         )
+    if not search_return:
+        return MissionPlan(True, "success", approach, insert, extract, transport, withdraw,
+                           _unsearched_leg(destination["withdrawn"], return_to))
     delivered = Rectangle(
         scenario.destination.x_m,
         scenario.destination.y_m,

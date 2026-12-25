@@ -623,6 +623,7 @@ const WARN_TEXT = {
     timeout: "10 s 안에 조향이 맞지 않아 지금 조향으로 출발합니다 · 계속 진행",
     ended: "조향 맞추기를 그만둡니다 (경로가 바뀜)",
   }[w.status] ?? w.status),
+  return_not_found_yet: () => "돌아가는 길을 아직 못 찾았습니다 · 팔레트는 내려놓고, 그 자리에서 계속 찾습니다",
   leg_search_goes_on: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 길을 ${w.tries}번 찾았으나 아직 없습니다 (${w.status}) · 선 채로 계속 찾는 중 · 길이 막혔으면 치우고, 그만두려면 정지를 누르세요`,
   swing_creep_stalled: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 조향하는 동안 줄인 속도로 바퀴가 2 s 움직이지 않아 이 구간은 원래 속도로 갑니다 · 계속 진행`,
   tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,

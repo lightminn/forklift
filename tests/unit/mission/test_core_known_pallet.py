@@ -322,6 +322,16 @@ def test_the_first_plan_has_the_permissions_clearance_only_with_its_option():
     assert core.jobs.submitted[-1][1]["kwargs"]["permit_clearance_m"] == 0.06
 
 
+def test_the_real_trucks_first_plan_does_not_wait_for_the_way_back(monkeypatch):
+    """docs/plans/2026-12-25-return-ahead.md"""
+    for real in (False, True):
+        core, _ms, _state, _started, inputs, _calls = known_core(grid_planning=True)
+        monkeypatch.setattr(core, "real_transport_core", lambda real=real: real)
+        ask(core, inputs)
+        kw = core.jobs.submitted[-1][1]["kwargs"]
+        assert kw["search_return"] is not real and kw["return_to"] is inputs["wait_pose"] and "search_later_legs" not in kw
+
+
 @dataclass
 class Late(MissionPlan):
     out_of_time: bool = True

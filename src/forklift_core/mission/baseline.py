@@ -33,6 +33,7 @@ MISSION_KEYS = {
         "stop_replans",  # transport plan PR-b 4+0: each stop replan asked on the real truck, per mission
         "blocked_replans",  # 8.1 follow-up: each blocked replan asked on the real truck, per mission
         "carry_ahead",  # docs/plans/2026-12-24-carry-ahead.md: the carry planned as the forks went in, per mission
+        "return_ahead",  # docs/plans/2026-12-25-return-ahead.md: the way back planned on the way, per mission
         "live_leg_tries",  # mock day 30125: each live leg whose near try failed too, per mission
         "perception", "near_capture", "near_capture_history", "near_capture_refused",
         "adoption_zone",  # plan 2026-10-28-adoption-zone-check: each adoption's check, the refusal
