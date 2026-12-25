@@ -574,6 +574,7 @@ const WARN_TEXT = {
   duration_capped: (w) => `실행 시간이 1 시간으로 잘렸습니다 (계산 ${Math.round(w.computed_s)} s → ${Math.round(w.applied_s)} s)`,
   run_time_short: (w) => `남은 실행 시간 ${Math.floor(Number(w.remaining_s))} s · 예상 ${Math.round(w.budget_s)} s 보다 짧습니다 · 시작한 작업은 끝까지 하고 꺼집니다`,
   operator_wait_lift_sank: (w) => `기다리는 동안 포크가 ${Math.round(Number(w.sank_m) * 1000)} mm 내려갔습니다 · 이어가면 먼저 올립니다`,
+  insert_end_not_fitting: (w) => `포크가 포켓 벽에 닿은 것으로 계산됩니다 (옆 ${Math.round(Math.abs(Number(w.offset_m)) * 1000)} mm) · 그대로 듭니다`,
   kept_for_person: () => "저절로 풀리지 않아 작업을 둔 채 서 있습니다 · 살펴보고 이어가기를 누르세요",
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
