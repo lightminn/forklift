@@ -4,8 +4,9 @@ an ownership or candidate check (the real layer has none), never ``end`` (an exc
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from forklift_core.control.path_tracking import TrackingCommand
+from forklift_core.control.path_tracking import TrackerConfig, TrackingCommand
 from forklift_core.live.real_cusp import RealCuspMonitor
 
 
@@ -608,3 +609,86 @@ def test_the_window_phase_follows_its_gate():
     for k in range(200):
         m2.note_request(0.0, 0.0, held=True)
         assert not tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold
+
+
+# --- docs/plans/2026-12-26-stand-at-a-legs-end.md --------------------------------------------------------------------
+class BoundTrk(Trk):
+    config = TrackerConfig(cusp_position_tolerance_m=0.03, cusp_yaw_tolerance_rad=0.05)
+
+
+def near(m, trk, seconds, t0=1.0, *, pos=0.02, yaw=0.01, travel=lambda s: 0.0, phase="transport", speed=0.02, held=False,
+         every=None):
+    """Ticks at 50 Hz with the wheels ``travel(s)`` m on after ``s`` s; the time of the stop's tick, None if none."""
+    raw = TrackingCommand(speed, 0.0, "tracking", 0.58, 0, pos, yaw, at_cusp=True)
+    for k in range(round(seconds * 50) + 1):
+        s = 0.02 * k
+        m.note_request(speed, 5.0 + travel(s), held=held)
+        if every is not None:
+            every(k)
+        tick(m, t0 + s, trk, raw, phase)
+        if m.stop is not None:
+            return s
+    return None
+
+
+def rolled(m, trk, phase="transport"):
+    """The leg driven for 5 cm before its end is near."""
+    left, trk._remaining = trk._remaining, 0.2
+    assert near(m, trk, 0.5, 0.0, travel=lambda s: 0.1 * s - 0.05, phase=phase) is None
+    trk._remaining = left
+
+
+def stood_monitor(open_=lambda phase: True, **k):
+    return RealCuspMonitor(replan_phases=REPLAN, window_phases=("approach",), stood_open=open_, **k)
+
+
+@pytest.mark.parametrize("phase, cusp, reason", [("transport", True, "no_progress"), ("return_home", False, "end_stall"),
+                                                 ("approach", True, "no_progress")])
+def test_wheels_that_stand_within_the_acceptance_of_the_legs_end_are_a_stop_at_once(phase, cusp, reason):
+    m, trk = stood_monitor(), BoundTrk(remaining=0.018, cusp=cusp)
+    rolled(m, trk, phase)
+    s = near(m, trk, 3.0, phase=phase)
+    assert s is not None and 0.5 <= s <= 0.6
+    assert m.stop["reason"] == reason and m.stop["stood"] is True
+
+
+def test_not_while_they_roll_nor_on_a_leg_not_begun_nor_before_an_obstacle_nor_where_the_core_replans():
+    trk = BoundTrk(remaining=0.018)
+    m = stood_monitor()
+    rolled(m, trk)
+    assert near(m, trk, 1.5, travel=lambda s: 0.003 * s) is None  # 1.5 mm in half a second
+    m = stood_monitor()  # a short leg's start: its wheels have not turned yet
+    assert near(m, trk, 1.5) is None
+    for kw in ({"held": True}, {"every": lambda k: m.note_obstacle(True)}):
+        m = stood_monitor()
+        rolled(m, trk)
+        assert near(m, trk, 1.5, **kw) is None
+    for open_ in (None, lambda phase: phase != "transport"):
+        m = stood_monitor(open_)
+        rolled(m, trk)
+        s = near(m, trk, 3.0)
+        assert s is not None and s >= 2.0 and not m.stop["stood"]
+
+
+def test_short_holds_at_the_legs_end_do_not_put_it_off():
+    m, trk = stood_monitor(), BoundTrk(remaining=0.018)
+    rolled(m, trk)
+    s = near(m, trk, 3.0, every=lambda k: m.note_obstacle(False, end_hold=k % 7 < 3))
+    assert s is not None and s <= 0.6
+
+
+@pytest.mark.parametrize("cusp, reason", [(True, "no_progress"), (False, "end_stall")])
+def test_a_stand_that_rolling_on_would_bring_in_has_the_time_a_wheel_needs(cusp, reason):
+    """3.05 cm off, 2.9 of them along the way: the wheels had just begun to turn as the 2 s ended (UBAI 1176741, 462 s)."""
+    m, trk = stood_monitor(), BoundTrk(remaining=0.029, cusp=cusp)
+    rolled(m, trk)
+    s = near(m, trk, 7.0, pos=0.0305)
+    assert s is not None and 5.0 <= s <= 5.2 and m.stop["reason"] == reason and not m.stop["stood"]
+
+
+@pytest.mark.parametrize("pos, yaw", [(0.037, 0.01), (0.0305, 0.06)])
+def test_a_stand_no_rolling_brings_in_is_judged_after_two_seconds_as_before(pos, yaw):
+    m, trk = stood_monitor(), BoundTrk(remaining=0.0207)
+    rolled(m, trk)
+    s = near(m, trk, 7.0, pos=pos, yaw=yaw)
+    assert s is not None and 2.0 <= s <= 2.2

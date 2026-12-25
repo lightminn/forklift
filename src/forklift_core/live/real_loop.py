@@ -7372,10 +7372,17 @@ class RealLoop:
         if (askable_ and not w.get("asked") and w["since_ns"] is not None
                 and not w.get("replanning")
                 and not self._cusp_obstacle
-                and now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9):
+                # (wheels the monitor saw standing for that long already have settled)
+                and (stop.get("stood") and w.get("obstacle_ns") is None
+                     or now_ns - max(w["since_ns"], w.get("obstacle_ns") or 0) >= self.CUSP_RELEASE_STAND_S * 1e9)):
             w["asked"], w["ask_stand_ns"] = True, self.stand_since_ns
             self.core.real_cusp_ready = {"stop": dict(stop), "tracker": id(self.core.trackers.get(stop["phase"]))}
-        if w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9:
+        # a refused release is replanned at once: the rest of the stand would change nothing. With no replan left it stands
+        # out and ends as before (docs/plans/2026-12-26-stand-at-a-legs-end.md)
+        refused_ = w.get("decided") == "refused" and not w.get("refused_tried")
+        out_ = w["since_ns"] is not None and now_ns - w["since_ns"] >= self.CUSP_STAND_S * 1e9
+        if refused_ or out_:
+            w["refused_tried"] = True
             # PR-b 4+0: the stop's warning, then a replan from the measured pose when the core takes it on (budget,
             # stage, option); otherwise the mission ends with it as before
             kind_ = {"off_path": "cross_track_off", "stalled": "mid_leg_stall",
@@ -7388,7 +7395,7 @@ class RealLoop:
             if stop_replan_ is not None and stop_replan_(t, stop["reason"], stop):
                 w["replanning"] = True
                 self.warn(t, kind_, {**values_, "replan_asked": True}, key=key)
-            else:
+            elif out_:
                 self.warn(t, kind_, values_, key=key)
                 self.core.commands.terminate("failed", t, kind_)
                 self._mark_stop()

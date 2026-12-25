@@ -930,6 +930,8 @@ def _cusp_monitor(core_options=None, loop_box=None):
     return RealCuspMonitor(replan_phases=("transport", "return_home") if on else (),
                            window_phases=("approach",) if on else (),
                            window_open=None if loop_box is None else lambda: loop_box["loop"].core.approach_waits_known(),
+                           stood_open=None if loop_box is None else
+                           lambda phase: loop_box["loop"].core.stand_release_open(phase),
                            **swing_hooks(lambda: loop_box["loop"].core, swing))
 
 

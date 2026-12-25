@@ -10322,6 +10322,7 @@ class MissionCore:
         self.state.setdefault("cusp_releases", []).append({
             "t": float(t), "phase": ms.phase, "leg": int(stop["leg"]), "stop_t": float(stop["t"]),
             "reason": stop["reason"], "decision": "released" if why is None else "refused", "why": why,
+            "stood": bool(stop.get("stood")),
             "bound_rad": bound_rad, "bound_m": bound_m, "rear": list(pose),
             "stop_position_error_m": float(stop["position_error_m"]), "stop_yaw_error_rad": float(stop["yaw_error_rad"]),
             "decided_position_error_m": float(tracking.position_error_m),

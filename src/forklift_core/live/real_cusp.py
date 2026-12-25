@@ -23,10 +23,11 @@ stops and ``stalled`` out and asks the core for a replan from the measured pose.
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import replace
 
-from forklift_core.control.cusp_stall import TickResult
+from forklift_core.control.cusp_stall import TickResult, cusp_tolerances
 
 CUSP_NEAR_M = 0.05  # the watch's reach before a cusp: wider than the tracker's 8 mm brake window (a 2 cm stall too)
 STALL_WINDOW_S = 2.0
@@ -41,6 +42,13 @@ SWING_RUN_M = 0.03  # docs/plans/2026-12-18-swing-creep.md: 3 cm confirmed (2 s 
 # from the first such hold without STALL_PROGRESS_M of progress is a stop (``end_hold`` in its record); a short DRIVE
 # between holds does not restart it, 1 cm of progress, a new leg or END_HOLD_S without any end hold does
 END_HOLD_S = 5.0
+# docs/plans/2026-12-26-stand-at-a-legs-end.md: wheels that have not turned for STOOD_S within the cusp's acceptance of the
+# leg's end stop there at once (``stood``). Just outside it, where rolling on would bring the truck in, the stall window is
+# ROLL_WINDOW_S: at the 1-2 cm/s of a leg's end a standing wheel took 1-1.5 s to turn in the mock, up to 3.5 s on the truck
+STOOD_S = 0.5
+STOOD_M = 0.0005  # of odometry travel; a wheel that begins to turn made 1 mm in that time
+STOOD_ROLLED_M = 0.01  # a leg not driven this far yet is starting, not ending
+ROLL_WINDOW_S = 5.0
 
 
 def swing_hooks(core_of, on: bool) -> dict:
@@ -57,7 +65,7 @@ class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
     def __init__(self, replan_phases=(), window_phases=(), window_open=None, swing_release=None,
-                 swing_cancel=None) -> None:
+                 swing_cancel=None, stood_open=None) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -88,6 +96,11 @@ class RealCuspMonitor:
         self._swing_released_tick = None
         self._swing_run = None  # the no-motion run across the loop's waits: {"sent", "odom0", "last", "since"}
         self._obstacle_waiting = False
+        # ``stood_open(phase)``: the core lets a stand short of a gear change in ``phase`` go on from there; None: no
+        # ``stood`` stop and the one stall window
+        self.stood_open = stood_open
+        self._stand: deque = deque()  # (time, odometry travel) of a stand within the acceptance
+        self._leg_odom = 0.0  # the odometry travel as the leg began
 
     def note_request(self, speed_mps: float, odom_travel_m: float, held: bool = False) -> None:
         """PR-b 4+0: once per loop tick before ``follow`` -- the confirmed applied drive speed (OutputBook's
@@ -98,8 +111,10 @@ class RealCuspMonitor:
         self._odom = float(odom_travel_m)
         if self._written <= 0.0:
             self._clear_mid()
-        if held and self._replan_key():
-            self._progress.clear()
+        if held:
+            self._stand.clear()
+            if self._replan_key():
+                self._progress.clear()
 
     def _replan_key(self) -> bool:
         return self._key is not None and self._windowed(self._key[0])
@@ -127,6 +142,7 @@ class RealCuspMonitor:
         with the stage installed) -- the stand is not a stall: the progress and mid windows, the end watch and the last
         tick's end-hold mark (a leg switch's ``reset`` keeps it) start again after it."""
         self._progress.clear()
+        self._stand.clear()
         self._clear_mid()
         self._end = None
         self._end_hold = False
@@ -155,6 +171,7 @@ class RealCuspMonitor:
                 self.records[-1]["withdrawn"] = True
             self._progress.clear()
         self._clear_mid()
+        self._stand.clear()
         if self._replan_key():
             self._progress.clear()
 
@@ -204,6 +221,7 @@ class RealCuspMonitor:
         """A mission pause ended: the progress window's times move by it (no stall is judged across a pause)."""
         self._progress = deque((t + float(length_s), p) for t, p in self._progress)
         self._clear_mid()  # no stall judged across a pause
+        self._stand.clear()
         self._swing_run = None
         self._end = None
 
@@ -212,6 +230,7 @@ class RealCuspMonitor:
         self._swing_run = None
         self._end = None
         self._progress.clear()
+        self._stand.clear()
         self._clear_mid()
 
     def tick(self, now_s, phase, tracker, raw, tracking, **_) -> TickResult:
@@ -219,7 +238,7 @@ class RealCuspMonitor:
         key = (phase, id(tracker), int(tracker.leg_index))
         if key != self._key:
             self.reset()
-            self._key = key
+            self._key, self._leg_odom = key, self._odom
         replans = phase in self.replan_phases
         if replans and self.swing_release is not None:
             self._swing_watch(float(now_s), phase, tracker)
@@ -239,6 +258,9 @@ class RealCuspMonitor:
         if replans and raw.status == "arrived":
             self._clear_mid()  # a normal arrival passes before any stall (Codex PR-b round 17 P2-3)
             return TickResult(tracking)
+        if self._stood(float(now_s), phase, tracker, raw, at_cusp, remaining, replans):
+            return self._stop("no_progress" if at_cusp else "end_stall", now_s, phase, tracker, remaining, raw, tracking,
+                              stood=True)
         end_reason = self._end_watch(now_s, raw, at_cusp, remaining, replans)
         if end_reason == "no_progress" and getattr(raw, "cusp_pending", False) and raw.status != "failed":
             end_reason = None  # the tracker's cusp judgement first: its own stop below (Codex 8.1 impl r1 P2-4)
@@ -247,7 +269,8 @@ class RealCuspMonitor:
         if replans and not (at_cusp and remaining <= CUSP_NEAR_M):
             self._progress.clear()
             reason = "end_stall" if (not at_cusp and remaining <= END_WINDOW_M) else "stalled"
-            return self._mid_tick(reason, now_s, phase, tracker, remaining, raw, tracking)
+            window_s = self._window_s(phase, tracker, raw, remaining) if reason == "end_stall" else STALL_WINDOW_S
+            return self._mid_tick(reason, now_s, phase, tracker, remaining, raw, tracking, window_s)
         self._clear_mid()
         if at_cusp and getattr(raw, "cusp_pending", False) and raw.status != "failed":
             # a cusp heading miss the tracker holds for judgement (the real core's real_cusp_release_rad): published
@@ -260,19 +283,47 @@ class RealCuspMonitor:
             return TickResult(tracking)
         now_s = float(now_s)
         self._progress.append((now_s, float(raw.progress_m)))
-        # the window's old end is the newest sample at least STALL_WINDOW_S old (the ticks are wake-up times and never
+        window_s = self._window_s(phase, tracker, raw, remaining)
+        # the window's old end is the newest sample at least ``window_s`` old (the ticks are wake-up times and never
         # land on the boundary exactly: Codex transport round 23 P1)
-        while len(self._progress) > 1 and now_s - self._progress[1][0] >= STALL_WINDOW_S - 1e-9:
+        while len(self._progress) > 1 and now_s - self._progress[1][0] >= window_s - 1e-9:
             self._progress.popleft()
         reason = None
         if raw.status == "failed":
             reason = "failed"
-        elif (len(self._progress) > 1 and now_s - self._progress[0][0] >= STALL_WINDOW_S - 1e-9
+        elif (len(self._progress) > 1 and now_s - self._progress[0][0] >= window_s - 1e-9
               and self._progress[-1][1] - self._progress[0][1] < STALL_PROGRESS_M):
             reason = "no_progress"
         if reason is None:
             return TickResult(tracking)
         return self._stop(reason, now_s, phase, tracker, remaining, raw, tracking)
+
+    def _stood(self, now_s, phase, tracker, raw, at_cusp, remaining, replans) -> bool:
+        """The wheels have not turned for STOOD_S with the truck within the cusp's acceptance of the leg's end: it goes on
+        from here (the core's checks from there first) without waiting for the stall window. Not on a wait nor before an
+        obstacle, nor on a leg that has not begun; the leg end's short holds count, for the wheels are what is seen."""
+        within = False
+        if (self.stood_open is not None and (at_cusp or replans) and raw.status != "failed"
+                and not getattr(raw, "cusp_pending", False) and not self._obstacle_owned and self.stood_open(phase)
+                and self._odom - self._leg_odom >= STOOD_ROLLED_M):
+            bound_m, bound_rad = cusp_tolerances(tracker.config)
+            within = (remaining <= bound_m and raw.position_error_m <= bound_m and abs(raw.yaw_error_rad) <= bound_rad)
+        if not within or self._stand and (now_s - self._stand[-1][0] > MID_GAP_S
+                                          or self._odom - self._stand[0][1] >= STOOD_M):
+            self._stand.clear()
+        if within:
+            self._stand.append((now_s, self._odom))
+        return within and now_s - self._stand[0][0] >= STOOD_S - 1e-9
+
+    def _window_s(self, phase, tracker, raw, remaining) -> float:
+        """The stall window at a leg's end: ROLL_WINDOW_S where the truck stands outside the acceptance only for the way
+        left, else STALL_WINDOW_S."""
+        if self.stood_open is None or not self.stood_open(phase):
+            return STALL_WINDOW_S
+        bound_m, bound_rad = cusp_tolerances(tracker.config)
+        aside_m = math.sqrt(max(0.0, raw.position_error_m ** 2 - remaining ** 2))
+        return ROLL_WINDOW_S if (raw.position_error_m > bound_m >= aside_m
+                                 and abs(raw.yaw_error_rad) <= bound_rad) else STALL_WINDOW_S
 
     def _end_watch(self, now_s, raw, at_cusp, remaining, replans):
         """8.1: the end-hold watch's stop reason (``no_progress`` at a cusp, ``end_stall`` in the final end window) or
@@ -292,10 +343,10 @@ class RealCuspMonitor:
             return "no_progress" if at_cusp else "end_stall"
         return None
 
-    def _mid_tick(self, reason, now_s, phase, tracker, remaining, raw, tracking) -> TickResult:
+    def _mid_tick(self, reason, now_s, phase, tracker, remaining, raw, tracking, window_s=STALL_WINDOW_S) -> TickResult:
         """PR-b 0(c) / 0(b): the window of (time, commanded travel since the last tick, odometry travel) over applied
         drive speed, not held by the obstacle side; anything else restarts it. Trimmed from the old end only while the
-        rest still spans STALL_WINDOW_S and holds STALL_COMMANDED_M (Codex PR-b round 16 P2-4)."""
+        rest still spans ``window_s`` and holds STALL_COMMANDED_M (Codex PR-b round 16 P2-4)."""
         now_s = float(now_s)
         if self._written <= 0.0 or self._obstacle_owned or self._end_hold:
             self._clear_mid()
@@ -306,12 +357,12 @@ class RealCuspMonitor:
         self._mid_last = now_s
         self._mid.append((now_s, step, self._odom))
         commanded = sum(c for _, c, _ in list(self._mid)[1:])  # asked after the window's oldest sample
-        while (len(self._mid) > 2 and now_s - self._mid[1][0] >= STALL_WINDOW_S - 1e-9
+        while (len(self._mid) > 2 and now_s - self._mid[1][0] >= window_s - 1e-9
                and commanded - self._mid[1][1] >= STALL_COMMANDED_M - 1e-12):
             self._mid.popleft()
             commanded -= self._mid[0][1]
         moved = abs(self._mid[-1][2] - self._mid[0][2])
-        if (now_s - self._mid[0][0] >= STALL_WINDOW_S - 1e-9 and commanded >= STALL_COMMANDED_M - 1e-12
+        if (now_s - self._mid[0][0] >= window_s - 1e-9 and commanded >= STALL_COMMANDED_M - 1e-12
                 and moved < STALL_RATIO * commanded):
             if self.swing_release is not None and self.swing_release(now_s, phase, tracker, "stall_watch",
                                                                      self._mid[0][0]):
@@ -323,14 +374,14 @@ class RealCuspMonitor:
             return self._stop(reason, now_s, phase, tracker, remaining, raw, tracking)
         return TickResult(tracking)
 
-    def _stop(self, reason, now_s, phase, tracker, remaining, raw, tracking, end_hold=False) -> TickResult:
+    def _stop(self, reason, now_s, phase, tracker, remaining, raw, tracking, end_hold=False, stood=False) -> TickResult:
         self.stop = {"reason": reason, "phase": phase, "leg": int(tracker.leg_index), "t": float(now_s),
                      "remaining_m": remaining, "failure": raw.failure,
                      "position_error_m": float(raw.position_error_m), "yaw_error_rad": float(raw.yaw_error_rad),
-                     "end_hold": bool(end_hold)}
+                     "end_hold": bool(end_hold), "stood": bool(stood)}
         self.records.append(dict(self.stop))
         self._stop_tick = self._ticks
         return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
 
 
-__all__ = ["CUSP_NEAR_M", "END_HOLD_S", "END_WINDOW_M", "MID_GAP_S", "STALL_COMMANDED_M", "STALL_RATIO", "STALL_PROGRESS_M", "STALL_WINDOW_S", "RealCuspMonitor"]
+__all__ = ["CUSP_NEAR_M", "END_HOLD_S", "END_WINDOW_M", "MID_GAP_S", "ROLL_WINDOW_S", "STOOD_S", "STALL_COMMANDED_M", "STALL_RATIO", "STALL_PROGRESS_M", "STALL_WINDOW_S", "RealCuspMonitor"]

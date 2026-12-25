@@ -179,3 +179,39 @@ def test_never_in_the_approach_or_the_insert(monkeypatch):
     r.core.real_cusp_ready = {"stop": stop, "tracker": id(r.core.trackers["approach"])}  # asked all the same
     run_until(r, lambda rec: any(p == "approach" for p, _, _ in r.stop_asked) or r.core.commands.status in ENDED)
     assert not r.core.state.get("cusp_releases")
+
+
+# --- docs/plans/2026-12-26-stand-at-a-legs-end.md --------------------------------------------------------------------
+def test_wheels_seen_standing_go_on_without_the_settle(monkeypatch):
+    took = {}
+    for stood in (False, True):
+        r, done = cusp_run(monkeypatch)
+        run_until(r, lambda rec: done)
+        r.core.hooks.cusp_monitor().stop["stood"] = stood
+        run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+        took[stood] = r.loop._t(r.now) - done[0]  # noqa: SLF001
+        row = r.core.state["cusp_releases"][0]
+        assert row["decision"] == "released" and row["stood"] is stood
+    assert took[True] <= took[False] - 0.45
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_refused_stand_is_replanned_at_once(monkeypatch):
+    r, done = cusp_run(monkeypatch, layer=lambda way, **k: "occupied")
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    t = r.loop._t(r.now)  # noqa: SLF001
+    assert r.core.state["cusp_releases"][0]["decision"] == "refused"
+    run_until(r, lambda rec: any(p == "return_home" for p, _, _ in r.stop_asked))
+    assert r.loop._t(r.now) - t <= 0.5  # noqa: SLF001
+    w = warnings(r, "cusp_off_tolerance")
+    assert len(w) == 1 and w[0]["replan_asked"] is True
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+
+
+def test_a_refused_stand_with_no_replan_left_stands_out_as_before(monkeypatch):
+    r, done = cusp_run(monkeypatch, layer=lambda way, **k: "occupied", options={**STAND, "real_stop_replans": 0})
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.status == "failed" and r.core.commands.end_reason == "cusp_off_tolerance"
+    assert r.loop._t(r.now) - done[0] >= 5.0  # noqa: SLF001
