@@ -18,7 +18,6 @@ permission's job (plan D4), not the planner's.
 from __future__ import annotations
 
 import copy
-import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from math import ceil, cos, floor, hypot, isfinite, sin, sqrt
@@ -267,6 +266,14 @@ class CompositeChecker:
         return self.rectangles.free(pose, margin_m) and self.grid.cells_free(pose, margin_m)
 
 
+def _one_layout(array, dtype) -> np.ndarray:
+    """The array in the one type the kernel is compiled for: rows together (a map read from a picture is the other way
+    round), read-only. Another type would be compiled on its first search."""
+    out = np.require(array, dtype, "C").view()
+    out.setflags(write=False)
+    return out
+
+
 class CompiledChecker(CompositeChecker):
     """``CompositeChecker`` with one motion's poses judged in one compiled call (``arc_numba``), the answer the same."""
 
@@ -277,7 +284,8 @@ class CompiledChecker(CompositeChecker):
         self._arc = arc_free
         self._args = (float(footprint.front_m), float(footprint.rear_m), float(footprint.half_width_m),
                       np.array([bounds.x_min_m, bounds.x_max_m, bounds.y_min_m, bounds.y_max_m], dtype=float),
-                      np.array(self.rectangles.obstacles, dtype=float).reshape(-1, 6), grid.occupied, grid._clear_cells,  # noqa: SLF001
+                      np.array(self.rectangles.obstacles, dtype=float).reshape(-1, 6), _one_layout(grid.occupied, bool),
+                      _one_layout(grid._clear_cells, np.int64),  # noqa: SLF001
                       bool(grid._empty), float(grid.origin_x_m), float(grid.origin_y_m), float(grid.resolution_m))  # noqa: SLF001
 
     def arc_free(self, pose, count, ds, direction, curvature, sweep_m, clearance_m) -> bool:
@@ -332,8 +340,7 @@ def make_checker(obstacles: Sequence[Rectangle], footprint: Footprint, bounds: B
         return FootprintCollisionChecker(obstacles, footprint, bounds)
     if isinstance(occupancy, SplitOccupancy):
         return SplitChecker(obstacles, occupancy, footprint, bounds)
-    compiled = kernels.mode() == "numba" and getattr(sys.modules.get("forklift_core.planning.arc_numba"), "ready", False)
-    return (CompiledChecker if compiled else CompositeChecker)(obstacles, occupancy, footprint, bounds)
+    return (CompiledChecker if kernels.route_search() == "compiled" else CompositeChecker)(obstacles, occupancy, footprint, bounds)
 
 
 def rasterize(rectangles: Sequence[Rectangle], bounds: Bounds, resolution_m: float) -> OccupancyGrid:

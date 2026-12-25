@@ -75,10 +75,14 @@ ready = False  # compiled in this process: a search is never the one that waits 
 
 
 def warm() -> None:
-    """Compiled for the types a search hands it: a grid's arrays are read-only."""
+    """Compiled for the types a search hands it: the arrays as ``CompiledChecker`` lays them. With numba's JIT off the search keeps the
+    Python check, faster than this one interpreted."""
     global ready
+    ready = False
+    if not hasattr(arc_free, "py_func"):
+        return
     occupied, clear = np.zeros((2, 2), dtype=bool), np.zeros((2, 2), dtype=np.int64)
-    occupied.setflags(write=False)
+    occupied.setflags(write=False), clear.setflags(write=False)
     arc_free(0.0, 0.0, 0.0, 1, 0.1, 1, 0.0, 0.1, 0.1, 1.0, 0.1, 0.3, np.array([-9.0, 9.0, -9.0, 9.0]), np.empty((0, 6)),
              occupied, clear, False, 0.0, 0.0, 0.05)
     ready = True

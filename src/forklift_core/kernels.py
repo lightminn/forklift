@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 from pathlib import Path
 
 MODES = ("reference", "numpy", "numba")
@@ -105,6 +106,12 @@ def prefer_compiled() -> str:
     return _mode
 
 
+def route_search() -> str:
+    """What this process's route searches check a motion with, for the records: ``compiled`` or ``python`` (slower)."""
+    on = _mode == "numba" and getattr(sys.modules.get("forklift_core.planning.arc_numba"), "ready", False)
+    return "compiled" if on else "python"
+
+
 def cache_state() -> dict:
     """The compiled modules' on-disk numba cache before a warm-up: per module an index file (``*.nbi``) in its
     ``__pycache__``, and whether one is newer than its source. numba drops an entry whose source file's time or size
@@ -163,11 +170,14 @@ def warm_up() -> float:
 
     cells = np.zeros(1, dtype=np.int64)
     sn.retained(cells, cells, one * 0.1, mask, stamp, mask, cells, cells, one * 0.05)
-    from forklift_core.planning import arc_numba  # the route search's
+    try:  # the route search's: without it a search goes on as before, slower (route_search)
+        from forklift_core.planning import arc_numba
 
-    arc_numba.warm()
+        arc_numba.warm()
+    except Exception as exc:  # noqa: BLE001 -- not compiled here
+        print(f"route search not compiled, the Python check is used: {type(exc).__name__}: {exc}"[:400], file=sys.stderr)
     return time.perf_counter() - start
 
 
 __all__ = ["MODES", "NUMBA_MODULES", "cache_state", "find_numba", "mode", "prefer_compiled", "prefer_fast",
-           "set_mode", "warm_up"]
+           "route_search", "set_mode", "warm_up"]

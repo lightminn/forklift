@@ -59,6 +59,18 @@ def test_a_search_finds_the_same_path_with_as_many_nodes(compiled):
     assert np.array_equal(slow.poses, fast.poses) and np.array_equal(slow.directions, fast.directions)
 
 
+def test_a_map_laid_the_other_way_round_is_not_compiled_for_anew(compiled):
+    """The survey's map comes transposed: its first search on the truck compiled again (Codex)."""
+    from forklift_core.planning import arc_numba
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    before, (grid, boxes, _) = len(arc_numba.arc_free.signatures), world(1)
+    turned = OccupancyGrid(grid.origin_x_m, grid.origin_y_m, grid.resolution_m, np.asfortranarray(grid.occupied))
+    a, b = (make_checker(boxes, UNLOADED, BOUNDS, g) for g in (grid, turned))
+    asked = ((-1.0, 0.4, 0.3), 3, 0.05, 1, 0.2, 0.2, 0.1)
+    assert a.arc_free(*asked) == b.arc_free(*asked) and len(arc_numba.arc_free.signatures) == before
+
+
 def test_a_process_that_did_not_compile_it_searches_as_before(compiled, monkeypatch):
     """Its first search would wait for the compiler: seconds here, tens on the truck."""
     from forklift_core.planning import arc_numba
@@ -66,6 +78,31 @@ def test_a_process_that_did_not_compile_it_searches_as_before(compiled, monkeypa
     monkeypatch.setattr(arc_numba, "ready", False)
     grid, boxes, _ = world(0)
     assert type(make_checker(boxes, UNLOADED, BOUNDS, grid)) is CompositeChecker
+
+
+def test_a_kernel_that_does_not_compile_leaves_the_python_check_and_is_told(compiled, monkeypatch, capsys):
+    from forklift_core.planning import arc_numba
+
+    def broken():
+        arc_numba.ready = False
+        raise RuntimeError("no compiler here")
+
+    assert kernels.route_search() == "compiled"
+    monkeypatch.setattr(arc_numba, "ready", True)
+    monkeypatch.setattr(arc_numba, "warm", broken)
+    kernels.warm_up()
+    assert kernels.route_search() == "python" and "no compiler here" in capsys.readouterr().err
+    grid, boxes, _ = world(0)
+    assert type(make_checker(boxes, UNLOADED, BOUNDS, grid)) is CompositeChecker
+
+
+def test_with_the_jit_off_the_python_check_stays(compiled, monkeypatch):
+    from forklift_core.planning import arc_numba
+
+    monkeypatch.setattr(arc_numba, "ready", True)
+    monkeypatch.setattr(arc_numba, "arc_free", arc_numba.arc_free.py_func)
+    arc_numba.warm()
+    assert kernels.route_search() == "python"
 
 
 def test_the_kernel_is_one_that_is_compiled_before_a_run():

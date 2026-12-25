@@ -10,7 +10,9 @@
 
 - 쓰는 곳: 격자가 있는 길 찾기(`make_checker` 의 `CompiledChecker`). 격자 둘을 나눠 보는 도킹(`SplitChecker`)과 막은 자세(`barred`)가 있는 조각은 전과 같다.
 - 켜지는 조건: 계산 방식이 `numba` 이고 그 프로세스가 `kernels.warm_up()` 을 마쳤을 때. 실차 실행과 그 길 찾기 프로세스가 그렇다. 채점용 배치의 기본(`reference`)과, 미리 컴파일하지 않는 도구는 전과 같다.
-- 처음 한 번은 컴파일 시간이 더 든다. 그 뒤로는 디스크에 둔 것을 읽는다.
+- 실차 실행의 길 찾기는 따로 뜬 프로세스에서 돈다. 전에는 이 프로세스가 실행의 계산 방식을 넘겨받지 못해 늘 `reference` 로 찾았다. 이제 넘겨준다.
+- 처음 한 번은 컴파일 시간이 더 든다. 그 뒤로는 디스크에 둔 것을 읽는다. Jetson 에서는 `jetson_sync.sh` 가 부르는 `runtime_env_check.py` 가 미리 컴파일하고 `route search compiled` 를 적는다.
+- 컴파일이 안 되면 전 방식으로 찾고, 실행 기록 머리의 `kernels.route_search` 에 `python` 이라고 남긴다(되면 `compiled`).
 
 ## 잰 것
 

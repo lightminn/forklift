@@ -67,7 +67,7 @@ CLOSING_CONFIRM_S = 1.0  # the closing DISARM's confirmation (design 10.3)
 SCANS_PER_CALL = 4
 SLAM_REPLIES_PER_CALL = 8
 RECORD_QUEUE = 8192
-PLAN_READY_TIMEOUT_S = 30.0
+PLAN_READY_TIMEOUT_S = 120.0  # it may compile its kernels anew where the disk keeps none
 EXIT_OK, EXIT_REFUSED, EXIT_RECORD = 0, 2, 3
 EXIT_NOT_DONE = 1  # the CLI's EXIT_FAILED
 
@@ -1203,15 +1203,16 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                    budget_s=budget_s, overdue_end_s=overdue_end_s, channels=RealChannels(), epoch=epoch,
                    welcome=run_welcome(epoch), start_ns=int(clock()), hashes=hashes, check_plan=plan.status,
                    check_legs_m={name: float(getattr(plan, name).length_m) for name in _plan_stages(plan)},
-                   kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3), "map_cells": map_cells}, replay=replay,
+                   kernels={"mode": kernel_mode, "warm_up_s": round(float(kernel_warm_s), 3), "map_cells": map_cells,
+                            "route_search": kernels.route_search()}, replay=replay,
                    lidar=real_lidar, site=site, owner_files=owner_files, check_plan_ok=None if plan.status == NOT_PLACED else bool(plan.success),
                    lift=lift, lift_inputs=lift_in, lift_inputs_error=lift_why, map_grid=map_grid,
                    lift_timed=lift_timed_, lift_timed_error=lift_timed_why)
     if jobs_factory is None:
-        from forklift_core.planning.plan_worker import PlanWorker
+        from forklift_core.planning.plan_worker import PlanWorker, worker_env
 
-        def jobs_factory():
-            return PlanWorker(ready_timeout_s=PLAN_READY_TIMEOUT_S)
+        def jobs_factory():  # this run's kernels: a new interpreter would search with the slow reference ones
+            return PlanWorker(ready_timeout_s=PLAN_READY_TIMEOUT_S, env=worker_env(kernels.mode()))
 
     prep.jobs_factory = jobs_factory
     hand = _Handover(jobs_factory)

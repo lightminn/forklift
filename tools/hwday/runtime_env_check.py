@@ -75,9 +75,11 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 -- numba installed and not loadable
         mode, seconds = f"broken ({type(exc).__name__}: {exc})"[:300], 0.0
         broken = True
-    print(f"kernels {mode} (warm-up {seconds:.1f} s)")
+    print(f"kernels {mode} (warm-up {seconds:.1f} s), route search {kernels.route_search()}")
     if mode != "numba" and not broken:
         slow.append("kernels")
+    elif not broken and kernels.route_search() != "compiled":
+        slow.append("route search")
     search, fit_s, look_s = look_seconds()
     print(f"standing look: {search}, its compile and the map's fit {fit_s:.2f} s, one look {look_s:.2f} s")
     if search == "brute":
