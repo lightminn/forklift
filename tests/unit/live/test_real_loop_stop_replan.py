@@ -122,18 +122,33 @@ def test_a_stage_has_six_replans_whatever_the_places():
     assert MissionCore.STOP_REPLANS_STAGE == 6
 
 
-def test_the_replan_waits_at_most_the_grid_wait_from_its_first_need():
-    """Codex PR-b round 14 P2-1 / round 15 P2-1: a worker that never answers -- the need's limit runs from its first
-    need whatever the state, then grid_wait_timeout:stop_replan."""
+def test_a_grid_that_never_comes_ends_the_wait_at_the_grid_wait_from_its_first_need(monkeypatch):
+    """Codex PR-b round 14 P2-1 / round 15 P2-1: no plan asked -- the need's limit runs from its first need whatever
+    the state, then grid_wait_timeout:stop_replan."""
     r = transport_cusp()
-    r.stop_hold_ticks = 10 ** 9
     run_until(r, lambda rec: r.core.stop_need is not None)
     t0 = r.loop._t(r.now)  # noqa: SLF001
+    monkeypatch.setattr(MissionCore, "_grid_ok", lambda self, newer_than=None: False)
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     # the other grid waits' end: the core's require on the real loop is the emergency DISARM (loaded: a recovery)
     assert r.core.commands.status in ("failed", "recovery_required")
     assert "grid_wait_timeout:stop_replan" in str(r.core.commands.end_reason)
     assert MissionCore.GRID_WAIT_S <= r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.2  # noqa: SLF001
+
+
+def test_a_slow_search_is_waited_for_and_leaves_the_ten_seconds_as_they_were():
+    """Lead 2026-12-25: a mission on a four times slower machine ended as cancelled while its way home was still being
+    looked for. The search's own time is no part of the limit; a grid or an answer without a way still is."""
+    r = transport_cusp()
+    r.stop_answers = [no_path]
+    r.stop_hold_ticks = int(25.0 / 0.02)
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    t0 = r.loop._t(r.now)  # noqa: SLF001
+    run_until(r, lambda rec: r.core.stop_need is None or r.core.commands.status in ENDED)
+    assert r.core.state["stop_replans"][0]["status"] == "success" and len(r.stop_asked) == 2
+    assert r.loop._t(r.now) - t0 > 50.0  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
 def no_path(pend):
