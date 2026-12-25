@@ -403,6 +403,7 @@ class WayLimit(float):
     had without that try -- never past the caller's own deadline (``cap``, from ``sooner``)."""
     given_s = 0.0
     cap = math.inf
+    plain = False  # the first, short look for a way, by the plain connections alone
 
     def now(self) -> float:
         return min(float(self) + self.given_s, self.cap)

@@ -225,12 +225,15 @@ def _search(
     way = deadline if isinstance(deadline, op.WayLimit) else None
     if way is not None:
         deadline = way.now()
-        if config.goal_connection != ROUND_CONNECTION["goal_connection"]:
+        if not way.plain and config.goal_connection != ROUND_CONNECTION["goal_connection"]:
             now = time.monotonic()
-            plain = _search(start, goal, obstacles, footprint, bounds, config, extended, occupancy,
-                            deadline=now + min(ROUND_PLAIN_S, (deadline - now) / 3))
-            if plain.success or plain.status not in (*_RETRIED_STATUSES, "timeout", LADDER_STOPPED):
+            short = op.WayLimit(now + min(ROUND_PLAIN_S, (deadline - now) / 3))
+            short.plain, short.cap = True, way.cap
+            plain = _search(start, goal, obstacles, footprint, bounds, config, extended, occupancy, deadline=short)
+            if plain.success or plain.status not in (*_RETRIED_STATUSES, "timeout"):  # a ladder stopped short stays so
                 return plain
+            way.given_s += short.given_s
+            deadline = way.now()
             config = replace(config, **ROUND_CONNECTION)
     margin = cap = None
     if getattr(config, "margin_ratio", None) is not None:

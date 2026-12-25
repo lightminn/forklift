@@ -193,3 +193,30 @@ def test_a_way_round_is_joined_with_gear_changes_only_after_the_plain_search(mon
     assert seen[0][2] == pytest.approx(now + 15.0, abs=1.0)  # a third of its time, 20 s at most
     if plain == "none":
         assert seen[1][1] == 0.25 and seen[1][2] == pytest.approx(now + 45.0)
+
+
+def test_a_check_that_searches_one_step_only_is_not_searched_again(monkeypatch):
+    seen = []
+
+    def planned(start, goal, obstacles, footprint, bounds, config, **kw):
+        seen.append(config.goal_connection)
+        return PlanResult(False, "no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 5)
+
+    monkeypatch.setattr(pm, "plan_hybrid_astar", planned)
+    config = make_transport_planner_config(ladder_steps=1)
+    got = pm._search(Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5),
+                     config, deadline=op.WayLimit(time.monotonic() + 45.0))
+    assert got.status == pm.LADDER_STOPPED and seen == ["dubins"]
+
+
+def test_the_plain_searchs_try_with_steering_room_takes_none_of_the_ways_time(monkeypatch):
+    def rung(start, goal, obstacles, footprint, bounds, config, occupancy, deadline):
+        return none, {"adopted": False, "wall_s": 7.0}
+
+    none = PlanResult(False, "no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 5)
+    monkeypatch.setattr(pm, "_margin_rung", rung)
+    monkeypatch.setattr(pm, "plan_hybrid_astar", lambda *a, **k: none)
+    limit = op.WayLimit(time.monotonic() + 45.0)
+    pm._search(Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5),
+               make_transport_planner_config(margin_ratio=0.9), deadline=limit)
+    assert limit.given_s == pytest.approx(14.0)  # the plain search's and the second one's
