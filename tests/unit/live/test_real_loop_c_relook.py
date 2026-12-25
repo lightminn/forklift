@@ -266,16 +266,44 @@ def test_a_stand_already_as_near_as_the_lens_should_be_backs_once(monkeypatch):
 
 
 def test_a_move_the_hull_ends_short_of_the_lens_place_goes_on_only_with_room(monkeypatch):
-    """Nothing is read at either stand: the first move goes to where the range rectangle ends it. The second has no room
-    left there: the person, with that reason -- never back to where the camera reads worse."""
+    """Nothing is read anywhere: the first move goes to where the range rectangle ends it. No room is left there: two looks
+    more from that stand, 0.10 m back and one more look, and only then the person (lead 2026-12-25; the truck's 0.72 m)."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
     r = b_done()
     h = dict(r.loop.recognition.handoff)
-    end = relook_through(r, [False, False])
-    assert end["state"] == "person" and end["moves"] == 1 and end["why"] == "hull_too_close", end
+    end = relook_through(r, [False, False, False])
+    assert end["state"] == "person" and end["moves"] == 2 and end["why"] == "relook_spent", end
+    assert end["steps"][1] == pytest.approx(-0.10) and end["looks"] == 3, end
+    assert [e["state"] for e in asked(r)] == ["observing", "waiting", "submitted", "moved", "observing", "observing", "observing",
+                                              "waiting", "submitted", "moved", "observing", "person"]
     assert as_far_as_it_may(r, h, end["steps"][0]), end
+
+
+@pytest.mark.parametrize("read_at", [2, 3, "back"])
+def test_a_pallet_read_at_a_later_look_from_the_nearest_stand_or_a_step_back_calls_nobody(monkeypatch, read_at):
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
+    r = b_done()
+
+    def later(r, rl):
+        if rl is not None and rl["moves"] == 1 and rl["looks"] == read_at:
+            show(r, True, sum(rl["steps"]))
+    end = relook_through(r, [False, False, True], on_tick=later)
+    assert end["state"] == "read" and end["moves"] == (2 if read_at == "back" else 1), end
+
+
+def test_openings_seen_blocked_there_are_not_looked_at_until_they_are_not(monkeypatch):
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
+    monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.25)
+    r = b_done()
+    rl = {"moves": 0, "steps": [], "auth": None, "unread": False}
+    monkeypatch.setattr(r.loop, "_relook_forward", lambda rl: (None, "hull_too_close"))
+    assert r.loop._relook_step(rl) == (None, "hull_too_close")  # noqa: SLF001
 
 
 def test_a_forward_move_too_short_to_help_is_not_made(monkeypatch):
@@ -283,8 +311,8 @@ def test_a_forward_move_too_short_to_help_is_not_made(monkeypatch):
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
     monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.25)
-    end = relook_through(b_done(), [False])
-    assert end["state"] == "person" and end["moves"] == 0 and end["why"] == "hull_too_close", end
+    end = relook_through(b_done(), [False, False])
+    assert end["state"] == "person" and end["steps"] == [pytest.approx(-0.10)] and end["why"] == "hull_too_close", end
 
 
 

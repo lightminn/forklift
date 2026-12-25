@@ -159,9 +159,10 @@ SEED_WAIT_S = 20.0
 DECLARE_COMMIT_S = 0.5
 START_TOL_M = 0.10  # the registered start's tolerance (provisional)
 # C's relook moves (docs/design/2026-12-22-c-relook-mission-path.md 2.4-2.6, docs/plans/2026-12-23-c-near-read.md 3):
-# two straight moves at most, forward to where the lens reads; 5 s standing with the move shown before it is submitted
-RELOOK_MOVES = 2
-RELOOK_STEP_M = 0.10  # back, once, from a stand already as near as the lens should be
+# straight moves, forward to where the lens reads, then one back; 5 s standing with the move shown before it is submitted
+RELOOK_MOVES = 2  # forward; and one back
+RELOOK_STEP_M = 0.10  # back, once, from a stand as near as the lens should be or the way there lets it
+RELOOK_STAND_LOOKS = 2  # where nothing is read and no nearer stand is left: looks more from there before that step
 RELOOK_WAIT_S = 5.0
 # the lens' place C reads from: sure at 0.52 and 0.66 m on the truck, not at 0.83 (2026-12-23); 0.70-0.75 not measured yet
 RELOOK_LENS_M = 0.68
@@ -3499,7 +3500,7 @@ class RealLoop:
                 rl["state"] = "read"
                 self._relook_note(rl, "read", **base)
             return
-        if rl.get("state") == "person" or rl["moves"] >= RELOOK_MOVES:
+        if rl.get("state") == "person" or rl["moves"] >= RELOOK_MOVES and any(x < 0 for x in rl["steps"]):
             self._relook_person(rl, "relook_spent", **base)
             return
         if self.core.commands.status in self.MISSION_ACTIVE:
@@ -3508,20 +3509,29 @@ class RealLoop:
             self._relook_person(rl, "not_read_again", **base)
             return
         if rl["looks"] == 0 and rl["moves"] == 0:  # 2.6 1: once more from the same stand, nothing moves
-            rl["looks"] += 1
-            refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]},
-                                                  relook=True)
-            if refused is not None:
-                self._relook_person(rl, f"recognize:{refused}", **base)
-            else:
-                self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
+            self._relook_same_stand(rl, base)
             return
         why = self._relook_why(rl, now_ns)
+        rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
         step, why_step = (None, None) if why is not None else self._relook_step(rl)
+        if (why is None and why_step != "blade_way_blocked" and (step is None or step < 0) and rl["unread"]
+                and not any(x < 0 for x in rl["steps"]) and rl.get("stood", (None, 0)) != (rec_.handoff_gen, RELOOK_STAND_LOOKS)):
+            self._relook_same_stand(rl, base)
+            return
         if why is not None or step is None:
             self._relook_person(rl, why or why_step, **base)
             return
         self._relook_wait(rl, o, step, now_ns, base)
+
+    def _relook_same_stand(self, rl: dict, base: dict) -> None:
+        gen, n = rl.get("stood", (None, 0))
+        rl["stood"] = (self.recognition.handoff_gen, n + 1 if gen == self.recognition.handoff_gen else 1)
+        rl["looks"] += 1
+        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
+        if refused is not None:
+            self._relook_person(rl, f"recognize:{refused}", **base)
+        else:
+            self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
 
     def _relook_wait(self, rl: dict, o: dict, step: float, now_ns: int, base: dict) -> None:
         cam = self.recognition.observed_camera
@@ -3610,11 +3620,13 @@ class RealLoop:
 
     def _relook_step(self, rl: dict) -> tuple:
         """docs/plans/2026-12-23-c-near-read.md 3: (signed metres, None) of the next move, or (None, why): forward to where
-        the lens reads for sure, or as far that way as the rules let it. Already there and not read: 0.10 m back, once."""
-        d, why = self._relook_forward(rl)
+        the lens reads for sure, or as far that way as the rules let it. Already there and not read: 0.10 m back, once --
+        also where the pallet's outline ends the way sooner (lead 2026-12-25: 0.72 m, and the person was called at once)."""
+        d, why = self._relook_forward(rl) if rl["moves"] < RELOOK_MOVES else (None, "relook_spent")
         if d is not None:
             return d, None
-        if why == "lens_too_close" and not any(x < 0 for x in rl["steps"]):
+        if (why == "lens_too_close" or rl.get("unread") and why not in ("blade_way_blocked", "handoff_gone")) \
+                and not any(x < 0 for x in rl["steps"]):
             d, stop = self._relook_free(rl, self.recognition.handoff, -RELOOK_STEP_M)
             return (None, stop) if stop is not None else (d, None)
         return None, why
@@ -3831,7 +3843,7 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None)
+        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0))
         rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
