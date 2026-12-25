@@ -27,6 +27,7 @@ from person import Person, Stopped, console  # noqa: E402
 TWO = json.loads(os.environ.get("MOCK_TWO_SPOTS",
                                 "[[[3.6,0,0],[3.5,-1.5,-90],[3.0,-1.5,-90]],[[3.6,0,0],[4.6,-1.5,-90]]]"))
 RAISED = any(len(job[1]) > 3 for job in TWO)
+CAMERA = os.environ.get("MOCK_CAMERA", "0") != "0"  # one start, the pallet read by the camera (operating_pty.camera)
 PALLET_MISPLACED = [float(v) for v in os.environ.get("MOCK_MISPLACED", "0,0,0").split(",")]  # map minus true place
 
 
@@ -97,12 +98,19 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
     if (st().get("permit") or {}).get("start_rearms"):  # [시작] lets the truck go after the last one's end, as the page's
         gen = (await p.press("rearm"))["control_gen"]
         await p.until(lambda: st()["permit"]["state"] == "OFF" and st()["control_gen"] == gen, 20, "not released")
-    for check in ("d5_pocket", "imu"):
+    for check in ([] if CAMERA else ["d5_pocket"]) + (["imu"] if not CAMERA or st().get("imu_unqualified") else []):
         await p.press("check_bypass", check=check, on=True)
+    camera = lambda: {}  # noqa: E731
+    if CAMERA:  # the page's one start (operate.js, realpanel.js startFields): the way there, the camera's read, and in
+        confirm = lambda: st().get("b_confirm") or {}  # noqa: E731
+        camera = lambda: dict(b_key=confirm()["key"], relook=True, goes_on=True)  # noqa: E731
+        await p.until(lambda: confirm().get("key") and confirm().get("goes_on") is True and isinstance(st().get("still_serial"), int)
+                      and confirm().get("register_serial") == st().get("register_serial"), 60, "no start by the camera is offered")
     await _again(p, "operator_start", lambda: dict(pallet_id=pid, targets_revision=st()["targets_revision"],
-                                                   register_serial=place()["pallet"]["register_serial"], still_serial=st()["still_serial"]))
-    await _again(p, "mission_submit", lambda: dict(pallet_id=pid, destination_id=did,
-                                                   targets_revision=st()["targets_revision"]))
+                                                   register_serial=place()["pallet"]["register_serial"],
+                                                   still_serial=st()["still_serial"], **camera()))
+    await _again(p, "mission_submit", lambda: dict(pallet_id=pid, destination_id=did, targets_revision=st()["targets_revision"],
+                                                   **({"register_serial": st()["register_serial"]} if CAMERA else {})))
     t0, answered, last, ran = time.monotonic(), set(), None, False
     while True:
         s = st()
@@ -114,6 +122,8 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
         ran = ran or now[1] not in (None, "idle")
         if p.final is not None or p.ws.state.name != "OPEN":
             raise Stopped(f"the run ended during pallet {n}: {p.final}")
+        if (relook := s.get("c_relook") or {}).get("state") == "person":
+            raise Stopped(f"pallet {n}: the camera's read calls the person: {relook}")
         op = s.get("operator_request")
         if op is not None and op["serial"] not in answered:
             p.saw("the truck asks", n=n, kind=op["kind"], truth=p.truth()[1:6])
@@ -124,7 +134,8 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
         if now[1] == "recovery_required":
             raise Stopped(f"pallet {n} ended in {now[0]}: {m.get('end_reason')}")
         permit = s.get("permit") or {}
-        if ran and now[1] == "idle" and now[3] == "LATCHED" and (
+        on_way = CAMERA and m.get("end_reason") in ("approach_only_done", "b_plan_changed")  # the way there; its read is next
+        if ran and not on_way and now[1] == "idle" and now[3] == "LATCHED" and (
                 permit.get("start_rearms") or str(permit.get("reason")).startswith("mission_end:")):
             break  # ended, or failed: only a finished one is let go by the next [시작] (29839 waited a failed one out)
         if time.monotonic() - t0 > 1700.0:
