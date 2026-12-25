@@ -1643,6 +1643,14 @@ def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
     assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
 
 
+def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():
+    ahead, back = {"sent": 0.45}, {"sent": -0.48}
+    pm = lambda d, lim, why="occupied", **f: {"direction": d, "limit_mps": lim, "blocked": why, **f}  # noqa: E731
+    assert gd.slow_for(pm(1, 0.019), ahead) and gd.slow_for(pm(-1, 0.0, map_cells=3), back)
+    assert not gd.slow_for(pm(1, 0.12), ahead) and not gd.slow_for(pm(1, 0.019), back) and not gd.slow_for(pm(1, 0.0, "unknown"), ahead)
+    assert not gd.slow_for(pm(1, 0.0), {"sent": 0.0}) and not gd.slow_for(None, None)
+
+
 def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=0.0, first=1, dear_fails=False):
     """``_drive_client`` on a truck whose way ahead the permit holds (until the ``open_after``-th leg) after ``creep`` m;
     ``c.plans``: each search's bars, its way ahead unless a bar is there."""
@@ -1701,8 +1709,16 @@ def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=
 
 def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
     c = _blocked_client(monkeypatch)
+    said, status = [], c.status
+
+    async def told(gid, phase, timeout=5.0, **f):
+        said.append((phase, f.get("warning")))
+        return await status(gid, phase, timeout, **f)
+
+    c.status = told
     rec = _go(c, 0.8)
     assert c.legs == [1, -1] and rec["end"] == "arrived"
+    assert said.count(("looking", "way_again")) == 1  # the page says that another way is looked for
     assert c.plans[0] == () and [b[3] for b in c.plans[1]] == [1]
     assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
 

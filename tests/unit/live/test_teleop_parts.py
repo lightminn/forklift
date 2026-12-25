@@ -407,3 +407,37 @@ def test_a_goto_waits_longer_on_friction_than_a_person():
     assert tr.measured()
     drive(tr, 1530, 1560, 0, 0, 400, 400, c=c)
     assert [tr.status(w).reason for w in (0, 1)] == ["both_still", "both_still"]
+
+
+def _goto_tracker():
+    tr = MtTracker(PartsConfig())
+    tr.goto = True
+    return tr, observed(tr)
+
+
+@pytest.mark.parametrize("for_ms", [500, 1490, 1510, 5000, 60_000])
+def test_wheels_the_permit_leaves_too_little_to_turn_are_no_dead_encoders(for_ms):
+    """Beside something in the way: 1.9 cm/s, duties of 0.013 and 0.018 (2026-12-25, mock). The truck waits there or its leg
+    ends; the time a wheel may stand counts from when it is driven again."""
+    tr, c = _goto_tracker()
+    tr.eased = True
+    c = drive(tr, 30, 30 + for_ms, 0, 0, 130, 180, c=c)
+    assert tr.measured()
+    tr.eased = False  # the way is open: the same time as ever from here
+    c = drive(tr, 40 + for_ms, 1500 + for_ms, 0, 0, 900, 900, c=c)
+    assert tr.measured()
+    drive(tr, 1510 + for_ms, 1600 + for_ms, 0, 0, 900, 900, c=c)
+    assert not tr.measured()
+
+
+@pytest.mark.parametrize("eased, duty, moves, why", [
+    (False, (130, 180), (0, 0), "both_still"),  # nothing but its own command made it so small
+    (True, (130, 520), (0, 0), "both_still"),  # a duty that turns a free wheel
+    (True, (600, 600), (0, 0), "still_under_duty"),
+    (True, (420, 420), (0, 400), "other_moved"),
+])
+def test_what_else_says_a_wheel_does_not_read_says_so_as_before(eased, duty, moves, why):
+    tr, c = _goto_tracker()
+    tr.eased = eased
+    drive(tr, 30, 1700, *moves, *duty, c=c)
+    assert not tr.measured() and why in [tr.status(w).reason for w in (0, 1)]

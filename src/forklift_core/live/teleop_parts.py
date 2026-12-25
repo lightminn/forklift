@@ -96,6 +96,7 @@ class MtTracker:
         self.cfg = cfg
         self.off = (False, False)
         self.goto = False  # the goto client drives (``goto_still_s``)
+        self.eased = False  # the permit gives less than was asked for: a duty that turns no wheel may be its doing
         self._boot: int | None = None
         self._arming: tuple[int, int] | None = None
         self._last_t: float | None = None
@@ -193,6 +194,11 @@ class MtTracker:
     def _judge_moving(self, t: float, duty: tuple[float, float]) -> None:
         c = self.cfg
         still_s = c.goto_still_s if self.goto else c.still_s
+        if self.goto and self.eased and max(abs(d) for d in duty) < c.duty_min and self._both_since is not None:
+            # beside something in the way the permit left 1.9 cm/s, a duty of 0.013 and 0.018: both wheels stood, and that
+            # said "encoders that do not read" and was a STOP for a person to clear (2026-12-25, mock). Nothing of the
+            # wheels is told by it; the time counts from when they are driven again. The leg's own stand ends it
+            self._both_since = t
         if self._zero_since is not None and t - self._zero_since >= c.t_coast_s - 1e-9:
             for wh in self.w:
                 wh.unconfirmed = None

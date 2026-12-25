@@ -745,6 +745,53 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
 
 
+SLOW = 0.0193  # m/s: what the permit left beside a block on the way home (UBAI 1174825)
+
+
+@pytest.mark.parametrize("for_s", [1.0, 4.0, 12.0, None])
+def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault(run, tmp_path, for_s):  # noqa: F811
+    """After 1 m the way ahead is let go at 1.9 cm/s for ``for_s`` (None: from then on): the wheels stand under a duty that
+    turns none. Both wheels standing 1.5 s was "encoders that do not read" and a STOP for a person to clear."""
+    began, path = [], [0.0, None]
+
+    def trouble(now_ns, core):
+        permit = core.floor_permit
+        if not hasattr(permit, "_was_answer"):
+            permit._was_answer = permit._answer
+
+            def answer(curvatures, direction, check_speed):
+                out, block = permit._was_answer(curvatures, direction, check_speed)
+                t = time.monotonic() - began[0] if began else -1.0
+                if core.strict and direction > 0 and t >= 0.0 and (for_s is None or t < for_s) and out[0] > SLOW:
+                    return (SLOW, "occupied"), {"blocked": "occupied", "direction": 1, "check": "test", "cells_xy_m": [[2.0, 0.0]],
+                                                "first_cell_xy_m": [2.0, 0.0]}
+                return out, block
+            permit._answer = answer
+        st = core.host.state
+        if st is not None and core.strict and not began:
+            path[1] = st.wheel_count_left if path[1] is None else path[1]
+            if abs(st.wheel_count_left - path[1]) * core.assist.rad[0] * 0.127 > 1.0:
+                began.append(time.monotonic())
+
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble, load=STALL, time_s=300.0)
+    recs, ended = a["r"].recs, a["page"]["view"]["ended"]
+    stops = stood_for(recs)
+    goal = json.loads((tmp_path / "attempt" / "goto_drive.json").read_text())["goto"]["goals"][-1]
+    small = [rec for rec in recs if rec.get("applied_mps") and abs(rec["applied_mps"]) < 0.02]
+    why = {"for_s": for_s, "began": bool(began), "stops": stops, "ended": ended, "small": len(small), "truth": a["truth"], "mcu": a["mcu_stops"],
+           "legs": [(x["end"], x["gear"], round(x["progress_m"], 2), x["blocked_way"] is not None, x["short_move"]) for x in goal["legs"]],
+           "times_s": goal.get("times_s"), "timing": a["timing"]}
+    print(json.dumps(why, default=str))
+    assert began and "speed_invalid" not in stops and "wheel_stalled" not in stops and "loop_slow" not in stops, why
+    assert not a["mcu_stops"] and ended["end"] != "stopped", why
+    if for_s is not None:
+        assert ended["end"] == "arrived", why
+    else:  # nothing opens ahead again: it looked for other ways, and if none is left it says that the way is
+        assert len(goal["legs"]) > 1 and (ended["end"] == "arrived" or ended["reason"] in ("way_blocked", "no_path")), why
+    if for_s is None or for_s > 5.0:
+        assert any(x["end"] == "stalled" and x["blocked_way"] for x in goal["legs"]), why
+
+
 # how the scans are late while the goto client drives: (s they are away, s they come between or before the
 # one long time), or how old they come (s), a little more and less
 LATE = {"0.2s": (0.2, 1.5), "1s": (1.0, 4.0), "5s": (5.0, 8.0), "edge": 0.17, "edge-heavy": 0.17, "3 min": (180.0, 6.0)}
