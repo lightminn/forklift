@@ -20,10 +20,11 @@ FACE_X = pallet_centre()[0] - DEPTH / 2
 REAR_AT_END = FACE_X + 0.6 * DEPTH - 1.29  # the rear axle where the tips are as deep as they go
 
 # (the stand aside m, turned deg, held at the start s, the way left at the end's hold m, held there s)
+# held longer than a second while still asked to roll on, the wheel watch ends the run: the long holds are at the very end
 CASES = [(0.0, 0.0, 0.12, 0.020, 0.3), (0.0, 0.0, 0.24, 0.025, 0.6), (0.009, 0.0, 0.12, 0.020, 1.0),
          (-0.009, 0.0, 0.24, 0.025, 0.3), (0.0, 1.0, 0.12, 0.020, 0.6), (0.0, -1.0, 0.24, 0.025, 1.0),
-         (0.006, 0.5, 0.24, 0.020, 0.6), (-0.006, -0.5, 0.12, 0.025, 1.0), (0.006, -1.0, 0.0, 0.030, 1.5),
-         (-0.006, 1.0, 0.24, 0.035, 2.0)]
+         (0.006, 0.5, 0.24, 0.020, 0.6), (-0.006, -0.5, 0.12, 0.025, 1.0), (0.006, -1.0, 0.0, 0.012, 1.5),
+         (-0.006, 1.0, 0.24, 0.012, 2.0)]
 
 
 def _held_twice(r, start_s, left_m, end_s):
