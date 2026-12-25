@@ -36,6 +36,19 @@ would have brought them in, and the window cut them off as they began.
 Not judged as a stand: a wait of the loop's own, a stop before an obstacle, a leg that has not begun, a cusp the tracker holds
 for judgement, and a phase in which the core does not let a stand go on (`stand_release_open`: there the 2 s window stays).
 
+### 2.1 What the first form did, and the change made since
+
+Measured on three camera jobs with the helpers slowed (UBAI 1177273), against main 89b446bd7: the stands at leg ends took 65 s a
+job instead of 52 s. The `no_progress` stands were 3.9 s each instead of 4.2 s, and 38 instead of 17: the stop after 0.5 s cut
+off wheels that would have broken loose by themselves in 0.5-1.5 s, and the core's check of the next leg (12 steps a tick) and
+the wheels' new start then took 2-3 s.
+
+So the check now runs first. From 0.2 s of such a stand on (`RealCuspMonitor.standing`) the core checks the next leg from where
+the truck stands, a share a tick (`MissionCore._stand_steps`), while the leg is still being driven. Only once that check has
+passed and the wheels have stood 0.5 s is the stop called, and the release takes the finished check over. Wheels that break
+loose first simply finish the leg. A check that fails or does not end changes nothing: the 2 s window and the replan as before.
+A final end has no next leg and needs no check.
+
 ## 3. What the margins protect
 
 The 3 cm and 0.05 rad are not changed. They keep the next leg close to the way that was checked; that leg is checked again from

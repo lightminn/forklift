@@ -4318,6 +4318,11 @@ class MissionCore:
                         if self.real_cusp_ready["stop"]["reason"] == "no_progress" else self._real_cusp_decide(t, tracking))
         elif self._stand_left is not None:
             tracking = self._stand_left_tick(t, rear, tracking)
+        elif getattr(hooks.cusp_monitor(), "standing", False) and self.stand_release_open(ms.phase):
+            # the wheels stand just short of a gear change and are asked to roll on: the check from here goes on meanwhile
+            self._stand_steps(tuple(float(v) for v in rear), trackers[ms.phase])
+        elif getattr(hooks.cusp_monitor(), "stop", None) is None:  # (a stop just made: the check is its own)
+            self._stand_check = None
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
         # Fix A / A' records (cusp_heading_hold): every tracker tick, on the tracker's own
         # result before any rule below rewrites it or replaces the tracker (Codex A' design
@@ -10228,7 +10233,7 @@ class MissionCore:
             self.commands.terminate("failed", t, "cusp_off_tolerance")
         return replace(tracking, status="braking", speed_mps=0.0)
 
-    _stand_left = None
+    _stand_left = _stand_check = None
 
     def stand_release_open(self, phase: str) -> bool:
         """Whether a gear change stood just short in ``phase`` may go on from there: the carry, the way home, and B's and
@@ -10251,6 +10256,47 @@ class MissionCore:
         most = max(ct for ct, _ in off), math.degrees(max(hd for _, hd in off))
         return "b_off_path" if (most[0] > float(bounds["cross_track_max_m"])
                                 or most[1] > float(bounds["heading_max_deg"])) else None
+
+    def _stand_steps(self, pose: tuple, tracker) -> dict:
+        """One tick's share of the next leg's check from the stand ``pose``: ``next_leg_steps``, then the other pallets.
+        ``done`` with ``why`` (None: it can be driven) and ``way``; it starts over when the pose or the leg changed."""
+        from forklift_core.control import escape as esc
+
+        check, leg = self._stand_check, (id(tracker), int(tracker.leg_index))
+        if check is None or check["leg"] != leg or max(
+                math.hypot(pose[0] - check["from"][0], pose[1] - check["from"][1]),
+                abs(math.remainder(pose[2] - check["from"][2], 2.0 * math.pi))) > self.STAND_MOVED:
+            rects = self.cusp_leg_checker()
+            check = self._stand_check = {
+                "leg": leg, "from": pose, "way": None, "others": None, "why": None, "done": False,
+                "steps": CUSP_STALL.next_leg_steps(tracker, pose, lambda p: esc.rectangles_sweep_free(rects, [p]))}
+        if check["done"]:
+            return check
+        if check["way"] is None:
+            try:
+                for _ in range(self.STAND_STEPS):
+                    next(check["steps"])
+            except StopIteration as done:
+                why, check["way"] = done.value
+                if why is None and self.ms.phase == "approach" and self.mission_kind == "B":
+                    why = self._b_way_off(tracker, check["way"])
+                check["others"] = None if why is not None else self._others_on(check["way"])
+                check["why"], check["done"] = why, why is not None or check["others"] is None
+            return check  # those from the next tick on
+        try:
+            next(check["others"])
+            next(check["others"])
+        except StopIteration as done:
+            check["others"], check["done"] = None, True
+            check["why"] = None if done.value is None else f"other_pallet:{done.value}"
+        return check
+
+    def stand_checked(self) -> bool:
+        """The next leg goes from where the truck stands (``_stand_steps``, run while the wheels are asked to roll on)."""
+        check = self._stand_check
+        tracker = self.trackers.get(self.ms.phase)
+        return bool(check is not None and check["done"] and check["why"] is None and tracker is not None
+                    and check["leg"] == (id(tracker), int(tracker.leg_index)))
 
     def _real_stand_decide(self, t: float, rear, tracking):
         """The real truck stood before a gear change, just outside the tracker's 8 mm window (``no_progress``; HIL
@@ -10277,37 +10323,10 @@ class MissionCore:
                                                and abs(tracking.yaw_error_rad) <= bound_rad):
             why = "errors"
         else:
-            check = getattr(self, "_stand_check", None)
-            if check is None or check["ready"] is not ready or max(
-                    math.hypot(pose[0] - check["from"][0], pose[1] - check["from"][1]),
-                    abs(math.remainder(pose[2] - check["from"][2], 2.0 * math.pi))) > self.STAND_MOVED:
-                rects = self.cusp_leg_checker()
-                check = self._stand_check = {
-                    "ready": ready, "from": pose, "way": None,
-                    "steps": CUSP_STALL.next_leg_steps(tracker, pose, lambda p: esc.rectangles_sweep_free(rects, [p]))}
-            try:
-                for _ in range(self.STAND_STEPS):
-                    if check["way"] is None:
-                        next(check["steps"])
-            except StopIteration as done:
-                why, check["way"] = done.value
-                if why is None and ms.phase == "approach" and self.mission_kind == "B":
-                    why = self._b_way_off(tracker, check["way"])
-                if why is None:
-                    check["others"] = self._others_on(check["way"])
-                    return tracking  # those and the obstacle map from the next tick on, one a tick
-            if check["way"] is None:
+            check = self._stand_steps(pose, tracker)
+            if not check["done"]:
                 return tracking
-            if why is None and check["others"] is not None:
-                try:
-                    next(check["others"])
-                    next(check["others"])
-                    return tracking
-                except StopIteration as done:
-                    check["others"] = None
-                    if done.value is None:
-                        return tracking
-                    why = f"other_pallet:{done.value}"
+            why = check["why"]
             if why is None:
                 layer = (self.obstacle or {}).get("layer")
                 _, directions, _ = tracker.path_arrays()

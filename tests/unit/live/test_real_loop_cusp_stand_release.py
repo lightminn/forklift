@@ -11,7 +11,7 @@ from forklift_core.live import real_run
 STAND = {**ON, "real_cusp_stand_release": True}
 
 
-def cusp_run(monkeypatch, phase="return_home", options=STAND, layer=None, path=None):
+def cusp_run(monkeypatch, phase="return_home", options=STAND, layer=None, path=None, stop_m=0.02):
     """``phase`` with a cusp the truck reaches on its path; the monitor's ``no_progress`` within 2 cm of it."""
     r = Rig(frames=True, operator="confirm_all", full_transport=True, core_options=options)
     r.live_legs = {"return_home": lambda rear: path or CuspPath(float(rear[0]), -0.6, 0.0, -1),
@@ -26,7 +26,7 @@ def cusp_run(monkeypatch, phase="return_home", options=STAND, layer=None, path=N
     r.submit()
     done = inject(r, monkeypatch, "no_progress", phase=phase,
                   when=lambda r_: int(r_.core.trackers[phase].leg_index) == 0
-                  and r_.core.trackers[phase].leg_remaining_m() <= 0.02)
+                  and r_.core.trackers[phase].leg_remaining_m() <= stop_m)
     return r, done
 
 
@@ -215,3 +215,25 @@ def test_a_refused_stand_with_no_replan_left_stands_out_as_before(monkeypatch):
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert r.core.commands.status == "failed" and r.core.commands.end_reason == "cusp_off_tolerance"
     assert r.loop._t(r.now) - done[0] >= 5.0  # noqa: SLF001
+
+
+def test_the_next_leg_is_checked_while_the_wheels_still_try(monkeypatch):
+    """The wheels stand 2 cm short: the stop is called once the check is done, and the release takes it over."""
+    r, done = cusp_run(monkeypatch, stop_m=-1.0)  # none made
+    m, core = r.core.hooks.cusp_monitor(), r.core
+    run_until(r, lambda rec: core.ms.phase == "return_home" and int(core.trackers["return_home"].leg_index) == 0
+              and core.trackers["return_home"].leg_remaining_m() <= 0.02)
+    monkeypatch.setattr(type(m), "standing", property(lambda self: self.stop is None))
+    monkeypatch.setattr(core, "STAND_MOVED", 0.05)  # (the rig's wheels do turn)
+    n = 0
+    while not core.stand_checked():
+        r.tick()
+        n += 1
+        assert m.stop is None and core._stand_check is not None  # noqa: SLF001
+        assert n < 100
+    assert n >= 3  # spread over the ticks
+    way = core._stand_check["way"]  # noqa: SLF001
+    monkeypatch.undo()
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert way is not None and (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert core.stand_checked() is False  # the next leg's stand is looked at anew

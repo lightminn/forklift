@@ -43,9 +43,11 @@ SWING_RUN_M = 0.03  # docs/plans/2026-12-18-swing-creep.md: 3 cm confirmed (2 s 
 # between holds does not restart it, 1 cm of progress, a new leg or END_HOLD_S without any end hold does
 END_HOLD_S = 5.0
 # docs/plans/2026-12-26-stand-at-a-legs-end.md: wheels that have not turned for STOOD_S within the cusp's acceptance of the
-# leg's end stop there at once (``stood``). Just outside it, where rolling on would bring the truck in, wheels that are
-# turning as the stall window ends may go on for ROLL_MORE_S more; wheels held fast stop with the window as before
+# leg's end stop there (``stood``) as soon as the core has found the next leg drivable from there. Just outside it, where
+# rolling on would bring the truck in, wheels that are turning as the stall window ends may go on for ROLL_MORE_S more;
+# wheels held fast stop with the window as before
 STOOD_S = 0.5
+STAND_LOOK_S = 0.2  # of such a stand: the core begins to look whether the next leg goes from here
 STOOD_M = 0.0005  # of odometry travel in that time
 TURNING_MPS, TURNED_S = 0.002, 0.25  # a tick this fast is a turning wheel; it counts as turning this long after it
 STOOD_ROLLED_M = 0.01  # a leg not driven this far yet is starting, not ending
@@ -66,7 +68,7 @@ class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
     def __init__(self, replan_phases=(), window_phases=(), window_open=None, swing_release=None,
-                 swing_cancel=None, stood_open=None) -> None:
+                 swing_cancel=None, stood_open=None, stood_checked=None) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -100,6 +102,10 @@ class RealCuspMonitor:
         # ``stood_open(phase)``: the core lets a stand short of a gear change in ``phase`` go on from there; None: no
         # ``stood`` stop and the one stall window
         self.stood_open = stood_open
+        # ``stood_checked()``: the core has found the next leg drivable from where the truck stands (``standing``): only
+        # then is the leg given up for it, the wheels being asked to roll on until then
+        self.stood_checked = stood_checked
+        self._at_cusp = False  # the last tick's leg ended at a gear change
         self._stand: deque = deque()  # (time, odometry travel) of a stand within the acceptance
         self._leg_odom = 0.0  # the odometry travel as the leg began
         self._last = None  # (time, odometry travel) of the last tick
@@ -258,7 +264,7 @@ class RealCuspMonitor:
         if self.stop is not None and not (off_ and self.stop["reason"] != "off_path"):
             return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
         poses = tracker.path_arrays()[0]
-        at_cusp = int(tracker.leg_end_index) != len(poses) - 1
+        at_cusp = self._at_cusp = int(tracker.leg_end_index) != len(poses) - 1
         remaining = float(tracker.leg_remaining_m())
         if off_:
             # PR-b 0(a): off the path anywhere on the leg, before the cusp branches (the core's command would require
@@ -267,7 +273,8 @@ class RealCuspMonitor:
         if replans and raw.status == "arrived":
             self._clear_mid()  # a normal arrival passes before any stall (Codex PR-b round 17 P2-3)
             return TickResult(tracking)
-        if self._stood(float(now_s), phase, tracker, raw, at_cusp, remaining, replans):
+        if (self._stood(float(now_s), phase, tracker, raw, at_cusp, remaining, replans)
+                and (not at_cusp or self.stood_checked is None or self.stood_checked())):
             return self._stop("no_progress" if at_cusp else "end_stall", now_s, phase, tracker, remaining, raw, tracking,
                               stood=True)
         end_reason = self._end_watch(now_s, raw, at_cusp, remaining, replans)
@@ -304,6 +311,13 @@ class RealCuspMonitor:
         if reason is None:
             return TickResult(tracking)
         return self._stop(reason, now_s, phase, tracker, remaining, raw, tracking)
+
+    @property
+    def standing(self) -> bool:
+        """The last tick found the wheels standing STAND_LOOK_S within the acceptance of a gear change's end, and no stop
+        is held: the core looks meanwhile whether the next leg goes from here."""
+        return (self.stop is None and self._at_cusp and bool(self._stand)
+                and self._stand[-1][0] - self._stand[0][0] >= STAND_LOOK_S - 1e-9)
 
     def _stood(self, now_s, phase, tracker, raw, at_cusp, remaining, replans) -> bool:
         """The wheels have not turned for STOOD_S with the truck within the cusp's acceptance of the leg's end: it goes on

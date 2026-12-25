@@ -712,3 +712,27 @@ def test_a_stood_stops_own_zero_request_does_not_withdraw_it():
     m, trk = stood_monitor(), BoundTrk(remaining=0.018)
     rolled(m, trk)
     assert near(m, trk, 3.0) is not None and m.new_end_stall() is True
+
+
+def test_the_wheels_are_asked_to_roll_on_until_the_next_leg_is_found_to_go_from_here():
+    """A stop 0.5 s into the stand cut off wheels about to break loose, and then waited for the core's check (UBAI 1177273:
+    3.9 s a stand, no better than 4.2 s before): the check runs first (``standing``), the leg still being driven."""
+    done, seen = {"at": 1.2}, []
+    clock = {"s": 0.0}
+    m, trk = stood_monitor(stood_checked=lambda: clock["s"] >= done["at"]), BoundTrk(remaining=0.018)
+    rolled(m, trk)
+
+    def every(k):
+        clock["s"] = 0.02 * k
+        seen.append(m.standing)
+    s = near(m, trk, 3.0, every=every)
+    assert s == pytest.approx(1.2) and m.stop["stood"] is True and m.standing is False
+    assert 0.2 <= 0.02 * seen.index(True) <= 0.3  # the core looks from the first moments of the stand on
+    done["at"] = 9.0  # never found: the window, as before
+    m = stood_monitor(stood_checked=lambda: False)
+    rolled(m, trk)
+    s = near(m, trk, 3.0)
+    assert 2.0 <= s <= 2.2 and not m.stop["stood"]
+    m, trk = stood_monitor(stood_checked=lambda: False), BoundTrk(remaining=0.018, cusp=False)  # a final end: no next leg
+    rolled(m, trk, "return_home")
+    assert near(m, trk, 3.0, phase="return_home") <= 0.6
