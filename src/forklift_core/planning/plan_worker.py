@@ -633,7 +633,7 @@ def main(argv: list[str]) -> int:
 
     if kernels.mode() != "reference":
         kernels.warm_up()
-    conn_out.send_bytes(pickle.dumps(("ready", os.getpid(), kernels.mode())))
+    conn_out.send_bytes(pickle.dumps(("ready", os.getpid(), kernels.mode(), kernels.route_search())))
     while True:
         message = inbox.get()
         if message is None:
@@ -681,6 +681,7 @@ class PlanWorker:
         self.ready_timeout_s = ready_timeout_s
         self.env = env
         self.kernels: str | None = None  # what the process said it runs (plan D11)
+        self.route_search: str | None = None  # and what it checks a motion with (``kernels.route_search``)
         self.restarts = 0
         self._lock = threading.Lock()  # guards the bookkeeping below, never held across pipe or process work
         self._outbox: queue.Queue = queue.Queue()  # (job_id, bytes)
@@ -775,7 +776,7 @@ class PlanWorker:
                 raise WorkerFailure("plan worker not ready")
         try:
             tag, _pid, *rest = pickle.loads(self._recv.recv_bytes())
-            self.kernels = rest[0] if rest else None
+            self.kernels, self.route_search = (*rest, None, None)[:2]
         except (OSError, EOFError) as exc:
             self._stop_process()
             raise WorkerFailure(f"plan worker gone before ready: {exc}") from exc

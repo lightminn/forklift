@@ -1226,6 +1226,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     if hand.error is not None:
         raise AssemblyRefused([f"plan_worker:{hand.error}"])
     prep.jobs = hand.worker
+    if getattr(hand.worker, "route_search", None):  # the process that searches says so itself
+        prep.kernels["route_search"] = hand.worker.route_search
     return prep
 
 

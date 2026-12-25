@@ -1146,12 +1146,13 @@ def test_the_runs_plan_worker_searches_with_the_runs_kernels(monkeypatch):
     from forklift_core import kernels
     from forklift_core.planning import plan_worker
 
-    told = []
-    monkeypatch.setattr(plan_worker, "PlanWorker", lambda **kw: told.append(kw) or InlineJobs())
+    told, said = [], InlineJobs()
+    said.route_search = "python"  # its own answer: the run's process may have what the worker's did not get
+    monkeypatch.setattr(plan_worker, "PlanWorker", lambda **kw: told.append(kw) or said)
     before = kernels.mode()
     try:
         prep = rr.prepare_run(rr.RunPaths(s10a=HIL_YAML), clock=lambda: START, epoch=9)
         assert told[0]["env"]["FORKLIFT_KERNELS"] == kernels.mode() != "reference"
-        assert prep.kernels["route_search"] == kernels.route_search()
+        assert prep.kernels["route_search"] == "python"
     finally:
         kernels.set_mode(before)

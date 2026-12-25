@@ -476,7 +476,7 @@ def test_a_worker_takes_the_kernels_it_is_given_and_says_so():
         w.close()
     plain = pw.PlanWorker(env={k: v for k, v in os.environ.items() if k != "FORKLIFT_KERNELS"})
     try:
-        assert plain.kernels == "reference"
+        assert plain.kernels == "reference" and plain.route_search == "python"
     finally:
         plain.close()
     assert pw.worker_env("numba")["FORKLIFT_KERNELS"] == "numba" and kernels.mode() in kernels.MODES
