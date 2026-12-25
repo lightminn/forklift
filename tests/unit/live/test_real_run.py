@@ -1139,3 +1139,20 @@ def test_the_steer_play_casts_the_lidar_from_the_wheel_side_truth(base_prep):
     assert truth.states > 0 and truth.wheel_rad is not None
     truth.odometry.pose = (1.0, 0.5, 0.3)  # the truth parted from the loop
     assert sources.scans.odom_pose() == (1.0, 0.5, 0.3) != tuple(run.loop.odom_pose)
+
+
+def test_the_runs_plan_worker_searches_with_the_runs_kernels(monkeypatch):
+    """A new interpreter takes the reference ones unless told: on the truck each search was five times slower for it."""
+    from forklift_core import kernels
+    from forklift_core.planning import plan_worker
+
+    told, said = [], InlineJobs()
+    said.route_search = "python"  # its own answer: the run's process may have what the worker's did not get
+    monkeypatch.setattr(plan_worker, "PlanWorker", lambda **kw: told.append(kw) or said)
+    before = kernels.mode()
+    try:
+        prep = rr.prepare_run(rr.RunPaths(s10a=HIL_YAML), clock=lambda: START, epoch=9)
+        assert told[0]["env"]["FORKLIFT_KERNELS"] == kernels.mode() != "reference"
+        assert prep.kernels["route_search"] == "python"
+    finally:
+        kernels.set_mode(before)

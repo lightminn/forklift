@@ -23,6 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
+from forklift_core import kernels  # noqa: E402
 from forklift_core.live import real_run as rr  # noqa: E402
 from forklift_core.mission.core import MissionCore  # noqa: E402
 from forklift_core.planning import placement_check as pc, plan_worker  # noqa: E402
@@ -88,6 +89,16 @@ def main(argv=None) -> int:
     p.add_argument("--json", type=Path)
     p.add_argument("--places", default="easy,edge")
     a = p.parse_args(argv)
+    before = kernels.mode()
+    kernels.prefer_fast()  # as the operating run searches (FORKLIFT_KERNELS names another)
+    kernels.warm_up()
+    try:
+        return bench(a, {"route_search": kernels.route_search()})
+    finally:
+        kernels.set_mode(before)
+
+
+def bench(a, how: dict) -> int:
     vehicle_yaml = ROOT / "config" / "real" / "vehicle.yaml"
     vehicle = load_real_vehicle(vehicle_yaml)
     geometry = rr.mission_geometry(chassis_model_path(vehicle_yaml).parent / "forklift.urdf", DEPTH_M, WIDTH_M)
@@ -99,11 +110,11 @@ def main(argv=None) -> int:
         if name == "close":
             for size in ((DEPTH_M, WIDTH_M), CLOSE_TEST_M):
                 sized = rr.mission_geometry(chassis_model_path(vehicle_yaml).parent / "forklift.urdf", *size)
-                rows.append({"place": name, "pallet_m": size, "margin_ratio": share, **close(PLACES[name][1], sized, cap, share)})
+                rows.append({"place": name, "pallet_m": size, "margin_ratio": share, **close(PLACES[name][1], sized, cap, share), **how})
                 print(json.dumps(rows[-1]), flush=True)
             continue
         for margin in (None, share):  # no room; the run's own
-            rows.append({"place": name, "margin_ratio": margin, **plan(*PLACES[name], geometry, empty, cap, margin)})
+            rows.append({"place": name, "margin_ratio": margin, **plan(*PLACES[name], geometry, empty, cap, margin), **how})
             print(json.dumps(rows[-1]), flush=True)
     if a.json:
         a.json.write_text(json.dumps({"cap_inv_m": cap, "rows": rows}, indent=1) + "\n")

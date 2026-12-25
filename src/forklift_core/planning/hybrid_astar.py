@@ -433,6 +433,11 @@ def _sample_arc(pose, length, direction, curvature, checker, config, barred=()):
     count_samples = max(1, ceil(length / config.collision_step_m))
     ds = length / count_samples
     margin = sweep_margin_m(config.clearance_m, ds, checker.radius_m, curvature)
+    compiled = None if barred else getattr(checker, "arc_free", None)
+    if compiled is not None:  # judged in one call; the samples of a free one are the same as below
+        if not compiled(pose, count_samples, ds, direction, curvature, margin, config.clearance_m):
+            return None
+        return [_advance(pose, direction * ds * (index + 1), curvature) for index in range(count_samples)]
     samples = []
     for index in range(count_samples):
         midpoint = _advance(pose, direction * ds * (index + 0.5), curvature)

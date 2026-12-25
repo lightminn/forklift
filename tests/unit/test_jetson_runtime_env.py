@@ -361,10 +361,30 @@ def test_the_check_tells_slow_from_broken(monkeypatch, capsys, search, broken, r
     monkeypatch.setattr(kernels, "warm_up", warm_up)
     monkeypatch.setattr(kernels, "prefer_fast", lambda: "numba")
     monkeypatch.setattr(kernels, "recorded", lambda name: "numba")
+    monkeypatch.setattr(kernels, "route_search", lambda: "compiled")
     monkeypatch.setattr(insert_depth_real, "warm", lambda: {"search": search, "s": 0.0})
     monkeypatch.setattr(check, "look_seconds", lambda: (search, 0.0, 0.0))
     monkeypatch.setattr(check, "versions", dict)
     assert check.main() == rc and capsys.readouterr().out.splitlines()[-1].startswith(said)
+
+
+def test_the_check_compiles_the_route_search(monkeypatch, capsys):
+    """jetson_sync.sh runs it after each copy: else the truck's first start compiles (lead 2026-12-25)."""
+    pytest.importorskip("numba")
+    sys.path.insert(0, str(REPO / "tools/hwday"))
+    try:
+        import runtime_env_check as check
+    finally:
+        sys.path.pop(0)
+    from forklift_core import kernels
+
+    before = kernels.mode()
+    monkeypatch.setattr(check, "look_seconds", lambda: ("numba", 0.0, 0.0))
+    try:
+        check.main()
+    finally:
+        kernels.set_mode(before)
+    assert "route search compiled" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("rc,said,failed", [(0, "OK", 0), (3, "WARN", 0), (1, "FAIL", 1)])

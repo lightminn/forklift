@@ -15,7 +15,7 @@ SRC = REPO / "src"
 ROOTS = ("forklift_core.mission.core", "forklift_core.live.real_loop", "forklift_core.live.real_layer")
 # numba's kernels are loaded by the run's warm-up in the mode that uses them; cupy is the workstation's only
 ELSEWHERE = {"cupy", "forklift_core.control.permission_numba", "forklift_core.perception.grid_numba",
-             "forklift_core.control.shadow_numba"}
+             "forklift_core.control.shadow_numba", "forklift_core.planning.arc_numba"}
 
 
 def _file(module: str) -> Path:
