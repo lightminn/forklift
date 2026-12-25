@@ -6,16 +6,19 @@ ends the job or calls a person although nothing is wrong.
 ## 1. The table
 
 `press_rig` runs a whole camera job (approach, read, insert, lift, carry, lower, withdraw, home) in the unit rig. One lateness
-was put at one tick of it: 23 kinds and lengths, two ways to stand before the pallet, 168 to 174 ticks each (all ticks around a
-change of stage, a few inside a stage): 8,016 runs, and 1,336 more for an occupied or unknown cell seen for a moment.
+was put at one tick of it: 24 kinds and lengths at 334 places (the pallet straight ahead, and 5 cm aside and turned 3 degrees;
+every tick around a change of stage, a few inside each), 8,016 runs. The 1,336 of them with a cell seen occupied or unknown for
+a moment were run again once the rig's layer had a snapshot to show; those runs are the ones counted.
 
-| lateness | jobs that ended or called a person |
+| lateness | runs that ended or called a person |
 | --- | --- |
-| the scan late (`scan_stale`), the evidence read late (`evidence_slow`), a wait, a lost STATE word, a frame missing | 0 |
-| an occupied or unknown cell for a moment | 0 of 1,336 |
-| a tick 40-300 ms late, or the board silent for 2 or 8 ticks, between asking the first ARM and its answer | all: `arm_failed` |
-| 100 ms and more, or 8 silent ticks, from there to the first move's proof | all: `authorization_revoked` |
-| 8 silent ticks while the camera's frames are gathered or judged | all: a person called, `stop_ended` or `stop_changed` |
+| the scan late, the evidence read late, a wait, a STATE word lost, a camera, pocket or scan frame missing | 0 |
+| a cell seen occupied or unknown for a moment | 0 |
+| a tick 40, 100, 160 or 300 ms late between asking the first ARM and its answer | 32, `arm_failed` |
+| the board silent for 2 or 8 ticks there | 30, `arm_failed` |
+| a tick 100, 160 or 300 ms late from there to the first move's proof | 27, `authorization_revoked` |
+| the board silent for 8 ticks there | 8, `authorization_revoked` |
+| the board silent for 8 ticks while the camera's frames are gathered or judged | 19, a person called (`stop_ended`, `stop_changed`) |
 
 Both starts are affected: the approach's and the insert's. From the first move's proof on the same losses already stand the truck
 and go on (2026-12-24).
