@@ -1393,6 +1393,11 @@ class MissionCore:
 
     _end_miss = None  # refusal bundle 4: (mission, generation, phase, start) whose final heading miss was taken
 
+    def _end_off_m(self, tracker) -> float:
+        """How far the truck stands from the end of ``tracker``'s path."""
+        end, rear = tracker.path_arrays()[0][-1], tuple(self.hooks.rear())
+        return math.hypot(float(end[0]) - float(rear[0]), float(end[1]) - float(rear[1]))
+
     def _real_latched_endpoint(self) -> bool:
         """Refusal bundle 4 item 2 and docs/plans/2026-12-07-a-endpoint-warn.md 1: a real A or C mission's approach or
         insert -- their final ends take the transport core's endpoint branch after a latched heading miss (wheels 0, a
@@ -4552,23 +4557,30 @@ class MissionCore:
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
         c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
+            ends_beside_ = self.mission_kind == "C" or self.docking_follows_slam()
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):
                 self._end_miss = key_
-            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
-                    and tracking.speed_mps == 0.0 and not tracking.at_cusp and not tracking.off_path
+            elif (slam is not None and ends_beside_
+                    and tracking.status == "tracking" and tracking.speed_mps == 0.0
+                    and not tracking.at_cusp and not tracking.off_path
                     and trackers[ms.phase].remaining_to_goal_m() <= 1e-6):
                 # the path is run out and the truck beside its end: no hold freezes the last centimetres here, and the
-                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1)
+                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1). A C's too, its hold
+                # notwithstanding: wheels that rolled on past the insert's end have nothing left to drive (ws1 33050)
                 self._end_miss = key_
-            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
+            elif (slam is not None and ends_beside_ and tracking.status == "tracking"
                     and not tracking.at_cusp and not tracking.off_path
-                    and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m):
+                    and trackers[ms.phase].here_to_goal_m() <= trackers[ms.phase].config.position_tolerance_m
+                    and (self.mission_kind != "C" or self._end_off_m(trackers[ms.phase])
+                         > trackers[ms.phase].config.position_tolerance_m)):
                 # the last 8 mm of the way with the side outside them: nothing drives the side in there, and the
                 # permission may not let the last millimetre be crept (mock day 29704 stood 1.1 mm before its end) --
                 # the end is here, as it is for a truck on the path. The way left is the present pose's: one a
                 # correction moved back drives on (Codex round 4)
+                # A C standing inside them arrives by its tracker: its retry begins there, and wheels stopped at once
+                # would leave its first DRIVE unproven
                 self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:
