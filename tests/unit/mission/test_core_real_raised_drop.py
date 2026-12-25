@@ -9,6 +9,7 @@ import pytest
 from test_core_real_raised import BUNDLED, GEOMETRY, make, tick
 
 from forklift_core.mission.lift_plan import plan_lift
+from forklift_core.plant.put_down import FLOAT_M
 
 
 def onto(drop=0.10, pick=0.0):
@@ -16,15 +17,15 @@ def onto(drop=0.10, pick=0.0):
 
 
 class Drive:
-    """The lift by drive time: at the goal as soon as ``run`` is called."""
+    """The lift by drive time: at the goal as soon as ``run`` is called; ``held``: a support holds the motor."""
 
-    short = False
+    short, held = False, False
 
     def __init__(self, base):
         self.base, self.calls = base, []
 
     def done(self, goal, way):
-        return (goal - self.base.lift) * way <= 0.004
+        return way < 0 and goal == 0.0 and self.held or (goal - self.base.lift) * way <= 0.004
 
     def limit_s(self):
         return 0.0
@@ -54,7 +55,7 @@ def lowered(plan, drive=False):
         t += 0.02
         tick(core, ms, base, t, follow=not drive)
         if drive and t > 15.0:
-            base.lift = plan.drop_command_m + 0.002  # what the drive time says; the real forks may be higher
+            base.lift, base.drive.held = plan.drop_command_m + 0.002, True  # what the drive time says; the real forks may be higher
     return core, ms, base, moved, t
 
 
@@ -182,7 +183,8 @@ def test_by_drive_time_the_operator_steps_the_forks_and_the_support_sets_the_hei
     tick(core, ms, base, t + 0.06, follow=False)
     answer(base)
     tick(core, ms, base, t + 0.08, follow=False)
-    assert base.drive.calls == [pytest.approx(0.10)] and moved == ["withdraw"]
+    assert base.drive.calls == [pytest.approx(0.10)]
+    assert moved == ["withdraw"]  # the person raised them a step: once more would take the pallet up again
     assert core.nudge_lower(t, -1) == "no_lift_step"
 
 

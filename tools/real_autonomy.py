@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -860,6 +861,13 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end["reason"] = f"scan_socket:{type(err).__name__}:{err}"
         return 2
     try:
+        spent = _start_place(rr, prep, host, tr, sock, record, stop)
+    except rlt.DeviceLost as lost:
+        sock.close()
+        end["reason"] = f"device_lost:{lost}"
+        return EXIT_FAILED
+    deadline += spent  # its own time, not a slow step's
+    try:
         camera_off = getattr(held, "camera_off_reason", None)
         imu_off = camera_off or getattr(held, "imu_off_reason", None)
         recognition_off = camera_off or getattr(held, "recognition_off_reason", None)
@@ -884,6 +892,8 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                     **({"record": _record_state(sources)} if getattr(args, "record_recognition", False) else {})})
         # step 7: the assembly -- its operating judgement kept on the run (plan 6.1)
         held.run = run = rr.assemble_run(prep, sources, events=record.put)
+        run.loop.start_choice = prep.start_choice
+        run.loop.leave_place = lambda pose, by: _write_place(prep, run, pose, by)
         run.loop.run_id = held.run_id  # 10b-2 (Codex round 4 P3): the handoff joins the run record by it
         reset = getattr(held, "camera_reset", None)
         if reset is not None:  # #27: the console's preconditions show it first (user 2026-12-08: the reason on top)
@@ -947,6 +957,10 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
     _hub_gate(args, run)
     reason, closing = _run_session(run, sources, held.duration["applied_s"], stop, record, held, end,
                                    duration=held.duration)
+    try:
+        _leave_place(prep, run)
+    except Exception as err:  # noqa: BLE001 -- the next start looks at the whole map without it
+        end.setdefault("end_fields_error", f"leave_place:{type(err).__name__}:{err}")
     # step 11: the permission revoked and the fd released at once (the lock with it), the blocking cleanup after
     _release_device(held, "closing")
     _hub_verdict(args, closing, reason)
@@ -966,6 +980,61 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
         end.setdefault("end_fields_error", f"verdict:{type(err).__name__}:{err}")
         end["verdict"] = "end_fields_error"
         return EXIT_FAILED
+
+
+def _start_place(rr, prep, host, tr, sock, record, stop) -> float:
+    """Step 6a (docs/plans/2026-12-25-operating-start-place.md): where on the map the truck stands, by its own scans. One
+    place: the run starts there. Several or none: it comes up at the survey's start, held until a person says
+    (``prep.start_choice``). Returns the seconds it took."""
+    from forklift_core.live import start_place as sp
+    from forklift_core.live.real_loop import START_TOL_M, START_TOL_RAD
+    from forklift_core.live.real_sources import RealScanSource
+
+    if prep.map_grid is None or prep.lidar is None:
+        record.put({"t": "start_place", "status": "no_map", "start_rear": list(prep.cfg.start_rear)})
+        return 0.0  # no map of the place to look on
+    began = time.monotonic()
+    src = RealScanSource(sock, prep.lidar, prep.start_ns)
+
+    def read_scans():
+        now = time.monotonic_ns()
+        src.scan_source_events(now)
+        got = src.scans(now)
+        if src.fatal is not None:  # what ends a run ends it here too: the run's own source starts anew on this socket
+            raise rr.AssemblyRefused([src.fatal])
+        return got
+
+    left = sp.read_place(prep.paths.bundle_root, prep.map_id)
+    try:
+        got = sp.look_now(prep, read_board=lambda: tr.receive(host, time.monotonic_ns()), board=lambda: sp.board_of(host.state),
+                          read_scans=read_scans, now_s=lambda: (time.monotonic_ns() - prep.start_ns) / 1e9, left=left,
+                          look_config=REPO / "config/real/goto_look.yaml", stopped=stop.is_set)
+    except (OSError, ValueError) as err:  # a settings file that does not read
+        got = {"status": "none", "pose": None, "candidates": [], "why": f"error:{type(err).__name__}:{err}"[:200]}
+    if got["status"] == "found":
+        if got["seed"] == "person_unmatched":
+            sp.forget_place(prep.paths.bundle_root)  # good for one start: the next looks at the whole map again
+        if not sp.at_start(got["pose"], prep.cfg.start_rear, START_TOL_M, START_TOL_RAD):
+            prep.cfg = replace(prep.cfg, start_rear=tuple(got["pose"]))
+    else:
+        prep.start_choice = {"id": uuid.uuid4().hex[:8], "candidates": got["candidates"], "why": got["why"], "said": False}
+    record.put({"t": "start_place", **got, "start_rear": list(prep.cfg.start_rear)})
+    if prep.start_choice is not None:
+        _screen_lines([f"start_place: {got['why']}: the truck's place on the map is the operator's to say"])
+    return time.monotonic() - began
+
+
+def _write_place(prep, run, pose, by: str) -> bool:
+    from forklift_core.live import start_place as sp
+
+    return sp.write_place(prep.paths.bundle_root, map_id=prep.map_id, pose=pose, board=sp.board_of(run.loop.host.state), by=by)
+
+
+def _leave_place(prep, run) -> None:
+    """The truck's place at the run's end, for the next console's start (``start_place``)."""
+    loop = run.loop
+    if loop.start_choice is None and loop.manual_only is None and (rear := loop.rear_in_map()) is not None:
+        _write_place(prep, run, rear, "operating")
 
 
 def _console_map(prep, run, store) -> None:

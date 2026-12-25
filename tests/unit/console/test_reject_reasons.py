@@ -73,6 +73,9 @@ FLOWS = {
     ("src/forklift_core/live/real_loop.py", "why_b"): (
         "call", "_b_confirm_refusal", [("src/forklift_core/live/real_loop.py", frozenset({"_b_confirm_refusal"}))]),
     # 5c-2 (design 6, 5): the relocalization attempt's refusals
+    # the start place a person picked (docs/plans/2026-12-25-operating-start-place.md)
+    ("src/forklift_core/live/real_loop.py", "self._start_place_request(msg, disarmed)"): (
+        "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_start_place_request"}))]),
     ("src/forklift_core/live/real_loop.py", "self._attempt_request(kind, msg, now_ns)"): (
         "direct", None, [("src/forklift_core/live/real_loop.py", frozenset({"_attempt_request"}))]),
     # U3b-2 (operating unlock plan 2.6): the operating run's D5 confirmation without a depth source
