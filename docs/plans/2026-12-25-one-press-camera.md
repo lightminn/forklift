@@ -33,9 +33,9 @@ drawn on the map. This joins the steps under one [시작].
    either (`approach_waits_known`); it was for A already.
 9. The insertion asks 0.06 m/s, and the push that starts the wheels takes it over that for a moment (0.077 on the slowed mock day; the
    truck's drives of 2026-12-22 to 24 went up to 0.033 over what was asked). Where the stop from such a speed does not fit the pocket and
-   the truck does as it stands, the insertion does not end: with the tips still before the pallet at that stop it goes on; inside it goes on
-   at 0.03 m/s; not slower within 0.5 s, it is held and starts again, from the third time in one place (1 cm) with half the push; after the
-   sixth it ends, `insert_speed_bound`. The limits of the fit are unchanged. `insert_writes.over_speed` counts each.
+   the truck does as it stands, the insertion does not end: with the forks' corners still before the pallet at that stop it goes on; inside it
+   goes on at 0.03 m/s where the stop from that fits; else, or not slower within 0.5 s, it is held and starts again, after the third time in
+   one place (1 cm) at half the speed; held a seventh time there it ends, `insert_speed_bound`. The limits of the fit are unchanged. `insert_writes.over_speed` counts each.
 
 STOP, the emergency stop, a lost lease, a new relocalization and an odometry break end the joined start, as they end any start.
 
