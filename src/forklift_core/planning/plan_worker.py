@@ -94,7 +94,10 @@ def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
         if kwargs.get("trace") is not None:  # both plans' stages, for who asks where no way was found
             kwargs["trace"].extend({**row, "near": True} for row in near["trace"])
         if not _out_of_time(again):
-            result = again  # the one with less in its way says what is still missing
+            # the one with less in its way says what is still missing -- not the way the first had no time for
+            result = dataclasses.replace(again, out_of_time=True) if _out_of_time(result) else again
+        elif not _out_of_time(result):
+            result = dataclasses.replace(result, out_of_time=True)  # more time may find the one near
     return result, kwargs.get("trace"), None
 
 
@@ -133,6 +136,7 @@ def lead_retry(pm, payload: dict, first, trace, near_from=None) -> dict:
         answer = answer_(second, trace_, from_)
     on_ = () if taken else tuple(getattr(second, "blocking_pallets", ()))  # the other pallets in the longer way
     return {**answer, "lead_retry": {**ask, "status": str(second.status), "taken": taken,
+                                     **({"late": True} if not taken and _out_of_time(second) else {}),
                                      **({"blocking_pallets": list(on_)} if on_ else {})}}
 
 
@@ -173,7 +177,8 @@ def _no_way(result) -> bool:
 
 
 def _out_of_time(result) -> bool:
-    return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
+    return result.status == "timeout" or bool(getattr(result, "out_of_time", False)) \
+        or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
 
 # the last leg planned ahead (``leg_ahead``) in this process: its tag and its answer
