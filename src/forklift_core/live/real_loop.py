@@ -2221,6 +2221,8 @@ class RealLoop:
         its depth is the spec's). The way there, the transport and the way home keep the session's cap."""
         low, full = self._b_speed_cap(), self.max_speed_mps
         # (a start from a stand alone may ask more: ``_start_speed``)
+        if self._b_softer():
+            return min(low, self.INSERT_SLOW_MPS)
         if "slam" in self._tick_bypass or "f1" in self._tick_bypass or self._declared():
             return low
         kind, phase = self.core.mission_kind, self.core.ms.phase
@@ -2245,8 +2247,6 @@ class RealLoop:
         pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move to read
         (``relook_m``) was confirmed for the low speed's stop alone."""
         fz = self.frozen
-        if self._b_softer():
-            return min(low, self.INSERT_SLOW_MPS)
         if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None:
             return low
         if self._b_sweep_at(self._b_read_at(full)) is None:
@@ -2748,9 +2748,10 @@ class RealLoop:
     def _b_over_speed(self, booked, why: str) -> tuple:
         """The verdict on a piece whose stop does not fit (``why``). Read faster than ``_b_read_at`` lets for the speed at
         the pallet, and its stop fitting at that: only the speed of this moment does not fit -- the truck is held and goes on (lead
-        2026-12-25, as in the insert), and the approach ends only where it was held again and again in one place."""
+        2026-12-25, as in the insert), and the approach ends only where it was held again and again in one place.
+        Without a sample to hold at, no zero frame would go out this tick and the board would drive on: ended (Codex)."""
         v, usual = self._b_motion_mps(booked), self._b_read_at(self._b_speed_cap())
-        if v <= usual or self._b_sweep_at(usual) is not None:
+        if v <= usual or self._b_sweep_at(usual) is not None or self._hold_sample(self._hold_age_s())[0] is None:
             return why, "alarm"
         st = self._b_held
         if st is None or st["mission_id"] != self.core.commands.mission_id:

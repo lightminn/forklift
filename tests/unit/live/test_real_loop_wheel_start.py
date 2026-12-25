@@ -262,7 +262,8 @@ def test_a_relooks_move_from_bs_stand_is_made_whatever_its_start(near, monkeypat
     assert end["state"] == "read" and end["moves"] == 1, end
     assert (end["steps"] == [pytest.approx(-0.10)]) if near else end["steps"][0] > 0.03, end
     assert set(fast) <= {None}, fast
-    assert not [x for x in r.got[seen:] if "b_sweep_bound" in str(x)], "a piece refused on the way"
+    assert not [x for x in r.got[seen:] if "b_sweep_bound" in str(x) or "approach_speed" in str(x)], \
+        "a piece refused on the way"
     assert max(abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive") <= 0.09 + 1e-9
 
 
