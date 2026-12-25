@@ -155,11 +155,29 @@ def _cells(x=None, *, n=10, valid=10):
     return c
 
 
+def _hole(across):
+    """No depth over 8 x 10 cm of one side: what stands there (Codex: the rest of the lane had enough of it)."""
+    c = _cells()
+    k = bw.AHEAD_Y // 2 + across
+    c[2, 110:120, k:k + 4] = 0
+    return c
+
+
+def _edge(floor_m, dense_m):
+    """The floor in the picture from ``floor_m`` on, with little depth up to ``dense_m``."""
+    c = _cells()
+    c[:, :int(round(floor_m / bw.CELL_M))] = 0
+    c[2, :int(round(dense_m / bw.CELL_M))] = np.minimum(c[2, :int(round(dense_m / bw.CELL_M))], 3)
+    return c
+
+
 @pytest.mark.parametrize("cells, says", [
     ([_cells(1.5)] * 3, (1.5, 3)), ([_cells()] * 3, (None, 3)),
     ([_cells(1.5)] * 2 + [_cells()], (None, 3)),            # in two frames only: noise
-    ([_cells(1.5, n=2)] * 3, (None, 3)),                    # 14 returns in the way: fewer than a surface has
-    ([_cells(1.5, valid=4)] * 3, (None, 0)), ([None] * 3, (None, 0)),  # no depth there: it saw nothing
+    ([_cells(1.5, n=1)] * 3, (None, 3)),                    # 14 returns in the way: fewer than a surface has
+    ([_cells(1.5, valid=4)] * 3, (None, 0)), ([_hole(-6)] * 3, (None, 0)), ([_hole(2)] * 3, (None, 0)),  # one blade's lane
+    ([None] * 3, (None, 0)),  # no depth there: it saw nothing
+    ([_edge(1.0, 1.03)] * 3, (None, 3)), ([_edge(1.0, 1.1)] * 3, (None, 0)), ([_edge(1.35, 1.35)] * 3, (None, 0)),
     ([_cells(0.8)] * 3, (None, 3)),                         # behind the tips: the forks themselves
 ])
 def test_the_nearest_surface_past_the_tips(cells, says):

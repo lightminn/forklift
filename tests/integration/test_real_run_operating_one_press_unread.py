@@ -36,4 +36,4 @@ def test_a_pallet_nearer_than_its_place_on_the_map_is_never_reached(mcu_model, t
 
 def test_with_no_depth_ahead_it_stays_and_calls(mcu_model, tmp_path):
     end, lens, steps = called(mcu_model, tmp_path, 0.0, no_depth=True)
-    assert end["why"] == "ahead_unseen" and steps == [] and len(lens) == 4 and max(lens) - min(lens) < 0.01, (end, lens)
+    assert end["why"] == "ahead_unseen" and steps == [] and len(lens) == 3 and max(lens) - min(lens) < 0.01, (end, lens)

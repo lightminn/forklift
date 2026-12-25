@@ -44,9 +44,10 @@ One move, forward, to the lens at 0.68 m from the face; as far as the rules allo
   same. B's rectangle stays once a look since B saw another pallet too.
 - Nothing seen, and the depth ahead (`blade_way.nearest_ahead`; lead 2026-12-25): a place on the map may be farther off than
   any read, so the tips also keep 0.15 m to the nearest surface 2.5 to 15 cm over the floor within the blades' width, a
-  pallet or not, by the frames of the look that read nothing. Under half of the pixels there with a depth in all but two
-  frames: no nearer; two looks more from the stand, then the person with `ahead_unseen`. On the truck's frames of
-  12-21 to 12-23 the surface came out 2 to 3 cm before the read face (10 sets) and 92 % or more of the pixels had a depth.
+  pallet or not, by the frames of the look that read nothing. In three frames every 10 x 8 cm of that lane, 0.45 m from the
+  tips, must have a depth in half of its pixels. Else no move, forward or back: two looks more from the stand, then the
+  person with `ahead_unseen`. On the truck's frames of 12-21 to 12-23 the surface came out 2 to 3 cm before the read face
+  (10 sets), and the lane was seen in every one of the 39 sets.
 - The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
 - Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once, if the same checks let it. The way ahead is not free: the
   person, with the reason.

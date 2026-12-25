@@ -864,6 +864,17 @@ def test_depth_that_comes_back_at_a_later_look_lets_it_go_on():
     assert end["steps"] and end["steps"][0] > 0, end
 
 
+def test_depth_gone_at_the_nearest_stand_lets_it_go_back_no_more_than_on():
+    """Codex: the step back had not asked for the depth."""
+    r = b_done()
+
+    def gone(r_, rl):
+        if rl is not None and rl["moves"] >= 1:
+            SEES["depth"] = False
+    end = relook_through(r, [False] * 5, on_tick=gone)
+    assert end["state"] == "person" and end["why"] == "ahead_unseen" and len(end["steps"]) == 1 and end["steps"][0] > 0, end
+
+
 def test_something_low_in_the_blades_way_keeps_it_standing():
     """P1-2: what the look itself saw at the blades' height on the way there, whether or not it read the pallet."""
     import numpy as np

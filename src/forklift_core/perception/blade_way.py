@@ -25,8 +25,8 @@ OWN_M = 0.005
 STEP_M, CELL_M = 0.01, 0.01
 # the nearest surface ahead, a pallet or not (docs/plans/2026-12-23-c-near-read.md 3): over the floor, a pallet's height
 TALL_Z_M = (LOW_Z_M[0], 0.15)
-AHEAD_X, AHEAD_Y, AHEAD_Y_M = 240, 18, 0.02  # its cells in base_link: 1 cm along from 0, 2 cm to either side together
-SEEN_SHARE = 0.5  # of the pixels toward the floor there must carry a depth (the truck's records: 0.92 to 1.00)
+AHEAD_X, AHEAD_Y, AHEAD_Y_M = 240, 36, 0.02  # its cells in base_link: 1 cm along from 0, 2 cm across, the axis in the middle
+SEEN_SHARE, SEEN_X, SEEN_Y = 0.5, 10, 4  # of the pixels toward the floor must carry a depth, in every 10 x 8 cm of the lane
 
 
 def low_points(scene) -> np.ndarray:
@@ -57,8 +57,8 @@ def ahead_cells(scene) -> np.ndarray:
     has = np.isfinite(depth) & (depth > 0)
 
     def count(on, reach):
-        x, y = t[0] + reach * dx[on], np.abs(t[1] + reach * dy[on])
-        at = (x >= 0) & (x < AHEAD_X * CELL_M) & (y < AHEAD_Y * AHEAD_Y_M)
+        x, y = t[0] + reach * dx[on], t[1] + reach * dy[on] + AHEAD_Y * AHEAD_Y_M / 2
+        at = (x >= 0) & (x < AHEAD_X * CELL_M) & (y >= 0) & (y < AHEAD_Y * AHEAD_Y_M)
         cell = (x[at] / CELL_M).astype(int) * AHEAD_Y + (y[at] / AHEAD_Y_M).astype(int)
         return np.bincount(cell, minlength=AHEAD_X * AHEAD_Y)[:AHEAD_X * AHEAD_Y]
 
@@ -74,24 +74,38 @@ def ahead_cells(scene) -> np.ndarray:
 
 def nearest_ahead(cells, *, tip_x_m: float, to_x_m: float, half_y_m: float) -> tuple:
     """(base_link x of the nearest surface past the tips within ``half_y_m`` of the truck's axis or None, the frames that
-    saw the floor or a thing on it from the tips to ``to_x_m``). ``cells``: each frame's ``ahead_cells`` or None. A
-    surface is ``POINTS`` returns in 2 cm along, in ``FRAMES`` frames; fewer than ``FRAMES`` frames say nothing."""
+    saw the floor or a thing on it everywhere from the tips to ``to_x_m``). ``cells``: each frame's
+    ``ahead_cells`` or None. A surface is ``POINTS`` returns in 2 cm along, in ``FRAMES`` frames; fewer than ``FRAMES``
+    frames say nothing."""
     first = int(math.ceil((float(tip_x_m) + OWN_M) / CELL_M))
     last = min(AHEAD_X, int(math.ceil(float(to_x_m) / CELL_M)))
-    side = max(1, int(math.ceil(float(half_y_m) / AHEAD_Y_M - 1e-9)))
+    side = min(AHEAD_Y // 2, max(2, int(math.ceil(float(half_y_m) / AHEAD_Y_M - 1e-9))))
     near, saw = [], 0
     for c in cells:
         if c is None:
             continue
-        tall, rays, valid = np.asarray(c, int)[:, :, :side].sum(axis=2)
-        if not rays[first:last].sum() or valid[first:last].sum() < SEEN_SHARE * rays[first:last].sum():
+        lane = np.asarray(c, int)[:, :, AHEAD_Y // 2 - side:AHEAD_Y // 2 + side]
+        if not _seen(lane[1:, first:last]):
             continue
         saw += 1
-        tall = tall[first:]
+        tall = lane[0, first:].sum(axis=1)
         thick = np.nonzero(tall[:-1] + tall[1:] >= POINTS)[0]
         if len(thick):
             near.append((first + int(thick[0])) * CELL_M)
     return (sorted(near)[FRAMES - 1] if len(near) >= FRAMES else None), saw
+
+
+def _seen(rays) -> bool:
+    """``rays``: (all, with a depth) of the lane's cells; ``SEEN_X`` x ``SEEN_Y`` of them wherever laid are seen, from where
+    the floor comes into the picture: just past the tips it is below its edge, and only what stands some 6 cm high shows
+    there. The edge's own rows, thin of depth on the truck, count with the floor behind them."""
+    floor = np.nonzero(rays[0].all(axis=1))[0]
+    if not len(floor) or rays.shape[1] - floor[0] < SEEN_X:
+        return False
+    a = np.pad(rays[:, floor[0]:].cumsum(axis=1).cumsum(axis=2), ((0, 0), (1, 0), (1, 0)))
+    n, w = SEEN_X, min(SEEN_Y, rays.shape[2])
+    every, valid = a[:, n:, w:] - a[:, :-n, w:] - a[:, n:, :-w] + a[:, :-n, :-w]
+    return bool(np.all(valid >= SEEN_SHARE * every))
 
 
 def moved(points, pose) -> np.ndarray:
