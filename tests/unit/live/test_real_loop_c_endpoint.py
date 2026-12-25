@@ -4,6 +4,8 @@
 transition check's measured fit, the insert end's settle and stand). A's approach end keeps its stop (no physical fork
 judgement on A while the D5 runs by the bypass)."""
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -117,15 +119,30 @@ def test_a_c_approach_end_whose_stand_does_not_fit_is_refused_before_the_insert(
     assert [row["phase"] for row in warned(r, "endpoint_off_tolerance")] == ["approach"]
 
 
-def test_a_c_insert_end_whose_stand_does_not_fit_ends_before_the_lift(c_open, monkeypatch):
+def test_a_c_insert_end_whose_stand_does_not_fit_warns_and_lifts(c_open, monkeypatch):
+    """The forks are in: ended here they were a person's to back out (lead 2026-12-25)."""
     r = c_rig()
     miss_in(r, "insert", monkeypatch, yaw_off=0.03)
     shifted(r, "c_insert_end_check", monkeypatch)
     c_submitted(r)
     run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
-    assert ended(r) and "lift" not in stages(r), stages(r)
-    assert "insert_end:insert_fit_bound" in str(r.core.commands.end_reason)
-    assert r.loop.session.results[0]["c_mission"]["insert_end_fit"]["why"] == "insert_fit_bound"
+    assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
+    cm = r.core.state["c_mission"]
+    assert cm["insert_end_fit"]["why"] == "insert_fit_bound" and "insert_end_not_fitting" in cm["warnings"]
+    (row,) = warned(r, "insert_end_not_fitting")
+    assert row["why"] == "insert_fit_bound" and abs(row["offset_m"]) > 0.05
+
+
+def test_forks_in_too_deep_still_end_it_where_the_fit_reads_outside_too(c_open, monkeypatch):
+    r = c_rig()
+    miss_in(r, "insert", monkeypatch, yaw_off=0.03)
+    shifted(r, "c_insert_end_check", monkeypatch)
+    c_submitted(r)
+    s_ = r.loop.recognition.s
+    s_.fork_fit = dataclasses.replace(s_.fork_fit, usable_depth_m=1.0)
+    monkeypatch.setattr(r.loop, "_c_reach", lambda fit_, region, *, stop_m, yaw_rad: 9.0 if stop_m == 0.0 else None)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert ended(r) and r.core.commands.end_reason == "past_forward_limit", (r.core.commands.end_reason, stages(r))
 
 
 def test_a_c_insert_end_that_fits_records_its_judgement(c_open, monkeypatch):

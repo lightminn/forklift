@@ -81,6 +81,7 @@ export const WARN_TEXT = {
   support_short_predicted: "받침 길이 부족 예상",
   c_odom_terms_nominal: "C 주행 오차 명목값",
   insert_end_off_target: "삽입 끝 목표 어긋남",
+  insert_end_not_fitting: "포크가 포켓 벽에 닿은 것으로 계산됨 · 그대로 듦",
   short_of_lift_minimum: "얕게 넣고 들기",
   pocket_height_estimated: "포켓 높이 추정값",
   lift_sample_unusable: "승강 측정값 없음",

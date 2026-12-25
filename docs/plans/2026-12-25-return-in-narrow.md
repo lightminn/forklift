@@ -64,7 +64,22 @@ already. A plan that is found at the planner's own clearance is the same as befo
 Known and left (Codex): on the grid with far hits grown a carry found at 0.06 m is taken before the whole plan on the near
 marks is tried, and a first search that ended past its ladder's time but not by its status is followed by the second.
 
-## 6. Not here
+## 6. The way to the stand the camera reads from
+
+5 left the approach out because it keeps half the stopping gap already. That holds for a job that goes in by the place on
+the map (0.05 m, half of 0.10 m) and for the way in after the camera's read. It does not hold for the way to the stand the
+camera reads the pallet from: its gap is 0.28 m or more, so it was searched at the planner's own 0.10 m alone, and a room
+that let the truck carry and go home could still refuse the way to the pallet.
+
+A search for that way that ends with no way (not with its time) is now made once more at the permission's clearance, the
+first and the one replanned on the way (`plan_worker`, `b_approach.plan_approach`'s `permit_clearance_m`). It is asked
+after both grids, the one with far hits grown and the near one, had no way at the planner's own: a 6 cm way round
+outside the approach's area must not come before a 10 cm one inside it (Codex). The pallet itself is kept as far from as
+before: its rectangle grows by what the clearance gives up. Along its own axis that is up to 1.7 cm less when the truck
+stands turned 45 degrees to it, never under the 10 cm. The short straight to read the pallet (`relook_m`) keeps its own.
+A way found at the planner's own clearance is the same as before.
+
+## 7. Not here
 
 - A truck held by unknown cells, or allowed less than its wheels turn at, asks for no way round: its own change.
 - Short moves where no way is found at the stand, shared with the map drive (#1201).

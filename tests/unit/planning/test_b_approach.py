@@ -9,7 +9,7 @@ import pytest
 
 from forklift_core.planning import b_approach as ba
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
-from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario
+from forklift_core.planning.pallet_mission import PalletSite, SyntheticMissionGeometry, TransportScenario, site_poses
 
 C_STOP = 0.8
 LENS_TO_TIP = 0.33
@@ -132,6 +132,52 @@ def test_a_transport_the_planner_could_not_reach_does_not_refuse_b():
     """plan_transport would fail on the destination behind a wall; B never plans it."""
     got = _plan(1.75)
     assert got.plan.success and got.plan.transport is None
+
+
+def _slot(gap_m):
+    """A mark ``gap_m`` (more, by less than a cell) beside the truck where its last straight begins."""
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    geo = _plan(2.6).geometry
+    marks = np.zeros((800, 600), dtype=bool)
+    i = int((site_poses(PAL, geo)["prealign"].x_m + 1.0) / 0.01)
+    marks[i, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
+    return OccupancyGrid(-1.0, -3.0, 0.01, marks)
+
+
+@pytest.mark.parametrize("gap_m, plain, permit", [(0.15, True, True), (0.08, False, True), (0.04, False, False)])
+def test_a_way_with_none_at_the_planners_clearance_is_looked_for_at_the_permissions(gap_m, plain, permit):
+    """docs/plans/2026-12-25-return-in-narrow.md 6: the later legs had it already."""
+    from forklift_core.planning.plan_worker import _run
+
+    grid = _slot(gap_m)
+    before = _plan(2.6, occupancy=grid)
+    assert before.plan.success is plain, before.plan.status
+    start = _start_at(2.6, before.geometry)
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=grid, permit_clearance_m=0.06, trace=[])
+    got = _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
+    assert got["result"].success is permit, got["result"].status
+    searched = [r["clearance_m"] for r in got["trace"] if r["stage"] == "approach_search"]
+    assert searched == [0.10 if plain or not permit else 0.06]
+    if plain:
+        assert np.array_equal(got["result"].approach.poses, before.plan.approach.poses)
+
+
+def test_the_target_itself_is_kept_as_far_from_as_before(monkeypatch):
+    """Nearer to what stands about, not to the pallet: its rectangle grows by what the clearance gives up."""
+    seen, real = [], ba._search
+
+    def spy(start, end, rects, footprint, bounds, config, **k):
+        seen.append((config.clearance_m, rects[-1]))
+        return real(start, end, rects, footprint, bounds, config, **k)
+
+    monkeypatch.setattr(ba, "_search", spy)
+    _plan(2.6)
+    _plan(2.6, permit_clearance_m=0.06)
+    (far, hull), (near, wide) = seen
+    assert (far, near) == (0.10, 0.06)
+    assert wide.length_m - hull.length_m == pytest.approx(0.08) and wide.width_m - hull.width_m == pytest.approx(0.08)
 
 
 def test_the_target_obstacle_is_the_given_hull():

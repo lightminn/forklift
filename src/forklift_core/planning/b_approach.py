@@ -447,7 +447,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   target_pickup: PalletSite, start_rear: Pose2D, c_stop_distance_m: float, lens_to_fork_tip_m: float,
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
-                  budget_s: float | None = None, relook_m: float | None = None) -> BApproach:
+                  budget_s: float | None = None, relook_m: float | None = None,
+                  permit_clearance_m: float = 0.0) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -459,7 +460,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``relook_m`` (docs/design/2026-12-22-c-relook-mission-path.md 2.4): C's relook move instead -- a straight from
     the start along its own heading, forward when positive, back when negative, on the same obstacles, range rectangle
-    and other pallets; no search and no way round."""
+    and other pallets; no search and no way round.
+
+    ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md 6): searched at this clearance, the
+    permission's own, where the planner's is wider; the pallet itself is kept as far from as before. Not for the relook
+    move. The worker asks it after both grids had no way at the planner's."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
@@ -499,12 +504,19 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
     bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
-    approach_config = replace(config, clearance_m=min(config.clearance_m, geo.approach_gap_m / 2))
+    clearance = min(config.clearance_m, geo.approach_gap_m / 2)
+    if 0.0 < permit_clearance_m < clearance:
+        more = 2 * (clearance - permit_clearance_m)
+        pallet = replace(pallet, length_m=pallet.length_m + more, width_m=pallet.width_m + more)
+        clearance = float(permit_clearance_m)
+    approach_config = replace(config, clearance_m=clearance)
 
     def way(also=(), limit=None):
         approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *also],
                                                    geo.unloaded_footprint, bounds, approach_config,
                                                    occupancy=occupancy, deadline=op.sooner(deadline, limit)))
+        if trace is not None:
+            trace[-1]["clearance_m"] = float(approach_config.clearance_m)
         if not approach.success:
             return done(MissionPlan(False, f"approach:{approach.status}"))
         tail = note("approach_straight", _straight_plan(

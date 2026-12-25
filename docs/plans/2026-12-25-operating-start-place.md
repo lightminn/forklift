@@ -25,6 +25,10 @@ better, one of the two is wrong, so the person is asked too.
 The job ends **where its [시작] was pressed**, as the round tool's does. The insertion that the same press covers does not move
 that place to the approach's stand.
 
+A start pressed within 15 cm and 5 deg of the last job's own start keeps that one (`home_pressed`). Each way back ends 3-4 cm
+short, always the same way: three jobs in a row in the mock (ws1 33000) ended 3.4, 7.4 and 10.8 cm from the first start, 0.8,
+1.6 and 2.2 deg. A person who moves the truck by less than that is taken back to the earlier place (lead 2026-12-25).
+
 ## Parts
 
 | part | where |

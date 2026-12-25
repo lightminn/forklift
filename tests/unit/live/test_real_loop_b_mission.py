@@ -282,6 +282,15 @@ def test_the_b_mission_record_says_the_localization_bound_is_unqualified():
     assert ev["b"]["hull"] and ev["b"]["area"] and ev["b"]["bounds"]["cross_track_max_m"] == 0.10
 
 
+@pytest.mark.parametrize("limit", [0.0, 0.06])
+def test_the_way_to_the_stand_is_asked_at_the_permissions_clearance_too_with_its_option(limit):
+    r = b_rig(rig_kw={"core_options": {"real_permit_clearance_m": limit}})
+    b_submitted(r)
+    r.tick(2)
+    p = [p for name, p in r.jobs.submitted if name == "plan_approach"][-1]
+    assert p["kwargs"].get("permit_clearance_m") == (limit or None)
+
+
 def test_the_search_is_asked_for_the_reach_the_adoption_asks_for():
     """The search's rectangle is grown by what the stop's reach is more than its clearance; the adoption's, the gate's and
     the record's stay the range rectangle itself (HIL 2026-12-23: a turned pallet's way was found, then refused)."""
