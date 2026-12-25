@@ -1,0 +1,149 @@
+"""Something stands on the way to the pallet: a way round is searched after a second, as while carrying, and none found the
+truck waits and looks again -- a person who only walks by ends nothing (lead 2026-12-25; before, a minute there ended the
+approach and called the person)."""
+
+import math
+
+import pytest
+from forklift_core.live import real_run
+from real_loop_rig import CuspPath
+from test_real_loop_b_mission import run_until
+from test_real_loop_c_mission import _to_check, c_rig, c_submitted
+from test_real_loop_one_press import arrived_again, goes_in, pressed, put
+from test_real_loop_one_press import press_rig as press_rig_
+
+
+def held_rig(why="occupied", on=True, left_m=0.9):
+    """The approach of a joined start, held by the layer while ``block["on"]``; the replans' answers in ``block["ways"]``
+    (None: the way asked for is there; else the status)."""
+    r = press_rig_()
+    r.core.options.real_blocked_replans = 5
+    r.core.options.real_approach_blocked, r.core.options.known_approach_late_hold = on, True  # as the real run
+    r.core.B_HOLD_M = 0.10  # its last stretch on the wheels alone, which only waits, short: the rig's way is 1 m
+    r.plan.approach = CuspPath(0.0, -0.4, float(r.plan.approach.poses[-1, 0]), -1)
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.core.trackers["approach"].remaining_to_goal_m() < left_m,
+              limit=8000)
+    obstacle, block = r.core.obstacle, {"on": True, "why": why}
+    obstacle["dumps"] = 99
+    obstacle.setdefault("dumped_phases", set()).add("approach")
+    obstacle["layer"].limit = lambda *a, **k: (0.0, block["why"]) if block["on"] and r.core.ms.phase == "approach" \
+        else (math.inf, "ok")
+    return r, block
+
+
+def rows(r):
+    return r.core.state.get("blocked_replans") or []
+
+
+def seconds(r, s):
+    until = r.now + int(s * 1e9)
+    run_until(r, lambda: r.now >= until or r.loop.session.results, limit=20000)
+
+
+def test_the_real_run_turns_it_on():
+    assert real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)["real_approach_blocked"] is True
+
+
+def test_a_way_round_is_searched_after_a_second_and_driven():
+    r, block = held_rig()
+    tracker = r.core.trackers["approach"]
+    run_until(r, lambda: rows(r), limit=400)
+    block["on"] = False  # the way found is clear of it
+    run_until(r, lambda: r.core.trackers["approach"] is not tracker, limit=2000)
+    assert (rows(r)[0]["phase"], rows(r)[0]["status"]) == ("approach", "success")
+    assert arrived_again(r, 1) == ["approach_only_done"]  # the same mission
+    assert goes_in(r, 2) == "complete"
+
+
+@pytest.mark.parametrize("why", ["occupied", "unknown"])
+def test_no_way_it_waits_says_so_and_goes_on_when_it_is_clear(monkeypatch, why):
+    r, block = held_rig(why)
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    seconds(r, 200.0)
+    assert not r.loop.session.results and r.core.ms.phase == "approach"
+    assert len(rows(r)) >= 5 and {x["status"] for x in rows(r)[:-1]} <= {"no_path", "timeout"}
+    said = r.core.blocked_wait(r.loop._t(r.now))  # noqa: SLF001
+    assert said["phase"] == "approach" and said["limit_s"] is None and said["since_s"] > 100 and said["why"] == why
+    block["on"] = False
+    assert arrived_again(r, 1) == ["approach_only_done"]
+
+
+def test_a_stand_that_long_is_no_lack_of_progress_afterwards(monkeypatch):
+    """The clocks that watch for a truck getting nowhere do not count it."""
+    r, block = held_rig()
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    seconds(r, 90.0)
+    block["on"] = False
+    seconds(r, 3.0)
+    assert not r.loop.session.results or r.loop.session.results[0]["reason"] == "approach_only_done"
+
+
+def test_a_mark_that_comes_and_goes_does_not_stop_the_clocks():
+    """Codex round 1: only the ticks held are left out, not those between them."""
+    r, block = held_rig()
+    start, n = r.loop._t(r.now), 0  # noqa: SLF001
+    for n in range(400):
+        block["on"] = n % 40 == 0  # one tick in 0.8 s
+        r.tick()
+    t = r.loop._t(r.now)  # noqa: SLF001
+    assert r.core.docking_elapsed(start, t) > 0.9 * (t - start)
+
+
+def test_a_way_round_outside_the_area_drawn_is_taken_by_the_same_press():
+    r, block = held_rig()
+    tiny, sent = [0.0, 0.0, 0.01, 0.01, 0.0], r.loop.frozen.b  # the sweep check before each output reads its own copy
+    assert sent is not r.core.b_request["b"]
+    sent["preview_area"] = sent.get("preview_area") or list(sent["area"])
+    r.core.b_request["b"]["area"], sent["area"] = list(tiny), list(tiny)
+    tracker = r.core.trackers["approach"]
+    run_until(r, lambda: rows(r), limit=400)
+    block["on"] = False
+    run_until(r, lambda: r.core.trackers["approach"] is not tracker or r.loop.session.results, limit=2000)
+    assert rows(r)[0]["status"] == "success"
+    assert arrived_again(r, 1) == ["approach_only_done"]  # and no check stops it outside the first area
+
+
+def test_a_plain_b_keeps_to_the_area_the_person_confirmed():
+    r, block = held_rig()
+    r.core.b_request["b"].update(goes_on=False, area=[0.0, 0.0, 0.01, 0.01, 0.0])
+    run_until(r, lambda: rows(r) and rows(r)[0]["status"] != "asked", limit=3000)
+    assert rows(r)[0]["status"] == "b_outside_area"
+
+
+def test_on_the_last_stretch_it_waits_without_a_search():
+    """The SLAM is held there: no other way is asked, and nothing ends."""
+    r, block = held_rig(left_m=0.4)
+    assert r.core.slam["tracker"].mode == "holding"
+    seconds(r, 100.0)
+    assert rows(r) == [] and not r.loop.session.results
+    block["on"] = False
+    assert arrived_again(r, 1) == ["approach_only_done"]
+
+
+def test_off_a_minute_there_ends_it_as_before():
+    r, block = held_rig(on=False)
+    seconds(r, 80.0)
+    assert rows(r) == [] and any(
+        w in r.loop.session.results[0]["reason"] for w in ("obstacle_no_progress", "Tracking timeout"))
+
+
+def c_held(on):
+    """C's own last straight, something standing on it before the insert."""
+    r = c_rig(rig_kw={"real_layer": True, "core_options": {"real_approach_blocked": on, "real_transport_core": True}})
+    c_submitted(r)
+    _to_check(r)
+    cx, cy, length, _, yaw = r.loop.frozen.c["region"]
+    r.extra_boxes = ((cx - length / 2 * math.cos(yaw) + 0.03, cy, 0.02, 0.05),)
+    return r
+
+
+def test_the_last_straight_before_the_pallet_waits_too():
+    """Codex round 1: a hold of five seconds there ended the job."""
+    r = c_held(True)
+    seconds(r, 30.0)
+    assert r.core.ms.phase == "approach" and not r.loop.session.results, r.core.commands.end_reason
+    r.extra_boxes = ()
+    run_until(r, lambda: r.core.ms.phase != "approach" or r.loop.session.results, limit=6000)
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason
