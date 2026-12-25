@@ -1192,7 +1192,8 @@ def _compute(job: dict) -> dict:
         occ = snapshot_to_occupancy(plan_grid.snapshot(now_s, job["correction"], job["version"], suppress=suppress))
         # plan 2026-12-17-far-growth-replan: the plan worker's second try, with a far wall as it looks from near
         near = plan_grid.near_occupied(now_s, job["correction"], occ.occupied, suppress=suppress)
-        planning = (pallet_key, occ.with_near(near))
+        # the beams of this instant, the no-return ones the map answers for among them (#1181), say what is seen empty
+        planning = (pallet_key, occ.with_near(near, grid.unseen(now_s, job["correction"], near)))
         # each hit's own range bound grows the pallet for that hit alone (Codex 5a impl round 7 P2): a far scan's
         # wide bound does not clear what only a near scan saw beside the pallet
     path = job["path_ahead"]

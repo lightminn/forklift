@@ -658,6 +658,48 @@ class ObstacleGrid:
             occ = occ | _line_closed(occ, int(round(2 * cfg.close_gap_m / cfg.resolution_m)))
         return occ & np.asarray(occupied, dtype=bool)
 
+    def unseen(self, now_s: float, map_from_odom, occupied, *, near_m: float = 1.5) -> np.ndarray:
+        """The cells the drive permission would not pass even with the truck near them (docs/plans/2026-12-25-confirmed-way.md):
+        within the beams' reach, not in ``occupied``, and not FREE by the snapshot's own rules with the shrink of ``near_m``
+        from the rear axle at every distance. What lies past the reach is not judged: the truck sees it on its way."""
+        cfg, res = self.config, self.config.resolution_m
+        fresh = [s for s in self.scans if s.may_clear and -1e-9 <= now_s - s.stamp_s <= cfg.free_max_age_s]
+        shrink = self.radius_m(cfg.use_age_s, near_m, sensor=False)
+        if not fresh or shrink is None:
+            return np.zeros(cfg.shape, dtype=bool)
+        geos = [self._geometry(s, map_from_odom) for s in fresh if s.stamp_s == fresh[-1].stamp_s]
+        rear, laser = geos[-1][:2]
+        seen = np.logical_or.reduce([self._beams(geo) for geo in geos])
+
+        def with_body(mask):
+            out = mask.copy()
+            if fresh[-1].own_footprint is not None:
+                self._add_body(out, rear, fresh[-1].own_footprint)
+            return out
+        occupied = np.asarray(occupied, dtype=bool)
+        free = _erode(with_body(seen), shrink / res) & ~occupied
+        if cfg.free_min_width_m > 0:
+            radius = cfg.free_min_width_m / 2 / res
+            free &= _opened(with_body(free), radius, _disk_offsets(radius))
+        if cfg.taper_m > 0:
+            free &= ~_dilate(occupied, cfg.taper_m / res + 1.0)
+        gx = cfg.x_min_m + (np.arange(cfg.shape[0]) + 0.5) * res
+        gy = cfg.y_min_m + (np.arange(cfg.shape[1]) + 0.5) * res
+        reach = np.hypot(gx[:, None] - laser[0], gy[None, :] - laser[1]) <= cfg.max_clear_m - 2.0 * shrink
+        return reach & ~free & ~occupied
+
+    def _beams(self, geo) -> np.ndarray:
+        """The cells one scan's beams crossed. Hit beams stop short of the hit by the range error bound and a cell: a beam
+        that reads long must not clear the surface it hit."""
+        cfg = self.config
+        _, laser, ranges, cos_a, sin_a, usable, limit = geo
+        finite = np.isfinite(ranges)
+        clear_to = np.where(ranges == np.inf, cfg.max_clear_m, np.where(finite, np.minimum(ranges, cfg.max_mark_m), 0.0))
+        clear_to = np.where(usable, np.minimum(np.minimum(clear_to, cfg.max_clear_m), limit), 0.0)
+        bound = cfg.sensor_bound_at(np.where(finite, ranges, 0.0))
+        clear_to = np.where(finite & (ranges <= cfg.max_mark_m), clear_to - bound - cfg.resolution_m, clear_to)
+        return self._ray_mask(laser, cos_a, sin_a, np.maximum(clear_to, 0.0))
+
     def _marks(self, scan, age, geo, suppress=None, growth_range_m=None):
         """(x, y, radius) of every OCCUPIED disk this scan places, or None. ``suppress``: see ``snapshot``.
         ``growth_range_m``: the radii of the hits beyond it as at it (``near_occupied``); None: each at its own range."""
@@ -733,15 +775,7 @@ class ObstacleGrid:
         res = cfg.resolution_m
         raw = np.zeros((nx, ny), dtype=bool)
         for scan, age, geo in group:
-            rear_map, laser, ranges, cos_a, sin_a, usable, limit = geo
-            finite = np.isfinite(ranges)
-            clear_to = np.where(ranges == np.inf, cfg.max_clear_m, np.where(finite, np.minimum(ranges, cfg.max_mark_m), 0.0))
-            clear_to = np.where(usable, np.minimum(np.minimum(clear_to, cfg.max_clear_m), limit), 0.0)
-            # Hit beams stop short of the hit by the range error bound and a
-            # cell: a beam that reads long must not clear the surface it hit.
-            bound = cfg.sensor_bound_at(np.where(finite, ranges, 0.0))
-            clear_to = np.where(finite & (ranges <= cfg.max_mark_m), clear_to - bound - res, clear_to)
-            raw |= self._ray_mask(laser, cos_a, sin_a, np.maximum(clear_to, 0.0))
+            raw |= self._beams(geo)
         if not raw.any():
             return
         scan, age, geo = group[0]
@@ -790,13 +824,7 @@ class ObstacleGrid:
         res = cfg.resolution_m
         raw = np.zeros((nx, ny), dtype=bool)
         for scan, age, geo in group:
-            rear_map, laser, ranges, cos_a, sin_a, usable, limit = geo
-            finite = np.isfinite(ranges)
-            clear_to = np.where(ranges == np.inf, cfg.max_clear_m, np.where(finite, np.minimum(ranges, cfg.max_mark_m), 0.0))
-            clear_to = np.where(usable, np.minimum(np.minimum(clear_to, cfg.max_clear_m), limit), 0.0)
-            bound = cfg.sensor_bound_at(np.where(finite, ranges, 0.0))
-            clear_to = np.where(finite & (ranges <= cfg.max_mark_m), clear_to - bound - res, clear_to)
-            raw |= self._ray_mask(laser, cos_a, sin_a, np.maximum(clear_to, 0.0))
+            raw |= self._beams(geo)
         steps: list = []
         if not raw.any():
             return steps

@@ -313,6 +313,8 @@ function standWords(st) {
   const b = st.blocked_wait;
   if (st.covered_wait) return ["라이다 앞을 봐 주세요", `벽이 있어야 할 쪽에서 돌아오는 빛이 없습니다. ${s(st.covered_wait)} 가린 것을 치우면 스스로 이어 갑니다.`];
   if (b) {
+    const unseen = b.why === "unknown"; // nothing stands there: nobody has seen it empty
+    if (unseen) return ["앞을 아직 다 보지 못해 서 있습니다", `${s(b)} 조금 움직여 다시 보고, 보이는 곳으로 가는 길을 찾습니다${b.tries > 0 ? ` (${b.tries}번째)` : ""}. 라이다를 가린 것이 있으면 치워 주세요.`];
     return ["앞이 막혀 서 있습니다", `${s(b)} ${b.limit_s == null ? `다른 길을 ${b.tries > 0 ? `${b.tries}번 찾았고 계속 찾습니다` : "찾고 있습니다"}.` : `${Math.round(Number(b.limit_s))}초가 되면 일을 멈춥니다.`} 가는 길에 놓인 것을 치우면 스스로 이어 갑니다.`];
   }
   if (st.plan_wait?.detour) {
