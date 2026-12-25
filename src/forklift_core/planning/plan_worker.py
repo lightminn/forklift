@@ -182,8 +182,9 @@ AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the core's own drift
 
 
 def _leg_ahead(payload: dict) -> dict:
-    """The carry planned while the forks still go in (docs/plans/2026-12-24-carry-ahead.md), kept here for the ``leg``
-    job that names its tag."""
+    """The carry planned while the forks still go in (docs/plans/2026-12-24-carry-ahead.md), or the way back planned
+    while the truck goes and carries (docs/plans/2026-12-25-return-ahead.md), kept here for the ``leg`` job that names its
+    tag."""
     _ahead.clear()
     started = time.monotonic()
     got = _run("leg", payload["leg"])
@@ -203,6 +204,16 @@ def _take_ahead(pm, payload: dict) -> tuple:
     if (math.hypot(start.x_m - x, start.y_m - y) > AHEAD_START_M
             or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AHEAD_START_RAD):
         return None, "start"
+    if payload["kind"] == "return":
+        # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for
+        # the searches before it were gone through then and the truck shall not stand here for them again
+        found = {k: _ahead["answer"][k] for k in ("permit_clearance", "near_growth") if k in _ahead["answer"]}
+        which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
+        kwargs = payload[which + "kwargs"]
+        kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
+        if not pm.return_still_clear(way, *payload[which + "args"], **kwargs):
+            return None, "blocked"
+        return {"result": way, "tight": False, **found}, "taken"
     if not pm.leg_still_clear(way, *payload["args"], **payload["kwargs"]):
         return None, "blocked"
     return {"result": way, "tight": False}, "taken"
