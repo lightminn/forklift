@@ -525,7 +525,7 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.steer_command_margin = FW_STEER_COMMAND_MARGIN_RAD; /* the host's command clip (vehicle.yaml) */
     for (int ch = 0; ch < DRIVE_CH_COUNT; ch++) {
         c.duty_sign[ch] = 1;
-        c.overcurrent_a[ch] = 5.0f;
+        c.overcurrent_a[ch] = 10.0f; /* the board's (board_config.c; it was 5 A here until 2026-12-26) */
     }
     /* the wheels as the board has them (vehicle.yaml wheel_duty_sign, the host's polarity check reads the same):
        with (+1, +1) here the host read a sound R as reversed (Codex truck-night P2) */
