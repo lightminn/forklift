@@ -26,6 +26,7 @@ export const REASONS = {
   "insert_start_misaligned": "삽입 시작 자세가 포켓에 맞지 않아 삽입 전에 멈췄습니다",
   "insert_yaw_bound": "포크 각도가 포켓 허용 범위를 넘어 멈췄습니다",
   "insert_fit_bound": "삽입 중 포크가 포켓 벽 여유를 넘게 되어 멈췄습니다",
+  "insert_speed_bound": "바퀴가 출발할 때마다 빨라져 포크가 포켓 벽 여유를 넘을 수 있어, 여러 번 다시 출발한 뒤 멈췄습니다",
   "c_registration_lost": "C 등록이 바뀌어 멈췄습니다",
   "stop_ended": "첫 주행 명령이 적용된 것을 확인하지 못해 끝냈습니다",
   "parent_read_hold": "인식 읽기를 이 프로세스가 대신 하는 동안 30 초 넘게 기다려 멈췄습니다",

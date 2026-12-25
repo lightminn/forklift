@@ -660,6 +660,146 @@ def test_a_fit_lost_inside_the_insert_refuses_the_next_piece_and_ends_with_the_f
     _ended_in_insert(r, "insert_fit_bound")
 
 
+def _over(r, when):
+    """The stop from the speed of the moment does not fit while ``when(tips before the face m, the piece's speed)``."""
+    loop, env = r.loop, r.loop._c_envelope  # noqa: SLF001
+
+    def tips():
+        from forklift_core.live import c_region as cr
+        return cr.relative_pose(loop.odom_pose, loop.recognition.registration.candidate.face_odom)[0] \
+            + r.core.geometry.axle_to_fork_tip_m
+
+    def wide(booked, speed_mps=None):
+        got = env(booked, speed_mps)
+        return {**got, "yaw_rad": 0.5, "lateral_m": 0.05} if when(tips(), abs(float(
+            booked.speed_mps if speed_mps is None else speed_mps)), speed_mps is None) else got
+
+    loop._c_envelope = wide  # noqa: SLF001
+    sent, events = [], loop.events
+    loop.events = lambda e: (sent.append((r.core.ms.phase, tips(), e)), None if events is None else events(e))[1]
+    return sent
+
+
+def _drives(sent):
+    return [(at, e["speed_mps"]) for p, at, e in sent if p == "insert" and e["t"] == "frame_queued" and e["purpose"] == "drive"]
+
+
+def _over_speed(r):
+    return r.core.state["c_mission"]["insert_writes"]["over_speed"]
+
+
+def test_a_fit_lost_to_the_speed_of_a_moment_before_the_pallet_changes_nothing(c_open):
+    """The slowed mock day of 2026-12-25: the push that starts the wheels showed 0.099 m/s for one reading with the tips
+    24 cm before the pallet, and the insert ended (``insert_yaw_bound``) with 17 mm of room at a stand."""
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    sent = _over(r, lambda tips, v, had: tips < -0.2)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    got = _over_speed(r)
+    assert got["outside"] > 0 and got["slowed"] == got["held"] == 0
+    assert max(v for at, v in _drives(sent) if at < -0.2) > r.loop.INSERT_SLOW_MPS
+
+
+def test_a_fit_lost_to_the_speed_inside_the_pallet_slows_the_truck_and_it_goes_on(c_open):
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    slow = r.loop.INSERT_SLOW_MPS
+    sent = _over(r, lambda tips, v, had: 0.05 < tips < 0.10 and v > slow + 1e-9)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    inside = [v for at, v in _drives(sent) if 0.05 < at < 0.10]
+    assert inside and max(inside) <= slow + 1e-9 and min(inside) > 0.0
+    assert max(v for at, v in _drives(sent) if at > 0.10) > slow
+    assert not [e for _, _, e in sent if e["t"] == "gate" and not e["verdict"].startswith("pass")
+                and "insert_" in e["verdict"]]
+
+
+def test_a_truck_the_slower_speed_does_not_slow_is_held_and_goes_on(c_open):
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    over = [80]  # ticks
+
+    def when(tips, v, had):
+        if tips < 0.05 or over[0] <= 0 or not had:
+            return False
+        over[0] -= 1
+        return True
+
+    sent = _over(r, when)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    got = _over_speed(r)
+    assert got["slowed"] >= 1 and got["held"] >= 1
+    assert [e for _, _, e in sent if e["t"] == "gate" and e["verdict"] == "wait:insert_speed:wait"]
+
+
+def test_a_truck_whose_stop_does_not_fit_at_the_slower_speed_either_is_held_at_once(c_open):
+    """Codex 2026-12-25: 1 mm of room and half a second at 0.03 m/s take the tips 2.6 mm aside."""
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    over = [40]
+
+    def when(tips, v, had):
+        if tips < 0.05 or over[0] <= 0:
+            return False
+        over[0] -= had
+        return True
+
+    _over(r, when)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    got = _over_speed(r)
+    assert got["slowed"] == 0 and got["held"] >= 1
+
+
+def test_slowing_down_is_judged_with_the_way_it_takes(c_open):
+    loop = c_rig().loop
+    m, slow = loop._b_stop_model(mechanical=True), loop.INSERT_SLOW_MPS  # noqa: SLF001
+
+    def travel(v):
+        return loop._stop_envelope(v, 0.1, m)["travel_m"]  # noqa: SLF001
+
+    for v in (0.05, 0.09):
+        got = loop._slowed_mps(v)  # noqa: SLF001
+        assert slow < got < v
+        assert travel(got) == pytest.approx(m["latency_s"] * slow + v ** 2 / (2 * m["decel_mps2"]))
+    assert loop._slowed_mps(slow) == pytest.approx(slow)  # noqa: SLF001
+
+
+def test_where_the_push_was_held_three_times_the_next_one_is_half(c_open):
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    loop, slow = r.loop, r.loop.INSERT_SLOW_MPS
+    run_until(r, lambda: "last" in (r.core.state.get("c_mission", {}).get("insert_writes") or {}))
+    reg = loop.recognition.registration
+    tips = loop._c_fit_at_stop(SimpleNamespace(speed_mps=0.06, seq=None, steering=(0.0,)), reg)["tips_m"]  # noqa: SLF001
+    loop._c_slow = {"mission_id": r.core.commands.mission_id, "since": 0, "last": 0, "held": 0, "held_from": 0,  # noqa: SLF001
+                    "at": tips}
+    over = r.core.state["c_mission"]["insert_writes"].setdefault("over_speed", {"here": 2})
+    assert loop._c_insert_speed(0.06, (0.0,)) == 0.06  # noqa: SLF001
+    over["here"] = loop.INSERT_HOLDS_PUSH
+    assert loop._c_insert_speed(0.06, (0.0,)) == slow  # noqa: SLF001
+    loop._c_slow["at"] = tips - 0.011  # noqa: SLF001 -- past the place
+    assert loop._c_insert_speed(0.06, (0.0,)) == 0.06  # noqa: SLF001
+
+
+def test_an_insert_held_again_and_again_in_one_place_says_why_and_ends(c_open):
+    r = c_rig()
+    c_submitted(r)
+    _to_insert(r)
+    _over(r, lambda tips, v, had: tips >= 0.05 and v > 0.0 and had)
+    mission = r.core.state["c_mission"]
+    _ended_in_insert(r, "insert_speed_bound")
+    got = mission["insert_writes"]["over_speed"]
+    assert got["held"] == r.loop.INSERT_HOLDS_END + 1 and got["here"] == got["held"]
+
+
 def test_a_reach_past_a_measured_usable_depth_refuses_a_later_piece(c_open):
     """R3: the first pieces pass; once the tips plus the stop reach past the measured usable depth, the piece is not
     sent and the insert ends with the field recovery."""
