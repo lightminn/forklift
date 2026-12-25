@@ -613,7 +613,7 @@ def test_a_truck_held_by_the_slack_within_a_cusps_acceptance_goes_on_and_its_sto
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     stops = [s for s in r.core.hooks.cusp_monitor().records if s["phase"] == "transport"]
     assert stops[0]["stood"] and not any(s.get("withdrawn") for s in stops), stops
-    assert r.core.state["cusp_releases"][0]["decision"] == "released" and r.stop_asked == []
+    assert r.loop.session.results[-1]["cusp_releases"][0]["decision"] == "released" and r.stop_asked == []
 
 
 def test_a_stood_final_end_lowers_a_second_after_the_last_refusal_of_an_occupied_cell(monkeypatch):
