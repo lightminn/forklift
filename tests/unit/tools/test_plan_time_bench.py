@@ -19,10 +19,15 @@ def load():
 
 
 def test_the_easy_place_is_planned_with_and_without_room(tmp_path):
-    bench = load()
+    from forklift_core import kernels
+
+    bench, before = load(), kernels.mode()
     out = tmp_path / "plan_time.json"
     assert bench.main(["--places", "easy", "--json", str(out)]) == 0
     bare, room = json.loads(out.read_text())["rows"]
+    # searched as the operating run searches, and the process left as it was
+    assert bare["route_search"] == room["route_search"] == ("compiled" if kernels.find_numba() else "python")
+    assert kernels.mode() == before
     assert bare["found"] and bare["margin_ratio"] is None and bare["kept"] == {}
     assert room["found"] and 0 < room["margin_ratio"] < 1 and set(room["kept"]) == {"approach", "transport", "return_home"}
     assert room["searched_twice"] == sorted(n for n, v in room["kept"].items() if v != "margin")

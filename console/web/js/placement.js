@@ -289,10 +289,10 @@ const behindText = (names) => (names.every(isSupport) ? "받침이 물러날 길
 const BEHIND_TEXT = "앞서 내려놓은 팔레트가 물러날 길을 막고 있습니다 · 치웠으면 지도에서 그 팔레트의 × 를 누르고, 아니면 집을 팔레트를 더 멀리 놓으세요";
 const SEARCH_TELL_S = 3; // an easy spot is answered before: no count flashes by
 
-// The truck's computer looks for a good two minutes for an ordinary spot (87 and 134 s in the mock slowed 4.5 times,
-// ws1 32991): that is said, and only after it the search is called long. It goes on until there is a way or none.
-export const SEARCH_NOT_YET_S = 150;
-export const SEARCH_USUAL = "보통 2분쯤 걸립니다";
+// An ordinary spot takes 4 to 13 s in the mock slowed 4.5 times (ws1 33119; 84 and 128 s before the search was compiled):
+// that is said with room, and only well after it the search is called long. It goes on until there is a way or none.
+export const SEARCH_NOT_YET_S = 60;
+export const SEARCH_USUAL = "보통 30초 안에 찾습니다";
 
 // {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement. ``direct``: the
 // start goes straight in, without the camera.

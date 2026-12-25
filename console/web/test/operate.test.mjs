@@ -262,9 +262,9 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.match(long.text, /75초째 .*계속 찾고/);
   const prepare = (since_s) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s, dropped: 0 } });
   assert.match(prepare(12.4).text, /12초째/);
-  assert.equal(prepare(149).title, "길을 찾고 있습니다");
-  assert.equal(prepare(150).title, "아직 길을 못 찾았습니다");
-  assert.match(prepare(150).text, /150초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
+  assert.equal(prepare(59).title, "길을 찾고 있습니다");
+  assert.equal(prepare(60).title, "아직 길을 못 찾았습니다");
+  assert.match(prepare(60).text, /60초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
   for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
 });
@@ -313,10 +313,10 @@ test("a way that does not come is told after a while, and the places may be move
   assert.match(at(s.task.job.at + 60000).title, /아직 없습니다/);
   const looking = (for_s) => { s.state.placement.check = { rev: s.state.placement.rev, state: "checking", for_s }; return at(s.task.job.at + for_s * 1000); };
   // two minutes are the usual on the truck's computer: said so from the start, not called long (lead 2026-12-25)
-  assert.match(looking(0).text, /^보통 2분쯤 걸립니다\. 찾으면 스스로 출발하니/);
-  for (const t of [45, 149]) assert.match(`${looking(t).title}. ${looking(t).text}`, new RegExp(`^길을 찾고 있습니다\\. 보통 2분쯤 걸립니다\\. ${t}초째입니다\\. .*STOP 을 누르면 그만둡니다`));
-  const long = looking(150); // it goes on until there is a way or none (lead 2026-12-25)
-  assert.equal(`${long.title}. ${long.text}`, "아직 길을 못 찾았습니다. 150초째 찾고 있습니다. 다른 자리를 찍어도 됩니다. STOP 을 누르면 그만둡니다.");
+  assert.match(looking(0).text, /^보통 30초 안에 찾습니다\. 찾으면 스스로 출발하니/);
+  for (const t of [45, 59]) assert.match(`${looking(t).title}. ${looking(t).text}`, new RegExp(`^길을 찾고 있습니다\\. 보통 30초 안에 찾습니다\\. ${t}초째입니다\\. .*STOP 을 누르면 그만둡니다`));
+  const long = looking(60); // it goes on until there is a way or none (lead 2026-12-25)
+  assert.equal(`${long.title}. ${long.text}`, "아직 길을 못 찾았습니다. 60초째 찾고 있습니다. 다른 자리를 찍어도 됩니다. STOP 을 누르면 그만둡니다.");
   assert.deepEqual(long.marks, ["pallet", "drop"]);
 });
 

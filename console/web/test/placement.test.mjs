@@ -494,8 +494,8 @@ test("a long search says how long, as the vehicle counts it, and what helps", ()
   const said = (for_s) => { s.placement.check = { rev: 4, state: "checking", for_s }; return checkLine(s).text; };
   assert.equal(said(undefined), "놓은 자리를 확인하고 있습니다");
   assert.equal(said(1), "놓은 자리를 확인하고 있습니다");
-  for (const t of [8, 149]) assert.equal(said(t), `길을 찾고 있습니다 · 보통 2분쯤 걸립니다 · ${t}초째`);
-  assert.match(said(150), /^아직 길을 못 찾았습니다 · 150초째 찾고 있습니다 · 다른 자리를 찍어도 됩니다 · .*더 띄우면/); // still looking
+  for (const t of [8, 59]) assert.equal(said(t), `길을 찾고 있습니다 · 보통 30초 안에 찾습니다 · ${t}초째`);
+  assert.match(said(60), /^아직 길을 못 찾았습니다 · 60초째 찾고 있습니다 · 다른 자리를 찍어도 됩니다 · .*더 띄우면/); // still looking
 });
 
 test("an open field recovery is the one next thing, its button named and bound to that recovery", () => {
