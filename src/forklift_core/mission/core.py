@@ -4312,16 +4312,17 @@ class MissionCore:
                                   "leg_remaining_m": float(tr_.leg_remaining_m()), "status": tracking.status,
                                   "cusp_pending": bool(tracking.cusp_pending), "failure": tracking.failure,
                                   "speed_mps": float(tracking.speed_mps)}
+        mon_now_ = hooks.cusp_monitor() if hasattr(hooks, "cusp_monitor") else None
         if getattr(self, "real_cusp_ready", None) is not None:
             # real cusp continue: the loop's measured stand
             tracking = (self._real_stand_decide(t, rear, tracking)
                         if self.real_cusp_ready["stop"]["reason"] == "no_progress" else self._real_cusp_decide(t, tracking))
         elif self._stand_left is not None:
             tracking = self._stand_left_tick(t, rear, tracking)
-        elif getattr(hooks.cusp_monitor(), "standing", False) and self.stand_release_open(ms.phase):
+        elif getattr(mon_now_, "standing", False) and self.stand_release_open(ms.phase):
             # the wheels stand just short of a gear change and are asked to roll on: the check from here goes on meanwhile
             self._stand_steps(tuple(float(v) for v in rear), trackers[ms.phase])
-        elif getattr(hooks.cusp_monitor(), "stop", None) is None:  # (a stop just made: the check is its own)
+        elif getattr(mon_now_, "stop", None) is None:  # (a stop just made: the check is its own)
             self._stand_check = None
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
         # Fix A / A' records (cusp_heading_hold): every tracker tick, on the tracker's own
