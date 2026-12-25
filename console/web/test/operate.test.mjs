@@ -261,7 +261,8 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const prepare = (since_s) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s, dropped: 0 } });
   assert.match(prepare(12.4).text, /12초째/);
   assert.equal(prepare(70).title, "아직 길을 못 찾았습니다");
-  assert.match(prepare(70).text, /70초째 .*다른 자리/);
+  assert.match(prepare(70).text, /70초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
+  for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
 });
 
@@ -310,7 +311,7 @@ test("a way that does not come is told after a while, and the places may be move
   const looking = (for_s) => { s.state.placement.check = { rev: s.state.placement.rev, state: "checking", for_s }; return at(s.task.job.at + for_s * 1000); };
   assert.match(looking(45).text, /45초째 찾고 있습니다/);
   const long = looking(75); // it goes on until there is a way or none (lead 2026-12-25)
-  assert.equal(`${long.title}. ${long.text}`, "아직 길을 못 찾았습니다. 75초째 찾고 있습니다. 다른 자리를 찍어도 됩니다.");
+  assert.equal(`${long.title}. ${long.text}`, "아직 길을 못 찾았습니다. 75초째 찾고 있습니다. 다른 자리를 찍어도 됩니다. STOP 을 누르면 그만둡니다.");
   assert.deepEqual(long.marks, ["pallet", "drop"]);
 });
 
