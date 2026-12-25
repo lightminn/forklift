@@ -24,7 +24,8 @@ from forklift_core.plant.lift_timed import load_lift_timed
 
 LINK = steer_link.DEFAULT_PATH
 
-# base_link: 0.374 m behind the fork tips as on the truck (tape and drives, 2026-12-23); depth.yaml's nominal 0.619 is 0.331
+# base_link: 0.374 m behind the fork tips (tape and drives, 2026-12-23), where the run itself puts it: depth.yaml's nominal
+# 0.619 with its taped row. The bench had set the nominal to this, and the taped row then took the 4.3 cm off twice
 LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
@@ -264,7 +265,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = pallet_centre(yaw_deg), pallet_centre()
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), lens_x=LENS_BASE_X,
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH),
                       also=_approved_inside_free(_board_lift_identity(mcu_model)) if counted else None,
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
