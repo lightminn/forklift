@@ -173,6 +173,8 @@ class Result:
     seen: tuple = ()                              # B: every pallet read, in range or not (``SeenPallet``)
     relook: bool = False  # C: a candidate for moving to look again (design 2.1); the loop's own checks decide
     low: tuple = field(default=(), compare=False, repr=False)  # C: ``Candidate.low`` of a look that made no candidate too
+    ahead: tuple = field(default=(), compare=False, repr=False)  # C without a candidate: each frame's ``blade_way.ahead_cells``
+    two_seen: bool = False  # C without a candidate: a frame of it held two different pallets
     look_for: str | None = None  # C with ``openings_apart``: what the look again is for ("place" | "openings" | "blocked")
 
 
@@ -263,7 +265,8 @@ def _compute(fz: Frozen, *, read) -> Result:
     if dec.status != "c_result":
         # nothing read, none of it held for not a pallet: moving may read it (design 2.1); two pallets never
         return Result(fz, dec.status, (), (), frames=frames, low=low,
-                      relook=dec.status == "c_unresolved" and not dec.non_pallet)
+                      relook=dec.status == "c_unresolved" and not dec.non_pallet, two_seen=dec.ambiguous > 0,
+                      ahead=tuple(r.ahead for r in reads))
     face_odom = compose(inverse(fz.correction), dec.face)
     why = bd.range_check_c(dec.face, rng, deck_depth_m=fz.deck_depth_m)
     if why is not None:

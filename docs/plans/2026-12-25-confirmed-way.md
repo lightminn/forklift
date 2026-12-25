@@ -1,0 +1,48 @@
+# Ways over ground nobody has seen empty (lead 2026-12-25)
+
+The planner takes a cell that is neither marked nor seen empty for free. The drive permission does not: it needs FREE. So a
+way was planned over such cells and the truck stood before them, and nothing asked for another way: only an occupied cell
+did. The operating run's carry and way back now do both things the lead asked for.
+
+## 1. Planned as the permission judges
+
+A leg's way that crosses cells not seen empty is asked for once more with those cells as obstacles, at the permission's own
+clearance (0.06 m), for at most 5 s or half of what the job has left. Found, it is taken; else the first one stays. The cells
+are the layer's own, after its rule that ground the map holds empty counts as seen (#1181), so an old map's open floor is no
+obstacle. Not asked where it cannot help: the way crosses none, or the goal itself lies on such ground. Cells around the
+truck where it stands do not count. The answer says `confirmed: {taken, why, wall_s, length_m}`.
+
+## 2. Held before them, a short move and another look
+
+One second held before cells not seen empty now asks for another way as an occupied cell does, with the same pauses
+(`blocked_replans`, `why: unknown`). A covered LiDAR's stand is still waited out.
+
+What holds a truck is judged from where it stands. A little off that place the LiDAR sees round the corner and the wheels
+stand elsewhere, so mostly another answer comes. When the search finds no way, or the way the truck is held on, or a way was
+already tried from this place, the answer starts with one short arc (`planning/short_move.py`, shared with the drive to a
+spot, #1201): 0.4 m, then 0.2 m; the held gear straight, then away from the held turn, then the same turn, then the other
+gear. With a pallet on the forks 0.2 m first, and back before on. No arc is made twice from one place in a stage. Its sweep must not
+touch a mark and it ends as far off them as the plan from there has to keep. The way then goes on from its end; if none is found
+there, back along it and on the way the truck had.
+
+Of a need's time the first search has half, the one at the permission's clearance up to 0.7, the short move's the rest.
+Before an occupied cell the short move comes from the second need at one place on: the first is a plan's own.
+
+The page says why it stands: "앞을 아직 다 보지 못해 서 있습니다", for how long, and that it moves a little and looks again.
+
+## 3. What it is for
+
+Mock stp2 (ws1 32663), the second job's way back beside a pillar: the permission's answer went between `unknown` and
+`occupied` from second to second, the wheels held 4.6 deg off the planned straight; twenty needs, the last ones each
+`invalid_start`, and the truck stood.
+
+Mock unk1 (32693), the same job with this change: held beside the same pillar and home by itself: a
+return of 403 s, its first 164 s with seven searches and one short move of 0.2 m. Four of its seven searches ran out with nothing done; since then a search that
+finds nothing still makes the short move and goes on along the way the truck was held on.
+
+## 4. Not here
+
+- The cells not seen empty come from the newest scan alone: one hidden for a moment behind somebody walking by may send a way
+  round them although the permission, which keeps several scans, would pass.
+- FREE begins 24-26.5 cm off a wall: its parts are to be measured first.
+- The approach is not replanned for unknown cells: a B or a C has its own re-approach.

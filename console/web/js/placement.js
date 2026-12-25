@@ -290,6 +290,8 @@ const BEHIND_TEXT = "앞서 내려놓은 팔레트가 물러날 길을 막고 �
 const SEARCH_TELL_S = 3; // an easy spot is answered before: no count flashes by
 const SEARCH_LONG_S = 20; // an easy one takes some 10 s beside another pallet, a tight one minutes (laptop, 2026-12-17)
 
+export const SEARCH_NOT_YET_S = 60; // it goes on until there is a way or none (lead 2026-12-25)
+
 // {tone, text} of the newest judgement, or null when nothing is placed or it is of an older placement. ``direct``: the
 // start goes straight in, without the camera.
 export function checkLine(status, { direct = true } = {}) {
@@ -299,6 +301,7 @@ export function checkLine(status, { direct = true } = {}) {
   if (c.state === "checking") {
     const s = c.for_s ?? 0; // how long the vehicle has looked for this route; absent while it has not begun
     if (s < SEARCH_TELL_S) return { tone: "wait", text: "놓은 자리를 확인하고 있습니다" };
+    if (s >= SEARCH_NOT_YET_S) return { tone: "wait", text: `아직 길을 못 찾았습니다 · ${s}초째 찾고 있습니다 · 다른 자리를 찍어도 됩니다` };
     return { tone: "wait", text: [`길을 찾고 있습니다 · ${s}초째`, s >= SEARCH_LONG_S
       ? "좁은 자리라 오래 걸리거나 안 될 수 있습니다 · 구역 끝이나 다른 팔레트에서 더 띄워 보세요" : ""].filter(Boolean).join(" · ") };
   }

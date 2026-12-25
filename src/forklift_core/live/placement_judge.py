@@ -12,11 +12,19 @@ import threading
 import time
 from dataclasses import dataclass
 
+from forklift_core.planning.placement_check import JUDGE_DETOUR_S
+
 # the truck stood elsewhere since: judged again. Small: 8 mm and 0.5 deg decide whether a near pallet is driven straight
 # into (``too_close``); the answer shown stays until the new one is there
 MOVED_M, MOVED_RAD = 0.005, math.radians(0.25)
 POLL_S = 0.02
 CLOSE_WAIT_S = 5.0
+DROP_AFTER_S = 5.0  # a new question waits this long for the search it replaces; a process started anew takes seconds itself
+LONGER = 2.0  # a route search whose time ran out is made again with this many times its time
+
+
+class _Dropped(Exception):
+    """A longer search nobody waits for any more: another question, a mission, or the end."""
 
 
 def _empty(rev: int, state: str) -> dict:
@@ -69,7 +77,7 @@ class PlacementJudge:
         self._key = (rev, truck is not None, turn, None if pallet is None else tuple(float(v) for v in pallet),
                      tuple((str(n), tuple(float(v) for v in p)) for n, p in put), supports)
         if not any(spots.values()):
-            self.check = None
+            self.check = self._want = self._asked = None  # nobody waits for the search of what was placed
             return
         if self.check is None or (was != self._key and self._failed != rev):
             self.check = _empty(rev, "checking")  # placed again, or the truck's place lost or found: judged anew
@@ -147,6 +155,9 @@ class PlacementJudge:
                         done, value = ask, self._judge(worker, ask, path)
                         if value is not None:
                             self._answer = (ask, True, value)
+                    except _Dropped:
+                        done = ask
+                        worker = self._end(worker)  # it would search on for minutes: the next question gets a new one
                     except Exception as err:  # noqa: BLE001 -- this question's failure; the next gets a new process
                         done = ask
                         self._answer = (ask, False, f"{type(err).__name__}: {err}"[:200])
@@ -162,17 +173,27 @@ class PlacementJudge:
                     pass
 
     def _judge(self, worker, ask: _Ask, path: str) -> dict | None:
-        self._began = (ask, time.monotonic())
-        job = worker.submit("placement_check", {"spots": ask.spots, "first": ask.first, "truck": ask.truck,
-                                                "home": ask.truck, "scene": path, "put": ask.put,
-                                                "supports": ask.supports})
-        while (got := worker.poll(job)) is None:
-            if self._closing.wait(POLL_S):
+        """The answer. A search whose time ran out is none: it is made again, longer each time, until a way is found or
+        there is none (lead 2026-12-25: a pallet was said to block a way there was no time to find)."""
+        self._began, detour_s = (ask, time.monotonic()), None
+        while True:
+            job = worker.submit("placement_check", {
+                "spots": ask.spots, "first": ask.first, "truck": ask.truck, "home": ask.truck, "scene": path,
+                "put": ask.put, "supports": ask.supports, **({} if detour_s is None else {"detour_s": detour_s})})
+            while (got := worker.poll(job)) is None:
+                if self._closing.wait(POLL_S):
+                    return None
+                if (want := self._want) is not ask and (detour_s is not None or (
+                        want is not None and time.monotonic() - self._began[1] > DROP_AFTER_S)):
+                    raise _Dropped
+            ok, value = got
+            if not ok:
+                raise RuntimeError(str(value))
+            if not value["result"].get("late"):
+                return value["result"]
+            if self._want is not ask:
                 return None
-        ok, value = got
-        if not ok:
-            raise RuntimeError(str(value))
-        return value["result"]
+            detour_s = LONGER * (JUDGE_DETOUR_S if detour_s is None else detour_s)
 
     def _write_scene(self) -> str:
         """The survey map, once: a job carries its file's name, the process reads it once."""

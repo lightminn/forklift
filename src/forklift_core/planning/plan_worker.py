@@ -94,7 +94,10 @@ def _mission_plan(pm, args, kwargs: dict, legs_of=None) -> tuple:
         if kwargs.get("trace") is not None:  # both plans' stages, for who asks where no way was found
             kwargs["trace"].extend({**row, "near": True} for row in near["trace"])
         if not _out_of_time(again):
-            result = again  # the one with less in its way says what is still missing
+            # the one with less in its way says what is still missing -- not the way the first had no time for
+            result = dataclasses.replace(again, out_of_time=True) if _out_of_time(result) else again
+        elif not _out_of_time(result):
+            result = dataclasses.replace(result, out_of_time=True)  # more time may find the one near
     return result, kwargs.get("trace"), None
 
 
@@ -133,6 +136,7 @@ def lead_retry(pm, payload: dict, first, trace, near_from=None) -> dict:
         answer = answer_(second, trace_, from_)
     on_ = () if taken else tuple(getattr(second, "blocking_pallets", ()))  # the other pallets in the longer way
     return {**answer, "lead_retry": {**ask, "status": str(second.status), "taken": taken,
+                                     **({"late": True} if not taken and _out_of_time(second) else {}),
                                      **({"blocking_pallets": list(on_)} if on_ else {})}}
 
 
@@ -173,17 +177,20 @@ def _no_way(result) -> bool:
 
 
 def _out_of_time(result) -> bool:
-    return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
+    return result.status == "timeout" or bool(getattr(result, "out_of_time", False)) \
+        or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
 
 # the last leg planned ahead (``leg_ahead``) in this process: its tag and its answer
 _ahead: dict = {}
 AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the core's own drift between asking and taking a plan
+AHEAD_ALONG_M = 0.10  # but this along its heading: a truck stops a few centimetres short of or past the place reckoned
 
 
 def _leg_ahead(payload: dict) -> dict:
-    """The carry planned while the forks still go in (docs/plans/2026-12-24-carry-ahead.md), kept here for the ``leg``
-    job that names its tag."""
+    """The carry planned while the forks still go in (docs/plans/2026-12-24-carry-ahead.md), or the way back planned
+    while the truck goes and carries (docs/plans/2026-12-25-return-ahead.md), kept here for the ``leg`` job that names its
+    tag."""
     _ahead.clear()
     started = time.monotonic()
     got = _run("leg", payload["leg"])
@@ -192,20 +199,184 @@ def _leg_ahead(payload: dict) -> dict:
     return {"status": got["result"].status, "wall_s": time.monotonic() - started}
 
 
+def _from_here(way, start):
+    """``way`` begun where the truck stands: a few centimetres ahead on it, that much is cut off; behind, a straight of that
+    much leads to it. None: beside it or turned, or past its first change of gear."""
+    x, y, yaw = (float(v) for v in way.poses[0])
+    dx, dy = start.x_m - x, start.y_m - y
+    along, aside = dx * math.cos(yaw) + dy * math.sin(yaw), -dx * math.sin(yaw) + dy * math.cos(yaw)
+    turned = abs(math.remainder(start.yaw_rad - yaw, math.tau))
+    if math.hypot(along, aside) <= AHEAD_START_M:
+        return way if turned <= AHEAD_START_RAD else None
+    if abs(aside) > AHEAD_START_M or turned > AHEAD_START_RAD or abs(along) > AHEAD_ALONG_M:
+        return None
+    poses, gears, bends = np.asarray(way.poses, float), np.asarray(way.directions), np.asarray(way.curvatures_inv_m)
+    if along * gears[0] < 0:
+        lead = poses[:1] + [[along * math.cos(yaw), along * math.sin(yaw), 0.0]]
+        poses, gears, bends = np.vstack((lead, poses)), np.r_[gears[:1], gears], np.r_[0.0, 0.0, bends[1:]]
+    else:
+        leg = len(gears) if (gears == gears[0]).all() else int(np.argmax(gears != gears[0]))
+        k = int(np.argmin(np.hypot(poses[:leg, 0] - start.x_m, poses[:leg, 1] - start.y_m)))
+        if (k >= len(poses) - 1 or math.hypot(poses[k, 0] - start.x_m, poses[k, 1] - start.y_m) > AHEAD_START_M
+                or abs(math.remainder(start.yaw_rad - poses[k, 2], math.tau)) > AHEAD_START_RAD):
+            return None
+        poses, gears, bends = poses[k:].copy(), gears[k:].copy(), bends[k:].copy()
+        gears[0], bends[0] = gears[1], bends[1]
+    return dataclasses.replace(way, poses=poses, directions=gears, curvatures_inv_m=bends,
+                               length_m=float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()))
+
+
 def _take_ahead(pm, payload: dict) -> tuple:
     """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from and
     the way passes this job's own first checks -- its grid, its clearance, never those of a retry the leg planned ahead
     needed; otherwise the leg is searched as ever."""
     if _ahead.get("tag") != payload["ahead"]:
         return None, "none"
-    way, start = _ahead["answer"]["result"], payload["args"][1]
-    x, y, yaw = (float(v) for v in way.poses[0])
-    if (math.hypot(start.x_m - x, start.y_m - y) > AHEAD_START_M
-            or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AHEAD_START_RAD):
+    way = _from_here(_ahead["answer"]["result"], payload["args"][1])
+    if way is None:
         return None, "start"
+    if payload["kind"] == "return":
+        # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for
+        # the searches before it were gone through then and the truck shall not stand here for them again
+        found = {k: _ahead["answer"][k] for k in ("permit_clearance", "near_growth") if k in _ahead["answer"]}
+        if (_ahead["answer"].get("confirmed") or {}).get("taken"):
+            found["permit_clearance"] = True  # ``_confirmed`` looks at that clearance
+        which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
+        kwargs = payload[which + "kwargs"]
+        kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
+        if not pm.return_still_clear(way, *payload[which + "args"], **kwargs):
+            return None, "blocked"
+        return {"result": way, "tight": False, **found}, "taken"
     if not pm.leg_still_clear(way, *payload["args"], **payload["kwargs"]):
         return None, "blocked"
     return {"result": way, "tight": False}, "taken"
+
+
+CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take
+
+
+def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
+    """docs/plans/2026-12-25-confirmed-way.md: a way found with the cells not seen empty as free, asked once more with them as
+    obstacles at the drive permission's own clearance, for that is where the truck would stand. (the way to take, what is told
+    of it; None: the way crosses none, or nothing says which cells they are)."""
+    from forklift_core.planning.geometry import Bounds, Footprint, collision_free_path
+
+    grid, geometry = payload["kwargs"].get("occupancy"), payload["kwargs"].get("geometry")
+    unseen = getattr(grid, "unseen", None)
+    if "permit_args" not in payload or geometry is None or unseen is None or not unseen.any():
+        return result, None
+    body = geometry.loaded_footprint if payload["kind"] == "transport" else geometry.unloaded_footprint
+    config = payload["permit_args"][-1]
+    # around the truck where it stands nothing is asked: it is there
+    x, y, yaw = (float(v) for v in result.poses[0])
+    grow, res = config.clearance_m + 2 * grid.half_diagonal_m + grid.resolution_m, grid.resolution_m
+    dx = grid.origin_x_m + (np.arange(unseen.shape[0]) + 0.5) * res - x
+    dy = grid.origin_y_m + (np.arange(unseen.shape[1]) + 0.5) * res - y
+    along = dx[:, None] * math.cos(yaw) + dy[None, :] * math.sin(yaw)
+    aside = -dx[:, None] * math.sin(yaw) + dy[None, :] * math.cos(yaw)
+    unseen = unseen & ~((along <= body.front_m + grow) & (along >= -body.rear_m - grow) & (np.abs(aside) <= body.half_width_m + grow))
+    dark = dataclasses.replace(grid, occupied=unseen, near=None, unseen=None)
+
+    def crosses(poses) -> bool:
+        return not collision_free_path(poses, (), Footprint(body.front_m, body.rear_m, body.half_width_m),
+                                       Bounds(-1e4, 1e4, -1e4, 1e4), margin_m=max(0.0, config.clearance_m - 0.02),
+                                       max_step_m=0.04, occupancy=dark)
+    if not crosses(result.poses):
+        return result, None
+    if crosses(result.poses[-1:]):
+        return result, {"taken": False, "why": "goal"}  # no way there avoids them
+    marks = grid.near if near and grid.near is not None else grid.occupied
+    now, kwargs = time.monotonic(), dict(payload["permit_kwargs"])
+    left = kwargs.get("deadline")
+    kwargs["occupancy"] = dataclasses.replace(grid, occupied=marks | unseen, near=None, unseen=None)
+    kwargs["deadline"] = now + (CONFIRM_S if left is None else min(CONFIRM_S, max(0.0, left - now) / 2))
+    again = fn(*payload["permit_args"], **kwargs)
+    told = {"taken": bool(again.success), "why": again.status, "wall_s": time.monotonic() - now,
+            "length_m": [float(result.length_m), float(again.length_m) if again.success else None]}
+    return (again if again.success else result), told
+
+
+SHORT_ROOM_M = 0.02  # a short move ends this much farther off than the plan from there has to keep
+
+
+def _short_first(pm, fn, payload: dict, result, near: bool, same: bool) -> tuple:
+    """docs/plans/2026-12-25-confirmed-way.md 2: the truck stands before cells it may not drive into. With no way round them,
+    the way it stands on again (``same``) or one like it already tried here (``short["first"]``), a short arc is driven first
+    and the way goes on from its end -- back along it and on, where none is found from there: what holds the truck is judged
+    from where it stands, and a little off that place it is mostly another answer. (the way, the arc's (gear, turn, length))
+    or (``result``, None)."""
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning.geometry import Pose2D
+    from forklift_core.planning.hybrid_astar import PlanResult
+    from forklift_core.planning.short_move import SHORT_M, short_move
+
+    ask, ok = payload["short"], bool(getattr(result, "success", False))
+    if ok and not same and not ask["first"]:
+        return result, None
+    args, kwargs = payload["args"], dict(payload["kwargs"])
+    grid, geometry, config = kwargs.get("occupancy"), kwargs["geometry"], args[-1]
+    if near and grid is not None and grid.near is not None:
+        grid = grid.near_grid()
+    rects, footprint, bounds = pm.leg_obstacles(payload["kind"], args[0], geometry)
+    low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in rects]
+    others, empty, loaded = pm._others_of(args[0], geometry)
+    parts = loaded if payload["kind"] == "transport" else empty
+    current = np.zeros((0, 3))
+    if payload.get("same_as") is not None:  # the next half metre of the way it is held on
+        current, left = np.asarray(payload["same_as"]["poses"], float), float(payload["same_as"]["remaining_m"])
+        steps = np.hypot(*np.diff(current[:, :2], axis=0).T)
+        to_end = np.concatenate((np.cumsum(steps[::-1])[::-1], [0.0]))
+        current = current[(to_end <= left) & (to_end >= left - 0.5)]
+
+    def clear(poses) -> bool:
+        """No other pallet nor support in the arc, as the plans judge them; and not the very way the truck is held on."""
+        if "blocking" in op.judged(poses, parts, others(payload["kind"])):
+            return False
+        if not len(current):
+            return True
+        off = current - poses[-1]
+        return not np.any((np.hypot(off[:, 0], off[:, 1]) <= 0.03)
+                          & (np.abs(np.arctan2(np.sin(off[:, 2]), np.cos(off[:, 2]))) <= 0.02))
+    start = args[1]
+    rear, held, tried = (start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), {tuple(m) for m in ask["tried"]}
+    longer = {(g, t, m) for m in SHORT_M[:-1] for g in (1, -1) for t in (0, 1, -1)}
+    rooms = [config.clearance_m] + ([payload["permit_args"][-1].clearance_m] if "permit_args" in payload else [])
+    # with a pallet on the forks the shorter ones first, and back before on
+    turns = ((-1, held[1]), tried | longer), ((-1, held[1]), tried)
+    got = None
+    for how, barred in turns if payload["kind"] == "transport" else ((held, tried),):
+        for room in rooms:
+            got = got or short_move(rear, how, barred, grid, footprint, bounds, config.curvature_limit_inv_m,
+                                    clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
+    if got is None:
+        return result, None
+    short, move = got
+    end = Pose2D(*(float(v) for v in short.poses[-1]))
+    record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
+    for which in ("", "permit_"):
+        if which + "args" not in payload or time.monotonic() >= ask["until"]:
+            continue
+        a, kw = payload[which + "args"], dict(payload[which + "kwargs"])
+        kw.update(occupancy=grid, deadline=ask["until"])  # not the searches' own before it: theirs may be over
+        if "return_start_backoff_m" in kw:
+            kw["return_start_backoff_m"] = 0.0  # the short move is what it would be
+        on = fn(a[0], end, *a[2:], **kw)
+        if on.success:
+            return pm._join_prefix(short, on, record, "start_backoff"), move
+    if not ok:  # what was left of the way it is held on: from there the marks and what is seen are others
+        if ask.get("way") is None or len(ask["way"][0]) < 2:
+            return result, None
+        poses, directions, curvatures = (np.array(v) for v in ask["way"])
+        steps = np.hypot(*np.diff(poses[:, :2], axis=0).T)
+        result = PlanResult(True, "held_way", poses, directions, curvatures, float(steps.sum()), 0)
+    back = dataclasses.replace(short, poses=short.poses[::-1].copy(), directions=-short.directions[::-1],
+                               curvatures_inv_m=short.curvatures_inv_m[::-1].copy())
+    return pm._join_prefix(short, pm._join_prefix(back, result, record, "start_backoff"), record, "start_backoff"), move
+
+
+def _leg_fn(pm, payload: dict):
+    return {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
+            "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
 
 
 def _run(name: str, payload: dict):
@@ -250,10 +421,12 @@ def _run(name: str, payload: dict):
         got, why = _take_ahead(pm, payload)
         if got is None:
             got = _run("leg", {k: v for k, v in payload.items() if k != "ahead"})
+        else:  # planned before the truck could look this way
+            way, confirmed = _confirmed(_leg_fn(pm, payload), payload, got["result"], "near_growth" in got)
+            got = {**got, "result": way, **({} if confirmed is None else {"confirmed": confirmed})}
         return {**got, "ahead": why}
     if name == "leg":
-        fn = {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
-              "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
+        fn = _leg_fn(pm, payload)
         result = fn(*payload["args"], **payload["kwargs"])
         tight, first = False, result.status
         first_backoff, permit, permit_late = None, False, False
@@ -292,6 +465,9 @@ def _run(name: str, payload: dict):
                 near_try = {"far": first, "far_tight": result.status if tight else None, "near": near_first,
                             "near_tight": again.status if near_tight else None, "late": bool(near_late),
                             "ladder": near_ladder, **({"tight_ladder": _ladder(again)} if near_tight else {})}
+        confirmed = None
+        if getattr(result, "success", False) and not tight:  # none: not even the permission's clearance had a way
+            result, confirmed = _confirmed(fn, payload, result, near_from is not None)
         # the first try's return-start backoff, replaced by the tight retry (plan 2026-10-27-return-start R6): only when
         # there was one, so an answer without the backoff is as before
         from forklift_core.planning.path_compare import same_as_answer
@@ -301,11 +477,17 @@ def _run(name: str, payload: dict):
         late = (near_late or permit_late or isinstance(until, float) and time.monotonic() >= until) \
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
+        same, short = same_as_answer(result, payload.get("same_as")), None
+        if payload.get("short") is not None:
+            result, short = _short_first(pm, fn, payload, result, near_from is not None, bool(same.get("same_path")))
+            if short is not None:
+                same, late = {"same_path": False, "short_move": list(short)}, False
         return {"result": result, "tight": tight, **({"permit_clearance": True} if permit else {}),
+                **({} if confirmed is None else {"confirmed": confirmed}),
                 **({} if near_from is None else {"near_growth": near_from}),
                 **({} if near_try is None else {"near_try": near_try}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
-                **same_as_answer(result, payload.get("same_as"))}
+                **same}
     if name == "placement_check":
         from forklift_core.planning.placement_check import judge
 

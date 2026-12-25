@@ -576,7 +576,6 @@ def test_a_short_move_out_of_a_place_goes_where_the_map_has_room():
     assert len(made) == len(set(made)) == 12 and made[1] == (-1, 1, 0.4)
     wall = occ.copy()
     wall[:int((5.0 - 0.17 - 0.05) / 0.05)] = True  # right behind
-    assert goto.short_move(here, (-1, 0), [], free, fp, bounds, 0.24, away=True)[1] == (1, 0, 0.4)  # a wall behind: ahead first
     plan, move = goto.short_move(here, (-1, -1), [], OccupancyGrid(-5.0, -5.0, 0.05, wall), fp, bounds, 0.24)
     assert move == (1, 0, 0.4) and plan.poses[-1][0] == pytest.approx(0.4)
     assert goto.short_move(here, (1, 0), [], OccupancyGrid(-5.0, -5.0, 0.05, ~occ), fp, bounds, 0.24) is None

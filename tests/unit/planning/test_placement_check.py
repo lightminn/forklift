@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -197,8 +198,11 @@ def test_a_support_with_no_way_round_is_told_in_seconds():
     began = time.monotonic()
     got = pc.judge(**ask)
     took = time.monotonic() - began
-    assert (got["state"], got["reason"], got["pallets"]) == ("bad", pc.PALLET_IN_WAY, ["pallet_support"]), got
+    # with that time: told as in the way, or as not found out yet (lead 2026-12-25) -- then asked again with more
+    assert got.get("late") or (got["reason"], got["pallets"]) == (pc.PALLET_IN_WAY, ["pallet_support"]), got
     assert took < 4 * pc.JUDGE_DETOUR_S, took  # other_pallets.DETOUR_S alone is 60 s
+    got = pc.judge(**ask, detour_s=80.0)
+    assert (got["state"], got["reason"], got["pallets"]) == ("bad", pc.PALLET_IN_WAY, ["pallet_support"]), got
     behind = pc.judge(**{**ask, "spots": {"pallet": (2.6, 0.0, 0.0), "drop": (1.0, -1.5, -math.pi / 2)}})
     assert behind["state"] == "ok", behind
     assert pc.others_of([], truck, given["parts"], conveyor).budget_s is None  # a mission planned with it has its own
@@ -364,3 +368,39 @@ def test_a_stopped_transport_search_still_judges_its_approach_and_a_pallets_refu
     answers[:] = [MissionPlan(False, f"transport:{LADDER_STOPPED}", blocking_pallets=("P-2",))]
     got = pc.judge(spots=spots, first="drop", truck=TRUCK, home=TRUCK, scene=_judge_scene())
     assert (got["state"], got["reason"], got["pallets"]) == ("bad", pc.PALLET_IN_WAY, ["P-2"])
+
+
+def test_a_search_that_ran_out_of_time_is_no_answer_yet(monkeypatch):
+    """Lead 2026-12-25: blocked only where there is no way, not where the time was too short to find it."""
+    from forklift_core.planning.pallet_mission import MissionPlan
+
+    answers, detours = [], []
+
+    def plan(scenario, *a, **k):
+        detours.append(scenario.others.budget_s)
+        return answers.pop(0)
+
+    monkeypatch.setattr(pc, "plan_transport", plan)
+    spots = {"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}
+    ask = dict(spots=spots, first="drop", truck=TRUCK, home=TRUCK, scene=_judge_scene(), put=(("P-2", (4.0, 1.5, 0.0)),))
+    answers[:] = [MissionPlan(False, "transport:timeout", blocking_pallets=("P-2",), out_of_time=True)]
+    got = pc.judge(**ask)
+    assert got["late"] is True and got["reason"] != pc.PALLET_IN_WAY and "pallets" not in got
+    answers[:] = [MissionPlan(False, "transport:no_path", blocking_pallets=("P-2",))]
+    got = pc.judge(**ask, detour_s=40.0)
+    assert "late" not in got and got["reason"] == pc.PALLET_IN_WAY
+    assert detours == [pc.JUDGE_DETOUR_S, 40.0]
+
+
+def test_a_longer_straight_there_was_no_time_for_is_no_answer_yet_either(monkeypatch):
+    from forklift_core.planning.pallet_mission import MissionPlan
+
+    leg = SimpleNamespace(poses=np.zeros((2, 3)), directions=np.array([1, -1]))
+    first = SimpleNamespace(success=True, status="success", approach=leg, transport=None, blocking_pallets=())
+    answers = [first, MissionPlan(False, "approach:timeout", blocking_pallets=("P-2",), out_of_time=True)]
+    monkeypatch.setattr(pc, "plan_transport", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(pc, "route_poses", lambda plan: [[0.0, 0.0, 1]])
+    monkeypatch.setattr(pc, "reverse_within_end", lambda approach, lead: True)
+    got = pc.judge(spots={"pallet": (3.0, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, first="drop", truck=TRUCK,
+                   home=TRUCK, scene={**_judge_scene(), "lead_m": 1.7, "retry_straight_m": 1.71})
+    assert got.get("late") is True and "too_close" not in got

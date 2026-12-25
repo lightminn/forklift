@@ -21,6 +21,11 @@ from forklift_core.planning.hybrid_astar import (
     PlanResult,
     plan_hybrid_astar,
 )
+from forklift_core.planning.short_move import (  # noqa: F401 -- the drive's own names
+    PLATFORM_PAD_M,
+    SHORT_M,
+    short_move,
+)
 from forklift_core.survey.drive_map_file import area_id
 
 OCCUPIED_MIN = 50  # a bundle cell at or above this is a wall (the grid holds -1 unknown, 0..100)
@@ -35,7 +40,6 @@ SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
-PLATFORM_PAD_M = 0.05  # m a platform drawn on the map is planned larger by: drawn on the plan itself, beside the walls
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
@@ -363,38 +367,6 @@ def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: flo
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp",
                         yaw_resolution_rad=GOTO_YAW_BIN_RAD)
     return cfg, track_k
-
-
-SHORT_M = (0.4, 0.2)  # the short moves out of a place a way was held at, the longer first: less than a plan's own step
-
-
-def short_move(rear, held, tried, grid, footprint, bounds, curvature_inv_m: float, *, clearance_m: float = 0.0, platforms=(), away: bool = False):
-    """A short arc from ``rear`` the outline has room for on the map, none of ``tried`` ((gear, turn, length)): what is
-    left where the ways planned are all held and there is none round them. ``held``: (gear, turn) of the way held. The
-    same gear straight and turned the other way first (what held it was beside, where the nose swings out), then the
-    other gear, then the shorter ones; ``away`` (what held it stays: a wall, cells never seen): the other gear before it. ``(plan, move)`` or None. The map alone says where: the permit judges it on the live scans, as any. It
-    ends where a plan can begin (``clearance_m`` round the outline), and touches none of ``platforms`` ([x, y, yaw, depth,
-    width, ...]): lower than the LiDAR, and ``round_platforms`` leaves them out beside the truck."""
-    gear0, turn0 = held
-    turns = (0, -turn0, turn0) if turn0 else (0, 1, -1)
-    low = [Rectangle(float(p[0]), float(p[1]), float(p[3]) + 2 * PLATFORM_PAD_M, float(p[4]) + 2 * PLATFORM_PAD_M, float(p[2]))
-           for p in platforms]
-    checker = make_checker(low, footprint, bounds, grid)
-    x, y, yaw = (float(v) for v in rear)
-    for length in SHORT_M:
-        for gear in (-gear0, gear0) if away else (gear0, -gear0):
-            for turn in turns:
-                if (gear, turn, length) in tried:
-                    continue
-                k, n = turn * float(curvature_inv_m), max(1, math.ceil(length / 0.04))
-                along = gear * np.linspace(0.0, length, n + 1)
-                mid = k * along / 2
-                chord = along * np.sinc(mid / math.pi)
-                poses = np.column_stack((x + chord * np.cos(yaw + mid), y + chord * np.sin(yaw + mid), yaw + 2 * mid))
-                if all(checker.free(tuple(q), 0.0) for q in poses[1:]) and checker.free(tuple(poses[-1]), clearance_m):
-                    return (PlanResult(True, "short_move", poses, np.full(n + 1, gear, np.int8), np.full(n + 1, k), length, 0),
-                            (gear, turn, length))
-    return None
 
 
 @dataclass

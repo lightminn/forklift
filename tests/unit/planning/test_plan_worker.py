@@ -760,3 +760,284 @@ def test_a_carry_found_ahead_with_less_room_is_held_to_the_first_clearance():
     out = pw._run("leg", {**_carry_job(occupied=[(3.0, 1.0 + beside)], clearance_m=0.10), "ahead": 7})
     assert out["ahead"] == "blocked"
     pw._ahead.clear()
+
+
+# ---------------------------------------------------------------- docs/plans/2026-12-25-confirmed-way.md: a way over cells
+# nobody has seen empty is asked once more round them
+def _way(*points, ok=True):
+    poses = np.array([(x, y, 0.0) for x, y in points], dtype=float) if ok else np.empty((0, 3))
+    return SimpleNamespace(status="success" if ok else "no_path", success=ok, poses=poses, length_m=3.0 + len(points))
+
+
+def _leg_over(monkeypatch, unseen, round_=None, permit=True):
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    grid = OccupancyGrid(-1.0, -2.0, 0.05, np.zeros((120, 80), bool)).with_near(None, unseen)
+    geo, calls = SimpleNamespace(unloaded_footprint=Footprint(0.3, 0.2, 0.2), loaded_footprint=Footprint(0.6, 0.2, 0.3)), []
+
+    def fake(*args, **kw):
+        calls.append((args[-1].clearance_m, int(kw["occupancy"].occupied.sum())))
+        return _way((0, 0), (4, 0)) if len(calls) == 1 else round_ if round_ is not None else _way(ok=False)
+
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg", fake)
+    config = PlannerConfig(1.5, clearance_m=0.2)
+    kw = {"geometry": geo, "occupancy": grid}
+    got = pw._run("leg", {"kind": "return", "args": (config,), "kwargs": kw, "retry_on": (), **(
+        {"permit_args": (replace(config, clearance_m=0.06),), "permit_kwargs": dict(kw)} if permit else {})})
+    return got, calls
+
+
+def _dark(x0, x1, y0=-2.0, y1=2.0):
+    u = np.zeros((120, 80), bool)
+    u[round((x0 + 1) / 0.05):round((x1 + 1) / 0.05), round((y0 + 2) / 0.05):round((y1 + 2) / 0.05)] = True
+    return u
+
+
+def test_a_way_over_cells_not_seen_empty_gives_way_to_one_round_them(monkeypatch):
+    dark = _dark(1.5, 2.0, -0.3, 0.3)
+    got, calls = _leg_over(monkeypatch, dark, _way((0, 0), (1, 1), (4, 0)))
+    assert len(got["result"].poses) == 3 and got["confirmed"]["taken"] is True
+    assert calls == [(0.2, 0), (0.06, int(dark.sum()))]
+
+
+def test_with_no_way_round_them_the_first_one_is_taken(monkeypatch):
+    got, calls = _leg_over(monkeypatch, _dark(1.5, 2.0))
+    assert len(got["result"].poses) == 2 and got["result"].success and len(calls) == 2
+    assert got["confirmed"]["taken"] is False
+
+
+@pytest.mark.parametrize("dark, permit", [(_dark(1.5, 2.0, 0.6, 2.0), True), (_dark(-0.3, 0.3, 0.22, 0.4), True),
+                                          (_dark(3.8, 4.6), True), (_dark(1.5, 2.0), False)],
+                         ids=["beside the way", "beside the truck where it stands", "at the goal", "the simulation"])
+def test_a_second_search_is_made_only_where_it_can_help(monkeypatch, dark, permit):
+    got, calls = _leg_over(monkeypatch, dark, permit=permit)
+    assert len(calls) == 1 and got["result"].success
+    assert got.get("confirmed", {}).get("why") == ("goal" if dark[100, 40] else None)
+
+
+def _line(*xs):
+    from forklift_core.planning.hybrid_astar import PlanResult
+
+    poses = np.array([(x, 0.0, 0.0) for x in xs], dtype=float)
+    return PlanResult(True, "success", poses, np.ones(len(xs), np.int8), np.zeros(len(xs)), float(abs(xs[-1] - xs[0])), 1)
+
+
+def _short_leg(monkeypatch, *, marks=None, kind="return", direct=None, on=True, same=False, others=None, late=False, **ask):
+    """A blocked leg job with ``short``; ``direct`` the answer from where the truck stands, ``on`` whether one is found from
+    the short move's end."""
+    from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    grid = OccupancyGrid(-2.0, -2.0, 0.05, np.zeros((140, 80), bool) if marks is None else marks)
+    geo = SimpleNamespace(unloaded_footprint=Footprint(0.6, 0.2, 0.3), loaded_footprint=Footprint(0.6, 0.2, 0.3),
+                          pallet_depth_m=0.3, pallet_width_m=0.45)
+    here, asked = Pose2D(0.0, 0.0, 0.0), []
+
+    def fake(world, start, *rest, **kw):
+        asked.append((start.x_m, start.y_m))
+        if start is not here and kw["deadline"] <= time.monotonic():
+            return _way(ok=False)
+        if start is here:
+            return direct if direct is not None else _way(ok=False)
+        return _line(start.x_m, 4.0) if on else _way(ok=False)
+
+    monkeypatch.setattr(f"forklift_core.planning.pallet_mission.plan_{kind}_leg", fake)
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.leg_obstacles",
+                        lambda *a: ([], geo.loaded_footprint, Bounds(-2.0, 5.0, -2.0, 2.0)))
+    config = PlannerConfig(0.3, clearance_m=0.1)
+    kw = {"geometry": geo, "occupancy": grid, **({"deadline": time.monotonic()} if late else {})}
+    world = SimpleNamespace(others=others)
+    current = direct if same else _way((0, 0), (0, 3))
+    job = {"kind": kind, "args": (world, here, config), "kwargs": kw, "retry_on": (),
+           "permit_args": (world, here, replace(config, clearance_m=0.06)), "permit_kwargs": dict(kw),
+           "same_as": {"poses": current.poses, "remaining_m": float(current.length_m)},
+           "short": {"held": (1, 0), "first": False, "tried": [], "until": time.monotonic() + 30.0, **ask}}
+    return pw._run("leg", job), asked
+
+
+def test_a_way_round_what_holds_the_truck_needs_no_short_move(monkeypatch):
+    got, _ = _short_leg(monkeypatch, direct=_way((0, 0), (1, 1), (4, 0)))
+    assert "short_move" not in got and got["same_path"] is False and len(got["result"].poses) == 3
+
+
+@pytest.mark.parametrize("why", ["no way", "the way it stands on", "one like it tried already"])
+def test_without_one_the_truck_moves_a_little_and_goes_on_from_there(monkeypatch, why):
+    """docs/plans/2026-12-25-confirmed-way.md 2."""
+    direct = None if why == "no way" else _line(*np.linspace(0.0, 4.0, 101))
+    got, asked = _short_leg(monkeypatch, direct=direct, same=why == "the way it stands on",
+                            first=why == "one like it tried already")
+    way = got["result"]
+    # held on the straight ahead, that straight is no other place to look from
+    move = [1, 1, 0.4] if why == "the way it stands on" else [1, 0, 0.4]
+    assert got["short_move"] == move and got["same_path"] is False and way.success
+    assert way.start_backoff["status"] == "prefix" and way.start_backoff["short_move"] == move
+    assert asked[-1] == pytest.approx((0.4, 0.024 * move[1]), abs=2e-3) and way.poses[-1][0] == pytest.approx(4)
+
+
+def test_a_support_or_another_pallet_is_not_driven_into_by_the_short_move(monkeypatch):
+    """Codex: a platform lower than the LiDAR stood in the way of the arc and nothing said so."""
+    from forklift_core.planning import other_pallets as op
+
+    def seen(**where):
+        beside = op.OtherPallet("P-2", 1.0, 0.0, 0.0, 0.3, 0.45)  # its face 0.25 m before the forks
+        return SimpleNamespace(on=lambda leg: (beside,), parts=((0.6, 0.2, 0.3, 0.0),), pallets=(), **where)
+    monkeypatch.setattr("forklift_core.planning.other_pallets.load_part", lambda g: (0.6, 0.2, 0.3, 0.0))
+    assert _short_leg(monkeypatch, others=seen())[0]["short_move"] == [-1, 0, 0.4]
+
+
+def test_the_search_from_the_short_moves_end_has_its_own_time(monkeypatch):
+    way = _short_leg(monkeypatch, late=True, direct=_line(0.0, 2.0, 4.0), first=True)[0]["result"]
+    assert way.length_m == pytest.approx(4.0)  # on from its end, not back along it
+
+
+def test_what_was_tried_here_and_what_is_in_the_way_are_not_made(monkeypatch):
+    marks = np.zeros((140, 80), bool)
+    marks[round((0.8 + 2) / 0.05), :] = True  # a wall 0.2 m before the forks
+    got, _ = _short_leg(monkeypatch, marks=marks, tried=[[-1, 0, 0.4]])
+    assert got["short_move"][0] == -1 and got["short_move"][1] != 0
+
+
+def test_a_loaded_truck_goes_back_first_and_the_shorter_way(monkeypatch):
+    assert _short_leg(monkeypatch, kind="transport")[0]["short_move"] == [-1, 0, 0.2]
+
+
+def test_with_no_way_from_its_end_the_truck_comes_back_to_the_one_it_has(monkeypatch):
+    direct = _line(*np.linspace(0.0, 4.0, 101))
+    way = _short_leg(monkeypatch, direct=direct, same=True, on=False)[0]["result"]
+    assert way.success and way.length_m == pytest.approx(4.8) and way.poses[-1][:2] == pytest.approx((4, 0))
+    assert set(np.sign(way.directions)) == {1, -1}
+    assert _short_leg(monkeypatch, on=False)[0]["result"].success is False
+
+
+def test_with_no_way_at_all_it_moves_and_goes_on_the_way_it_was_held_on(monkeypatch):
+    """Mock unk1 (ws1 32693): four searches of 6 s each ran out, and the truck stood where it was."""
+    held = _line(*np.linspace(0.0, 4.0, 101))
+    got = _short_leg(monkeypatch, on=False, way=(held.poses, held.directions, held.curvatures_inv_m))[0]
+    way = got["result"]
+    assert got["short_move"] == [1, 0, 0.4] and way.success and way.length_m == pytest.approx(4.8)
+    assert way.start_backoff["status"] == "prefix" and set(np.sign(way.directions)) == {1, -1}
+
+
+# --- docs/plans/2026-12-25-return-ahead.md -----------------------------------------------------------------------------
+def _back_job(*, start=(-1.0, 0.0), goal=(2.5, 0.0), wall=(), near_wall=None, drop=(-2.5, 0.0)):
+    """A way back from ``start`` past ``wall`` ((x, y0, y1), ...), at 0.20 m and once more at the permission's 0.06."""
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.pallet_mission import (PalletSite, SyntheticMissionGeometry, TransportScenario,
+                                                       make_transport_planner_config)
+
+    def grid(walls):
+        out = np.zeros((160, 160), dtype=bool)
+        for x, y0, y1 in walls:
+            i = round((x + 4.0) / 0.05)
+            out[i:i + 2, round((y0 + 4.0) / 0.05):round((y1 + 4.0) / 0.05)] = True
+        return out
+    world = TransportScenario(0, Pose2D(0.0, 0.0, 0.0), PalletSite(1.5, 3.0, 0.0), PalletSite(*drop, 0.0), (),
+                              Bounds(-4.0, 4.0, -4.0, 4.0), None)
+    config = make_transport_planner_config(clearance_m=0.20)
+    permit, tight = replace(config, clearance_m=0.06), replace(config, clearance_m=0.0)
+    kwargs = {"geometry": SyntheticMissionGeometry(), "travel_config": config,
+              "occupancy": OccupancyGrid(-4.0, -4.0, 0.05, grid(wall),
+                                         near=None if near_wall is None else grid(near_wall))}
+    here, home = Pose2D(*start, 0.0), Pose2D(*goal, 0.0)
+    return {"kind": "return", "args": (world, here, home, config), "kwargs": kwargs, "retry_on": (),
+            "near_on": ("invalid_goal", "no_path"),
+            "permit_args": (world, here, home, permit), "permit_kwargs": {**kwargs, "travel_config": permit},
+            "tight_args": (world, here, home, tight), "tight_kwargs": {**kwargs, "travel_config": tight}}
+
+
+def _gate(half):
+    return ((1.0, -4.0, -half), (1.0, half, 4.0))  # an opening 2 ``half`` wide
+
+
+def _found_back(monkeypatch, **found):
+    """The straight from the job's start to its goal as what was planned ahead, tag 3; nothing is searched but in ``searched``."""
+    way, searched = _line(*np.linspace(-1.0, 2.5, 80)), []
+    pw._ahead.clear()
+    pw._ahead.update(tag=3, answer={"result": way, "tight": False, **found})
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg",
+                        lambda *a, **k: searched.append(1) or _way(ok=False))
+    return way, searched
+
+
+@pytest.mark.parametrize("wall, near, found", [((), None, {}), (_gate(0.45), None, {"permit_clearance": True}),
+                                               (_gate(0.20), (), {"near_growth": "no_path"})])
+def test_the_way_back_planned_ahead_is_taken_as_it_was_found(monkeypatch, wall, near, found):
+    way, searched = _found_back(monkeypatch, **found)
+    job = _back_job(wall=wall, near_wall=near)
+    out = pw._run("leg", {**job, "ahead": 3})
+    assert out["ahead"] == "taken" and out["result"] is way and not searched
+    assert {k: out[k] for k in found} == found
+    if found:  # and not where it was found another way: the opening is too narrow for that
+        _, searched = _found_back(monkeypatch)
+        assert pw._run("leg", {**job, "ahead": 3})["ahead"] == "blocked" and searched
+    pw._ahead.clear()
+
+
+def test_the_way_back_is_searched_where_the_one_planned_ahead_does_not_hold(monkeypatch):
+    for why, job, tag in (("blocked", _back_job(wall=((1.0, -0.6, 0.6),)), 3), ("start", _back_job(start=(-1.0, 0.05)), 3),
+                          ("blocked", _back_job(goal=(2.5, 0.5)), 3), ("blocked", _back_job(drop=(0.9, 0.0)), 3),
+                          ("none", _back_job(), 4)):
+        way, searched = _found_back(monkeypatch)
+        out = pw._run("leg", {**job, "ahead": tag})
+        assert out["ahead"] == why and out["result"] is not way and searched, why
+    pw._ahead.clear()
+
+
+def test_what_the_search_ahead_found_is_what_the_way_backs_own_request_gets(monkeypatch):
+    way, calls = _line(*np.linspace(-1.0, 2.5, 80)), []
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg",
+                        lambda *a, **k: calls.append(a[-1].clearance_m) or (way if a[-1].clearance_m == 0.06 else _way(ok=False)))
+    pw._ahead.clear()
+    job = _back_job(wall=_gate(0.45))
+    assert pw._run("leg_ahead", {"tag": 5, "leg": job})["status"] == "success" and calls == [0.20, 0.06]
+    out = pw._run("leg", {**job, "ahead": 5})
+    assert out["ahead"] == "taken" and out["result"] is way and out["permit_clearance"] and len(calls) == 2
+    pw._ahead.clear()
+
+
+def test_a_way_back_confirmed_at_the_permissions_clearance_is_taken_at_it(monkeypatch):
+    way, searched = _found_back(monkeypatch, confirmed={"taken": True, "why": "success"})
+    out = pw._run("leg", {**_back_job(wall=_gate(0.45)), "ahead": 3})
+    assert out["ahead"] == "taken" and out["result"] is way and not searched
+    pw._ahead.clear()
+
+
+def test_a_way_back_found_on_the_near_marks_is_looked_at_again_on_them(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pw, "_confirmed", lambda fn, payload, result, near: seen.append(near) or (result, None))
+    for found in ({}, {"near_growth": "no_path"}):
+        _found_back(monkeypatch, **found)
+        pw._run("leg", {**_back_job(wall=() if not found else _gate(0.2), near_wall=()), "ahead": 3})
+    assert seen == [False, True]
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_way_back_another_pallet_has_come_near_to_is_searched(monkeypatch, beside):
+    """Taken only where it was found beside that pallet: round one, the search looks for a way first."""
+    way, _ = _found_back(monkeypatch)
+    if beside:
+        pw._ahead["answer"]["result"] = way = replace(way, other_pallets={"close": ["P2"]})
+    monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"close": ["P2"]})
+    assert pw._run("leg", {**_back_job(), "ahead": 3})["ahead"] == ("taken" if beside else "blocked")
+    pw._ahead.clear()
+
+
+@pytest.mark.parametrize("gear", [1, -1])
+def test_a_way_planned_ahead_is_begun_where_the_truck_stopped_short_of_its_start_or_past_it(monkeypatch, gear):
+    """Mock rah1 (ws1 32700): the truck stood 2.1 cm past the place reckoned and the way was searched again."""
+    from forklift_core.planning.geometry import Pose2D
+
+    x = np.linspace(0.0, gear * 1.0, 51)
+    way = replace(_line(*x), directions=np.full(51, gear, np.int8), curvatures_inv_m=np.full(51, 0.0))
+    for off in (-0.03, 0.03):  # behind the start along the way, and on it already
+        got = pw._from_here(way, Pose2D(gear * off, 0.015, 0.0))
+        assert np.hypot(got.poses[0][0] - gear * off, got.poses[0][1]) <= 0.011
+        assert set(got.directions) == {gear} and len(got.poses) == len(got.directions) == len(got.curvatures_inv_m)
+        assert got.length_m == pytest.approx(1.0 - off, abs=0.011) and got.poses[-1][0] == pytest.approx(gear * 1.0)
+    assert pw._from_here(way, Pose2D(0.01, 0.0, 0.0)) is way
+    for x_m, y_m, yaw in ((0.03, 0.025, 0.0), (0.03, 0.0, 0.03), (0.12, 0.0, 0.0)):
+        assert pw._from_here(way, Pose2D(x_m, y_m, yaw)) is None
+    gears = np.r_[np.full(2, gear, np.int8), np.full(49, -gear, np.int8)]  # its first straight is 2 cm: past the turn
+    assert pw._from_here(replace(way, directions=gears), Pose2D(gear * 0.05, 0.0, 0.0)) is None

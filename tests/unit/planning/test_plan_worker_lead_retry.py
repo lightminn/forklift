@@ -155,3 +155,29 @@ def test_the_second_try_plans_the_approach_alone_and_the_answer_is_the_whole_sec
         assert np.array_equal(a.poses, b.poses) and np.array_equal(a.directions, b.directions), leg
     assert [(r["stage"], r["status"], r["length_m"]) for r in got["trace"]] == \
         [(r["stage"], r["status"], r["length_m"]) for r in trace]
+
+
+def test_a_second_plan_there_was_no_time_for_is_told_as_that(monkeypatch):
+    first, second = plan(0.85), plan(0.0, success=False)
+    second.status, second.out_of_time = "approach:timeout", True
+    got, _ = run(monkeypatch, [first, second], lead_retry=LEAD)
+    assert got["result"] is first
+    assert got["lead_retry"] == {**LEAD, "status": "approach:timeout", "taken": False, "late": True}
+
+
+@pytest.mark.parametrize("far, near, late", [((False, "a"), (True, "b"), True), ((True, "a"), (False, "b"), True),
+                                             ((False, "a"), (False, "b"), False)])
+def test_either_grids_search_without_enough_time_leaves_the_answer_open(monkeypatch, far, near, late):
+    """The near grid's plan takes the first one's place in the answer: that one's lack of time stays in it."""
+    answers = [pm.MissionPlan(False, f"transport:{s}", out_of_time=o) for o, s in (far, near)]
+    monkeypatch.setattr(pm, "plan_transport", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(plan_worker, "near_kwargs", lambda kwargs: dict(kwargs))
+    got = plan_worker._run("plan_transport", {"args": ("world", "cfg"), "kwargs": {"trace": []}})  # noqa: SLF001
+    assert got["result"].out_of_time is late
+
+
+@pytest.mark.parametrize("status, others, late", [("timeout", None, True), ("no_path", {"out_of_time": True}, True),
+                                                  ("no_path", {"blocking": ["P-2"]}, False)])
+def test_a_failed_stage_says_whether_its_time_ran_out(status, others, late):
+    got = pm._failed("transport", SimpleNamespace(status=status, other_pallets=others))  # noqa: SLF001
+    assert got.out_of_time is late and got.status == f"transport:{status}"

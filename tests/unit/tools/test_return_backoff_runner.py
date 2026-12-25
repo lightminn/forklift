@@ -61,8 +61,11 @@ def test_the_returns_from_the_withdrawal_end_get_the_backoff_and_nothing_else_do
     # transport plan PR-b 4+0: so does the real truck's stop replan of a return (worker), from the measured pose
     core = (ROOT / "src/forklift_core/mission/core.py").read_text()
     calls = [line.strip() for line in core.splitlines() if "self._return_backoff_kwargs(" in line and "def " not in line]
-    assert len(calls) == 5
-    assert sum("extra_kw=self._return_backoff_kwargs(" in c for c in calls) == 2  # two worker requests directly
+    # ... and the return looked for while the truck drives (docs/plans/2026-12-25-return-ahead.md)
+    assert len(calls) == 6
+    ahead = core[core.index("extra_kw=self._return_backoff_kwargs(world))") - 1200:]
+    assert "ahead" in ahead[:1200]
+    assert sum("extra_kw=self._return_backoff_kwargs(" in c for c in calls) == 3  # three worker requests directly
     stop_ = core[core.index("def _stop_replan_submit"):]
     stop_ = stop_[:stop_.index("    def ", 10)]
     # the stop replan's return takes them too, and a blocked need adds its contact-checked start backoff on top

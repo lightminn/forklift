@@ -236,15 +236,35 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.match(card(real({ c_relook: line })).text, /반듯하게 서려고 다시 다가가는 중/);
 });
 
+test("a place moved while its way was looked for is sent first: the old one's way starts nothing", async () => {
+  const [x, y, deg] = MARKS.drop;
+  const s = truck(real({ lease: { holder: ME } }), { job: { drop: [x + 0.2, y, deg] } });
+  s.press();
+  assert.equal((await s.run())[0], "place_drop"); // the state still holds the old place, its check ok
+  const kept = truck(real({ lease: { holder: ME } }));
+  kept.press();
+  assert.equal((await kept.run())[0], "confirm");
+});
+
 test("a truck standing on its way says why, for how long and what helps", () => {
   const on = (more) => operateView({ st: real({ mission: { status: "running", mission_id: "M1", phase: "return_home", end_reason: null }, ...more }), hub: HUB, task: null, marks: MARKS });
   const blocked = on({ blocked_wait: { phase: "return_home", since_s: 1200.4, limit_s: null, tries: 7 } });
   assert.equal(blocked.title, "앞이 막혀 서 있습니다");
   assert.match(blocked.text, /1200초째 .*7번 찾았고 계속 찾습니다.*치우면 스스로 이어 갑니다/);
   assert.equal(blocked.go, undefined);
+  const unseen = on({ blocked_wait: { phase: "transport", since_s: 8, limit_s: null, tries: 2, why: "unknown" } });
+  assert.match(`${unseen.title} ${unseen.text}`, /아직 다 보지 못해.*8초째.*조금 움직여 다시 보고.*2번째/);
   assert.match(on({ blocked_wait: { phase: "approach", since_s: 22, limit_s: 60 } }).text, /60초가 되면 일을 멈춥니다/);
   assert.match(on({ covered_wait: { phase: "return_home", since_s: 8, sectors: [8] } }).title, /라이다/);
   assert.match(on({ plan_wait: { phase: "return_home", since_s: 3, detour: true, limit_s: 60 } }).title, /다른 길/);
+  const long = on({ plan_wait: { phase: "return_home", since_s: 75, detour: true, limit_s: null } });
+  assert.equal(long.title, "아직 길을 못 찾았습니다");
+  assert.match(long.text, /75초째 .*계속 찾고/);
+  const prepare = (since_s) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s, dropped: 0 } });
+  assert.match(prepare(12.4).text, /12초째/);
+  assert.equal(prepare(70).title, "아직 길을 못 찾았습니다");
+  assert.match(prepare(70).text, /70초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
+  for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
 });
 
@@ -290,6 +310,11 @@ test("a way that does not come is told after a while, and the places may be move
   const at = (now) => operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, now });
   assert.match(at(s.task.job.at + 1000).title, /찾고 있습니다/);
   assert.match(at(s.task.job.at + 60000).title, /아직 없습니다/);
+  const looking = (for_s) => { s.state.placement.check = { rev: s.state.placement.rev, state: "checking", for_s }; return at(s.task.job.at + for_s * 1000); };
+  assert.match(looking(45).text, /45초째 찾고 있습니다/);
+  const long = looking(75); // it goes on until there is a way or none (lead 2026-12-25)
+  assert.equal(`${long.title}. ${long.text}`, "아직 길을 못 찾았습니다. 75초째 찾고 있습니다. 다른 자리를 찍어도 됩니다. STOP 을 누르면 그만둡니다.");
+  assert.deepEqual(long.marks, ["pallet", "drop"]);
 });
 
 test("the truck's place is never said to be the map's start but by a person", async () => {

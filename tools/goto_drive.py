@@ -1321,11 +1321,12 @@ class GotoClient:
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
     def short_move(self, pose, held, shorts, grid, footprint, away=False):
-        """``survey.goto.short_move`` from here, none made from here before; None: none is left."""
+        """``survey.goto.short_move`` from here, none made from here before; None: none is left. ``away``: what held it stays
+        (a wall, cells never seen) -- the other gear is asked for first, as if that one had been held."""
         tried = [m for at, m in shorts if near(at, pose)]
-        return self.G.short_move(pose, held, tried, grid, footprint, self.bounds,
+        return self.G.short_move(pose, (-held[0], held[1]) if away else held, tried, grid, footprint, self.bounds,
                                  min(self.planner.curvature_limit_inv_m, self.track_k),
-                                 clearance_m=self.planner.clearance_m + 0.02, platforms=self.platforms(), away=away)  # the look moves it a little
+                                 clearance_m=self.planner.clearance_m + 0.02, platforms=self.platforms())  # the look moves it a little
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)

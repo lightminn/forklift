@@ -40,6 +40,9 @@ class OccupancyGrid:
     # the cells still occupied with far hits grown as from near (``ObstacleGrid.near_occupied``), for the plan worker's
     # second try (plan 2026-12-17-far-growth-replan); None: none (the simulation's grids)
     near: np.ndarray | None = field(default=None, repr=False, compare=False, metadata={"record_omit_default": True})
+    # the cells the drive permission would hold the truck before even from near: neither occupied nor seen empty
+    # (``ObstacleGrid.unseen``, docs/plans/2026-12-25-confirmed-way.md); None: none (the simulation's grids)
+    unseen: np.ndarray | None = field(default=None, repr=False, compare=False, metadata={"record_omit_default": True})
     _clear_cells: np.ndarray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -66,11 +69,12 @@ class OccupancyGrid:
         """The grid of ``near``; None without one."""
         return None if self.near is None else replace(self, occupied=self.near, near=None)
 
-    def with_near(self, near: np.ndarray | None) -> OccupancyGrid:
-        """This grid with its ``near`` view. The cells and their distance table are the same read-only arrays:
+    def with_near(self, near: np.ndarray | None, unseen: np.ndarray | None = None) -> OccupancyGrid:
+        """This grid with its ``near`` view and its ``unseen`` cells. The cells and their distance table are the same read-only arrays:
         ``dataclasses.replace`` would make the table again (a quarter of the real layer's planning job)."""
         out = copy.copy(self)
         object.__setattr__(out, "near", near)
+        object.__setattr__(out, "unseen", unseen)
         return out
 
     def cell_of(self, x_m: float, y_m: float) -> tuple[int, int]:

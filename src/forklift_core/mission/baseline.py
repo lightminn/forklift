@@ -33,11 +33,13 @@ MISSION_KEYS = {
         "stop_replans",  # transport plan PR-b 4+0: each stop replan asked on the real truck, per mission
         "blocked_replans",  # 8.1 follow-up: each blocked replan asked on the real truck, per mission
         "carry_ahead",  # docs/plans/2026-12-24-carry-ahead.md: the carry planned as the forks went in, per mission
+        "return_ahead",  # docs/plans/2026-12-25-return-ahead.md: the way back planned on the way, per mission
         "live_leg_tries",  # mock day 30125: each live leg whose near try failed too, per mission
         "perception", "near_capture", "near_capture_history", "near_capture_refused",
         "adoption_zone",  # plan 2026-10-28-adoption-zone-check: each adoption's check, the refusal
         "cusp_replans", "stall_replans", "docking_retries", "cusp_heading_watch", "cusp_stalls", "cusp_heading_hold",
         "async_plans", "async_plan_drops",
+        "prepare_searches",  # lead 2026-12-25: each time a start's plan was asked again for want of time, per mission
         "endpoint_off_tolerance", "withdraw_from_stop",  # transport plan PR-b 1 (Codex PR-b round 3 P3)
         "withdraw_checks", "placed_pallet",  # transport plan PR-b 1: the withdraw's two checks, the put-down pose
         "withdraw_guard",  # PR-b 1 (Codex PR-b round 7): the taken check's holds up to the first moving DRIVE
