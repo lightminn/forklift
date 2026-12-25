@@ -240,6 +240,34 @@ test("two places alike: the one a person picks starts the run anew, and the same
   assert.equal(startPlaces(s.state), null);
 });
 
+test("the place comes before the forks' word: it starts the run anew, which asks for that word then", async () => {
+  const s = truck(real({ field_recovery: 3, start_choice: { id: "c1", candidates: [], why: "no_fit", said: false } }));
+  assert.deepEqual(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).choice, []);
+  s.after = real({ field_recovery: 3 });
+  s.press("start", { pick: [1, 2, 0], pickId: "c1" });
+  assert.deepEqual(await s.run(), ["lease", "start_place", "mode"]);
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).go.act, "start_clear");
+});
+
+test("a place that could not be written ends the press and is told; it is not asked for again and again", async () => {
+  const s = truck(real({ lease: { holder: ME }, start_choice: { id: "c1", candidates: [], why: "no_fit", said: false } }), { answer: (w) => (w === "start_place" ? { t: "reject", reason: "start_place_not_written" } : null) });
+  s.press("start", { pick: [1, 2, 0], pickId: "c1" });
+  assert.deepEqual(await s.run(4), ["start_place"]);
+  assert.equal(s.task.job, null);
+  assert.match(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).text, /적지 못했습니다/);
+});
+
+test("a STOP pressed elsewhere before the run is started anew ends the press", async () => {
+  let busy = true;
+  const s = truck(real({ lease: { holder: ME }, start_choice: { id: "c1", candidates: [], why: "no_fit", said: false } }), { answer: (w) => (w === "mode" && busy ? { ok: false, why: "stale_epoch" } : null) });
+  s.press("start", { pick: [1, 2, 0], pickId: "c1" });
+  assert.deepEqual(await s.run(2), ["start_place", "mode"]);
+  s.state = { ...s.state, mode: "STOPPED", control_gen: (s.state.control_gen ?? 0) + 1 };
+  busy = false;
+  assert.deepEqual(await s.run(4), ["start_place", "mode"]);
+  assert.equal(s.task.job, null);
+});
+
 test("a pick of another run's places is asked for again; the mode this very press switched on may be started anew", async () => {
   const st = real({ lease: { holder: ME }, start_choice: { id: "c2", candidates: [], why: "no_fit", said: false } });
   const s = truck(st);

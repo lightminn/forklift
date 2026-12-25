@@ -2697,11 +2697,10 @@ def _main(argv, stop_asked: dict) -> int:
 
         def leave_place():
             # where the drive knew the truck to stand, for the operating run's start (start_place): a candidate, no more
-            at = None if goto is None or not args.bundle_root else goto.place_now()
-            if at is not None and bridge is not None:
-                from forklift_core.live import start_place as sp
+            if bridge is not None and args.bundle_root:
+                from forklift_core.live.start_place import leave_drive
 
-                sp.write_place(args.bundle_root, map_id=goto.map_id, pose=at, board=sp.board_of(bridge.host.state), by="teleop")
+                leave_drive(args.bundle_root, bridge)
 
         def release():
             if bridge is not None:

@@ -45,7 +45,8 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
       end();
     },
     // fields: what the last request carries; pose: the truck's own place, of several it could be in
-    // program: (st) -> this state is of the program the job started; what the one before said ends nothing
+    // program: (st) -> this state is of the program the job started; what the one before said ends nothing. comes: the
+    // same, of the one its next request to the hub starts
     press(kind, st, { fields = {}, pose = null, program = null, ...more } = {}) {
       job = { kind, fields, pose, program, ...more, gen: st?.mode === "STOPPED" ? st.control_gen : null, holder: st?.lease?.holder ?? null, own: 0, clears: 0, up: st?.mode !== "STOPPED", at: now() };
       refused = null;
@@ -94,7 +95,10 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
         refused = no && (what === "place" || !String(why).startsWith("stale")) && why !== "switching" ? { step: what, why } : null;
         if (what === "mode" || what === "use") {
           if (no) asked = soon ? false : asked;
-          else use = null;
+          else {
+            use = null;
+            if (mine?.comes) mine.program = mine.comes; // from here on the one before says nothing to it; a STOP until now did
+          }
           if (no && !soon && mine && job === mine) end();
         }
         if (!no && what === "clear") mine.own += 1;

@@ -4,7 +4,7 @@ The run used to begin at the survey's start, wherever the truck was. Now, before
 standing scans with the whole registered map (``survey.goto.localize_map``, as driving to a spot does):
 
 - **one place fits**: the run starts there;
-- **more than one fits as well**: the place the last console left (``last_place.json``) decides, and only while the
+- **another place fits too**, however much worse (the room may have changed at the truck's own one): the place the last console left (``last_place.json``) decides, and only while the
   board's wheel counts say that the truck has not rolled since. Else nothing is assumed: the person picks on the map;
 - **none fits**: the run comes up at the survey's start as before, held until a person says where the truck is.
 
@@ -61,6 +61,12 @@ def write_place(root, *, map_id: str, pose, board: dict | None, by: str) -> bool
         if tmp is not None:
             Path(tmp).unlink(missing_ok=True)
         return False
+
+
+def leave_drive(root, bridge) -> bool:
+    """The driving page's bridge at its end: the place its client knows the truck to stand at, if it does."""
+    at = None if bridge.goto is None else bridge.goto.place_now()
+    return at is not None and write_place(root, map_id=bridge.goto.map_id, pose=at, board=board_of(bridge.host.state), by="teleop")
 
 
 def read_place(root, map_id: str) -> dict | None:
@@ -126,8 +132,10 @@ def find_place(dmap, footprint, mount, scans, *, start, left: dict | None, rolle
     said = left is not None and left.get("by") == "person" and not rolled_since
     if said:  # a person pointed at it on the map, and the truck has stood since: the best fit round there is it
         got = G.localize_shown(m, dmap, left["pose"], scans=scans, driven_m=0.0)
-        if got.result is not None:
-            return {**out, "status": "found", "pose": _pose(got.result.rear), "seed": "person"}
+        if got.result is not None:  # of the places alike round it, the one they meant is the nearest
+            near = min([_pose(got.result.rear), *(_pose(p) for p in got.rivals)],
+                       key=lambda p: math.dist(p[:2], left["pose"][:2]) + abs(math.remainder(p[2] - left["pose"][2], math.tau)))
+            return {**out, "status": "found", "pose": near, "seed": "person"}
         # nothing fits round it (the room has changed, say): their word all the same, for this one start; the SLAM's own
         # scans judge it before anything moves
         return {**out, "status": "found", "pose": left["pose"], "seed": "person_unmatched"}
@@ -135,10 +143,18 @@ def find_place(dmap, footprint, mount, scans, *, start, left: dict | None, rolle
     got, status = G.localize_map(m, G.MapSearch(dmap, mount, yaw_step_rad), named, scans=scans, driven_m=0.0,
                                  cancel=cancel)
     out["search"] = status
+    if status == "cancelled":
+        return {**out, "why": "stopped"}
     if got.result is None:
         return {**out, "why": "no_fit"}
     at = _pose(got.result.rear)
-    places = [at, *(_pose(p) for p in got.rivals)]
+    # a place that fits clearly worse is no rival while driving to a spot. Here it may be the truck's own with something
+    # moved since the survey (Codex start-place P1-2) -- but for a truck found where every map begins
+    others = [] if G.same_place(at, start) else sorted(got.tried, key=lambda nr: -G.share_of(nr[1]))
+    places = [at]
+    for p in [*got.rivals, *(G.fits_at(r) for _n, r in others)]:
+        if p is not None and not any(G.same_place(p, q) for q in places):
+            places.append(_pose(p))
     out.update(pose=at, seed=got.seed)
     stood = left is not None and not rolled_since
     if stood and G.same_place(at, left["pose"]):
@@ -211,5 +227,5 @@ def at_start(pose, start, tol_m: float, tol_rad: float) -> bool:
             and abs(math.remainder(pose[2] - start[2], math.tau)) <= tol_rad)
 
 
-__all__ = ["FRESH_LOOKS", "NAME", "SCANS_WAIT_S", "at_start", "board_of", "find_place", "forget_place", "look_matcher", "look_now", "read_place", "rolled",
+__all__ = ["FRESH_LOOKS", "NAME", "SCANS_WAIT_S", "at_start", "board_of", "find_place", "forget_place", "leave_drive", "look_matcher", "look_now", "read_place", "rolled",
            "scan_of", "write_place"]

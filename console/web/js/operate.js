@@ -92,8 +92,8 @@ function stuck(job, st, hub) {
   if (st.restart_required) return "restart";
   if (otherMap(st, hub)) return "other_map";
   if (faulted(st)) return "fault";
+  if (st.start_choice) return st.start_choice.said || (job.pick && job.pickId === st.start_choice.id) ? null : "choose_place"; // first: it starts the run anew
   if (recoveryOpen(st) && !job.forksClear) return "forks";
-  if (st.start_choice) return st.start_choice.said || (job.pick && job.pickId === st.start_choice.id) ? null : "choose_place";
   if (st.manual_only_blocking) return "lost";
   if (job.kind === "start" && !recoveryOpen(st) && startUnknown(st) && !vouched(st, job)) return "start_place";
   if (job.kind !== "start" || recoveryOpen(st) || Number.isInteger(st.relocalize_generation) || misplaced(st, job)) return null;
@@ -125,7 +125,7 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (stuck(job, st, hub)) return null;
   if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
   // the place a person picked is the run's next start: written, and the run started anew
-  if (st.start_choice) return !st.start_choice.said ? "start_place" : job.program && asked ? null : "mode";
+  if (st.start_choice) return !st.start_choice.said ? "start_place" : job.comes && asked ? null : "mode";
   if (recoveryOpen(st)) return "recovery";
   if (st.mode === "STOPPED" || st.permit.state === "LATCHED") return st.standing === false ? null : "rearm";
   if (job.kind === "look") return st.recognition_handoff ? "look" : null;
@@ -148,7 +148,7 @@ const missingBypass = (st) => (placementOf(st)?.start_bypass ?? []).find((c) => 
 const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
 export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look",
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
-  ends: (what, why) => what === "declare" || what === "lease" && why === "lease_reserved" });
+  ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });
 
 // The request a name stands for: {to: "hub" | "truck", type, fields}; null when the state no longer has what it names.
 // job: the task's; targets: the session's newest target list.
@@ -161,7 +161,7 @@ export function operateRequest(what, { job = null, st, targets = null }) {
     case "start_place": return truck("start_place", { id: job.pickId, pose: job.pick });
     case "mode":
       // over the run that took the person's word: what it still says ends nothing
-      if (st?.start_choice?.said) job.program = (s) => isOperating(s) && !s.start_choice?.said;
+      if (st?.start_choice?.said) job.comes = (s) => isOperating(s) && !s.start_choice?.said;
       return { to: "hub", type: "mode", fields: { to: "operating" } };
     case "lease": return truck("lease");
     case "rearm": return truck("rearm");
@@ -343,7 +343,11 @@ function choiceCard(places, elsewhere) {
 function markCard({ st, marks, notes: told = [], task, elsewhere = false }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
   if (why && (STUCK[why] || why === "choose_place")) {
-    if (why === "choose_place") return { ...RED, ...choiceCard(startPlaces(st).places, elsewhere), stage: null, stopped };
+    if (why === "choose_place") {
+      const card = choiceCard(startPlaces(st).places, elsewhere);
+      if (task?.refused?.why === "start_place_not_written") card.text = `고른 자리를 차에 적지 못했습니다. 차의 저장 공간이 찼는지 보세요. ${card.text}`;
+      return { ...RED, ...card, stage: null, stopped };
+    }
     const [title, text, go, side = []] = STUCK[why];
     return { ...RED, title, text,  ...(go ? { go } : {}), side, stage: null, stopped };
   }
