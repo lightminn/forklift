@@ -1596,28 +1596,31 @@ def plan_transport_leg(
     return _append_straight(search, tail)
 
 
-def leg_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, config: PlannerConfig, *,
-                    geometry: SyntheticMissionGeometry, travel_config: PlannerConfig | None = None,
-                    occupancy=None, **_) -> bool:
-    """Whether ``plan_transport_leg`` with these arguments could answer with ``way``, planned a while ago, driven from
-    ``start_rear`` (docs/plans/2026-12-24-carry-ahead.md): its search and its final straight each judged as there --
+def leg_dropped_by(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, config: PlannerConfig, *,
+                   geometry: SyntheticMissionGeometry, travel_config: PlannerConfig | None = None,
+                   occupancy=None, **_) -> str | None:
+    """What keeps ``plan_transport_leg`` with these arguments from answering with ``way``, planned a while ago, driven from
+    ``start_rear`` (None: nothing; "goal": it ends elsewhere, "marks": the grid, the props or the bounds, "pallet": another
+    one; docs/plans/2026-12-24-carry-ahead.md): its search and its final straight each judged as there --
     the props, the bounds and the grid at the clearance asked for, the other pallets by the truck's real outline from
     where it stands."""
     destination = site_poses(scenario.destination, geometry)
     tail = _straight_path(destination["predelivery"], destination["delivery"], 1)
     cut = len(way.poses) - len(tail.poses) + 1
     if cut < 1 or np.abs(np.asarray(way.poses)[-1] - tail.poses[-1]).max() > 1e-6:
-        return False  # to another place
+        return "goal"
     here = np.array([[start_rear.x_m, start_rear.y_m, start_rear.yaw_rad]])
     props, footprint, bounds = leg_obstacles("transport", scenario, geometry)
     others, _, loaded = _others_of(scenario, geometry)
     travel = travel_config if travel_config is not None else config
-    return all(
-        collision_free_path(poses, rects, footprint, bounds, margin_m=clearance, max_step_m=0.04, occupancy=occupancy)
-        and "blocking" not in op.judged(poses, loaded, others(leg))
-        for poses, rects, clearance, leg in (
+    for poses, rects, clearance, leg in (
             (np.vstack((here, way.poses[:cut])), props, travel.clearance_m, "transport"),
-            (tail.poses, scenario_props(scenario, "slot"), config.clearance_m, "delivery")))
+            (tail.poses, scenario_props(scenario, "slot"), config.clearance_m, "delivery")):
+        if not collision_free_path(poses, rects, footprint, bounds, margin_m=clearance, max_step_m=0.04, occupancy=occupancy):
+            return "marks"
+        if "blocking" in op.judged(poses, loaded, others(leg)):
+            return "pallet"
+    return None
 
 
 FOUND_START_M, FOUND_START_RAD = 0.02, pi / 180.0  # a way found before is driven from no farther off its beginning
@@ -1627,7 +1630,7 @@ FOUND_BLOCKED = "found_blocked"
 def _found_search(way: PlanResult | None, start: Pose2D, joint: Pose2D, end: Pose2D, props, footprint, bounds, margin_m,
                   occupancy, parts, others) -> PlanResult | None:
     """The searched part of ``way``, planned a while ago with the straight ``joint`` to ``end`` behind it, where it can be
-    driven from ``start`` on what is known now, at the search's clearance (``leg_still_clear``'s check); else None."""
+    driven from ``start`` on what is known now, at the search's clearance (``leg_dropped_by``'s check); else None."""
     if way is None or not way.success or not len(way.poses):
         return None
     tail = _straight_path(joint, end, 1).poses
@@ -1649,21 +1652,26 @@ def _found_search(way: PlanResult | None, start: Pose2D, joint: Pose2D, end: Pos
                    length_m=float(np.hypot(*np.diff(poses[:cut, :2], axis=0).T).sum()))
 
 
-def return_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, return_to: Pose2D,
-                       config: PlannerConfig, *, geometry: SyntheticMissionGeometry,
-                       travel_config: PlannerConfig | None = None, occupancy=None, **_) -> bool:
-    """``leg_still_clear`` for ``plan_return_leg`` (docs/plans/2026-12-25-return-ahead.md)."""
+def return_dropped_by(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, return_to: Pose2D,
+                      config: PlannerConfig, *, geometry: SyntheticMissionGeometry,
+                      travel_config: PlannerConfig | None = None, occupancy=None, **_) -> str | None:
+    """``leg_dropped_by`` for ``plan_return_leg`` (docs/plans/2026-12-25-return-ahead.md)."""
     end = np.asarray(way.poses)[-1] - (return_to.x_m, return_to.y_m, return_to.yaw_rad)
     if max(abs(end[0]), abs(end[1]), abs(remainder(end[2], 2.0 * pi))) > 1e-3:
-        return False  # to another place
+        return "goal"
     props, footprint, bounds = leg_obstacles("return", scenario, geometry)
     others, empty, _ = _others_of(scenario, geometry)
     poses = np.vstack(([[start_rear.x_m, start_rear.y_m, start_rear.yaw_rad]], way.poses))
     margin = (travel_config if travel_config is not None else config).clearance_m
-    return bool(collision_free_path(poses, props, footprint, bounds, margin_m=margin, max_step_m=0.04, occupancy=occupancy)
-                # near no other pallet it was not found beside: round one that has come nearer a way is searched first
-                and {n for names in op.judged(poses, empty, others("return")).values() for n in names}
-                <= {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names})
+    if not collision_free_path(poses, props, footprint, bounds, margin_m=margin, max_step_m=0.04, occupancy=occupancy):
+        return "marks"
+    # near no other pallet it was not found beside: round one that has come nearer a way is searched first
+    judged = op.judged(poses, empty, others("return"))
+    if "blocking" in judged:
+        return "pallet"
+    near = {n for names in judged.values() for n in names}
+    beside = {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names}
+    return None if near <= beside else "pallet"
 
 
 def plan_approach_leg(
