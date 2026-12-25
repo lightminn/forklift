@@ -68,3 +68,12 @@ marks is tried, and a first search that ended past its ladder's time but not by 
 
 - A truck held by unknown cells, or allowed less than its wheels turn at, asks for no way round: its own change.
 - Short moves where no way is found at the stand, shared with the map drive (#1201).
+
+## 6. The way to the pallet too
+
+The rule was given to the legs after the extract alone (5), so a room that let the truck carry and go home could still
+refuse the way to the pallet. A search for it that ends with no way (not with its time) is now made once more at the
+permission's clearance, by a job that reads the pallet with the camera (`b_approach.plan_approach`, also when it is
+replanned on the way) and by one that goes in by the place on the map (`plan_transport`'s approach). The pallet itself is
+kept as far from as before: its rectangle grows by what the clearance gives up. The short straight to read the pallet
+(`relook_m`) and the insert keep theirs. A way found at the planner's own clearance is the same as before.

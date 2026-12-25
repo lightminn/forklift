@@ -32,6 +32,7 @@ from forklift_core.planning.pallet_mission import (
     _keepout_of,
     _search,
     _straight_plan,
+    grown,
     make_transport_planner_config,
     scenario_props,
     site_poses,
@@ -447,7 +448,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   target_pickup: PalletSite, start_rear: Pose2D, c_stop_distance_m: float, lens_to_fork_tip_m: float,
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
-                  budget_s: float | None = None, relook_m: float | None = None) -> BApproach:
+                  budget_s: float | None = None, relook_m: float | None = None,
+                  permit_clearance_m: float = 0.0) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -459,10 +461,30 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``relook_m`` (docs/design/2026-12-22-c-relook-mission-path.md 2.4): C's relook move instead -- a straight from
     the start along its own heading, forward when positive, back when negative, on the same obstacles, range rectangle
-    and other pallets; no search and no way round."""
+    and other pallets; no search and no way round.
+
+    ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md): with no way at the planner's clearance, once
+    more at the permission's own, the pallet itself kept as far from as before. Not for the relook move."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
+    if permit_clearance_m > 0.0 and relook_m is None:
+        def ask(cfg, target):
+            return plan_approach(scenario, cfg, geometry=geometry, target_pickup=target_pickup, start_rear=start_rear,
+                                 c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
+                                 pickup_bounds=pickup_bounds, occupancy=occupancy, docking_occupancy=docking_occupancy,
+                                 pickup_obstacle=target, deadline=deadline, trace=trace, others=others,
+                                 truck_parts=truck_parts, budget_s=budget_s)
+
+        got = ask(config, pickup_obstacle)
+        clearance = min(config.clearance_m, got.geometry.approach_gap_m / 2)
+        if got.plan.success or got.out_of_time or got.plan.status == "approach:timeout" or permit_clearance_m >= clearance:
+            return got
+        site = scenario.pickup
+        target = pickup_obstacle if pickup_obstacle is not None else Rectangle(
+            site.x_m, site.y_m, geometry.pallet_depth_m, geometry.pallet_width_m, site.yaw_rad)
+        closer = ask(replace(config, clearance_m=permit_clearance_m), grown(target, clearance - permit_clearance_m))
+        return closer if closer.plan.success or closer.out_of_time or closer.plan.status == "approach:timeout" else got
     start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
     probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
                        straight_m=geometry.alignment_straight_m)
@@ -505,6 +527,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *also],
                                                    geo.unloaded_footprint, bounds, approach_config,
                                                    occupancy=occupancy, deadline=op.sooner(deadline, limit)))
+        if trace is not None:
+            trace[-1]["clearance_m"] = float(approach_config.clearance_m)
         if not approach.success:
             return done(MissionPlan(False, f"approach:{approach.status}"))
         tail = note("approach_straight", _straight_plan(

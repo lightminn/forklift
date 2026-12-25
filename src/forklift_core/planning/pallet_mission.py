@@ -610,6 +610,17 @@ def _failed(stage: str, result: PlanResult) -> MissionPlan:
                        out_of_time=_ran_out(result))
 
 
+def asks_nearer(result: PlanResult, clearance_m: float, permit_clearance_m: float) -> bool:
+    """No way at the planner's clearance, and not for want of time: it is looked for at the permission's own, if nearer."""
+    return not (result.success or _ran_out(result) or result.status == LADDER_STOPPED) \
+        and 0.0 < permit_clearance_m < clearance_m
+
+
+def grown(rect: Rectangle, by_m: float) -> Rectangle:
+    """The pallet approached, for a search with ``by_m`` less clearance: kept as far from as before."""
+    return replace(rect, length_m=rect.length_m + 2 * by_m, width_m=rect.width_m + 2 * by_m)
+
+
 def _ran_out(result: PlanResult) -> bool:
     return result.status == "timeout" or bool((result.other_pallets or {}).get("out_of_time"))
 
@@ -2385,7 +2396,7 @@ def plan_transport(
     searched or checked, their status ``not_searched`` -- the transport and the return are straight lines, the
     withdraw the drop's own straight -- for a runner that plans each of them again before it drives it.
     search_return False (docs/plans/2026-12-25-return-ahead.md): the return alone is left unsearched, as above.
-    permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg after the extract with no way at its
+    permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): the approach or a leg after the extract with no way at its
     clearance is tried once more at this smaller one, what the drive permission asks on the same marks.
     found (docs/plans/2026-12-25-start-with-found-way.md): ways of the same mission found a while ago, "approach" and
     "transport", each taken in place of its search where it is still clear from here on the grids of this call. An
@@ -2454,37 +2465,50 @@ def plan_transport(
         others("approach"))
     if known is None and found.get("approach") is not None:
         return MissionPlan(False, f"approach:{FOUND_BLOCKED}")
-    approach = note(
-        "approach_search",
-        known if known is not None else _round(scenario, lambda also, limit: _search(
-            from_,
-            pickup["prealign"],
-            search_props + [pallet, *also],
-            geometry.unloaded_footprint,
-            near_bounds,
-            approach_config,
-            occupancy=grid_of("approach", occupancy),
-            deadline=op.sooner(deadline, limit),
-        ), others("approach"), empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), approach_config.clearance_m),
-    )
+
+    def to_pallet(cfg, pallet, which: str = "") -> PlanResult:
+        """The way before the pallet and its last straight; else the one of the two that failed."""
+        way = note(
+            f"approach_search{which}",
+            known if known is not None else _round(scenario, lambda also, limit: _search(
+                from_,
+                pickup["prealign"],
+                search_props + [pallet, *also],
+                geometry.unloaded_footprint,
+                near_bounds,
+                cfg,
+                occupancy=grid_of("approach", occupancy),
+                deadline=op.sooner(deadline, limit),
+            ), others("approach"), empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), cfg.clearance_m),
+        )
+        if not way.success:
+            return way
+        tail = note(
+            f"approach_straight{which}",
+            op.straight(_straight_plan(
+                pickup["prealign"],
+                pickup["approach"],
+                1,
+                props + [pallet],
+                geometry.unloaded_footprint,
+                near_bounds,
+                cfg.clearance_m,
+                grid_of("approach_straight", docking_grid),
+            ), others("approach"), empty),
+        )
+        return _append_straight(way, tail) if tail.success else tail
+
+    approach = to_pallet(approach_config, pallet)
+    if trace:
+        trace[-1]["clearance_m"] = float(approach_config.clearance_m)
+    if known is None and asks_nearer(approach, approach_config.clearance_m, permit_clearance_m):
+        closer = to_pallet(replace(approach_config, clearance_m=permit_clearance_m),
+                           grown(pallet, approach_config.clearance_m - permit_clearance_m), "_permit")
+        if trace:
+            trace[-1]["clearance_m"] = float(permit_clearance_m)
+        approach = closer if closer.success or _ran_out(closer) else approach
     if not approach.success:
         return _failed("approach", approach)
-    approach_tail = note(
-        "approach_straight",
-        op.straight(_straight_plan(
-            pickup["prealign"],
-            pickup["approach"],
-            1,
-            props + [pallet],
-            geometry.unloaded_footprint,
-            near_bounds,
-            approach_config.clearance_m,
-            grid_of("approach_straight", docking_grid),
-        ), others("approach"), empty),
-    )
-    if not approach_tail.success:
-        return _failed("approach", approach_tail)
-    approach = _append_straight(approach, approach_tail)
     if legs_of is not None:
         return replace(legs_of, approach=approach)
     # On a grid (priority-5 D3) the marks are already swollen by the placement
@@ -2543,7 +2567,7 @@ def plan_transport(
         got = note(stage, plan(clearance_m))
         if trace:
             trace[-1]["clearance_m"] = float(clearance_m)
-        if got.success or _ran_out(got) or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
+        if not asks_nearer(got, clearance_m, permit_clearance_m):
             return got
         closer = note(f"{stage}_permit", plan(permit_clearance_m))
         if trace:
