@@ -11660,6 +11660,12 @@ class MissionCore:
         limit = float(getattr(self.options, "return_start_backoff_m", 0.0) or 0.0)
         return {"return_start_backoff_m": limit, **boxed_backoff_kwargs(self.options)} if limit > 0.0 else {}
 
+    def _permit_clearance_kwargs(self) -> dict:
+        """docs/plans/2026-12-25-return-in-narrow.md 5: the first plan's legs after the extract have the leg jobs' try at
+        the permission's clearance too; none when off, so the calls are as before."""
+        limit = float(getattr(self.options, "real_permit_clearance_m", 0.0) or 0.0)
+        return {"permit_clearance_m": limit} if limit > 0.0 else {}
+
     def _return_backoff_kwargs(self, world) -> dict:
         """docs/plans/2026-10-27-return-start-withdraw-extension.md R2 2-3 / R5: the return-start backoff for a return
         replanned at the withdrawal end (the docking release's, the first live return), on ``world`` -- the scenario as
@@ -12913,7 +12919,8 @@ class MissionCore:
                        start_rear=PlanningPose(float(rear[0]), float(rear[1]), float(rear[2])),
                        return_to=inputs["wait_pose"], pickup_bounds=inputs["pickup_bounds"],
                        travel_config=options.travel_config, trace=[], **hooks.grid_kwargs("mission", target),
-                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
+                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs(),
+                       **self._permit_clearance_kwargs())
         payload_ = {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config), "kwargs": kwargs_}
         if getattr(options, "known_approach_lead_retry", False):
             # the real truck (mock day 2026-12-17): a plan that reverses inside the D5 lead, which the adoption refuses,
@@ -13105,7 +13112,8 @@ class MissionCore:
                        # docs/plans/2026-12-24-c-start-without-carry.md: a stop at the lift drives no later leg, and
                        # a carry's are planned again from where the truck stands (``live_leg``)
                        search_later_legs=not (options.grid_planning and self.real_transport_core()),
-                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs())
+                       **self._mission_backoff_kwargs(), **self.loaded_mission_kwargs(), **self._exit_prefix_kwargs(),
+                       **self._permit_clearance_kwargs())
         self.prepare_request(t, rear, inputs, {"args": (hooks.grid_world(inputs["scenario"]), options.planner_config),
                                                "kwargs": kwargs_}, job="plan_transport",
                              targets_revision=targets_revision, kind="C")

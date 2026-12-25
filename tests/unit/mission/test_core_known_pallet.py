@@ -295,3 +295,12 @@ def test_the_registered_approach_asks_for_the_second_plan_only_with_its_option()
     core.jobs.answers[core.pending.job] = (True, {"result": MissionPlan(), "trace": [], "lead_retry": retry})
     core.job_hold(12.0, REAR, 0.0, False)
     assert core.commands.status == "running" and state["async_plans"][-1]["lead_retry"] == retry
+
+
+def test_the_first_plan_has_the_permissions_clearance_only_with_its_option():
+    core, _ms, _state, _started, inputs, _calls = known_core()
+    ask(core, inputs)
+    assert "permit_clearance_m" not in core.jobs.submitted[-1][1]["kwargs"]
+    core, _ms, _state, _started, inputs, _calls = known_core(real_permit_clearance_m=0.06)
+    ask(core, inputs)
+    assert core.jobs.submitted[-1][1]["kwargs"]["permit_clearance_m"] == 0.06
