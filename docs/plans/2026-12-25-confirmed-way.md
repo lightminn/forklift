@@ -36,7 +36,13 @@ Mock stp2 (ws1 32663), the second job's way back beside a pillar: the permission
 `occupied` from second to second, the wheels held 4.6 deg off the planned straight; twenty needs, the last ones each
 `invalid_start`, and the truck stood.
 
+Mock unk1 (32693), the same job with this change: held beside the same pillar and home by itself: a
+return of 403 s, its first 164 s with seven searches and one short move of 0.2 m. Four of its seven searches ran out with nothing done; since then a search that
+finds nothing still makes the short move and goes on along the way the truck was held on.
+
 ## 4. Not here
 
+- The cells not seen empty come from the newest scan alone: one hidden for a moment behind somebody walking by may send a way
+  round them although the permission, which keeps several scans, would pass.
 - FREE begins 24-26.5 cm off a wall: its parts are to be measured first.
 - The approach is not replanned for unknown cells: a B or a C has its own re-approach.

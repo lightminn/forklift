@@ -12441,6 +12441,7 @@ class MissionCore:
                 payload[name]["deadline"] = min(payload[name].get("deadline") or math.inf, now + left * share)
         payload["short"] = {"held": (1 if float(leg_dir or 0.0) >= 0.0 else -1, turn), "first": before % 3 != 0,
                             "tried": [list(m) for p_, xy, m in self._shorts_made if p_ == phase and here(xy)],
+                            "way": tuple(np.array(v[near:]) for v in (path.poses, path.directions, path.curvatures_inv_m)),
                             "until": now + left}
 
     def _note_blocked_submit(self, sn: dict, payload: dict, t: float) -> None:
