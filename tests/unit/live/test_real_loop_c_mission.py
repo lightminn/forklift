@@ -22,7 +22,7 @@ from forklift_core.perception.obstacle_grid import snapshot_to_occupancy
 from forklift_core.planning.pallet_mission import plan_transport
 
 from real_loop_rig import VEH, Plan
-from test_real_loop_b_mission import ended, run_until, stages
+from test_real_loop_b_mission import ended, run_until, stages, waits_before_the_proof
 from test_real_loop_c_observe import c_registered
 from test_real_loop_console import ask as console_ask
 from test_real_loop_recognition import PID, REAR, ask, rig, submit_
@@ -305,6 +305,21 @@ def test_a_face_nearer_than_the_plan_left_room_for_stops_the_first_drive(c_open,
     run_until(r, lambda: r.loop.frozen is not None and r.loop.frozen.c is not None, limit=600)
     _corrected(r, nearer_m)
     assert r.loop._c_face_nearer(r.loop.frozen) == why
+
+
+@pytest.mark.parametrize("nearer_m, why", [(0.03, None), (0.12, "rec_write:c_face_nearer")])
+def test_after_a_wait_before_its_proof_the_first_drive_is_asked_that_again(c_open, monkeypatch, nearer_m, why):
+    """Codex 2026-12-26: the correction may have come during the wait."""
+    r = c_rig()
+    held, events = waits_before_the_proof(r, monkeypatch, ticks=4), []
+    c_submitted(r)
+    run_until(r, lambda: bool(held) and next(iter(held.values()))[1]["superseded"], limit=600)
+    r.loop.events = events.append
+    _corrected(r, nearer_m)
+    run_until(r, lambda: r.permit.state == "LATCHED" or r.loop._first_drive is not None  # noqa: SLF001
+              and r.loop._first_drive["proven"], limit=600)  # noqa: SLF001
+    asked = {str(e.get("verdict")) for e in events if e.get("t") == "gate"}
+    assert (why is not None) == (r.permit.state == "LATCHED") and (why is None or any(why in v for v in asked)), asked
 
 
 @pytest.mark.parametrize("box, why", [

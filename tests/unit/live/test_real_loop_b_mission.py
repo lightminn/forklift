@@ -605,14 +605,81 @@ def test_a_first_drive_never_proven_before_its_expiry_ends_the_mission_stop_ende
     assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "stop_ended")
 
 
-def test_a_zero_frame_before_the_first_drives_proof_ends_the_mission_first_drive_unproven():
+def waits_before_the_proof(r, monkeypatch, times=1, ticks=1):
+    """Mock day 2026-12-26: the map ``ticks`` ticks too old right after a moving frame no STATE has named yet, for the
+    first ``times`` such frames. {seq: (the clock at its first such tick, the record of that frame)}"""
+    layer, confirm_, held = r.core.obstacle["layer"], r.loop.book.on_state, {}
+
+    def due():
+        fd = r.loop._first_drive  # noqa: SLF001
+        if fd is None or fd["proven"] or len(held) >= times and fd["seq"] not in held:
+            return False
+        return r.now - held.setdefault(fd["seq"], (r.now, fd))[0] < ticks * r.step_ns
+    # the board's word on that frame comes after those ticks, as over the wire
+    r.loop.book.on_state = lambda state, rx_ns: None if due() else confirm_(state, rx_ns)
+    monkeypatch.setattr(layer, "limit", lambda *a, **kw: (0.0, "scan_stale") if due() else (math.inf, "ok"))
+    return held
+
+
+@pytest.mark.parametrize("times, ticks", [(1, 1), (3, 1), (1, 5)])
+def test_a_tick_without_a_fresh_scan_before_the_first_drives_proof_does_not_end_the_mission(monkeypatch, times, ticks):
     r = b_rig()
+    held, events = waits_before_the_proof(r, monkeypatch, times, ticks), []
+    r.loop.events = events.append
     b_submitted(r)
-    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
-    fd = r.loop._first_drive  # noqa: SLF001
-    fd["proven"], fd["superseded"] = False, True  # a HOLD or a safety stop went out before the STATE proof
     run_until(r, lambda: ended(r))
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "first_drive_unproven")
+    assert len(held) == times
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    fd = r.loop._first_drive  # noqa: SLF001
+    assert fd["proven"] is True and fd["seq"] not in held
+    assert fd["odom"] == next(iter(held.values()))[1]["odom"]  # judged against the same stand
+    again = [e for e in events if e.get("t") == "first_drive_again"]
+    assert [e["before"] for e in again] == list(held) and again[-1]["seq"] == fd["seq"]
+
+
+def test_no_second_moving_frame_goes_out_before_the_board_names_the_wait(monkeypatch):
+    """Codex 2026-12-26: the first frame may still be on its way."""
+    r = b_rig()
+    held = waits_before_the_proof(r, monkeypatch)
+    b_submitted(r)
+    run_until(r, lambda: bool(held))
+    (first, (_, fd)), = held.items()
+    confirm_, r.loop.book.on_state = r.loop.book.on_state, lambda state, rx_ns: None
+    n = len(moving_drives(r))
+    r.tick(3)
+    assert fd["superseded"] and len(moving_drives(r)) == n
+    r.loop.book.on_state = confirm_
+    run_until(r, lambda: ended(r))
+    assert r.core.commands.end_reason == "approach_only_done" and len(moving_drives(r)) > n
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_truck_moved_off_during_that_wait_still_ends_the_mission(monkeypatch, back):
+    r = b_rig()
+    held = waits_before_the_proof(r, monkeypatch, ticks=6)
+    b_submitted(r)
+    run_until(r, lambda: bool(held) and next(iter(held.values()))[1]["superseded"])
+    loop, fd, n = r.loop, next(iter(held.values()))[1], len(moving_drives(r))
+    x, y, yaw = fd["odom"]
+    if back:  # one STATE 14 mm off, the next ones where it stood
+        pose_, loop.odom_pose = loop.odom_pose, (x + 0.014, y, yaw)
+        loop._fd_on_state(SimpleNamespace(lift_m=fd["lift"]), r.now + 60_000_000)  # noqa: SLF001
+        loop.odom_pose = pose_
+    else:
+        fd["odom"] = (x - 0.014, y, yaw)
+    run_until(r, lambda: r.permit.state == ra.LATCHED)
+    assert r.core.commands.end_reason == "stop_ended" and len(moving_drives(r)) == n
+
+
+def test_a_first_drive_still_open_after_a_wait_is_not_armed_anew_nor_waits_for_a_lost_operator(monkeypatch):
+    """Codex 2026-12-26: the next frame passed by the gate, no byte of it out."""
+    r = b_rig()
+    held = waits_before_the_proof(r, monkeypatch)
+    b_submitted(r)
+    run_until(r, lambda: bool(held))
+    loop = r.loop
+    loop._fd_pending, loop._first_drive = {**loop._first_drive, "again": True}, None  # noqa: SLF001
+    assert not loop._may_rearm(r.now) and not loop._operator_may_wait(loop.link.a.lease)  # noqa: SLF001
 
 
 def test_the_b_end_leaves_an_in_memory_handoff_after_disarm_and_a_new_registration_clears_it():

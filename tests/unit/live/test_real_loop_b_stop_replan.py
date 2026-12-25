@@ -213,17 +213,17 @@ def test_the_proof_taken_on_the_off_path_tick_holds_it(monkeypatch):
     assert not ended(r) and r.loop._b_off_stop is not None  # noqa: SLF001
 
 
-def test_an_unproven_first_drive_superseded_by_a_monitor_stop_ends_first_drive_unproven(monkeypatch):
+def test_a_monitor_stop_before_the_first_drives_proof_is_held_and_replanned(monkeypatch):
     from test_real_loop_stop_replan import inject
 
     r = b_rig()
     b_submitted(r)
     run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
-    r.loop._first_drive.update(proven=False, superseded=True)  # noqa: SLF001
+    r.loop._first_drive.update(proven=False, superseded=True, superseded_ns=r.now)  # noqa: SLF001
     inject(r, monkeypatch, "no_progress", phase="approach")
     run_until(r, lambda: ended(r))
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "first_drive_unproven")
-    assert r.stop_asked == []
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert [p for p, _, _ in r.stop_asked] == ["approach"]
 
 
 def test_a_b_answer_out_of_time_round_other_pallets_is_asked_once_more_longer():
