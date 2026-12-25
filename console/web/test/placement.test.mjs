@@ -566,7 +566,7 @@ test("the vehicle's own relook is named on the card: the start lines include it,
   const s = base({ b_confirm: { pallet_id: "P1", register_serial: 2, key: "k", relook: true } });
   const lines = startLines(s, { stage: "B", pallet: "P1" });
   assert.equal(lines.length, 7);
-  assert.match(lines.at(-1), /스스로 두 번까지 곧게/);
+  assert.match(lines.at(-1), /스스로 세 번까지 곧게/);
   assert.equal(startLines(base(), { stage: "B", pallet: "P1" }).length, 6);
   const w = step({ ...s, recognition_handoff: { pallet_id: "P1" }, c_relook: { state: "waiting", step_m: -0.1, moves: 0, wait_s: 5 } });
   assert.equal(w.key, "relook");
