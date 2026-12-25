@@ -1445,7 +1445,15 @@ class MissionCore:
             # refusal bundle 4 (Codex r4 P1): the settled stand judged again before the lift -- the measured fit with
             # no envelope and, with a measured usable depth, the reach (the insert pieces' checks judged the moves)
             why_fit = hooks.c_insert_end_check(t)
-            if why_fit is not None:
+            if why_fit in ("insert_fit_bound", "insert_yaw_bound"):
+                # the forks stand in the pockets already: a fit that reads outside them is a reading's error or a side
+                # touched, and ending here leaves the forks in for a person to back out by hand. Warned, lifted (lead 2026-12-25)
+                if "insert_end_not_fitting" not in cm_.setdefault("warnings", []):
+                    cm_["warnings"].append("insert_end_not_fitting")
+                    fit_ = (cm_.get("insert_end_fit") or {}).get("fit") or {}
+                    hooks.warn(t, "insert_end_not_fitting", {"why": str(why_fit), **{k: fit_.get(k) for k in (
+                        "offset_m", "offset_at_face_m", "yaw_rad", "budget_m", "gap_m")}})
+            elif why_fit is not None:
                 return str(why_fit)
         check = pocket.get("check")
         if getattr(self.options, "pocket_check", False):
