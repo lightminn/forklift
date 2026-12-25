@@ -38,5 +38,7 @@ Mock stp2 (ws1 32663), the second job's way back beside a pillar: the permission
 
 ## 4. Not here
 
+- The cells not seen empty come from the newest scan alone: one hidden for a moment behind somebody walking by may send a way
+  round them although the permission, which keeps several scans, would pass.
 - FREE begins 24-26.5 cm off a wall: its parts are to be measured first.
 - The approach is not replanned for unknown cells: a B or a C has its own re-approach.

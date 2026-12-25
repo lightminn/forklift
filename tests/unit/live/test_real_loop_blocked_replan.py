@@ -826,14 +826,25 @@ def test_a_short_move_installed_is_recorded_told_and_steered_for_standing():
     block["why"] = "unknown"
 
     def short(pend):
-        way = other_path(pend)
-        way.start_backoff = {"status": "prefix", "length_m": 0.4, "short_move": [1, 0, 0.4]}
-        return way
+        from forklift_core.planning import pallet_mission as pm
+        from forklift_core.planning.hybrid_astar import PlanResult
+
+        x = float(pend.rear[0])
+        there, home = np.linspace(x, x + 0.4, 11), np.linspace(x + 0.4, -0.03, 40)
+
+        def line(xs, gear):
+            poses = np.column_stack((xs, np.zeros((len(xs), 2))))
+            return PlanResult(True, "success", poses, np.full(len(xs), gear, np.int8), np.zeros(len(xs)), abs(xs[-1] - xs[0]), 1)
+        return pm._join_prefix(line(there, 1), line(home, -1),
+                               {"status": "prefix", "length_m": 0.4, "short_move": [1, 0, 0.4]}, "start_backoff")
     r.stop_answers = [short]
     r.answer_extras = [{"same_path": False, "short_move": [1, 0, 0.4]}]
     until_installed(r)
+    k = len(r.transport.sent)
     assert rows(r)[0]["short_move"] == [1, 0, 0.4]
     assert r.core._shorts_made == [("return_home", tuple(rows(r)[0]["odom"]), (1, 0, 0.4))]  # noqa: SLF001
     assert warnings(r, "obstacle_replan")[-1]["short_move"] == [1, 0, 0.4]
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    moved = [np.sign(m.left_wheel_rad_s) for m in drives_since(r, k) if m.left_wheel_rad_s]
+    assert moved[0] == 1 and moved[-1] == -1 and (np.diff(moved) != 0).sum() == 1  # forward, then all the way back
