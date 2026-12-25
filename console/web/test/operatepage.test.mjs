@@ -107,3 +107,10 @@ test("the control this very page held a moment ago is not another screen's", () 
   assert.match(waits("other"), /다른 화면이 차를 몰고 있어/);
   assert.doesNotMatch(waits("me"), /다른 화면/);
 });
+
+test("the way the run is on is drawn while its job goes on, and no other", () => {
+  const way = [[0, 0], [1, 0.1], [2, 0]];
+  const drawn = (st) => operatePicture(st, { marks: MARKS, keep: kept(st) }).path;
+  assert.deepEqual(drawn({ ...runs("approach"), path: way }), way);
+  for (const st of [{ ...runs("lift"), path: null }, runs("approach"), { ...real(), path: way }]) assert.equal(drawn(st), null);
+});
