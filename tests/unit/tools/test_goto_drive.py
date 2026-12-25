@@ -1666,11 +1666,12 @@ def test_a_wall_behind_is_moved_off_at_once_and_not_waited_for(monkeypatch):
     asked = []
     for cells in (None, 4):
         c = _blocked_client(monkeypatch, no_way_with_bars=True, stall=_stall(1, **({} if cells is None else {"map_cells": cells})))
-        c.short_move = lambda pose, held, *a, **k: asked.append(held)
+        c.short_move = lambda pose, held, *a, **k: asked.append(k["away"])
         _go(c, 0.8)
         asked.append(None)
     seen, wall = asked[:asked.index(None)], asked[asked.index(None) + 1:-1]
     assert len(wall) == len(seen) + 1, asked  # asked for from the first time on
+    assert all(wall) and not any(seen), asked  # and away from it first
 
 
 def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():

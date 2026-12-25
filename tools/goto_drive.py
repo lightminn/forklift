@@ -1318,12 +1318,12 @@ class GotoClient:
             return "failed", "way_blocked", None
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
-    def short_move(self, pose, held, shorts, grid, footprint):
+    def short_move(self, pose, held, shorts, grid, footprint, away=False):
         """``survey.goto.short_move`` from here, none made from here before; None: none is left."""
         tried = [m for at, m in shorts if near(at, pose)]
         return self.G.short_move(pose, held, tried, grid, footprint, self.bounds,
                                  min(self.planner.curvature_limit_inv_m, self.track_k),
-                                 clearance_m=self.planner.clearance_m + 0.02, platforms=self.platforms())  # the look moves it a little
+                                 clearance_m=self.planner.clearance_m + 0.02, platforms=self.platforms(), away=away)  # the look moves it a little
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -1479,7 +1479,7 @@ class GotoClient:
                         # -- and the way itself again after every third, what held it may be gone
                         # (a wall does not leave: the short move at once, lead 2026-12-25)
                         if (again or not leaves) and in_row < 3:
-                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint)
+                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves)
                             again = nudge is not None or bool(in_row)
                         no_way = pose
                     if nudge is not None:

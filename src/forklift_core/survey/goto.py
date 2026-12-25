@@ -368,11 +368,11 @@ def goto_planner(link, q_max_rad: float, *, wheelbase_m: float, clearance_m: flo
 SHORT_M = (0.4, 0.2)  # the short moves out of a place a way was held at, the longer first: less than a plan's own step
 
 
-def short_move(rear, held, tried, grid, footprint, bounds, curvature_inv_m: float, *, clearance_m: float = 0.0, platforms=()):
+def short_move(rear, held, tried, grid, footprint, bounds, curvature_inv_m: float, *, clearance_m: float = 0.0, platforms=(), away: bool = False):
     """A short arc from ``rear`` the outline has room for on the map, none of ``tried`` ((gear, turn, length)): what is
     left where the ways planned are all held and there is none round them. ``held``: (gear, turn) of the way held. The
     same gear straight and turned the other way first (what held it was beside, where the nose swings out), then the
-    other gear, then the shorter ones. ``(plan, move)`` or None. The map alone says where: the permit judges it on the live scans, as any. It
+    other gear, then the shorter ones; ``away`` (what held it stays: a wall, cells never seen): the other gear before it. ``(plan, move)`` or None. The map alone says where: the permit judges it on the live scans, as any. It
     ends where a plan can begin (``clearance_m`` round the outline), and touches none of ``platforms`` ([x, y, yaw, depth,
     width, ...]): lower than the LiDAR, and ``round_platforms`` leaves them out beside the truck."""
     gear0, turn0 = held
@@ -382,7 +382,7 @@ def short_move(rear, held, tried, grid, footprint, bounds, curvature_inv_m: floa
     checker = make_checker(low, footprint, bounds, grid)
     x, y, yaw = (float(v) for v in rear)
     for length in SHORT_M:
-        for gear in (gear0, -gear0):
+        for gear in (-gear0, gear0) if away else (gear0, -gear0):
             for turn in turns:
                 if (gear, turn, length) in tried:
                     continue

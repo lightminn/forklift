@@ -755,7 +755,7 @@ SLOW = 0.0193  # m/s: what the permit left beside a block on the way home (UBAI 
 def held_drive(run, tmp_path, goal, way, answer, at_m=1.0, **k) -> dict:  # noqa: F811
     """A drive whose way (1 ahead, -1 behind) the permit answers for by ``answer(s since at_m were driven)`` -- (limit, reason,
     what else the block says) -- where it gives one and the layer's own is no stricter. What came of it, for a test's judgement:
-    ``still``: the longest stand from there on (s, by the truth)."""
+    ``still``: the longest stand from there on (s, by the truth); ``held``: how long each leg stood held before it was ended."""
     began, counts = [], [None]
 
     def trouble(now_ns, core):
@@ -791,7 +791,11 @@ def held_drive(run, tmp_path, goal, way, answer, at_m=1.0, **k) -> dict:  # noqa
             since = (t, q)
         still = max(still, t - since[0])
     small = [rec for rec in recs if rec.get("applied_mps") and abs(rec["applied_mps"]) < 0.02]
-    why = {"began": bool(began), "stops": stood_for(recs), "ended": ended, "still": round(still, 1), "small": len(small), "said": a["said"],
+    held = []
+    for x in legs:
+        at = {e["event"]: e["wall"] for e in x["events"]}  # the last of each
+        held.append(round(at["stalled"] - at["permit_blocked"], 1) if {"stalled", "permit_blocked"} <= set(at) else None)
+    why = {"held": held, "began": bool(began), "stops": stood_for(recs), "ended": ended, "still": round(still, 1), "small": len(small), "said": a["said"],
            "truth": a["truth"], "mcu": a["mcu_stops"], "timing": a["timing"],
            "legs": [(x["end"], x["gear"], round(x["progress_m"], 2), x["blocked_way"] is not None, x["short_move"]) for x in legs]}
     print(json.dumps(why, default=str))
@@ -832,7 +836,11 @@ def test_what_no_waiting_opens_is_gone_round_after_five_seconds(run, tmp_path, w
     ended = why["ended"]
     assert ended["end"] == "arrived" or for_s == math.inf and ended["reason"] in ("way_blocked", "no_path"), why
     assert len(why["legs"]) > 1 and why["legs"][0][0] == "stalled" and why["legs"][0][3], why
-    assert why["still"] < 12.0, why  # 5 s, the look, the plan and the steering
+    assert all(x is None or x < 7.0 for x in why["held"]), why
+    if ended["end"] == "arrived":
+        assert why["still"] < 12.0, why  # 5 s, the look, the plan and the steering
+    short = [x for x in why["legs"] if x[4]]
+    print("short moves", [x[4] for x in short])
 
 
 @pytest.mark.parametrize("reason, word, for_s", [("scan_stale", "wait_scans", 0.5), ("scan_stale", "wait_scans", 8.0), ("evidence_stale", "wait_scans", 20.0),
