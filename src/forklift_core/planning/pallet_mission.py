@@ -2469,10 +2469,14 @@ def plan_transport(
     def kept(stage: str, plan, clearance_m: float) -> PlanResult:
         """``plan(clearance)``, once more at the permission's own when the first ended with no way (not with its time)."""
         got = note(stage, plan(clearance_m))
+        if trace:
+            trace[-1]["clearance_m"] = float(clearance_m)
         late = got.status == "timeout" or bool((got.other_pallets or {}).get("out_of_time"))
         if got.success or late or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
             return got
         closer = note(f"{stage}_permit", plan(permit_clearance_m))
+        if trace:
+            trace[-1]["clearance_m"] = float(permit_clearance_m)
         return closer if closer.success else got
 
     def transport_from(cfg) -> PlanResult:
