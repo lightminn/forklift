@@ -9,6 +9,7 @@ import { steps } from "./moves.js";
 import { waitView } from "./operatorwait.js";
 import { SEARCH_NOT_YET_S, SEARCH_USUAL, missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
 import { under } from "./platforms.js";
+import { rejectText } from "./profile.js";
 import { startFields, submitRevision } from "./realpanel.js";
 import { goesOnWhy, relookLine, submitFields } from "./realrecognition.js";
 import { reasonText } from "./results.js";
@@ -118,7 +119,9 @@ const lostWait = (st) => (missionActive(st) && st.operator_wait && !st.operator_
 export const startPlaces = (st) => (isOperating(st) && st.start_choice && !st.start_choice.said ? { id: st.start_choice.id, places: st.start_choice.candidates ?? [] } : null);
 
 // job.kind: "start" ({pallet, drop, camera, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
-export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false }) {
+export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false, now = null }) {
+  const since = job?.wants ?? null;
+  if (job) job.wants = null; // since when only the vehicle's registration is missing
   if (hub.mode !== "operating" || !hub.child || again && !hub.child.listening) return job && !doing && !asked ? "mode" : null;
   if (!job || !hub.child.listening || !isOperating(st)) return null;
   if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
@@ -140,8 +143,11 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (put) return put;
   const reg = registeredNow(st, targets);
   // the camera's way is not there yet: the vehicle registers it as soon as it stands and has one
-  if (job.camera !== false && !seen(st, targets)) return null;
-  if (startFields(reg, st, targets) === null || submitRevision(reg, st, targets) === null) return null;
+  if (job.camera !== false && !seen(st, targets) || startFields(reg, st, targets) === null || submitRevision(reg, st, targets) === null) {
+    const c = placementOf(st).check;
+    if (c?.state === "ok" && c.rev === placementOf(st).rev) job.wants = since ?? now;
+    return null;
+  }
   if (missingBypass(st, job)) return "bypass";
   return st.operator_start === true ? "submit" : "confirm";
 }
@@ -353,6 +359,13 @@ function runningCard(st, { stopped, live, job, task }) {
 
 // a press on its way to the mission: what it waits for
 const LONG_MS = 40000;
+const REFUSED_MS = 5000; // a start is refused now and then for a moment
+const UNREGISTERED_MS = 8000; // the vehicle registers the pallet itself as soon as it has a way and stands
+// the vehicle's codes stay off the card
+function refusedText(why) {
+  const text = rejectText(why ?? "").replace(/ \([^)]*\)$/, "");
+  return /[가-힣]/.test(text) ? text.replaceAll(" · ", ". ") : "까닭은 [정비]에 적혀 있습니다";
+}
 function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, { stopped }) {
   const base = { ...STILL, title: "시작하고 있습니다", mid: "", side: [], stage: "ready", stopped };
   if (hub?.mode !== "operating" || !hub.child?.listening || !isOperating(st)) return { ...base, title: "운용 모드를 켜고 있습니다", text: "차는 아직 움직이지 않습니다." };
@@ -362,7 +375,9 @@ function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, {
   if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };
   if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
   const s = placementOf(st).check?.for_s ?? 0;
-  if (long && ["confirm", "submit"].includes(task.refused?.step)) return { ...base, title: "차가 아직 출발하지 않았습니다", text: "갈 길은 찾았습니다. 까닭은 [정비]에 적혀 있습니다. 풀리면 스스로 이어 갑니다." };
+  const refused = task.refused;
+  if (["confirm", "submit"].includes(refused?.step) && (long || now - refused.from > REFUSED_MS)) return { ...base, title: "차가 아직 출발하지 않았습니다", text: `${refusedText(refused.why)}. 풀리면 스스로 출발합니다. 그대로면 STOP 을 누른 뒤 [시작]을 다시 누르세요.` };
+  if (now - (task.job.wants ?? now) > UNREGISTERED_MS) return { ...base, title: "차가 팔레트 자리를 등록하지 못하고 있습니다", text: "갈 길은 찾았습니다. 지도에서 팔레트 자리를 조금 옮기면 다시 등록합니다.", marks: ["pallet", "drop"] };
   if (s < 20 && long) return { ...base, title: "팔레트 앞으로 갈 길이 아직 없습니다", text: "차 둘레와 팔레트 앞에 놓인 것을 치우면 스스로 이어 갑니다. 지도에서 팔레트 자리를 옮겨도 됩니다.", marks: ["pallet", "drop"] };
   if (s >= SEARCH_NOT_YET_S) return { ...base, title: "아직 길을 못 찾았습니다", text: `${Math.floor(s)}초째 찾고 있습니다. 다른 자리를 찍어도 됩니다. ${QUIT}`, marks: ["pallet", "drop"] };
   return { ...base, title: "길을 찾고 있습니다", text: `${SEARCH_USUAL}.${s >= 1 ? ` ${Math.floor(s)}초째입니다.` : ""} 찾으면 스스로 출발하니 차 둘레를 비워 주세요. ${QUIT}` };

@@ -29,7 +29,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
   let asked = false; // the hub's program asked for
   let again = false; // once more, though the hub names it already: its program did not come up
   let use = null; // the made map to open
-  let refused = null; // {step, why}
+  let refused = null; // {step, why, from: since when it is refused one time after another}
   let seenAt = null; // the last word from the truck
   const end = () => { job = null; };
   const letting = (st) => Boolean(st.why?.clear) && job.clearing && (busy || now() < nextAt);
@@ -95,7 +95,8 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
         const no = r?.t === "reject" || r?.ok === false;
         const why = r?.reason ?? r?.why ?? null;
         const soon = ["lease_held_by_another", "switching", "stale_epoch"].includes(why); // the hub's: asked again
-        refused = no && (what === "place" || !String(why).startsWith("stale")) && why !== "switching" ? { step: what, why } : null;
+        const before = refused?.step === what ? refused.from : null;
+        refused = no && (what === "place" || !String(why).startsWith("stale")) && why !== "switching" ? { step: what, why, from: before ?? now() } : null;
         if (what === "mode" || what === "use") {
           if (no) asked = soon ? false : asked;
           else {

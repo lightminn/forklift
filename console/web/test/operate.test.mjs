@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { rejectText } from "../js/profile.js";
 import { centreOf, createOperateTask, faceOf, limitsOf, operateRequest, operateScene, operateView, placesNow, startPlaces } from "../js/operate.js";
 
 const ME = "me";
@@ -41,6 +42,7 @@ function truck(state, { hub = HUB, job = {}, answer = null } = {}) {
     mission_submit: () => { s.state = { ...s.state, mission: { status: "accepted", mission_id: "M1", phase: "planning", end_reason: null } }; },
     recognize: () => { s.state = { ...s.state, c_relook: { goes_on: true, state: "observing" } }; },
   };
+  Object.defineProperty(s, "now", { get: () => t });
   s.run = async (n = 25) => {
     for (let i = 0; i < n; i += 1) {
       t += 2000;
@@ -123,6 +125,34 @@ test("a start refused with the way there does not blame the way", async () => {
   const said = (step) => operateView({ st: s.state, hub: HUB, task: { job: { kind: "start", ...MARKS, at: 0 }, refused: step && { step, why: "not_ready:x" } }, marks: MARKS, hasLease: true, now: 41000 });
   assert.match(said("submit").title, /아직 출발하지 않았습니다/);
   assert.match(said(null).title, /갈 길이 아직 없습니다/);
+});
+
+test("a start the vehicle keeps refusing says why and what to do within seconds, not after the usual search", async () => {
+  const s = truck(real(), { answer: (what) => (what === "submit" ? { t: "reject", reason: "not_ready:x" } : null) });
+  s.press();
+  const card = () => operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, now: s.now });
+  await s.run(4);
+  assert.match(card().title, /길을 찾고/); // one refusal says nothing yet
+  await s.run(12);
+  assert.match(card().title, /아직 출발하지 않았습니다/);
+  assert.ok(card().text.startsWith(`${rejectText("not_ready:").replace(/ \(.*\)$/, "")}.`), card().text);
+  assert.match(card().text, /STOP/);
+});
+
+test("a way found and no registration from the vehicle: the card says so and what brings it, not that there is no way", async () => {
+  const s = truck(real({ recognition: { approved: true, candidates: [], observe: null, registration: null } }, { check: { rev: 4, state: "ok" } }));
+  s.press();
+  const card = () => operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, now: s.now });
+  await s.run(4);
+  assert.match(card().title, /길을 찾고/);
+  await s.run(40);
+  assert.match(card().title, /팔레트 자리를 등록하지 못하고/);
+  assert.match(card().text, /갈 길은 찾았습니다.*팔레트 자리를 조금 옮기/);
+  assert.deepEqual(card().marks, ["pallet", "drop"]);
+  // looked for anew: the wait counts from the way's own end
+  s.state = real({ recognition: { approved: true, candidates: [], observe: null, registration: null } }, { check: { rev: 4, state: "checking", for_s: 21 } });
+  await s.run(2);
+  assert.match(card().title, /길을 찾고/);
 });
 
 test("a camera that did not come up, a place that cannot be, another map: the press ends and the card says which", async () => {
