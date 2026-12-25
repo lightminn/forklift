@@ -434,3 +434,13 @@ test("the page's connection broke on the way: the truck stands, and one press ta
   assert.deepEqual(s.sent[1].fields, { mission_id: "M1", wait_id: 77 });
   assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).title, "내릴 곳으로 가고 있습니다");
 });
+
+test("a job refused before the start says which way was missing", () => {
+  const st = real({ mission: { status: "idle", mission_id: null, end_reason: "prepare:known:return_home:no_path" } });
+  const v = operateView({ st, hub: HUB, task: null, marks: MARKS });
+  assert.equal(v.go.act, "start");
+  assert.match(v.mid, /처음 자리로 돌아오는 길이 없어 시작하지 못했습니다\. 그 길에 놓인 것을 치우거나/);
+  const other = operateView({ st: real({ mission: { status: "idle", mission_id: null, end_reason: "prepare:known:blocked_by_pallet:P2:transport:no_path" } }), hub: HUB, task: null, marks: MARKS });
+  assert.match(other.mid, /다른 팔레트가 길을 막아/);
+  assert.doesNotMatch(operateView({ st: real({}), hub: HUB, task: null, marks: MARKS }).mid, /시작하지 못했습니다/);
+});

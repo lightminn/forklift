@@ -634,6 +634,7 @@ const WARN_TEXT = {
       : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
   // lead 2026-12-18: a stop replan's way that starts in reverse -- shown only, no wait or confirmation
   stop_replan_reverse: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 다시 계획한 길로 후진으로 다시 출발합니다 (${Number(w.reverse_m).toFixed(2)} m)`,
+  prepare_no_way: (w) => `출발 전 계획에서 길이 없던 곳: ${(w.ways ?? []).map((x) => `${WAY_TEXT[String(x.stage).replace(/_permit$/, "")] ?? x.stage} ${x.status}${x.clearance_m == null ? "" : ` (여유 ${Number(x.clearance_m).toFixed(2)} m)`}${x.near ? " · 가까운 표시로 다시 짠 계획" : ""}`).join(", ")}`,
   insert_margin_unknown: () => "포켓 여유를 알 수 없어 포크가 옆으로 어긋나도 멈추지 않습니다 · 들어갈 때 지켜봐 주세요",
   obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로를 ${w.used}번 찾았지만 없습니다${blockedWhy(w)} · 간격을 늘려 계속 찾습니다 · ${blockedEnd(w.phase)}`,
   other_pallet_close: (w) => `다른 팔레트 ${(w.pallets ?? []).join(", ")} 가까이 지나는 경로입니다 · 계속 진행`,
@@ -645,6 +646,8 @@ const WARN_TEXT = {
   relocalize_moved: () => "정지 확인이 끊겨 선언 무효 · 차가 테이프 출발점 위에 서 있는지 확인하고 다시 선언",
 };
 const PHASE_TEXT = { observe: "팔레트 앞으로 이동", approach: "팔레트 접근", insert: "포크 넣기", transport: "운반", return_home: "귀환" };
+const WAY_TEXT = { approach_search: "팔레트 앞까지", approach_straight: "팔레트 앞 직선", insert: "포크 넣기", extract: "포크 빼기", transport_search: "내릴 곳 앞까지",
+  transport_straight: "내릴 곳 직선", withdraw: "내려놓고 빠져나오기", return_home: "귀환" };
 const RAISED_UNPROVEN = { d5_floor_based: "D5 포켓 추적은 바닥 기준", no_s9a_tip_test: "S9a 끝단 시험 없음",
   conveyor_sweep_assumed: "받침 아래 빈 공간 가정", lift_rate_above_board: "승강 속도가 보드 한도 초과" };
 const BLOCKED_STATUS = { same_path: "같은 경로", no_path: "경로 없음", timeout: "계획 시간 초과",

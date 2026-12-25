@@ -13292,6 +13292,11 @@ class MissionCore:
         elif p.ctx.get("known") and not value["result"].success:
             names = (value.get("b") or value.get("c") or {}).get("blocking_pallets") \
                 or getattr(value["result"], "blocking_pallets", None) or ()
+            # which way was missing, on which marks and at which clearance (lead 2026-12-25)
+            ways_ = [{k: row[k] for k in ("stage", "status", "clearance_m", "near") if k in row}
+                     for row in value.get("trace") or () if isinstance(row, dict) and row.get("status", "success") != "success"]
+            if ways_:
+                self.hooks.warn(t, "prepare_no_way", {"ways": ways_})
             # a planned failure is no plan; the pallets in the way named for the operator (plan 2026-12-17)
             cmds.terminate("failed", t, "prepare:known:" + (f"blocked_by_pallet:{','.join(names)}:" if names else "")
                            + value["result"].status)
