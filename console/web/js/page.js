@@ -59,7 +59,7 @@ function tabClientId() { // one id a tab, the same as /old's: the truck knows th
 }
 const clientId = tabClientId();
 
-const S = { screen: "home", care: false, up: false, ever: false, lastTickAt: null, downAt: null, doingBefore: false, low: false,
+const S = { reliveAt: null, screen: "home", care: false, up: false, ever: false, lastTickAt: null, downAt: null, doingBefore: false, low: false,
   chassis: null, scan: null, seen: createScanMap(), seenOf: null, seenAt: 0, wait: null, camera: { bitmap: null, lastAt: null }, cameraOff: false, onMap: [], viewGen: null, view: createMapView(),
   leftAt: null, said: [] };
 
@@ -203,8 +203,17 @@ function halfMade(st) {
   if (v?.kind !== "survey" || !child || B.letGo === v.name) return false;
   return !st || ["started", "ending"].includes(st.survey?.state);
 }
+function relive(st) {
+  if (S.reliveAt === null || now() - S.reliveAt < 500) return;
+  if (now() - S.reliveAt > 30000) S.reliveAt = null;
+  else if (hub.live && !hub.status.switching && !["running", "stopping"].includes(hub.status.round?.state) && (st?.lease?.holder ?? null) === null) {
+    S.reliveAt = null;
+    ASK_MOVE.mode();
+  }
+}
 function askNext() {
   const st = nowState();
+  relive(st);
   const doing = selfDriving(st, hub.status, session.realStatus) ?? (halfMade(st) ? "survey" : null);
   const view = { hub: hub.live ? hub.status : null, hasLease: session.hasLease, doing };
   if (S.screen === "move" && operates()) {
@@ -397,6 +406,7 @@ function connectMedia() {
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
   M.down = M.aim = null; // a place being pressed starts nothing after it
+  S.reliveAt = null;
   hands.halt("stop");
   for (const t of tasks) t.halt();
   if (!hands.want) B.hands = false; // not driving yet: a press goes on
@@ -612,6 +622,11 @@ const ACT = {
   },
   unmark() { marks.clear(); },
   reopen() { round.reopen(); },
+  relive() { // the round is ended first: the hub starts no program anew under a truck somebody holds
+    S.reliveAt = now();
+    round.halt();
+    said("그만하기", hub.send("round_stop"));
+  },
   drive() {
     S.care = false;
     leaveMove();

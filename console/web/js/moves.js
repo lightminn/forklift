@@ -149,6 +149,8 @@ export const setAside = (r) => Boolean(r?.can?.next && r.why_code === "ended_by_
 const GO = { label: "이어 가기", act: "goon", moves: true };
 const FINISH = ["finish", "그만하기"];
 const ANEW = ["anew", "처음부터 다시 찍기"];
+// the truck's own reckoning of what is in the way ended: nothing drives until its program is started anew
+const reckonsNoMore = ({ goal, status } = {}) => Boolean(goal?.handed) && status?.goal_id === goal.goal_id && status.warning === "layer_dead";
 // how long the truck's program takes to come up. ms: it is coming up for so long
 export const startsIn = (ms) => (ms > 12000 ? "새로 올린 프로그램을 처음 켤 때는 1분쯤 걸립니다." : "10초쯤 걸립니다.");
 // one chosen and not taken in yet (goto.place): not asked again
@@ -213,7 +215,7 @@ export function moveView(v) {
     if (where && r.wait_code === "place_unknown") return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [FINISH] };
     const wait = r.wait ? WAITING[r.wait_code] ?? "" : "";
     const stands = r.wait_code === "lease" || r.wait_code === "place_unknown";
-    return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : '<span data-live="way"></span>'), mid: `${r.begun_again > 0 ? `<p class="note">끝까지 되지 않아 이 단계를 다시 하고 있습니다 (${r.begun_again + 1}번째). 오래 이어지면 [그만하기]를 누르고 [정비]를 보세요.</p>` : ""}<p class="note" data-live="took"></p>${list}`, side: [FINISH], running: true };
+    return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : '<span data-live="way"></span>'), mid: `${r.begun_again > 0 ? `<p class="note">끝까지 되지 않아 이 단계를 다시 하고 있습니다 (${r.begun_again + 1}번째). 오래 이어지면 [그만하기]를 누르고 [정비]를 보세요.</p>` : ""}<p class="note" data-live="took"></p>${list}`, side: [FINISH], ...(reckonsNoMore(st?.goto ?? {}) ? { go: { label: "다시 켜기", act: "relive" } } : {}), running: true };
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
     const [title, text] = first ?? endedWords(r.why_code, r.why);

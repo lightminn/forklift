@@ -892,6 +892,14 @@ test("a map goes by the name a person gave it: its title, else the survey's own;
   assert.equal(titleOf({ folder: "map_1224_133300_s1", made_at }), "12월 24일 오후 1시 33분에 만든 지도");
 });
 
+test("a truck whose reckoning of what is in the way ended is started anew from the card that says so", () => {
+  const on = (warning, goal_id = "g") => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id, phase: "driving", warning } } });
+  const card = (state) => mover({ hub: { ...DRIVE, round: RUNS }, state }).view();
+  assert.deepEqual(card(on("layer_dead")).go, { label: "다시 켜기", act: "relive" });
+  assert.deepEqual(card(on("layer_dead")).side.map(([act]) => act), ["finish"]);
+  for (const other of [on("near_slow"), on(null), on("layer_dead", "before"), st()]) assert.equal(card(other).go ?? null, null);
+});
+
 test("a truck not found on its map yet is said to be looked for, and one of several like places is chosen on any screen", () => {
   const goto = (localize) => ({ map_id: "m", localize });
   const at = [1, 2, 0];
