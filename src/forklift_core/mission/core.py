@@ -4043,7 +4043,7 @@ class MissionCore:
             return False
         if self.mission_kind == "B":
             return self.b_request is not None and (self.b_request.get("b") or {}).get("relook_m") is None
-        return self.approach_replan_open()
+        return self.mission_kind != "C" and self.approach_replan_open()
 
     def _elapsed_without(self, stands, since: float, now: float) -> float:
         """``work_elapsed`` without the ``[from, to]`` stands inside that interval."""
@@ -8503,7 +8503,7 @@ class MissionCore:
                 hooks.set_rear(rear)  # the runner's closures read its rear (Codex slice-3 P2)
                 slam["control"][-1][1:4] = rear.tolist()
         sn_ = self.stop_need
-        if (sn_ is not None and sn_.get("kind", "stop") == "stop" and not sn_.get("b") and slam is not None
+        if (sn_ is not None and sn_.get("kind", "stop") == "stop" and not sn_.get("held") and slam is not None
                 and not releasing and not waiting and sn_["released"] is None
                 and slam["tracker"].mode == "holding" and slam.get("pending_release") is None
                 and self.release_replan_needed is None and self.pending is None and self.grid_need is None
@@ -11962,8 +11962,9 @@ class MissionCore:
 
     # docs/plans/2026-12-18-approach-stop-replan.md: the real A approach's stop, before the D5 lead
     def approach_lead_m(self) -> float:
-        """The approach's last stretch kept forward and straight: the D5 straight and the first frame's lead."""
-        return float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
+        """The approach's last stretch kept forward and straight: the D5 straight and the first frame's lead (a camera
+        mission has read its pallet already: the straight alone)."""
+        return float(self.geometry.alignment_straight_m) + (0.0 if self.mission_kind == "C" else self.KNOWN_FRAME_LEAD_M)
 
     def approach_line(self) -> tuple:
         """The replanned approach's final straight: the installed approach's end, and the pose ``approach_lead_m`` plus
@@ -11985,6 +11986,10 @@ class MissionCore:
         ms, pocket = self.ms, self.pocket
         if self.mission_kind == "B":
             return self.b_replan_open()
+        if self.mission_kind == "C":  # to the same end, under the hold it reads its pallet by (lead 2026-12-25)
+            return bool(getattr(self.options, "real_approach_stop_replan", False) and ms.phase == "approach"
+                        and self.c_plan is not None and "approach" in self.trackers and "approach" in self.paths
+                        and self.trackers["approach"].remaining_to_goal_m() > self.approach_lead_m())
         if not (getattr(self.options, "real_approach_stop_replan", False) and ms.phase == "approach"
                 and self.mission_kind == "A" and "approach" in self.trackers and "approach" in self.paths):
             return False
@@ -12033,7 +12038,8 @@ class MissionCore:
                           "asked": False, "retry_after_s": float(t), "newer_than": None, "released": None, "row": row,
                           "at": (float(at_[0]), float(at_[1])),  # the place counted: as judged here, before any release
                           # 3b-1: B's replan stays inside its hold (no release; asked and taken under it)
-                          "b": self.mission_kind == "B" and ms.phase == "approach"}
+                          "b": self.mission_kind == "B" and ms.phase == "approach",
+                          "held": self.mission_kind in ("B", "C") and ms.phase == "approach"}  # no release for it
         return True
 
     def _stop_standing(self) -> bool:
@@ -12130,7 +12136,7 @@ class MissionCore:
         else:
             self._moving_carry = None
         # 3b-1 (Codex design round 2 P1-1): B asks under the hold it started with -- its distance and 1.5 m expiry run on
-        held_ = slam is not None and slam["tracker"].mode == "holding" and not sn.get("b")
+        held_ = slam is not None and slam["tracker"].mode == "holding" and not sn.get("held")
         first_ = slam is not None and (slam.get("pending_release") is not None or self.release_replan_needed is not None)
         if not sn["asked"] and t >= sn["retry_after_s"] and not held_ and not first_:
             sn["asked"] = True
@@ -12232,9 +12238,13 @@ class MissionCore:
         options, geometry = self.options, self.geometry
         pick = self.pocket["planning_pickup"]
         target = PlanningPose(float(pick.x_m), float(pick.y_m), float(pick.yaw_rad))
-        grid_ = dict(self.hooks.grid_kwargs("mission", target))
-        grid_["pickup_obstacle"] = Rectangle(target.x_m, target.y_m, geometry.pallet_depth_m, geometry.pallet_width_m,
-                                             target.yaw_rad)
+        if self.mission_kind == "C":  # its first plan's grids and outline
+            grid_ = dict(self.hooks.c_grid_kwargs(self.c_plan))
+            grid_["pickup_obstacle"] = Rectangle(*(float(v) for v in self.c_plan["approach_rect"]))
+        else:
+            grid_ = dict(self.hooks.grid_kwargs("mission", target))
+            grid_["pickup_obstacle"] = Rectangle(target.x_m, target.y_m, geometry.pallet_depth_m,
+                                                 geometry.pallet_width_m, target.yaw_rad)
         line_start, line_end = self.approach_line()
         args = (world, start, line_start, line_end, options.planner_config)
         kwargs = dict(geometry=geometry, pickup_bounds=None, **grid_)
@@ -12540,7 +12550,8 @@ class MissionCore:
         self.stop_need = {"kind": "blocked", "phase": ms.phase, "reason": self._blocked_why_now,
                           "mission_id": cmds.mission_id, "tracker_id": id(tracker), "first_s": float(t), "charged": False, "asked": False,
                           "retry_after_s": float(t), "newer_than": None, "released": None, "row": row,
-                          "b": self.mission_kind == "B" and ms.phase == "approach"}
+                          "b": self.mission_kind == "B" and ms.phase == "approach",
+                          "held": self.mission_kind in ("B", "C") and ms.phase == "approach"}  # no release for it
         here_ = rows[-1 - int(self.blocked_replans_used):-1]
         if here_ and here_[-1]["status"] == "timeout" and not any("second_try_s" in r_ for r_ in here_):
             # the last one ran out of its ten seconds: this one has the longer limit, once a stand
