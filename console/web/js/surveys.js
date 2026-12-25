@@ -74,6 +74,7 @@ export const createSurveyTask = ({ now }) => createTask({ now, next: nextOfSurve
 const PLAN = [["go", "방 둘러보기"], ["draw", "지도 그리기"], ["done", "지도 보고 쓰기"]];
 const plan = (k, hand) => steps(PLAN, k, [], ([x, name]) => (x === "go" && hand ? "방을 한 바퀴 돌기" : name));
 const DRAW = (hand) => ["draw", hand ? "여기까지로 지도 그리기" : "여기까지로 지도 만들기"];
+const finishes = (hub) => hub.teleop_variant?.finish === true; // the map is made by itself once the look round ends; the old page's surveys wait for a press
 const SEEN = '<p class="note"><span data-live="seen"></span></p>';
 // why the explorer ended before it was through (its report's end) -> what a person reads
 const EXPLORE_ENDED = {
@@ -105,6 +106,24 @@ export function madeOf(hub, dismissed) {
   return r && r.folder !== dismissed && !sameMap(hub.survey.drive_map, r) ? r : null;
 }
 
+// the places the look round left out ([{at, size_m, why}]), null where nobody counted them: then nothing is said of it
+export const unseenOf = (hub, m) => hub?.survey?.maps?.find((x) => sameMap(x, m))?.unseen ?? null;
+// where the explorer's truck stopped short of home, [x, y] on that map; null where it came home or a person took over there
+const persons = (end) => ["left_teleop", "closed"].includes(String(end ?? "").replace(/^drive:/, ""));
+export const stoodOf = (hub, m) => {
+  const e = hub?.survey?.maps?.find((x) => sameMap(x, m))?.explored;
+  return e?.at && !persons(e.end) ? e.at : null;
+};
+const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
+  far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "둘러보기가 끝날 때까지 가지 못한 곳입니다" };
+const MOST = 40; // the truck sends no more than the 40 longest (live_console_probe.py)
+export function unseenWords(list) {
+  if (!Array.isArray(list)) return "";
+  if (!list.length) return "방을 다 둘러봤습니다. ";
+  const why = [...new Set(list.map((u) => u.why))], more = list.length >= MOST;
+  return `못 본 곳이 ${list.length}군데 ${more ? "이상 " : ""}있습니다. ${more ? "큰 곳부터 " : ""}지도에 표시했습니다. ${!more && why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
+}
+
 // v: {st, hub, task, dismissed, name, handedAt, startAt, now, hasLease, doing, drive: () => the driving card, choices(list)}
 export function mapView(v) {
   const { st, hub, task, now } = v;
@@ -128,7 +147,8 @@ export function mapView(v) {
       text: taken && !x ? `다른 화면이 차를 몰고 있어 기다립니다. ${NEAR}` : late || (job.fields.name && (job.program || !sv) ? "지도 만들 채비를 하고 있습니다. 20초쯤 걸립니다." : "곧 움직입니다. 차 둘레를 비워 주세요."),
       mid: plan(0, job.kind === "hand" || job.kind === "begin") };
   }
-  if (job && taken && job.stopped) return { ...(stopped ? RED : { tone: "idle", word: "다른 화면이 몰고 있습니다" }), title: "다른 화면이 차를 쥐고 있습니다", text: "그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
+  // the explorer lets go a moment after the STOP: another page's hand is what stays
+  if (job && taken && job.stopped && !(now - job.stoppedAt < 2000)) return { ...(stopped ? RED : { tone: "idle", word: "다른 화면이 몰고 있습니다" }), title: "다른 화면이 차를 쥐고 있습니다", text: "그 화면에서 [처음] 으로 나가면 이어서 지도를 그립니다.", mid: plan(0), side: [["unpress", "그리기 그만두기"]], picture: true };
   if (job) return { ...STILL, title: "지도 그릴 준비를 하고 있습니다", text: "차를 세우고 본 것을 저장하고 있습니다.", mid: plan(0), picture: true };
   if (begun && sv.state !== "started") return { ...STILL, title: "본 것을 저장하고 있습니다", text: "곧 지도를 그립니다.", mid: plan(0), side: sv.state === "ended" && sv.record ? [DRAW(false)] : [] };
   if (begun && x && !(x.state === "ended" && !["complete", "partial"].includes(x.end))) {
@@ -138,7 +158,7 @@ export function mapView(v) {
       return { ...RED, title: w.title, text: `${w.text ? `${w.text} ` : ""}이어 가면 남은 곳을 마저 둘러봅니다.`, mid: SEEN + plan(0), go: { label: "이어 가기", act: "surveyon", moves: true }, side: [DRAW(false)] };
     }
     if (x.state === "ended") {
-      return { ...STILL, title: x.end === "complete" ? "다 둘러봤습니다" : "갈 수 있는 곳을 다 둘러봤습니다", text: "곧 스스로 지도를 그립니다.", mid: SEEN + plan(0), side: [DRAW(false)] };
+      return { ...STILL, title: Array.isArray(x.left) && !x.left.length ? "다 둘러봤습니다" : "갈 수 있는 곳을 둘러봤습니다", text: finishes(hub) ? "곧 스스로 지도를 그립니다." : "아래를 누르면 지도를 그립니다.", mid: SEEN + plan(0), side: [DRAW(false)] };
     }
     const handed = now - (v.handedAt ?? -Infinity) < HANDED_MS;
     if (waits(x) && !handed) {
@@ -158,12 +178,18 @@ export function mapView(v) {
       if (d.driving) return { ...d, title: "벽을 따라 한 바퀴 도세요", text: "아직 안 본 곳은 지도에 비어 있습니다. 다 돌면 처음 자리로 돌아와 멈추세요.", mid: SEEN + d.mid, go: { label: "다 돌았습니다. 지도 그리기", act: "draw" } };
       return { ...d, side };
     }
+    // not home, and nobody at the controls: the truck's program ends the survey here and the map is made (teleop_bridge.py _explored_step)
+    if (finishes(hub) && x?.handed_back && !persons(x.end) && !stopped && st.mode === "PAUSED" && !taken && !v.hasLease) {
+      const said = EXPLORE_ENDED[String(x.end ?? "").replace(/^drive:/, "")];
+      return { ...STILL, title: "둘러보기가 끝났습니다", text: `${said ? `${said}. ` : ""}차는 지금 자리에 서 있습니다. 여기까지 본 것으로 곧 스스로 지도를 그립니다.`, mid: SEEN + plan(0),
+        side: [["surveyhand", "직접 몰아 마저 돌기"], DRAW(false)] };
+    }
     const why = x ? EXPLORE_ENDED[String(x.end ?? "").replace(/^drive:/, "")] ?? "까닭은 [정비]에 적혀 있습니다" : null;
     return { ...(stopped ? RED : STILL), title: x ? "스스로 둘러보기를 멈췄습니다" : "만들던 지도가 있습니다", text: x ? `${why}. 직접 몰아 마저 돌거나, 여기까지 본 것으로 그릴 수 있습니다.` : "마저 돌거나, 여기까지 본 것으로 그릴 수 있습니다.",
       mid: SEEN + plan(0, true), go: { label: "직접 몰아 마저 돌기", act: "surveyhand", moves: true }, side };
   }
   const made = madeOf(hub, v.dismissed);
-  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: "지도의 벽 모양이 방과 같으면 그대로 쓰세요.", mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
+  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: `${stoodOf(hub, made) ? "차는 처음 자리로 돌아오지 못하고 표시한 곳에 멈췄습니다. " : ""}${unseenWords(unseenOf(hub, made))}지도의 벽 모양이 방과 같으면 그대로 쓰세요.`, mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
   if (made) {
     const fix = made.refusals?.[0]?.fix;
     const redo = fix === undefined || fix === "rebuild";
