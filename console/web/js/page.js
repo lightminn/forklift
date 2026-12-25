@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { BOX, createMarks, createRoundTask, dropTooHigh, onDrive, placesOf, setAside, tookWords } from "./moves.js";
+import { BOX, createMarks, createRoundTask, dropTooHigh, onDrive, placesOf, relives, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { createOperateTask, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
@@ -59,7 +59,7 @@ function tabClientId() { // one id a tab, the same as /old's: the truck knows th
 }
 const clientId = tabClientId();
 
-const S = { screen: "home", care: false, up: false, ever: false, lastTickAt: null, downAt: null, doingBefore: false, low: false,
+const S = { r: null, screen: "home", care: false, up: false, ever: false, lastTickAt: null, downAt: null, doingBefore: false, low: false,
   chassis: null, scan: null, seen: createScanMap(), seenOf: null, seenAt: 0, wait: null, camera: { bitmap: null, lastAt: null }, cameraOff: false, onMap: [], viewGen: null, view: createMapView(),
   leftAt: null, said: [] };
 
@@ -203,8 +203,17 @@ function halfMade(st) {
   if (v?.kind !== "survey" || !child || B.letGo === v.name) return false;
   return !st || ["started", "ending"].includes(st.survey?.state);
 }
+function relive(st) { // asked for until another program runs; let go when anybody began something else on this one
+  const { r } = S, { status } = hub;
+  const what = r && hub.live ? relives(r, st, status) : null;
+  if (what === "over") S.r = null;
+  if (what !== "ask" || now() - r.at < 1000) return;
+  r.at = now();
+  ASK_MOVE.mode().then((x) => { if (!x.ok && !["lease_held_by_another", "switching", "stale_epoch"].includes(x.why)) S.r = null; });
+}
 function askNext() {
   const st = nowState();
+  relive(st);
   const doing = selfDriving(st, hub.status, session.realStatus) ?? (halfMade(st) ? "survey" : null);
   const view = { hub: hub.live ? hub.status : null, hasLease: session.hasLease, doing };
   if (S.screen === "move" && operates()) {
@@ -397,6 +406,7 @@ function connectMedia() {
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
   M.down = M.aim = null; // a place being pressed starts nothing after it
+  S.r = null;
   hands.halt("stop");
   for (const t of tasks) t.halt();
   if (!hands.want) B.hands = false; // not driving yet: a press goes on
@@ -505,6 +515,7 @@ for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) {
 
 // ------------------------------------------------------------------ presses
 function leaveMove() {
+  S.r = null;
   for (const t of tasks) t.leave();
   B.hands = false;
   marks.up();
@@ -612,6 +623,11 @@ const ACT = {
   },
   unmark() { marks.clear(); },
   reopen() { round.reopen(); },
+  relive() { // the round is ended first: the hub starts no program anew under a truck somebody holds
+    S.r = { pid: hub.status?.child?.pid ?? null, at: now(), ended: false };
+    round.halt();
+    said("다시 켜기", hub.send("round_stop")).then((x) => { if (!x.ok && x.why !== "round_none") S.r = null; }); // not heard: the button is still there
+  },
   drive() {
     S.care = false;
     leaveMove();
@@ -852,7 +868,7 @@ function draw() {
   S.findAt = st?.goto && !gotoPose(st.goto) && !placesOf(st) ? S.findAt ?? now() : null;
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
-    move: { task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
+    move: { relives: S.r !== null, task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) } },
     oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,

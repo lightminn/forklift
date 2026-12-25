@@ -406,7 +406,7 @@ export function bStartText(status) {
   // c-relook 2.2: what the confirmation also allows -- the vehicle's own straight relook moves after B
   if (status.b_confirm && status.b_confirm.relook === true) {
     if (status.b_confirm.goes_on === true) parts.push("팔레트 앞에서 카메라로 다시 읽고, 바로 넣고 들어 내려놓을 자리까지 갑니다");
-    parts.push("C 를 못 읽으면 차가 스스로 두 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다");
+    parts.push("C 를 못 읽으면 차가 스스로 세 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다");
   }
   // 10b-3a-ii: a C registration's nominal fork budget and fit warnings -- shown, never blocking
   const cc = status.c_confirm;

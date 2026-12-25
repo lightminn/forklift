@@ -384,7 +384,7 @@ export function startLines(status, reg) {
     ...(goesOn(status, reg) ? ["팔레트 앞에서 카메라로 자리를 다시 읽고, 바로 넣고 들어 내려놓을 자리까지 갑니다"] : []),
     // c-relook 2.2 (Codex 5b-2 round 2 P1-2): what this start also allows, on the card the button sends it from
     ...(status.b_confirm?.relook === true && status.b_confirm?.pallet_id === reg?.pallet
-      ? ["팔레트로 다가간 뒤 C 를 못 읽으면, 차가 스스로 두 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다 · 차의 앞뒤를 비워 둡니다"] : []),
+      ? ["팔레트로 다가간 뒤 C 를 못 읽으면, 차가 스스로 세 번까지 곧게(10–20 cm) 앞뒤로 움직여 다시 봅니다 · 차의 앞뒤를 비워 둡니다"] : []),
   ];
 }
 

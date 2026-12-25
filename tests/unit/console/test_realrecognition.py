@@ -215,8 +215,8 @@ def test_the_relook_line_shows_the_move_before_it_leaves(out):
     none, waiting, moving, moved, read, person, *near = out["relookLine"]
     assert none == ""
     assert "뒤로 10 cm" in waiting and "5 초 뒤 출발" in waiting
-    assert "앞으로 10 cm" in moving and "뒤로 20 cm" in moved and "이동 2/2" in moved
-    assert "C 를 확인" in read and "relook_spent" in person
+    assert "앞으로 10 cm" in moving and "뒤로 20 cm" in moved and "이동 2번" in moved
+    assert "C 를 확인" in read and "앞뒤로 움직이며 봐도 팔레트를 못 읽었습니다" in person
     # plan 2026-12-23-c-near-read 4: why it goes nearer, and what the last look left unsure
     place, openings, unseen, unsure, ahead, blocked = near
     assert "앞으로 17 cm" in place and "자리가 확실하지 않아" in place and "구멍이 다 보이지 않아" in openings
