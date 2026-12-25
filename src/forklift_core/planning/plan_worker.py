@@ -435,7 +435,10 @@ def _run(name: str, payload: dict):
         deadline = kwargs.get("deadline")
         # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too
         late = late or (isinstance(deadline, (int, float)) and time.monotonic() >= float(deadline))
-        return {"result": got.plan, "trace": trace, **({} if near_from is None else {"near_growth": near_from}),
+        from forklift_core.planning.path_compare import same_as_answer
+
+        same = same_as_answer(getattr(got.plan, "approach", None), payload.get("same_as")) if got.plan.success else {}
+        return {"result": got.plan, "trace": trace, **same, **({} if near_from is None else {"near_growth": near_from}),
                 # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
                 **({"late": True} if late and not got.plan.success else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
