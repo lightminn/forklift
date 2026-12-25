@@ -184,12 +184,13 @@ GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "arm
             "not_ready:operator_start:unconfirmed")
 GO_WAY_S = 120.0
 # the approach's own ends the way is drawn anew after, from where it stopped; until GO_WAY_S goes by with the truck no
-# GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet: GO_WAYS times, or
-# twice when the second left no more room beside the blades than the first
+# GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet, until GO_WAYS
+# ways left no more room beside the blades (by GO_ROOMIER_M) than the best before them: a way that helped is not counted
 GO_STOPS = ("cusp_off_tolerance", "b_off_path", "mid_leg_stall", "cross_track_off")
 GO_NEARER_M = 0.05
 GO_PERSONS = frozenset({"real:stop", "real:console_disarm", "real:signal"})  # an approach the person ended: nobody is called
-GO_WAYS = 3
+GO_WAYS = 2
+GO_ROOMIER_M = 0.002
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
@@ -4011,7 +4012,7 @@ class RealLoop:
         lines = [*(rl.get("lines") or ()), {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}]
         rl["lines"] = lines
         room = [-1.0 if x["gap_m"] is None else float(x["gap_m"]) for x in lines]
-        if len(lines) > GO_WAYS or (len(lines) == GO_WAYS and room[-1] <= room[-2]):
+        if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
         back = self._go_back_m(rl["pallet_id"], pose)
