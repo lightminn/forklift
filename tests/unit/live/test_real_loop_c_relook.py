@@ -263,6 +263,56 @@ def test_a_c_not_read_at_bs_stand_is_looked_at_again_then_after_one_move_and_reg
     assert reply["t"] == "ack" and reply["stage"] == "C" and reply["parent_serial"] == r.reg["register_serial"]
 
 
+def _late(r, ms=300):
+    """One tick started so late that the board let go of the drive meanwhile."""
+    step, r.step_ns = r.step_ns, ms * 1_000_000
+    r.tick()
+    r.step_ns = step
+
+
+def _late_in_its_move(proven, then=lambda r: None):
+    """A late start in the relook's move once its first drive is ``proven`` (or not yet)."""
+    from forklift_core.live import real_autonomy as ra
+
+    done = []
+
+    def on_tick(r, rl):
+        fd = r.loop._first_drive  # noqa: SLF001
+        if done or rl is None or rl.get("state") != "moving" or fd is None or fd["mission_id"] != rl["mission_id"] \
+                or bool(fd["proven"]) != proven:
+            return
+        _late(r)
+        done.append(r.permit.state == ra.REARMING)
+        r.loop._evidence_after = lambda ns: r.now > ns + 300_000_000  # noqa: SLF001 -- a SLAM's reply; the rig has none
+        then(r)
+    return done, on_tick
+
+
+def test_a_late_tick_in_its_move_stands_the_truck_and_the_move_goes_on():
+    """The mock day of 2026-12-25 on another machine: one send check of more than 5 ms (``evidence_slow``) in the move
+    to read ended it and called the person; every other drive of the job arms anew and goes on."""
+    r = b_done()
+    done, on_tick = _late_in_its_move(True)
+    end = relook_through(r, [False, True], on_tick=on_tick)
+    assert done == [True]
+    assert end["state"] == "read" and end["moves"] == 1, end
+
+
+def test_a_late_tick_before_its_first_drive_is_proven_still_ends_it():
+    r = b_done()
+    done, on_tick = _late_in_its_move(False)
+    end = relook_through(r, [False, True], on_tick=on_tick)
+    assert done == [False] and end["state"] == "person" and end["why"].startswith("move_ended:"), end
+
+
+def test_the_lease_gone_while_it_stands_for_the_late_tick_ends_it():
+    """Design 2026-12-22 2.2: the relook's move ends with its lease, never waited for."""
+    r = b_done()
+    done, on_tick = _late_in_its_move(True, lambda r: setattr(r.arbiter, "lease", None))
+    end = relook_through(r, [False, True], on_tick=on_tick)
+    assert done == [True] and end["state"] == "person", end
+
+
 def b_yaw_off(r, deg):
     """The pallet truly turned ``deg`` from what B read, about its centre: every later C read sees it so."""
     import math
