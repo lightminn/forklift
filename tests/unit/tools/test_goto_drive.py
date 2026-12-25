@@ -1223,6 +1223,8 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     the rest of the way is driven, then it arrives -- two starts."""
     c, at = _drive_client(monkeypatch, [0.25, 0.0])
     rec = _go(c, 0.8)
+    assert list(rec["times_s"]) == ["entered", "placed", "planned", "rolled", "stood", "ended"]
+    assert min(rec["times_s"].values()) >= 0.0 and rec["times_s"]["stood"] > 0.0
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
 

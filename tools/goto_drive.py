@@ -1334,7 +1334,7 @@ class GotoClient:
                "outline": goal.get("outline"), "legs": [], "end": None}
         footprint = self.G.grown(self.footprint, goal.get("outline"))  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
-        began = time.monotonic()
+        given = time.monotonic()
         await self.status(gid, "planning")
         why = await self.enter()
         end, reason = (None, None) if why is None else ("failed", why)
@@ -1633,7 +1633,7 @@ class GotoClient:
         pose = self.belief.pose(s)
         rec["end"], rec["reason"], rec["warning"] = end or "closed", reason, warning
         rec["ended_s"] = time.monotonic()
-        rec["times_s"] = goal_times(began, marks, rec["ended_s"], asked)
+        rec["times_s"] = goal_times(given, marks, rec["ended_s"], asked)
         with contextlib.suppress(OSError, ValueError):  # a log that is gone ends no goal (Codex P2)
             print(f"goto_drive: {gid} {rec['end']} · " + " · ".join(
                 f"{TIMES_SAID[k]} {v:.1f}" for k, v in rec["times_s"].items()) + " (s)", flush=True)
