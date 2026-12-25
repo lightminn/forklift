@@ -780,15 +780,15 @@ def found(monkeypatch, tmp_path):
     assert look((0.0, 0.0, 0.0)) == "accepted" and c.found is False  # its seed alone
     c.rivals = []
     assert look((0.0, 0.0, 0.0), everywhere=True) == "accepted" and c.found is True
-    c.rivals, c.live, c.in_control, c.limits = [], None, lambda s: True, []
+    c.rivals, c.live, c.in_control, c.stands = [], None, lambda s: True, []
     rm = _two_bays()
 
     def go(truth, wheels, driven):
         s = _state(*wheels, driven=driven)
 
-        async def stand(limit=3, wait_s=3.0):
-            c.limits.append(limit)
-            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * limit, s
+        async def stand():
+            c.stands.append(1)
+            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * 3, s
 
         c.stand_scans, c.state = stand, lambda: s
         c.belief.track(s)
@@ -802,21 +802,21 @@ def found(monkeypatch, tmp_path):
     return c, go
 
 
-def test_a_goal_sets_out_from_the_place_found_before_on_one_scan_that_fits(found):
+def test_a_goal_sets_out_from_the_place_found_before_when_the_scans_fit_there(found):
     """Lead 2026-12-25: 2-4 s of whole-map search stood before every goal though the truck had been found and followed."""
     c, go = found
     st, looks = go((0.6, 0.0, 0.0), (0.58, 0.01, 0.0), 0.6)  # the pallet's 0.6 m since, the wheels 2 cm out
-    assert st == "accepted" and c.limits == [1] and len(looks) == 1 and "map" not in looks[0] and looks[0]["quick"]
+    assert st == "accepted" and len(looks) == 1 and "map" not in looks[0] and looks[0]["quick"] == "ok"
     assert c.belief.pose(c.state())[:2] == pytest.approx((0.6, 0.0), abs=0.02) and c.last_fix["status"] == "accepted"
     assert c.found is True  # so on for the next
 
 
 def test_a_truck_carried_since_is_found_by_the_whole_map(found):
-    """The wheels did not turn: the one scan does not fit where it was, and the whole map is asked at once."""
+    """The wheels did not turn: the scans do not fit where it was, and the whole map is asked with the same ones."""
     c, go = found
     st, looks = go((0.0, 2.6, 0.5), (0.0, 0.0, 0.0), 0.0)
-    assert [r["status"] for r in looks][:1] == ["refused"] and looks[0]["quick"] and c.limits[:2] == [1, 3]
-    assert looks[1]["map"] == "ok" and st == "accepted" and c.belief.pose(c.state())[:2] == pytest.approx((0.0, 2.6), abs=0.05)
+    assert len(looks) == len(c.stands) == 1 and looks[0]["quick"] == "few_inliers"
+    assert looks[0]["map"] == "ok" and st == "accepted" and c.belief.pose(c.state())[:2] == pytest.approx((0.0, 2.6), abs=0.05)
     assert c.refused_row == 0
 
 
@@ -846,7 +846,26 @@ def test_the_whole_map_is_asked_as_ever_when_the_place_is_not_known_that_well(fo
     else:
         monkeypatch.setenv("HWDAY_AS_BEFORE", "1")
     _st, looks = go(at, at, driven)
-    assert c.limits[0] != 1 and "quick" not in looks[0] and looks[0]["map"] == "ok"
+    assert "quick" not in looks[0] and looks[0]["map"] == "ok"
+
+
+def test_a_match_further_off_the_encoders_than_they_may_be_is_asked_of_the_whole_map(found):
+    """Codex P2: the belief 0.14 m off them, the match 0.18 m further the same way, each within its own bound."""
+    c, go = found
+    c.stood_at = ((c.belief.corr[0] - 0.14, *c.belief.corr[1:]), 0)
+    _st, looks = go((0.78, 0.0, 0.0), (0.6, 0.0, 0.0), 0.6)
+    assert looks[0]["quick"] == "ok" and looks[0]["map"] == "ok"
+
+
+def test_a_truck_lost_and_taken_at_a_seed_alone_is_not_found(found):
+    """Codex P1: the encoders restarted and the goal ended lost; the survey's start then fits one like it."""
+    import asyncio
+
+    c, go = found
+    c.localized, c.belief.restarts = False, 7
+    s = c.state()
+    assert asyncio.run(gd.GotoClient.look(c, "start", False)) == "accepted" and s is c.state()
+    assert c.localized and c.found is False
 
 
 def test_the_place_the_operator_shows_ends_what_was_found(found):
