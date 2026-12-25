@@ -368,3 +368,17 @@ def test_a_longer_straight_there_was_no_time_for_is_asked_again_too():
     core.jobs.answers[core.pending.job] = (True, value)
     core.job_hold(12.0, REAR, 0.0, False)
     assert core.commands.status == "preparing" and state["prepare_searches"][0]["status"] == "approach:timeout"
+
+
+@pytest.mark.parametrize("found, off_m, taken", [("taken", 0.0, True), ("taken", 0.021, False), ("blocked", 0.021, True)])
+def test_a_way_of_the_maps_check_is_adopted_from_where_that_way_begins(found, off_m, taken):
+    """Codex 2026-12-25: 2 cm off the check's place at the request and 2 cm more at the adoption were 4."""
+    core, ms, state, started, inputs, calls = known_core()
+    ask(core, inputs)
+    plan = MissionPlan()
+    plan.approach.poses = np.array([[REAR[0] + off_m, REAR[1], REAR[2]], *np.asarray(plan.approach.poses)[1:]])
+    core.jobs.answers[core.pending.job] = (True, {"result": plan, "trace": [], "found": found})
+    core.job_hold(12.0, REAR, 0.0, False)
+    assert (core.commands.status == "running") is taken
+    if not taken:
+        assert core.commands.status == "preparing" and state["async_plans"][-1]["dropped"] == "drift"

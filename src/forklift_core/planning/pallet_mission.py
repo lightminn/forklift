@@ -1603,6 +1603,35 @@ def leg_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Po
             (tail.poses, scenario_props(scenario, "slot"), config.clearance_m, "delivery")))
 
 
+FOUND_START_M, FOUND_START_RAD = 0.02, pi / 180.0  # a way found before is driven from no farther off its beginning
+FOUND_BLOCKED = "found_blocked"
+
+
+def _found_search(way: PlanResult | None, start: Pose2D, joint: Pose2D, end: Pose2D, props, footprint, bounds, margin_m,
+                  occupancy, parts, others) -> PlanResult | None:
+    """The searched part of ``way``, planned a while ago with the straight ``joint`` to ``end`` behind it, where it can be
+    driven from ``start`` on what is known now, at the search's clearance (``leg_still_clear``'s check); else None."""
+    if way is None or not way.success or not len(way.poses):
+        return None
+    tail = _straight_path(joint, end, 1).poses
+    poses = np.asarray(way.poses, float)
+    cut = len(poses) - len(tail) + 1
+    here = np.array([[start.x_m, start.y_m, start.yaw_rad]])
+    if (cut < 1 or np.abs(poses[cut - 1:] - tail).max() > 1e-6
+            or np.hypot(*(poses[0, :2] - here[0, :2])) > FOUND_START_M
+            or abs(remainder(poses[0, 2] - here[0, 2], 2.0 * pi)) > FOUND_START_RAD):
+        return None
+    whole = np.vstack((here, poses[:cut]))
+    if (not collision_free_path(whole, props, footprint, bounds, margin_m=margin_m, max_step_m=0.04, occupancy=occupancy)
+            # near no other pallet it was not found beside: round one that has come nearer a way is searched first
+            or not {n for names in op.judged(whole, parts, others).values() for n in names}
+            <= {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names}):
+        return None
+    return replace(way, poses=poses[:cut], directions=np.asarray(way.directions)[:cut],
+                   curvatures_inv_m=np.asarray(way.curvatures_inv_m)[:cut],
+                   length_m=float(np.hypot(*np.diff(poses[:cut, :2], axis=0).T).sum()))
+
+
 def return_still_clear(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, return_to: Pose2D,
                        config: PlannerConfig, *, geometry: SyntheticMissionGeometry,
                        travel_config: PlannerConfig | None = None, occupancy=None, **_) -> bool:
@@ -2307,6 +2336,7 @@ def plan_transport(
     search_later_legs: bool = True,
     search_return: bool = True,
     permit_clearance_m: float = 0.0,
+    found: dict | None = None,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
 
@@ -2357,6 +2387,9 @@ def plan_transport(
     search_return False (docs/plans/2026-12-25-return-ahead.md): the return alone is left unsearched, as above.
     permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg after the extract with no way at its
     clearance is tried once more at this smaller one, what the drive permission asks on the same marks.
+    found (docs/plans/2026-12-25-start-with-found-way.md): ways of the same mission found a while ago, "approach" and
+    "transport", each taken in place of its search where it is still clear from here on the grids of this call. An
+    approach that is not ends the plan ``approach:found_blocked`` (the caller plans without it); a transport is searched.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -2414,9 +2447,16 @@ def plan_transport(
     )
     others, empty, loaded = _others_of(scenario, geometry)
     from_ = start_rear if start_rear is not None else scenario.start_rear
+    found = found or {}
+    known = None if found.get("approach") is None else _found_search(
+        found["approach"], from_, pickup["prealign"], pickup["approach"], search_props + [pallet],
+        geometry.unloaded_footprint, near_bounds, approach_config.clearance_m, grid_of("approach", occupancy), empty,
+        others("approach"))
+    if known is None and found.get("approach") is not None:
+        return MissionPlan(False, f"approach:{FOUND_BLOCKED}")
     approach = note(
         "approach_search",
-        _round(scenario, lambda also, limit: _search(
+        known if known is not None else _round(scenario, lambda also, limit: _search(
             from_,
             pickup["prealign"],
             search_props + [pallet, *also],
@@ -2524,8 +2564,12 @@ def plan_transport(
             straight_props=props,
         ), others("transport"), loaded, geometry.loaded_footprint, (pickup["extracted"], destination["predelivery"]), cfg.clearance_m)
 
-    transport = kept("transport_search", lambda c: transport_from(at_clearance(loaded_travel, c)),
-                     loaded_travel.clearance_m)
+    known = None if exit_ is not None else _found_search(
+        found.get("transport"), pickup["extracted"], destination["predelivery"], destination["delivery"], search_props,
+        geometry.loaded_footprint, scenario.bounds, loaded_travel.clearance_m, grid_of("later", docking_grid), loaded,
+        others("transport"))
+    transport = kept("transport_search", lambda c: known if known is not None else transport_from(
+        at_clearance(loaded_travel, c)), loaded_travel.clearance_m)
     if transport.status == "invalid_start" and occupancy is not None:
         # The extracted pose sits where the pallet was: within the travel
         # clearance of a grid mark beside it (L3c seed 4). As the runner's
