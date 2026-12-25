@@ -10095,6 +10095,11 @@ class MissionCore:
 
         if ms.phase in ("transport", "return_home"):
             return escape_leg(ms.phase)[2]
+        if ms.phase == "approach" and self.mission_kind in ("B", "C"):  # what their own plans keep off
+            keep_ = (self.b_hull(self.b_request["b"]) if self.mission_kind == "B"
+                     else Rectangle(*(float(v) for v in self.c_plan["approach_rect"])))
+            return GridChecker(*leg_obstacles("observe", grid_world(scenario), geometry, pickup_obstacle=keep_,
+                                              pickup_bounds=self.observe_bounds()))
         pickup_ = None
         # A grid plan, and a --layout scene run on its prior map (options.pickup_prior; absent in older records),
         # never plan on the pickup pallet's true pose: the zone before recognition, the estimate after it.
@@ -10141,12 +10146,17 @@ class MissionCore:
     STAND_MOVED = 0.005  # m, rad: the stand's pose moved this much: the check starts over
 
     def _others_on(self, way):
-        """The registered pallets and the supports, which the LiDAR passes over, met by the truck's parts (and the
-        carried pallet) along ``way`` as the transport's and the return's plans judge them: one a step."""
+        """The registered pallets and the supports, which the LiDAR passes over, and those a B saw beside its own, met by
+        the truck's parts (and the carried pallet) along ``way`` as the leg's plan judges them: one a step."""
+        from forklift_core.planning import other_pallets as op
         from forklift_core.planning.pallet_mission import others_blocking
 
-        kind = {"transport": "transport", "return_home": "return"}[self.ms.phase]
-        return others_blocking(kind, self.hooks.grid_world(self.options.scenario), self.geometry, way)
+        kind = {"return_home": "return"}.get(self.ms.phase, self.ms.phase)
+        why = yield from others_blocking(kind, self.hooks.grid_world(self.options.scenario), self.geometry, way)
+        if why is None and kind == "approach" and self.mission_kind == "B" and self.b_request["b"].get("others"):
+            others, parts = self._b_others(self.b_request["b"])
+            why = yield from op.meets_steps(way, parts, others)
+        return why
 
     STAND_LEFT_MOVED = 0.002  # m, rad: the pose was corrected between the release and the first command (a stand
     # keeps corrections under 3 cm and 0.5 deg back, ``SLAM_STAND_CORRECTION``: one that comes is no jitter)
@@ -10168,23 +10178,49 @@ class MissionCore:
             return tracking
         self._stand_left, left["row"]["moved_m"] = None, moved
         if not self.stop_replan(t, "no_progress", left["stop"]):
-            return tracking
+            if ms.phase != "approach":
+                return tracking
+            # B and C ask no replan of their own: the way ends here as the stop's own rule ends it
+            self.commands.terminate("failed", t, "cusp_off_tolerance")
         return replace(tracking, status="braking", speed_mps=0.0)
 
     _stand_left = None
+
+    def stand_release_open(self, phase: str) -> bool:
+        """Whether a gear change stood just short in ``phase`` may go on from there: the carry, the way home, and B's and
+        C's way to the pallet (three jobs' mock, ws1 32926: a B ended at 1.3-2.0 cm four times over, then the person was
+        called). A's approach is replanned (``approach_replan_open``)."""
+        return bool(getattr(self.options, "real_cusp_stand_release", False) and (
+            phase in self.STOP_REPLAN_PHASES or (phase == "approach" and self.mission_kind in ("B", "C"))))
+
+    def _b_way_off(self, tracker, way) -> str | None:
+        """Whether a B's next leg, driven back to its path from the stand, leaves the bounds the loop stops a B at
+        (``b_off_path``): a heading bound of its own, narrower than the steering's coming back needs."""
+        from forklift_core.planning.b_approach import path_deviation
+
+        poses, _, _ = tracker.path_arrays()
+        at = int(tracker.leg_end_index)
+        ends = [int(e) for e in getattr(tracker, "_leg_ends", ()) if int(e) > at]
+        leg = np.asarray(poses[at:(min(ends) if ends else len(poses) - 1) + 1], float)
+        off = [path_deviation(leg, tuple(float(v) for v in p)) for p in way]
+        bounds = self.b_request["b"]["bounds"]
+        most = max(ct for ct, _ in off), math.degrees(max(hd for _, hd in off))
+        return "b_off_path" if (most[0] > float(bounds["cross_track_max_m"])
+                                or most[1] > float(bounds["heading_max_deg"])) else None
 
     def _real_stand_decide(self, t: float, rear, tracking):
         """The real truck stood before a gear change, just outside the tracker's 8 mm window (``no_progress``; HIL
         31606: 8.0-8.5 mm left, then 5.4 s of stand and replan each): within the cusp's own acceptance (3 cm, 0.05 rad)
         the next leg starts from where it stands, as at every gear change, once that leg passes its checks from there
         -- ``next_leg_steps`` (the steering, the other pallets and the field) over the ticks of the stand, then the
-        obstacle map's newest snapshot; a pose corrected before it starts is ``_stand_left_tick``'s. Otherwise the stop's own rule replans it as before. Transport and return_home only: never at a pallet (B's stand, C's
-        insert). The row goes to ``state["cusp_releases"]``."""
+        obstacle map's newest snapshot; a pose corrected before it starts is ``_stand_left_tick``'s. Otherwise the stop's own
+        rule replans or ends it as before. In ``stand_release_open``'s stages, and never at the end of the way itself
+        (B's stand, C's insert). The row goes to ``state["cusp_releases"]``."""
         from forklift_core.control import escape as esc
 
         ready, ms = self.real_cusp_ready, self.ms
         stop, tracker = ready["stop"], self.trackers.get(ms.phase)
-        if not (getattr(self.options, "real_cusp_stand_release", False) and ms.phase in self.STOP_REPLAN_PHASES
+        if not (self.stand_release_open(ms.phase)
                 and ms.phase == stop["phase"] and tracker is not None and id(tracker) == ready["tracker"]
                 and int(tracker.leg_index) == int(stop["leg"])
                 and int(tracker.leg_end_index) < len(tracker.path_arrays()[0]) - 1):
@@ -10211,6 +10247,8 @@ class MissionCore:
                         next(check["steps"])
             except StopIteration as done:
                 why, check["way"] = done.value
+                if why is None and ms.phase == "approach" and self.mission_kind == "B":
+                    why = self._b_way_off(tracker, check["way"])
                 if why is None:
                     check["others"] = self._others_on(check["way"])
                     return tracking  # those and the obstacle map from the next tick on, one a tick
@@ -13208,6 +13246,18 @@ class MissionCore:
         x, y, yaw = compose(tuple(self._applied_now() or (0.0, 0.0, 0.0)), (cx, cy, yaw))
         return Rectangle(float(x), float(y), length, width, float(yaw))
 
+    def _b_others(self, b: dict) -> tuple:
+        """(the pallets a B saw beside its own, the empty truck's parts), under the correction of now, as the grid: a
+        later request asks again (Codex round 2 P1-1). A B that follows the SLAM goes to a place in the map: they stay
+        where they stood beside it, whatever the wheels drift on the way."""
+        from forklift_core.planning.other_pallets import OtherPallet
+
+        applied_ = tuple((b.get("others_correction") if self.late_approach_hold("B") else None)
+                         or self._applied_now() or (0.0, 0.0, 0.0))
+        return (tuple(OtherPallet(o["name"], *(float(v) for v in compose(applied_, o["odom"])),
+                                  o["depth_m"], o["width_m"], o["error_m"], o["error_deg"]) for o in b["others"]),
+                tuple(tuple(q) for q in b["truck_parts"]))
+
     def _b_approach_payload(self, inputs: dict, start: PlanningPose, world=None) -> dict:
         """The ``plan_approach`` job of a B request: the range rectangle (``search_hull``) as the target obstacle on the
         mission grid of now (no docking grid: B never enters the pallet), the pallets beside it under the correction of
@@ -13233,17 +13283,7 @@ class MissionCore:
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
-            from forklift_core.planning.other_pallets import OtherPallet
-
-            # under the correction of this request, as its grid: a later one asks again (Codex round 2 P1-1). A B that
-            # follows the SLAM goes to a place in the map: they stay where they stood beside it, whatever the wheels
-            # drift on the way
-            applied_ = tuple((b.get("others_correction") if self.late_approach_hold("B") else None)
-                             or self._applied_now() or (0.0, 0.0, 0.0))
-            kwargs_.update(others=tuple(OtherPallet(o["name"], *(float(v) for v in compose(applied_, o["odom"])),
-                                                    o["depth_m"], o["width_m"], o["error_m"], o["error_deg"])
-                                        for o in b["others"]),
-                           truck_parts=tuple(tuple(q) for q in b["truck_parts"]))
+            kwargs_["others"], kwargs_["truck_parts"] = self._b_others(b)
         world = hooks.grid_world(inputs["scenario"]) if world is None else world
         return {"args": (world, self.options.planner_config), "kwargs": kwargs_}
 

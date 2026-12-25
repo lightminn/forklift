@@ -432,8 +432,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # real_blocked_backoff_m (1.20), the straight checked for contact only (docs/plans/2026-12-11-real-blocked-escape.md).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
-            # a transport / return_home gear change stood just outside the 8 mm window, within 3 cm and 0.05 rad: the
-            # next leg starts there once it passes its steering and obstacle checks from there (lead 2026-12-23)
+            # a gear change (carry, way home, B's and C's approach) stood just outside the 8 mm window, within 3 cm and
+            # 0.05 rad: the next leg starts there once it passes its steering and obstacle checks (lead 2026-12-23)
             "real_cusp_stand_release": True,
             "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
