@@ -126,7 +126,8 @@ function settleDrop() { // on a platform the truck puts down on, the place goes 
 const glide = createGlide(); // the truck as drawn: between two states too
 let placing = createPlacing();
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
-  if (st.switching || (st.child?.pid ?? null) !== S.child) Object.assign(S, { child: st.child?.pid ?? null, childAt: now() });
+  const child = st.child ? `${st.child.pid} ${Boolean(st.child.listening)}` : null; // it may take longer to answer than the wait allowed for it
+  if (st.switching || child !== S.child) Object.assign(S, { child, childAt: now() });
   note(st.failed ? `모드 전환 실패 (${st.failed.step}): ${st.failed.reason ?? ""}` : st.last_exit && !st.child ? `콘솔 종료 (${st.last_exit.mode}, exit ${st.last_exit.code})` : "");
 } });
 // the hub answers and no program of the truck runs under it: nothing is cut, there is nobody to reach yet
