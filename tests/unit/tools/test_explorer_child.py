@@ -83,6 +83,24 @@ def test_where_a_truck_that_did_not_come_home_stands_is_kept_for_the_map(tmp_pat
     assert hub_maps.explored_of(tmp_path / "by_hand_s1", [0.0, 0.0, 0.0]) is None
 
 
+def test_what_was_left_out_is_not_told_of_a_survey_a_person_drove_on(tmp_path):
+    import hub_maps
+
+    folder = tmp_path / "2026-12-25_hub_s1"
+    folder.mkdir()
+    rec = Rows()
+    c = child("say(explorer='ended', end='return_failed', left=[dict(at=[2.0, -1.0], size_m=0.6, why='far')], at=[2.0, -1.0])",
+              unseen=xc.unseen_path(folder), record=rec)
+    poll_until(c, lambda: c._fd < 0)  # noqa: SLF001
+    assert hub_maps.explored_of(folder, [0.0, 0.0, 0.0])["end"] == "return_failed"
+    for _ in range(3):  # every cycle of the drive
+        c.driven_on()
+    assert hub_maps.explored_of(folder, [0.0, 0.0, 0.0]) is None and hub_maps.unseen_of(folder, [0.0, 0.0, 0.0]) is None
+    assert len(c.view()["left"]) == 1  # the card still shows where to look
+    assert sum(bool(r.get("driven_on")) for r in rec.rows) == 1
+    child("pass").driven_on()  # nothing kept: nothing done
+
+
 def test_all_seen_is_an_empty_list_and_an_end_without_a_word_is_none(tmp_path):
     for code, want in (("say(explorer='ended', end='complete', left=[])", []), ("say(explorer='ended', end='closed')", None)):
         c = child(code, unseen=tmp_path / "a_unseen.json")

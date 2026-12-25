@@ -878,6 +878,9 @@ class Bridge:
             if self.survey_finish:
                 self._explored_step(now_ns)
         rec = self.core.cycle(now_ns)
+        if self.explorer is not None and self.explorer.state == "ended" and rec.get("applied_mps") \
+                and self.survey.state == "started" and not self._explorer_had:
+            self.explorer.driven_on()
         if self.scan_permit is not None:
             rec["scan"] = self.scan_permit.record_view()
             fbv = self.scan_permit.fallback_view() if hasattr(self.scan_permit, "fallback_view") else None
