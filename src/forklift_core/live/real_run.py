@@ -432,16 +432,20 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # real_blocked_backoff_m (1.20), the straight checked for contact only (docs/plans/2026-12-11-real-blocked-escape.md).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
             "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
-            # a transport / return_home gear change stood just outside the 8 mm window, within 3 cm and 0.05 rad: the
-            # next leg starts there once it passes its steering and obstacle checks from there (lead 2026-12-23)
+            # a gear change (carry, way home, B's and C's approach) stood just outside the 8 mm window, within 3 cm and
+            # 0.05 rad: the next leg starts there once it passes its steering and obstacle checks (lead 2026-12-23)
             "real_cusp_stand_release": True,
             "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
+            # docs/plans/2026-12-25-steady-follow.md: the steering takes the SLAM's small corrections over this time
+            "real_steady_follow_s": 0.5,
             # docs/plans/2026-12-25-return-in-narrow.md 1: what the drive permission keeps off the marks
             "real_permit_clearance_m": float(permit_clearance_m),
             # an A approach's held stop before the D5 lead is replanned as a transport's, to the same approach end
             # (docs/plans/2026-12-18-approach-stop-replan.md; ws1 30116 ended on a 2.5 m reverse's cusp)
             "real_approach_stop_replan": True,
+            # lead 2026-12-25: something in the way there is gone round or waited out, as on the later stages
+            "real_approach_blocked": True,
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's
             # 1.5 m ended a pallet past about 2.7 m; mock day 2026-12-17)
             "known_approach_late_hold": True,

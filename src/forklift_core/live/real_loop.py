@@ -2742,8 +2742,10 @@ class RealLoop:
             return "b_sweep_bound"
         # 3b-1 (Codex design round 2 P1-2): once a stop replan was taken, the confirmed area alone -- the preview's grown
         # area was confirmed for the first path only
+        asked = (self.core.b_request or {}).get("b") or b  # grown by a way round found on the way (``b_area_next``)
         area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
-                                              and not self.core.b_replanned else b["area"])))
+                                              and not self.core.b_replanned
+                                              else asked["area"] if self.core.b_replanned else b["area"])))
         if b.get("relook_m") is not None:  # C's move to read: the stop's own shape (plan 2026-12-23-c-near-read 2)
             model = self._b_stop_model()
             kappa, fp = float(model.pop("kappa_max_inv_m")), self.core.geometry.unloaded_footprint
@@ -7272,8 +7274,8 @@ class RealLoop:
         core's ``real_cusp_release_rad``) is put to the core once, ``CUSP_RELEASE_STAND_S`` into that measured stand
         (``core.real_cusp_ready``); the core decides on its next tick's tracking. Released: the warning marked
         ``continued`` and the next leg; refused: the stand runs on to the end as before. Each stop's warning has its
-        own key (Codex round 1 P3). A ``no_progress`` stand in transport / return_home is asked the same way
-        (``real_cusp_stand_release``): the core lets the next leg start where the truck stands once that leg passes its
+        own key (Codex round 1 P3). A ``no_progress`` stand at a gear change is asked the same way
+        (``stand_release_open``): the core lets the next leg start where the truck stands once that leg passes its
         checks from there, over the next ticks."""
         monitor = self.core.hooks.cusp_monitor()
         # 3b-1 (Codex impl r1 P2-2): a B off-path stop, once held, stays the one stop until its new tracker
@@ -7318,8 +7320,7 @@ class RealLoop:
             w["since_ns"] = max(int(w["sent_ns"]), int(stand))
         askable_ = (getattr(self.core.options, "real_cusp_release_rad", None) is not None
                     if stop["reason"] == "cusp_pending" else
-                    stop["reason"] == "no_progress" and stop["phase"] in self.core.STOP_REPLAN_PHASES
-                    and getattr(self.core.options, "real_cusp_stand_release", False))
+                    stop["reason"] == "no_progress" and self.core.stand_release_open(stop["phase"]))
         if (askable_ and not w.get("asked") and w["since_ns"] is not None
                 and not w.get("replanning")
                 and not self._cusp_obstacle

@@ -546,6 +546,10 @@ class RearAxlePathTracker:
         return min(LEG_END_MIN_SPEED_MPS, cfg.cruise_speed_mps, float(self._speed_cap[self._segment + 1]),
                    sqrt(2 * cfg.max_acceleration_mps2 * LEG_END_BEHIND_M))
 
+    # (dx, dy, dyaw) added to the next update's pose where the curvature is made, and nowhere else (the mission core's
+    # ``steady_aim``): how far along, off the path, at an end and how fast stay the pose's
+    aim_offset = None
+
     def update(
         self, pose_rear_axle: ArrayLike, signed_speed_mps: float, dt_s: float
     ) -> TrackingCommand:
@@ -580,6 +584,7 @@ class RearAxlePathTracker:
                                                  "projected_remaining_m": remaining})
             else:
                 pose = moved
+        aim_offset, self.aim_offset = self.aim_offset, None
         self._braking_against_motion = False
         endpoint = self._leg_ends[self._leg]
         goal = self._poses[endpoint]
@@ -678,8 +683,9 @@ class RearAxlePathTracker:
                 )
                 ratio = (target_distance - self._distance[j]) / self._lengths[j]
                 target = self._poses[j, :2] + ratio * self._vectors[j]
-            delta = target - pose[:2]
-            lateral = -sin(pose[2]) * delta[0] + cos(pose[2]) * delta[1]
+            aim = pose if aim_offset is None else pose + np.asarray(aim_offset, dtype=float)
+            delta = target - aim[:2]
+            lateral = -sin(aim[2]) * delta[0] + cos(aim[2]) * delta[1]
             curvature = float(
                 np.clip(
                     2 * lateral / max(float(np.dot(delta, delta)), 1e-9),
