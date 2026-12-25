@@ -2534,6 +2534,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           scan_max_age_s=layer_max_age_s(lc),
                           late_maps=True, worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
+        layer.scan_less = lambda a, b_: box["loop"].scan_less_error(a, b_)
         if inside_gate is not None:
             from forklift_core.live.inside_free_gate import CleanScanGate
 

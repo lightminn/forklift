@@ -7,7 +7,8 @@ shared by the loop and the observe run's SLAM path (PR 7 design 6.1, 8: "the loo
   against ``v_scan``: each wheel's speed over the interval from the previous STATE (MCU time) plus its error width
   (the acceleration over half the interval and a count at each end -- ``EncoderSpeedParams.error``), so the largest
   speed inside the interval, not its mean (Codex 5a impl P1-4); the yaw rate from the wheel difference with both
-  widths. An entry is ``(lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)``.
+  widths. An entry is ``(lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok, speed_mps, yaw_rate)``: the last two
+  are those bounds themselves, None without an interval to read them from.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev,
     lo = hi_s - (state_delay_s if delay_b is None else delay_b)
     pose = tuple(float(v) for v in step.pose)
     speed_ok = yaw_ok = True
+    speed = turn = None
     mcu_s = int(state.mcu_time_us) / 1e6
     counts = (int(state.wheel_count_left), int(state.wheel_count_right))
     nxt = (int(state.boot_id), mcu_s, counts)
@@ -78,12 +80,14 @@ def odom_entry(state, step, *, hi_s: float, delay_b, state_delay_s: float, prev,
             kappa, dkappa = p.turn_bound(None if q is None else (float(q),), dt)
             v_axle = (abs(v[0]) + abs(v[1])) / 2.0 + p.axle_accel_mps2 * dt / 2.0
             e = [p.error(w, dt, 0.0, kappa, dkappa, v_axle) for w in (0, 1)]
-            if max(abs((v[0] + v[1]) / 2.0) + max(e), 0.0) > v_scan_mps + 1e-9:
+            speed, turn = abs((v[0] + v[1]) / 2.0) + max(e), (abs(v[1] - v[0]) + e[0] + e[1]) / p.track_m
+            if speed > v_scan_mps + 1e-9:
                 speed_ok = False
-            if (abs(v[1] - v[0]) + e[0] + e[1]) / p.track_m > v_scan_mps * max(kappa_max, 1e-9) + 1e-9:
+            if turn > v_scan_mps * max(kappa_max, 1e-9) + 1e-9:
                 yaw_ok = False
     # a silence carried over by the counts: the pose goes on, no scan is placed inside it
-    return (lo, hi_s, pose, not step.continuity_broken and step.reason != "carried", included, speed_ok, yaw_ok), nxt
+    return (lo, hi_s, pose, not step.continuity_broken and step.reason != "carried", included, speed_ok, yaw_ok,
+            speed, turn), nxt
 
 
 __all__ = ["ENCODER_CUT", "odom_entry", "odometry_step"]

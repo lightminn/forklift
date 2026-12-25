@@ -387,6 +387,9 @@ class RealLayer:
         self.wheel_band = None
         self.sensors = _checked_sensors(sensors)  # name -> (laser_in_rear (x, y, yaw), may_clear, provenance)
         self.unloaded, self.loaded, self.body = unloaded, loaded, body
+        # (first_s, last_s) -> how much less than the table's a scan's own error is (``ObstacleScan.less_error``): the
+        # loop's, from the speed the truck had while the scan was taken; None: the table's for every scan
+        self.scan_less = None
         self.placer = placer  # (first_s, last_s) -> odometry rear pose (x, y, yaw) at the first beam, or None
         self.odom_now = odom_now  # () -> the raw odometry's path length now (the install's travel since the request)
         self.budget_s, self.overdue_end_s = float(budget_s), float(overdue_end_s)
@@ -852,7 +855,8 @@ class RealLayer:
             np.asarray(scan.angles_rad, dtype=float), ranges,
             np.asarray(scan.self_hit, dtype=bool) | ~valid, bool(may_clear),
             (self.body.front_m, self.body.rear_m, self.body.half_width_m),
-            None if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float), inside_free=inside_free)
+            None if scan.limit_m is None else np.asarray(scan.limit_m, dtype=float), inside_free=inside_free,
+            less_error=(0.0, 0.0) if self.scan_less is None else self.scan_less(float(scan.first_s), float(scan.last_s)))
         self.grid.add_scan(placed)
         self.last_scan_s[scan.sensor] = float(scan.first_s)  # FREE age from the first beam (conservative)
         self.last_beam_s[scan.sensor] = float(scan.last_s if scan.deadline_last_s is None else scan.deadline_last_s)
@@ -1189,7 +1193,8 @@ def _compute(job: dict) -> dict:
     if pallet is not None:
         rect, pallet_key = pallet
         suppress = [(*rect, True)]
-        occ = snapshot_to_occupancy(plan_grid.snapshot(now_s, job["correction"], job["version"], suppress=suppress))
+        occ = snapshot_to_occupancy(plan_grid.snapshot(now_s, job["correction"], job["version"], suppress=suppress,
+                                                       table_marks=True))
         # plan 2026-12-17-far-growth-replan: the plan worker's second try, with a far wall as it looks from near
         near = plan_grid.near_occupied(now_s, job["correction"], occ.occupied, suppress=suppress)
         # the beams of this instant, the no-return ones the map answers for among them (#1181), say what is seen empty

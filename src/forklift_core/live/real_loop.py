@@ -163,6 +163,7 @@ START_TOL_M = 0.10  # the registered start's tolerance (provisional)
 RELOOK_MOVES = 2
 RELOOK_STEP_M = 0.10  # back, once, from a stand already as near as the lens should be
 RELOOK_WAIT_S = 5.0
+SCAN_SPEED_OVER = 1.1  # a scan's own speed is taken this much over what was read or commanded (lead 2026-12-25)
 # the lens' place C reads from: sure at 0.52 and 0.66 m on the truck, not at 0.83 (2026-12-23); 0.70-0.75 not measured yet
 RELOOK_LENS_M = 0.68
 RELOOK_LEAST_M = 0.03  # less than this to gain is no move
@@ -672,7 +673,7 @@ class RealLoop:
         # the confirmation and the mission's bypass check share); None: no D5 confirmation on this run
         self.d5_region = d5_region
         self.pallet_size = pallet_size  # (depth, width) of the S10-A pallet (s10a.yaml): the planning grid's split
-        self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)
+        self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok, speed, yaw rate)
         self._arm_wait = None  # the ARM's open wait (the commands' list entry), None when none
         self.hold_allowance = HoldAllowance(ra.HOLD_MAX_M)  # transport plan PR-a 5: the hold's limit over the extract
         self._layer_asked = None  # the last (mission gen, path id, loaded) a refresh was asked for
@@ -5315,6 +5316,25 @@ class RealLoop:
                 dyaw = math.atan2(math.sin(pb[2] - pa[2]), math.cos(pb[2] - pa[2]))
                 return (pa[0] + a * (pb[0] - pa[0]), pa[1] + a * (pb[1] - pa[1]), pa[2] + a * dyaw)
         return mids[0][1] if first_s < mids[0][0] else mids[-1][1]
+
+    def scan_less_error(self, first_s: float, last_s: float) -> tuple[float, float]:
+        """The layer's ``scan_less`` (docs/plans/2026-12-25-scan-own-speed.md): the error table counts ``v_scan`` for
+        ``scan_motion_s``; what the wheels read over ``place_scan``'s own window, their error width with it, or the
+        commanded speed when that is more, is how fast the truck went. (0, 0), the table's, with any reading missing."""
+        dt = scan_motion_s(self.real_layer.scan_period_s, self.state_delay_s)
+        h = list(self.odom_history)
+        early = [k for k, e in enumerate(h) if e[1] <= first_s - dt]
+        after = [k for k, e in enumerate(h) if e[0] >= last_s]
+        if not early or not after:
+            return (0.0, 0.0)
+        read = [e[7:9] for e in h[early[-1] + 1:after[0] + 1]]
+        if not read or any(len(b) != 2 or None in b for b in read):
+            return (0.0, 0.0)
+        c = self.book.confirmed
+        v = 0.0 if c is None else abs(float(c.speed_mps))
+        w = 0.0 if c is None else v * abs(float(c.curvature_inv_m))
+        speed, turn = (SCAN_SPEED_OVER * max(asked, *(b[k] for b in read)) for k, asked in ((0, v), (1, w)))
+        return (max(self.v_scan_mps - speed, 0.0) * dt, max(self.v_scan_mps * self.kappa_max - turn, 0.0) * dt)
 
     def _confirmed_wheels(self) -> tuple[float, float]:
         """The confirmed DRIVE's wheel targets (rad/s; zero once none is confirmed)."""
