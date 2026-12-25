@@ -26,7 +26,7 @@ import { createGlide, createPlacing } from "./glide.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createSurveyTask, madeOf, newName, newTitle, START_MS, stoodOf, titleOf, unseenOf } from "./surveys.js";
-import { batteryWords, forkWords, STILL } from "./words.js";
+import { batteryWords, forkWords, onTheWay, STILL } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -926,6 +926,7 @@ function draw() {
   set("finding", S.findAt === null ? "" : `${Math.floor((now() - S.findAt) / 1000)}초째 찾고 있습니다.`);
   const where = S.screen === "drive" && !S.doingBefore ? placeNote(seen0) : null;
   set("place", where ? `${where.title}${/[?]$/.test(where.title) ? "" : "."} ${where.still ?? where.text}` : "");
+  set("way", onTheWay(st));
   set("starting", S.startAt === null ? "" : `${Math.floor((now() - S.startAt) / 1000)}초 지났습니다.`);
   set("wake", S.wait ? `${S.wait.left}초` : "");
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");

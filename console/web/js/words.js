@@ -107,3 +107,10 @@ export function batteryWords(bat, wasLow = false) {
   const low = Number.isFinite(bat.low_v) && v < bat.low_v + (wasLow ? 0.2 : 0); // it sags while a motor pulls
   return { low, text: low ? `${v.toFixed(1)} V 충전하세요` : `${v.toFixed(1)} V` };
 }
+
+// what holds up a truck driving over the map by itself, of its own warnings (goto.status.warning): reasons, not faults
+const ON_THE_WAY = { near_slow: "장애물이 가까워 느리게 갑니다.", way_again: "길이 막혀 다시 찾습니다.", no_scans: "라이다 값이 들어오지 않아 서서 기다립니다. 다시 들어오면 이어 갑니다." };
+export const onTheWay = (st) => {
+  const { goal, status } = st?.goto ?? {};
+  return goal?.handed && status?.goal_id === goal.goal_id ? ON_THE_WAY[status.warning] ?? "" : "";
+};
