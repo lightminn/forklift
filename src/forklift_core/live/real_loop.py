@@ -2888,6 +2888,15 @@ class RealLoop:
         if booked is not None and fd is not None:
             if fd["proven"]:
                 return None  # frames after the proof
+            if fd["superseded"] and fd["seq"] != booked.seq and self._fd_wait_applied(fd):
+                # a wait's frame went out before the proof (one tick without a fresh scan, 2026-12-26) and the board has
+                # it: this frame is the first one now, against the baseline the truck stood at -- it still ends where the
+                # truck has left it
+                self._emit({"t": "first_drive_again", "ns": int(self.clock()), "mission_id": mid,
+                            "seq": int(booked.seq), "before": int(fd["seq"])})
+                pend = self._fd_pending = {**fd, "again": True}
+                fd = self._first_drive = None
+        if booked is not None and fd is not None:
             if fd["seq"] != booked.seq:
                 # no second moving frame before the first one is applied -- deferred, no HOLD in its place (Codex
                 # 10b-2 impl round 1 P2-1: a wait frame would supersede the first and end the attempt)
@@ -2916,6 +2925,19 @@ class RealLoop:
                                 "lw_before": self._last_write_of(booked.seq),
                                 "wn_before": self._written_of(booked.seq), **self._fd_snapshot()}
         return None
+
+    def _fd_wait_applied(self, fd) -> bool:
+        """The board names a zero frame written after the unproven first one: that one moves nothing any more."""
+        c = self.book.confirmed
+        return (c is not None and c.confirmed_ns is not None and int(c.confirmed_ns) >= int(fd["superseded_ns"])
+                and (c.boot_id, c.arm_gen) == (fd["boot"], fd["arm_gen"])
+                and (c.kind in HOLDING_KINDS or c.kind == "drive" and float(c.speed_mps) == 0.0))
+
+    def _first_drive_open(self) -> bool:
+        """This mission's first moving frame went out or passed the gate, and no STATE has proven it."""
+        mid = self.core.commands.mission_id
+        return any(fd is not None and fd["mission_id"] == mid and not fd.get("proven", False)
+                   for fd in (self._first_drive, self._fd_pending))
 
     def _fd_snapshot(self) -> dict:
         lift_ = lift_of(self, self.samples[-1].state) if self.samples else None
@@ -3034,7 +3056,8 @@ class RealLoop:
         if d_ is None or not math.isfinite(float(d_)):
             d_ = float(self.host.cfg.state_max_age_s)
         acquired_lo = int(rx_ns) - int(float(d_) * 1e9)
-        travel = 0.0 if (whole is None or acquired_lo <= int(whole)) \
+        # once a wait's frame went out after it, the still tolerance alone, as the next first frame is judged
+        travel = 0.0 if (whole is None or acquired_lo <= int(whole) or fd["superseded"]) \
             else fd["speed_mps"] * max(0.0, (int(rx_ns) - int(whole)) / 1e9 + 0.1)
         o, b = self.odom_pose, fd["odom"]
         dyaw = abs((float(o[2]) - float(b[2]) + math.pi) % (2 * math.pi) - math.pi)
@@ -3080,7 +3103,9 @@ class RealLoop:
         why = rec_.registration_why(self._rec_view(at), token=False, stop=base is None)
         if why is not None:
             return f"rec_write:{why}"
-        why = self._c_face_nearer(fz) if fz.kind == "C" and fz.c is not None and base is None else None
+        # a first frame again after a wait: the face may have come nearer by a correction meanwhile
+        first_ = base is None or bool(base.get("again")) and self._first_drive is None
+        why = self._c_face_nearer(fz) if fz.kind == "C" and fz.c is not None and first_ else None
         if why is not None:
             return why
         now_ = int(self.clock())
@@ -3091,14 +3116,13 @@ class RealLoop:
     def _first_drive_end(self, now_ns: int) -> str | None:
         """The first moving DRIVE's proof: a STATE naming it applied (``OutputBook`` exact confirmation, same boot and
         arm generation) before its expiry, the odometry unbroken and within the still tolerance plus its own travel;
-        a stop written first ends the attempt ``first_drive_unproven``, no proof by the expiry ``stop_ended``."""
+        no proof by the expiry ends the attempt ``stop_ended``. A zero frame written first leaves it open: the next
+        moving frame is the first one then (``_recognition_write_check``)."""
         from forklift_core.live.recognition_worker import D5_STILL_M
 
         fd = self._first_drive
         if fd is None or fd["proven"] or fd["mission_id"] != self.core.commands.mission_id:
             return None
-        if fd["superseded"]:
-            return "first_drive_unproven"
         if fd["violated"] is not None:
             return "stop_ended"  # an intervening STATE left the baseline (latched)
         c = self.book.confirmed
@@ -3108,7 +3132,7 @@ class RealLoop:
             fresh = [int(s.host_ns) for s in self.samples
                      if int(c.confirmed_ns) < int(s.host_ns) <= int(fd["expires_ns"])]
             if not fresh:
-                return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) else None
+                return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) and not fd["superseded"] else None
             last_rx = max(fresh)
             o, b = self.odom_pose, fd["odom"]
             travel = fd["speed_mps"] * max(0.0, (int(last_rx) - int(c.confirmed_ns)) / 1e9 + 0.1)
@@ -3120,7 +3144,7 @@ class RealLoop:
                 return "stop_ended"
             fd["proven"], fd["proven_ns"] = True, int(last_rx)
             return None
-        if int(now_ns) > int(fd["expires_ns"]):
+        if int(now_ns) > int(fd["expires_ns"]) and not fd["superseded"]:
             return "stop_ended"
         return None
 
@@ -9609,13 +9633,12 @@ class RealLoop:
     def _operator_may_wait(self, lease) -> bool:
         """Whether a lease lost now is waited for, not the end: the mission drives (armed, running, its first moving
         DRIVE proven, no S10 stop or release under way) and the operator did not ask for the end just before."""
-        cmds, fd = self.core.commands, self._first_drive
+        cmds = self.core.commands
         if self.frozen is not None and (self.frozen.b or {}).get("relook_m") is not None:
             return False  # C's relook move ends with its lease (design 2.2): never waited for, never resumed
         return ((self.permit.state == ra.DRIVING or self.permit.rearming) and cmds.status == "running" and not self._s10_stopping
                 and not self.closing and self.core.end_release_due is None
-                and (fd is None or fd["proven"] or fd["mission_id"] != cmds.mission_id
-                     or self.link.a.operator_wait is not None)
+                and (not self._first_drive_open() or self.link.a.operator_wait is not None)
                 and not self.channels.end_asked(lease.client_id, lease.lease_id))
 
     def _operator_waits(self) -> bool:
@@ -9821,7 +9844,7 @@ class RealLoop:
         """The authority lost now is the program's or the link's own doing: the running mission stands and arms anew by itself.
         Not after a STOP, a fault of the board, a new boot, or before B's or C's first move is proven (its checks were of
         the stand before it). C's move to read goes on too; it still ends with its lease (``_operator_may_wait``)."""
-        a, s, fd, fz = self.link.a, self.host.state, self._first_drive, self.frozen
+        a, s, fz = self.link.a, self.host.state, self.frozen
         permit, cmds = self.permit, self.core.commands
         if s is None or int(s.fault_flags) & ~int(FaultFlag.COMMAND_TIMEOUT) & int(FW_STOP_FAULTS) or s.mode in (Mode.FAULT, Mode.ESTOP):
             return False
@@ -9830,8 +9853,8 @@ class RealLoop:
                 or (self._let_go is not None and self._let_go["boot"] != int(s.boot_id)) \
                 or not self.host.authorized and str(getattr(self.host, "revoked_why", None) or "").startswith(REVOKED_FOR_GOOD):
             return False
-        if fz is not None and fz.kind in ("B", "C") and fd is None and self._moved_for != cmds.mission_id \
-                or fd is not None and fd["mission_id"] == cmds.mission_id and not fd["proven"]:
+        if fz is not None and fz.kind in ("B", "C") and self._first_drive is None and self._moved_for != cmds.mission_id \
+                or self._first_drive_open():
             return False
         w = self._let_go
         # the board armed by anyone since: more often than this loop asked
@@ -10876,6 +10899,8 @@ class RealLoop:
                     zero_out = True
                     fd_ = self._first_drive
                     if fd_ is not None and not fd_["proven"] and fd_["mission_id"] == self.core.commands.mission_id:
+                        if not fd_["superseded"]:
+                            fd_["superseded_ns"] = int(written_ns)
                         fd_["superseded"] = True  # 10b-2: a stop went out before the STATE proof
                 booked = next((f for f in self.book.frames if f.seq == (int(seq) & 0xFFFF)), None)
                 if booked is not None and self.timed_lift is not None:
