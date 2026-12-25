@@ -3362,7 +3362,7 @@ class RealLoop:
         self._relook = {
             "serial": int(m_.register_serial), "pallet_id": m_.pallet_id, "handled": None, "looks": 0, "moves": 0,
             "steps": [], "state": None, "way_mission": self.core.commands.mission_id,
-            "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m")},
+            "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m", "goes_on")},
                      "destination_id": m_.destination_id, "targets_revision": int(m_.targets_revision),
                      "session_epoch": int(a.session_epoch), "lease_id": None if a.lease is None else a.lease.lease_id,
                      "stops": int(a.stops), "odom_gen": self.odom_gen,
@@ -7445,7 +7445,8 @@ class RealLoop:
                     cmds.terminate("cancelled", t, "b_geometry_changed")
                     return
                 # stop_reach_m came with the inputs (the confirmed area and any later preview are grown by it)
-                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area")}
+                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area"),
+                         **({"goes_on": True} if used_.get("goes_on") else {})}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_,
                                         c=c_in_)

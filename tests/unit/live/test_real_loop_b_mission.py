@@ -853,6 +853,33 @@ def test_adoption_checks_the_outline_with_the_stopping_reach():
     assert r.core._b_adoption_refusal(plan, {"b": {**b, "stop_reach_m": 0.05}}) == "b_plan_changed"  # noqa: SLF001
 
 
+def test_one_press_takes_another_way_inside_the_area_already_drawn_and_never_draws_it_smaller():
+    """The slowed mock day of 2026-12-25: every search gave a way of its own, the one press drew each anew (seven times,
+    24 s) and took none but the very one drawn last. Without the one press the way itself is what was confirmed."""
+    import numpy as np
+    from types import SimpleNamespace
+
+    r = b_rig()
+    fp = r.core.geometry.unloaded_footprint
+    b = {"hull": [9.0, 0.0, 0.5, 0.5, 0.0], "area": [1.0, 0.0, 6.0, 2 * fp.half_width_m + 0.2, 0.0],
+         "bounds": {"stop_error_m": 0.03}, "stop_reach_m": 0.05}
+
+    def ask_(aside, **more):
+        poses = np.array([[0.0, 0.0, 0.0], [0.5, aside, 0.0], [1.0, 0.0, 0.0]])
+        return r.core._b_adoption_refusal(SimpleNamespace(approach=SimpleNamespace(poses=poses)),  # noqa: SLF001
+                                          {"b": {**b, **more}})
+
+    assert ask_(0.5) == "b_plan_changed"
+    first = r.core.b_preview
+    drawn = {"preview_ok": first["hash"], "preview_area": first["area"]}
+    assert ask_(0.5, **drawn) is None
+    assert ask_(0.4, **drawn) == "b_plan_changed"  # confirmed way by way
+    assert ask_(0.4, **drawn, goes_on=True) is None
+    assert ask_(-0.4, **drawn, goes_on=True) == "b_plan_changed"  # outside: drawn over what was drawn before
+    both = {"preview_ok": r.core.b_preview["hash"], "preview_area": r.core.b_preview["area"], "goes_on": True}
+    assert ask_(-0.4, **both) is None and ask_(0.5, **both) is None
+
+
 def test_the_confirmed_area_includes_the_stopping_reach():
     r = b_rig()
     reg = b_ready(r)

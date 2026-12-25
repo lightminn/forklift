@@ -25,7 +25,8 @@ drawn on the map. This joins the steps under one [시작].
 5. **Not read:** once more from the same stand, then the two straight moves (0.10 m, 0.20 m the other way) with a look after each.
 6. **Still not read:** the reason on the page, state `person`. The run stays up. With the pallet put right, one press looks again and goes
    on (`recognize` with `goes_on`). The vehicle does not go on by itself after this: hands may still be at the pallet.
-7. A redrawn way to the front (`b_plan_changed`) is taken again for up to 120 s without a press. An approach that stopped on its way
+7. A redrawn way to the front (`b_plan_changed`) is taken again for up to 120 s without a press: any way inside
+   the area last drawn, which is only ever drawn larger (two searches seldom give the same way). An approach that stopped on its way
    (`GO_STOPS`: at a gear change, mid-leg, off its path) is drawn again from where it stopped, until 120 s go by with the truck no
    0.05 m nearer the pallet; then the person, with that stop's reason. An approach that ended any other way calls the person at once.
 8. A stand the loop asked for itself (a slow tick's hold, a map waited for) is not counted as "no progress" at a gear change for B and C
