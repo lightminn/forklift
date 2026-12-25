@@ -796,6 +796,7 @@ def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault
     if for_s is None or for_s > 1.0:
         assert ("driving", "near_slow") in a["said"], why  # what the page shows of it
     if for_s is None or for_s > 5.0:
+        assert all(a["said"][k + 1][0] != "looking" for k, x in enumerate(a["said"][:-1]) if x[1] == "way_again"), why  # until it drives on
         assert ("looking", "way_again") in a["said"], why
         assert any(x["end"] == "stalled" and x["blocked_way"] for x in goal["legs"]), why
 

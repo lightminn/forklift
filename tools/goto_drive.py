@@ -1039,7 +1039,7 @@ class GotoClient:
         while self.p.closed_code is None:
             s = self.state()
             bp = self.belief.pose(s)
-            rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx,
+            rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx, warning=getattr(self, "seeks", None),
                                     timeout=max(0.05, min(5.0, end - time.monotonic())))
             if isinstance(rep, dict) and rep.get("t") == "ack":
                 return time.monotonic() <= end
@@ -1358,6 +1358,7 @@ class GotoClient:
         footprint = self.G.grown(self.footprint, goal.get("outline"))  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
         given = time.monotonic()
+        self.seeks = None
         await self.status(gid, "planning")
         why = await self.enter()
         end, reason = (None, None) if why is None else ("failed", why)
@@ -1648,8 +1649,8 @@ class GotoClient:
                 break
             bp = self.belief.pose(self.state())
             # the truck stays drawn where the client believes it while it stands and looks (Codex E r4 P2-5)
-            await self.status(gid, "looking", pose=None if bp is None else list(bp),
-                              **({"warning": "way_again"} if leg_end == "stalled" and not blind else {}))
+            self.seeks = "way_again" if leg_end == "stalled" and not blind else None  # told until the next leg drives
+            await self.status(gid, "looking", pose=None if bp is None else list(bp), warning=self.seeks)
         if end == "failed" and reason in ("lost", "no_belief", "not_standing", "state_stale"):
             # Codex BC r1 P1-7: a lost belief is no start for the next goal -- a new standing look must accept first
             self.localized = False
