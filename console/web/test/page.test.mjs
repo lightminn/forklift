@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords, relives } from "../js/moves.js";
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
@@ -890,6 +890,26 @@ test("a map goes by the name a person gave it: its title, else the survey's own;
   assert.equal(titleOf({ folder: "261224-1_s1", made_at }), "261224-1");
   assert.equal(titleOf({ folder: "261224-1_s3", made_at }), "261224-1 (3)");
   assert.equal(titleOf({ folder: "map_1224_133300_s1", made_at }), "12월 24일 오후 1시 33분에 만든 지도");
+});
+
+test("a truck whose reckoning of what is in the way ended is started anew from the card that says so", () => {
+  const on = (warning, goal_id = "g") => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id, phase: "driving", warning } } });
+  const card = (state) => mover({ hub: { ...DRIVE, round: RUNS }, state }).view();
+  assert.deepEqual(card(on("layer_dead")).go, { label: "다시 켜기", act: "relive" });
+  assert.deepEqual(card(on("layer_dead")).side.map(([act]) => act), ["finish"]);
+  for (const other of [on("near_slow"), on(null), on("layer_dead", "before"), st()]) assert.equal(card(other).go ?? null, null);
+  // pressed: another program, once the round ended and nobody holds the truck; not over what somebody began meanwhile
+  const hub = (over = {}) => ({ ...DRIVE, child: { mode: "teleop", listening: true, pid: 7 }, round: ENDED("ended_by_person"), ...over });
+  const r = () => ({ pid: 7, ended: false }), went = { pid: 7, ended: true };
+  assert.equal(relives(r(), st(), hub({ round: RUNS })), "wait");
+  assert.equal(relives(r(), st(), hub()), "ask");
+  assert.equal(relives(r(), st({ lease: { holder: "someone" } }), hub()), "wait");
+  assert.equal(relives(r(), null, hub({ child: null, switching: { to: "teleop" } })), "wait");
+  assert.equal(relives(went, st(), hub({ round: RUNS })), "over");
+  assert.equal(relives(r(), st(), hub({ child: { mode: "teleop", listening: true, pid: 8 } })), "over");
+  assert.equal(relives(r(), st(), hub({ mode: "bench" })), "over");
+  assert.match(mover({ hub: hub(), state: st({ lease: { holder: "someone" } }) }).view({ relives: true }).text, /다른 화면이/);
+  assert.match(mover({ hub: hub(), state: st({ mode: "STOPPED", why: { text: "정지", faults: [] } }) }).view({ relives: true }).title, /다시 켜고 있습니다/);
 });
 
 test("a truck not found on its map yet is said to be looked for, and one of several like places is chosen on any screen", () => {
