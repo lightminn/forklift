@@ -60,6 +60,7 @@ class FrameRead:
     # C: the returns at the blades' height (``blade_way.low_points``), in the read's own frame whatever ``moved`` made
     # of the entries
     low: object = field(default=None, compare=False, repr=False)
+    ahead: object = field(default=None, compare=False, repr=False)  # C: ``blade_way.ahead_cells``, in the read's own frame
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ def moved(read: FrameRead, pose) -> FrameRead:
     for o in read.oversize:
         x, y = _apply(pose, o.x, o.y)
         over.append(replace(o, x=x, y=y, cells=tuple(_apply(pose, cx, cy) for cx, cy in o.cells)))
-    return FrameRead(tuple(ents), tuple(over), dict(read.counts), read.floor, read.low)
+    return FrameRead(tuple(ents), tuple(over), dict(read.counts), read.floor, read.low, read.ahead)
 
 
 def blockage_record(blockage) -> list:
@@ -744,6 +745,7 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     low = blade_way.low_points(scene) if stage in ("C", "W") and params.blade_way else None
     if stage == "W":
         return FrameRead((), floor=floor, low=low)
+    ahead = blade_way.ahead_cells(scene) if stage == "C" else None
     if "found" not in shared:
         shared["found"] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
     found = shared["found"]
@@ -772,7 +774,7 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     outlines = _outlines(scene, [o.centre_xy for o in big], found=found) if big else ()
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)
                  for o, cells in zip(big, outlines))
-    return FrameRead(tuple(ents), over, counts, floor, low)
+    return FrameRead(tuple(ents), over, counts, floor, low, ahead)
 
 
 def _outlines(scene, centres, found=None) -> tuple:

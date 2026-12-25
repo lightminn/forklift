@@ -185,6 +185,8 @@ const RELOOK_UNSURE = {
 };
 const RELOOK_WHY = {
   hull_too_close: "팔레트까지 더 다가갈 자리가 없습니다", tip_too_close: "팔레트까지 더 다가갈 자리가 없습니다",
+  surface_too_close: "앞에 있는 물건까지 더 다가갈 자리가 없습니다",
+  ahead_unseen: "카메라 거리가 잘 안 잡혀 더 다가가지 않았습니다 · 렌즈가 가렸는지, 어두운지 보세요",
   lens_too_close: "이미 가까이 와 있습니다", outside_area: "움직일 수 있는 범위의 끝입니다",
   opening_blocked: "포크 구멍이 막혀 있습니다", relook_spent: "앞뒤로 움직이며 봐도 팔레트를 못 읽었습니다",
   few_reads: "서로 맞는 읽기가 모자랍니다", c_ambiguous: "팔레트가 둘로 보입니다", c_unresolved: "팔레트로 확인되지 않습니다",

@@ -174,6 +174,7 @@ class Recognition:
         self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
         self.observe: dict | None = None        # real_status.recognition.observe
         self.observed_low: tuple | None = None  # (observe_id, what the last C look saw at the blades' height, in odom)
+        self.observed_ahead: tuple | None = None  # (observe_id, that look's ``blade_way.ahead_cells`` where it read nothing)
         self.observed_camera: tuple | None = None  # (observe_id, camera token, mount record) of the last observation
         self._results: dict[str, rw.Result] = {}
         self.origin: dict[str, Origin] = {}
@@ -328,6 +329,8 @@ class Recognition:
                                           and getattr(res, "relook", False))
             if res is not None:
                 self.observed_low = (self.observe["observe_id"], res.low)
+                self.observed_ahead = (self.observe["observe_id"], getattr(res, "ahead", ()))
+            self.observe["two_seen"] = bool(self.observe["relook"] and getattr(res, "two_seen", False))
             if self.observe["relook"] and res.look_for is not None:
                 self.observe["look_for"] = res.look_for
             if res is not None and getattr(res, "frozen", None) is not None:
