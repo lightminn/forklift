@@ -1648,6 +1648,43 @@ def test_stage_occupancy_gives_each_stage_its_own_grid(stage, failed):
     assert trace[-1]["stage"] == failed, (trace[-1], plan.status)
 
 
+@pytest.mark.parametrize(("gap_m", "found"), [(0.30, "transport_search"), (0.15, "transport_search_permit"), (0.03, None)])
+def test_a_mark_nearer_the_put_down_than_the_planners_clearance_is_passed_at_the_permissions(gap_m, found):
+    """Mock stp1's second job (2026-12-25): marks 0.195 m from the pose before the put-down ended the first plan at
+    invalid_goal, where a replan of the same leg goes on at the permission's own clearance."""
+    scenario = _stage_grids_scenario()
+    config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)
+    geometry = SyntheticMissionGeometry()
+    at = pallet_mission.site_poses(scenario.destination, geometry)["predelivery"]
+    marks = np.zeros((180, 160), dtype=bool)
+    j = int(np.ceil((at.y_m + geometry.loaded_footprint.half_width_m + gap_m + 4.0) / 0.05 - 1e-9))
+    i = int((at.x_m + 4.0) / 0.05)
+    marks[i : i + 3, j] = True
+    kw = dict(occupancy=replace(_grid(False), occupied=marks))
+    before = plan_transport(scenario, config, **kw)
+    assert before.success is (found == "transport_search"), before.status
+    trace: list = []
+    plan = plan_transport(scenario, config, **kw, trace=trace, permit_clearance_m=0.06)
+    assert plan.success is (found is not None), plan.status
+    stages = [row["stage"] for row in trace]
+    if found is None:
+        assert plan.status == before.status and stages[-2:] == ["transport_search", "transport_search_permit"]
+    else:
+        assert found in stages and ("transport_search_permit" in stages) is (gap_m < 0.20)
+    if before.success:
+        assert np.array_equal(plan.transport.poses, before.transport.poses)
+
+
+def test_the_way_back_from_nearer_the_put_down_pallet_than_the_planners_clearance_is_planned_at_the_permissions():
+    scenario = _stage_grids_scenario()
+    config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)
+    kw = dict(occupancy=_grid(False), return_to=scenario.start_rear)
+    assert plan_transport(scenario, config, **kw).status == "return_home:invalid_start"
+    trace: list = []
+    plan = plan_transport(scenario, config, **kw, trace=trace, permit_clearance_m=0.06)
+    assert plan.success and trace[-1]["stage"] == "return_home_permit"
+
+
 def test_stage_occupancy_none_or_the_shared_grid_changes_nothing():
     scenario, clear = _stage_grids_scenario(), _grid(False)
     base = plan_transport(scenario, occupancy=clear, return_to=scenario.start_rear)

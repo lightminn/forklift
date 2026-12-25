@@ -170,6 +170,16 @@ class ExplorerChild:
             tmp.write_text(json.dumps({"about": "start_base", "unseen": rows, "end": end, **stood}), encoding="utf-8")
             os.replace(tmp, self.unseen)
 
+    def driven_on(self) -> None:
+        """A person drives the survey on after the explorer's end: what it left out and where it stood no longer hold for
+        the map to be made, and nobody counts them anew. The card keeps ``left``, the places the person goes to look at."""
+        if self.unseen is None:
+            return
+        path, self.unseen = self.unseen, None
+        with contextlib.suppress(OSError):  # none was told
+            path.unlink()
+        self._row(driven_on=True)
+
     def _ended(self, end: str) -> None:
         self.state, self.end, self.waits = "ended", end, None
         self._row(end=end, code=self.code, handed_back=self.handed_back)
