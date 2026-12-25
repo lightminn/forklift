@@ -605,14 +605,57 @@ def test_a_first_drive_never_proven_before_its_expiry_ends_the_mission_stop_ende
     assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "stop_ended")
 
 
-def test_a_zero_frame_before_the_first_drives_proof_ends_the_mission_first_drive_unproven():
+@pytest.mark.parametrize("times", [1, 3])
+def test_a_tick_without_a_fresh_scan_before_the_first_drives_proof_does_not_end_the_mission(monkeypatch, times):
+    """Mock day 2026-12-26: the map one tick too old, the tick after the first moving frame, ended the job."""
     r = b_rig()
+    layer = r.core.obstacle["layer"]
+    held, confirm_ = {}, r.loop.book.on_state
+
+    def due():
+        fd = r.loop._first_drive  # noqa: SLF001
+        return fd is not None and not fd["proven"] and (len(held) < times or fd["seq"] in held) \
+            and held.setdefault(fd["seq"], r.now) == r.now  # the first tick that asks after each such frame
+    # the board's word on that frame comes after that tick, as over the wire
+    r.loop.book.on_state = lambda state, rx_ns: None if due() else confirm_(state, rx_ns)
+
+    monkeypatch.setattr(layer, "limit", lambda *a, **kw: (0.0, "scan_stale") if due() else (math.inf, "ok"))
+    b_submitted(r)
+    run_until(r, lambda: ended(r))
+    assert len(held) == times
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert r.loop._first_drive["proven"] is True and r.loop._first_drive["seq"] not in held  # noqa: SLF001
+
+
+def unproven_and_held(r):
+    """The first moving frame's proof missed and a wait's frame out after it."""
     b_submitted(r)
     run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
     fd = r.loop._first_drive  # noqa: SLF001
-    fd["proven"], fd["superseded"] = False, True  # a HOLD or a safety stop went out before the STATE proof
+    fd.update(proven=False, superseded=True, seq=0xFFFF, expires_ns=r.now - 1)  # no STATE ever names it
+    return fd
+
+
+def test_after_a_wait_the_next_moving_frame_is_the_first_one_and_is_proven_itself():
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    old = unproven_and_held(r)
     run_until(r, lambda: ended(r))
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "first_drive_unproven")
+    fd = r.loop._first_drive  # noqa: SLF001
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert fd is not old and fd["proven"] is True and fd["odom"] == old["odom"]  # against the same stand
+    again = [e for e in events if e.get("t") == "first_drive_again"]
+    assert [(e["before"], e["seq"]) for e in again] == [(0xFFFF, fd["seq"])]
+
+
+def test_a_truck_moved_off_during_that_wait_still_ends_the_mission():
+    r = b_rig()
+    old = unproven_and_held(r)
+    x, y, yaw = old["odom"]
+    old["odom"] = (x - 0.05, y, yaw)  # 5 cm from where the first frame found it
+    run_until(r, lambda: r.permit.state == ra.LATCHED)
+    assert r.core.commands.end_reason == "stop_ended"
 
 
 def test_the_b_end_leaves_an_in_memory_handoff_after_disarm_and_a_new_registration_clears_it():

@@ -2888,6 +2888,14 @@ class RealLoop:
         if booked is not None and fd is not None:
             if fd["proven"]:
                 return None  # frames after the proof
+            if fd["superseded"] and fd["seq"] != booked.seq:
+                # a wait's frame went out before the proof (one tick without a fresh scan, 2026-12-26): this frame is the
+                # first one now, against the baseline the truck stood at -- it still ends where the truck has left it
+                self._emit({"t": "first_drive_again", "ns": int(self.clock()), "mission_id": mid,
+                            "seq": int(booked.seq), "before": int(fd["seq"])})
+                pend = self._fd_pending = fd
+                fd = self._first_drive = None
+        if booked is not None and fd is not None:
             if fd["seq"] != booked.seq:
                 # no second moving frame before the first one is applied -- deferred, no HOLD in its place (Codex
                 # 10b-2 impl round 1 P2-1: a wait frame would supersede the first and end the attempt)
@@ -3091,14 +3099,13 @@ class RealLoop:
     def _first_drive_end(self, now_ns: int) -> str | None:
         """The first moving DRIVE's proof: a STATE naming it applied (``OutputBook`` exact confirmation, same boot and
         arm generation) before its expiry, the odometry unbroken and within the still tolerance plus its own travel;
-        a stop written first ends the attempt ``first_drive_unproven``, no proof by the expiry ``stop_ended``."""
+        no proof by the expiry ends the attempt ``stop_ended``. A zero frame written first leaves it open: the next
+        moving frame is the first one then (``_recognition_write_check``)."""
         from forklift_core.live.recognition_worker import D5_STILL_M
 
         fd = self._first_drive
         if fd is None or fd["proven"] or fd["mission_id"] != self.core.commands.mission_id:
             return None
-        if fd["superseded"]:
-            return "first_drive_unproven"
         if fd["violated"] is not None:
             return "stop_ended"  # an intervening STATE left the baseline (latched)
         c = self.book.confirmed
@@ -3108,7 +3115,7 @@ class RealLoop:
             fresh = [int(s.host_ns) for s in self.samples
                      if int(c.confirmed_ns) < int(s.host_ns) <= int(fd["expires_ns"])]
             if not fresh:
-                return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) else None
+                return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) and not fd["superseded"] else None
             last_rx = max(fresh)
             o, b = self.odom_pose, fd["odom"]
             travel = fd["speed_mps"] * max(0.0, (int(last_rx) - int(c.confirmed_ns)) / 1e9 + 0.1)
@@ -3120,7 +3127,7 @@ class RealLoop:
                 return "stop_ended"
             fd["proven"], fd["proven_ns"] = True, int(last_rx)
             return None
-        if int(now_ns) > int(fd["expires_ns"]):
+        if int(now_ns) > int(fd["expires_ns"]) and not fd["superseded"]:
             return "stop_ended"
         return None
 
