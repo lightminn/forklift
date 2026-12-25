@@ -139,12 +139,17 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   const put = misplaced(st, job);
   if (put) return put;
   const reg = registeredNow(st, targets);
+  if (leftOver(st, reg)) return "place_pallet";
   // the camera's way is not there yet: the vehicle registers it as soon as it stands and has one
   if (job.camera !== false && !seen(st, targets)) return null;
   if (startFields(reg, st, targets) === null || submitRevision(reg, st, targets) === null) return null;
   if (missingBypass(st, job)) return "bypass";
   return st.operator_start === true ? "submit" : "confirm";
 }
+// The last job ended in front of the pallet and the truck has not moved since: that stand is kept for a look, and while it
+// is, the vehicle registers nothing by itself. A start is a new job: the pallet is put where it is marked once more, which
+// lets the stand go (the press waited for ever, 2026-12-26). st.recognition_handoff is gone with it: asked once.
+const leftOver = (st, reg) => Boolean(st.recognition_handoff) && !looking(st) && (!isCamera(reg) || Boolean(reg.invalid) || reg.revision !== st.targets_revision);
 // the checks a start goes without: the pocket reading the person gave up, and the tilt watch where the truck has no
 // inertial sensor to look at (nothing else opens it, and a start would wait for ever; the card says it is off)
 const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?.start_bypass ?? [] : []), ...(st.imu_unqualified ? ["imu"] : [])].find((c) => !st.bypassed?.includes(c)) ?? null;

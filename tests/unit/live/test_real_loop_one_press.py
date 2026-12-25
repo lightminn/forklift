@@ -665,3 +665,39 @@ def test_the_way_of_a_pallet_the_camera_registered_goes_on_from_a_stop_too(monke
     run_until(r, lambda: bool(r.loop.session.results), limit=8000)
     run_until(r, lambda: len(r.loop.session.results) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
     assert r.core.commands.end_reason == "approach_only_done", (r.loop.relook_last, r.core.commands.end_reason)
+
+
+def ended_before_it_moved(r):
+    """The way in is submitted and driving is allowed; the truck still stands in front of the pallet as the job ends."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: len(r.loop.session.results) >= 1, limit=8000)
+    camera_at_the_stand(r)
+    run_until(r, lambda: notes(r)[-1:] == ["gone_in"] and r.permit.state == "DRIVING", limit=8000)
+    assert r.loop.recognition.handoff is not None
+    r.loop.permit.latch(r.now, "layer_missing")
+    r.tick(200)
+    assert [x["reason"] for x in r.loop.session.results] == ["approach_only_done", "real:layer_missing"]
+
+
+def test_a_way_in_that_ended_before_the_truck_moved_is_started_again_from_the_same_mark():
+    """2026-12-26: the stand in front of the pallet is kept for a look, nothing is registered anew while it is, and the
+    press waited for ever. The page puts the pallet at its mark once more (operate.js ``leftOver``)."""
+    r = press_rig()
+    ended_before_it_moved(r)
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    r.tick(100)
+    st = r.loop.real_status(r.now)
+    was = st["recognition"]["registration"]
+    # what the page sees it by
+    assert st["recognition_handoff"] is not None and was["stage"] == "C" and was["targets_revision"] != st["targets_revision"]
+    put(r)
+    st = r.loop.real_status(r.now)
+    reg = st["recognition"]["registration"]
+    assert reg["stage"] == "B" and reg["valid"] and reg["targets_revision"] == st["targets_revision"], reg
+    assert st["b_confirm"]["goes_on"] is True and st["recognition_handoff"] is None
+    r.plan = Plan(approach_to=float(r.core.hooks.rear()[0]) + 0.001)
+    n = len(r.loop.session.results)
+    pressed(r)
+    run_until(r, lambda: len(r.loop.session.results) > n, limit=8000)
+    assert goes_in(r, n + 2) == "complete"

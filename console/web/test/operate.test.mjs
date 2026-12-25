@@ -472,3 +472,24 @@ test("a job refused before the start says which way was missing", () => {
   assert.match(other.mid, /다른 팔레트가 길을 막아/);
   assert.doesNotMatch(operateView({ st: real({}), hub: HUB, task: null, marks: MARKS }).mid, /시작하지 못했습니다/);
 });
+
+test("a job that ended in front of the pallet before the truck moved: the next press registers the pallet from its mark again", async () => {
+  const old = { targets_revision: 2, register_serial: 2, stage: "C", candidate_id: "C1", valid: true };
+  const left = (over = {}) => real({ recognition_handoff: { pallet_id: "P1" }, b_confirm: null, c_relook: { goes_on: true, state: "gone_in" },
+    recognition: { approved: true, candidates: [], observe: null, registration: old }, ...over });
+  const placed = (s) => (what) => {
+    if (what === "place_pallet") s.state = { ...s.state, recognition_handoff: null, b_confirm: real().b_confirm, recognition: real().recognition };
+    return null;
+  };
+  for (const st of [left(), left({ recognition: { approved: true, candidates: [], observe: null, registration: { ...old, targets_revision: 3, valid: false, why: "stop_changed" } } }),
+    left({ c_relook: { goes_on: true, state: "person", why: "few_reads" } })]) {
+    const s = truck(st, { answer: (what) => put(what) });
+    const put = placed(s);
+    s.press();
+    assert.deepEqual(await s.run(), ["lease", "place_pallet", "confirm", "submit"]);
+  }
+  // while the vehicle goes on by itself from that stand nothing of it is touched
+  const s = truck(left({ c_relook: { goes_on: true, state: "observing" } }));
+  s.press();
+  assert.deepEqual(await s.run(), ["lease"]);
+});
