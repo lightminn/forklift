@@ -680,24 +680,36 @@ def ended_before_it_moved(r):
     assert [x["reason"] for x in r.loop.session.results] == ["approach_only_done", "real:layer_missing"]
 
 
-def test_a_way_in_that_ended_before_the_truck_moved_is_started_again_from_the_same_mark():
-    """2026-12-26: the stand in front of the pallet is kept for a look, nothing is registered anew while it is, and the
-    press waited for ever. The page puts the pallet at its mark once more (operate.js ``leftOver``)."""
+def test_a_way_in_that_ended_before_the_truck_moved_is_started_again_by_one_press():
+    """2026-12-26: the stand in front of the pallet was kept, nothing was registered anew, and the press waited for ever."""
     r = press_rig()
     ended_before_it_moved(r)
+    beside = r.loop.recognition.others = {"pallet_id": PID, "deck_depth_m": 0.3, "face_odom": (1.0, 0.0, 0.0), "rows": (),
+                                          "deck_width_m": 0.4, "correction": (0.0, 0.0, 0.0)}
     assert ask(r, "rearm")[0]["t"] == "ack"
     r.tick(100)
-    st = r.loop.real_status(r.now)
-    was = st["recognition"]["registration"]
-    # what the page sees it by
-    assert st["recognition_handoff"] is not None and was["stage"] == "C" and was["targets_revision"] != st["targets_revision"]
-    put(r)
     st = r.loop.real_status(r.now)
     reg = st["recognition"]["registration"]
     assert reg["stage"] == "B" and reg["valid"] and reg["targets_revision"] == st["targets_revision"], reg
     assert st["b_confirm"]["goes_on"] is True and st["recognition_handoff"] is None
+    assert r.loop.recognition.others is beside  # Codex: placed again by the page, the pallets seen beside it were forgotten
     r.plan = Plan(approach_to=float(r.core.hooks.rear()[0]) + 0.001)
     n = len(r.loop.session.results)
     pressed(r)
     run_until(r, lambda: len(r.loop.session.results) > n, limit=8000)
     assert goes_in(r, n + 2) == "complete"
+
+
+@pytest.mark.parametrize("held", ["recovery", "retry", "look"])
+def test_with_a_recovery_a_retry_or_a_look_open_the_stand_in_front_of_the_pallet_stays(held):
+    """The forks may be in the pallet, or something goes on from there: those keep their own rules."""
+    r = press_rig()
+    ended_before_it_moved(r)
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    if held == "recovery":
+        r.core.field_recovery = 7
+    elif held == "retry":
+        r.loop.recognition.c_retry = {"root_serial": 1, "count": 1, "bound_reloc_gen": None, "register_serial": 0}
+    else:
+        r.loop._relook["state"] = "person"  # noqa: SLF001
+    assert not r.loop.map_registration_due(PID)

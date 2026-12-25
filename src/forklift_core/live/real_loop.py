@@ -1464,16 +1464,30 @@ class RealLoop:
         from another stand."""
         now_ns = int(self.clock())
         self._rec_boundary()
-        return self.recognition.register_from_map(pallet_id, pose, self._rec_view(now_ns), self._register_recognised,
-                                                  again=again)
+        why, fields = self.recognition.register_from_map(pallet_id, pose, self._rec_view(now_ns), self._register_recognised,
+                                                         again=again)
+        if why is None and self._stand_left():
+            self.recognition.invalidate_handoff("registered_from_map")
+        return why, fields
+
+    def _stand_left(self) -> bool:
+        """The way in from the kept stand is over and the truck has not moved since (it ended before its first move,
+        2026-12-26): nothing looks from there any more, and the next start registers the pallet anew."""
+        rl = self._relook or {}
+        last = self.session.results[-1] if self.session.results else {}
+        return bool(self.recognition.handoff is not None and rl.get("goes_on") and rl.get("state") == "gone_in"
+                    and rl.get("step") != "way" and self.core.commands.status not in self.MISSION_ACTIVE
+                    and last.get("mission_id") is not None and last["mission_id"] != rl.get("way_mission")
+                    and last["outcome"] != "done")
 
     def map_registration_due(self, pallet_id: str) -> bool:
         """The placed pallet waits for a way to the camera from where the truck stands now: registered as placed (A), or
         by a registration that ended with its stand or that the targets' list left behind, and no stand kept in front of
-        the pallet, no look."""
+        the pallet (one whose way in is over is not: ``_stand_left``), no look."""
         rec_, stage = self.recognition, self.registration_stage(pallet_id)
         if (not self.goes_on_open() or stage is None or self.still_since_ns is None or rec_.busy()
-                or rec_.handoff is not None or self._b_done is not None or rec_.c_retry is not None
+                or (rec_.handoff is not None and not self._stand_left())
+                or self._b_done is not None or rec_.c_retry is not None
                 or self.core.relocalize_generation() is not None or getattr(self.core, "field_recovery", None) is not None):
             return False
         if stage == "A":
