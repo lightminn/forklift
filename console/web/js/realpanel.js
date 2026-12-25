@@ -635,7 +635,7 @@ const WARN_TEXT = {
   // lead 2026-12-18: a stop replan's way that starts in reverse -- shown only, no wait or confirmation
   stop_replan_reverse: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 다시 계획한 길로 후진으로 다시 출발합니다 (${Number(w.reverse_m).toFixed(2)} m)`,
   insert_margin_unknown: () => "포켓 여유를 알 수 없어 포크가 옆으로 어긋나도 멈추지 않습니다 · 들어갈 때 지켜봐 주세요",
-  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 재계획 ${w.used}회를 다 썼습니다${blockedWhy(w)} · ${blockedEnd(w.phase)}`,
+  obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로를 ${w.used}번 찾았지만 없습니다${blockedWhy(w)} · 간격을 늘려 계속 찾습니다 · ${blockedEnd(w.phase)}`,
   other_pallet_close: (w) => `다른 팔레트 ${(w.pallets ?? []).join(", ")} 가까이 지나는 경로입니다 · 계속 진행`,
   obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,
   // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
@@ -749,7 +749,7 @@ export function runWarningRows(status) {
     text: `${h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
-    text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s / ${Math.round(Number(b.limit_s))} s · 치우면 이어서 갑니다` });
+    text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · 치우면 이어서 갑니다` });
   const cv = status.covered_wait;  // no beam from a direction the map has a wall in: it waits, and goes on (lead 2026-12-24)
   if (cv) rows.push({ key: "covered_wait", cls: "warn",
     text: `라이다 앞이 가려졌는지 봐 주세요 · 지도에는 벽이 있는데 돌아오는 빛이 없습니다 · ${Math.round(Number(cv.since_s))} s 째 서 있고, 치우면 스스로 이어서 갑니다` });
