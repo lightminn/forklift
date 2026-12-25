@@ -144,7 +144,6 @@ def main() -> int:
     person = json.loads((w / "person_two.json").read_text())
     of = lambda kind, rows=ev, key="event": [e for e in rows if e[key] == kind]  # noqa: E731
     put = of("put")
-    cut = put[0]["mono_ns"] if put else math.inf
     walls = [((x0 + x1) / 2, (y0 + y1) / 2, 0.0, (x1 - x0) / 2, (y1 - y0) / 2) for x0, x1, y0, y1 in world.boxes()]
     out: dict = {"stopped": person.get("stopped"), "map_said": [{k: v for k, v in e.items() if k != "mono"}
                                                                  for e in of("the map says", person["events"], "what")],
@@ -158,7 +157,8 @@ def main() -> int:
                                 "home": home_m <= HOME_M and abs(home_deg) <= HOME_DEG,
                                 "returned": any(p["n"] == e["n"] and p["phase"] == "return_home"
                                                 for p in of("phase", person["events"], "what"))})
-    spans, standing = [(-math.inf, cut), (cut, math.inf)], []
+    cuts, standing = [-math.inf, *(e["mono_ns"] for e in put)], []
+    spans = [*zip(cuts, [*cuts[1:], math.inf]), *[(math.inf, math.inf)] * (len(person["spots"]) - len(cuts))]
     ends = {e["n"]: e for e in of("the mission ended", person["events"], "what")}
     for n, ((_pallet, drop, *_tried), (a, b)) in enumerate(zip(person["spots"], spans), 1):
         up = [e for e in of("lifted") if a <= e["mono_ns"] < b]
@@ -206,7 +206,7 @@ def main() -> int:
     out["complete"] = bool(
         out["stopped"] is None and out["world_whole"] and None not in asked
         and {"hub_operating", "operate", "hub_off2"} <= set(out["steps"]) and not any(out["steps"].values()) and not out["stops_not_confirmed"]
-        and [m["end_reason"] for m in out["missions"]] == ["complete"] * 2
+        and [m["end_reason"] for m in out["missions"]] == ["complete"] * len(person["spots"])
         and all(m["returned"] and m["home"] for m in out["missions"])
         and all("forks_over_it_m" in r for r in out["stands"])
         and all(r["taken"] == [True] and "drop_error_m" in r for r in out["pallets"]))

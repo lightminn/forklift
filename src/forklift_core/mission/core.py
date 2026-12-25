@@ -14691,6 +14691,7 @@ class MissionCore:
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
         self.covered_stands, self.covered_sectors = (), ()
+        self.real_cusp_ready = self._stand_check = self._stand_left = None  # a stand at a leg's end is that way's
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
         self.capture_abandon()
