@@ -43,23 +43,21 @@
 
 노트북 속도로는 14–20 초 빠르다. 길 찾기가 느린 Jetson 에서는 앞의 것이 더 커지므로 차이도 커진다. 전에는 시간 안에 못 찾고 다시 찾는 때도 있었다.
 
+### 4.5배 느린 컴퓨터라면
+
+같은 입력을 시계만 4.5배 빠르게 돌려 풀었다. 한 자리에 60초, 120초, 240초를 차례로 주고 찾을 때까지의 합이다.
+
+| 길 찾기 | 전 | 후 (처음 20초는 전 방식) |
+|---|---|---|
+| 나르기 345.35 | 88 s, 10.0 m, 전환 4 번 | 104 s, 같은 길 |
+| 나르기 382.42 | 0 s, 10.0 m, 전환 4 번 | 0 s, 같은 길 |
+| 나르기 871.81 | 663 s, 못 찾음 | 531 s, 12.2 m, 전환 6 번 |
+| 나르기 954.17 | 731 s, 못 찾음 | 393 s, 9.4 m, 전환 4 번 |
+| 귀환 025.70 | 128 s, 8.9 m, 전환 6 번 | 52 s, 12.5 m, 전환 9 번 |
+| 귀환 258.20 | 260 s, 14.0 m, 전환 13 번 | 251 s, 같은 길 |
+
+전 방식으로 찾던 자리가 섞은 길로 바뀐 것은 귀환 하나다. 3.6 m 길고 전환이 세 번 많은 대신 76초 먼저 찾는다. 처음 찾는 시간을 늘려도 짧은 길은 돌아오지 않는다: 전체의 33, 50, 70 % 를 주면 12.5 m 그대로고, 85 % 를 주면 12.9 m, 전환 7 번이다. 그래서 20초를 그대로 둔다.
+
 ## 4. 남는 것
 
 앞의 14–19 초는 옆 팔레트 없이 먼저 찾아보는 시간이다. 그 길이 걸려야 돌아가는 길을 찾는다.
-
-## On a computer 4.5 times slower
-
-The same recorded searches on a clock 4.5 times faster, each asked with 60, then 120, then 240 s until one is found (seconds in all):
-
-| search | plain only | plain 20 s, then this |
-|---|---|---|
-| carry 345.35 | 88, 10.0 m, 4 changes | 104, the same way |
-| carry 382.42 | 0, 10.0 m, 4 changes | 0, the same way |
-| carry 871.81 | 663, none found | 531, 12.2 m, 6 changes |
-| carry 954.17 | 731, none found | 393, 9.4 m, 4 changes |
-| return 025.70 | 128, 8.9 m, 6 changes | 52, 12.5 m, 9 changes |
-| return 258.20 | 260, 14.0 m, 13 changes | 251, the same way |
-
-One search that the plain connections did find becomes a longer way: 3.6 m and 3 changes more, found 76 s sooner. A longer first look
-does not bring the short one back: with 33, 50 and 70 % of the time the answer stays 12.5 m, with 85 % it is 12.9 m and 7 changes. So
-the 20 s stay.
