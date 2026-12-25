@@ -49,6 +49,7 @@ from forklift_core.mcu_link.messages import FW_STOP_FAULTS, FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
+from forklift_core.plant.put_down import on_platform
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
 from forklift_core.plant.steer_push import SteerPush, slew_start
 from forklift_core.safety.arbiter import DEFERRED, Feedback, OperatorWait
@@ -1788,10 +1789,21 @@ class RealLoop:
             elif not tl.short:
                 how, verdict = "not_checked", "confirm"  # the time went by; what the forks hold nothing here sees
         elif kind == "settled":
+            on_m = float(request.get("drop_surface_m") or 0.0)
             if tl is None:
                 how, verdict = "measured", "confirm"
-            elif self._landed(tl, float(request.get("drop_surface_m") or 0.0)):
-                how, verdict = "current", "confirm"
+            else:
+                # onto the floor only where something held the motor; the person's own steps, once begun, are theirs to end
+                felt = tl.landed_m is not None
+                there = None if on_m > 0.0 and self.core.lower_nudge is not None else on_platform(
+                    felt=felt, driven=on_m > 0.0 and tl.sensed and not tl.short, platform_m=on_m,
+                    counted_m=float(tl.landed_m if felt else tl.height_m),
+                    from_m=self.core._carry_target_m())  # noqa: SLF001
+                # held well above the floor or off the support's height: pressed on once, and if it is held there again
+                # told and gone on from (lead 2026-12-25)
+                if there is not None and (there.sure or not there.felt or stage in self._self_again):
+                    how, verdict = "current" if there.sure else "current_off" if there.felt else "not_felt", "confirm"
+                    seen.update(off_m=there.off_m, on_m=on_m)
         elif kind == "withdrawn":
             out = self._tips_out_m()
             seen = {"tips_out_m": out}
@@ -1879,13 +1891,6 @@ class RealLoop:
         """The question a person is to answer now; None with none open or one the vehicle answered itself."""
         open_, told = self.core.operator_open(), self._self_told
         return None if open_ is not None and told in ((open_["serial"], "confirm"), (open_["serial"], "again")) else open_
-
-    @staticmethod
-    def _landed(tl, surface_m: float) -> bool:
-        """The lift's motor was held where the pallet's place is, by the height counted to there."""
-        from forklift_core.live.timed_lift import SHORT_OF_FLOOR_M
-
-        return tl.landed_m is not None and abs(tl.landed_m - surface_m) <= tl.error_m + SHORT_OF_FLOOR_M
 
     def _tips_out_m(self) -> float | None:
         """How far the fork tips stand in front of the pallet just put down, by the way driven since; None: not known."""
@@ -5434,6 +5439,7 @@ class RealLoop:
         if not self._wheels_stand():
             tl.let_go()
             return "hold", None
+        tl.support_m = float(core._raised_plan().drop_m) if phase == "lower" and core._raised_drop_real() else 0.0  # noqa: SLF001
         press = tl.step(goal, self.samples[-1].state, way)
         return ("hold", None) if press is None else press
 

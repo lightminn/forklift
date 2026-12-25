@@ -138,10 +138,6 @@ def main() -> int:
             return False
 
         rrun.RunRecord.close = close_fails
-    if cfg.get("raised_drop"):  # refused in a run while real_lift_plan.RAISED_DROP is off
-        from forklift_core.live import real_lift_plan
-
-        real_lift_plan.RAISED_DROP = True
     if cfg.get("slow"):
         _slowed(**cfg["slow"])
     owner_factory = None
