@@ -156,6 +156,15 @@ export const startsIn = (ms) => (ms > 12000 ? "새로 올린 프로그램을 처
 // one chosen and not taken in yet (goto.place): not asked again
 export const placesOf = (st) => ((st?.goto?.localize?.candidates?.length ?? 0) > 1 && !st.goto.place?.choose ? st.goto.localize.candidates : null);
 
+// [다시 켜기] pressed: {pid: the program it was pressed on, ended: the round was seen ended} -> what now: "ask", "wait" or "over"
+export function relives(r, st, hub) {
+  if (hub.child && hub.child.pid !== r.pid || !hub.switching && !onDrive(hub)) return "over";
+  const runs = ["running", "stopping"].includes(hub.round?.state);
+  if (runs && r.ended) return "over"; // somebody's next one
+  r.ended = !runs;
+  return runs || hub.switching || (st?.lease?.holder ?? null) !== null ? "wait" : "ask";
+}
+
 // the round's steps; those at a platform are the round's only once it stands before the pallet, and shown from the beginning.
 // high: its pallet was marked on a platform the forks reach
 const stagesOf = (r, high) => (high && !r.stages.includes("raise") && !r.done.includes("goto") ? r.stages.flatMap((x) => (x === "goto" ? [x, "raise"] : x === "lift" ? [x, "clear"] : [x])) : r.stages);
@@ -196,6 +205,7 @@ export function moveView(v) {
     if (["mode", "use"].includes(task.refused?.step) && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
   }
   if (!going && (!onDrive(hub) || task.opens || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: startsIn(v.starting), far: "지금은 차에 닿지 않습니다" };
+  if (v.relives && !going) return { ...STILL, title: "차의 프로그램을 다시 켜고 있습니다", text: st.lease?.holder ? WAITING.lease : "10초쯤 걸립니다.", mid: list };
   const where = placesOf(st);
   const job = task.job;
   const held = job && stopped && task.refused && !refusedWords(task.refused.why) ? stopWords(st.why) : null; // what keeps it: gone, it goes on by itself
