@@ -387,7 +387,7 @@ def test_a_round_broken_off_with_the_forks_half_in_goes_on(run, tmp_path):  # no
     def then(k):
         while k.p.poll() is None and k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > -0.08:
             time.sleep(0.02)
-        for pid in stages(k.looks):
+        for pid in programs_of(k.looks):
             os.kill(pid, signal.SIGINT)
     a, cam, ev = round_(run, tmp_path, ROUNDS["0"], calls=(("start",), ("next",)), then=then, seed=4)
     judge(a, cam, ev)
@@ -701,7 +701,7 @@ def silent(k, when, for_s):
     """The stage's program stands still for ``for_s`` once ``when()``: to the bridge the page is silent, to the program the state old."""
     while not when():
         time.sleep(0.02)
-    pids = stages(k.looks)
+    pids = programs_of(k.looks)
     began = time.monotonic()
     for pid in pids:
         os.kill(pid, signal.SIGSTOP)
@@ -711,7 +711,7 @@ def silent(k, when, for_s):
     k.stood.append((len(pids), began, time.monotonic()))
 
 
-def stages(looks) -> list:
+def programs_of(looks) -> list:
     """The programs driving the truck for the round that keeps its looks there, started for their stage or before it."""
     return [int(x.name) for x in Path("/proc").iterdir() if x.name.isdigit() and _runs(x, str(looks).encode())]
 
