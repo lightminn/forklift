@@ -891,3 +891,32 @@ test("a map goes by the name a person gave it: its title, else the survey's own;
   assert.equal(titleOf({ folder: "261224-1_s3", made_at }), "261224-1 (3)");
   assert.equal(titleOf({ folder: "map_1224_133300_s1", made_at }), "12월 24일 오후 1시 33분에 만든 지도");
 });
+
+test("a truck not found on its map yet is said to be looked for, and one of several like places is chosen on any screen", () => {
+  const goto = (localize) => ({ map_id: "m", localize });
+  const at = [1, 2, 0];
+  const seen = (screen, localize, over = {}, state = {}) => {
+    const s = truck({ hub: { ...DRIVE }, state: st({ goto: goto(localize), rear_axle_speed_mps: null, ...state }) });
+    return s.view({ screen, starting: null, finding: 5000, ...over });
+  };
+  for (const screen of ["home", "drive"]) {
+    assert.match(seen(screen, null).mid, /지도 어디에 있는지 찾고 있습니다.*data-live="finding"/s);
+    assert.doesNotMatch(seen(screen, null, { finding: 300 }).mid, /찾고 있습니다/);
+    assert.doesNotMatch(seen(screen, { status: "accepted", pose: at }, { finding: null }).mid, /어디에 있/);
+    const two = seen(screen, { status: "accepted", pose: at, candidates: [at, [5, 0, 1]] }, { finding: null });
+    assert.match(two.mid, /2곳/);
+    assert.equal(two.pick, "here");
+    assert.equal(seen(screen, null).pick, undefined);
+  }
+  assert.match(seen("drive", null, {}, { armed: true }).mid, /조금 몰았다 세우면/);
+  assert.equal(seen("home", { status: "accepted", pose: at, candidates: [at, [5, 0, 1]] }, {}, { mode: "STOPPED", why: { text: "정지: STOP 버튼(화면)", faults: [] } }).pick, undefined); // what is said first is the stop
+});
+
+test("the first screen says that the truck's program is coming up, and a long first start why", () => {
+  const s = truck({ hub: { ...HUB, child: { mode: "teleop", listening: false } }, state: null });
+  const said = (ms, over = {}) => s.view({ screen: "home", starting: ms, finding: null, ...over });
+  assert.match(said(3000).mid, /프로그램을 준비하고 있습니다.*10초쯤/s);
+  assert.match(said(20000).mid, /1분쯤/);
+  s.hub = HUB; // it answers, this page's connection just follows
+  assert.match(said(null, { link: { down: true, ever: false, since: 9000 } }).mid ?? "", /준비하고 있습니다/);
+});

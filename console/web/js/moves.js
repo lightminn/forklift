@@ -149,6 +149,8 @@ export const setAside = (r) => Boolean(r?.can?.next && r.why_code === "ended_by_
 const GO = { label: "이어 가기", act: "goon", moves: true };
 const FINISH = ["finish", "그만하기"];
 const ANEW = ["anew", "처음부터 다시 찍기"];
+// how long the truck's program takes to come up. ms: it is coming up for so long
+export const startsIn = (ms) => (ms > 12000 ? "새로 올린 프로그램을 처음 켤 때는 1분쯤 걸립니다." : "10초쯤 걸립니다.");
 export const placesOf = (st) => ((st?.goto?.localize?.candidates?.length ?? 0) > 1 ? st.goto.localize.candidates : null);
 
 // the round's steps; those at a platform are the round's only once it stands before the pallet, and shown from the beginning.
@@ -190,7 +192,7 @@ export function moveView(v) {
     if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 팔레트를 옮길 수 있습니다." };
     if (["mode", "use"].includes(task.refused?.step) && task.refused.why === "lease_held_by_another") return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
   }
-  if (!going && (!onDrive(hub) || task.opens || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: "10초쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  if (!going && (!onDrive(hub) || task.opens || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: startsIn(v.starting), far: "지금은 차에 닿지 않습니다" };
   const where = placesOf(st);
   const job = task.job;
   const held = job && stopped && task.refused && !refusedWords(task.refused.why) ? stopWords(st.why) : null; // what keeps it: gone, it goes on by itself
