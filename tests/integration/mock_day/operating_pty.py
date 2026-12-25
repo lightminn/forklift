@@ -65,6 +65,23 @@ def preparing(loop, now_ns: int) -> dict:
             "async_plans": core.state.get("async_plans", [])[-2:]}
 
 
+def camera(world: Path):
+    """MOCK_CAMERA=1: the operating benches' D435i, level and never lost, and its readings of the world's own pallet from
+    where the world has the truck; sure of it as near as the truck's was (tests/integration/relook_hil.py)."""
+    import fake_d435i_owner
+    import fake_recognition
+    import relook_hil
+    import yaml
+
+    deck_cm = yaml.safe_load((REPO / "config/real/bundled_pallet_measurements.yaml").read_text())["deck_outline_cm"]["value"]
+    reads = {"truth": str(world), "depth_m": deck_cm[1] / 100, "c_sure_m": relook_hil.SURE_M, "c_far_frames": 3,
+             "log": str(world / "reads.jsonl")}
+    fake_recognition.install(reads)
+    fence.waive("real_autonomy.py --run", "the D435i", "made up: a level IMU, and the world's pallet where a read is asked for")
+    return fake_d435i_owner.factory({"serial": "SN-D435I-MOCK", "profile": "ab" * 32, "approvable": True, "hz": 200,
+                                     "owner_log": str(world / "owner.jsonl"), "reads": reads, "mount_record": None})
+
+
 def main() -> int:
     args = tool.build_parser().parse_args()
     if not args.run or args.client != "real" or args.precheck or args.recovery_state is not None:
@@ -117,8 +134,9 @@ def main() -> int:
         real_run.pallet_side_margin = lambda _cfg: 0.045
         fence.waive("real_autonomy.py --run", "the pocket's side margin", "the bundled pallet's 45 mm on the world's "
                     "pallet: the followed insert is judged by the bundled one")
-    log_poses(Path(os.environ["MOCK_DAY_BENCH"]).parent / "robot_pose.csv")
-    return tool.run_real(args)
+    world = Path(os.environ["MOCK_DAY_BENCH"]).parent
+    log_poses(world / "robot_pose.csv")
+    return tool.run_real(args, owner_factory=None if args.camera_off else camera(world))
 
 
 if __name__ == "__main__":

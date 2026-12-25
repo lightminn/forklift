@@ -13212,10 +13212,14 @@ class MissionCore:
         reach = float(b.get("stop_reach_m", 0.0))
         if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])), margin_m=reach):
             return None
-        if h == b.get("preview_ok") and b.get("preview_area") is not None \
-                and ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["preview_area"])), margin_m=reach):
-            return None  # the confirmed preview itself, inside the area drawn with it
-        wide = ba.widened_area(Rectangle(*(float(v) for v in b["area"])), poses, fp,
+        drawn, area = b.get("preview_area"), b["area"]
+        if drawn is not None and (h == b.get("preview_ok") or b.get("goes_on")):
+            if ba.path_inside(poses, fp, Rectangle(*(float(v) for v in drawn)), margin_m=reach):
+                # the confirmed preview itself, or with the one press, which takes a redrawn way unasked, any other
+                # way inside the area drawn: two searches seldom give the same one
+                return None
+            area = drawn  # never drawn smaller, or two ways could take turns
+        wide = ba.widened_area(Rectangle(*(float(v) for v in area)), poses, fp,
                                grow_m=float(b.get("stop_reach_m", 0.0)))
         self.b_preview = {"hash": h, "poses": [[float(v) for v in q] for q in poses[:: max(1, len(poses) // 50)]],
                           "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None),

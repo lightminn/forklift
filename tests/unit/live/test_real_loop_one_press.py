@@ -279,6 +279,28 @@ def test_stopped_again_and_again_with_no_ground_gained_the_person_is_called(monk
     assert r.loop.relook_last["why"] == "cusp_off_tolerance" and n >= 2, r.loop.relook_last
 
 
+def test_the_next_job_counts_the_ground_gained_from_its_own_start(monkeypatch):
+    """Slowed camera mock cam3slow (ws1 32814): the second job's first stop was no nearer than the first job had been
+    twenty minutes before, and the person was called at once."""
+    r = press_rig()
+    way = r.plan
+    put(r)
+    pressed(r)
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    run_until(r, lambda: len(r.loop.session.results) >= 1, limit=8000)
+    run_until(r, lambda: r.core.commands.status == "running", limit=8000)
+    assert r.loop._relook["near"] is not None  # noqa: SLF001 -- the loop's own next start goes on counting
+    assert arrived_again(r, 2) == ["cusp_off_tolerance", "approach_only_done"]
+    assert goes_in(r, 3) == "complete"
+    r.tick(200)
+    r.plan = way
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.commands.status == "running", limit=8000)
+    assert r.loop._relook["goes_on"] and r.loop._relook.get("near") is None  # noqa: SLF001
+
+
 def test_a_stop_of_the_operators_on_the_way_is_not_gone_on_from():
     r = press_rig()
     put(r)
