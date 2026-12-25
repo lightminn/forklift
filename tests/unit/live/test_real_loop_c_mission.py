@@ -317,7 +317,7 @@ def test_a_thing_near_the_pallet_is_kept_clear_of_on_the_approach(at_real_layer,
     r = at_real_layer
     kw = [p for name, p in r.jobs.submitted if name == "plan_transport"][-1]["kwargs"]
     assert np.array_equal(np.asarray(kw["occupancy"].occupied), np.asarray(
-        snapshot_to_occupancy(r.loop.real_layer.installed_c_raw()[0]).occupied))
+        snapshot_to_occupancy(r.loop.real_layer.installed_c_raw()[2]).occupied))
     before, left, half = box
     res = _asked_from(r, 0.57, boxes=(box,))
     if box[:2] == (0.35, 0.0):
