@@ -3565,6 +3565,8 @@ class RealLoop:
                                  "moves": 0, "steps": [], "state": None, "auth": None}
         if o["observe_id"] == rl["handled"]:
             return
+        if self._relook_broken_off(rl, o, now_ns):
+            return
         rl["handled"] = o["observe_id"]
         # what each look from this very stand saw low: the loop's own look again may miss what the one before it saw
         gen, kept = rl.get("low") or (None, [])
@@ -3978,6 +3980,19 @@ class RealLoop:
                 self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"))
                 return True
         self._relook_person(rl, f"recognize:{why}")
+        return True
+
+    def _relook_broken_off(self, rl: dict, o: dict, now_ns: int) -> bool:
+        """The loop's own look ended with its stand, the board silent for a moment or a tick late, and the truck has not left
+        the place (``handoff`` is kept): asked for anew by ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
+        if (o.get("status") not in ("stop_ended", "stop_changed") or not rl.get("goes_on") or rl.get("state") is not None
+                or not o.get("relook_asked") or self.core.commands.status in self.MISSION_ACTIVE
+                or self._relook_why(rl, now_ns) is not None):
+            return False
+        since = rl.setdefault("broken_ns", int(now_ns))
+        if now_ns - since > RELOOK_HANDOFF_S * 1e9:
+            return False
+        rl["handled"], rl["looked"] = None, False
         return True
 
     def _go_again(self, now_ns: int) -> None:
@@ -7244,7 +7259,7 @@ class RealLoop:
 
     def _emergency(self, now_ns: int, reason: str) -> None:
         if str(reason).removeprefix("first_byte:") in LET_GO \
-                and (self.permit.state in (ra.READY, ra.DRIVING) or self.permit.state == ra.ARMING and self.permit.rearming) and self._may_rearm(now_ns):
+                and (self.permit.state in (ra.READY, ra.DRIVING) or self.permit.state == ra.ARMING and self.permit.arm_written) and self._may_rearm(now_ns):
             self._mark_stop()
             self._bind_permit(now_ns)
             self.permit.let_go(now_ns, str(reason))
@@ -9849,9 +9864,9 @@ class RealLoop:
 
     def _may_rearm(self, now_ns: int) -> bool:
         """The authority lost now is the program's or the link's own doing: the running mission stands and arms anew by itself.
-        Not after a STOP, a fault of the board, a new boot, or before B's or C's first move is proven (its checks were of
-        the stand before it). C's move to read goes on too; it still ends with its lease (``_operator_may_wait``)."""
-        a, s, fz = self.link.a, self.host.state, self.frozen
+        Not after a STOP, a fault of the board or a new boot. Before the first move is proven it starts again from its first
+        ARM instead (``_starts_over``). C's move to read goes on too; it still ends with its lease (``_operator_may_wait``)."""
+        a, s = self.link.a, self.host.state
         permit, cmds = self.permit, self.core.commands
         if s is None or int(s.fault_flags) & ~int(FaultFlag.COMMAND_TIMEOUT) & int(FW_STOP_FAULTS) or s.mode in (Mode.FAULT, Mode.ESTOP):
             return False
@@ -9860,12 +9875,27 @@ class RealLoop:
                 or (self._let_go is not None and self._let_go["boot"] != int(s.boot_id)) \
                 or not self.host.authorized and str(getattr(self.host, "revoked_why", None) or "").startswith(REVOKED_FOR_GOOD):
             return False
-        if fz is not None and fz.kind in ("B", "C") and self._first_drive is None and self._moved_for != cmds.mission_id \
-                or self._first_drive_open():
-            return False
         w = self._let_go
         # the board armed by anyone since: more often than this loop asked
         return not permit.rearming or w is None or 0 <= int(s.arm_gen) - w["gen"] <= w["asks"]
+
+    def _starts_over(self) -> bool:
+        """Lost in the first ARM's exchange, or before B's or C's first move was proven: the checks made for that ARM and
+        that move are of a stand before the loss, so the start is made anew (docs/plans/2026-12-26-late-at-the-start.md)."""
+        fz, mid = self.frozen, self.core.commands.mission_id
+        return (self.permit.lost_in == ra.ARMING or self._first_drive_open()
+                or fz is not None and fz.kind in ("B", "C") and self._first_drive is None and self._moved_for != mid)
+
+    def _start_over(self, now_ns: int) -> None:
+        """The board disarmed, the truck standing: the mission waits for its first ARM again, as before it was asked."""
+        self.permit.back_to_start(now_ns)
+        self.adopted_for = self._first_drive = self._fd_pending = self._moved_for = self._let_go = None
+        if self.imu_watch is not None:
+            self.imu_watch.disarm()
+        # the stand is that start's wait from here, with its own checks and its own limit
+        self._slow_hold_end(now_ns, self._t(now_ns), "start_over")
+        self._lift_back = None
+        self._start_failed(now_ns, self._t(now_ns), "let_go")
 
     def _let_go_seen(self, now_ns: int, t: float) -> None:
         """Opens the mission's stand as the permit goes to REARMING, and ends it for good on what a person clears."""
@@ -9874,7 +9904,10 @@ class RealLoop:
             self._let_go = None
             return
         if self._let_go is None:
-            self._let_go = {"boot": int(self.host.state.boot_id), "gen": int(self.host.state.arm_gen), "asks": 0, "why": None}
+            self._let_go = {"boot": int(self.host.state.boot_id), "gen": int(self.host.state.arm_gen), "why": None,
+                            "start": self._starts_over(),
+                            # (an ARM out and unanswered: the board may name it yet)
+                            "asks": int(permit.lost_in == ra.ARMING)}
             self._insert_moving = False  # its next moving frame is a resume, whatever the board was told in between
             times = self._slow_times
             if self._slow_hold is None:  # one stand, one count
@@ -9904,7 +9937,9 @@ class RealLoop:
         why = why or self._pre_arm_refusal(now_ns)
         if why is None and self.imu_watch is not None and not self._bypassed("imu"):
             base, why = self.imu_watch.baseline(self.still_since_ns)
-        if why is None:
+        if why is None and w["start"]:
+            self._start_over(now_ns)
+        elif why is None:
             a = self.link.a
             self._arm_binding, self._kept = (None if a.lease is None else a.lease.lease_id, a.control_gen), set()
             why = permit.rearm(now_ns)
