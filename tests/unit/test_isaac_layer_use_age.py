@@ -112,10 +112,10 @@ def test_the_free_shrink_is_sized_for_the_use_age(monkeypatch, kernel):
         ages = []
         real = grid.radius_m
 
-        def spy(age_s, rho_m, *, sensor=True, _real=real, _ages=ages):
+        def spy(age_s, rho_m, *, sensor=True, _real=real, _ages=ages, **kw):
             if not sensor and rho_m > 0.0:  # the FREE shrink's band edges (the marks' pose error is at rho 0)
                 _ages.append(age_s)
-            return _real(age_s, rho_m, sensor=sensor)
+            return _real(age_s, rho_m, sensor=sensor, **kw)
 
         monkeypatch.setattr(grid, "radius_m", spy)
         grid.add_scan(_scan(0.0))
