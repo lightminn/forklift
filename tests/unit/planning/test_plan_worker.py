@@ -917,3 +917,68 @@ def test_with_no_way_at_all_it_moves_and_goes_on_the_way_it_was_held_on(monkeypa
     way = got["result"]
     assert got["short_move"] == [1, 0, 0.4] and way.success and way.length_m == pytest.approx(4.8)
     assert way.start_backoff["status"] == "prefix" and set(np.sign(way.directions)) == {1, -1}
+
+
+# --- docs/plans/2026-12-25-return-ahead.md -----------------------------------------------------------------------------
+def _back_job(*, start=(-1.0, 0.0), goal=(2.5, 0.0), wall=(), near_wall=None, drop=(-2.5, 0.0)):
+    """A way back from ``start`` past ``wall`` ((x, y0, y1), ...), at 0.20 m and once more at the permission's 0.06."""
+    from forklift_core.planning.geometry import Bounds, Pose2D
+    from forklift_core.planning.pallet_mission import (PalletSite, SyntheticMissionGeometry, TransportScenario,
+                                                       make_transport_planner_config)
+
+    def grid(walls):
+        out = np.zeros((160, 160), dtype=bool)
+        for x, y0, y1 in walls:
+            i = round((x + 4.0) / 0.05)
+            out[i:i + 2, round((y0 + 4.0) / 0.05):round((y1 + 4.0) / 0.05)] = True
+        return out
+    world = TransportScenario(0, Pose2D(0.0, 0.0, 0.0), PalletSite(1.5, 3.0, 0.0), PalletSite(*drop, 0.0), (),
+                              Bounds(-4.0, 4.0, -4.0, 4.0), None)
+    config = make_transport_planner_config(clearance_m=0.20)
+    permit, tight = replace(config, clearance_m=0.06), replace(config, clearance_m=0.0)
+    kwargs = {"geometry": SyntheticMissionGeometry(), "travel_config": config,
+              "occupancy": OccupancyGrid(-4.0, -4.0, 0.05, grid(wall),
+                                         near=None if near_wall is None else grid(near_wall))}
+    here, home = Pose2D(*start, 0.0), Pose2D(*goal, 0.0)
+    return {"kind": "return", "args": (world, here, home, config), "kwargs": kwargs, "retry_on": (),
+            "near_on": ("invalid_goal", "no_path"),
+            "permit_args": (world, here, home, permit), "permit_kwargs": {**kwargs, "travel_config": permit},
+            "tight_args": (world, here, home, tight), "tight_kwargs": {**kwargs, "travel_config": tight}}
+
+
+def _gate(half):
+    return ((1.0, -4.0, -half), (1.0, half, 4.0))  # an opening 2 ``half`` wide
+
+
+def _found_back(monkeypatch, **found):
+    """The straight from the job's start to its goal as what was planned ahead, tag 3; nothing is searched but in ``searched``."""
+    way, searched = _line(*np.linspace(-1.0, 2.5, 80)), []
+    pw._ahead.clear()
+    pw._ahead.update(tag=3, answer={"result": way, "tight": False, **found})
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg",
+                        lambda *a, **k: searched.append(1) or _way(ok=False))
+    return way, searched
+
+
+@pytest.mark.parametrize("wall, near, found", [((), None, {}), (_gate(0.45), None, {"permit_clearance": True}),
+                                               (_gate(0.20), (), {"near_growth": "no_path"})])
+def test_the_way_back_planned_ahead_is_taken_as_it_was_found(monkeypatch, wall, near, found):
+    way, searched = _found_back(monkeypatch, **found)
+    job = _back_job(wall=wall, near_wall=near)
+    out = pw._run("leg", {**job, "ahead": 3})
+    assert out["ahead"] == "taken" and out["result"] is way and not searched
+    assert {k: out[k] for k in found} == found
+    if found:  # and not where it was found another way: the opening is too narrow for that
+        _, searched = _found_back(monkeypatch)
+        assert pw._run("leg", {**job, "ahead": 3})["ahead"] == "blocked" and searched
+    pw._ahead.clear()
+
+
+def test_the_way_back_is_searched_where_the_one_planned_ahead_does_not_hold(monkeypatch):
+    for why, job, tag in (("blocked", _back_job(wall=((1.0, -0.6, 0.6),)), 3), ("start", _back_job(start=(-1.0, 0.05)), 3),
+                          ("blocked", _back_job(goal=(2.5, 0.5)), 3), ("blocked", _back_job(drop=(0.9, 0.0)), 3),
+                          ("none", _back_job(), 4)):
+        way, searched = _found_back(monkeypatch)
+        out = pw._run("leg", {**job, "ahead": tag})
+        assert out["ahead"] == why and out["result"] is not way and searched, why
+    pw._ahead.clear()

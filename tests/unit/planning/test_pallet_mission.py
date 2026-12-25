@@ -1718,6 +1718,19 @@ def test_stage_occupancy_rejects_an_unknown_stage():
         plan_transport(_stage_grids_scenario(), occupancy=_grid(False), stage_occupancy={"lift": _grid(False)})
 
 
+def test_the_way_back_alone_may_be_left_unsearched():
+    """docs/plans/2026-12-25-return-ahead.md: the carry is known before the start, the way back is not waited for."""
+    scenario, trace = make_scenario(0, ASSETS), []
+    whole = plan_transport(scenario, return_to=scenario.start_rear)
+    plan = plan_transport(scenario, return_to=scenario.start_rear, search_return=False, trace=trace)
+    assert plan.success and [row["stage"] for row in trace][-2:] == ["transport_straight", "withdraw"]
+    for name in ("approach", "insert", "extract", "transport", "withdraw"):
+        np.testing.assert_array_equal(getattr(plan, name).poses, getattr(whole, name).poses)
+    assert plan.return_home.status == NOT_SEARCHED
+    np.testing.assert_allclose(plan.return_home.poses[-1], whole.return_home.poses[-1], atol=1e-9)
+    assert plan_transport(scenario, search_return=False).return_home is None  # no way back was asked for
+
+
 @pytest.mark.parametrize("home", [False, True])
 def test_the_legs_after_the_extract_may_be_left_unsearched(home):
     """docs/plans/2026-12-24-c-start-without-carry.md: what the travel legs' search says before the start is thrown away
