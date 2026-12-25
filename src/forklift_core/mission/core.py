@@ -12575,11 +12575,13 @@ class MissionCore:
 
     AHEAD_AGAIN_S = 5.0  # a way back not found, or its search given up for another, is looked for again after this
     AHEAD_RETURN_PHASES = ("approach", "insert", "lift", "extract", "transport", "lower", "settle", "withdraw")
-    AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the worker's own: from farther off a way is not taken
+    # the worker's own: from farther off a way is not taken, but for a little along its heading (``plan_worker._from_here``)
+    AHEAD_START_M, AHEAD_START_RAD, AHEAD_ALONG_M = 0.02, math.radians(1.0), 0.10
 
-    def _ahead_off_start(self, a, at) -> bool:
-        off = np.asarray(at, float) - a.row["start"]
-        return (math.hypot(off[0], off[1]) > self.AHEAD_START_M
+    def _ahead_off_start(self, a, at, along_m: float = AHEAD_ALONG_M) -> bool:
+        off, yaw = np.asarray(at, float) - a.row["start"], a.row["start"][2]
+        along, aside = off[0] * math.cos(yaw) + off[1] * math.sin(yaw), off[1] * math.cos(yaw) - off[0] * math.sin(yaw)
+        return (abs(along) > along_m or abs(aside) > self.AHEAD_START_M
                 or abs(math.remainder(off[2], math.tau)) > self.AHEAD_START_RAD)
 
     def _ahead_tag(self, leg: str, start) -> dict:
@@ -12620,8 +12622,9 @@ class MissionCore:
             if out is not None:
                 a.row.update(answered_s=float(t), **(out[1] if out[0] else {"status": "failed"}))
                 a.ended = float(t)
-        if a is not None and a.leg == "return_home" and ms.phase == "lower" and a.row.get("status") != "success" \
-                or a is None and ms.phase == "lower" and self._ahead_wanted() == "return_home":
+        # told where a search failed or takes long, not where the last one has only just begun
+        if ms.phase == "lower" and self._ahead_wanted() == "return_home" and (
+                a is None or a.leg != "return_home" or a.row.get("status") != "success" and t - a.lacking >= self.AHEAD_AGAIN_S):
             self.hooks.warn(t, "return_not_found_yet", {"status": None if a is None else a.row.get("status")},
                             key=str(self.commands.mission_gen))
         leg = self._ahead_wanted()
@@ -12632,7 +12635,7 @@ class MissionCore:
             return
         end = np.asarray(self.paths["extract" if leg == "transport" else "withdraw"].poses[-1], float)
         if a is not None and a.leg == leg:
-            status, moved = a.row.get("status"), self._ahead_off_start(a, end)
+            status, moved = a.row.get("status"), self._ahead_off_start(a, end, self.AHEAD_START_M)
             if status is None and not moved:
                 return
             if status == "success" and not moved and getattr(self.jobs, "restarts", 0) == a.restarts:
@@ -12663,10 +12666,12 @@ class MissionCore:
         row = {"asked_s": float(t), "start": [float(v) for v in end]}
         if before is not None and before.leg == leg:
             row["tries"] = int(before.row.get("tries", 1)) + 1
+        failed = before is not None and before.leg == leg and before.row.get("status") not in (None, "success", "discarded")
         self._ahead_count += 1
         tag = (gen, self._ahead_count)
         self.ahead = SimpleNamespace(gen=gen, leg=leg, tag=tag, job=self.jobs.submit("leg_ahead", {"tag": tag, "leg": job}),
-                                     row=row, ended=float(t), restarts=getattr(self.jobs, "restarts", 0))
+                                     row=row, ended=float(t), restarts=getattr(self.jobs, "restarts", 0),
+                                     lacking=before.lacking if failed else float(t))
         self.state["carry_ahead" if leg == "transport" else "return_ahead"] = row
 
     def _ahead_off(self, t: float | None = None) -> None:

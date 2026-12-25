@@ -179,6 +179,7 @@ def _out_of_time(result) -> bool:
 # the last leg planned ahead (``leg_ahead``) in this process: its tag and its answer
 _ahead: dict = {}
 AHEAD_START_M, AHEAD_START_RAD = 0.02, math.radians(1.0)  # the core's own drift between asking and taking a plan
+AHEAD_ALONG_M = 0.10  # but this along its heading: a truck stops a few centimetres short of or past the place reckoned
 
 
 def _leg_ahead(payload: dict) -> dict:
@@ -193,16 +194,41 @@ def _leg_ahead(payload: dict) -> dict:
     return {"status": got["result"].status, "wall_s": time.monotonic() - started}
 
 
+def _from_here(way, start):
+    """``way`` begun where the truck stands: a few centimetres ahead on it, that much is cut off; behind, a straight of that
+    much leads to it. None: beside it or turned, or past its first change of gear."""
+    x, y, yaw = (float(v) for v in way.poses[0])
+    dx, dy = start.x_m - x, start.y_m - y
+    along, aside = dx * math.cos(yaw) + dy * math.sin(yaw), -dx * math.sin(yaw) + dy * math.cos(yaw)
+    turned = abs(math.remainder(start.yaw_rad - yaw, math.tau))
+    if math.hypot(along, aside) <= AHEAD_START_M:
+        return way if turned <= AHEAD_START_RAD else None
+    if abs(aside) > AHEAD_START_M or turned > AHEAD_START_RAD or abs(along) > AHEAD_ALONG_M:
+        return None
+    poses, gears, bends = np.asarray(way.poses, float), np.asarray(way.directions), np.asarray(way.curvatures_inv_m)
+    if along * gears[0] < 0:
+        lead = poses[:1] + [[along * math.cos(yaw), along * math.sin(yaw), 0.0]]
+        poses, gears, bends = np.vstack((lead, poses)), np.r_[gears[:1], gears], np.r_[0.0, 0.0, bends[1:]]
+    else:
+        leg = len(gears) if (gears == gears[0]).all() else int(np.argmax(gears != gears[0]))
+        k = int(np.argmin(np.hypot(poses[:leg, 0] - start.x_m, poses[:leg, 1] - start.y_m)))
+        if (k >= len(poses) - 1 or math.hypot(poses[k, 0] - start.x_m, poses[k, 1] - start.y_m) > AHEAD_START_M
+                or abs(math.remainder(start.yaw_rad - poses[k, 2], math.tau)) > AHEAD_START_RAD):
+            return None
+        poses, gears, bends = poses[k:].copy(), gears[k:].copy(), bends[k:].copy()
+        gears[0], bends[0] = gears[1], bends[1]
+    return dataclasses.replace(way, poses=poses, directions=gears, curvatures_inv_m=bends,
+                               length_m=float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()))
+
+
 def _take_ahead(pm, payload: dict) -> tuple:
     """(the answer of the leg planned ahead or None, why): taken where the truck stands where it was planned from and
     the way passes this job's own first checks -- its grid, its clearance, never those of a retry the leg planned ahead
     needed; otherwise the leg is searched as ever."""
     if _ahead.get("tag") != payload["ahead"]:
         return None, "none"
-    way, start = _ahead["answer"]["result"], payload["args"][1]
-    x, y, yaw = (float(v) for v in way.poses[0])
-    if (math.hypot(start.x_m - x, start.y_m - y) > AHEAD_START_M
-            or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AHEAD_START_RAD):
+    way = _from_here(_ahead["answer"]["result"], payload["args"][1])
+    if way is None:
         return None, "start"
     if payload["kind"] == "return":
         # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for

@@ -871,6 +871,31 @@ def test_a_search_still_going_on_from_where_the_truck_does_not_stand_is_not_wait
     (job, payload), = ahead_of(r, "return")
     x, y, yaw = r.core.ahead.row["start"]
     assert r.core._ahead_tag("return_home", (x + 0.01, y, yaw)) == {"ahead": payload["tag"]}
-    assert r.core._ahead_tag("return_home", (x + 0.03, y, yaw)) == {}
-    r.core._request("live_leg", "leg", {}, r.now / 1e9, (x + 0.03, y, yaw), None, {"leg": "return_home"})
+    ahead = lambda d, w=0.0: (x + d * np.cos(yaw) - w * np.sin(yaw), y + d * np.sin(yaw) + w * np.cos(yaw), yaw)  # noqa: E731
+    assert r.core._ahead_tag("return_home", ahead(0.03)) == {"ahead": payload["tag"]}  # its way is begun there
+    assert r.core._ahead_tag("return_home", ahead(0.0, 0.03)) == {} == r.core._ahead_tag("return_home", ahead(0.12))
+    r.core._request("live_leg", "leg", {}, r.now / 1e9, ahead(0.12), None, {"leg": "return_home"})
     assert r.jobs.discarded == [job]
+
+
+def test_a_search_for_the_way_back_only_just_begun_is_not_told_as_not_found():
+    """Mock rah1 (ws1 32700): the put-down moved the way's start, the new search was 0.3 s old and the page said not found."""
+    r = return_unsearched(transport_cusp(yaw_c=0.0))
+    known = {"status": "success"}
+
+    def answer(rec):
+        for job, _ in ahead_of(r, "return"):
+            r.jobs.answers.setdefault(job, (True, {**known, "wall_s": 1.0}))
+        if r.core.ms.phase == "lower" and known:
+            known.clear()
+            r.core.ahead.row["start"] = [v + 0.05 for v in r.core.ahead.row["start"]]  # asked anew from here on
+        return r.core.ms.phase == "lower"
+    run_until(r, answer)
+    for _ in range(3):
+        r.tick()
+    a = r.core.ahead
+    assert r.core.ms.phase == "lower" and a.row.get("status") is None and a.row["tries"] == 2
+    assert not [w for w in r.warned if w[0] == "return_not_found_yet"]
+    a.lacking -= r.core.AHEAD_AGAIN_S
+    r.tick()
+    assert [w[1] for w in r.warned if w[0] == "return_not_found_yet"] == ["lower"]

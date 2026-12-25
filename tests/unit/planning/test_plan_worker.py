@@ -1022,3 +1022,22 @@ def test_a_way_back_another_pallet_has_come_near_to_is_searched(monkeypatch, bes
     monkeypatch.setattr("forklift_core.planning.other_pallets.judged", lambda *a: {"close": ["P2"]})
     assert pw._run("leg", {**_back_job(), "ahead": 3})["ahead"] == ("taken" if beside else "blocked")
     pw._ahead.clear()
+
+
+@pytest.mark.parametrize("gear", [1, -1])
+def test_a_way_planned_ahead_is_begun_where_the_truck_stopped_short_of_its_start_or_past_it(monkeypatch, gear):
+    """Mock rah1 (ws1 32700): the truck stood 2.1 cm past the place reckoned and the way was searched again."""
+    from forklift_core.planning.geometry import Pose2D
+
+    x = np.linspace(0.0, gear * 1.0, 51)
+    way = replace(_line(*x), directions=np.full(51, gear, np.int8), curvatures_inv_m=np.full(51, 0.0))
+    for off in (-0.03, 0.03):  # behind the start along the way, and on it already
+        got = pw._from_here(way, Pose2D(gear * off, 0.015, 0.0))
+        assert np.hypot(got.poses[0][0] - gear * off, got.poses[0][1]) <= 0.011
+        assert set(got.directions) == {gear} and len(got.poses) == len(got.directions) == len(got.curvatures_inv_m)
+        assert got.length_m == pytest.approx(1.0 - off, abs=0.011) and got.poses[-1][0] == pytest.approx(gear * 1.0)
+    assert pw._from_here(way, Pose2D(0.01, 0.0, 0.0)) is way
+    for x_m, y_m, yaw in ((0.03, 0.025, 0.0), (0.03, 0.0, 0.03), (0.12, 0.0, 0.0)):
+        assert pw._from_here(way, Pose2D(x_m, y_m, yaw)) is None
+    gears = np.r_[np.full(2, gear, np.int8), np.full(49, -gear, np.int8)]  # its first straight is 2 cm: past the turn
+    assert pw._from_here(replace(way, directions=gears), Pose2D(gear * 0.05, 0.0, 0.0)) is None
