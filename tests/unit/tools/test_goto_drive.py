@@ -766,6 +766,122 @@ def test_a_goal_asks_the_whole_map_before_its_first_plan_alone(monkeypatch):
     assert len(asked) >= 2 and asked[0] is True and not any(asked[1:])
 
 
+@pytest.fixture
+def found(monkeypatch, tmp_path):
+    """The truck found by the whole map at the bays' start, the other bay settled; ``go(truth, wheels, driven)``: a
+    goal's first look with the truck at ``truth`` and the encoders at ``wheels``."""
+    import asyncio
+    import types
+
+    monkeypatch.setattr(gd.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HWDAY_AS_BEFORE", raising=False)
+    c, look = _bays_client()
+    c.found = False
+    assert look((0.0, 0.0, 0.0)) == "accepted" and c.found is False  # its seed alone
+    c.rivals = []
+    assert look((0.0, 0.0, 0.0), everywhere=True) == "accepted" and c.found is True
+    c.rivals, c.live, c.in_control, c.stands = [], None, lambda s: True, []
+    rm = _two_bays()
+
+    def go(truth, wheels, driven):
+        s = _state(*wheels, driven=driven)
+
+        async def stand():
+            c.stands.append(1)
+            return [(*rm.scan(truth)[1:], (0.0, 0.0, 0.0))] * 3, s
+
+        c.stand_scans, c.state = stand, lambda: s
+        c.belief.track(s)
+        c.report["goto"]["looks"].clear()
+        for name in ("look", "look_again", "found_here", "live_stood"):
+            setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+        st = asyncio.run(c.look_again("goal", everywhere=True))
+        return st, c.report["goto"]["looks"]
+
+    c.home = tmp_path
+    return c, go
+
+
+def test_a_goal_sets_out_from_the_place_found_before_when_the_scans_fit_there(found):
+    """Lead 2026-12-25: 2-4 s of whole-map search stood before every goal though the truck had been found and followed."""
+    c, go = found
+    st, looks = go((0.6, 0.0, 0.0), (0.58, 0.01, 0.0), 0.6)  # the pallet's 0.6 m since, the wheels 2 cm out
+    assert st == "accepted" and len(looks) == 1 and "map" not in looks[0] and looks[0]["quick"] == "ok"
+    assert c.belief.pose(c.state())[:2] == pytest.approx((0.6, 0.0), abs=0.02) and c.last_fix["status"] == "accepted"
+    assert c.found is True  # so on for the next
+
+
+def test_a_truck_carried_since_is_found_by_the_whole_map(found):
+    """The wheels did not turn: the scans do not fit where it was, and the whole map is asked with the same ones."""
+    c, go = found
+    st, looks = go((0.0, 2.6, 0.5), (0.0, 0.0, 0.0), 0.0)
+    assert len(looks) == len(c.stands) == 1 and looks[0]["quick"] == "few_inliers"
+    assert looks[0]["map"] == "ok" and st == "accepted" and c.belief.pose(c.state())[:2] == pytest.approx((0.0, 2.6), abs=0.05)
+    assert c.refused_row == 0
+
+
+@pytest.mark.parametrize("why", ("rolled", "doubt", "rival", "not_found", "restarted", "far", "file", "env"))
+def test_the_whole_map_is_asked_as_ever_when_the_place_is_not_known_that_well(found, monkeypatch, why):
+    from forklift_core.survey.live_fix import FAR
+
+    c, go = found
+    at, driven = (0.3, 0.0, 0.0), 0.3
+    if why == "rolled":
+        driven = gd.ROLLED_M
+    elif why == "doubt":
+        c.doubt = FAR
+    elif why == "rival":
+        c.rivals = [gd.Belief()]
+        c.rivals[0].set((0.0, 4.0, 0.0), _state(0.0, 0.0, 0.0))
+        c.rivals[0].pose(_state(0.0, 0.0, 0.0))
+    elif why == "not_found":
+        c.found = False
+    elif why == "restarted":
+        c.belief.restarts = 7
+    elif why == "far":
+        c.stood_at = ((0.0, 0.3, 0.0), 0)
+    elif why == "file":
+        (c.home / "hwday_looks").mkdir()
+        (c.home / "hwday_looks" / "as_before").touch()
+    else:
+        monkeypatch.setenv("HWDAY_AS_BEFORE", "1")
+    _st, looks = go(at, at, driven)
+    assert "quick" not in looks[0] and looks[0]["map"] == "ok"
+
+
+def test_a_match_further_off_the_encoders_than_they_may_be_is_asked_of_the_whole_map(found):
+    """Codex P2: the belief 0.14 m off them, the match 0.18 m further the same way, each within its own bound."""
+    c, go = found
+    c.stood_at = ((c.belief.corr[0] - 0.14, *c.belief.corr[1:]), 0)
+    _st, looks = go((0.78, 0.0, 0.0), (0.6, 0.0, 0.0), 0.6)
+    assert looks[0]["quick"] == "ok" and looks[0]["map"] == "ok"
+
+
+def test_a_truck_lost_and_taken_at_a_seed_alone_is_not_found(found):
+    """Codex P1: the encoders restarted and the goal ended lost; the survey's start then fits one like it."""
+    import asyncio
+
+    c, go = found
+    c.localized, c.belief.restarts = False, 7
+    s = c.state()
+    assert asyncio.run(gd.GotoClient.look(c, "start", False)) == "accepted" and s is c.state()
+    assert c.localized and c.found is False
+
+
+def test_the_place_the_operator_shows_ends_what_was_found(found):
+    c, _go_ = found
+    c.take_place({"place_id": "p9", "pose": (0.0, 4.0, 0.0)}, c.state())
+    assert c.found is False
+
+
+def test_where_a_goals_time_went_is_one_line():
+    marks = {"entered": 11.0, "placed": 11.6, "planned": 11.9, "rolled": 12.4, "stood": 30.4}
+    assert gd.goal_times(10.0, marks, 33.0, asked=8.5) == {
+        "asked": 1.5, "entered": 1.0, "placed": 0.6, "planned": 0.3, "rolled": 0.5, "stood": 18.0, "ended": 2.6}
+    assert gd.goal_times(10.0, {"entered": 11.0}, 14.0) == {"entered": 1.0, "ended": 3.0}  # none planned
+    assert set(gd.TIMES_SAID) >= set(gd.goal_times(10.0, marks, 33.0, asked=8.5))
+
+
 def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_encoders_restarted():
     """Codex loc r2 P1-1, P1-2: either way the old place alone was asked, 4 m from the truck, and sure."""
     import asyncio
@@ -1107,6 +1223,8 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     the rest of the way is driven, then it arrives -- two starts."""
     c, at = _drive_client(monkeypatch, [0.25, 0.0])
     rec = _go(c, 0.8)
+    assert list(rec["times_s"]) == ["entered", "placed", "planned", "rolled", "stood", "ended"]
+    assert min(rec["times_s"].values()) >= 0.0 and rec["times_s"]["stood"] > 0.0
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
 
@@ -1525,6 +1643,14 @@ def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
     assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
 
 
+def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():
+    ahead, back = {"sent": 0.45}, {"sent": -0.48}
+    pm = lambda d, lim, why="occupied", **f: {"direction": d, "limit_mps": lim, "blocked": why, **f}  # noqa: E731
+    assert gd.slow_for(pm(1, 0.019), ahead) and gd.slow_for(pm(-1, 0.0, map_cells=3), back)
+    assert not gd.slow_for(pm(1, 0.12), ahead) and not gd.slow_for(pm(1, 0.019), back) and not gd.slow_for(pm(1, 0.0, "unknown"), ahead)
+    assert not gd.slow_for(pm(1, 0.0), {"sent": 0.0}) and not gd.slow_for(None, None)
+
+
 def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=0.0, first=1, dear_fails=False):
     """``_drive_client`` on a truck whose way ahead the permit holds (until the ``open_after``-th leg) after ``creep`` m;
     ``c.plans``: each search's bars, its way ahead unless a bar is there."""
@@ -1583,8 +1709,16 @@ def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=
 
 def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
     c = _blocked_client(monkeypatch)
+    said, status = [], c.status
+
+    async def told(gid, phase, timeout=5.0, **f):
+        said.append((phase, f.get("warning")))
+        return await status(gid, phase, timeout, **f)
+
+    c.status = told
     rec = _go(c, 0.8)
     assert c.legs == [1, -1] and rec["end"] == "arrived"
+    assert said.count(("looking", "way_again")) == 1  # the page says that another way is looked for
     assert c.plans[0] == () and [b[3] for b in c.plans[1]] == [1]
     assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
 
@@ -2049,3 +2183,33 @@ def test_a_goal_that_waited_for_a_stand_in_vain_does_not_wait_again_before_it_sa
     c.hold_standing = hold
     rec = _go(c, 1.0)
     assert (rec["end"], rec["reason"]) == ("failed", "not_standing") and len(waits) == 1
+
+
+def test_a_truck_no_wheel_of_which_has_turned_yet_stands(monkeypatch):
+    """The program just started: no speed is told until a wheel has turned once, and nothing looked for the truck on the
+    map before somebody drove it (2026-12-25)."""
+    import types
+    from types import SimpleNamespace
+
+    t = [100.0]
+    monkeypatch.setattr(gd.time, "monotonic", lambda: t[0])
+    c = _client(None)
+    c.p = SimpleNamespace(standing=lambda s: s.get("rear_axle_speed_mps") is not None and abs(s["rear_axle_speed_mps"]) < 0.01)
+    c.standing = types.MethodType(gd.GotoClient.standing, c)
+
+    def state(x=0.0, armed=False, waiver="speed_unmeasured", speed=None):
+        return {**_state(x, 0.0, 0.0), "armed": armed, "stand_waiver": waiver, "rear_axle_speed_mps": speed}
+
+    def after(s, *more, **k):
+        t[0] += s
+        return c.standing(state(*more, **k))
+
+    assert not c.standing(state()) and not after(0.1) and after(0.3)
+    assert not after(0.1, 0.02) and not after(0.1, 0.04) and after(0.4, 0.04)  # pushed by hand: once it has come to rest
+    assert not after(0.4, 0.04, armed=True)  # the drive on: only a speed that is told says so
+    assert not after(0.1, 0.04) and after(0.4, 0.04)
+    assert not after(0.4, 0.04, waiver=None)  # no speed for another reason (a stale link, an encoder's fault)
+    assert after(0.0, 0.04, waiver=None, speed=0.0) and not after(0.4, 0.04, waiver=None, speed=0.2)
+    lost = {**state(), "odom_wheel": None}
+    t[0] += 1.0
+    assert not c.standing(lost)

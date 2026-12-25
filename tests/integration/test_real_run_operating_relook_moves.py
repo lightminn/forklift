@@ -54,9 +54,11 @@ def test_a_c_read_in_few_frames_goes_near_by_itself_reads_for_sure_and_registers
         assert _registered(r)["confidence"] == "high"
 
 
-def test_a_pallet_never_read_ends_with_the_person_and_nothing_past_the_range(mcu_model, tmp_path):
-    """Nothing in any frame: forward as far as B's range rectangle lets it, looked at again, then the person."""
-    with relooking(mcu_model, tmp_path, c_sure_m=0.0) as r:
+@pytest.mark.parametrize("b_off_m", [(0.0, 0.0), (0.12, 0.12)], ids=["read_right", "read_12_cm_off"])
+def test_a_pallet_never_read_ends_with_the_person_and_nothing_nearer_than_the_lens_place(mcu_model, tmp_path, b_off_m):
+    """Nothing in any frame: forward to the lens' place by B's read, looked at again, then the person. B's read 12 cm off
+    both ways, the pallet nearer than read (lead 2026-12-25): that much nearer and no more, the tips well off its face."""
+    with relooking(mcu_model, tmp_path, c_sure_m=0.0, b_off_m=b_off_m) as r:
         r.b_driven()
         r.look()
         end = r.ended()
@@ -64,7 +66,9 @@ def test_a_pallet_never_read_ends_with_the_person_and_nothing_past_the_range(mcu
         print("RELOOK", json.dumps(rows))
         print("READS", json.dumps(reads))
         assert end["state"] == "person" and end["why"] in ("hull_too_close", "tip_too_close", "relook_spent"), rows
-        assert min(x["lens_to_face_m"] for x in reads) >= 0.68 - 0.02, reads  # the tips 0.31 m before the face
+        nearest = min(x["lens_to_face_m"] for x in reads)
+        assert nearest == pytest.approx(0.68 - b_off_m[0], abs=0.03), reads
+        assert nearest - 0.374 > 0.15, reads  # the tips before the face: 0.31 m, and 0.19 m by the wrong read
 
 
 @pytest.mark.parametrize("says", ["opening_blocked", "opening_unobserved"])

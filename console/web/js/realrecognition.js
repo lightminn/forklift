@@ -11,6 +11,7 @@ export const OBSERVE_TEXT = {
   low_confidence: "신뢰도가 낮은 후보입니다 · 경고를 보고 등록할 수 있습니다",
   none: "팔레트를 찾지 못했습니다",
   b_unresolved: "범위 안에 판정할 수 없는 물체가 있습니다",
+  registered_from_map: "지도에 놓은 자리로 등록해 이 관측은 쓰지 않습니다",
   b_distance_out: "관측 거리가 승인 구간 밖입니다",
   c_result: "후보 하나를 찾았습니다",
   c_unresolved: "팔레트를 찾지 못했습니다",
@@ -184,6 +185,8 @@ const RELOOK_UNSURE = {
 };
 const RELOOK_WHY = {
   hull_too_close: "팔레트까지 더 다가갈 자리가 없습니다", tip_too_close: "팔레트까지 더 다가갈 자리가 없습니다",
+  surface_too_close: "앞에 있는 물건까지 더 다가갈 자리가 없습니다",
+  ahead_unseen: "카메라 거리가 잘 안 잡혀 더 다가가지 않았습니다 · 렌즈가 가렸는지, 어두운지 보세요",
   lens_too_close: "이미 가까이 와 있습니다", outside_area: "움직일 수 있는 범위의 끝입니다",
   opening_blocked: "포크 구멍이 막혀 있습니다", relook_spent: "앞뒤로 움직이며 봐도 팔레트를 못 읽었습니다",
   few_reads: "서로 맞는 읽기가 모자랍니다", c_ambiguous: "팔레트가 둘로 보입니다", c_unresolved: "팔레트로 확인되지 않습니다",
@@ -223,7 +226,7 @@ export function relookLine(status) {
   }
   const cm = Math.round(Math.abs(rl.step_m ?? 0) * 100);
   const dir = (rl.step_m ?? 0) > 0 ? "앞으로" : "뒤로";
-  const moves = `이동 ${rl.moves ?? 0}/2`;
+  const moves = `이동 ${rl.moves ?? 0}번`;
   switch (rl.state) {
     case "observing": return `C 를 스스로 다시 보는 중 · ${moves}`;
     case "waiting": return `${RELOOK_FOR[rl.look_for] ?? "C 를 못 읽어"} ${dir} ${cm} cm 곧게 움직여 다시 봅니다 · ${rl.wait_s === 0 ? "곧" : `${rl.wait_s ?? 5} 초 뒤`} 출발`;

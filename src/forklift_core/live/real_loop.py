@@ -159,9 +159,10 @@ SEED_WAIT_S = 20.0
 DECLARE_COMMIT_S = 0.5
 START_TOL_M = 0.10  # the registered start's tolerance (provisional)
 # C's relook moves (docs/design/2026-12-22-c-relook-mission-path.md 2.4-2.6, docs/plans/2026-12-23-c-near-read.md 3):
-# two straight moves at most, forward to where the lens reads; 5 s standing with the move shown before it is submitted
-RELOOK_MOVES = 2
-RELOOK_STEP_M = 0.10  # back, once, from a stand already as near as the lens should be
+# straight moves, forward to where the lens reads, then one back; 5 s standing with the move shown before it is submitted
+RELOOK_MOVES = 2  # forward; and one back
+RELOOK_STEP_M = 0.10  # back, once, from a stand as near as the lens should be or the way there lets it
+RELOOK_STAND_LOOKS = 2  # where nothing is read and no nearer stand is left: looks more from there before that step
 RELOOK_WAIT_S = 5.0
 SCAN_SPEED_OVER = 1.1  # a scan's own speed is taken this much over what was read or commanded (lead 2026-12-25)
 # the lens' place C reads from: sure at 0.52 and 0.66 m on the truck, not at 0.83 (2026-12-23); 0.70-0.75 not measured yet
@@ -171,6 +172,8 @@ RELOOK_LEAST_M = 0.03  # less than this to gain is no move
 # 2026-12-23-c-near-read 3; the largest seen: 32 mm at 0.83 m)
 RELOOK_FALSE_M, RELOOK_FALSE_RAD = 0.10, math.radians(5.0)
 RELOOK_TIP_KEEP_M = 0.10  # nor the fork tip nearer the face than this
+RELOOK_SURFACE_KEEP_M = 0.15  # nor, where nothing was read, nearer the nearest surface the depth shows (lead 2026-12-25)
+RELOOK_SURFACE_LOOK_M = 0.45  # of the lane past the tips is looked over: the floor just past them is not in the picture
 RELOOK_HANDOFF_S = 30.0  # after a move, the new handoff and its C within this or the person
 RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 # one press (docs/plans/2026-12-25-one-press-camera.md): refusals that pass by themselves, asked again for up to
@@ -3490,7 +3493,7 @@ class RealLoop:
         rl["low"] = (rec_.handoff_gen, [*kept, *([low] if oid == o["observe_id"] and low else [])])
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
-        rl["seen"] = self._relook_seen(o, now_ns)
+        rl["seen"] = self._relook_seen(rl, o, now_ns)
         if o.get("look_for") is not None and why is None and self._relook_nearer(rl, o, now_ns, base):
             return
         if why is not None:
@@ -3503,7 +3506,7 @@ class RealLoop:
                 rl["state"] = "read"
                 self._relook_note(rl, "read", **base)
             return
-        if rl.get("state") == "person" or rl["moves"] >= RELOOK_MOVES:
+        if rl.get("state") == "person" or any(x < 0 for x in rl["steps"]):  # not read a step back either: its last look
             self._relook_person(rl, "relook_spent", **base)
             return
         if self.core.commands.status in self.MISSION_ACTIVE:
@@ -3512,20 +3515,29 @@ class RealLoop:
             self._relook_person(rl, "not_read_again", **base)
             return
         if rl["looks"] == 0 and rl["moves"] == 0:  # 2.6 1: once more from the same stand, nothing moves
-            rl["looks"] += 1
-            refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]},
-                                                  relook=True)
-            if refused is not None:
-                self._relook_person(rl, f"recognize:{refused}", **base)
-            else:
-                self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
+            self._relook_same_stand(rl, base)
             return
         why = self._relook_why(rl, now_ns)
+        rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
         step, why_step = (None, None) if why is not None else self._relook_step(rl)
+        if (why is None and why_step != "blade_way_blocked" and (step is None or step < 0) and rl["unread"]
+                and rl.get("stood", (None, 0)) != (rec_.handoff_gen, RELOOK_STAND_LOOKS)):
+            self._relook_same_stand(rl, base)
+            return
         if why is not None or step is None:
             self._relook_person(rl, why or why_step, **base)
             return
         self._relook_wait(rl, o, step, now_ns, base)
+
+    def _relook_same_stand(self, rl: dict, base: dict) -> None:
+        gen, n = rl.get("stood", (None, 0))
+        rl["stood"] = (self.recognition.handoff_gen, n + 1 if gen == self.recognition.handoff_gen else 1)
+        rl["looks"] += 1
+        refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
+        if refused is not None:
+            self._relook_person(rl, f"recognize:{refused}", **base)
+        else:
+            self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
 
     def _relook_wait(self, rl: dict, o: dict, step: float, now_ns: int, base: dict) -> None:
         cam = self.recognition.observed_camera
@@ -3546,14 +3558,21 @@ class RealLoop:
                 return cand, res
         return None, None
 
-    def _relook_seen(self, o: dict, now_ns: int) -> dict | None:
+    def _relook_seen(self, rl: dict, o: dict, now_ns: int) -> dict | None:
         """What this stand's look saw of the pallet, for the move from this very stand: its face and the outline it may
-        fill, in odom -- the read's own errors, or ``RELOOK_FALSE_M`` where they are less."""
+        fill, in odom -- the read's own errors, or ``RELOOK_FALSE_M`` where they are less. Nothing seen: B's read, unless
+        a look since B saw another pallet too."""
         from forklift_core.live import c_region as cr
 
         cand, res = self._relook_candidate(o)
-        if cand is None or cand.rivals:
-            return None  # nothing seen; or another pallet seen too: which one is it is not known
+        two = o.get("two_seen") if cand is None else bool(cand.rivals)
+        rl["two_seen"] = bool(rl.get("two_seen") or two)
+        oid, ahead = self.recognition.observed_ahead or (None, ())
+        rl["ahead"] = None if cand is not None else tuple(ahead) if oid == o["observe_id"] else ()
+        if cand is None:
+            return None if rl["two_seen"] else self._relook_far_read()
+        if two:
+            return None  # which one is it is not known
         spec = self.recognition.s.spec
         try:
             err = self.recognition.c_register_inputs(cand, res, self._rec_view(now_ns))["pose_error"]
@@ -3564,6 +3583,24 @@ class RealLoop:
             return None
         return {"face_odom": tuple(float(v) for v in cand.face_odom), "rect_odom": rect}
 
+    def _relook_far_read(self) -> dict | None:
+        """The pallet where B's camera read it from afar, as wrong as such a read may be (lead 2026-12-25): B's range
+        rectangle ended the way at a lens distance of 0.72 m or more, short of where it reads for sure. A place a person
+        put on the map, which no camera has read, the same: ``_relook_surface`` keeps the forks off what really stands there."""
+        from forklift_core.live import c_region as cr
+
+        rec_ = self.recognition
+        reg, h = rec_.registration, rec_.handoff
+        if reg is None or h is None or reg.stage != "B" or int(h["b_register_serial"]) != int(reg.register_serial):
+            return None
+        face = tuple(float(v) for v in h["b_face_odom"])
+        try:
+            rect = cr.pose_rect(face, float(reg.result.frozen.deck_depth_m), float(rec_.s.spec.deck_width_m),
+                                lateral_m=RELOOK_FALSE_M, along_m=RELOOK_FALSE_M, yaw_rad=RELOOK_FALSE_RAD)
+        except (TypeError, ValueError):
+            return None
+        return {"face_odom": face, "rect_odom": rect, "from": "b"}
+
     def _relook_nearer(self, rl: dict, o: dict, now_ns: int, base: dict) -> bool:
         """Plan 2026-12-23-c-near-read 4: the pallet was read, its place or its openings not for sure. From afar: nearer,
         and looked at again. As near as it goes: openings seen blocked stop it (the person); a place still unsure or
@@ -3573,7 +3610,7 @@ class RealLoop:
         if self.core.commands.status in self.MISSION_ACTIVE or rl.get("state") == "person":
             return False
         base = {**base, "look_for": o["look_for"]}
-        if rl["moves"] < RELOOK_MOVES and self._relook_why(rl, now_ns) is None:
+        if self._relook_may_go_on(rl) and self._relook_why(rl, now_ns) is None:
             step, why = self._relook_forward(rl)
             if step is not None:
                 self._relook_wait(rl, o, step, now_ns, base)
@@ -3592,8 +3629,14 @@ class RealLoop:
         self._relook_note(rl, "read", unsure=o["look_for"], **base)
         return True
 
+    @staticmethod
+    def _relook_may_go_on(rl: dict) -> bool:
+        """Two moves forward at most, and none after the step back: it was not read there."""
+        return rl["moves"] < RELOOK_MOVES and not any(x < 0 for x in rl["steps"])
+
     def _relook_hull(self, rl: dict):
-        """What the move keeps off, in the map now: what this stand's look saw, else B's range rectangle."""
+        """What the move keeps off, in the map now: what this stand's look saw, else B's read (``_relook_seen``); B's
+        range rectangle where another pallet was seen too."""
         seen = rl.get("seen")
         return self.core.b_hull({**rl["auth"]["b"], "hull_odom": None if seen is None else seen["rect_odom"]})
 
@@ -3614,11 +3657,15 @@ class RealLoop:
 
     def _relook_step(self, rl: dict) -> tuple:
         """docs/plans/2026-12-23-c-near-read.md 3: (signed metres, None) of the next move, or (None, why): forward to where
-        the lens reads for sure, or as far that way as the rules let it. Already there and not read: 0.10 m back, once."""
-        d, why = self._relook_forward(rl)
+        the lens reads for sure, or as far that way as the rules let it. Already there and not read: 0.10 m back, once --
+        also where the pallet's outline ends the way sooner (lead 2026-12-25: 0.72 m, and the person was called at once)."""
+        d, why = self._relook_forward(rl) if self._relook_may_go_on(rl) else (None, "relook_spent")
         if d is not None:
             return d, None
-        if why == "lens_too_close" and not any(x < 0 for x in rl["steps"]):
+        if (why == "lens_too_close" or rl.get("unread") and why not in ("blade_way_blocked", "handoff_gone", "ahead_unseen")) \
+                and not any(x < 0 for x in rl["steps"]):
+            if rl.get("ahead") is not None and self._relook_surface(rl["ahead"], 0.0) is None:
+                return None, "ahead_unseen"  # a camera without depth reads nothing from 0.10 m farther off either
             d, stop = self._relook_free(rl, self.recognition.handoff, -RELOOK_STEP_M)
             return (None, stop) if stop is not None else (d, None)
         return None, why
@@ -3649,12 +3696,35 @@ class RealLoop:
         room = {"lens_too_close": face_x - float(rec_.s.camera_xy[0]) - RELOOK_LENS_M,
                 "tip_too_close": face_x - (float(core.geometry.axle_to_fork_tip_m) - off_) - RELOOK_TIP_KEEP_M}
         why = min(room, key=room.get)
+        if room[why] >= RELOOK_LEAST_M and rl.get("ahead") is not None:
+            left = self._relook_surface(rl["ahead"], room[why])
+            if left is None:
+                return None, "ahead_unseen"
+            if left < room[why]:
+                room, why = {"surface_too_close": left}, "surface_too_close"
         if room[why] < RELOOK_LEAST_M:
             return None, why
         d, stop = self._relook_free(rl, h, room[why])
         if d < RELOOK_LEAST_M:
             return None, stop or why
         return (None, "blade_way_blocked") if self._relook_way_blocked(rl, h, d) else (d, None)
+
+    def _relook_surface(self, ahead: tuple, to: float) -> float | None:
+        """How far of ``to`` metres forward the fork tips keep ``RELOOK_SURFACE_KEEP_M`` to the nearest surface in the
+        blades' way, a pallet or not, by the depth of the look that read nothing (lead 2026-12-25: a pallet nearer than
+        it was put on the map, the camera not reading it). None: too little depth there to say."""
+        from forklift_core.perception import blade_way as bw
+
+        rec_ = self.recognition
+        blades, off_ = rec_.s.fork_blades, self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m
+        tip_x_m = float(self.core.geometry.axle_to_fork_tip_m) - float(off_)
+        half = (float(self.core.geometry.unloaded_footprint.half_width_m) if blades is None else
+                max(abs(at) + width / 2 for at, width in blades))
+        x, saw = bw.nearest_ahead(ahead, tip_x_m=tip_x_m, half_y_m=half,
+                                   to_x_m=tip_x_m + max(to + RELOOK_SURFACE_KEEP_M, RELOOK_SURFACE_LOOK_M))
+        if saw < bw.FRAMES:
+            return None
+        return to if x is None else min(to, x - tip_x_m - RELOOK_SURFACE_KEEP_M)
 
     def _relook_free(self, rl: dict, h: dict, to: float) -> tuple:
         """(how far of ``to`` metres, signed, the truck may go straight from the handoff's stand, what ends it): every stop
@@ -3835,7 +3905,7 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None)
+        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0))
         rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
@@ -9126,7 +9196,9 @@ class RealLoop:
         if core.commands.status != "running" or since is None or t - since < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"phase": core.ms.phase, "since_s": float(t - since), "detour": sn is not None,
-                "limit_s": None if sn is None else float(sn.get("limit_s") or core.GRID_WAIT_S)}
+                # a held stop's search has no end of its own (``_second_try``)
+                "limit_s": None if sn is None or sn.get("kind") != "blocked"
+                else float(sn.get("limit_s") or core.GRID_WAIT_S)}
 
     def _live_search_view(self, t: float) -> dict | None:
         """Mock day 30125: the stage's live plan failed and the core asks again (``live_plans``, its last answer of the
