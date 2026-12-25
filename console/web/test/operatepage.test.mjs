@@ -101,3 +101,9 @@ test("where the truck is, asked on the map: the places are drawn with the marks 
   assert.deepEqual([drawn.places, drawn.pallet], [spots, MARKS.pallet]);
   assert.deepEqual(screen({ keep: kept(real({ start_choice: { id: "c2", candidates: [], why: "no_fit", said: false } })) }).choice, []); // set down by hand
 });
+
+test("the control this very page held a moment ago is not another screen's", () => {
+  const waits = (holder) => { const k = kept(real({ lease: { holder } })); return screen({ keep: k, press: true }).text; };
+  assert.match(waits("other"), /다른 화면이 차를 몰고 있어/);
+  assert.doesNotMatch(waits("me"), /다른 화면/);
+});
