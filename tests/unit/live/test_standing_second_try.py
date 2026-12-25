@@ -55,7 +55,7 @@ def test_a_stop_replan_short_of_time_is_asked_once_more_past_the_ten_seconds(bes
 def test_the_console_shows_the_long_search_and_its_time(beside):
     r = transport_cusp()
     r.stop_answers = [late]
-    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need.get("limit_s"))
+    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need.get("search_s"))
     r.stop_hold_ticks, t0 = int(25.0 / 0.02), r.core.stop_need["first_s"]
     run_until(r, lambda rec: r.loop._t(r.now) - t0 >= 20.0)  # noqa: SLF001
     got = r.loop.real_status(r.now)["plan_wait"]
@@ -75,6 +75,18 @@ def test_a_held_stops_search_goes_on_twice_as_long_each_time_until_there_is_a_wa
     given = [p["args"][0].others.budget_s for p in payloads(r)[-4:]]
     assert given == pytest.approx([(op.DETOUR_S * n - MissionCore.STOP_ANSWER_S) * MissionCore.STOP_LONG_DETOUR
                                    for n in (1, 2, 4, 8)], abs=0.5)
+
+
+def test_the_grid_after_a_longer_search_is_still_waited_for_ten_seconds_only(beside, monkeypatch):
+    """Codex 2026-12-25: the search's longer time is not the grid's."""
+    r = transport_cusp()
+    r.stop_answers = [late] * 2
+    run_until(r, lambda rec: r.core.stop_need is not None and len(r.core.stop_need["row"].get("answers", ())) == 2)
+    t0 = r.loop._t(r.now)  # noqa: SLF001
+    monkeypatch.setattr(MissionCore, "_grid_ok", lambda self, newer_than=None: False)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert "grid_wait_timeout:stop_replan" in str(r.core.commands.end_reason)
+    assert r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.2  # noqa: SLF001
 
 
 def test_no_way_after_a_longer_search_ends_naming_the_pallet(beside):
@@ -97,12 +109,24 @@ def test_no_way_at_all_keeps_the_ten_seconds(beside, answer):
     assert ("P-NEXT" in str(r.core.commands.end_reason)) is (answer is no_way)
 
 
-def test_without_other_pallets_a_search_short_of_time_goes_on_too():
-    r = transport_cusp()
-    r.stop_answers = [lambda pend: replace(no_path(pend), status="timeout")] * 2
+def test_without_other_pallets_a_search_short_of_time_goes_on_too(monkeypatch):
+    own = MissionCore._leg_payload  # noqa: SLF001
+    monkeypatch.setattr(MissionCore, "_leg_payload",  # as with the truck's permission clearance
+                        lambda self, *a, **k: {**(got := own(self, *a, **k)), "permit_kwargs": dict(got["kwargs"])})
+    r, given = transport_cusp(), []
+
+    def cut(pend):
+        import time
+        payload = r.jobs.submitted[-1][1]
+        # the first search and the one with no clearance have no time limit; the one between has a share of the need's
+        assert payload["kwargs"].get("deadline") is None and payload["tight_kwargs"].get("deadline") is None
+        given.append(payload["permit_until"] - time.monotonic())
+        return replace(no_path(pend), status="timeout")
+    r.stop_answers = [cut] * 3
     run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert given[1] > 5 * given[0] and given[2] > 1.8 * given[1]
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
-    assert r.loop.session.results[-1]["stop_replans"][0]["search_limits_s"] == [op.DETOUR_S, 2 * op.DETOUR_S]
+    assert r.loop.session.results[-1]["stop_replans"][0]["search_limits_s"] == [op.DETOUR_S, 2 * op.DETOUR_S, 4 * op.DETOUR_S]
 
 
 def test_a_blocked_return_short_of_time_is_asked_once_more_and_completes(beside):
@@ -131,7 +155,7 @@ def test_the_same_blocked_stand_gets_one_longer_try(beside):
 def test_a_correction_in_the_second_try_is_asked_again_inside_it(beside, monkeypatch):
     r = transport_cusp()
     r.stop_answers = [late]
-    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need.get("limit_s"))
+    run_until(r, lambda rec: r.core.stop_need is not None and r.core.stop_need.get("search_s"))
     r.stop_hold_ticks, drops = int(12.0 / 0.02), []
     orig = MissionCore._job_invalid  # noqa: SLF001
 
