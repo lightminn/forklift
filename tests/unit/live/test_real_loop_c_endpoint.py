@@ -16,8 +16,9 @@ from test_real_loop_c_mission import c_open, c_rig, c_submitted  # noqa: F401 --
 assert c_open
 
 
-def miss_in(r, phase, monkeypatch, yaw_off=0.04):
-    """The measured heading turns ``yaw_off`` in the last 5 cm of ``phase``'s path (and stays so in that phase)."""
+def miss_in(r, phase, monkeypatch, yaw_off=0.04, past_m=0.0, within_m=0.05):
+    """The measured heading turns ``yaw_off`` in the last ``within_m`` of ``phase``'s path, the truck ``past_m`` further on
+    (and stays so in that phase)."""
     tick = r.core.hooks._base._tick  # noqa: SLF001
     orig = tick.slam_rear
     box = {"on": False}
@@ -25,10 +26,11 @@ def miss_in(r, phase, monkeypatch, yaw_off=0.04):
     def slam_rear(t):
         rear = np.asarray(orig(t), dtype=float).copy()
         tr = r.core.trackers.get(phase)
-        if r.core.ms.phase == phase and tr is not None and tr.remaining_to_goal_m() < 0.05:
+        if r.core.ms.phase == phase and tr is not None and tr.remaining_to_goal_m() < within_m:
             box["on"] = True
         if box["on"] and r.core.ms.phase == phase:
             rear[2] += yaw_off
+            rear[:2] += past_m * np.array([np.cos(rear[2]), np.sin(rear[2])])
         return rear
     monkeypatch.setattr(tick, "slam_rear", slam_rear)
 
@@ -57,6 +59,19 @@ def test_a_c_insert_end_off_heading_warns_and_lifts_from_that_stand(c_open, monk
     assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
     assert [row["phase"] for row in warned(r, "endpoint_off_tolerance")] == ["insert"]
     assert "insert_end_off_target" in r.core.state["c_mission"].get("warnings", [])
+
+
+def test_a_c_insert_rolled_a_little_past_its_end_lifts_from_there(c_open, monkeypatch):
+    """ws1 33050: the wheels rolled on 11.5 mm past the insert's end, the tracker arrives within 8 mm only, no path was
+    left to drive, and after 5 s without a permission the insert ended for a person to clear up."""
+    r = c_rig()
+    miss_in(r, "insert", monkeypatch, yaw_off=0.0, past_m=0.020, within_m=0.0085)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", (r.core.commands.end_reason, stages(r))
+    rows = warned(r, "endpoint_off_tolerance")
+    assert [row["phase"] for row in rows] == ["insert"] and rows[0]["failure"] is None
+    assert 0.008 < rows[0]["position_error_m"] < 0.021
 
 
 def shifted(r, name, monkeypatch, lateral=0.08):

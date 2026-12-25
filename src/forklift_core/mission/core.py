@@ -4556,11 +4556,13 @@ class MissionCore:
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):
                 self._end_miss = key_
-            elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
-                    and tracking.speed_mps == 0.0 and not tracking.at_cusp and not tracking.off_path
+            elif (slam is not None and (self.docking_follows_slam() or ms.phase == "insert")
+                    and tracking.status == "tracking" and tracking.speed_mps == 0.0
+                    and not tracking.at_cusp and not tracking.off_path
                     and trackers[ms.phase].remaining_to_goal_m() <= 1e-6):
                 # the path is run out and the truck beside its end: no hold freezes the last centimetres here, and the
-                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1)
+                # tracker arrives within 8 mm only (Codex insert-follow plan round 1 P1-1). In a C's insert too: wheels
+                # that rolled on past the end have nothing left to drive (ws1 33050)
                 self._end_miss = key_
             elif (slam is not None and self.docking_follows_slam() and tracking.status == "tracking"
                     and not tracking.at_cusp and not tracking.off_path
