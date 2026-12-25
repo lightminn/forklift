@@ -96,6 +96,20 @@ def test_a_placement_is_judged_once_and_its_answer_shown(w):
     assert w.closed == 1
 
 
+def test_the_ways_of_the_answer_are_kept_for_its_own_two_spots_and_not_shown(w):
+    """docs/plans/2026-12-25-start-with-found-way.md."""
+    ways = {"approach": "a", "transport": "t", "straight_m": 0.8}
+    assert w.j.ways(SPOTS["pallet"], SPOTS["drop"]) is None
+    w.answer(1, value={**OK, "ways": ways})
+    assert "ways" not in w.j.check and w.j.ways(SPOTS["pallet"], SPOTS["drop"]) == ways
+    assert w.j.ways((3.1, 0.0, 0.0), SPOTS["drop"]) is None
+    w.settle(idle=False)  # the start itself
+    assert w.j.ways(SPOTS["pallet"], SPOTS["drop"]) == ways
+    moved = {**SPOTS, "drop": [4.2, -1.5, -1.57]}
+    w.answer(2, value=OK, rev=2, spots=moved)
+    assert w.j.ways(SPOTS["pallet"], moved["drop"]) is None
+
+
 def test_an_answer_for_an_older_placing_is_not_shown_and_the_new_one_is_judged(w):
     w.until(lambda: len(w.asked) == 1)
     w.settle(rev=2)  # placed again while it is judged: no second job beside it

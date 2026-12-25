@@ -53,6 +53,7 @@ class PlacementJudge:
         self._key = None
         self._asked: _Ask | None = None
         self._judged: _Ask | None = None
+        self._ways: dict | None = None  # the ways of that answer (``placement_check.judge``)
         self._failed: int | None = None  # the placement not tried again
         self._want: _Ask | None = None  # the tick's side writes it, the thread reads it
         self._began: tuple | None = None  # (the question, when the process took it): the thread writes it
@@ -115,10 +116,22 @@ class PlacementJudge:
             return  # of another placing, or of the truck's place before: that is judged next
         self._judged = ask
         if ok:
+            value = dict(value)
+            self._ways = value.pop("ways", None)  # not for the screen
             self.check = {"pose": None, "path": [], **value, "rev": ask.key[0]}
         else:
+            self._ways = None
             self._failed, self.failure = ask.key[0], (ask.key[0], value)
             self.check = _empty(ask.key[0], "failed")
+
+    def ways(self, pallet, drop) -> dict | None:
+        """The ways the newest answer was made of, where it is the one of these two spots."""
+        ask = self._judged
+        if ask is None or self._ways is None or any(
+                ask.spots.get(k) is None or max(abs(a - b) for a, b in zip(ask.spots[k], v, strict=True)) > 1e-6
+                for k, v in (("pallet", pallet), ("drop", drop))):
+            return None
+        return self._ways
 
     def _due(self, truck, standing: bool) -> bool:
         if self._asked is None or self._asked.key != self._key:

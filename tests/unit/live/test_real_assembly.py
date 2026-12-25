@@ -123,7 +123,7 @@ def test_nothing_placed_assembles_and_a_submit_needs_both_places():
     core.commands.queue(Submit("P-S10", "D-S10", rev))
     core.commands.apply(10.0)
     seen = {}
-    core.known_pallet_request = lambda t, rear, inputs, pose, targets_revision: seen.update(inputs)
+    core.known_pallet_request = lambda t, rear, inputs, pose, targets_revision, found: seen.update(inputs)
     asm.known_request(core, 10.0, (0.0, 0.0, 0.0), asm.freeze_submit(core), base_scenario=core.options.scenario,
                       wait_pose=None)
     sc = seen["scenario"]
@@ -140,8 +140,10 @@ def test_the_known_preparation_and_adoption_read_only_the_adoption_hooks():
     inputs = {"scenario": core.options.scenario, "wait_pose": "WAIT", "pickup_bounds": None, "pickup_zone": None}
     core.slam["stop_now"] = True  # the loop's still span (4c sets it from new samples)
     hooks.read.clear()
+    ways = {"approach": "way", "transport": "carry", "straight_m": 0.8}
     assert asm.known_request(core, 11.0, np.array([0.0, 0.0, 0.0]), frozen, base_scenario=core.options.scenario,
-                             wait_pose="WAIT") is None
+                             wait_pose="WAIT", found=ways) is None
+    assert core.jobs.submitted[-1][1]["found"] == ways  # docs/plans/2026-12-25-start-with-found-way.md
     kw = core.jobs.submitted[-1][1]["kwargs"]
     ob = kw["pickup_obstacle"]  # the registered pose, not the scenario's reference pallet (Codex 4b P2)
     assert (ob.x_m, ob.y_m, ob.yaw_rad) == PALLET and ob.length_m == GEOM.pallet_depth_m
