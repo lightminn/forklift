@@ -2,7 +2,7 @@
 // Everything a person reads there is made here. Pure module: page.js draws it.
 
 import { drivable, selfDriving } from "./hands.js";
-import { moveView, placesOf, startsIn } from "./moves.js";
+import { moveView, placesOf, startsIn, WAITING } from "./moves.js";
 import { byOperating, operateCard } from "./operatepage.js";
 import { madeOf, mapView } from "./surveys.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
@@ -23,13 +23,16 @@ const DOING = { round: "팔레트를 옮기고 있습니다", operating: "팔레
   survey: "지도를 만들고 있습니다" };
 
 // On a made map, the truck's place not known yet: what is said of it, null once it is. Several places fit: the person chooses.
-function placeNote({ st, finding }) {
+export function placeNote({ screen, st, finding, hasLease, move }) {
   if (!st?.goto) return null;
   const n = placesOf(st)?.length;
-  if (n) return { title: "차가 어디에 있나요?", text: `지도에 맞는 자리가 ${n}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.`, pick: "here" };
+  if (st.goto.place?.choose || n && move?.task?.job?.kind === "place") return { title: "알려준 자리에서 맞춰 보고 있습니다", text: st.lease?.holder && !hasLease ? WAITING.lease : "차는 움직이지 않습니다." };
+  if (n && screen === "drive" && !hasLease) return { title: `지도에 맞는 자리가 ${n}곳입니다`, text: "몰 수 있게 되면 차가 있는 쪽을 지도에서 고릅니다." };
+  if (n) return { title: "차가 어디에 있나요?", text: `지도에 맞는 자리가 ${n}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.${screen === "home" && move?.task?.refused?.step === "place" ? " 맞는 자리가 그새 바뀌었으니 다시 누르세요." : ""}`, pick: "here" };
   if (!(finding >= 1000)) return null; // it is there before anyone could read this
   if (st.armed && st.rear_axle_speed_mps == null) return { title: "차가 아직 지도에 없습니다", text: "차를 조금 몰았다 세우면 자리를 찾습니다." };
-  return { title: "차가 지도 어디에 있는지 찾고 있습니다", text: '차를 그대로 세워 두세요. <span data-live="finding"></span>' };
+  if (Math.abs(st.rear_axle_speed_mps ?? 0) > 0.02) return { title: "차가 아직 지도에 없습니다", text: "차를 세우면 자리를 찾습니다." };
+  return { title: "차가 지도 어디에 있는지 찾고 있습니다", text: '차를 그대로 세워 두세요. <span data-live="finding"></span>', still: "차를 그대로 세워 두세요." };
 }
 
 // The hub's own state that keeps the truck's program from answering; null when it runs.
@@ -72,7 +75,7 @@ export function pageView(v) {
   if (screen === "move") return moveView({ ...v, ...v.move, doing: other("round"), unfinished: st?.survey?.state === "started" && doing === null });
   if (screen === "map") return mapView({ ...v, ...v.map, doing: other("survey"), drive: () => driveView(v, null), choices: (list) => `<div class="choices">${list.map((x) => choice(...x)).join("")}</div>` });
   const drive = driveView(v, doing);
-  return place ? { ...drive, pick: place.pick, mid: `${drive.mid ?? ""}<p class="note">${place.title}${place.pick ? "" : "."} ${place.text}</p>` } : drive;
+  return { ...drive, pick: place?.pick, mid: `${drive.mid ?? ""}<p class="note" data-live="place"></p>` }; // its words come and go while the stick is held: the card stays
 }
 
 // driving by hand
