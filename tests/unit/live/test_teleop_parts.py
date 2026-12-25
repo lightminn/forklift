@@ -441,3 +441,19 @@ def test_what_else_says_a_wheel_does_not_read_says_so_as_before(eased, duty, mov
     tr.eased = eased
     drive(tr, 30, 1700, *moves, *duty, c=c)
     assert not tr.measured() and why in [tr.status(w).reason for w in (0, 1)]
+
+
+@pytest.mark.parametrize("low_ms", [100, 1000])
+def test_a_permit_that_comes_and_goes_hides_no_pair_of_dead_encoders(low_ms):
+    """Codex: driven at 0.09 for 1 s and eased for a moment, over and over: the driven times are one."""
+    tr, c = _goto_tracker()
+    t = 30
+    for k in range(2):
+        assert tr.measured()
+        tr.eased = False
+        c = drive(tr, t, t + 1000, 0, 0, 900, 900, c=c)
+        t, tr.eased = t + 1010, True
+        if k == 0:
+            c = drive(tr, t, t + low_ms, 0, 0, 130, 180, c=c)
+            t += low_ms + 10
+    assert not tr.measured()

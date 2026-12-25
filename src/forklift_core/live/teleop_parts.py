@@ -96,6 +96,7 @@ class MtTracker:
         self.cfg = cfg
         self.off = (False, False)
         self.goto = False  # the goto client drives (``goto_still_s``)
+        self._eased_s = 0.0  # of the time both have stood, what that was so for
         self.eased = False  # the permit gives less than was asked for: a duty that turns no wheel may be its doing
         self._boot: int | None = None
         self._arming: tuple[int, int] | None = None
@@ -166,6 +167,14 @@ class MtTracker:
         both = duty[0] != 0.0 and duty[1] != 0.0
         self._zero_since = (self._zero_since if self._zero_since is not None else t) if zero else None
         self._both_since = (self._both_since if self._both_since is not None else t) if both else None
+        if self._both_since in (None, t) or any(deltas):
+            self._eased_s = 0.0
+        elif self.goto and self.eased and max(abs(d) for d in duty) < c.duty_min:
+            # beside something in the way the permit left 1.9 cm/s, a duty of 0.013 and 0.018: both wheels stood, and that
+            # said "encoders that do not read" and was a STOP for a person to clear (2026-12-25, mock). Such a time says
+            # nothing of the wheels and does not count (what stood before it does: a permit that comes and goes hides no
+            # dead pair). The leg's own stand ends it
+            self._eased_s += t - self._last_t
         signs = (_sign(duty[0]), _sign(duty[1]))
         driven_alike = signs[0] != 0 and signs[0] == signs[1]
         for w in (0, 1):
@@ -194,11 +203,6 @@ class MtTracker:
     def _judge_moving(self, t: float, duty: tuple[float, float]) -> None:
         c = self.cfg
         still_s = c.goto_still_s if self.goto else c.still_s
-        if self.goto and self.eased and max(abs(d) for d in duty) < c.duty_min and self._both_since is not None:
-            # beside something in the way the permit left 1.9 cm/s, a duty of 0.013 and 0.018: both wheels stood, and that
-            # said "encoders that do not read" and was a STOP for a person to clear (2026-12-25, mock). Nothing of the
-            # wheels is told by it; the time counts from when they are driven again. The leg's own stand ends it
-            self._both_since = t
         if self._zero_since is not None and t - self._zero_since >= c.t_coast_s - 1e-9:
             for wh in self.w:
                 wh.unconfirmed = None
@@ -212,7 +216,7 @@ class MtTracker:
             elif self._other_moved(w):
                 wh.unconfirmed = "other_moved"
             elif (self._both_since is not None and other.unconfirmed in (None, "both_still")
-                  and t - max(wh.still_since, other.still_since, self._both_since) >= still_s - 1e-9):
+                  and t - max(wh.still_since, other.still_since, self._both_since) - self._eased_s >= still_s - 1e-9):
                 wh.unconfirmed = other.unconfirmed = "both_still"
 
     def _other_moved(self, w: int) -> bool:

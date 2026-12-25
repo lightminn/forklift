@@ -792,6 +792,7 @@ def test_a_permit_too_slow_to_roll_is_waited_out_or_gone_round_and_never_a_fault
         assert ended["end"] == "arrived", why
     else:  # nothing opens ahead again: it looked for other ways, and if none is left it says that the way is
         assert len(goal["legs"]) > 1 and (ended["end"] == "arrived" or ended["reason"] in ("way_blocked", "no_path")), why
+    assert len(small) >= 40 * min(for_s or 5.0, 5.0), why  # 20 ms each: it was held to that speed so long
     if for_s is None or for_s > 1.0:
         assert ("driving", "near_slow") in a["said"], why  # what the page shows of it
     if for_s is None or for_s > 5.0:
