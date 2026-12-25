@@ -248,6 +248,63 @@ def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
     return (again if again.success else result), told
 
 
+SHORT_ROOM_M = 0.02  # a short move ends this much farther off than the plan from there has to keep
+
+
+def _short_first(pm, fn, payload: dict, result, near: bool, same: bool) -> tuple:
+    """docs/plans/2026-12-25-confirmed-way.md 2: the truck stands before cells it may not drive into. With no way round them,
+    the way it stands on again (``same``) or one like it already tried here (``short["first"]``), a short arc is driven first
+    and the way goes on from its end -- back along it and on, where none is found from there: what holds the truck is judged
+    from where it stands, and a little off that place it is mostly another answer. (the way, the arc's (gear, turn, length))
+    or (``result``, None)."""
+    from forklift_core.planning.geometry import Pose2D
+    from forklift_core.planning.short_move import SHORT_M, short_move
+
+    ask, ok = payload["short"], bool(getattr(result, "success", False))
+    if ok and not same and not ask["first"]:
+        return result, None
+    args, kwargs = payload["args"], dict(payload["kwargs"])
+    grid, geometry, config = kwargs.get("occupancy"), kwargs["geometry"], args[-1]
+    if near and grid is not None and grid.near is not None:
+        grid = grid.near_grid()
+    rects, footprint, bounds = pm.leg_obstacles(payload["kind"], args[0], geometry)
+    others = getattr(args[0], "others", None)
+    seen = [] if others is None else [o["pose"] for o in others.pallets]
+    low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in rects]
+    low += [(*(float(v) for v in q[:3]), geometry.pallet_depth_m, geometry.pallet_width_m) for q in seen]
+    start = args[1]
+    rear, held, tried = (start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), {tuple(m) for m in ask["tried"]}
+    longer = {(g, t, m) for m in SHORT_M[:-1] for g in (1, -1) for t in (0, 1, -1)}
+    rooms = [config.clearance_m] + ([payload["permit_args"][-1].clearance_m] if "permit_args" in payload else [])
+    # with a pallet on the forks the shorter ones first, and back before on
+    turns = ((-1, held[1]), tried | longer), ((-1, held[1]), tried)
+    got = None
+    for how, barred in turns if payload["kind"] == "transport" else ((held, tried),):
+        for room in rooms:
+            got = got or short_move(rear, how, barred, grid, footprint, bounds, config.curvature_limit_inv_m,
+                                    clearance_m=room + SHORT_ROOM_M, platforms=low)
+    if got is None:
+        return result, None
+    short, move = got
+    end = Pose2D(*(float(v) for v in short.poses[-1]))
+    record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
+    for which in ("", "permit_"):
+        if which + "args" not in payload or time.monotonic() >= ask["until"]:
+            continue
+        a, kw = payload[which + "args"], dict(payload[which + "kwargs"])
+        kw.update(occupancy=grid, deadline=min(kw.get("deadline") or math.inf, ask["until"]))
+        if "return_start_backoff_m" in kw:
+            kw["return_start_backoff_m"] = 0.0  # the short move is what it would be
+        on = fn(a[0], end, *a[2:], **kw)
+        if on.success:
+            return pm._join_prefix(short, on, record, "start_backoff"), move
+    if not ok:
+        return result, None
+    back = dataclasses.replace(short, poses=short.poses[::-1].copy(), directions=-short.directions[::-1],
+                               curvatures_inv_m=short.curvatures_inv_m[::-1].copy())
+    return pm._join_prefix(short, pm._join_prefix(back, result, record, "start_backoff"), record, "start_backoff"), move
+
+
 def _run(name: str, payload: dict):
     from forklift_core.planning import pallet_mission as pm
 
@@ -344,12 +401,17 @@ def _run(name: str, payload: dict):
         late = (near_late or permit_late or isinstance(until, float) and time.monotonic() >= until) \
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
+        same, short = same_as_answer(result, payload.get("same_as")), None
+        if payload.get("short") is not None:
+            result, short = _short_first(pm, fn, payload, result, near_from is not None, bool(same.get("same_path")))
+            if short is not None:
+                same, late = {"same_path": False, "short_move": list(short)}, False
         return {"result": result, "tight": tight, **({"permit_clearance": True} if permit else {}),
                 **({} if confirmed is None else {"confirmed": confirmed}),
                 **({} if near_from is None else {"near_growth": near_from}),
                 **({} if near_try is None else {"near_try": near_try}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
-                **same_as_answer(result, payload.get("same_as"))}
+                **same}
     if name == "placement_check":
         from forklift_core.planning.placement_check import judge
 

@@ -797,3 +797,77 @@ def test_a_second_search_is_made_only_where_it_can_help(monkeypatch, dark, permi
     got, calls = _leg_over(monkeypatch, dark, permit=permit)
     assert len(calls) == 1 and got["result"].success
     assert got.get("confirmed", {}).get("why") == ("goal" if dark[100, 40] else None)
+
+
+def _line(*xs):
+    from forklift_core.planning.hybrid_astar import PlanResult
+
+    poses = np.array([(x, 0.0, 0.0) for x in xs], dtype=float)
+    return PlanResult(True, "success", poses, np.ones(len(xs), np.int8), np.zeros(len(xs)), float(abs(xs[-1] - xs[0])), 1)
+
+
+def _short_leg(monkeypatch, *, marks=None, kind="return", direct=None, on=True, same=False, **ask):
+    """A blocked leg job with ``short``; ``direct`` the answer from where the truck stands, ``on`` whether one is found from
+    the short move's end."""
+    from forklift_core.planning.geometry import Bounds, Footprint, Pose2D
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    grid = OccupancyGrid(-2.0, -2.0, 0.05, np.zeros((140, 80), bool) if marks is None else marks)
+    geo = SimpleNamespace(unloaded_footprint=Footprint(0.6, 0.2, 0.3), loaded_footprint=Footprint(0.6, 0.2, 0.3),
+                          pallet_depth_m=0.3, pallet_width_m=0.45)
+    here, asked = Pose2D(0.0, 0.0, 0.0), []
+
+    def fake(world, start, *rest, **kw):
+        asked.append((start.x_m, start.y_m))
+        if start is here:
+            return direct if direct is not None else _way(ok=False)
+        return _line(start.x_m, 4.0) if on else _way(ok=False)
+
+    monkeypatch.setattr(f"forklift_core.planning.pallet_mission.plan_{kind}_leg", fake)
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.leg_obstacles",
+                        lambda *a: ([], geo.loaded_footprint, Bounds(-2.0, 5.0, -2.0, 2.0)))
+    config = PlannerConfig(0.3, clearance_m=0.1)
+    kw = {"geometry": geo, "occupancy": grid}
+    current = direct if same else _way((0, 0), (0, 3))
+    job = {"kind": kind, "args": (SimpleNamespace(), here, config), "kwargs": kw, "retry_on": (),
+           "permit_args": (SimpleNamespace(), here, replace(config, clearance_m=0.06)), "permit_kwargs": dict(kw),
+           "same_as": {"poses": current.poses, "remaining_m": float(current.length_m)},
+           "short": {"held": (1, 0), "first": False, "tried": [], "until": time.monotonic() + 30.0, **ask}}
+    return pw._run("leg", job), asked
+
+
+def test_a_way_round_what_holds_the_truck_needs_no_short_move(monkeypatch):
+    got, _ = _short_leg(monkeypatch, direct=_way((0, 0), (1, 1), (4, 0)))
+    assert "short_move" not in got and got["same_path"] is False and len(got["result"].poses) == 3
+
+
+@pytest.mark.parametrize("why", ["no way", "the way it stands on", "one like it tried already"])
+def test_without_one_the_truck_moves_a_little_and_goes_on_from_there(monkeypatch, why):
+    """docs/plans/2026-12-25-confirmed-way.md 2."""
+    direct = None if why == "no way" else _line(0.0, 2.0, 4.0)
+    got, asked = _short_leg(monkeypatch, direct=direct, same=why == "the way it stands on",
+                            first=why == "one like it tried already")
+    way = got["result"]
+    assert got["short_move"] == [1, 0, 0.4] and got["same_path"] is False and way.success
+    assert way.start_backoff["status"] == "prefix" and way.start_backoff["short_move"] == [1, 0, 0.4]
+    assert asked[-1] == pytest.approx((0.4, 0.0)) and way.poses[-1][:2] == pytest.approx((4, 0))
+
+
+def test_what_was_tried_here_and_what_is_in_the_way_are_not_made(monkeypatch):
+    marks = np.zeros((140, 80), bool)
+    marks[round((0.8 + 2) / 0.05), :] = True  # a wall 0.2 m before the forks
+    got, _ = _short_leg(monkeypatch, marks=marks, tried=[[-1, 0, 0.4]])
+    assert got["short_move"][0] == -1 and got["short_move"][1] != 0
+
+
+def test_a_loaded_truck_goes_back_first_and_the_shorter_way(monkeypatch):
+    assert _short_leg(monkeypatch, kind="transport")[0]["short_move"] == [-1, 0, 0.2]
+
+
+def test_with_no_way_from_its_end_the_truck_comes_back_to_the_one_it_has(monkeypatch):
+    direct = _line(0.0, 2.0, 4.0)
+    way = _short_leg(monkeypatch, direct=direct, same=True, on=False)[0]["result"]
+    assert way.success and way.length_m == pytest.approx(4.8) and way.poses[-1][:2] == pytest.approx((4, 0))
+    xs = np.asarray(way.poses)[:, 0]
+    assert xs.max() == pytest.approx(4.0) and set(np.sign(way.directions)) == {1, -1}
+    assert _short_leg(monkeypatch, on=False)[0]["result"].success is False

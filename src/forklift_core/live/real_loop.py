@@ -7797,7 +7797,8 @@ class RealLoop:
                     self._cap_zero_last = None
                 # 8.1 follow-up D1 scope (Codex plan r3 P2): a zero cap for an occupied cell on the delivery straight is
                 # the goal's own approach -- its second is warned obstacle_at_goal, no plan asked
-                core.blocked_cap_tick(t, rear, cap_ == 0.0 and str(perm_.why) == "occupied")
+                core.blocked_cap_tick(t, rear, cap_ == 0.0 and str(perm_.why) in ("occupied", "unknown"),
+                                      str(perm_.why))
                 if cap_ == 0.0 and core.obstacle_evidence():
                     # 8.1 (Codex impl round 3 P2-1): a refusal the traced evidence shows, whatever the final reason
                     # (an occupied arc one way under the other way's direction_unsure) -- an end stall's arrival

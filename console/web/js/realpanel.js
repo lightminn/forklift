@@ -628,9 +628,9 @@ const WARN_TEXT = {
   tracking_slow: (w, n) => `${PHASE_TEXT[w.phase] ?? w.phase} 예상 시간 초과 ${Math.round(Number(w.elapsed_s))} s / ${Math.round(Number(w.limit_s))} s · 계속 진행 (이번 임무 ${n}회)`,
   // 8.1 follow-up (docs/plans/2026-12-07-real-blocked-replan.md D5-D6): an occupied cell held the transport / return 1 s
   obstacle_replan: (w) => (w.stage === "asked"
-    ? `${PHASE_TEXT[w.phase] ?? w.phase} 장애물로 1 s 멈춤 · 우회 경로를 다시 계획합니다 (${w.count}번째)`
+    ? `${PHASE_TEXT[w.phase] ?? w.phase} ${w.why === "unknown" ? "아직 보지 못한 곳 앞에서" : "장애물로"} 1 s 멈춤 · 우회 경로를 다시 계획합니다 (${w.count}번째)`
     : w.installed
-      ? `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로로 바꿨습니다 (${Number(w.length_m).toFixed(1)} m)`
+      ? `${PHASE_TEXT[w.phase] ?? w.phase} ${w.short_move ? `${w.short_move[0] > 0 ? "앞으로" : "뒤로"} ${Math.round(w.short_move[2] * 100)} cm 움직인 뒤 다시 갑니다` : "우회 경로로 바꿨습니다"} (${Number(w.length_m).toFixed(1)} m)`
       : `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로 없음 (${BLOCKED_STATUS[w.status] ?? w.status})${blockedWhy(w)} · 장애물이 치워지기를 기다립니다`),
   // lead 2026-12-18: a stop replan's way that starts in reverse -- shown only, no wait or confirmation
   stop_replan_reverse: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 다시 계획한 길로 후진으로 다시 출발합니다 (${Number(w.reverse_m).toFixed(2)} m)`,
@@ -749,7 +749,7 @@ export function runWarningRows(status) {
     text: `${h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
-    text: `${PHASE_TEXT[b.phase] ?? b.phase} · 앞이 막혀 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · 치우면 이어서 갑니다` });
+    text: `${PHASE_TEXT[b.phase] ?? b.phase} · ${b.why === "unknown" ? "앞을 아직 보지 못해" : "앞이 막혀"} 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · 치우면 이어서 갑니다` });
   const cv = status.covered_wait;  // no beam from a direction the map has a wall in: it waits, and goes on (lead 2026-12-24)
   if (cv) rows.push({ key: "covered_wait", cls: "warn",
     text: `라이다 앞이 가려졌는지 봐 주세요 · 지도에는 벽이 있는데 돌아오는 빛이 없습니다 · ${Math.round(Number(cv.since_s))} s 째 서 있고, 치우면 스스로 이어서 갑니다` });

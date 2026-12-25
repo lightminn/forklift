@@ -40,7 +40,7 @@ def blocked_return(options=None, where=lambda x: x < 0.9, phase="return_home", l
         r.live_legs = live_legs
     r.start()
     r.submit()
-    block = {"on": True, "where": where}
+    block = {"on": True, "where": where, "why": "occupied"}
     run_until(r, lambda rec: r.core.ms.phase == phase)
     obstacle = r.core.obstacle
     obstacle["dumps"] = 99  # the fake layer has no snapshot to dump
@@ -50,7 +50,7 @@ def blocked_return(options=None, where=lambda x: x < 0.9, phase="return_home", l
         installed = any(row.get("status") == "success" for row in r.core.state.get("blocked_replans", []))
         if (block["on"] and not installed and r.core.ms.phase == phase
                 and block["where"](float(k["current_pose"][0]))):
-            return 0.0, "occupied"
+            return 0.0, block["why"]
         return math.inf, "ok"
     obstacle["layer"].limit = limit
     return r, block
@@ -778,3 +778,62 @@ def test_past_the_time_limit_the_axis_watch_is_still_handed_over_before_a_normal
     for _ in range(300):  # the loop as before from here (the rig's later answers are the same path): no axis latch
         r.tick()
     assert r.core.commands.status == "running", r.core.commands.end_reason
+
+
+# --- docs/plans/2026-12-25-confirmed-way.md 2: before cells not seen empty, and the short moves -----------------------
+def test_unseen_ground_ahead_is_replanned_and_told_as_an_occupied_cell_is():
+    r, block = blocked_return()
+    block["why"] = "unknown"
+    r.stop_answers = [no_room, other_path]
+    run_until(r, lambda rec: rows(r) and r.core.pending is not None)
+    assert rows(r)[0]["why"] == "unknown" and "cells" not in rows(r)[0]
+    ask = r.jobs.submitted[-1][1]["short"]
+    assert ask["held"] == (-1, 0) and ask["first"] is False and ask["tried"] == [] and ask["until"] > 0.0
+    run_until(r, lambda rec: r.core.blocked_wait(now(r)) is not None)
+    told = r.core.blocked_wait(now(r))
+    assert told["why"] == "unknown" and told["limit_s"] is None
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert [x["status"] for x in r.loop.session.results[-1]["blocked_replans"]] == ["invalid_start", "success"]
+
+
+def test_a_covered_lidars_stand_is_waited_out_not_replanned():
+    r, block = blocked_return()
+    block["why"] = "unknown"
+    r.core.obstacle["layer"].shut_hold = lambda way: [[0.0, 0.3]]
+    run_until(r, lambda rec: rec.reason == "hold:unknown")
+    for _ in range(200):
+        r.tick()
+    assert r.core.covered_stands and not rows(r) and r.core.blocked_wait(now(r)) is None
+
+
+def test_an_occupied_stand_asks_for_a_short_move_the_second_time_and_never_the_same_again():
+    r, _ = blocked_return()
+    r.stop_answers = [no_room, no_room, no_room, no_room, no_room]
+    asked = []
+    for n in range(1, 5):
+        run_until(r, lambda rec: len(rows(r)) == n and rows(r)[-1]["status"] not in ("asked",))
+        asked.append(r.jobs.submitted[-1][1].get("short"))
+        if n == 2:
+            r.core._shorts_made.append(("return_home", tuple(rows(r)[-1]["odom"]), (1, 0, 0.4)))  # noqa: SLF001
+            r.core._shorts_made.append(("return_home", (9.0, 9.0), (1, 1, 0.4)))  # noqa: SLF001 -- another place
+    assert asked[0] is None and asked[1]["tried"] == [] and asked[2]["tried"] == [[1, 0, 0.4]]
+    assert [a["first"] for a in asked[1:]] == [True, True, False]
+
+
+def test_a_short_move_installed_is_recorded_told_and_steered_for_standing():
+    r, block = blocked_return()
+    block["why"] = "unknown"
+
+    def short(pend):
+        way = other_path(pend)
+        way.start_backoff = {"status": "prefix", "length_m": 0.4, "short_move": [1, 0, 0.4]}
+        return way
+    r.stop_answers = [short]
+    r.answer_extras = [{"same_path": False, "short_move": [1, 0, 0.4]}]
+    until_installed(r)
+    assert rows(r)[0]["short_move"] == [1, 0, 0.4]
+    assert r.core._shorts_made == [("return_home", tuple(rows(r)[0]["odom"]), (1, 0, 0.4))]  # noqa: SLF001
+    assert warnings(r, "obstacle_replan")[-1]["short_move"] == [1, 0, 0.4]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

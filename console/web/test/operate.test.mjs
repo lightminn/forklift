@@ -236,6 +236,8 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.equal(blocked.title, "앞이 막혀 서 있습니다");
   assert.match(blocked.text, /1200초째 .*7번 찾았고 계속 찾습니다.*치우면 스스로 이어 갑니다/);
   assert.equal(blocked.go, undefined);
+  const unseen = on({ blocked_wait: { phase: "transport", since_s: 8, limit_s: null, tries: 2, why: "unknown" } });
+  assert.match(`${unseen.title} ${unseen.text}`, /아직 다 보지 못해.*8초째.*조금 움직여 다시 보고.*2번째/);
   assert.match(on({ blocked_wait: { phase: "approach", since_s: 22, limit_s: 60 } }).text, /60초가 되면 일을 멈춥니다/);
   assert.match(on({ covered_wait: { phase: "return_home", since_s: 8, sectors: [8] } }).title, /라이다/);
   assert.match(on({ plan_wait: { phase: "return_home", since_s: 3, detour: true, limit_s: 60 } }).title, /다른 길/);
