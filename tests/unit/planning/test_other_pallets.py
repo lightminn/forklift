@@ -171,18 +171,25 @@ def test_a_way_round_is_told_as_one_whichever_time_ends_first(own_s, first):
     assert got.now() <= (math.inf if own_s is None else now + own_s) + 1e-6
 
 
-def test_only_a_way_round_another_pallet_is_joined_with_gear_changes(monkeypatch):
+@pytest.mark.parametrize("plain", ["found", "none", "goal_collision"])
+def test_a_way_round_is_joined_with_gear_changes_only_after_the_plain_search(monkeypatch, plain):
     seen = []
 
-    def planned(start, goal, obstacles, footprint, bounds, config, **kw):
-        seen.append((config.goal_connection, config.rs_min_segment_m))
-        return PlanResult(False, "goal_collision", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+    def planned(start, goal, obstacles, footprint, bounds, config, deadline=None, **kw):
+        seen.append((config.goal_connection, config.rs_min_segment_m, deadline))
+        status = {"none": "timeout"}.get(plain, plain)
+        return PlanResult(plain == "found", status, np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
 
     monkeypatch.setattr(pm, "plan_hybrid_astar", planned)
     config = make_transport_planner_config()
     args = (Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5), config)
     pm._search(*args)
     pm._search(*args, deadline=time.monotonic() + 60.0)
-    pm._search(*args, deadline=op.WayLimit(time.monotonic() + 60.0))
-    assert [s[0] for s in seen] == ["dubins", "dubins", "reeds_shepp"]
-    assert seen[-1][1] == 0.25
+    assert {c for c, _, _ in seen} == {"dubins"}  # no other pallet to go round: as before
+    seen.clear()
+    now = time.monotonic()
+    pm._search(*args, deadline=op.WayLimit(now + 45.0))
+    assert [c for c, _, _ in seen] == ["dubins"] + ["reeds_shepp"] * (plain == "none")
+    assert seen[0][2] == pytest.approx(now + 15.0, abs=1.0)  # a third of its time, 20 s at most
+    if plain == "none":
+        assert seen[1][1] == 0.25 and seen[1][2] == pytest.approx(now + 45.0)
