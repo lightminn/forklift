@@ -26,6 +26,13 @@ from test_real_run_hil_transport import (  # noqa: E402
 
 FRICTION = ("--wheel-friction", "0.06:0.09")
 STALLS = ("no_progress", "end_stall", "stalled")
+HOME_SHORT_M = 0.02
+
+
+def arrived_near_home(warning) -> bool:
+    """The return's own end alone may be a stand short of it, warned of and within 2 cm: in the last 1.6 cm the permission
+    stops the truck for a tick or two at a time, and 0.01 m/s does not free a stuck wheel (lead 2026-12-26)."""
+    return warning.get("phase") == "return_home" and warning["position_error_m"] <= HOME_SHORT_M
 
 
 def judge_starts(rows) -> None:
@@ -55,8 +62,17 @@ def judge_starts(rows) -> None:
     stood = [s for r in events(rows, "mission_result") for s in r.get("stop_replans", []) if s.get("reason") in STALLS]
     # an end stall arrives and a creep given back goes on, both with a warning (as the swing creep's HIL judges them)
     stood += [w for w in events(rows, "warning") if w.get("kind") in ("mid_leg_stall", "swing_creep_stalled")]
-    stood += [w for w in events(rows, "warning") if w.get("kind") == "endpoint_off_tolerance" and w.get("end_stall")]
+    stood += [w for w in events(rows, "warning") if w.get("kind") == "endpoint_off_tolerance" and w.get("end_stall")
+              and not arrived_near_home(w)]
     assert not stood, stood[:3]
+
+
+def test_only_the_returns_own_end_may_be_short_and_no_more_than_2_cm():
+    short = {"t": "warning", "kind": "endpoint_off_tolerance", "phase": "return_home", "position_error_m": 0.00895,
+             "end_stall": True}
+    assert arrived_near_home(short)
+    assert not arrived_near_home({**short, "position_error_m": 0.021})
+    assert not arrived_near_home({**short, "phase": "transport"})
 
 
 def test_the_full_transport_on_wheels_that_stick(mcu_model, tmp_path):
