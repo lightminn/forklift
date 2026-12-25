@@ -367,6 +367,81 @@ def test_a_sweep_reaching_the_rectangle_stops_the_moving_frame():
         [getattr(rec, "reason", None) for rec in r.loop.records[-5:]]
 
 
+def _reads_fast(r, when):
+    """The wheels read 0.5 m/s, a stop that fits nowhere here, on every write ``when(the axle's x)`` says so."""
+    loop, had = r.loop, r.loop._b_motion_mps  # noqa: SLF001
+    loop._b_motion_mps = lambda booked: 0.5 if when(float(loop._rear_now[0])) else had(booked)  # noqa: SLF001
+
+
+def test_a_stop_that_does_not_fit_for_the_reading_of_a_moment_holds_the_approach_and_it_goes_on():
+    """Lead 2026-12-25: the insert goes on where only the speed of a moment does not fit; the approach ended there."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.loop.frozen is not None and r.loop._rear_now is not None)
+    rows, events = [], r.loop.events
+    r.loop.events = lambda e: (rows.append(e), None if events is None else events(e))[1]
+    x0, left = float(r.loop._rear_now[0]), [40]  # noqa: SLF001
+
+    def when(x):
+        if x < x0 + 0.05 or left[0] <= 0:
+            return False
+        left[0] -= 1
+        return True
+
+    _reads_fast(r, when)
+    run_until(r, lambda: ended(r), limit=8000)
+    assert r.core.commands.end_reason == "approach_only_done", r.core.commands.end_reason
+    assert left[0] == 0 and [e for e in rows if e["t"] == "gate" and e["verdict"] == "wait:approach_speed:wait"]
+    assert "b_over_speed" not in r.core.state  # never into the next mission
+    got = [e for e in rows if e["t"] == "mission_result"][-1]["b_over_speed"]
+    assert 1 <= got["held"] <= r.loop.INSERT_HOLDS_END and got["most_mps"] == pytest.approx(0.5)
+
+
+def test_without_a_sample_to_hold_at_the_approach_ends_as_before():
+    """Codex 2026-12-25: a held tick without a STATE sends no zero frame, and the board drives on at its last command."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.loop.frozen is not None and r.loop._rear_now is not None)
+    x0 = float(r.loop._rear_now[0])  # noqa: SLF001
+    _reads_fast(r, lambda x: x >= x0 + 0.05)
+    had, asked = r.loop._hold_sample, []  # noqa: SLF001
+
+    def none_when_fast(*a):
+        asked.append(1)
+        return (None, "no_state") if float(r.loop._rear_now[0]) >= x0 + 0.05 else had(*a)  # noqa: SLF001
+
+    r.loop._hold_sample = none_when_fast  # noqa: SLF001
+    run_until(r, lambda: ended(r), limit=8000)
+    assert asked and r.core.commands.end_reason != "approach_only_done"
+    assert not (r.core.state.get("b_over_speed") or {}).get("held")
+
+
+@pytest.mark.parametrize("bypass", [(), ("f1",)])
+def test_an_approach_held_again_and_again_in_one_place_ends_as_before(bypass):
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.loop.frozen is not None and r.loop._rear_now is not None)
+    x0, asked, events = float(r.loop._rear_now[0]), [], r.loop.events  # noqa: SLF001
+    here = lambda: (r.core.state.get("b_over_speed") or {}).get("here", 0)  # noqa: E731
+    results, cap = [], r.loop._speed_cap  # noqa: SLF001
+
+    def with_bypass():
+        r.loop._tick_bypass = frozenset({*r.loop._tick_bypass, *bypass})  # noqa: SLF001
+        return cap()
+
+    r.loop._speed_cap = with_bypass  # noqa: SLF001
+    r.loop.events = lambda e: (asked.append((here(), r.loop._speed_cap())) if e["t"] == "frame_queued" and e["purpose"] == "drive" else None,
+                               results.append(e) if e["t"] == "mission_result" else None,
+                               None if events is None else events(e))[2]
+    _reads_fast(r, lambda x: x >= x0 + 0.05)
+    run_until(r, lambda: ended(r), limit=8000)
+    assert r.core.commands.end_reason != "approach_only_done"
+    assert any("b_sweep_bound" in str(getattr(rec, "reason", "")) for rec in r.loop.records)
+    assert results[-1]["b_over_speed"]["here"] == r.loop.INSERT_HOLDS_END + 1
+    push = r.loop.INSERT_HOLDS_PUSH
+    assert min(v for n, v in asked if 0 < n < push) > r.loop.INSERT_SLOW_MPS == max(v for n, v in asked if n >= push)
+
+
 def _back_and_across():
     """Back 0.6 m straight, then forward over the same ground at a slant: the two legs cross 0.3 m behind the start."""
     back = np.column_stack([-np.linspace(0.0, 0.6, 13), np.zeros(13), np.zeros(13)])

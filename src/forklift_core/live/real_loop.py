@@ -374,7 +374,7 @@ class RealSession:
         if releases_:
             entry["cusp_releases"] = list(releases_)  # real cusp continue: the mission's release decisions
         state_ = (records.get("state") or {}) if isinstance(records, dict) else {}
-        for key_ in ("lift_target_residual", "lift_accepted", "a_mission"):  # refusal bundle 4 (r5 P2-3), A's warning
+        for key_ in ("lift_target_residual", "lift_accepted", "a_mission", "b_over_speed"):  # refusal bundle 4 (r5 P2-3), A's warning
             if state_.get(key_):
                 entry[key_] = state_[key_]
         stops_ = (records.get("state") or {}).get("stop_replans") if isinstance(records, dict) else None
@@ -896,6 +896,7 @@ class RealLoop:
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
+        self._b_held = None  # an approach held for its speed of a moment alone: when and where
         self._c_slow = None  # an insert over its fit by its speed alone: since when, the last hold and where
         self._c_way = None  # the look at the blades' way before this mission's insert (``_c_way_before_insert``)
         # 10b-3b-3 (R7, Codex plan r1 P2-2): the running C's hold expiry before the insert, wherever it was found
@@ -2220,6 +2221,8 @@ class RealLoop:
         its depth is the spec's). The way there, the transport and the way home keep the session's cap."""
         low, full = self._b_speed_cap(), self.max_speed_mps
         # (a start from a stand alone may ask more: ``_start_speed``)
+        if self._b_softer():
+            return min(low, self.INSERT_SLOW_MPS)
         if "slam" in self._tick_bypass or "f1" in self._tick_bypass or self._declared():
             return low
         kind, phase = self.core.mission_kind, self.core.ms.phase
@@ -2740,8 +2743,33 @@ class RealLoop:
         """10b-2 (plan "B path-following stop"): the outline through the full stop at the larger of the possible
         motion's bound and this frame's speed, over the whole mechanical steering range (the interval seeded at
         ARM), against the range rectangle and the confirmed area; no pose: refused."""
+        return self._b_sweep_at(self._b_motion_mps(booked))
+
+    def _b_over_speed(self, booked, why: str) -> tuple:
+        """The verdict on a piece whose stop does not fit (``why``). Read faster than ``_b_read_at`` lets for the speed at
+        the pallet, and its stop fitting at that: only the speed of this moment does not fit -- the truck is held and goes on (lead
+        2026-12-25, as in the insert), and the approach ends only where it was held again and again in one place.
+        Without a sample to hold at, no zero frame would go out this tick and the board would drive on: ended (Codex)."""
+        v, usual = self._b_motion_mps(booked), self._b_read_at(self._b_speed_cap())
+        if v <= usual or self._b_sweep_at(usual) is not None or self._hold_sample(self._hold_age_s())[0] is None:
+            return why, "alarm"
+        st = self._b_held
+        if st is None or st["mission_id"] != self.core.commands.mission_id:
+            st = self._b_held = {"mission_id": self.core.commands.mission_id, "held": None, "held_from": None, "at": None}
+        o = self.core.state.setdefault("b_over_speed", {"held": 0, "here": 0, "most_mps": 0.0})
+        o["most_mps"] = max(float(o["most_mps"]), v)
+        return (why, "alarm") if self._held_again(st, o, float(self.odom_travel)) else ("wait:approach_speed", "wait")
+
+    def _b_softer(self) -> bool:
+        """The approach was held ``INSERT_HOLDS_PUSH`` times here: the push that starts the wheels is half."""
+        st, o = self._b_held, self.core.state.get("b_over_speed") or {}
+        return (st is not None and st["mission_id"] == self.core.commands.mission_id and self.core.mission_kind == "B"
+                and o.get("here", 0) >= self.INSERT_HOLDS_PUSH and abs(float(self.odom_travel) - st["at"]) <= self.INSERT_PLACE_M)
+
+    def _b_motion_mps(self, booked) -> float:
+        """The larger of the possible motion's bound and this frame's speed."""
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
-        return self._b_sweep_at(max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]]))
+        return max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
 
     def _b_sweep_at(self, v: float) -> str | None:
         """``_b_sweep_refusal`` at the speed ``v`` from where the truck is now."""
@@ -5246,15 +5274,21 @@ class RealLoop:
                 and now - st["since"] <= int(self.INSERT_SLOWING_S * 1e9):
             o["slowed"] += int(fresh)
             return None
-        if st["at"] is None or abs(got["tips_m"] - st["at"]) > self.INSERT_PLACE_M:
-            st["at"], o["here"] = got["tips_m"], 0
+        if self._held_again(st, o, got["tips_m"]):
+            return "insert_speed_bound", "alarm"
+        return "wait:insert_speed", "wait"
+
+    def _held_again(self, st: dict, o: dict, at: float) -> bool:
+        """One more look at a truck held for its speed, ``at`` metres on its way: counted in ``o`` (``held`` in all, ``here``
+        in this place). True: held ``INSERT_HOLDS_END`` times here and no further on."""
+        now = int(self.clock())
+        if st["at"] is None or abs(at - st["at"]) > self.INSERT_PLACE_M:
+            st["at"], o["here"] = at, 0
         if st["held"] is None or now - st["held"] > int(0.3e9) or now - st["held_from"] > int(1e9):
             o["held"], o["here"] = o["held"] + 1, o["here"] + 1  # another hold, or this one's next second
             st["held_from"] = now
         st["held"] = now
-        if o["here"] > self.INSERT_HOLDS_END:
-            return "insert_speed_bound", "alarm"
-        return "wait:insert_speed", "wait"
+        return o["here"] > self.INSERT_HOLDS_END
 
     def _c_insert_speed(self, speed: float, steer) -> float:
         """The insert's speed for this tick: ``INSERT_SLOW_MPS`` at most while the stop from the speed asked or had
@@ -10233,8 +10267,8 @@ class RealLoop:
         left = getattr(tracker, "leg_remaining_m", None)
         cap, kind = self.max_speed_mps, self.core.mission_kind
         if (kind == "C" and self.core.ms.phase == "insert") or (
-                kind == "B" and self.frozen is not None and self.frozen.kind == "B" and self._b_sweep_at(
-                    self.wheel_start.cfg.start_mps + self.B_PREVIEW_SPEED_SLACK_MPS) is not None):
+                kind == "B" and self.frozen is not None and self.frozen.kind == "B" and (self._b_softer() or self._b_sweep_at(
+                    self.wheel_start.cfg.start_mps + self.B_PREVIEW_SPEED_SLACK_MPS) is not None)):
             cap = self._speed_cap()
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
@@ -10518,7 +10552,7 @@ class RealLoop:
                     and self.core.mission_kind == "B" and self.frozen is not None and self.frozen.kind == "B"):
                 why_b = self._b_sweep_refusal(booked)  # 10b-2: first piece and continuations alike
                 if why_b is not None:
-                    return why_b, "alarm"
+                    return self._b_over_speed(booked, why_b)
             if (booked is not None and booked.kind == "drive" and float(booked.speed_mps) != 0.0
                     and self.core.mission_kind == "C" and self.core.ms.phase == "insert"
                     and self.frozen is not None and self.frozen.kind == "C" and self._record_refusal() is None):

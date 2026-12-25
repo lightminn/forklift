@@ -46,6 +46,7 @@ MISSION_KEYS = {
         "delivery_docking", "insertion_error", "insertion_measured", "insertion_truth_yaw_rad",
         "withdraw_certificate", "withdraw_tracking", "lift_tilt_peak", "slam_error_insert_end", "return_home_error",
         "tracking_failure", "handoff", "recoveries",
+        "b_over_speed",  # lead 2026-12-25: the approach's holds for the speed of a moment
         "b_approach",  # 10b-2: B's straight, warnings and arrival (Codex impl round 1 P3: never into the next one)
         "c_mission",  # 10b-3b: C's region, warnings and times (Codex 3b-1 impl P3: never into the next one)
         "pocket_check", "forbidden_pocket_contacts", "pocket_geometry_checks", "repeat_capture", "phase",
