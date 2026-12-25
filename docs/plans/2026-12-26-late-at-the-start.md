@@ -23,6 +23,16 @@ a moment were run again once the rig's layer had a snapshot to show; those runs 
 Both starts are affected: the approach's and the insert's. From the first move's proof on the same losses already stand the truck
 and go on (2026-12-24).
 
+The same 8,016 runs with this change (together with the search at a stand): none ended and none called a person.
+
+After a job ended by one lateness (on main), [start] pressed again:
+
+| ended | [start] again |
+| --- | --- |
+| on the approach, or in the insert before its first move | starts |
+| on the way home | starts |
+| insert, lift, extract, transport, withdraw | the card [forks clear, start]; followed in the rig up to the search for its place |
+
 ## 2. Change
 
 1. `AutoPermit.tick`: an ARM not taken asks `may_rearm` as a lost authority does. `RealLoop._may_rearm` no longer refuses before
