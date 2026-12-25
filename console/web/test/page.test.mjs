@@ -6,7 +6,7 @@ import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, t
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
-import { batteryWords, forkWords, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, forkWords, onTheWay, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
@@ -931,4 +931,18 @@ test("the first screen says that the truck's program is coming up, and a long fi
   assert.match(said(20000).mid, /1분쯤/);
   s.hub = HUB; // it answers, this page's connection just follows
   assert.match(said(null, { link: { down: true, ever: false, since: 9000 } }).mid ?? "", /준비하고 있습니다/);
+});
+
+test("what slows or holds a truck driving over the map is told under what it does", () => {
+  const on = (warning, over = {}) => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id: "g", phase: "driving", warning }, ...over } });
+  assert.match(onTheWay(on("near_slow")), /가까워 느리게/);
+  assert.match(onTheWay(on("way_again")), /다시 찾습니다/);
+  for (const none of [null, st(), on(null), on("steer_short"), on("near_slow", { goal: null }), on("near_slow", { status: { goal_id: "before", warning: "near_slow" } })]) assert.equal(onTheWay(none), "");
+  // words that come and go by themselves: the card, and a button being pressed on it, stay
+  for (const [hub, state] of [[{ ...DRIVE, round: RUNS }, on("near_slow")], [DRIVE, on("near_slow")]]) {
+    const s = truck({ hub, state });
+    assert.match(s.view({ screen: "home" }).mid, /data-live="way"/);
+  }
+  const m = mover({ hub: { ...DRIVE, round: RUNS }, state: on("near_slow") });
+  assert.match(m.view().text, /data-live="way"/);
 });
