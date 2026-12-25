@@ -462,30 +462,12 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     the start along its own heading, forward when positive, back when negative, on the same obstacles, range rectangle
     and other pallets; no search and no way round.
 
-    ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md): with no way at the planner's clearance, once
-    more at the permission's own, the pallet itself kept as far from as before. Not for the relook move."""
+    ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md 6): searched at this clearance, the
+    permission's own, where the planner's is wider; the pallet itself is kept as far from as before. Not for the relook
+    move. The worker asks it after both grids had no way at the planner's."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
-    if permit_clearance_m > 0.0 and relook_m is None:
-        def ask(cfg, target):
-            return plan_approach(scenario, cfg, geometry=geometry, target_pickup=target_pickup, start_rear=start_rear,
-                                 c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
-                                 pickup_bounds=pickup_bounds, occupancy=occupancy, docking_occupancy=docking_occupancy,
-                                 pickup_obstacle=target, deadline=deadline, trace=trace, others=others,
-                                 truck_parts=truck_parts, budget_s=budget_s)
-
-        got = ask(config, pickup_obstacle)
-        clearance = min(config.clearance_m, got.geometry.approach_gap_m / 2)
-        if got.plan.success or got.out_of_time or got.plan.status == "approach:timeout" or permit_clearance_m >= clearance:
-            return got
-        site = scenario.pickup
-        target = pickup_obstacle if pickup_obstacle is not None else Rectangle(
-            site.x_m, site.y_m, geometry.pallet_depth_m, geometry.pallet_width_m, site.yaw_rad)
-        more = 2 * (clearance - permit_clearance_m)  # the pallet itself is kept as far from as before
-        closer = ask(replace(config, clearance_m=permit_clearance_m),
-                     replace(target, length_m=target.length_m + more, width_m=target.width_m + more))
-        return closer if closer.plan.success or closer.out_of_time or closer.plan.status == "approach:timeout" else got
     start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
     probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
                        straight_m=geometry.alignment_straight_m)
@@ -522,7 +504,12 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
     bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
-    approach_config = replace(config, clearance_m=min(config.clearance_m, geo.approach_gap_m / 2))
+    clearance = min(config.clearance_m, geo.approach_gap_m / 2)
+    if 0.0 < permit_clearance_m < clearance:
+        more = 2 * (clearance - permit_clearance_m)
+        pallet = replace(pallet, length_m=pallet.length_m + more, width_m=pallet.width_m + more)
+        clearance = float(permit_clearance_m)
+    approach_config = replace(config, clearance_m=clearance)
 
     def way(also=(), limit=None):
         approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *also],

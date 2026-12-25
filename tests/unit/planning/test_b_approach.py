@@ -147,44 +147,37 @@ def _slot(gap_m):
 
 @pytest.mark.parametrize("gap_m, plain, permit", [(0.15, True, True), (0.08, False, True), (0.04, False, False)])
 def test_a_way_with_none_at_the_planners_clearance_is_looked_for_at_the_permissions(gap_m, plain, permit):
-    """docs/plans/2026-12-25-return-in-narrow.md for the way to the pallet: the later legs had it already."""
-    kw = dict(occupancy=_slot(gap_m))
-    before, trace = _plan(2.6, **kw), []
+    """docs/plans/2026-12-25-return-in-narrow.md 6: the later legs had it already."""
+    from forklift_core.planning.plan_worker import _run
+
+    grid = _slot(gap_m)
+    before = _plan(2.6, occupancy=grid)
     assert before.plan.success is plain, before.plan.status
-    got = _plan(2.6, **kw, permit_clearance_m=0.06, trace=trace)
-    assert got.plan.success is permit, got.plan.status
-    tried = [row["clearance_m"] for row in trace if row["stage"] == "approach_search"]
-    assert tried == ([0.10] if plain else [0.10, 0.06])
+    start = _start_at(2.6, before.geometry)
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=grid, permit_clearance_m=0.06, trace=[])
+    got = _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
+    assert got["result"].success is permit, got["result"].status
+    searched = [r["clearance_m"] for r in got["trace"] if r["stage"] == "approach_search"]
+    assert searched == [0.10 if plain or not permit else 0.06]
     if plain:
-        assert np.array_equal(got.plan.approach.poses, before.plan.approach.poses)
+        assert np.array_equal(got["result"].approach.poses, before.plan.approach.poses)
 
 
 def test_the_target_itself_is_kept_as_far_from_as_before(monkeypatch):
     """Nearer to what stands about, not to the pallet: its rectangle grows by what the clearance gives up."""
-    grid, seen, real = _slot(0.08), [], ba._search
+    seen, real = [], ba._search
 
     def spy(start, end, rects, footprint, bounds, config, **k):
         seen.append((config.clearance_m, rects[-1]))
         return real(start, end, rects, footprint, bounds, config, **k)
 
     monkeypatch.setattr(ba, "_search", spy)
-    _plan(2.6, occupancy=grid, permit_clearance_m=0.06)
+    _plan(2.6)
+    _plan(2.6, permit_clearance_m=0.06)
     (far, hull), (near, wide) = seen
     assert (far, near) == (0.10, 0.06)
     assert wide.length_m - hull.length_m == pytest.approx(0.08) and wide.width_m - hull.width_m == pytest.approx(0.08)
-
-
-def test_a_search_out_of_time_is_not_asked_nearer(monkeypatch):
-    from forklift_core.planning.hybrid_astar import PlanResult
-
-    seen = []
-
-    def spy(start, end, rects, footprint, bounds, config, **k):
-        seen.append(config.clearance_m)
-        return PlanResult(False, "timeout", np.zeros((0, 3)), np.zeros(0), np.zeros(0), 0.0, 0)
-
-    monkeypatch.setattr(ba, "_search", spy)
-    assert _plan(2.6, permit_clearance_m=0.06).plan.status == "approach:timeout" and seen == [0.10]
 
 
 def test_the_target_obstacle_is_the_given_hull():

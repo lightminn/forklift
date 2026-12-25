@@ -71,10 +71,13 @@ the map (0.05 m, half of 0.10 m) and for the way in after the camera's read. It 
 camera reads the pallet from: its gap is 0.28 m or more, so it was searched at the planner's own 0.10 m alone, and a room
 that let the truck carry and go home could still refuse the way to the pallet.
 
-A search for that way that ends with no way (not with its time) is now made once more at the permission's clearance
-(`b_approach.plan_approach`, the first and the one replanned on the way). The pallet itself is kept as far from as before:
-its rectangle grows by what the clearance gives up. The short straight to read the pallet (`relook_m`) keeps its own. A
-way found at the planner's own clearance is the same as before.
+A search for that way that ends with no way (not with its time) is now made once more at the permission's clearance, the
+first and the one replanned on the way (`plan_worker`, `b_approach.plan_approach`'s `permit_clearance_m`). It is asked
+after both grids, the one with far hits grown and the near one, had no way at the planner's own: a 6 cm way round
+outside the approach's area must not come before a 10 cm one inside it (Codex). The pallet itself is kept as far from as
+before: its rectangle grows by what the clearance gives up. Along its own axis that is up to 1.7 cm less when the truck
+stands turned 45 degrees to it, never under the 10 cm. The short straight to read the pallet (`relook_m`) keeps its own.
+A way found at the planner's own clearance is the same as before.
 
 ## 7. Not here
 
