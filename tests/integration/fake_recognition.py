@@ -5,6 +5,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 
 - ``pallet``: its true centre (x, y, yaw) in odom; ``depth_m``: its deck depth;
 - ``b_err_deg``: B reads the pallet turned this much less than it is (about its centre), C reads it as it is;
+- ``b_off_m``: B reads it this far off, (along its own axis, aside): negative along, the pallet is farther than read;
 - ``c_sure_m``: a C whose lens stands farther from the face than this reads it in ``c_far_frames`` of its frames only (the
   truck's camera, 2026-12-23: every frame at 0.52 and 0.66 m, 3 and 0 of 15 at 0.83 m), and says it does not see through
   the openings;
@@ -77,6 +78,9 @@ def install(cfg: dict) -> None:
             yaw = true_yaw - (math.radians(float(cfg.get("b_err_deg", 0.0))) if stage == "B" else 0.0)
             half = float(cfg["depth_m"]) / 2
             face_odom = (cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)
+            if stage == "B":
+                along, aside = (float(v) for v in cfg.get("b_off_m", (0.0, 0.0)))
+                face_odom = compose(face_odom, (along, aside, 0.0))
             rear = tuple(float(v) for v in where["box"]["loop"].odom_pose)
             x, y, turn = compose(inverse(base_pose(rear, where["rear_offset_m"])), face_odom)
             lens = x - cam_x

@@ -3554,12 +3554,14 @@ class RealLoop:
 
     def _relook_seen(self, o: dict, now_ns: int) -> dict | None:
         """What this stand's look saw of the pallet, for the move from this very stand: its face and the outline it may
-        fill, in odom -- the read's own errors, or ``RELOOK_FALSE_M`` where they are less."""
+        fill, in odom -- the read's own errors, or ``RELOOK_FALSE_M`` where they are less. Nothing seen: B's read."""
         from forklift_core.live import c_region as cr
 
         cand, res = self._relook_candidate(o)
-        if cand is None or cand.rivals:
-            return None  # nothing seen; or another pallet seen too: which one is it is not known
+        if cand is None:
+            return self._relook_far_read()
+        if cand.rivals:
+            return None  # another pallet seen too: which one is it is not known
         spec = self.recognition.s.spec
         try:
             err = self.recognition.c_register_inputs(cand, res, self._rec_view(now_ns))["pose_error"]
@@ -3569,6 +3571,23 @@ class RealLoop:
         except (TypeError, ValueError):
             return None
         return {"face_odom": tuple(float(v) for v in cand.face_odom), "rect_odom": rect}
+
+    def _relook_far_read(self) -> dict | None:
+        """The pallet where B's camera read it from afar, as wrong as such a read may be (lead 2026-12-25): B's range
+        rectangle ended the way at a lens distance of 0.72 m on the truck's figures, short of where it reads for sure."""
+        from forklift_core.live import c_region as cr
+
+        rec_ = self.recognition
+        reg, h = rec_.registration, rec_.handoff
+        if reg is None or h is None or reg.stage != "B" or int(h["b_register_serial"]) != int(reg.register_serial):
+            return None
+        face = tuple(float(v) for v in h["b_face_odom"])
+        try:
+            rect = cr.pose_rect(face, float(reg.result.frozen.deck_depth_m), float(rec_.s.spec.deck_width_m),
+                                lateral_m=RELOOK_FALSE_M, along_m=RELOOK_FALSE_M, yaw_rad=RELOOK_FALSE_RAD)
+        except (TypeError, ValueError):
+            return None
+        return {"face_odom": face, "rect_odom": rect, "from": "b"}
 
     def _relook_nearer(self, rl: dict, o: dict, now_ns: int, base: dict) -> bool:
         """Plan 2026-12-23-c-near-read 4: the pallet was read, its place or its openings not for sure. From afar: nearer,
@@ -3604,7 +3623,8 @@ class RealLoop:
         return rl["moves"] < RELOOK_MOVES and not any(x < 0 for x in rl["steps"])
 
     def _relook_hull(self, rl: dict):
-        """What the move keeps off, in the map now: what this stand's look saw, else B's range rectangle."""
+        """What the move keeps off, in the map now: what this stand's look saw, else B's read (``_relook_seen``); B's
+        range rectangle where another pallet was seen too."""
         seen = rl.get("seen")
         return self.core.b_hull({**rl["auth"]["b"], "hull_odom": None if seen is None else seen["rect_odom"]})
 

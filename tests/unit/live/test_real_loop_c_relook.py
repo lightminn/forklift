@@ -189,7 +189,9 @@ def as_far_as_it_may(r, h, d):
     from forklift_core.localization.slam_pose import compose
 
     core, rec, b = r.core, r.loop.recognition, r.loop._relook["auth"]["b"]  # noqa: SLF001
-    hull, area = (Rectangle(*b[k]) for k in ("hull", "area"))
+    seen = r.loop._relook.get("seen")  # noqa: SLF001
+    hull = core.b_hull({**b, "hull_odom": None if seen is None else seen["rect_odom"]})
+    area = Rectangle(*b["area"])
     model = r.loop._b_stop_model()  # noqa: SLF001
     kappa = model.pop("kappa_max_inv_m")
     s = ba.stop_way(speed_mps=0.12, **model)
@@ -266,7 +268,7 @@ def test_a_stand_already_as_near_as_the_lens_should_be_backs_once(monkeypatch):
 
 
 def test_a_move_the_hull_ends_short_of_the_lens_place_goes_on_only_with_room(monkeypatch):
-    """Nothing is read anywhere: the first move goes to where the range rectangle ends it. No room is left there: two looks
+    """Nothing is read anywhere: the first move goes to where the outline of B's read ends it. No room is left there: two looks
     more from that stand, 0.10 m back and one more look, and only then the person (lead 2026-12-25; the truck's 0.72 m)."""
     from forklift_core.live import real_loop as rl_mod
 
@@ -296,7 +298,7 @@ def test_a_pallet_read_at_a_later_look_from_the_nearest_stand_or_a_step_back_cal
 
 
 def test_openings_seen_blocked_by_a_later_look_there_call_the_person_at_once(monkeypatch):
-    """Now that it is read a nearer stand is allowed, once; blocked there too: the person, with no look more and no step back."""
+    """As near as the outline lets it already: the person, with no look more and no step back."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
@@ -310,7 +312,7 @@ def test_openings_seen_blocked_by_a_later_look_there_call_the_person_at_once(mon
             says(r, BLOCKED)
             show(r, True, sum(rl["steps"]))
     end = relook_through(r, [False, False, True], on_tick=then)
-    assert end["state"] == "person" and end["why"] == "opening_blocked" and (end["looks"], end["moves"]) == (2, 2), end
+    assert end["state"] == "person" and end["why"] == "opening_blocked" and (end["looks"], end["moves"]) == (2, 1), end
 
 
 def test_after_the_step_back_it_goes_forward_no_more():
@@ -324,7 +326,7 @@ def test_a_forward_move_too_short_to_help_is_not_made(monkeypatch):
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
-    monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.25)
+    monkeypatch.setattr(rl_mod, "RELOOK_LEAST_M", 0.30)
     end = relook_through(b_done(), [False, False])
     assert end["state"] == "person" and end["steps"] == [pytest.approx(-0.10)] and end["why"] == "relook_spent", end
 
@@ -614,7 +616,7 @@ def test_the_relooks_move_is_sent_by_the_stops_own_shape_and_b_by_its_number():
         for gap in (shape + 0.005, shape - 0.03):
             ahead = fp.front_m + gap + 0.25
             hull = (x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), 0.5, 2.0, yaw)
-            loop.frozen.b.update(hull=hull, area=(x, y, 9.0, 9.0, yaw))
+            loop.frozen.b.update(hull=hull, hull_odom=None, area=(x, y, 9.0, 9.0, yaw))
             by_shape = loop._b_sweep_at(0.12)  # noqa: SLF001
             del loop.frozen.b["relook_m"]
             seen.append((by_shape, loop._b_sweep_at(0.12)))  # noqa: SLF001
@@ -687,20 +689,43 @@ def test_an_unsure_read_that_cannot_go_nearer_is_the_persons_to_register(monkeyp
     assert end["state"] == "read" and end["moves"] == 0 and end["unsure"] == "place", end
 
 
-def test_the_way_is_judged_by_what_this_stand_saw_and_by_bs_range_when_it_saw_nothing(monkeypatch):
+def test_the_way_is_judged_by_what_this_stand_saw_or_by_bs_read_when_it_saw_nothing(monkeypatch):
     """Plan 3: B's range rectangle stands 0.2 m and more before the face. A read of this very stand, even of a few frames,
-    says where the pallet is within ``RELOOK_FALSE_M``: the lens comes to its place."""
+    says where the pallet is within ``RELOOK_FALSE_M``; with none, B's own does (lead 2026-12-25): the lens comes to its
+    place either way, and B's rectangle would have ended it before."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.60)
     steps = {}
-    for name, said, readable in (("nothing", SURE, False), ("few", FEW, True)):
+    for name, said, readable in (("nothing", SURE, False), ("few", FEW, True), ("range", SURE, False)):
         r = b_done()
+        if name == "range":
+            r.loop._relook_far_read = lambda: None
         says(r, said, SURE)
         h = dict(r.loop.recognition.handoff)
         steps[name] = relook_through(r, [readable, True])["steps"][0]
         lens = h["b_face_base"][0] - r.loop.recognition.s.camera_xy[0]
-    assert steps["nothing"] < steps["few"] == pytest.approx(lens - 0.60, abs=0.006), (steps, lens)
+    assert steps["nothing"] == steps["few"] == pytest.approx(lens - 0.60, abs=0.006), (steps, lens)
+    assert steps["range"] < steps["nothing"] - 0.05, steps
+
+
+@pytest.mark.parametrize("along, aside", [(-0.12, 0.12), (-0.12, -0.12), (0.12, 0.12)])
+def test_a_far_read_twelve_centimetres_wrong_leaves_every_move_off_the_pallet(monkeypatch, along, aside):
+    """The lead, 2026-12-25: past the 0.10 m the outline is given. ``along`` negative: the pallet is nearer than read."""
+    r = b_done()
+    h = dict(r.loop.recognition.handoff)
+    core, rec = r.core, r.loop.recognition
+    end = relook_through(r, [False] * 4)
+    assert end["steps"][0] > 0 and end["steps"][-1] < 0 and end["why"] == "relook_spent", end
+    x, y, yaw = h["end_odom_rear"]
+    fx, fy, fyaw = h["b_face_odom"]
+    fx, fy = fx + along * math.cos(fyaw) - aside * math.sin(fyaw), fy + along * math.sin(fyaw) + aside * math.cos(fyaw)
+    tip = float(core.geometry.axle_to_fork_tip_m)
+    nearest = min((fx - x) * math.cos(yaw) + (fy - y) * math.sin(yaw) - tip - sum(end["steps"][:k + 1])
+                  for k in range(len(end["steps"])))
+    lens_to_tip = tip - float(rec.s.rear_offset_m) - float(rec.s.camera_xy[0])
+    assert nearest >= 0.68 - lens_to_tip + min(along, 0.0) - 0.01, (nearest, lens_to_tip)  # the truck: 0.186 m
+    assert nearest > 0.10, nearest
 
 
 def test_without_the_option_a_c_is_decided_as_before():
@@ -736,10 +761,10 @@ def test_another_pallet_seen_too_keeps_bs_range(monkeypatch):
             seen.append((rl["seen"], r_.loop.recognition.observe, rl["step_m"]))
             r_.loop.recognition.worker = rr.SyncWorker(read=lambda frames, *a: [bd.FrameRead(()) for _ in frames])
 
-    relook_through(r, [True, False, False], on_tick=watch)
+    relook_through(r, [True, False, False, False], on_tick=watch)
     ((kept, o, step),) = seen
     assert kept is None and o["look_for"] == "place", o
-    assert step == pytest.approx(0.1497, abs=0.006)  # as with nothing seen
+    assert step == pytest.approx(0.1497, abs=0.006)  # by B's range rectangle: B's read would be one of the two
 
 
 def test_something_low_in_the_blades_way_keeps_it_standing():
@@ -823,6 +848,7 @@ def test_the_step_back_is_judged_as_the_move_forward_is(monkeypatch):
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.60)
     r = b_done()
     says(r, FEW, ((), False, 0))
+    r.loop._relook_far_read = lambda: None  # B's own read gone too: its range rectangle is left
     end = relook_through(r, [True, False])
     assert end["state"] == "person" and end["moves"] == 1 and end["why"] in ("hull_too_close", "outside_area"), end
 

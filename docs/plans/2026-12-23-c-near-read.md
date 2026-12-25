@@ -38,14 +38,15 @@ One move, forward, to the lens at 0.68 m from the face; as far as the rules allo
   look, put in the map by the correction of now wherever it is asked (the plan, the adoption, every send), as the truck is.
 - Nothing at the blades' height in the forks' way there, by the frames of every look from this stand (`blade_way`), read or not. The
   move is held on one correction from its start, so it ends where that was judged.
-- Nothing seen: B's rectangle (0.27 m before the face). From B's stand on the truck (the lens at about 0.93 m) one move
-  then reaches about 0.81 m, still past what was sure; what that look sees carries the second move.
+- Nothing seen: B's own read from afar, with 0.10 m and 5 deg of it as above (lead 2026-12-25). B's rectangle, which this
+  used before, stands 0.2 m and more before the face and ended the move at 0.72 m or farther, where the camera is not
+  known to read. Wrong by 0.12 m along, the read still leaves the tips 0.19 m before the face. The stopping check is the
+  same.
 - The tips no nearer the face than 0.10 m, and the outline than the stop error and the fork margin, as B's end.
 - Less than 0.03 m to gain: the lens is at its place already: the old 0.10 m back, once, if the same checks let it. The way ahead is not free: the
   person, with the reason.
 - At most two moves forward, the 5 s, the authority, STOP and the lease as before.
-- Nothing read and no nearer stand left, whatever ended the way there (2026-12-25; the pallet's outline ends it at 0.72 m on
-  the truck, and the person was called at once): two looks more from that stand, then the 0.10 m back and one look, then the
+- Nothing read and no nearer stand left, whatever ended the way there (2026-12-25; the person was called at once): two looks more from that stand, then the 0.10 m back and one look, then the
   person. Openings seen blocked are not looked at again for that: the person, as before.
 
 ## 4. Sure of the place, and the openings (PR 1)
