@@ -159,6 +159,15 @@ def near(a, b) -> bool:
     return math.dist(a[:2], b[:2]) <= 0.1 and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= 0.09
 
 
+def slow_for(permit, command) -> bool:
+    """Whether the way driven is let go no faster than turns the wheels, for something near it: told on the page (lead
+    2026-12-25: a truck that creeps or stands there says why)."""
+    sent, pm = (command or {}).get("sent") or 0.0, permit or {}
+    limit = pm.get("limit_mps")
+    return bool(sent and pm.get("direction") == (1 if sent > 0 else -1) and pm.get("blocked") == "occupied"
+                and limit is not None and limit < BLOCKED_LIMIT_MPS)
+
+
 def held_way(permit, command) -> int | None:
     """The gear (1 or -1) ``command`` drives in when ``permit`` holds that very way to a stand for something seen in it.
     By what was sent: a truck told to stand (its steering settling, no new state) is answered for ahead all the same."""
@@ -1030,7 +1039,7 @@ class GotoClient:
         while self.p.closed_code is None:
             s = self.state()
             bp = self.belief.pose(s)
-            rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx,
+            rep = await self.status(gid, "looking", pose=None if bp is None else list(bp), fix=fx, warning=getattr(self, "seeks", None),
                                     timeout=max(0.05, min(5.0, end - time.monotonic())))
             if isinstance(rep, dict) and rep.get("t") == "ack":
                 return time.monotonic() <= end
@@ -1349,6 +1358,7 @@ class GotoClient:
         footprint = self.G.grown(self.footprint, goal.get("outline"))  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
         given = time.monotonic()
+        self.seeks = None
         await self.status(gid, "planning")
         why = await self.enter()
         end, reason = (None, None) if why is None else ("failed", why)
@@ -1579,7 +1589,7 @@ class GotoClient:
                     last_status = time.monotonic()
                     rem = math.hypot(bp[0] - target[0], bp[1] - target[1])
                     q = s.get("steering_rad")
-                    warn = ("steer_short" if short else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
+                    warn = ("near_slow" if slow_for(s.get("permit"), held) else "steer_short" if short else "steer_estimate" if q and self.steer.estimate_only(float(sum(q) / len(q))) else None)
                     fix = {} if fix_out is None else {"fix": fix_out}
                     if self.report_async(gid, "driving", remaining_m=rem, path=path_xy, pose=list(bp), warning=warn, **fix):
                         fix_sent = fix_tried = fix_out
@@ -1639,7 +1649,8 @@ class GotoClient:
                 break
             bp = self.belief.pose(self.state())
             # the truck stays drawn where the client believes it while it stands and looks (Codex E r4 P2-5)
-            await self.status(gid, "looking", pose=None if bp is None else list(bp))
+            self.seeks = "way_again" if leg_end == "stalled" and not blind else None  # told until the next leg drives
+            await self.status(gid, "looking", pose=None if bp is None else list(bp), warning=self.seeks)
         if end == "failed" and reason in ("lost", "no_belief", "not_standing", "state_stale"):
             # Codex BC r1 P1-7: a lost belief is no start for the next goal -- a new standing look must accept first
             self.localized = False
