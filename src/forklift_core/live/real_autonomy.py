@@ -192,6 +192,18 @@ class AutoPermit:
         self._note(now_ns, "rearm_asked")
         return None
 
+    @property
+    def lost_in(self) -> str | None:
+        """The state the authority was lost in, while ``rearming``."""
+        return self._rearm_to
+
+    def back_to_start(self, now_ns: int) -> None:
+        """Let go before the first move, and the board disarmed since (``rearm_refusal``): the mission starts again from
+        its first ARM, every start check with it. It stays this permit's to collect."""
+        if self.state == REARMING:
+            self.state, self._rearm_to = OFF, None
+            self._note(now_ns, "back_to_start")
+
     def withdraw_arm(self, now_ns: int, reason: str) -> bool:
         """The asked ARM is taken back before any of its bytes went out (plan 2026-12-17-start-retry): the caller
         dropped the host's exchange, the MCU never heard of it, so nothing is to be disarmed and the permit is off. The
@@ -247,7 +259,7 @@ class AutoPermit:
                 self.state, self._rearm_to = self._rearm_to or READY, None
                 self._note(now_ns, "ready")
             elif not host.arming and not host.authorized:
-                self._lost(now_ns, "arm_failed", self.rearming)
+                self._lost(now_ns, "arm_failed", True)
         elif self.state in (READY, DRIVING):
             if not host.authorized:
                 self._lost(now_ns, "authorization_revoked", True)

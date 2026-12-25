@@ -7,7 +7,7 @@ from real_loop_rig import Rig
 
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_loop as rl
-from forklift_core.mcu_link.messages import Arm, Drive
+from forklift_core.mcu_link.messages import Arm, Drive, RejectReason
 
 LIMIT_S = rl.START_RETRY_S
 
@@ -285,9 +285,7 @@ def test_an_arm_whose_byte_went_out_is_not_withdrawn():
     assert r.permit.withdraw_arm(r.now, "late") is False and r.permit.state == ra.ARMING
 
 
-def test_after_an_unanswered_arm_the_same_registration_starts_again():
-    """``arm_failed`` ends the mission, nothing else: the stop released and [start] pressed, the pallet and the
-    destination as they were registered (lead 2026-12-17)."""
+def test_one_unanswered_arm_is_asked_again():
     r = rig()
     take, unheard = r.mcu.receive, []
 
@@ -297,6 +295,25 @@ def test_after_an_unanswered_arm_the_same_registration_starts_again():
         return take(msg, seq)
 
     r.mcu.receive = deaf_once
+    r.submit()
+    run_until(r, lambda rec: r.loop.session.results)
+    assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"] and unheard
+
+
+def test_after_a_refused_arm_the_same_registration_starts_again():
+    """``arm_failed`` ends the mission, nothing else: the stop released and [start] pressed, the pallet and the
+    destination as they were registered (lead 2026-12-17)."""
+    r = rig()
+    take, refused = r.mcu.receive, []
+
+    def refuse_once(msg, seq):
+        if isinstance(msg, Arm) and not refused:
+            r.mcu.reject = RejectReason.DRIVER_NOT_READY
+            return refused.append(msg)
+        r.mcu.reject = None
+        return take(msg, seq)
+
+    r.mcu.receive = refuse_once
     r.submit()
     run_until(r, lambda rec: r.loop.session.results)
     assert [e["reason"] for e in r.loop.session.results] == ["real:arm_failed"] and r.permit.state == ra.LATCHED
