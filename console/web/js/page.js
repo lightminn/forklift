@@ -626,7 +626,7 @@ const ACT = {
   relive() { // the round is ended first: the hub starts no program anew under a truck somebody holds
     S.r = { pid: hub.status?.child?.pid ?? null, at: now(), ended: false };
     round.halt();
-    said("그만하기", hub.send("round_stop"));
+    said("다시 켜기", hub.send("round_stop")).then((x) => { if (!x.ok && x.why !== "round_none") S.r = null; }); // not heard: the button is still there
   },
   drive() {
     S.care = false;
