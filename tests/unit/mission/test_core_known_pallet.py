@@ -75,8 +75,8 @@ def ask(core, inputs, pickup=PICKUP, t=11.0):
     return core.known_pallet_request(t, REAR, inputs, pickup)
 
 
-def answer(core, plan=None, t=12.0, ok=True):
-    value = {"result": plan if plan is not None else MissionPlan(), "trace": [{"stage": "approach"}]}
+def answer(core, plan=None, t=12.0, ok=True, trace=None):
+    value = {"result": plan if plan is not None else MissionPlan(), "trace": trace or [{"stage": "approach"}]}
     core.jobs.answers[core.pending.job] = (ok, value if ok else "worker died\nstack")
     return core.job_hold(t, REAR, 0.0, False)
 
@@ -154,6 +154,22 @@ def test_a_plan_that_failed_or_a_worker_error_adopts_nothing(plan, ok, reason):
     answer(core, plan, ok=ok)
     assert core.commands.status == "failed" and core.commands.end_reason == reason
     assert ms.phase == "complete" and not started and core.paths == {} and "planning_target_source" not in state
+
+
+def test_a_refused_plan_leaves_which_way_was_missing_on_which_marks_and_how_near():
+    """Lead 2026-12-25: a record with the first failure's name alone sent the search to the wrong place."""
+    core, ms, state, started, inputs, calls = known_core()
+    told = []
+    core.hooks.warn = lambda t, kind, values, key=None: told.append((kind, values))
+    ask(core, inputs)
+    answer(core, MissionPlan("return_home:no_path"), trace=[
+        {"stage": "insert", "status": "success"},
+        {"stage": "transport_search", "status": "invalid_goal", "clearance_m": 0.1, "expansions": 3},
+        {"stage": "return_home", "status": "no_path", "clearance_m": 0.06, "near": True}])
+    assert core.commands.end_reason == "prepare:known:return_home:no_path"
+    assert told == [("prepare_no_way", {"ways": [
+        {"stage": "transport_search", "status": "invalid_goal", "clearance_m": 0.1},
+        {"stage": "return_home", "status": "no_path", "clearance_m": 0.06, "near": True}]})]
 
 
 @pytest.mark.parametrize("change, why", [
@@ -295,3 +311,12 @@ def test_the_registered_approach_asks_for_the_second_plan_only_with_its_option()
     core.jobs.answers[core.pending.job] = (True, {"result": MissionPlan(), "trace": [], "lead_retry": retry})
     core.job_hold(12.0, REAR, 0.0, False)
     assert core.commands.status == "running" and state["async_plans"][-1]["lead_retry"] == retry
+
+
+def test_the_first_plan_has_the_permissions_clearance_only_with_its_option():
+    core, _ms, _state, _started, inputs, _calls = known_core()
+    ask(core, inputs)
+    assert "permit_clearance_m" not in core.jobs.submitted[-1][1]["kwargs"]
+    core, _ms, _state, _started, inputs, _calls = known_core(real_permit_clearance_m=0.06)
+    ask(core, inputs)
+    assert core.jobs.submitted[-1][1]["kwargs"]["permit_clearance_m"] == 0.06
