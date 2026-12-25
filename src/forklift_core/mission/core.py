@@ -12592,7 +12592,8 @@ class MissionCore:
              "asked": self._plan_context(rear, applied)})
 
     AHEAD_AGAIN_S = 5.0  # a way back not found, or its search given up for another, is looked for again after this
-    AHEAD_RETURN_PHASES = ("approach", "insert", "lift", "extract", "transport", "lower", "settle", "withdraw")
+    BEFORE_CARRY = ("approach", "insert", "lift", "extract", "transport")
+    AHEAD_RETURN_PHASES = (*BEFORE_CARRY, "lower", "settle", "withdraw")
     # the worker's own: from farther off a way is not taken, but for a little along its heading (``plan_worker._from_here``)
     AHEAD_START_M, AHEAD_START_RAD, AHEAD_ALONG_M = 0.02, math.radians(1.0), 0.10
 
@@ -12611,15 +12612,16 @@ class MissionCore:
         return {"ahead": a.tag} if a is not None and a.leg == leg and a.gen == self.commands.mission_gen else {}
 
     def _ahead_wanted(self) -> str | None:
-        """The leg to look for while the truck does something else: the carry as the forks go in
-        (docs/plans/2026-12-24-carry-ahead.md); the way back as soon as the carry is known, until it is driven
-        (docs/plans/2026-12-25-return-ahead.md)."""
+        """The leg to look for while the truck does something else: the carry on the way to the pallet and in
+        (docs/plans/2026-12-24-carry-ahead.md), also where the first plan had one, for it is planned again at its start;
+        once it is driven the way back, until that is (docs/plans/2026-12-25-return-ahead.md)."""
         options, phase = self.options, self.ms.phase
         if (self.commands.status != "running" or not getattr(options, "grid_planning", False)
                 or getattr(options, "s10_stop_at_lift", False)):
             return None
-        if self.leg_unsearched("transport"):
-            return "transport" if phase == "insert" else None
+        if self.mission_kind != "B" and phase in self.BEFORE_CARRY and "extract" in self.paths and (
+                self.leg_unsearched("transport") or not self.obstacle.get("live_replanned", {}).get("transport")):
+            return "transport" if phase in ("approach", "insert") else None
         if (phase in self.AHEAD_RETURN_PHASES and self.mission_kind != "B" and self.leg_unsearched("return_home")
                 and "withdraw" in self.paths):
             return "return_home"
@@ -12649,7 +12651,7 @@ class MissionCore:
         if leg is None or self.job_pending() or not self._grid_ok():
             return
         target = self.pocket.get("planning_pickup")
-        if leg == "transport" and (a is not None or target is None):
+        if leg == "transport" and target is None:
             return
         end = np.asarray(self.paths["extract" if leg == "transport" else "withdraw"].poses[-1], float)
         if a is not None and a.leg == leg:
