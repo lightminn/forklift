@@ -4124,6 +4124,39 @@ class MissionCore:
         self.state["insert_along_max_m"] = max(abs(along), float(self.state.get("insert_along_max_m", 0.0)))
         return np.array([float(rear[0]) + along * c, float(rear[1]) + along * s, float(rear[2])])
 
+    # m, rad: a correction this far from the steady one, or from the one before it, is steered by at once
+    STEADY_MOST = (0.03, math.radians(0.5))
+    _steady = None  # (the SLAM's correction as the steering has it, the one it was made from)
+
+    def steady_aim(self, rear, dt: float) -> tuple | None:
+        """What the steering's pose is off the one of now (``aim_offset``): the SLAM's corrections, taken over
+        ``real_steady_follow_s`` (0: as they come). The scan matches scatter by up to a centimetre and 0.2 deg, ten a
+        second; each moved the steering's target, the motor ran after it and the wheels crept behind it half of the way
+        (docs/plans/2026-12-25-steady-follow.md). The curvature alone is made from it: how far along, off the path, at an
+        end and how fast are judged on the pose of now (Codex round 1). Never in the insert, which has a rule of its own."""
+        tau, slam = float(getattr(self.options, "real_steady_follow_s", 0.0) or 0.0), self.slam
+        if tau <= 0.0 or slam is None or slam["tracker"].applied is None or self.ms.phase == "insert":
+            self._steady = None
+            return None
+        now, applied = tuple(float(v) for v in rear), tuple(float(v) for v in slam["tracker"].applied[0])
+        was, self._steady = self._steady, (applied, applied)
+        if was is None or was[0] == applied:
+            return None
+        odom = compose(invert(applied), now)
+
+        def from_now(correction) -> tuple:
+            old = compose(correction, odom)
+            return old[0] - now[0], old[1] - now[1], math.remainder(old[2] - now[2], math.tau)
+        off = from_now(was[0])  # where the steering has the truck
+        for d in (off, from_now(was[1])):
+            if math.hypot(d[0], d[1]) > self.STEADY_MOST[0] or abs(d[2]) > self.STEADY_MOST[1]:
+                return None
+        keep = tau / (tau + float(dt))
+        off = tuple(keep * v for v in off)
+        self._steady = compose((now[0] + off[0], now[1] + off[1], now[2] + off[2]), invert(odom)), applied
+        self.state["steady_off_max_m"] = max(math.hypot(off[0], off[1]), float(self.state.get("steady_off_max_m", 0.0)))
+        return off
+
     def _docking_window(self) -> bool:
         """The insert, a raised pick's stand-and-lift or the approach's last straight before it, of a docking that follows
         the SLAM."""
@@ -4257,6 +4290,7 @@ class MissionCore:
             # follower reads the pose -- an arrival is judged and held on the latest one (Codex on #948)
             if self.slam_stand(t, False):
                 rear = hooks.slam_rear(t)
+        trackers[ms.phase].aim_offset = self.steady_aim(rear, dt)
         tracking = trackers[ms.phase].update(self.insert_follow_pose(rear), signed_speed, dt)
         if real_diag_:
             tr_ = trackers[ms.phase]

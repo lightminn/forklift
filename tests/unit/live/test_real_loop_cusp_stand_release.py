@@ -162,8 +162,8 @@ def test_without_the_option_the_stand_is_replanned(monkeypatch):
 
 
 def test_never_in_the_approach_or_the_insert(monkeypatch):
-    # A's approach with a cusp, the replan open as in the real run: the stand is replanned, never released; the ask
-    # itself is refused by the core in any stage but the two (B's stand and C's insert are approach / insert stages)
+    # A's approach with a cusp, the replan open as in the real run: the stand is replanned, never released
+    # with ``real_approach_stand_release`` off, as here (on: test_real_loop_approach_stand_release.py), nor in the insert
     r = Rig(frames=True, operator="confirm_all", full_transport=True,
             core_options={**STAND, "real_approach_stop_replan": True})
     r.plan.approach = CuspPath(0.0, -0.6, 2.0, -1)

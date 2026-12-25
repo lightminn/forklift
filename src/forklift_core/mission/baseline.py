@@ -80,6 +80,7 @@ MISSION_KEYS = {
         "insert_clearance",
         # docs/plans/2026-12-17-insert-follow-slam.md: the insert's jumps, its side and what was taken off along the way
         "slam_jumps", "insert_side", "insert_side_max_m", "insert_along_max_m",
+        "steady_off_max_m",  # docs/plans/2026-12-25-steady-follow.md: how far the followed pose was behind
         "drop_overhang", "lower_nudges",  # docs/plans/2026-12-17-raised-drop.md 4
         "surface_evidence", "lift_plan_spent",  # 17-a: the real raised pick's record-only evidence, the plan spent
     ),
