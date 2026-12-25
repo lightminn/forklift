@@ -289,7 +289,7 @@ class CompiledChecker(CompositeChecker):
                       bool(grid._empty), float(grid.origin_x_m), float(grid.origin_y_m), float(grid.resolution_m))  # noqa: SLF001
 
     def arc_free(self, pose, count, ds, direction, curvature, sweep_m, clearance_m) -> bool:
-        return self._arc(float(pose[0]), float(pose[1]), float(pose[2]), count, ds, int(direction), float(curvature),
+        return self._arc(float(pose[0]), float(pose[1]), float(pose[2]), int(count), float(ds), int(direction), float(curvature),
                          float(sweep_m), float(clearance_m), *self._args)
 
 
