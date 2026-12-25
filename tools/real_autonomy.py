@@ -991,6 +991,7 @@ def _start_place(rr, prep, host, tr, sock, record, stop) -> float:
     from forklift_core.live.real_sources import RealScanSource
 
     if prep.map_grid is None or prep.lidar is None:
+        record.put({"t": "start_place", "status": "no_map", "start_rear": list(prep.cfg.start_rear)})
         return 0.0  # no map of the place to look on
     began = time.monotonic()
     src = RealScanSource(sock, prep.lidar, prep.start_ns)
@@ -998,7 +999,10 @@ def _start_place(rr, prep, host, tr, sock, record, stop) -> float:
     def read_scans():
         now = time.monotonic_ns()
         src.scan_source_events(now)
-        return src.scans(now)
+        got = src.scans(now)
+        if src.fatal is not None:  # what ends a run ends it here too: the run's own source starts anew on this socket
+            raise rr.AssemblyRefused([src.fatal])
+        return got
 
     left = sp.read_place(prep.paths.bundle_root, prep.map_id)
     try:

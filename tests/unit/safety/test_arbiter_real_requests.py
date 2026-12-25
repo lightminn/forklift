@@ -40,6 +40,7 @@ PAYLOADS = {
     "recovery": {"recovery_id": 1, "action": "done"},
     "recognize": {"stage": "B", "pallet_id": "P1"},  # 10b plan 3.1
     "place": {"item": "pallet", "id": "P1", "pose": [3.0, 0.0, 0.0]},  # map placement plan 4
+    "start_place": {"id": "c1", "pose": [3.0, 0.0, 0.0]},  # docs/plans/2026-12-25-operating-start-place.md
 }
 
 
@@ -137,6 +138,10 @@ def test_on_without_a_callback_is_unsupported():
     ("relocalize_confirm", {"generation": True}),
     ("relocalize_confirm", {"generation": "1"}),
     ("relocalize_declare", {}),
+    ("start_place", {"id": "c1", "pose": [3.0, 0.0]}),
+    ("start_place", {"id": "c1", "pose": [3.0, 0.0, float("nan")]}),
+    ("start_place", {"id": 1, "pose": [3.0, 0.0, 0.0]}),
+    ("start_place", {"pose": [3.0, 0.0, 0.0]}),
     # 10b plan 3.2: the register form is told by its key -- both (one null too), neither, or a non-string id: invalid
     ("pallet_register", {"pallet_id": "P1", "pose": [3.0, 0.0, 0.0], "candidate_id": "B1"}),
     ("pallet_register", {"pallet_id": "P1", "pose": None, "candidate_id": "B1"}),

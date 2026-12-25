@@ -26,7 +26,7 @@ from forklift_core.plant.mcu_host import HostConfig
 from forklift_core.plant.port import RealPlantPort
 from forklift_core.plant.real_vehicle import RealOdometry
 from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
-from forklift_core.safety.arbiter import REAL_LEASED, Arbiter, ArbiterConfig
+from forklift_core.safety.arbiter import FAULT_CLEAR_LEASED, REAL_LEASED, Arbiter, ArbiterConfig
 
 from test_teleop_bridge_cycle import MS, VEH, FakeMcu
 
@@ -188,11 +188,20 @@ class FreshMcu(FakeMcu):
     # can say ``on``; off by default (the fake MCU's other tests keep the untrusted defaults)
     count_valid = False
     COUNTS_PER_M, LIFT_ORIGIN, LIFT_EPOCH, CALIBRATION = 1000.0, 5000, 1, 7
+    refuse_clear = None  # the RejectReason a CLEAR_FAULTS is answered with (injection)
+
+    def trip(self, mode, faults):
+        """The board latches a fault or its emergency button, as the firmware: the outputs off, whatever is asked next."""
+        self.mode, self.faults, self.cmd = mode, faults, (0.0, 0.0)
 
     def receive(self, msg, seq):
-        from forklift_core.mcu_link.messages import Drive, Mode
+        from forklift_core.mcu_link.messages import ClearFaults, Drive, FaultFlag, Mode, RejectReason
 
         super().receive(msg, seq)
+        if isinstance(msg, ClearFaults) and not self.deaf and self.mode in (Mode.FAULT, Mode.ESTOP) and msg.boot_id == self.boot:
+            self.reject = self.refuse_clear
+            if self.refuse_clear is None:
+                self.mode, self.faults, self.reject, self.rx = Mode.DISARMED, FaultFlag(0), RejectReason.NONE, seq
         if isinstance(msg, Drive) and self.mode == Mode.ARMED and msg.arm_gen == self.gen and self.zero_seen:
             self.lift_target = float(msg.lift_m)
 
@@ -352,7 +361,7 @@ class FakeImu:
 
 class Rig:
     def __init__(self, *, cfg=None, plan=None, frames=None, check=None, operator=None, direction_evidence=True,
-                 initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, reloc=False,
+                 initial_seq=None, watch=None, real_layer=False, imu=False, real_requests=False, fault_clear=False, reloc=False,
                  check_builder=True, operating=False, imu_unqualified=False, no_depth=False, scan_period_s=0.10,
                  recognition=None, full_transport=False, started_of=None, core_options=None, grid_ready=None):
         self.direction_evidence = direction_evidence
@@ -521,7 +530,8 @@ class Rig:
         self.real_requests = real_requests
         self.console_out: list = []  # what the console received besides the ticks
         self.arbiter = Arbiter(EPOCH, ArbiterConfig(tick_s=0.02, auto_lease_loss="stop", external_stop=True,
-                                                    disarm_ignores_control_gen=True, real_requests=real_requests),
+                                                    disarm_ignores_control_gen=True, real_requests=real_requests,
+                                                    fault_clear_requests=fault_clear),
                                lambda: f"t{next(tokens)}", mission=core.commands)
         self.channels = RealChannels()
         self.link = RealLink(self.arbiter, self.channels, tick_period_s=0.05, state_period_s=0.1)
@@ -592,7 +602,7 @@ class Rig:
         self.arbiter.unpowered = self.loop.disarmed_now
         self.core = core
         # 5c-1: the real console's connection carries a request token (its real requests go through the ledger)
-        self.token = 900_001 if real_requests else None
+        self.token = 900_001 if real_requests or fault_clear else None
         self._seq = itertools.count(1)
         self.channels.connect("c1", "op", control=True, token=self.token)
         self.lease = None
@@ -854,7 +864,7 @@ class Rig:
                "control_gen": self.arbiter.control_gen, **fields}
         if self.lease is not None:
             msg.setdefault("lease_id", self.lease)
-        if self.token is not None and (kind in REAL_LEASED or kind == "recovery"):
+        if self.token is not None and (kind in (*REAL_LEASED, *FAULT_CLEAR_LEASED) or kind == "recovery"):
             msg.setdefault("request_token", self.token)
             msg.setdefault("request_seq", next(self._seq))
         self.channels.message("c1", "op", msg)

@@ -161,21 +161,17 @@ async def _come_up(p, *, first: bool = True) -> None:
     p.saw("the start position", start_choice=st().get("start_choice"), pose=(st().get("map") or {}).get("pose"), truth=p.truth()[1:4])
 
 
-async def pick(port: int, out: Path, log: dict) -> None:
-    """MOCK_PICK=1: the operating run ends, the place it left is made another one, and the run comes up asking. A person
-    presses the place the truck stands at, and the run started anew is there (2026-12-25 operating-start-place)."""
-    async with console(port, out, log) as p:
-        await _come_up(p)
-    await person.mode(port, out, {}, "off")
-    left = next(Path(os.environ["SLAM_BUNDLE_ROOT"]).glob("last_place.json"))
-    d = json.loads(left.read_text())
-    x, y, yaw = d["pose"]
-    left.write_text(json.dumps({**d, "pose": [x + 1.5, y + 0.5, yaw + 0.6]}))
-    await person.mode(port, out, {}, "operating")
+async def _says_where(port: int, out: Path, log: dict, *, must: bool = False) -> None:
+    """The run asks where the truck stands when its scans fit more than one place of the map: a person presses the one it
+    stands at, and the run started anew is there."""
     async with console(port, out, log) as p:
         st = lambda: p.status or {}  # noqa: E731
-        await p.until(lambda: st().get("start_choice") is not None and st().get("standing"), 90, "the run does not ask where it is")
-        choice, (tx, ty, tyaw) = st()["start_choice"], p.truth()[1:4]
+        await p.until(lambda: st().get("standing") and (st().get("start_choice") if must
+                                                        else (st().get("permit") or {}).get("state") == "OFF"),
+                      90, "the run does not ask where it is" if must else "the console did not open")
+        choice, (tx, ty, tyaw) = st().get("start_choice"), p.truth()[1:4]
+        if choice is None:
+            return
         p.saw("the truck asks where it is", choice=choice, truth=(tx, ty, tyaw))
         at = min(choice["candidates"], key=lambda c: math.hypot(c[0] - tx, c[1] - ty))
         await p.press("lease_request")
@@ -184,7 +180,23 @@ async def pick(port: int, out: Path, log: dict) -> None:
     await person.mode(port, out, {}, "operating")
 
 
+async def pick(port: int, out: Path, log: dict) -> None:
+    """MOCK_PICK=1: the operating run ends, the place it left is made another one, and the run comes up asking. A person
+    presses the place the truck stands at, and the run started anew is there (2026-12-25 operating-start-place)."""
+    await _says_where(port, out, log)
+    async with console(port, out, log) as p:
+        await _come_up(p)
+    await person.mode(port, out, {}, "off")
+    left = next(Path(os.environ["SLAM_BUNDLE_ROOT"]).glob("last_place.json"))
+    d = json.loads(left.read_text())
+    x, y, yaw = d["pose"]
+    left.write_text(json.dumps({**d, "pose": [x + 1.5, y + 0.5, yaw + 0.6]}))
+    await person.mode(port, out, {}, "operating")
+    await _says_where(port, out, log, must=True)
+
+
 async def two(port: int, out: Path, log: dict) -> None:
+    await _says_where(port, out, log)
     async with console(port, out, log) as p:
         st = lambda: p.status or {}  # noqa: E731
         await _come_up(p, first=not os.environ.get("MOCK_PICK"))

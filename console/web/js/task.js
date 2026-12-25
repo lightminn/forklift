@@ -7,7 +7,7 @@ import { standWhy } from "./profile.js";
 const GAP_MS = 250; // after an answer: the next state shows what it did
 const SLOW_MS = 1500; // after a refusal
 const LONG_MS = 10000; // no word from the truck for longer: a person presses again, as js/hands.js
-const CLEARS = 3;
+export const CLEARS = 3; // a fault that stays after so many clears ends the press: the person looks at the truck
 
 const flashing = (hub) => Boolean(hub?.flash?.job && !["done", "ended"].includes(hub.flash.job.stage));
 
@@ -32,6 +32,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
   let refused = null; // {step, why}
   let seenAt = null; // the last word from the truck
   const end = () => { job = null; };
+  const letting = (st) => Boolean(st.why?.clear) && job.clearing && (busy || now() < nextAt);
 
   return {
     enter({ map = null } = {}) {
@@ -45,7 +46,8 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
       end();
     },
     // fields: what the last request carries; pose: the truck's own place, of several it could be in
-    // program: (st) -> this state is of the program the job started; what the one before said ends nothing
+    // program: (st) -> this state is of the program the job started; what the one before said ends nothing. comes: the
+    // same, of the one its next request to the hub starts
     press(kind, st, { fields = {}, pose = null, program = null, ...more } = {}) {
       job = { kind, fields, pose, program, ...more, gen: st?.mode === "STOPPED" ? st.control_gen : null, holder: st?.lease?.holder ?? null, own: 0, clears: 0, up: st?.mode !== "STOPPED", at: now() };
       refused = null;
@@ -74,6 +76,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
         if (!job.stopped && (job.up || more > job.own)) return end();
         if (more > 0) job.own -= more;
         [job.gen, job.holder] = [st.control_gen, holder];
+        if (letting(st)) return; // the last clear is on its way: this state may be from before it
         if (st.why?.clear && job.clears >= CLEARS) return end();
       } else job.up = true;
       if (!busy && done(job, st, hub)) end();
@@ -86,6 +89,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
       busy = true;
       const mine = job;
       if (what === "mode" || what === "use") [asked, again] = [true, false];
+      if (mine) mine.clearing = what === "clear";
       if (what === "clear") mine.clears += 1;
       Promise.resolve(send(what, what === "place" ? { pose: mine.pose } : what === "use" ? use : mine?.fields, mine)).then((r) => {
         const no = r?.t === "reject" || r?.ok === false;
@@ -94,7 +98,10 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
         refused = no && (what === "place" || !String(why).startsWith("stale")) && why !== "switching" ? { step: what, why } : null;
         if (what === "mode" || what === "use") {
           if (no) asked = soon ? false : asked;
-          else use = null;
+          else {
+            use = null;
+            if (mine?.comes) mine.program = mine.comes; // from here on the one before says nothing to it; a STOP until now did
+          }
           if (no && !soon && mine && job === mine) end();
         }
         if (!no && what === "clear") mine.own += 1;
