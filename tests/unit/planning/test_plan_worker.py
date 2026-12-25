@@ -908,3 +908,12 @@ def test_with_no_way_from_its_end_the_truck_comes_back_to_the_one_it_has(monkeyp
     assert way.success and way.length_m == pytest.approx(4.8) and way.poses[-1][:2] == pytest.approx((4, 0))
     assert set(np.sign(way.directions)) == {1, -1}
     assert _short_leg(monkeypatch, on=False)[0]["result"].success is False
+
+
+def test_with_no_way_at_all_it_moves_and_goes_on_the_way_it_was_held_on(monkeypatch):
+    """Mock unk1 (ws1 32693): four searches of 6 s each ran out, and the truck stood where it was."""
+    held = _line(*np.linspace(0.0, 4.0, 101))
+    got = _short_leg(monkeypatch, on=False, way=(held.poses, held.directions, held.curvatures_inv_m))[0]
+    way = got["result"]
+    assert got["short_move"] == [1, 0, 0.4] and way.success and way.length_m == pytest.approx(4.8)
+    assert way.start_backoff["status"] == "prefix" and set(np.sign(way.directions)) == {1, -1}

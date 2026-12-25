@@ -263,6 +263,7 @@ def _short_first(pm, fn, payload: dict, result, near: bool, same: bool) -> tuple
     or (``result``, None)."""
     from forklift_core.planning import other_pallets as op
     from forklift_core.planning.geometry import Pose2D
+    from forklift_core.planning.hybrid_astar import PlanResult
     from forklift_core.planning.short_move import SHORT_M, short_move
 
     ask, ok = payload["short"], bool(getattr(result, "success", False))
@@ -318,8 +319,12 @@ def _short_first(pm, fn, payload: dict, result, near: bool, same: bool) -> tuple
         on = fn(a[0], end, *a[2:], **kw)
         if on.success:
             return pm._join_prefix(short, on, record, "start_backoff"), move
-    if not ok:
-        return result, None
+    if not ok:  # what was left of the way it is held on: from there the marks and what is seen are others
+        if ask.get("way") is None or len(ask["way"][0]) < 2:
+            return result, None
+        poses, directions, curvatures = (np.array(v) for v in ask["way"])
+        steps = np.hypot(*np.diff(poses[:, :2], axis=0).T)
+        result = PlanResult(True, "held_way", poses, directions, curvatures, float(steps.sum()), 0)
     back = dataclasses.replace(short, poses=short.poses[::-1].copy(), directions=-short.directions[::-1],
                                curvatures_inv_m=short.curvatures_inv_m[::-1].copy())
     return pm._join_prefix(short, pm._join_prefix(back, result, record, "start_backoff"), record, "start_backoff"), move
