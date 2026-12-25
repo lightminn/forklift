@@ -577,6 +577,28 @@ def test_a_preparation_whose_inputs_changed_is_asked_again_once_then_fails(chang
     assert core.commands.end_reason == f"prepare:{why}" and not started
 
 
+@pytest.mark.parametrize("real", [True, False])
+def test_a_first_plan_is_looked_for_again_however_often_the_slams_place_changed(real):
+    """Lead 2026-12-26: a standing truck's place changed twelve times in 150 s; two of those ended a job at its start."""
+    core, ms, state, started, inputs = preparing_core()
+    core.options.real_transport_core = real
+    for attempt in range(1, 6):
+        core.prepare_request(11.0 + attempt, REAR, inputs, {})
+        core.jobs.answers[core.pending.job] = (True, ladder(Plan("success"), 0, statuses=("success",)))
+        core._applied_now = lambda k=attempt: (0.0313 * (k % 2), 0.0, 0.0)
+        core.pending.applied = (0.0313 * ((attempt + 1) % 2), 0.0, 0.0)
+        assert core.job_hold(11.5 + attempt, REAR, 0.0, False).hold and core.pending is None
+        assert state["async_plans"][-1]["dropped"] == "correction"
+        if not real and attempt == 2:
+            assert core.commands.end_reason == "prepare:correction"  # the simulation's rule is as it was
+            return
+        assert core.commands.status == "preparing"
+    core.prepare_request(20.0, REAR, inputs, {})
+    core.jobs.answers[core.pending.job] = (True, ladder(Plan("success"), 0, statuses=("success",)))
+    core.job_hold(20.5, REAR, 0.0, False)
+    assert core.commands.status == "running" and started
+
+
 def test_the_destinations_reference_is_made_before_anything_changes_and_its_failure_fails_only_the_preparation():
     """Codex stage 2 impl P2-6: the cast ran after the start processing had changed the options, paths and trackers."""
     core, ms, state, started, inputs = preparing_core()
