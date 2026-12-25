@@ -341,10 +341,10 @@ function runningCard(st, { stopped, live, job, task }) {
 
 // a press on its way to the mission: what it waits for
 const LONG_MS = 40000;
-function waitingCard({ st, hub, task, hasLease, now = null }, { stopped }) {
+function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, { stopped }) {
   const base = { ...STILL, title: "시작하고 있습니다", mid: "", side: [], stage: "ready", stopped };
   if (hub?.mode !== "operating" || !hub.child?.listening || !isOperating(st)) return { ...base, title: "운용 모드를 켜고 있습니다", text: "차는 아직 움직이지 않습니다." };
-  if (!hasLease && (st.lease?.holder ?? null) !== null) return { ...base, text: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다." };
+  if (!hasLease && ![null, clientId].includes(st.lease?.holder ?? null)) return { ...base, text: "다른 화면이 차를 몰고 있어 기다립니다. 그 화면에서 [처음] 으로 나가면 이어집니다." };
   if (st.standing === false) return { ...base, text: "차가 다 멈추기를 기다립니다." };
   const long = now !== null && now - task.job.at > LONG_MS;
   if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };

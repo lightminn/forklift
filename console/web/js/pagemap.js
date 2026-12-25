@@ -77,7 +77,7 @@ export function drawPageMap(cv, m, tok, view) {
   }
   const places = m.move?.places ?? [];
   for (const [x, y, yaw] of places) drawTruck(c, P, s, { x_m: x, y_m: y, yaw_rad: yaw }, m.chassis, tok);
-  placeNumbers(places).forEach((at, i) => tag(c, P(...at), `${i + 1}`, tok.ink, tok)); // where a press is told apart by (candidateHit)
+  if (places.length > 1) placeNumbers(places).forEach((at, i) => tag(c, P(...at), `${i + 1}`, tok.ink, tok)); // where a press is told apart by (candidateHit)
 }
 
 // ------------------------------------------------------------------ the places of a pallet move

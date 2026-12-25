@@ -202,7 +202,8 @@ def test_a_truck_driving_waits_for_nothing_and_a_blocked_transport_has_no_limit(
         for k in range(41):
             core.permission(10.0 + 0.5 * k, REAR, 0.0, 0.3, False, None)
         # the transport and the return do not end on it: told without a limit (docs/plans/2026-12-25-return-in-narrow.md 3)
-        want = None if phase == "approach" else {"phase": phase, "since_s": 20.0, "limit_s": None, "tries": 0}
+        want = None if phase == "approach" else {"phase": phase, "since_s": 20.0, "limit_s": None, "tries": 0,
+                                                 "why": "occupied"}
         assert core.blocked_wait(30.0) == want, phase
 
 
