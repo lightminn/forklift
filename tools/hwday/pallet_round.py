@@ -278,7 +278,8 @@ def go_on(path, r, a, run=child):
     if left:
         print(f"\n{r['done'][-1]} 끝. 볼 것: {LOWERED if r['done'][-1] == 'down' else LOOK[r['done'][-1]]}. 이어 가기: pallet_round.py next ({SAID[left[0]]})", flush=True)
     else:
-        print(f"\n한 바퀴 끝 ({sum(t['s'] for t in r['tries']):.0f} s)", flush=True)
+        print(f"\n한 바퀴 끝 ({sum(t['s'] for t in r['tries']):.0f} s): "
+              + " · ".join(f"{t['stage']} {t['s']:.0f}" for t in r["tries"]), flush=True)
     return 0
 
 
