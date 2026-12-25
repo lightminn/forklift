@@ -88,3 +88,19 @@ def test_the_record_says_when_a_search_was_asked_how_it_ended_and_why_it_was_thr
     assert first["dropped"] == "correction" and first["finished_s"] - first["requested_s"] >= 2.9
     assert last["dropped"] is None and last["status"] == "success"
     assert rows[2]["requested_s"] >= first["finished_s"]
+
+
+def test_a_way_thrown_away_for_a_changed_place_goes_along_with_the_next_request_to_be_looked_at_only():
+    """Whatever keeps changing the place, the truck does not stand for ever (lead 2026-12-26)."""
+    r = at_the_search()
+    tracker0, first = r.core.trackers["transport"], r.jobs.submitted[-1][1]
+    assert "again" not in first
+    found = []
+    r.stop_answers = [lambda pend: found.append(r.live_leg(pend.phase, pend.rear, stop=True)) or found[-1]]
+    r.slam.correction = (0.0, 0.08, 0.0)
+    run_until(r, lambda rec: r.core.trackers["transport"] is not tracker0)
+    asked = [p for name, p in r.jobs.submitted if name == "leg" and "again" in p]
+    assert len(asked) == 1 and asked[0]["again"]["result"] is found[0]
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    assert len([p for name, p in r.jobs.submitted if name == "leg" and "again" in p]) == 1  # no later leg was given it

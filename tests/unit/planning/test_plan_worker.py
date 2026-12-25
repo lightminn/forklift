@@ -805,6 +805,23 @@ def test_a_way_sent_along_is_taken_by_a_worker_that_never_saw_it(ahead):
     assert pw._run("leg", {**_carry_job(start=(0.0, 0.05)), "ahead": 7, "ahead_answer": kept})["ahead"] == "start"
 
 
+@pytest.mark.parametrize("start", [(0.0, 0.0), (0.0, 0.08), (-0.09, 0.0)])
+def test_a_way_thrown_away_for_a_changed_place_is_only_looked_at_again(ahead, monkeypatch, start):
+    """Lead 2026-12-26: whatever keeps changing the place, the truck does not stand there searching for ever."""
+    monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_transport_leg", None)  # nothing is searched
+    out = pw._run("leg", {**_carry_job(start=start), "again": {"result": ahead, "tight": False}})
+    assert out["again"] == {"again": "taken"} and out["result"] is ahead
+
+
+def test_a_way_thrown_away_is_searched_anew_where_it_no_longer_holds(ahead):
+    on_it, kept = ahead.poses[len(ahead.poses) // 2], {"result": ahead, "tight": False}
+    for told, job in (({"again": "blocked", "by": "marks"}, _carry_job(occupied=[on_it[:2]])),
+                      ({"again": "blocked", "by": "goal"}, _carry_job(drop=(3.0, 1.2))),
+                      ({"again": "start"}, _carry_job(start=(0.0, 0.13)))):  # its beginning is too far aside
+        out = pw._run("leg", {**job, "again": kept})
+        assert out["again"] == told and out["result"] is not ahead and out["result"].success
+
+
 def test_the_way_back_looked_for_ahead_leaves_the_carry_where_it_is(ahead, monkeypatch):
     monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg", lambda *a, **k: _way())
     assert pw._run("leg_ahead", {"tag": 8, "leg": _back_job()})["status"] == "success"

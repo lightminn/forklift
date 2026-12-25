@@ -279,6 +279,30 @@ def _take_ahead(pm, payload: dict) -> tuple:
     way = _from_here(answer["result"], payload["args"][1])
     if way is None:
         return None, {"ahead": "start"}
+    got, met = _clear_now(pm, payload, way, answer)
+    if got is None:
+        return None, {"ahead": "blocked", "ahead_by": met[0]}
+    return got, {"ahead": "taken", **({"ahead_by": met[0]} if met else {})}
+
+
+AGAIN_M, AGAIN_RAD = 0.10, math.radians(2.0)  # a way is driven on over a SLAM correction of this size too
+
+
+def _take_again(pm, payload: dict) -> tuple:
+    """(the way this leg was answered with a moment ago or None, what is told of it): thrown away because the truck's place
+    changed while it was searched for (``payload["again"]``: that answer). From a place near its beginning it is looked at on
+    this job's grids and not searched for again (docs/plans/2026-12-26-search-at-a-stand.md)."""
+    answer, start = payload["again"], payload["args"][1]
+    x, y, yaw = (float(v) for v in answer["result"].poses[0])
+    if (math.hypot(start.x_m - x, start.y_m - y) > AGAIN_M
+            or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AGAIN_RAD):
+        return None, {"again": "start"}
+    got, met = _clear_now(pm, payload, answer["result"], answer)
+    return got, {"again": "blocked" if got is None else "taken", **({"by": met[0]} if met else {})}
+
+
+def _clear_now(pm, payload: dict, way, answer: dict) -> tuple:
+    """(``way``, found by ``answer``, as the answer to this job or None, what each look that turned it down met)."""
     # judged as it was found, then as the searches after that one would judge it (``_run``: the asker's clearance, the
     # permission's, then the near marks at both): searched anew it came to one of those too, with the pallet up for a
     # minute and more (slowed mocks, 2026-12-26). The searches before it were gone through when it was found
@@ -294,13 +318,12 @@ def _take_ahead(pm, payload: dict) -> tuple:
         kwargs = payload[room + "kwargs"]
         by = dropped_by(way, *payload[room + "args"], **(kwargs if near is None else near_kwargs(kwargs) or kwargs))
         if by is None:
-            return ({"result": way, "tight": False, **({"permit_clearance": True} if room else {}),
-                     **({} if near is None else {"near_growth": near})},
-                    {"ahead": "taken", **({"ahead_by": met[0]} if met else {})})
+            return {"result": way, "tight": False, **({"permit_clearance": True} if room else {}),
+                    **({} if near is None else {"near_growth": near})}, met
         met.append(by)
         if by == "goal":
             break
-    return None, {"ahead": "blocked", "ahead_by": met[0]}
+    return None, met
 
 
 CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take
@@ -478,6 +501,17 @@ def _run(name: str, payload: dict):
                       **({} if not got.blocking_pallets else {"blocking_pallets": list(got.blocking_pallets)})}}
     if name == "leg_ahead":
         return _leg_ahead(payload)
+    if name == "leg" and payload.get("again") is not None:
+        got, told = _take_again(pm, payload)
+        if got is None:
+            got = _run("leg", {k: v for k, v in payload.items() if k != "again"})
+        else:
+            from forklift_core.planning.path_compare import same_as_answer
+
+            way, confirmed = _confirmed(_leg_fn(pm, payload), payload, got["result"], "near_growth" in got)
+            got = {**got, "result": way, **({} if confirmed is None else {"confirmed": confirmed}),
+                   **same_as_answer(way, payload.get("same_as"))}
+        return {**got, "again": told}
     if name == "leg" and payload.get("ahead") is not None:
         got, told = _take_ahead(pm, payload)
         if got is None:
