@@ -43,11 +43,13 @@ from forklift_core.live import recovery_record as rrec
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
 from forklift_core.localization.start_reloc import base_from_rear, rear_from_base
+from forklift_core.mcu_link.battery import battery_view
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FW_STOP_FAULTS, FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
+from forklift_core.plant.put_down import on_platform
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
 from forklift_core.plant.steer_push import SteerPush, slew_start
 from forklift_core.safety.arbiter import DEFERRED, Feedback, OperatorWait
@@ -120,6 +122,7 @@ def recovery_verdict(reason: str, *, kind: str, booked_kind: str | None, booked_
     return "wait:recovery_record", "wait"
 
 
+WAY_POINTS = 200  # real_status.path: the most points of the way shown
 RECORD_CLOSE_SHOWN_NS = 1_000_000_000  # P4b-2b-3 (§2 item 10): a close this long shows as pending on real_status
 
 
@@ -821,6 +824,8 @@ class RealLoop:
         self._loaded_stop = LoadedStopWatch()  # C2b: the loaded stop record (record only)
         self.timed_lift = None  # TimedLift: the lift without its encoder; None or not active: STATE's own lift_m
         self.battery_volts_of = None  # (state) -> volts for its speed, None without a battery scale
+        self.battery_scale = None  # the same scale, for the console's battery
+        self._way_shown = (None, None)  # the tracker real_status.path was made of, and that path
         self.inside_free = None  # PR-c1 C5: the inside-body gate (InsideFreeGate) the loop feeds, None without one
         self._ls_trigger = self._ls_leg_end = False
         self._moved_for = None  # the mission whose first moving DRIVE has been written whole (design 6, 6)
@@ -1796,10 +1801,21 @@ class RealLoop:
             elif not tl.short:
                 how, verdict = "not_checked", "confirm"  # the time went by; what the forks hold nothing here sees
         elif kind == "settled":
+            on_m = float(request.get("drop_surface_m") or 0.0)
             if tl is None:
                 how, verdict = "measured", "confirm"
-            elif self._landed(tl, float(request.get("drop_surface_m") or 0.0)):
-                how, verdict = "current", "confirm"
+            else:
+                # onto the floor only where something held the motor; the person's own steps, once begun, are theirs to end
+                felt = tl.landed_m is not None
+                there = None if on_m > 0.0 and self.core.lower_nudge is not None else on_platform(
+                    felt=felt, driven=on_m > 0.0 and tl.sensed and not tl.short, platform_m=on_m,
+                    counted_m=float(tl.landed_m if felt else tl.height_m),
+                    from_m=self.core._carry_target_m())  # noqa: SLF001
+                # held well above the floor or off the support's height: pressed on once, and if it is held there again
+                # told and gone on from (lead 2026-12-25)
+                if there is not None and (there.sure or not there.felt or stage in self._self_again):
+                    how, verdict = "current" if there.sure else "current_off" if there.felt else "not_felt", "confirm"
+                    seen.update(off_m=there.off_m, on_m=on_m)
         elif kind == "withdrawn":
             out = self._tips_out_m()
             seen = {"tips_out_m": out}
@@ -1887,13 +1903,6 @@ class RealLoop:
         """The question a person is to answer now; None with none open or one the vehicle answered itself."""
         open_, told = self.core.operator_open(), self._self_told
         return None if open_ is not None and told in ((open_["serial"], "confirm"), (open_["serial"], "again")) else open_
-
-    @staticmethod
-    def _landed(tl, surface_m: float) -> bool:
-        """The lift's motor was held where the pallet's place is, by the height counted to there."""
-        from forklift_core.live.timed_lift import SHORT_OF_FLOOR_M
-
-        return tl.landed_m is not None and abs(tl.landed_m - surface_m) <= tl.error_m + SHORT_OF_FLOOR_M
 
     def _tips_out_m(self) -> float | None:
         """How far the fork tips stand in front of the pallet just put down, by the way driven since; None: not known."""
@@ -1992,6 +2001,8 @@ class RealLoop:
             "targets_revision": core.targets.revision,
             # the survey map, the truck on it (its rear axle; None while its place is not known) and what is placed
             "map": None if self.placement is None else self.placement.map_view(self.rear_in_map()),
+            "path": self.way_in_map(),
+            "battery": battery_view(None if self.host.state is None else self.host.state.battery_adc, self.battery_scale),
             "placement": None if self.placement is None else self.placement.view(
                 start_bypass=self._start_bypass(), camera_missing=self.recognition is None and not self._raised_pick()
                 and bool(getattr(self.core.options, "real_c_relook", False))),
@@ -5463,6 +5474,7 @@ class RealLoop:
         if not self._wheels_stand():
             tl.let_go()
             return "hold", None
+        tl.support_m = float(core._raised_plan().drop_m) if phase == "lower" and core._raised_drop_real() else 0.0  # noqa: SLF001
         press = tl.step(goal, self.samples[-1].state, way)
         return ("hold", None) if press is None else press
 
@@ -6618,6 +6630,21 @@ class RealLoop:
     def rear_in_map(self):
         """The rear axle's pose in the map at this tick, or None while the truck's place there is not known."""
         return self._rear_now if self.core.relocalize_generation() is None else None
+
+    def way_in_map(self):
+        """The way being followed now, for the console's map: the rear axle's [x, y] (m) from its start to its end, at
+        most ``WAY_POINTS`` with every change of gear kept. None without one, and while the truck's place is not known
+        (the way is in the frame the truck is followed in, the map's only then). Made once for each way."""
+        running = self.core.commands.status in self.MISSION_ACTIVE and self.core.commands.status not in ("accepted", "preparing")
+        tracker = self.core.trackers.get(self.core.ms.phase) if running and self.rear_in_map() is not None else None
+        if tracker is None:
+            return None
+        if self._way_shown[0] is not tracker:
+            poses, gears, _ = tracker.path_arrays()
+            ends = [0, *(np.flatnonzero(gears[1:-1] != gears[2:]) + 1).tolist(), len(poses) - 1][:WAY_POINTS]
+            keep = np.unique(np.r_[ends, np.linspace(0, len(poses) - 1, WAY_POINTS - len(ends)).astype(int)])
+            self._way_shown = (tracker, [[round(float(x), 3), round(float(y), 3)] for x, y in poses[keep, :2]])
+        return self._way_shown[1]
 
     def rear_received(self):
         """``rear_in_map`` on the SLAM's newest correction: at a stand the tracker keeps a small change back (30 mm,

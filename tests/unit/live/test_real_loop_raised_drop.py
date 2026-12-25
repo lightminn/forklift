@@ -7,12 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from forklift_core.mcu_link.messages import FaultFlag
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live.real_loop import RealLoop
 from forklift_core.mission.lift_plan import LiftGeometry, PocketBand, plan_lift
 from real_loop_rig import Rig
 from test_real_loop_operator_wait import Plan, back, cut, drives, resume, run_until, seconds, sink, still
-from test_real_loop_timed_lift import rig as timed_rig
+from forklift_core.plant.put_down import ROOM_ABOVE_M
+from test_real_loop_timed_lift import rig as timed_rig, self_checked, until_asked_or_over
 
 DROP_M = 0.10
 GEOMETRY = LiftGeometry(blade_bottom_m=0.0275, blade_top_m=0.0525, stroke_m=0.25, end_margin_m=0.01)
@@ -147,36 +149,90 @@ def test_past_the_supports_edge_the_operator_is_asked_before_the_lowering():
     assert [kind for kind, _ in r.asked] == ["lifted", "overhang", "settled", "withdrawn"]
 
 
+def supported(high=DROP_M):
+    """The fake's forks held by a support of that height until the settle's own way down begins."""
+    def each(r):
+        out = (r.core.state.get("raised_settle") or {}).get("lowering")
+        r.mcu.least = high if r.core.ms.phase in ("lower", "withdraw", "settle") and not out else 0.0
+    return each
+
+
 @pytest.mark.parametrize("up,down", [(1.0, 1.0), (1.15, 0.85), (0.85, 1.15)])
-def test_by_drive_time_the_operator_brings_the_forks_to_the_support(monkeypatch, up, down):
-    r = timed_rig(monkeypatch, up=up, down=down)
+@pytest.mark.parametrize("asked", [False, True], ids=["by itself", "a person asked"])
+def test_by_drive_time_the_forks_go_down_until_the_support_holds_them_and_a_little_up_to_leave(monkeypatch, up, down, asked):
+    r = (timed_rig if asked else self_checked)(monkeypatch, up=up, down=down)
     onto(r)
-    hooks = object.__getattribute__(r.core.hooks, "_base")
-    at, inner, steps = [], hooks.operator_check, []
-
-    def look(request):
-        if request["kind"] != "settled":
-            return inner(request)
-        off = r.mcu.lift - DROP_M  # what the operator sees
-        if abs(off) > 0.006 and len(steps) < 12:
-            steps.append((request["serial"], -1 if off > 0 else 1))
-            return None
-        at.append(r.mcu.lift)
-        return inner(request)
-
-    hooks.operator_check = look
-
-    def step(r):
-        if steps and steps[-1] is not None and len(steps) % 2:
-            assert r.core.nudge_lower(r.loop._t(r.now), steps[-1][1]) is None  # noqa: SLF001
-            steps.append(None)
-
-    seen = run(r, step)
+    seen = run(r, supported())
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete"), r.core.commands.end_reason
-    assert at and abs(at[-1] - DROP_M) <= 0.006 and bool(steps) == (up != 1.0)
+    if not asked:
+        assert [(e["kind"], e["how"]) for e in r.told][1] == ("settled", "current"), r.told
+    assert min(heights(seen, "lower")) == pytest.approx(DROP_M)
     out = heights(seen, "withdraw")
     assert max(out) - min(out) < 1e-9  # no press inside the pocket
-    assert max(heights(seen, "return_home")) < 0.005 and not math.isnan(r.loop.lift_view()["height_m"])
+    assert DROP_M + 0.004 < out[0] < DROP_M + ROOM_ABOVE_M  # off the support, the pallet not lifted
+    assert max(heights(seen, "return_home")) < 0.012 and not math.isnan(r.loop.lift_view()["height_m"])
+
+
+@pytest.mark.parametrize("amps, high, how", [(0.6, DROP_M, "not_felt"), (5.4, 0.0, "current_off")])
+def test_on_a_support_it_goes_on_with_a_word_when_it_was_not_felt_or_felt_elsewhere(monkeypatch, amps, high, how):
+    """As tools/hwday/pallet_put.py does (#1196): the pallet is down wherever the forks stopped."""
+    r = self_checked(monkeypatch, floor_amps=amps)
+    onto(r, drop=0.16 if how == "current_off" else DROP_M)
+    run(r, supported(high))
+    assert r.core.commands.status == "done", r.core.commands.end_reason
+    hows = [e["how"] for e in r.told if e["kind"] == "settled"]
+    assert hows == ([how] if how == "not_felt" else ["again", how]), r.told  # held elsewhere: pressed on once first
+
+
+def test_currents_that_were_never_measured_do_not_say_the_pallet_is_down(monkeypatch):
+    r = self_checked(monkeypatch)
+    onto(r)
+    plain = type(r.mcu).state
+    monkeypatch.setattr(type(r.mcu), "state", lambda self: replace(
+        plain(self), fault_flags=int(plain(self).fault_flags) | int(FaultFlag.CURRENT_SENSE_INVALID)))
+    until_asked_or_over(r)
+    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
+    assert [e["how"] for e in r.told] == ["not_checked", "again", "person"], r.told
+
+
+def test_the_way_up_off_a_support_cut_short_goes_on_before_the_forks_leave(monkeypatch):
+    r = self_checked(monkeypatch)
+    onto(r)
+
+    def early(r):
+        supported()(r)
+        nudge = r.core.lower_nudge
+        # every press of the way up is cut until the truck had begun it anew
+        r.mcu.cut_up_s = 0.05 if nudge is not None and nudge["way"] > 0 and not early.anew else None
+        early.anew = early.anew or any(k[1] == "withdraw_raise_again" for k in r.loop._warned)  # noqa: SLF001
+
+    early.anew = False
+    seen = run(r, early)
+    assert r.core.commands.status == "done", r.core.commands.end_reason
+    assert early.anew and min(heights(seen, "withdraw")) > DROP_M + 0.004
+
+
+def test_presses_the_board_ended_early_onto_a_support_are_gone_on_with_and_then_the_persons(monkeypatch):
+    r = self_checked(monkeypatch)
+    onto(r)
+
+    def early(r):
+        supported()(r)
+        r.mcu.cut_low_s = 0.12 if r.core.ms.phase == "lower" else None
+
+    r.submit()
+    for _ in range(20000):
+        r.tick()
+        early(r)
+        if r.loop.real_status(r.now)["operator_request"] is not None:
+            break
+    assert r.loop.real_status(r.now)["operator_request"]["kind"] == "settled"
+    assert [e["how"] for e in r.told][1:] == ["again", "person"], r.told
+    serial = r.core.operator_open()["serial"]
+    assert r.core.nudge_lower(r.loop._t(r.now), -1) is None  # noqa: SLF001
+    for _ in range(400):
+        r.tick()
+    assert r.core.operator_open()["serial"] > serial and [e["how"] for e in r.told][-1] == "person"  # theirs to the end
 
 
 @pytest.mark.parametrize("cut_s", [0.3, 0.2])

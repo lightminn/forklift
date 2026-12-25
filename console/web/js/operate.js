@@ -215,11 +215,13 @@ function stageOf(st) {
 const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌나요?", settled: "팔레트가 바닥에 다 내려앉았나요?", withdrawn: "포크가 팔레트에서 다 빠졌나요?",
   overhang: "팔레트가 받침 밖으로 나갑니다. 그대로 내려도 되나요?" };
 // what the run went on without anybody or anything having told it
-const UNSURE = { lifted: "팔레트가 들렸는지는 확인하지 않았습니다." };
+const UNSURE = { lifted: { not_checked: () => "팔레트가 들렸는지는 확인하지 않았습니다." }, settled: {
+  not_felt: () => "플랫폼에 닿은 것을 느끼지 못했습니다. 끝까지 내렸으니 놓은 것으로 보고 이어 갑니다.",
+  current_off: (c) => c.on_m === 0 ? `바닥보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm쯤 위에서 멈춘 것으로 보입니다. 팔레트가 무언가에 얹혔을 수 있으니 살펴 주세요. 놓은 것으로 보고 이어 갑니다.` : `적어 둔 플랫폼 높이보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm ${c.off_m > 0 ? "위" : "아래"}에서 닿았습니다. 높이나 자리가 다를 수 있습니다.` } };
 export function uncheckedLines(st) {
   const id = st?.mission?.mission_id ?? null;
   return [...(st?.imu_unqualified ? ["기울기 센서가 켜지지 않아, 차가 기울어도 스스로 서지 않습니다."] : []),
-    ...(st?.self_checks ?? []).filter((c) => c.how === "not_checked" && UNSURE[c.kind] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind])];
+    ...(st?.self_checks ?? []).filter((c) => UNSURE[c.kind]?.[c.how] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind][c.how](c))];
 }
 const notes = (list) => list.map((x) => `<p class="note">${x}</p>`).join("");
 function list(st, stage, all = false) {
