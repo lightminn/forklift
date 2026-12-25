@@ -1058,9 +1058,11 @@ class GotoClient:
                 else:
                     del looks[-2:-1]  # one row for the whole wait
                 waited["waited_s"] = round(time.time() - waited["t"], 1)
-                bp = self.belief.pose(self.state())
-                if gid is not None:
-                    await self.status(gid, "looking", pose=None if bp is None else list(bp), warning="no_scans", waited_s=waited["waited_s"])
+                bp, permit = self.belief.pose(self.state()), self.state().get("permit") or {}
+                word = WAITS_FOR.get(str(permit.get("reason")))
+                if gid is not None:  # what only a person ends is told as that
+                    await self.status(gid, "looking", pose=None if bp is None else list(bp),
+                                      warning=word if word in ("lidar_off", "layer_dead") else "no_scans", waited_s=waited["waited_s"])
                 continue
             k += 1
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
@@ -1477,8 +1479,8 @@ class GotoClient:
                         # forgotten once here already and held again: a short move first, the way is planned anew from
                         # its end (HIL 2026-12-25: the same 6 m way back three times, with room straight back and ahead)
                         # -- and the way itself again after every third, what held it may be gone
-                        # (a wall does not leave: the short move at once, lead 2026-12-25)
-                        if (again or not leaves) and in_row < 3:
+                        # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
+                        if (again or not leaves and not in_row) and in_row < 3:
                             nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves)
                             again = nudge is not None or bool(in_row)
                         no_way = pose

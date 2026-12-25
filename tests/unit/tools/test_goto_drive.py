@@ -907,8 +907,9 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
 
 
 @pytest.mark.parametrize("missed", (1, gd.LOOK_TRIES, 40))
+@pytest.mark.parametrize("why, word", [("scan_stale", "no_scans"), ("lidar_off", "lidar_off"), ("layer_worker_dead", "layer_dead")])
 @pytest.mark.parametrize("stop", (False, True))
-def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop):
+def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop, why, word):
     """2026-12-24: the scans away for two minutes, and the goal ended "lost" though nothing spoke against the place."""
     import asyncio
     from types import SimpleNamespace
@@ -925,7 +926,7 @@ def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed,
     async def status(gid, phase, **f):
         told.append((gid, phase, f["warning"]))
 
-    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {},
+    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {"permit": {"reason": why}},
                         in_control=lambda s: not (stop and n[0] >= missed), belief=SimpleNamespace(pose=lambda s: (1.0, 2.0, 0.0)),
                         status=status, report={"goto": {"looks": [], "warnings": []}})
     st = asyncio.run(gd.GotoClient.look_again(d, "goal", gid="g1"))
@@ -934,7 +935,7 @@ def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed,
         assert st == "no_scans" and n[0] == missed
     else:
         assert st == "accepted" and d.refused_row == 1 and looks == ["no_scans", "refused", "accepted"]
-        assert told == [("g1", "looking", "no_scans")] * missed
+        assert told == [("g1", "looking", word)] * missed
         assert [w["warning"] for w in d.report["goto"]["warnings"]] == ["no_scans"]
 
 

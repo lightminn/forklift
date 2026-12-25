@@ -791,10 +791,11 @@ def held_drive(run, tmp_path, goal, way, answer, at_m=1.0, **k) -> dict:  # noqa
             since = (t, q)
         still = max(still, t - since[0])
     small = [rec for rec in recs if rec.get("applied_mps") and abs(rec["applied_mps"]) < 0.02]
-    held = []
-    for x in legs:
+    held, last = [], began[0] if began else 0.0
+    for x in legs:  # from its start, or from when the way was held, to its end for that
         at = {e["event"]: e["wall"] for e in x["events"]}  # the last of each
-        held.append(round(at["stalled"] - at["permit_blocked"], 1) if {"stalled", "permit_blocked"} <= set(at) else None)
+        since = max(last, at.get("departed", 0.0), at.get("permit_blocked", 0.0))
+        held.append(round(at["stalled"] - since, 1) if "stalled" in at else None)
     why = {"held": held, "began": bool(began), "stops": stood_for(recs), "ended": ended, "still": round(still, 1), "small": len(small), "said": a["said"],
            "truth": a["truth"], "mcu": a["mcu_stops"], "timing": a["timing"],
            "legs": [(x["end"], x["gear"], round(x["progress_m"], 2), x["blocked_way"] is not None, x["short_move"]) for x in legs]}
@@ -836,7 +837,8 @@ def test_what_no_waiting_opens_is_gone_round_after_five_seconds(run, tmp_path, w
     ended = why["ended"]
     assert ended["end"] == "arrived" or for_s == math.inf and ended["reason"] in ("way_blocked", "no_path"), why
     assert len(why["legs"]) > 1 and why["legs"][0][0] == "stalled" and why["legs"][0][3], why
-    assert all(x is None or x < 7.0 for x in why["held"]), why
+    assert all(x is None or x < (8.0 if leg[2] < 0.1 else 20.0) for x, leg in zip(why["held"], why["legs"])), why
+    assert why["held"][0] < 8.0, why
     if ended["end"] == "arrived":
         assert why["still"] < 12.0, why  # 5 s, the look, the plan and the steering
     short = [x for x in why["legs"] if x[4]]
