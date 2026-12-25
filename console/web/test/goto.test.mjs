@@ -225,6 +225,12 @@ test("the card says which steering table is in use, and a motor driven as it sta
     WARNING_TEXT.steer_short);
 });
 
+test("a truck slowed or held by something near it says that, not a fault", () => {
+  const said = (phase, warning) => gotoCard(view({ goal: goal({ handed: true }), status: { goal_id: "g1", phase, warning } })).warning;
+  assert.equal(said("driving", "near_slow"), "장애물이 가까워 느리게 갑니다");
+  assert.equal(said("looking", "way_again"), "길이 막혀 다시 찾습니다");
+});
+
 test("a goto that unseen floor does not hold says so all the time it drives, and warns while the look is gone", () => {
   const base = { goal: goal({ handed: true }), snap: snap(), status: { goal_id: "g1", phase: "driving", remaining_m: 0.4, warning: null } };
   const note = "라이다가 못 본 곳은 막지 않습니다. 옆에서 지켜봐 주세요";

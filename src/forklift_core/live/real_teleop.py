@@ -1902,6 +1902,8 @@ class TeleopBridge:
         self._arm_machine(now_ns, reading, rec)
         self._ping(now_ns, rec)
         applied = self._output(now_ns, out, reading, rec)
+        if self.mt is not None:
+            self.mt.eased = self.strict and self._perm_lim is not None and self._perm_lim < abs(self._asked_mps) - 1e-3
         if self.degrade:
             rec["permit"] = self.permit_view()  # after this cycle's own output (Codex impl review round 29 P2-2)
         if self._tail is not None and self.escape is None:
