@@ -948,7 +948,8 @@ def test_a_search_still_going_on_from_where_the_truck_does_not_stand_is_not_wait
     assert r.core._ahead_tag("return_home", ahead(0.03)) == {"ahead": payload["tag"]}  # its way is begun there
     assert r.core._ahead_tag("return_home", ahead(0.0, 0.03)) == {} == r.core._ahead_tag("return_home", ahead(0.12))
     r.core._request("live_leg", "leg", {}, r.now / 1e9, ahead(0.12), None, {"leg": "return_home"})
-    assert r.jobs.discarded == [job]
+    # the carry's own search, never answered here, ended where the truck asked for the carry
+    assert r.jobs.discarded == [ahead_of(r)[0][0], job]
 
 
 def test_a_search_for_the_way_back_only_just_begun_is_not_told_as_not_found():
