@@ -286,16 +286,22 @@ def _take_ahead(pm, payload: dict) -> tuple:
 
 
 AGAIN_M, AGAIN_RAD = 0.10, math.radians(2.0)  # a way is driven on over a SLAM correction of this size too
+AGAIN_LEG_M = 0.50  # its first stretch in one gear is at least this much from there: room to come back onto it
 
 
 def _take_again(pm, payload: dict) -> tuple:
     """(the way this leg was answered with a moment ago or None, what is told of it): thrown away because the truck's place
-    changed while it was searched for (``payload["again"]``: that answer). From a place near its beginning it is looked at on
-    this job's grids and not searched for again (docs/plans/2026-12-26-search-at-a-stand.md)."""
+    changed while it was searched for (``payload["again"]``: that answer). From a place near its beginning, and well before its
+    first change of gear or its end, it is looked at on this job's grids and not searched for again
+    (docs/plans/2026-12-26-search-at-a-stand.md)."""
     answer, start = payload["again"], payload["args"][1]
-    x, y, yaw = (float(v) for v in answer["result"].poses[0])
-    if (math.hypot(start.x_m - x, start.y_m - y) > AGAIN_M
-            or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AGAIN_RAD):
+    poses, gears = np.asarray(answer["result"].poses, float), np.asarray(answer["result"].directions)
+    (x, y, yaw), dx, dy = poses[0], start.x_m - poses[0, 0], start.y_m - poses[0, 1]
+    # the gear of a step is its end's (``PlanResult.directions``: the first pose's is the first step's)
+    leg = len(gears) if (gears == gears[0]).all() else int(np.argmax(gears != gears[0]))
+    length = float(np.hypot(*np.diff(poses[:leg, :2], axis=0).T).sum())
+    if (math.hypot(dx, dy) > AGAIN_M or abs(math.remainder(start.yaw_rad - yaw, math.tau)) > AGAIN_RAD
+            or length - (dx * math.cos(yaw) + dy * math.sin(yaw)) * gears[0] < AGAIN_LEG_M):
         return None, {"again": "start"}
     got, met = _clear_now(pm, payload, answer["result"], answer)
     return got, {"again": "blocked" if got is None else "taken", **({"by": met[0]} if met else {})}

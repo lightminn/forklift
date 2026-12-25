@@ -478,42 +478,6 @@ def test_a_standing_trucks_larger_change_is_applied(pose):
     assert tracker.applied == (pose, 0.1, 1)
 
 
-SEARCH = (0.06, np.radians(1.0))
-
-
-def test_the_width_is_the_searchs_while_a_way_is_searched_for_at_the_stand():
-    """Mock day 2026-12-26: a standing truck's place went between two 31 mm apart for 175 s, and each change threw the
-    search under way away."""
-    tracker = _noisy_tracker(same_correction=1e-6, stand_correction=STAND, search_correction=SEARCH)
-    first, other = tracker.applied[0], (0.0413, 0.0, 0.0)
-    tracker.set_stand((0.0, 0.0, 0.0), searching=True)
-    for k in range(1, 7):
-        tracker.receive(k, 0.1 * k, "processed", other if k % 2 else first)
-        assert tracker.applied[0] == first
-    tracker.receive(7, 0.7, "processed", other)
-    tracker.set_stand((0.0, 0.0, 0.0))  # the search is over, the truck still stands: the stand's own width again
-    assert tracker.applied[0] == first
-    tracker.receive(8, 0.8, "processed", other)
-    assert tracker.applied == (other, 0.8, 8)
-    tracker.set_stand((0.0, 0.0, 0.0), searching=True)
-    tracker.receive(9, 0.9, "processed", first)
-    assert tracker.set_stand(None) is True and tracker.applied[0] == first  # it moves: as any stand's
-
-
-@pytest.mark.parametrize("pose", [(0.0701, 0.0, 0.0), (0.01, 0.0, np.radians(1.01))])
-def test_a_place_that_changed_by_more_than_the_searchs_width_is_applied(pose):
-    tracker = _noisy_tracker(same_correction=1e-6, stand_correction=STAND, search_correction=SEARCH)
-    tracker.set_stand((0.0, 0.0, 0.0), searching=True)
-    tracker.receive(1, 0.1, "processed", pose)
-    assert tracker.applied == (pose, 0.1, 1)
-
-
-@pytest.mark.parametrize("wrong", [(0.02, np.radians(1.0)), (0.06, np.radians(0.4)), (0.06,)])
-def test_the_searchs_width_is_never_under_the_stands(wrong):
-    with pytest.raises(ValueError):
-        _noisy_tracker(stand_correction=STAND, search_correction=wrong)
-
-
 def test_a_slow_drift_of_a_standing_truck_is_applied_once_past_the_width():
     tracker, changes = _standing_tracker(), 0
     for i in range(1, 41):

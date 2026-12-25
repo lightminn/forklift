@@ -7474,10 +7474,6 @@ class MissionCore:
             path_ahead=leg_now, loaded=loaded, direction=leg_dir_now,
         )
 
-    def _way_searched(self) -> bool:
-        """A way is searched for from where the truck stands, or about to be: a new correction asks for it again."""
-        return self.real_transport_core() and (self.job_pending() or self.stop_need is not None)
-
     def slam_stand(self, t: float, standing: bool, loaded=None) -> bool:
         """The wheel stand for the tracker's stand width (the real truck's, ``SlamPoseTracker.stand_correction``), after
         the tick's replies (the pose read here is as fresh as they make it); the correction it lets in as the truck
@@ -7485,9 +7481,7 @@ class MissionCore:
         tracker, obstacle, hooks = self.slam["tracker"], self.obstacle, self.hooks
         self._slam_standing = bool(standing)
         set_stand = getattr(tracker, "set_stand", None)  # the tests' own trackers have none
-        if set_stand is None or not set_stand(
-                hooks.slam_odom_base() if standing else None,
-                **({"searching": True} if standing and self._way_searched() else {})) or obstacle is None:
+        if set_stand is None or not set_stand(hooks.slam_odom_base() if standing else None) or obstacle is None:
             return False
         self._reproject(t, tuple(float(v) for v in tracker.applied[0]), hooks.slam_rear(t),
                         hooks.loaded() if loaded is None else loaded)  # read only now: no new hook call on a recorded tick
@@ -13215,7 +13209,7 @@ class MissionCore:
         # observe: nothing to undo -- the truck stands at the observation pose and captures again
 
     # --- a live mission's preparation (docs/plans/2026-10-18-persistent-live-console.md D2) ------------------------
-    PREPARE_ATTEMPTS = 2  # a preparation whose inputs changed is asked again once
+    PREPARE_ATTEMPTS = 2  # a preparation whose inputs changed is asked again once; the place's changes are not counted
 
     def prepare_request(self, t: float, rear, inputs: dict, payload: dict, job: str = "observe_ladder", *,
                         targets_revision: int | None = None, kind: str | None = None) -> None:
@@ -13658,7 +13652,9 @@ class MissionCore:
             cmds.terminate("failed", t, "prepare:known:targets_changed")  # a new pose is a new submit (design 4b 2)
             return
         if why is not None:
-            if why != "mission" and self.prepare_attempts >= self.PREPARE_ATTEMPTS:
+            if why == "correction" and self.real_transport_core():
+                self.prepare_attempts -= 1  # the standing truck's SLAM: looked for again, however often (lead 2026-12-26)
+            elif why != "mission" and self.prepare_attempts >= self.PREPARE_ATTEMPTS:
                 cmds.terminate("failed", t, f"prepare:{why}")
             return  # the runner asks again on the next tick (preparing, nothing pending)
         if not ok:

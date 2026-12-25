@@ -206,8 +206,7 @@ class SlamPoseTracker:
     """
 
     def __init__(self, *, max_age_s: float, hold_limit_m: float, bootstrap_scan_id: int = 4,
-                 same_correction: float = 0.0, stand_correction: tuple[float, float] | None = None,
-                 search_correction: tuple[float, float] | None = None):
+                 same_correction: float = 0.0, stand_correction: tuple[float, float] | None = None):
         """``bootstrap_scan_id``: the processed scan id that ends warming up -- 4 for mapping (the 5th scan), 6 for
         localization, whose bridge sends seven start-up scans and checks the map before answering the 7th (SLAM
         localization plan L4). ``same_correction`` (m and rad; 0: every one is applied to the last bit): while tracking,
@@ -219,8 +218,7 @@ class SlamPoseTracker:
         the place and heading the two corrections give it, not of their own numbers (they turn about odom's origin)
         -- the real bridge answers a standing truck's scans too, and their matches jump by the search's own steps
         (10 mm, 0.4 deg on a still A2M12; 22 mm in all on the model), while the simulation's bridge sends none of them.
-        Once it moves the received one is applied as it is. ``search_correction`` (m, rad; None: the stand's): the same
-        width while a way is searched for at that stand (``set_stand``'s ``searching``)."""
+        Once it moves the received one is applied as it is."""
         self.bootstrap_scan_id = int(bootstrap_scan_id)
         self.same_correction = _finite_scalar(same_correction, "same_correction")
         if self.same_correction < 0:
@@ -229,13 +227,6 @@ class SlamPoseTracker:
             _finite_scalar(v, "stand_correction") for v in stand_correction)
         if self.stand_correction is not None and not (len(self.stand_correction) == 2 and min(self.stand_correction) > 0):
             raise ValueError("stand_correction must be two positive numbers (m, rad)")
-        self.search_correction = None if search_correction is None else tuple(
-            _finite_scalar(v, "search_correction") for v in search_correction)
-        if self.search_correction is not None and (
-                self.stand_correction is None or len(self.search_correction) != 2
-                or any(a < b for a, b in zip(self.search_correction, self.stand_correction))):
-            raise ValueError("search_correction must be two numbers (m, rad), neither under the stand's")
-        self.stand_searching = False  # a way is searched for at this stand
         self.stand_odom = None  # odom_from_base while the truck stands
         self.max_age_s = _finite_scalar(max_age_s, "max_age_s")
         self.hold_limit_m = _finite_scalar(hold_limit_m, "hold_limit_m")
@@ -310,8 +301,7 @@ class SlamPoseTracker:
         limit = limit_rad = getattr(self, "same_correction", 0.0)  # a tracker restored from an older record has none
         here = getattr(self, "stand_odom", None) if getattr(self, "stand_correction", None) is not None else None
         if here is not None:
-            limit, limit_rad = (self.search_correction if getattr(self, "stand_searching", False)
-                                and getattr(self, "search_correction", None) is not None else self.stand_correction)
+            limit, limit_rad = self.stand_correction
         if limit > 0.0 and self.applied is not None:
             new, old = self.received[0], self.applied[0]
             (x, y, yaw), (ax, ay, ayaw) = (new, old) if here is None else (compose(new, here), compose(old, here))
@@ -352,13 +342,11 @@ class SlamPoseTracker:
         self.jump = new
         return "wait"
 
-    def set_stand(self, odom_from_base, searching: bool = False) -> bool:
-        """The truck stands at ``odom_from_base`` (None: it moves), after this tick's replies; ``searching``: a way is
-        searched for from there, and a new correction would throw it away. As it starts to move,
+    def set_stand(self, odom_from_base) -> bool:
+        """The truck stands at ``odom_from_base`` (None: it moves), after this tick's replies. As it starts to move,
         while tracking, a correction the stand kept back is applied at once, no reply waited for: True then."""
         was = getattr(self, "stand_odom", None)
         self.stand_odom = None if odom_from_base is None else tuple(float(v) for v in odom_from_base)
-        self.stand_searching = bool(searching) and self.stand_odom is not None
         if was is None or self.stand_odom is not None or self.mode != "tracking" or self.received is None:
             return False
         if getattr(self, "jump", None) is not None or self._jump_verdict() == "wait":

@@ -9471,27 +9471,28 @@ class RealLoop:
         return sum(n for (m, kind, phase), n in self.warn_counts.items()
                    if m == mission_id and phase == "return_home" and kind in ("progress_stalled", "tracking_slow"))
 
-    _plan_jobs = (None, 0, None)  # (the mission's list of plan jobs, how many were told, the last of them told open)
+    _plan_jobs = None  # the rows of the mission's list told so far, and whether the last of them was told open
 
     def _plan_jobs_note(self) -> None:
         """``plan_job`` rows: each request to the planning worker as it is asked and as it ends -- the times, the status,
         why an answer was thrown away (mock day 2026-12-26: 175 s at a stand with one answer in the record)."""
         now = self.core.state.get("async_plans")
-        rows, told, open_ = self._plan_jobs
-        for list_ in ((rows, now) if rows is not now else (now,)):  # a mission's end puts its list away: its last row
+        before, told, open_ = self._plan_jobs or (None, 0, None)
+        for list_ in ((before, now) if before is not None and before is not now else (now,)):
             if list_ is None:
                 continue
-            if list_ is not rows:
-                told, open_ = 0, None
+            if list_ is not before and not (told and len(list_) >= told and list_[told - 1] is before[told - 1]):
+                told, open_ = 0, None  # another mission's; an adoption only copies the list
             while open_ is not None or told < len(list_):
                 if open_ is None:
                     open_, told = list_[told], told + 1
-                    self._emit({"t": "plan_job", "stage": "asked", **self.core._diag_value(open_)})  # noqa: SLF001
+                    self._emit({"t": "plan_job", "stage": "asked", **self.core._diag_value(  # noqa: SLF001
+                        {k: open_[k] for k in ("site", "job", "phase", "requested_s", "asked") if k in open_})})
                 if "finished_s" not in open_:
                     break
                 self._emit({"t": "plan_job", "stage": "ended", **self.core._diag_value(open_)})  # noqa: SLF001
                 open_ = None
-        self._plan_jobs = (now, told if now is not None else 0, open_ if now is not None else None)
+        self._plan_jobs = None if now is None else (now, told, open_)
 
     def _emit(self, event: dict) -> None:
         if self.events is not None:

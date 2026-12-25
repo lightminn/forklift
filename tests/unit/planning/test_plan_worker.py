@@ -817,9 +817,22 @@ def test_a_way_thrown_away_is_searched_anew_where_it_no_longer_holds(ahead):
     on_it, kept = ahead.poses[len(ahead.poses) // 2], {"result": ahead, "tight": False}
     for told, job in (({"again": "blocked", "by": "marks"}, _carry_job(occupied=[on_it[:2]])),
                       ({"again": "blocked", "by": "goal"}, _carry_job(drop=(3.0, 1.2))),
-                      ({"again": "start"}, _carry_job(start=(0.0, 0.13)))):  # its beginning is too far aside
+                      ({"again": "start"}, _carry_job(start=(0.0, 0.13)))):  # its beginning is too far off
         out = pw._run("leg", {**job, "again": kept})
         assert out["again"] == told and out["result"] is not ahead and out["result"].success
+
+
+@pytest.mark.parametrize("ahead_m, offset, told", [(0.012, 0.055, "start"), (0.45, 0.0, "start"), (0.62, 0.08, "taken"),
+                                                   (0.52, 0.08, "start"), (0.45, -0.08, "taken")])
+def test_a_way_the_new_place_is_nearly_or_already_past_is_searched_anew(monkeypatch, ahead_m, offset, told):
+    """Codex 2026-12-26: a way 12 mm on to the end, taken from 55 mm further on, never backed up to it."""
+    from forklift_core.planning.geometry import Pose2D
+
+    poses = np.c_[np.linspace(0.0, ahead_m, 20), np.zeros(20), np.zeros(20)]
+    way = SimpleNamespace(poses=poses, directions=np.ones(20, int), success=True)
+    monkeypatch.setattr(pw, "_clear_now", lambda pm, payload, way_, answer: ({"result": way_}, []))
+    got, said = pw._take_again(None, {"again": {"result": way}, "args": (None, Pose2D(offset, 0.0, 0.0))})
+    assert said["again"] == told and (got is None) is (told == "start")
 
 
 def test_the_way_back_looked_for_ahead_leaves_the_carry_where_it_is(ahead, monkeypatch):

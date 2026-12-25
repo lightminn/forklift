@@ -10,18 +10,25 @@ a row. A standing truck ignores changes up to 30 mm / 0.5 deg; these were 1 mm m
 one to three such changes each and none that came again and again. On the desk the real LiDAR's place scattered by 10 mm and
 0.4 deg.
 
-1. While a way is searched for at a stand, a change of place within 60 mm / 1 deg waits until the search is over
-   (`SLAM_SEARCH_CORRECTION`); a larger one still asks again. What waited comes in with the next reply or as the truck
-   starts, whichever is first.
-2. The way is judged again before the truck starts, as after any change of place: the drive permission walks the first 3 m
-   of the way ahead on the obstacle map with the new place and at its own clearance, and the stopping arc from where the
-   truck stands. The rest is judged as it is driven. What it blocks is searched round in the order there is (the clearance
-   asked for, the permission's, the near marks), and the way in hand is kept until another is found.
-3. A carry's or a return's way that is thrown away for a change of place goes along with the next request. The worker looks at
-   it from the new place, at the same clearances and marks, and searches only where it does not do or begins more than
-   0.10 m / 2 deg off. So whatever else keeps changing the place, the second request is a look and not a search. The lead
-   asked for this at the third; at the second it needs no count. An approach is searched anew.
+1. A carry's or a return's way that is thrown away for a change of place goes along with the next request. The worker looks
+   at it from the new place, on the new obstacle map, at the clearances and marks the search itself would use, and searches
+   only where it does not do. So whatever keeps changing the place, the second request is a look and not a search. The lead
+   asked for this at the third request; at the second it needs no count.
+2. It is searched anew where the way begins more than 0.10 m / 2 deg off, or where less than 0.50 m is left of its first
+   stretch in one gear: there is no room to come back onto it, or the truck is past it already.
+3. A first plan whose place changed is made again however often that happens. Two such changes ended the job at its start
+   (`prepare:correction`). No run showed it. The simulation keeps its count.
 4. The run's record has a `plan_job` row as each search is asked and as it ends: the times, the status, why it was thrown
    away, and `again` for a way looked at again.
 
-Not changed: the stand's own 30 mm / 0.5 deg when nothing is searched for, the tracker's limits, the simulation's runs.
+Once a way is taken, nothing new is needed for a place that changes before the truck starts. The drive permission walks the
+first 3 m of the way on the obstacle map at its own clearance, and the stopping arc from where the truck stands, before any
+wheel turns; the rest as it is driven. What it blocks is searched round in the order there is, and the way in hand is kept
+until another is found.
+
+An approach is searched anew as before. Not changed: the stand's 30 mm / 0.5 deg, the tracker's limits.
+
+Review (Codex, one round, on a first version that let a standing truck ignore changes up to 60 mm while it searched). Both
+findings taken in: that width let a way home be taken whose end the truck had already passed (it stopped 43 mm off instead
+of backing up to it), so the width was taken out again and rule 2 has its second half; and the rows were told twice over the
+adoption of a first plan.
