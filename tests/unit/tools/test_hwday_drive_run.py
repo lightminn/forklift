@@ -822,6 +822,37 @@ def test_an_arming_that_failed_is_a_persons_when_somebody_stopped_it_or_took_the
     assert getattr(e.value, "code", 1) == code
 
 
+@pytest.mark.parametrize("ready, before, least, most", [
+    (lambda t: None if t < 0.3 else 4, "", 0.3, 0.9), (lambda t: 4, "", 0.0, 0.5),  # as soon as the board has armed for this one
+    (lambda t: 3, "", 1.0, 1.6), (None, "", 1.0, 1.6),  # another arming's; a console that does not tell
+    (lambda t: 4, "1", 1.0, 1.6)])  # pallet_round.py's as_before
+def test_an_arming_is_over_when_the_board_has_armed_and_without_its_word_after_a_second(monkeypatch, ready, before, least, most):
+    monkeypatch.setenv("HWDAY_AS_BEFORE", before)
+    c = armed(arm_gen=4)
+    c.welcome, c.log, c.watching = {"session_epoch": 1, "request_token": "t"}, type("Log", (), {"write": lambda self, x: None})(), False
+    c.hold_of = lambda q: 0.0
+    t0 = []
+
+    async def stands():
+        pass
+
+    async def request(kind, **f):
+        t0.append(time.monotonic())
+        return {"t": "ack", "arm_gen": 4, "control_gen": 7}
+
+    async def teleop(*a, **k):
+        tell()
+
+    def tell():
+        c.state_at = time.monotonic()
+        if ready is not None:
+            c.state["board_ready"] = ready(time.monotonic() - t0[0])
+
+    c.stands, c.request, c.teleop = stands, request, teleop
+    asyncio.run(c.arm())
+    assert least <= time.monotonic() - t0[0] < most
+
+
 class Refuses(Page):
     """... that does not arm: ``no`` "arm" -- the ARM refused; "board" -- taken, and the board never armed; "stand" -- it never stands."""
 

@@ -269,6 +269,7 @@ def test_a_pallet_taken_off_the_way_is_judged_anew(w):
 def test_the_seconds_are_of_this_questions_own_route_search(w, monkeypatch):
     now = [100.0]
     monkeypatch.setattr("forklift_core.live.placement_judge.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+    monkeypatch.setattr("forklift_core.live.placement_judge.DROP_AFTER_S", 60.0)  # the first is not given up here
     w.until(lambda: "for_s" in (w.j.check or {}))
     now[0] += 30.5
     w.tick()
@@ -286,3 +287,60 @@ def test_the_seconds_are_of_this_questions_own_route_search(w, monkeypatch):
     w.until(lambda: "for_s" in w.j.check, rev=4)
     w.settle(rev=4, idle=False)  # a mission: withdrawn, and not counted on afterwards
     assert "for_s" not in w.j.check
+
+
+LATE = {"item": None, "state": "bad", "reason": "no_time", "move": None, "path": [], "late": True}
+
+
+def test_a_search_whose_time_ran_out_goes_on_longer_and_is_never_told_as_no_way(w):
+    """The slowed mock of 2026-12-25: 19 s of search ended with its time and the page said a pallet was in the way."""
+    from forklift_core.planning.placement_check import JUDGE_DETOUR_S
+
+    w.until(lambda: len(w.asked) == 1)
+    assert "detour_s" not in w.asked[0]
+    for n in (1, 2, 3):
+        w.answers[n] = (True, {"result": LATE})
+        w.until(lambda: len(w.asked) == n + 1)
+        w.settle()
+        assert w.j.check["state"] == "checking" and "for_s" in w.j.check
+    assert [a["detour_s"] / JUDGE_DETOUR_S for a in w.asked[1:]] == [2, 4, 8]
+    assert all({**a, "detour_s": 0} == {**w.asked[0], "detour_s": 0} for a in w.asked)
+    w.answer(4)
+    assert w.j.check["state"] == "ok" and w.made == 1 and w.closed == 0
+
+
+@pytest.mark.parametrize("then", [{"rev": 2}, {"idle": False}])
+def test_a_longer_search_is_dropped_for_the_next_question_or_a_mission(w, then):
+    w.until(lambda: len(w.asked) == 1)
+    w.answers[1] = (True, {"result": LATE})
+    w.until(lambda: len(w.asked) == 2)
+    w.until(lambda: w.closed == 1, **then)  # not waited for: it could be minutes
+    if "rev" in then:
+        w.until(lambda: len(w.asked) == 3, **then)
+        assert w.made == 2 and "detour_s" not in w.asked[2]  # the new question begins short again
+    assert w.j.failure is None
+
+
+def test_a_longer_search_ends_when_what_was_placed_is_taken_off(w):
+    w.until(lambda: len(w.asked) == 1)
+    w.answers[1] = (True, {"result": LATE})
+    w.until(lambda: len(w.asked) == 2)
+    w.until(lambda: w.closed == 1, spots={"pallet": None, "drop": None})
+    assert w.j.check is None
+
+
+def test_a_place_put_down_anew_does_not_wait_for_the_first_search_either(w, monkeypatch):
+    """The lead, 2026-12-25: on the truck's computer the first try alone may take a minute, and the operator has moved the drop."""
+    import time
+
+    from forklift_core.live import placement_judge as pj
+
+    w.until(lambda: len(w.asked) == 1)
+    w.settle(rev=2)
+    assert len(w.asked) == 1 and w.closed == 0  # an easy one is about to answer: a new process would take longer
+    monkeypatch.setattr(pj, "DROP_AFTER_S", 0.0)
+    began = time.monotonic()
+    w.until(lambda: len(w.asked) == 2, rev=2)
+    assert w.closed == 1 and w.made == 2 and time.monotonic() - began < 1.0
+    w.answer(2, rev=2)
+    assert w.j.check["state"] == "ok" and w.j.failure is None

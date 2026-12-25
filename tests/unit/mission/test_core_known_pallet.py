@@ -330,3 +330,41 @@ def test_the_real_trucks_first_plan_does_not_wait_for_the_way_back(monkeypatch):
         ask(core, inputs)
         kw = core.jobs.submitted[-1][1]["kwargs"]
         assert kw["search_return"] is not real and kw["return_to"] is inputs["wait_pose"] and "search_later_legs" not in kw
+
+
+@dataclass
+class Late(MissionPlan):
+    out_of_time: bool = True
+
+
+def test_a_plan_whose_time_ran_out_is_looked_for_again_with_more_time():
+    """Lead 2026-12-25: a start is not ended for want of time -- asked again, longer each time, for as long as it takes."""
+    from forklift_core.planning.other_pallets import DETOUR_S, OthersOnRoute
+
+    core, _ms, state, _started, inputs, _calls = known_core()
+
+    @dataclass(frozen=True)
+    class World:
+        others: object = OthersOnRoute((), ())
+
+    core.hooks.grid_world = lambda scenario: World()
+    seen = []
+    for k in range(4):  # more often than a preparation's changed inputs are asked again
+        assert ask(core, inputs, t=11.0 + k) is None
+        seen.append(core.jobs.submitted[-1][1]["args"][0].others.budget_s)
+        answer(core, Late("transport:timeout"), t=11.5 + k)
+        assert core.commands.status == "preparing" and core.pending is None
+    assert seen == [None, 2 * DETOUR_S, 4 * DETOUR_S, 8 * DETOUR_S]
+    assert [r["next_s"] for r in state["prepare_searches"]] == [2 * DETOUR_S, 4 * DETOUR_S, 8 * DETOUR_S, 16 * DETOUR_S]
+    ask(core, inputs, t=20.0)
+    answer(core, MissionPlan("transport:no_path"), t=21.0)  # no way is left: that ends it, as before
+    assert core.commands.end_reason == "prepare:known:transport:no_path"
+
+
+def test_a_longer_straight_there_was_no_time_for_is_asked_again_too():
+    core, _ms, state, _started, inputs, _calls = known_core()
+    ask(core, inputs)
+    value = {"result": MissionPlan(), "trace": [], "lead_retry": {"status": "approach:timeout", "taken": False, "late": True}}
+    core.jobs.answers[core.pending.job] = (True, value)
+    core.job_hold(12.0, REAR, 0.0, False)
+    assert core.commands.status == "preparing" and state["prepare_searches"][0]["status"] == "approach:timeout"

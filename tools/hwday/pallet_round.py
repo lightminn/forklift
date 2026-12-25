@@ -18,7 +18,8 @@ whether the loaded truck can stand at the drop place and back out of it; it says
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
 begun again from where the truck stands: five times for one of the leg's own, for 5 min for a trouble that passes by itself (a
-state that did not come, an arming that failed, a wheel's encoder in doubt). Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
+state that did not come, an arming that failed, a wheel's encoder in doubt). The next stage's program is started ahead of its turn
+(ahead.py); with a file LOOKS/as_before every stage starts its own and waits 1 s after arming, as on 2026-12-24. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
 import argparse
 import json
 import math
@@ -104,16 +105,77 @@ def show(r):
         print(f"  {t['stage']:6s} {t['s']:6.0f} s  {'됨' if t['code'] == 0 else '안 됨(' + str(t['code']) + ')'}")
 
 
-def child(cmd):
+def child(cmd, start=None, meanwhile=None):
     """The stage's script as a child of this one; Ctrl+C and a kill go on to it, and its own way out is waited for."""
-    p = subprocess.Popen([sys.executable, str(HERE / cmd[0]), *cmd[1:]], env={**os.environ, "HWDAY_ME": f"hwday-round-{os.getpid()}"})
+    p = (start or fresh)(cmd)
     was = {x: signal.signal(x, lambda n, _: p.send_signal(n) if p.poll() is None else None) for x in (signal.SIGTERM, signal.SIGHUP)}
     was[signal.SIGINT] = signal.signal(signal.SIGINT, lambda *_: None if sys.stdin.isatty() else p.send_signal(signal.SIGINT))
     try:
+        if meanwhile is not None:
+            meanwhile()
         return p.wait()
     finally:
         for x, how in was.items():
             signal.signal(x, how)
+
+
+def its_env():
+    return {**os.environ, "HWDAY_ME": f"hwday-round-{os.getpid()}"}
+
+
+def fresh(cmd):
+    return subprocess.Popen([sys.executable, str(HERE / cmd[0]), *cmd[1:]], env=its_env())
+
+
+class Ahead:
+    """The stages' programs, each started while the one before it begins (ahead.py) and told what to run when it is its turn. One that
+    is not there any more is started then, as without this."""
+
+    def __init__(self, repo):
+        self.repo, self.p, self.tell = str(repo), None, None
+        self.next()
+
+    def next(self):
+        self.p = self.tell = None
+        try:
+            fd, self.tell = os.pipe()
+        except OSError:
+            return  # the stage's own program is started when it is its turn
+        try:
+            self.p = subprocess.Popen([sys.executable, str(HERE / "ahead.py"), str(fd), self.repo], env=its_env(), pass_fds=(fd,))
+        except OSError:
+            self.p = None
+        finally:
+            os.close(fd)
+
+    def start(self, cmd):
+        p, line = self.p, json.dumps([str(HERE / cmd[0]), *cmd[1:]]) + "\n"
+        try:
+            told = p is not None and p.poll() is None and os.write(self.tell, line.encode()) == len(line.encode())
+        except OSError:
+            told = False
+        if not told:
+            self.close()
+            p = fresh(cmd)
+        else:
+            os.close(self.tell)
+            self.p = self.tell = None
+        return p
+
+    def __call__(self, cmd):
+        return child(cmd, self.start, self.next)  # the next one now: the truck stands while this one takes the lease and arms
+
+    def close(self):
+        """The one that waits ends: its pipe is closed."""
+        if self.tell is not None:
+            os.close(self.tell)
+        p, self.p, self.tell = self.p, None, None
+        if p is not None:
+            try:
+                p.wait(3.0)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
 
 
 def console_there(port, wait_s=20.0):
@@ -216,7 +278,8 @@ def go_on(path, r, a, run=child):
     if left:
         print(f"\n{r['done'][-1]} 끝. 볼 것: {LOWERED if r['done'][-1] == 'down' else LOOK[r['done'][-1]]}. 이어 가기: pallet_round.py next ({SAID[left[0]]})", flush=True)
     else:
-        print(f"\n한 바퀴 끝 ({sum(t['s'] for t in r['tries']):.0f} s)", flush=True)
+        print(f"\n한 바퀴 끝 ({sum(t['s'] for t in r['tries']):.0f} s): "
+              + " · ".join(f"{t['stage']} {t['s']:.0f}" for t in r["tries"]), flush=True)
     return 0
 
 
@@ -248,7 +311,7 @@ def parsed(argv=None):
     return a
 
 
-def main(argv=None, run=child):
+def main(argv=None, run=None):
     a = parsed(argv)
     a.looks.mkdir(parents=True, exist_ok=True)
     path = a.looks / "round.json"
@@ -278,11 +341,18 @@ def main(argv=None, run=child):
         return 0
     keep(path, r)
     show(r)
+    if as_before := bool(os.environ.get("HWDAY_AS_BEFORE")) or (a.looks / "as_before").exists():
+        os.environ["HWDAY_AS_BEFORE"] = "1"  # steer_lift_run.Client.arm's 1 s too
+        print("단계마다 프로그램을 새로 띄웁니다(as_before)", flush=True)
+    ahead = Ahead(a.repo) if run is None and not as_before and not r["pause"] and left_of(r) else None
     try:
-        return go_on(path, r, a, run)
+        return go_on(path, r, a, run or ahead or child)
     except KeyboardInterrupt:  # between the stages: a stage of its own takes it itself
         print("\n중단: Ctrl+C", flush=True)
         return 130
+    finally:
+        if ahead is not None:
+            ahead.close()
 
 
 if __name__ == "__main__":

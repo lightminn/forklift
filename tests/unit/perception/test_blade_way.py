@@ -144,3 +144,54 @@ def test_the_dense_rule_stays_at_b_and_without_the_blades_way():
     p = br.BundledParams()
     assert br.registration_blocked(ev, p, stage="B") and not br.registration_blocked(ev, p, stage="C")
     assert br.registration_blocked(ev, dataclasses.replace(p, blade_way=False), stage="C")
+
+
+# --- the nearest surface ahead (docs/plans/2026-12-23-c-near-read.md 3) -----------------------------------------------
+def _cells(x=None, *, n=10, valid=10):
+    c = np.zeros((3, bw.AHEAD_X, bw.AHEAD_Y), int)
+    c[1], c[2] = 10, valid
+    if x is not None:
+        c[0, int(round(x / bw.CELL_M))] = n
+    return c
+
+
+def _hole(across):
+    """No depth over 8 x 10 cm of one side: what stands there (Codex: the rest of the lane had enough of it)."""
+    c = _cells()
+    k = bw.AHEAD_Y // 2 + across
+    c[2, 110:120, k:k + 4] = 0
+    return c
+
+
+def _edge(floor_m, dense_m):
+    """The floor in the picture from ``floor_m`` on, with little depth up to ``dense_m``."""
+    c = _cells()
+    c[:, :int(round(floor_m / bw.CELL_M))] = 0
+    c[2, :int(round(dense_m / bw.CELL_M))] = np.minimum(c[2, :int(round(dense_m / bw.CELL_M))], 3)
+    return c
+
+
+@pytest.mark.parametrize("cells, says", [
+    ([_cells(1.5)] * 3, (1.5, 3)), ([_cells()] * 3, (None, 3)),
+    ([_cells(1.5)] * 2 + [_cells()], (None, 3)),            # in two frames only: noise
+    ([_cells(1.5, n=1)] * 3, (None, 3)),                    # 14 returns in the way: fewer than a surface has
+    ([_cells(1.5, valid=4)] * 3, (None, 0)), ([_hole(-6)] * 3, (None, 0)), ([_hole(2)] * 3, (None, 0)),  # one blade's lane
+    ([None] * 3, (None, 0)),  # no depth there: it saw nothing
+    ([_edge(1.0, 1.03)] * 3, (None, 3)), ([_edge(1.0, 1.1)] * 3, (None, 0)), ([_edge(1.35, 1.35)] * 3, (None, 0)),
+    ([_cells(0.8)] * 3, (None, 3)),                         # behind the tips: the forks themselves
+])
+def test_the_nearest_surface_past_the_tips(cells, says):
+    x, saw = bw.nearest_ahead(cells, tip_x_m=0.95, to_x_m=1.4, half_y_m=0.1225)
+    assert (None if x is None else pytest.approx(x, abs=0.021), saw) == says
+
+
+@pytest.mark.parametrize("stand", ["look1", "fail", "look2"])
+def test_on_the_trucks_frames_the_surface_is_the_pallets_face_or_a_little_nearer(frames, stand):
+    reads = [_read(z, frames)[0] for z in frames.sets[stand]]
+    face = np.median([e.x for r in reads for e in r.entries if not e.evidence_only and abs(e.y) < 0.3])
+    x, saw = bw.nearest_ahead([r.ahead for r in reads], tip_x_m=0.95, to_x_m=1.4, half_y_m=0.1225)
+    assert saw == len(reads) and -0.05 < x - face < 0.01, (x, face)
+    blind = [np.where(z > 0, 0, z) for z in frames.sets[stand][:3]]
+    cells = [bw.ahead_cells(m.scene(m.metres(z, frames.scale), frames.k, *m.reference_mount(
+        m.metres(frames.sets[stand][0], frames.scale), frames.k))) for z in blind]
+    assert bw.nearest_ahead(cells, tip_x_m=0.95, to_x_m=1.4, half_y_m=0.1225) == (None, 0)
