@@ -10143,7 +10143,10 @@ class MissionCore:
             return tracking
         self._stand_left, left["row"]["moved_m"] = None, moved
         if not self.stop_replan(t, "no_progress", left["stop"]):
-            return tracking
+            if ms.phase != "approach":
+                return tracking
+            # B and C ask no replan of their own: the way ends here as the stop's own rule ends it
+            self.commands.terminate("failed", t, "cusp_off_tolerance")
         return replace(tracking, status="braking", speed_mps=0.0)
 
     _stand_left = None
@@ -10154,6 +10157,21 @@ class MissionCore:
         called). A's approach is replanned (``approach_replan_open``)."""
         return bool(getattr(self.options, "real_cusp_stand_release", False) and (
             phase in self.STOP_REPLAN_PHASES or (phase == "approach" and self.mission_kind in ("B", "C"))))
+
+    def _b_way_off(self, tracker, way) -> str | None:
+        """Whether a B's next leg, driven back to its path from the stand, leaves the bounds the loop stops a B at
+        (``b_off_path``): a heading bound of its own, narrower than the steering's coming back needs."""
+        from forklift_core.planning.b_approach import path_deviation
+
+        poses, _, _ = tracker.path_arrays()
+        at = int(tracker.leg_end_index)
+        ends = [int(e) for e in getattr(tracker, "_leg_ends", ()) if int(e) > at]
+        leg = np.asarray(poses[at:(min(ends) if ends else len(poses) - 1) + 1], float)
+        off = [path_deviation(leg, tuple(float(v) for v in p)) for p in way]
+        bounds = self.b_request["b"]["bounds"]
+        most = max(ct for ct, _ in off), math.degrees(max(hd for _, hd in off))
+        return "b_off_path" if (most[0] > float(bounds["cross_track_max_m"])
+                                or most[1] > float(bounds["heading_max_deg"])) else None
 
     def _real_stand_decide(self, t: float, rear, tracking):
         """The real truck stood before a gear change, just outside the tracker's 8 mm window (``no_progress``; HIL
@@ -10194,6 +10212,8 @@ class MissionCore:
                         next(check["steps"])
             except StopIteration as done:
                 why, check["way"] = done.value
+                if why is None and ms.phase == "approach" and self.mission_kind == "B":
+                    why = self._b_way_off(tracker, check["way"])
                 if why is None:
                     check["others"] = self._others_on(check["way"])
                     return tracking  # those and the obstacle map from the next tick on, one a tick

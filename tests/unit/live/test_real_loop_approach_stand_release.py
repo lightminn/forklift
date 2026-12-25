@@ -70,6 +70,32 @@ def test_what_stands_on_the_next_leg_ends_the_way_as_before(monkeypatch, what):
     assert r.loop.session.results[0]["reason"] == "cusp_off_tolerance"
 
 
+def test_a_next_leg_past_bs_own_bounds_ends_the_way_as_before(monkeypatch):
+    """Codex P2: the steering comes back to the path, but turned further than B's heading bound: ``b_off_path`` on the way."""
+    r = press_rig()
+    stood_short(r, monkeypatch)
+    run_until(r, lambda: getattr(r.core, "real_cusp_ready", None) is not None, limit=8000)
+    b = r.core.b_request["b"]
+    b["bounds"] = {**b["bounds"], "cross_track_max_m": 0.0, "heading_max_deg": -1.0}
+    run_until(r, lambda: released(r), limit=400)
+    assert (released(r)[0]["decision"], released(r)[0]["why"]) == ("refused", "b_off_path")
+
+
+def test_a_pose_corrected_before_the_next_leg_starts_ends_the_way(monkeypatch):
+    """Codex P1: the leg was checked from the stand as it was; a B has no replan of its own from the new one."""
+    r = press_rig()
+    stood_short(r, monkeypatch)
+    run_until(r, lambda: released(r), limit=8000)
+    row = released(r)[0]
+    assert row["decision"] == "released"
+    follow = r.core.follow
+    r.core.follow = lambda t, rear, *a: follow(t, (rear[0], rear[1] + 0.009, rear[2]), *a)
+    run_until(r, lambda: r.loop.session.results, limit=200)
+    r.core.follow = follow
+    assert r.loop.session.results[0]["reason"] == "cusp_off_tolerance" and row["moved_m"] > 0.002
+    assert arrived_again(r, 2) == ["cusp_off_tolerance", "approach_only_done"]  # and goes on by a new way
+
+
 def test_the_last_leg_end_before_the_pallet_is_never_let_go(monkeypatch):
     r = press_rig()
     put(r)
