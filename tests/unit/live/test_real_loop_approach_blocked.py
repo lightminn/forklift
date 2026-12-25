@@ -8,9 +8,9 @@ import pytest
 from forklift_core.live import real_run
 from real_loop_rig import CuspPath
 from test_real_loop_b_mission import run_until
+from test_real_loop_c_mission import _to_check, c_rig, c_submitted
 from test_real_loop_one_press import arrived_again, goes_in, pressed, put
 from test_real_loop_one_press import press_rig as press_rig_
-
 
 
 def held_rig(why="occupied", on=True, left_m=0.9):
@@ -80,9 +80,23 @@ def test_a_stand_that_long_is_no_lack_of_progress_afterwards(monkeypatch):
     assert not r.loop.session.results or r.loop.session.results[0]["reason"] == "approach_only_done"
 
 
+def test_a_mark_that_comes_and_goes_does_not_stop_the_clocks():
+    """Codex round 1: only the ticks held are left out, not those between them."""
+    r, block = held_rig()
+    start, n = r.loop._t(r.now), 0  # noqa: SLF001
+    for n in range(400):
+        block["on"] = n % 40 == 0  # one tick in 0.8 s
+        r.tick()
+    t = r.loop._t(r.now)  # noqa: SLF001
+    assert r.core.docking_elapsed(start, t) > 0.9 * (t - start)
+
+
 def test_a_way_round_outside_the_area_drawn_is_taken_by_the_same_press():
     r, block = held_rig()
-    r.core.b_request["b"]["area"] = [0.0, 0.0, 0.01, 0.01, 0.0]
+    tiny, sent = [0.0, 0.0, 0.01, 0.01, 0.0], r.loop.frozen.b  # the sweep check before each output reads its own copy
+    assert sent is not r.core.b_request["b"]
+    sent["preview_area"] = sent.get("preview_area") or list(sent["area"])
+    r.core.b_request["b"]["area"], sent["area"] = list(tiny), list(tiny)
     tracker = r.core.trackers["approach"]
     run_until(r, lambda: rows(r), limit=400)
     block["on"] = False
@@ -113,3 +127,23 @@ def test_off_a_minute_there_ends_it_as_before():
     seconds(r, 80.0)
     assert rows(r) == [] and any(
         w in r.loop.session.results[0]["reason"] for w in ("obstacle_no_progress", "Tracking timeout"))
+
+
+def c_held(on):
+    """C's own last straight, something standing on it before the insert."""
+    r = c_rig(rig_kw={"real_layer": True, "core_options": {"real_approach_blocked": on, "real_transport_core": True}})
+    c_submitted(r)
+    _to_check(r)
+    cx, cy, length, _, yaw = r.loop.frozen.c["region"]
+    r.extra_boxes = ((cx - length / 2 * math.cos(yaw) + 0.03, cy, 0.02, 0.05),)
+    return r
+
+
+def test_the_last_straight_before_the_pallet_waits_too():
+    """Codex round 1: a hold of five seconds there ended the job."""
+    r = c_held(True)
+    seconds(r, 30.0)
+    assert r.core.ms.phase == "approach" and not r.loop.session.results, r.core.commands.end_reason
+    r.extra_boxes = ()
+    run_until(r, lambda: r.core.ms.phase != "approach" or r.loop.session.results, limit=6000)
+    assert r.core.ms.phase == "insert", r.core.commands.end_reason

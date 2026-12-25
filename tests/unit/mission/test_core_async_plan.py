@@ -444,7 +444,9 @@ def test_abandon_jobs_drops_the_waited_plan_without_the_drops_side_effects(phase
     core.capture_live = SimpleNamespace(session=SimpleNamespace(close=lambda: closed.append(True)), attempt={})
     core.observation_live, core.capture_acquired_s, core.fresh_depth_wait = "OBS", 19.0, (18.0, 17.5)
     core.release_replan_needed = {"leg": "older"}
+    core.real_cusp_ready, core._stand_check, core._stand_left = {"stop": {}}, {"tracker": 1}, {"leg": 0}
     core.abandon_jobs(22.0)
+    assert core.real_cusp_ready is None and core._stand_check is None and core._stand_left is None
     assert core.pending is None and core.jobs.discarded == [job]
     assert core.commands.waits[-1] == [20.0, 22.0]
     assert state["async_plans"][-1]["finished_s"] == 22.0 and state["async_plans"][-1]["dropped"] == "abandoned"
