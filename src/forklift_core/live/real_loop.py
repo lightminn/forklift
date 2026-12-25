@@ -4786,7 +4786,7 @@ class RealLoop:
         """docs/plans/2026-12-23-c-near-read.md 5: is the truck, going straight ahead from ``rear``, in line with the pallet
         as registered? By the room beside the blades on the narrow side, and by the checks the insert is asked before and
         at every DRIVE (``c_transition_check``, ``_c_insert_write_refusal``: the fit, the reach), at both ends of the
-        way in and over the stop from the insert's speed with the wheels straight. {"why": None | "gap" | the check's,
+        way in and over the stop the insert goes on with (``_c_straight_envelope``), the wheels straight. {"why": None | "gap" | the check's,
         "tips_to_face_m" along the truck's axis, the offset, the angle and the room}."""
         from forklift_core.live import c_region as cr, fork_trial as ft
         from forklift_core.perception.bundled_decision import pallet_centre
@@ -4830,14 +4830,16 @@ class RealLoop:
         return line_up
 
     # what the encoders may read over the insert's own speed, as the send check takes their upper bound: 0.028 m/s at most
-    # in the HIL's inserts (2026-12-23). A bound past it is still the send check's to stop
+    # in the HIL's inserts (2026-12-23), 0.033 on the truck. A bound past it is still the send check's to slow or stop
     INSERT_READ_OVER_MPS = 0.03
 
     def _c_straight_envelope(self) -> dict:
-        """``_c_envelope`` before there is a piece to judge: the insert's own speed as the encoders may read it, the wheels
-        asked straight ahead."""
+        """``_c_envelope`` before there is a piece to judge: the insert's own speed as the encoders may read it, slowed as
+        the insert slows it where only that speed's stop does not fit (``_c_fit_at_stop``, ``_slowed_mps``; judged at
+        the full speed, a truck 1 mm and 0.5 deg off was brought up again three times and the person called, UBAI
+        1176741), the wheels asked straight ahead."""
         model = self._b_stop_model(mechanical=True)
-        v = float(self.core.options.speeds["insert"]) + self.INSERT_READ_OVER_MPS
+        v = self._slowed_mps(float(self.core.options.speeds["insert"]) + self.INSERT_READ_OVER_MPS)
         play = self._link_play()
         wide = STEER_RESPONSE_NOMINAL_RAD + (0.0 if play is not None else STEERING_BACKLASH_RAD)
         ks = [self._link_curvature_max(0.0)] if play is not None else [self.kin.held_curvature((q,)) for q in (-wide, wide)]
