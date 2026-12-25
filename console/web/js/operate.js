@@ -7,7 +7,7 @@
 
 import { steps } from "./moves.js";
 import { waitView } from "./operatorwait.js";
-import { SEARCH_NOT_YET_S, missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
+import { SEARCH_NOT_YET_S, SEARCH_USUAL, missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
 import { under } from "./platforms.js";
 import { startFields, submitRevision } from "./realpanel.js";
 import { goesOnWhy, relookLine, submitFields } from "./realrecognition.js";
@@ -306,6 +306,7 @@ function goesOnText(st) {
 }
 
 const QUIT = "STOP 을 누르면 그만둡니다.";
+const DETOUR_NOT_YET_S = 60; // on the way another way is found in ten to thirty seconds, or it is long
 
 // why the truck stands on its way, while it goes on by itself -> [what, what helps]
 function standWords(st) {
@@ -318,7 +319,7 @@ function standWords(st) {
     return ["앞이 막혀 서 있습니다", `${s(b)} ${b.limit_s == null ? `다른 길을 ${b.tries > 0 ? `${b.tries}번 찾았고 계속 찾습니다` : "찾고 있습니다"}.` : `${Math.round(Number(b.limit_s))}초가 되면 일을 멈춥니다.`} 가는 길에 놓인 것을 치우면 스스로 이어 갑니다.`];
   }
   if (st.plan_wait?.detour) {
-    return [Number(st.plan_wait.since_s) >= SEARCH_NOT_YET_S ? "아직 길을 못 찾았습니다" : "다른 길을 찾고 있습니다",
+    return [Number(st.plan_wait.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "다른 길을 찾고 있습니다",
       `${s(st.plan_wait)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${QUIT}`];
   }
   if (st.prepare_wait) {
@@ -364,7 +365,7 @@ function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, {
   if (long && ["confirm", "submit"].includes(task.refused?.step)) return { ...base, title: "차가 아직 출발하지 않았습니다", text: "갈 길은 찾았습니다. 까닭은 [정비]에 적혀 있습니다. 풀리면 스스로 이어 갑니다." };
   if (s < 20 && long) return { ...base, title: "팔레트 앞으로 갈 길이 아직 없습니다", text: "차 둘레와 팔레트 앞에 놓인 것을 치우면 스스로 이어 갑니다. 지도에서 팔레트 자리를 옮겨도 됩니다.", marks: ["pallet", "drop"] };
   if (s >= SEARCH_NOT_YET_S) return { ...base, title: "아직 길을 못 찾았습니다", text: `${Math.floor(s)}초째 찾고 있습니다. 다른 자리를 찍어도 됩니다. ${QUIT}`, marks: ["pallet", "drop"] };
-  return { ...base, title: "갈 길을 찾고 있습니다", text: s >= 20 ? `${Math.floor(s)}초째 찾고 있습니다. 좁은 자리는 오래 걸리거나 안 될 수 있습니다. ${QUIT}` : `길을 찾으면 바로 움직입니다. 차 둘레를 비워 주세요. ${QUIT}` };
+  return { ...base, title: "길을 찾고 있습니다", text: `${SEARCH_USUAL}.${s >= 1 ? ` ${Math.floor(s)}초째입니다.` : ""} 찾으면 스스로 출발하니 차 둘레를 비워 주세요. ${QUIT}` };
 }
 
 // choice: the places drawn to press on; with fewer than two the truck may be put anywhere by a drag. elsewhere: none of them

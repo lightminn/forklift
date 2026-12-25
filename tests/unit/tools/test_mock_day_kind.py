@@ -44,3 +44,26 @@ def test_mock_ops_takes_the_kind_from_the_day_and_refuses_another(tmp_path):
         assert r.returncode == code, (given, r)
     r = subprocess.run(["bash", "-c", f"set -u; DAY_KIND=bundled; unset MOCK_KIND; {check}\nexit 0"], capture_output=True)
     assert r.returncode == 0
+
+
+@pytest.mark.parametrize("name", ["mock_ops", "mock_day"])
+def test_a_second_run_in_the_same_folder_or_copy_is_refused_until_the_first_ends(tmp_path, name):
+    """Started beside a run in the same day folder, its start took away that run's SLAM container (ws1, 2026-12-25)."""
+    text = (REPO / f"deploy/slurm/{name}.sbatch").read_text()
+    block = text[text.index("alone() {"):text.index("\n}\n", text.index("alone() {")) + 3]
+    assert text.index("\nalone\n") < text.index("docker rm") and text.index("\nalone\n") < text.index("trap finish EXIT")
+    for d in ("a", "b", "copy", "copy2"):
+        (tmp_path / d).mkdir()
+
+    def script(day, copy, then):
+        return ["bash", "-c", f"set -u; J={tmp_path / day}; ROOT={tmp_path / copy}\n{block}\nalone\n{then}"]
+
+    first = subprocess.Popen(script("a", "copy", "echo up; read x"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert first.stdout.readline() == "up\n"
+        for day, copy, code in (("a", "copy2", 2), ("b", "copy", 2), ("b", "copy2", 0)):
+            r = subprocess.run(script(day, copy, ":"), capture_output=True, text=True)
+            assert r.returncode == code and ("another run is up" in r.stdout) is (code == 2), (day, copy, r)
+    finally:
+        first.communicate("\n", timeout=10)
+    assert subprocess.run(script("a", "copy", ":")).returncode == 0

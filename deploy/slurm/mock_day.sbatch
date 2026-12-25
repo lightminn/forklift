@@ -19,6 +19,10 @@ set -u
 umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
 J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
+alone() {  # a second run here would take away the first one's containers and world (2026-12-25): refused while it is up
+  exec 8>> "$J/.run.lock" 9>> "$ROOT/.run.lock"
+  flock -n 8 && flock -n 9 || { echo "another run is up in $J or on its copy $ROOT"; exit 2; }
+}
 HERE=$ROOT/tests/integration/mock_day
 export MOCK_DAY_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 export MOCK_DAY_BENCH=$J/world/bench.json
@@ -34,6 +38,7 @@ run() { PYTHONPATH=$PP "$MOCK_DAY_PY" "$@"; }
 [ -z "$(find "$J" -mindepth 1 -print -quit)" ] || { echo "$J is not empty: one folder a day"; exit 2; }
 unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read these: the day's own files alone give them
 [ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
+alone
 W=$J/world
 mkdir -p "$W" "$HOME" "$XDG_RUNTIME_DIR" "$J/log"
 : > "$J/steps.tsv"
