@@ -907,8 +907,9 @@ def test_the_whole_map_is_asked_again_when_the_first_look_got_no_scans_or_the_en
 
 
 @pytest.mark.parametrize("missed", (1, gd.LOOK_TRIES, 40))
+@pytest.mark.parametrize("why, word", [("scan_stale", "no_scans"), ("lidar_off", "lidar_off"), ("layer_worker_dead", "layer_dead")])
 @pytest.mark.parametrize("stop", (False, True))
-def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop):
+def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed, stop, why, word):
     """2026-12-24: the scans away for two minutes, and the goal ended "lost" though nothing spoke against the place."""
     import asyncio
     from types import SimpleNamespace
@@ -925,7 +926,7 @@ def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed,
     async def status(gid, phase, **f):
         told.append((gid, phase, f["warning"]))
 
-    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {},
+    d = SimpleNamespace(refused_row=1, look=look, live_stood=lambda st: None, p=SimpleNamespace(closed_code=None), state=lambda: {"permit": {"reason": why}},
                         in_control=lambda s: not (stop and n[0] >= missed), belief=SimpleNamespace(pose=lambda s: (1.0, 2.0, 0.0)),
                         status=status, report={"goto": {"looks": [], "warnings": []}})
     st = asyncio.run(gd.GotoClient.look_again(d, "goal", gid="g1"))
@@ -934,7 +935,7 @@ def test_a_look_no_scan_comes_to_waits_for_them_and_a_stop_ends_the_wait(missed,
         assert st == "no_scans" and n[0] == missed
     else:
         assert st == "accepted" and d.refused_row == 1 and looks == ["no_scans", "refused", "accepted"]
-        assert told == [("g1", "looking", "no_scans")] * missed
+        assert told == [("g1", "looking", word)] * missed
         assert [w["warning"] for w in d.report["goto"]["warnings"]] == ["no_scans"]
 
 
@@ -1635,12 +1636,50 @@ def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
     assert gd.blocked_way([_stall(1)], ahead) == 1 and gd.blocked_way([_stall(-1)], back) == -1
     # the forward side's word on a leg that asked to back, or no word on the way: nothing was learnt of the way back
     assert gd.blocked_way([_stall(1)], back) is None and gd.blocked_way([_stall(None, "ok")], back) is None
-    assert gd.blocked_way([_stall(-1, "unknown")], back) is None  # unseen behind keeps its own rule
-    assert gd.blocked_way([_stall(-1, map_cells=3)], back) is None
+    assert gd.blocked_way([_stall(-1, "unknown")], back) == -1 == gd.blocked_way([_stall(-1, map_cells=3)], back)  # no waiting opens those
+    assert gd.blocked_way([_stall(1, "edge")], ahead) == 1 == gd.blocked_way([_stall(None, None, reason="limit")], ahead)
+    assert gd.blocked_way([_stall(None, None, reason="scan_stale")], ahead) is None  # that one ends by itself
     assert gd.blocked_way([_stall(1, limit_mps=0.019)], ahead) == 1  # too slow to start the truck (0.39 m)
     assert gd.blocked_way([_stall(1, limit_mps=0.12)], ahead) is None  # it could have gone: held by something else
     assert gd.blocked_way([{"event": "permit_blocked", "permit": {"direction": 1, "blocked": "occupied"}}], ahead) is None
     assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
+
+
+def test_only_what_was_seen_there_may_walk_off():
+    assert gd.may_leave({"blocked": "occupied"}) and not gd.may_leave({"blocked": "occupied", "map_cells": 3})
+    assert not gd.may_leave({"blocked": "unknown"}) and not gd.may_leave({"reason": "limit"}) and not gd.may_leave(None)
+
+
+@pytest.mark.parametrize("reason, word", [("scan_stale", "wait_scans"), ("sensor_silent:lidar", "wait_scans"), ("evidence_stale", "wait_scans"),
+                                          ("odometry_invalid:gap", "wait_place"), ("state_delay_over_budget", "wait_state"),
+                                          ("lidar_off", "lidar_off"), ("layer_worker_dead", "layer_dead")])
+def test_what_a_leg_waits_for_is_told_with_its_seconds_and_a_moment_of_it_is_not(reason, word):
+    cmd, pm, w = {"sent": 0.4}, {"limit_mps": 0.0, "reason": reason, "direction": None}, gd.Waiting()
+    assert w.told(10.0, pm, cmd) == (None, None) and w.told(10.9, pm, cmd) == (None, None)
+    assert w.told(13.0, pm, cmd) == (word, 3.0)
+    assert w.told(13.1, {"limit_mps": 0.3, "reason": "ok"}, cmd) == (None, None)
+    assert w.told(13.2, pm, cmd) == (None, None)  # another one
+    assert gd.held_way(pm, cmd) is None and gd.held_kind(pm, {"sent": 0.0}) == (None, None)
+
+
+def test_a_wall_behind_is_moved_off_at_once_and_not_waited_for(monkeypatch):
+    """Lead 2026-12-25: no way round and nothing that leaves -- a short move the other way, planned anew from its end."""
+    asked = []
+    for cells in (None, 4):
+        c = _blocked_client(monkeypatch, no_way_with_bars=True, stall=_stall(1, **({} if cells is None else {"map_cells": cells})))
+        c.short_move = lambda pose, held, *a, **k: asked.append(k["away"])
+        _go(c, 0.8)
+        asked.append(None)
+    seen, wall = asked[:asked.index(None)], asked[asked.index(None) + 1:-1]
+    assert len(wall) == len(seen) + 1, asked  # asked for from the first time on
+    assert all(wall) and not any(seen), asked  # and away from it first
+    from types import SimpleNamespace
+
+    gears = []
+    c.G = SimpleNamespace(short_move=lambda pose, held, *a, **k: gears.append(held))
+    for away in (False, True):
+        gd.GotoClient.short_move(c, (0.0, 0.0, 0.0), (-1, 1), [], None, None, away=away)
+    assert gears == [(-1, 1), (1, 1)]
 
 
 def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():
@@ -1651,7 +1690,7 @@ def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():
     assert not gd.slow_for(pm(1, 0.0), {"sent": 0.0}) and not gd.slow_for(None, None)
 
 
-def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=0.0, first=1, dear_fails=False):
+def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=0.0, first=1, dear_fails=False, stall=None):
     """``_drive_client`` on a truck whose way ahead the permit holds (until the ``open_after``-th leg) after ``creep`` m;
     ``c.plans``: each search's bars, its way ahead unless a bar is there."""
     from types import SimpleNamespace
@@ -1688,7 +1727,7 @@ def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=
             self.n += 1
             if self.shut and self.n > 3:
                 self.best, at["x"] = creep, at["x"] + creep
-                self.events.append(_stall(1))
+                self.events.append(stall or _stall(1))
                 return (0.0, 0.0), "stalled"
             return (0.5, 0.0), None
 

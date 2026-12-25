@@ -957,6 +957,10 @@ test("what slows or holds a truck driving over the map is told under what it doe
   const on = (warning, over = {}) => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id: "g", phase: "driving", warning }, ...over } });
   assert.match(onTheWay(on("near_slow")), /가까워 느리게/);
   assert.match(onTheWay(on("way_again")), /다시 찾습니다/);
+  const waits = (warning, waited_s) => onTheWay(on(warning, { status: { goal_id: "g", phase: "driving", warning, waited_s } }));
+  assert.equal(waits("wait_scans", 7.9), "라이다 값이 늦어 서서 기다립니다. 들어오면 이어 갑니다. (7초째)");
+  for (const w of ["wait_place", "wait_state", "lidar_off", "layer_dead", "no_scans"]) assert.match(waits(w, 12), /[.] \(12초째\)$/);
+  assert.equal(waits("near_slow", null), "장애물이 가까워 느리게 갑니다.");
   for (const none of [null, st(), on(null), on("steer_short"), on("near_slow", { goal: null }), on("near_slow", { status: { goal_id: "before", warning: "near_slow" } })]) assert.equal(onTheWay(none), "");
   // words that come and go by themselves: the card, and a button being pressed on it, stay
   for (const [hub, state] of [[{ ...DRIVE, round: RUNS }, on("near_slow")], [DRIVE, on("near_slow")]]) {
