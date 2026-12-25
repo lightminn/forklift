@@ -64,16 +64,19 @@ already. A plan that is found at the planner's own clearance is the same as befo
 Known and left (Codex): on the grid with far hits grown a carry found at 0.06 m is taken before the whole plan on the near
 marks is tried, and a first search that ended past its ladder's time but not by its status is followed by the second.
 
-## 6. Not here
+## 6. The way to the stand the camera reads from
+
+5 left the approach out because it keeps half the stopping gap already. That holds for a job that goes in by the place on
+the map (0.05 m, half of 0.10 m) and for the way in after the camera's read. It does not hold for the way to the stand the
+camera reads the pallet from: its gap is 0.28 m or more, so it was searched at the planner's own 0.10 m alone, and a room
+that let the truck carry and go home could still refuse the way to the pallet.
+
+A search for that way that ends with no way (not with its time) is now made once more at the permission's clearance
+(`b_approach.plan_approach`, the first and the one replanned on the way). The pallet itself is kept as far from as before:
+its rectangle grows by what the clearance gives up. The short straight to read the pallet (`relook_m`) keeps its own. A
+way found at the planner's own clearance is the same as before.
+
+## 7. Not here
 
 - A truck held by unknown cells, or allowed less than its wheels turn at, asks for no way round: its own change.
 - Short moves where no way is found at the stand, shared with the map drive (#1201).
-
-## 6. The way to the pallet too
-
-The rule was given to the legs after the extract alone (5), so a room that let the truck carry and go home could still
-refuse the way to the pallet. A search for it that ends with no way (not with its time) is now made once more at the
-permission's clearance, by a job that reads the pallet with the camera (`b_approach.plan_approach`, also when it is
-replanned on the way) and by one that goes in by the place on the map (`plan_transport`'s approach). The pallet itself is
-kept as far from as before: its rectangle grows by what the clearance gives up. The short straight to read the pallet
-(`relook_m`) and the insert keep theirs. A way found at the planner's own clearance is the same as before.

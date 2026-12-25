@@ -1675,25 +1675,6 @@ def test_a_mark_nearer_the_put_down_than_the_planners_clearance_is_passed_at_the
         assert np.array_equal(plan.transport.poses, before.transport.poses)
 
 
-@pytest.mark.parametrize(("gap_m", "found"), [(0.30, "approach_search"), (0.10, "approach_search_permit"), (0.03, None)])
-def test_a_mark_beside_the_way_to_the_pallet_is_passed_at_the_permissions(gap_m, found):
-    scenario = _stage_grids_scenario()
-    geometry = replace(SyntheticMissionGeometry(), approach_gap_m=0.40)
-    config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)
-    at = pallet_mission.site_poses(scenario.pickup, geometry)["prealign"]
-    marks = np.zeros((180, 160), dtype=bool)
-    i, off = int((at.x_m + 4.0) / 0.05), geometry.unloaded_footprint.half_width_m + gap_m
-    marks[i, int(np.ceil((at.y_m + off + 4.0) / 0.05 - 1e-9))] = True
-    kw = dict(geometry=geometry, stage_occupancy={"approach": replace(_grid(False), occupied=marks)}, occupancy=_grid(False),
-              search_later_legs=False)
-    assert plan_transport(scenario, config, **kw).success is (found == "approach_search")
-    trace: list = []
-    plan = plan_transport(scenario, config, **kw, trace=trace, permit_clearance_m=0.06)
-    assert plan.success is (found is not None), plan.status
-    assert [row["stage"] for row in trace if row["stage"].startswith("approach_search")] == [
-        "approach_search", "approach_search_permit"][: 1 if found == "approach_search" else 2]
-
-
 def test_the_way_back_from_nearer_the_put_down_pallet_than_the_planners_clearance_is_planned_at_the_permissions():
     scenario = _stage_grids_scenario()
     config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)

@@ -32,7 +32,6 @@ from forklift_core.planning.pallet_mission import (
     _keepout_of,
     _search,
     _straight_plan,
-    grown,
     make_transport_planner_config,
     scenario_props,
     site_poses,
@@ -483,7 +482,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         site = scenario.pickup
         target = pickup_obstacle if pickup_obstacle is not None else Rectangle(
             site.x_m, site.y_m, geometry.pallet_depth_m, geometry.pallet_width_m, site.yaw_rad)
-        closer = ask(replace(config, clearance_m=permit_clearance_m), grown(target, clearance - permit_clearance_m))
+        more = 2 * (clearance - permit_clearance_m)  # the pallet itself is kept as far from as before
+        closer = ask(replace(config, clearance_m=permit_clearance_m),
+                     replace(target, length_m=target.length_m + more, width_m=target.width_m + more))
         return closer if closer.plan.success or closer.out_of_time or closer.plan.status == "approach:timeout" else got
     start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
     probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
