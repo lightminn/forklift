@@ -12,6 +12,8 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
+- ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
+  ``pallet_now``), not ``pallet`` and the wheels' odometry;
 - ``no_depth``: a C's frames carry no depth ahead; else they show the pallet's true face there (``blade_way.ahead_cells``).
 
 Everything after the read (the votes, the C window, the handoff, the plan, the gates) is the run's own."""
@@ -20,7 +22,9 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -90,16 +94,22 @@ def install(cfg: dict) -> None:
 
     def make_read(mount, pool=None, gate=None):
         cam_x = float(mount.transform[0, 3])
-        cx, cy, true_yaw = (float(v) for v in cfg["pallet"])
+
+        def places():
+            """The pallet's and the rear axle's places, in one frame."""
+            if cfg.get("truth") is None:
+                return cfg["pallet"], where["box"]["loop"].odom_pose
+            at = Path(cfg["truth"])
+            return struct.unpack("<3d", (at / "pallet_now").read_bytes()), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
 
         def read(frames, spec, stage, params, through):
+            (cx, cy, true_yaw), rear = (tuple(float(v) for v in at) for at in places())
             yaw = true_yaw - (math.radians(float(cfg.get("b_err_deg", 0.0))) if stage == "B" else 0.0)
             half = float(cfg["depth_m"]) / 2
             face_odom = (cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)
             if stage == "B":
                 along, aside = (float(v) for v in cfg.get("b_off_m", (0.0, 0.0)))
                 face_odom = compose(face_odom, (along, aside, 0.0))
-            rear = tuple(float(v) for v in where["box"]["loop"].odom_pose)
             x, y, turn = compose(inverse(base_pose(rear, where["rear_offset_m"])), face_odom)
             lens = x - cam_x
             sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))

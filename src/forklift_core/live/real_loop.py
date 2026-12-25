@@ -164,6 +164,7 @@ RELOOK_MOVES = 2  # forward; and one back
 RELOOK_STEP_M = 0.10  # back, once, from a stand as near as the lens should be or the way there lets it
 RELOOK_STAND_LOOKS = 2  # where nothing is read and no nearer stand is left: looks more from there before that step
 RELOOK_WAIT_S = 5.0
+SCAN_SPEED_OVER = 1.1  # a scan's own speed is taken this much over what was read or commanded (lead 2026-12-25)
 # the lens' place C reads from: sure at 0.52 and 0.66 m on the truck, not at 0.83 (2026-12-23); 0.70-0.75 not measured yet
 RELOOK_LENS_M = 0.68
 RELOOK_LEAST_M = 0.03  # less than this to gain is no move
@@ -675,7 +676,7 @@ class RealLoop:
         # the confirmation and the mission's bypass check share); None: no D5 confirmation on this run
         self.d5_region = d5_region
         self.pallet_size = pallet_size  # (depth, width) of the S10-A pallet (s10a.yaml): the planning grid's split
-        self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok)
+        self.odom_history: deque = deque(maxlen=256)  # (lo_s, hi_s, pose, continuous, included, speed_ok, yaw_ok, speed, yaw rate)
         self._arm_wait = None  # the ARM's open wait (the commands' list entry), None when none
         self.hold_allowance = HoldAllowance(ra.HOLD_MAX_M)  # transport plan PR-a 5: the hold's limit over the extract
         self._layer_asked = None  # the last (mission gen, path id, loaded) a refresh was asked for
@@ -892,6 +893,7 @@ class RealLoop:
         self._view_sent = None
         self._c_first_write = None  # 10b-3b-2: the mission whose first C insert piece's byte went out after its check
         self._c_first_pend = None  # that piece judged, its byte not yet out: {mission_id, seq, lw_before}
+        self._c_slow = None  # an insert over its fit by its speed alone: since when, the last hold and where
         self._c_way = None  # the look at the blades' way before this mission's insert (``_c_way_before_insert``)
         # 10b-3b-3 (R7, Codex plan r1 P2-2): the running C's hold expiry before the insert, wherever it was found
         # (the transition, the recognition write gate, the readiness, the SLAM pose read) -- the end is classified
@@ -3362,7 +3364,7 @@ class RealLoop:
         self._relook = {
             "serial": int(m_.register_serial), "pallet_id": m_.pallet_id, "handled": None, "looks": 0, "moves": 0,
             "steps": [], "state": None, "way_mission": self.core.commands.mission_id,
-            "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m")},
+            "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m", "goes_on")},
                      "destination_id": m_.destination_id, "targets_revision": int(m_.targets_revision),
                      "session_epoch": int(a.session_epoch), "lease_id": None if a.lease is None else a.lease.lease_id,
                      "stops": int(a.stops), "odom_gen": self.odom_gen,
@@ -4542,6 +4544,10 @@ class RealLoop:
             v_scan_mps=self.v_scan_mps, kappa_max=self.kappa_max,
             # the play compensation: the bound widened around the wheel estimate, not the motor q past it (PR-1b r2)
             steering_rad=None if play is None else play.odometry_angle(float(state.steering_rad)))
+        c = self.book.confirmed
+        if c is not None and entry[7] is not None:  # the command of now: ended, it is gone when the scan is placed
+            v = abs(float(c.speed_mps))
+            entry = (*entry[:7], max(entry[7], v), max(entry[8], v * abs(float(c.curvature_inv_m))))
         self.odom_history.append(entry)
         for listener in self.odom_listeners:
             listener(entry)
@@ -4703,7 +4709,7 @@ class RealLoop:
         later = self.real_layer.planning_grid(self._planning_key())
         if got is None or later is None:
             raise RealRequireFailed("c_grid_not_ready")
-        raw = got[0]
+        raw = got[2]  # with the marks of a truck in motion: this one may stand now
         raw_occ = snapshot_to_occupancy(raw)
         insert = snapshot_to_occupancy(exempt_region(raw, tuple(float(v) for v in c["region"])))
         return {"occupancy": raw_occ, "stage_occupancy": {"insert": insert, "extract": later, "later": later}}
@@ -5153,7 +5159,104 @@ class RealLoop:
         fresh = all(math.isfinite(x) for x in lifts) and age <= float(self.host.cfg.state_max_age_s) + 1e-9
         return lift, rx_s, bound, bool(fresh), min(lifts), max(lifts)
 
-    def _c_envelope(self, booked) -> dict:
+    INSERT_SLOW_MPS = 0.03  # what the insert goes on at while the speed it has does not fit
+    INSERT_SLOWING_S = 0.5  # ... for this long; not slower by then, it is held
+    INSERT_HOLDS_PUSH, INSERT_HOLDS_END = 3, 6  # holds in one place: half the start's push from then on; the end
+    INSERT_PLACE_M = 0.01
+    INSERT_CORNER_M = 0.15  # half the forks' outer width, and more, where their record is missing
+
+    def _c_fit_at_stop(self, booked, reg) -> dict:
+        """The fork fit over the stop this piece leaves room for (``_c_envelope``). ``over``: what of it is the speed's
+        alone, the truck fitting as it stands here -- None (it does not), ``"outside"`` (the stop ends with the forks'
+        foremost corner still before the face, where there is no wall to meet), ``"speed"`` (slowed to
+        ``INSERT_SLOW_MPS`` its stop fits, ``_slowed_mps``) or ``"slow"`` (not at that either)."""
+        from forklift_core.live import c_region as cr
+        from forklift_core.live import fork_trial as ft
+        from forklift_core.live.recognition_worker import compose
+
+        recog = reg.extra["c_region"]["recognition"]
+        applied = self.core._applied_now()  # noqa: SLF001
+        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+
+        def at_stop(env):
+            return cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
+                                envelope=(env["lateral_m"], env["yaw_rad"]))
+
+        env = self._c_envelope(booked)
+        fit = at_stop(env)
+        tips = float(fit["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
+        over = None
+        if fit["why"] is not None and cr.fit_check(self._c_fit(0.0, rear, face), rear=rear, face=face,
+                                                   recog=recog)["why"] is None:
+            blades = self.recognition.s.fork_blades
+            corner = (self.INSERT_CORNER_M if blades is None else ft.outer_corner_m(blades)) + abs(float(fit["offset_m"]))
+            swung = math.sin(min(math.pi / 2, abs(float(fit["yaw_rad"])) + abs(float(recog[2])) + float(env["yaw_rad"])))
+            if tips + env["stop_m"] + abs(float(recog[1])) + corner * swung <= 0.0:
+                over = "outside"
+            else:
+                over = "speed" if at_stop(self._c_envelope(booked, self._slowed_mps(env["speed_mps"])))["why"] is None \
+                    else "slow"
+        return {"envelope": env, "fit": fit, "over": over, "tips_m": tips}
+
+    def _slowed_mps(self, v: float) -> float:
+        """The speed whose stop is as long as slowing down from ``v`` to ``INSERT_SLOW_MPS`` and stopping from there: the
+        frames go out this very tick, so the time without one (the stop model's latency) is driven at the slower speed
+        (Codex 2026-12-25: judged at the slower speed alone, the way there was left out)."""
+        model, slow = self._b_stop_model(mechanical=True), self.INSERT_SLOW_MPS
+        if v <= slow:
+            return v
+        late, a = float(model["latency_s"]), float(model["decel_mps2"])
+        return a * (math.sqrt(late ** 2 + 2.0 * (late * slow + v ** 2 / (2.0 * a)) / a) - late)
+
+    def _c_over_speed(self, booked, got: dict, writes: dict):
+        """The piece's stop does not fit for the speed the truck has at this moment (the push that starts the wheels: on
+        the truck up to 0.033 m/s over what was asked, 2026-12-23/24), and it does as it stands: None (let go) or the
+        verdict. Outside the pallet it goes on; inside slower (``_c_insert_speed``), held when that does not slow it,
+        and ended where it was held again and again in one place (``insert_speed_bound``)."""
+        now = int(self.clock())
+        o = writes.setdefault("over_speed", {"outside": 0, "slowed": 0, "held": 0, "here": 0, "most_mps": 0.0})
+        o["most_mps"] = max(float(o["most_mps"]), float(got["envelope"]["speed_mps"]))
+        if got["over"] == "outside":
+            o["outside"] += 1
+            return None
+        st = self._c_slow
+        if st is None or st["mission_id"] != self.core.commands.mission_id:
+            st = self._c_slow = {"mission_id": self.core.commands.mission_id, "since": now, "last": None, "held": None,
+                                 "held_from": None, "at": None}
+        if st["last"] is None or now - st["last"] > int(0.3e9):
+            st["since"] = now  # another time over
+        fresh, st["last"] = st["since"] == now, now
+        if got["over"] == "speed" and abs(float(booked.speed_mps)) <= self.INSERT_SLOW_MPS + 1e-9 \
+                and now - st["since"] <= int(self.INSERT_SLOWING_S * 1e9):
+            o["slowed"] += int(fresh)
+            return None
+        if st["at"] is None or abs(got["tips_m"] - st["at"]) > self.INSERT_PLACE_M:
+            st["at"], o["here"] = got["tips_m"], 0
+        if st["held"] is None or now - st["held"] > int(0.3e9) or now - st["held_from"] > int(1e9):
+            o["held"], o["here"] = o["held"] + 1, o["here"] + 1  # another hold, or this one's next second
+            st["held_from"] = now
+        st["held"] = now
+        if o["here"] > self.INSERT_HOLDS_END:
+            return "insert_speed_bound", "alarm"
+        return "wait:insert_speed", "wait"
+
+    def _c_insert_speed(self, speed: float, steer) -> float:
+        """The insert's speed for this tick: ``INSERT_SLOW_MPS`` at most while the stop from the speed asked or had
+        does not fit inside the pallet and the truck does as it stands, and where it was held ``INSERT_HOLDS_PUSH`` times:
+        the push that starts the wheels is half there."""
+        rec_, fz = self.recognition, self.frozen
+        reg = None if rec_ is None else rec_.registration
+        if (abs(speed) <= self.INSERT_SLOW_MPS or self.core.mission_kind != "C" or self.core.ms.phase != "insert"
+                or fz is None or fz.kind != "C" or reg is None or reg.register_serial != fz.register_serial
+                or "c_region" not in reg.extra):
+            return speed
+        got = self._c_fit_at_stop(SimpleNamespace(speed_mps=speed, seq=None, steering=steer), reg)
+        st, o = self._c_slow, (self.core.state["c_mission"].get("insert_writes") or {}).get("over_speed") or {}
+        softer = (st is not None and st["mission_id"] == self.core.commands.mission_id and st["at"] is not None
+                  and o.get("here", 0) >= self.INSERT_HOLDS_PUSH and abs(got["tips_m"] - st["at"]) <= self.INSERT_PLACE_M)
+        return math.copysign(self.INSERT_SLOW_MPS, speed) if softer or got["over"] in ("speed", "slow") else speed
+
+    def _c_envelope(self, booked, speed_mps: float | None = None) -> dict:
         """The stopping envelope of a C insert piece (plan "Refusal inputs", R3): B's transmit sweep model at the larger
         of the piece's speed and the motion the truck may still have -- the travel to a stop (latency and deceleration)
         and over it the yaw and the rear axle's sideways move at the largest curvature the axis can reach before the
@@ -5164,12 +5267,13 @@ class RealLoop:
         verified bound -- the lead's to decide) -- inside the mechanical range; without a measured angle, the
         mechanical range's largest. The angles are the motor's; with the measured play table the curvatures over them and
         the middle are the table's (``_link_curvature_max``). ``stop_m`` adds the permission's margin along (the
-        reach)."""
+        reach). ``speed_mps``: at this speed instead."""
         model = self._b_stop_model(mechanical=True)  # narrowed below by the measured angle when there is one
         motion, _ = self.core._possible_motion(self.speed)  # noqa: SLF001
-        v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]])
+        v = max([abs(float(booked.speed_mps)), *[float(x) for x in motion.values()]]) if speed_mps is None else speed_mps
         kappa, basis, q_span = float(model["kappa_max_inv_m"]), "mechanical", None
-        q_meas, q_cmd = self._measured_steering(), self._steer_of.get(int(booked.seq) & 0xFFFF)
+        q_meas = self._measured_steering()
+        q_cmd = booked.steering if booked.seq is None else self._steer_of.get(int(booked.seq) & 0xFFFF)
         play = self._link_play()
         held = self.kin.held_curvature if play is None else self.kin.held_wheel_curvature
         k_meas = None if q_meas is None or not math.isfinite(q_meas) else held((q_meas,))
@@ -5198,11 +5302,10 @@ class RealLoop:
         proof), judged once the insert record is durable. The mission's first insert piece, until a byte of it is out,
         judges ``c_region`` again on the installed result of the current key -- the exemption's snapshot (a result
         still installing waits) -- with its placed scans' ages. Every piece: the measured fit over the stopping envelope
-        (``insert_fit_bound`` / ``insert_yaw_bound``) and, with a measured usable depth, the reach at the stop
-        (``past_forward_limit``). The pocket height has no measured entry or blade top yet: the warning
-        ``pocket_height_estimated`` (R4). (reason, class) or None."""
+        (``insert_fit_bound`` / ``insert_yaw_bound``; over it by the speed alone: ``_c_over_speed``) and, with a measured
+        usable depth, the reach at the stop (``past_forward_limit``). The pocket height has no measured entry or blade
+        top yet: the warning ``pocket_height_estimated`` (R4). (reason, class) or None."""
         from forklift_core.live import c_region as cr
-        from forklift_core.live.recognition_worker import compose
 
         fz, rec_ = self.frozen, self.recognition
         reg = None if rec_ is None else rec_.registration
@@ -5243,19 +5346,20 @@ class RealLoop:
                                              writes.setdefault("blade_way", {}))
             if why_ is not None:
                 return (why_, "wait") if why_.startswith("wait:") else (why_, "alarm")
-        env = self._c_envelope(booked)
+        fit = rec_.s.fork_fit
+        got = self._c_fit_at_stop(booked, reg)
+        env, fit_ = got["envelope"], got["fit"]
         if env["kappa_basis"] == "steer_bound" and "steer_response_nominal" not in cm.setdefault("warnings", []):
             cm["warnings"].append("steer_response_nominal")
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear = compose(applied, self.odom_pose)
-        face = compose(applied, reg.candidate.face_odom)
-        fit = rec_.s.fork_fit
-        fit_ = cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=region["recognition"],
-                            envelope=(env["lateral_m"], env["yaw_rad"]))
         writes["judged"] = int(writes.get("judged", 0)) + 1
         writes["last"] = {"envelope": env, "fit": fit_}
         if fit_["why"] is not None:
-            return {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]], "alarm"
+            why_ = {"lateral": "insert_fit_bound", "yaw": "insert_yaw_bound"}[fit_["why"]]
+            if got["over"] is None:
+                return why_, "alarm"
+            held = self._c_over_speed(booked, got, writes)
+            if held is not None:
+                return held
         reach = self._c_reach(fit_, region, stop_m=env["stop_m"], yaw_rad=env["yaw_rad"])
         if reach is not None:
             writes["last"]["reach_m"] = reach
@@ -5385,6 +5489,25 @@ class RealLoop:
                 dyaw = math.atan2(math.sin(pb[2] - pa[2]), math.cos(pb[2] - pa[2]))
                 return (pa[0] + a * (pb[0] - pa[0]), pa[1] + a * (pb[1] - pa[1]), pa[2] + a * dyaw)
         return mids[0][1] if first_s < mids[0][0] else mids[-1][1]
+
+    def scan_less_error(self, first_s: float, last_s: float) -> tuple[float, float]:
+        """The layer's ``scan_less`` (docs/plans/2026-12-25-scan-own-speed.md): the error table counts ``v_scan`` for
+        ``scan_motion_s``; what the wheels read over ``place_scan``'s own window, their error width with it, or the
+        speed commanded in it when that is more (``_odom_entry``), is how fast the truck went. (0, 0), the table's, with any reading missing."""
+        dt = scan_motion_s(self.real_layer.scan_period_s, self.state_delay_s)
+        h = list(self.odom_history)
+        early = [k for k, e in enumerate(h) if e[1] <= first_s - dt]
+        after = [k for k, e in enumerate(h) if e[0] >= last_s]
+        if not early or not after:
+            return (0.0, 0.0)
+        read = [e[7:9] for e in h[early[-1] + 1:after[0] + 1]]
+        if not read or any(len(b) != 2 or None in b for b in read):
+            return (0.0, 0.0)
+        c = self.book.confirmed
+        v = 0.0 if c is None else abs(float(c.speed_mps))
+        w = 0.0 if c is None else v * abs(float(c.curvature_inv_m))
+        speed, turn = (SCAN_SPEED_OVER * max(asked, *(b[k] for b in read)) for k, asked in ((0, v), (1, w)))
+        return (max(self.v_scan_mps - speed, 0.0) * dt, max(self.v_scan_mps * self.kappa_max - turn, 0.0) * dt)
 
     def _confirmed_wheels(self) -> tuple[float, float]:
         """The confirmed DRIVE's wheel targets (rad/s; zero once none is confirmed)."""
@@ -7445,7 +7568,8 @@ class RealLoop:
                     cmds.terminate("cancelled", t, "b_geometry_changed")
                     return
                 # stop_reach_m came with the inputs (the confirmed area and any later preview are grown by it)
-                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area")}
+                b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area"),
+                         **({"goes_on": True} if used_.get("goes_on") else {})}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_,
                                         c=c_in_)
@@ -7459,8 +7583,10 @@ class RealLoop:
                 # an operator's B: whatever relook an earlier B left goes first (Codex 5b-2 round 2 P1-1); a new one only
                 # when this confirmation named the relook moves
                 last_ = self._relook or {}
-                kept_ = ({k: last_.get(k) for k in ("way_ns", "near", "lines")}
-                         if last_.get("goes_on") and last_.get("state") in ("going", "gone_in") else {})
+                # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
+                own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
+                                                       and last_.get("way_mission") == cmds.mission_id)
+                kept_ = {k: last_.get(k) for k in ("way_ns", "near", "lines")} if last_.get("goes_on") and own_ else {}
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
                     self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
@@ -10048,6 +10174,10 @@ class RealLoop:
         want_ = float(np.asarray(steer, dtype=float)[0])
         angle_ = self._steer_sent(now_ns, want_, speed)
         self._pushed = angle_ - want_  # (the slew goes on from the angle without it: ``steer``)
+        slow_ = speed if speed == 0.0 else self._c_insert_speed(speed, (angle_,))
+        if slow_ != speed:
+            drive = self._redrive(slow_, drive, steer)
+            speed = float(drive.speed_mps)
         if self._pushed != 0.0:
             drive = dataclasses.replace(drive, steering_rad=(angle_,))
         cmd = port.make_command(now_ns, now_ns + int(DRIVE_LIFE_S * 1e9), drive, steer, sent, mode)

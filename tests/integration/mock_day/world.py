@@ -12,7 +12,8 @@ feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver'
 A person sets the next pallet down by writing OUT/put.json ([x, y, yaw], renamed into place; person_two.py): the one before
 stays where the truck left it.
 OUT gets bench.json (the pty; tools/rehearsal_bench.py's), truth.csv (50 Hz), events.jsonl and ``truth_now`` (the newest
-true pose, 7 doubles: monotonic s, x, y, yaw, v, lift, steering), which the person's script reads as a person's eyes.
+true pose, 7 doubles: monotonic s, x, y, yaw, v, lift, steering), which the person's script reads as a person's eyes, and
+``pallet_now`` (the pallet's, 3 doubles: x, y, yaw), which with it is what the camera of MOCK_CAMERA=1 reads.
 """
 
 from __future__ import annotations
@@ -185,6 +186,7 @@ class Truth:
         self.csv.write("mono_ns,x,y,yaw,v,steer_wheel,steer_motor,lift,mode\n")
         self.events = open(out / "events.jsonl", "a", buffering=1)  # noqa: SIM115
         self.now_fd = os.open(out / "truth_now", os.O_RDWR | os.O_CREAT, 0o644)
+        self.pallet_fd = os.open(out / "pallet_now", os.O_RDWR | os.O_CREAT, 0o644)
         self.pallet, self.grip, self.up = PALLET, None, False
         self.lag_max_s = 0.0  # the longest a scan's beams ran past the newest plant row: its poses were carried on
         self.gap = None  # the least fork-block gap while the forks are in the pallet, down
@@ -248,6 +250,7 @@ class Truth:
             self.csv.write(f"{host},{x:.5f},{y:.5f},{yaw:.6f},{self.v:.5f},{wheel:.5f},{motor:.5f},{lift:.5f},"
                            f"{int(f[2])}\n")
             os.pwrite(self.now_fd, TRUTH.pack(host * 1e-9, x, y, yaw, self.v, lift, wheel), 0)
+            os.pwrite(self.pallet_fd, struct.pack("<3d", *self.pallet), 0)
 
     def _rel(self) -> tuple:
         x, y, yaw = self.pose
