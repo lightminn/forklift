@@ -10,6 +10,7 @@ import itertools
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -120,6 +121,34 @@ def test_the_survey_requests_reach_the_recorder_only_with_the_lease(rig):
     rows = [json.loads(x) for x in rec.path.read_text().splitlines()]
     assert [r["t"] for r in rows if r["t"].startswith("survey_")] == [
         "survey_start", "survey_mark", "survey_mark", "survey_mark", "survey_end"]
+
+
+def test_a_person_driving_on_after_the_explorers_end_is_told_to_it(rig, monkeypatch):
+    """콘솔-화면개편 2026-12-25: what the explorer left out stayed on the map a person had finished by hand."""
+    b, c, rec, cycles, _now = rig
+    told, speed, cycle = [], [0.0], b.core.cycle
+    b.explorer = SimpleNamespace(state="driving", holds_start=False, view=dict, driven_on=lambda: told.append(1))
+    monkeypatch.setattr(b.core, "cycle", lambda now_ns: {**cycle(now_ns), "applied_mps": speed[0]})
+    c.request("lease_request")
+    cycles(2)
+    c.request("survey_start")
+    cycles(2)
+    assert rec.state == "started"
+    speed[0] = 0.1
+    cycles(2)
+    assert not told  # it still drives, or stands and waits
+    b.explorer.state, speed[0] = "ended", 0.0
+    cycles(2)
+    assert not told  # the truck stands where it ended
+    speed[0] = -0.1
+    cycles(1)
+    assert told
+    told.clear()
+    c.request("survey_end")
+    cycles(1)
+    told.clear()
+    cycles(3)
+    assert not told  # the survey is over: where the truck goes now says nothing of its map
 
 
 def test_states_go_to_the_survey_record_with_conn_and_delay_bound(rig):

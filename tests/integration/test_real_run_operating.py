@@ -976,8 +976,8 @@ def test_one_reason_left_in_the_judgement_refuses_the_assembly(mcu_model, tmp_pa
 
 
 # --- case 5: the scan cut while driving --------------------------------------------------------------------------
-def _moving_accepted(run, timeout_s=90):
-    """The model's acceptance row of the first moving DRIVE the run wrote (same boot and seq, at or after its last
+def _moving_accepted(run, timeout_s=90, since_ns=0):
+    """The model's acceptance row of the first moving DRIVE the run wrote after ``since_ns`` (same boot and seq, at or after its last
     write's entry)."""
     end_t = time.monotonic() + timeout_s
     while True:
@@ -985,7 +985,7 @@ def _moving_accepted(run, timeout_s=90):
         rows = run.rows()
         speed = {q["seq"]: q["speed_mps"] for q in _events(rows, "frame_queued") if q.get("purpose") == "drive"}
         written = [w for w in _events(rows, "frame_written")
-                   if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0)]
+                   if w["kind"] == "DRIVE" and speed.get(w["seq"]) not in (None, 0.0) and w["written_ns"] > since_ns]
         acc = accept_rows(run.accept_log) if run.accept_log.exists() else []
         for w in written:
             hit = accepted(acc, "DRIVE", w["seq"], BOOT, w["last_write_ns"] or w["written_ns"])

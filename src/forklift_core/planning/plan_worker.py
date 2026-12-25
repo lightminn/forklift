@@ -163,6 +163,11 @@ def _ladder(result) -> list:
     return [[str(a[1]), int(a[2]), int(a[7])] for a in (getattr(result, "search_attempts", None) or ())]
 
 
+def _no_way(result) -> bool:
+    """A search that ended with no way, not with its time."""
+    return not getattr(result, "success", True) and not _out_of_time(result)
+
+
 def _out_of_time(result) -> bool:
     return result.status == "timeout" or bool((getattr(result, "other_pallets", None) or {}).get("out_of_time"))
 
@@ -247,8 +252,17 @@ def _run(name: str, payload: dict):
               "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
         result = fn(*payload["args"], **payload["kwargs"])
         tight, first = False, result.status
-        first_backoff = None
-        if result.status in payload.get("retry_on", ()):
+        first_backoff, permit, permit_late = None, False, False
+        if "permit_args" in payload and _no_way(result):
+            kw, until = dict(payload["permit_kwargs"]), payload.get("permit_until")
+            if until is not None:
+                now = time.monotonic()
+                kw["deadline"] = min(kw.get("deadline", math.inf), now + max(until - now, 0.0) / 2)
+            again = fn(*payload["permit_args"], **kw)
+            permit_late = _out_of_time(again)
+            if again.success:
+                result, permit = again, True
+        if not permit and result.status in payload.get("retry_on", ()):
             first_backoff = getattr(result, "start_backoff", None)
             result = fn(*payload["tight_args"], **payload["tight_kwargs"])
             tight = True
@@ -259,6 +273,11 @@ def _run(name: str, payload: dict):
             again, near_tight = fn(*payload["args"], **near), False
             near_first, near_ladder = again.status, _ladder(again)
             near_late = _out_of_time(again)  # kept when the first answer stands: more time may help
+            if "permit_args" in payload and _no_way(again):
+                closer = fn(*payload["permit_args"], **(near_kwargs(payload["permit_kwargs"]) or payload["permit_kwargs"]))
+                near_late = near_late or _out_of_time(closer)
+                if closer.success:
+                    again, permit = closer, True
             if again.status in payload.get("retry_on", ()):
                 again = fn(*payload["tight_args"], **(near_kwargs(payload["tight_kwargs"]) or payload["tight_kwargs"]))
                 near_tight, near_late = True, near_late or _out_of_time(again)
@@ -275,10 +294,11 @@ def _run(name: str, payload: dict):
 
         # plan 2026-12-17-standing-detour-second-try: no way by the job's own deadline -- whatever the status says
         until = payload["kwargs"].get("deadline")
-        late = (near_late or isinstance(until, float) and time.monotonic() >= until) \
+        late = (near_late or permit_late or isinstance(until, float) and time.monotonic() >= until) \
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
-        return {"result": result, "tight": tight, **({} if near_from is None else {"near_growth": near_from}),
+        return {"result": result, "tight": tight, **({"permit_clearance": True} if permit else {}),
+                **({} if near_from is None else {"near_growth": near_from}),
                 **({} if near_try is None else {"near_try": near_try}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
                 **same_as_answer(result, payload.get("same_as"))}

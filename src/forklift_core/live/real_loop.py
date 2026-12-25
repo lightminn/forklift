@@ -722,6 +722,13 @@ class RealLoop:
         if getattr(link.a.config, "real_requests", False):
             link.a.real_request = self._real_request
             link.a.real_rejected = self._real_rejected  # the arbiter's own refusals of them too (r5 P3-2)
+        # a person's press lets the board's fault go (docs/plans/2026-12-25-clear-fault-operating.md): asked for this tick,
+        # then the newest one queued: (its time, its seq)
+        self._clear_asked = False
+        self._clear_sent: tuple | None = None
+        self._fault_held, self._stops_seen = False, 0  # the board's fault and the stops as of the last tick
+        if getattr(link.a.config, "fault_clear_requests", False):
+            link.a.fault_clear_request = self._fault_clear_request
         self._rebooted = False  # a boot change seen (not the first boot)
         self._disconnects = host.disconnects  # the host's device losses seen so far
         self._last_seen = None  # the newest STATE's (boot, MCU time)
@@ -1799,18 +1806,70 @@ class RealLoop:
         self._emit({"t": "self_check", "time_s": self._t(int(self.clock())), **row})
         return verdict
 
+    def _board_holds_fault(self) -> bool:
+        """The board is in FAULT or ESTOP and no authority of this run is open: what a clear is for."""
+        s = self.host.state
+        return s is not None and s.mode in (Mode.FAULT, Mode.ESTOP) and self.permit.state in (ra.OFF, ra.LATCHED)
+
+    def _standing_fault(self, now_ns: int) -> None:
+        """A fault the board latches while nothing is armed is a stop of its own, as one while the truck drives: the page says
+        it, and a press made before it neither clears it nor starts (Codex 2026-12-25). One boundary a fault: not another
+        where this very tick's latch stopped the run already."""
+        a, held, stops = self.link.a, self._board_holds_fault(), self._stops_seen
+        new = held and not self._fault_held
+        self._fault_held = held
+        if new and not self.closing and a.stops == stops:
+            why = "mcu_estop" if self.host.state.mode == Mode.ESTOP else "mcu_fault"
+            self._emit({"t": "standing_fault", "ns": int(now_ns), "why": why, "faults": int(self.host.state.fault_flags)})
+            a.stop(now_ns / 1e9, why)
+        self._stops_seen = a.stops
+
+    def _fault_clear_request(self, msg: dict, now_mono: float):
+        """The operating page's press on a fault: the board's CLEAR_FAULTS, as the driving screen's (``teleop_bridge``). The
+        board decides. A stop boundary first: nothing asked before it runs once the board is DISARMED again; a new start
+        takes a rearm."""
+        now_ns, s = int(self.clock()), self.host.state
+        fresh = s is not None and self.host.health(now_ns).fresh
+        why = ("no_lease" if not self._lease_valid(now_ns) else "no_state" if not fresh
+               else "not_latched" if s.mode not in (Mode.FAULT, Mode.ESTOP)
+               else "armed" if not self._board_holds_fault() or self.closing else None)
+        self._emit({"t": "fault_clear", "ns": now_ns, "refused": why, "mode": None if s is None else s.mode.name,
+                    "faults": None if s is None else int(s.fault_flags)})
+        if why is not None:
+            return why, {}
+        self.link.a.stop(now_ns / 1e9, "fault_clear")
+        self._clear_asked = True
+        return None, {}
+
+    def _clear_now(self, now_ns: int) -> None:
+        """Queued behind this tick's DISARM and written with it: the permit asks a DISARM anew every 0.1 s while the board
+        answers none, and each drops what is queued before it."""
+        self._clear_asked = False
+        if not self._board_holds_fault() or self.closing or self.host.request_clear_faults(now_ns) is not None:
+            self._emit({"t": "fault_clear", "ns": int(now_ns), "queued": None})
+            return
+        self._clear_sent = (int(now_ns), self.host.last_queued_seq)
+        self._emit({"t": "fault_clear", "ns": int(now_ns), "queued": self.host.last_queued_seq})
+
+    def _clear_told(self, s) -> str | None:
+        if s is None or s.mode not in (Mode.FAULT, Mode.ESTOP):
+            self._clear_sent = None  # the fault is over
+        sent, seq = self._clear_sent or (None, None)
+        return stop_why.clear_answer(s, self.host.state_rx_ns, sent, seq, self.host.last_dropped.get("CLEAR_FAULTS"),
+                                     disarms_after=True)
+
     def _stop_view(self) -> dict | None:
         """Why the truck is stopped, as the teleop state's ``why`` (``stop_why.why_view``); None while it is not, and
         after a mission's own clean end. Display only."""
         permit, s = self.permit, self.host.state
-        if permit.state != ra.LATCHED or self._clean_end_stops == self.link.a.stops:
+        if not self._board_holds_fault() and (permit.state != ra.LATCHED or self._clean_end_stops == self.link.a.stops):
             return None
         reason, was = str(permit.reason or ""), None
         while reason != was:
             was, reason = reason, reason.removeprefix("first_byte:").removeprefix("send:")
         flags = 0 if s is None else int(s.fault_flags)
         return stop_why.why_view(mcu_mode=None if s is None else s.mode, fault_flags=flags, mode="STOPPED",
-                                 stop=(reason, flags), arm_wait=None)
+                                 stop=(reason, flags), arm_wait=None, clear_answer=self._clear_told(s))
 
     def _question_open(self) -> dict | None:
         """The question a person is to answer now; None with none open or one the vehicle answered itself."""
@@ -6056,6 +6115,7 @@ class RealLoop:
         permit.may_rearm = lambda: self._may_rearm(now_ns)
         permit.tick(now_ns)
         self._let_go_seen(now_ns, t)
+        self._standing_fault(now_ns)
         if self.parent_read_gate is not None:
             # a frame may be read in this process only with the DISARMED seen (``armed`` stays on after a latch until
             # then; Codex GIL round 2 P2-2) and no mission. Once seen, the stand's periodic DISARM (the reference's
@@ -9184,6 +9244,8 @@ class RealLoop:
         else:
             rec.branch = rec.branch or "none"
         self._candidate = None
+        if self._clear_asked:
+            self._clear_now(now_ns)
         self._transmit(now_ns)
 
     def _cut_stuck_write(self, now_ns: int):
@@ -10275,6 +10337,9 @@ class RealLoop:
                         return False
                 write()
                 return True
+            if frame.kind == "CLEAR_FAULTS":
+                write()  # it moves nothing, and a board that holds no fault takes none
+                return True
             continuing = frame is getattr(self.transport, "partial_frame", None)
             self._gate_at, self._judged_ns = (None, None), None
             verify, hooked = None, False  # P4b-2b: set on every path (Codex P4b-2b-1 round 1 P1)
@@ -10414,7 +10479,8 @@ class RealLoop:
                         self._motion_mcu_until, self._wheel_mcu_until = before_[1:]
             return ok
 
-        if self.real_layer is not None and not self.closing and permit.anchor_disarm(now_ns):
+        clearing = self._clear_sent is not None and self._clear_sent[0] == int(now_ns)  # it would drop the clear just queued
+        if self.real_layer is not None and not self.closing and not clearing and permit.anchor_disarm(now_ns):
             pass  # an anchor DISARM queued (design 1.1): written with this send
         self._cancel_arm = self._withdraw_arm = None
         moving_before, self._zero_judged, zero_out = self._insert_moving, False, False

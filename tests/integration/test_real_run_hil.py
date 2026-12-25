@@ -169,7 +169,7 @@ class Console:
             raise AssertionError(f"the mission ended before it ever drove: {self.ended}")
 
     def ask(self, kind, /, timeout=10.0, **fields):
-        from forklift_core.safety.arbiter import REAL_LEASED
+        from forklift_core.safety.arbiter import FAULT_CLEAR_LEASED, REAL_LEASED
 
         self._rid += 1
         rid = f"h{self._rid}"
@@ -178,7 +178,7 @@ class Console:
             msg["control_gen"] = self.status["control_gen"]
         if self.lease is not None:
             msg["lease_id"] = self.lease
-        if kind in REAL_LEASED or kind == "recovery":
+        if kind in (*REAL_LEASED, *FAULT_CLEAR_LEASED) or kind == "recovery":
             self._seq += 1
             msg.update(request_token=self.token, request_seq=self._seq)
         asyncio.run_coroutine_threadsafe(self.ws.send(json.dumps(msg)), self.loop).result(5)
