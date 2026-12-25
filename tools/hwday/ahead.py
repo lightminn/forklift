@@ -43,6 +43,8 @@ def main():
     if not line.endswith("\n"):
         return  # the round ended, or was killed, without a stage for it
     sys.argv = json.loads(line)
+    with contextlib.suppress(OSError):  # ps and top tell which stage it is: its command line stays this file's
+        Path("/proc/self/comm").write_text(Path(sys.argv[0]).name)
     runpy.run_path(sys.argv[0], run_name="__main__")
 
 

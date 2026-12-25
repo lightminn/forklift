@@ -54,6 +54,7 @@ import make_record as mr  # noqa: E402
 from forklift_core.live import real_preconditions as rp  # noqa: E402
 from forklift_core.live import recovery_record as rec  # noqa: E402
 from forklift_core.live import real_run as rr  # noqa: E402
+from forklift_core.live import start_place  # noqa: E402
 from forklift_core.live.real_autonomy import SCAN_MAX_AGE_S  # noqa: E402
 from forklift_core.live.real_site import REAL_ENCODER_MODEL  # noqa: E402
 from forklift_core.localization import slam_map as sm  # noqa: E402
@@ -255,8 +256,14 @@ class Site:
             sag_limit_cm=1.0, sag_limit_decision_id="D-E2E")
         return {"schema": rp.SCHEMA, "items": items, "config_exceptions": []}
 
+    MODEL_BOOT_ID = 0xB00700  # mcu_model --boot-id, by default
+
     def argv(self, device, out_dir, duration_s, scan_socket, slam_socket, *extra):
         c = self.cfg
+        # these scans show no map (one range all round): the person has pointed at the truck's place on the map, as the
+        # operating page then asks (docs/plans/2026-12-25-operating-start-place.md)
+        assert start_place.write_place(self.bundle_root, map_id=self.map_id, pose=(0.0, 0.0, 0.0), by="person",
+                                       board={"boot_id": self.MODEL_BOOT_ID, "counts": [0, 0]})
         # review 18: left out, the operating run opens the D435i owner; these rigs have no camera (a later
         # --imu-device d435i in *extra wins: argparse keeps the last)
         return ["--run", "--client", "real", "--imu-device", "none", "--device", str(device), "--scan-socket",
@@ -694,7 +701,7 @@ def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_mo
         c = OperatingConsole(run.port)
         try:
             s = c.wait(lambda s: s.get("placement") is not None, 10)
-            assert s["map"]["pose"] is None  # its place is not confirmed yet
+            assert s["map"]["pose"] is None and s["path"] is None  # its place is not confirmed yet
             assert s["placement"]["pallet"] is None and s["placement"]["drop"] is None
             assert (s["placement"]["pallet_id"], s["placement"]["drop_id"]) == ("P-S10", "D-S10")
             site_map = s["map"]["site_map"]
@@ -726,6 +733,10 @@ def test_a_placement_on_the_map_is_driven_to_and_is_there_on_the_next_run(mcu_mo
             _moving_accepted(run)
             s = c.wait(lambda s: s["case_a_view"] is not None, 10)
             assert not [w for w in s["warnings"] if w["kind"] == "case_a_placement"], s["warnings"]
+            way, at = s["path"], s["map"]["pose"]  # from where the truck stood to before the pallet, on the same map
+            assert 2 <= len(way) <= 200 and math.hypot(way[0][0] - at["x_m"], way[0][1] - at["y_m"]) < 0.5, (way[:2], at)
+            assert way[-1][0] < spot[0] and math.dist(way[-1], spot[:2]) < 3.0, (way[-1], spot)
+            assert set(s["battery"]) == {"low_v", "v", "raw", "measured"} and s["battery"]["low_v"] == 11.3, s["battery"]
             assert c.ask("place", item="pallet", id="P-S10", pose=None)["reason"] == "mission_active"
         finally:
             with contextlib.suppress(Exception):

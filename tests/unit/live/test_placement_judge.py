@@ -23,7 +23,7 @@ class World:
         self.start_error = self.submit_error = None
         self.ready = threading.Event()
         self.ready.set()
-        self.j = PlacementJudge(scene=scene or {"bounds": "B"}, home=HERE, make=self.make)
+        self.j = PlacementJudge(scene=scene or {"bounds": "B"}, make=self.make)
 
     def make(self):
         self.made += 1

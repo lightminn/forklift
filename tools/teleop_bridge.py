@@ -2681,6 +2681,13 @@ def _main(argv, stop_asked: dict) -> int:
             if scan_sock is not None:
                 scan_sock.close()
 
+        def leave_place():
+            # where the drive knew the truck to stand, for the operating run's start (start_place): a candidate, no more
+            if bridge is not None and args.bundle_root:
+                from forklift_core.live.start_place import leave_drive
+
+                leave_drive(args.bundle_root, bridge)
+
         def release():
             if bridge is not None:
                 bridge._disk_stop.set()  # every exit path ends the free-space watcher (Codex teleop r6 P3)
@@ -2748,7 +2755,7 @@ def _main(argv, stop_asked: dict) -> int:
 
         try:
             # every step runs whatever an earlier one raised (Codex P4b-1 round 4 P2-3)
-            run_all(close_scan, release, stop_child, stop_media, close_camera, link_rows, hub_verdict, stop_server, close_survey,
+            run_all(close_scan, release, leave_place, stop_child, stop_media, close_camera, link_rows, hub_verdict, stop_server, close_survey,
                     close_record,
                     lambda: print(json.dumps(out), flush=True))
         finally:

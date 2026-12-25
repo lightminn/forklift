@@ -387,7 +387,8 @@ def test_a_round_broken_off_with_the_forks_half_in_goes_on(run, tmp_path):  # no
     def then(k):
         while k.p.poll() is None and k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)) > -0.08:
             time.sleep(0.02)
-        subprocess.run(["pkill", "-INT", "-f", f"pallet_go.py.*{k.looks}"], check=False)
+        for pid in programs_of(k.looks):
+            os.kill(pid, signal.SIGINT)
     a, cam, ev = round_(run, tmp_path, ROUNDS["0"], calls=(("start",), ("next",)), then=then, seed=4)
     judge(a, cam, ev)
     assert any(code not in (0, 3) for _, _, code in ev["tries"]), ev  # it was broken off
@@ -700,7 +701,7 @@ def silent(k, when, for_s):
     """The stage's program stands still for ``for_s`` once ``when()``: to the bridge the page is silent, to the program the state old."""
     while not when():
         time.sleep(0.02)
-    pids = [int(x.name) for x in Path("/proc").iterdir() if x.name.isdigit() and _runs(x, k.looks)]
+    pids = programs_of(k.looks)
     began = time.monotonic()
     for pid in pids:
         os.kill(pid, signal.SIGSTOP)
@@ -710,12 +711,22 @@ def silent(k, when, for_s):
     k.stood.append((len(pids), began, time.monotonic()))
 
 
+def programs_of(looks) -> list:
+    """The programs driving the truck for the round that keeps its looks there, started for their stage or before it."""
+    return [int(x.name) for x in Path("/proc").iterdir() if x.name.isdigit() and _runs(x, str(looks).encode())]
+
+
 def _runs(proc, looks):
+    """By its command line, or, started before its stage (ahead.py), by its name and the round that started it."""
+    names = (b"pallet_go.py", b"pallet_put.py")
     try:
         argv = (proc / "cmdline").read_bytes().split(b"\0")
+        if (proc / "comm").read_bytes().strip() in names:
+            argv = (Path("/proc") / (proc / "stat").read_text().rsplit(")", 1)[1].split()[1] / "cmdline").read_bytes().split(b"\0")
+            return any(x.endswith(looks) for x in argv)
     except OSError:
         return False
-    return any(x.endswith((b"/pallet_go.py", b"/pallet_put.py")) for x in argv[:3]) and any(x.endswith(str(looks).encode()) for x in argv)
+    return any(x.endswith(names) for x in argv[:3]) and any(x.endswith(looks) for x in argv)
 
 
 @pytest.mark.slow

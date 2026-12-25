@@ -16,7 +16,7 @@ import pallet_round as pr  # noqa: E402
 
 STAGE = '''
 import json, os, sys, time
-print(json.dumps({"argv": sys.argv, "me": os.environ.get("HWDAY_ME"), "name": __name__, "path0": sys.path[0], "stdin": os.fstat(0).st_ino,
+print(json.dumps({"argv": sys.argv, "me": os.environ.get("HWDAY_ME"), "name": __name__, "path0": sys.path[0], "comm": open("/proc/self/comm").read().strip(), "stdin": os.fstat(0).st_ino,
                   "had": "forklift_core.plant.real_vehicle" in sys.modules}), file=open(sys.argv[1], "w"))
 if "--wait" in sys.argv:
     time.sleep(60)
@@ -65,7 +65,7 @@ def test_a_stage_runs_as_it_did_and_the_next_one_is_there_before_it_ends(ahead, 
         got = json.loads((tmp_path / "out").read_text())
         assert got["argv"] == [str(tmp_path / "stage.py"), str(tmp_path / "out"), str(code), "--counted"]
         assert (got["me"], got["name"], got["path0"]) == (f"hwday-round-{os.getpid()}", "__main__", str(HWDAY))
-        assert got["had"] and got["stdin"] == os.fstat(0).st_ino
+        assert got["had"] and got["stdin"] == os.fstat(0).st_ino and got["comm"] == "stage.py"
         assert waits.returncode == code and ahead.p.pid != waits.pid and waits.pid not in seen
         seen.append(waits.pid)
 
