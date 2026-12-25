@@ -257,7 +257,8 @@ def _from_here(way, start):
 
 def _take_ahead(pm, payload: dict) -> tuple:
     """(the answer of the leg planned ahead or None, what is told of it): taken where the truck stands where it was planned
-    from and the way is still clear on this job's grids, at the clearance it was found at; otherwise the leg is searched as ever."""
+    from and the way is still clear on this job's grids, as it was found or as a later one of the leg's own searches would take
+    it; otherwise the leg is searched as ever."""
     kept = _ahead.get(payload["kind"], {})
     answer = payload.get("ahead_answer") or (kept["answer"] if kept.get("tag") == payload["ahead"] else None)
     if answer is None:
@@ -265,19 +266,28 @@ def _take_ahead(pm, payload: dict) -> tuple:
     way = _from_here(answer["result"], payload["args"][1])
     if way is None:
         return None, {"ahead": "start"}
-    # judged as it was found: at the permission's clearance or on the near marks where only those had a way, for the
-    # searches before it were gone through then and the truck shall not stand here for them again
-    found = {k: answer[k] for k in ("permit_clearance", "near_growth") if k in answer}
-    if (answer.get("confirmed") or {}).get("taken"):
-        found["permit_clearance"] = True  # ``_confirmed`` looks at that clearance
-    which = "permit_" if "permit_clearance" in found and "permit_args" in payload else ""
-    kwargs = payload[which + "kwargs"]
-    kwargs = kwargs if "near_growth" not in found else near_kwargs(kwargs) or kwargs
-    dropped_by = pm.return_dropped_by if payload["kind"] == "return" else pm.leg_dropped_by
-    by = dropped_by(way, *payload[which + "args"], **kwargs)
-    if by is not None:
-        return None, {"ahead": "blocked", "ahead_by": by}
-    return {"result": way, "tight": False, **found}, {"ahead": "taken"}
+    # judged as it was found, then as the searches after that one would judge it (``_run``: the asker's clearance, the
+    # permission's, then the near marks at both): searched anew it came to one of those too, with the pallet up for a
+    # minute and more (slowed mocks, 2026-12-26). The searches before it were gone through when it was found
+    permit = "permit_clearance" in answer or bool((answer.get("confirmed") or {}).get("taken"))  # ``_confirmed`` looks there
+    rooms = ("", "permit_") if "permit_args" in payload else ("",)
+    if "near_growth" in answer:
+        marks = (answer["near_growth"],)
+    else:
+        marks = (None,) if near_kwargs(payload["kwargs"]) is None else (None, "ahead")
+    looks = [(room, near) for near in marks for room in rooms][1 if permit and len(rooms) > 1 else 0:]
+    dropped_by, met = pm.return_dropped_by if payload["kind"] == "return" else pm.leg_dropped_by, []
+    for room, near in looks:
+        kwargs = payload[room + "kwargs"]
+        by = dropped_by(way, *payload[room + "args"], **(kwargs if near is None else near_kwargs(kwargs) or kwargs))
+        if by is None:
+            return ({"result": way, "tight": False, **({"permit_clearance": True} if room else {}),
+                     **({} if near is None else {"near_growth": near})},
+                    {"ahead": "taken", **({"ahead_by": met[0]} if met else {})})
+        met.append(by)
+        if by == "goal":
+            break
+    return None, {"ahead": "blocked", "ahead_by": met[0]}
 
 
 CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take

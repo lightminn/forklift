@@ -11930,8 +11930,8 @@ class MissionCore:
         if "ahead" in value and p.phase in self.aheads:  # whether the way planned ahead was taken, or why not
             row = self.aheads[p.phase].row
             row["used"] = value["ahead"]
-            if "ahead_by" in value:
-                row["dropped_by"] = value["ahead_by"]
+            if "ahead_by" in value:  # what it met where it was judged as it was found, taken with less room or not
+                row["met"] = value["ahead_by"]
         if ms.phase == "return_home":  # plan 2026-10-27 R6
             note_return_backoff(state, "live_leg", value.get("first_backoff"), False)
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
