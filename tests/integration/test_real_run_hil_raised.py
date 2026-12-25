@@ -104,7 +104,9 @@ def test_a_conveyor_pick_is_put_on_the_floor(mcu_model, tmp_path, chosen):
     rows = run.rows()
     story = f"{transport_story(rows)}; runner exit {code}"
     assert not forced, story
-    assert [q["kind"] for q in asked].count("withdrawn") == 1, (asked, story)
+    # asked as the truck comes to a stand, it may be dropped for a wheel's last turn and asked again: one answer is taken
+    taken = [q["kind"] for q in events(rows, "operator_check") if q["event"] == "confirm"]
+    assert taken.count("withdrawn") == 1, (asked, story)
     final = rec.read_record(rec.RecordPaths(state / rec.RECORD_NAME, state / rec.LOCK_NAME))
     assert final.status == "closed" and final.closed["how"] == "withdrawn", (final, story)
     # the plan's warning at the start and the lifted question naming the support
