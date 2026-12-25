@@ -23,6 +23,10 @@ set -u
 umask 0002  # the Jetson's: a folder made without a mode is group-writable there (slam_launch:runtime_dir, 2026-12-22)
 ROOT=$(pwd)
 J=$(realpath -e "$1") && [ -d "$J" ] && [ "$J" != / ] || { echo "no folder $1"; exit 2; }
+alone() {  # a second run here would take away the first one's containers and world (2026-12-25): refused while it is up
+  exec 8>> "$J/.run.lock" 9>> "$ROOT/.run.lock"
+  flock -n 8 && flock -n 9 || { echo "another run is up in $J or on its copy $ROOT"; exit 2; }
+}
 HERE=$ROOT/tests/integration/mock_day
 export MOCK_DAY_PY=${VENV_PY:-/home/projects/forklift/.venv/bin/python}
 export MOCK_DAY_BENCH=$J/${WN:?}/bench.json
@@ -38,6 +42,7 @@ PP=$ROOT/src
 run() { PYTHONPATH=$PP "$MOCK_DAY_PY" "$@"; }
 unset ${!TELEOP_@} ${!OPERATING_@} ${!CONSOLE_@}  # the launch scripts read these: the day's own files alone give them
 [ -e "$ROOT/.git" ] && { echo "run it from a copy without .git"; exit 2; }
+alone
 # another hub on these ports would be asked to operate (Codex 2026-12-18)
 at_ports() { ss -ltnpH "( sport = :$PORT or sport = :$((PORT + 1)) )"; }
 hub_ours() {  # the page's port is this day's hub, and whoever listens at either is it or its child
