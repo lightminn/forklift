@@ -437,6 +437,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             "real_cusp_stand_release": True,
             "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
+            # docs/plans/2026-12-25-steady-follow.md: the steering takes the SLAM's small corrections over this time
+            "real_steady_follow_s": 0.5,
             # docs/plans/2026-12-25-return-in-narrow.md 1: what the drive permission keeps off the marks
             "real_permit_clearance_m": float(permit_clearance_m),
             # an A approach's held stop before the D5 lead is replanned as a transport's, to the same approach end
