@@ -11602,9 +11602,11 @@ class MissionCore:
         return (truth_speed.bound_mps if isinstance(truth_speed, SafetySpeed) else abs(float(truth_speed))) > 0.05
 
     def _grid_limit(self, site: str) -> float:
-        """The wait's limit from its first need: a standing replan's own (``_second_try``), ``GRID_WAIT_S`` else."""
+        """The wait's limit from its first need: a standing replan's own (``_second_try``), ``GRID_WAIT_S`` else. A held
+        stop's leaves out the worker's own searches (``_stop_need_deadline``): slow is not "no way" (lead 2026-12-25)."""
         sn = self.stop_need if site == "stop_replan" else None
-        return self.GRID_WAIT_S if sn is None else float(sn.get("limit_s", self.GRID_WAIT_S))
+        return self.GRID_WAIT_S if sn is None else (float(sn.get("limit_s", self.GRID_WAIT_S))
+                                                    + float(sn.get("searched_s", 0.0)))
 
     def _grid_try(self, t: float, rear) -> None:
         need = self.grid_need
@@ -11971,13 +11973,23 @@ class MissionCore:
                                   else min(self.STOP_DETOUR_S, left_ / 2)))
 
     def _second_try(self, sn: dict, short: bool, t: float) -> bool:
-        """A standing replan that failed for want of time with other pallets in its world is asked once more, now, its
-        limit ``STOP_LONG_S`` from the first need (docs/plans/2026-12-17-standing-detour-second-try.md). A blocked
-        need's only once a stand: five of them never stand that long each."""
+        """A standing replan that failed for want of time is asked once more, now. A held stop's as often as its time runs
+        out, ``STOP_LONG_S`` and then twice the last each time: not found yet is not "no way" (lead 2026-12-25). A blocked
+        need's, with other pallets in its world, once a stand with ``STOP_LONG_S`` from the first need (docs/plans/
+        2026-12-17-standing-detour-second-try.md): five of them never stand that long each."""
         row = sn["row"]
-        if not short or sn.get("limit_s") is not None:
+        if not short:
             return False
-        if sn.get("kind") == "blocked" and any(
+        if sn.get("kind") != "blocked":
+            sn["search_s"] = 2 * sn["search_s"] if "search_s" in sn else self.STOP_LONG_S
+            sn.update(limit_s=t - sn["first_s"] - float(sn.get("searched_s", 0.0)) + sn["search_s"], asked=False,
+                      retry_after_s=float(t), newer_than=None)
+            row.setdefault("second_try_s", float(t))
+            row.setdefault("search_limits_s", []).append(sn["search_s"])
+            return True
+        if sn.get("limit_s") is not None:
+            return False
+        if any(
                 r_ is not row and r_.get("second_try_s") is not None and r_["phase"] == row["phase"]
                 and math.hypot(r_["rear"][0] - row["rear"][0], r_["rear"][1] - row["rear"][1]) <= self.BLOCKED_RESET_M
                 for r_ in self.state.get("blocked_replans", ())):
@@ -11987,7 +11999,10 @@ class MissionCore:
         return True
 
     def _stop_need_deadline(self, t: float) -> None:
-        sn = self.stop_need
+        sn, p = self.stop_need, self.pending
+        if (sn.get("kind") != "blocked" and p is not None and p.site == "stop_replan"
+                and (p.ctx or {}).get("need") is sn):
+            sn["searched_s"] = sn["search_base_s"] + t - float(p.t)
         spent_ = t - sn["first_s"] > self._grid_limit("stop_replan")
         if sn.get("kind") == "blocked":
             if spent_:
@@ -12038,7 +12053,7 @@ class MissionCore:
         # -- in the last moments half of what is left goes to the first way, none to ways round (round 3 P2-3)
         limit_ = float(sn.get("limit_s") or self.GRID_WAIT_S)
         long_ = limit_ > self.GRID_WAIT_S  # the second try: a longer limit, most of it for the ways round
-        rest_ = limit_ - (t - float(sn["first_s"]))
+        rest_ = limit_ - (t - float(sn["first_s"]) - float(sn.get("searched_s", 0.0)))
         left_ = rest_ - self.STOP_ANSWER_S
         if sn["phase"] == "transport":
             sc_ = slam.get("transport_scenario", options.scenario) if slam is not None else options.scenario
@@ -12084,6 +12099,7 @@ class MissionCore:
             payload["same_as"] = {"poses": np.asarray(self.paths[sn["phase"]].poses, dtype=float),
                                   "remaining_m": float(cur_.remaining_to_goal_m())}
             self._ask_short(sn, payload, rear, left_)
+        sn["search_base_s"] = float(sn.get("searched_s", 0.0))
         if not sn["charged"]:
             sn["charged"] = True
             if blocked_:
@@ -12132,7 +12148,7 @@ class MissionCore:
             names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
             if names_:
                 row["blocking_pallets"] = list(names_)
-            if self.stop_need is sn and p.ctx.get("others") and self._second_try(
+            if self.stop_need is sn and (p.ctx.get("others") or sn.get("kind") != "blocked") and self._second_try(
                     sn, out_of_time(live) or bool(value.get("late")), t):
                 return
         if sn.get("kind") == "blocked" and self.stop_need is sn:

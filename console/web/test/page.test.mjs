@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords, relives } from "../js/moves.js";
 import { classify } from "../js/pagemap.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
-import { batteryWords, forkWords, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, forkWords, onTheWay, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
@@ -892,6 +892,26 @@ test("a map goes by the name a person gave it: its title, else the survey's own;
   assert.equal(titleOf({ folder: "map_1224_133300_s1", made_at }), "12월 24일 오후 1시 33분에 만든 지도");
 });
 
+test("a truck whose reckoning of what is in the way ended is started anew from the card that says so", () => {
+  const on = (warning, goal_id = "g") => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id, phase: "driving", warning } } });
+  const card = (state) => mover({ hub: { ...DRIVE, round: RUNS }, state }).view();
+  assert.deepEqual(card(on("layer_dead")).go, { label: "다시 켜기", act: "relive" });
+  assert.deepEqual(card(on("layer_dead")).side.map(([act]) => act), ["finish"]);
+  for (const other of [on("near_slow"), on(null), on("layer_dead", "before"), st()]) assert.equal(card(other).go ?? null, null);
+  // pressed: another program, once the round ended and nobody holds the truck; not over what somebody began meanwhile
+  const hub = (over = {}) => ({ ...DRIVE, child: { mode: "teleop", listening: true, pid: 7 }, round: ENDED("ended_by_person"), ...over });
+  const r = () => ({ pid: 7, ended: false }), went = { pid: 7, ended: true };
+  assert.equal(relives(r(), st(), hub({ round: RUNS })), "wait");
+  assert.equal(relives(r(), st(), hub()), "ask");
+  assert.equal(relives(r(), st({ lease: { holder: "someone" } }), hub()), "wait");
+  assert.equal(relives(r(), null, hub({ child: null, switching: { to: "teleop" } })), "wait");
+  assert.equal(relives(went, st(), hub({ round: RUNS })), "over");
+  assert.equal(relives(r(), st(), hub({ child: { mode: "teleop", listening: true, pid: 8 } })), "over");
+  assert.equal(relives(r(), st(), hub({ mode: "bench" })), "over");
+  assert.match(mover({ hub: hub(), state: st({ lease: { holder: "someone" } }) }).view({ relives: true }).text, /다른 화면이/);
+  assert.match(mover({ hub: hub(), state: st({ mode: "STOPPED", why: { text: "정지", faults: [] } }) }).view({ relives: true }).title, /다시 켜고 있습니다/);
+});
+
 test("a truck not found on its map yet is said to be looked for, and one of several like places is chosen on any screen", () => {
   const goto = (localize) => ({ map_id: "m", localize });
   const at = [1, 2, 0];
@@ -931,4 +951,18 @@ test("the first screen says that the truck's program is coming up, and a long fi
   assert.match(said(20000).mid, /1분쯤/);
   s.hub = HUB; // it answers, this page's connection just follows
   assert.match(said(null, { link: { down: true, ever: false, since: 9000 } }).mid ?? "", /준비하고 있습니다/);
+});
+
+test("what slows or holds a truck driving over the map is told under what it does", () => {
+  const on = (warning, over = {}) => st({ goto: { goal: { goal_id: "g", handed: true }, status: { goal_id: "g", phase: "driving", warning }, ...over } });
+  assert.match(onTheWay(on("near_slow")), /가까워 느리게/);
+  assert.match(onTheWay(on("way_again")), /다시 찾습니다/);
+  for (const none of [null, st(), on(null), on("steer_short"), on("near_slow", { goal: null }), on("near_slow", { status: { goal_id: "before", warning: "near_slow" } })]) assert.equal(onTheWay(none), "");
+  // words that come and go by themselves: the card, and a button being pressed on it, stay
+  for (const [hub, state] of [[{ ...DRIVE, round: RUNS }, on("near_slow")], [DRIVE, on("near_slow")]]) {
+    const s = truck({ hub, state });
+    assert.match(s.view({ screen: "home" }).mid, /data-live="way"/);
+  }
+  const m = mover({ hub: { ...DRIVE, round: RUNS }, state: on("near_slow") });
+  assert.match(m.view().text, /data-live="way"/);
 });
