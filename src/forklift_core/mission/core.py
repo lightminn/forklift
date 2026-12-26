@@ -12294,7 +12294,7 @@ class MissionCore:
             cur_ = self.trackers[sn["phase"]]
             payload["same_as"] = {"poses": np.asarray(self.paths[sn["phase"]].poses, dtype=float),
                                   "remaining_m": float(cur_.remaining_to_goal_m())}
-            if sn["phase"] != "approach":
+            if sn["phase"] != "approach" or sn.get("b"):
                 self._ask_short(sn, payload, rear, left_)
         sn["search_base_s"] = float(sn.get("searched_s", 0.0))
         if not sn["charged"]:

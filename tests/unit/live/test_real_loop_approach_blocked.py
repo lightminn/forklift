@@ -57,6 +57,22 @@ def test_a_way_round_is_searched_after_a_second_and_driven():
     assert goes_in(r, 2) == "complete"
 
 
+def test_standing_on_there_it_asks_for_a_short_move_as_any_leg(monkeypatch):
+    """Mocks lkrep4 and dm_rb, 2026-12-27: beside a pillar it asked for the same way every 30 s for 20 min."""
+    r, block = held_rig()
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    asked = []
+    for n in (1, 2, 3):
+        run_until(r, lambda: len(rows(r)) == n and rows(r)[-1]["status"] != "asked", limit=20000)
+        job, payload = r.jobs.submitted[-1][:2]
+        assert job == "plan_approach"
+        asked.append(payload.get("short"))
+        if n == 2:
+            r.core._shorts_made.append(("approach", tuple(rows(r)[-1]["odom"]), (1, 0, 0.4)))  # noqa: SLF001
+    assert asked[0] is None and asked[1]["tried"] == [] and asked[2]["tried"] == [[1, 0, 0.4]]
+    assert asked[1]["way"][0][-1] == pytest.approx(r.core.paths["approach"].poses[-1], abs=1e-6)
+
+
 @pytest.mark.parametrize("why", ["occupied", "unknown"])
 def test_no_way_it_waits_says_so_and_goes_on_when_it_is_clear(monkeypatch, why):
     r, block = held_rig(why)

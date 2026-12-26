@@ -464,6 +464,62 @@ def _short_first(pm, fn, payload: dict, result, near: bool, same: bool) -> tuple
     return pm._join_prefix(short, pm._join_prefix(back, result, record, "start_backoff"), record, "start_backoff"), move
 
 
+def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tuple:
+    """``_short_first`` for the approach to the camera: the truck stands so near something that no way may begin there, or only
+    the one it is held on (mocks lkrep4 and dm_rb, 2026-12-27: beside a pillar, ``approach:invalid_start`` every 30 s for 20
+    min, a metre free ahead). A short arc first, then a way from its end; none from there: back along it and on along the way
+    it was held on. (the answer, the arc) or (``got``, None)."""
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Pose2D
+    from forklift_core.planning.hybrid_astar import PlanResult
+    from forklift_core.planning.short_move import short_move
+
+    ask, (world, config) = payload["short"], payload["args"]
+    kwargs = near_kwargs(kwargs) or kwargs
+    geometry, start, pallet = kwargs["geometry"], kwargs["start_rear"], kwargs.get("pickup_obstacle")
+    others, parts, more = tuple(kwargs.get("others") or ()), kwargs.get("truck_parts"), getattr(world, "others", None)
+    if more is not None:
+        others, parts = (*others, *more.on("approach")), parts or more.parts
+    held = np.asarray(ask["way"][0], float)
+    ahead = held[np.cumsum(np.r_[0.0, np.hypot(*np.diff(held[:, :2], axis=0).T)]) <= 0.5]
+
+    def clear(poses) -> bool:
+        if others and op.touched(op.gaps(poses, parts, others)):
+            return False
+        off = ahead - poses[-1]  # the way the truck is held on is no other place to look from
+        return not np.any((np.hypot(off[:, 0], off[:, 1]) <= 0.03) & (np.abs(np.arctan2(np.sin(off[:, 2]), np.cos(off[:, 2]))) <= 0.02))
+    low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in (*pm.scenario_props(world), *(() if pallet is None else (pallet,)))]
+    bounds = kwargs.get("pickup_bounds") or world.bounds
+    short = move = None
+    for room in (config.clearance_m, *((permit,) if permit > 0.0 else ())):
+        found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), {tuple(m) for m in ask["tried"]},
+                           kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
+                           clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
+        if found is not None:
+            short, move = found
+            break
+    if short is None:
+        return got, None
+    record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
+    end = Pose2D(*(float(v) for v in short.poses[-1]))
+    for more_ in ({}, {"permit_clearance_m": permit})[:2 if permit > 0.0 else 1]:
+        if time.monotonic() >= ask["until"]:
+            break
+        on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": ask["until"], "trace": [], **more_})
+        if on.plan.success:
+            return dataclasses.replace(on, plan=dataclasses.replace(
+                on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
+    if len(held) < 2:
+        return got, None
+    poses, directions, curvatures = (np.array(v) for v in ask["way"])
+    way = PlanResult(True, "held_way", poses, directions, curvatures, float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()), 0)
+    back = dataclasses.replace(short, poses=short.poses[::-1].copy(), directions=-short.directions[::-1],
+                               curvatures_inv_m=short.curvatures_inv_m[::-1].copy())
+    way = pm._join_prefix(short, pm._join_prefix(back, way, record, "start_backoff"), record, "start_backoff")
+    return dataclasses.replace(got, plan=pm.MissionPlan(True, "approach_only", approach=way)), move
+
+
 def _leg_fn(pm, payload: dict):
     return {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
             "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
@@ -524,6 +580,11 @@ def _run(name: str, payload: dict):
         from forklift_core.planning.path_compare import same_as_answer
 
         same = same_as_answer(getattr(got.plan, "approach", None), payload.get("same_as")) if got.plan.success else {}
+        ask_ = payload.get("short")
+        if ask_ is not None and (not got.plan.success or same.get("same_path") or ask_["first"]):
+            got, short = _short_approach(ba, payload, kwargs, permit, got)
+            if short is not None:
+                same, late = {"same_path": False, "short_move": list(short)}, False
         return {"result": got.plan, "trace": trace, **same, **({} if near_from is None else {"near_growth": near_from}),
                 # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
                 **({"late": True} if late and not got.plan.success else {}),
