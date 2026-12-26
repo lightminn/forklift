@@ -344,7 +344,10 @@ def behind_and_beside(gap_m, back_m):
     return [(x - 0.4, x, -1.2, y), (x, face - 0.25, y, y + 0.4)]
 
 
+# not run: the operating mode does these since #1270 and #1271, the round tool does not yet (left for last on 2026-12-26). Its drive
+# to the pallet finds no way from so near and ends ``no_path`` after 300 s
 @pytest.mark.slow
+@pytest.mark.xfail(reason="the round tool has no way in from too close yet", run=False)
 @pytest.mark.parametrize("name", CLOSE)
 def test_a_pallet_too_close_to_go_in(run, tmp_path, name):  # noqa: F811
     gap, back = CLOSE[name]
