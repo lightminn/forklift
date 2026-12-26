@@ -82,16 +82,12 @@ export function readyIn(st) {
   return n ? Math.max(1, Math.ceil(Number(n[2]) - Number(n[1]))) : null;
 }
 
-// That estimate goes up and down: told as the lowest so far, on every screen; null once it has proved wrong.
+// That estimate goes up and down by several seconds: told as the lowest so far, on every screen.
 export function createCountdown() {
   let low = null;
-  return (left) => {
-    if (left === null) return low = null;
-    low = Math.min(low ?? Infinity, left);
-    return left > low + 3 ? null : low;
-  };
+  return (left) => low = left === null ? null : Math.min(low ?? Infinity, left);
 }
-export const inWords = (left) => (left === null ? "곧" : `${left}초 뒤에`);
+export const inWords = (left) => (left === null || left <= 2 ? "곧" : `${left}초 뒤에`);
 
 // On the first screen: whether the truck can be driven now, else why not. st: null while no teleop program answers.
 export function driveWords(st, { mine = false } = {}) {

@@ -1246,11 +1246,12 @@ test("nothing is offered while a round runs or before its pallet is down, nor a 
   assert.equal(offered({ pallet: [], drop: [[1, 1, 0]] }, { pallet: [1.1, 1, 0], drop: null }), null);
 });
 
-test("the seconds until the truck can be driven only go down; an estimate that proved wrong is told without a number", () => {
+test("the seconds until the truck can be driven only go down; the last two are told without a number", () => {
   const left = createCountdown();
   assert.deepEqual([12, 9, 11, 7, 10].map(left), [12, 9, 9, 7, 7]);
-  assert.equal(inWords(left(19)), "곧");
-  assert.equal(inWords(left(6)), "6초 뒤에");
+  assert.equal(inWords(left(19)), "7초 뒤에");
+  assert.equal(inWords(left(2)), "곧");
+  assert.equal(inWords(left(9)), "곧");
   assert.equal(left(null), null);
   assert.equal(left(10), 10); // another program
 });
