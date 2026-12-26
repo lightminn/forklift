@@ -32,7 +32,9 @@ def drive(folder, legs, seen):
 
 def test_the_curvature_of_each_roll(tmp_path, capsys):
     drive(tmp_path, [(29.0, 1.5, 0.42), (29.0, -1.5, 0.40), (-29.0, 1.5, -0.55), (10.0, 1.0, 0.1)], seen=(0, 1, 2))
-    got = tr.rolls(tr.states((tmp_path / "teleop.jsonl").open("rb")), json.loads((tmp_path / "goto_drive.json").read_text())["goto"]["live"])
+    with (tmp_path / "teleop.jsonl").open("rb") as f:
+        s = tr.states(f)
+    got = tr.rolls(s, json.loads((tmp_path / "goto_drive.json").read_text())["goto"]["live"])
     assert [round(r["motor_deg"]) for r in got] == [29, 29, -29]
     assert [r["curvature_inv_m"] for r in got] == pytest.approx([0.42, 0.40, -0.55], abs=0.005)
     assert [r["way_m"] > 0 for r in got] == [True, False, True]
@@ -47,6 +49,8 @@ def test_it_says_so_when_no_roll_has_two_places(tmp_path, capsys):
 def test_places_too_near_each_other_say_nothing_of_the_radius(tmp_path):
     """0.7 degrees over 0.2 m makes 0.36 of 0.30: a short roll is not printed, a longer one with how sure it is."""
     drive(tmp_path, [(29.0, 0.4, 0.42), (-29.0, 1.5, -0.42)], seen=(0, 1))
-    got = tr.rolls(tr.states((tmp_path / "teleop.jsonl").open("rb")), json.loads((tmp_path / "goto_drive.json").read_text())["goto"]["live"])
+    with (tmp_path / "teleop.jsonl").open("rb") as f:
+        s = tr.states(f)
+    got = tr.rolls(s, json.loads((tmp_path / "goto_drive.json").read_text())["goto"]["live"])
     assert [round(r["motor_deg"]) for r in got] == [-29]
     assert got[0]["pm_inv_m"] == pytest.approx(math.radians(1.0) / got[0]["way_m"]) and got[0]["pm_inv_m"] < 0.013

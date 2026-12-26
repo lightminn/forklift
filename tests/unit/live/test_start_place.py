@@ -197,3 +197,14 @@ def test_a_search_told_to_stop_finds_nothing():
     truth = (3.0, 0.4, -1.4)
     got = look(ODD, truth, left=place(truth), now=board(), cancel=lambda: True)
     assert got["status"] == "none" and got["why"] == "stopped"
+
+
+@pytest.mark.parametrize("at, seed, left, known", [
+    ((3.0, 0.4, 0.1), "global", (3.6, 1.0, 0.4), True), ((3.0, 0.4, 0.1), "global", (3.6, 1.3, 0.1), False),
+    ((3.0, 0.4, 0.1), "global", (3.0, 0.4, 0.5), False), ((3.0, 0.4, math.pi - 0.1), "global", (3.0, 0.4, 0.1 - math.pi), True),
+    ((3.0, 0.4, 0.1), "global", None, False), ((3.0, 0.4, 0.1), "person", None, True), ((3.0, 0.4, 0.1), "person_unmatched", None, True)])
+def test_a_place_is_known_by_a_persons_word_or_near_where_the_truck_was_left(at, seed, left, known):
+    """docs/plans/2026-12-27-start-check-hidden.md: within 1 m and 20 degrees, rolled or not."""
+    got = {"status": "found", "pose": at, "seed": seed}
+    assert sp.known(got, None if left is None else place(left)) is known
+    assert not sp.known({**got, "status": "choose"}, place(at))

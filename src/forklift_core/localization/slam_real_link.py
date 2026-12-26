@@ -41,6 +41,9 @@ LASER_TOL_M = 0.001  # per axis (plan 2.3: 1 mm)
 LASER_TOL_RAD = math.radians(0.1)  # plan 2.3: 0.1 deg
 
 
+WALLS_HIDDEN = "walls_hidden"  # in a not_localized's reason: the walls in sight fit, others are behind something new
+
+
 @dataclass(frozen=True)
 class Hello:
     session_epoch: int
@@ -49,6 +52,8 @@ class Hello:
     start_pose: tuple
     deadline_ns: int
     base_from_laser: tuple | None = None  # base_link <- laser (x, y, z, yaw): asks the bridge to compare (U2b)
+    # the start is known otherwise too: a person's word, or near where the truck was left (docs/plans/2026-12-27-start-check-hidden.md)
+    known: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +126,8 @@ def encode_hello(h: Hello) -> bytes:
             "start_id": int(h.start_id), "start_pose": list(_pose(h.start_pose)), "deadline_ns": int(h.deadline_ns)}
     if h.base_from_laser is not None:
         head["base_from_laser"] = list(_pose(h.base_from_laser, 4))
+    if h.known:
+        head["known"] = True
     return slam_link._frame(head)  # noqa: SLF001
 
 
@@ -166,7 +173,7 @@ def decode(body: bytes):
             return Hello(_int(header["session_epoch"], "session_epoch"), str(header["map_id"]),
                          _int(header["start_id"], "start_id"), _pose(header["start_pose"]),
                          _int(header["deadline_ns"], "deadline_ns"),
-                         None if laser is None else _pose(laser, 4))
+                         None if laser is None else _pose(laser, 4), header.get("known") is True)
         if kind == "seed":
             return Seed(_int(header["seed_id"], "seed_id"), _int(header["epoch"], "epoch"),
                         _pose(header["start_pose"]), _pose(header["odom_snapshot"]), _int(header["boot"], "boot"),

@@ -461,7 +461,7 @@ def _prep(tmp_path, imu_watch=None):
 
     return SimpleNamespace(paths=rr.RunPaths(s10a=REPO / "config/real/s10a.yaml", hil=False), replay=None,
                            lidar=mr.lidar_config(),
-                           map_id="m" * 64, start_ns=0, cfg=SimpleNamespace(start_rear=(0.0, 0.0, 0.0)),
+                           map_id="m" * 64, start_ns=0, start_known=False, cfg=SimpleNamespace(start_rear=(0.0, 0.0, 0.0)),
                            rear_offset_m=0.34, epoch=5, watches=SimpleNamespace(imu=imu_watch))
 
 

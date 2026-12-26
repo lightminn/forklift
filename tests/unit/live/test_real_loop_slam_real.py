@@ -562,3 +562,16 @@ def test_bundle1_a_slam_link_failure_ends_the_run_with_its_class_and_the_end_evi
     assert ev["fork_in_pocket"] is False and ev["loaded"] is False and ev["field_recovery_open"] is False
     assert ev["restored_open"] is False and ev["insert_record"] is None
     assert se.end_line(got, {**ev, "claim_released": True, "disarm_confirmed": True}) == se.LINE_LINK
+
+
+def test_what_the_bridge_said_at_the_start_reaches_the_page_through_the_guard():
+    from collections import Counter
+    from types import SimpleNamespace
+
+    from forklift_core.live.real_run import _SlamGuard
+
+    src = SimpleNamespace(replies=lambda n: [], start_reason=None, start_walls_hidden=False)
+    g = _SlamGuard(src, [].append, Counter())
+    assert g.start_reason is None and g.start_walls_hidden is False
+    src.start_reason, src.start_walls_hidden = "slam_map_differs: ...", True  # said once the start check ended
+    assert g.start_reason == "slam_map_differs: ..." and g.start_walls_hidden is True

@@ -792,6 +792,7 @@ class RunPrep:
     # the truck's place on the map is a person's to say (docs/plans/2026-12-25-operating-start-place.md): {"id", "candidates",
     # "why", "said"} until they have, None where its own scans found it (and on every run that does not look)
     start_choice: dict | None = None
+    start_known: bool = False  # by more than its scans (``start_place.known``)
     # the floor -> base_link height from the URDF bytes prep judged (the recognition feed's scenes; 2026-12-05 feed
     # plan; Codex feed round 3 P2-4: not the path opened again), None when it could not be read
     base_z_m: float | None = None
@@ -1719,7 +1720,7 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             odom_history=lambda: box["loop"].odom_history,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
             odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
-            session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S,
+            session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S, start_known=prep.start_known,
             base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m))
     except BaseException:
         sock.close()
@@ -1768,7 +1769,7 @@ def _real_slam_on(sock, prep, host, transport, scan, imu, box, boot) -> RunSourc
         odom_history=lambda: box["loop"].odom_history,
         odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
         odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
-        session_epoch=lambda: prep.epoch, reply_wait_s=RUN_REPLY_WAIT_S,
+        session_epoch=lambda: prep.epoch, reply_wait_s=RUN_REPLY_WAIT_S, start_known=prep.start_known,
         # 7r plan 3: the HIL transport's own check, judged at every entry point (a HIL run's source only)
         hil_gate=lambda: (getattr(transport, "hil_plant", False) is True, getattr(transport, "hil_boot", None),
                           getattr(transport, "hil_losses", 0)),
@@ -1814,6 +1815,10 @@ class _SlamGuard:
         for name in ("can_confirm", "can_seed", "seed_state"):
             if callable(getattr(src, name, None)):
                 setattr(self, name, lambda *a, _n=name: self._call(_n, *a))
+
+    # what the bridge said at the session's start, for the page
+    start_reason = property(lambda self: getattr(self._src, "start_reason", None))
+    start_walls_hidden = property(lambda self: getattr(self._src, "start_walls_hidden", False))
 
     def _call(self, name, *a):
         try:
