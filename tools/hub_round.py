@@ -73,7 +73,7 @@ def plain(text: str) -> str:
     return " — ".join(parts) or "멈췄습니다"
 
 
-PLACED = re.compile(r"내려놓음\. 팔레트 앞면은 지도 (-?\d+\.\d+) (-?\d+\.\d+) (-?\d+)°")  # tools/hwday/pallet_put.py place()
+PLACED = re.compile(r"팔레트 앞면은 지도 (-?\d+\.\d+) (-?\d+\.\d+) (-?\d+)°")  # tools/hwday/pallet_put.py place(): as it arrives, and once more when one run does it all
 
 
 class Said:

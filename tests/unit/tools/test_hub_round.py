@@ -135,7 +135,7 @@ for x in ("ready", "goto", "in", "lift", "carry", "down", "home"):
         if how[1] == "hang":
             time.sleep(60)
         say("   [17:00:00.000] 중단: 팔레트를 읽지 못함 (x)"); sys.exit(1)
-    if x == "down": say("   [17:00:00.000] 내려놓음. 팔레트 앞면은 지도 9.36 -1.10 -25° (다시 집을 때 --pallet)")
+    if x == "carry": say("   [17:00:00.000] 놓을 자리에 도착, 지도로 0.028 m 어긋남. 팔레트 앞면은 지도 9.36 -1.10 -25°")
     time.sleep(0.03)
     r["done"].append(x); path.write_text(json.dumps(r))
 say("한 바퀴 끝 (1 s)")
@@ -300,7 +300,7 @@ def test_what_it_is_at_is_told_with_its_number(monkeypatch):
 
 def test_the_place_of_the_pallet_is_read_in_the_scripts_own_words():
     said = hr.Said()
-    said.line("[17:00:00.000] 내려놓음. " + pallet_put.place(SimpleNamespace(placed=[-1.234, 0.5, -90.4], placed_by="planned")) + " (다시 집을 때 --pallet)")
+    said.line("   [17:00:00.000] 놓을 자리에 도착, 지도로 0.03 m 어긋남. " + pallet_put.place(SimpleNamespace(placed=[-1.234, 0.5, -90.4], placed_by="arrived")))
     assert said.placed == [-1.23, 0.5, -90.0]
 
 
