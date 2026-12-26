@@ -15,7 +15,9 @@ from forklift_core.plant import steer_link
 
 WHEEL_FRICTION = "0.06:0.09:0.03:0.15"
 BATTERY_ADC = "22536"  # the median of 60,000 STATEs, 2026-12-23
-CATCH_UP_MS = "200"  # the truck's own board is never late (300 min of STATEs, 2026-12-22 to 24); a busy host's model was
+# The truck's own board is never late (300 min of STATEs, 2026-12-22 to 24); a busy host's model was, by 29-33 ms. No more
+# than half a DRIVE's 100 ms: a command that came while the model was late is taken in the first cycle it catches up.
+CATCH_UP_MS = "50"
 
 
 def lift_args() -> list:

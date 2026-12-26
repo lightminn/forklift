@@ -116,7 +116,9 @@
    (0 < D < 1), none to go back; it is gone 0.4 rad back.
    --catch-up-ms N (0, the default: none): cycles a busy host kept the model from are run when it wakes, each at its own
    ms, when it is no more than N ms late; later than that they are skipped, a gap the core sees. The truck's own board was
-   never late (2026-12-22 to 24, 300 min of STATEs 10.0 ms apart), the model on a loaded node was, by 29-32 ms.
+   never late (2026-12-22 to 24, 300 min of STATEs 10.0 ms apart), the model on a loaded node was, by 29-33 ms.
+   What came over the link meanwhile is taken in the first cycle caught up, so a host silent in the same N ms can pass for
+   one that was not: keep N well under a DRIVE's validity, and leave it out of a test of the command timeout.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
