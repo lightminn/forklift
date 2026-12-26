@@ -27,6 +27,7 @@ from forklift_core.localization.start_reloc import rear_from_base
 
 RIVAL_SHARE = 0.75  # the SLAM's place with less than this of the own match's share gives way (StandingMatchConfig.rival_share)
 WAIT_S = 0.10  # an answer goes on as the SLAM gave it when nothing was heard of it for this long (a turn of the LiDAR)
+SAID_S = 1.0  # what it said last stands in for an answer it is late with no longer than this
 BEHIND = 2  # scans still being looked at, and no more are asked about: a slow computer weighs every other one
 RANGE_M = 14.0  # as driving to a spot (start_place.LOOK_RANGE_M)
 HEAD = struct.Struct("<qqdddddddddddI")  # scan id, stamp ns, odom <- base, SLAM's map <- odom, the one taken, a0, da, n
@@ -49,26 +50,32 @@ class OwnMatch:
                                                                              max_iterations=80))
         self.m.preset(points)
         self.m.fit()
-        self.off, self.kept, self.epoch = float(rear_offset_m), None, None
+        self.off, self.kept, self.epoch, self.lost = float(rear_offset_m), None, None, False
 
     def judge(self, ranges, a0: float, da: float, odom_base, slam, epoch=0) -> dict:
         """``{"use", "own", "share", "own_share"}`` for a scan taken with base_link at ``odom_base`` in the odometry's
         frame and the SLAM's correction ``slam``; ``use``: the correction to take."""
         slam = tuple(float(v) for v in slam)
         if self.epoch != epoch:  # another instance: a place given anew
-            self.epoch, self.kept = epoch, None
+            self.epoch, self.kept, self.lost = epoch, None, False
         rear = rear_from_base(tuple(odom_base), self.off)
         out = {"use": slam, "own": False, "slam": slam, "share": None, "own_share": None}
         live = self.m.look_points([(ranges, a0, da)])
         if len(live) >= 10 and len(self.m.reference) >= 10:
             carried = compose(self.kept or slam, rear)
             got = self.m.solve_from(live, carried)
-            # a match that settled nowhere: where the wheels carry the last answer taken, on its own share
-            at, own = (got.pose, got.inlier_fraction) if got.accepted else (carried, self.m.share_at(live, carried))
+            # a match that settled nowhere, or farther than a look's own bound: new things may stand like the walls
+            # behind them (Codex). Then where the wheels carry the last answer taken, on its own share
+            cfg = self.m.cfg
+            near = got.accepted and math.dist(got.pose[:2], carried[:2]) <= cfg.bound_m and \
+                abs(math.remainder(got.pose[2] - carried[2], 2 * math.pi)) <= cfg.bound_rad
+            at, own = (got.pose, got.inlier_fraction) if near else (carried, self.m.share_at(live, carried))
             out["share"], out["own_share"] = self.m.share_at(live, compose(slam, rear)), own
             if out["share"] < RIVAL_SHARE * own:
                 out["use"], out["own"] = tuple(float(v) for v in compose(at, invert(rear))), True
-        self.kept = out["use"]
+        elif self.lost and self.kept is not None:  # too little seen to weigh anything: as it was last found
+            out["use"], out["own"] = self.kept, True
+        self.kept, self.lost = out["use"], out["own"]
         return out
 
 
@@ -183,4 +190,4 @@ class CheckApart:
             self.process.join(timeout=2.0)
 
 
-__all__ = ["BEHIND", "CheckApart", "OwnMatch", "RIVAL_SHARE", "ScanLog", "WAIT_S", "read_scans", "wall_points"]
+__all__ = ["BEHIND", "CheckApart", "OwnMatch", "RIVAL_SHARE", "SAID_S", "ScanLog", "WAIT_S", "read_scans", "wall_points"]

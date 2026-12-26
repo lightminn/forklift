@@ -93,9 +93,28 @@ def test_a_match_that_settles_nowhere_leaves_the_place_the_wheels_carry(match, m
     assert got["own"] and got["use"] == pytest.approx(CORR) and got["own_share"] > 0.8
 
 
+@pytest.mark.parametrize("told", [False, True], ids=["first_answer", "later"])
+def test_new_things_that_stand_like_the_walls_behind_them_do_not_push_a_right_answer_out(match, told):
+    """Codex: a cover 0.2 m before two walls at right angles matched them, 0.27 m off, with 0.96 of the scan."""
+    m, epoch = match(), f"cover{told}"
+    cover = ((-1.5, 8.0, -2.85, -2.8), (-1.35, -1.3, -2.85, 3.0))
+    if told:
+        ask(m, CORR, epoch)
+    x, y, w = compose(REAR, MOUNT)
+    r = cast(REAR, cover)
+    px, py = x + r * np.cos(ANGLES + w), y + r * np.sin(ANGLES + w)
+    r[~((py < -2.7) | (px < -1.2))] = np.nan  # nothing but the cover seen
+    got = m.judge(r, float(ANGLES[0]), math.radians(1.0), ODOM, CORR, epoch)
+    assert off(got["use"], CORR)[0] < 0.01, got
+
+
 def test_a_scan_with_nothing_in_it_changes_nothing(match):
-    got = match().judge(np.full(360, np.nan), 0.0, math.radians(1.0), ODOM, JUMPED, "blind")
-    assert got["use"] == JUMPED and not got["own"]
+    m, blind = match(), (np.full(360, np.nan), 0.0, math.radians(1.0), ODOM)
+    got = m.judge(*blind, CORR, "blind")
+    assert got["use"] == CORR and not got["own"] and got["share"] is None
+    ask(m, JUMPED, "blind")
+    got = m.judge(*blind, JUMPED, "blind")  # lost when last looked at: the own place stays
+    assert got["own"] and off(got["use"], CORR)[0] < 0.05
 
 
 def test_the_log_gives_the_scans_back_and_leaves_out_a_cut_row(tmp_path):
@@ -148,8 +167,8 @@ class Check:
         return self.say.pop(scan_id, None)
 
 
-def said(own, use=(0.1, 0.0, 0.2)):
-    return {"use": use, "own": own, "slam": (0.0, 0.0, 0.0), "share": 0.1 if own else 0.9, "own_share": 0.92}
+def said(own, use=(0.1, 0.0, 0.2), share=0.9):
+    return {"use": use, "own": own, "slam": (0.0, 0.0, 0.0), "share": 0.1 if own else share, "own_share": 0.92}
 
 
 def test_an_answer_waits_for_the_check_and_carries_the_own_correction():
@@ -166,7 +185,13 @@ def test_an_answer_waits_for_the_check_and_carries_the_own_correction():
     c.say[sent.scan.scan_id] = said(False)
     [(reply, *_)] = r.step(20)
     assert reply.map_from_odom == (0.0, 0.0, 0.0)
-    assert [row["kind"] for row in r.src.own_rows] == ["slam_own_match", "slam_own_match_over"]
+    out, sent = r.one()
+    c.say[sent.scan.scan_id] = said(True)
+    r.step(20)
+    out, sent = r.one()
+    c.say[sent.scan.scan_id] = said(False, share=None)  # nothing seen to weigh
+    assert len(r.step(20)) == 1
+    assert [row["kind"] for row in r.src.own_rows] == ["slam_own_match", "slam_own_match_over"] * 2
 
 
 def test_a_check_that_says_nothing_holds_an_answer_no_longer_than_its_wait():
@@ -192,3 +217,21 @@ def test_a_late_check_after_a_lost_answer_keeps_the_own_correction():
     c.takes = False  # behind: this one is not asked
     [(reply, *_)], _ = r.one()
     assert reply.map_from_odom == (0.1, 0.0, 0.2)
+    r.step(1200)  # nothing more was heard of it: a hung process does not hold the truck to what it said
+    [(reply, *_)], _ = r.one()
+    assert reply.map_from_odom == (0.0, 0.0, 0.0)
+
+
+def test_what_the_own_match_said_before_is_no_evidence_for_a_place_looked_for_anew():
+    """Codex P1: a relocalization's forced request took the correction of the epoch before."""
+    c = Check()
+    r = Rig(check=c)
+    r.started()
+    _, sent = r.one()
+    c.say[sent.scan.scan_id] = said(True)
+    r.step(20)
+    c.takes = False
+    r.src.relocalize(1)
+    r.step(100)  # a scan taken after it
+    [(reply, *_)], _ = r.one()
+    assert reply.epoch == 1 and reply.map_from_odom == (0.0, 0.0, 0.0)

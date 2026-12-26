@@ -80,6 +80,7 @@ import time
 from collections import Counter
 from types import SimpleNamespace
 
+from forklift_core.live.slam_check import SAID_S
 from forklift_core.localization import slam_link
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization import slam_real_scan as srs
@@ -271,7 +272,7 @@ class RealSlamSource:
         # ``slam_check.CheckApart``: each answer weighed against the truck's own match before it goes on (None: none is).
         # The answers waited for, oldest first: (its row of ``_out``, received ns); ``own_rows``: where the own match took
         # over and gave back, for the run's record
-        self.check, self._checking, self.own_rows, self._own = check, [], [], None  # _own: its correction, while it holds
+        self.check, self._checking, self.own_rows, self._own = check, [], [], None  # _own: (instance, its correction, when), while it holds
         self._hil_boot = None
         self._hil_losses = None
         self._hil_lost = False
@@ -399,6 +400,7 @@ class RealSlamSource:
         if self._waiting is not None:
             self._drop("slam_epoch_cut", key=self._waiting["key"])
         self._waiting, self._odom_wait = None, None
+        self._own = None  # what the own match said before is no evidence for a place looked for anew
         self._requests = [r for r in self._requests if r[0] >= self.epoch]
 
     def seed(self, epoch, base_pose, stamp_s):
@@ -810,18 +812,18 @@ class RealSlamSource:
                 self._own = None  # another instance's: a place given anew
             if got is None:
                 self.counts["slam_check_late"] += 1
-                if self._own is not None and not self.check.gone:  # the SLAM was last heard to be lost
-                    row[0].map_from_odom = self._own[1]
+                if self._own is not None and row[0].attempt is None and now - self._own[2] <= SAID_S * 1e9:
+                    row[0].map_from_odom = self._own[1]  # the SLAM was lost a moment ago
             elif got["own"]:
                 self.counts["slam_own_match"] += 1
                 row[0].map_from_odom = got["use"]
             if got is not None:
-                was, self._own = self._own, (ident, got["use"]) if got["own"] else None
+                was, self._own = self._own, (ident, got["use"], now) if got["own"] else None
             if got is not None and (was is None) != (self._own is None):
                 self.own_rows.append({"kind": "slam_own_match" if got["own"] else "slam_own_match_over",
                                       "scan_id": row[0].scan_id, "slam": [round(float(v), 4) for v in got["slam"]],
                                       "use": [round(float(v), 4) for v in got["use"]],
-                                      "share": round(got["share"], 3), "own_share": round(got["own_share"], 3)})
+                                      **{k: None if got[k] is None else round(got[k], 3) for k in ("share", "own_share")}})
             self._out.append(row)
 
     def _on_state(self, st, received: int) -> None:
