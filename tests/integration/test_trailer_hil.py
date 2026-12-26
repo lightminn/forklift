@@ -49,3 +49,12 @@ def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa:
     judge(a, cam, ev)
     if way == "in":  # nearer than the next row's pallet, and than the one beside it
         assert abs(ev["put_off"][0]) < GAP - 0.02 and abs(ev["put_off"][1]) < 0.06, ev
+
+
+@pytest.mark.slow
+def test_a_row_put_in_with_the_map_unseen_too_long_goes_out_to_it_and_in_again(run, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(hil, "CLIENT", hil.REPO / "tests" / "integration" / "goto_long_unseen.py")
+    test_a_row_of_the_trailer(run, tmp_path, "in-inner-1.45", "true", monkeypatch)
+    legs = [leg for g in json.loads(next((tmp_path / "a").rglob("goto_drive.json")).read_text())["goto"]["goals"] for leg in g["legs"]]
+    print("OUT", [(leg["end"], leg["out"]) for leg in legs], flush=True)
+    assert any(leg["out"] for leg in legs), legs
