@@ -135,6 +135,33 @@ def pose_at(poses: np.ndarray, s: np.ndarray, distance_m: float) -> np.ndarray:
     )
 
 
+def split_body_changes(g, offsets, footprints) -> np.ndarray:
+    """Arc lengths g of a route's places, the last place(s) before each change of
+    body moved BODY_CHANGE_M back.
+
+    Where a truck lifts or lowers, the old body's last place and the new body's
+    first have the same arc length, so a grant up to the first also counted for
+    the second: a truck that was to go second counted as in the crossing with its
+    loaded body, its order was fixed, and it lifted in the first truck's way. Both
+    then waited for good. Apart, the two are granted one after the other: the
+    second truck stops just short, and lifts when the first has passed.
+    offsets and footprints are those of the route's chunks.
+    """
+    g = np.array(g, dtype=float)
+    for at, before, after in zip(
+        offsets[1:], footprints[:-1], footprints[1:], strict=True
+    ):
+        if before == after:
+            continue
+        i = int(np.searchsorted(g, at - 1e-9, side="left"))
+        j = int(np.searchsorted(g, at + 1e-9, side="right")) - 1  # the new body's
+        if j <= i or i == 0:
+            continue
+        g[i:j] = at - BODY_CHANGE_M
+        g[i - 1] = min(g[i - 1], at - 2 * BODY_CHANGE_M)
+    return g
+
+
 def oriented_rects(poses, footprints, margin_m: float) -> np.ndarray:
     """(N, 6) centre x, y, half length, half width, cos, sin of grown footprints."""
     poses = np.asarray(poses, dtype=float).reshape(-1, 3)
@@ -287,6 +314,7 @@ class _Truck:
 
 
 MODES = ("rank", "windows", "queues", "adg", "sections", "mapf", "tiles")
+BODY_CHANGE_M = 0.001  # from the old body's last place to the new body's first
 
 
 class TrafficManager:
@@ -478,7 +506,7 @@ class TrafficManager:
         span = oriented_rects(mid, footprints, self.margin_m)
         span[:, 2] += np.hypot(*(poses[:, :2] - rests[:, :2]).T) / 2 + 0.01
         route = (
-            np.asarray(g),
+            split_body_changes(g, offsets, [chunk[1] for chunk in chunks]),
             rects,
             oriented_rects(rests, footprints, self.margin_m),
             span,

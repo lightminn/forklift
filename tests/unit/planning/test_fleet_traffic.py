@@ -446,3 +446,70 @@ def test_a_truck_kept_off_a_route_gets_an_ra_not_a_ta():
         seen += [(a.kind, a.truck, a.other, a.why) for a in manager.advisories(k * 0.1)]
     assert manager.trucks["b"].waiting_on == "a" and not manager.trucks["b"].held_by_body
     assert seen == [("ta", "a", "c", "stall"), ("ra", "b", "a", "long_wait")]
+
+
+LOADED = Footprint(1.29, 0.17, 0.70)
+
+
+def test_body_change_gets_places_of_its_own():
+    # Two chunks meet at a pickup 2 m along: the empty body's last place comes
+    # just before the loaded body's first, so a grant can end between them.
+    into, out = _line(3.0, 0.0, 1.0, 0.0), _line(1.0, 0.0, 3.0, 0.0)
+    manager = TrafficManager(mode="adg", speed_mps=0.6)
+    manager.add("b", 0, into[0], TRUCK)
+    offsets = manager.set_route("b", [(into, TRUCK), (out, LOADED)])
+    g = manager.trucks["b"].g
+    assert offsets == pytest.approx([0.0, 2.0])
+    assert (np.diff(g) >= 0).all()
+    assert g[0] == 0.0 and g[-1] == pytest.approx(4.0)
+    near = g[np.abs(g - 2.0) < 0.01]
+    assert near[-1] == 2.0 and near[-2] == pytest.approx(1.999)
+    # One body all the way: nothing moves.
+    manager.set_route("b", [(into, TRUCK), (out, TRUCK)])
+    g = manager.trucks["b"].g
+    assert (g[np.abs(g - 2.0) < 0.01] == 2.0).all()
+    # A route that starts at the pickup has no place before it to move.
+    manager.set_route("b", [(into[-1:], TRUCK), (out, LOADED)])
+    assert (manager.trucks["b"].g >= 0.0).all()
+
+
+def test_second_truck_lifts_after_the_first_has_passed():
+    # b picks up beside a's lane: empty it clears the lane, loaded it does not.
+    # a goes first but comes late. If b's grant up to the pickup counted for its
+    # loaded body too, b would lift, stand in a's way, and both would wait for
+    # good.
+    y = 2 * TRUCK.half_width_m + 2 * 0.3 + 0.1
+    a, into = _line(0.0, 0.0, 26.0, 0.0), _line(20.0, y, 9.0, y)
+    out = into[::-1].copy()  # the same way back, in reverse gear
+    manager = TrafficManager(mode="adg", speed_mps=0.6)
+    manager.add("a", 0, a[0], TRUCK)
+    manager.add("b", 1, into[0], TRUCK)
+    manager.set_route("a", [(a, TRUCK)])
+    pickup = manager.set_route("b", [(into, TRUCK), (out, LOADED, 0.6, 8.0)])[1]
+    assert {c.first for c in manager.windows.crossings.values()} == {"a"}
+    ends = {"a": 26.0, "b": pickup + 11.0}
+    s, lifted, passed = {"a": 0.0, "b": 0.0}, None, None
+    for k in range(1200):
+        now = 0.1 * k
+        back = s["b"] - pickup
+        poses = {
+            "a": pose_at(a, arc_lengths(a), s["a"]),
+            "b": pose_at(into, arc_lengths(into), s["b"])
+            if lifted is None
+            else pose_at(out, arc_lengths(out), back),
+        }
+        permits = manager.update(now, poses, s)
+        if now >= 25.0:
+            s["a"] = min(s["a"] + 0.06, max(s["a"], permits["a"].granted_m), 26.0)
+        goal = pickup if lifted is None else ends["b"]
+        if lifted is None or now >= lifted:
+            s["b"] = min(s["b"] + 0.06, max(s["b"], permits["b"].granted_m), goal)
+        if passed is None and s["a"] - TRUCK.rear_m > 9.0 + TRUCK.rear_m:
+            passed = now  # a's rear is past b's (b stands at x = 9, facing -x)
+        if lifted is None and s["b"] >= pickup - 1e-6:
+            lifted = now + 8.0
+            manager.set_footprint("b", LOADED)
+        if all(s[n] >= ends[n] - 1e-6 for n in s):
+            break
+    assert s == pytest.approx(ends), manager.trucks["b"].waiting_on
+    assert passed is not None and lifted - 8.0 > passed
