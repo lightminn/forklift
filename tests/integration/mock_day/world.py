@@ -64,6 +64,8 @@ if os.environ.get("MOCK_ROOM", "").endswith(".json"):
     MAPPED = json.loads(Path(os.environ["MOCK_ROOM"]).read_text())
 elif os.environ.get("MOCK_ROOM"):  # "x0,x1,y0,y1;x0,x1,y0,y1;...", the walls and the blocks of a larger one
     ROOM, *BLOCKS = [tuple(float(v) for v in box.split(",")) for box in os.environ["MOCK_ROOM"].split(";")]
+# "x0,x1,y0,y1;...": put down by a person once the truck knows where it stands (OUT/blocks_now; person_two.py), in no map
+LATE = [tuple(float(v) for v in box.split(",")) for box in os.environ.get("MOCK_LATE", "").split(";") if box]
 WALL = 0.2
 # its centre; the layout file registers the same place. At 3.6 m a start 7 cm beside and 3 deg off still needs no
 # reverse (planner table, 2026-12-17); nearer than 3.0 m a few millimetres do
@@ -362,6 +364,7 @@ class Lidar(threading.Thread):
         import test_real_run_operating as op
 
         self.truth, self.rects, self.halt = truth, boxes(), threading.Event()
+        self.blocks_now = truth.out / "blocks_now"
         self.lidar = load_lidar_config(REPO / "config/real/lidar.yaml")
         self.view = bench_lidar.bench_view()
         self.room = None if MAPPED is None else MappedRoom(self.rects)
@@ -400,6 +403,9 @@ class Lidar(threading.Thread):
         return np.remainder(np.degrees(bearing) - COVER[2], 360.0) <= (COVER[3] - COVER[2]) % 360.0
 
     def _scan(self, first: int, span_ns: int) -> None:
+        if LATE and self.blocks_now is not None and self.blocks_now.exists():
+            self.rects, self.blocks_now = np.vstack((self.rects, LATE)), None
+            self.truth.event("blocks_down", blocks=LATE)
         idx = np.arange(SAMPLES)
         # which slot the turn's first sample falls on differs from turn to turn, as on the truck: no slot is always empty
         shift = self.rng.uniform(0.0, 2.0)

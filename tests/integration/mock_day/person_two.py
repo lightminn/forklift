@@ -224,6 +224,9 @@ async def two(port: int, out: Path, log: dict) -> None:
     async with console(port, out, log) as p:
         st = lambda: p.status or {}  # noqa: E731
         await _come_up(p, first=not os.environ.get("MOCK_PICK"))
+        if os.environ.get("MOCK_LATE"):  # something put down by the truck now: in no map (world.py LATE)
+            (out / "blocks_now").touch()
+            await asyncio.sleep(2.0)
         stay = 0
         for n, job in enumerate(JOBS, 1):
             if job["pallet"] == "put":
