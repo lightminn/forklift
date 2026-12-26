@@ -80,6 +80,7 @@ import time
 from collections import Counter
 from types import SimpleNamespace
 
+from forklift_core.live.slam_check import SAID_S
 from forklift_core.localization import slam_link
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization import slam_real_scan as srs
@@ -229,7 +230,8 @@ class RealSlamSource:
 
     def __init__(self, link: RealSlamLink, *, mode: str, map_id: str, start_ns: int, start_pose, odom_history,
                  odom_base, odom_gen, boot, rear_offset_m: float, session_epoch=0, clock=time.monotonic_ns,
-                 events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S) -> None:
+                 events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S,
+                 start_known: bool = False, check=None) -> None:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         self.mode, self.reply_wait_s = mode, float(reply_wait_s)
@@ -247,7 +249,9 @@ class RealSlamSource:
         self._next_id = 2
         # the session's start, in progress from now on (its acceptance and deadline at the first poll, when it goes)
         self.target: dict | None = self._target(1, "start", self.start_pose, None, None)
+        self.start_known = bool(start_known)  # by more than its scans (docs/plans/2026-12-27-start-check-hidden.md)
         self.start_reason: str | None = None  # what the bridge said with the session start's ready
+        self.start_walls_hidden = False  # the start was refused with every wall in sight fitting
         self.seeds: dict = {}  # epoch -> (kind, reason): seed_state's answers
         self._ended: set = set()  # ids of seeds cancelled or voided: their late frames are counted, never taken
         self._discarded: set = set()  # (scan_id, stamp_s) of scans in flight dropped with a void
@@ -265,6 +269,10 @@ class RealSlamSource:
         # the HIL check (7r plan 3): the boot it last held for, whether it is lost now, and the instances that were
         # ready when it was lost (never confirmed again)
         self.hil_gate = hil_gate
+        # ``slam_check.CheckApart``: each answer weighed against the truck's own match before it goes on (None: none is).
+        # The answers waited for, oldest first: (its row of ``_out``, received ns); ``own_rows``: where the own match took
+        # over and gave back, for the run's record
+        self.check, self._checking, self.own_rows, self._own = check, [], [], None  # _own: (instance, its correction, when), while it holds
         self._hil_boot = None
         self._hil_losses = None
         self._hil_lost = False
@@ -392,6 +400,7 @@ class RealSlamSource:
         if self._waiting is not None:
             self._drop("slam_epoch_cut", key=self._waiting["key"])
         self._waiting, self._odom_wait = None, None
+        self._own = None  # what the own match said before is no evidence for a place looked for anew
         self._requests = [r for r in self._requests if r[0] >= self.epoch]
 
     def seed(self, epoch, base_pose, stamp_s):
@@ -590,7 +599,7 @@ class RealSlamSource:
             if t["kind"] == "start":
                 epoch = self.session_epoch() if callable(self.session_epoch) else self.session_epoch
                 frame = rl.encode_hello(rl.Hello(int(epoch), self.map_id, t["id"], t["pose"], t["deadline_ns"],
-                                                 self.base_from_laser))
+                                                 self.base_from_laser, self.start_known))
             else:
                 frame = rl.encode_seed(rl.Seed(t["id"], t["epoch"], t["pose"], t["snapshot"], int(t["boot"]),
                                                t["deadline_ns"]))
@@ -662,6 +671,7 @@ class RealSlamSource:
         self._watch_seed(looked)
         self._try_odom(looked)
         self._pump(looked)
+        self._checked(received)
         out, self._out = self._out, []
         if not held and out:
             # read while the check was lost: the slot is freed, the loop takes none (7r plan 3)
@@ -783,7 +793,38 @@ class RealSlamSource:
                                 epoch=f["epoch"], attempt=None if f["attempt"] is None else f["attempt"][1],
                                 evidence_lo_s=self._s(f["flo_ns"]), evidence_hi_s=self._s(f["fhi_ns"]))
         self._event(**rec, passed=True)
-        self._out.append((reply, {"source": "real_slam"}, f["sent_ns"] / 1e9, received / 1e9))
+        row = (reply, {"source": "real_slam"}, f["sent_ns"] / 1e9, received / 1e9)
+        if self.check is None:
+            self._out.append(row)
+            return
+        asked = self.check.ask(f["scan"], f["stamp_ns"], r.map_from_odom, (f["target"], f["epoch"]))
+        self._checking.append((row, received if asked else None, f["target"]))  # in order, those not asked too
+
+    def _checked(self, now: int) -> None:
+        """The answers the own match has spoken of, and those it did not in time as the SLAM gave them."""
+        while self._checking:
+            row, received, ident = self._checking[0]
+            got = None if received is None else self.check.take(row[0].scan_id)
+            if got is None and received is not None and now - received <= self.check.wait_s * 1e9 and not self.check.gone:
+                return
+            self._checking.pop(0)
+            if self._own is not None and self._own[0] != ident:
+                self._own = None  # another instance's: a place given anew
+            if got is None:
+                self.counts["slam_check_late"] += 1
+                if self._own is not None and row[0].attempt is None and now - self._own[2] <= SAID_S * 1e9:
+                    row[0].map_from_odom = self._own[1]  # the SLAM was lost a moment ago
+            elif got["own"]:
+                self.counts["slam_own_match"] += 1
+                row[0].map_from_odom = got["use"]
+            if got is not None:
+                was, self._own = self._own, (ident, got["use"], now) if got["own"] else None
+            if got is not None and (was is None) != (self._own is None):
+                self.own_rows.append({"kind": "slam_own_match" if got["own"] else "slam_own_match_over",
+                                      "scan_id": row[0].scan_id, "slam": [round(float(v), 4) for v in got["slam"]],
+                                      "use": [round(float(v), 4) for v in got["use"]],
+                                      **{k: None if got[k] is None else round(got[k], 3) for k in ("share", "own_share")}})
+            self._out.append(row)
 
     def _on_state(self, st, received: int) -> None:
         t = self.target
@@ -835,6 +876,8 @@ class RealSlamSource:
             self.seeds[t["epoch"]] = (st.kind, st.reason)
         elif st.kind == "ready":
             self.start_reason = st.reason  # a warning of the bridge's (its loaded map differs), or None
+        else:
+            self.start_walls_hidden = rl.WALLS_HIDDEN in (st.reason or "")
 
     # --- the seed's inputs -------------------------------------------------------------------------------------------
     def _input_broken(self, t) -> str | None:

@@ -283,6 +283,29 @@ class StandingMatcher:
             self.commit(res)
         return res
 
+    def _solve(self, live: np.ndarray, start: tuple, normals, nearest):
+        """One match of a look's points from ``start``, its share counted as ``count_by_wall`` says."""
+        cfg = self.cfg
+        floor = 0.0 if cfg.count_by_wall else cfg.min_inlier_fraction
+        m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
+                        max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
+                        min_inlier_fraction=floor)
+        if not cfg.count_by_wall:
+            return m
+        share = self._share_by_wall(live, m.pose, normals, nearest)
+        few = m.accepted and share < cfg.min_inlier_fraction
+        return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
+                       reason="few_inliers" if few else m.reason)
+
+    def solve_from(self, live: np.ndarray, start: tuple):
+        """One match of ``look_points`` from ``start`` alone, without the looks about it that tell a rival (a check many
+        times a second, beside another's answer)."""
+        return self._solve(live, start, *self._fitted())
+
+    def share_at(self, live: np.ndarray, pose: tuple) -> float:
+        """The share of a look's points on the reference's surfaces with the truck's rear axle at ``pose``."""
+        return self._share_by_wall(live, pose, *self._fitted())
+
     def _look(self, believed_rear: tuple, scans, driven_m: float, also: tuple | None = None) -> LookMatch:
         live, along = self._points(scans)
         first = self._first(live) if len(live) else np.zeros(0, dtype=int)
@@ -298,16 +321,7 @@ class StandingMatcher:
         normals, nearest = self._fitted() if len(self.reference) >= 10 else (None, None)
 
         def solve(start):
-            floor = 0.0 if cfg.count_by_wall else cfg.min_inlier_fraction
-            m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
-                            max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
-                            min_inlier_fraction=floor)
-            if not cfg.count_by_wall:
-                return m
-            share = self._share_by_wall(live, m.pose, normals, nearest)
-            few = m.accepted and share < cfg.min_inlier_fraction
-            return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
-                           reason="few_inliers" if few else m.reason)
+            return self._solve(live, start, normals, nearest)
 
         def near_as_good(o):
             """Counted by wall, a place nearly as well on the walls as the one to be taken speaks against it too, not

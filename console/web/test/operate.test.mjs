@@ -529,3 +529,22 @@ test("a job refused before the start says which way was missing", () => {
   assert.match(other.mid, /다른 팔레트가 길을 막아/);
   assert.doesNotMatch(operateView({ st: real({}), hub: HUB, task: null, marks: MARKS }).mid, /시작하지 못했습니다/);
 });
+
+test("the card says what the camera reads while the forks go in, and nothing where it reads nothing", () => {
+  const going = (over) => operateView({ st: real({ mission: { status: "running", mission_id: "M1", phase: "insert", end_reason: null }, ...over }), hub: HUB, task: null, marks: MARKS, hasLease: true });
+  assert.match(going({ insert_camera: { tip_m: -0.12, side_m: 0.006, gap_m: 0.039, yaw_deg: 0.4 } }).text, /팔레트 안 12 cm.*왼쪽으로 6 mm/);
+  assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0 } }).text, /팔레트 앞 4 cm.*오른쪽으로 3 mm/);
+  assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0, steers: true } }).text, /조향을 고치고 있습니다/);
+  assert.equal(going({ insert_camera: null }).text, "");
+  assert.equal(going({}).text, "");
+});
+
+test("a start whose walls are hidden by something new says so, with the same one press", () => {
+  const st = real({ relocalize_generation: 3, relocalize_ready: null });
+  const card = (more) => operateView({ st: { ...st, ...more }, hub: HUB, task: null, marks: MARKS });
+  const [plain, hidden] = [card({}), card({ start_walls_hidden: true })];
+  assert.match(hidden.text, /새 물건이 벽을 가려/);
+  assert.doesNotMatch(plain.text, /새 물건/);
+  assert.equal(hidden.go.act, "start_here");
+  assert.deepEqual(hidden.go, plain.go);
+});

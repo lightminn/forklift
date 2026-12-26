@@ -82,6 +82,8 @@ class Setup:
     fork_blades: tuple | None = None
     # the look at the blades' way just before the insert (``real_recognition_feed.WayLook``); None: not looked again
     way_look: Any = None
+    # the pallet's deck read while the forks go in (``real_recognition_feed.DeckLook``); None: not read
+    deck_look: Any = None
 
 
 class SyncWorker:

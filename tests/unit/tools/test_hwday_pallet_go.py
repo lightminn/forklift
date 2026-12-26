@@ -1625,3 +1625,109 @@ def test_a_pallet_too_near_for_any_way_is_said_at_once(tmp_path, soon, monkeypat
         there(tmp_path, c)
     asks = [k for k, _ in c.asked].count("goto_set")
     assert (asks == 1, "뒤로 물러난 뒤" in str(e.value)) == (near, near)
+
+
+def eyes_of(go, steers=True):
+    """The way in's Eyes with no thread and no files."""
+    go.c.made_at = time.monotonic
+    eyes = pg.Eyes(go, steers)
+    eyes.over.set()
+    eyes.files.join(2.0)
+    go.last = go.c.counts()
+    go.eyes = eyes
+    return eyes
+
+
+def deck_read(go, eyes, pose, wall=None):
+    eyes.came.append({"id": eyes.id, "wall": time.time() if wall is None else wall, "face": go.pa.to_face(pose, go.rear_x),
+                      "tip_m": go.shape.tip(pose), "side_m": -pose[1], "gap_m": 0.03})
+
+
+def test_the_way_in_is_steered_from_the_third_read_on_and_by_none_as_before(go):
+    p = (-(0.13 + go.shape.axle_tip), 0.030, 0.0)
+    go.pose, leg, x1 = (p[0], 0.0, 0.0), SimpleNamespace(steer_at=1.2), go.shape.insert - go.shape.axle_tip
+    eyes = eyes_of(go)
+    go.steer.observe(0.0)
+    go.c.q = lambda: 0.0
+    for n in range(3):
+        assert eyes.cmd(leg, 1.2, x1) == 1.2 and leg.steer_at == 1.2, n
+        deck_read(go, eyes, (p[0] + 0.03, *p[1:]))  # the deck's edge says 3 cm nearer: how far off stays the wheels'
+        eyes.step()
+    assert eyes.seen() == pytest.approx(p) and eyes.cmd(leg, 1.2, x1) < 0.0 and leg.steer_at is None  # to the right
+    held = eyes_of(go, steers=False)
+    for _ in range(3):
+        deck_read(go, held, p)
+    held.step()
+    assert held.seen() is None and held.cmd(leg, 1.2, x1) == 1.2
+
+
+def test_a_read_is_of_where_the_truck_was_when_its_frame_was_taken(go):
+    x = -(0.13 + go.shape.axle_tip)
+    go.pose = (x, 0.0, 0.0)
+    eyes = eyes_of(go)
+    t = time.time()
+    eyes.poses.clear()
+    eyes.poses.extend([(t - 1.0, (x, 0.0, 0.0)), (t - 0.5, (x + 0.05, 0.0, 0.0))])
+    go.pose = eyes.was = (x + 0.10, 0.0, 0.01)
+    for _ in range(3):
+        deck_read(go, eyes, (x, 0.004, 0.0), wall=t - 0.8)
+    eyes.step()
+    assert eyes.seen() == pytest.approx((x + 0.10, 0.004, 0.01), abs=1e-6)
+
+
+@pytest.mark.parametrize("y, on", [(0.004, True), (0.060, False), (None, False)])
+def test_past_the_near_stand_only_with_room_by_the_camera(go, monkeypatch, y, on):
+    """``None``: nothing read, it stands there and looks as before."""
+    async def roll(self, leg, cmd, way, arrived, watch=None):
+        eyes_of(self)
+        for _ in range(0 if y is None else 3):
+            deck_read(self, self.eyes, (self.pose[0], y, 0.0))
+        self.eyes.step()
+        while not arrived(self.pose, 0.0):
+            self.pose = (self.pose[0] + 0.005, 0.0, 0.0)
+            self.eyes.step()
+        return "arrived"
+
+    async def straight():
+        return 1.2
+
+    go.looks_n = 0
+
+    async def look():
+        go.looks_n += 1
+        go.pose = (go.pose[0], 0.0, 0.0)
+        return True
+
+    for f in ("insert_steer", "insert_once"):
+        (go.a.looks / f).write_text("")
+    go.last, go.look, go.c.q = go.c.counts(), look, lambda: 0.0
+    monkeypatch.setattr(pg.Go, "roll", roll)
+    monkeypatch.setattr(go, "straight", straight)
+    del go.go_in
+    assert asyncio.run(go.run()) == "in" and go.looks_n == (1 if on else 2)
+
+
+def test_the_end_of_a_way_in_says_what_a_ruler_at_the_face_reads(go, capsys):
+    p = (0.27 - go.shape.axle_tip, 0.006, 0.0)  # the truck 6 mm left of the pallet's middle: the pallet to its right
+    go.pose = (p[0], 0.001, 0.0)
+    eyes = eyes_of(go, steers=False)
+    for _ in range(3):
+        deck_read(go, eyes, p)
+    eyes.step()
+    eyes.end()
+    assert "카메라로 오른쪽 6 mm, 바퀴로 오른쪽 1 mm" in capsys.readouterr().out
+
+
+def test_a_frame_put_in_place_twice_counts_once(go):
+    go.c.made_at = time.monotonic
+    go.pose = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    eyes = pg.Eyes(go, True)
+    row = {"id": eyes.id, "wall": 5.0, "face": None}
+    for n in range(4):
+        tmp = go.a.looks / "t.tmp"
+        tmp.write_text(json.dumps(row | {"wall": 5.0 + n // 2}))
+        os.replace(tmp, eyes.back)
+        time.sleep(0.12)
+    eyes.over.set()
+    eyes.files.join(2.0)
+    assert [g["wall"] for g in eyes.came] == [5.0, 6.0]
