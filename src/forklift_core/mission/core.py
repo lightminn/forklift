@@ -1401,8 +1401,10 @@ class MissionCore:
     def _real_latched_endpoint(self) -> bool:
         """Refusal bundle 4 item 2 and docs/plans/2026-12-07-a-endpoint-warn.md 1: a real A or C mission's approach or
         insert -- their final ends take the transport core's endpoint branch after a latched heading miss (wheels 0, a
-        1 s stand, ``endpoint_off_tolerance``, the arrival where it stands). B's approach-only end is its own."""
-        return (self._real_vehicle() and self.mission_kind in ("A", "C") and self.ms.phase in ("approach", "insert")
+        1 s stand, ``endpoint_off_tolerance``, the arrival where it stands). B's too (mock f2_d_100: short turns ended 18 mm
+        beside the stand, the way run out, and the truck stood there with nothing said): the camera reads the pallet from
+        where it stands, and that says whether it is brought up again."""
+        return (self._real_vehicle() and self.mission_kind in ("A", "B", "C") and self.ms.phase in ("approach", "insert")
                 and self.slam is not None)
 
     def _real_insert_end(self, t: float) -> str | None:
@@ -4565,7 +4567,7 @@ class MissionCore:
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
         c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
-            ends_beside_ = self.mission_kind == "C" or self.docking_follows_slam()
+            ends_beside_ = self.mission_kind in ("B", "C") or self.docking_follows_slam()
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):
