@@ -2558,6 +2558,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           scan_max_age_s=layer_max_age_s(lc),
                           late_maps=True, worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
+        layer.on_points = getattr(prep.paths, "narrow_aisle", "off") == "on"  # the marks' usual growth closes the aisle: 21 cm of each side
         if prep.replay is None:  # a replayed scan was not taken by this run's wheels
             layer.scan_less = lambda a, b_: box["loop"].scan_less_error(a, b_)
         if inside_gate is not None:

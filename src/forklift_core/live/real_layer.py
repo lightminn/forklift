@@ -58,6 +58,7 @@ from forklift_core.perception.obstacle_grid import (
     compose,
     snapshot_to_occupancy,
 )
+from forklift_core.perception.point_marks import on_points, scan_points, snapshot_on_points
 from forklift_core.planning.geometry import Footprint
 
 __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
@@ -284,6 +285,7 @@ def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: flo
 
 # the operating start (mock day 2026-12-17): how long after its first scan the first map may take, then the run ends
 # with this reason of its own; a stopped truck waits, so it is far over a cold first computation (seconds)
+PALLET_AROUND_M = 0.10  # a return so near the pallet planned for is its own (``on_points``)
 FIRST_MAP_MAX_S = 10.0
 # a wait for an old map ends on one this much inside the limit: the latest write of a tick (real_loop.WRITE_MARGIN_S)
 # -- one over the limit again at its own write would restart the overdue end for ever
@@ -385,6 +387,7 @@ class RealLayer:
         # the measured steering play (docs/plans/2026-12-22-operating-link-play.md 2b): the curvatures the wheels may
         # hold now, ``() -> (low, high)``; the stop arc is widened by how far they reach from the one asked. None: not
         self.wheel_band = None
+        self.on_points = False  # a narrow aisle's (real_run: --narrow-aisle): what is seen is marked where its points are
         self.sensors = _checked_sensors(sensors)  # name -> (laser_in_rear (x, y, yaw), may_clear, provenance)
         self.unloaded, self.loaded, self.body = unloaded, loaded, body
         # (first_s, last_s) -> how much less than the table's a scan's own error is (``ObstacleScan.less_error``): the
@@ -593,6 +596,7 @@ class RealLayer:
         job["shut"] = self._shut_at
         job["planning_pallet"] = self.planning_pallet
         job["c_raw"] = bool(self.c_raw)
+        job["on_points"] = self.on_points
         footprint, own = self.footprints(r["loaded"], r["direction"])
         job["footprint"], job["own"] = footprint, own
         job["permission_config"] = self.permission.config
@@ -1187,6 +1191,11 @@ def _compute(job: dict) -> dict:
         raw = grid.snapshot(now_s, job["correction"], job["version"], keep_occupied=base.state == OCCUPIED)
     else:
         raw = grid.snapshot(now_s, job["correction"], job["version"])
+    points = None
+    if job.get("on_points"):
+        cfg = grid.config
+        points = scan_points(grid.scans, now_s, job["correction"], cfg.occupied_max_age_s, cfg.range_min_m, cfg.max_mark_m)
+        raw = snapshot_on_points(raw, points)
     snapshot = exempt_region(raw, job["exempt"]) if job["exempt"] is not None else raw
     planning = None
     pallet = job.get("planning_pallet")
@@ -1197,6 +1206,12 @@ def _compute(job: dict) -> dict:
                                                        table_marks=True))
         # plan 2026-12-17-far-growth-replan: the plan worker's second try, with a far wall as it looks from near
         near = plan_grid.near_occupied(now_s, job["correction"], occ.occupied, suppress=suppress)
+        if points is not None:  # the pallet's own returns off, as they are from ``occ``
+            (cx, cy, yaw, half_l, half_w), c, s = rect, math.cos(rect[2]), math.sin(rect[2])
+            u, v = (points[:, 0] - cx) * c + (points[:, 1] - cy) * s, (points[:, 1] - cy) * c - (points[:, 0] - cx) * s
+            others = points[(np.abs(u) > half_l + PALLET_AROUND_M) | (np.abs(v) > half_w + PALLET_AROUND_M)]
+            occ = replace(occ, occupied=on_points(occ.occupied, (occ.origin_x_m, occ.origin_y_m), occ.resolution_m, others))
+            near = occ.occupied
         # the beams of this instant, the no-return ones the map answers for among them (#1181), say what is seen empty
         planning = (pallet_key, occ.with_near(near, grid.unseen(now_s, job["correction"], near)))
         # each hit's own range bound grows the pallet for that hit alone (Codex 5a impl round 7 P2): a far scan's

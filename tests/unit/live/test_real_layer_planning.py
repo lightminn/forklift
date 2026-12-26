@@ -53,7 +53,7 @@ def _raycast(rects, n=720):
     return ang, r
 
 
-def _occupancy(rects, split: bool):
+def _occupancy(rects, split: bool, on_points: bool = False):
     age = json.loads((ROOT / LAYER["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
     hall = SimpleNamespace(x_min_m=-1.0, x_max_m=6.0, y_min_m=-2.5, y_max_m=2.5)
@@ -63,6 +63,7 @@ def _occupancy(rects, split: bool):
     lay = RealLayer(grid, perm, sensors={"lidar": ((0.0, 0.0, 0.0), True, {"measured": False})}, unloaded=body,
                     loaded=body, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=0.1, overdue_end_s=1.0,
                     scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
+    lay.on_points = on_points
     # the loop's rectangle (RealLoop._layer_tick): the registered pallet's half sizes (the worker grows them)
     lay.planning_pallet = ((*PAL, G.pallet_depth_m / 2, G.pallet_width_m / 2), KEY)
     ang, r = _raycast(rects)
@@ -97,6 +98,23 @@ def test_a_box_beside_the_approach_still_blocks_with_the_split():
     box = _corners(2.2, 0.75, 0.0, 0.3, 0.3)
     plan = _plan(_occupancy([PALLET, box], split=True))
     assert not plan.success and plan.status.startswith("approach:"), plan.status
+
+
+def test_a_narrow_aisles_walls_are_where_the_points_are_for_the_plan_and_for_the_permit():
+    """--narrow-aisle: a wall 0.45 m beside stands within a cell of itself, and the pallet's own returns are off the plan."""
+    walls = [_corners(1.0, side * 0.55, 0.0, 4.0, 0.2) for side in (1, -1)]
+
+    def nearest(occ, near=(0.5, 2.0)):
+        i, j = np.nonzero(occ.occupied)
+        x, y = occ.origin_x_m + (i + 0.5) * occ.resolution_m, occ.origin_y_m + (j + 0.5) * occ.resolution_m
+        return np.abs(y[(x > near[0]) & (x < near[1])]).min()
+
+    for split in (True, False):
+        assert nearest(_occupancy([PALLET, *walls], split)) < 0.35
+        assert 0.42 < nearest(_occupancy([PALLET, *walls], split, on_points=True)) < 0.50
+    occ = _occupancy([PALLET], True, on_points=True)
+    assert not occ.occupied.any() and not occ.near.any()
+    assert _occupancy([PALLET], False, on_points=True).occupied.any()
 
 
 def _c_layer(c_raw: bool, exempt=None, less=None):
