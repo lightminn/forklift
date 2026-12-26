@@ -57,7 +57,7 @@ class RealCuspMonitor:
     latch = None  # no Isaac latch: the core's latch reads stay off
 
     def __init__(self, replan_phases=(), window_phases=(), window_open=None, swing_release=None,
-                 swing_cancel=None) -> None:
+                 swing_cancel=None, end_phases=()) -> None:
         self.stop: dict | None = None  # the stall being held (reason, errors), None when none
         self.records: list = []
         self._key = None
@@ -76,6 +76,9 @@ class RealCuspMonitor:
         # whose same-tick ``no_progress`` is withdrawn, as a replan phase's, with PR-a's stop order kept (no off-path
         # or end-stall ordering): the real A approach, whose cusp stop is replanned before the D5 lead
         self.window_phases = tuple(p for p in window_phases if p not in self.replan_phases)
+        # docs/plans/2026-12-27-insert-from-near.md: phases that only the end-hold watch looks at (the extract, whose stop
+        # is the endpoint branch's arrival too; nothing there is replanned)
+        self.end_phases = tuple(p for p in end_phases if p not in self.replan_phases)
         # ... and only while ``window_open()`` says so (Codex impl r2 P2: the core's approach_waits_known -- an A past
         # its D5 lead or with the option off keeps PR-a's window); None: always
         self.window_open = window_open
@@ -224,7 +227,8 @@ class RealCuspMonitor:
         if replans and self.swing_release is not None:
             self._swing_watch(float(now_s), phase, tracker)
         off_ = replans and (getattr(raw, "off_path", False) or raw.failure == "cross_track")
-        if (self.stop is not None and replans and not off_ and raw.status == "arrived"
+        ends = replans or phase in self.end_phases
+        if (self.stop is not None and ends and not off_ and raw.status == "arrived"
                 and self.stop["reason"] == "end_stall"):
             self.stop = None  # a held end stall gives way to a normal arrival (Codex PR-b round 18 P2-3)
         if self.stop is not None and not (off_ and self.stop["reason"] != "off_path"):
@@ -236,10 +240,10 @@ class RealCuspMonitor:
             # PR-b 0(a): off the path anywhere on the leg, before the cusp branches (the core's command would require
             # on the failed tracker) -- and over a held stop of another reason (Codex PR-b round 16 P1-2)
             return self._stop("off_path", now_s, phase, tracker, remaining, raw, tracking)
-        if replans and raw.status == "arrived":
+        if ends and raw.status == "arrived":
             self._clear_mid()  # a normal arrival passes before any stall (Codex PR-b round 17 P2-3)
             return TickResult(tracking)
-        end_reason = self._end_watch(now_s, raw, at_cusp, remaining, replans)
+        end_reason = self._end_watch(now_s, raw, at_cusp, remaining, ends)
         if end_reason == "no_progress" and getattr(raw, "cusp_pending", False) and raw.status != "failed":
             end_reason = None  # the tracker's cusp judgement first: its own stop below (Codex 8.1 impl r1 P2-4)
         if end_reason is not None:
