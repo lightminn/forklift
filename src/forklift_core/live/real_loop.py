@@ -7338,7 +7338,7 @@ class RealLoop:
         now_c = int(self.clock())
         self.disarm_decisions.append((now_c, str(reason)))
         cause = self._cause
-        if cause is not None and str(cause[1]) not in str(reason):
+        if cause is not None and str(cause[1]).removeprefix("send:") not in str(reason):  # a kept mission's reason is without it
             cause = None  # an evidence read this tick that is not what this stop names (round 6 P2-1)
         self._emit({"t": "stop_decision", "ns": now_c, "reason": str(reason), "tick_ns": self._tick_ns,
                     "cause_ns": self._tick_ns if cause is None else cause[0],
