@@ -7,6 +7,7 @@ Poses are the rear axle's in the pallet's frame: the face's centre at (0, 0), th
 from __future__ import annotations
 
 import math
+import statistics
 import time
 from dataclasses import dataclass, field
 
@@ -140,21 +141,21 @@ class Sight:
     The middle is of the side at the forks' tips, ``tip_m`` before the axle, not at the axle: a read that turns the pallet a
     little swings the axle aside with it, and the middles of the two apart are a place none of the three said."""
 
-    def __init__(self, tip_m: float):
-        self.tip_m, self.reads = tip_m, []
+    def __init__(self, tip_m: float, n: int = 3):
+        self.tip_m, self.n, self.reads = tip_m, n, []
 
     def rolled(self, was, now) -> None:
         self.reads = [since(p, was, now) for p in self.reads]
 
     def took(self, p) -> None:
         """A read, already where the truck is now."""
-        self.reads = [*self.reads[-2:], tuple(p)]
+        self.reads = [*self.reads, tuple(p)][-self.n:]
 
     @property
     def pose(self) -> tuple[float, float, float] | None:
         if len(self.reads) < 3:
             return None
-        x, tip, yaw = (sorted(v)[1] for v in zip(*((x, y + self.tip_m * math.sin(a), a) for x, y, a in self.reads), strict=True))
+        x, tip, yaw = (statistics.median(v) for v in zip(*((x, y + self.tip_m * math.sin(a), a) for x, y, a in self.reads), strict=True))
         return x, tip - self.tip_m * math.sin(yaw), yaw
 
 
