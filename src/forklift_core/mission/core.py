@@ -80,7 +80,7 @@ from forklift_core.mission.baseline import start_digest
 from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState, on_the_seat
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
-from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m
+from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m, rear_as_seen
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.mission.targets import TargetsBook
@@ -4113,8 +4113,20 @@ class MissionCore:
 
     _insert_base = (None, None)  # (the insert: its mission and start, the correction its depth is driven by)
 
+    # (m, rad) the real loop's word of this tick in the insert: the rear axle's side of the pallet's axis and heading off the
+    # way in by the camera (docs/plans/2026-12-26-insert-deck-tracking.md, the switch insert_steer); None: not steered by it
+    insert_sight = None
+
     def insert_follow_pose(self, rear):
-        """The pose the insert's follower drives by: the SLAM's sideways and in heading, the wheels' along the way in --
+        """The pose the insert's follower drives by: along the way in the one below's, the side and the heading the
+        camera's where it says them."""
+        pose, seen, pickup = self._insert_map_pose(rear), self.insert_sight, self.pocket.get("planning_pickup")
+        if seen is None or pickup is None or self.ms.phase != "insert":
+            return pose
+        return np.array(rear_as_seen(tuple(float(v) for v in pose), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)), *seen))
+
+    def _insert_map_pose(self, rear):
+        """The pose the insert's follower drives by with no camera: the SLAM's sideways and in heading, the wheels' along the way in --
         from one correction for the whole insert, as a hold's: of the answers taken in the docking's window before it, the
         middle one along the way in (one answer, or a jump confirmed at the approach's end and gone in the insert, left
         the forks up to 68 mm short -- Codex round 2). A correction leaning along the pallet is seen by neither the jump
@@ -4252,6 +4264,8 @@ class MissionCore:
             return None
         tracker = slam["tracker"]
         pose = compose(tuple(tracker.received[0]), compose(invert(tuple(tracker.applied[0])), tuple(float(v) for v in rear)))
+        if self.insert_sight is not None and ms.phase == "insert":
+            pose = self.insert_follow_pose(rear)  # the forks beside the pallet itself, not beside its place on the map
         tips, face = fork_side_m(pose, (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
                                  tip_m=float(self.geometry.axle_to_fork_tip_m),
                                  pallet_depth_m=float(self.geometry.pallet_depth_m))

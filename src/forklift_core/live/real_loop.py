@@ -2688,7 +2688,9 @@ class RealLoop:
 
     def _deck_look_tick(self, now_ns: int, rear) -> None:
         """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
-        read, ``deck_track_end`` when the insert is over. Recorded and shown; nothing of the insert goes by it."""
+        read, ``deck_track_end`` when the insert is over. Recorded and shown; the insert is steered by it only with the switch
+        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``)."""
+        self.core.insert_sight = None
         look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
         if look is None:
             return
@@ -2706,14 +2708,15 @@ class RealLoop:
             face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
                                   float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
-            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off)
+            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off)
+            seen = self.core.insert_sight = getattr(look, "seen", None)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
             self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
             return
         if row is not None:
-            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), **row})
+            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
             if row.get("face"):
-                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")}
+                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
 
     GYRO_BATCH_S = 0.2
 
