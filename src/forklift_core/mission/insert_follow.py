@@ -25,3 +25,33 @@ def fork_side_m(rear, pallet, *, tip_m: float, pallet_depth_m: float) -> tuple[f
     c, s = math.cos(pyaw), math.sin(pyaw)
     along, side = c * (rx - px) + s * (ry - py), -s * (rx - px) + c * (ry - py)
     return side + tip_m * math.sin(off), side + (-pallet_depth_m / 2 - along) * math.tan(off)
+
+
+def bend_to_middle(side_m: float, off_rad: float, left_m: float, tip_m: float, k_most: float) -> float:
+    """1/m: the bend that, held over the ``left_m`` still to drive, ends with the forks' tips at the pallet's middle: it moves
+    them by k * left * (tip + left / 2). A follower of the way brings the rear axle to it, and the tips past."""
+    left = max(0.10, left_m)
+    end = side_m + (tip_m + left) * math.sin(off_rad)
+    return max(-k_most, min(k_most, -end / (left * (tip_m + left / 2.0))))
+
+
+def rear_as_seen(rear, pallet, side_m: float, off_rad: float):
+    """``rear`` (a map pose) kept along the pallet's axis, its side of it (left of the way in positive) and heading off the way
+    in those given: where a follower that drives to the pallet on the map is told the truck is by the camera."""
+    (rx, ry, ryaw), (px, py, pyaw) = rear, pallet
+    if abs(math.remainder(ryaw - pyaw, math.tau)) > math.pi / 2:
+        pyaw += math.pi
+    c, s = math.cos(pyaw), math.sin(pyaw)
+    along = c * (rx - px) + s * (ry - py)
+    return px + c * along - s * side_m, py + s * along + c * side_m, ryaw + math.remainder(pyaw + off_rad - ryaw, math.tau)
+
+
+def face_from_rear(rear, pallet, pallet_depth_m: float) -> tuple[float, float, float]:
+    """The entry face's centre and the way in, seen from the rear axle (its own frame): ``rear`` and ``pallet`` (its centre) as
+    ``fork_side_m``'s."""
+    (rx, ry, ryaw), (px, py, pyaw) = rear, pallet
+    if abs(math.remainder(ryaw - pyaw, math.tau)) > math.pi / 2:
+        pyaw += math.pi
+    dx, dy = px - pallet_depth_m / 2 * math.cos(pyaw) - rx, py - pallet_depth_m / 2 * math.sin(pyaw) - ry
+    c, s = math.cos(ryaw), math.sin(ryaw)
+    return c * dx + s * dy, -s * dx + c * dy, math.remainder(pyaw - ryaw, math.tau)

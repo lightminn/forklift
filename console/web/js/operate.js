@@ -346,6 +346,15 @@ function standWords(st) {
   return null;
 }
 
+// what the camera reads of the pallet while the forks go in
+function insertCameraLine(st) {
+  const c = st.insert_camera;
+  if (!Number.isFinite(c?.tip_m) || !Number.isFinite(c?.side_m)) return "";
+  const cm = Math.round(Math.abs(c.tip_m) * 100);
+  const mm = Math.round(Math.abs(c.side_m) * 1000);
+  return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}${c.steers ? ". 이 값으로 조향을 고치고 있습니다" : ""}`;
+}
+
 const BACKS_OFF = "팔레트가 가까워 먼저 조금 물러난 뒤 들어갑니다";
 const READS_FIRST = "팔레트가 가까워 뒤로 물러나 카메라로 본 뒤 길을 다시 찾습니다";
 function runningCard(st, { stopped, live, job, task }) {
@@ -364,8 +373,9 @@ function runningCard(st, { stopped, live, job, task }) {
   }
   const held = missionActive(st) && live ? standWords(st) : null;
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
-  const line = looking(st) ? relookLine(st) : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off")
-    ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF) : "";
+  const line = looking(st) ? relookLine(st) : stage === "in" ? insertCameraLine(st)
+    : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off")
+      ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF) : "";
   return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
 }
 

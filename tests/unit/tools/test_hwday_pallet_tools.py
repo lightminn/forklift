@@ -642,6 +642,37 @@ def test_fewer_frames_to_the_disk_but_every_one_of_a_look(monkeypatch, tmp_path)
     assert go() == 0 and sum(isinstance(r, dict) for r in rows) >= 9
 
 
+def test_the_deck_is_read_and_kept_while_the_way_in_asks(monkeypatch, tmp_path):
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    want = {"id": "a", "face": [0.97, 0.0, 0.0], "on_m": 0.0}
+    asked, was = [], json.dumps(want)
+    go, rows, _ = _camera(monkeypatch, tmp_path, [lambda o: None] * 3 + [lambda o: (o / "track.json").write_text(was)] * 30
+                          + [lambda o: (o / "track.json").unlink(missing_ok=True)] * 10, "--save-fps", "0.1")
+    pl_ = go.__globals__["pl"]
+
+    def deck(task):
+        asked.append(task)
+        return (DeckRead((0.93, 0.004, 0.0), "", ("left", "right"), 4000, 0.001, 0.455) if len(asked) != 2 else DeckRead(None, "no_plane")), "pose"
+
+    monkeypatch.setattr(pl_, "deck", deck, raising=False)
+    done = lambda f, task: SimpleNamespace(done=lambda: True, result=lambda got=f(task): got)  # noqa: E731
+    monkeypatch.setitem(go.__globals__, "ProcessPoolExecutor", lambda n, **k: SimpleNamespace(submit=done, map=map, shutdown=lambda *a, **k: None))
+    monkeypatch.setattr(pl_, "setup", lambda repo: {"tip_x": 0.95, "spec": None})
+    monkeypatch.setattr(pl_, "deck_of", lambda s: None, raising=False)
+    assert go() == 0
+    assert 8 <= len(asked) <= 12 and len(rows) == len(asked) + 1  # 2 s at 5 a second, each on the disk (and the first frame of all)
+    assert [t[6] for t in asked[:4]] == [None, "pose", "pose", "pose"]  # the floor once
+    got = json.loads((tmp_path / "o" / "tracked.json").read_text())
+    assert got["id"] == "a" and got["tip_m"] == pytest.approx(-0.02) and got["missed"] == 1 and got["reads"] >= 7
+    assert asked[0][4] == pytest.approx((0.97, 0.0, 0.0)) and asked[1][4][0] == pytest.approx(0.93)
+
+
+def test_a_deck_read_that_fails_ends_nothing(monkeypatch, tmp_path):
+    go, rows, _ = _camera(monkeypatch, tmp_path, [lambda o: (o / "track.json").write_text('{"id": "a"}')] * 20 + [lambda o: None])
+    assert go() == 0 and len(rows) == 21  # every frame saved as without it
+
+
 def test_deeps_stop_may_roll_a_little_past_its_cap(ir):
     """2026-12-22: 4 mm past 0.37 m, the forks in, and it ended as a failure."""
     assert ir.ROLL_OUT_M == pytest.approx(0.02)
