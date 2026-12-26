@@ -13333,6 +13333,25 @@ class MissionCore:
                     and (self.b_request.get("b") or {}).get("relook_m") is None
                     and "approach" in self.trackers and "approach" in self.paths)
 
+    @staticmethod
+    def b_clip(answer) -> float:
+        """The ``clip_m`` of a ``plan_approach`` answer."""
+        return float((((answer or {}).get("b") or {}).get("back_off") or {}).get("clip_m") or 0.0)
+
+    def _b_reach_refusal(self, path, b: dict) -> bool:
+        """A pose of ``path`` the transmit sweep would stop at for the pallet, but for the straight back out of its reach
+        a way from too close begins with (docs/plans/2026-12-27-too-close-start.md)."""
+        from forklift_core.planning import b_approach as ba
+
+        poses, fp, hull = np.asarray(path.poses, float), self.geometry.unloaded_footprint, self.b_hull(b)
+        reach = float(b.get("hull_reach_m", 0.0))
+        out = ba.leaving(poses, path.directions, fp, hull, reach) if self.b_back_off_m() > 0.0 else 0
+        return not ba.hull_clear_of_reach(poses[out:], fp, hull, reach)
+
+    def b_back_off_m(self) -> float:
+        """How far a way to the pallet's front may go straight back first from a start too close to it (0: refused)."""
+        return float(getattr(self.options, "real_b_back_off_m", 0.0) or 0.0)
+
     def b_answer_refusal(self, path) -> str | None:
         """3b-1: a B stop replan's path taken only when it ends on the installed approach's end (1 mm, 1 mrad), both
         blades clear of the range rectangle as at the first adoption, and the whole path inside the confirmed area
@@ -13344,12 +13363,12 @@ class MissionCore:
         yaw_ = math.atan2(math.sin(new[2] - end[2]), math.cos(new[2] - end[2]))
         if math.hypot(new[0] - end[0], new[1] - end[1]) > 1e-3 or abs(yaw_) > 1e-3:
             return "approach_end_moved"
-        b = self.b_request["b"]
+        b = self.b_request["b"]  # with the installed way's ``clip_m``: the same end, so the same near side
         poses = np.asarray(path.poses, float)
         fp = self.geometry.unloaded_footprint
         hull = self.b_hull(b)
         if (ba.fork_clearance(poses[-1], fp, hull) < float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M
-                or not ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0)))):
+                or self._b_reach_refusal(path, b)):
             return "b_fork_clearance"
         self.b_area_next = None
         if not ba.path_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])),
@@ -13366,11 +13385,15 @@ class MissionCore:
 
     def b_hull(self, b: dict):
         """What a B keeps off, in the map: its confirmed range rectangle; C's move to read, what its look saw instead
-        (``hull_odom``, plan 2026-12-23-c-near-read 3) under the correction the truck itself is put there by."""
+        (``hull_odom``, plan 2026-12-23-c-near-read 3) under the correction the truck itself is put there by.
+        ``clip_m``: too little room behind to back out of it, its near side that much farther in (``_backs_off``)."""
         from forklift_core.planning.geometry import Rectangle
 
         if b.get("hull_odom") is None:
-            return Rectangle(*(float(v) for v in b["hull"]))
+            from forklift_core.planning.b_approach import clipped
+
+            whole = Rectangle(*(float(v) for v in b["hull"]))
+            return clipped(whole, float(b["clip_m"])) if b.get("clip_m") else whole
         cx, cy, length, width, yaw = (float(v) for v in b["hull_odom"])
         x, y, yaw = compose(tuple(self._applied_now() or (0.0, 0.0, 0.0)), (cx, cy, yaw))
         return Rectangle(float(x), float(y), length, width, float(yaw))
@@ -13400,23 +13423,37 @@ class MissionCore:
         target = PlanningPose(float(pick[0]), float(pick[1]), float(pick[2]))
         grid_ = dict(hooks.grid_kwargs("mission", target))
         grid_.pop("docking_occupancy", None)
-        hull_ = self.b_hull(b)
+        clip_ = float(b.get("clip_m") or 0.0)  # an installed way's: its stop replans keep its stand and near side
+        hull_, back_ = self.b_hull(b), {}
         if b.get("relook_m") is None:  # (the relook's straight has its own rules for how near it goes)
             gap_ = float(b["c_stop_distance_m"]) - float(b["lens_to_fork_tip_m"])
-            hull_ = search_hull(hull_, float(b.get("hull_reach_m", 0.0)),
-                                min(float(self.options.planner_config.clearance_m), gap_ / 2))
+            grown_ = (float(b.get("hull_reach_m", 0.0)), min(float(self.options.planner_config.clearance_m), gap_ / 2))
+            hull_ = search_hull(hull_, *grown_)
+            if self.b_back_off_m() > 0.0:
+                back_ = {"back_off_m": self.b_back_off_m()}
+            if back_ and not clip_:
+                least_ = Rectangle(target.x_m, target.y_m, float(self.geometry.pallet_depth_m),
+                                   float(self.geometry.pallet_width_m), target.yaw_rad)
+                back_["back_off_least"] = search_hull(least_, *grown_)
         grid_["pickup_obstacle"] = hull_
         kwargs_ = dict(geometry=self.geometry, target_pickup=target, start_rear=start,
-                       pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
+                       pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]) - clip_,
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
         else:
-            kwargs_.update(self._permit_clearance_kwargs())
+            kwargs_.update(self._permit_clearance_kwargs(), **back_)
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             kwargs_["others"], kwargs_["truck_parts"] = self._b_others(b)
         world = hooks.grid_world(inputs["scenario"]) if world is None else world
         return {"args": (world, self.options.planner_config), "kwargs": kwargs_}
+
+    def _b_clipped_inputs(self, inputs: dict, value) -> dict:
+        """``inputs`` with the answer's ``clip_m`` in it (beyond the one it was asked with), as it is judged and kept
+        from here on."""
+        if inputs.get("b") is not None and self.b_back_off_m() > 0.0:
+            inputs["b"]["clip_m"] = float(inputs["b"].get("clip_m") or 0.0) + self.b_clip(value)
+        return inputs
 
     def _b_adoption_refusal(self, plan, inputs: dict) -> str | None:
         """10b-2 at adoption: both blades clear of the range rectangle at the stand (``b_fork_clearance``), and the
@@ -13433,7 +13470,7 @@ class MissionCore:
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
         shape = b.get("stop_shape")  # C's move to read (plan 2026-12-23-c-near-read 2): the stop's own shape
-        if not (ba.hull_clear_of_reach(poses, fp, hull, float(b.get("hull_reach_m", 0.0))) if shape is None
+        if not (not self._b_reach_refusal(plan.approach, b) if shape is None
                 else ba.stop_shape_clear(poses, fp, hull, *shape)):
             return "b_fork_clearance"  # a pose the transmit sweep would stop at (Codex 10b-2 impl round 4 P2)
         if shape is not None:
@@ -13703,7 +13740,8 @@ class MissionCore:
                            + value["result"].status)
         elif p.ctx.get("kind") == "B" and getattr(value["result"], "approach", None) is None:
             cmds.terminate("failed", t, "prepare:known:no_approach")
-        elif p.ctx.get("kind") == "B" and (why_b := self._b_adoption_refusal(value["result"], p.ctx["inputs"])):
+        elif p.ctx.get("kind") == "B" and (why_b := self._b_adoption_refusal(
+                value["result"], self._b_clipped_inputs(p.ctx["inputs"], value))):
             cmds.terminate("cancelled", t, why_b)  # 10b-2: no ARM -- the operator sees why (and a preview)
         elif p.ctx.get("kind") == "C" and (why_c := self._c_adoption_refusal(value["result"], p.ctx["inputs"])):
             cmds.terminate("cancelled", t, why_c)  # 10b-3b: a physical refusal, cargo free, no ARM

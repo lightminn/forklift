@@ -2268,7 +2268,7 @@ class RealLoop:
         pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move to read
         (``relook_m``) was confirmed for the low speed's stop alone."""
         fz = self.frozen
-        if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None:
+        if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None or self._b_backing_off():
             return low
         if self._b_sweep_at(self._b_read_at(full)) is None:
             return full
@@ -2800,6 +2800,8 @@ class RealLoop:
         """10b-2 (plan "B path-following stop"): the outline through the full stop at the larger of the possible
         motion's bound and this frame's speed, over the whole mechanical steering range (the interval seeded at
         ARM), against the range rectangle and the confirmed area; no pose: refused."""
+        if float(booked.speed_mps) > 0.0 and self._b_backing_off():
+            return "b_sweep_bound"
         return self._b_sweep_at(self._b_motion_mps(booked))
 
     def _b_over_speed(self, booked, why: str) -> tuple:
@@ -2849,8 +2851,32 @@ class RealLoop:
             s, at = ba.stop_way(speed_mps=v, **model), [tuple(float(x) for x in rear)]
             clear = ba.stop_shape_clear(at, fp, self.core.b_hull(b), s, kappa)
             return None if clear and ba.stop_shape_inside(at, fp, area, s, kappa) else "b_sweep_bound"
+        hull = None if self._b_backing_off() else self.core.b_hull({**b, "clip_m": asked.get("clip_m")})
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
-                                  Rectangle(*(float(x) for x in b["hull"])), area, speed_mps=v, **self._b_stop_model())
+                                  hull, area, speed_mps=v, **self._b_stop_model())
+
+    _b_off = (None, 0.0)  # (the way, how far straight back it begins)
+
+    def _b_backing_off(self) -> bool:
+        """The truck is on the straight back out of the pallet's reach that a way from too close begins with (plan
+        2026-12-27-too-close-start): going back it only leaves the pallet, whose outline is asked about again from the
+        end of that straight on (the tracker's own progress, which no correction takes back). It is kept straight that
+        far. A piece that goes forward is asked about it here too (``_b_sweep_refusal``)."""
+        core = self.core
+        path, tracker = core.paths.get("approach"), core.trackers.get("approach")
+        if not core.b_back_off_m() > 0.0 or path is None or tracker is None or int(tracker.leg_start_index) != 0:
+            return False
+        if self._b_off[0] is not path:
+            from forklift_core.planning import b_approach as ba
+
+            b = (core.b_request or {}).get("b") or self.frozen.b or {}
+            poses = np.asarray(path.poses, float)
+            n = 0 if "hull" not in b else ba.leaving(poses, path.directions, core.geometry.unloaded_footprint, core.b_hull(b),
+                                                     float(b.get("hull_reach_m", 0.0)))
+            self._b_off = (path, math.dist(poses[0][:2], poses[n][:2]))
+        far = self._b_off[1]
+        tracker.straight_first_m = far
+        return float(tracker.progress_m()) < far
 
     # the preview's speed above the cap: the standing reading's error width (about 0.021 m/s at a 27.8 ms delay
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
@@ -7992,6 +8018,8 @@ class RealLoop:
             self._followed_ns = int(now_ns)
             tr_pre_ = core.trackers.get(ms.phase)
             self._pre_follow = (ms.phase, tr_pre_, None if tr_pre_ is None else int(tr_pre_.leg_index))
+            if core.mission_kind == "B" and ms.phase == "approach":
+                self._b_backing_off()  # tells the tracker how far to keep straight before its first command
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
             if getattr(follow_, "scene_raised", False):
                 rec.branch, rec.reason = "emergency", "unsupported:scene_raised"

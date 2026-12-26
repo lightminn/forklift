@@ -26,3 +26,37 @@ def test_the_forks_in_and_the_carriage_on_the_pallet_still_count(rel, touch):
     """1.20: the carriage past the entry face; 0.10 m aside: a fork on a block; 0.55 aside: the body's corner on it."""
     gap = world.fork_gap(rel)
     assert gap is not None and (gap < 0) is touch
+
+
+def truth(tmp_path, monkeypatch, pallets, pose=(0.0, 0.0, 0.0)):
+    import os
+    monkeypatch.setattr(world, "PALLETS", pallets)
+    os.mkfifo(tmp_path / "axis")
+    t = world.Truth(tmp_path / "axis", tmp_path)
+    t.pose = pose
+    return t
+
+
+def test_the_forks_take_the_pallet_they_are_in_and_leave_the_others(tmp_path, monkeypatch):
+    a, b = (3.6, 0.65, 0.0), (3.6, 0.0, 0.0)
+    t = truth(tmp_path, monkeypatch, [a, b], pose=(3.6 - 1.25, 0.0, 0.0))
+    t._insertion()  # noqa: SLF001
+    assert t.k == 1
+    t.lift = 0.2
+    t._pallet()  # noqa: SLF001
+    t.pose = (1.0, -1.0, 0.0)
+    t._pallet()  # noqa: SLF001
+    t.lift = 0.0
+    t._pallet()  # noqa: SLF001
+    assert t.pallets[0] == a and t.pallets[1] == pytest.approx((2.25, -1.0, 0.0))
+    t.put({"turn": [2.25, -1.0, 0.1]})  # the forks are in it still
+    assert t.pallets[1][2] == 0.0
+    t.pose = (0.0, 0.0, 0.0)
+    t.put({"turn": [2.25, -1.0, 0.1]})
+    t.put([5.0, 0.0, 0.0])
+    assert t.pallets == [a, (2.25, -1.0, 0.1), (5.0, 0.0, 0.0)] and t.k == 2
+
+
+def test_a_job_is_a_list_or_names_what_it_takes():
+    assert world.job([[3.6, 0, 0], [6.6, -1.5, -90]]) == {"pallet": [3.6, 0, 0], "drop": [6.6, -1.5, -90], "tried": None, "turn": 0.0}
+    assert world.job({"pallet": "put", "turn": 8, "drop": [3.6, 0, 0]})["tried"] is None
