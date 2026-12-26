@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -231,12 +232,12 @@ BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arri
 
 
 def _backs_off(start: Pose2D, footprint: Footprint, pallet: Rectangle, least: Rectangle | None, obstacles, bounds, clearance_m: float,
-               occupancy, limit_m: float) -> dict | None:
+               occupancy, limit_m: float, upto=None) -> dict | None:
     """How far straight back a start inside the pallet's grown rectangle goes first (the brief's cases C and D):
     ``length_m``, ``clip_m`` (at most ``clip_most_m``) and ``blocked``; None: not at all. Behind it, everything but the pallet is kept
     ``clearance_m`` off, or not touched where the truck stands nearer than that already. With no room to come all the way
     out it goes as far as there is, and the pallet's near side is taken that much farther in (``clip_m``), never nearer
-    to the pallet as it was put or seen than ``least``."""
+    to the pallet as it was put or seen than ``least``. ``upto``: on, once out, to the first distance it is true of."""
     from forklift_core.planning.grid_collision import make_checker
 
     others, whole = make_checker(obstacles, footprint, bounds, occupancy), make_checker([*obstacles, pallet], footprint, bounds, occupancy)
@@ -254,6 +255,8 @@ def _backs_off(start: Pose2D, footprint: Footprint, pallet: Rectangle, least: Re
         out = next((d for d in run if d > 0.0 and whole.free(at(d), clearance_m)), None)
         if out is not None:
             far = {"length_m": min(out + BACK_OFF_PAD_M, run[-1]), "clip_m": 0.0, "blocked": False}
+            if upto is not None:
+                far["length_m"] = next((d for d in run if d >= far["length_m"] and upto(d)), run[-1])
             if not whole.free(at(far["length_m"]), clearance_m):
                 far["length_m"] = out
             break
@@ -277,6 +280,21 @@ def _backs_off(start: Pose2D, footprint: Footprint, pallet: Rectangle, least: Re
         if not polygon_distance(_corners(_reversed_by(start, footprint.rear_m + half), behind), _rect_corners(pallet)) > 0.0:
             return None  # the pallet is behind the truck
     return {**far, "clip_most_m": room}
+
+
+def _sees(rear, site, geometry, lens_to_fork_tip_m: float, half_rad: float) -> bool:
+    """Both ends of the pallet's face within ``half_rad`` of the axis of the lens, the truck's rear axle at ``rear``."""
+    lens = geometry.axle_to_fork_tip_m - lens_to_fork_tip_m
+    c, s = math.cos(rear.yaw_rad), math.sin(rear.yaw_rad)
+    x0, y0 = rear.x_m + lens * c, rear.y_m + lens * s
+    for side in (0.5, -0.5):
+        u, v = -geometry.pallet_depth_m / 2, side * geometry.pallet_width_m
+        x = site.x_m + u * math.cos(site.yaw_rad) - v * math.sin(site.yaw_rad) - x0
+        y = site.y_m + u * math.sin(site.yaw_rad) + v * math.cos(site.yaw_rad) - y0
+        ahead, aside = x * c + y * s, y * c - x * s
+        if not ahead > 0.0 or abs(math.atan2(aside, ahead)) > half_rad:
+            return False
+    return True
 
 
 HULL_REACH_ROOM_M = 0.002  # the search's checks step along the way; the adoption looks at every pose
@@ -546,7 +564,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
                   budget_s: float | None = None, relook_m: float | None = None,
                   permit_clearance_m: float = 0.0, back_off_m: float = 0.0,
-                  back_off_least: Rectangle | None = None) -> BApproach:
+                  back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
+                  turns_s: float = 0.0) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -566,7 +585,14 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``back_off_m`` > 0 (docs/plans/2026-12-27-too-close-start.md): a start the pallet's rectangle leaves no search from goes
     straight back first, at most this far, and the way is searched from there (``_backs_off``; ``back_off_least``: the
-    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before."""
+    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before.
+
+    ``read_half_rad`` (docs/plans/2026-12-27-too-close-read-first.md): no search: such a start's straight back alone, on to where
+    the pallet's whole face is within this angle of the lens' axis, or as far as there is room (``b_reads_first``): the camera
+    reads the pallet there, and the way is asked anew from it.
+
+    ``turns_s`` > 0: a way of short turns (``spot_turn``) instead of the search's, looked for this long, on to a short last
+    straight (``b_short_turns``). For after the search had none."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
@@ -575,6 +601,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                        straight_m=geometry.alignment_straight_m)
     d_now = lens_face_distance(probe, start, target_pickup, lens_to_fork_tip_m)
     straight, warnings = b_straight_m(d_now, c_stop_distance_m, geometry.alignment_straight_m)
+    if turns_s > 0.0:
+        straight = min(straight, BACK_OFF_STRAIGHTS_M[0])
     geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
                      straight_m=straight)
 
@@ -592,6 +620,10 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             warn = warn + ("b_reverse",)
         if plan.success and backed:
             warn = warn + ("b_backs_off",)
+            if backed.get("reads"):
+                warn = warn + ("b_reads_first",)
+        if plan.success and turns_s > 0.0:
+            warn = warn + ("b_short_turns",)
         return BApproach(plan, straight, warn, geo, d_now, back_off=dict(backed) if backed else None)
 
     props = scenario_props(scenario)
@@ -620,10 +652,30 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     approach_config = replace(config, clearance_m=clearance)
 
     def search(start, pallet, also, limit, to=pickup):
-        return _search(start, to["prealign"], search_props + [pallet, *also], geo.unloaded_footprint, bounds,
-                       approach_config, occupancy=occupancy, deadline=op.sooner(deadline, limit))
+        ask = (start, to["prealign"], search_props + [pallet, *also], geo.unloaded_footprint, bounds, approach_config)
+        if turns_s > 0.0:
+            from forklift_core.planning import spot_turn
+
+            return spot_turn.plan(*ask, occupancy=occupancy, deadline=op.sooner(time.monotonic() + turns_s, limit))
+        return _search(*ask, occupancy=occupancy, deadline=op.sooner(deadline, limit))
+
+    def reads():
+        """The straight back alone, to where the lens has the whole face."""
+        from forklift_core.planning.grid_collision import make_checker
+
+        whole = make_checker([*search_props, pallet], geo.unloaded_footprint, bounds, occupancy)
+        off = None if whole.free((start.x_m, start.y_m, start.yaw_rad), clearance) else _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
+                         float(back_off_m), upto=lambda d: _sees(_reversed_by(start, d), target_pickup, geo, lens_to_fork_tip_m,
+                                                                 float(read_half_rad)))
+        if off is None or not off["length_m"] > 0.0:
+            return done(MissionPlan(False, "approach:invalid_start"))
+        backed.update(off, reads=True)
+        back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
+        return done(MissionPlan(True, "approach_only", approach=back))
 
     def way(also=(), limit=None):
+        if read_half_rad is not None:
+            return reads()
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
         if approach.status == "invalid_start" and back_off_m > 0.0:
             off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,

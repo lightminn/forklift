@@ -481,6 +481,9 @@ def _run(name: str, payload: dict):
 
         kwargs = dict(payload["kwargs"])
         permit = kwargs.pop("permit_clearance_m", 0.0)  # asked for after both grids had no way at the planner's own
+        # both for after every search had no way (docs/plans/2026-12-27-too-close-read-first.md): back to where the camera has
+        # the pallet, or, that read, a way of short turns
+        half, turns = kwargs.pop("read_half_rad", None), float(kwargs.pop("turns_s", 0.0))
         trace = kwargs.get("trace")
         got = ba.plan_approach(*payload["args"], **kwargs)
         near = None if getattr(got.plan, "success", True) else near_kwargs(kwargs)
@@ -492,9 +495,14 @@ def _run(name: str, payload: dict):
         tries = [] if near is None else [(near, True)]
         if permit > 0.0 and kwargs.get("relook_m") is None:
             tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
+        if kwargs.get("relook_m") is None and (half is not None or turns > 0.0):
+            more = {"read_half_rad": half} if half is not None else {"turns_s": turns}
+            tries += [({**k, **more}, n) for k, n in [(kwargs, False), *tries]]
         for ask, nearer in tries:
-            if got.plan.success or (late and "permit_clearance_m" in ask):  # out of time: asked again, longer, first
+            if got.plan.success:
                 break
+            if late and "permit_clearance_m" in ask and not {"read_half_rad", "turns_s"} & set(ask):
+                continue  # out of time: asked again, longer, first
             if trace is not None:
                 ask = {**ask, "trace": []}
             again = ba.plan_approach(*payload["args"], **ask)

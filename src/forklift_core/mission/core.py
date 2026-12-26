@@ -12194,6 +12194,7 @@ class MissionCore:
             # pallets beside, the target fixed on the map; the grid and correction of now
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
+            payload["kwargs"].pop("read_half_rad", None)  # the way it is on goes to the stand
             if payload["kwargs"].get("others") or getattr(payload["args"][0], "others", None) is not None:
                 # the ways round them (seen beside the target or on the map) get the transport's share (Codex impl r1
                 # P2-3, r2 P2-2)
@@ -13416,6 +13417,8 @@ class MissionCore:
             kwargs_["relook_m"] = float(b["relook_m"])
         else:
             kwargs_.update(self._permit_clearance_kwargs(), **back_)
+            if self.b_back_off_m() > 0.0:  # what is tried where no search has a way (plan 2026-12-27-too-close-read-first)
+                kwargs_.update({k: b[k] for k in ("read_half_rad", "turns_s") if b.get(k)})
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             kwargs_["others"], kwargs_["truck_parts"] = self._b_others(b)
         world = hooks.grid_world(inputs["scenario"]) if world is None else world
