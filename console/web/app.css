@@ -37,6 +37,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .brand-mark { width: 30px; height: 30px; border-radius: 8px; background: var(--robot); color: var(--robot-ink); display: grid; place-items: center; }
 .brand-mark svg { width: 19px; height: 19px; }
 .rail-item { display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: var(--muted); padding: 9px 10px; border-radius: 8px; cursor: pointer; text-align: left; font-size: 13px; }
+a.rail-item { text-decoration: none; }
+.here { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
 .rail-item:hover { background: var(--panel); color: var(--fg); }
 .rail-item[aria-current="page"] { background: var(--accent-soft); color: var(--fg); font-weight: 600; }
 .rail-item[aria-current="page"] svg { color: var(--accent); }
@@ -117,6 +119,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .pip footer { display: flex; justify-content: space-between; gap: 8px; padding: 5px 12px 7px; font-size: 11px; color: var(--muted); }
 .pip footer span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pip.collapsed .cam-wrap, .pip.collapsed footer { display: none; }
+/* no picture yet: its name only, the map and the truck stay in sight */
+.pip.none .cam-wrap, .pip.none footer, .pip.none .icon { display: none; }
+.pip.none { width: auto; } .pip.none header { padding-block: 6px; padding-right: 12px; }
 .cam-wrap { position: relative; aspect-ratio: 16 / 10; background: #07090c; }
 .cam-wrap canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .pip.depth { left: auto; right: 12px; bottom: 56px; width: min(300px, 32%); }

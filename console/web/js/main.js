@@ -1,6 +1,7 @@
 // Wiring: connections, inputs, the per-animation-frame teleop loop and rendering.
 // The vehicle judges every command; this page only reports what it read and shows state.
 
+import { arrive } from "./arrive.js";
 import { drawCamera } from "./camera.js";
 import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
 import { depthAccepts, depthLegend, emptyDepth } from "./depthview.js";
@@ -1491,4 +1492,9 @@ m.goto = bindGoto(m, { clientId, req, send, pressStop, askLease, log, mapShown: 
 m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();
 connectMedia();
+$("to-new").hidden = location.pathname !== "/old"; // served by the hub, whose own page is the new one
+arrive(location.hash, { find: $, showView, showTab, now: () => performance.now(), every: (f) => {
+  const t = setInterval(f, 200);
+  return () => clearInterval(t);
+} });
 requestAnimationFrame(frame);

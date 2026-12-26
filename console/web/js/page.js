@@ -26,7 +26,7 @@ import { createGlide, createPlacing } from "./glide.js";
 import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createSurveyTask, madeOf, newName, newTitle, START_MS, stoodOf, titleOf, unseenOf } from "./surveys.js";
-import { batteryWords, forkWords, onTheWay, STILL } from "./words.js";
+import { batteryWords, forkWords, onTheWay, readyIn, STILL } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -663,9 +663,9 @@ const ACT = {
     S.care = !S.care;
     O.by = null;
   },
-  old() {
+  old(b) { // to the very part of the page before this one that the row names (js/arrive.js)
     if (S.screen === "drive") leaveDriving();
-    location.href = "/old";
+    location.href = `/old${b.dataset.at ? `#${b.dataset.at}` : ""}`;
   },
   "zoom-in"() { zoom(1.3); },
   "zoom-out"() { zoom(1 / 1.3); },
@@ -946,6 +946,7 @@ function draw() {
   set("way", onTheWay(st));
   set("starting", S.startAt === null ? "" : `${Math.floor((now() - S.startAt) / 1000)}초 지났습니다.`);
   set("wake", S.wait ? `${S.wait.left}초` : "");
+  set("soon", `${readyIn(st) ?? 1}초`);
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");
   if (st?.survey && now() - (S.areaAt ?? 0) > 1000) Object.assign(S, { areaAt: now(), seenM2: S.seen.seenM2 });
   const mins = (ms) => (ms < 60000 ? `${Math.floor(ms / 1000)}초` : `${Math.floor(ms / 60000)}분 ${Math.floor(ms / 1000) % 60}초`);
@@ -959,22 +960,29 @@ function draw() {
 }
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const CARE = [["차 상태", "바퀴, 방향, 포크, 라이다 표와 끄기, 출력 한계"], ["부품 하나씩 돌려 보기", "벤치 화면"], ["보드 프로그램 굽기", "목록, 굽기, 다시 시도"],
-  ["지도에서 이동", "지도에 찍은 곳으로 보내기"], ["카메라로 확인하며 옮기기", "운용 모드"], ["시뮬레이터", "작업 지정, 대기열, 장면 초기화"]];
+// each opens the page before this one at its own part (js/arrive.js)
+const CARE = [["parts", "부품 켜고 끄기", "바퀴, 방향, 포크, 라이다의 지금 상태와 출력 한계"], ["health", "고장과 경고", "지금 난 고장과 까닭"],
+  ["bench", "부품 하나씩 돌려 보기", "켜진 화면 위쪽에서 [벤치]를 누릅니다"], ["flash", "보드 프로그램 굽기", "목록, 굽기, 다시 시도"], ["goto", "지도에서 이동", "지도에 찍은 곳으로 보냅니다"]];
 let careShown = "";
 const MOVE_BY = [["round", "한 바퀴", "팔레트 하나를 옮기고 처음 자리로 돌아옵니다. 콘솔을 켜면 늘 이것입니다."], ["operating", "운용 모드", "카메라로 확인하며 옮깁니다. 등록한 지도에서, 바닥에 있는 팔레트만 됩니다."]];
 const NO_CHANGE = { move_by_busy: "팔레트를 옮기는 중에는 바꿀 수 없습니다. 끝나거나 STOP 으로 멈춘 뒤 다시 누르세요.", switching: "차의 프로그램이 바뀌는 중입니다. 조금 뒤 다시 누르세요." };
-function moveBy() { // which of the two [팔레트 옮기기] uses
-  const by_ = hub.status?.move_by;
-  if (!by_ || !hub.status.modes?.includes("operating")) return "";
-  return `<h3>팔레트 옮기는 방법</h3><div class="maps ways">${MOVE_BY.map(([by, name, say]) => `<button class="mapitem way" type="button" data-act="moveby" data-by="${by}" aria-pressed="${by === by_}"><span><b>${name}</b><small>${say}</small></span></button>`).join("")}</div>${O.by ? `<p class="note">${NO_CHANGE[O.by] ?? "바꾸지 못했습니다. 조금 뒤 다시 누르세요."}</p>` : ""}`;
+// which of the two [팔레트 옮기기] uses: always there; one that cannot be chosen says why
+function moveBy() {
+  const { status } = hub;
+  const by_ = status?.move_by ?? null;
+  const why = !status ? "차와 이어지면 고를 수 있습니다." : !status.modes?.includes("operating") ? "운용 모드는 지금 고를 수 없습니다. 이 차의 콘솔에 들어 있지 않습니다. 차에 콘솔을 다시 설치하면 고를 수 있습니다." : "";
+  const can = (by) => Boolean(status) && (by === "round" || !why);
+  return `<h3>팔레트 옮기는 방법</h3><div class="maps ways">${MOVE_BY.map(([by, name, say]) => `<button class="mapitem way" type="button" data-act="moveby" data-by="${by}" aria-pressed="${by === by_}"${can(by) ? "" : " disabled"}><span><b>${name}</b><small>${say}</small></span></button>`).join("")}</div>${
+    why || O.by ? `<p class="note">${why || (NO_CHANGE[O.by] ?? "바꾸지 못했습니다. 조금 뒤 다시 누르세요.")}</p>` : ""}`;
 }
 function drawCare(st) {
   const time = (d) => [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
-  const ways = moveBy();
-  const html = `<h2>정비</h2>${ways}${ways ? "<h3>고치기와 시험</h3>" : ""}<p>차를 고치거나 시험할 때 씁니다. 아래 기능은 예전 화면에 그대로 있습니다.</p>
-    <div class="press narrow"><button class="go" type="button" data-act="old">예전 화면 열기</button></div>
-    <table>${CARE.map(([a, b]) => `<tr><th>${a}</th><td>${b}</td></tr>`).join("")}</table>
+  const html = `<h2>정비</h2>${moveBy()}<h3>고치기와 시험</h3><p class="note">누르면 예전 화면의 그 자리가 열립니다. 돌아올 때는 거기서 [새 화면으로]를 누릅니다.</p>
+    <div class="maps ways">${CARE.map(([at, name, say]) => {
+    const not = at === "bench" && !hub.status?.modes?.includes("bench") || at === "flash" && !hub.status?.flash; // the hub has none of it
+    return `<button class="mapitem way" type="button" data-act="old" data-at="${at}"${not ? " disabled" : ""}><span><b>${name}</b><small>${!not ? say : hub.status ? "이 차의 콘솔에 들어 있지 않습니다" : "차와 이어지면 열 수 있습니다"}</small></span></button>`;
+  }).join("")}</div>
+    <p><button class="link" type="button" data-act="old">예전 화면 전체 보기</button></p>
     <h3>차가 보낸 말</h3><table class="said">${S.said.map((x) => `<tr><th>${time(x.at)}</th><td>${esc(x.text)}</td></tr>`).join("") || "<tr><td>아직 없습니다.</td></tr>"}</table>`;
   if (html !== careShown) $("care").innerHTML = careShown = html;
 }

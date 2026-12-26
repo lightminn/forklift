@@ -1,7 +1,7 @@
 // Panel rendering from the latest vehicle state. Buttons are only enabled when the
 // request could be accepted; the vehicle still decides and may reject.
 
-import { controlProfile, escapeState, forbidText, liftControls, recoveryNote, videoStaleAfterS, palletKindLabel, permitText, rearmState, resumeState, resumeSteps, standWhy, stopInstruction, stopKind } from "./profile.js";
+import { controlProfile, driveLine, escapeState, forbidText, liftControls, recoveryNote, videoStaleAfterS, palletKindLabel, permitText, rearmState, resumeState, resumeSteps, standWhy, stopInstruction, stopKind } from "./profile.js";
 import { blockReason, carriedLabel, currentDestination, missionProgress, PHASES, selectable, subtaskOf } from "./wizard.js";
 import { badge as alarmBadge, blockedText, queueStopText } from "./health.js";
 import { shownMode } from "./placement.js";
@@ -503,6 +503,7 @@ export function render(m) {
   const banner = $("cam-banner");
   banner.hidden = !(age !== null && age > videoStaleAfterS(st));
   banner.textContent = "영상이 멈췄습니다 · 영상 조종은 차량이 거부합니다";
+  $("p-cam").classList.toggle("none", !m.camera.bitmap);
   $("cam-meta").textContent = m.camera.frameId ? `frame ${m.camera.frameId}` : "영상 대기 중";
   $("map-meta").textContent = m.grid ? `${Number(m.grid.head.resolution_m.toPrecision(4))} m 격자 · 스캔 ${m.scan ? m.scan.points.length / 2 : 0}점` : "격자 대기 중";
   const notes = [...(st.notes ?? []), ...(m.frameNote ? [m.frameNote] : [])];
@@ -517,10 +518,7 @@ function renderWhy(st, gotoTop = null, back = null) {
   // drive to a spot (plan D9): the goto card's reason -- why it stopped or cannot go -- when the bridge names none
   const why = back?.text ? { tone: "wait", text: back.text } : st.why ?? (gotoTop ? { tone: "warn", text: gotoTop } : null);
   const banner = $("why-banner");
-  const duty = st.parts?.applied_duty;
-  const speed = st.rear_axle_speed_mps;
-  const driving = !why && st.armed && st.mode === "TELEOP" ? `주행 중 · 속도 ${Number.isFinite(speed) ? speed.toFixed(2) : "—"} m/s` +
-    (Array.isArray(duty) ? ` · 출력 L ${(duty[0] ?? 0).toFixed(2)} R ${(duty[1] ?? 0).toFixed(2)}` : "") : "";
+  const driving = why ? "" : driveLine(st);
   banner.hidden = !why && !driving;
   banner.dataset.tone = why ? why.tone : "ok";
   $("why-text").textContent = why ? why.text : driving;

@@ -5,7 +5,7 @@ import { drivable, selfDriving } from "./hands.js";
 import { moveView, placesOf, startsIn, WAITING } from "./moves.js";
 import { byOperating, operateCard } from "./operatepage.js";
 import { madeOf, mapView } from "./surveys.js";
-import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
+import { driveWords, NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
 export const ICON = {
   drive: '<svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="17"/><circle cx="22" cy="22" r="4.5"/><path d="M5.5 19h12M26.5 19h12M22 26.5V39"/></svg>',
@@ -14,7 +14,7 @@ export const ICON = {
 };
 const choice = (act, icon, name, say, moves = false) => `<button class="choice${moves ? " moves" : ""}" type="button" data-act="${act}">${ICON[icon]}<b>${name}</b><span>${say}</span></button>`;
 export const HANDS = (ready) => `<div class="hands${ready ? "" : " off"}"><div class="joy" id="joy" aria-label="누른 채 밀면 그쪽으로 갑니다"><span>앞으로</span><span>뒤로</span><div class="knob" id="knob"></div></div>
-  <div class="forks"><button type="button" data-fork="1">포크 올리기</button><b data-live="lift"></b><button type="button" data-fork="-1">포크 내리기</button></div></div>
+  <div class="forks"><button type="button" data-fork="1">포크 올리기</button><b data-live="lift"></b><button type="button" data-fork="-1">포크 내리기</button><small>누르고 있는 동안 움직입니다</small></div>${ready ? "" : '<p class="soon">준비되면 저절로 켜집니다</p>'}</div>
   <p class="note forknote" data-live="forknote"></p>`;
 export const KEYS = '<dl class="keys"><dt>키보드</dt><dd>W S 앞뒤, A D 방향, R F 포크</dd><dt>게임패드</dt><dd>R2 앞, L2 뒤, 왼쪽 스틱 방향, R1 L1 포크</dd></dl>';
 
@@ -62,10 +62,10 @@ export function pageView(v) {
   if (screen === "home") {
     const starts = v.starting !== null && v.starting !== undefined || link.down;
     const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요${["goto", "round"].includes(doing) ? '<br><span data-live="way"></span>' : ""}</div>`
-      : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>할 일을 고르면 다시 움직일 수 있습니다</div>`
+      : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>${stopWords(st.why).text || "할 일을 고르면 다시 움직일 수 있습니다"}</div>`
       : starts ? `<div class="doing"><b>차의 프로그램을 준비하고 있습니다</b>${startsIn(v.starting)} <span data-live="starting"></span></div>`
       : place ? `<div class="doing"><b>${place.title}</b>${place.text}</div>` : "";
-    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: "", pick: note.includes(place?.title) ? place.pick : undefined,
+    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: stuck || doing || starts || st?.mode === "STOPPED" ? "" : driveWords(st, { mine: v.hasLease }), pick: note.includes(place?.title) ? place.pick : undefined,
       mid: `${note}<div class="choices">${choice("drive", "drive", "운전하기", "키보드, 게임패드, 화면으로 몹니다")}${
         choice("map", "map", "지도 만들기", hub?.survey?.build?.state === "running" ? "지도를 그리고 있습니다" : madeOf(hub, v.map?.dismissed) ? "그린 지도가 나왔습니다. 보고 쓰세요" : hub?.survey?.drive_map?.ready ? "새로 만들거나 다른 지도로 바꿉니다" : "아직 지도가 없습니다. 여기서 시작하세요")}${choice("move", "move", "팔레트 옮기기", !hub?.survey?.drive_map?.ready ? "지도를 먼저 만들어야 합니다" : byOperating(hub) ? "지도에서 자리를 찍으면 운용 모드로 옮깁니다" : "지도에서 자리를 찍으면 차가 옮깁니다")}</div>` };
   }
