@@ -1,7 +1,8 @@
 """The operating mode in the company's aisle (docs/plans/2026-12-27-scaled-aisle-trailer.md): ``tools/real_autonomy.py --run --hil
 --narrow-aisle on`` takes a pallet out of a rack's bay over the block opposite, puts it into the next one and drives home, on the walls of
 test_narrow_aisle_hil.py. ``block-3.50`` is the aisle widened for the truck's steering, the others the company's at its scale. ``-seen``: the LiDAR
-sees the pallet, as one no higher than it would."""
+sees the pallet, as one no higher than it would. The steering plays and is steered as the truck's (config/real/steer_link.yaml, the
+operating run's default)."""
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import time
 
 import pytest
 import yaml
+from forklift_core.plant import steer_link
 from test_narrow_aisle_hil import CASES, DEPTH, place
 from test_real_run_hil import HIL_YAML, Runner, events, explained, mcu_model  # noqa: F401
 from test_real_run_hil_transport import answer_until_ended, args_for, closed_record, last_end, session, transport_story
@@ -57,7 +59,9 @@ def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name):  # noqa: F8
     d = scene(name)
     cfg.write_text(yaml.safe_dump(d))
     t0 = time.monotonic()
-    run = Runner(mcu_model, out, duration_s=TIME_S, extra_args=[*args_for(state), "--config", str(cfg), "--narrow-aisle", "on"], mode="default")
+    run = Runner(mcu_model, out, duration_s=TIME_S, mode="default",
+                 extra_args=[*args_for(state), "--config", str(cfg), "--narrow-aisle", "on", "--steer-link", str(steer_link.DEFAULT_PATH)],
+                 model_args=("--steer-link", steer_link.load(steer_link.DEFAULT_PATH, use="loose").model_arg()))
     with session(run) as c, explained(run):
         start(c, d["check_pallet_pose"])
         limit = time.monotonic() + TIME_S + 180
