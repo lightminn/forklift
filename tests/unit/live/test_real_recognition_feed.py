@@ -999,8 +999,8 @@ class _DeckPool:
         return [(got, "the floor's pose")]
 
 
-def _step(look, now, face):
-    row = look.step(now, face, 0.95)
+def _step(look, now, face, odom=(0.0, 0.0, 0.0)):
+    row = look.step(now, face, 0.95, odom, -0.34)
     for t in threading.enumerate():
         if t.name == "deck-look":
             t.join(10)
@@ -1036,6 +1036,34 @@ def test_the_deck_is_read_beside_the_insert_and_its_frames_are_kept(tmp_path):
     assert len(kept) == 5  # every frame looked at, also those whose read raised
     with np.load(kept[0]) as z:
         assert z["z16"].shape == (6, 8) and float(z["scale"]) == 0.001 and len(z["k"]) == 4
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_insert_is_told_where_the_truck_is_from_the_third_read_only_with_the_switch(tmp_path, on):
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t, switch = _ring(), {"now": _now(0)}, tmp_path / "insert_steer"
+    if on:
+        switch.write_text("")
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool = _DeckPool([DeckRead((0.90, y, 0.0), "", ("left", "right"), 4000, 0.001, 0.455) for y in (0.010, 0.150, 0.012)])
+    pool.read_, pool.read = pool.read, lambda *a: [(g, pose) for g, _ in pool.read_(*a)]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], steer_file=switch)
+    seen = []
+    for i in range(4, 19, 5):
+        _feed(r, 5, start=i - 4)
+        t["now"] = _now(i)
+        for late in (0, 1):
+            _step(look, _now(i) + late, (0.97, 0.0, 0.0))
+            seen.append(look.seen)
+    assert seen[:-1] == [None] * 5
+    assert seen[-1] == (pytest.approx((-0.012, 0.0)) if on else None)  # the pallet to the left: the truck to its right
+    if on:  # and on by the wheels: 10 cm and 0.02 rad
+        _step(look, _now(14) + 2, (0.87, 0.0, 0.0), odom=(0.10, 0.0, 0.02))
+        assert look.seen == pytest.approx((-0.012, 0.02))
+    assert look.end()["steered"] is on and look.seen is None
 
 
 def test_no_deck_is_read_while_the_pool_is_not_ready():

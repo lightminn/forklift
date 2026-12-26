@@ -339,13 +339,13 @@ function standWords(st) {
   return null;
 }
 
-// what the camera reads of the pallet while the forks go in; shown only
+// what the camera reads of the pallet while the forks go in
 function insertCameraLine(st) {
   const c = st.insert_camera;
   if (!Number.isFinite(c?.tip_m) || !Number.isFinite(c?.side_m)) return "";
   const cm = Math.round(Math.abs(c.tip_m) * 100);
   const mm = Math.round(Math.abs(c.side_m) * 1000);
-  return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}`;
+  return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}${c.steers ? ". 이 값으로 조향을 고치고 있습니다" : ""}`;
 }
 
 function runningCard(st, { stopped, live, job, task }) {

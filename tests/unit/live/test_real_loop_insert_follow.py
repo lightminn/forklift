@@ -501,3 +501,30 @@ def test_the_play_compensation_runs_from_the_approach_into_the_insert_and_a_lost
     to_lift(r)
     assert all(out == q for _, known, q, out in asked if not known) and any(not known for _, known, _, _ in asked)
     assert sum(n for (_, kind, _), n in r.loop.warn_counts.items() if kind == "play_side_unknown") == 1
+
+
+def test_steered_by_the_camera_the_side_is_judged_by_it_too():
+    """The pallet 5 cm beside its place on the map: by the map the forks are at the pocket's wall, by the camera in its middle."""
+    r = rig()
+    insert_begun(r)
+    look = r.loop._deck_look_tick  # noqa: SLF001
+
+    def seen(now_ns, rear):
+        look(now_ns, rear)
+        if r.core.ms.phase == "insert":
+            r.core.insert_sight = (0.0, 0.0)
+
+    r.loop._deck_look_tick = seen  # noqa: SLF001
+    for k in range(4):
+        r.slam.correction = (0.0, 0.016 * (k + 1), 0.0)  # past the margin: without the camera the field recovery, above
+        r.tick(6)
+    to_lift(r)
+
+
+@pytest.mark.parametrize("yaw", [0.0, math.pi])
+def test_the_pose_as_seen_keeps_the_way_along_the_pallet(yaw):
+    from forklift_core.mission.insert_follow import fork_side_m, rear_as_seen
+
+    pose = rear_as_seen((1.71, 0.03, 0.02), (3.0, 0.0, yaw), 0.01, -0.01)
+    assert pose == pytest.approx((1.71, 0.01, -0.01))
+    assert fork_side_m(pose, (3.0, 0.0, yaw), tip_m=1.29, pallet_depth_m=0.6)[0] == pytest.approx(0.01 - 1.29 * math.sin(0.01))

@@ -80,7 +80,7 @@ from forklift_core.mission.baseline import start_digest
 from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState, on_the_seat
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
-from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m, rear_as_seen
+from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, bend_to_middle, fork_side_m, rear_as_seen
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.mission.targets import TargetsBook
@@ -4319,6 +4319,10 @@ class MissionCore:
                 rear = hooks.slam_rear(t)
         trackers[ms.phase].aim_offset = self.steady_aim(rear, dt)
         tracking = trackers[ms.phase].update(self.insert_follow_pose(rear), signed_speed, dt)
+        if self.insert_sight is not None and ms.phase == "insert":  # the tips to the pallet's middle, not the rear axle to the way
+            tr_ = trackers["insert"]
+            tracking = replace(tracking, curvature_inv_m=bend_to_middle(
+                *self.insert_sight, float(tr_.here_to_goal_m()), float(self.geometry.axle_to_fork_tip_m), tr_.config.max_curvature_inv_m))
         if real_diag_:
             tr_ = trackers[ms.phase]
             self._raw_tracking = {"t": float(t), "tracker": id(tr_), **(getattr(tr_, "last_endpoint", None) or {}),
