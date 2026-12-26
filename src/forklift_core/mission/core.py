@@ -14830,10 +14830,12 @@ class MissionCore:
         self.b_plan = None if self.mission_kind != "B" else {**(b or {}), "kind": "B"}
         self.b_request = None if self.mission_kind != "B" else inputs  # 3b-1: what a stop replan asks again
         self.b_replanned = False
-        # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end)
+        # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end;
+        # the straight back to read from: a correction taken just before it, 1.4 cm aside, is steered after on 0.2 m of way)
         self.b_held_whole = (self.mission_kind == "B" and float(plan.approach.length_m) <= self.B_HOLD_WHOLE_M
                              and ("other_pallet_close" in self.b_plan.get("warnings", ())
-                                  or (inputs.get("b") or {}).get("relook_m") is not None))
+                                  or (inputs.get("b") or {}).get("relook_m") is not None
+                                  or bool((self.b_plan.get("back_off") or {}).get("reads"))))
         if self.b_plan is not None:
             state["b_approach"] = dict(self.b_plan)
         # 10b-3b: C is A's known-pallet mission on the registered C pose; its frozen region is the D5 check's

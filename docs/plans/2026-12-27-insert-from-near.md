@@ -12,7 +12,9 @@ on a grid already. Without `permit_clearance_m` (the simulator's runs) nothing c
 
 **The straight back to read from is drawn where the truck stands when it is taken** (`_b_back_from_here`). In a second run at 0.55 m
 the localization had moved by a centimetre in the 16 s of the search. The truck steered after that on 0.17 m of way, wheels hard
-over, stood turned by 1.5 degrees and was no longer straight before the pallet; to turn again there was no room.
+over, stood turned by 1.5 degrees and was no longer straight before the pallet; to turn again there was no room. It is driven on
+the correction it was drawn with (`b_held_whole`, as the relook's own moves): in a run at 0.65 m the next one, taken as the
+truck set off, was 1.4 cm aside and was steered after the same way.
 
 **Straight in, refused for something low** (`blade_way_blocked`): C's own way is asked for, as where straight in had no way. A way
 found at 0.06 m would else have ended a mission that went on before (Codex).
