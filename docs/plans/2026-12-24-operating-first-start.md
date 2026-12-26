@@ -1,7 +1,7 @@
-# 운용 모드를 실차에서 처음 켜는 날 (2026-12-24, 12-25 다시 씀)
+# 운용 모드를 실차에서 처음 켜는 날 (2026-12-24, 12-26 고침)
 
 지도에서 팔레트와 내릴 곳을 찍고 [시작]을 한 번 누르면 차가 가서 카메라로 보고, 들고, 나르고, 내려놓고, 처음 자리로 돌아온다. 모의에서는 끝까지 간다.
-실차에서는 아직 켠 적이 없다. 아래 시간은 계산을 Jetson 만큼 늦춘 모의에서 잰 것이라 실차에서는 다를 수 있다.
+차에 올릴 커밋은 main `ad5e1f755` 다. 실차에서는 아직 켠 적이 없다. 아래 시간은 계산을 Jetson 만큼 늦춘 모의에서 잰 것이라 실차에서는 다를 수 있다.
 
 ## 화면에서 할 것
 
@@ -11,8 +11,8 @@
 
 | # | 누를 것 | 정상일 때 보이는 것 | 걸리는 시간 |
 |---|---|---|---|
-| 1 | [정비] → '팔레트 옮기는 방법'에서 **운용 모드**. 콘솔을 다시 켤 때마다 한 번 | 운용 모드가 눌린 모양이 된다 | 바로 |
-| 2 | [처음] → [팔레트 옮기기] | "팔레트가 있는 자리를 누르세요" | 바로 |
+| 1 | [정비]를 열면 맨 위에 '팔레트 옮기는 방법' 두 칸이 있다. 그 가운데 **운용 모드**. 콘솔을 다시 켤 때마다 한 번(켜면 늘 '한 바퀴'다) | 운용 모드 칸이 눌린 모양이 된다. 흐려서 안 눌리면 칸 아래에 까닭이 나온다 | 바로 |
+| 2 | [처음] → [팔레트 옮기기]. 바로 앞의 [한 곳으로 보내기]는 팔레트 없이 차만 보내는 것이다 | "팔레트가 있는 자리를 누르세요" | 바로 |
 | 3 | 팔레트 앞면을 누른 채 포크가 들어갈 쪽으로 끈다. 5 cm, 3° 쯤 틀려도 앞에서 카메라로 다시 본다 | "내릴 곳을 누르세요" | |
 | 4 | 내릴 곳을 누른 채 차가 들어갈 쪽으로 끈다 | "이대로 옮길까요?" | |
 | 5 | **[시작]** 한 번. 처음에는 버튼이 [포크 비었음, 시작]일 수 있다. 포크가 빈 것을 보고 누른다 | "차의 자리를 찾고 있습니다" → "길을 찾고 있습니다. 보통 30초 안에 찾습니다" → 차가 움직인다 | **서 있는 시간은 20–30초로 본다**(4.5배 느린 모의에서 19초와 21초. 차에서는 아직 안 쟀다). 몇 초째인지 화면에 나온다. 1분이 지나면 "아직 길을 못 찾았습니다"로 바뀌지만 계속 찾는 중이다. 3분까지는 기다린다 |
@@ -28,6 +28,7 @@
 |---|---|
 | 차가 있는 곳을 골라 주세요 | 지도에서 차가 실제로 있는 쪽을 누른다. 둘 다 아니면 [이 중에 없음]을 누르고, 있는 곳을 누른 채 포크 쪽으로 끈다 |
 | 내릴 곳을(팔레트 자리를) 옮겨야 합니다 | 까닭이 아래에 나온다. 지도에서 끌어 옮기고 [시작] |
+| 운용 모드 칸이 흐리다 | 칸 아래의 글대로 한다. '콘솔이 운용 모드 없이 켜져 있습니다'면 총괄에 말한다 |
 | 길을 찾는다고 나온 지 3분이 넘었다 | STOP. 차 둘레와 팔레트 앞을 치우거나 자리를 옮기고 [시작] |
 | 앞이 막혀 서 있습니다, 라이다 앞을 봐 주세요 | 막은 것을 치운다. 누르지 않아도 스스로 이어 간다 |
 | 팔레트를 봐 주세요 | 카메라로 못 읽었다. 팔레트를 바로 놓고 [다시 읽고 들어가기] |
@@ -59,10 +60,12 @@
 ```bash
 export HW_DAY=<날짜> SSHPASS="$JETSON_SSH_PASS"
 bash tools/hwday/jetson_find.sh; IP=$(cat data/jetson_check/$HW_DAY/host.txt)
-git fetch -q && git checkout --detach origin/main
+git fetch -q && git checkout --detach ad5e1f755
 bash tools/hwday/jetson_sync.sh
 sshpass -e ssh -o ClearAllForwardings=yes zetin@$IP 'systemctl --user restart forklift-console; sleep 15; systemctl --user is-active forklift-console'
 ```
+
+이 문서의 이번 고침은 그 커밋 뒤에 들어갔다. 체크아웃하면 노트북의 문서가 앞의 것으로 돌아가니 이것을 따로 열어 두고 본다.
 
 아래 나–마는 그 Jetson 에 붙은 셸에서 친다.
 
@@ -73,7 +76,7 @@ cd ~/forklift && .venv/bin/python tools/hwday/layer_cost.py
 PYTHONPATH=src OPENBLAS_NUM_THREADS=1 .venv/bin/python tools/hwday/plan_time_bench.py --places easy
 ```
 
-셋째 명령은 다가가다 앞뒤를 바꿀 때 한 제어 주기에 도는 계산이다. 고친 코드 전(`one by one`)에는 서버에서 20 ms 안팎이었고 Jetson 은 80–100 ms 로 추정했다(늦은 주기 한도 60 ms). 두 줄의 값을 적는다. 고친 코드가 올라가 있지 않으면 `at once` 자리에 `not in this version` 이 나온다.
+셋째 명령은 다가가다 앞뒤를 바꿀 때 한 제어 주기에 도는 계산이다. 올릴 커밋은 `at once` 로 돈다. `one by one` 은 고치기 전 것으로, 서버에서 20 ms 안팎이었고 Jetson 은 80–100 ms 로 추정했다(늦은 주기 한도 60 ms). 두 줄의 값을 적는다. `not in this version` 이 나오면 커밋이 잘못 올라간 것이니 가를 다시 한다.
 
 ```bash
 cd ~/forklift && PYTHONPATH=src OPENBLAS_NUM_THREADS=1 taskset -c 1,2 .venv/bin/python - <<'PY'
@@ -138,4 +141,4 @@ cd ~/forklift; D=070; for i in 1 2 3; do .venv/bin/python tools/hwday/pallet_loo
 ## 뒤에 볼 것
 
 `run.jsonl` 에서 `layer_overdue`·`snapshot_installing`·`scan_stale` 로 선 시간, `corrections_carried`, 주기 최대와 60 ms 를 넘은 수, 첫 사용 시간을 모의와 견준다
-([지도 기한 기록](../validation/2026-12-24-layer-budget-020.md)). 되돌리려면 가에서 `origin/main` 대신 전에 차에 있던 커밋을 쓴다.
+([지도 기한 기록](../validation/2026-12-24-layer-budget-020.md)). 되돌리려면 가에서 `ad5e1f755` 대신 전에 차에 있던 커밋(`020424bdb`)을 쓴다.
