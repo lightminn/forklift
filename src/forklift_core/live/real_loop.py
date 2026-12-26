@@ -47,6 +47,7 @@ from forklift_core.mcu_link.battery import battery_view
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FW_STOP_FAULTS, FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
+from forklift_core.mission.insert_follow import face_from_rear
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
 from forklift_core.plant.put_down import on_platform
@@ -2057,6 +2058,7 @@ class RealLoop:
             "bypassed": sorted(self._shown_bypass(self.bypass)),
             # whether a registered pallet's insert, submitted now, follows the SLAM to its end; else why not
             "insert_follow": self._insert_follow_view(),
+            "insert_camera": None if self.deck_seen is None else dict(self.deck_seen),
             "mode": a.mode,
             "start_choice": None if self.start_choice is None else dict(self.start_choice),
             "relocalize": dict(self.relocalize_status),  # 5c-2 (6, 8): the last attempt's, kept after the close
@@ -2687,6 +2689,42 @@ class RealLoop:
         st = self.core.state
         self._emit({"t": "docking_end", "ns": int(now_ns), "phase": self.core.ms.phase, "outcome": end[0], "reason": end[1],
                     **{k: st.get(k) for k in ("insert_side", "insert_side_max_m", "insert_along_max_m", "slam_jumps")}})
+
+    deck_seen = None  # what the camera last read of the pallet on this way in (``_deck_look_tick``); shown
+
+    def _deck_look_tick(self, now_ns: int, rear) -> None:
+        """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
+        read, ``deck_track_end`` when the insert is over. Recorded and shown; the insert is steered by it only with the switch
+        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``)."""
+        self.core.insert_sight = None
+        look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
+        if look is None:
+            return
+        try:
+            pickup = self.core.pocket.get("planning_pickup")
+            if (self.core.ms.phase != "insert" or self.core.commands.status not in self.MISSION_ACTIVE or pickup is None
+                    or self._raised_pick()):  # on a platform: not read yet, the nominal mount stands 6 cm too low for it
+                self.deck_seen = None
+                done = look.end()
+                if done is not None:
+                    self._emit({"t": "deck_track_end", "ns": int(now_ns), **done})
+                return
+            s, g = self.recognition.s, self.core.geometry
+            off = float(s.rear_offset_m)
+            face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
+                                  float(g.pallet_depth_m))
+            by_map = (face[0] - off, face[1], face[2])
+            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
+                            self.samples[-1].host_ns if self.samples else None)
+            seen = self.core.insert_sight = getattr(look, "seen", None)
+            self.core.insert_sight_n = getattr(look, "seen_n", 0)
+        except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
+            self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
+            return
+        if row is not None:
+            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
+            if row.get("face"):
+                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
 
     GYRO_BATCH_S = 0.2
 
@@ -5338,8 +5376,7 @@ class RealLoop:
                 or "c_region" not in reg.extra:
             return "c_registration_lost"
         region = reg.extra["c_region"]
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        rear_, face_ = self._c_rear_face(reg)
         fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
         # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
@@ -5387,6 +5424,16 @@ class RealLoop:
     INSERT_PLACE_M = 0.01
     INSERT_CORNER_M = 0.15  # half the forks' outer width, and more, where their record is missing
 
+    def _c_rear_face(self, reg) -> tuple:
+        """Where C's fork fit is judged: the rear axle and the pallet's face on the map -- the axle's side and heading the
+        camera's while the insert is steered by it (``MissionCore.insert_sight``), or the correction would read as a miss."""
+        from forklift_core.live.recognition_worker import compose
+        from forklift_core.mission.insert_follow import rear_as_seen
+
+        applied, seen = self.core._applied_now(), self.core.insert_sight  # noqa: SLF001
+        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        return (rear if seen is None else rear_as_seen(rear, face, *seen)), face
+
     def _c_fit_at_stop(self, booked, reg) -> dict:
         """The fork fit over the stop this piece leaves room for (``_c_envelope``). ``over``: what of it is the speed's
         alone, the truck fitting as it stands here -- None (it does not), ``"outside"`` (the stop ends with the forks'
@@ -5394,11 +5441,9 @@ class RealLoop:
         ``INSERT_SLOW_MPS`` its stop fits, ``_slowed_mps``) or ``"slow"`` (not at that either)."""
         from forklift_core.live import c_region as cr
         from forklift_core.live import fork_trial as ft
-        from forklift_core.live.recognition_worker import compose
 
         recog = reg.extra["c_region"]["recognition"]
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        rear, face = self._c_rear_face(reg)
 
         def at_stop(env):
             return cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
@@ -7379,7 +7424,7 @@ class RealLoop:
         now_c = int(self.clock())
         self.disarm_decisions.append((now_c, str(reason)))
         cause = self._cause
-        if cause is not None and str(cause[1]) not in str(reason):
+        if cause is not None and str(cause[1]).removeprefix("send:") not in str(reason):  # a kept mission's reason is without it
             cause = None  # an evidence read this tick that is not what this stop names (round 6 P2-1)
         self._emit({"t": "stop_decision", "ns": now_c, "reason": str(reason), "tick_ns": self._tick_ns,
                     "cause_ns": self._tick_ns if cause is None else cause[0],
@@ -7672,6 +7717,7 @@ class RealLoop:
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
         self._control_row(t, rear)
+        self._deck_look_tick(now_ns, rear)
         if self.outputs_closed and core.slam is not None:
             # 5c-2 (6, 2b; round 9 P2-2, round 10 P2-4): the hold's travel over its limit while the outputs are
             # closed opens a generation, whether or not a release is deferred (the read raised nothing)

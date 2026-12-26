@@ -80,7 +80,7 @@ from forklift_core.mission.baseline import start_digest
 from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState, on_the_seat
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
-from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, fork_side_m
+from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, bend_to_middle, fork_side_m, rear_as_seen
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.mission.targets import TargetsBook
@@ -1394,8 +1394,10 @@ class MissionCore:
     _end_miss = None  # refusal bundle 4: (mission, generation, phase, start) whose final heading miss was taken
 
     def _end_off_m(self, tracker) -> float:
-        """How far the truck stands from the end of ``tracker``'s path."""
+        """How far the truck stands from the end of ``tracker``'s path: by the camera where the insert's follower goes by it."""
         end, rear = tracker.path_arrays()[0][-1], tuple(self.hooks.rear())
+        if self.insert_sight is not None:
+            rear = self.insert_follow_pose(rear)
         return math.hypot(float(end[0]) - float(rear[0]), float(end[1]) - float(rear[1]))
 
     def _real_latched_endpoint(self) -> bool:
@@ -4115,8 +4117,22 @@ class MissionCore:
 
     _insert_base = (None, None)  # (the insert: its mission and start, the correction its depth is driven by)
 
+    # (m, rad) the real loop's word of this tick in the insert: the rear axle's side of the pallet's axis and heading off the
+    # way in by the camera (docs/plans/2026-12-26-insert-deck-tracking.md, the switch insert_steer); None: not steered by it
+    insert_sight = None
+    insert_sight_n = 0  # the reads it has had
+    _side_at = 0.0  # when ``docking_end`` last had a new answer to judge
+
     def insert_follow_pose(self, rear):
-        """The pose the insert's follower drives by: the SLAM's sideways and in heading, the wheels' along the way in --
+        """The pose the insert's follower drives by: along the way in the one below's, the side and the heading the
+        camera's where it says them."""
+        pose, seen, pickup = self._insert_map_pose(rear), self.insert_sight, self.pocket.get("planning_pickup")
+        if seen is None or pickup is None or self.ms.phase != "insert":
+            return pose
+        return np.array(rear_as_seen(tuple(float(v) for v in pose), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)), *seen))
+
+    def _insert_map_pose(self, rear):
+        """The pose the insert's follower drives by with no camera: the SLAM's sideways and in heading, the wheels' along the way in --
         from one correction for the whole insert, as a hold's: of the answers taken in the docking's window before it, the
         middle one along the way in (one answer, or a jump confirmed at the approach's end and gone in the insert, left
         the forks up to 68 mm short -- Codex round 2). A correction leaning along the pallet is seen by neither the jump
@@ -4254,14 +4270,21 @@ class MissionCore:
             return None
         tracker = slam["tracker"]
         pose = compose(tuple(tracker.received[0]), compose(invert(tuple(tracker.applied[0])), tuple(float(v) for v in rear)))
+        scan = int(tracker.received[2])
+        if self.insert_sight is not None and ms.phase == "insert":
+            pose = self.insert_follow_pose(rear)  # the forks beside the pallet itself, not beside its place on the map
+            scan = ("camera", self.insert_sight_n)  # the camera's word counts once a read, not once a scan
         tips, face = fork_side_m(pose, (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
                                  tip_m=float(self.geometry.axle_to_fork_tip_m),
                                  pallet_depth_m=float(self.geometry.pallet_depth_m))
         side = max(abs(tips), abs(face))
         self.state["insert_side_max_m"] = max(side, float(self.state.get("insert_side_max_m", 0.0)))
-        scan, count = int(tracker.received[2]), self._side_seen[1]
+        count = self._side_seen[1]
         if scan != self._side_seen[0]:
             count = count + 1 if side > margin else 0
+            self._side_seen, self._side_at = (scan, count), float(t)
+        elif count and self.insert_sight is not None and ms.phase == "insert" and float(t) - self._side_at > 1.0:
+            count = 0  # the camera said so and then nothing more: no stand for a read that does not come
             self._side_seen = (scan, count)
         if count < SIDE_ANSWERS:
             return None
@@ -4307,6 +4330,10 @@ class MissionCore:
                 rear = hooks.slam_rear(t)
         trackers[ms.phase].aim_offset = self.steady_aim(rear, dt)
         tracking = trackers[ms.phase].update(self.insert_follow_pose(rear), signed_speed, dt)
+        if self.insert_sight is not None and ms.phase == "insert":  # the tips to the pallet's middle, not the rear axle to the way
+            tr_ = trackers["insert"]
+            tracking = replace(tracking, curvature_inv_m=bend_to_middle(
+                *self.insert_sight, float(tr_.here_to_goal_m()), float(self.geometry.axle_to_fork_tip_m), tr_.config.max_curvature_inv_m))
         if real_diag_:
             tr_ = trackers[ms.phase]
             self._raw_tracking = {"t": float(t), "tracker": id(tr_), **(getattr(tr_, "last_endpoint", None) or {}),
@@ -4567,7 +4594,9 @@ class MissionCore:
         # only after the final heading miss itself (Codex r4 P1): a plain stall at the path end stays the tracker's
         c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
-            ends_beside_ = self.mission_kind in ("B", "C") or self.docking_follows_slam()
+            # by the camera the tips are brought to the middle, the axle maybe beside the way: the end is there too
+            ends_beside_ = (self.mission_kind in ("B", "C") or self.docking_follows_slam()
+                            or ms.phase == "insert" and self.insert_sight is not None)
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
                     and tracking.failure == "endpoint_heading" and not tracking.at_cusp and not tracking.off_path):

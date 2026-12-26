@@ -7,6 +7,8 @@ operating C's). Moved in from the 2026-12-21 truck day (plan docs/plans/2026-12-
   pallet_cam.py --save-fps 3          the same, 3 frames a second to the disk (4.6 MB/s, not 23) and every one of a look's
   While LOOKS/rest.json is fresh (pallet_go.py's drive over the map keeps it so) the camera stays open and nothing is saved,
   drawn or copied: the bridge's cycles were 44-50 ms with it on, standing (2026-12-22).
+  While LOOKS/track.json is fresh (pallet_go.py's way in keeps it so) the pallet's deck is read TRACK_FPS times a second into
+  LOOKS/tracked.json (``Track``), and each frame read is kept on the disk: the depth of every way in.
   pallet_cam.py --ask                 look now: the running process reads 8 new frames, LOOKS/latest.json as before
   pallet_cam.py --ask --teach "LG RG LT RT"   the same, set to the tape
 Exit of --ask: 0 = "들어가도 됩니다", 1 = not. LOOKS is ~/hwday_looks; the recording goes to
@@ -37,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 W, H, FPS, LOOK_N = 640, 480, 15, 8
 ASK_S = 120.0  # an answer at most
 REST_S = 3.0  # rest.json older than this: whoever drove is gone, the camera works again
+TRACK_FPS, TRACK_S = 5.0, 2.0  # the deck's reads a second on the way in (a read each 2 cm at 0.10 m/s); track.json older than this: over
 REOPENS = 3  # at the start: a camera that is not there is told
 AWAY_S, STEADY_S = 30.0, 10.0  # once it ran it is opened again for as long as this runs, so far apart at most; from 2 s after so long of frames
 
@@ -191,6 +194,63 @@ def reading(a, asked, z, dev, pool):
         return job
 
 
+class Track:
+    """The pallet's deck read while the forks go in, one frame at a time on a reading process: LOOKS/tracked.json holds the last
+    read. Nothing waits for it and nothing is driven by it; what fails here is a read missing."""
+
+    def __init__(self, a):
+        self.a, self.id, self.follow, self.pose, self.job, self.begun = a, None, None, None, None, -math.inf
+
+    def asked(self):
+        """What the way in asks for now; None: nothing."""
+        try:
+            path = self.a.out / "track.json"
+            if time.time() - path.stat().st_mtime > TRACK_S:
+                return None
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def frame(self, z, dev, now_s, wall, pool):
+        """Whether this frame is read (and so kept)."""
+        try:
+            return self._frame(z, dev, now_s, wall, pool)
+        except Exception as exc:  # noqa: BLE001 -- the recording goes on
+            print(f"넣는 동안 읽기 실패: {type(exc).__name__}: {exc}", flush=True)
+            self.job = None
+            return False
+
+    def _frame(self, z, dev, now_s, wall, pool):
+        if self.job is not None and self.job[0].done():
+            job, at, was, of = self.job
+            self.job = None
+            read, pose = job.result()
+            if of == self.id:  # of this way in
+                self.pose = pose if read.face is not None or self.pose is not None else None  # the floor of a frame that read
+                row = self.follow.took(at, read)
+                put(self.a.out / "tracked.json", json.dumps({"id": self.id, **row, "wall": was, "took_ms": round((now_s - at) * 1e3),
+                                                             "reads": self.follow.reads, "missed": self.follow.missed}))
+        if now_s - self.begun < 0.9 / TRACK_FPS:
+            return False
+        want = self.asked()
+        if want is None:
+            self.id = None
+            return False
+        if want["id"] != self.id:
+            from forklift_core.perception.deck_tracking import DeckFollow
+
+            kept = self.a.out / "teach.json"
+            move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
+            self.id, self.pose = want["id"], None
+            self.follow = DeckFollow(self.a.setup["tip_x"], move=move, deck=pl.deck_of(self.a.setup))
+        if self.job is not None:
+            return False
+        self.begun = now_s
+        face = self.follow.expected(now_s, want["face"])
+        self.job = pool.submit(pl.deck, (str(self.a.repo), z, dev["depth_scale_m"], lens_of(dev), face, want.get("on_m") or 0.0, self.pose)), now_s, wall, self.id
+        return True
+
+
 def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
     """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them, the
     answer before the picture. ``jobs``: the frames' readings already begun (``reading``)."""
@@ -326,6 +386,7 @@ def main():
         print(f"저장 {rec}", flush=True)
         n = dropped = 0
         asked, some, jobs, begun, counts, job, t0, last, gaps = None, [], [], 0.0, None, None, time.monotonic(), None, []
+        track = Track(a)
         saved, away, steady, rested, split_at = 0.0, 0, None, 0.0, -math.inf  # away: openings since frames last came steadily
         try:
             while time.monotonic() - t0 < a.max_s and writer.is_alive():
@@ -365,7 +426,8 @@ def main():
                 z, rgb = np.asanyarray(d.get_data()).copy(), np.asanyarray(c.get_data()).copy()
                 row = {"n": n, "wall": time.time(), "mono_ns": now, "depth_ts": d.get_timestamp(), "color_ts": c.get_timestamp(),
                        "depth_no": d.get_frame_number()}
-                if asked is not None or now / 1e9 - saved >= 0.9 / a.save_fps:
+                tracked = asked is None and track.frame(z, dev, now / 1e9, row["wall"], pool)
+                if asked is not None or tracked or now / 1e9 - saved >= 0.9 / a.save_fps:
                     saved = now / 1e9
                     try:
                         q.put_nowait((row, z, rgb))
