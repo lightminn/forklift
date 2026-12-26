@@ -180,3 +180,19 @@ def test_a_replanned_way_that_starts_forward_shows_no_reverse_line():
     r = approach_cusp(backs_up_first())
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert warnings(r, "stop_replan_reverse") == []
+
+
+def test_in_a_narrow_aisle_the_replanned_way_ends_with_the_straight_alone():
+    """The block opposite stands where the first frame's lead would begin: asked there, every answer was invalid_goal
+    (ws1 33635, 2026-12-27, an aisle of 1.98 m)."""
+    from types import SimpleNamespace as NS
+
+    from forklift_core.mission.core import MissionCore
+
+    def line(narrow):
+        core = NS(options=NS(planner_config=NS(spot_turns=narrow)), mission_kind="A", geometry=NS(alignment_straight_m=0.25),
+                  KNOWN_FRAME_LEAD_M=MissionCore.KNOWN_FRAME_LEAD_M, LEAD_RETRY_MARGIN_M=0.01, paths={"approach": Path_(0.0, 2.0, 1)})
+        core.approach_lead_m = lambda: MissionCore.approach_lead_m(core)
+        begin, end = MissionCore.approach_line(core)
+        return round(end.x_m - begin.x_m, 3)
+    assert line(True) == 0.26 and line(False) == 0.46

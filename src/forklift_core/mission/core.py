@@ -11977,8 +11977,9 @@ class MissionCore:
     # docs/plans/2026-12-18-approach-stop-replan.md: the real A approach's stop, before the D5 lead
     def approach_lead_m(self) -> float:
         """The approach's last stretch kept forward and straight: the D5 straight and the first frame's lead (a camera
-        mission has read its pallet already: the straight alone)."""
-        return float(self.geometry.alignment_straight_m) + (0.0 if self.mission_kind == "C" else self.KNOWN_FRAME_LEAD_M)
+        mission has read its pallet already, and in a narrow aisle the block opposite is no farther back: the straight alone)."""
+        alone = self.mission_kind == "C" or getattr(self.options.planner_config, "spot_turns", False)
+        return float(self.geometry.alignment_straight_m) + (0.0 if alone else self.KNOWN_FRAME_LEAD_M)
 
     def approach_line(self) -> tuple:
         """The replanned approach's final straight: the installed approach's end, and the pose ``approach_lead_m`` plus

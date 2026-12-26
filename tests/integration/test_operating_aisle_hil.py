@@ -61,7 +61,7 @@ def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name):  # noqa: F8
         limit = time.monotonic() + TIME_S + 180
         answered = answer_until_ended(c, run, limit - time.monotonic())
         try:
-            run.finish(timeout=max(1.0, limit - time.monotonic()))
+            run.finish(timeout=60.0)  # done, it ends by itself; else it stands latched until its time is over
         except subprocess.TimeoutExpired:
             run.finish(signal.SIGTERM, timeout=30)
     rows = run.rows()
