@@ -621,11 +621,12 @@ class MapPlacement:
             loop.recognition.note_origin(pid, "A", fields["register_serial"], fields["targets_revision"])
         return fields
 
-    def _register_from_map(self, loop, pose=None, *, again: bool = False) -> dict | None:
+    def _register_from_map(self, loop, pose=None, *, again: bool = False, near=None) -> dict | None:
         """None: not now (the truck moves, no camera yet) or not this pallet (without the camera, above the floor)."""
         if self.pallet.get("no_camera") or not loop.goes_on_open() or loop._raised_pick():  # noqa: SLF001
             return None
-        why, fields = loop.register_from_map(self.pallet_id, tuple(pose or self.pallet["pose"]), again=again)
+        why, fields = loop.register_from_map(self.pallet_id, tuple(pose or self.pallet["pose"]), again=again,
+                                             **({} if near is None else {"near": near}))
         if why is not None:
             return None
         self.pallet["register_serial"] = fields["register_serial"]
@@ -643,9 +644,9 @@ class MapPlacement:
         self._asked_map = float(t)
         self.register_from_here(loop)
 
-    def register_from_here(self, loop, pose=None) -> dict | None:
-        """At ``pose``, else where the camera last had it, if it did."""
-        return self._register_from_map(loop, pose or self._camera_pose(loop), again=True)
+    def register_from_here(self, loop, pose=None, near=None) -> dict | None:
+        """At ``pose``, else where the camera last had it, if it did. ``near``: its outline as read from near."""
+        return self._register_from_map(loop, pose or self._camera_pose(loop), again=True, near=near)
 
     def place_drop(self, loop, pose) -> None:
         """The drop put at ``pose`` (None: taken off). The pallet's registration, B / C included, stays: it carries the
