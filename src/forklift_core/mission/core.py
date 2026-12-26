@@ -12741,6 +12741,11 @@ class MissionCore:
                 self._ahead_off(a_, t)  # somebody waits for this one
         # a plan of the grid wait: whether its search tries with steering room first (``job_hold``'s drop)
         roomy_ = self._asking is not None and steering_room(payload, drop=getattr(self._asking, "bare", False))
+        thrown_, self._thrown = self._thrown, None
+        if (thrown_ is not None and name == "leg" and payload.get("kind") == thrown_.kind
+                and (thrown_.gen, thrown_.phase) == (self.commands.mission_gen, self.ms.phase)):
+            payload["again"] = thrown_.answer  # looked at first, on this grid; searched for only where it does not do
+        kind_ = payload.get("kind") if name == "leg" else None
         job = self.jobs.submit(name, payload)
         if not (self.real_transport_core() and self._wait_open()):  # PR-b 3: the grid wait's own wait goes on
             self.commands.begin_wait(t)
@@ -12748,12 +12753,27 @@ class MissionCore:
             site=site, job=job, t=float(t), rear=tuple(float(v) for v in rear), applied=applied,
             mode=slam["tracker"].mode if slam is not None else None, hold=self.hold_count(),
             gen=self.commands.mission_gen, phase=self.ms.phase, ctx=ctx, wall=self.hooks.wall(), moving_since=None,
-            answer=None, answered_s=None, grid=self._asking, roomy=roomy_,
+            answer=None, answered_s=None, grid=self._asking, roomy=roomy_, kind=kind_,
             # PR-b 3 (Codex PR-b round 2 P2): the grid generation a grid plan was asked on
             version=None if self.obstacle is None else self.obstacle.get("version"))
         self.state.setdefault("async_plans", []).append(
             {"site": site, "job": job, "requested_s": float(t), "phase": self.ms.phase,
              "asked": self._plan_context(rear, applied)})
+
+    _thrown = None  # the way of the last answer dropped for a changed place, until the next request
+
+    def _keep_thrown(self, p, why, value) -> None:
+        """A carry's or a return's way dropped because the SLAM's place changed while it was searched for goes along with
+        the next request, which only looks at it from the place of then: whatever keeps changing the place, the truck does
+        not stand there searching for ever (docs/plans/2026-12-26-search-at-a-stand.md). Not the way it is held on, nor a
+        short move's."""
+        if (why == "correction" and self.real_transport_core() and p.site in ("live_leg", "stop_replan")
+                and p.kind in ("transport", "return") and isinstance(value, dict)
+                and getattr(value.get("result"), "success", False)
+                and not value.get("same_path") and value.get("short_move") is None):
+            self._thrown = SimpleNamespace(
+                gen=p.gen, phase=p.phase, kind=p.kind,
+                answer={k: value[k] for k in ("result", "permit_clearance", "near_growth", "confirmed") if k in value})
 
     AHEAD_AGAIN_S = 5.0  # a way back not found, or its search given up for another, is looked for again after this
     AHEAD_RETURN_PHASES = ("approach", "transport", "lower", "settle", "withdraw")
@@ -13120,6 +13140,12 @@ class MissionCore:
         record = state["async_plans"][-1]
         record.update(finished_s=float(t), wall_s=hooks.wall() - p.wall, ok=bool(ok), dropped=why,
                       taken=self._plan_context(rear, self._applied_now()))
+        result_ = value.get("result") if ok and isinstance(value, dict) else None
+        if getattr(result_, "status", None) is not None:
+            record["status"] = str(result_.status)
+        if ok and isinstance(value, dict) and value.get("again"):
+            record["again"] = dict(value["again"])  # whether the way thrown away before was gone on with
+        self._keep_thrown(p, why, value if ok else None)
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
         if ok and why is None and isinstance(value, dict) and value.get("confirmed"):
@@ -13205,7 +13231,7 @@ class MissionCore:
         # observe: nothing to undo -- the truck stands at the observation pose and captures again
 
     # --- a live mission's preparation (docs/plans/2026-10-18-persistent-live-console.md D2) ------------------------
-    PREPARE_ATTEMPTS = 2  # a preparation whose inputs changed is asked again once
+    PREPARE_ATTEMPTS = 2  # a preparation whose inputs changed is asked again once; the place's changes are not counted
 
     def prepare_request(self, t: float, rear, inputs: dict, payload: dict, job: str = "observe_ladder", *,
                         targets_revision: int | None = None, kind: str | None = None) -> None:
@@ -13648,7 +13674,9 @@ class MissionCore:
             cmds.terminate("failed", t, "prepare:known:targets_changed")  # a new pose is a new submit (design 4b 2)
             return
         if why is not None:
-            if why != "mission" and self.prepare_attempts >= self.PREPARE_ATTEMPTS:
+            if why == "correction" and self.real_transport_core():
+                self.prepare_attempts -= 1  # the standing truck's SLAM: looked for again, however often (lead 2026-12-26)
+            elif why != "mission" and self.prepare_attempts >= self.PREPARE_ATTEMPTS:
                 cmds.terminate("failed", t, f"prepare:{why}")
             return  # the runner asks again on the next tick (preparing, nothing pending)
         if not ok:

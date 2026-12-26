@@ -170,13 +170,20 @@ def layer_rig():
     return r
 
 
+def given_up(r, limit=100):
+    """The exchange is over, and since 2026-12-26 the mission stays: its start is made again (late-at-the-start)."""
+    run_until(r, lambda rec: r.permit.state != ra.ARMING, limit=limit)
+    assert r.permit.state == ra.REARMING and r.permit.lost_in == ra.ARMING and not r.host.authorized
+    assert r.core.commands.status == "running"
+
+
 def test_a_kept_arm_past_its_echo_window_is_given_up_before_the_arm_timeout():
     r = layer_rig()
     late_arm_always(r)
     r.submit()
     run_until(r, lambda rec: r.permit.state == ra.ARMING, limit=400)
     t0 = r.now
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED, limit=100)
+    given_up(r)
     assert r.now - t0 < int(0.3e9)  # the echo window (cap 150 ms), not the host's 300 ms ARM timeout
     assert not [m for _, kind, _, m in r.transport.sent if kind == "ARM"]
 
@@ -192,7 +199,8 @@ def test_a_kept_arm_without_its_echo_delay_bound_is_given_up():
 
     r.loop._lease_valid = forget
     r.submit()
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED, limit=400)
+    run_until(r, lambda rec: r.permit.state == ra.ARMING, limit=400)
+    given_up(r)
     assert not [m for _, kind, _, m in r.transport.sent if kind == "ARM"]
 
 
@@ -242,7 +250,7 @@ def test_an_arm_sent_back_by_eagain_is_given_up_past_its_echo_window():
     r.submit()
     run_until(r, lambda rec: r.permit.state == ra.ARMING, limit=400)
     t0 = r.now
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED, limit=100)
+    given_up(r)
     assert r.now - t0 < int(0.3e9)
     assert not [m for _, kind, _, m in r.transport.sent if kind == "ARM"]
 
@@ -336,8 +344,7 @@ def test_an_arming_zero_first_judged_after_its_expiry_ends_the_exchange():
     r.submit()
     run_until(r, lambda rec: "q" in seen, limit=400)
     r.tick(4)
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED, limit=2)
-    assert not r.host.authorized
+    given_up(r, limit=2)
 
 
 def test_an_arming_zero_that_cannot_go_out_in_time_ends_the_exchange():
@@ -346,7 +353,7 @@ def test_an_arming_zero_that_cannot_go_out_in_time_ends_the_exchange():
     run_until(r, lambda rec: r.permit.state == ra.ARMING, limit=400)
     r.transport.eagain = {"DRIVE"}
     t0 = r.now
-    run_until(r, lambda rec: r.permit.state == ra.LATCHED, limit=100)
+    given_up(r)
     assert r.now - t0 < int(0.3e9)
 
 
