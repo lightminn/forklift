@@ -123,6 +123,28 @@ def test_a_narrow_aisles_walls_are_where_the_points_are_for_the_plan_and_for_the
     assert _occupancy([PALLET], False, on_points=True).occupied.any()
 
 
+def test_in_a_narrow_aisle_a_pole_seen_and_then_answered_by_no_beam_does_not_become_free():
+    """Codex 2026-12-27: the wall's marks gave way 0.5 m round its points, and a pole beside it, a few beams of whose bearings came back
+    from nothing for 0.4 s, went with them."""
+    from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
+
+    pole, wall = _corners(-0.45, 0.31, 0.0, 0.018, 0.018), _corners(0.0, 0.551, 0.0, 6.0, 0.2)
+    lay = _layer([pole, wall], looked_past=True, on_points=True)
+    snap = lay.snapshot
+    at = tuple(int((v - o) / snap.resolution_m) for v, o in zip((-0.45, 0.31), (snap.origin_x_m, snap.origin_y_m)))
+    assert snap.state[at] == OCCUPIED
+    ang, r = _raycast([wall], 720)
+    r[np.abs(np.arctan2(np.sin(ang - math.atan2(0.31, -0.45)), np.cos(ang - math.atan2(0.31, -0.45)))) < math.radians(4.0)] = np.inf
+    for k in range(1, 7):
+        t = 1.0 + 0.1 * k
+        lay.add_scan(RealScan("lidar", t, t + 0.1, ang, r, np.ones(len(ang), bool), np.zeros(len(ang), bool), np.full(len(ang), np.inf)), t + 0.1)
+        lay.worker.step()
+        lay.install_ready(t + 0.12)
+        snap = lay.snapshot
+        assert snap.stamp_s > t and snap.state[at] != FREE, k
+    assert snap.state[at[0] + 12, at[1]] == FREE  # 0.6 m along the wall, looked past
+
+
 def test_no_unseen_row_is_left_between_a_wall_and_the_ground_before_it():
     """In an aisle 2.12 m wide, between a wall's marks, given way to the points, and what the layer calls free."""
     from forklift_core.perception.obstacle_grid import FREE, OCCUPIED

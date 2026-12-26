@@ -419,6 +419,25 @@ def test_a_structural_path_refusal_still_raises(approach, insert, why, ):
                                    {"need_m": pytest.approx(0.31), "push_m": pytest.approx(0.1), "pallets": []})
 
 
+def test_in_a_narrow_aisle_the_straight_alone_is_asked_of_the_first_way():
+    """The block opposite stands where the first frame's lead would begin: the way the HIL drove, its last reverse 0.3 m before the end,
+    was refused by the real truck's adoption alone (Codex 2026-12-27)."""
+    near = SimpleNamespace(approach=_stage([(0.0, 0.0), (0.8, 0.0), (0.7, 0.0), (1.0, 0.0)], [1, 1, -1, 1]),
+                           insert=_stage([(1.0, 0.0), (2.0, 0.0)]))
+    for narrow in (False, True):
+        loop = _Loop()
+        prep = SimpleNamespace(cfg=SimpleNamespace(start_rear=(0.0, 0.0, 0.0), check_pallet_pose=(3.0, 0.0, 0.0)),
+                               geometry=SimpleNamespace(inserted_offset_m=1.0, alignment_straight_m=0.25),
+                               planner=SimpleNamespace(spot_turns=narrow))
+        started = rr._case_a_started(prep, {"loop": loop})  # noqa: SLF001
+        if narrow:
+            started(0.0, {}, near, None)
+            assert loop.calls[0][0] == []
+        else:
+            with pytest.raises(RealRequireFailed, match="approach_reverse_in_d5_lead"):
+                started(0.0, {}, near, None)
+
+
 def test_the_pallets_that_took_the_second_plans_way_back_are_told_and_a_taken_one_is_marked():
     """Codex 2026-12-17: one put down behind the truck, and the page said to push the truck back into it."""
     near = SimpleNamespace(approach=_stage([(0.0, 0.0), (0.5, 0.0), (0.4, 0.0), (1.0, 0.0)], [1, 1, -1, 1]),

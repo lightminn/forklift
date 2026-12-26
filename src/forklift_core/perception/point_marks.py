@@ -17,6 +17,7 @@ from forklift_core.perception.seen_obstacles import LOOK_GAP_S, QUIET_S, _looks,
 FINER = 2  # cells of the layer's per side: 5 cm -> 2.5 cm
 AROUND_M = 4.0  # of the truck: past the longest way the permit walks and the loaded front
 BETWEEN_M = 0.03  # beams further apart where a cell is say nothing of it, a pole may stand between them: at 1 degree, past 1.7 m
+AFAR_M, AFAR_RAD = 1.7, 0.03  # ``afar``: past that distance beams so far apart (1 degree and less) say it too, the truck comes nearer first
 GROWN_M = 0.50  # how far out of a point the layer's marks reach
 MAP_M = 0.15  # a wall of the map this near a point is the one the LiDAR sees, a little aside by the place's error
 
@@ -130,11 +131,12 @@ def scan_points(scans, now_s: float, correction, max_age_s: float, range_min_m: 
     return np.concatenate(out), looks
 
 
-def looked_past(snap: GridSnapshot, points_xy, looks) -> GridSnapshot:
+def looked_past(snap: GridSnapshot, points_xy, looks, afar: bool = False) -> GridSnapshot:
     """``snap`` with the UNKNOWN cells within ``GROWN_M`` of a point FREE where a look went past them: the beam on either side of the
     cell's middle came back from beyond it, no more than ``BETWEEN_M`` apart there. What the layer marks stays as wide as it is. The layer frees the ground its error away from
     all it does not know, its own marks among it, so it leaves a row UNKNOWN along a face and round a corner, and a permit for a way
-    beside them ends there while the truck stands. Asked of the cell, not along each beam: 1 degree apart they leave cells between them."""
+    beside them ends there while the truck stands. Asked of the cell, not along each beam: 1 degree apart they leave cells between them.
+    ``afar``: farther than ``AFAR_M`` from the LiDAR beams up to ``AFAR_RAD`` apart are enough."""
     res, shape = snap.resolution_m, snap.state.shape
     at = np.floor((np.asarray(points_xy, dtype=float).reshape(-1, 2) - (snap.origin_x_m, snap.origin_y_m)) / res + 1e-6).astype(np.int64)
     at = at[((at >= 0) & (at < np.array(shape))).all(axis=1)]
@@ -150,7 +152,10 @@ def looked_past(snap: GridSnapshot, points_xy, looks) -> GridSnapshot:
         k = np.searchsorted(a, np.arctan2(y, x) % (2 * np.pi))
         one, two = (k - 1) % len(a), k % len(a)
         far, apart = np.hypot(x, y), (a[two] - a[one]) % (2 * np.pi) if len(a) > 1 else 2 * np.pi
-        past = (far * apart <= BETWEEN_M) & (np.minimum(r[one], r[two]) > far + 0.75 * res)
+        close = far * apart <= BETWEEN_M
+        if afar:
+            close |= (far > AFAR_M) & (apart <= AFAR_RAD)
+        past = close & (np.minimum(r[one], r[two]) > far + 0.75 * res)
         seen[past] = np.maximum(seen[past], stamp_s)
     on = np.isfinite(seen)
     state, stamp = snap.state.copy(), snap.free_stamp.copy()
@@ -167,12 +172,14 @@ def on_points(occupied: np.ndarray, origin, res: float, points_xy) -> np.ndarray
     return occupied & ~_within(hit, round(GROWN_M / res)) | hit
 
 
-def snapshot_on_points(snap: GridSnapshot, points_xy) -> GridSnapshot:
-    """The whole of ``snap`` so, in its own cells: what gives way is FREE, as in ``point_marks``."""
+def snapshot_on_points(snap: GridSnapshot, points_xy, looks) -> GridSnapshot:
+    """The whole of ``snap`` so, in its own cells. What gives way is FREE only where a look went past it (``looked_past``), else
+    UNKNOWN: it may be what an earlier scan saw and the last ones got nothing back from."""
     was = snap.state == OCCUPIED
     now = on_points(was, (snap.origin_x_m, snap.origin_y_m), snap.resolution_m, points_xy)
-    return replace(snap, state=np.where(now, OCCUPIED, np.where(was, FREE, snap.state)).astype(snap.state.dtype),
-                   free_stamp=np.where(now, np.nan, np.where(was, np.inf, snap.free_stamp)))
+    snap = replace(snap, state=np.where(now, OCCUPIED, np.where(was, UNKNOWN, snap.state)).astype(snap.state.dtype),
+                   free_stamp=np.where(now | was, np.nan, snap.free_stamp))
+    return looked_past(snap, points_xy, looks, afar=True)
 
 
 __all__ = ["FINER", "SeenPoints", "looked_past", "on_points", "point_marks", "scan_points", "snapshot_on_points"]

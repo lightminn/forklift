@@ -1197,10 +1197,7 @@ def _compute(job: dict) -> dict:
     if job.get("looked_past") or job.get("on_points"):
         cfg = grid.config
         points, looks = scan_points(grid.scans, now_s, job["correction"], cfg.occupied_max_age_s, cfg.range_min_m, cfg.max_mark_m)
-        if job.get("looked_past"):
-            raw = looked_past(raw, points, looks)
-        if job.get("on_points"):
-            raw = snapshot_on_points(raw, points)
+        raw = snapshot_on_points(raw, points, looks) if job.get("on_points") else looked_past(raw, points, looks)
     snapshot = exempt_region(raw, job["exempt"]) if job["exempt"] is not None else raw
     planning = None
     pallet = job.get("planning_pallet")

@@ -19,12 +19,12 @@ from test_narrow_aisle_hil import ASIDE, CASES, DEPTH, place
 from test_real_run_hil import HIL_YAML, Runner, events, explained, mcu_model  # noqa: F401
 from test_real_run_hil_transport import answer_until_ended, args_for, closed_record, last_end, session, transport_story
 
-WIDTH = 0.455  # the bundled pallet's
+WIDTH, INSERT = 0.455, 0.6  # the bundled pallet's, and how much of its depth the forks go in
 TIME_S = float(os.environ.get("OP_AISLE_TIME_S", "1500"))
 
 
 def least_room(poses, boxes, front: float) -> float | None:
-    """The least room, m, from the truck's rectangle (its front ``front``) at ``poses`` to the boxes [x, y, half x, half y]."""
+    """The least room, m, from the truck's rectangle (its front ``front``) at ``poses`` to the boxes [x, y, half length, half width, yaw]."""
     if not len(poses):
         return None
     n = 24
@@ -36,8 +36,9 @@ def least_room(poses, boxes, front: float) -> float | None:
     c, s = np.cos(q[:, 2])[:, None], np.sin(q[:, 2])[:, None]
     px, py = q[:, :1] + edge[:, 0] * c - edge[:, 1] * s, q[:, 1:2] + edge[:, 0] * s + edge[:, 1] * c
     got = math.inf
-    for x, y, a, b in boxes:
-        got = min(got, float(np.hypot(np.maximum(np.abs(px - x) - a, 0.0), np.maximum(np.abs(py - y) - b, 0.0)).min()))
+    for x, y, a, b, w in boxes:
+        u, v = (px - x) * math.cos(w) + (py - y) * math.sin(w), (py - y) * math.cos(w) - (px - x) * math.sin(w)
+        got = min(got, float(np.hypot(np.maximum(np.abs(u) - a, 0.0), np.maximum(np.abs(v) - b, 0.0)).min()))
     return round(got, 3)
 
 
@@ -55,12 +56,17 @@ def put_off(ticks, picked, asked) -> list | None:
 def scene(name: str, aside: str = "true") -> dict:
     scale, opposite, _, _, wide = CASES[name.removesuffix("-seen")]
     walls, blocks, zone, face, drop, _ = place(scale, opposite, wide)
-    middle = lambda f: [f[0], f[1] + DEPTH / 2, math.pi / 2]  # noqa: E731
+    x0, y0, a0 = ASIDE[aside]  # the truck begins at 0, 0, 0 whatever: the aisle is laid the other way
+    c, s = math.cos(a0), math.sin(a0)
+    laid = lambda x, y, a: [c * (x - x0) + s * (y - y0), -s * (x - x0) + c * (y - y0), a - a0]  # noqa: E731
+    middle = lambda f: laid(f[0], f[1] + DEPTH / 2, math.pi / 2)  # noqa: E731
+    corners = [laid(x, y, 0.0) for x in zone[:2] for y in zone[2:]]
+    zone = [min(q[0] for q in corners), max(q[0] for q in corners), min(q[1] for q in corners), max(q[1] for q in corners)]
     d = yaml.safe_load(HIL_YAML.read_text())
-    d.update(bounds=[zone[0], zone[1], zone[2], zone[3]], check_pallet_pose=middle(face), start_rear=[float(v) for v in ASIDE[aside]], wait_pose=[0.0, 0.0, 0.0])
+    d.update(bounds=[zone[0], zone[1], zone[2], zone[3]], check_pallet_pose=middle(face), start_rear=[0.0, 0.0, 0.0], wait_pose=[0.0, 0.0, 0.0])
     d["pallet"].update(depth_m=DEPTH, width_m=WIDTH)
     d["destination"]["pose"] = middle(drop)
-    d["hil"] = {"obstacles": [[(a + b) / 2, (c + e) / 2, (b - a) / 2, (e - c) / 2] for a, b, c, e in [*walls, *blocks]],
+    d["hil"] = {"obstacles": [[*laid((a + b) / 2, (e + f) / 2, 0.0)[:2], (b - a) / 2, (f - e) / 2, -a0] for a, b, e, f in [*walls, *blocks]],
                 "pallet_returns": name.endswith("-seen")}
     return d
 
@@ -112,10 +118,13 @@ def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name, aside):  # n
         spans[-1][2] = r["ns"]
     ticks_at = [r for r in ticks if r.get("odom") is not None]
     boxes, away = d["hil"]["obstacles"], [r["odom"] for r in ticks_at if r.get("phase") in ("extract", "transport", "lower")]
-    print("OPERATING", json.dumps({"case": name, "aside": aside, "room_m": least_room([r["odom"] for r in ticks_at], boxes, BODY[1]),
-                                   "room_loaded_m": least_room(away, boxes, BODY[1]),
-                                   "put_off": put_off(ticks_at, d["check_pallet_pose"], d["destination"]["pose"]), "whole_s": round(time.monotonic() - t0), "stages": [(p, round((b - a) / 1e9)) for p, a, b in spans],
+    far = BODY[1] - INSERT * DEPTH + DEPTH  # the pallet's far side, carried
+    room, loaded, off = (least_room([r["odom"] for r in ticks_at], boxes, BODY[1]), least_room(away, boxes, far),
+                         put_off(ticks_at, d["check_pallet_pose"], d["destination"]["pose"]))
+    print("OPERATING", json.dumps({"case": name, "aside": aside, "room_m": room, "room_loaded_m": loaded, "put_off": off, "whole_s": round(time.monotonic() - t0), "stages": [(p, round((b - a) / 1e9)) for p, a, b in spans],
                                    "ticks_s": round((ticks[-1]["ns"] - first) / 1e9), "answered": answered, "end": end.get("reason"),
                                    "results": end.get("results")}, ensure_ascii=False, default=str), flush=True)
     print("STORY", transport_story(rows), flush=True)
     assert end["reason"] == "mission_done" and [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], transport_story(rows)
+    assert room > 0.0 and loaded > 0.0, (room, loaded)
+    assert abs(off[0]) < 0.10 and abs(off[1]) < 0.10 and abs(off[2]) < math.radians(6.0), off  # the next bay holds it

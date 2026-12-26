@@ -2108,7 +2108,7 @@ def placement_judge(prep):
     from forklift_core.mission.core import MissionCore
     from forklift_core.planning.geometry import Bounds
 
-    lead = prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
+    lead = MissionCore.known_lead_m(prep.geometry, prep.planner)
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner,
                                  "parts": truck_parts(prep.geometry),
@@ -2136,8 +2136,8 @@ def _case_a_started(prep, box=None):
         if pose_ is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
         seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
-        check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
-                               + float(MissionCore.KNOWN_FRAME_LEAD_M))
+        lead_ = MissionCore.known_lead_m(prep.geometry, getattr(prep, "planner", None))
+        check = rca.path_check(plan, seg, d5_lead_m=lead_)
         core_ = getattr(loop_, "core", None)
         again = ((core_.state.get("async_plans") or [{}])[-1].get("lead_retry") if core_ is not None else None) or {}
         check.figures["planned_again"] = bool(again.get("taken"))
@@ -2146,7 +2146,7 @@ def _case_a_started(prep, box=None):
                 # the second plan did not go either: the way back it lacked (its straight is that much longer than the
                 # refused first plan's), and how far back the first plan would have had the truck
                 back = float(check.figures["reverse_m"])
-                loop_.case_a_no_room = {"need_m": back + MissionCore.KNOWN_FRAME_LEAD_M
+                loop_.case_a_no_room = {"need_m": back + lead_ - prep.geometry.alignment_straight_m
                                         + MissionCore.LEAD_RETRY_MARGIN_M, "push_m": back,
                                         # put down earlier, in that way back: the truck is not to be pushed there
                                         "pallets": list(again.get("blocking_pallets", ()))}
