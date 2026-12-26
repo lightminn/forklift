@@ -2410,8 +2410,9 @@ def plan_transport(
     searched or checked, their status ``not_searched`` -- the transport and the return are straight lines, the
     withdraw the drop's own straight -- for a runner that plans each of them again before it drives it.
     search_return False (docs/plans/2026-12-25-return-ahead.md): the return alone is left unsearched, as above.
-    permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg after the extract with no way at its
-    clearance is tried once more at this smaller one, what the drive permission asks on the same marks.
+    permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg other than the extract with no way at its
+    clearance is tried once more at this smaller one, what the drive permission asks on the same marks -- the pallet kept
+    as far from as before.
     found (docs/plans/2026-12-25-start-with-found-way.md): ways of the same mission found a while ago, "approach" and
     "transport", each taken in place of its search where it is still clear from here on the grids of this call. An
     approach that is not ends the plan ``approach:found_blocked`` (the caller plans without it); a transport is searched.
@@ -2470,6 +2471,26 @@ def plan_transport(
     approach_config = replace(
         config, clearance_m=min(config.clearance_m, geometry.approach_gap_m / 2)
     )
+    def at_clearance(cfg, clearance_m: float):
+        return cfg if clearance_m == cfg.clearance_m else replace(cfg, clearance_m=clearance_m)
+
+    def kept(stage: str, plan, clearance_m: float) -> PlanResult:
+        """``plan(clearance)``, once more at the permission's own when the first ended with no way (not with its time)."""
+        got = note(stage, plan(clearance_m))
+        if trace:
+            trace[-1]["clearance_m"] = float(clearance_m)
+        if got.success or _ran_out(got) or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
+            return got
+        closer = note(f"{stage}_permit", plan(permit_clearance_m))
+        if trace:
+            trace[-1]["clearance_m"] = float(permit_clearance_m)
+        return closer if closer.success or _ran_out(closer) else got
+
+    def pallet_at(clearance_m: float) -> Rectangle:
+        """What a smaller clearance gives up is not given up to the pallet itself: its rectangle grows by it."""
+        more = 2 * (approach_config.clearance_m - clearance_m)
+        return pallet if more <= 0.0 else replace(pallet, length_m=pallet.length_m + more, width_m=pallet.width_m + more)
+
     others, empty, loaded = _others_of(scenario, geometry)
     from_ = start_rear if start_rear is not None else scenario.start_rear
     found = found or {}
@@ -2479,33 +2500,35 @@ def plan_transport(
         others("approach"))
     if known is None and found.get("approach") is not None:
         return MissionPlan(False, f"approach:{FOUND_BLOCKED}")
-    approach = note(
+    approach = kept(
         "approach_search",
-        known if known is not None else _round(scenario, lambda also, limit: _search(
+        lambda clearance_m: known if known is not None else _round(scenario, lambda also, limit: _search(
             from_,
             pickup["prealign"],
-            search_props + [pallet, *also],
+            search_props + [pallet_at(clearance_m), *also],
             geometry.unloaded_footprint,
             near_bounds,
-            approach_config,
+            at_clearance(approach_config, clearance_m),
             occupancy=grid_of("approach", occupancy),
             deadline=op.sooner(deadline, limit),
-        ), others("approach"), empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), approach_config.clearance_m),
+        ), others("approach"), empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), clearance_m),
+        approach_config.clearance_m,
     )
     if not approach.success:
         return _failed("approach", approach)
-    approach_tail = note(
+    approach_tail = kept(
         "approach_straight",
-        op.straight(_straight_plan(
+        lambda clearance_m: op.straight(_straight_plan(
             pickup["prealign"],
             pickup["approach"],
             1,
-            props + [pallet],
+            props + [pallet_at(clearance_m)],
             geometry.unloaded_footprint,
             near_bounds,
-            approach_config.clearance_m,
+            clearance_m,
             grid_of("approach_straight", docking_grid),
         ), others("approach"), empty),
+        approach_config.clearance_m,
     )
     if not approach_tail.success:
         return _failed("approach", approach_tail)
@@ -2517,18 +2540,19 @@ def plan_transport(
     # adding the full one on top (L3c seed 4: a prop 0.5 m beside the insert
     # line failed only at 0.10 m). Without a grid, as before.
     docking_clearance = approach_config.clearance_m if occupancy is not None else config.clearance_m
-    insert = note(
+    insert = kept(
         "insert",
-        op.straight(_straight_plan(
+        lambda clearance_m: op.straight(_straight_plan(
             pickup["approach"],
             pickup["inserted"],
             1,
             props,
             geometry.unloaded_footprint,
             near_bounds,
-            docking_clearance,
+            clearance_m,
             grid_of("insert", docking_grid),
         ), others("insert"), empty),
+        docking_clearance,
     )
     if not insert.success:
         return _failed("insert", insert)
@@ -2559,21 +2583,6 @@ def plan_transport(
         )
     loaded_travel = transport_travel_config if transport_travel_config is not None else travel_config
     exit_ = keepout_exit_prefix(scenario, geometry, loaded_travel.clearance_m, exit_prefix)
-
-    def at_clearance(cfg, clearance_m: float):
-        return cfg if clearance_m == cfg.clearance_m else replace(cfg, clearance_m=clearance_m)
-
-    def kept(stage: str, plan, clearance_m: float) -> PlanResult:
-        """``plan(clearance)``, once more at the permission's own when the first ended with no way (not with its time)."""
-        got = note(stage, plan(clearance_m))
-        if trace:
-            trace[-1]["clearance_m"] = float(clearance_m)
-        if got.success or _ran_out(got) or got.status == LADDER_STOPPED or not 0.0 < permit_clearance_m < clearance_m:
-            return got
-        closer = note(f"{stage}_permit", plan(permit_clearance_m))
-        if trace:
-            trace[-1]["clearance_m"] = float(permit_clearance_m)
-        return closer if closer.success or _ran_out(closer) else got
 
     def transport_from(cfg) -> PlanResult:
         return _round(scenario, lambda also, limit: _transport_search(
