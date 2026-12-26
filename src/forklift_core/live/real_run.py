@@ -419,7 +419,7 @@ REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp mon
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
                  insert_follow: bool = True, swing_creep: bool = False, cusp_presteer: bool = False,
-                 c_relook: bool = False, permit_clearance_m: float = 0.0) -> dict:
+                 c_relook: bool = False, permit_clearance_m: float = 0.0, narrow_aisle: bool = False) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -442,11 +442,14 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # (docs/plans/2026-12-07-real-blocked-replan.md); its return replan from an invalid start backs straight off up to
     # real_blocked_backoff_m (1.20), the straight checked for contact only (docs/plans/2026-12-11-real-blocked-escape.md).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
-            "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
+            "real_cusp_release_rad": 0.070, 
+            # narrow_aisle: the approach changes gear ten times and more in one place there, each of them within 2 cm and 3.2 deg in the
+            # mock (ws1 33646), where 0.05 rad had it planned again until its two tries were used up
+            "real_cusp_release_phases": ("return_home", "approach") if narrow_aisle else ("return_home",),
             # a gear change (carry, way home, B's and C's approach) stood just outside the 8 mm window, within 3 cm and
             # 0.05 rad: the next leg starts there once it passes its steering and obstacle checks (lead 2026-12-23)
             "real_cusp_stand_release": True,
-            "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
+            "real_transport_core": True, "real_stop_replans": 6 if narrow_aisle else 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
             # docs/plans/2026-12-25-steady-follow.md: the steering takes the SLAM's small corrections over this time
             "real_steady_follow_s": 0.5,
@@ -2630,7 +2633,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        swing_creep=getattr(prep.paths, "swing_creep", "on") == "on",
                                        cusp_presteer=getattr(prep.paths, "cusp_presteer", "off") == "on",
                                        c_relook=getattr(prep.paths, "c_relook", "off") == "on",
-                                       permit_clearance_m=permit_clearance_m(layer.permission.config)),
+                                       permit_clearance_m=permit_clearance_m(layer.permission.config),
+                                       narrow_aisle=getattr(prep.paths, "narrow_aisle", "off") == "on"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)

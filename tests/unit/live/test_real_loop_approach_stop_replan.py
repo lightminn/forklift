@@ -196,3 +196,17 @@ def test_in_a_narrow_aisle_the_replanned_way_ends_with_the_straight_alone():
         begin, end = MissionCore.approach_line(core)
         return round(end.x_m - begin.x_m, 3)
     assert line(True) == 0.26 and line(False) == 0.46
+
+
+def test_in_a_narrow_aisle_the_approach_goes_on_from_a_small_heading_miss_without_a_new_plan():
+    """ws1 33646: 1.3-1.9 cm and 3.1-3.2 deg off at a gear change, planned again each time, and at the fifth ended after 12 min."""
+    from forklift_core.live import real_run
+
+    opts = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0, narrow_aisle=True)
+    assert opts["real_stop_replans"] == 6
+    r = approach_cusp(backs_up_first(), options={**APPROACH_ON, **{k: opts[k] for k in ("real_cusp_release_rad", "real_cusp_release_phases")}})
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []
+    rows = r.loop.session.results[-1]["cusp_releases"]
+    assert [(x["phase"], x["decision"]) for x in rows] == [("approach", "released")]
+    assert [w.get("continued") for w in warnings(r, "cusp_off_tolerance")] == [True]
