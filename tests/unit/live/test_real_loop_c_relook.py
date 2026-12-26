@@ -298,11 +298,11 @@ def test_a_late_tick_in_its_move_stands_the_truck_and_the_move_goes_on():
     assert end["state"] == "read" and end["moves"] == 1, end
 
 
-def test_a_late_tick_before_its_first_drive_is_proven_still_ends_it():
+def test_a_late_tick_before_its_first_drive_is_proven_starts_the_move_again():
     r = b_done()
     done, on_tick = _late_in_its_move(False)
     end = relook_through(r, [False, True], on_tick=on_tick)
-    assert done == [False] and end["state"] == "person" and end["why"].startswith("move_ended:"), end
+    assert done == [True] and end["state"] == "read" and end["moves"] == 1, end
 
 
 def test_the_lease_gone_while_it_stands_for_the_late_tick_ends_it():
