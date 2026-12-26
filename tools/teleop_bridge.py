@@ -671,6 +671,8 @@ class Bridge:
             self.arbiter.stop(now, why)
         self.core.hold_for = self.goto.waits() if self.arbiter.lease_handoff == "goto" else None
         strict = self.goto.strict(self.arbiter)
+        if self.goto.narrow() and hasattr(self.scan_permit, "want_points"):
+            self.scan_permit.want_points()
         if strict != self.goto_strict:
             self.goto_strict = strict
             self.core.strict = strict

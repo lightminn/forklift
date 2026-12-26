@@ -85,9 +85,8 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, clear=True, time_s=1500.0):  # noqa: F811
-    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s); ``clear``: the floor
-    before both places cleared of the room's blocks."""
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, kept_blocks=(), time_s=1500.0):  # noqa: F811
+    """One round; ``kept_blocks``: what stands there though on the floor before the pallet; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
     mark = off(face, *wrong)
@@ -131,7 +130,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         return p
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room) if clear else room)
+        mp.setattr(hil, "BLOCKS", [*cleared(face, mark, goes, room=room), *kept_blocks])
         mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
@@ -330,6 +329,28 @@ def test_a_pallet_it_stands_before_already_is_not_driven_to(run, tmp_path, name)
     assert "지도로 가지 않고 바로 맞춥니다" in out and out.count("3 ...") == 1, out[:3000]
     assert out.split("=== carry")[0].count("이동: driving") == 0, out[:3000]
     judge(a, cam, ev)
+
+
+# the assignment's cases C and D (its slides 10 and 11): the pallet's face this near before the tips (m), the truck 0.45 m aside of
+# its line; D: something high behind the body too, this far off, and beside the pallet's line, 0.55 m off the body standing on it
+CLOSE_ASIDE_M, SIDE_M = 0.45, 0.55
+CLOSE = {"c-10": (0.10, None), "c-20": (0.20, None), "c-40": (0.40, None), "d-075": (0.20, 0.75), "d-100": (0.20, 1.00),
+         "d-130": (0.20, 1.30)}
+
+
+def behind_and_beside(gap_m, back_m):
+    """The two of slide 11, about the truck where it begins, (0, 0, 0)."""
+    x, y, face = -0.17 - back_m, CLOSE_ASIDE_M + 0.36 + SIDE_M, 1.29 + gap_m
+    return [(x - 0.4, x, -1.2, y), (x, face - 0.25, y, y + 0.4)]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", CLOSE)
+def test_a_pallet_too_close_to_go_in(run, tmp_path, name):  # noqa: F811
+    gap, back = CLOSE[name]
+    goal = (1.29 + gap - BACK_M, CLOSE_ASIDE_M, 0.0)
+    judge(*round_(run, tmp_path, (goal, (0.0, 0.0, 0.0), BEND, None, "beside"), seed=71,
+                  kept_blocks=() if back is None else behind_and_beside(gap, back)))
 
 
 # what is to be driven first on the truck, from other places and with other noise: (round, its goal moved by m, m, deg, seed).

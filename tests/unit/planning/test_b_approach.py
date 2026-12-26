@@ -625,3 +625,144 @@ def test_a_whole_ways_deviations_are_its_poses_own_to_the_last_bit(made):
         one = [ba.path_deviation(poses, tuple(float(v) for v in p)) for p in way]
         assert [(a.hex(), b.hex()) for a, b in ba.path_deviations(poses, way)] == [
             (float(a).hex(), float(b).hex()) for a, b in one]
+
+
+# --- a start too close to the pallet (the brief's cases C and D; lead 2026-12-27) ---------------------------------------------
+CLOSE_HULL = ba.range_rectangle((PAL.x_m, PAL.y_m, PAL.yaw_rad), 0.12, 15.0, G.pallet_depth_m, G.pallet_width_m,
+                                grow_m=0.10, grow_lateral_m=0.20)
+REACH = 0.31
+
+
+def _close(gap_m, lateral=0.0, *, props=(), bounds=None, back_off_m=1.20, heading=0.0, pallet=PAL):
+    """The way to the stand from a truck whose tips are ``gap_m`` before the pallet's face."""
+    start = Pose2D(pallet.x_m - G.pallet_depth_m / 2 - gap_m - G.axle_to_fork_tip_m, pallet.y_m + lateral, heading)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=pallet, destination=PalletSite(0.5, 3.0, math.pi),
+                           props=tuple(props), bounds=bounds or Bounds(-4.0, 7.0, -4.0, 4.0))
+    stand_back_m = 0.25
+    return start, ba.plan_approach(sc, geometry=G, target_pickup=pallet, start_rear=start, c_stop_distance_m=C_STOP + stand_back_m,
+                                   lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                                   back_off_m=back_off_m)
+
+
+@pytest.mark.parametrize("lateral", [0.0, 0.45])
+@pytest.mark.parametrize("gap_m", [-0.10, 0.0, 0.05, 0.20, 0.40])
+def test_a_start_too_close_to_the_pallet_backs_straight_off_first(gap_m, lateral):
+    start, got = _close(gap_m, lateral)
+    assert got.plan.success, got.plan.status
+    poses, dirs = np.asarray(got.plan.approach.poses), np.asarray(got.plan.approach.directions)
+    n = ba.leaving(poses, dirs, G.unloaded_footprint, CLOSE_HULL, REACH)
+    assert n > 0 and np.all(dirs[:n + 1] < 0) and np.all(poses[:n + 1, 2] == pytest.approx(start.yaw_rad))
+    assert ba.hull_clear_of_reach(poses[n:], G.unloaded_footprint, CLOSE_HULL, REACH)
+    assert "b_backs_off" in got.warnings and got.back_off["length_m"] > 0.0
+
+
+def test_the_way_from_far_enough_is_as_before():
+    _, on = _close(1.2, 0.3)
+    _, off = _close(1.2, 0.3, back_off_m=0.0)
+    assert on.back_off is None and "b_backs_off" not in on.warnings
+    assert np.array_equal(on.plan.approach.poses, off.plan.approach.poses)
+
+
+def test_without_the_option_a_start_too_close_is_refused_as_before():
+    assert _close(0.20, back_off_m=0.0)[1].plan.status == "approach:invalid_start"
+
+
+def test_a_pallet_behind_the_truck_is_not_backed_into():
+    """Its forks point away from the pallet: straight back is where the pallet is."""
+    start, got = _close(0.0, heading=0.0, pallet=PalletSite(PAL.x_m, PAL.y_m, 0.0))
+    assert got.plan.success
+    behind = Pose2D(PAL.x_m + G.pallet_depth_m / 2 + 0.05 + G.unloaded_footprint.rear_m, PAL.y_m, 0.0)
+    sc = TransportScenario(seed=0, start_rear=behind, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 9.0, -4.0, 4.0))
+    again = ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=behind, c_stop_distance_m=C_STOP + 0.25,
+                             lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10), back_off_m=1.20)
+    assert again.plan.status == "approach:invalid_start"
+
+
+def test_only_a_straight_reverse_from_the_start_counts_as_leaving():
+    start, got = _close(0.20)
+    poses, dirs = np.array(got.plan.approach.poses), np.array(got.plan.approach.directions)
+    fp = G.unloaded_footprint
+    assert ba.leaving(poses, -dirs, fp, CLOSE_HULL, REACH) == 0
+    turned = poses.copy()
+    turned[2, 2] += 0.05
+    assert ba.leaving(turned, dirs, fp, CLOSE_HULL, REACH) == 0
+    far = poses.copy()
+    far[:, 0] -= 2.0
+    assert ba.leaving(far, dirs, fp, CLOSE_HULL, REACH) == 0  # nothing to leave
+
+
+from forklift_core.planning.grid_collision import rasterize  # noqa: E402
+
+LEAST = ba.search_hull(Rectangle(PAL.x_m, PAL.y_m, G.pallet_depth_m, G.pallet_width_m, 0.0), REACH, 0.10)
+# how far back of its nominal stop the stand is put for that rectangle (``b_plan_inputs``)
+BACK = ba.stand_back(Pose2D(PAL.x_m - G.pallet_depth_m / 2 - G.axle_to_fork_tip_m - (C_STOP - LENS_TO_TIP), PAL.y_m, 0.0),
+                     G.unloaded_footprint, CLOSE_HULL, need_m=REACH + 0.005, reach_m=REACH, clearance_m=0.10)[1]
+
+
+@pytest.mark.parametrize("room_m, blocked", [(0.35, True), (0.75, False), (1.10, False)])
+def test_with_something_behind_it_goes_as_far_back_as_there_is_and_looks_from_there(room_m, blocked):
+    """The brief's D: "back up only as far as the obstacle allows and align with the pallet"."""
+    gap = 0.20
+    start = Pose2D(PAL.x_m - G.pallet_depth_m / 2 - gap - G.axle_to_fork_tip_m, PAL.y_m, 0.0)
+    tail = start.x_m - G.unloaded_footprint.rear_m
+    wall = Rectangle(tail - room_m - 0.10, start.y_m, 0.20, 0.72, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    seen = rasterize([wall], sc.bounds, 0.02)
+
+    def ask(least):
+        return ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK,
+                                lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                                back_off_m=1.20, back_off_least=least, occupancy=seen)
+    got = ask(LEAST)
+    assert got.plan.success, (got.plan.status, got.back_off)
+    assert got.back_off["blocked"] is blocked and (got.back_off["clip_m"] > 0.0) is blocked
+    poses, dirs = np.asarray(got.plan.approach.poses), np.asarray(got.plan.approach.directions)
+    fp, hull = G.unloaded_footprint, ba.clipped(CLOSE_HULL, got.back_off["clip_m"])
+    n = ba.leaving(poses, dirs, fp, hull, REACH)
+    assert n > 0 and ba.hull_clear_of_reach(poses[n:], fp, hull, REACH)
+    assert ba.hull_clear_of_reach(poses[n:], fp, Rectangle(PAL.x_m, PAL.y_m, G.pallet_depth_m, G.pallet_width_m, 0.0), REACH)
+    assert min(ba.fork_clearance(p, fp, wall) for p in poses) >= 0.10 - 0.02
+    lens = PAL.x_m - G.pallet_depth_m / 2 - (poses[-1][0] + G.axle_to_fork_tip_m) + LENS_TO_TIP
+    assert lens == pytest.approx(C_STOP + BACK - got.back_off["clip_m"], abs=1e-3)
+    assert ask(None).plan.success is not blocked
+
+
+def test_with_no_room_at_all_behind_and_the_pallet_at_the_tips_there_is_no_way():
+    start = Pose2D(PAL.x_m - G.pallet_depth_m / 2 - 0.05 - G.axle_to_fork_tip_m, PAL.y_m, 0.0)
+    wall = Rectangle(start.x_m - G.unloaded_footprint.rear_m - 0.12 - 0.10, 0.0, 0.20, 3.0, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    seen = rasterize([wall], sc.bounds, 0.02)
+    got = ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK,
+                           lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                           back_off_m=1.20, back_off_least=LEAST, occupancy=seen)
+    assert got.plan.status == "approach:invalid_start"
+
+
+def test_another_pallet_on_the_nominal_straight_does_not_close_the_shorter_one():
+    """Codex 2026-12-27: beside the start, where the nominal last straight begins and the shorter one does not."""
+    from forklift_core.planning.other_pallets import OtherPallet
+
+    room, gap = 0.45, 0.20
+    start = Pose2D(PAL.x_m - G.pallet_depth_m / 2 - gap - G.axle_to_fork_tip_m, PAL.y_m, 0.0)
+    tail = start.x_m - G.unloaded_footprint.rear_m
+    wall = Rectangle(tail - room - 0.10, start.y_m, 0.20, 0.72, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    seen = rasterize([wall], sc.bounds, 0.02)
+    fp = G.unloaded_footprint
+    parts = ((fp.front_m, fp.rear_m, fp.half_width_m, 0.0),)
+
+    def ask(others, on):
+        return ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK,
+                                lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                                back_off_m=on, back_off_least=LEAST, occupancy=seen, others=others,
+                                truck_parts=parts if others else None)
+    free = ask((), 1.20)
+    assert free.plan.success and free.back_off["straight_m"] < free.straight_m
+    other = OtherPallet("P2", tail - 0.60, PAL.y_m, 0.0, 0.10, 0.10)
+    on, off = ask((other,), 1.20), ask((other,), 0.0)
+    assert off.plan.status == "approach:straight_collision"
+    assert on.plan.success and on.other_gaps["P2"] > 0.0

@@ -57,6 +57,7 @@ export const WARN_TEXT = {
   handoff_not_durable: "인계 메모리에만 있음",
   b_too_close: "B 출발이 가까움",
   b_reverse: "B 후진 포함",
+  b_backs_off: "팔레트가 가까워 먼저 물러남",
   // plan 2026-12-17: the pallets seen beside the target
   other_pallet_close: "옆 팔레트 가까이 지남",
   fork_trial_nominal: "포크 공칭 기하",

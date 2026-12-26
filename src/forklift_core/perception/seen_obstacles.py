@@ -52,6 +52,12 @@ class SeenObstacles:
         held = ~(self._last - self._since >= QUIET_S)  # nan: held
         self._cells, self._since, self._last = self._cells[held], self._since[held], self._last[held]
 
+    def forget(self, xy, within_m: float) -> None:
+        """The cells round ``xy`` (the odometry's frame) go, whatever was seen of them."""
+        if len(self._cells):
+            held = np.hypot(*((self._cells + 0.5) * self._res - np.asarray(xy, dtype=float)).T) > within_m
+            self._cells, self._since, self._last = self._cells[held], self._since[held], self._last[held]
+
     def take(self, epoch, snap) -> np.ndarray:
         """The grid made of the scans looked at so far: the mask, on it, of the cells kept occupied."""
         if epoch != self._epoch:

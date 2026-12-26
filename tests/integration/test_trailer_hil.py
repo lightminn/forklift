@@ -40,7 +40,7 @@ def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa:
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
     a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], 0.0, None, name),
                         calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=90 + CASES.index(name) + 100 * list(ASIDE).index(aside), zone=ZONE,
-                        room=trailer, clear=False, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
+                        room=trailer, kept_blocks=trailer, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)
     print("TRAILER", json.dumps({"case": name, "aside": aside, "whole_s": round(sum(s for _, s, _ in ev["tries"])), "stages": [(n, round(s), c) for n, s, c in ev["tries"]],
                                  "put_off": ev["put_off"], "home_off": ev["home_off"], "room_loaded": ev["room_loaded"],
