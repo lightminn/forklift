@@ -53,7 +53,7 @@ def _raycast(rects, n=720):
     return ang, r
 
 
-def _occupancy(rects, split: bool):
+def _layer(rects, n=720, looked_past=False):
     age = json.loads((ROOT / LAYER["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
     hall = SimpleNamespace(x_min_m=-1.0, x_max_m=6.0, y_min_m=-2.5, y_max_m=2.5)
@@ -63,13 +63,19 @@ def _occupancy(rects, split: bool):
     lay = RealLayer(grid, perm, sensors={"lidar": ((0.0, 0.0, 0.0), True, {"measured": False})}, unloaded=body,
                     loaded=body, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=0.1, overdue_end_s=1.0,
                     scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
+    lay.looked_past = looked_past
     # the loop's rectangle (RealLoop._layer_tick): the registered pallet's half sizes (the worker grows them)
     lay.planning_pallet = ((*PAL, G.pallet_depth_m / 2, G.pallet_width_m / 2), KEY)
-    ang, r = _raycast(rects)
+    ang, r = _raycast(rects, n)
     lay.add_scan(RealScan("lidar", 1.0, 1.1, ang, r, np.ones(len(ang), bool), np.zeros(len(ang), bool),
                           np.full(len(ang), np.inf)), 1.1)
     lay.worker.step()
     lay.install_ready(1.12)
+    return lay
+
+
+def _occupancy(rects, split: bool):
+    lay = _layer(rects)
     return lay.planning_grid(KEY) if split else snapshot_to_occupancy(lay.snapshot)
 
 
@@ -97,6 +103,31 @@ def test_a_box_beside_the_approach_still_blocks_with_the_split():
     box = _corners(2.2, 0.75, 0.0, 0.3, 0.3)
     plan = _plan(_occupancy([PALLET, box], split=True))
     assert not plan.success and plan.status.startswith("approach:"), plan.status
+
+
+def test_beside_what_it_marks_the_layer_leaves_nothing_unseen_that_the_beams_went_past():
+    """ws1 33704, 33705: the operating truck stood 25 min before one UNKNOWN cell beside the corner of what it saw, the beams, 1 degree
+    apart, gone past it to the wall behind; at a pillar's face the same (2026-12-27)."""
+    from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, UNKNOWN
+
+    box, wall = _corners(1.6, 0.6, 0.0, 0.4, 0.4), _corners(3.0, 0.0, 0.0, 0.2, 5.0)
+    was, now = (_layer([box, wall], n=360, looked_past=on).snapshot for on in (False, True))
+    x = was.origin_x_m + (np.arange(was.state.shape[0]) + 0.5) * was.resolution_m
+    y = was.origin_y_m + (np.arange(was.state.shape[1]) + 0.5) * was.resolution_m
+    changed = was.state != now.state
+    assert changed.any() and (was.state[changed] == UNKNOWN).all() and (now.state[changed] == FREE).all()
+    assert (now.free_stamp[changed] == 1.0).all()  # the scan's: it grows old as the layer's own
+    for beside in (np.ix_((x > 2.0) & (x < 2.5), (y > 0.05) & (y < 0.25)), np.ix_((x > 2.3) & (x < 2.7), (y > -0.6) & (y < 0.05))):
+        assert (was.state[beside] == UNKNOWN).any() and not (now.state[beside] == UNKNOWN).any()  # the box's corner, the wall's face
+    hidden = np.ix_((x > 2.0) & (x < 2.5), (y > 0.65) & (y < 0.95))  # behind the box
+    assert (now.state[hidden] != FREE).all()
+    assert (now.state[x > 3.15] != FREE).all()  # behind the wall
+    assert ((now.state == OCCUPIED) == (was.state == OCCUPIED)).all()
+
+
+def test_beams_far_apart_say_nothing_of_what_is_between_them():
+    was, now = (_layer([_corners(3.0, 0.0, 0.0, 0.2, 5.0)], n=60, looked_past=on).snapshot for on in (False, True))
+    assert (was.state == now.state).all()
 
 
 def _c_layer(c_raw: bool, exempt=None, less=None):
