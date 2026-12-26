@@ -7,13 +7,14 @@ pallet coming nearer at 0.10 m/s.
 One read is under way at a time, so a slow computer reads less often by itself. In the simulation (2026-12-27) the way in is
 steered as well with a read 0.8 s old as with one 0.3 s old."""
 
-from __future__ import annotations
+import os
 
+for _k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"):  # before numpy, as pallet_cam.py
+    os.environ[_k] = "1"
 import argparse
 import io
 import json
 import math
-import os
 import sys
 import tempfile
 import time
@@ -68,16 +69,16 @@ def measure(out: Path, pool, setup) -> dict:
 
 
 def told(got) -> list[str]:
-    took, read = [r["took_ms"] for r in got["rows"]], sum(r.get("face") is not None for r in got["rows"])
-    if not took:
-        return ["한 장도 못 읽음 — 이 출력을 총괄에 보낸다"]
+    took = [r["took_ms"] for r in got["rows"] if r.get("face") is not None]
+    if len(took) < 3:  # the way in is steered from the third on
+        return [f"못 잼: {len(got['rows'])} 장 가운데 자리가 나온 것 {len(took)} 장 — 이 출력을 총괄에 보낸다"]
     t0 = time.perf_counter()
     np.savez_compressed(io.BytesIO(), z16=got["frame"])
     kept = (time.perf_counter() - t0) * 1e3
     rest = took[1:] or took
     return [f"한 장 읽기: 가운데값 {np.median(got['alone']):.0f} ms, 가장 긴 것 {max(got['alone']):.0f} ms",
             f"받을 때 그 값의 나이: 처음 {took[0]} ms, 그 뒤 가운데값 {np.median(rest):.0f} ms, 가장 긴 것 {max(rest)} ms",
-            f"1초에 {len(took) / got['s']:.1f} 장 ({got['s']:.1f} 초에 {len(took)} 장, 자리가 나온 것 {read} 장)",
+            f"1초에 {len(took) / got['s']:.1f} 장 ({got['s']:.1f} 초에 자리가 나온 것 {len(took)} 장, 본 것 {len(got['rows'])} 장)",
             f"운용 모드는 한 장마다 저장 {kept:.0f} ms 를 더 쓴다"]
 
 

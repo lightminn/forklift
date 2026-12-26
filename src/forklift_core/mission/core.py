@@ -80,7 +80,7 @@ from forklift_core.mission.baseline import start_digest
 from forklift_core.mission.cargo import APPROACH_GAP_M, CargoState, on_the_seat
 from forklift_core.safety.pallet_permit import RECOGNISED_MARGIN_M
 from forklift_core.mission.commands import MissionCommands, Pause
-from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, bend_to_middle, fork_side_m, rear_as_seen
+from forklift_core.mission.insert_follow import INSERT_LOOKAHEAD_M, JUMP_LIMIT, JUMP_WAIT_S, SIDE_ANSWERS, SIGHT_ANSWERS, bend_to_middle, fork_side_m, rear_as_seen
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 from forklift_core.mission.targets import Pose as TargetPose
 from forklift_core.mission.targets import TargetsBook
@@ -4270,10 +4270,10 @@ class MissionCore:
             return None
         tracker = slam["tracker"]
         pose = compose(tuple(tracker.received[0]), compose(invert(tuple(tracker.applied[0])), tuple(float(v) for v in rear)))
-        scan = int(tracker.received[2])
+        scan, answers = int(tracker.received[2]), SIDE_ANSWERS
         if self.insert_sight is not None and ms.phase == "insert":
             pose = self.insert_follow_pose(rear)  # the forks beside the pallet itself, not beside its place on the map
-            scan = ("camera", self.insert_sight_n)  # the camera's word counts once a read, not once a scan
+            scan, answers = ("camera", self.insert_sight_n), SIGHT_ANSWERS  # the camera's word counts once a read, not once a scan
         tips, face = fork_side_m(pose, (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
                                  tip_m=float(self.geometry.axle_to_fork_tip_m),
                                  pallet_depth_m=float(self.geometry.pallet_depth_m))
@@ -4286,7 +4286,7 @@ class MissionCore:
         elif count and self.insert_sight is not None and ms.phase == "insert" and float(t) - self._side_at > 1.0:
             count = 0  # the camera said so and then nothing more: no stand for a read that does not come
             self._side_seen = (scan, count)
-        if count < SIDE_ANSWERS:
+        if count < answers:
             return None
         self.state["insert_side"] = {"phase": ms.phase, "time_s": float(t), "tips_m": float(tips), "face_m": float(face),
                                      "side_m": float(side), "margin_m": float(margin), "rear": [float(v) for v in pose]}

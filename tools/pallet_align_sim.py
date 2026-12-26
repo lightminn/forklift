@@ -113,7 +113,7 @@ class Case:
     eye_m: tuple = (0.002, 0.001)  # at the tips, 1 sigma: against the standing looks for a whole way in; frame to frame
     eye_deg: tuple = (0.5, 0.2)
     eye_fault: str = ""  # jump: one read in each way in 4 cm and 6 deg off; cut: none for 0.5 s; gone: none any more from 5 cm in; blind: never one
-    # jump2, jump3: so many in a row, all off the same way; first2, first3: the way in's first ones
+    # jump2, jump3, jump4: so many in a row, all off the same way; first2, first3: the way in's first ones
     eye_n: int = 7  # the reads the middle is taken of
     eye_x_m: float = 0.010  # the distance, 1 sigma: 24 to 27 mm short of the standing looks' at 0.61 m, taken as known
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
@@ -189,10 +189,10 @@ def _grid():
     for n, kw in (("", {}), ("off+1.5", dict(offset_deg=1.5)), ("off-1.5", dict(offset_deg=-1.5)), ("enc0.6", dict(enc_gain=0.6))):
         for e, flow in (("both", ""), ("flow_once", "once")):
             out += [replace(held, name=f"wrong_{n}_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **kw)
-                    for m in (3, 5, 7) for f in ("", "jump", "jump2", "jump3", "first2", "first3")]
+                    for m in (3, 5, 7) for f in ("", "jump", "jump2", "jump3", "jump4", "first2", "first3")]
     poor = dict(enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8)
     out += [replace(held, name=f"wrong_poor_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **poor)
-            for e, flow in (("both", ""), ("flow_once", "once")) for m in (3, 7) for f in ("", "jump", "jump2", "jump3")]
+            for e, flow in (("both", ""), ("flow_once", "once")) for m in (3, 7) for f in ("", "jump2", "jump3")]
     out += [replace(held, name=f"eye_poor{e}", **poor, **ekw) for e, ekw in (*eyes[1:], *((f"_flow_{f}", dict(eye="both", flow=f)) for f in ("once", "none")))]
     return {c.name: c for c in out}
 
@@ -239,6 +239,7 @@ class Run:
         self.worst: float | None = None
         self.eye, self.eye_job, self.eye_at = None, None, -math.inf  # the truck by the camera on the way in; a read under way
         self.bent = None  # 1/m: the bend a steered way in came in by
+        self.wrong: list = []
         self.sight, self.looking = pa.Sight(AXLE_TIP, self.c.eye_n), False  # its reads; they are taken while the steering is set too
         self.eye_off = (self.lens_rng.normal(0, case.eye_m[0]), math.radians(self.lens_rng.normal(0, case.eye_deg[0])), self.lens_rng.normal(0, case.eye_x_m)) if case.eye else None
         self.log: list = []
@@ -279,7 +280,8 @@ class Run:
         self.wheels = now
         self.sight.rolled(was, now)
         if self.eye_job is not None and self.t >= self.eye_job[0]:
-            _, pose, at = self.eye_job
+            _, pose, at, bad = self.eye_job
+            self.wrong[-1] = (self.wrong[-1][0], self.wrong[-1][1] + 1) if bad else self.wrong[-1] if self.wrong[-1][1] else (self.wrong[-1][0] + 1, 0)
             self.sight.took(pa.since(pose, at, now))
             self.eye_job = None
         self.eye = self.sight.pose
@@ -295,19 +297,23 @@ class Run:
             n = int(c.eye_fault[-1]) if c.eye_fault[-1:].isdigit() else 1
             if c.eye_fault[:4] == "jump" and hit or c.eye_fault[:5] == "first" and self.eye_hit is None:
                 self.eye_hit, self.eye_bad = self.t, n
-            if self.eye_bad:
+            bad = self.eye_bad > 0
+            if bad:
                 self.eye_bad -= 1
                 w, side = w + math.radians(6.0) * self.eye_way, side + 0.04 * self.eye_way
             self.eye_at = self.t
             on = p.x + self.eye_off[2] if c.flow == "none" else now[0]  # after a near look the wheels tell the distance better
-            self.eye_job = self.t + c.eye_late_s, (on, (p.x - DEPTH / 2) * math.sin(w) + p.y * math.cos(w) + side, p.yaw + w), now
+            self.eye_job = self.t + c.eye_late_s, (on, (p.x - DEPTH / 2) * math.sin(w) + p.y * math.cos(w) + side, p.yaw + w), now, bad
 
     def watch_on(self):
         """A way in begins: nothing read on it yet; where a fault falls on it."""
         self.bent = None
         self.sight, self.eye, self.eye_job, self.eye_at, self.wheels, self.eye_hit = pa.Sight(AXLE_TIP, self.c.eye_n), None, None, -math.inf, tuple(self.truck.believed), None
         self.eye_bad = 0  # wrong reads still to come
-        self.eye_cut, self.eye_way = float(self.lens_rng.uniform(0.24, 0.44)), float(self.lens_rng.choice((-1.0, 1.0)))  # m, the lens to the face: a read still comes after
+        self.wrong.append((0, 0))  # of this way in: the good reads before them, the wrong ones that came
+        n = int(self.c.eye_fault[-1]) if self.c.eye_fault[-1:].isdigit() else 1  # far enough out that they all still come
+        first = max(0.24, self.c.eye_till_m + n * V * max(self.c.eye_late_s, 1.0 / self.c.eye_fps))
+        self.eye_cut, self.eye_way = float(self.lens_rng.uniform(first, 0.44)), float(self.lens_rng.choice((-1.0, 1.0)))  # m, the lens to the face: a read still comes after
 
     def touched(self):
         return self.worst is not None and self.worst < 0.0
@@ -622,7 +628,7 @@ class Run:
         return {"end": end, "drives": drives, "looks": len(self.log), "blind": blind, "outs": outs, "t_s": round(self.t, 1),
                 "driven_m": round(self.driven, 2), "back_m": round(self.back, 2), "tips_in_m": round(depth, 3),
                 "worst_gap_mm": None if self.worst is None else round(self.worst * 1e3, 1), "plans": plans,
-                "start": [round(v, 3) for v in self.start], "log": self.log, "again_deg": self.again}
+                "start": [round(v, 3) for v in self.start], "log": self.log, "again_deg": self.again, "wrong": self.wrong}
 
 
 def main(argv=None) -> int:
@@ -650,6 +656,11 @@ def main(argv=None) -> int:
         print(f"{n:24s} in {len(ins)}/{len(mine)} {ends} drives {med('drives')} (max {max(r['drives'] for r in mine)}) looks "
               f"{med('looks')} backed out {sum(r['outs'] for r in mine)} in {sum(r['outs'] > 0 for r in mine)} runs t {med('t_s')} s back {med('back_m')} m worst gap min "
               f"{min((r['worst_gap_mm'] for r in ins if r['worst_gap_mm'] is not None), default=None)} mm", flush=True)
+        came = [w for r in mine for _, w in r.get("wrong", ()) if w]
+        if came:  # ways in by how many wrong reads came on them; the runs every one of whose ways in had them all
+            most = max(came)
+            full = [r for r in mine if (ways := [w for _, w in r["wrong"] if w]) and min(ways) == most]
+            print(f"{'':24s} wrong reads a way in {({k: came.count(k) for k in sorted(set(came))})}, all {most} in {len(full)} runs: in {sum(r['end'] == 'in' for r in full)}", flush=True)
     return 0
 
 

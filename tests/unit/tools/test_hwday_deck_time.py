@@ -47,4 +47,5 @@ def test_what_is_told_of_it():
     rows = [{"took_ms": t, "tip_m": 0.0, "face": [1, 0, 0]} for t in (400, 67, 133)]
     said = dti.told({"rows": rows, "s": 1.5, "frame": np.zeros((4, 4), np.uint16), "alone": [10.0, 12.0, 30.0]})
     assert "가운데값 12 ms" in said[0] and "처음 400 ms" in said[1] and "1초에 2.0 장" in said[2]
-    assert "못 읽음" in dti.told({"rows": [], "s": 3.0, "frame": None, "alone": []})[0]
+    missed = [{"took_ms": 67, "why": "no_plane"}] * 9
+    assert "못 잼" in dti.told({"rows": [*missed, *rows[:2]], "s": 3.0, "frame": None, "alone": []})[0]  # quick, and nothing read

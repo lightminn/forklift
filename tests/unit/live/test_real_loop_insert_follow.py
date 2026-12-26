@@ -553,6 +553,29 @@ def test_the_camera_outside_the_margin_ends_the_insert_on_new_reads_alone(reads)
         assert r.core.commands.end_reason == "insert_side_margin:inside"
 
 
+@pytest.mark.parametrize("good, wrong", [(0, 3), (7, 4)])
+def test_wrong_reads_in_a_row_stand_the_truck_and_do_not_end_the_insert(good, wrong):
+    """The middle of the last seven keeps wrong ones in it after they stopped: that is no answer more (Codex)."""
+    from forklift_core.survey.pallet_align import Sight
+
+    r = rig()
+    insert_begun(r)
+    look, n, sight = r.loop._deck_look_tick, [0], Sight(r.core.geometry.axle_to_fork_tip_m)  # noqa: SLF001
+
+    def seen(now_ns, rear):
+        look(now_ns, rear)
+        if r.core.ms.phase == "insert":
+            n[0] += 1
+            if n[0] % 5 == 0:
+                sight.took((0.0, 0.10 if good < n[0] // 5 <= good + wrong else 0.0, 0.0))
+            if sight.pose is not None:
+                r.core.insert_sight, r.core.insert_sight_n = sight.pose[1:], n[0] // 5
+
+    r.loop._deck_look_tick = seen  # noqa: SLF001
+    to_lift(r)
+    assert r.core.state["insert_side_max_m"] > 0.09
+
+
 def test_with_d5_on_the_insert_ends_with_the_tips_in_the_middle_and_the_axle_beside():
     """The axle 15 mm beside the way as the tips stand in the middle: past the follower's 8 mm, and nothing left to drive."""
     r = rig(bypass=False)

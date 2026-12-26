@@ -1080,6 +1080,12 @@ def test_a_slow_read_of_the_deck_is_waited_for_and_no_other_is_begun():
     go.set()
     slow[0].join(10)
     assert len(pool.asked) == 1
+    for i in (20, 21):  # what came is taken, and the next begun
+        look.step(_now(4) + i * 200_000_000, (0.97, 0.0, 0.0), 0.95, (0.0, 0.0, 0.0), -0.34)
+    for t in threading.enumerate():
+        if t.name == "deck-look":
+            t.join(10)
+    assert look._begun > _now(4)  # noqa: SLF001
 
 
 def test_no_deck_is_read_while_the_pool_is_not_ready():
