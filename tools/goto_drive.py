@@ -464,23 +464,23 @@ def search_told(job) -> None:
 
 
 def way_search(goal: dict):
-    """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none, and keeps
-    NARROW_TURN_M off things where the whole way can."""
+    """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none. Along a trailer's
+    wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else."""
     from forklift_core.planning import hybrid_astar, spot_turn
-    from forklift_core.survey.goto import NARROW_TURN_M
+    from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M
 
     if not goal.get("narrow"):
         return hybrid_astar.plan_hybrid_astar
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         if config.clearance_m < NARROW_TURN_M:
+            near = config
             got = spot_turn.straight_on(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
             if got is not None:
                 return got
-            first = None if deadline is None else time.monotonic() + (deadline - time.monotonic()) * 0.4
-            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=NARROW_TURN_M), deadline=first, **kw)
-            if got.success:
-                return got
+            usual = dataclasses.replace(footprint, half_width_m=footprint.half_width_m + BESIDE_HALF_M)
+            config = dataclasses.replace(config, clearance_m=NARROW_TURN_M)
+            return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
         return spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
 
     return search

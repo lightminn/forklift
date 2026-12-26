@@ -28,6 +28,9 @@ SHOT = {**JOIN, "max_expansions": 1, "analytic_expansion_interval": 1, "obstacle
 MISSION_WALL_S = 30.0  # a mission leg's, where its search has no deadline of its own
 ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
 LINED_MOST_M, LINED_LEAST_M = 3.0, 0.5  # a goal's own straight way in, as between a trailer's walls: so long at most, and at least to count
+ROOM_RAD = 0.15
+ROOM_ON_M = (0.10, 0.40, 0.80)  # a trailer's straight ends so far past where the truck first has room to turn
+EVEN_K, EVEN_RAD = (0.1, -0.1, 0.2, -0.2, 0.3, -0.3), tuple(a * pi / 180 for a in (1.0, 2.0, 3.0))  # and is evened out so on its way out
 LINED = (1.0, 0.75, 0.5, 0.25)  # how much of it is driven straight after the search's way
 SHORT_SHARE = 0.1  # of the time given: the usual search's before the others, and each of ``lined_up``'s
 FEW_CHANGES = 6  # gear changes with which turning on the spot is taken without looking whether lining up has fewer
@@ -132,13 +135,13 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
     return replace(failed, status="timeout") if late else failed
 
 
-def straight_in(goal, checker, config, *, barred=()) -> list:
-    """The poses from ``goal`` straight back, as far as there is room."""
+def straight_in(goal, checker, config, *, barred=(), gear: int = -1, driven: int = 1) -> list:
+    """The poses from ``goal`` straight back (``gear`` 1: ahead), as far as there is room. ``driven``: the gear the truck drives it in."""
     margin = ha.sweep_margin_m(config.clearance_m, STEP_M, checker.radius_m, 0.0)
     way = [tuple(float(v) for v in goal)]
     while (len(way) - 1) * STEP_M < LINED_MOST_M - 1e-9:
-        on = ha._advance(way[-1], -STEP_M, 0.0)
-        if barred and any(ha._through_bar(q, 1, barred) for q in (way[-1], on)) or not checker.free(on, margin):
+        on = ha._advance(way[-1], gear * STEP_M, 0.0)
+        if barred and any(ha._through_bar(q, driven, barred) for q in (way[-1], on)) or not checker.free(on, margin):
             break
         way.append(on)
     return way
@@ -184,6 +187,56 @@ def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, confi
         if got.success and got.directions.min() > 0:
             return got
     return None
+
+
+def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, configs, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
+    """Straight out of where the truck stands and straight into its place by the first of ``footprints`` and ``configs``, as between a
+    trailer's walls, and between the two as ever by the second."""
+    tight, usual = (ha.make_checker(obstacles, f, bounds, occupancy) for f in footprints)
+    margin = ha.sweep_margin_m(configs[1].clearance_m, STEP_M, usual.radius_m, configs[1].curvature_limit_inv_m)
+
+    def room(p):
+        """Whether the truck may turn there to either side: not so between walls it fits in only along them."""
+        return all(usual.free((p[0], p[1], p[2] + a), margin) for a in (0.0, ROOM_RAD, -ROOM_RAD))
+
+    def ways(pose, gears, out):
+        """[(the straight, its gear, a bend it begins with, its steps), ...]: to where there is room to turn; none needed: an empty one."""
+        at = (pose.x_m, pose.y_m, ha._wrap(pose.yaw_rad))
+        if room(at):
+            return [([at], 0, 0.0, 0)]
+        got = []
+        for gear, bend, turn in [(gear, 0.0, 0.0) for gear in gears] + [(gears[0], k, a) for a in EVEN_RAD for k in EVEN_K if out]:
+            if bend and any(w[1] == gear for w in got):
+                break  # straightened on its way only where it cannot go straight
+            way = [at]
+            while (len(way) - 1) * STEP_M * abs(bend) < turn - 1e-9:
+                on = ha._advance(way[-1], gear * STEP_M, bend)
+                if barred and ha._through_bar(on, gear, barred) or not tight.free(on, ha.sweep_margin_m(configs[0].clearance_m, STEP_M, tight.radius_m, bend)):
+                    break
+                way.append(on)
+            if (len(way) - 1) * STEP_M * abs(bend) < turn - 1e-9:
+                continue
+            bent = len(way) - 1
+            way = way[:-1] + straight_in(way[-1], tight, configs[0], barred=barred, gear=gear, driven=gear if out else -gear)
+            free = next((n for n, p in enumerate(way) if room(p)), None)
+            if free is not None:
+                got += [(way[:n + 1], gear, bend, bent) for n in sorted({min(free + round(m / STEP_M), len(way) - 1) for m in ROOM_ON_M}) if room(way[n])]
+        return got + [([at], 0, 0.0, 0)] * usual.free(at, margin)  # last: searched for from there as it is
+
+    for pose, why in ((start, "invalid_start"), (goal, "invalid_goal")):
+        if not tight.free((pose.x_m, pose.y_m, pose.yaw_rad), configs[0].clearance_m):
+            return ha._failure(why)
+    outs, intos = ways(start, (-1, 1), True), ways(goal, (-1,), False)
+    pairs = sorted(((o, i) for o in outs for i in intos), key=lambda p: (sum(not room(way[0][-1]) for way in p), len(p[0][0]) + len(p[1][0])))
+    for n, ((out, gear, bend, bent), (into, back, _, _)) in enumerate(pairs):
+        now = time.monotonic()
+        if deadline is not None and now > deadline:
+            return ha._failure("timeout")
+        got = search(Pose2D(*out[-1]), Pose2D(*into[-1]), obstacles, footprints[1], bounds, configs[1], occupancy=occupancy, barred=barred,
+                     deadline=None if deadline is None else now + (deadline - now) * max(0.3, 1 / (len(pairs) - n)))
+        if got.success:
+            return joined(out[0], [part for part in ((out[:bent + 1], gear, bend), (out[bent:], gear, 0.0)) if len(part[0]) > 1], got, [(into, back, 0.0)] if back else [])
+    return ha._failure("no_path")
 
 
 def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:

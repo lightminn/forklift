@@ -1287,14 +1287,11 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
     straight = spot_turn.straight_on
     monkeypatch.setattr(spot_turn, "straight_on", lambda *a, **kw: None)
     monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(*a, **kw))[1])
-    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {G.NARROW_TURN_M}  # nearer only where that finds none
-    asked.clear()
-    c, at = _drive_client(monkeypatch, [0.0])
-    c.footprint = Footprint(0.1, 0.1, 0.1)
-    c.planner = planner
-    monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(
-        *a, **kw) if a[5].clearance_m < 0.05 else hybrid_astar._failure("invalid_goal"))[1])
-    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {G.NARROW_TURN_M, 0.02}
+    monkeypatch.setattr(spot_turn, "by_straights", lambda s, g, o, fps, b, cfgs, **kw: (
+        widths.append([f.half_width_m for f in fps]), spot_turn.search(s, g, o, fps[1], b, cfgs[1], **kw))[1])
+    widths = []
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {G.NARROW_TURN_M}  # nearer on its straights alone
+    assert widths[0] == pytest.approx([0.1 - G.BESIDE_HALF_M, 0.1])
     asked.clear()
     monkeypatch.setattr(spot_turn, "straight_on", straight)  # one curve on is taken before any search
     c, at = _drive_client(monkeypatch, [0.0])

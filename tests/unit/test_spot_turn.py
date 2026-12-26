@@ -1,6 +1,7 @@
 """Turning where the truck stands (planning/spot_turn.py): the company's aisle at the truck's scale."""
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import replace
 from math import cos, pi, sin
@@ -147,3 +148,30 @@ def test_a_truck_a_centimetre_off_its_line_between_walls_goes_on_without_driving
 @pytest.mark.parametrize("start", [(0.0, 0.2, 0.0), (0.0, 0.0, 0.2), (1.5, 0.0, 0.0)], ids=("far beside", "turned", "past it"))
 def test_anything_else_is_searched_for(start):
     assert st.straight_on(Pose2D(*start), Pose2D(1.0, 0.0, 0.0), (), BOX, BOUNDS, CONFIG) is None
+
+
+def test_only_the_straight_between_the_walls_goes_nearer_to_them():
+    """Lead 2026-12-27: what is given up beside a trailer's walls is not given up on the ground before it."""
+    walls = [Rectangle(2.5, 0.43 + 0.5, 3.0, 1.0, 0.0), Rectangle(2.5, -0.92 - 0.5, 3.0, 1.0, 0.0)]  # from x = 1 on
+    tight, usual, bounds = Footprint(1.42, 0.17, 0.345), Footprint(1.42, 0.17, 0.36), Bounds(-6.0, 4.5, -3.0, 3.0)
+    near, config = replace(CONFIG, clearance_m=0.005), replace(CONFIG, clearance_m=0.06)
+    inside, ground = Pose2D(2.0, 0.0, 0.0), Pose2D(-3.0, 0.8, 0.3)
+    wide = ha.make_checker(walls, usual, bounds, None)
+    for start, goal in ((ground, inside), (inside, ground)):
+        got = st.by_straights(start, goal, walls, (tight, usual), bounds, (near, config))
+        assert got.success
+        for (x, y, yaw), k in zip(got.poses, got.curvatures_inv_m):
+            assert wide.free((x, y, yaw), 0.055) or (abs(k) < 1e-9 and abs(y) < 1e-6 and abs(yaw) < 1e-6), (x, y, yaw, k)
+        assert got.poses[0][:2] == pytest.approx((start.x_m, start.y_m)) and math.dist(got.poses[-1][:2], (goal.x_m, goal.y_m)) < 0.06
+
+
+def test_a_truck_a_little_turned_between_the_walls_is_evened_out_on_its_way_out():
+    walls = [Rectangle(2.5, 0.48 + 0.5, 3.0, 1.0, 0.0), Rectangle(2.5, -0.97 - 0.5, 3.0, 1.0, 0.0)]
+    tight, usual, bounds = Footprint(1.42, 0.17, 0.345), Footprint(1.42, 0.17, 0.36), Bounds(-6.0, 4.5, -3.0, 3.0)
+    configs = (replace(CONFIG, clearance_m=0.005), replace(CONFIG, clearance_m=0.06))
+    start = Pose2D(1.9, 0.0, math.radians(-2.0))
+    got = st.by_straights(start, Pose2D(-3.0, -0.8, 0.0), walls, (tight, usual), bounds, configs)
+    assert got.success
+    near = ha.make_checker(walls, tight, bounds, None)
+    assert all(near.free(tuple(q), 0.004) for q in got.poses)
+    assert st.by_straights(Pose2D(1.9, 0.14, 0.0), Pose2D(-3.0, -0.8, 0.0), walls, (tight, usual), bounds, configs).status == "invalid_start"

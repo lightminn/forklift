@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -214,9 +215,27 @@ def test_a_wall_of_the_survey_hidden_so_long_still_holds_it():
     assert straight(w)[0] < 0.1
 
 
-def test_along_a_trailers_wall_the_truck_goes_on_a_little_nearer_than_in_an_aisle():
-    """HIL 2026-12-27: the pallet put in between two walls was held a metre before its place, the truck 4 cm off the wall by the
-    outline and none of it nearer than 7."""
+def test_along_a_trailers_wall_the_truck_goes_on_a_little_nearer_than_in_an_aisle_and_nowhere_else():
+    """HIL 2026-12-27: the pallet put in between two walls was held a metre before its place, 0.6 deg off its line."""
     near = (-1.0, 3.5, 0.39, 0.6)
-    assert straight(world([near, RIGHT], narrow=0.06))[0] < 0.1 <= straight(world([near, RIGHT], narrow=0.005))[0]
-    assert straight(world([(-1.0, 3.5, 0.37, 0.6), RIGHT], narrow=0.005))[0] < 0.1
+
+    def goes(wall, narrow, spot, set_out=(0.0, 0.0, 0.0)):
+        w = world([wall, RIGHT], narrow=True)
+        w.permit.put_fix(fix(w.permit))
+        w.permit.set_narrow(narrow, spot)
+        w.permit._lines[1] = set_out
+        w.step(5)
+        return straight(w)[0] >= 0.1
+
+    far = (5.0, 3.0, 1.5)
+    assert not goes(near, 0.06, (2.0, 0.0, 0.0)) and goes(near, 0.005, (2.0, 0.0, 0.0), far)
+    assert goes(near, 0.005, far) and not goes(near, 0.005, far, far)  # out of where it set out from; on no such line
+    assert not goes((-1.0, 3.5, 0.37, 0.6), 0.005, (2.0, 0.0, 0.0))
+
+
+def test_the_line_is_the_goals_own_and_no_longer_than_a_trailer():
+    from forklift_core.survey.goto import along
+
+    line = (2.0, 1.0, math.pi / 2)
+    assert along((2.03, -1.5, 1.55), line) and along(line, line)
+    assert not along((2.08, -1.5, 1.57), line) and not along((2.0, -1.5, 1.50), line) and not along((2.0, -2.1, 1.57), line)

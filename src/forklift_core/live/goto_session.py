@@ -481,6 +481,10 @@ class GotoSession:
         """How closely the truck passes the walls the goal lies between, m; 0: an ordinary goal."""
         return 0.0 if self.goal is None else self.goal.narrow
 
+    def spot(self) -> list | None:
+        """Where the goto client says the truck will stand at the goal, (x, y, yaw) of the rear axle on the map."""
+        return None if self.goal is None or self.snap is None else self.snap.get("pose")
+
     def view(self, arbiter=None) -> dict:
         """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
