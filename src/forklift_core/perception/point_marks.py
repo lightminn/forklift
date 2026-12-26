@@ -16,7 +16,7 @@ from forklift_core.perception.seen_obstacles import LOOK_GAP_S, QUIET_S, _looks,
 
 FINER = 2  # cells of the layer's per side: 5 cm -> 2.5 cm
 AROUND_M = 4.0  # of the truck: past the longest way the permit walks and the loaded front
-BEAM_GAP_RAD = np.radians(3.0)  # beams further apart say nothing of what is between them: the truck's stand about 1 degree apart
+BETWEEN_M = 0.03  # beams further apart where a cell is say nothing of it, a pole may stand between them: at 1 degree, past 1.7 m
 GROWN_M = 0.50  # how far out of a point the layer's marks reach
 MAP_M = 0.15  # a wall of the map this near a point is the one the LiDAR sees, a little aside by the place's error
 
@@ -132,7 +132,7 @@ def scan_points(scans, now_s: float, correction, max_age_s: float, range_min_m: 
 
 def looked_past(snap: GridSnapshot, points_xy, looks) -> GridSnapshot:
     """``snap`` with the UNKNOWN cells within ``GROWN_M`` of a point FREE where a look went past them: the beam on either side of the
-    cell's middle came back from beyond it. What the layer marks stays as wide as it is. The layer frees the ground its error away from
+    cell's middle came back from beyond it, no more than ``BETWEEN_M`` apart there. What the layer marks stays as wide as it is. The layer frees the ground its error away from
     all it does not know, its own marks among it, so it leaves a row UNKNOWN along a face and round a corner, and a permit for a way
     beside them ends there while the truck stands. Asked of the cell, not along each beam: 1 degree apart they leave cells between them."""
     res, shape = snap.resolution_m, snap.state.shape
@@ -149,8 +149,8 @@ def looked_past(snap: GridSnapshot, points_xy, looks) -> GridSnapshot:
         x, y = snap.origin_x_m + (ci + 0.5) * res - ex, snap.origin_y_m + (cj + 0.5) * res - ey
         k = np.searchsorted(a, np.arctan2(y, x) % (2 * np.pi))
         one, two = (k - 1) % len(a), k % len(a)
-        beside = (a[two] - a[one]) % (2 * np.pi) <= BEAM_GAP_RAD if len(a) > 1 else np.zeros(len(ci), dtype=bool)
-        past = beside & (np.minimum(r[one], r[two]) > np.hypot(x, y) + 0.75 * res)
+        far, apart = np.hypot(x, y), (a[two] - a[one]) % (2 * np.pi) if len(a) > 1 else 2 * np.pi
+        past = (far * apart <= BETWEEN_M) & (np.minimum(r[one], r[two]) > far + 0.75 * res)
         seen[past] = np.maximum(seen[past], stamp_s)
     on = np.isfinite(seen)
     state, stamp = snap.state.copy(), snap.free_stamp.copy()

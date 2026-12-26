@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import yaml
 
 from forklift_core.live import real_autonomy as ra
@@ -110,24 +111,36 @@ def test_beside_what_it_marks_the_layer_leaves_nothing_unseen_that_the_beams_wen
     apart, gone past it to the wall behind; at a pillar's face the same (2026-12-27)."""
     from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, UNKNOWN
 
-    box, wall = _corners(1.6, 0.6, 0.0, 0.4, 0.4), _corners(3.0, 0.0, 0.0, 0.2, 5.0)
+    box, wall = _corners(1.0, 0.6, 0.0, 0.4, 0.4), _corners(1.8, 0.0, 0.0, 0.2, 5.0)
     was, now = (_layer([box, wall], n=360, looked_past=on).snapshot for on in (False, True))
     x = was.origin_x_m + (np.arange(was.state.shape[0]) + 0.5) * was.resolution_m
     y = was.origin_y_m + (np.arange(was.state.shape[1]) + 0.5) * was.resolution_m
     changed = was.state != now.state
     assert changed.any() and (was.state[changed] == UNKNOWN).all() and (now.state[changed] == FREE).all()
     assert (now.free_stamp[changed] == 1.0).all()  # the scan's: it grows old as the layer's own
-    for beside in (np.ix_((x > 2.0) & (x < 2.5), (y > 0.05) & (y < 0.25)), np.ix_((x > 2.3) & (x < 2.7), (y > -0.6) & (y < 0.05))):
+    for beside in (np.ix_((x > 0.65) & (x < 0.8), (y > 0.95) & (y < 1.2)), np.ix_((x > 1.3) & (x < 1.6), (y > -0.6) & (y < 0.0))):
         assert (was.state[beside] == UNKNOWN).any() and not (now.state[beside] == UNKNOWN).any()  # the box's corner, the wall's face
-    hidden = np.ix_((x > 2.0) & (x < 2.5), (y > 0.65) & (y < 0.95))  # behind the box
+    hidden = np.ix_((x > 1.25) & (x < 1.6), (y > 0.85) & (y < 0.95))  # behind the box
     assert (now.state[hidden] != FREE).all()
-    assert (now.state[x > 3.15] != FREE).all()  # behind the wall
+    assert (now.state[x > 1.95] != FREE).all()  # behind the wall
     assert ((now.state == OCCUPIED) == (was.state == OCCUPIED)).all()
 
 
-def test_beams_far_apart_say_nothing_of_what_is_between_them():
-    was, now = (_layer([_corners(3.0, 0.0, 0.0, 0.2, 5.0)], n=60, looked_past=on).snapshot for on in (False, True))
-    assert (was.state == now.state).all()
+@pytest.mark.parametrize("n", [360, 397])  # the HIL's beams, the A2M12's in its Standard mode
+@pytest.mark.parametrize("wide", [0.03, 0.05])
+def test_a_thin_pole_between_two_beams_is_not_free(n, wide):
+    """A pole no beam meets, half a metre before a wall: the layer does not know it, and neither do the beams beside it."""
+    met = missed = 0
+    for x in np.arange(0.6, 4.4, 0.4):
+        for k in (0, 3, 4):
+            a = (0.05 + k / 8) * 2 * math.pi / n  # from on a beam to between two
+            pole, wall = _corners(x * math.cos(a), x * math.sin(a), a, wide, wide), _corners(x + 0.5, 0.0, 0.0, 0.2, 5.0)
+            was, now = (_layer([pole, wall], n=n, looked_past=on).snapshot for on in (False, True))
+            i, j = int((x * math.cos(a) - now.origin_x_m) / now.resolution_m), int((x * math.sin(a) - now.origin_y_m) / now.resolution_m)
+            hit = np.isfinite(_raycast([pole], n)[1]).any()
+            met, missed = met + hit, missed + (not hit)
+            assert now.state[i, j] == was.state[i, j], (x, k, hit)
+    assert met and missed
 
 
 def _c_layer(c_raw: bool, exempt=None, less=None):
