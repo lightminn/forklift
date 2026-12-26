@@ -424,8 +424,8 @@ class DeckLook:
     def __init__(self, r, fails=False):
         self.r, self.fails, self.steps, self.ends, self.on = r, fails, [], 0, False
 
-    def step(self, now_ns, face, tip_x_m, odom, rear_x_m):
-        assert self.r.core.ms.phase == "insert" and odom == self.r.loop.odom_pose and rear_x_m < 0.0
+    def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+        assert self.r.core.ms.phase == "insert" and odom == self.r.loop.odom_pose and rear_x_m < 0.0 and odom_ns <= now_ns
         self.on, self.pallet = True, self.r.core.pocket["planning_pickup"]
         self.steps.append((face, tip_x_m))
         if self.fails:

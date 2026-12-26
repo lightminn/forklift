@@ -99,13 +99,14 @@ def install(cfg: dict) -> None:
     class Deck:
         """The camera on the pallet's deck while the forks go in (``feed.DeckLook``), steering: every tick, without error."""
 
-        n = 0
+        n = seen_n = 0
 
-        def step(self, now_ns, face, tip_x_m, odom, rear_x_m):
+        def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
             (cx, cy, yaw), rear = places()
             half = float(cfg["depth_m"]) / 2
             _, side, off = compose(inverse((cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)), rear)
             self.seen, self.n = (side, math.remainder(off, math.tau)), self.n + 1
+            self.seen_n += 1
             return {"why": "", "side_true_m": side} if self.n % 10 == 0 else None
 
         def end(self):

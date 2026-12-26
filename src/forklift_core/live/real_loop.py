@@ -2708,8 +2708,10 @@ class RealLoop:
             face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
                                   float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
-            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off)
+            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
+                            self.samples[-1].host_ns if self.samples else None)
             seen = self.core.insert_sight = getattr(look, "seen", None)
+            self.core.insert_sight_n = getattr(look, "seen_n", 0)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
             self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
             return
