@@ -1,7 +1,7 @@
 // The operating run on the page's pallet screen, beside operate.js: which state counts now, the last one kept, the cards that
 // come before a place can be marked, and what is drawn. The hub says what moves the pallets (move_by, set in [정비]). Pure module.
 
-import { isOperating, operateScene, operateView, placesNow } from "./operate.js";
+import { isOperating, operateScene, operateView, placesNow, putPlaces } from "./operate.js";
 import { missionActive, onForks } from "./placement.js";
 import { NEAR, RED, SELF, STILL } from "./words.js";
 
@@ -28,6 +28,13 @@ export function createOperateKeep() {
     ask() { anew = true; },
     get anew() { return anew; },
     get places() { return places; },
+    // moves.js offered(): from the vehicle's own record; where the last one was picked up is free once it was put down
+    offers(hub) {
+      const st = this.shown(hub);
+      if (!st || otherMap(st, hub)) return null;
+      const pallet = putPlaces(st);
+      return { pallet, drop: pallet.length && !placesNow(st).pallet && places.pallet ? [places.pallet] : [] };
+    },
     // the places to start with: the page's, or the last job's while nothing was marked since (a page opened late)
     marks: (mine) => (anew || mine.pallet || mine.drop || !places.pallet || !places.drop ? mine : places),
     // the state to show: the newest one, its program ended too; none of the one before while the next comes up
