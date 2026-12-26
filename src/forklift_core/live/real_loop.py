@@ -51,7 +51,7 @@ from forklift_core.mission.insert_follow import face_from_rear
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
 from forklift_core.plant.put_down import on_platform
-from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD
+from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, wheel_count_delta
 from forklift_core.plant.steer_push import SteerPush, slew_start
 from forklift_core.safety.arbiter import DEFERRED, Feedback, OperatorWait
 from forklift_core.safety.truth_access import SafetySpeed
@@ -3237,6 +3237,7 @@ class RealLoop:
             return "stop_ended"
         return None
 
+    _stand_gone: str | None = None  # why the newest B end was dropped before it was handed over
     _b_followed: tuple | None = None  # (B's registration, whether its way followed the SLAM)
 
     def _b_done_note(self, t: float) -> None:
@@ -3254,6 +3255,7 @@ class RealLoop:
         kept = self._b_followed if (fz.b or {}).get("relook_m") is not None else None
         followed = kept[1] if kept is not None and kept[0] == reg.register_serial else self.core.late_approach_hold()
         self._b_followed = (reg.register_serial, followed)
+        self._stand_gone = None
         self._b_done = {"mission_id": self.core.commands.mission_id, "pallet_id": fz.pallet_id,
                         "b_register_serial": reg.register_serial, "b_candidate_id": reg.candidate.candidate_id,
                         "arrival_odom_rear": list(end),
@@ -3286,7 +3288,7 @@ class RealLoop:
             why_ = "parent_moved"
         if why_ is not None:
             rec_.invalidate_handoff(why_)
-            self._handoff_span = None
+            self._handoff_span, self._stand_gone = None, "handoff_gone" if why_ == "parent_moved" else why_
 
     def _c_retry_note_end(self) -> None:
         """10b-3b-3 (R7): at a mission's end. Any end takes the record it ran on with it; a C ended ``cancelled /
@@ -3464,10 +3466,12 @@ class RealLoop:
         self._handoff_guard(now_ns)
         if d is None:
             return
-        if self.odom_gen != d["odom_gen"] or not self.odom_continuous or rec_.handoff_gen != d["handoff_gen"] \
-                or getattr(self.core, "field_recovery", None) is not None \
-                or list(self._rec_view(now_ns).reloc_key) != list(d["reloc_key"]):
-            self._b_done = None  # round 2 P2-5: never across a relocalization
+        gone = ("odometry_broken" if self.odom_gen != d["odom_gen"] or not self.odom_continuous
+                else "registration_changed" if rec_.handoff_gen != d["handoff_gen"]
+                else "field_recovery" if getattr(self.core, "field_recovery", None) is not None
+                else "relocalized" if list(self._rec_view(now_ns).reloc_key) != list(d["reloc_key"]) else None)
+        if gone is not None:
+            self._b_done, self._stand_gone = None, gone  # round 2 P2-5: never across a relocalization
             return
         if not self._disarm_confirmed(now_ns):
             return
@@ -3480,7 +3484,7 @@ class RealLoop:
         end = tuple(float(v) for v in self.odom_pose)
         arr = d["arrival_odom_rear"]
         if math.hypot(end[0] - arr[0], end[1] - arr[1]) > rw.D5_STILL_M * 3:
-            self._b_done = None
+            self._b_done, self._stand_gone = None, "handoff_gone"
             return
         view = self._rec_view(now_ns)
         face_ = tuple(float(v) for v in rec_.registration.candidate.face_odom)
@@ -3629,7 +3633,8 @@ class RealLoop:
         if rl is not None and rl.get("state") in ("going", "gone_in"):
             self._go_tick(rl, now_ns)
             return
-        if rec_.busy() or self._go_way(rl, now_ns) or self._go_look(rl, now_ns) or self._go_read(rl, now_ns):
+        if (rec_.busy() or self._go_way(rl, now_ns) or self._go_stranded(rl, now_ns) or self._go_look(rl, now_ns)
+                or self._go_read(rl, now_ns)):
             return
         o, h = rec_.observe, rec_.handoff
         if h is None and rl is not None and rl.get("state") is None and (self.relook_last or {}).get("state") == "observing":
@@ -4207,6 +4212,26 @@ class RealLoop:
             return None
         return str(last["reason"])
 
+    def _go_stranded(self, rl: dict | None, now_ns: int) -> bool:
+        """The approach arrived and its stand is not to be looked from: dropped (the place lost, the truck moved), or not made
+        in ``RELOOK_HANDOFF_S``. The person is told why, never left with a truck that only stands there (UBAI, 2026-12-27)."""
+        last = self.session.results[-1] if self.session.results else {}
+        if (rl is None or not rl.get("goes_on") or rl.get("state") is not None or rl["handled"] is not None or rl.get("looked")
+                or self.recognition.handoff is not None or last.get("outcome") != "done" or last.get("mission_id") is None
+                or last["mission_id"] != rl.get("way_mission") or self.core.commands.status in self.MISSION_ACTIVE):
+            return False
+        since = rl.setdefault("arrived_ns", (last["mission_id"], int(now_ns)))
+        if since[0] != last["mission_id"]:
+            since = rl["arrived_ns"] = (last["mission_id"], int(now_ns))
+        if self._relook_why(rl, now_ns) in ("relook_unbound", "registration_changed", "session_changed", "lease_changed"):
+            return False  # a person's own doing, or another's truck now (``_go_failure``)
+        if self._b_done is not None and int(now_ns) - since[1] <= int(RELOOK_HANDOFF_S * 1e9):
+            return False
+        why = "handoff_not_made" if self._b_done is not None else self._stand_gone or "handoff_gone"
+        self._b_done = None  # what is not looked from any more keeps no registration from where the truck stands waiting (Codex)
+        self._relook_person(rl, why, step="stand")
+        return True
+
     def _go_out(self, rl: dict, now_ns: int, **extra) -> None:
         """The approach, asked by the loop from where the truck stands (``_go_due``)."""
         rl.update(state="going", step="way", since_ns=int(now_ns), registered=None, request_id=None, confirmed=None)
@@ -4632,7 +4657,8 @@ class RealLoop:
         late once and dropped that cycle's step while nothing turned, so no motion was lost -- neither the position nor
         the stand ends on it (2026-12-24: a mission cancelled as moved with both wheels at 0). The board repeats one gap
         for ``GAP_REPORT_US``, over an ARM too: the counts of that second are good and followed as any. A report going on
-        past it is another gap: judged by the wheels again, a break as before unless they stand."""
+        past it is another gap: judged by the wheels again, a break as before unless they stand (or have all but stopped:
+        ``_gap_rolled_out``)."""
         flags = int(state.fault_flags)
         if not flags & int(FaultFlag.ENCODER_GAP):
             self._gap_from = None
@@ -4643,12 +4669,35 @@ class RealLoop:
         boot, us = int(state.boot_id), int(state.mcu_time_us)
         if self._gap_from is None or not self.samples or self._gap_from[0] != boot or us - self._gap_from[1] > GAP_REPORT_US:
             self._gap_from = None
-            until = self._wheel_mcu_until  # a wheel command still acting: the step dropped may be its start (Codex P1)
-            if until is not None and us <= until or not counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params):
+            if not self._undriven_since_last(state) or not (
+                    counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params) or self._gap_rolled_out(clean)):
                 return state
             self._gap_from = (boot, us)
             self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)
         return clean
+
+    def _undriven_since_last(self, state) -> bool:
+        """No wheel command acted from the STATE before this one on, or the step dropped may be its start (Codex): the last one had
+        run out by then, or the board had been let go by then and was not armed since (what it was sent before that cannot act)."""
+        until, last = self._wheel_mcu_until, self.samples[-1].state if self.samples else None
+        return until is None or last is not None and last.boot_id == state.boot_id and (
+            int(last.mcu_time_us) > until or last.mode == state.mode == Mode.DISARMED and last.arm_gen == state.arm_gen)
+
+    def _gap_rolled_out(self, state) -> bool:
+        """Nothing drives the wheels and they have all but stopped: over the gap, and over as long just before it, each rolled
+        no more than a standing truck's counts wander (``COUNTS_STILL_M``). The step dropped was no longer than those
+        (UBAI, 2026-12-27: the board 32 ms late 0.2 s after the stop, the wheels 6 um on; the truck then stood for 19 min)."""
+        last = self.samples[-1].state if self.samples else None
+        if last is None or last.boot_id != state.boot_id or (int(last.fault_flags) | int(state.fault_flags)) & int(ENCODER_CUT):
+            return False
+        gap = int(state.mcu_time_us) - int(last.mcu_time_us)
+        first = next((s.state for s in reversed(self.samples) if s.state.boot_id != last.boot_id
+                      or int(s.state.fault_flags) & int(ENCODER_CUT) or int(last.mcu_time_us) - int(s.state.mcu_time_us) >= gap), None)
+        if first is None or first.boot_id != last.boot_id or int(first.fault_flags) & int(ENCODER_CUT):
+            return False
+        return all(abs(wheel_count_delta(getattr(b, n), getattr(a, n))) * 2 * math.pi * r / c <= COUNTS_STILL_M
+                   for a, b in ((first, last), (last, state))
+                   for n, r, c in zip(("wheel_count_left", "wheel_count_right"), self.params.radius_m, self.params.counts_per_rev))
 
     def _on_state(self, state, rx_ns: int) -> None:
         last = self._last_seen  # (boot, MCU time) of the newest STATE taken -- kept across sample clears

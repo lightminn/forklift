@@ -274,12 +274,15 @@ const ENDS = [
   [/plan|route/, ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."]],
   [/hold_expired|slam|locali/, ["차의 자리를 놓쳐 멈췄습니다", "차 둘레를 보고 누르세요."]],
 ];
+const strandedAt = (st) => st?.c_relook?.goes_on && st.c_relook.state === "person" && st.c_relook.step === "stand" && !st.recognition_handoff;
 function endWords(st) {
   if (st.why?.clear) {
     const { title, text } = stopWords(st.why);
     return [title, text];
   }
   const own = String(st.permit?.reason ?? "").startsWith("mission_end:");
+  // it came up to the pallet and cannot look from there: the start does it all again from where it stands
+  if (strandedAt(st) && (own || startRearms(st))) return ["팔레트 앞에서 멈췄습니다", `${goesOnText(st)} 차 둘레를 보고 누르면 여기서 다시 시작합니다.`];
   const said = own ? ENDS.find(([re]) => re.test(String(st.mission?.end_reason ?? "")))?.[1] : null;
   if (said) return said;
   if (own) return ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
@@ -424,7 +427,7 @@ function choiceCard(places, elsewhere) {
   return { title, text: "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
 }
 
-function markCard({ st, marks, notes: told = [], task, elsewhere = false, offers = null }, { stopped, why }) {
+function markCard({ st, marks, notes: told = [], task, elsewhere = false, offers = null, anew }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
   if (why && (STUCK[why] || why === "choose_place")) {
     if (why === "choose_place") {
@@ -451,9 +454,10 @@ function markCard({ st, marks, notes: told = [], task, elsewhere = false, offers
     const [title, text] = badPlace(st);
     return { ...RED, title, text, mid, go: { label: "시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
   }
-  if (stopped) {
+  const stranded = strandedAt(st) && !anew;
+  if (stopped || stranded) {
     const [title, text] = endWords(st);
-    return { ...RED, title, text, mid, go: { label: "정지 풀고 시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
+    return { ...RED, title, text, mid, go: { label: stopped ? "정지 풀고 시작" : "다시 시작", act: "start", moves: true }, side: [], stage: null, stopped, marks: base.marks };
   }
   const never = String(st?.mission?.end_reason ?? "").startsWith("prepare:known:") ? notes([`${reasonText(st.mission.end_reason).text}. 그 길에 놓인 것을 치우거나 자리를 옮긴 뒤 누르세요.`]) : "";
   const no = ["confirm", "submit"].includes(task?.refused?.step) ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
