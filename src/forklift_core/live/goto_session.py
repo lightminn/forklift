@@ -130,6 +130,7 @@ class Goal:
     stops_at_set: int = 0
     watch_mono: float = 0.0  # its page last heard: the press itself, then its watches
     handed: bool = False  # the goto client took the lease for it
+    given: bool = False  # its page let the truck go to the goto client: heard then, whenever it last watched
     lost_mono: float | None = None  # its page last heard before the wait (None: watched)
     lost_why: str | None = None
     watcher: str | None = None  # the client whose watch counts: the setter, or whoever pressed [이어 가기]
@@ -438,6 +439,8 @@ class GotoSession:
             st = self.status or {}
             self._end(now_mono, arbiter, st.get("phase") or "returned", st.get("reason"))
             return None
+        if live and not g.given:  # a way looked for over 10 s and it began waiting for [이어 가기] (HIL 2026-12-27)
+            g.given, g.watch_mono = True, max(g.watch_mono, now_mono)
         if live:
             why = self._watched(g, now_mono, arbiter)
             if why is not None:

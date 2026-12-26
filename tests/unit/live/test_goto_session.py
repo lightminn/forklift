@@ -134,6 +134,21 @@ def test_the_watch_lost_or_the_page_gone_makes_the_truck_wait_with_its_goal():
     assert s2.step(0.2, a2) is None and s2.waits() == "goto_page_gone"
 
 
+def test_a_way_looked_for_longer_than_a_page_may_be_away_starts_all_the_same():
+    """HIL 2026-12-27: 24 s until the way was found, the page's first watch with the handover, and 25 minutes standing."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    a.lease.renewed_mono = 24.4  # its echoes went on
+    send("page", "lease_release", 24.4, handoff="goto")
+    assert s.step(24.42, a) is None and s.waits() is None
+    _watch(a, 24.5)
+    send("child", "lease_request", 24.6, handoff="goto")
+    assert s.step(24.6, a) is None and s.goal.handed and s.waits() is None
+    assert s.step(25.6, a) is None and s.waits() == "goto_watch_lost"  # not heard since: as ever
+
+
 @pytest.mark.parametrize("away_s", (1.1, 1.5, 5.0, 9.9))
 def test_the_page_back_within_ten_seconds_is_enough(away_s):
     a, s, send = setup()
