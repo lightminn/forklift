@@ -21,8 +21,8 @@ def _late_after_the_stop(r, after_s, told):
     """The board model held for 35 ms, ``after_s`` after the page is told of the approach's end."""
     end = time.monotonic() + WHOLE_S
     while time.monotonic() < end:
-        st = r.c.status
-        if st["permit"]["state"] == "LATCHED" and st["permit"].get("reason") == "mission_end:approach_only_done":
+        permit = (r.c.status or {}).get("permit") or {}
+        if permit.get("state") == "LATCHED" and permit.get("reason") == "mission_end:approach_only_done":
             time.sleep(after_s)
             r.run.model.send_signal(signal.SIGSTOP)
             time.sleep(0.035)
