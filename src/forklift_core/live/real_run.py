@@ -2591,6 +2591,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
 
             layer.inside_free_gate = inside_gate.verdict
             layer.inside_free_clean_only = isinstance(inside_gate, CleanScanGate)
+        layer.looked_past = True  # else it stands before a cell beside a mark the beams went past (ws1 33704, 33705)
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view
         policy_ = getattr(scan_lidar(prep), "no_return", None)
         if policy_ is not None and prep.occupancy is not None:  # the registered map's word on beams without a value
