@@ -474,12 +474,13 @@ def way_search(goal: dict):
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         if config.clearance_m < NARROW_TURN_M:
-            near = config
-            got = spot_turn.straight_on(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+            near, config = config, dataclasses.replace(config, clearance_m=NARROW_TURN_M)
+            usual = dataclasses.replace(footprint, half_width_m=footprint.half_width_m + BESIDE_HALF_M)
+            checker = hybrid_astar.make_checker(obstacles, usual, bounds, kw.get("occupancy"))
+            got = spot_turn.straight_on(start, end, obstacles, footprint, bounds, near, deadline=deadline,
+                                        ok=lambda plan: spot_turn.kept(plan, start, end, checker, NARROW_TURN_M), **kw)
             if got is not None:
                 return got
-            usual = dataclasses.replace(footprint, half_width_m=footprint.half_width_m + BESIDE_HALF_M)
-            config = dataclasses.replace(config, clearance_m=NARROW_TURN_M)
             return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
         return spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
 

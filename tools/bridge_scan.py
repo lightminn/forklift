@@ -380,7 +380,8 @@ class ScanPermit:
         self.footprint = Footprint(float(fp["front_m"]), float(fp["rear_m"]), float(fp["half_width_m"]))
         self.outline: Footprint | None = None  # drive to a spot with a load: set_outline
         self.narrow = 0.0  # a goal between walls: set_narrow
-        self._lines: list = [None, None]  # its spot and where the truck set out from, on the map: ``_along``
+        self._lines: list = [None, None]  # its spot and where the truck last stood for a look, on the map: ``_along``
+        self._near = False
         self._points_until = 0  # ns: the points are remembered until then (want_points)
         self._forget, self._stuck = None, None  # a place whose points are to be forgotten; [x, y, s held by it, the last ns]
         self._gone: list = []  # the places forgotten for this goal
@@ -878,16 +879,20 @@ class ScanPermit:
     def _footprints(self, direction: int = 0) -> tuple:
         fp, own = self.layer.footprints(False, direction)
         fp = fp if self.outline is None else self.outline
-        if self.narrow and self._along():
+        if self.narrow:
             from forklift_core.survey.goto import beside
 
-            fp = beside(fp, self.narrow)
+            near = self._along()
+            if near is not self._near:
+                self._near = near
+                self.bundle.forget()  # its arcs are another width's
+            fp = beside(fp, self.narrow) if near else fp
         return fp, own
 
     def _along(self) -> bool:
-        """Whether the truck is on the straight way into its spot or out of where it set out from: along a trailer's wall."""
+        """Whether the truck is on the straight way into its spot or out of where it last stood for a look: along a trailer's wall."""
         from forklift_core.localization.slam_pose import compose
-        from forklift_core.survey.goto import along
+        from forklift_core.planning.spot_turn import along
 
         fix, w = self.fb_corr, self.wheel_pose.view()
         if fix is None or w is None or w.get("restarts") != fix.get("restarts"):
@@ -895,7 +900,8 @@ class ScanPermit:
         at = compose(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])))
         if self._lines[1] is None:
             self._lines[1] = at
-        return any(line is not None and along(at, line) for line in self._lines)
+        spot, out = self._lines
+        return spot is not None and along(at, spot) or along(at, out, True)
 
     def set_explorer(self, on: bool) -> None:
         """The autonomous survey's explorer takes (or gives back) the wheel (lead 2026-12-22, a person watching beside
@@ -1328,6 +1334,8 @@ class ScanPermit:
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
             self._short, self._short_top = [0.0, 0.0], 0.0  # what came before the look is in it
+            if not moving:
+                self._lines[1] = None  # the next way is planned out of here
             for t, add in self._short_log if moving else ():
                 if t > float(fix["stamp_s"]):  # ... and what came after the scan is not
                     self._short = [0.0, 0.0] if add is None else [max(0.0, a + b) for a, b in zip(self._short, add)]

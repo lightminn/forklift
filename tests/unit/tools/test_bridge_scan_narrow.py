@@ -234,8 +234,8 @@ def test_along_a_trailers_wall_the_truck_goes_on_a_little_nearer_than_in_an_aisl
 
 
 def test_the_line_is_the_goals_own_and_no_longer_than_a_trailer():
-    from forklift_core.survey.goto import along
+    from forklift_core.planning.spot_turn import along
 
     line = (2.0, 1.0, math.pi / 2)
     assert along((2.03, -1.5, 1.55), line) and along(line, line)
-    assert not along((2.08, -1.5, 1.57), line) and not along((2.0, -1.5, 1.50), line) and not along((2.0, -2.1, 1.57), line)
+    assert not along((2.08, -1.5, 1.57), line) and not along((2.0, -1.5, 1.50), line) and along((2.18, -1.5, 1.53), line, True) and not along((2.3, -1.5, 1.53), line, True) and not along((2.0, -2.1, 1.57), line)

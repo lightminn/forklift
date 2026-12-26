@@ -162,17 +162,6 @@ def beside(footprint: Footprint, narrow) -> Footprint:
     return replace(footprint, half_width_m=footprint.half_width_m - BESIDE_HALF_M) if 0.0 < (narrow or 0.0) < NARROW_TURN_M else footprint
 
 
-ALONG_M, ALONG_OFF_M, ALONG_RAD = 3.0, 0.06, math.radians(3.0)  # on a goal's own line: so far from it, beside it and turned at most
-
-
-def along(pose, line) -> bool:
-    """Whether ``pose`` is on the straight way that leads to, or from, the pose ``line``: where the truck goes along the wall it is
-    let nearer to (``beside``), and nowhere else."""
-    dx, dy, c, s = pose[0] - line[0], pose[1] - line[1], math.cos(line[2]), math.sin(line[2])
-    return (abs(dx * c + dy * s) <= ALONG_M and abs(dy * c - dx * s) <= ALONG_OFF_M
-            and abs(math.remainder(pose[2] - line[2], math.tau)) <= ALONG_RAD)
-
-
 def grown(footprint: Footprint, outline) -> Footprint:
     """``footprint`` as large as ``outline`` ([front, rear, half width] from the rear axle, m; None: as it is) on every
     side: what the forks carry past the truck. Never smaller than the truck."""

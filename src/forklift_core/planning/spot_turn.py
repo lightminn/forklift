@@ -29,6 +29,7 @@ MISSION_WALL_S = 30.0  # a mission leg's, where its search has no deadline of it
 ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
 LINED_MOST_M, LINED_LEAST_M = 3.0, 0.5  # a goal's own straight way in, as between a trailer's walls: so long at most, and at least to count
 ROOM_RAD = 0.15
+ALONG_M, ALONG_OFF_M, ALONG_RAD = 3.0, 0.06, 3.5 * pi / 180  # on a straight way in or out: so far along it, beside it and turned at most
 ROOM_ON_M = (0.10, 0.40, 0.80)  # a trailer's straight ends so far past where the truck first has room to turn
 EVEN_K, EVEN_RAD = (0.1, -0.1, 0.2, -0.2, 0.3, -0.3), tuple(a * pi / 180 for a in (1.0, 2.0, 3.0))  # and is evened out so on its way out
 LINED = (1.0, 0.75, 0.5, 0.25)  # how much of it is driven straight after the search's way
@@ -170,21 +171,36 @@ def lined_up(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, 
     return None
 
 
-def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()):
-    """One curve on without a gear change, to the goal or to the nearest place up to ``BESIDE_MOST_M`` beside it, the heading the goal's; None
+def along(pose, line, out: bool = False) -> bool:
+    """Whether ``pose`` is on the straight way that leads to the pose ``line`` (``out``: from it, evened out on the way): where the truck
+    goes along a trailer's wall it is let nearer to it, by the plan and the permission alike, and nowhere else."""
+    dx, dy, c, s = pose[0] - line[0], pose[1] - line[1], np.cos(line[2]), np.sin(line[2])
+    on = abs(dx * c + dy * s)
+    return bool(on <= ALONG_M and abs(dy * c - dx * s) <= ALONG_OFF_M + (on * ALONG_RAD if out else 0.0) and abs(ha._wrap(pose[2] - line[2])) <= ALONG_RAD)
+
+
+def kept(plan, start: Pose2D, goal: Pose2D, checker, clearance_m: float) -> bool:
+    """Whether every pose of ``plan`` is ``along`` the way out or in, or has the room the usual ``checker`` asks for."""
+    a, b = ((p.x_m, p.y_m, p.yaw_rad) for p in (start, goal))
+    return all(along(p, a, True) or along(p, b) or checker.free(tuple(p), clearance_m) for p in plan.poses)
+
+
+def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), ok=None):
+    """One curve on, or back, without a gear change, to the goal or to the nearest place up to ``BESIDE_MOST_M`` beside it, the heading the goal's; None
     where there is none. Between two walls a truck a centimetre off its line has no room to come back to it in the last metre, and else
-    drives out and in again for that centimetre."""
-    along, across = np.cos(goal.yaw_rad), np.sin(goal.yaw_rad)
-    if abs(ha._wrap(start.yaw_rad - goal.yaw_rad)) > ON_RAD or (goal.x_m - start.x_m) * along + (goal.y_m - start.y_m) * across <= 0.0:
+    drives out and in again for that centimetre. ``ok``: asked of a way found."""
+    ahead, across = np.cos(goal.yaw_rad), np.sin(goal.yaw_rad)
+    if abs(ha._wrap(start.yaw_rad - goal.yaw_rad)) > ON_RAD:
         return None
+    gear = 1 if (goal.x_m - start.x_m) * ahead + (goal.y_m - start.y_m) * across > 0.0 else -1
     one = replace(config, **SHOT, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
     extra = {"barred": barred} if barred else {}
     for off in (0.0, *(s * n * 0.01 for n in range(1, round(BESIDE_MOST_M * 100) + 1) for s in (1, -1))):
         if deadline is not None and time.monotonic() > deadline:
             return None
-        got = ha.plan_hybrid_astar(start, Pose2D(goal.x_m - off * across, goal.y_m + off * along, goal.yaw_rad), obstacles, footprint, bounds, one,
+        got = ha.plan_hybrid_astar(start, Pose2D(goal.x_m - off * across, goal.y_m + off * ahead, goal.yaw_rad), obstacles, footprint, bounds, one,
                                    occupancy=occupancy, deadline=deadline, **extra)
-        if got.success and got.directions.min() > 0:
+        if got.success and (got.directions * gear).min() > 0 and (ok is None or ok(got)):
             return got
     return None
 
@@ -235,7 +251,9 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
         got = search(Pose2D(*out[-1]), Pose2D(*into[-1]), obstacles, footprints[1], bounds, configs[1], occupancy=occupancy, barred=barred,
                      deadline=None if deadline is None else now + (deadline - now) * max(0.3, 1 / (len(pairs) - n)))
         if got.success:
-            return joined(out[0], [part for part in ((out[:bent + 1], gear, bend), (out[bent:], gear, 0.0)) if len(part[0]) > 1], got, [(into, back, 0.0)] if back else [])
+            whole = joined(out[0], [part for part in ((out[:bent + 1], gear, bend), (out[bent:], gear, 0.0)) if len(part[0]) > 1], got, [(into, back, 0.0)] if back else [])
+            if kept(whole, start, goal, usual, configs[1].clearance_m):
+                return whole
     return ha._failure("no_path")
 
 
