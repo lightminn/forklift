@@ -415,3 +415,60 @@ def test_the_straight_way_in_is_looked_over_under_the_correction_it_was_planned_
     assert r.loop._c_way_adopted(r.plan, blades, g, told)["why"] == "blade_way_blocked"
     # the plan of today keeps the registration's, whatever was tried before it
     assert r.loop._c_way_adopted(r.plan, blades, g, {"why": "not_planned", "applied": [0.0, -0.30, 0.0]})["why"] is None
+
+
+# --- the deck while the forks go in ----------------------------------------------------------------------------------
+class DeckLook:
+    """``real_recognition_feed.DeckLook``'s side of the tick; ``fails``: every step raises."""
+
+    def __init__(self, r, fails=False):
+        self.r, self.fails, self.steps, self.ends, self.on = r, fails, [], 0, False
+
+    def step(self, now_ns, face, tip_x_m):
+        assert self.r.core.ms.phase == "insert"
+        self.on = True
+        self.steps.append((face, tip_x_m))
+        if self.fails:
+            raise ValueError("x")
+        return {"face": list(face), "tip_m": face[0] - tip_x_m, "side_m": 0.002, "gap_m": 0.043, "yaw_deg": 0.1} if len(self.steps) % 4 == 0 else None
+
+    def end(self):
+        if not self.on:
+            return None
+        self.on = False
+        self.ends += 1
+        return {"reads": len(self.steps) // 4, "missed": 0, "deepest": None}
+
+
+def _inserted(look_of):
+    r = _rig()
+    r.loop.recognition.s.way_look = Look(r, [_stand_frames(r, [0, 0, 0])])
+    look = r.loop.recognition.s.deck_look = look_of(r)
+    events, was = [], r.loop.events
+    r.loop.events = lambda e: (events.append(e), was(e) if was is not None else None)
+    shown, trail = [], []
+    c_submitted(r)
+    for _ in range(12000):
+        r.tick()
+        if r.core.ms.phase == "insert":
+            shown.append(r.loop.real_status(r.now)["insert_camera"])
+            trail.append((float(r.loop._rear_now[0]), r.core.ms.phase))  # noqa: SLF001
+        if ended(r) or (trail and r.core.ms.phase != "insert"):
+            break
+    r.tick()
+    return r, look, events, shown, trail
+
+
+def test_the_camera_on_the_deck_is_recorded_and_shown_and_moves_nothing():
+    r, look, events, shown, trail = _inserted(DeckLook)
+    tracks = [e for e in events if e["t"] == "deck_track"]
+    assert look.steps and look.ends == 1 and len(tracks) == len(look.steps) // 4
+    faces = [f[0] - tip for f, tip in look.steps]  # the tips to the face, by the map
+    assert 0.0 < faces[0] < 0.35 and faces[-1] < faces[0] - 0.2  # it comes nearer as the forks go in
+    assert any(x is not None and x["side_m"] == 0.002 for x in shown)
+    assert [e["reads"] for e in events if e["t"] == "deck_track_end"] == [len(tracks)]
+    assert r.loop.real_status(r.now)["insert_camera"] is None
+
+    _, _, failed, _, same = _inserted(lambda r: DeckLook(r, fails=True))
+    assert same == trail  # nor does its failure
+    assert any(e["t"] == "deck_track" and e["why"] == "failed:ValueError" for e in failed)

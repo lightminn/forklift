@@ -105,7 +105,12 @@ def _child_main(conn, nice: int, read_target: str) -> None:
             return
         window, frame, scene, spec, stage, through, kw = msg
         try:
-            out = read(scene, spec, stage=stage, b_openings_through=through, **kw)
+            if stage == "deck":  # the way in's (``real_recognition_feed.DeckLook``): ``spec`` its deck, ``through`` where it is
+                from forklift_core.perception.deck_tracking import read_scene
+
+                out = read_scene(scene, through[0], spec, refit=through[1])
+            else:
+                out = read(scene, spec, stage=stage, b_openings_through=through, **kw)
         except BaseException as exc:  # noqa: BLE001 -- the parent reads the window again and raises it there
             conn.send(("err", window, frame, type(exc).__name__))
             continue

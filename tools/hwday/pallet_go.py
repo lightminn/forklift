@@ -74,6 +74,9 @@ STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 
+TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
+
+
 class NoLook(End):
     """The reading itself failed: nothing is said of the pallet."""
 
@@ -203,6 +206,50 @@ class Leg(ir.Drive):
         speed comes down at ACC and the real one with it, in the same time also where it is not the wanted one."""
         v = abs(self.c.speed())
         return v * (time.monotonic() - self.c.made_at()) + v * self.v / (2 * d.ACC)
+
+
+class Eyes:
+    """What the camera reads of the pallet's deck while the forks go in (pallet_cam.py's ``Track``): asked for, kept in the log and
+    told. Nothing is driven by it: a camera that reads nothing leaves the way in as it was."""
+
+    def __init__(self, go):
+        self.go, self.id, self.told, self.seen, self.last, self.deepest = go, f"{os.getpid()}-{time.time()}", -math.inf, None, None, None
+        self.path, self.back = go.a.looks / "track.json", go.a.looks / "tracked.json"
+
+    def step(self):
+        go = self.go
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            if time.monotonic() - self.told > TRACK_S:
+                self.told = time.monotonic()
+                tmp = self.path.with_name("track.json.tmp")
+                tmp.write_text(json.dumps({"id": self.id, "face": go.pa.to_face(go.pose, go.rear_x), "on_m": go.on_m}))
+                os.replace(tmp, self.path)
+            at = self.back.stat().st_mtime_ns
+            if at == self.seen:
+                return
+            self.seen, g = at, json.loads(self.back.read_text())
+            if g.get("id") != self.id:
+                return
+            by = go.pa.to_face(go.pose, go.rear_x)  # now, by the wheels: the read is of a frame ``wall``
+            go.c.put("tracked", **g, wheels_face=by, wheels_gap_m=go.shape.room(go.pose))
+            if g.get("face"):
+                if self.last is None or self.last["tip_m"] - g["tip_m"] >= 0.05:
+                    say(f"  카메라: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, 팔레트가 {told_side(g['side_m'])}")
+                    self.last = g
+                self.deepest = g
+
+    def end(self):
+        with contextlib.suppress(OSError):
+            self.path.unlink(missing_ok=True)
+        g = self.deepest
+        self.go.c.put("tracked_all", read=g is not None, last=g, wheels_gap_m=self.go.shape.room(self.go.pose))
+        if g is not None:
+            say(f"  넣는 동안 카메라로 본 마지막: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, "
+                f"팔레트가 {told_side(g['side_m'])}, 옆 틈 {g['gap_m'] * 1000:.0f} mm")
+
+
+def told_side(m):
+    return f"{'왼쪽' if m > 0 else '오른쪽'} {abs(m) * 1000:.0f} mm"
 
 
 def pushed_out(a, *, over=False):
@@ -894,7 +941,7 @@ class Go:
         return max(abs(n - o) * k for n, o, k in zip(c.counts(), self.looked_at, c.m_per_count, strict=True)) > ir.STOOD
 
     # ---------------------------------------------------------------- the legs
-    async def roll(self, leg, cmd, way, arrived, watch=None):
+    async def roll(self, leg, cmd, way, arrived, watch=None, eyes=None):
         """Straight on with the command left as it is until ``arrived(pose, the stop's own way)``; the way it ended."""
         c, how = self.c, "arrived"
         leg.begin()
@@ -903,6 +950,8 @@ class Go:
         try:
             while True:
                 leg.see(c.q())  # the pose of the very state whose age is reckoned with
+                if eyes is not None:
+                    eyes.step()
                 if arrived(self.pose, leg.ahead()):
                     break
                 await leg.tick(d.V, cmd)
@@ -934,6 +983,14 @@ class Go:
         return None
 
     async def go_in(self, goal):
+        eyes = Eyes(self)
+        eyes.step()  # the camera's first read is taken standing, while the steering is set
+        try:
+            return await self.gone_in(goal, eyes)
+        finally:
+            eyes.end()
+
+    async def gone_in(self, goal, eyes):
         cmd = await self.straight()
         if cmd is None:
             return "play"
@@ -943,7 +1000,7 @@ class Go:
         over = self.a.setup["deepest_m"] - self.shape.insert if goal < 0.0 else 0.05
         leg, x1 = Leg(self, "포켓 안으로" if goal < 0.0 else "앞면 앞까지", far, over=over, steer_at=cmd), -(goal + self.shape.axle_tip)
         self.watch, self.hold_cmd = self.pa.WayIn(self.shape), cmd
-        return await self.roll(leg, cmd, 1, lambda p, on: p[0] + on >= x1, self.watch)
+        return await self.roll(leg, cmd, 1, lambda p, on: p[0] + on >= x1, self.watch, eyes)
 
     async def back_out(self, watched=False):
         """Straight back to the stand; the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back

@@ -339,6 +339,15 @@ function standWords(st) {
   return null;
 }
 
+// what the camera reads of the pallet while the forks go in; shown only
+function insertCameraLine(st) {
+  const c = st.insert_camera;
+  if (!Number.isFinite(c?.tip_m) || !Number.isFinite(c?.side_m)) return "";
+  const cm = Math.round(Math.abs(c.tip_m) * 100);
+  const mm = Math.round(Math.abs(c.side_m) * 1000);
+  return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}`;
+}
+
 function runningCard(st, { stopped, live, job, task }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
@@ -355,7 +364,7 @@ function runningCard(st, { stopped, live, job, task }) {
   }
   const held = missionActive(st) && live ? standWords(st) : null;
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
-  const line = looking(st) ? relookLine(st) : "";
+  const line = looking(st) ? relookLine(st) : stage === "in" ? insertCameraLine(st) : "";
   return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
 }
 

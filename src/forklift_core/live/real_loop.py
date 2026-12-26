@@ -47,6 +47,7 @@ from forklift_core.mcu_link.battery import battery_view
 from forklift_core.mcu_link.build_policy import Client
 from forklift_core.mcu_link.messages import FW_STOP_FAULTS, FaultFlag, Mode
 from forklift_core.mission.commands import FINAL
+from forklift_core.mission.insert_follow import face_from_rear
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
 from forklift_core.plant.put_down import on_platform
@@ -2051,6 +2052,7 @@ class RealLoop:
             "bypassed": sorted(self._shown_bypass(self.bypass)),
             # whether a registered pallet's insert, submitted now, follows the SLAM to its end; else why not
             "insert_follow": self._insert_follow_view(),
+            "insert_camera": None if self.deck_seen is None else dict(self.deck_seen),
             "mode": a.mode,
             "start_choice": None if self.start_choice is None else dict(self.start_choice),
             "relocalize": dict(self.relocalize_status),  # 5c-2 (6, 8): the last attempt's, kept after the close
@@ -2681,6 +2683,37 @@ class RealLoop:
         st = self.core.state
         self._emit({"t": "docking_end", "ns": int(now_ns), "phase": self.core.ms.phase, "outcome": end[0], "reason": end[1],
                     **{k: st.get(k) for k in ("insert_side", "insert_side_max_m", "insert_along_max_m", "slam_jumps")}})
+
+    deck_seen = None  # what the camera last read of the pallet on this way in (``_deck_look_tick``); shown
+
+    def _deck_look_tick(self, now_ns: int, rear) -> None:
+        """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
+        read, ``deck_track_end`` when the insert is over. Recorded and shown; nothing of the insert goes by it."""
+        look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
+        if look is None:
+            return
+        try:
+            pickup = self.core.pocket.get("planning_pickup")
+            if (self.core.ms.phase != "insert" or self.core.commands.status not in self.MISSION_ACTIVE or pickup is None
+                    or self._raised_pick()):  # on a platform: not read yet, the nominal mount stands 6 cm too low for it
+                self.deck_seen = None
+                done = look.end()
+                if done is not None:
+                    self._emit({"t": "deck_track_end", "ns": int(now_ns), **done})
+                return
+            s, g = self.recognition.s, self.core.geometry
+            off = float(s.rear_offset_m)
+            face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
+                                  float(g.pallet_depth_m))
+            by_map = (face[0] - off, face[1], face[2])
+            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off)
+        except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
+            self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
+            return
+        if row is not None:
+            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), **row})
+            if row.get("face"):
+                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")}
 
     GYRO_BATCH_S = 0.2
 
@@ -7560,6 +7593,7 @@ class RealLoop:
         core.hooks.set_rear(rear)
         self._rear_now = tuple(float(v) for v in rear)
         self._control_row(t, rear)
+        self._deck_look_tick(now_ns, rear)
         if self.outputs_closed and core.slam is not None:
             # 5c-2 (6, 2b; round 9 P2-2, round 10 P2-4): the hold's travel over its limit while the outputs are
             # closed opens a generation, whether or not a release is deferred (the read raised nothing)

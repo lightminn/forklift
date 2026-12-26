@@ -100,6 +100,13 @@ class Case:
     far_read: float = 0.83  # a look at 1.3-1.75 m reads (5 of 6 windows)
     mid_read: float = 0.3  # and between 0.7 and 1.3 m
     fast: float = pa.FAST_MPS  # m/s of the drive to line up
+    eye: str = ""  # the deck read on the way in (perception/deck_tracking.py): watch: the gap watch by it; steer: the way in into the
+    # pockets steered by it; both; "": as the truck does today
+    eye_fps: float = 5.0
+    eye_late_s: float = 0.3  # a read's age when it is there (15 ms a read on the laptop; the Jetson's not timed)
+    eye_till_m: float = 0.13  # the lens to the face: nearer, both sides are out of the picture
+    eye_m: tuple = (0.002, 0.001)  # at the tips, 1 sigma: against the standing looks for a whole way in; frame to frame
+    eye_deg: tuple = (0.5, 0.2)
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
 
 
@@ -157,10 +164,23 @@ def _grid():
         ("lens1.2", dict(lens0=1.20)), ("lens1.7", dict(lens0=1.70)), ("side0.8", dict(side_room=0.8)), ("back0.6", dict(back_room=0.6)),
         ("far_poor", dict(far_m=0.08, far_deg=8.0, far_read=0.5)), ("rev_flip", dict(rev_flip=True)), ("enc_walk0.7", dict(enc_walk_deg=0.7)),
         ("enc+0.028", dict(enc=0.028)), ("enc-0.028", dict(enc=-0.028)), ("roll_stick", dict(roll_stick=1.0)), ("no_push", dict(push=False)))]
+    # the deck read on the way in; enc: the wheels' turn as counted on the truck day's own way in (1.5 to 2.6 times the far wall's)
+    eyes = [("", {}), *((f"_{e}", dict(eye=e)) for e in ("watch", "steer", "both"))]
+    for n, kw in (("", {}), ("off+1", dict(offset_deg=1.0)), ("off+1.5", dict(offset_deg=1.5)), ("off-1.5", dict(offset_deg=-1.5)),
+                  ("enc0.6", dict(enc_gain=0.6)), ("enc0.6_off+1", dict(enc_gain=0.6, offset_deg=1.0)), ("enc_walk0.7", dict(enc_walk_deg=0.7)),
+                  ("bias2x", dict(bias_m=0.010, bias_deg=0.6))):
+        out += [replace(held, name=f"eye_{n}{e}", **kw, **ekw) for e, ekw in eyes]
+    out += [replace(held, name=f"eye_poor{e}", enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8, **ekw) for e, ekw in eyes[1:]]
     return {c.name: c for c in out}
 
 
 CASES = _grid()
+
+
+def _since(pose, was, now):
+    """``pose`` moved on as the truck went from ``was`` to ``now`` by its wheels."""
+    dx, dy, c, s = now[0] - was[0], now[1] - was[1], math.cos(pose[2] - was[2]), math.sin(pose[2] - was[2])
+    return pose[0] + c * dx - s * dy, pose[1] + s * dx + c * dy, pose[2] + now[2] - was[2]
 
 
 def link_of(kind: str) -> sl.SteerLink:
@@ -199,6 +219,8 @@ class Run:
         self.still_m = 0.0  # of still rolls learned from
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
+        self.eye, self.eye_job, self.eye_at = None, None, -math.inf  # the truck by the camera on the way in; a read under way
+        self.eye_off = (self.noise.normal(0, case.eye_m[0]), math.radians(self.noise.normal(0, case.eye_deg[0]))) if case.eye else None
         self.log: list = []
 
     def motor(self, want: float) -> float:
@@ -227,6 +249,25 @@ class Run:
         # past the face's line beside the pallet is no way in: only where the truck's outline is over the pallet
         if room is not None and not self.beside.free((self.truck.x, self.truck.y, self.truck.yaw)):
             self.worst = room if self.worst is None else min(self.worst, room)
+
+    def see(self):
+        """The camera on the way in, once a tick: its last read carried on by the wheels. The distance stays the wheels'."""
+        p, c = self.truck, self.c
+        if not c.eye:
+            return
+        now, was = tuple(p.believed), self.wheels
+        self.wheels = now
+        if self.eye is not None:
+            self.eye = _since(self.eye, was, now)
+        if self.eye_job is not None and self.t >= self.eye_job[0]:
+            _, pose, at = self.eye_job
+            self.eye, self.eye_job = _since(pose, at, now), None
+        lens = -(p.x + AXLE_LENS * math.cos(p.yaw))
+        if self.eye_job is None and self.t - self.eye_at >= 1.0 / c.eye_fps and lens >= c.eye_till_m:
+            w = p.yaw + self.bias[1] + self.eye_off[1] + math.radians(self.noise.normal(0, c.eye_deg[1]))
+            tip = p.y + AXLE_TIP * math.sin(p.yaw) + self.bias[0] + self.eye_off[0] + self.noise.normal(0, c.eye_m[1])
+            self.eye_at = self.t
+            self.eye_job = self.t + c.eye_late_s, (now[0], tip - AXLE_TIP * math.sin(w), w), now
 
     def touched(self):
         return self.worst is not None and self.worst < 0.0
@@ -348,6 +389,9 @@ class Run:
         """Straight on until the believed tips stand ``tip_goal`` before the face (negative: behind it)."""
         p = self.truck
         x1 = -(tip_goal + AXLE_TIP)
+        self.eye, self.eye_job, self.eye_at, self.wheels = None, None, -math.inf, tuple(p.believed)
+        if self.c.eye in ("steer", "both") and tip_goal <= 0.0:
+            return self.steered_in(x1)
         if self.c.way_in == "held" or self.c.way_in == "closed" and tip_goal > 0.0:
             xs = np.linspace(min(p.believed[0], x1 - 0.05), x1, 20)
             return self.follow(np.column_stack((xs, np.zeros((20, 2)))), np.ones(20, int), np.zeros(20), V, watch=True)
@@ -361,7 +405,8 @@ class Run:
         yaw0 = p.believed[2]
         how = "arrived"
         while p.believed[0] + p.v ** 2 / (2 * BRAKE) < x1 and not self.touched():
-            if self.watch.step(p.believed, self.rolled):
+            self.see()
+            if self.watch.step(p.believed, self.rolled, self.eye if self.c.eye in ("watch", "both") else None):
                 how = "closing"
                 break
             self.tick(V, q, True)
@@ -369,11 +414,46 @@ class Run:
         going = self.driven
         while abs(p.v) > 1e-3:
             self.tick(0.0, p.q, True)
-            self.watch.step(p.believed, self.rolled + self.driven - going)
+            self.see()
+            self.watch.step(p.believed, self.rolled + self.driven - going, self.eye if self.c.eye in ("watch", "both") else None)
         self.rolled += self.driven - going
         how = "closing" if self.watch.closed() else how
+        if self.eye is not None and self.c.eye in ("watch", "both"):
+            p.believed = list(self.eye)  # what the way back is judged from
         self.learn(self.rolled, gl.wrap(p.believed[2] - yaw0))
         return how
+
+    def steered_in(self, x1: float) -> str:
+        """Into the pockets from the table's straight angle, the motor then moved by what the camera says: where the tips would
+        come to stand, going on as they point, is brought to the pallet's middle over what is left of the way."""
+        p, c = self.truck, self.c
+        self.straight()
+        if not self.down:
+            return "play"
+        q0, self.rolled, self.watch, how = p.q, 0.0, pa.WayIn(SHAPE, c.watch), "arrived"
+        q = q0
+        while p.believed[0] + p.v ** 2 / (2 * BRAKE) < x1 and not self.touched():
+            self.see()
+            if self.watch.step(p.believed, self.rolled, self.eye if c.eye == "both" else None):
+                how = "closing"
+                break
+            if self.eye is not None:
+                left = max(0.10, x1 - self.eye[0])
+                end = self.eye[1] + (AXLE_TIP + left) * math.sin(self.eye[2])
+                # a curvature k held over ``left`` moves the tips' end by k * left * (AXLE_TIP + left / 2)
+                k = max(-self.k, min(self.k, -end / (left * (AXLE_TIP + left / 2))))
+                q = p.motor_for(k)
+            self.tick(V, q, True)
+            self.rolled += p.v * gl.DT
+        going = self.driven
+        while abs(p.v) > 1e-3:
+            self.tick(0.0, p.q, True)
+            self.see()
+            self.watch.step(p.believed, self.rolled + self.driven - going, self.eye if c.eye == "both" else None)
+        self.rolled += self.driven - going
+        if self.eye is not None:
+            p.believed = list(self.eye)
+        return "closing" if self.watch.closed() else how
 
     def closing(self) -> bool:
         """The watch of a way in that is followed (``held``): no bend to go on by."""

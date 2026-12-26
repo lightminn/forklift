@@ -134,17 +134,19 @@ class WayIn:
     def __init__(self, shape: Shape, watch_m: float | None = GAP_WATCH_M):
         self.shape, self.watch, self.yaw0, self.rolled, self.least = shape, watch_m, None, 0.0, None
 
-    def step(self, p, rolled_m: float) -> bool:
-        """``rolled_m``: since it began. True: leave it now."""
+    def step(self, p, rolled_m: float, seen=None) -> bool:
+        """``rolled_m``: since it began. True: leave it now. ``seen``: the camera's pose of the moment, the room judged by it
+        and ``p``, the wheels', left the bend only (tools/pallet_align_sim.py; the truck gives none)."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
         self.rolled = rolled_m
-        room = self.shape.room(p)
+        at = p if seen is None else seen
+        room = self.shape.room(at)
         if room is not None:
             self.least = room if self.least is None else min(self.least, room)
         if self.watch is None:
             return False
         k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0
-        room = self.shape.room(_on(p, 0.05, k))
+        room = self.shape.room(_on(at, 0.05, k))
         return room is not None and room < self.watch
 
     def closed(self) -> bool:

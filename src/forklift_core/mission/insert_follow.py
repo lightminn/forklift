@@ -25,3 +25,14 @@ def fork_side_m(rear, pallet, *, tip_m: float, pallet_depth_m: float) -> tuple[f
     c, s = math.cos(pyaw), math.sin(pyaw)
     along, side = c * (rx - px) + s * (ry - py), -s * (rx - px) + c * (ry - py)
     return side + tip_m * math.sin(off), side + (-pallet_depth_m / 2 - along) * math.tan(off)
+
+
+def face_from_rear(rear, pallet, pallet_depth_m: float) -> tuple[float, float, float]:
+    """The entry face's centre and the way in, seen from the rear axle (its own frame): ``rear`` and ``pallet`` (its centre) as
+    ``fork_side_m``'s."""
+    (rx, ry, ryaw), (px, py, pyaw) = rear, pallet
+    if abs(math.remainder(ryaw - pyaw, math.tau)) > math.pi / 2:
+        pyaw += math.pi
+    dx, dy = px - pallet_depth_m / 2 * math.cos(pyaw) - rx, py - pallet_depth_m / 2 * math.sin(pyaw) - ry
+    c, s = math.cos(ryaw), math.sin(ryaw)
+    return c * dx + s * dy, -s * dx + c * dy, math.remainder(pyaw - ryaw, math.tau)

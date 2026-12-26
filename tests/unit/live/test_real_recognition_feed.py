@@ -980,3 +980,66 @@ def test_with_the_gpu_count_on_the_parent_reads_on_the_cpu_and_the_children_get_
         p = None if pool is None else _FakePool(None, state="starting")
         feed.make_read(mount, p)(w.frames, spec, "B", on, None)
         assert len(seen) == 2 and all(x == dataclasses.replace(on, ransac_count_gpu=False) for x in seen)
+
+
+# --- the deck while the forks go in ---------------------------------------------------------------------------------
+class _DeckPool:
+    """The read pool's children, in this process: what each read was asked with."""
+
+    def __init__(self, answers):
+        self.state, self.answers, self.asked = "ready", list(answers), []
+
+    def read(self, scenes, deck, stage, params, through):
+        assert stage == "deck" and len(scenes) == 1
+        self.asked.append((scenes[0], *through))
+        got = self.answers.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return [(got, "the floor's pose")]
+
+
+def _step(look, now, face):
+    row = look.step(now, face, 0.95)
+    for t in threading.enumerate():
+        if t.name == "deck-look":
+            t.join(10)
+    return row
+
+
+def test_the_deck_is_read_beside_the_insert_and_its_frames_are_kept(tmp_path):
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t = _ring(), {"now": _now(0)}
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    read = DeckRead((0.90, 0.004, 0.0), "", ("left", "right"), 4000, 0.001, 0.455)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool = _DeckPool([DeckRead(None, "no_plane"), read, read, RuntimeError("x")])
+    pool.read_, pool.read = pool.read, lambda *a: [(g, pose) for g, _ in pool.read_(*a)]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], record_dir=tmp_path / "d")
+    assert look.end() is None  # nothing was going on
+    rows = []
+    for i in range(4, 29, 5):
+        _feed(r, 5, start=i - 4)
+        t["now"] = _now(i)
+        rows.append(_step(look, _now(i), (0.97, 0.0, 0.0)))
+        rows.append(_step(look, _now(i) + 1, (0.97, 0.0, 0.0)))  # too soon for another
+    rows = [x for x in rows if x]
+    assert [x.get("why") for x in rows] == ["no_plane", None, None, "failed:RuntimeError", "failed:IndexError"]
+    assert rows[1]["tip_m"] == pytest.approx(-0.05) and rows[1]["side_m"] == pytest.approx(0.004)
+    assert [a[2] for a in pool.asked[:4]] == [True, True, False, False]  # the floor is looked for until a frame read
+    assert pool.asked[0][1] == (0.97, 0.0, 0.0) and pool.asked[2][1][0] == pytest.approx(0.90)
+    end = look.end()
+    assert end["reads"] == 2 and end["missed"] == 1 and look.end() is None
+    kept = sorted((tmp_path / "d").iterdir())
+    assert len(kept) == 5  # every frame looked at, also those whose read raised
+    with np.load(kept[0]) as z:
+        assert z["z16"].shape == (6, 8) and float(z["scale"]) == 0.001 and len(z["k"]) == 4
+
+
+def test_no_deck_is_read_while_the_pool_is_not_ready():
+    pool = _DeckPool([])
+    pool.state = "broken"
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    look = feed.DeckLook(feed.RingAdapter(_ring(), clock=lambda: _now(0)), mount, pool, _spec_pair()[0])
+    assert _step(look, _now(0), (0.97, 0.0, 0.0)) is None and _step(look, _now(9), (0.97, 0.0, 0.0)) is None
