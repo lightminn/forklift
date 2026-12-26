@@ -344,7 +344,7 @@ def test_the_straight_end_of_the_line_up_keeps_off_a_platform_too():
 
 
 def test_the_cameras_place_is_the_middle_of_three_reads_carried_on_by_the_wheels():
-    sight = pa.Sight()
+    sight = pa.Sight(pa.BUNDLED.axle_tip)
     for y in (0.010, 0.012):
         sight.took((-1.5, y, 0.0))
     assert sight.pose is None
@@ -379,3 +379,13 @@ def test_a_steered_way_in_is_backed_out_of_on_the_bend_it_came_in_by():
     at = (0.10 - shape.axle_tip, 0.038, 0.0)
     assert not pa.WayOut(shape, 0.007).step(at, 0.0) and pa.WayOut(shape, 0.007, -0.2).step(at, 0.0)
     assert not pa.WayOut(shape, 0.007, 0.2).step(at, 0.0)
+
+
+def test_a_wrong_read_does_not_put_the_tips_where_two_good_ones_do_not():
+    """Two reads with the tips in the middle, the pallet turned a degree either way, and one 46 mm off (Codex): the middles of
+    the axle's side and of the heading, each for itself, were the wrong one's."""
+    tip, sight = 1.29, pa.Sight(1.29)
+    for y, yaw in ((0.024, -0.0186), (-0.024, 0.0186), (0.023, 0.0180)):
+        sight.took((-1.4, y, yaw))
+    _, y, yaw = sight.pose
+    assert abs(y + tip * math.sin(yaw)) < 0.001

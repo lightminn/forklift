@@ -136,10 +136,12 @@ def since(pose, was, now) -> tuple[float, float, float]:
 
 class Sight:
     """Where the truck is by the camera on the way in: the middle of its last three reads, each brought to now by the wheels --
-    one read that is wrong moves it by nothing, and with none coming any more the wheels carry it on. None before three."""
+    one read that is wrong moves it by nothing, and with none coming any more the wheels carry it on. None before three.
+    The middle is of the side at the forks' tips, ``tip_m`` before the axle, not at the axle: a read that turns the pallet a
+    little swings the axle aside with it, and the middles of the two apart are a place none of the three said."""
 
-    def __init__(self):
-        self.reads = []
+    def __init__(self, tip_m: float):
+        self.tip_m, self.reads = tip_m, []
 
     def rolled(self, was, now) -> None:
         self.reads = [since(p, was, now) for p in self.reads]
@@ -150,7 +152,10 @@ class Sight:
 
     @property
     def pose(self) -> tuple[float, float, float] | None:
-        return None if len(self.reads) < 3 else tuple(sorted(v)[1] for v in zip(*self.reads, strict=True))
+        if len(self.reads) < 3:
+            return None
+        x, tip, yaw = (sorted(v)[1] for v in zip(*((x, y + self.tip_m * math.sin(a), a) for x, y, a in self.reads), strict=True))
+        return x, tip - self.tip_m * math.sin(yaw), yaw
 
 
 def bend_in(shape: Shape, p, x1: float, k_most: float) -> float:
