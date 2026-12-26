@@ -199,6 +199,7 @@ class Truth:
         self.hist: deque = deque(maxlen=2000)  # host ns, x, y, yaw, v, kappa (2 s of 1 ms ticks)
         self.lift = self.steer = self.v = 0.0
         self.lock = threading.Lock()
+        self.out = out
         self.csv = open(out / "truth.csv", "w", buffering=1 << 16)  # noqa: SIM115 -- open for the whole day
         self.csv.write("mono_ns,x,y,yaw,v,steer_wheel,steer_motor,lift,mode\n")
         self.events = open(out / "events.jsonl", "a", buffering=1)  # noqa: SIM115

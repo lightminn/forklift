@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from test_real_loop_b_mission import b_rig, b_submitted
+from test_real_loop_b_mission import b_rig, b_submitted, run_until
 
 ON = {"rig_kw": {"core_options": {"real_b_back_off_m": 1.20}}}
 
@@ -103,3 +103,22 @@ def test_backing_off_is_over_for_good_once_the_way_has_come_that_far():
     tracker.at = tracker.straight_first_m
     loop._rear_now = tuple(Way.poses[0])  # a correction puts it back near the pallet: asked about all the same
     assert not loop._b_backing_off()
+
+
+def test_the_tracker_knows_the_straight_before_its_first_command(monkeypatch):
+    from forklift_core.planning import b_approach as ba
+
+    monkeypatch.setattr(ba, "leaving", lambda poses, *a, **kw: 5)
+    r = b_rig(**ON)
+    b_submitted(r)
+    core, seen = r.core, []
+    follow = core.follow
+
+    def noting(*a, **kw):
+        if core.ms.phase == "approach":
+            seen.append(core.trackers["approach"].straight_first_m)
+        return follow(*a, **kw)
+
+    core.follow = noting
+    run_until(r, lambda: seen)  # (the rig's way goes on, not back: only the first command is looked at)
+    assert seen[0] > 0.0

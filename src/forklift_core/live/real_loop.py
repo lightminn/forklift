@@ -7972,6 +7972,8 @@ class RealLoop:
             self._followed_ns = int(now_ns)
             tr_pre_ = core.trackers.get(ms.phase)
             self._pre_follow = (ms.phase, tr_pre_, None if tr_pre_ is None else int(tr_pre_.leg_index))
+            if core.mission_kind == "B" and ms.phase == "approach":
+                self._b_backing_off()  # tells the tracker how far to keep straight before its first command
             follow_ = core.follow(t, rear, self.speed.signed_mps, TICK_S)
             if getattr(follow_, "scene_raised", False):
                 rec.branch, rec.reason = "emergency", "unsupported:scene_raised"
