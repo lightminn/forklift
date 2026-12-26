@@ -128,3 +128,22 @@ def test_a_way_found_first_is_kept_when_the_time_runs_out_after_it(monkeypatch):
     monkeypatch.setattr(st, "lined_up", lambda *a, **k: None)
     monkeypatch.setattr(st, "plan", lambda *a, shots=False, **k: found if shots else none)
     assert st.search(None, None, (), None, None, None, deadline=time.monotonic() + 5) is found
+
+
+@pytest.mark.parametrize("left_m, off", [(2.5, 0.0), (2.5, 0.01), (2.5, -0.03), (0.8, 0.0), (0.8, -0.01), (0.8, -0.03)])
+def test_a_truck_a_centimetre_off_its_line_between_walls_goes_on_without_driving_out(left_m, off):
+    """HIL 2026-12-27, a pallet carried into a trailer: 0.8 m before the place and 1 cm beside its line it drove out 1.6 m to come in
+    again, and put the pallet down 0.29 m short."""
+    walls = [Rectangle(1.0, 0.39 + 0.5, 3.0, 1.0, 0.0), Rectangle(1.0, -0.92 - 0.5, 3.0, 1.0, 0.0)]
+    box, bounds, config = Footprint(1.42, 0.17, 0.345), Bounds(-6.0, 3.0, -3.0, 3.0), replace(CONFIG, clearance_m=0.005)
+    start, goal = Pose2D(1.0 - left_m, off, 0.01), Pose2D(1.0, 0.0, 0.0)
+    got = st.straight_on(start, goal, walls, box, bounds, config)
+    assert got is not None and got.directions.min() > 0 and got.length_m < left_m + 0.05
+    assert abs(got.poses[-1][1]) <= st.BESIDE_MOST_M + 1e-6 and got.poses[-1][0] == pytest.approx(1.0, abs=1e-6)
+    checker = ha.make_checker(walls, box, bounds, None)
+    assert all(checker.free(tuple(q), 0.004) for q in got.poses)
+
+
+@pytest.mark.parametrize("start", [(0.0, 0.2, 0.0), (0.0, 0.0, 0.2), (1.5, 0.0, 0.0)], ids=("far beside", "turned", "past it"))
+def test_anything_else_is_searched_for(start):
+    assert st.straight_on(Pose2D(*start), Pose2D(1.0, 0.0, 0.0), (), BOX, BOUNDS, CONFIG) is None

@@ -75,7 +75,7 @@ STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 AISLE_M = (1.7, 4.0)  # --aisle: narrower none turns in it, wider needs none of it
-AISLE_CLEAR_M, BESIDE_CLEAR_M = 0.06, 0.02  # what a way keeps off the map's walls: turning in an aisle, straight along a trailer's wall
+AISLE_CLEAR_M, BESIDE_CLEAR_M = 0.06, 0.005  # what a way keeps off the map's walls: turning in an aisle, straight along a trailer's wall
 BESIDE_M = (0.38, 3.0)  # --beside: the truck's half width is 0.36
 AISLE_LENS_M, AISLE_REAR_M = 0.68, 0.10  # the lens before the face, where one look is sure; the least behind the truck there
 
