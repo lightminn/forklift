@@ -217,7 +217,7 @@ class Eyes:
     leaves the way in as it was. The files are a thread's: the drive's loop hands over where it is and takes what has come."""
 
     def __init__(self, go, steers=False):
-        self.steers, self.sight, self.was, self.push = steers, go.pa.Sight(), None, None
+        self.steers, self.sight, self.was, self.push = steers, go.pa.Sight(go.shape.axle_tip), None, None
         self.poses = collections.deque(maxlen=200)  # (time.time(), the pose by the wheels): a read is of a frame taken before
         self.go, self.id, self.last, self.deepest = go, f"{os.getpid()}-{time.time()}", None, None
         self.path, self.back = go.a.looks / "track.json", go.a.looks / "tracked.json"

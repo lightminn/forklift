@@ -56,6 +56,7 @@ BRAKE = 0.135  # m/s2 on the straight legs: the 2026-12-21 way in rolled 36-39 m
 TODAY = Path(__file__).resolve().parents[1] / "docs/validation/2026-12-22-pallet-align/steer_link_sweep.yaml"
 AGAIN_DEG = 1.0  # deg over 0.5 m: the three rolls' bends lie within this, or three more are rolled (six: 1.5 times)
 TAPE_M = 0.010  # m at the tips, the rolls' mean: the encoders against the tape
+SHALLOW_M = 0.03  # tools/hwday/pallet_go.py's
 FLOW_JUDGED_M = 0.10  # the tips before the face where a drive with no stand is judged: a read late by 3 cm and a stop of 3.7 cm before it
 LEARN_M = 0.10  # m of still rolls the table's straight angle weighs as much as (its 1 deg against the walk below)
 ALIGN_CAP_K = 0.5  # 1/m, the plan's curvature at most (a repaired link)
@@ -230,7 +231,7 @@ class Run:
         self.worst: float | None = None
         self.eye, self.eye_job, self.eye_at = None, None, -math.inf  # the truck by the camera on the way in; a read under way
         self.bent = None  # 1/m: the bend a steered way in came in by
-        self.sight, self.looking = pa.Sight(), False  # its reads; they are taken while the steering is set too
+        self.sight, self.looking = pa.Sight(AXLE_TIP), False  # its reads; they are taken while the steering is set too
         self.eye_off = (self.lens_rng.normal(0, case.eye_m[0]), math.radians(self.lens_rng.normal(0, case.eye_deg[0])), self.lens_rng.normal(0, case.eye_x_m)) if case.eye else None
         self.log: list = []
 
@@ -293,8 +294,8 @@ class Run:
     def watch_on(self):
         """A way in begins: nothing read on it yet; where a fault falls on it."""
         self.bent = None
-        self.sight, self.eye, self.eye_job, self.eye_at, self.wheels, self.eye_hit = pa.Sight(), None, None, -math.inf, tuple(self.truck.believed), None
-        self.eye_cut, self.eye_way = float(self.lens_rng.uniform(0.18, 0.44)), float(self.lens_rng.choice((-1.0, 1.0)))  # m, the lens to the face
+        self.sight, self.eye, self.eye_job, self.eye_at, self.wheels, self.eye_hit = pa.Sight(AXLE_TIP), None, None, -math.inf, tuple(self.truck.believed), None
+        self.eye_cut, self.eye_way = float(self.lens_rng.uniform(0.24, 0.44)), float(self.lens_rng.choice((-1.0, 1.0)))  # m, the lens to the face: a read still comes after
 
     def touched(self):
         return self.worst is not None and self.worst < 0.0
@@ -548,9 +549,10 @@ class Run:
         p = self.truck
         if self.bent is not None:  # steered in: out on the bend it came in by
             self.steer(p.motor_for(self.bent))
-        q, gone, watch = p.q, 0.0, pa.WayOut(SHAPE, self.watch.least, self.bent or 0.0)
+        q, gone = p.q, 0.0
+        watch = None if SHAPE.nearer_tip(tuple(p.believed)) > -SHALLOW_M else pa.WayOut(SHAPE, self.watch.least, self.bent or 0.0)
         while p.believed[0] - p.v ** 2 / (2 * BRAKE) > -(pa.STAND_TIP_M + AXLE_TIP) and not self.touched():
-            if watch.step(p.believed, gone):
+            if watch is not None and watch.step(p.believed, gone):
                 self.stop(True)
                 return False
             self.tick(-V, q, True)
