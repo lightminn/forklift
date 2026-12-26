@@ -12,6 +12,7 @@ import pytest
 
 from forklift_core.live import real_assembly as asm
 from forklift_core.live.real_assembly import RealRequireFailed
+from forklift_core.mcu_link.messages import Mode
 
 from real_loop_rig import PALLET, Rig
 from test_real_loop_console import ask, run_until
@@ -410,9 +411,9 @@ def test_a_gap_with_the_wheels_turning_is_a_break_as_before(ticks):
     r = rig()
     r.tick(20)
 
-    def turn():
-        r.mcu.counts[0] += 40
-        r.mcu.counts[1] += 40
+    def turn():  # 0.06 m/s, the slowest the truck is driven
+        r.mcu.counts[0] += 600
+        r.mcu.counts[1] += 600
 
     if ticks == 1:
         for _ in range(3):
@@ -454,6 +455,46 @@ def test_a_gap_with_a_wheel_command_still_acting_is_a_break():
     """Codex: the first cycle of a drive off may be the late one -- the step it dropped was the truck's."""
     r = rig()
     r.tick(20)
+    r.mcu.mode, r.mcu.gen = Mode.ARMED, r.mcu.gen + 1
+    r.tick()
     r.loop._wheel_mcu_until = int(r.loop.samples[-1].state.mcu_time_us) + 100_000  # noqa: SLF001
     _gap_for(r, 1)
     assert not r.loop.gap_standing and r.core.relocalize_generation() is not None
+
+
+def test_a_board_let_go_drives_nothing_whatever_it_was_sent_before():
+    """HIL 1180787: 0.1 s after the stop the last drive had not run out by its time; the board had been disarmed for 0.1 s."""
+    r = rig()
+    r.tick(20)
+    r.loop._wheel_mcu_until = int(r.loop.samples[-1].state.mcu_time_us) + 100_000  # noqa: SLF001
+    _gap_for(r, 1)
+    assert r.loop.gap_standing and r.core.relocalize_generation() is None
+
+
+def _roll(r, counts):
+    r.mcu.counts[0] += counts
+    r.mcu.counts[1] += counts
+
+
+@pytest.mark.parametrize("last, kept", [(3, True), (4000, False)])
+def test_a_late_tick_as_the_truck_comes_to_rest_loses_no_place(last, kept):
+    """UBAI, 2026-12-27: 0.2 s after the stop, the wheels a few counts from still -- the place was given up and the truck stood
+    for 19 min. ``last``: the counts of each STATE before it (0.3 mm is about 150)."""
+    r = rig()
+    r.tick(20)
+    for n in (4000, 2000, 1000, last, last, last):
+        _roll(r, n)
+        r.tick()
+    _gap_for(r, 1, lambda: _roll(r, 1 if kept else last))
+    assert r.loop.gap_standing is kept and (r.core.relocalize_generation() is None) is kept
+
+
+def test_a_wheel_command_that_ran_out_within_the_gap_is_a_break():
+    """Codex: over by this STATE, not by the one before: the step dropped may be its start."""
+    r = rig()
+    r.tick(20)
+    r.mcu.mode, r.mcu.gen = Mode.ARMED, r.mcu.gen + 1
+    r.tick()
+    r.loop._wheel_mcu_until = r.loop.samples[-1].state.mcu_time_us + 10_000  # noqa: SLF001
+    _gap_for(r, 1)
+    assert r.core.relocalize_generation() is not None
