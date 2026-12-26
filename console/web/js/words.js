@@ -88,13 +88,14 @@ export function driveWords(st, { mine = false } = {}) {
   const notes = (st.notes ?? []).join("\n");
   if (notes.includes("MCU STATE 없음")) return "지금은 몰 수 없습니다. 차 안의 제어 보드가 대답하지 않습니다. 보드의 USB 선과 전원을 보세요.";
   if (st.lease?.holder != null && !mine) return "지금은 몰 수 없습니다. 다른 화면이 차를 쓰고 있습니다. 그 화면에서 [처음] 으로 나가면 됩니다.";
-  if (notes.includes("시계 속도 확인이 범위 밖")) return "지금은 몰 수 없습니다. 차의 시계가 아직 맞지 않습니다. 몇 분 뒤 차의 전원을 껐다 켜세요.";
+  if (notes.includes("시계 속도 확인이 범위 밖")) return "지금은 몰 수 없습니다. 차의 시계가 아직 맞지 않습니다. 몇 분 뒤 [정비]의 예전 화면에서 [이동 모드]를 눌러 프로그램을 다시 켜세요.";
   if (st.mode !== "STOPPED" && st.why?.faults?.length) {
     const w = stopWords(st.why);
     return `지금은 몰 수 없습니다. ${w.title}. ${w.text}`.trim();
   }
-  if (st.teleop_allowed === false) return "지금은 몰 수 없습니다. 까닭은 [정비]에 적혀 있습니다.";
+  if (st.teleop_allowed === false || st.drive_allowed === false) return "지금은 몰 수 없습니다. 까닭은 [정비]에 적혀 있습니다.";
   if (readyIn(st) !== null) return '몰 준비를 하고 있습니다. <span data-live="soon"></span> 뒤에 몰 수 있습니다.';
+  if (notes.includes("시계 확인 중")) return "몰 준비를 하고 있습니다. 곧 몰 수 있습니다."; // how long is not known yet
   return "지금 몰 수 있습니다. [운전하기]를 누르세요.";
 }
 

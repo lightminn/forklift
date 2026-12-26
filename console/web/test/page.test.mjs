@@ -984,7 +984,9 @@ test("the first screen says whether the truck can be driven now, else why not (t
   assert.equal(readyIn(clock), 7);
   assert.equal(readyIn(st()), null);
   assert.match(driveWords(clock), /준비를 하고 있습니다.*data-live="soon"/);
+  assert.match(driveWords(st({ notes: ["MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다"] })), /곧 몰 수 있습니다/);
   assert.match(driveWords(st({ teleop_allowed: false })), /지금은 몰 수 없습니다/);
+  assert.match(driveWords(st({ drive_allowed: false })), /지금은 몰 수 없습니다/); // the forks alone may move
   const s = truck({ hub: HUB, state: st() });
   const home = (over = {}, v = {}) => { Object.assign(s, { state: st(over) }); return s.view({ screen: "home", starting: null, finding: null, ...v }); };
   assert.match(home().text, /지금 몰 수 있습니다/);
@@ -1016,9 +1018,10 @@ test("the map's measure is 1 m where that can be seen, and a place is told from 
 });
 
 test("the page before this one: standing is not driving, and a row of [정비] opens it at its own part", () => {
-  const armed = (over) => driveLine(st({ mode: "TELEOP", armed: true, ...over }));
+  const armed = (over, mine = true) => driveLine(st({ mode: "TELEOP", armed: true, ...over }), mine);
+  assert.match(armed({ rear_axle_speed_mps: 0 }, false), /다른 화면이 조종 중/);
   assert.match(armed({ rear_axle_speed_mps: 0 }), /^서 있음/);
-  assert.match(armed({ rear_axle_speed_mps: null }), /^서 있음/); // not driven since it was switched on
+  assert.match(armed({ rear_axle_speed_mps: null }), /^지금 몰 수 있습니다/); // no wheel seen yet: standing is not said
   assert.match(armed({ rear_axle_speed_mps: -0.2 }), /^주행 중 · 속도 -0.20/);
   assert.match(armed({ rear_axle_speed_mps: null, parts: { applied_duty: [0.3, 0.3] } }), /^주행 중/);
   assert.equal(driveLine(st()), "");

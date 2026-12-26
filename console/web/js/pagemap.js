@@ -92,7 +92,7 @@ export function awayM(pose, chassis, [x, y]) {
 // the map's measure: 1 m, but where that is too short to see or too long for the map
 export function ruleM(scale, width) {
   const fits = (m) => m * scale >= 40 && m * scale <= width * 0.4;
-  return [1, 2, 5, 10, 20, 50, 0.5, 0.2].find(fits) ?? 1;
+  return [1, 2, 5, 10, 20, 50, 0.5, 0.2, 0.1, 0.05].find(fits) ?? 1;
 }
 function drawRule(c, w, h, s, tok) { // over the size buttons
   const m = ruleM(s, w);

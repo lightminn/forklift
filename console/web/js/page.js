@@ -970,7 +970,7 @@ const NO_CHANGE = { move_by_busy: "팔레트를 옮기는 중에는 바꿀 수 �
 function moveBy() {
   const { status } = hub;
   const by_ = status?.move_by ?? null;
-  const why = !status ? "차와 이어지면 고를 수 있습니다." : !status.modes?.includes("operating") ? "운용 모드는 지금 고를 수 없습니다. 이 차의 콘솔에 들어 있지 않습니다. 차에 콘솔을 다시 설치하면 고를 수 있습니다." : "";
+  const why = !status ? "차와 이어지면 고를 수 있습니다." : !status.modes?.includes("operating") ? "운용 모드는 지금 고를 수 없습니다. 콘솔이 운용 모드 없이 켜져 있습니다. 차에 운용 모드가 설치돼 있는지 보고 콘솔을 다시 켜세요." : "";
   const can = (by) => Boolean(status) && (by === "round" || !why);
   return `<h3>팔레트 옮기는 방법</h3><div class="maps ways">${MOVE_BY.map(([by, name, say]) => `<button class="mapitem way" type="button" data-act="moveby" data-by="${by}" aria-pressed="${by === by_}"${can(by) ? "" : " disabled"}><span><b>${name}</b><small>${say}</small></span></button>`).join("")}</div>${
     why || O.by ? `<p class="note">${why || (NO_CHANGE[O.by] ?? "바꾸지 못했습니다. 조금 뒤 다시 누르세요.")}</p>` : ""}`;

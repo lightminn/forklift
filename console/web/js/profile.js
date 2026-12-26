@@ -78,12 +78,13 @@ export function standWhy(st, { waivable = false } = {}) {
 }
 
 // The top line while armed in teleop and nothing is wrong: it drives only when it moves (or, its speed unread, is driven).
-export function driveLine(st) {
+export function driveLine(st, hasLease) {
   if (!st?.armed || st.mode !== "TELEOP") return "";
   const speed = Number.isFinite(st.rear_axle_speed_mps) ? st.rear_axle_speed_mps : null;
   const duty = Array.isArray(st.parts?.applied_duty) ? st.parts.applied_duty : null;
   const moves = speed === null ? Boolean(duty?.some((d) => Math.abs(d ?? 0) > 0.01)) : Math.abs(speed) > 0.02;
-  return `${moves ? "주행 중" : "서 있음 · 지금 몰 수 있습니다"} · 속도 ${speed === null ? "—" : speed.toFixed(2)} m/s`
+  const now = moves ? "주행 중" : `${speed === null ? "" : "서 있음 · "}${hasLease ? "지금 몰 수 있습니다" : "다른 화면이 조종 중"}`;
+  return `${now} · 속도 ${speed === null ? "—" : speed.toFixed(2)} m/s`
     + (duty ? ` · 출력 L ${(duty[0] ?? 0).toFixed(2)} R ${(duty[1] ?? 0).toFixed(2)}` : "");
 }
 

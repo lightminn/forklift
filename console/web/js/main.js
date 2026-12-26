@@ -528,6 +528,7 @@ function connectMedia() {
       // its age at send taken off (a teleop picture carries age_s): a resent old picture is not fresh
       m.camera = { bitmap, frameId: head.frame_id, lastAt: cameraTakenAt(performance.now(), head.age_s),
                    aged: Number.isFinite(head.age_s) };
+      $("p-cam").classList.remove("none"); // its size counts for the drawing
       drawCamera($("cam"), { ...m.camera, state: m.session.state, cameraModel: m.cameraModel, chassis: m.chassis }, tok);
       frames.drawn(head.session_epoch, head.frame_id);
     } else if (head.t === "scan") {

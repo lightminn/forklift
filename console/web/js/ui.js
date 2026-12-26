@@ -509,16 +509,16 @@ export function render(m) {
   const notes = [...(st.notes ?? []), ...(m.frameNote ? [m.frameNote] : [])];
   $("notes").hidden = notes.length === 0;
   $("notes").textContent = notes.join(" · ");
-  renderWhy(st, m.goto?.top?.() ?? null, m.handBack?.line(st) ?? null);
+  renderWhy(st, m.goto?.top?.() ?? null, m.handBack?.line(st) ?? null, m.session.hasLease);
 }
 
 // lead 2026-12-08: the bridge's why (stop_why.py) on top; with nothing wrong, the speed and the applied output while
 // armed, else nothing. The fixed guidance goes folded and small below.
-function renderWhy(st, gotoTop = null, back = null) {
+function renderWhy(st, gotoTop = null, back = null, hasLease = false) {
   // drive to a spot (plan D9): the goto card's reason -- why it stopped or cannot go -- when the bridge names none
   const why = back?.text ? { tone: "wait", text: back.text } : st.why ?? (gotoTop ? { tone: "warn", text: gotoTop } : null);
   const banner = $("why-banner");
-  const driving = why ? "" : driveLine(st);
+  const driving = why ? "" : driveLine(st, hasLease);
   banner.hidden = !why && !driving;
   banner.dataset.tone = why ? why.tone : "ok";
   $("why-text").textContent = why ? why.text : driving;
