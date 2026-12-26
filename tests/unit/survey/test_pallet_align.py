@@ -341,3 +341,27 @@ def test_the_straight_end_of_the_line_up_keeps_off_a_platform_too():
     assert not all(free.free(tuple(p)) for p in pa.plan_to_stand(start, True, b, FP, 0.45)[0])
     got = pa.plan_to_stand(start, True, b, FP, 0.45, others=[o])
     assert isinstance(got, str) or all(free.free(tuple(p)) for p in got[0])
+
+
+def test_the_cameras_place_is_the_middle_of_three_reads_carried_on_by_the_wheels():
+    sight = pa.Sight()
+    for y in (0.010, 0.012):
+        sight.took((-1.5, y, 0.0))
+    assert sight.pose is None
+    sight.took((-1.5, 0.150, 0.1))  # one read far off moves it by nothing
+    assert sight.pose == pytest.approx((-1.5, 0.012, 0.0))
+    sight.rolled((0.0, 0.0, 0.0), (0.10, 0.0, 0.02))
+    assert sight.pose[0] == pytest.approx(-1.40) and sight.pose[2] == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("y, yaw", [(0.015, 0.0), (-0.010, 0.01), (0.0, -0.02)])
+def test_the_bend_ends_with_the_tips_in_the_middle(y, yaw):
+    shape, p = pa.BUNDLED, (-(0.13 + pa.BUNDLED.axle_tip), y, yaw)
+    x1 = shape.insert - shape.axle_tip
+    k = pa.bend_in(shape, p, x1, 5.0)
+    q = p
+    while q[0] < x1:
+        q = pa._on(q, 0.001, k)
+    assert abs(q[1] + shape.axle_tip * math.sin(q[2])) < 0.0015
+    assert pa.room_in(shape, p, x1, k) > pa.room_in(shape, p, x1, 0.0)
+    assert abs(pa.bend_in(shape, p, x1, 0.01)) <= 0.01
