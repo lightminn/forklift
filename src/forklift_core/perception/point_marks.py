@@ -136,7 +136,8 @@ def looked_past(snap: GridSnapshot, points_xy, looks, afar: bool = False) -> Gri
     cell's middle came back from beyond it, no more than ``BETWEEN_M`` apart there. What the layer marks stays as wide as it is. The layer frees the ground its error away from
     all it does not know, its own marks among it, so it leaves a row UNKNOWN along a face and round a corner, and a permit for a way
     beside them ends there while the truck stands. Asked of the cell, not along each beam: 1 degree apart they leave cells between them.
-    ``afar``: farther than ``AFAR_M`` from the LiDAR beams up to ``AFAR_RAD`` apart are enough."""
+    ``afar``: farther than ``AFAR_M`` from the LiDAR beams up to ``AFAR_RAD`` apart are enough. And from beyond the middle at all: 3/4 of a cell more left the row
+    before a wall's own cells UNKNOWN (ws1 33865)."""
     res, shape = snap.resolution_m, snap.state.shape
     at = np.floor((np.asarray(points_xy, dtype=float).reshape(-1, 2) - (snap.origin_x_m, snap.origin_y_m)) / res + 1e-6).astype(np.int64)
     at = at[((at >= 0) & (at < np.array(shape))).all(axis=1)]
@@ -155,7 +156,7 @@ def looked_past(snap: GridSnapshot, points_xy, looks, afar: bool = False) -> Gri
         close = far * apart <= BETWEEN_M
         if afar:
             close |= (far > AFAR_M) & (apart <= AFAR_RAD)
-        past = close & (np.minimum(r[one], r[two]) > far + 0.75 * res)
+        past = close & (np.minimum(r[one], r[two]) > far + (0.0 if afar else 0.75 * res))
         seen[past] = np.maximum(seen[past], stamp_s)
     on = np.isfinite(seen)
     state, stamp = snap.state.copy(), snap.free_stamp.copy()

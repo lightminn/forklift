@@ -145,6 +145,22 @@ def test_in_a_narrow_aisle_a_pole_seen_and_then_answered_by_no_beam_does_not_bec
     assert snap.state[at[0] + 12, at[1]] == FREE  # 0.6 m along the wall, looked past
 
 
+def test_in_a_narrow_aisle_no_unseen_row_is_left_before_the_marks_of_a_corner_behind():
+    """ws1 33865: standing at (2.533, -0.303, 0.826) the row of cells before the block's face stayed UNKNOWN, 2 cm nearer than what
+    was seen, and the truck was stopped there 31 times until its time was over."""
+    from forklift_core.perception.obstacle_grid import OCCUPIED, UNKNOWN
+
+    x, y, yaw, width, depth, turn = 2.678, -1.422, 0.826, 1.7714, 1.2, 0.0524  # the block opposite, in the map
+    c, s, lidar = math.cos(yaw), math.sin(yaw), 0.21
+    dx, dy = x - 2.533, y + 0.303
+    snap = _layer([_corners(c * dx + s * dy - lidar, c * dy - s * dx, turn - yaw, width, depth)], n=360, looked_past=True, on_points=True).snapshot
+    i, j = np.indices(snap.state.shape)
+    u, v = snap.origin_x_m + (i + 0.5) * snap.resolution_m + lidar, snap.origin_y_m + (j + 0.5) * snap.resolution_m
+    off = np.hypot(np.maximum(np.maximum(-0.17 - u, u - 1.29), 0.0), np.maximum(np.abs(v) - 0.315, 0.0))  # of the truck's outline
+    near = {what: off[(snap.state == what) & (off > 0.0)].min() for what in (UNKNOWN, OCCUPIED)}
+    assert near[UNKNOWN] > near[OCCUPIED] + 0.05, near
+
+
 def test_no_unseen_row_is_left_between_a_wall_and_the_ground_before_it():
     """In an aisle 2.12 m wide, between a wall's marks, given way to the points, and what the layer calls free."""
     from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
