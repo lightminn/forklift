@@ -114,6 +114,9 @@
    16 legs of 2026-12-21 and 22: at most 4 mm between them).
    --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
    (0 < D < 1), none to go back; it is gone 0.4 rad back.
+   --catch-up-ms N (0, the default: none): cycles a busy host kept the model from are run when it wakes, each at its own
+   ms, when it is no more than N ms late; later than that they are skipped, a gap the core sees. The truck's own board was
+   never late (2026-12-22 to 24, 300 min of STATEs 10.0 ms apart), the model on a loaded node was, by 29-32 ms.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -1224,6 +1227,7 @@ int main(int argc, char **argv)
         printf("product: forklift-mcu commission OPEN model rec=00000000 lim=lr1 bench16\n");
         fflush(stdout);
     }
+    const uint64_t catch_up_ns = (uint64_t)arg_long(argc, argv, "--catch-up-ms", 0) * 1000000u;
     uint64_t next = B.now_ns;
     while (!stop_requested && (duration_ms < 0 || elapsed_ms() < duration_ms)) {
         next += 1000000u;
@@ -1234,7 +1238,9 @@ int main(int argc, char **argv)
         }
         uint64_t prev = B.now_ns;
         B.now_ns = mono_ns();
-        if (next < B.now_ns) {
+        if (B.now_ns - next <= catch_up_ns) {
+            B.now_ns = next; /* --catch-up-ms: this cycle in its own time, the missed ones after it with no wait */
+        } else if (next < B.now_ns) {
             /* Late (the host stalled us): skip the missed cycles rather than run them back to back, so
                cycles stay at least 1 ms apart like the MCU's (mcu-link/3 3.3: <= 1 KTH count per ms). */
             next = B.now_ns;
