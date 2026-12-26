@@ -176,6 +176,7 @@ class WayIn:
 
     def __init__(self, shape: Shape, watch_m: float | None = GAP_WATCH_M):
         self.shape, self.watch, self.yaw0, self.rolled, self.least = shape, watch_m, None, 0.0, None
+        self.inside = self.turned = None  # (yaw, rolled) as the blades came past the face, and now
 
     def step(self, p, rolled_m: float, seen=None) -> bool:
         """``rolled_m``: since it began. True: leave it now. ``seen``: the camera's pose of the moment, the room judged by it
@@ -185,12 +186,20 @@ class WayIn:
         at = p if seen is None else seen
         room = self.shape.room(at)
         if room is not None:
+            self.turned = p[2], rolled_m
+            self.inside = self.inside or self.turned
             self.least = room if self.least is None else min(self.least, room)
         if self.watch is None:
             return False
         k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0
         room = self.shape.room(_on(at, 0.05, k))
         return room is not None and room < self.watch
+
+    def bend(self) -> float:
+        """1/m: how it turned with the blades in, by the wheels -- a way in that was steered is backed out of on this."""
+        if self.inside is None or self.turned[1] - self.inside[1] < 0.03:
+            return 0.0
+        return _wrap(self.turned[0] - self.inside[0]) / (self.turned[1] - self.inside[1])
 
     def closed(self) -> bool:
         """Stood: whether the room had gone under the watch on the way, the stop's own included."""
@@ -202,14 +211,15 @@ class WayOut:
     are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or under
     ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm), or nothing says what that was, the blades in."""
 
-    def __init__(self, shape: Shape, least: float | None):
-        self.shape, self.least, self.yaw0 = shape, least, None
+    def __init__(self, shape: Shape, least: float | None, bend: float = 0.0):
+        """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight)."""
+        self.shape, self.least, self.yaw0, self.k0 = shape, least, None, -bend
 
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
         known = rolled_m > 0.10
-        k = _wrap(p[2] - self.yaw0) / rolled_m if known else 0.0  # per metre backed
+        k = _wrap(p[2] - self.yaw0) / rolled_m if known else self.k0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
         return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, BACK_LEAST_M if known else BACK_FIRST_M))
