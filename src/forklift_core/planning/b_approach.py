@@ -267,14 +267,14 @@ def path_inside(poses, footprint, area: Rectangle, margin_m: float = 0.0) -> boo
                 and (np.abs(-s * d[..., 0] + c * d[..., 1]) <= hw + 1e-9).all())
 
 
-def path_deviation(poses, rear) -> tuple[float, float]:
+def path_deviation(poses, rear, segments=None) -> tuple[float, float]:
     """(cross-track m, |heading error| rad) of ``rear`` against the nearest segment of the path (B's off-path stop,
-    plan 10b-2: the tracker's own errors refer to the leg's end)."""
+    plan 10b-2: the tracker's own errors refer to the leg's end); of ``segments`` alone when given."""
     p = np.asarray(poses, float)
     q = np.array((float(rear.x_m), float(rear.y_m))) if hasattr(rear, "x_m") else np.asarray(rear[:2], float)
     yaw = float(rear.yaw_rad) if hasattr(rear, "yaw_rad") else float(rear[2])
     best = (math.inf, 0.0)
-    for i in range(max(len(p) - 1, 1)):
+    for i in range(max(len(p) - 1, 1)) if segments is None else segments:
         a, b = p[i, :2], p[min(i + 1, len(p) - 1), :2]
         d = _seg_dist(q, a, b)
         if d < best[0]:
@@ -283,6 +283,20 @@ def path_deviation(poses, rear) -> tuple[float, float]:
                 seg_yaw += math.pi  # a reverse segment: the truck faces against its travel
             best = (d, abs(math.atan2(math.sin(yaw - seg_yaw), math.cos(yaw - seg_yaw))))
     return best
+
+
+def path_deviations(poses, rears) -> list[tuple[float, float]]:
+    """``path_deviation`` of each of ``rears``, to the last bit. The segments near each are found for all at once: a leg of
+    metres against a predicted way, segment by segment, takes longer than a control tick."""
+    p, q = np.asarray(poses, float), np.asarray(rears, float)
+    a = p[:-1, :2] if len(p) > 1 else p[:, :2]
+    d = p[1:, :2] - a if len(p) > 1 else np.zeros_like(a)
+    dd = (d * d).sum(axis=1)
+    rel = q[:, None, :2] - a
+    t = np.clip((rel * d).sum(axis=2) / np.where(dd > 0.0, dd, 1.0), 0.0, 1.0)
+    off = np.hypot(*np.moveaxis(t[..., None] * d - rel, 2, 0))
+    near = off <= off.min(axis=1, keepdims=True) + 1e-9  # (the rounding of the two ways of reckoning lies far inside)
+    return [path_deviation(p, tuple(map(float, r)), np.flatnonzero(n)) for r, n in zip(q, near, strict=True)]
 
 
 def geometry_key(hull, area, stand) -> str:
