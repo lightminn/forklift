@@ -11,6 +11,7 @@ import asyncio
 import json
 import math
 import os
+import struct
 import sys
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import person  # noqa: E402
+import world  # noqa: E402
 from person import Person, Stopped, console  # noqa: E402
 
 from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
@@ -25,10 +27,12 @@ from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
 # (the pallet, its drop, a drop tried first that the map refuses), x m, y m, yaw deg: the world's first pallet is
 # MOCK_PALLET. The second is set down where the first one stood (2 m before the fork tips), its drop beside the first
 # one's by 1.1 m; nearer the block of the other side the truck has 0.1 m too little. A drop on something raised has three
-# more numbers: its height, and the size of what is there along and across the pallet, m (world.STANDS)
+# more numbers: its height, and the size of what is there along and across the pallet, m (world.STANDS). As many of the
+# first ones as MOCK_PALLET names stand there from the beginning. world.job has the other form: one put down is taken again
 TWO = json.loads(os.environ.get("MOCK_TWO_SPOTS",
                                 "[[[3.6,0,0],[3.5,-1.5,-90],[3.0,-1.5,-90]],[[3.6,0,0],[4.6,-1.5,-90]]]"))
-RAISED = any(len(job[1]) > 3 for job in TWO)
+JOBS = [world.job(e) for e in TWO]
+RAISED = any(len(j["drop"]) > 3 for j in JOBS)
 CAMERA = os.environ.get("MOCK_CAMERA", "0") != "0"  # one start, the pallet read by the camera (operating_pty.camera)
 PALLET_MISPLACED = [float(v) for v in os.environ.get("MOCK_MISPLACED", "0,0,0").split(",")]  # map minus true place
 
@@ -46,12 +50,12 @@ class Cards(Person):
         return await super().press(kind, **kw)
 
 
-async def _set_down(p: Person, pose: list) -> None:
+async def _set_down(p: Person, pose: list, *, turn: bool = False) -> None:
     ask = p.out / "put.json"
-    (p.out / "put.tmp").write_text(json.dumps(pose))
+    (p.out / "put.tmp").write_text(json.dumps({"turn": pose} if turn else pose))
     os.replace(p.out / "put.tmp", ask)
     await p.until(lambda: not ask.exists(), 10, "the world did not take the next pallet")
-    p.saw("the next pallet is set down", pose=pose)
+    p.saw("the pallet is turned" if turn else "the next pallet is set down", pose=pose)
 
 
 async def _again(p: Person, kind: str, fields, timeout: float = 60.0) -> dict:
@@ -66,12 +70,18 @@ async def _again(p: Person, kind: str, fields, timeout: float = 60.0) -> dict:
         await asyncio.sleep(0.5)
 
 
-async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None) -> None:
+def _pallet_now(p: Person) -> list:
+    """The pallet carried last, as a person sees it."""
+    return list(struct.unpack("<3d", (p.out / "pallet_now").read_bytes()[:24]))
+
+
+async def _carry(p: Person, n: int, mark: list, spot: list, tried: list | None, stay: int) -> None:
+    """``mark``: the pallet's place as pressed on the map; ``stay``: how many stand where the truck put them, after it."""
     drop = _pose(spot)
     st = lambda: p.status or {}  # noqa: E731
     place = lambda: st().get("placement") or {}  # noqa: E731
     pid, did = place()["pallet_id"], place()["drop_id"]
-    await p.press("place", item="pallet", id=pid, pose=[a + b for a, b in zip(pallet, _pose(PALLET_MISPLACED))])
+    await p.press("place", item="pallet", id=pid, pose=mark)
 
     on = {"surface_m": spot[3], "support_m": spot[4:6]} if len(spot) > 3 else {"surface_m": 0} if RAISED else {}
 
@@ -95,7 +105,8 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
     if tried is not None and (c := await put_drop(tried))["state"] != "bad":
         raise Stopped(f"the spot with too little room was not told: {c}")
     c = await put_drop(drop)
-    if c["state"] != "ok" or c.get("too_close"):
+    # as the page: with a way to where the camera reads it, the truck is asked all the same (operate.js)
+    if not CAMERA and (c["state"] != "ok" or c.get("too_close")):
         raise Stopped(f"pallet {n} cannot be reached from here: {c}")
     if (st().get("permit") or {}).get("start_rearms"):  # [시작] lets the truck go after the last one's end, as the page's
         gen = (await p.press("rearm"))["control_gen"]
@@ -107,7 +118,7 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
         confirm = lambda: st().get("b_confirm") or {}  # noqa: E731
         camera = lambda: dict(b_key=confirm()["key"], relook=True, goes_on=True)  # noqa: E731
         await p.until(lambda: confirm().get("key") and confirm().get("goes_on") is True and isinstance(st().get("still_serial"), int)
-                      and confirm().get("register_serial") == st().get("register_serial"), 60, "no start by the camera is offered")
+                      and confirm().get("register_serial") == st().get("register_serial"), 60, f"no start by the camera is offered (the map: {c})")
     await _again(p, "operator_start", lambda: dict(pallet_id=pid, targets_revision=st()["targets_revision"],
                                                    register_serial=place()["pallet"]["register_serial"],
                                                    still_serial=st()["still_serial"], **camera()))
@@ -146,7 +157,7 @@ async def _carry(p: Person, n: int, pallet: list, spot: list, tried: list | None
     end = (st().get("mission") or {}).get("end_reason")
     p.saw("the mission ended", n=n, end_reason=end, took_s=round(time.monotonic() - t0, 1), put_down=place().get("put_down"),
           truth=p.truth()[1:6], pose=(st().get("map") or {}).get("pose"))
-    if end != "complete" or len(place().get("put_down") or []) != n:
+    if end != "complete" or len(place().get("put_down") or []) != stay:
         raise Stopped(f"pallet {n}: {end}, put down {place().get('put_down')}")
 
 
@@ -213,10 +224,21 @@ async def two(port: int, out: Path, log: dict) -> None:
     async with console(port, out, log) as p:
         st = lambda: p.status or {}  # noqa: E731
         await _come_up(p, first=not os.environ.get("MOCK_PICK"))
-        for n, (pallet, drop, *tried) in enumerate(TWO, 1):
-            if n > 1:
-                await _set_down(p, _pose(pallet))
-            await _carry(p, n, _pose(pallet), drop, _pose(tried[0]) if tried else None)
+        stay = 0
+        for n, job in enumerate(JOBS, 1):
+            if job["pallet"] == "put":
+                mark = [float(v) for v in st()["placement"]["put_down"][-1]["pose"]]
+                x, y, yaw = _pallet_now(p)
+                if job["turn"]:
+                    await _set_down(p, [x, y, yaw + math.radians(job["turn"])], turn=True)
+            else:
+                stay += 1
+                x, y, yaw = _pose(job["pallet"])
+                mark = [a + b for a, b in zip((x, y, yaw), _pose(PALLET_MISPLACED))]
+                if n > len(world.PALLETS):
+                    await _set_down(p, [x, y, yaw])
+            p.saw("the job begins", n=n, mark=mark, pallet=[x, y, yaw + math.radians(job["turn"])])
+            await _carry(p, n, mark, job["drop"], _pose(job["tried"]) if job["tried"] else None, stay)
 
 
 def main() -> int:
