@@ -1689,3 +1689,14 @@ def test_past_the_near_stand_only_with_room_by_the_camera(go, monkeypatch, y, on
     monkeypatch.setattr(go, "straight", straight)
     del go.go_in
     assert asyncio.run(go.run()) == "in" and go.looks_n == (1 if on else 2)
+
+
+def test_the_end_of_a_way_in_says_what_a_ruler_at_the_face_reads(go, capsys):
+    p = (0.27 - go.shape.axle_tip, 0.006, 0.0)  # the truck 6 mm left of the pallet's middle: the pallet to its right
+    go.pose = (p[0], 0.001, 0.0)
+    eyes = eyes_of(go, steers=False)
+    for _ in range(3):
+        deck_read(go, eyes, p)
+    eyes.step()
+    eyes.end()
+    assert "카메라로 오른쪽 6 mm, 바퀴로 오른쪽 1 mm" in capsys.readouterr().out

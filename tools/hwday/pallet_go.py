@@ -291,11 +291,16 @@ class Eyes:
         self.over.set()
         with contextlib.suppress(Exception):
             self.files.join(1.0)
-            g = self.deepest
-            self.go.c.put("tracked_all", read=g is not None, last=g, wheels_gap_m=self.go.shape.room(self.go.pose))
+            g, at = self.deepest, self.sight.pose
+            by_wheels, by_eye = (None if p is None else self.go.pa.to_face(p, self.go.rear_x)[1] for p in (self.was, at))
+            self.go.c.put("tracked_all", read=g is not None, last=g, wheels_gap_m=self.go.shape.room(self.go.pose), steered=self.push is not None,
+                          face_side_m=by_eye, wheels_face_side_m=by_wheels)
             if g is not None:
                 say(f"  넣는 동안 카메라로 본 마지막: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, "
                     f"팔레트가 {told_side(g['side_m'])}, 옆 틈 {g['gap_m'] * 1000:.0f} mm")
+            if by_eye is not None and self.go.shape.tip(at) < 0.0:  # where a ruler reaches: the left blade's outer gap less the right one's, halved
+                say(f"  앞면에서 팔레트가 포크 가운데보다: 카메라로 {told_side(by_eye)}, 바퀴로 {told_side(by_wheels)} "
+                    "(자로는 왼쪽 포크 바깥 틈에서 오른쪽 포크 바깥 틈을 뺀 값의 반, 왼쪽이 +)")
 
 
 def told_side(m):
