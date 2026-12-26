@@ -608,3 +608,16 @@ def test_the_window_phase_follows_its_gate():
     for k in range(200):
         m2.note_request(0.0, 0.0, held=True)
         assert not tick(m2, 1.0 + 0.02 * k, trk, cmd(progress=0.58), phase="approach").hold
+
+
+def test_an_end_phase_is_looked_at_by_the_end_watch_alone():
+    """docs/plans/2026-12-27-insert-from-near.md: the extract's end holds end it where the truck stands; a stall there is
+    not judged from the drive sent, as before, and its own arrival goes first."""
+    m, trk = RealCuspMonitor(replan_phases=("transport",), end_phases=("extract",)), Trk(remaining=0.03, cusp=False)
+    r, _ = end_hold_ticks(m, trk, 1.0, 300, phase="extract")
+    assert r.hold and m.stop["reason"] == "end_stall" and m.stop["end_hold"] is True
+    assert not tick(m, 8.0, trk, cmd(status="arrived", speed=0.0), phase="extract").hold and m.stop is None
+    m, far = RealCuspMonitor(end_phases=("extract",)), Trk(remaining=0.2, cusp=False)
+    assert not end_hold_ticks(m, far, 1.0, 300, phase="extract")[0].hold  # not near the end
+    m = RealCuspMonitor(end_phases=("extract",))
+    assert drive(m, 1.0, trk, lambda k: 0.58, n=200, phase="extract") is None  # drive sent and no motion: the timeout's

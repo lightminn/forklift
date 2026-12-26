@@ -2,6 +2,7 @@
 the place on the map, the loop looks from its stand, registers what it reads and goes in, and the job runs to its end."""
 
 import math
+from types import SimpleNamespace
 
 import pytest
 from real_loop_rig import Path_, Plan
@@ -307,6 +308,28 @@ def test_what_stands_beside_the_pallet_read_from_where_it_backed_off_is_kept(sid
     if side:
         run_until(r, lambda: len(asked) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
         assert len(asked[1]["others"]) == 2, r.loop.relook_last
+
+
+def test_the_straight_back_to_read_from_starts_where_the_truck_is_now(monkeypatch):
+    """Mock n1_d0_055: a centimetre the localization moved in the 16 s of the search was steered after on 0.17 m of way, and
+    the truck stood turned by 1.5 degrees. Any other way is as it was planned."""
+    from forklift_core.planning.geometry import Pose2D
+    from forklift_core.planning.pallet_mission import MissionPlan, _reversed_by, _straight_path
+
+    r = press_rig()
+    old, now = Pose2D(0.0, 0.0, 0.0), (0.011, -0.013, 0.006)
+    plan = MissionPlan(True, "approach_only", approach=_straight_path(old, _reversed_by(old, 0.17), -1))
+    seen, prep = [], SimpleNamespace(ctx={"kind": "B", "known": True, "inputs": {"b": {}}, "targets_revision": None}, rear=None)
+    monkeypatch.setattr(r.core, "_b_adoption_refusal", lambda got, inputs: seen.append(got.approach) or "b_plan_changed")
+    monkeypatch.setattr(r.core, "_b_clipped_inputs", lambda inputs, value: inputs)
+    monkeypatch.setattr(r.core.commands, "terminate", lambda *a, **k: None)
+    monkeypatch.setattr(r.core.hooks, "rear", lambda: now)
+    for back in ({"length_m": 0.17, "reads": True}, {"length_m": 0.17}):
+        r.core._prepare_answer(prep, None, True, {"result": plan, "b": {"back_off": back}, "trace": []}, 1.0)  # noqa: SLF001
+    drawn, as_planned = seen
+    assert tuple(drawn.poses[0]) == pytest.approx(now) and drawn.length_m == pytest.approx(0.17) and set(drawn.directions) == {-1}
+    assert drawn.poses[-1] == pytest.approx([now[0] - 0.17 * math.cos(now[2]), now[1] - 0.17 * math.sin(now[2]), now[2]])
+    assert as_planned is plan.approach
 
 
 def test_a_look_from_nearer_after_the_read_back_goes_by_the_face_read():

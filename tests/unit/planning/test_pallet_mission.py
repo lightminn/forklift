@@ -1675,6 +1675,50 @@ def test_a_mark_nearer_the_put_down_than_the_planners_clearance_is_passed_at_the
         assert np.array_equal(plan.transport.poses, before.transport.poses)
 
 
+@pytest.mark.parametrize(("where", "gap_m", "found"), [
+    ("start", 0.30, "approach_search"), ("start", 0.15, "approach_search_permit"), ("start", 0.03, None),
+    ("insert", 0.15, "insert_permit"), ("insert", 0.03, None)])
+def test_a_mark_nearer_the_truck_than_the_planners_clearance_is_left_at_the_permissions(where, gap_m, found):
+    """Mock i1_d0_055 (2026-12-27): 0.27 m back towards something behind it and straight before the pallet, the way in was refused
+    where it stood (``approach:invalid_start``)."""
+    scenario = _stage_grids_scenario()
+    config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)
+    geometry = SyntheticMissionGeometry(approach_gap_m=0.45)
+    foot = geometry.unloaded_footprint
+    marks = np.zeros((180, 160), dtype=bool)
+    if where == "start":
+        i = int(np.floor((scenario.start_rear.x_m - foot.rear_m - gap_m + 4.0) / 0.05 + 1e-9)) - 1
+        marks[i, 78:83] = True
+    else:
+        at = pallet_mission.site_poses(scenario.pickup, geometry)["inserted"]
+        i, j = int((at.x_m + 4.0) / 0.05), int(np.ceil((foot.half_width_m + gap_m + 4.0) / 0.05 - 1e-9))
+        marks[i : i + 3, j] = True
+    kw = dict(occupancy=_grid(False), stage_occupancy={"approach" if where == "start" else "insert":
+                                                       replace(_grid(False), occupied=marks)})
+    before = plan_transport(scenario, config, geometry=geometry, **kw)
+    assert before.success is (found == "approach_search"), before.status
+    trace: list = []
+    plan = plan_transport(scenario, config, geometry=geometry, **kw, trace=trace, permit_clearance_m=0.06)
+    assert plan.success is (found is not None), plan.status
+    stages = [row["stage"] for row in trace]
+    assert found is None and plan.status == before.status or found in stages
+
+
+def test_the_pallet_itself_is_kept_as_far_from_on_the_way_at_the_permissions_clearance(monkeypatch):
+    seen, real = [], pallet_mission._search
+
+    def spy(start, end, rects, footprint, bounds, config, **k):
+        seen.append((config.clearance_m, rects[-1]))
+        return real(start, end, rects, footprint, bounds, config, **k)
+
+    monkeypatch.setattr(pallet_mission, "_search", spy)
+    plan_transport(_stage_grids_scenario(), geometry=SyntheticMissionGeometry(approach_gap_m=0.45), occupancy=_grid(True),
+                   permit_clearance_m=0.06)
+    (far, pallet), (near, wide) = seen
+    assert near == 0.06 < far and wide.length_m - pallet.length_m == pytest.approx(2 * (far - near))
+    assert wide.width_m - pallet.width_m == pytest.approx(2 * (far - near))
+
+
 def test_the_way_back_from_nearer_the_put_down_pallet_than_the_planners_clearance_is_planned_at_the_permissions():
     scenario = _stage_grids_scenario()
     config = replace(pallet_mission.make_transport_planner_config(), clearance_m=0.20)

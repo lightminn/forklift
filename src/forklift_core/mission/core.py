@@ -3150,7 +3150,7 @@ class MissionCore:
         if measured_kw_ and direction is not None and bool(speed_.valid):
             width_ = self._leg_end_width(t, speed_)  # every such tick, held or not
             if motion_hold_:
-                if self._end_slack_decided():
+                if self._end_slack_decided() or self._unknown_past_end():
                     self.end_hold_t = float(t)
                 self._leg_end_note = {"ahead_m": self._diag_value(measured_kw_.get("path_end_ahead_m")),
                                       "width_mps": width_, "end_hold": self.end_hold_t is not None}
@@ -4628,8 +4628,11 @@ class MissionCore:
         # the warning and the arrival where it stands; never a replan
         mon_stop_ = (getattr(hooks.cusp_monitor(), "stop", None)
                      if self.real_transport_core() and hasattr(hooks, "cusp_monitor") else None)
-        end_stall_ = (slam is not None and not d7_owned and ms.phase in ("transport", "return_home")
+        end_stall_ = (slam is not None and not d7_owned and ms.phase in ("transport", "return_home", "extract")
                       and mon_stop_ is not None and mon_stop_.get("reason") == "end_stall")
+        if end_stall_ and ms.phase == "extract":
+            # docs/plans/2026-12-27-insert-from-near.md: its end watch's stop alone, else the extract's end is as it was
+            endpoint_phases_ = endpoint_phases_ + (ms.phase,)
         stalled = (
             slam is not None
             and ms.phase in endpoint_phases_
@@ -4674,7 +4677,8 @@ class MissionCore:
             # arrival waits a second from the stop, the permission asked on those ticks, not on the stop's own tick
             stand_since_ = max(float(stand_since_), float(mon_stop_["t"]))
         refused_ = getattr(self, "_end_refused_t", None)
-        if stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"]):
+        if (stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"])
+                and ms.phase != "extract"):  # nothing is lowered there: the transport's own permission asks its way
             # 8.1 (Codex impl round 2 P2-2): the delivery straight's C1 cap refusing an occupied cell since the stop --
             # the arrival (and the lowering) stands a second clear of the last refusal
             stand_since_ = max(float(stand_since_), float(refused_))
@@ -9486,10 +9490,36 @@ class MissionCore:
         arc_, asked_ = ans_.get("arc_limit"), q_.get("asked_mps")
         return arc_ is not None and asked_ is not None and float(arc_) >= float(asked_)
 
+    def _unknown_past_end(self) -> bool:
+        """docs/plans/2026-12-27-insert-from-near.md: in the real extract, every refusal of this tick's traced
+        permission is the leg's own way's stop arc meeting cells nobody has seen, while the way left is seen free to its
+        end -- what is not known lies past the way's end. Near that end it is waited for as the leg end's slack is: with nothing
+        coming, the extract ends where the truck stands (the end watch), for going on needs no more of it. Anything
+        seen there (occupied), on the way itself, or stale evidence is the obstacle side's as before."""
+        tracker_ = self.trackers.get(self.ms.phase)
+        if not (self._real_vehicle() and self.real_transport_core() and self.ms.phase == "extract"
+                and tracker_ is not None):
+            return False
+        found_, way_ = False, 1 if tracker_.leg_ahead()[1] >= 0 else -1
+        for q_ in (self._limit_trace or {}).get("questions") or ():
+            a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
+            if a_.get("branch") in ("evidence_stale", "no_snapshot", "sensor_silent"):
+                return False
+            lim_ = a_.get("arc_limit")
+            if a_.get("path_blocked") or not a_.get("reached_end"):
+                return False
+            if a_.get("arc_blocked") and (lim_ is None or float(lim_) < asked_):
+                if a_["arc_blocked"] != "unknown" or q_.get("direction") != way_:
+                    return False
+                found_ = True
+        return found_
+
     def obstacle_evidence(self) -> bool:
         """8.1 (Codex impl round 1 P2-1): this tick's traced permission met an obstacle -- a blocked stop arc or path
         (occupied or unknown cells) whose limit refuses the speed asked (a cell at the end of an arc that still lets it
         through stops nothing, round 2 P2-1), or stale evidence, in any of its questions."""
+        if self._unknown_past_end():
+            return False
         for q_ in (self._limit_trace or {}).get("questions") or ():
             a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
             if a_.get("branch") == "evidence_stale":
@@ -13611,25 +13641,42 @@ class MissionCore:
         c["adoption"] = {"warnings": list(dict.fromkeys(warnings)), "hold_travel_m": travel, **dict(record)}
         return why
 
-    def _c_replan(self, p, value, t: float) -> bool:
+    def _b_back_from_here(self, value: dict) -> dict:
+        """The straight back to read from (``b_approach.reads``), drawn from where the truck is said to stand now: it was looked for
+        after every search had no way, 16 s in the mock, and a centimetre the localization moved meanwhile was steered after
+        with the wheels hard over on 0.17 m of way (1.5 degrees, and no longer straight before the pallet)."""
+        from forklift_core.planning.pallet_mission import _reversed_by, _straight_path
+
+        back = ((value.get("b") or {}).get("back_off") or {})
+        if not back.get("reads"):
+            return value
+        here = PlanningPose(*(float(v) for v in self.hooks.rear()))
+        path = _straight_path(here, _reversed_by(here, float(value["result"].approach.length_m)), -1)
+        return {**value, "result": replace(value["result"], approach=path)}
+
+    def _c_replan(self, p, value, t: float, refused: str | None = None) -> bool:
         """10b-3b (plan 3b-1 item 1, Codex 3b-1 impl P2-1/P2-3): a C plan asked again, once per rule, instead of
         ending the preparation -- an approach straight that collides moved back by C_GAP_STEP_M (at most
         C_GAP_PUSHES times); an approach that fails with the nominal ``e_along`` in its gap asked with the measured
         terms alone; a plan whose approach and insert pass the hold's travel limit asked once with C's straight at
         C_STRAIGHT_FLOOR_M, and that shorter straight failing asks C's own straight once more on the grids of now.
         The approach rules stay in force after that restore (a push, the measured terms); any other failure of the
-        restored plan ends the preparation. True when asked again."""
+        restored plan ends the preparation. ``refused``: why the adoption refused a plan that was found -- straight in from
+        where the truck stands is dropped for C's own way for that too, and nothing else is. True when asked again."""
         if p.ctx.get("kind") != "C" or not isinstance(value, dict):
             return False
         res = value.get("result")
         inputs = p.ctx["inputs"]
         c = {k: v for k, v in inputs["c"].items() if k != "adoption"}
         retries = list(c.get("retries", []))
-        if res is not None and not res.success and (c.get("straight_in") or {}).get("target") is not None:
+        if res is not None and (refused or not res.success) and (c.get("straight_in") or {}).get("target") is not None:
+            status = refused or str(res.status)
             c["straight_in"] = {**{k: v for k, v in c["straight_in"].items() if k not in ("target", "straight_m")},
-                                "why": "not_planned", "status": str(res.status)}
+                                "why": "not_planned", "status": status}
             self._c_straight_failed = self.commands.mission_id
-            retries.append({"rule": "straight_in_failed", "status": str(res.status)})
+            retries.append({"rule": "straight_in_failed", "status": status})
+        elif refused:
+            return False
         elif res is not None and not res.success and c.get("straight_floored") and not c.get("straight_restored"):
             # Codex 3b-1 impl r2 P2-1 / r3 P2: the shorter straight could not be planned -- C's own straight is asked
             # again on the grids of now (never the earlier answer: the grid may have changed since); planned, its
@@ -13702,6 +13749,8 @@ class MissionCore:
             elif why != "mission" and self.prepare_attempts >= self.PREPARE_ATTEMPTS:
                 cmds.terminate("failed", t, f"prepare:{why}")
             return  # the runner asks again on the next tick (preparing, nothing pending)
+        if ok and p.ctx.get("kind") == "B" and getattr(value["result"], "success", False):
+            value = self._b_back_from_here(value)
         if not ok:
             cmds.terminate("failed", t, f"prepare:error:{str(value).splitlines()[0] if value else ''}")
         elif p.ctx.get("known") and self._search_longer(p, value, t):
@@ -13725,6 +13774,8 @@ class MissionCore:
                 value["result"], self._b_clipped_inputs(p.ctx["inputs"], value))):
             cmds.terminate("cancelled", t, why_b)  # 10b-2: no ARM -- the operator sees why (and a preview)
         elif p.ctx.get("kind") == "C" and (why_c := self._c_adoption_refusal(value["result"], p.ctx["inputs"])):
+            if why_c == "blade_way_blocked" and self._c_replan(p, value, t, refused=why_c):
+                return  # something low beside its axis: C's own way may pass it
             cmds.terminate("cancelled", t, why_c)  # 10b-3b: a physical refusal, cargo free, no ARM
         elif loaded and not value["result"].success:
             for rec_ in value.get("return_backoffs", ()):  # R6: the refused attempts too
@@ -14809,10 +14860,12 @@ class MissionCore:
         self.b_plan = None if self.mission_kind != "B" else {**(b or {}), "kind": "B"}
         self.b_request = None if self.mission_kind != "B" else inputs  # 3b-1: what a stop replan asks again
         self.b_replanned = False
-        # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end)
+        # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end;
+        # the straight back to read from: a correction taken just before it, 1.4 cm aside, is steered after on 0.2 m of way)
         self.b_held_whole = (self.mission_kind == "B" and float(plan.approach.length_m) <= self.B_HOLD_WHOLE_M
                              and ("other_pallet_close" in self.b_plan.get("warnings", ())
-                                  or (inputs.get("b") or {}).get("relook_m") is not None))
+                                  or (inputs.get("b") or {}).get("relook_m") is not None
+                                  or bool((self.b_plan.get("back_off") or {}).get("reads"))))
         if self.b_plan is not None:
             state["b_approach"] = dict(self.b_plan)
         # 10b-3b: C is A's known-pallet mission on the registered C pose; its frozen region is the D5 check's
