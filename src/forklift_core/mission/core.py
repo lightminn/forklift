@@ -4319,7 +4319,8 @@ class MissionCore:
                         if self.real_cusp_ready["stop"]["reason"] == "no_progress" else self._real_cusp_decide(t, tracking))
         elif self._stand_left is not None:
             tracking = self._stand_left_tick(t, rear, tracking)
-        elif getattr(mon_now_, "standing", False) and self.stand_release_open(ms.phase):
+        elif (hasattr(mon_now_, "standing_on") and mon_now_.standing_on(ms.phase, trackers[ms.phase])
+              and self.stand_release_open(ms.phase)):
             # the wheels stand just short of a gear change and are asked to roll on: the check from here goes on meanwhile
             self._stand_steps(tuple(float(v) for v in rear), trackers[ms.phase])
         elif getattr(mon_now_, "stop", None) is None:  # (a stop just made: the check is its own)

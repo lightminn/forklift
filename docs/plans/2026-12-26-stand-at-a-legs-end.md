@@ -67,3 +67,8 @@ Codex, once (2026-12-26): P1 2, P2 2, each reproduced by a failing test and fixe
 - P2: wheels that had begun to turn on the last 20 ms were called standing. A tick at 2 mm/s or more starts the half second over.
 - P2: a 5 s window (the first version of 2.) pushed wheels held fast for 5 s, and longer with waits in between. Only turning
   wheels go on now, 3 s in all whatever waits fall in between.
+
+Found by the operating mock after that (three camera jobs, helpers slowed, side by side with main): the wheels stood on one
+tick and finished the leg on the next; the core then looked at the leg after the new one, and where the new one was the last it
+raised "no further leg to start", which ended the third job's approach. The check now runs only while the tracker is on the very
+leg the monitor saw the wheels stand on (`standing_on`).

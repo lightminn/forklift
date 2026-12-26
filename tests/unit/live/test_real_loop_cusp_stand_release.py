@@ -237,3 +237,18 @@ def test_the_next_leg_is_checked_while_the_wheels_still_try(monkeypatch):
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert way is not None and (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert core.stand_checked() is False  # the next leg's stand is looked at anew
+
+
+def test_wheels_that_finish_the_leg_after_such_a_stand_drive_on(monkeypatch):
+    """They stood on the last tick and reach the leg's end on this one: the tracker is on the next leg, here the last, and
+    there is no leg after it to look at (operating mock 2026-12-26: "no further leg to start" ended the approach)."""
+    r, _ = cusp_run(monkeypatch, stop_m=-1.0)  # none made
+    m, core = r.core.hooks.cusp_monitor(), r.core
+    leg = lambda: int(core.trackers["return_home"].leg_index)  # noqa: E731
+    run_until(r, lambda rec: core.ms.phase == "return_home" and leg() == 0 and core.trackers["return_home"].leg_remaining_m() <= 0.02)
+    monkeypatch.setattr(type(m), "standing", property(lambda self: self.stop is None and self._at_cusp))
+    run_until(r, lambda rec: leg() == 1)
+    monkeypatch.undo()
+    assert core._stand_check is None  # noqa: SLF001
+    run_until(r, lambda rec: core.commands.status in ENDED)
+    assert (core.commands.status, core.commands.end_reason) == ("done", "complete")

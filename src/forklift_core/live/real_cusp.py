@@ -319,6 +319,10 @@ class RealCuspMonitor:
         return (self.stop is None and self._at_cusp and bool(self._stand)
                 and self._stand[-1][0] - self._stand[0][0] >= STAND_LOOK_S - 1e-9)
 
+    def standing_on(self, phase, tracker) -> bool:
+        """``standing``, on the leg ``tracker`` is on now: it may have reached that leg's end since, or be another one."""
+        return self.standing and self._key == (phase, id(tracker), int(tracker.leg_index))
+
     def _stood(self, now_s, phase, tracker, raw, at_cusp, remaining, replans) -> bool:
         """The wheels have not turned for STOOD_S with the truck within the cusp's acceptance of the leg's end: it goes on
         from here (the core's checks from there first) without waiting for the stall window. Not on a wait nor before an
