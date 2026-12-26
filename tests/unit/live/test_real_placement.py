@@ -431,6 +431,22 @@ def test_a_pallet_put_down_and_placed_again_is_that_one_and_can_be_taken_off_the
     assert pl.close() and "put_down" not in read_placements(tmp_path, "map-1")[0]
 
 
+def test_the_pallet_put_down_goes_back_to_where_it_came_from():
+    """The page's two presses after a job (console/web/js/moves.js offered()): the pallet where it was put down, the old
+    drop still there, then the drop where it was picked up."""
+    r = full_rig()
+    carry(r, 1)
+    pl, book = r.loop.placement, r.core.targets
+    (first,) = pl.put
+    r.say("rearm")
+    r.tick(3)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": list(first["pose"])})[0] is None
+    assert status(r)["placement"]["put_down"][0]["under"] == "pallet"
+    assert pl.request(r.loop, {"item": "drop", "id": DROP, "pose": list(PALLET)})[0] is None
+    assert book.pallets[PID].pose == Pose(*first["pose"]) and book.destinations[DROP] == Pose(*PALLET)
+    assert book.check_submit(PID, DROP, book.revision) is None
+
+
 def test_only_the_missions_own_end_lets_the_next_start_rearm(monkeypatch):
     """Codex PR-6 round 1 P1-1: a send that latched late in the mission's last tick is no clean end."""
     r = full_rig()
