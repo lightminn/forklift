@@ -682,6 +682,8 @@ class Bridge:
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
                 if hasattr(self.scan_permit, "set_outline"):
                     self.scan_permit.set_outline(outline)  # a carried pallet is part of the truck while the client drives
+                if hasattr(self.scan_permit, "set_narrow"):
+                    self.scan_permit.set_narrow(strict and self.goto.narrow())
                 self.scan_permit.set_strict(strict)
                 self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:

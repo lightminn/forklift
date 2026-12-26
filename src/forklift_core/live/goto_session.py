@@ -472,6 +472,10 @@ class GotoSession:
         """The goal's outline of the loaded truck, for the strict permit (None: the empty truck's)."""
         return None if self.goal is None else self.goal.outline
 
+    def narrow(self) -> bool:
+        """Whether the goal lies between walls the truck passes closely."""
+        return self.goal is not None and self.goal.narrow
+
     def view(self, arbiter=None) -> dict:
         """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""

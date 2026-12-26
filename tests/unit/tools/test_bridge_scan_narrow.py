@@ -1,0 +1,86 @@
+"""A goal between walls (``Goal.narrow``): the permit goes by the LiDAR's points, not by the marks grown round them
+(perception.point_marks, docs/plans/2026-12-27-scaled-aisle-trailer.md)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from test_bridge_scan import World
+from test_bridge_scan_fallback import CFG, fix, survey
+
+from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, GridSnapshot
+from forklift_core.perception.point_marks import point_marks
+
+SHOWN = replace(CFG, unseen_blocks=False)
+# a trailer 1.35 m wide inside, the truck's axis 0.43 m from its left wall and 0.92 m from the other (columns gathered)
+LEFT, RIGHT = (-1.0, 3.5, 0.43, 0.6), (-1.0, 3.5, -1.1, -0.92)
+
+
+def world(boxes, *, narrow, walls=()):
+    w = World(boxes)
+    w.permit.set_fallback(SHOWN, survey(walls))
+    w.step(5)
+    w.permit.set_narrow(narrow)
+    w.permit.set_strict(True)
+    w.step(35)
+    return w
+
+
+def straight(w, direction=1):
+    return w.permit([0.0], direction, 0.1)
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_the_way_beside_a_wall_seven_centimetres_off_is_open_to_a_narrow_goal_alone(direction):
+    assert straight(world([LEFT, RIGHT], narrow=False), direction)[0] == 0.0
+    assert straight(world([LEFT, RIGHT], narrow=True), direction)[0] >= 0.1
+
+
+def test_it_goes_on_beside_the_wall():
+    w = world([LEFT, RIGHT], narrow=True)
+    for _ in range(100):
+        w.step(1, speed=0.1)
+        assert straight(w)[0] >= 0.1
+
+
+@pytest.mark.parametrize("box", [(1.4, 1.45, -0.05, 0.05), (1.4, 1.5, 0.33, 0.43), (1.4, 1.5, -0.92, -0.34)])
+def test_what_stands_in_the_way_holds_it(box):
+    """A post before the forks, one on the near wall reaching 3 cm into the truck's way, one from the far wall."""
+    v, why = straight(world([LEFT, RIGHT, box], narrow=True))
+    assert v < 0.1 and why == "occupied"
+
+
+def test_the_next_goal_is_held_as_ever():
+    w = world([LEFT, RIGHT], narrow=True)
+    w.permit.set_strict(False)
+    w.permit.set_narrow(False)
+    w.permit.set_strict(True)
+    w.step(35)
+    assert straight(w)[0] == 0.0
+
+
+def test_the_surveys_wall_that_no_beam_sees_still_holds_it():
+    behind = (-0.45, -0.25, -0.3, 0.3)
+    w = world([], narrow=True, walls=[behind])
+    w.override = lambda a, r: np.where(np.abs(a) > 2.0, np.nan, r)
+    w.permit.put_fix(fix(w.permit))
+    w.step(40)
+    assert straight(w, 1)[0] > 0.0
+    v, why = straight(w, -1)
+    assert v < 0.1 and why == "occupied" and w.permit.permit_block(why)["map_cells"] > 0
+
+
+def test_a_mark_with_no_point_near_it_stays_and_a_grown_one_gives_way():
+    state = np.full((200, 200), FREE, dtype=np.uint8)
+    state[100:105, 100:110] = OCCUPIED  # x 5.00-5.25, y 5.0-5.5: a wall at x = 5.24 grown towards the truck
+    state[60, 60] = OCCUPIED
+    snap = GridSnapshot(state, np.zeros(state.shape), 1.0, (0.0, 0.0, 0.0), 0, 1)
+    got = point_marks(snap, [(5.24, y) for y in np.arange(5.0, 5.5, 0.01)], (4.0, 4.0, 0.0))
+    ij = np.argwhere(got.occupied)
+    x, y = got.origin_x_m + (ij[:, 0] + 0.5) * got.resolution_m, got.origin_y_m + (ij[:, 1] + 0.5) * got.resolution_m
+    wall = x > 4.5
+    assert got.resolution_m == 0.025 and wall.sum() == 20 and np.allclose(x[wall], 5.2375)
+    assert np.allclose(sorted(set(x[~wall])), [3.0125, 3.0375]) and (~wall).sum() == 4
+    assert snap.occupied.sum() == 51  # the layer's own is as it was

@@ -364,6 +364,7 @@ class ScanPermit:
         fp = b["footprint"]
         self.footprint = Footprint(float(fp["front_m"]), float(fp["rear_m"]), float(fp["half_width_m"]))
         self.outline: Footprint | None = None  # drive to a spot with a load: set_outline
+        self.narrow = False  # a goal between walls: set_narrow
         self.body_front_m = float(b["body_front_m"])
         h = float(b["hall_half_m"])
         self.hall = SimpleNamespace(x_min_m=-h, x_max_m=h, y_min_m=-h, y_max_m=h)
@@ -485,6 +486,8 @@ class ScanPermit:
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
         self.bundle = BundlePermit(self.layer.permission.config)
         self.generation += 1
+        self._points: deque = deque()  # (stamp_s, odometry-frame points) of the last scans, for a narrow goal alone
+        self._points_view: tuple = (None, None)  # (snapshot, its copy with the points marked)
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
         self._kept = None
@@ -809,6 +812,35 @@ class ScanPermit:
 
         self.outline = None if outline is None else grown(self.footprint, outline)
 
+    def set_narrow(self, on: bool) -> None:
+        """A goal between walls (``Goal.narrow``): what the LiDAR sees is marked where its points are instead of grown by
+        the layer's bounds (``perception.point_marks``). Set with a policy change, as the outline."""
+        self.narrow = bool(on)
+        self._points.clear()
+
+    def _keep_points(self, scan) -> None:
+        from forklift_core.perception.point_marks import KEEP_S
+
+        r = scan.ranges_m
+        ok = np.isfinite(r) & ~scan.self_hit & (r >= self.layer.grid.config.range_min_m) & (r <= scan.limit_m)
+        x, y, yaw = scan.odom_rear
+        mx, my, myaw = scan.laser_in_rear
+        a, c, s = yaw + myaw + scan.angles_rad[ok], math.cos(yaw), math.sin(yaw)
+        self._points.append((scan.stamp_s, np.column_stack((x + mx * c - my * s + r[ok] * np.cos(a),
+                                                            y + mx * s + my * c + r[ok] * np.sin(a)))))
+        while self._points[0][0] < scan.stamp_s - KEEP_S:
+            self._points.popleft()
+
+    def _at_points(self, snap):
+        """``snap`` as a narrow goal is held by it. Made once a snapshot; without a scan yet, ``snap`` itself."""
+        if not self._points or snap is None:
+            return snap
+        if self._points_view[0] is not snap:
+            from forklift_core.perception.point_marks import point_marks
+
+            self._points_view = (snap, point_marks(snap, np.concatenate([p for _, p in self._points]), self.pose))
+        return self._points_view[1]
+
     def _footprints(self, direction: int = 0) -> tuple:
         fp, own = self.layer.footprints(False, direction)
         return fp if self.outline is None else self.outline, own
@@ -1044,6 +1076,8 @@ class ScanPermit:
             batch.append(ObstacleScan(
                 t_scan, SENSOR, pose, (mx, my, myaw), angles, ranges, self_hit, True,
                 (own.front_m, own.rear_m, own.half_width_m), np.full(len(angles), self.limit_m)))
+            if self.narrow:
+                self._keep_points(batch[-1])
             self.last_used_s = t_scan
             # references the permit already holds, for the console display only (never read back by the permit)
             self.shown_scan = (t_scan, pose, angles, ranges, self.generation)
@@ -1113,6 +1147,8 @@ class ScanPermit:
             return (0.0, "no_scan_in_grid"), None  # every scan of it was too old when it was made: nothing seen
         snap, key = self._grid_for_answer()
         sub = self.fb_snap is not None and snap is self.fb_snap
+        if self.narrow and self.unseen_shown:
+            snap = self._at_points(snap)
         fp, own = self._footprints(direction)
         args = dict(pose=self.pose, curvatures=list(curvatures), direction=direction, check_speed_mps=check_speed,
                     footprint=fp, own_footprint=own)
@@ -1361,6 +1397,11 @@ class ScanPermit:
         if block is None or block.get("blocked") != "occupied" or not getattr(self, "_fb_occ_xy", None):
             return block
         cells = block.get("cells_xy_m") or ([block["first_cell_xy_m"]] if block.get("first_cell_xy_m") else [])
+        s = self.snapshot
+        if self.narrow and s is not None:  # its cells are finer than the ones the survey's walls are kept in
+            r = s.resolution_m
+            cells = {tuple(o + (math.floor((v - o) / r) + 0.5) * r for v, o in zip(c, (s.origin_x_m, s.origin_y_m), strict=True))
+                     for c in cells}
         n = sum((round(float(x), 3), round(float(y), 3)) in self._fb_occ_xy for x, y in cells)
         return {**block, "map_cells": n} if n else block
 
