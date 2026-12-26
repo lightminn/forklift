@@ -60,6 +60,7 @@ NEAR_ENOUGH = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_sta
 WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
+SHOWN_S = 1.0  # a refusal and the state that tells why, apart by at most
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
@@ -88,6 +89,10 @@ class NoWay(End):
 
 class NoAnswer(End):
     """The map's side did not answer in time."""
+
+
+class NoPlace(End):
+    """The truck's place on the map was in doubt again by the time it was to be handed over; the lease is still held."""
 
 
 class Stood(d.Again):
@@ -665,7 +670,30 @@ async def goto(c, a, way=None, wait=True):
     if snap.get("confirm"):
         await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, confirm=True, snap_pose=snap["pose"])
 
-    return await watched(c, a, gid, goal, shape, p, way, wait)
+    try:
+        return await watched(c, a, gid, goal, shape, p, way, wait)
+    except NoPlace as why:
+        c.put("goto_again", why=str(why), after_s=0.0, n=way.n)
+        say(f"  {why} — 자리가 정해지면 다시 찾습니다", big=True)
+        await give_back(c)
+    return await goto(c, a, way, wait)  # which waits for the place, a person's word on it too
+
+
+async def hand_over(c):
+    """The truck to goto_drive.py. A look taken while the way was searched may have left the truck's place open (a wheel's
+    bad reading, 2026-12-26): refused for that alone, it is asked for again; for anything else it ends as ever."""
+    try:
+        await c.must("lease_release", handoff="goto")
+    except s.Refused as no:
+        end = time.monotonic() + SHOWN_S
+        while no.reason == "goto_not_ready" and time.monotonic() < end:  # the state that says so may come after the answer
+            c.check()
+            g = c.state.get("goto") or {}
+            loc = g.get("localize") or {}
+            if c.state["mode"] != "STOPPED" and (loc.get("candidates") or loc.get("status") == "refused" or g.get("place") is not None):
+                raise NoPlace("길을 찾는 사이 차 자리가 다시 불확실해짐") from no
+            await asyncio.sleep(0.05)
+        raise
 
 
 def from_mark(a, goal, at):
@@ -694,7 +722,7 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
     watcher, others = None, False
     try:
         if c.lease is not None:
-            await c.must("lease_release", handoff="goto")
+            await hand_over(c)
             c.lease = c.gen = None
         watcher = asyncio.create_task(watch())
         said, end, last = None, time.monotonic() + GOTO_S, time.monotonic()

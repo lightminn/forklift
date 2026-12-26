@@ -655,6 +655,53 @@ def test_a_place_picked_and_the_lease_given_back_at_once_is_gone_on_with(tmp_pat
     assert len(c.asked) == 6
 
 
+class Refusing(Console):
+    """The first handover refused: a look taken meanwhile says ``shown`` of the truck's place, one state later."""
+
+    def __init__(self, shown, reason="goto_not_ready", mode="PAUSED"):
+        super().__init__(localize={"status": "accepted"})
+        self.shown, self.reason, self.mode, self.late, self.closed = shown, reason, mode, None, False
+
+    def check(self):
+        g = self.state["goto"]
+        if self.late == 0:
+            g.update(self.shown, ready=False)
+            self.state["mode"] = self.mode
+        elif self.late == -4 and self.mode != "STOPPED":  # a person picked the place, or the next look settled it
+            g.update(localize={"status": "accepted"}, place=None, ready=True)
+        self.late = None if self.late is None else self.late - 1
+
+    async def must(self, kind, **f):
+        if kind == "lease_release" and self.late is None and self.shown is not None:
+            self.asked.append((kind, f))
+            self.late = 1
+            raise pg.s.Refused(kind, {"reason": self.reason})
+        if kind == "lease_release" and "handoff" not in f:
+            self.asked.append((kind, f))
+            return {}
+        self.shown = None if self.late is not None and self.late < -4 else self.shown
+        return await super().must(kind, **f)
+
+
+@pytest.mark.parametrize("shown", [{"localize": {"status": "accepted", "candidates": [[1, 2, 0]]}}, {"localize": {"status": "refused", "reason": "ambiguous"}},
+                                   {"place": {"place_id": "p"}}])
+def test_a_place_in_doubt_at_the_handover_is_waited_for_and_the_way_asked_again(tmp_path, shown):
+    c = Refusing(shown)
+    a = there(tmp_path, c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release", "lease_release", "lease_request", "goto_set", "lease_release"]
+    assert [f for k, f in c.asked if k == "lease_release"] == [{"handoff": "goto"}, {}, {"handoff": "goto"}] and a.start is not None
+
+
+@pytest.mark.parametrize("shown,reason,mode", [({}, "goto_not_ready", "PAUSED"), ({"localize": {"status": "accepted", "candidates": [[1, 2, 0]]}}, "no_lease", "PAUSED"),
+                                               ({"localize": {"status": "accepted", "candidates": [[1, 2, 0]]}}, "goto_not_ready", "STOPPED")])
+def test_a_handover_refused_for_anything_else_ends_as_ever(tmp_path, monkeypatch, shown, reason, mode):
+    monkeypatch.setattr(pg, "SHOWN_S", 0.3)
+    c = Refusing(shown, reason, mode)
+    with pytest.raises(pg.End, match=f"lease_release 거부: {reason}"):
+        there(tmp_path, c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
+
+
 def test_a_stop_after_a_lost_place_is_not_driven_on_from(tmp_path, monkeypatch):
     c = Console()
     c.ends = [("failed", "lost")]
