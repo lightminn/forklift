@@ -224,7 +224,35 @@ export function highNotes(raised) {
   return out;
 }
 
-// v: {st, hub, task, marks, watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
+// ------------------------------------------------------------------ the floor before the drop
+// What the truck takes of the floor before a pallet's face, from it back: to come for the pallet it stands straight before it
+// first (planning/placement_check.py's straight in, by the measured truck; the round's own stand is 0.1 m nearer), to put it down
+// it only backs out. HALF_M: to each side of the way in. tests/unit/planning/test_placement_check.py holds these to the planner's.
+export const FRONT = { again: 2.45, out: 2.15, half: 0.43 };
+const AT_FACE_M = 0.1; // what the map shows this near the face is the pallet that stood there
+
+// m of floor free before the face of `at`, no farther than asked for. ground: pagemap.js's groundOf, {free(x, y), step}
+export function frontFree(ground, at, most = FRONT.again) {
+  const [c, s] = [Math.cos(rad(at[2])), Math.sin(rad(at[2]))];
+  const step = ground.step / 2;
+  for (let d = AT_FACE_M; d < most; d += step) {
+    for (let l = -FRONT.half; l <= FRONT.half; l += step) {
+      if (!ground.free(at[0] - d * c - l * s, at[1] - d * s + l * c)) return d;
+    }
+  }
+  return most;
+}
+// told as the drop is marked, on both ways of moving; it keeps nobody from the start. No map, no word.
+export function frontNotes(ground, drop) {
+  if (!ground || !drop) return [];
+  const free = frontFree(ground, drop);
+  if (free >= FRONT.again) return [];
+  const more = `${(Math.ceil((FRONT.again - free) * 10 - 1e-6) / 10).toFixed(1)} m`;
+  return [free >= FRONT.out ? `여기는 내릴 수 있지만, 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`
+    : `내릴 곳 앞이 좁아 못 내릴 수 있습니다. 내리고 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`];
+}
+
+// v: {st, hub, task, marks, front: frontNotes', watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
 export function moveView(v) {
   const { st, hub, task, marks } = v;
   const r = hub?.round;
@@ -282,7 +310,7 @@ export function moveView(v) {
   const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
   if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: offered(v.offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지 아직 찾고 있습니다. 자리는 먼저 찍어도 됩니다.</p>'), side: old, marks: both };
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: offered(v.offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
-  const raised = highNotes(v.raised).map((x) => `<p class="note">${x}</p>`).join("");
+  const raised = [...highNotes(v.raised), ...(v.front ?? [])].map((x) => `<p class="note">${x}</p>`).join("");
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
   return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
 }

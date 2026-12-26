@@ -257,6 +257,22 @@ export function wallCells(site) {
   }
   return cells.get(site.bitmap);
 }
+// where a made map shows floor: what is a wall, was erased, was never seen or is off the map is closed to the truck's planner too
+const grounds = new WeakMap();
+export function groundOf(site) {
+  if (!site) return null;
+  if (!grounds.has(site.bitmap)) {
+    const { origin_m: o, width, height, resolution_m: r } = siteGridLike(site.decl).head;
+    const c = canvas(width, height).getContext("2d", { willReadFrequently: true });
+    c.drawImage(site.bitmap, 0, 0);
+    const d = c.getImageData(0, 0, width, height).data;
+    grounds.set(site.bitmap, { step: r, free: (x, y) => {
+      const [i, j] = [Math.floor((x - o[0]) / r), height - 1 - Math.floor((y - o[1]) / r)];
+      return i >= 0 && i < width && j >= 0 && j < height && classify(d[4 * (j * width + i) + 3]) === "floor";
+    } });
+  }
+  return grounds.get(site.bitmap);
+}
 function drawStood(c, [x, y], tok) { // where the truck stopped short of home; which way it faces is not told
   c.beginPath();
   c.arc(x, y, 9, 0, 7);
