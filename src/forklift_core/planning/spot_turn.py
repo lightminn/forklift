@@ -31,6 +31,7 @@ LINED_MOST_M, LINED_LEAST_M = 3.0, 0.5  # a goal's own straight way in, as betwe
 LINED = (1.0, 0.75, 0.5, 0.25)  # how much of it is driven straight after the search's way
 SHORT_SHARE = 0.1  # of the time given: the usual search's before the others, and each of ``lined_up``'s
 FEW_CHANGES = 6  # gear changes with which turning on the spot is taken without looking whether lining up has fewer
+BESIDE_MOST_M, ON_RAD = 0.02, pi / 60  # ``straight_on``: beside the goal at most, as a pallet lands beside its place anyway; and headed as it but for this
 LOOK_ON, LOOK_ON_S = 6, 6.0  # joins searched after the best way so far, and for how long: 0.3-3 s each where they fail
 
 
@@ -163,6 +164,25 @@ def lined_up(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, 
                                    deadline=min(ends) if ends else None, **extra)
         if got.success:
             return joined((start.x_m, start.y_m, ha._wrap(start.yaw_rad)), [], got, [(into, -1, 0.0)])
+    return None
+
+
+def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()):
+    """One curve on without a gear change, to the goal or to the nearest place up to ``BESIDE_MOST_M`` beside it, the heading the goal's; None
+    where there is none. Between two walls a truck a centimetre off its line has no room to come back to it in the last metre, and else
+    drives out and in again for that centimetre."""
+    along, across = np.cos(goal.yaw_rad), np.sin(goal.yaw_rad)
+    if abs(ha._wrap(start.yaw_rad - goal.yaw_rad)) > ON_RAD or (goal.x_m - start.x_m) * along + (goal.y_m - start.y_m) * across <= 0.0:
+        return None
+    one = replace(config, **SHOT, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
+    extra = {"barred": barred} if barred else {}
+    for off in (0.0, *(s * n * 0.01 for n in range(1, round(BESIDE_MOST_M * 100) + 1) for s in (1, -1))):
+        if deadline is not None and time.monotonic() > deadline:
+            return None
+        got = ha.plan_hybrid_astar(start, Pose2D(goal.x_m - off * across, goal.y_m + off * along, goal.yaw_rad), obstacles, footprint, bounds, one,
+                                   occupancy=occupancy, deadline=deadline, **extra)
+        if got.success and got.directions.min() > 0:
+            return got
     return None
 
 
