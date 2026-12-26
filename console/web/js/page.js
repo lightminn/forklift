@@ -83,9 +83,15 @@ const oper = createOperateTask({ now });
 const going = createSpotTask({ now });
 const tasks = [round, survey, oper, going];
 const spot = createSpot();
+function keptStop(id) {
+  try {
+    if (id) sessionStorage.setItem("page.stopped", id);
+    return sessionStorage.getItem("page.stopped");
+  } catch { return null; }
+}
 // sending the truck to a place: sent: the goal this page sent last; moved: the place was changed since; nudge: driven by hand until its
 // wheels were seen turning; resume: {id, until}: [이어 가기], said again until the state shows it taken; map: the map the place is on
-const G = { sent: null, moved: false, nudge: false, resume: null, map: null, held: null }; // held: the goal a STOP was pressed on: not watched from then on
+const G = { sent: null, moved: false, nudge: false, resume: null, map: null, held: keptStop(), again: keptStop() !== null }; // held: the goal a STOP was pressed on: not watched from then on; again: pressed before this page was loaded anew, perhaps never sent
 const marks = createMarks();
 const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, pickId: null, elsewhere: null, down: null, aim: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
@@ -207,8 +213,10 @@ const ASK_SPOT = {
   ...ASK,
   set: (f, job) => req("goto_set", { goal_id: job.goalId, ...f }),
   lease: (f, job) => {
-    job.given = false; // not taken in time: asked for anew
-    return ASK.lease(f, job);
+    return Promise.resolve(ASK.lease(f, job)).then((r) => { // not taken in time: asked for anew, and only this page's once it has it
+      if (r?.t === "ack") job.given = false;
+      return r;
+    });
   },
   confirm: (f, job) => {
     const { goal } = session.state.goto;
@@ -225,6 +233,10 @@ const ASK_SPOT = {
 };
 function watchGoal() { // the truck stands within a second of this page's silence, whatever screen it shows
   const goal = linkDown() ? null : session.state?.goto?.goal;
+  if (goal && G.again) {
+    G.again = false;
+    if (goal.goal_id === G.held) pressStop("console");
+  }
   if (G.resume && (G.resume.id !== goal?.goal_id || !goal.waiting?.press || now() > G.resume.until)) G.resume = null;
   if (goal && goal.goal_id !== G.held && (G.resume || watched(session.state, clientId))) send({ t: "goto_watch", session_epoch: session.epoch, goal_id: goal.goal_id, ...(G.resume ? { resume: true } : {}) });
 }
@@ -458,6 +470,7 @@ function connectMedia() {
 function pressStop(source) {
   M.down = M.aim = null; // a place being pressed starts nothing after it
   Object.assign(G, { resume: null, held: session.state?.goto?.goal?.goal_id ?? null }); // a watch must not come before a STOP kept back by the link
+  keptStop(G.held);
   S.r = null;
   hands.halt("stop");
   for (const t of tasks) t.halt();
@@ -640,7 +653,10 @@ const ACT = {
   adopt() { openMap(madeOf(hub.status, null)); },
   use(b) { openMap(hub.status?.survey?.maps?.[Number(b.dataset.k)]); },
   letmap() { B.letGo = hub.status?.teleop_variant?.name ?? null; },
-  unpress() { for (const t of tasks) t.halt(); },
+  unpress() {
+    if (going.job?.given) return pressStop("console"); // handed over since the button was drawn
+    for (const t of tasks) t.halt();
+  },
   move() {
     S.care = false;
     S.screen = "move";
@@ -664,7 +680,7 @@ const ACT = {
   },
   sendthere() { if (going.job) going.job.there = nowState()?.goto?.snap?.pose ?? null; },
   respot() {
-    going.halt();
+    ACT.unpress();
     spot.clear();
     Object.assign(G, { sent: null, moved: true });
   },
