@@ -343,7 +343,7 @@ def test_the_straight_end_of_the_line_up_keeps_off_a_platform_too():
     assert isinstance(got, str) or all(free.free(tuple(p)) for p in got[0])
 
 
-def test_the_cameras_place_is_the_middle_of_three_reads_carried_on_by_the_wheels():
+def test_the_cameras_place_is_the_middle_of_its_reads_carried_on_by_the_wheels():
     sight = pa.Sight(pa.BUNDLED.axle_tip)
     for y in (0.010, 0.012):
         sight.took((-1.5, y, 0.0))
@@ -352,6 +352,16 @@ def test_the_cameras_place_is_the_middle_of_three_reads_carried_on_by_the_wheels
     assert sight.pose == pytest.approx((-1.5, 0.012, 0.0))
     sight.rolled((0.0, 0.0, 0.0), (0.10, 0.0, 0.02))
     assert sight.pose[0] == pytest.approx(-1.40) and sight.pose[2] == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize("wrong", [2, 3])
+def test_wrong_reads_in_a_row_leave_it_with_the_ones_before_them(wrong):
+    sight = pa.Sight(1.29)
+    for _ in range(4):
+        sight.took((-1.5, 0.010, 0.0))
+    for _ in range(wrong):
+        sight.took((-1.5, 0.050, 0.1))
+        assert sight.pose == pytest.approx((-1.5, 0.010, 0.0))
 
 
 @pytest.mark.parametrize("y, yaw", [(0.015, 0.0), (-0.010, 0.01), (0.0, -0.02)])
