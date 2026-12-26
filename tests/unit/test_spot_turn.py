@@ -77,4 +77,20 @@ def test_an_end_in_a_wall_is_said_as_the_search_says_it():
 def test_the_time_given_is_kept():
     began = time.monotonic()
     got = st.plan(Pose2D(0, 0, 0), Pose2D(0.4, -0.5, pi / 2), aisle(1.98), BOX, BOUNDS, CONFIG, deadline=began)
-    assert got.status == "timeout" and time.monotonic() - began < 3
+    assert got.status == "timeout" and time.monotonic() - began < 0.5
+
+
+def test_a_barred_way_is_not_taken_by_the_strokes_either():
+    """What held the truck once is left out of the next way: at the start in the gear it drives, at the goal in the gear it arrives in."""
+    start, goal = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)
+    for gear in (1, -1):
+        for end, k in ((start, 1), (goal, -1)):
+            plan = st.plan(Pose2D(*start), Pose2D(*goal), (), BOX, BOUNDS, CONFIG, deadline=time.monotonic() + 20, barred=((*end, gear),))
+            assert plan.success, plan.status
+            checked(plan, start, goal, ())
+            assert int(plan.directions[k]) == -gear
+
+
+def test_standing_at_the_goal_nothing_is_driven():
+    plan = st.plan(Pose2D(0, 0, 0), Pose2D(0, 0, 0), (), BOX, BOUNDS, CONFIG)
+    assert plan.success and plan.length_m == 0.0
