@@ -285,6 +285,23 @@ def path_deviation(poses, rear) -> tuple[float, float]:
     return best
 
 
+def path_deviations(poses, rears) -> tuple[np.ndarray, np.ndarray]:
+    """``path_deviation`` of every pose of ``rears`` at once: a leg of metres against a predicted way took longer than a
+    control tick one by one."""
+    p, q = np.asarray(poses, float), np.asarray(rears, float)
+    a, b = (p[:-1], p[1:]) if len(p) > 1 else (p, p)
+    d = b[:, :2] - a[:, :2]
+    dd = (d * d).sum(axis=1)
+    rel = q[:, None, :2] - a[None, :, :2]
+    t = np.where(dd > 0.0, np.clip((rel * d).sum(axis=2) / np.where(dd > 0.0, dd, 1.0), 0.0, 1.0), 0.0)
+    off = np.hypot(*np.moveaxis(t[..., None] * d - rel, 2, 0))
+    at = off.argmin(axis=1)
+    yaw = np.where(dd > 0.0, np.arctan2(d[:, 1], d[:, 0]), a[:, 2])
+    yaw = yaw + np.where(np.cos(yaw - a[:, 2]) < 0.0, math.pi, 0.0)  # a reverse segment, as above
+    turned = q[:, 2] - yaw[at]
+    return off[np.arange(len(q)), at], np.abs(np.arctan2(np.sin(turned), np.cos(turned)))
+
+
 def geometry_key(hull, area, stand) -> str:
     """The B confirmation's geometry version (Codex 10b-2 impl round 1 P1-2): what the console drew and the operator
     confirmed, mm / mrad rounded."""

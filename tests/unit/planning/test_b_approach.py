@@ -579,3 +579,19 @@ def test_the_free_way_straight_is_judged_at_once_and_as_one_pose_after_the_other
         assert len(asked) - n <= 3, "the exact distance is asked where the bound does not tell, not at every pose"
         whys.append((got[1], got[0] > 0.0))
     assert {("hull_too_close", True), ("outside_area", True), (None, True)} <= set(whys), set(whys)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_whole_ways_deviations_are_those_of_its_poses(sign):
+    """All of a predicted way against all of a leg at once (a control tick has 20 ms), as ``path_deviation`` one by one."""
+    from forklift_core.planning.b_approach import path_deviation, path_deviations
+
+    rng = np.random.default_rng(5)
+    s = np.linspace(0.0, 4.0, 201)
+    leg = np.column_stack((sign * np.sin(s / 2.0) * 2.0, 2.0 - 2.0 * np.cos(s / 2.0), sign * s / 2.0))
+    leg = np.insert(leg, 50, leg[50], axis=0)  # a pose twice: a segment without a length
+    way = leg[rng.integers(0, len(leg), 60)] + rng.normal(0.0, (0.05, 0.05, 0.1), (60, 3))
+    for poses in (leg, leg[:1], leg[::-1]):
+        across, turned = path_deviations(poses, way)
+        one = np.array([path_deviation(poses, tuple(p)) for p in way])
+        assert np.allclose(across, one[:, 0], atol=1e-12) and np.allclose(turned, one[:, 1], atol=1e-9)
