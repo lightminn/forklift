@@ -15,6 +15,9 @@ from forklift_core.plant import steer_link
 
 WHEEL_FRICTION = "0.06:0.09:0.03:0.15"
 BATTERY_ADC = "22536"  # the median of 60,000 STATEs, 2026-12-23
+# The truck's own board is never late (300 min of STATEs, 2026-12-22 to 24); a busy host's model was, by 29-33 ms. No more
+# than half a DRIVE's 100 ms: a command that came while the model was late waits until it has caught up.
+CATCH_UP_MS = "50"
 
 
 def lift_args() -> list:
@@ -38,7 +41,8 @@ def product() -> str:
 
 def main() -> None:
     args = ["--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", WHEEL_FRICTION,
-            "--wheel-together", "1", "--estop-waived", "1", "--battery-adc", BATTERY_ADC, *lift_args()]
+            "--wheel-together", "1", "--estop-waived", "1", "--battery-adc", BATTERY_ADC,
+            "--catch-up-ms", CATCH_UP_MS, *lift_args()]
     print(" ".join(f"--model-arg={a}" for a in args))
 
 

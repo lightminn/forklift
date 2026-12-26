@@ -114,6 +114,46 @@ def test_the_trucks_own_words_no_estop_input_and_the_battery(mcu_model):
         m.close()
 
 
+@pytest.mark.parametrize("stall_ms, late", [(60, False), (400, True)])
+def test_a_board_told_to_catch_up_runs_the_cycles_a_busy_host_kept_from_it(mcu_model, stall_ms, late):
+    """The truck's own board was never late (300 min of STATEs, 2026-12-22 to 24: 10.0 ms each); the model on a loaded
+    host was, by 29-32 ms, and ended runs. A stall longer than its bound is one, as before."""
+    m = Model(mcu_model, "--catch-up-ms", 200, "--duration-ms", 6000)
+    try:
+        seen = m.states(0.3)
+        assert seen
+        m.proc.send_signal(signal.SIGSTOP)
+        time.sleep(stall_ms / 1e3)
+        m.proc.send_signal(signal.SIGCONT)
+        seen += m.states(0.5)
+    finally:
+        m.close()
+    steps = [b.mcu_time_us - a.mcu_time_us for a, b in zip(seen, seen[1:])]
+    assert (max(steps) > 300_000) is late and (late or max(steps) < 20_000), max(steps)
+    if not late:  # caught up: its clock is the host's again
+        assert seen[-1].mcu_time_us - seen[0].mcu_time_us > 750_000 + stall_ms * 1000
+
+
+def test_a_board_catching_up_takes_a_command_no_earlier_than_it_was_sent(mcu_model):
+    """Taken in the first cycle caught up, a command was handled before it was written: the host's clock check said so and
+    held the truck (``link:clock_rate``, the round-trip mock of 2026-12-27)."""
+    m = Model(mcu_model, "--catch-up-ms", 200, "--duration-ms", 6000)
+    try:
+        ahead = []  # how far the host's clock is ahead of the board's, us; a late reading only makes it more
+        for _ in range(20):
+            ahead += [time.monotonic_ns() / 1e3 - s.mcu_time_us for s in m.states(0.01)[-1:]]
+        m.proc.send_signal(signal.SIGSTOP)
+        time.sleep(0.05)
+        sent = time.monotonic_ns() / 1e3
+        m.send(Disarm(), 4321)
+        time.sleep(0.02)
+        m.proc.send_signal(signal.SIGCONT)
+        took = [s.mcu_time_us for s in m.states(0.5) if s.last_rx_seq == 4321]
+    finally:
+        m.close()
+    assert ahead and took and took[0] >= sent - min(ahead), (took[:1], sent - min(ahead))
+
+
 def test_state_silence_keeps_taking_commands(mcu_model, tmp_path):
     log = tmp_path / "accept.log"
     m = Model(mcu_model, "--state-silent-at-ms", 300, "--state-silent-ms", 300, "--accept-log", log)
