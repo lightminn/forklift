@@ -43,7 +43,7 @@ def strokes(pose, turn: int, gear: int, checker, config, *, barred=(), driven: i
             if not checker.free(ha._advance(way[-1], gear * STEP_M / 2, curvature), margin):
                 break
             on = ha._advance(way[-1], gear * STEP_M, curvature)
-            if barred and ha._through_bar(way[-1], driven * gear, barred) or not checker.free(on, margin):  # as the next stroke's first step asks: ended nearer it could not start
+            if barred and any(ha._through_bar(q, driven * gear, barred) for q in (way[-1], on)) or not checker.free(on, margin):  # as the next stroke's first step asks: ended nearer it could not start
                 break
             way.append(on)
             turned += STEP_M * k
