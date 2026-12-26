@@ -513,6 +513,7 @@ def _run(name: str, payload: dict):
                 **({"late": True} if late and not got.plan.success else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
                       # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
+                      **({} if getattr(got, "back_off", None) is None else {"back_off": dict(got.back_off)}),
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),
                       **({} if not got.blocking_pallets else {"blocking_pallets": list(got.blocking_pallets)})}}
     if name == "leg_ahead":
