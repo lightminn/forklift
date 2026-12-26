@@ -57,3 +57,14 @@ It does not mend slam_toolbox's own state: while that stays lost, the own match 
 
 The scans are the run's own truth cast again with fresh noise, played to the real SLAM bridge in its container; the milliseconds
 are an UBAI node's beside other work, not the Jetson's. With seed 1 the SLAM never lost the place, and nothing was made worse.
+
+The whole mock, three pallets in a row, carried one after the other:
+
+| own match | third pallet's transport | worst place / heading off the truth |
+|---|---|---|
+| off (`k1_t_row`) | lost, `cusp_off_tolerance` | 1.07 m / 20 deg |
+| off (`p1_t_row`, other code beside) | lost again from 1450 s on, `cusp_off_tolerance` | 1.11 m / 22 deg |
+| on (`k3_t_row`) | the SLAM went off from 1514 s, the own match stood in, all three put down and home | 0.06 m / 1.1 deg |
+
+In `k3_t_row` the two took turns for some seconds: the SLAM's answer, 0.18 m of correction off, had just over 0.75 of the
+own share and was taken again now and then. That is the 0.06 m. Left as it is; giving back later is for when a run needs it.
