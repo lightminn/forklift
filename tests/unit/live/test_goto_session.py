@@ -20,6 +20,7 @@ def setup():
     s = GotoSession(map_id="m1", zone=(-1.0, 7.0, -2.5, 2.5), child_token=TOKEN)
     a.goto_request = lambda kind, msg, now, cid: s.request(kind, msg, now, cid, a)
     a.goto_handoff_ok = lambda cid: s.handoff_ok(cid, a)  # as the bridge wires it
+    a.goto_place_open = lambda cid: s.place_open(cid, a)
     a.goto_taker_ok = lambda cid: s.taker_ok(cid, a)
     a.goto_watch = lambda cid, msg, now: s.watch(cid, msg, now, a.conns.get(cid))
     a.connect("page", 0.0)
@@ -34,8 +35,8 @@ def setup():
 
 
 def localized(send, now=0.0, **f):
-    return send("child", "goto_localize", now, child_token=TOKEN, map_id="m1", status="accepted",
-                pose=[1.0, 0.0, 0.0], in_zone=True, **f)
+    return send("child", "goto_localize", now, **{**dict(child_token=TOKEN, map_id="m1", status="accepted",
+                                                         pose=[1.0, 0.0, 0.0], in_zone=True), **f})
 
 
 def test_only_the_token_is_the_goto_client():
@@ -499,6 +500,28 @@ def test_while_the_look_fits_two_places_the_truck_waits_for_the_operators_choice
     localized(send, taken="p1", snap=snap)
     assert not s.handoff_ok() and s.view()["ready"] and s.view()["place"] is None
     assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g3")["t"] == "ack"
+
+
+@pytest.mark.parametrize("now", [dict(candidates=[[1.0, 0.0, 0.0], [1.0, 4.0, 0.0]]), dict(status="lost", reason="encoders_restarted"), dict(status="none")])
+@pytest.mark.parametrize("also", [None, "client_gone", "wheels", "stop", "no_spot"])
+def test_a_handover_refused_for_the_place_alone_says_so(now, also):
+    """pallet_go.py waits for the place and asks again; for anything else beside it, it ends."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    localized(send)
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    snap = {"goal_id": "g1", "pose": None if also == "no_spot" else [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"}
+    localized(send, snap=snap)
+    localized(send, **now)
+    if also == "client_gone":
+        a.disconnect("child", 0.1)
+    elif also == "wheels":
+        s.wheels_ok = lambda: False
+    elif also == "stop":
+        a.stops += 1
+    reply = send("page", "lease_release", 0.1, handoff="goto")
+    assert reply["reason"] == "goto_not_ready" and reply.get("detail") == ("place" if also is None else None)
+    assert a.lease is not None and a.handoff is None
 
 
 def test_none_of_the_places_right_takes_the_operators_own_and_nothing_while_the_truck_is_handed_over():

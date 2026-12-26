@@ -175,10 +175,21 @@ class GotoSession:
         """The truck may be handed over: the goal's snap found a spot, the client stands localized in the zone, a moved
         snap was pressed twice. With the arbiter's view (at the release): released by the page that set the goal, on
         the connection it set it from, with no STOP since (Codex BC r1 P1-2, P2-10)."""
-        g, s, loc = self.goal, self.snap, self.localize
-        if g is None or s is None or loc is None or s.get("goal_id") != g.goal_id or s.get("pose") is None:
-            return False
-        if loc.get("status") != "accepted" or loc.get("in_zone") is not True or not self.wheels_ok():
+        loc = self.localize or {}
+        return self._handoff_but_place(client_id, arbiter) and not self._place_open() and loc.get("in_zone") is True
+
+    def place_open(self, client_id: str | None = None, arbiter=None) -> bool:
+        """The handover fails for the truck's place alone: none now, more than one, or the operator's word on it not worked
+        in yet. Whoever asked may wait for it and ask again (pallet_go.py)."""
+        return self._handoff_but_place(client_id, arbiter) and self._place_open()
+
+    def _place_open(self) -> bool:
+        # the look fits more than one place, or the operator's word on it is not worked in yet (D8)
+        return (self.localize or {}).get("status") != "accepted" or self.undecided() or self.place is not None
+
+    def _handoff_but_place(self, client_id, arbiter) -> bool:
+        g, s = self.goal, self.snap
+        if g is None or s is None or s.get("goal_id") != g.goal_id or s.get("pose") is None or not self.wheels_ok():
             return False
         if client_id is not None and client_id != g.setter:
             return False
@@ -186,8 +197,6 @@ class GotoSession:
             return False
         if arbiter is not None and not self.child_here(arbiter):
             return False  # the goto client gone: nobody would take the truck (Codex BC r2 P1-9)
-        if self.undecided() or self.place is not None:
-            return False  # the look fits more than one place, or the operator's word on it is not worked in yet (D8)
         return bool((g.confirmed and g.confirmed_pose == s["pose"]) or not s.get("confirm"))
 
     def undecided(self) -> bool:

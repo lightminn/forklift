@@ -548,7 +548,8 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
             await p.ws.close()
         asyncio.run(go())
     a, cam, ev = round_(kept_run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
-    print("PICKED", json.dumps(picked), flush=True)
+    refused = sum(f.read_text().count('"reason": "goto_not_ready", "detail": "place"') for f in (tmp_path / "logs").glob("*_pallet_put_*.jsonl"))
+    print("PICKED", when, "refused at the handover", refused, json.dumps(picked), flush=True)
     assert len(picked) == 1 and picked[0]["said"] == "ack" and picked[0]["of"] >= 2 and picked[0]["off_m"] < 0.15, picked
     (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
     way = [math.hypot(q[0] - x, q[1] - y) for t, q in a["truth_path"] if since <= t <= until]

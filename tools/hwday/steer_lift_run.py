@@ -48,11 +48,11 @@ class Passing(End):
 
 
 class Refused(End):
-    """The console said no to a request (``reason``)."""
+    """The console said no to a request (``reason``, ``detail``)."""
 
     def __init__(self, kind, r):
         super().__init__(f"{kind} 거부: {r.get('reason')} {r.get('detail') or ''}")
-        self.reason = r.get("reason")
+        self.reason, self.detail = r.get("reason"), r.get("detail")
 
 
 def say(text, big=False):

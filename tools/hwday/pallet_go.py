@@ -60,7 +60,6 @@ NEAR_ENOUGH = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_sta
 WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
-SHOWN_S = 1.0  # a refusal and the state that tells why, apart by at most
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
@@ -642,7 +641,12 @@ async def goto(c, a, way=None, wait=True):
     if getattr(a, "then", None) is not None:
         await drop_ahead(c, a, until)
         a.then = None  # once
-    await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
+    try:
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
+    except s.Refused as no:
+        if no.reason not in ("place_undecided", "place_pending"):
+            raise
+        return await place_again(c, a, way, wait, NoPlace(str(no)))
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
     try:
         await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "길 찾기의 답이 안 옴")
@@ -673,10 +677,17 @@ async def goto(c, a, way=None, wait=True):
     try:
         return await watched(c, a, gid, goal, shape, p, way, wait)
     except NoPlace as why:
-        c.put("goto_again", why=str(why), after_s=0.0, n=way.n)
-        say(f"  {why} — 자리가 정해지면 다시 찾습니다", big=True)
-        await give_back(c)
-    return await goto(c, a, way, wait)  # which waits for the place, a person's word on it too
+        return await place_again(c, a, way, wait, why)
+
+
+async def place_again(c, a, way, wait, why):
+    """The lease given back and the drive asked for anew: ``goto`` waits for the place first, a person's word on it too."""
+    if way.rest() is None:
+        raise why
+    c.put("goto_again", why=str(why), after_s=0.0, n=way.n)
+    say(f"  {why} — 자리가 정해지면 다시 찾습니다", big=True)
+    await give_back(c)
+    return await goto(c, a, way, wait)
 
 
 async def hand_over(c):
@@ -685,14 +696,8 @@ async def hand_over(c):
     try:
         await c.must("lease_release", handoff="goto")
     except s.Refused as no:
-        end = time.monotonic() + SHOWN_S
-        while no.reason == "goto_not_ready" and time.monotonic() < end:  # the state that says so may come after the answer
-            c.check()
-            g = c.state.get("goto") or {}
-            loc = g.get("localize") or {}
-            if c.state["mode"] != "STOPPED" and (loc.get("candidates") or loc.get("status") == "refused" or g.get("place") is not None):
-                raise NoPlace("길을 찾는 사이 차 자리가 다시 불확실해짐") from no
-            await asyncio.sleep(0.05)
+        if (no.reason, no.detail) == ("goto_not_ready", "place"):
+            raise NoPlace("길을 찾는 사이 차 자리가 다시 불확실해짐") from no
         raise
 
 
