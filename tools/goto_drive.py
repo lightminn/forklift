@@ -1515,7 +1515,8 @@ class GotoClient:
                     deadline=time.monotonic() + s, barred=left_out))
                 rec["searches"].append({"leg": len(rec["legs"]), "bars": len(left_out), "status": getattr(plan, "status", None),
                                         "s": round(time.monotonic() - began, 2), "limit_s": limit_s})
-                late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late
+                # (between walls there is hardly another way: 72 s went by at a trailer's door looking for one, HIL 2026-12-27)
+                late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late and not goal.get("narrow")
                 if plan is not None and plan.success:
                     waits_out = bool(bars) and not left_out  # no way round: the leg stands as long as any other
                     again = waits_out and no_way is not None and near(pose, no_way)
