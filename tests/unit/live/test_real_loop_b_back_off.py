@@ -59,3 +59,47 @@ def test_only_the_straight_back_at_the_head_of_the_way_is_let_out_of_the_pallets
     assert core._b_reach_refusal(on, b)
     core.options.real_b_back_off_m = 0.0
     assert core._b_reach_refusal(back, b)
+
+
+def test_a_later_request_of_a_nearer_stand_keeps_that_stand():
+    r = b_rig(**ON)
+    b_submitted(r)
+    r.tick(2)
+    core = r.core
+    first = [p for n, p in r.jobs.submitted if n == "plan_approach"][-1]["kwargs"]
+    inputs = {**core.b_request, "b": {**core.b_request["b"], "clip_m": 0.20}} if core.b_request else None
+    if inputs is None:
+        pytest.skip("the rig has no request yet")
+    pose = first["start_rear"]
+    again = core._b_approach_payload(inputs, pose, world=object())["kwargs"]
+    assert again["c_stop_distance_m"] == pytest.approx(first["c_stop_distance_m"] - 0.20)
+    assert again["pickup_obstacle"].length_m == pytest.approx(first["pickup_obstacle"].length_m - 0.20)
+    assert again["back_off_m"] == 1.20 and "back_off_least" not in again
+
+
+def test_backing_off_is_over_for_good_once_the_way_has_come_that_far():
+    r = b_rig(**ON)
+    b_submitted(r)
+    r.tick(2)
+    loop, core, b = r.loop, r.core, dict(r.loop.frozen.b)
+    hull, fp, reach = core.b_hull(b), core.geometry.unloaded_footprint, float(b["hull_reach_m"])
+    yaw, near = hull.yaw_rad, hull.length_m / 2 + fp.front_m + reach / 2
+    d = np.linspace(0.0, 0.8, 41)
+    x0, y0 = hull.x_m - near * math.cos(yaw), hull.y_m - near * math.sin(yaw)
+
+    class Way:
+        poses = np.stack((x0 - d * math.cos(yaw), y0 - d * math.sin(yaw), np.full(41, yaw)), axis=1)
+        directions = np.full(41, -1)
+
+    class Tracker:
+        leg_start_index, straight_first_m, at = 0, 0.0, 0.0
+
+        def progress_m(self):
+            return self.at
+
+    core.paths["approach"], core.trackers["approach"] = Way(), Tracker()
+    tracker = core.trackers["approach"]
+    assert loop._b_backing_off() and 0.0 < tracker.straight_first_m < 0.8
+    tracker.at = tracker.straight_first_m
+    loop._rear_now = tuple(Way.poses[0])  # a correction puts it back near the pallet: asked about all the same
+    assert not loop._b_backing_off()

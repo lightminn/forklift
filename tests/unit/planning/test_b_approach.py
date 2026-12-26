@@ -739,3 +739,30 @@ def test_with_no_room_at_all_behind_and_the_pallet_at_the_tips_there_is_no_way()
                            lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
                            back_off_m=1.20, back_off_least=LEAST, occupancy=seen)
     assert got.plan.status == "approach:invalid_start"
+
+
+def test_another_pallet_on_the_nominal_straight_does_not_close_the_shorter_one():
+    """Codex 2026-12-27: beside the start, where the nominal last straight begins and the shorter one does not."""
+    from forklift_core.planning.other_pallets import OtherPallet
+
+    room, gap = 0.45, 0.20
+    start = Pose2D(PAL.x_m - G.pallet_depth_m / 2 - gap - G.axle_to_fork_tip_m, PAL.y_m, 0.0)
+    tail = start.x_m - G.unloaded_footprint.rear_m
+    wall = Rectangle(tail - room - 0.10, start.y_m, 0.20, 0.72, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    seen = rasterize([wall], sc.bounds, 0.02)
+    fp = G.unloaded_footprint
+    parts = ((fp.front_m, fp.rear_m, fp.half_width_m, 0.0),)
+
+    def ask(others, on):
+        return ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK,
+                                lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                                back_off_m=on, back_off_least=LEAST, occupancy=seen, others=others,
+                                truck_parts=parts if others else None)
+    free = ask((), 1.20)
+    assert free.plan.success and free.back_off["straight_m"] < free.straight_m
+    other = OtherPallet("P2", tail - 0.60, PAL.y_m, 0.0, 0.10, 0.10)
+    on, off = ask((other,), 1.20), ask((other,), 0.0)
+    assert off.plan.status == "approach:straight_collision"
+    assert on.plan.success and on.other_gaps["P2"] > 0.0

@@ -12313,7 +12313,6 @@ class MissionCore:
             self.arm_docking()
         if sn.get("b"):
             self.b_replanned = True  # 3b-1 (Codex design round 2 P1-2): the transmit sweep keeps to the confirmed area
-            self.b_request["b"]["clip_m"] = self.b_clip_next
             if self.b_area_next is not None:
                 self.b_request["b"]["area"], self.b_area_next = self.b_area_next, None
         ms.phase_started = p.t
@@ -13089,7 +13088,7 @@ class MissionCore:
             res_ = value.get("result")
             path_ = getattr(res_, "approach", res_)
             refused_ = (None if path_ is None or not getattr(res_, "success", False)
-                        else self.b_answer_refusal(path_, self.b_clip(value)))
+                        else self.b_answer_refusal(path_))
             if path_ is None or not getattr(res_, "success", False) or refused_ is not None:
                 status_ = refused_ or str(getattr(res_, "status", "no_path"))
                 blocking_ = (value.get("b") or {}).get("blocking_pallets")
@@ -13326,9 +13325,7 @@ class MissionCore:
         """How far a way to the pallet's front may go straight back first from a start too close to it (0: refused)."""
         return float(getattr(self.options, "real_b_back_off_m", 0.0) or 0.0)
 
-    b_clip_next = 0.0  # the last B answer's ``clip_m``, the request's once it is installed
-
-    def b_answer_refusal(self, path, clip_m: float = 0.0) -> str | None:
+    def b_answer_refusal(self, path) -> str | None:
         """3b-1: a B stop replan's path taken only when it ends on the installed approach's end (1 mm, 1 mrad), both
         blades clear of the range rectangle as at the first adoption, and the whole path inside the confirmed area
         alone (no preview: the operator confirmed none for it); else the refusal, answered as no path."""
@@ -13339,7 +13336,7 @@ class MissionCore:
         yaw_ = math.atan2(math.sin(new[2] - end[2]), math.cos(new[2] - end[2]))
         if math.hypot(new[0] - end[0], new[1] - end[1]) > 1e-3 or abs(yaw_) > 1e-3:
             return "approach_end_moved"
-        b, self.b_clip_next = {**self.b_request["b"], "clip_m": clip_m}, clip_m
+        b = self.b_request["b"]  # with the installed way's ``clip_m``: the same end, so the same near side
         poses = np.asarray(path.poses, float)
         fp = self.geometry.unloaded_footprint
         hull = self.b_hull(b)
@@ -13399,18 +13396,21 @@ class MissionCore:
         target = PlanningPose(float(pick[0]), float(pick[1]), float(pick[2]))
         grid_ = dict(hooks.grid_kwargs("mission", target))
         grid_.pop("docking_occupancy", None)
-        hull_, back_ = self.b_hull({**b, "clip_m": 0.0}), {}
+        clip_ = float(b.get("clip_m") or 0.0)  # an installed way's: its stop replans keep its stand and near side
+        hull_, back_ = self.b_hull(b), {}
         if b.get("relook_m") is None:  # (the relook's straight has its own rules for how near it goes)
             gap_ = float(b["c_stop_distance_m"]) - float(b["lens_to_fork_tip_m"])
             grown_ = (float(b.get("hull_reach_m", 0.0)), min(float(self.options.planner_config.clearance_m), gap_ / 2))
             hull_ = search_hull(hull_, *grown_)
             if self.b_back_off_m() > 0.0:
+                back_ = {"back_off_m": self.b_back_off_m()}
+            if back_ and not clip_:
                 least_ = Rectangle(target.x_m, target.y_m, float(self.geometry.pallet_depth_m),
                                    float(self.geometry.pallet_width_m), target.yaw_rad)
-                back_ = {"back_off_m": self.b_back_off_m(), "back_off_least": search_hull(least_, *grown_)}
+                back_["back_off_least"] = search_hull(least_, *grown_)
         grid_["pickup_obstacle"] = hull_
         kwargs_ = dict(geometry=self.geometry, target_pickup=target, start_rear=start,
-                       pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]),
+                       pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]) - clip_,
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
@@ -13422,9 +13422,10 @@ class MissionCore:
         return {"args": (world, self.options.planner_config), "kwargs": kwargs_}
 
     def _b_clipped_inputs(self, inputs: dict, value) -> dict:
-        """``inputs`` with the answer's ``clip_m`` in it, as it is judged and kept from here on."""
+        """``inputs`` with the answer's ``clip_m`` in it (beyond the one it was asked with), as it is judged and kept
+        from here on."""
         if inputs.get("b") is not None and self.b_back_off_m() > 0.0:
-            inputs["b"]["clip_m"] = self.b_clip(value)
+            inputs["b"]["clip_m"] = float(inputs["b"].get("clip_m") or 0.0) + self.b_clip(value)
         return inputs
 
     def _b_adoption_refusal(self, plan, inputs: dict) -> str | None:

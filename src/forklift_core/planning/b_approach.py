@@ -671,8 +671,6 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ends = [pickup["prealign"], pickup["approach"]]
     clear = op.gaps([(p.x_m, p.y_m, p.yaw_rad) for p in ends], truck_parts, others)
-    if op.touched(clear):  # every way ends on this straight
-        return refused("approach:straight_collision", clear)
 
     def judge(got):
         poses = got.plan.approach.poses
@@ -680,6 +678,13 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         if op.touched(gone):
             return {"blocking": gone}
         return {"close": True} if op.near(poses, truck_parts, others) else {}
+
+    if op.touched(clear):  # every way ends on this straight, but one that backs off first and takes a shorter one
+        got = way() if back_off_m > 0.0 else None
+        if got is None or got.back_off is None or not got.plan.success or "blocking" in (met := judge(got)):
+            return refused("approach:straight_collision", clear)
+        return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
+                       other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
 
     # ``budget_s``: the stop replan's share for the ways round them (3b-1; None: other_pallets.DETOUR_S)
     got, met, first = op.ways(way, lambda g: g.plan.success, judge, others, geo.unloaded_footprint,

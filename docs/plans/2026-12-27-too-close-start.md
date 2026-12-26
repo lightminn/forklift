@@ -17,3 +17,5 @@ stands inside that already, and the search ended at once: `approach:invalid_star
 
 The adoption, the answer to a stop's replan and the check before each write leave out the pallet for that straight alone
 (`b_approach.leaving`), and only while the wheels turn backwards. It is driven at the low speed. The warning is `b_backs_off`.
+The lookahead does not turn the wheels before the end of that straight (`straight_first_m`), and once the truck has come that
+far no correction brings the exemption back. A stop's replan keeps the stand and near side the installed way has.

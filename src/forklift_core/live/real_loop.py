@@ -2817,12 +2817,13 @@ class RealLoop:
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
                                   hull, area, speed_mps=v, **self._b_stop_model())
 
-    _b_off = (None, None)  # (the way, how far straight back it begins)
+    _b_off = (None, 0.0)  # (the way, how far straight back it begins)
 
     def _b_backing_off(self) -> bool:
         """The truck is on the straight back out of the pallet's reach that a way from too close begins with (plan
         2026-12-27-too-close-start): going back it only leaves the pallet, whose outline is asked about again from the
-        end of that straight on. A piece that goes forward is asked about it here too (``_b_sweep_refusal``)."""
+        end of that straight on (the tracker's own progress, which no correction takes back). It is kept straight that
+        far. A piece that goes forward is asked about it here too (``_b_sweep_refusal``)."""
         core = self.core
         path, tracker = core.paths.get("approach"), core.trackers.get("approach")
         if not core.b_back_off_m() > 0.0 or path is None or tracker is None or int(tracker.leg_start_index) != 0:
@@ -2834,12 +2835,10 @@ class RealLoop:
             poses = np.asarray(path.poses, float)
             n = 0 if "hull" not in b else ba.leaving(poses, path.directions, core.geometry.unloaded_footprint, core.b_hull(b),
                                                      float(b.get("hull_reach_m", 0.0)))
-            self._b_off = (path, None if n == 0 else (tuple(poses[0]), math.dist(poses[0][:2], poses[n][:2])))
-        off = self._b_off[1]
-        if off is None or self._rear_now is None:
-            return False
-        (x, y, yaw), far = off
-        return (x - float(self._rear_now[0])) * math.cos(yaw) + (y - float(self._rear_now[1])) * math.sin(yaw) < far
+            self._b_off = (path, math.dist(poses[0][:2], poses[n][:2]))
+        far = self._b_off[1]
+        tracker.straight_first_m = far
+        return float(tracker.progress_m()) < far
 
     # the preview's speed above the cap: the standing reading's error width (about 0.021 m/s at a 27.8 ms delay
     # bound, U3e-1b) with room -- the speed the preview's area is grown for (Codex 10b-2 impl round 2 P2-4)
