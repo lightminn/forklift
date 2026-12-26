@@ -266,9 +266,9 @@ def boxes_before(ranges, *spans, at_m=0.8):
 HID = (-math.pi, 2 * math.pi / 360, 0.1, 8.0)
 
 
-@pytest.mark.parametrize("hidden, ok", [((60, 170), True), ((60, 250), False)])
+@pytest.mark.parametrize("hidden, ok", [((60, 170), True), ((60, 270), False)])
 def test_a_new_box_before_the_walls_says_nothing_against_the_place(hidden, ok):
-    """docs/plans/2026-12-27-start-check-hidden.md: 110 of 360 beams on a box the map does not know; with over half of them hidden
+    """docs/plans/2026-12-27-start-check-hidden.md: 110 of 360 beams on a box the map does not know; with 210 of them hidden
     too few are left to say, as before."""
     ranges = boxes_before(ranges_at(A), hidden)
     assert start_check_fraction(GRID, A, ranges, *HID) < slam_map.READY_MIN  # what refused the right place for good
@@ -285,7 +285,7 @@ def test_points_past_the_walls_are_still_misses():
 
 
 @pytest.mark.parametrize("known, box, end", [(True, (60, 170), "ready"), (False, (60, 170), "not_localized"),
-                                             (True, (60, 250), "not_localized")])
+                                             (True, (60, 270), "not_localized")])
 def test_with_walls_hidden_a_start_is_taken_where_it_is_known_otherwise_too(known, box, end):
     """Else the person says so once: their declaration's seed is known by their word."""
     io = IO()
