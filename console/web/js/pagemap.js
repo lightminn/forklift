@@ -121,6 +121,8 @@ const shape = (c, P, [x, y, deg], pts, close = true) => {
 function tag(c, [x, y], text, color, tok, hollow = false) {
   c.font = `600 15px ${FACE}`;
   const w = c.measureText(text).width + 16;
+  const wide = c.canvas?.clientWidth ?? 0;
+  if (x > 0 && x < wide) [x, y] = [Math.max(w / 2 + 2, Math.min(wide - w / 2 - 2, x)), y > -30 ? Math.max(15, y) : y]; // whole at the map's edge
   c.beginPath();
   c.roundRect(x - w / 2, y - 13, w, 26, 4);
   c.fillStyle = hollow ? tok.panel : color;

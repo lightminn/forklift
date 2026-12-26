@@ -85,7 +85,7 @@ const tasks = [round, survey, oper, going];
 const spot = createSpot();
 // sending the truck to a place: sent: the goal this page sent last; moved: the place was changed since; nudge: driven by hand until its
 // wheels were seen turning; resume: {id, until}: [이어 가기], said again until the state shows it taken; map: the map the place is on
-const G = { sent: null, moved: false, nudge: false, resume: null, map: null };
+const G = { sent: null, moved: false, nudge: false, resume: null, map: null, held: null }; // held: the goal a STOP was pressed on: not watched from then on
 const marks = createMarks();
 const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, pickId: null, elsewhere: null, down: null, aim: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
@@ -206,19 +206,27 @@ const ASK_MAP = {
 const ASK_SPOT = {
   ...ASK,
   set: (f, job) => req("goto_set", { goal_id: job.goalId, ...f }),
-  confirm: (f, job) => { // of the free spot this page showed
-    const { goal, snap } = session.state.goto;
-    return req("goto_set", { goal_id: job.goalId, goal: goal.goal, yaw: goal.yaw, confirm: true, snap_pose: snap.pose });
+  lease: (f, job) => {
+    job.given = false; // not taken in time: asked for anew
+    return ASK.lease(f, job);
   },
-  handoff: (f, job) => session.request("lease_release", { handoff: "goto" }).then((r) => {
-    if (r?.t === "ack") job.givenAt = now();
-    return report(r);
-  }),
+  confirm: (f, job) => {
+    const { goal } = session.state.goto;
+    return req("goto_set", { goal_id: job.goalId, goal: goal.goal, yaw: goal.yaw, confirm: true, snap_pose: job.there });
+  },
+  handoff: (f, job) => {
+    job.given = true; // from here on the truck may start: letting the press go takes nothing back
+    return session.request("lease_release", { handoff: "goto" }).then((r) => {
+      if (r?.t === "ack") job.givenAt = now();
+      else job.given = false;
+      return report(r);
+    });
+  },
 };
 function watchGoal() { // the truck stands within a second of this page's silence, whatever screen it shows
   const goal = linkDown() ? null : session.state?.goto?.goal;
   if (G.resume && (G.resume.id !== goal?.goal_id || !goal.waiting?.press || now() > G.resume.until)) G.resume = null;
-  if (goal && (G.resume || watched(session.state, clientId))) send({ t: "goto_watch", session_epoch: session.epoch, goal_id: goal.goal_id, ...(G.resume ? { resume: true } : {}) });
+  if (goal && goal.goal_id !== G.held && (G.resume || watched(session.state, clientId))) send({ t: "goto_watch", session_epoch: session.epoch, goal_id: goal.goal_id, ...(G.resume ? { resume: true } : {}) });
 }
 function followGoal(st) { // what a state changes on this screen by itself
   const g = st.goto;
@@ -352,6 +360,7 @@ function connectControl() {
   ws.addEventListener("close", () => {
     S.up = false;
     session.onDisconnect();
+    going.halt(); // the truck takes a goal over only from the connection that set it: pressed again, the place stays
     if (control === ws) control = null;
     setTimeout(connectControl, 1000);
   });
@@ -448,6 +457,7 @@ function connectMedia() {
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
   M.down = M.aim = null; // a place being pressed starts nothing after it
+  Object.assign(G, { resume: null, held: session.state?.goto?.goal?.goal_id ?? null }); // a watch must not come before a STOP kept back by the link
   S.r = null;
   hands.halt("stop");
   for (const t of tasks) t.halt();
@@ -650,15 +660,16 @@ const ACT = {
     if (!spot.place) return;
     const goalId = newGoalId(now());
     Object.assign(G, { sent: goalId, moved: false, nudge: false });
-    going.press("go", nowState(), { fields: goalOf(spot.place), goalId, there: false });
+    going.press("go", nowState(), { fields: goalOf(spot.place), goalId, there: null });
   },
-  sendthere() { if (going.job) going.job.there = true; },
+  sendthere() { if (going.job) going.job.there = nowState()?.goto?.snap?.pose ?? null; },
   respot() {
     going.halt();
     spot.clear();
     Object.assign(G, { sent: null, moved: true });
   },
   spoton() {
+    G.held = null;
     G.resume = { id: nowState()?.goto?.goal?.goal_id, until: now() + 3000 };
     watchGoal();
   },
@@ -819,7 +830,7 @@ map.addEventListener("pointerdown", (e) => {
   if (P.on && e.button === 0 && S.view.fitted) return platforms.down(world(to), S.view.scale);
   if (S.screen === "map" || S.care || e.button !== 0 || !S.view.fitted) return;
   if (M.pick) Object.assign(M, { down: to, gen: genNow(), downId: M.pickId, on: S.screen });
-  else if (S.screen === "go" && S.shows?.spot) spot.down(world(to), S.view.scale);
+  else if (S.screen === "go" && S.shows?.spot) spot.down(world(to), S.view.scale, to);
   else if (M.can && S.screen === "move") marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
 });
 map.addEventListener("pointermove", (e) => {
@@ -839,7 +850,7 @@ map.addEventListener("pointermove", (e) => {
     const other = [...ptr].find(([id]) => id !== e.pointerId)[1];
     zoom(Math.hypot(to[0] - other[0], to[1] - other[1]) / Math.max(20, Math.hypot(was[0] - other[0], was[1] - other[1])), ...other);
   }
-  if (spot.held && ptr.size === 1) spot.move(world(to), S.view.scale);
+  if (spot.held && ptr.size === 1) spot.move(world(to), to);
   ptr.set(e.pointerId, to);
 });
 for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {

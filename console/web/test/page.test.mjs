@@ -1054,13 +1054,13 @@ const sender = (state) => {
   const task = createSpotTask({ now: () => t });
   task.enter();
   const s = { state, hasLease: false, sent: [], task, answers: {},
-    press: () => task.press("go", s.state, { fields: { goal: [3, 1], yaw: null }, goalId: "g1", there: false }),
+    press: () => task.press("go", s.state, { fields: { goal: [3, 1], yaw: null }, goalId: "g1", there: null }),
     async step(dt = 300) {
       t += dt;
       task.observe(s.state, DRIVE);
       task.step(s.state, { hub: DRIVE, hasLease: s.hasLease, doing: null }, (what, f, job) => {
         s.sent.push(what);
-        if (what === "handoff") job.givenAt = t;
+        if (what === "handoff") Object.assign(job, { given: true, givenAt: t });
         return Promise.resolve(s.answers[what] ?? { t: "ack" });
       });
       await new Promise((r) => setImmediate(r));
@@ -1087,6 +1087,8 @@ test("one press sends the truck to the place marked: the control taken, the goal
   await s.step();
   assert.deepEqual(s.sent, ["lease", "set", "handoff"]);
   [s.hasLease, s.state] = [false, st({ goto: s.state.goto })];
+  assert.equal(s.view().side, undefined); // it may start any moment: only a STOP takes that back
+  assert.match(s.view().text, /STOP/);
   for (let i = 0; i < 5; i += 1) await s.step(); // free for a moment: the drive client's to take
   assert.deepEqual(s.sent, ["lease", "set", "handoff"]);
   s.state = st({ mode: "TELEOP", armed: true, lease: { holder: "client" }, goto: GO({ goal: goalFor("g1", { handed: true }), status: { goal_id: "g1", phase: "driving", remaining_m: 2.31 } }) });
@@ -1106,7 +1108,11 @@ test("a free spot farther off is asked about once, no way there and a STOP leave
   assert.deepEqual(s.sent, []);
   assert.match(s.view().title, /80 cm 옮긴/);
   assert.equal(s.view().go.act, "sendthere");
-  s.task.job.there = true;
+  s.task.job.there = [9, 9, 0]; // agreed to another spot than the one now found
+  await s.step();
+  assert.deepEqual(s.sent, []);
+  assert.equal(s.view().go.act, "sendthere");
+  s.task.job.there = [4, 1, 0];
   await s.step();
   assert.deepEqual(s.sent, ["confirm"]);
   s.state = st({ goto: GO({ goal: goalFor("g1"), snap: { goal_id: "g1", pose: null, reason: "no_path" } }) });
@@ -1132,7 +1138,10 @@ test("what keeps the truck from being sent says what to do, in plain words", () 
   assert.equal(waits({ why: "goto_watch_lost", press: true }).go.act, "spoton");
   assert.equal(waits({ why: "goto_watch_lost", press: false }).go, undefined);
   assert.equal(see({ goal: goalFor("g1", { handed: true }), status: { goal_id: "g1", warning: "layer_dead" } }).go.act, "relive");
-  assert.match(see({ ended: { goal_id: "g1", end: "arrived", error_m: 0.06 } }).text, /6 cm 떨어져/);
+  assert.match(see({ ended: { goal_id: "g1", end: "arrived", error_m: 0.06, warning: "short" } }).text, /서기로 한 자리에서 6 cm.*더 다가갈 수 없어/);
+  const goes = (watcher) => see({ goal: goalFor("g1", { handed: true, watcher }) }).mid;
+  assert.match(goes(ME), /닫으면 차가 섭니다/);
+  assert.doesNotMatch(goes("another"), /닫으면/);
   for (const reason of ["way_blocked", "a_code_nobody_knows", null]) {
     const card = see({ ended: { goal_id: "g1", end: "failed", reason } }, { place: { at: [1, 1], yaw: 0 } });
     assert.equal(card.go.label, "다시 보내기");
@@ -1142,24 +1151,38 @@ test("what keeps the truck from being sent says what to do, in plain words", () 
 
 test("a place on the map: a press puts it, a drag from it turns the truck there, a drag elsewhere moves the map", () => {
   const s = createSpot();
-  assert.equal(s.down([1, 1], 50), true);
+  assert.equal(s.down([1, 1], 50, [100, 100]), true);
   s.up();
   assert.deepEqual(s.place, { at: [1, 1], yaw: null });
-  s.down([1.1, 1], 50);
-  s.move([1, 3], 50);
+  s.down([1.1, 1], 50, [100, 100]);
+  s.move([1, 3], [95, 0]);
   s.up();
   assert.deepEqual([s.place.at, Math.round(s.place.yaw * 100)], [[1, 1], 157]);
-  assert.equal(s.down([4, 1], 50), false);
-  s.move([5, 1], 50);
+  assert.equal(s.down([4, 1], 50, [200, 100]), false);
+  s.move([4, 1], [250, 100]); // the map went with the finger: the same point of it below
   s.up();
   assert.deepEqual(s.place.at, [1, 1]);
-  s.down([4, 1], 50);
+  s.down([4, 1], 50, [200, 100]);
+  s.move([4, 1], [205, 100]);
   s.up();
   assert.deepEqual(s.place, { at: [4, 1], yaw: null });
-  s.down([4, 1], 50);
-  s.move([4, 9], 50);
+  s.down([4, 1], 50, [200, 100]);
+  s.move([4, 9], [200, 0]);
   s.letgo(); // a second finger
   assert.deepEqual(s.place, { at: [4, 1], yaw: null });
   const { goal } = goalOf({ at: [4, 1], yaw: 0 });
   assert.deepEqual(goal.map((v) => Math.round(v * 100)), [344, 100]); // the rear axle, the truck's middle on the place
+});
+
+test("a press that waits gives way to what only a person can do: the place among several, wheels not seen, outside the zone", async () => {
+  for (const g of [{ localize: { status: "searching", candidates: [[0, 0, 0], [5, 0, 0]] } }, { wheels_ok: false }, { localize: { status: "accepted", pose: [0, 0, 0], in_zone: false } }]) {
+    const s = sender(st({ goto: GO({ localize: { status: "searching", candidates: [] }, ready: false }) }));
+    s.press();
+    await s.step();
+    assert.ok(s.task.job);
+    s.state = st({ goto: GO({ ready: false, ...g }) });
+    await s.step();
+    assert.equal(s.task.job, null);
+    assert.ok(s.view({ sent: "g1" }).title);
+  }
 });

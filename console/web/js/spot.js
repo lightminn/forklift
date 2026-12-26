@@ -16,19 +16,19 @@ const NEAR_PX = 30; // on the place already there: a drag turns it; elsewhere a 
 
 export function createSpot() {
   let p = null;
-  let press = null; // {from, to: the place it began on, aims: a drag turns it, was: the place before}
+  let press = null; // {px: where the finger went down on the screen, to: the place it began on, aims: a drag turns it, was: the place before}
   return {
     get place() { return p; },
     clear() { p = press = null; },
     // a finger down at world (x, y): true when a drag from here gives the way to look, else the map moves under it
-    down([x, y], scale) {
+    down([x, y], scale, px) {
       const on = p && Math.hypot(p.at[0] - x, p.at[1] - y) * scale < NEAR_PX;
-      press = { from: [x, y], to: on ? p.at : [x, y], aims: on || p === null, was: p };
+      press = { px, to: on ? p.at : [x, y], aims: on || p === null, was: p };
       if (press.aims) p = { at: press.to, yaw: null };
       return press.aims;
     },
-    move([x, y], scale) {
-      if (!press || Math.hypot(x - press.from[0], y - press.from[1]) * scale <= DRAG_PX) return;
+    move([x, y], px) { // told on the screen: a map that moves under the finger keeps the same world point there
+      if (!press || Math.hypot(px[0] - press.px[0], px[1] - press.px[1]) <= DRAG_PX) return;
       if (press.aims) p = { at: press.to, yaw: Math.atan2(y - press.to[1], x - press.to[0]) };
       else press = null; // the map is moved
     },
@@ -52,6 +52,9 @@ export const goalOf = ({ at: [x, y], yaw }) => ({ goal: yaw === null ? [x, y] : 
 const mine = (g, job) => (g?.goal && job?.goalId && g.goal.goal_id === job.goalId ? g.goal : null);
 const snapOf = (g) => (g?.goal && g.snap?.goal_id === g.goal.goal_id ? g.snap : null);
 const asksAgain = (g) => Boolean(g?.goal && !g.goal.handed && !g.goal.confirmed && snapOf(g)?.pose && snapOf(g).confirm);
+// the free spot this page showed at the second press, and no other: job.there
+const agreed = (g, job) => Boolean(job.there) && String(job.there) === String(snapOf(g)?.pose);
+const outside = (g) => g.localize?.status === "accepted" && g.localize.in_zone !== true;
 const GIVEN_MS = 8000; // the control given to the drive client and not taken: asked for anew
 
 function nextOfSpot({ job, st, hub, hasLease, doing, now }) {
@@ -61,7 +64,7 @@ function nextOfSpot({ job, st, hub, hasLease, doing, now }) {
   if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
   const g = st.goto;
   if (!mine(g, job)) return g.ready ? "set" : null;
-  if (asksAgain(g)) return job.there ? "confirm" : null;
+  if (asksAgain(g)) return agreed(g, job) ? "confirm" : null;
   return g.handoff_ok ? "handoff" : null;
 }
 // handed over, ended, or no way there: nothing more to ask for
@@ -69,7 +72,8 @@ function spotGoesOn(job, st) {
   const g = st.goto;
   if (g?.ended && job.goalId && g.ended.goal_id === job.goalId) return true;
   const goal = mine(g, job);
-  return Boolean(goal && (goal.handed || snapOf(g) && !snapOf(g).pose));
+  if (goal?.handed || goal && snapOf(g) && !snapOf(g).pose) return true;
+  return Boolean(g && !job.given && (placesOf(st) || g.wheels_ok === false || outside(g))); // first a person's part: its card
 }
 export const createSpotTask = ({ now }) => createTask({ now, next: nextOfSpot, done: spotGoesOn, last: [] });
 
@@ -134,14 +138,14 @@ export function spotView(v) {
     if (goal.waiting?.press) return { ...STILL, title: "지켜보는 화면이 없어 서 있습니다", text: GO_ON, go: { label: "이어 가기", act: "spoton", moves: true } };
     if (goal.waiting) return { ...STILL, title: "화면의 신호가 끊겨 서 있습니다", text: "신호가 돌아오면 스스로 이어 갑니다." };
     const w = waitWords(st.why)?.text;
-    return { ...SELF, title: PHASE[g.status?.phase] ?? "찍은 곳으로 가고 있습니다", text: `<span data-live="left"></span> <span data-live="way"></span>${w ? ` ${w}` : ""}`, running: true, mid: '<p class="note">세우려면 STOP 을 누르세요. 이 화면을 닫으면 차가 섭니다.</p>' };
+    return { ...SELF, title: PHASE[g.status?.phase] ?? "찍은 곳으로 가고 있습니다", text: `<span data-live="left"></span> <span data-live="way"></span>${w ? ` ${w}` : ""}`, running: true, mid: `<p class="note">세우려면 STOP 을 누르세요.${watched(st, v.clientId) ? " 이 화면을 닫으면 차가 섭니다." : ""}</p>` };
   }
   if (v.nudging) {
     const card = v.hand();
     return card.driving ? { ...card, title: "차를 앞뒤로 조금 움직이세요", text: '바퀴가 도는 것이 보이고 손을 떼면 다음으로 넘어갑니다. <span data-live="speed"></span>' } : card;
   }
   const again = asksAgain(g) && job && mine(g, job);
-  if (again && !job.there) {
+  if (again && !agreed(g, job)) {
     return { ...STILL, title: `찍은 곳에서 ${metres(snapOf(g).moved_m ?? 0)} 옮긴 자리입니다`, text: "찍은 곳에는 차가 설 수 없어 가장 가까운 자리를 골랐습니다.", go: { label: "이 자리로 보내기", act: "sendthere", moves: true }, side: [OTHER] };
   }
   const stopped = st.mode === "STOPPED";
@@ -150,6 +154,7 @@ export function spotView(v) {
     if (held) return { ...RED, title: held.title, text: held.text };
     const text = (st.lease?.holder ?? null) !== null && !v.hasLease && !job.givenAt ? WAITING.lease : stopped ? "차가 다 멈추기를 기다립니다."
       : !mine(g, job) && !g.ready ? "차가 지도 어디에 있는지 찾고 있습니다. 차를 그대로 세워 두세요." : refusedWords(task.refused?.why) || "곧 움직입니다. 차 둘레를 비워 주세요.";
+    if (job.given) return { ...STILL, title: "곧 움직입니다", text: "차 둘레를 비워 주세요. 세우려면 STOP 을 누르세요." }; // the drive client's already: only a STOP takes it back
     return { ...STILL, title: mine(g, job) && !snapOf(g) ? "갈 자리를 찾고 있습니다" : "보낼 준비를 하고 있습니다", text, side: [["unpress", "그만두기"]] };
   }
   if ((st.lease?.holder ?? null) !== null && !v.hasLease && st.armed) return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
@@ -157,13 +162,12 @@ export function spotView(v) {
   if (where) return { ...STILL, title: "차가 어디에 있나요?", pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.${tells.refused?.step === "place" ? " 맞는 자리가 그새 바뀌었으니 다시 누르세요." : ""}` };
   if (g.place?.choose || tells.job?.kind === "place") return { ...STILL, title: "알려준 자리에서 맞춰 보고 있습니다", text: "차는 움직이지 않습니다." };
   if (g.wheels_ok === false) return { ...STILL, title: "먼저 차를 조금 움직여야 합니다", text: "차를 켠 뒤 바퀴가 아직 돌지 않았습니다. 앞뒤로 조금 몰면 보낼 수 있습니다.", go: { label: "조금 움직이기", act: "nudge", moves: true }, spot: true };
-  const out = g.localize?.status === "accepted" && g.localize.in_zone !== true;
-  if (out) return { ...STILL, title: "차가 다닐 수 있는 구역 밖에 있습니다", text: "[처음]의 운전하기로 지도 안쪽에 옮긴 뒤 보내세요.", spot: true };
+  if (outside(g)) return { ...STILL, title: "차가 다닐 수 있는 구역 밖에 있습니다", text: "[처음]의 운전하기로 지도 안쪽에 옮긴 뒤 보내세요.", spot: true };
   const none = !v.moved && goal && goal.goal_id === v.sent && snapOf(g) && !snapOf(g).pose ? NO_WAY[snapOf(g).reason] ?? "그곳으로 가는 길을 찾지 못했습니다." : null;
   const ended = !goal && g.ended?.goal_id === v.sent && v.sent ? g.ended : null;
   const finding = g.localize?.status === "accepted" ? "" : '<p class="note">차가 지도 어디에 있는지 아직 찾고 있습니다. 갈 곳은 먼저 찍어도 됩니다.</p>';
   if (ended?.end === "arrived" && !place) {
-    return { ...STILL, title: "도착했습니다", text: `${ended.error_m > 0.03 ? `찍은 자리에서 ${metres(ended.error_m)} 떨어져 섰습니다. ` : ""}더 보내려면 지도에서 다음 자리를 누르세요.`, side: [["home", "처음으로"]], spot: true };
+    return { ...STILL, title: "도착했습니다", text: `${ended.error_m > 0.03 ? `서기로 한 자리에서 ${metres(ended.error_m)} 떨어져 섰습니다. ` : ""}${ended.warning === "short" ? "더 다가갈 수 없어 거기서 마쳤습니다. " : ""}더 보내려면 지도에서 다음 자리를 누르세요.`, side: [["home", "처음으로"]], spot: true };
   }
   if (none) return { ...STILL, title: "그곳으로는 갈 수 없습니다", text: `${none} 지도에서 다른 곳을 누르세요.`, mid: finding, spot: true };
   if (stopped) {
