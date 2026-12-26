@@ -125,7 +125,9 @@ def main() -> int:
         play_from_environment()
         truck = Truck(sys.argv[2])
         record = truck.full_record()
-        if any(len(job[1]) > 3 for job in json.loads(os.environ.get("MOCK_TWO_SPOTS", "[]"))):
+        import world
+
+        if any(len(job["drop"]) > 3 for job in world.JOBS):
             # a raised drop's carry height held with the encoder read beside the tape, as the raised-drop HIL writes it
             record["items"]["lift"]["hold"].append({"raised_cm": 24.0, "sag_cm_after_60s": 0.2, "state_lift_m": 0.24})
         truck.write_record(record)

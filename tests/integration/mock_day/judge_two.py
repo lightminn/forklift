@@ -1,5 +1,6 @@
-"""TEST ONLY: the two-pallet run in one table (person_two.py): did both go up, down and the truck home, and how far the
-world's pallets were from where the person placed them. ``complete`` is what it asks; the errors are recorded.
+"""TEST ONLY: a run of several jobs in one table (person_two.py): did each go up, down and the truck home, and how far the
+world's pallets were from where the person placed them and from where the
+console has them. ``complete`` is what it asks; the errors are recorded.
 
     python judge_two.py WORLD      WORLD/judge_two.json and the same on the screen (WORLD/../steps.tsv: the job's steps)"""
 
@@ -130,6 +131,24 @@ def cusps(job: Path) -> dict:
     return {"stops": stops, "replans": replans, "resent": resent}
 
 
+def standing(ev, until_ns) -> dict:
+    """The world's pallets by their number, each where it stands (the one on the forks: where it was lifted)."""
+    out: dict = {}
+    for e in ev:
+        if e["mono_ns"] >= until_ns:
+            break
+        if e["event"] == "world_up":
+            out = dict(enumerate(e["pallets"]))
+        elif e["event"] in ("put", "turned") or e["event"] == "lowered" and e["carried"]:
+            out[e["id"]] = e["pallet"]
+    return out
+
+
+def _off(a, b) -> dict:
+    """How far ``a`` is from ``b`` (x, y, rad): cm and deg."""
+    return {"cm": round(100 * math.hypot(a[0] - b[0], a[1] - b[1]), 1), "deg": round(math.degrees(math.remainder(a[2] - b[2], math.tau)), 1)}
+
+
 def _times(v, k: float) -> float | None:
     return None if v is None else round(v * k, 1)
 
@@ -143,7 +162,6 @@ def main() -> int:
     truth = np.genfromtxt(w / "truth.csv", delimiter=",", skip_header=1, invalid_raise=False)
     person = json.loads((w / "person_two.json").read_text())
     of = lambda kind, rows=ev, key="event": [e for e in rows if e[key] == kind]  # noqa: E731
-    put = of("put")
     walls = [((x0 + x1) / 2, (y0 + y1) / 2, 0.0, (x1 - x0) / 2, (y1 - y0) / 2) for x0, x1, y0, y1 in world.boxes()]
     out: dict = {"stopped": person.get("stopped"), "map_said": [{k: v for k, v in e.items() if k != "mono"}
                                                                  for e in of("the map says", person["events"], "what")],
@@ -157,15 +175,24 @@ def main() -> int:
                                 "home": home_m <= HOME_M and abs(home_deg) <= HOME_DEG,
                                 "returned": any(p["n"] == e["n"] and p["phase"] == "return_home"
                                                 for p in of("phase", person["events"], "what"))})
-    cuts, standing = [-math.inf, *(e["mono_ns"] for e in put)], []
-    spans = [*zip(cuts, [*cuts[1:], math.inf]), *[(math.inf, math.inf)] * (len(person["spots"]) - len(cuts))]
+    jobs = [world.job(e) for e in person["spots"]]
+    begins = {e["n"]: e for e in of("the job begins", person["events"], "what")}
+    cuts = [begins[n]["mono"] * 1e9 if n in begins else math.inf for n in range(1, len(jobs) + 1)]
+    spans = [*zip([-math.inf, *cuts[1:]], [*cuts[1:], math.inf])]
     ends = {e["n"]: e for e in of("the mission ended", person["events"], "what")}
-    for n, ((_pallet, drop, *_tried), (a, b)) in enumerate(zip(person["spots"], spans), 1):
+    for n, (job, (a, b)) in enumerate(zip(jobs, spans), 1):
+        drop = job["drop"]
         up = [e for e in of("lifted") if a <= e["mono_ns"] < b]
         down = [e for e in of("lowered") if a <= e["mono_ns"] < b and e["carried"]]
+        before = standing(ev, cuts[n - 1])  # as they stood when it began
         gaps = [e["least_gap_m"] for e in (*up, *of("forks_out")) if a <= e["mono_ns"] < b and e["least_gap_m"] is not None]
         row: dict = {"taken": [e["taken"] for e in up], "least_gap_m": min(gaps, default=None)}
+        if n in begins:  # the mark against the pallet, as the truck was sent
+            row["mark_off"] = _off(begins[n]["mark"], begins[n]["pallet"])
         if up:
+            row["pallet"] = up[-1]["id"]
+            others = [(*p, *PALLET_HALF) for k, p in before.items() if k != up[-1]["id"]]
+            row["others_m"] = gap(truth[(truth[:, 0] >= a) & (truth[:, 0] < b)], TRUCK, others)
             dx, dy, yaw = up[-1]["pallet_in_rear"]
             row.update(fork_in_m=round(world.FORK_TIP_M - (dx - PALLET_HALF[0]), 3), side_m=round(dy, 4),
                        yaw_deg=round(math.degrees(yaw), 2))
@@ -180,15 +207,14 @@ def main() -> int:
             carry = truth[(truth[:, 0] >= up[-1]["mono_ns"]) & (truth[:, 0] <= down[-1]["mono_ns"])]
             load = (dx, dy, yaw, *PALLET_HALF)
             row["clearance_loaded_m"] = gap(carry, [load], walls)
-            if standing:  # past the first one, with the second on the forks
-                row["loaded_to_first_m"] = gap(carry, [*TRUCK, load], standing)
+            row["loaded_to_others_m"] = gap(carry, [*TRUCK, load], others)
             # its own pallet once it is down: the body from then on, the forks once they are well out
             left = [e["mono_ns"] for e in of("forks_out") if e["mono_ns"] > down[-1]["mono_ns"]]
             here = [(x, y, yaw_down, *PALLET_HALF)]
-            after = [gap(truth[truth[:, 0] > down[-1]["mono_ns"]], TRUCK[:1], here),
-                     gap(truth[truth[:, 0] > left[0] + OUT_S * 1e9], TRUCK, here) if left else None]
+            rest = truth[truth[:, 0] < b]  # in the later jobs it is one of the others, or theirs
+            after = [gap(rest[rest[:, 0] > down[-1]["mono_ns"]], TRUCK[:1], here),
+                     gap(rest[rest[:, 0] > left[0] + OUT_S * 1e9], TRUCK, here) if left else None]
             row["truck_to_it_after_m"] = None if None in after else min(after)
-            standing += here
         out["pallets"].append(row)
     out["clearance_m"] = gap(truth, TRUCK, walls)
     down = of("world_down")
@@ -198,9 +224,9 @@ def main() -> int:
     modes = [json.loads(p.read_text()) for p in sorted(w.glob("person_mode_*.json"))]
     out["stops_not_confirmed"] = [m["stop_not_confirmed"] for m in modes if m.get("stop_not_confirmed")]
     asked = [out["clearance_m"], *(r.get(k) for r in out["pallets"]
-             for k in ("least_gap_m", "clearance_loaded_m", "truck_to_it_after_m")),
-             *(r.get("loaded_to_first_m") for r in out["pallets"][1:])]
-    out["collision"] = min((v for v in asked if v is not None), default=0.0) <= 0
+             for k in ("least_gap_m", "clearance_loaded_m", "truck_to_it_after_m"))]
+    met = [r[k] for r in out["pallets"] for k in ("others_m", "loaded_to_others_m") if r.get(k) is not None]
+    out["collision"] = min((v for v in (*asked, *met) if v is not None), default=0.0) <= 0
     out["stands"] = stands(truth, ev)
     out["collision"] |= any(v == 0 for r in out["stands"] for k, v in r.items() if k in ("body_m", "forks_m", "load_m"))
     out["complete"] = bool(
@@ -214,6 +240,14 @@ def main() -> int:
     out["what_this_is"] = "the MCU model and a made-up world: no measurement, no camera, no contact"
     (w / "judge_two.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
     print(json.dumps(out, ensure_ascii=False, indent=1))
+    print("job  pallet  mark off      put off        kept off      home off      took s")
+    cell = lambda v: "-" if v is None else f"{v[0]:5.1f} cm {v[1]:5.1f}"  # noqa: E731
+    for n, r in enumerate(out["pallets"], 1):
+        m = next((m for m in out["missions"] if m["n"] == n), {})
+        pair = lambda d, a, b: None if d.get(a) is None else (100 * d[a], d[b])  # noqa: E731
+        mark = r.get("mark_off")
+        print(f"{n:3}  {r.get('pallet', '-')!s:6}  {cell(mark and (mark['cm'], mark['deg']))}  {cell(pair(r, 'drop_error_m', 'drop_yaw_error_deg'))}  "
+              f"{cell(pair(r, 'kept_off_m', 'kept_off_deg'))}  {cell(pair(m, 'home_error_m', 'home_error_deg'))}  {m.get('took_s', '-')}")
     print("mission  phase         leg  off cm  off deg  why            then")
     for r in out["cusps"]["stops"]:
         print(f"{r['mission'] or '-':7}  {r['phase']:12}  {r['leg']:3}  {r['off_cm']!s:>6}  {r['off_deg']!s:>7}  {r['why']:13}  {r['then'] or '-'}")

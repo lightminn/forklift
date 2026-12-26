@@ -13,7 +13,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
   marks them blocked).
 
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
-  ``pallet_now``), not ``pallet`` and the wheels' odometry;
+  ``pallet_now``), not ``pallet`` and the wheels' odometry. Where several stand, each in the picture is read;
 - ``no_depth``: a C's frames carry no depth ahead; else they show the pallet's true face there (``blade_way.ahead_cells``).
 
 Everything after the read (the votes, the C window, the handoff, the plan, the gates) is the run's own."""
@@ -31,6 +31,10 @@ import numpy as np
 
 from forklift_core.perception import blade_way as bw
 
+# of several pallets, those the lens has in its picture, seen from their entry side: the bearing of the middle of the face
+# (the D435i's colour picture is 69 deg wide), how far, and how much turned
+SEEN_RAD, SEEN_M, SEEN_TURN_RAD = math.radians(34.5), 3.5, math.radians(60.0)
+BLADES_HALF_M = 0.25  # what stands this near the middle of the forks' way is ahead of them
 MS = 1_000_000
 PERIOD_NS, TAKE_NS = 33 * MS, 10 * MS  # 30 Hz; a frame's acquisition
 
@@ -96,32 +100,54 @@ def install(cfg: dict) -> None:
         cam_x = float(mount.transform[0, 3])
 
         def places():
-            """The pallet's and the rear axle's places, in one frame."""
+            """The pallets' and the rear axle's places, in one frame."""
             if cfg.get("truth") is None:
-                return cfg["pallet"], where["box"]["loop"].odom_pose
+                return [cfg["pallet"]], where["box"]["loop"].odom_pose
             at = Path(cfg["truth"])
-            return struct.unpack("<3d", (at / "pallet_now").read_bytes()), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
+            all_ = np.frombuffer((at / "pallet_now").read_bytes(), "<f8").reshape(-1, 3)
+            return all_.tolist(), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
 
-        def read(frames, spec, stage, params, through):
-            (cx, cy, true_yaw), rear = (tuple(float(v) for v in at) for at in places())
+        def face(pallet, rear, stage):
+            """The middle of its entry face from base_link, as the stage reads it."""
+            cx, cy, true_yaw = (float(v) for v in pallet)
             yaw = true_yaw - (math.radians(float(cfg.get("b_err_deg", 0.0))) if stage == "B" else 0.0)
             half = float(cfg["depth_m"]) / 2
             face_odom = (cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)
             if stage == "B":
                 along, aside = (float(v) for v in cfg.get("b_off_m", (0.0, 0.0)))
                 face_odom = compose(face_odom, (along, aside, 0.0))
-            x, y, turn = compose(inverse(base_pose(rear, where["rear_offset_m"])), face_odom)
-            lens = x - cam_x
-            sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))
-            seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
-            says = [] if stage == "B" else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
+            return compose(inverse(base_pose(rear, where["rear_offset_m"])), face_odom)
+
+        def seen_here(at):
+            x, y, turn = at
+            ahead = x - cam_x
+            return (ahead > 0.0 and abs(math.atan2(y, ahead)) <= SEEN_RAD and math.hypot(ahead, y) <= SEEN_M
+                    and abs(math.remainder(turn, 2 * math.pi)) <= SEEN_TURN_RAD)
+
+        def read(frames, spec, stage, params, through):
+            pallets, rear = places()
+            rear = tuple(float(v) for v in rear)
+            at = [face(p, rear, stage) for p in pallets]
+            if len(at) > 1:
+                at = [f for f in at if seen_here(f)]
+            own = min(at, key=lambda f: math.hypot(f[0] - cam_x, f[1]), default=None)
+            entries, rows = [], []
+            for x, y, turn in at:
+                lens = x - cam_x
+                sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))
+                seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
+                says = [] if stage == "B" else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
+                rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
+                entries.append((seen, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
+                                               blocked="opening_blocked" in says)))
             with open(cfg["log"], "a", encoding="utf-8") as f:
-                f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": rear, "lens_to_face_m": lens,
-                                    "seen": seen, "n": len(frames)}) + "\n")
-            entry = bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
-                             blocked="opening_blocked" in says)
-            cells = None if stage == "B" else ahead_cells(x, not cfg.get("no_depth"))
-            return feed.Reads([bd.FrameRead((entry,) if k < seen else (), ahead=cells) for k in range(len(frames))])
+                f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": rear,
+                                    "lens_to_face_m": None if own is None else own[0] - cam_x,
+                                    "seen": max((r["seen"] for r in rows), default=0), "n": len(frames),
+                                    **({"pallets": rows} if len(pallets) > 1 else {})}) + "\n")
+            ahead = [f[0] for f in at if len(pallets) == 1 or abs(f[1]) <= BLADES_HALF_M]
+            cells = None if stage == "B" else ahead_cells(min(ahead, default=None), not cfg.get("no_depth"))
+            return feed.Reads([bd.FrameRead(tuple(e for seen, e in entries if k < seen), ahead=cells) for k in range(len(frames))])
 
         return read
 
