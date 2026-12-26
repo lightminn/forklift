@@ -902,6 +902,8 @@ def test_a_stand_lost_before_the_look_calls_the_person_at_once(lost, why):
     r.tick(60)
     assert notes(r) == ["person"] and r.loop.relook_last["why"] == why, r.loop.relook_last
     assert r.loop.real_status(r.now)["c_relook"]["state"] == "person"
+    if lost == "moved":
+        starts_again(r)
 
 
 def test_a_stand_that_is_never_handed_over_calls_the_person_in_time(monkeypatch):
@@ -912,6 +914,21 @@ def test_a_stand_that_is_never_handed_over_calls_the_person_in_time(monkeypatch)
     assert notes(r) == []
     r.tick(200)
     assert notes(r) == ["person"] and r.loop.relook_last["why"] == "handoff_not_made"
+    starts_again(r)
+
+
+def starts_again(r):
+    """One more press, from where it stands: registered anew by the loop, submitted, and under way."""
+    assert ask(r, "rearm")[0]["t"] == "ack"
+    r.tick(100)
+    st = r.loop.real_status(r.now)
+    reg = st["recognition"]["registration"]
+    assert reg["stage"] == "B" and reg["valid"] and st["b_confirm"].get("refusal") is None, (reg, st["b_confirm"])
+    r.plan = Plan(approach_to=float(r.core.hooks.rear()[0]) + 0.001)
+    n = len(r.loop.session.results)
+    pressed(r)
+    run_until(r, lambda: len(r.loop.session.results) > n)
+    assert r.core.commands.end_reason == "approach_only_done", r.core.commands.end_reason
 
 
 def test_a_stand_dropped_by_the_persons_own_new_place_calls_nobody():

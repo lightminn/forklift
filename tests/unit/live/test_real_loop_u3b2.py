@@ -464,8 +464,10 @@ def test_a_second_late_tick_while_it_stands_is_no_break_once_it_rolls():
     then on its way."""
     r = rig()
     r.tick(20)
-    _gap_for(r, 40)  # the second gap at 0.4 s: the report goes on for a second from there
-    _gap_for(r, 30, lambda: _roll(r, 4000))
+    _gap_for(r, 20)
+    r.mcu.t_us += 40_000  # the second gap: the report goes on for a second from there
+    _gap_for(r, 1)
+    _gap_for(r, 40, lambda: _roll(r, 4000))
     r.mcu.faults = type(r.mcu.faults)(0)
     r.tick(5)
     assert r.core.relocalize_generation() is None and sum(e.get("kind") == "gap_standing" for e in r.events) == 1
@@ -487,3 +489,23 @@ def test_a_late_tick_as_the_truck_comes_to_rest_loses_no_place(last, kept):
         r.tick()
     _gap_for(r, 1, lambda: _roll(r, 1 if kept else last))
     assert r.loop.gap_standing is kept and (r.core.relocalize_generation() is None) is kept
+
+
+def test_a_second_late_tick_on_the_way_is_a_break():
+    """Codex: every standing STATE of the first gap's second moved its start, and a gap 0.95 s on, rolling, was forgiven."""
+    r = rig()
+    r.tick(20)
+    _gap_for(r, 40)
+    _gap_for(r, 5, lambda: _roll(r, 4000))
+    r.mcu.t_us += 40_000
+    _gap_for(r, 15, lambda: _roll(r, 4000))
+    assert r.core.relocalize_generation() is not None
+
+
+def test_a_wheel_command_that_ran_out_within_the_gap_is_a_break():
+    """Codex: over by this STATE, not by the one before: the step dropped may be its start."""
+    r = rig()
+    r.tick(20)
+    r.loop._wheel_mcu_until = r.loop.samples[-1].state.mcu_time_us + 10_000  # noqa: SLF001
+    _gap_for(r, 1)
+    assert r.core.relocalize_generation() is not None

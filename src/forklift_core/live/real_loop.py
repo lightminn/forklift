@@ -503,6 +503,7 @@ def lift_of(loop, state):
     return state.lift_m if tl is None else tl.of(state)
 
 
+GAP_CYCLE_US = 20_000  # STATEs further apart than this may hold another gap (firmware ENC_GAP_MAX_US_CEIL)
 GAP_REPORT_US = 1_000_000  # how long the board repeats one gap (firmware DRIVE_PART_REPORT_HOLD_MS)
 
 
@@ -4227,8 +4228,9 @@ class RealLoop:
             return False  # a person's own doing, or another's truck now (``_go_failure``)
         if self._b_done is not None and int(now_ns) - since[1] <= int(RELOOK_HANDOFF_S * 1e9):
             return False
-        self._relook_person(rl, "handoff_not_made" if self._b_done is not None else self._stand_gone or "handoff_gone",
-                            step="stand")
+        why = "handoff_not_made" if self._b_done is not None else self._stand_gone or "handoff_gone"
+        self._b_done = None  # what is not looked from any more keeps no registration from where the truck stands waiting (Codex)
+        self._relook_person(rl, why, step="stand")
         return True
 
     def _go_out(self, rl: dict, now_ns: int, **extra) -> None:
@@ -4666,8 +4668,7 @@ class RealLoop:
             return state
         clean = dataclasses.replace(state, fault_flags=FaultFlag(flags & ~int(FaultFlag.ENCODER_GAP)))
         boot, us = int(state.boot_id), int(state.mcu_time_us)
-        until = self._wheel_mcu_until  # a wheel command still acting: the step dropped may be its start (Codex P1)
-        stands = (until is None or us > until) and (
+        stands = self._undriven_since_last(state) and (
             counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params) or self._gap_rolled_out(clean))
         told = self._gap_from
         if told is None or not self.samples or told[0] != boot or us - told[1] > GAP_REPORT_US:
@@ -4675,9 +4676,15 @@ class RealLoop:
             if not stands:
                 return state
             self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)
-        if stands:  # another gap up to here dropped nothing either: the board's second began anew with it (2026-12-27)
             self._gap_from = (boot, us)
+        elif stands and us - int(self.samples[-1].state.mcu_time_us) > GAP_CYCLE_US:
+            self._gap_from = (boot, us)  # another gap that dropped nothing: the board's second began anew with it (2026-12-27)
         return clean
+
+    def _undriven_since_last(self, state) -> bool:
+        """The last wheel command had run out by the STATE before this one, or the step dropped may be its start (Codex)."""
+        until, last = self._wheel_mcu_until, self.samples[-1].state if self.samples else None
+        return until is None or last is not None and last.boot_id == state.boot_id and int(last.mcu_time_us) > until
 
     def _gap_rolled_out(self, state) -> bool:
         """Nothing drives the wheels and they have all but stopped: over the gap, and over as long just before it, each rolled
