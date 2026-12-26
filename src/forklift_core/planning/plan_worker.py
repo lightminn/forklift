@@ -335,6 +335,9 @@ def _clear_now(pm, payload: dict, way, answer: dict) -> tuple:
 CONFIRM_S = 5.0  # the longest the second look at a way over cells nobody has seen empty may take
 
 
+LONGER_M, LONGER_PART = 2.0, 0.20  # a way round cells not seen empty may be this much longer (the larger), before a hold
+
+
 def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
     """docs/plans/2026-12-25-confirmed-way.md: a way found with the cells not seen empty as free, asked once more with them as
     obstacles at the drive permission's own clearance, for that is where the truck would stand. (the way to take, what is told
@@ -347,9 +350,11 @@ def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
         return result, None
     body = geometry.loaded_footprint if payload["kind"] == "transport" else geometry.unloaded_footprint
     config = payload["permit_args"][-1]
-    # around the truck where it stands nothing is asked: it is there
+    # around the truck where it stands nothing is asked: it is there. Held before such cells, only of those no plan could start
+    # beside: what holds it is among the nearest
     x, y, yaw = (float(v) for v in result.poses[0])
-    grow, res = config.clearance_m + 2 * grid.half_diagonal_m + grid.resolution_m, grid.resolution_m
+    res = grid.resolution_m
+    grow = config.clearance_m + (grid.half_diagonal_m if payload.get("same_as") is not None else 2 * grid.half_diagonal_m + res)
     dx = grid.origin_x_m + (np.arange(unseen.shape[0]) + 0.5) * res - x
     dy = grid.origin_y_m + (np.arange(unseen.shape[1]) + 0.5) * res - y
     along = dx[:, None] * math.cos(yaw) + dy[None, :] * math.sin(yaw)
@@ -371,9 +376,14 @@ def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
     kwargs["occupancy"] = dataclasses.replace(grid, occupied=marks | unseen, near=None, unseen=None)
     kwargs["deadline"] = now + (CONFIRM_S if left is None else min(CONFIRM_S, max(0.0, left - now) / 2))
     again = fn(*payload["permit_args"], **kwargs)
-    told = {"taken": bool(again.success), "why": again.status, "wall_s": time.monotonic() - now,
-            "length_m": [float(result.length_m), float(again.length_m) if again.success else None]}
-    return (again if again.success else result), told
+    short = float(result.length_m)
+    # held before such cells already (``same_as``): any way round them is better than standing
+    longer = bool(again.success) and payload.get("same_as") is None \
+        and float(again.length_m) > short + max(LONGER_M, LONGER_PART * short)
+    take = bool(again.success) and not longer
+    told = {"taken": take, "why": "longer" if longer else again.status, "wall_s": time.monotonic() - now,
+            "length_m": [short, float(again.length_m) if again.success else None]}
+    return (again if take else result), told
 
 
 SHORT_ROOM_M = 0.02  # a short move ends this much farther off than the plan from there has to keep
