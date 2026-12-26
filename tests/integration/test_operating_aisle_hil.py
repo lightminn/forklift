@@ -1,6 +1,7 @@
 """The operating mode in the company's aisle (docs/plans/2026-12-27-scaled-aisle-trailer.md): ``tools/real_autonomy.py --run --hil
 --narrow-aisle on`` takes a pallet out of a rack's bay over the block opposite, puts it into the next one and drives home, on the walls of
-test_narrow_aisle_hil.py. ``block-3.50`` is the aisle widened for the truck's steering, the others the company's at its scale."""
+test_narrow_aisle_hil.py. ``block-3.50`` is the aisle widened for the truck's steering, the others the company's at its scale. ``-seen``: the LiDAR
+sees the pallet, as one no higher than it would."""
 import json
 import math
 import os
@@ -19,7 +20,7 @@ TIME_S = float(os.environ.get("OP_AISLE_TIME_S", "1500"))
 
 
 def scene(name: str) -> dict:
-    scale, opposite, _, _, wide = CASES[name]
+    scale, opposite, _, _, wide = CASES[name.removesuffix("-seen")]
     walls, blocks, zone, face, drop, _ = place(scale, opposite, wide)
     middle = lambda f: [f[0], f[1] + DEPTH / 2, math.pi / 2]  # noqa: E731
     d = yaml.safe_load(HIL_YAML.read_text())
@@ -27,7 +28,7 @@ def scene(name: str) -> dict:
     d["pallet"].update(depth_m=DEPTH, width_m=WIDTH)
     d["destination"]["pose"] = middle(drop)
     d["hil"] = {"obstacles": [[(a + b) / 2, (c + e) / 2, (b - a) / 2, (e - c) / 2] for a, b, c, e in [*walls, *blocks]],
-                "pallet_returns": os.environ.get("OP_PALLET_SEEN") == "1"}
+                "pallet_returns": name.endswith("-seen")}
     return d
 
 
@@ -48,7 +49,7 @@ def start(c, pose) -> None:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["block-3.50", "block-2.12", "block-1.98"])
+@pytest.mark.parametrize("name", ["block-3.50", "block-2.12", "block-1.98", "block-1.98-seen"])
 def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name):  # noqa: F811
     out, state, cfg = tmp_path / "run", tmp_path / "state", tmp_path / "aisle.yaml"
     out.mkdir()
