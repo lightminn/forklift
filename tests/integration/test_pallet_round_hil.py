@@ -499,7 +499,8 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
 
 
 @pytest.mark.slow
-def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("when", ["lifted", "searching"])  # the second: the place opens between the goal and the handover
+def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path, when):  # noqa: F811
     """The map alone cannot say which way round the truck stands. With the wheels' place known the round says so itself
     (``goto_drive.keep_place``); here one reading of a wheel's encoder is bad once the pallet is up, so the wheels' place begins
     anew and no longer says where the truck is: nothing drives until a person has picked it."""
@@ -527,6 +528,8 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
                 at = ((g.get("goto") or {}).get("localize") or {}).get("candidates") or ()
                 if "lift" not in stages(k):
                     continue
+                if up is None and when == "searching" and (g.get("goto") or {}).get("goal") is None:
+                    continue
                 if up is None:
                     one_bad_reading(rigs[-1].b.scan_permit.wheel_pose)
                     up = (time.monotonic(), k.truth.now())
@@ -545,7 +548,8 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
             await p.ws.close()
         asyncio.run(go())
     a, cam, ev = round_(kept_run, tmp_path, ROUNDS["0"], then=then, room=hil.BLOCKS)
-    print("PICKED", json.dumps(picked), flush=True)
+    refused = sum(f.read_text().count('"reason": "goto_not_ready", "detail": "place"') for f in (tmp_path / "logs").glob("*_pallet_put_*.jsonl"))
+    print("PICKED", when, "refused at the handover", refused, json.dumps(picked), flush=True)
     assert len(picked) == 1 and picked[0]["said"] == "ack" and picked[0]["of"] >= 2 and picked[0]["off_m"] < 0.15, picked
     (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
     way = [math.hypot(q[0] - x, q[1] - y) for t, q in a["truth_path"] if since <= t <= until]

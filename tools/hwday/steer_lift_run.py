@@ -47,6 +47,14 @@ class Passing(End):
     code = 4
 
 
+class Refused(End):
+    """The console said no to a request (``reason``, ``detail``)."""
+
+    def __init__(self, kind, r):
+        super().__init__(f"{kind} 거부: {r.get('reason')} {r.get('detail') or ''}")
+        self.reason, self.detail = r.get("reason"), r.get("detail")
+
+
 def say(text, big=False):
     now = time.time()
     clock = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"
@@ -147,7 +155,7 @@ class Client:
     async def must(self, kind, **fields):
         r = await self.request(kind, **fields)
         if r["t"] != "ack":
-            raise End(f"{kind} 거부: {r.get('reason')} {r.get('detail') or ''}")
+            raise Refused(kind, r)
         return r
 
     # ---------------------------------------------------------------------------------------------- the watch
