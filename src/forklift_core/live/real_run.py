@@ -441,6 +441,8 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             "real_steady_follow_s": 0.5,
             # docs/plans/2026-12-25-return-in-narrow.md 1: what the drive permission keeps off the marks
             "real_permit_clearance_m": float(permit_clearance_m),
+            # docs/plans/2026-12-27-too-close-start.md: a start too close to the pallet goes straight back first
+            "real_b_back_off_m": 1.20,
             # an A approach's held stop before the D5 lead is replanned as a transport's, to the same approach end
             # (docs/plans/2026-12-18-approach-stop-replan.md; ws1 30116 ended on a 2.5 m reverse's cusp)
             "real_approach_stop_replan": True,

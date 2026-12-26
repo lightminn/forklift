@@ -285,6 +285,10 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.deepEqual(operateRequest("no", { st: asks }).fields, { kind: "settled", serial: 8, verdict: "reject" });
   const line = { goes_on: true, state: "going", why: "not_in_line", lines: [{ side_m: 0.05, yaw_deg: 3 }] };
   assert.match(card(real({ c_relook: line })).text, /반듯하게 서려고 다시 다가가는 중/);
+  const near = { b_mission_warnings: ["b_reverse", "b_backs_off"] };
+  assert.match(card(on("approach", near)).text, /팔레트가 가까워 먼저 조금 물러난 뒤/);
+  assert.doesNotMatch(card(on("approach", { b_mission_warnings: ["b_reverse"] })).text, /물러난/);
+  assert.doesNotMatch(card(on("transport", near)).text, /물러난/);
 });
 
 test("a place moved while its way was looked for is sent first: the old one's way starts nothing", async () => {

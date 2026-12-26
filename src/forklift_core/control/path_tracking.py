@@ -209,6 +209,9 @@ class RearAxlePathTracker:
         # the final goal, None when off (every earlier run); its clear and any arrival under it, for the caller.
         self._input_offset = None
         self.input_offset_events: list[dict] = []
+        # The path length at its head driven without looking past its end (docs/plans/2026-12-27-too-close-start.md): the
+        # lookahead goes on along the start heading there, so the wheels do not turn before it. 0: as ever.
+        self.straight_first_m = 0.0
 
     def set_input_offset(self, dx_left_m: float, dpsi_rad: float, clear_within_m: float) -> None:
         """Diagnostic (docs/plans/2026-11-03-near-end-stand-c2-injection.md 1.2): from the next update() on, follow the
@@ -653,7 +656,10 @@ class RearAxlePathTracker:
             status = "failed" if self._failed else "braking"
         else:
             target_distance = self._progress + cfg.lookahead_m
-            if target_distance >= self._distance[endpoint]:
+            if self._progress < self.straight_first_m < target_distance:
+                x, y, yaw = self._poses[0]
+                target = np.array([x, y]) + direction * target_distance * np.array([cos(yaw), sin(yaw)])
+            elif target_distance >= self._distance[endpoint]:
                 extra = target_distance - self._distance[endpoint]
                 signed_extra = direction * extra
                 endpoint_curvature = self._curvatures[endpoint]
