@@ -150,7 +150,7 @@ const GO = { label: "이어 가기", act: "goon", moves: true };
 const FINISH = ["finish", "그만하기"];
 const ANEW = ["anew", "처음부터 다시 찍기"];
 // the truck's own reckoning of what is in the way ended: nothing drives until its program is started anew
-const reckonsNoMore = ({ goal, status } = {}) => Boolean(goal?.handed) && status?.goal_id === goal.goal_id && status.warning === "layer_dead";
+export const reckonsNoMore = ({ goal, status } = {}) => Boolean(goal?.handed) && status?.goal_id === goal.goal_id && status.warning === "layer_dead";
 // how long the truck's program takes to come up. ms: it is coming up for so long
 export const startsIn = (ms) => (ms > 12000 ? "새로 올린 프로그램을 처음 켤 때는 1분쯤 걸립니다." : "10초쯤 걸립니다.");
 // one chosen and not taken in yet (goto.place): not asked again

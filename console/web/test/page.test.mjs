@@ -8,6 +8,7 @@ import { awayM, classify, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
+import { createSpot, createSpotTask, goalOf, leftWords, spotView, watched } from "../js/spot.js";
 import { batteryWords, driveWords, forkWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
@@ -878,7 +879,7 @@ test("every button of the page has one thing it does", async () => {
   const names = [...body.matchAll(/^  (?:async )?"?([a-z-]+)"?\(/gm)].map((m) => m[1]);
   assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []); // a second one of the same name takes the first one's place
   const asked = new Set();
-  for (const f of ["page.js", "cards.js", "moves.js", "surveys.js"].filter((x) => readdirSync(dir).includes(x))) {
+  for (const f of ["page.js", "cards.js", "moves.js", "surveys.js", "spot.js"].filter((x) => readdirSync(dir).includes(x))) {
     const text = readFileSync(new URL(f, dir), "utf8");
     for (const m of text.matchAll(/data-act="([a-z-]+)"|act: "([a-z-]+)"|side: \[\["([a-z-]+)"/g)) asked.add(m[1] ?? m[2] ?? m[3]);
   }
@@ -1038,9 +1039,150 @@ test("the page before this one: standing is not driving, and a row of [정비] o
   tick();
   assert.deepEqual(done, ["monitor", "seen", "click"]);
   assert.ok(stopped);
-  go("#goto");
+  go("#parts");
   [e.offsetParent, t, stopped] = [null, 21000, false];
   tick();
   assert.ok(stopped); // it did not come: looked for no longer
   assert.ok(Object.values(PARTS).every((p) => p.view && p.at));
+});
+
+// ------------------------------------------------------------------ sending the truck to a place
+const GO = (over = {}) => ({ map_id: "m", child: true, localize: { status: "accepted", pose: [0, 0, 0], in_zone: true, candidates: [] }, place: null, snap: null, status: null, ended: null, goal: null, wheels_ok: true, ready: true, handoff_ok: false, ...over });
+const goalFor = (id, over = {}) => ({ goal_id: id, goal: [3, 1], yaw: null, handed: false, confirmed: false, setter: ME, watcher: ME, waiting: null, ...over });
+const sender = (state) => {
+  let t = 1000;
+  const task = createSpotTask({ now: () => t });
+  task.enter();
+  const s = { state, hasLease: false, sent: [], task, answers: {},
+    press: () => task.press("go", s.state, { fields: { goal: [3, 1], yaw: null }, goalId: "g1", there: null }),
+    async step(dt = 300) {
+      t += dt;
+      task.observe(s.state, DRIVE);
+      task.step(s.state, { hub: DRIVE, hasLease: s.hasLease, doing: null }, (what, f, job) => {
+        s.sent.push(what);
+        if (what === "handoff") Object.assign(job, { given: true, givenAt: t });
+        return Promise.resolve(s.answers[what] ?? { t: "ack" });
+      });
+      await new Promise((r) => setImmediate(r));
+    },
+    view: (over = {}) => spotView({ st: s.state, hub: DRIVE, task, tells: { job: null, refused: null }, place: null, sent: "g1", moved: false, nudging: false, relives: false, doing: null, hasLease: s.hasLease, clientId: ME, starting: null, hand: () => ({ driving: true, mid: "stick" }), ...over }) };
+  return s;
+};
+
+test("one press sends the truck to the place marked: the control taken, the goal set, the control handed over and not taken back", async () => {
+  const s = sender(st({ goto: GO() }));
+  assert.match(s.view({ sent: null }).title, /어디로/);
+  const ready = s.view({ sent: null, place: { at: [3, 1], yaw: null } });
+  assert.equal(ready.go.act, "send");
+  await s.step();
+  assert.deepEqual(s.sent, []); // nothing before the press
+  s.press();
+  await s.step();
+  [s.hasLease, s.state] = [true, st({ lease: { holder: ME }, goto: GO() })];
+  await s.step();
+  s.state = st({ lease: { holder: ME }, goto: GO({ goal: goalFor("g1") }) });
+  await s.step();
+  assert.match(s.view().title, /갈 자리를 찾고/);
+  s.state = st({ lease: { holder: ME }, goto: GO({ goal: goalFor("g1"), snap: { goal_id: "g1", pose: [3, 1, 0], confirm: false }, handoff_ok: true }) });
+  await s.step();
+  assert.deepEqual(s.sent, ["lease", "set", "handoff"]);
+  [s.hasLease, s.state] = [false, st({ goto: s.state.goto })];
+  assert.equal(s.view().side, undefined); // it may start any moment: only a STOP takes that back
+  assert.match(s.view().text, /STOP/);
+  for (let i = 0; i < 5; i += 1) await s.step(); // free for a moment: the drive client's to take
+  assert.deepEqual(s.sent, ["lease", "set", "handoff"]);
+  s.state = st({ mode: "TELEOP", armed: true, lease: { holder: "client" }, goto: GO({ goal: goalFor("g1", { handed: true }), status: { goal_id: "g1", phase: "driving", remaining_m: 2.31 } }) });
+  await s.step();
+  assert.equal(s.task.job, null);
+  assert.equal(s.view().tone, "self");
+  assert.equal(leftWords(s.state), "2.3 m 남았습니다.");
+  assert.equal(watched(s.state, ME).goal_id, "g1");
+  assert.equal(watched(s.state, "other"), null);
+});
+
+test("a free spot farther off is asked about once, no way there and a STOP leave the place to be sent again or changed", async () => {
+  const s = sender(st({ lease: { holder: ME }, goto: GO({ goal: goalFor("g1"), snap: { goal_id: "g1", pose: [4, 1, 0], moved_m: 0.8, confirm: true } }) }));
+  s.hasLease = true;
+  s.press();
+  await s.step();
+  assert.deepEqual(s.sent, []);
+  assert.match(s.view().title, /80 cm 옮긴/);
+  assert.equal(s.view().go.act, "sendthere");
+  s.task.job.there = [9, 9, 0]; // agreed to another spot than the one now found
+  await s.step();
+  assert.deepEqual(s.sent, []);
+  assert.equal(s.view().go.act, "sendthere");
+  s.task.job.there = [4, 1, 0];
+  await s.step();
+  assert.deepEqual(s.sent, ["confirm"]);
+  s.state = st({ goto: GO({ goal: goalFor("g1"), snap: { goal_id: "g1", pose: null, reason: "no_path" } }) });
+  await s.step();
+  assert.equal(s.task.job, null);
+  assert.match(s.view({ place: { at: [3, 1], yaw: null } }).title, /갈 수 없습니다/);
+  assert.match(s.view({ place: { at: [2, 1], yaw: null }, moved: true }).title, /여기로 보낼까요/);
+  s.press();
+  s.state = st({ mode: "STOPPED", control_gen: 5, why: { text: "정지: STOP 버튼(화면)", faults: [] }, goto: GO({ ended: { goal_id: "g1", end: "stopped", reason: "console" } }) });
+  await s.step();
+  assert.equal(s.task.job, null); // a STOP ends the press
+  const stop = s.view({ place: { at: [3, 1], yaw: null } });
+  assert.deepEqual([stop.tone, stop.go.act], ["stop", "send"]);
+});
+
+test("what keeps the truck from being sent says what to do, in plain words", () => {
+  const see = (g, over = {}, state = {}) => sender(st({ goto: GO(g), ...state })).view(over);
+  assert.equal(see({ wheels_ok: false, ready: false }).go.act, "nudge");
+  assert.match(see({ wheels_ok: false }, { nudging: true }).title, /조금 움직이세요/);
+  assert.match(see({ localize: { status: "accepted", pose: [0, 0, 0], in_zone: false } }).title, /구역 밖/);
+  assert.equal(see({ localize: { status: "accepted", pose: [0, 0, 0], candidates: [[0, 0, 0], [5, 0, 0]] } }).pick, "place");
+  const waits = (waiting) => see({ goal: goalFor("g1", { handed: true, waiting }) });
+  assert.equal(waits({ why: "goto_watch_lost", press: true }).go.act, "spoton");
+  assert.equal(waits({ why: "goto_watch_lost", press: false }).go, undefined);
+  assert.equal(see({ goal: goalFor("g1", { handed: true }), status: { goal_id: "g1", warning: "layer_dead" } }).go.act, "relive");
+  assert.match(see({ ended: { goal_id: "g1", end: "arrived", error_m: 0.06, warning: "short" } }).text, /서기로 한 자리에서 6 cm.*더 다가갈 수 없어/);
+  const goes = (watcher) => see({ goal: goalFor("g1", { handed: true, watcher }) }).mid;
+  assert.match(goes(ME), /닫으면 차가 섭니다/);
+  assert.doesNotMatch(goes("another"), /닫으면/);
+  for (const reason of ["way_blocked", "a_code_nobody_knows", null]) {
+    const card = see({ ended: { goal_id: "g1", end: "failed", reason } }, { place: { at: [1, 1], yaw: 0 } });
+    assert.equal(card.go.label, "다시 보내기");
+    assert.doesNotMatch(card.title + card.text, /[a-z]_|null|undefined/);
+  }
+});
+
+test("a place on the map: a press puts it, a drag from it turns the truck there, a drag elsewhere moves the map", () => {
+  const s = createSpot();
+  assert.equal(s.down([1, 1], 50, [100, 100]), true);
+  s.up();
+  assert.deepEqual(s.place, { at: [1, 1], yaw: null });
+  s.down([1.1, 1], 50, [100, 100]);
+  s.move([1, 3], [95, 0]);
+  s.up();
+  assert.deepEqual([s.place.at, Math.round(s.place.yaw * 100)], [[1, 1], 157]);
+  assert.equal(s.down([4, 1], 50, [200, 100]), false);
+  s.move([4, 1], [250, 100]); // the map went with the finger: the same point of it below
+  s.up();
+  assert.deepEqual(s.place.at, [1, 1]);
+  s.down([4, 1], 50, [200, 100]);
+  s.move([4, 1], [205, 100]);
+  s.up();
+  assert.deepEqual(s.place, { at: [4, 1], yaw: null });
+  s.down([4, 1], 50, [200, 100]);
+  s.move([4, 9], [200, 0]);
+  s.letgo(); // a second finger
+  assert.deepEqual(s.place, { at: [4, 1], yaw: null });
+  const { goal } = goalOf({ at: [4, 1], yaw: 0 });
+  assert.deepEqual(goal.map((v) => Math.round(v * 100)), [344, 100]); // the rear axle, the truck's middle on the place
+});
+
+test("a press that waits gives way to what only a person can do: the place among several, wheels not seen, outside the zone", async () => {
+  for (const g of [{ localize: { status: "searching", candidates: [[0, 0, 0], [5, 0, 0]] } }, { wheels_ok: false }, { localize: { status: "accepted", pose: [0, 0, 0], in_zone: false } }]) {
+    const s = sender(st({ goto: GO({ localize: { status: "searching", candidates: [] }, ready: false }) }));
+    s.press();
+    await s.step();
+    assert.ok(s.task.job);
+    s.state = st({ goto: GO({ ready: false, ...g }) });
+    await s.step();
+    assert.equal(s.task.job, null);
+    assert.ok(s.view({ sent: "g1" }).title);
+  }
 });
