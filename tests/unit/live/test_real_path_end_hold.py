@@ -474,6 +474,7 @@ BEHIND = (-0.28, 0.0)  # past the way's end (rear 0.17 + 0.033 left), in the sto
     ("extract", (), (BEHIND,), False),  # seen there: the obstacle side's
     ("extract", ((-0.19, 0.0),), (), False),  # on the way left itself
     ("withdraw", (BEHIND,), (), False),
+    ("extract", ((1.33, 0.0),), (), False),  # before the load, the other way: not what the extract drives to
 ])
 def test_an_extract_held_only_by_what_nobody_has_seen_past_its_end_is_an_end_hold(phase, cells, occupied, says):
     """docs/plans/2026-12-27-insert-from-near.md: held as before either way; what differs is who times it."""

@@ -4677,7 +4677,8 @@ class MissionCore:
             # arrival waits a second from the stop, the permission asked on those ticks, not on the stop's own tick
             stand_since_ = max(float(stand_since_), float(mon_stop_["t"]))
         refused_ = getattr(self, "_end_refused_t", None)
-        if stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"]):
+        if (stand_since_ is not None and end_stall_ and refused_ is not None and refused_ >= float(mon_stop_["t"])
+                and ms.phase != "extract"):  # nothing is lowered there: the transport's own permission asks its way
             # 8.1 (Codex impl round 2 P2-2): the delivery straight's C1 cap refusing an occupied cell since the stop --
             # the arrival (and the lowering) stands a second clear of the last refusal
             stand_since_ = max(float(stand_since_), float(refused_))
@@ -9491,13 +9492,15 @@ class MissionCore:
 
     def _unknown_past_end(self) -> bool:
         """docs/plans/2026-12-27-insert-from-near.md: in the real extract, every refusal of this tick's traced
-        permission is a stop arc meeting cells nobody has seen, while the way left is seen free to its end -- what is
-        not known lies past the way's end. Near that end it is waited for as the leg end's slack is: with nothing
+        permission is the leg's own way's stop arc meeting cells nobody has seen, while the way left is seen free to its
+        end -- what is not known lies past the way's end. Near that end it is waited for as the leg end's slack is: with nothing
         coming, the extract ends where the truck stands (the end watch), for going on needs no more of it. Anything
         seen there (occupied), on the way itself, or stale evidence is the obstacle side's as before."""
-        if not (self._real_vehicle() and self.real_transport_core() and self.ms.phase == "extract"):
+        tracker_ = self.trackers.get(self.ms.phase)
+        if not (self._real_vehicle() and self.real_transport_core() and self.ms.phase == "extract"
+                and tracker_ is not None):
             return False
-        found_ = False
+        found_, way_ = False, 1 if tracker_.leg_ahead()[1] >= 0 else -1
         for q_ in (self._limit_trace or {}).get("questions") or ():
             a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
             if a_.get("branch") in ("evidence_stale", "no_snapshot", "sensor_silent"):
@@ -9506,7 +9509,7 @@ class MissionCore:
             if a_.get("path_blocked") or not a_.get("reached_end"):
                 return False
             if a_.get("arc_blocked") and (lim_ is None or float(lim_) < asked_):
-                if a_["arc_blocked"] != "unknown":
+                if a_["arc_blocked"] != "unknown" or q_.get("direction") != way_:
                     return False
                 found_ = True
         return found_
