@@ -11,6 +11,9 @@ INSERT_LOOKAHEAD_M = 0.60  # the insert's follower: at 0.28 a correction that le
 JUMP_LIMIT = (0.02, math.radians(1.0))
 JUMP_WAIT_S = 3.0  # standing for answers that agree, at most
 SIDE_ANSWERS = 3  # processed answers in a row with the forks outside the margin, standing from the first
+# the same by the camera (``pallet_align.Sight``, the middle of its last seven reads): three or four wrong reads in a row keep that
+# middle outside for four answers at most, the good ones coming again; the fifth is the pallet's
+SIGHT_ANSWERS = 5
 
 
 def fork_side_m(rear, pallet, *, tip_m: float, pallet_depth_m: float) -> tuple[float, float]:

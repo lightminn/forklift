@@ -417,7 +417,7 @@ class DeckLook:
     2026-12-26-insert-deck-tracking): the loop's tick says where the pallet is by its own reckoning and takes what the last frame
     said. Taking the frame, the read (on a pool of its own) and the frame kept under ``record_dir`` are a thread's of its own.
     A read that fails is one missing. ``seen``: the rear axle's side of the way in (m, left positive) and heading off it by the
-    last three reads (``pallet_align.Sight``), for the insert to be steered by -- only with the file ``steer_file`` there as
+    last seven reads (``pallet_align.Sight``), for the insert to be steered by -- only with the file ``steer_file`` there as
     the way in begins (looked for on the thread); None: nothing is driven by the camera."""
 
     STALL_S = 5.0            # a read this long is none any more, and there are no more

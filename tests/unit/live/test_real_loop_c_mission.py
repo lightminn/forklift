@@ -1230,6 +1230,24 @@ def test_a_straight_way_in_that_cannot_be_planned_is_todays_plan(c_open):
     assert not r.core._c_replan(prep, _failed("insert:straight_collision"), 1.0)
 
 
+def test_a_straight_way_in_the_adoption_refuses_for_something_low_is_todays_plan(c_open, monkeypatch):
+    """Codex: found at the permission's clearance too now, it no longer fails in the plan, and the refusal ended the mission where
+    C's own way had been asked for."""
+    r, rear, asked = near()
+    core, inputs = r.core, asked[0][0]
+    why = ["blade_way_blocked"]
+    monkeypatch.setattr(core, "_c_adoption_refusal", lambda plan, c: why[0])
+    prep = SimpleNamespace(ctx={"kind": "C", "known": True, "inputs": inputs, "targets_revision": None}, rear=rear)
+    found = {"result": SimpleNamespace(success=True, status="success"), "trace": []}
+    ended = []
+    monkeypatch.setattr(core.commands, "terminate", lambda outcome, t, reason, **k: ended.append(reason))
+    core._prepare_answer(prep, None, True, found, 1.0)
+    assert not ended and asked[1][0]["c"]["straight_in"]["status"] == "blade_way_blocked"
+    prep.ctx["inputs"] = asked[1][0]
+    core._prepare_answer(prep, None, True, found, 1.0)  # C's own way refused too: the person
+    assert ended == ["blade_way_blocked"] and len(asked) == 2
+
+
 def test_the_planner_makes_the_straight_way_in_one_drive_forward(c_open):
     """The worker's own ``plan_transport`` on what was asked: no reverse, the approach the short straight, the insert on
     from it on the truck's line to the depth."""
