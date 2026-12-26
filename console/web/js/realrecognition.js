@@ -197,7 +197,7 @@ const RELOOK_WHY = {
   blade_way: "포크가 지나갈 자리에 물건이 보입니다", stopped: "정지를 눌렀습니다", lease_changed: "조종 권한이 바뀌었습니다",
   lease_lost: "조종 권한이 없습니다", relocalized: "차의 위치를 다시 잡았습니다", odometry_broken: "바퀴 위치가 끊겼습니다",
   drop_changed: "내려놓을 자리가 바뀌었습니다", not_read_again: "다시 봤을 때 팔레트를 못 읽었습니다",
-  handoff_gone: "차가 선 자리에서 움직였습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
+  handoff_gone: "차가 선 자리에서 움직였습니다", handoff_not_made: "차가 다 섰는지 확인하지 못했습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
   not_read_back: "뒤로 물러난 자리에서 카메라가 팔레트를 못 읽었습니다",
   not_in_line: "다시 다가가도 팔레트와 반듯하게 서지 못했습니다", cusp_off_tolerance: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다",
   mid_leg_stall: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다", b_off_path: "길에서 자꾸 벗어납니다", cross_track_off: "길에서 자꾸 벗어납니다",
