@@ -27,3 +27,17 @@ not help. The extract now ends there after 5 s without progress, as the legs' la
 (`2026-12-08-real-leg-end-creep.md`): a warning (`endpoint_off_tolerance`) and the transport from where the truck stands, which
 looks for its way from there. Only in the last 5 cm, only for cells not seen; something seen there, or not seen on the way
 itself, is waited for as before.
+
+Mock runs with all of it (the real truck's settings, slowed to the Jetson), the pallet straight ahead:
+
+| something behind at | run | end | took | extract ended early | put down off by |
+|---|---|---|---|---|---|
+| 0.55 m | `s1_d0_055b` | complete, home | 347 s | 2.4 cm before its end | 3.5 cm / 0.9 deg |
+| 0.55 m | `s1_d0_055c` | complete, home | 352 s | 3.0 cm before its end | 1.7 cm / 0.4 deg |
+| 0.55 m | `s1_d0_055d` | complete, home | 375 s | 3.2 cm before its end | 3.9 cm / 0.9 deg |
+| 0.65 m | `s1_d0_065` | complete, home | 363 s | no | 3.3 cm / 0.4 deg |
+
+Not covered: one pallet taken back and forth between (3.6, 0) and (6.6, -1.5) turned by -90 deg. The second time the approach
+backs past the pillar's corner and stands for good on the way to its last cusp: a cell 12 cm off the pillar's face is not seen,
+the stop arc meets it, and a new plan is refused at once because the truck stands within the clearance of it
+(`approach:invalid_start`, five times). The same as the return beside a pillar.
