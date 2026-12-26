@@ -791,11 +791,12 @@ def test_an_assembly_that_fails_after_the_pool_started_leaves_no_children():
                              rear_offset_m=REAR, clock=lambda: 0)
     finally:
         mp.undo()
-    (pool,) = made
-    assert pool.state == "closed"
-    pool._starter.join(10)  # noqa: SLF001
-    for proc in pool._procs:  # noqa: SLF001
-        proc.wait(timeout=10)
+    assert len(made) == 2  # the looks' and the way in's
+    for pool in made:
+        assert pool.state == "closed"
+        pool._starter.join(10)  # noqa: SLF001
+        for proc in pool._procs:  # noqa: SLF001
+            proc.wait(timeout=10)
     _ = time
 
 

@@ -414,9 +414,10 @@ class WayLook:
 class DeckLook:
     """The pallet's deck read a few times a second while the forks go in (``perception.deck_tracking``, plan
     2026-12-26-insert-deck-tracking): the loop's tick says where the pallet is by its own reckoning and takes what the last frame
-    said. Taking the frame, the read (on the pool's children) and the frame kept under ``record_dir`` are a thread's of its own.
+    said. Taking the frame, the read (on a pool of its own) and the frame kept under ``record_dir`` are a thread's of its own.
     Records only: nothing is driven by it, and a read that fails is one missing."""
 
+    STALL_S = 5.0            # a read this long is none any more, and there are no more
     EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s
     FRESH_NS = 250_000_000   # the newest frame, no older
 
@@ -471,18 +472,18 @@ class DeckLook:
             try:
                 (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None))
             finally:
-                self._keep(w.frames[-1], at)
+                self._keep(w.frames[-1], at, box["n"])
             box["out"] = read, pose, at
         except Exception as exc:  # noqa: BLE001 -- a read missing
             box.update(why=f"failed:{type(exc).__name__}", out=None)
 
-    def _keep(self, frame, at_ns: int) -> None:
+    def _keep(self, frame, at_ns: int, n: int) -> None:
         if self._dir is None:
             return
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
             i = frame["intrinsics"]
-            np.savez_compressed(self._dir / f"{self._n:03d}_{at_ns}.npz", z16=np.asarray(frame["z16"], np.uint16), t1_ns=at_ns,
+            np.savez_compressed(self._dir / f"{n:03d}_{at_ns}.npz", z16=np.asarray(frame["z16"], np.uint16), t1_ns=at_ns,
                                 scale=float(frame["depth_scale"]), k=[float(i[x]) for x in ("fx", "fy", "ppx", "ppy")])
         except OSError:
             self._dir = None  # a full disk: the reads go on
@@ -727,7 +728,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now, nominal_record=mount.record if mount.nominal else None)
-    pool = gate = recorder = None
+    pool = deck_pool = gate = recorder = None
     record_error = None
     if worker is None and record_dir is not None:
         try:  # optional: a recorder that does not start leaves the recognition on (Codex review round 1 P2-1)
@@ -741,12 +742,15 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
 
         n_workers = rp.WORKERS if read_workers is None else int(read_workers)
         pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
+        # the way in's deck reads on a child of their own: one that hangs holds up no look and gives up no other's pool
+        deck_pool = rp.ReadPool(workers=1, stall_s=DeckLook.STALL_S).start() if pool is not None else None
         try:
             gate = ParentReadGate() if pool is not None else None
             worker = rw.Worker(read=make_read(mount, pool, gate), record=recorder)
         except BaseException:
             if pool is not None:
                 pool.close()
+                deck_pool.close()
             if recorder is not None:
                 recorder.close()
             raise
@@ -765,6 +769,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
 
             def close_with_pool(*a, **kw):
                 pool.close()  # an in-flight read ends (ReadPoolClosed) and every child is reaped first
+                deck_pool.close()
                 return worker_close(*a, **kw)
 
             worker.close = close_with_pool  # every path that closes the worker (closers or not) closes the pool
@@ -798,7 +803,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         if pool is not None and getattr(recognition["params"], "blade_way", False):
             setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
         if pool is not None:
-            setup.deck_look = DeckLook(adapter, mount, pool, spec, record_dir=insert_dir)
+            setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir)
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool

@@ -222,10 +222,10 @@ class Track:
 
     def _frame(self, z, dev, now_s, wall, pool):
         if self.job is not None and self.job[0].done():
-            job, at, was = self.job
+            job, at, was, of = self.job
             self.job = None
             read, pose = job.result()
-            if self.id is not None:
+            if of == self.id:  # of this way in
                 self.pose = pose if read.face is not None or self.pose is not None else None  # the floor of a frame that read
                 row = self.follow.took(at, read)
                 put(self.a.out / "tracked.json", json.dumps({"id": self.id, **row, "wall": was, "took_ms": round((now_s - at) * 1e3),
@@ -247,7 +247,7 @@ class Track:
             return False
         self.begun = now_s
         face = self.follow.expected(now_s, want["face"])
-        self.job = pool.submit(pl.deck, (str(self.a.repo), z, dev["depth_scale_m"], lens_of(dev), face, want.get("on_m") or 0.0, self.pose)), now_s, wall
+        self.job = pool.submit(pl.deck, (str(self.a.repo), z, dev["depth_scale_m"], lens_of(dev), face, want.get("on_m") or 0.0, self.pose)), now_s, wall, self.id
         return True
 
 

@@ -649,14 +649,15 @@ def test_the_deck_is_read_and_kept_while_the_way_in_asks(monkeypatch, tmp_path):
     asked, was = [], json.dumps(want)
     go, rows, _ = _camera(monkeypatch, tmp_path, [lambda o: None] * 3 + [lambda o: (o / "track.json").write_text(was)] * 30
                           + [lambda o: (o / "track.json").unlink(missing_ok=True)] * 10, "--save-fps", "0.1")
-    pc = sys.modules.get("pallet_cam") or go.__globals__
-    pl_ = pc["pl"] if isinstance(pc, dict) else pc.pl
+    pl_ = go.__globals__["pl"]
 
     def deck(task):
         asked.append(task)
         return (DeckRead((0.93, 0.004, 0.0), "", ("left", "right"), 4000, 0.001, 0.455) if len(asked) != 2 else DeckRead(None, "no_plane")), "pose"
 
     monkeypatch.setattr(pl_, "deck", deck, raising=False)
+    done = lambda f, task: SimpleNamespace(done=lambda: True, result=lambda got=f(task): got)  # noqa: E731
+    monkeypatch.setitem(go.__globals__, "ProcessPoolExecutor", lambda n, **k: SimpleNamespace(submit=done, map=map, shutdown=lambda *a, **k: None))
     monkeypatch.setattr(pl_, "setup", lambda repo: {"tip_x": 0.95, "spec": None})
     monkeypatch.setattr(pl_, "deck_of", lambda s: None, raising=False)
     assert go() == 0

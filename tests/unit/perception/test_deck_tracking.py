@@ -82,6 +82,7 @@ def test_a_read_as_the_way_in_is_about():
     f = dt.DeckFollow(TIP_X)
     r = f.took(0.0, _read((TIP_X - 0.10, 0.010, math.radians(2.0))))
     assert r["tip_m"] == pytest.approx(-0.10, abs=1e-3)
+    assert dt.DeckFollow(TIP_X).took(0.0, _read((TIP_X - 0.002, 0.040, math.radians(5.0))))["tip_m"] == pytest.approx(0.0015, abs=1e-4)  # beside it, turned
     assert r["side_m"] == pytest.approx(0.010 + 0.10 * math.tan(math.radians(2.0)))
     assert r["gap_m"] == pytest.approx(0.045 - r["side_m"])
     f.took(0.2, dt.DeckRead(None, "no_side_edge", (), 0, None, None))

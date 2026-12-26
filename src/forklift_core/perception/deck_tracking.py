@@ -209,7 +209,7 @@ class DeckFollow:
         mx, my, mw = self.move
         c, s = math.cos(mw), math.sin(mw)
         x, y, w = c * read.face[0] - s * read.face[1] + mx, s * read.face[0] + c * read.face[1] + my, read.face[2] + mw
-        tip = (x - self.tip_x) * math.cos(w)
+        tip = (x - self.tip_x) * math.cos(w) + y * math.sin(w)
         at_tip, at_face = y + (self.tip_x - x) * math.tan(w), y
         row.update(face=[x, y, w], tip_m=tip, side_m=at_tip, yaw_deg=math.degrees(w), rms_mm=read.rms_m * 1000.0,
                    gap_m=self.side_room - max(abs(at_tip), abs(at_face)) if tip < 0.0 else self.side_room - abs(at_face))

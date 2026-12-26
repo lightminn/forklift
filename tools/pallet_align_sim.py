@@ -56,6 +56,7 @@ BRAKE = 0.135  # m/s2 on the straight legs: the 2026-12-21 way in rolled 36-39 m
 TODAY = Path(__file__).resolve().parents[1] / "docs/validation/2026-12-22-pallet-align/steer_link_sweep.yaml"
 AGAIN_DEG = 1.0  # deg over 0.5 m: the three rolls' bends lie within this, or three more are rolled (six: 1.5 times)
 TAPE_M = 0.010  # m at the tips, the rolls' mean: the encoders against the tape
+FLOW_JUDGED_M = 0.10  # the tips before the face where a drive with no stand is judged: a read late by 3 cm and a stop of 3.7 cm before it
 LEARN_M = 0.10  # m of still rolls the table's straight angle weighs as much as (its 1 deg against the walk below)
 ALIGN_CAP_K = 0.5  # 1/m, the plan's curvature at most (a repaired link)
 
@@ -104,9 +105,13 @@ class Case:
     # pockets steered by it; both; "": as the truck does today
     eye_fps: float = 5.0
     eye_late_s: float = 0.3  # a read's age when it is there (15 ms a read on the laptop; the Jetson's not timed)
-    eye_till_m: float = 0.13  # the lens to the face: nearer, both sides are out of the picture
+    eye_till_m: float = 0.16  # the lens to the face: nearer, too little of the sides is in the picture (0.157 m on the 2026-12-21 way in)
+    eye_from_m: float = 0.61  # and from here on: farther out the deck's rear edge is not told from its top (2026-12-22 at 1.1 m)
+    flow: str = ""  # where the truck still stands: "": the stand and the near stand, as today; once: the stand only; none: neither --
+    # from the drive to line up straight on into the pockets while the room by the camera is enough (else it stands and looks)
     eye_m: tuple = (0.002, 0.001)  # at the tips, 1 sigma: against the standing looks for a whole way in; frame to frame
     eye_deg: tuple = (0.5, 0.2)
+    eye_x_m: float = 0.010  # the distance, 1 sigma: 24 to 27 mm short of the standing looks' at 0.61 m, taken as known
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
 
 
@@ -170,7 +175,9 @@ def _grid():
                   ("enc0.6", dict(enc_gain=0.6)), ("enc0.6_off+1", dict(enc_gain=0.6, offset_deg=1.0)), ("enc_walk0.7", dict(enc_walk_deg=0.7)),
                   ("bias2x", dict(bias_m=0.010, bias_deg=0.6))):
         out += [replace(held, name=f"eye_{n}{e}", **kw, **ekw) for e, ekw in eyes]
-    out += [replace(held, name=f"eye_poor{e}", enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8, **ekw) for e, ekw in eyes[1:]]
+        out += [replace(held, name=f"eye_{n}_flow_{f}", eye="both", flow=f, **kw) for f in ("once", "none")]
+    poor = dict(enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8)
+    out += [replace(held, name=f"eye_poor{e}", **poor, **ekw) for e, ekw in (*eyes[1:], *((f"_flow_{f}", dict(eye="both", flow=f)) for f in ("once", "none")))]
     return {c.name: c for c in out}
 
 
@@ -196,6 +203,7 @@ def link_of(kind: str) -> sl.SteerLink:
 class Run:
     def __init__(self, case: Case, seed: int):
         self.c, self.rng, self.noise = case, np.random.default_rng(seed), np.random.default_rng((seed, 1))
+        self.sight = np.random.default_rng((seed, 2))  # the camera's on the way in: the truck's own errors stay the same with it
         link = link_of(case.link)
         g = gl.Case(case.name, q_max_deg=30.0, enc_bias=case.enc, enc_gain=case.enc_gain, link_gain_err=case.gain,
                     link_offset_deg=case.offset_deg)
@@ -220,7 +228,7 @@ class Run:
         self.t = self.driven = self.back = 0.0
         self.worst: float | None = None
         self.eye, self.eye_job, self.eye_at = None, None, -math.inf  # the truck by the camera on the way in; a read under way
-        self.eye_off = (self.noise.normal(0, case.eye_m[0]), math.radians(self.noise.normal(0, case.eye_deg[0]))) if case.eye else None
+        self.eye_off = (self.sight.normal(0, case.eye_m[0]), math.radians(self.sight.normal(0, case.eye_deg[0])), self.sight.normal(0, case.eye_x_m)) if case.eye else None
         self.log: list = []
 
     def motor(self, want: float) -> float:
@@ -263,11 +271,13 @@ class Run:
             _, pose, at = self.eye_job
             self.eye, self.eye_job = _since(pose, at, now), None
         lens = -(p.x + AXLE_LENS * math.cos(p.yaw))
-        if self.eye_job is None and self.t - self.eye_at >= 1.0 / c.eye_fps and lens >= c.eye_till_m:
-            w = p.yaw + self.bias[1] + self.eye_off[1] + math.radians(self.noise.normal(0, c.eye_deg[1]))
-            tip = p.y + AXLE_TIP * math.sin(p.yaw) + self.bias[0] + self.eye_off[0] + self.noise.normal(0, c.eye_m[1])
+        if self.eye_job is None and self.t - self.eye_at >= 1.0 / c.eye_fps and c.eye_till_m <= lens <= c.eye_from_m:
+            # the deck's middle is read well, its turn less so: a turn's error swings the truck round that
+            w = self.bias[1] + self.eye_off[1] + math.radians(self.sight.normal(0, c.eye_deg[1]))
+            side = self.bias[0] + self.eye_off[0] + self.sight.normal(0, c.eye_m[1])
             self.eye_at = self.t
-            self.eye_job = self.t + c.eye_late_s, (now[0], tip - AXLE_TIP * math.sin(w), w), now
+            on = p.x + self.eye_off[2] if c.flow == "none" else now[0]  # after a near look the wheels tell the distance better
+            self.eye_job = self.t + c.eye_late_s, (on, (p.x - DEPTH / 2) * math.sin(w) + p.y * math.cos(w) + side, p.yaw + w), now
 
     def touched(self):
         return self.worst is not None and self.worst < 0.0
@@ -383,7 +393,35 @@ class Run:
     def align(self) -> str:
         """One planned drive to the stand, the straight before it as long as a plan is found for."""
         plan = pa.plan_to_stand(self.truck.believed, self.sure, self.bounds, gl.FOOTPRINT, self.k, SHAPE, straights=self.c.straights)
-        return plan if isinstance(plan, str) else self.follow(*plan, self.c.fast)
+        if isinstance(plan, str):
+            return plan
+        return self.flow(*plan) if self.c.flow == "none" and SHAPE.lens(self.truck.believed) > 0.9 else self.follow(*plan, self.c.fast)
+
+    def flow(self, poses, dirs, kappas) -> str:
+        """The drive to line up, its last straight drawn on to the face; the camera's reads taken in as it rolls. ``in``: the
+        forks went on into the pockets with no stand; else it stands, and what comes is as after any drive."""
+        p, more = self.truck, np.arange(poses[-1][0] + 0.05, -AXLE_TIP, 0.05)
+        poses = np.vstack([poses, np.column_stack((more, np.zeros((len(more), 2))))])
+        leg = pa.Follow(poses, np.concatenate([dirs, np.ones(len(more), int)]), np.concatenate([kappas, np.zeros(len(more))]),
+                        self.k, p.motor_for, speed=self.c.fast, accel=BRAKE, settle=self.c.settle, tip=SHAPE.tip)
+        self.steer(p.motor_for(leg.first))
+        self.eye, self.eye_job, self.eye_at, self.wheels, t0 = None, None, -math.inf, tuple(p.believed), self.t
+        while self.t - t0 < 150.0 and not self.touched():
+            self.see()
+            at = self.eye or p.believed
+            if self.eye is not None and SHAPE.tip(at) <= pa.STAND_TIP_M:
+                p.believed = list(self.eye)
+                how = self.steered_in(SHAPE.insert - AXLE_TIP, rolling=True)
+                return {"arrived": "in", "narrow": "arrived"}.get(how, how)
+            if self.eye is None and SHAPE.tip(at) <= pa.STAND_TIP_M - 0.05:
+                break  # it should have been read by now
+            how, v, q = leg.step(at, p.v, p.q, self.push.as_is, gl.DT)
+            if how is not None:
+                self.stop()
+                return how
+            self.tick(v, q)
+        self.stop()
+        return "arrived"
 
     def go_in(self, tip_goal: float) -> str:
         """Straight on until the believed tips stand ``tip_goal`` before the face (negative: behind it)."""
@@ -423,26 +461,45 @@ class Run:
         self.learn(self.rolled, gl.wrap(p.believed[2] - yaw0))
         return how
 
-    def steered_in(self, x1: float) -> str:
+    def bend(self, x1: float) -> float:
+        """The curvature that brings the tips' end to the pallet's middle: held over the way left it moves that by
+        k * left * (AXLE_TIP + left / 2)."""
+        left = max(0.10, x1 - self.eye[0])
+        end = self.eye[1] + (AXLE_TIP + left) * math.sin(self.eye[2])
+        return max(-self.k, min(self.k, -end / (left * (AXLE_TIP + left / 2))))
+
+    def on_to(self, x1: float) -> float:
+        """The least room beside the blades on that bend, to the end."""
+        k, (x, y, w), least = self.bend(x1), self.eye, math.inf
+        while x < x1:
+            x, y, w = x + 0.01 * math.cos(w), y + 0.01 * math.sin(w), w + 0.01 * k
+            room = SHAPE.room((x, y, w))
+            least = least if room is None else min(least, room)
+        return least
+
+    def steered_in(self, x1: float, rolling: bool = False) -> str:
         """Into the pockets from the table's straight angle, the motor then moved by what the camera says: where the tips would
-        come to stand, going on as they point, is brought to the pallet's middle over what is left of the way."""
+        come to stand, going on as they point, is brought to the pallet's middle over what is left of the way.
+        ``rolling``: come to from the drive to line up, judged by the camera just before the face as the near stand's look is."""
         p, c = self.truck, self.c
-        self.straight()
-        if not self.down:
-            return "play"
-        q0, self.rolled, self.watch, how = p.q, 0.0, pa.WayIn(SHAPE, c.watch), "arrived"
-        q = q0
+        if not rolling:
+            self.straight()
+            if not self.down:
+                return "play"
+        q, self.rolled, self.watch, how, judged = p.q, 0.0, pa.WayIn(SHAPE, c.watch), "arrived", not rolling
         while p.believed[0] + p.v ** 2 / (2 * BRAKE) < x1 and not self.touched():
             self.see()
             if self.watch.step(p.believed, self.rolled, self.eye if c.eye == "both" else None):
                 how = "closing"
                 break
+            if not judged and SHAPE.tip(self.eye) <= FLOW_JUDGED_M:
+                judged = True
+                if self.on_to(x1) < c.gap_stop:
+                    self.stop(True)
+                    p.believed = list(self.eye)
+                    return "narrow"
             if self.eye is not None:
-                left = max(0.10, x1 - self.eye[0])
-                end = self.eye[1] + (AXLE_TIP + left) * math.sin(self.eye[2])
-                # a curvature k held over ``left`` moves the tips' end by k * left * (AXLE_TIP + left / 2)
-                k = max(-self.k, min(self.k, -end / (left * (AXLE_TIP + left / 2))))
-                q = p.motor_for(k)
+                q = p.motor_for(self.bend(x1))
             self.tick(V, q, True)
             self.rolled += p.v * gl.DT
         going = self.driven
@@ -451,8 +508,8 @@ class Run:
             self.see()
             self.watch.step(p.believed, self.rolled + self.driven - going, self.eye if c.eye == "both" else None)
         self.rolled += self.driven - going
-        if self.eye is not None:
-            p.believed = list(self.eye)
+        if self.eye is not None and (c.eye == "both" or rolling):
+            p.believed = list(self.eye)  # what the way back is judged from, as the watch was
         return "closing" if self.watch.closed() else how
 
     def closing(self) -> bool:
@@ -491,7 +548,7 @@ class Run:
         if end:
             return {"end": end, "drives": 0, "looks": 0, "blind": 0, "outs": 0, "t_s": 0.0, "driven_m": 0.0, "back_m": 0.0, "tips_in_m": 0.0,
                     "worst_gap_mm": None, "plans": [], "start": [], "log": [], "again_deg": self.again}
-        loop = pa.Loop(SHAPE, gap_near=self.c.gap_stop, rounds=self.c.rounds, near=self.c.near)
+        loop = pa.Loop(SHAPE, gap_near=self.c.gap_stop, rounds=self.c.rounds, near=self.c.near and not self.c.flow)
         do, blind, plans, goal = ("look",), 0, [], 0.0
         while do[0] != "end" and not self.touched():
             p = self.truck.believed
@@ -506,12 +563,16 @@ class Run:
                             seen.append(list(self.truck.believed))
                     p = self.truck.believed = list(np.mean(seen, 0))
                 do = loop.looked(read, p, self.sure)
+                if self.c.flow == "none" and read and not self.sure and do[0] == "shift" and do[1] > 0.0 and SHAPE.lens(p) > 0.9 and loop.drives < loop.rounds:
+                    loop.drives += 1
+                    do = ("drive",)  # no stand to be sure: the camera tells it as it rolls
             elif do[0] == "shift":
                 self.shift(do[1])
                 do = ("look",)
             elif do[0] == "drive":
                 plans.append(self.align())
-                do = loop.drove(plans[-1])
+                inside = plans[-1] in ("in", "closing")  # with no stand, on into the pockets
+                do = loop.went_in("arrived" if plans[-1] == "in" else "closing", self.truck.believed, -SHAPE.insert) if inside else loop.drove(plans[-1])
             elif do[0] == "in":
                 goal = do[1]
                 do = loop.went_in(self.go_in(goal), self.truck.believed, goal)
