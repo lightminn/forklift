@@ -1614,6 +1614,7 @@ def test_no_room_ahead_is_gone_round_and_none_behind_looked_from_where_it_stands
 
 def eyes_of(go, steers=True):
     """The way in's Eyes with no thread and no files."""
+    go.c.made_at = time.monotonic
     eyes = pg.Eyes(go, steers)
     eyes.over.set()
     eyes.files.join(2.0)
@@ -1700,3 +1701,18 @@ def test_the_end_of_a_way_in_says_what_a_ruler_at_the_face_reads(go, capsys):
     eyes.step()
     eyes.end()
     assert "카메라로 오른쪽 6 mm, 바퀴로 오른쪽 1 mm" in capsys.readouterr().out
+
+
+def test_a_frame_put_in_place_twice_counts_once(go):
+    go.c.made_at = time.monotonic
+    go.pose = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    eyes = pg.Eyes(go, True)
+    row = {"id": eyes.id, "wall": 5.0, "face": None}
+    for n in range(4):
+        tmp = go.a.looks / "t.tmp"
+        tmp.write_text(json.dumps(row | {"wall": 5.0 + n // 2}))
+        os.replace(tmp, eyes.back)
+        time.sleep(0.12)
+    eyes.over.set()
+    eyes.files.join(2.0)
+    assert [g["wall"] for g in eyes.came] == [5.0, 6.0]

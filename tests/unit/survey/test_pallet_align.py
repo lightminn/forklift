@@ -365,3 +365,17 @@ def test_the_bend_ends_with_the_tips_in_the_middle(y, yaw):
     assert abs(q[1] + shape.axle_tip * math.sin(q[2])) < 0.0015
     assert pa.room_in(shape, p, x1, k) > pa.room_in(shape, p, x1, 0.0)
     assert abs(pa.bend_in(shape, p, x1, 0.01)) <= 0.01
+
+
+def test_a_steered_way_in_is_backed_out_of_on_the_bend_it_came_in_by():
+    shape, k = pa.BUNDLED, 0.2
+    p, way = (-shape.axle_tip - 0.05, 0.0, 0.0), pa.WayIn(pa.BUNDLED, None)
+    for n in range(16):
+        way.step(p, 0.01 * n)
+        p = pa._on(p, 0.01, k if n >= 5 else -k)  # the other way round before the face
+    assert way.bend() == pytest.approx(k, abs=1e-6)
+    assert pa.WayIn(shape).bend() == 0.0  # never in
+    # 7 mm of room, the truck beside the middle: the last correction's bend would take the tips to the wall as it backs
+    at = (0.10 - shape.axle_tip, 0.038, 0.0)
+    assert not pa.WayOut(shape, 0.007).step(at, 0.0) and pa.WayOut(shape, 0.007, -0.2).step(at, 0.0)
+    assert not pa.WayOut(shape, 0.007, 0.2).step(at, 0.0)
