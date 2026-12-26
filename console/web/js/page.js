@@ -1000,7 +1000,7 @@ function draw() {
       notes: limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status }) } : null };
   const seen1 = pageView(seen0);
   // nothing can be marked where no map is drawn
-  S.blankAt = S.screen === "move" && Array.isArray(seen1.marks) && seen1.marks.length === 2 && !P.site ? S.blankAt ?? now() : null;
+  S.blankAt = S.screen === "move" && Array.isArray(seen1.marks) && seen1.marks.length === 2 && (operates() ? oper : round).job === null && !P.site ? S.blankAt ?? now() : null;
   const card0 = S.blankAt !== null && now() - S.blankAt > 4000 ? BLANK : seen1;
   // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? (st?.goto || operates()) && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);

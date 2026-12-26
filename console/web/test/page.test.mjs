@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, highNotes, offered, roundOffers, setAside, tailM, tookWords, relives } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, highNotes, nameUp, offerAt, offered, roundOffers, setAside, tailM, tookWords, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
 import { awayM, classify, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
@@ -1214,6 +1214,28 @@ test("after a job its pallet and the place it came from are taken with one press
   m.up();
   assert.deepEqual(m.pallet, [8, 8, 45]); // elsewhere: as before
   assert.deepEqual(over.drop, [4, 3, 90]);
+  assert.deepEqual(roundOffers({ ...over, placed: [4.08, 2.96, 84] }).pallet, [[4.08, 2.96, 84]]); // where it came to stand
+});
+
+test("an offered place is taken by its box or its name at any zoom, not from beside it; under a handle by a press that stays", () => {
+  const p = [4, 3, 0], places = [p];
+  for (const s of [40, 100, 250]) {
+    for (const at of [[4, 3], [4.29, 3.2], [4.15, 3 + nameUp(s) / s]]) assert.equal(offerAt(places, at, s), p, `${s} ${at}`);
+    assert.equal(offerAt(places, [4.295 + 20 / s, 3], s), undefined);
+    assert.equal(offerAt(places, [4, 3 - 0.2275 - 20 / s], s), undefined);
+  }
+  const m = createMarks();
+  const offers = { what: "drop", places: [[3.1025, 3, 0]] }; // its middle on the handle that turns the pallet's mark
+  m.set("pallet", p);
+  assert.ok(m.down([3.25, 3], { scale: 80, offers }));
+  m.move([3.27, 3.05], 80);
+  m.up();
+  assert.deepEqual([m.pallet, m.drop], [p, [3.1025, 3, 0]]);
+  m.set("drop", null);
+  m.down([3.25, 3], { scale: 80, offers });
+  m.move([4, 2], 80);
+  m.up();
+  assert.deepEqual([m.pallet, m.drop], [[4, 3, 90], null]); // dragged: the handle
 });
 
 test("nothing is offered while a round runs or before its pallet is down, nor a drop where the pallet is", () => {

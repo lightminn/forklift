@@ -4,7 +4,7 @@
 import { siteGridLike } from "./sitemap.js";
 import { MIDDLE_M, placeNumbers, TRUCK } from "./goto.js";
 import { goalOf } from "./spot.js";
-import { BOX, ahead, tailM } from "./moves.js";
+import { BOX, ahead, nameUp, tailM } from "./moves.js";
 import { EDGES, edgeAt, outOf, turnAt } from "./platforms.js";
 import { contentBounds, easeView, worldToScreen } from "./mapview.js";
 
@@ -155,7 +155,7 @@ function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its t
   c.fill();
   c.stroke();
 }
-const markNameY = (y, s) => y - 34 - 0.24 * s;
+const markNameY = (y, s) => y - nameUp(s);
 function drawMarks(c, P, s, m, tok, away = null) {
   c.lineJoin = c.lineCap = "round";
   const far = (k, f) => (away && m.edit.includes(k) ? `, 차에서 ${away(f).toFixed(1)} m` : ""); // while it is being marked

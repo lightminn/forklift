@@ -37,13 +37,14 @@ export function createMarks() {
       const here = [...only].reverse().filter((k) => m[k] !== null);
       const by = here.find((k) => near(ahead(m[k], -tailM(scale)), 22));
       const on = by === undefined ? here.find((k) => near(ahead(m[k], 0.1), 30)) : undefined;
-      if (by !== undefined) drag = { k: by, how: "turn" };
-      else if (on !== undefined) drag = { k: on, how: "move", from: [m[on][0] - x, m[on][1] - y] };
+      const there = only.includes(offers?.what) && m[offers.what] === null ? offerAt(offers.places, [x, y], scale) : undefined;
+      const over = there && { k: offers.what, there, from: [x, y] }; // under a mark's handle: a press that stays takes it, a drag is the handle's
+      if (by !== undefined) drag = { k: by, how: "turn", over };
+      else if (on !== undefined) drag = { k: on, how: "move", from: [m[on][0] - x, m[on][1] - y], over };
       else {
         const k = m.pallet === null ? "pallet" : m.drop === null ? "drop" : null;
         if (k === null || !only.includes(k)) return false;
         const at = truck ?? [x - 1, y]; // not dragged: straight on from where the truck stands
-        const there = offers?.what === k ? offers.places.filter((p) => near(ahead(p, BOX.deep / 2), 34)).sort((a, b) => Math.hypot(a[0] - x, a[1] - y) - Math.hypot(b[0] - x, b[1] - y))[0] : undefined;
         m[k] = there ? [...there] : [cm(x), cm(y), deg(y - at[1], x - at[0])];
         drag = { k, how: "aim", from: [x, y], made: true };
       }
@@ -51,12 +52,19 @@ export function createMarks() {
     },
     move([x, y], scale) {
       if (!drag) return;
+      if (drag.over) {
+        if (Math.hypot(x - drag.over.from[0], y - drag.over.from[1]) * scale <= DRAG_PX) return;
+        drag.over = undefined;
+      }
       const p = m[drag.k];
       if (drag.how === "move") [p[0], p[1]] = [cm(x + drag.from[0]), cm(y + drag.from[1])];
       else if (drag.how === "turn") p[2] = deg(p[1] - y, p[0] - x);
       else if (Math.hypot(x - drag.from[0], y - drag.from[1]) * scale > DRAG_PX) m[drag.k] = [cm(drag.from[0]), cm(drag.from[1]), deg(y - drag.from[1], x - drag.from[0])]; // a person's own, over an offered one too
     },
-    up() { drag = null; },
+    up() {
+      if (drag?.over) m[drag.over.k] = [...drag.over.there];
+      drag = null;
+    },
     drop_new() { // a second finger: it was the map that was meant
       if (drag?.made) m[drag.k] = null;
       drag = null;
@@ -68,9 +76,23 @@ export function createMarks() {
 // ------------------------------------------------------------------ places taken with one press
 // What the last job left: {pallet: where pallets were put down, drop: where the last one was picked up}. A pallet is taken
 // up again from the side the forks came out of, so the place of a drop is a pallet's as it is, and the other way round.
+// placed: where it came to stand; not known after the hub was started again: the drop as marked, the camera finds the rest
 export function roundOffers(r) {
   const down = r && !["running", "stopping"].includes(r.state) && r.done?.includes("down");
-  return { pallet: down && r.drop ? [r.drop] : [], drop: down && r.pallet ? [r.pallet] : [] };
+  return { pallet: down && (r.placed ?? r.drop) ? [r.placed ?? r.drop] : [], drop: down && r.pallet ? [r.pallet] : [] };
+}
+export const nameUp = (s) => 34 + 0.24 * s; // px a place's name stands over it
+// the offered place a press at world (x, y) is on: its box with a finger's room, or its name; the nearest of several
+export function offerAt(places, [x, y], scale) {
+  const off = (p) => {
+    const [dx, dy, a] = [x - p[0], y - p[1], p[2] * Math.PI / 180];
+    const [f, l] = [dx * Math.cos(a) + dy * Math.sin(a), dy * Math.cos(a) - dx * Math.sin(a)];
+    const box = Math.max(Math.abs(f - BOX.deep / 2) - BOX.deep / 2, Math.abs(l) - BOX.half) * scale;
+    const [nx, ny] = ahead(p, 0.15);
+    const name = Math.max(Math.abs(x - nx) * scale - 50, Math.abs((y - ny) * scale - nameUp(scale)) - 13);
+    return Math.min(box - 14, name);
+  };
+  return places.map((p) => [off(p), p]).filter(([d]) => d <= 0).sort((a, b) => a[0] - b[0])[0]?.[1];
 }
 // of those, the ones for the mark that is due now; null: none
 export function offered(offers, marks) {

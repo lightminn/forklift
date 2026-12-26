@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,7 @@ sys.path[:0] = [str(REPO / "tools"), str(REPO / "tools" / "hwday")]
 import console_hub as ch  # noqa: E402
 import hub_round as hr  # noqa: E402
 import pallet_go as pg  # noqa: E402
+import pallet_put  # noqa: E402
 import pallet_round as pr  # noqa: E402
 import steer_lift_run as sl  # noqa: E402
 
@@ -112,6 +114,7 @@ def test_no_end_of_the_scripts_leaves_a_command_on_the_page():
 FAKE = '''
 import json, os, signal, sys, time
 from pathlib import Path
+from types import SimpleNamespace
 a = sys.argv[1:]
 looks = Path(a[a.index("--looks") + 1])
 path = looks / "round.json"
@@ -132,6 +135,7 @@ for x in ("ready", "goto", "in", "lift", "carry", "down", "home"):
         if how[1] == "hang":
             time.sleep(60)
         say("   [17:00:00.000] 중단: 팔레트를 읽지 못함 (x)"); sys.exit(1)
+    if x == "down": say("   [17:00:00.000] 내려놓음. 팔레트 앞면은 지도 9.36 -1.10 -25° (다시 집을 때 --pallet)")
     time.sleep(0.03)
     r["done"].append(x); path.write_text(json.dumps(r))
 say("한 바퀴 끝 (1 s)")
@@ -139,6 +143,7 @@ say("한 바퀴 끝 (1 s)")
 CAM = '''
 import signal, sys, time
 from pathlib import Path
+from types import SimpleNamespace
 out = Path(sys.argv[sys.argv.index("--out") + 1])
 (out / "cam_runs").open("a").write("x")
 if (out / "cam_dies").exists():
@@ -189,6 +194,7 @@ def test_a_round_from_the_button_to_its_end(rig):
         assert (st["doing"], st["doing_n"], st["stage_at"], st["stage_s"]) == (None,) * 4
         assert st["state"] == "done" and st["why"] is None and st["can"] == {"start": True, "next": False, "stop": False}
         assert st["home"] == pytest.approx([-0.07, 0.39, 20.4], abs=0.01) and st["pallet"] == A and st["drop"] == B
+        assert st["placed"] == [9.36, -1.10, -25.0] and hr.Round(cfg, lambda: None, lambda x: None).status()["placed"] is None  # not known to a hub started since
         await until(lambda: (looks / "cam_left").exists() and r.cam is None)  # ours ends with the round
         await r.close()
         json.dumps(st)
@@ -290,6 +296,12 @@ def test_what_it_is_at_is_told_with_its_number(monkeypatch):
     clock[0] += 9.0
     said.line("=== carry: 옮기기 ===")
     assert (said.stage_at, said.begun) == (clock[0], 0)
+
+
+def test_the_place_of_the_pallet_is_read_in_the_scripts_own_words():
+    said = hr.Said()
+    said.line("[17:00:00.000] 내려놓음. " + pallet_put.place(SimpleNamespace(placed=[-1.234, 0.5, -90.4], placed_by="planned")) + " (다시 집을 때 --pallet)")
+    assert said.placed == [-1.23, 0.5, -90.0]
 
 
 def test_the_stage_to_go_on_from_outlives_the_hub(rig):
