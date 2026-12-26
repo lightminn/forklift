@@ -93,3 +93,19 @@ def test_c_goes_in_though_the_start_goes_faster_than_asked(mcu_model, tmp_path, 
         writes = end["c_mission"]["insert_writes"]
         print("OVER", json.dumps({"at": writes["last"]["fit"]["offset_at_face_m"], **(writes.get("over_speed") or {})}))
         assert (writes.get("over_speed") or {}).get("held", 0) == 0, writes
+
+
+@pytest.mark.parametrize("deck", [False, True], ids=["as-read", "steered"])
+def test_c_read_beside_the_pallet_goes_to_its_middle_where_the_camera_steers(mcu_model, tmp_path, deck):
+    """C reads the pallet 15 mm to the left of where it is: the forks go in that far beside its middle, or, the camera
+    steering (hwday_looks/insert_steer), in its middle -- and the mission's own fit checks let it."""
+    with relooking(mcu_model, tmp_path, linked=True, duration_s=300, c_aside_m=0.015, deck=deck) as r:
+        r.b_driven()
+        end = r.c_lifted()
+        assert end["reason"] == "s10_lifted", end
+        x, y, yaw = pallet_centre()
+        rx, ry, ryaw = next(t for t in r.rows("tick") if t.get("phase") == "lift")["odom"]
+        tips = -math.sin(yaw) * (rx - x) + math.cos(yaw) * (ry - y) + 1.29 * math.sin(ryaw - yaw)
+        print("TIPS", json.dumps({"deck": deck, "aside_mm": 1000 * tips, "reads": len(r.rows("deck_track"))}))
+        assert abs(tips) < 0.007 if deck else 0.008 < tips < 0.022
+        assert bool(r.rows("deck_track")) is deck

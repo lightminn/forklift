@@ -5262,8 +5262,7 @@ class RealLoop:
                 or "c_region" not in reg.extra:
             return "c_registration_lost"
         region = reg.extra["c_region"]
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        rear_, face_ = self._c_rear_face(reg)
         fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
         # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
@@ -5311,6 +5310,16 @@ class RealLoop:
     INSERT_PLACE_M = 0.01
     INSERT_CORNER_M = 0.15  # half the forks' outer width, and more, where their record is missing
 
+    def _c_rear_face(self, reg) -> tuple:
+        """Where C's fork fit is judged: the rear axle and the pallet's face on the map -- the axle's side and heading the
+        camera's while the insert is steered by it (``MissionCore.insert_sight``), or the correction would read as a miss."""
+        from forklift_core.live.recognition_worker import compose
+        from forklift_core.mission.insert_follow import rear_as_seen
+
+        applied, seen = self.core._applied_now(), self.core.insert_sight  # noqa: SLF001
+        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        return (rear if seen is None else rear_as_seen(rear, face, *seen)), face
+
     def _c_fit_at_stop(self, booked, reg) -> dict:
         """The fork fit over the stop this piece leaves room for (``_c_envelope``). ``over``: what of it is the speed's
         alone, the truck fitting as it stands here -- None (it does not), ``"outside"`` (the stop ends with the forks'
@@ -5318,11 +5327,9 @@ class RealLoop:
         ``INSERT_SLOW_MPS`` its stop fits, ``_slowed_mps``) or ``"slow"`` (not at that either)."""
         from forklift_core.live import c_region as cr
         from forklift_core.live import fork_trial as ft
-        from forklift_core.live.recognition_worker import compose
 
         recog = reg.extra["c_region"]["recognition"]
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        rear, face = self._c_rear_face(reg)
 
         def at_stop(env):
             return cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
