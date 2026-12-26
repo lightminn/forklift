@@ -415,6 +415,7 @@ def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
+REAL_END_PHASES = ("extract",)  # its end-hold watch alone (docs/plans/2026-12-27-insert-from-near.md)
 
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
@@ -1364,7 +1365,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
 
     box: dict = {}
     fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
-    seen = pallet_returns(prep.paths.s10a)
+    returned = pallet_returns(prep.paths.s10a)
     truth = None
     if steer_play is not None:
         from forklift_core.live.hil_truth import HilWheelTruth
@@ -1377,12 +1378,12 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
         # transport plan PR-a 11 / PR-c1 C5: the box is fixed; the pallet is picked when the mission enters the
         # extract (only after its ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a
         # recovery restore, Codex round 21 P2), carried until the lowering ends and left there (``HilPallet``)
-        box["pallet"] = HilPallet(pallet, returns=seen)
+        box["pallet"] = HilPallet(pallet, returns=returned)
 
         def boxes():
             loop = box.get("loop")
             if loop is None:
-                return fixed + [pallet] * seen
+                return fixed + [pallet] * returned
             return fixed + box["pallet"].boxes(loop.core.ms.phase, pose())
 
         seen: dict = {}
@@ -1395,7 +1396,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
                 box["pallet"].note(loop.core.ms.phase, seen["pose"], getattr(loop.core, "settled_at", None) is not None)
             seen["pose"] = tuple(pose())
     else:
-        boxes = fixed + [pallet] * seen
+        boxes = fixed + [pallet] * returned
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=pose,
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
@@ -2506,6 +2507,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                            # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
                            cusp_monitor=RealCuspMonitor(
                                replan_phases=REAL_REPLAN_PHASES, window_phases=("approach",),
+                               end_phases=REAL_END_PHASES,
                                window_open=lambda: box["loop"].core.approach_waits_known(),
                                # docs/plans/2026-12-18-swing-creep.md: a stall on a halved leg gives the leg its creep
                                # back first (none with it off: the monitor asks nothing, Codex impl round 3 P1-1)

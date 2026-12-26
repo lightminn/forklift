@@ -1,6 +1,7 @@
 """Turning where the truck stands (planning/spot_turn.py): the company's aisle at the truck's scale."""
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import replace
 from math import cos, pi, sin
@@ -144,6 +145,50 @@ def test_a_truck_a_centimetre_off_its_line_between_walls_goes_on_without_driving
     assert all(checker.free(tuple(q), 0.004) for q in got.poses)
 
 
-@pytest.mark.parametrize("start", [(0.0, 0.2, 0.0), (0.0, 0.0, 0.2), (1.5, 0.0, 0.0)], ids=("far beside", "turned", "past it"))
+@pytest.mark.parametrize("start", [(0.0, 0.2, 0.0), (0.0, 0.0, 0.2)], ids=("far beside", "turned"))
 def test_anything_else_is_searched_for(start):
     assert st.straight_on(Pose2D(*start), Pose2D(1.0, 0.0, 0.0), (), BOX, BOUNDS, CONFIG) is None
+
+
+def test_only_the_straight_between_the_walls_goes_nearer_to_them():
+    """Lead 2026-12-27: what is given up beside a trailer's walls is not given up on the ground before it."""
+    walls = [Rectangle(2.5, 0.43 + 0.5, 3.0, 1.0, 0.0), Rectangle(2.5, -0.92 - 0.5, 3.0, 1.0, 0.0)]  # from x = 1 on
+    tight, usual, bounds = Footprint(1.42, 0.17, 0.345), Footprint(1.42, 0.17, 0.36), Bounds(-6.0, 4.5, -3.0, 3.0)
+    near, config = replace(CONFIG, clearance_m=0.005), replace(CONFIG, clearance_m=0.06)
+    inside, ground = Pose2D(2.0, 0.0, 0.0), Pose2D(-3.0, 0.8, 0.3)
+    wide = ha.make_checker(walls, usual, bounds, None)
+    for start, goal in ((ground, inside), (inside, ground)):
+        got = st.by_straights(start, goal, walls, (tight, usual), bounds, (near, config))
+        assert got.success
+        for (x, y, yaw), k in zip(got.poses, got.curvatures_inv_m):
+            assert wide.free((x, y, yaw), 0.055) or (abs(k) < 1e-9 and abs(y) < 1e-6 and abs(yaw) < 1e-6), (x, y, yaw, k)
+        assert got.poses[0][:2] == pytest.approx((start.x_m, start.y_m)) and math.dist(got.poses[-1][:2], (goal.x_m, goal.y_m)) < 0.06
+
+
+def test_a_truck_a_little_turned_between_the_walls_is_evened_out_on_its_way_out():
+    walls = [Rectangle(2.5, 0.89, 3.0, 1.0, 0.0), Rectangle(2.5, -1.46, 3.0, 1.0, 0.0), Rectangle(4.1, 0.0, 0.2, 3.0, 0.0)]  # Codex 2026-12-27
+    tight, usual, bounds = Footprint(1.42, 0.17, 0.345), Footprint(1.42, 0.17, 0.36), Bounds(-6.0, 4.5, -3.0, 3.0)
+    configs = (replace(CONFIG, clearance_m=0.005), replace(CONFIG, clearance_m=0.06))
+    start = Pose2D(2.0, 0.0, math.radians(-4.0))
+    got = st.by_straights(start, Pose2D(-3.0, -0.8, 0.0), walls, (tight, usual), bounds, configs)
+    assert got.success and abs(got.curvatures_inv_m[1]) >= 0.1 and st.kept(got, start, Pose2D(-3.0, -0.8, 0.0), ha.make_checker(walls, usual, bounds, None), 0.06)
+    near = ha.make_checker(walls, tight, bounds, None)
+    assert all(near.free(tuple(q), 0.004) for q in got.poses)
+    assert st.by_straights(Pose2D(1.9, 0.14, 0.0), Pose2D(-3.0, -0.8, 0.0), walls, (tight, usual), bounds, configs).status == "invalid_start"
+
+
+def test_a_goal_behind_on_the_same_line_is_backed_to():
+    """Codex 2026-12-27: 0.6 m back between the walls was no way, or 10.6 m out and in."""
+    walls = [Rectangle(2.0, 0.88, 4.0, 1.0, 0.0), Rectangle(2.0, -1.47, 4.0, 1.0, 0.0)]
+    box, bounds = Footprint(1.42, 0.17, 0.345), Bounds(-6.0, 4.5, -3.0, 3.0)
+    got = st.straight_on(Pose2D(2.0, 0.005, 0.0), Pose2D(1.4, 0.005, 0.0), walls, box, bounds, replace(CONFIG, clearance_m=0.005))
+    assert got is not None and got.directions.max() < 0 and got.length_m < 0.7
+
+
+def test_a_curve_past_something_is_not_let_nearer_to_it():
+    """Codex 2026-12-27: a post 0.42 m beside a curve 1 m across, passed by the clearance meant for a wall gone along."""
+    post, start, goal = [Rectangle(2.0, 0.92, 0.02, 0.02, 0.0)], Pose2D(0.0, 0.0, 0.0), Pose2D(4.0, 1.0, 0.0)
+    around = (post, Footprint(1.42, 0.17, 0.345), Bounds(-6.0, 6.0, -3.0, 3.0), replace(CONFIG, clearance_m=0.005))
+    usual = ha.make_checker(post, Footprint(1.42, 0.17, 0.36), around[2], None)
+    assert st.straight_on(start, goal, *around) is not None
+    assert st.straight_on(start, goal, *around, ok=lambda plan: st.kept(plan, start, goal, usual, 0.06)) is None

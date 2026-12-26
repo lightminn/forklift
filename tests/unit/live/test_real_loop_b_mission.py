@@ -499,14 +499,18 @@ def test_b_follows_the_map_to_its_last_straight_and_its_place_does_not_jump_as_t
     assert max(row[5] for row in held) < 0.8 < ra.HOLD_MAX_M
 
 
-@pytest.mark.parametrize("more_m, close, whole", [(0.3, True, True), (1.2, True, True), (0.3, False, False), (2.0, True, False)])
+@pytest.mark.parametrize("more_m, close, whole", [(0.3, True, True), (1.2, True, True), (0.3, False, False), (2.0, True, False),
+                                                  (0.3, "reads", True)])
 def test_a_short_way_close_beside_another_pallet_is_driven_on_one_correction(more_m, close, whole):
     """Codex PR 1110 round 2 P1: a passing 30 mm correction taken just before the hold steered a fork into a pallet 27 mm
     beside the lane. A way short enough for the hold keeps the correction it was planned on, as before; a longer one
-    could not be driven so at all."""
+    could not be driven so at all. ``reads``: the straight back to read from, 1.4 cm steered after (mock o1_d0_065)."""
     r = far_rig(more_m)
     got = r.plan
-    r.b_answer = {"warnings": ["other_pallet_close"] if close else []}
+    r.b_answer = {"warnings": ["other_pallet_close"] if close is True else []}
+    if close == "reads":
+        r.b_answer["back_off"] = {"reads": True, "length_m": 0.3}
+        r.core._b_back_from_here = lambda value: value  # noqa: SLF001 -- the rig's way is forward
     b_submitted(r)
     rows = drive_drifting(r)
     assert r.core.commands.status == "done", (r.core.commands.end_reason, got.approach.length_m)

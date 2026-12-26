@@ -520,6 +520,7 @@ def follow(route: Route, seed: int, link: sl.SteerLink, *, driver_args: dict, tu
     corr = compose(compose(x, (rng.normal(0, 0.01), rng.normal(0, 0.01), math.radians(rng.normal(0, 0.25)))), invert(wheels))
     late, fixes, told = [], [], (0.0, 0.0)  # states and place answers on their way; the last command
     kappa = applied = 0.0
+    command = (0.0, 0.0)
     next_fix, next_client, next_jump = FIX_EVERY_S, 0.0, rng.uniform(5.0, JUMP_EVERY_S)
     rec = {"route": route.name, "seed": seed, "waits": 0, "stand_s": 0.0, "slow_s": 0.0, "driven_m": 0.0, "end": None, "flips": 0}
     offs, gap, stood, side, n = [], math.inf, 0.0, 0, 0
