@@ -233,12 +233,13 @@ def substitute(snapshot, pose, footprint, own_footprint, cfg: FallbackConfig, dm
 WALL_REACH_M = 2.5  # round the rear axle: past the outline's front corner (1.34) and any stop arc at the table's speed
 
 
-def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
+def map_walls(snapshot, pose, footprint, dmap, t_map_layer, marked: bool = False) -> np.ndarray:
     """(nx, ny) bool: the UNKNOWN cells near the truck that a wall of the survey map lies on (points in the cell closer
     than half a map cell: at any turn between the grids no wall cell falls between them). What the LiDAR sees there now
     is its own; a map cell whose centre is under the outline where the truck stands is the position's error, and so is
     a cell of the grid within the outline or that its side runs through. At the ends (a cell's length) the map's cell
-    alone is judged: a cell of the grid the tips just reach into may hold a wall ahead of them (Codex truck r2-r5)."""
+    alone is judged: a cell of the grid the tips just reach into may hold a wall ahead of them (Codex truck r2-r5). ``marked``: the
+    OCCUPIED cells it lies on too."""
     out = np.zeros(snapshot.state.shape, dtype=bool)
     res, mr = float(snapshot.resolution_m), float(dmap.resolution_m)
     tx, ty, tt = t_map_layer
@@ -263,7 +264,8 @@ def map_walls(snapshot, pose, footprint, dmap, t_map_layer) -> np.ndarray:
     i0, j0 = (max(0, int(math.floor((p - WALL_REACH_M - o) / res)))
               for p, o in ((px, snapshot.origin_x_m), (py, snapshot.origin_y_m)))
     n = int(math.ceil(2 * WALL_REACH_M / res)) + 1
-    i, j = np.nonzero(snapshot.state[i0:i0 + n, j0:j0 + n] == UNKNOWN)
+    near = snapshot.state[i0:i0 + n, j0:j0 + n]
+    i, j = np.nonzero((near == UNKNOWN) | (marked & (near == OCCUPIED)))
     i, j = i + i0, j + j0
     x = snapshot.origin_x_m + (i + 0.5) * res
     y = snapshot.origin_y_m + (j + 0.5) * res

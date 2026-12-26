@@ -291,3 +291,39 @@ def test_a_pallet_on_a_platform_has_the_forks_raised_to_it_and_is_brought_down_b
                               "pallet_go.py clear --lift-cm 10 --on-cm 12.4 --off-cm 41.0"]
     assert did[3][:2] == ["pallet_put.py", "put"] and pr.child is was
     assert json.loads((looks / "round.json").read_text())["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down"]
+
+
+def test_an_aisle_is_told_to_every_stage_that_drives_and_kept_with_the_round(rig):
+    call, did, codes, _ = rig
+    codes[:] = [0, 1]
+    call(*WITH_HOME, "--aisle", "1.98", "--ready")
+    assert did[0] == ["pallet_ready.py", "all"] and did[1][-1] == "--aisle=1.98"
+    assert call("next") == 0 and all(x[0] == "pallet_ready.py" or x[-1] == "--aisle=1.98" for x in did) and len(did) > 3
+    assert call(*WITH_HOME) == 0 and not [x for x in did if "--aisle" in " ".join(x)]
+
+
+def test_the_walls_of_each_end_are_told_to_its_own_stages(rig):
+    call, did, _, _ = rig
+    assert call(*WITH_HOME, "--beside", "0.43", "0.92") == 0
+    for x in did:
+        assert " ".join(x).endswith("--near-walls --beside 0.43 0.92" if x[0] == "pallet_go.py" else "--near-walls"), x
+    assert call(*WITH_HOME, "--drop-beside", "0.43", "0.92") == 0
+    for x in did:
+        assert " ".join(x).endswith("--near-walls --beside 0.43 0.92" if x[0] == "pallet_put.py" else "--near-walls"), x
+
+
+@pytest.mark.parametrize("walls", ["--aisle=1.98", "--near-walls --beside 0.43 0.92"])
+@pytest.mark.parametrize("stage", ["pallet_go.py go --pallet 1 2 90", "pallet_go.py align", "pallet_put.py put --at 1 2 90", "pallet_put.py down",
+                                   "pallet_put.py home --at 0 0 0"])
+def test_the_stages_own_programs_take_the_walls_as_far_as_the_console(tmp_path, stage, walls):
+    """HIL 2026-12-27: pallet_put.py ended on a name of its parser before it asked the console anything."""
+    import socket
+    import subprocess
+
+    with socket.socket() as s:  # held, not listened at: nobody answers
+        s.bind(("127.0.0.1", 0))
+        script, *more = stage.split()
+        got = subprocess.run([sys.executable, str(REPO / "tools" / "hwday" / script), *more, *walls.split(), "--dry-run", "--port",
+                              str(s.getsockname()[1]), "--looks", str(tmp_path / "looks"), "--log-dir", str(tmp_path / "logs")],
+                             capture_output=True, text=True, timeout=60)
+    assert "ConnectionRefusedError" in got.stdout and "Traceback" not in got.stderr, got.stdout + got.stderr

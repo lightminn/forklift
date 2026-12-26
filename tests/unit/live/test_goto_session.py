@@ -134,6 +134,21 @@ def test_the_watch_lost_or_the_page_gone_makes_the_truck_wait_with_its_goal():
     assert s2.step(0.2, a2) is None and s2.waits() == "goto_page_gone"
 
 
+def test_a_way_looked_for_longer_than_a_page_may_be_away_starts_all_the_same():
+    """HIL 2026-12-27: 24 s until the way was found, the page's first watch with the handover, and 25 minutes standing."""
+    a, s, send = setup()
+    send("page", "lease_request")
+    send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1")
+    localized(send, snap={"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.0, "reason": "as_clicked"})
+    a.lease.renewed_mono = 24.4  # its echoes went on
+    send("page", "lease_release", 24.4, handoff="goto")
+    assert s.step(24.42, a) is None and s.waits() is None
+    _watch(a, 24.5)
+    send("child", "lease_request", 24.6, handoff="goto")
+    assert s.step(24.6, a) is None and s.goal.handed and s.waits() is None
+    assert s.step(25.6, a) is None and s.waits() == "goto_watch_lost"  # not heard since: as ever
+
+
 @pytest.mark.parametrize("away_s", (1.1, 1.5, 5.0, 9.9))
 def test_the_page_back_within_ten_seconds_is_enough(away_s):
     a, s, send = setup()
@@ -427,14 +442,16 @@ def test_a_goal_carries_the_loaded_trucks_outline_and_its_way_back_and_a_malform
     a, s, send = setup()
     send("page", "lease_request")
     for bad in (dict(outline=[1.35, 0.17]), dict(outline=[1.35, 0.17, 0.0]), dict(outline=[2.5, 0.17, 0.36]), dict(outline=[1.35, None, 0.36]),
-                dict(outline="x"), dict(back_m=-0.1), dict(back_m=2.5), dict(back_m=None), dict(back_m="1"), dict(line_m=-0.1), dict(line_m="1")):
+                dict(outline="x"), dict(back_m=-0.1), dict(back_m=2.5), dict(back_m=None), dict(back_m="1"), dict(line_m=-0.1), dict(line_m="1"),
+                dict(narrow=-0.01), dict(narrow=0.11), dict(narrow=True), dict(narrow="1")):
         assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", **bad)["reason"] == "invalid", bad
     assert s.outline() is None
-    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", outline=[1.35, 0.17, 0.36], back_m=0.75, line_m=0.5)["t"] == "ack"
-    assert s.outline() == s.view()["goal"]["outline"] == [1.35, 0.17, 0.36]
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", outline=[1.35, 0.17, 0.36], back_m=0.75, line_m=0.5, narrow=0.06)["t"] == "ack"
+    assert s.outline() == s.view()["goal"]["outline"] == [1.35, 0.17, 0.36] and s.view()["goal"]["narrow"] == 0.06
     assert s.view()["goal"]["back_m"] == 0.75 and s.view()["goal"]["line_m"] == 0.5
     assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
     assert s.outline() is None and s.view()["goal"]["back_m"] == 0.0  # the next goal's own: the empty truck
+    assert s.view()["goal"]["narrow"] == 0.0
 
 
 def test_an_ended_goal_leaves_where_the_client_stands_and_not_its_snap():

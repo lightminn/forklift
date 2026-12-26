@@ -41,7 +41,7 @@ import json
 import math
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -380,6 +380,7 @@ class Route:
     around: tuple = ()
     cells: object = None
     start: tuple = (0.0, 0.0, 0.0)
+    spot_clear_m: float = 0.0  # planned by turning on the spot (planning/spot_turn.py), this far off the walls
 
 
 K = 0.252  # the plan's curvature limit on the truck's table
@@ -393,6 +394,11 @@ ROUTES = {r.name: r for r in [
     Route("corner_tight", around=((3.0, 3.2, math.pi / 2), ((-2.0, 1.95, 0.85, 3.6), (3.65, 4.2, -2.0, 6.0)))),  # gear changes
     Route("gear_change", ((1, K, 2.5), (-1, -K, 2.5))),
     Route("turn_45", around=((2.532, 1.032, 0.787), ())),  # the loaded way of 2026-12-23 19:20
+    # the company's aisle at the truck's scale (docs/plans/2026-12-27-scaled-aisle-trailer.md): from along it to before a
+    # bay, and from the bay to along it
+    *(Route(f"aisle_{w:.2f}_{name}", around=(goal, ((-3.0, 4.0, -w / 2 - 0.3, -w / 2), (-3.0, 4.0, w / 2, w / 2 + 0.3))), start=start, spot_clear_m=0.06)
+      for w in (1.98, 2.12, 3.5) for name, start, goal in (("in", (0.0, 0.0, 0.0), (0.4, 0.24 - w / 2, math.pi / 2)),
+                                                           ("out", (0.4, 0.24 - w / 2, math.pi / 2), (0.0, 0.0, 0.0)))),
     Route("record_18m", ((-1, K, 3.59), (-1, -K, 5.68), (1, K, 8.81))),  # goto_2355's plan, replanned on its map
 ]}
 
@@ -405,7 +411,13 @@ def route_path(route: Route, link: sl.SteerLink, ds: float = 0.06) -> tuple:
         goal, boxes = route.around
         cfg, _ = goto_planner(link, math.radians(30.0), wheelbase_m=WHEELBASE_M)
         rects = [Rectangle((a + b) / 2, (c + d) / 2, b - a, d - c, 0.0) for a, b, c, d in boxes]
-        plan = plan_hybrid_astar(Pose2D(*route.start), Pose2D(*goal), rects, FOOTPRINT, Bounds(-3.0, 9.0, -3.0, 9.0), cfg)
+        if route.spot_clear_m:
+            from forklift_core.planning import spot_turn
+
+            plan = spot_turn.search(Pose2D(*route.start), Pose2D(*goal), rects, FOOTPRINT, Bounds(-3.0, 9.0, -3.0, 9.0),
+                                    replace(cfg, clearance_m=route.spot_clear_m))
+        else:
+            plan = plan_hybrid_astar(Pose2D(*route.start), Pose2D(*goal), rects, FOOTPRINT, Bounds(-3.0, 9.0, -3.0, 9.0), cfg)
         if not plan.success:
             raise ValueError(f"{route.name}: {plan.status}")
         return np.asarray(plan.poses), np.asarray(plan.directions), np.asarray(plan.curvatures_inv_m)

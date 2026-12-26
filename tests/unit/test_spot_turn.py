@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from math import cos, pi, sin
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -100,3 +102,48 @@ def test_no_sample_of_a_stroke_is_at_a_barred_way():
 def test_standing_at_the_goal_nothing_is_driven():
     plan = st.plan(Pose2D(0, 0, 0), Pose2D(0, 0, 0), (), BOX, BOUNDS, CONFIG)
     assert plan.success and plan.length_m == 0.0
+
+
+@pytest.mark.parametrize("start", [(-3.5, 1.2, 0.0), (-3.0, -1.0, pi / 2), (-2.5, 0.0, 0.0)])
+def test_between_two_walls_it_lines_up_before_them_and_goes_straight_in(start):
+    """A trailer 1.35 m wide inside, the pallets' line 0.43 m off its left wall: 5 cm kept on that side."""
+    walls = [Rectangle(1.0, 0.43 + 0.5, 3.0, 1.0, 0.0), Rectangle(1.0, -0.92 - 0.5, 3.0, 1.0, 0.0)]
+    config = replace(CONFIG, clearance_m=0.05)
+    bounds = Bounds(-6.0, 3.0, -3.0, 3.0)
+    for x in (0.3, 0.7, 1.1):
+        got = st.search(Pose2D(*start), Pose2D(x, 0.0, 0.0), walls, BOX, bounds, config, deadline=time.monotonic() + 24)
+        assert got.success, (x, got.status)
+        ends = np.asarray(got.poses[[0, -1]], float)
+        assert np.allclose(ends, [start, (x, 0.0, 0.0)], atol=0.02)
+        checker = ha.make_checker(walls, BOX, bounds, None)
+        assert all(checker.free(tuple(q), 0.045) for q in got.poses)
+        assert np.hypot(*np.diff(got.poses[:, :2], axis=0).T).max() < 0.11 and got.length_m < 12.0
+
+
+def test_a_way_found_first_is_kept_when_the_time_runs_out_after_it(monkeypatch):
+    """Codex 2026-12-27: more than FEW_CHANGES gear changes sent it looking on, and a later failure was what came back."""
+    found = SimpleNamespace(success=True, status="success", directions=np.array([1, -1] * 8))
+    none = SimpleNamespace(success=False, status="timeout")
+    monkeypatch.setattr(st.ha, "plan_hybrid_astar", lambda *a, **k: none)
+    monkeypatch.setattr(st, "lined_up", lambda *a, **k: None)
+    monkeypatch.setattr(st, "plan", lambda *a, shots=False, **k: found if shots else none)
+    assert st.search(None, None, (), None, None, None, deadline=time.monotonic() + 5) is found
+
+
+@pytest.mark.parametrize("left_m, off", [(2.5, 0.0), (2.5, 0.01), (2.5, -0.03), (0.8, 0.0), (0.8, -0.01), (0.8, -0.03)])
+def test_a_truck_a_centimetre_off_its_line_between_walls_goes_on_without_driving_out(left_m, off):
+    """HIL 2026-12-27, a pallet carried into a trailer: 0.8 m before the place and 1 cm beside its line it drove out 1.6 m to come in
+    again, and put the pallet down 0.29 m short."""
+    walls = [Rectangle(1.0, 0.39 + 0.5, 3.0, 1.0, 0.0), Rectangle(1.0, -0.92 - 0.5, 3.0, 1.0, 0.0)]
+    box, bounds, config = Footprint(1.42, 0.17, 0.345), Bounds(-6.0, 3.0, -3.0, 3.0), replace(CONFIG, clearance_m=0.005)
+    start, goal = Pose2D(1.0 - left_m, off, 0.01), Pose2D(1.0, 0.0, 0.0)
+    got = st.straight_on(start, goal, walls, box, bounds, config)
+    assert got is not None and got.directions.min() > 0 and got.length_m < left_m + 0.05
+    assert abs(got.poses[-1][1]) <= st.BESIDE_MOST_M + 1e-6 and got.poses[-1][0] == pytest.approx(1.0, abs=1e-6)
+    checker = ha.make_checker(walls, box, bounds, None)
+    assert all(checker.free(tuple(q), 0.004) for q in got.poses)
+
+
+@pytest.mark.parametrize("start", [(0.0, 0.2, 0.0), (0.0, 0.0, 0.2), (1.5, 0.0, 0.0)], ids=("far beside", "turned", "past it"))
+def test_anything_else_is_searched_for(start):
+    assert st.straight_on(Pose2D(*start), Pose2D(1.0, 0.0, 0.0), (), BOX, BOUNDS, CONFIG) is None

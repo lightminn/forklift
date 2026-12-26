@@ -599,3 +599,14 @@ def test_a_short_move_ends_where_a_plan_can_begin_and_touches_no_platform():
     grid = OccupancyGrid(-5.0, -5.0, 0.05, wall)
     assert goto.short_move(here, (-1, 0), [], grid, fp, bounds, 0.24)[1] == (-1, 0, 0.4)
     assert goto.short_move(here, (-1, 0), [], grid, fp, bounds, 0.24, clearance_m=0.12)[1] == (1, 0, 0.4)
+
+
+def test_a_truck_across_an_aisle_stands_nearer_what_is_behind_it_than_its_half_width():
+    """HIL 2026-12-27, the aisle at 1.98 m: the spot was left out for the axle's 0.34 m to the block, and one 10 cm beside it taken."""
+    d = np.zeros((200, 200), dtype=np.int8)
+    d[:94, :] = 100  # up to y = -0.30 of the grid below
+    m = goto.DriveMap(d, (-5.0, -5.0, 0.0), 0.05, (-4.9, 4.9, -4.9, 4.9), "x")
+    ask = dict(clearance_m=0.06, extra_m=0.01, plan=lambda *a, **k: types.SimpleNamespace(success=True, length_m=1.0, directions=np.ones(3)))
+    usual = goto.snap_goal(m, FP, PLANNER, (0.0, 1.0, math.pi / 2), (1.0, 0.03), math.pi / 2, **ask)
+    got = goto.snap_goal(m, FP, PLANNER, (0.0, 1.0, math.pi / 2), (1.0, 0.03), math.pi / 2, reach_m=FP.rear_m, **ask)
+    assert usual.reason == "moved" and got.reason == "as_clicked"

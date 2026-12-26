@@ -39,6 +39,7 @@ AVOID_MAX, AVOID_SIDE_M = 4, 3.0  # boxes a goal may name to be planned round, a
 PLATFORMS_MAX = 100  # site_platforms.MOST
 OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck reaches: ahead, behind, to each side
 BACK_MAX_M = 2.0
+NARROW_MAX_M = 0.10  # what every goal keeps off the walls (goto_drive.py)
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
 
 
@@ -122,11 +123,14 @@ class Goal:
     outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
     back_m: float = 0.0  # way straight back the goal's spot keeps free
     line_m: float = 0.0  # so far back on the goal's own line before any spot beside it (straight on from there afterwards)
+    narrow: float = 0.0  # between walls (an aisle hardly longer than the truck, a trailer): the way keeps so far (m) off them and may
+    # turn on the spot (goto_drive.py), the permit goes by the LiDAR's points (bridge_scan.py); 0: a goal as ever
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
     watch_mono: float = 0.0  # its page last heard: the press itself, then its watches
     handed: bool = False  # the goto client took the lease for it
+    given: bool = False  # its page let the truck go to the goto client: heard then, whenever it last watched
     lost_mono: float | None = None  # its page last heard before the wait (None: watched)
     lost_why: str | None = None
     watcher: str | None = None  # the client whose watch counts: the setter, or whoever pressed [이어 가기]
@@ -275,9 +279,9 @@ class GotoSession:
             return None, {"goto": self.view()}
         avoid = _boxes(msg.get("avoid"))
         outline, back = msg.get("outline"), msg.get("back_m", 0.0)
-        line = msg.get("line_m", 0.0)
+        line, narrow = msg.get("line_m", 0.0), msg.get("narrow", 0.0)
         if avoid is None or (outline is not None and _outline(outline) is None) or not all(
-                _finite(v) and 0.0 <= v <= BACK_MAX_M for v in (back, line)):
+                _finite(v) and 0.0 <= v <= most for v, most in ((back, BACK_MAX_M), (line, BACK_MAX_M), (narrow, NARROW_MAX_M))):
             return "invalid", {}
         if gid in self.used_ids:
             return "goal_id_used", {}
@@ -288,11 +292,11 @@ class GotoSession:
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
                          outline=None if outline is None else _outline(outline), back_m=float(back), line_m=float(line),
-                         stops_at_set=arbiter.stops, watch_mono=now_mono,
+                         narrow=float(narrow), stops_at_set=arbiter.stops, watch_mono=now_mono,
                          watch_conn=conn)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
-                            "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m})
+                            "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m, "narrow": self.goal.narrow})
         return None, {"goto": self.view()}
 
     def _place(self, msg, now_mono, arbiter):
@@ -435,6 +439,8 @@ class GotoSession:
             st = self.status or {}
             self._end(now_mono, arbiter, st.get("phase") or "returned", st.get("reason"))
             return None
+        if live and not g.given:  # a way looked for over 10 s and it began waiting for [이어 가기] (HIL 2026-12-27)
+            g.given, g.watch_mono = True, max(g.watch_mono, now_mono)
         if live:
             why = self._watched(g, now_mono, arbiter)
             if why is not None:
@@ -471,6 +477,10 @@ class GotoSession:
         """The goal's outline of the loaded truck, for the strict permit (None: the empty truck's)."""
         return None if self.goal is None else self.goal.outline
 
+    def narrow(self) -> bool:
+        """Whether the goal lies between walls the truck passes closely."""
+        return self.goal is not None and self.goal.narrow > 0.0
+
     def view(self, arbiter=None) -> dict:
         """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
         (a client gone before the handover is not ready, Codex BC r3 P1-1)."""
@@ -480,7 +490,7 @@ class GotoSession:
                 "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
-                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m,
+                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m, "narrow": g.narrow,
                                                  "confirmed": g.confirmed, "handed": g.handed, "setter": g.setter,
                                                  "watcher": g.watcher or g.setter,
                                                  "waiting": None if g.lost_why is None

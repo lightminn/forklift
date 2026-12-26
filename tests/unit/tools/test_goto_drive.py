@@ -1271,6 +1271,40 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
+def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):
+    """docs/plans/2026-12-27-scaled-aisle-trailer.md: the goal's own word, the next one without it as ever."""
+    from forklift_core.planning import hybrid_astar, spot_turn
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    planner = PlannerConfig(clearance_m=0.10)
+    assert gd.way_search({"narrow": 0.02}) is not hybrid_astar.plan_hybrid_astar and gd.way_search({"narrow": 0.0}) is hybrid_astar.plan_hybrid_astar
+    assert gd.planner_for(planner, {"narrow": 0.02}).clearance_m == 0.02 and gd.planner_for(planner, {}) is planner
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.footprint = Footprint(0.1, 0.1, 0.1)
+    c.planner, asked = planner, []
+    straight = spot_turn.straight_on
+    monkeypatch.setattr(spot_turn, "straight_on", lambda *a, **kw: None)
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(*a, **kw))[1])
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {gd.NARROW_TURN_M}  # nearer only where that finds none
+    asked.clear()
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.footprint = Footprint(0.1, 0.1, 0.1)
+    c.planner = planner
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(
+        *a, **kw) if a[5].clearance_m < 0.05 else hybrid_astar._failure("invalid_goal"))[1])
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {gd.NARROW_TURN_M, 0.02}
+    asked.clear()
+    monkeypatch.setattr(spot_turn, "straight_on", straight)  # one curve on is taken before any search
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.footprint = Footprint(0.1, 0.1, 0.1)
+    c.planner = planner
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and not asked
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.footprint = Footprint(0.1, 0.1, 0.1)
+    assert _go(c, 0.8)["end"] == "arrived" and not asked
+
+
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
     """Lead 2026-12-22: no endless standing and starting -- GOAL_STANDS_MAX stands, then the truck is given back with
     its reason and the distance left."""
@@ -2252,3 +2286,14 @@ def test_a_truck_no_wheel_of_which_has_turned_yet_stands(monkeypatch):
     lost = {**state(), "odom_wheel": None}
     t[0] += 1.0
     assert not c.standing(lost)
+
+
+def test_only_between_walls_the_way_is_looked_for_as_wide_as_the_permission_takes_the_truck():
+    """HIL 2026-12-27: the straight way along a trailer's wall was refused by the map's cell at its door, 3 mm."""
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.survey import goto as G
+
+    truck, loaded = Footprint(1.29, 0.17, 0.36), [1.42, 0.17, 0.36]
+    assert gd.outline_for(G, truck, {"outline": loaded}) == G.grown(truck, loaded) == gd.outline_for(G, truck, {"outline": loaded, "narrow": gd.NARROW_TURN_M})
+    beside = gd.outline_for(G, truck, {"outline": loaded, "narrow": 0.005})
+    assert beside.half_width_m == pytest.approx(0.345) and beside.front_m == 1.42 and beside.rear_m == 0.17
