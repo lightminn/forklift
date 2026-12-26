@@ -98,7 +98,9 @@ def test_what_was_left_out_is_not_told_of_a_survey_a_person_drove_on(tmp_path):
     assert hub_maps.explored_of(folder, [0.0, 0.0, 0.0]) is None and hub_maps.unseen_of(folder, [0.0, 0.0, 0.0]) is None
     assert len(c.view()["left"]) == 1  # the card still shows where to look
     assert sum(bool(r.get("driven_on")) for r in rec.rows) == 1
-    child("pass").driven_on()  # nothing kept: nothing done
+    c = child("pass")
+    c.driven_on()  # nothing kept: nothing done
+    c.stop()
 
 
 def test_all_seen_is_an_empty_list_and_an_end_without_a_word_is_none(tmp_path):

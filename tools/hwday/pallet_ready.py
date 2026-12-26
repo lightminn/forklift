@@ -30,6 +30,10 @@ from drive_run import End, say  # noqa: E402
 # is by the wheels' own counts. Where they did not count it is rolled the other way and farther: what holds it, or stands in its way,
 # is on one side, and it ends near where it began.
 ROLLS = (("back", 0.05), ("ahead", 0.10), ("back", 0.20))
+# No harder than this (duty 0.126, 4.5 A where the wheels stand against it): the bridge's stop at 6 A for 0.5 s, which a person
+# lifts, came at drive_run.py's 0.27 before the roll had ended by itself. In the truck's records of 2026-12-22 and 23 no wheel
+# took more than duty 0.109 and 3.4 A to break loose from a stand (946 times).
+ROLL_CMD_MAX = 0.16  # m/s
 BLINDS = 5  # the lift's current not told in the middle of the way down: so often gone on with
 EXTRA_S = 1.0  # pressed longer than the way down takes: ended by the floor (the held motor's current), not by the time
 
@@ -42,6 +46,11 @@ def carrying(a):
     """The last note says the forks went into a pallet and neither put it down nor came out."""
     m = pg.noted(a)
     return bool(m.get("pose")) and not m.get("down") and not m.get("out")
+
+
+class Gentle(d.Drive):
+    async def tick(self, want, deg, cmd_max=ROLL_CMD_MAX):
+        return await super().tick(want, deg, min(cmd_max, ROLL_CMD_MAX))
 
 
 async def height(c, a, wait):
@@ -181,7 +190,7 @@ def main():
     (a.kind, a.number), a.rearm, a.dry_run = ROLLS[0], False, False  # drive_run.py's own words for the way it rolls
     for k, v in OWN.items():
         setattr(d, k, v)
-    d.run, d.before = run, before
+    d.run, d.before, d.Drive = run, before, Gentle
     d.arrived = lambda a: a.up is False and a.rolled
     if a.counted:
         s.countdown, d.countdown_hold = pg.warned, brief
