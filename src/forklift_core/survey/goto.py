@@ -242,9 +242,10 @@ def gear_changes(plan) -> int:
 
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
               yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, line_m: float = 0.0,
-              budget_s: float = SNAP_BUDGET_S, plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6) -> Snap:
+              budget_s: float = SNAP_BUDGET_S, plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6,
+              extra_m: float = SNAP_EXTRA_M, try_s: float = SNAP_TRY_S) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
-    unknown and the zone's edge, SNAP_EXTRA_M more) and a path reaches it, else the nearest such pose along rings of
+    unknown and the zone's edge, ``extra_m`` more) and a path reaches it, else the nearest such pose along rings of
     SNAP_STEP_M out to SNAP_MAX_M. A dragged heading is kept exactly; a plain click (``yaw`` None) tries the heading
     the truck gets there with in one go (``easy_heading``), the one the free-space route arrives with, its reverse, the
     truck's own, then 8 directions; a path found that changes gears is held against up to SNAP_COMPARE - 1 more
@@ -255,7 +256,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     this much back on the asked heading's own line comes before any spot beside it. Running out of time is "timeout", never "no path"; a spot no free-space
     route reaches is not planned at all."""
     grid, bounds = dmap.grid(), dmap.bounds()
-    margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + SNAP_EXTRA_M
+    margin = (planner.clearance_m if clearance_m is None else float(clearance_m)) + extra_m
     checker = make_checker((), footprint, bounds, grid)
     field = reach_field(grid, start, footprint.half_width_m + planner.clearance_m)
     r = float(grid.resolution_m)
@@ -325,7 +326,7 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
         tried += 1
         done.append(pose)
         res = plan(Pose2D(*start), Pose2D(*pose), (), footprint, bounds, planner, occupancy=grid,
-                   deadline=min(deadline, now + SNAP_TRY_S))
+                   deadline=min(deadline, now + try_s))
         if res.success:
             moved = math.hypot(pose[0] - cx, pose[1] - cy)
             gears = gear_changes(res) if yaw is None else 0

@@ -122,6 +122,7 @@ class Goal:
     outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
     back_m: float = 0.0  # way straight back the goal's spot keeps free
     line_m: float = 0.0  # so far back on the goal's own line before any spot beside it (straight on from there afterwards)
+    narrow: bool = False  # an aisle hardly longer than the truck: nearer the walls, and turning on the spot (goto_drive.py)
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
@@ -288,11 +289,11 @@ class GotoSession:
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
                          outline=None if outline is None else _outline(outline), back_m=float(back), line_m=float(line),
-                         stops_at_set=arbiter.stops, watch_mono=now_mono,
+                         narrow=msg.get("narrow") is True, stops_at_set=arbiter.stops, watch_mono=now_mono,
                          watch_conn=conn)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
-                            "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m})
+                            "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m, "narrow": self.goal.narrow})
         return None, {"goto": self.view()}
 
     def _place(self, msg, now_mono, arbiter):
@@ -480,7 +481,7 @@ class GotoSession:
                 "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
-                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m,
+                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m, "narrow": g.narrow,
                                                  "confirmed": g.confirmed, "handed": g.handed, "setter": g.setter,
                                                  "watcher": g.watcher or g.setter,
                                                  "waiting": None if g.lost_why is None

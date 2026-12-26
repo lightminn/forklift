@@ -41,6 +41,7 @@ from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, on
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
+AISLE_TIP_M = 0.20  # --aisle: the same there, the next drive turns on the spot
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 STOOD_US = 300_000  # a press cut this soon after the current was as high as a held motor's: it may have stood, and is not gone on with
@@ -55,6 +56,13 @@ THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for t
 LET_GO_S = 0.5
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
+
+
+def in_aisle(a):
+    """``--aisle M`` (pallet_go.in_aisle): the truck leaves the pallet only as far as it needs to turn off."""
+    global CLEAR_TIP_M, BACK_M
+    if getattr(a, "aisle", None) is not None:
+        CLEAR_TIP_M, BACK_M = AISLE_TIP_M, BACK_M - (CLEAR_TIP_M - AISLE_TIP_M)
 
 
 def shape(a):
@@ -706,6 +714,8 @@ def parsed(argv=None):
                     "gone round where the way out's own record does not say")
     ap.add_argument("--until", choices=("there", "down", "out"), default="out")
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks are now, from the floor")
+    ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
+                    "stands nearer the pallet, keeps nearer the walls and turns on the spot")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
     ap.add_argument("--counted", action="store_true", help="somebody has been counted down to already: not again")
@@ -740,6 +750,8 @@ def main():
         s.countdown = pg.warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
+    pg.in_aisle(a)
+    in_aisle(a)
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)
     path = Path(a.log_dir) / f"{time.strftime('%Y%m%d_%H%M%S')}_pallet_put_{os.getpid()}.jsonl"

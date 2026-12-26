@@ -234,6 +234,8 @@ def go_on(path, r, a, run=child):
             r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where the drive to it found it on the map
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
             print(f"\n=== {stage}: {LOWER if stage == 'down' and r['pause'] else SAID[stage]} ===", flush=True)
+            if r.get("aisle") and cmd[0] != "pallet_ready.py":
+                cmd.append(f"--aisle={r['aisle']:g}")
             if not console_there(a.port):
                 roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
                 print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
@@ -293,6 +295,8 @@ def parsed(argv=None):
     ap.add_argument("--no-home", action="store_true", help="end before the pallet put down")
     ap.add_argument("--ready", action="store_true", help="start: first the forks to the floor and the wheels rolled once")
     ap.add_argument("--lift-cm", type=float, default=10.0)
+    ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
+                    "stands nearer the pallet, keeps nearer the walls and turns on the spot")
     ap.add_argument("--map", metavar="ID", help="start: the map the places are on, kept with them (the console's hub)")
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--from", dest="stage", choices=STAGES)
@@ -320,7 +324,7 @@ def main(argv=None, run=None):
             if old != "on_forks.json" or not a.ready:  # pallet_ready.py asks it whether the raised forks carry a pallet
                 (a.looks / old).unlink(missing_ok=True)
         r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "home": a.home,
-             "no_home": a.no_home, "ready": a.ready, "map": a.map, "done": [], "tries": []}
+             "no_home": a.no_home, "ready": a.ready, "map": a.map, "aisle": a.aisle, "done": [], "tries": []}
     else:
         r = read(path)
         if not r:

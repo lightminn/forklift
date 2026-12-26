@@ -85,8 +85,9 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT):  # noqa: F811
-    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, clear=True, time_s=1500.0):  # noqa: F811
+    """One round; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s); ``clear``: the floor
+    before both places cleared of the room's blocks."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
     mark = off(face, *wrong)
@@ -130,11 +131,11 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         return p
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room))
+        mp.setattr(hil, "BLOCKS", cleared(face, mark, goes, room=room) if clear else room)
         mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=1500.0, zone=zone, platforms=platforms,
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=time_s, zone=zone, platforms=platforms,
                          lift=(*lift, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:

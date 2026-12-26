@@ -73,6 +73,25 @@ SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it wen
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
+AISLE_M = (1.7, 4.0)  # --aisle: narrower none turns in it, wider needs none of it
+AISLE_LENS_M, AISLE_REAR_M = 0.68, 0.10  # the lens before the face, where one look is sure; the least behind the truck there
+
+
+def in_aisle(a):
+    """``--aisle M``: the drive over the map ends where the near look is, and the ground behind the truck ends at what stands opposite."""
+    global BEFORE_M, SPOT, FLOOR
+    if getattr(a, "aisle", None) is None:
+        return
+    from forklift_core.survey import pallet_align as pa
+
+    BEFORE_M = min(AISLE_LENS_M, a.aisle - AISLE_REAR_M - 0.17 - shape_of(a.setup, pa).axle_lens)
+    SPOT, FLOOR = ((0.45, SPOT[0][1]), *SPOT[1:]), (a.aisle, FLOOR[1])
+
+
+def narrow(a):
+    """What a goal in an aisle asks of the goto client."""
+    return {"narrow": True} if getattr(a, "aisle", None) else {}
+
 
 class NoLook(End):
     """The reading itself failed: nothing is said of the pallet."""
@@ -408,12 +427,13 @@ async def drop_ahead(c, a, until):
     here. The map's own answer to that goal; nothing is handed over."""
     import pallet_put as pp
 
+    pp.in_aisle(a)
     sh, gid = pp.shape(a), f"{s.ME}-drop-{time.time():.0f}"
     put = pp.on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.then, sh)
     if put is not None and put["on_m"] > (top := pp.high_put_m(lift_table(a))):
         raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
     at = pp.standing(a.then if put is None else put["before"], sh)
-    await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put))
+    await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
     await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "놓을 자리를 묻는 답이 안 옴")
     snap = (c.state.get("goto") or {})["snap"]
     c.put("drop_ahead", at=at, snap={k: v for k, v in snap.items() if k != "path"})
@@ -642,7 +662,7 @@ async def goto(c, a, way=None, wait=True):
         await drop_ahead(c, a, until)
         a.then = None  # once
     try:
-        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box], **narrow(a))
     except s.Refused as no:
         if no.reason not in ("place_undecided", "place_pending"):
             raise
@@ -1499,6 +1519,8 @@ def main():
     ap.add_argument("--go-on", action="store_true", help="align: begin with where the last run left the truck to the pallet")
     ap.add_argument("--until", choices=("there", "far", "stand", "near", "in", "lift"), help="align: in; go: lift")
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks go up, from the floor")
+    ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
+                    "stands nearer the pallet, keeps nearer the walls and turns on the spot")
     ap.add_argument("--on-cm", type=float, default=0.0, help="the height of the platform the pallet stands on, the forks raised to it (raise)")
     ap.add_argument("--off-cm", type=float, default=0.0, help="clear: how far back until none of the pallet is over the platform")
     ap.add_argument("--dry-run", action="store_true")
@@ -1518,6 +1540,8 @@ def main():
         ap.error(f"{a.kind} does not end at {a.until}")
     if a.ahead is not None and not AHEAD_M[0] <= a.ahead <= AHEAD_M[1]:
         ap.error(f"--ahead takes {AHEAD_M[0]} to {AHEAD_M[1]} m")
+    if a.aisle is not None and not AISLE_M[0] <= a.aisle <= AISLE_M[1]:
+        ap.error(f"--aisle takes {AISLE_M[0]} to {AISLE_M[1]} m")
     if a.kind == "go" and a.rearm:
         ap.error("go never clears a STOP: clear it on the console first")
     if not 2.0 <= a.lift_cm <= 22.0:
@@ -1531,6 +1555,7 @@ def main():
         s.countdown = warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
+    in_aisle(a)
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)
     path = Path(a.log_dir) / f"{time.strftime('%Y%m%d_%H%M%S')}_pallet_go_{os.getpid()}.jsonl"
