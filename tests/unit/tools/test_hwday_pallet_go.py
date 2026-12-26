@@ -1612,6 +1612,21 @@ def test_no_room_ahead_is_gone_round_and_none_behind_looked_from_where_it_stands
 
 
 
+@pytest.mark.parametrize("tip_m, aside, near", [(0.05, 0.0, True), (0.05, 0.45, True), (0.30, 0.45, False), (1.0, 0.0, False)])
+def test_a_pallet_too_near_for_any_way_is_said_at_once(tmp_path, soon, monkeypatch, tip_m, aside, near):
+    """Lead 2026-12-27: it asked the same for 300 s, and only driving back helps. Farther off it is asked again as ever."""
+    async def unread(*a):
+        return None
+
+    monkeypatch.setattr(pg, "here_already", unread)  # the look from where it stands says nothing
+    axle = tip_m + 1.29
+    c = Console(snap=None, localize={"pose": [4.0 - aside, 1.0 - axle, math.pi / 2]})
+    with pytest.raises(pg.NoWay) as e:
+        there(tmp_path, c)
+    asks = [k for k, _ in c.asked].count("goto_set")
+    assert (asks == 1, "뒤로 물러난 뒤" in str(e.value)) == (near, near)
+
+
 def eyes_of(go, steers=True):
     """The way in's Eyes with no thread and no files."""
     go.c.made_at = time.monotonic

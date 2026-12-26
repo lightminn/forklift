@@ -78,7 +78,7 @@ def test_the_stick_reaches_the_full_duty_and_a_cap_under_080_leaves_it_at_8_rad_
         assert lim().direct_forward_mps == pytest.approx(mps) and b.arbiter.config.teleop_limits == lim() == b.limits
     from types import SimpleNamespace
 
-    client = SimpleNamespace(held=True, step=lambda _now, _arbiter: None, outline=lambda: None, fix=None, events=[])
+    client = SimpleNamespace(held=True, step=lambda _now, _arbiter: None, outline=lambda: None, narrow=lambda: False, fix=None, events=[])
     client.strict = lambda _arbiter: client.held
     b.goto = client
     b._goto_step(2_000_000_000)  # noqa: SLF001 -- the goto client takes the lease
