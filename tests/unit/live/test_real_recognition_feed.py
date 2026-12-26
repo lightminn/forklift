@@ -1066,6 +1066,22 @@ def test_the_insert_is_told_where_the_truck_is_from_the_third_read_only_with_the
     assert look.end()["steered"] is on and look.seen is None
 
 
+def test_a_slow_read_of_the_deck_is_waited_for_and_no_other_is_begun():
+    pool, go = _DeckPool([]), threading.Event()
+    pool.read = lambda *a: (pool.asked.append(a), go.wait(10), [])[2]
+    r = _ring()
+    _feed(r, 5, start=0)
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: _now(4)), mount, pool, _spec_pair()[0])
+    for i in range(20):  # 4 s of ticks, a read due each 0.2 s
+        look.step(_now(4) + i * 200_000_000, (0.97, 0.0, 0.0), 0.95, (0.0, 0.0, 0.0), -0.34)
+    slow = [t for t in threading.enumerate() if t.name == "deck-look"]
+    assert len(slow) == 1
+    go.set()
+    slow[0].join(10)
+    assert len(pool.asked) == 1
+
+
 def test_no_deck_is_read_while_the_pool_is_not_ready():
     pool = _DeckPool([])
     pool.state = "broken"
