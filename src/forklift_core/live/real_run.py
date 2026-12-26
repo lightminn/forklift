@@ -626,6 +626,13 @@ def read_hil_scene(path) -> list:
     return out
 
 
+def pallet_returns(path) -> bool:
+    """``hil: {pallet_returns: true}`` of an S10-A file: the synthetic LiDAR sees the pallet, as one no higher than it would."""
+    import yaml
+
+    return ((yaml.safe_load(Path(path).read_text()) or {}).get("hil") or {}).get("pallet_returns", False) is True
+
+
 def _box_corners(box) -> list:
     x, y, hl, hw, yaw = box
     c, s = math.cos(yaw), math.sin(yaw)
@@ -1274,9 +1281,8 @@ class HilPallet:
     """The synthetic HIL's moving pallet (transport plan PR-c1 C5): at its pose until the extract, carried with the
     forks (the pose it was picked at, relative to the rear axle) through the transport and the lowering, then left
     where the truck stood at the tick whose control took the ``settled`` answer (``note``; else where the lowering
-    ended). ``returns`` False (default, PR-a 11's stand-in: the pallet out of the scan plane once
-    picked) gives no returns from the carried or placed pallet; True makes them reflect (the loaded self-reflection
-    case, a stop expected)."""
+    ended). ``returns`` False (default): no returns from it at all, the truck's LiDAR 1.05 m up looks over a pallet on the
+    floor; True makes it reflect, standing and carried (the loaded self-reflection case, a stop expected)."""
 
     CARRIED = ("extract", "transport", "lower")
 
@@ -1310,12 +1316,12 @@ class HilPallet:
         elif self.state is not None and self.state[0] == "carried" and phase not in self.CARRIED:
             px, py, pyaw = self._at(self._last, self.state[1])  # where the lowering ended, not where the truck is now
             self.state = ("placed", (px, py, hl, hw, pyaw))
-        if self.state is None:
-            return [self.box]
-        if self.state[0] == "carried":
+        if self.state is not None and self.state[0] == "carried":
             self._last = tuple(pose)
         if not self.returns:
             return []
+        if self.state is None:
+            return [self.box]
         if self.state[0] == "placed":
             return [self.state[1]]
         px, py, pyaw = self._at(pose, self.state[1])
@@ -1325,7 +1331,7 @@ class HilPallet:
 def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_socket: str | None = None,
                      steer_play: str | None = None) -> RunSources:
     """The HIL run's synthetic sources (design 10.2) on a transport whose HIL check holds (else ``SyntheticRefused``):
-    the LiDAR casts the scene's obstacles and the target pallet from the loop's odometry pose with the layer's mount,
+    the LiDAR casts the scene's obstacles (the target pallet too with ``pallet_returns``) from the loop's odometry pose with the layer's mount,
     once the session check has started; the SLAM keeps the epoch contract on those acquisitions; a still IMU.
 
     ``slam_socket`` (PR 7 7c-1b-2b): the real SLAM source on a real-mode bridge listening at that Unix socket instead
@@ -1340,6 +1346,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
 
     box: dict = {}
     fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
+    seen = pallet_returns(prep.paths.s10a)
     truth = None
     if steer_play is not None:
         from forklift_core.live.hil_truth import HilWheelTruth
@@ -1351,14 +1358,13 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
     if getattr(prep.paths, "full_transport", False):
         # transport plan PR-a 11 / PR-c1 C5: the box is fixed; the pallet is picked when the mission enters the
         # extract (only after its ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a
-        # recovery restore, Codex round 21 P2), carried until the lowering ends and left there (``HilPallet``; no
-        # returns once picked unless ``box["pallet"].returns``)
-        box["pallet"] = HilPallet(pallet)
+        # recovery restore, Codex round 21 P2), carried until the lowering ends and left there (``HilPallet``)
+        box["pallet"] = HilPallet(pallet, returns=seen)
 
         def boxes():
             loop = box.get("loop")
             if loop is None:
-                return fixed + [pallet]
+                return fixed + [pallet] * seen
             return fixed + box["pallet"].boxes(loop.core.ms.phase, pose())
 
         seen: dict = {}
@@ -1371,7 +1377,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
                 box["pallet"].note(loop.core.ms.phase, seen["pose"], getattr(loop.core, "settled_at", None) is not None)
             seen["pose"] = tuple(pose())
     else:
-        boxes = fixed + [pallet]
+        boxes = fixed + [pallet] * seen
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=pose,
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
