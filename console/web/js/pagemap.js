@@ -4,7 +4,7 @@
 import { siteGridLike } from "./sitemap.js";
 import { MIDDLE_M, placeNumbers, TRUCK } from "./goto.js";
 import { goalOf } from "./spot.js";
-import { BOX, ahead, tailM } from "./moves.js";
+import { BOX, ahead, nameUp, tailM } from "./moves.js";
 import { EDGES, edgeAt, outOf, turnAt } from "./platforms.js";
 import { contentBounds, easeView, worldToScreen } from "./mapview.js";
 
@@ -155,7 +155,7 @@ function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its t
   c.fill();
   c.stroke();
 }
-const markNameY = (y, s) => y - 34 - 0.24 * s;
+const markNameY = (y, s) => y - nameUp(s);
 function drawMarks(c, P, s, m, tok, away = null) {
   c.lineJoin = c.lineCap = "round";
   const far = (k, f) => (away && m.edit.includes(k) ? `, 차에서 ${away(f).toFixed(1)} m` : ""); // while it is being marked
@@ -172,6 +172,17 @@ function drawMarks(c, P, s, m, tok, away = null) {
     c.setLineDash([9, 6]);
     c.stroke();
     c.setLineDash([]);
+  }
+  for (const f of m.offers?.places ?? []) { // one press takes it as it is
+    const pallet = m.offers.what === "pallet";
+    if (pallet) drawBox(c, P, f, tok);
+    const [d, h] = [BOX.deep + 0.05, BOX.half + 0.05];
+    shape(c, P, f, [[-0.05, h], [d, h], [d, -h], [-0.05, -h]]);
+    Object.assign(c, { strokeStyle: pallet ? tok.pallet : tok.drop, lineWidth: 3 });
+    c.setLineDash([4, 5]);
+    c.stroke();
+    c.setLineDash([]);
+    tag(c, beside(f), pallet ? "옮긴 팔레트" : "지난번 자리", pallet ? tok.pallet : tok.drop, tok, true);
   }
   if (m.spot || m.target) drawSpot(c, P, s, m, tok, away);
   if (m.pallet && m.drop && m.edit.length) {

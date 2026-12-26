@@ -6,7 +6,7 @@ import { moveView, placesOf, startsIn, WAITING } from "./moves.js";
 import { spotView } from "./spot.js";
 import { byOperating, operateCard } from "./operatepage.js";
 import { madeOf, mapView } from "./surveys.js";
-import { driveWords, NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
+import { driveWords, NEAR, readyIn, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
 export const ICON = {
   drive: '<svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="17"/><circle cx="22" cy="22" r="4.5"/><path d="M5.5 19h12M26.5 19h12M22 26.5V39"/></svg>',
@@ -107,6 +107,6 @@ function driveView(v, doing) {
   // getting ready: what is waited for, with the time when the vehicle tells it
   const w = st?.armed ? waitWords(st.why) : null;
   const late = hands.refused && now - hands.refused.since > 1500 ? refusedWords(hands.refused.reason) : "";
-  const text = w?.left ? '<span data-live="wake"></span> 뒤에 몰 수 있습니다.' : w?.text || late || (hub?.switching || !hub?.child?.listening && hub ? `차의 프로그램을 켜고 있습니다. ${startsIn(v.starting)}` : "곧 몰 수 있습니다.");
+  const text = (w ? w.left : readyIn(st)) ? '<span data-live="wake"></span> 몰 수 있습니다.' : w?.text || late || (hub?.switching || !hub?.child?.listening && hub ? `차의 프로그램을 켜고 있습니다. ${startsIn(v.starting)}` : "곧 몰 수 있습니다.");
   return { ...STILL, title: "차를 준비하고 있습니다", text, mid: `${w?.part != null ? '<div class="meter"><i data-live="ready"></i></div>' : ""}${HANDS(false)}${KEYS}`, wait: w };
 }

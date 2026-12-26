@@ -2,14 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords, relives } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, highNotes, nameUp, offerAt, offered, roundOffers, setAside, tailM, tookWords, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
 import { awayM, classify, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
 import { createSpot, createSpotTask, goalOf, leftWords, spotView, watched } from "../js/spot.js";
-import { batteryWords, driveWords, forkWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, createCountdown, driveWords, forkWords, inWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
@@ -984,7 +984,7 @@ test("the first screen says whether the truck can be driven now, else why not (t
   const clock = st({ notes: ["다른 말", "MCU 시계 확인 중 3/10 s — 확인 뒤 무장할 수 있습니다"] });
   assert.equal(readyIn(clock), 7);
   assert.equal(readyIn(st()), null);
-  assert.match(driveWords(clock), /준비를 하고 있습니다.*data-live="soon"/);
+  assert.match(driveWords(clock), /준비를 하고 있습니다.*data-live="wake"/);
   assert.match(driveWords(st({ notes: ["MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다"] })), /곧 몰 수 있습니다/);
   assert.match(driveWords(st({ teleop_allowed: false })), /지금은 몰 수 없습니다/);
   assert.match(driveWords(st({ drive_allowed: false })), /지금은 몰 수 없습니다/); // the forks alone may move
@@ -1188,4 +1188,70 @@ test("a press that waits gives way to what only a person can do: the place among
     assert.equal(s.task.job, null);
     assert.ok(s.view({ sent: "g1" }).title);
   }
+});
+
+// ------------------------------------------------------------------ the same pallet again (one real pallet: there and back)
+test("after a job its pallet and the place it came from are taken with one press each; a drag marks another place", () => {
+  const over = { state: "done", done: ["ready", "goto", "in", "lift", "carry", "down", "home"], pallet: [1, 1, 0], drop: [4, 3, 90] };
+  const offers = roundOffers(over);
+  const m = createMarks();
+  const at = (p) => m.down(p, { scale: 50, truck: [0, 0, 0], offers: offered(offers, m) });
+  assert.deepEqual(offered(offers, m), { what: "pallet", places: [[4, 3, 90]] });
+  at([4.1, 3.2]);
+  m.up();
+  assert.deepEqual(m.pallet, [4, 3, 90]); // the place and the way, as it was put down
+  assert.deepEqual(offered(offers, m), { what: "drop", places: [[1, 1, 0]] });
+  at([1.1, 0.9]);
+  m.up();
+  assert.deepEqual([m.drop, offered(offers, m)], [[1, 1, 0], null]);
+  m.clear();
+  at([4.1, 3.2]);
+  m.move([5.1, 3.2], 50);
+  m.up();
+  assert.deepEqual(m.pallet, [4.1, 3.2, 0]); // dragged: a person's own
+  m.clear();
+  at([8, 8]);
+  m.up();
+  assert.deepEqual(m.pallet, [8, 8, 45]); // elsewhere: as before
+  assert.deepEqual(over.drop, [4, 3, 90]);
+  assert.deepEqual(roundOffers({ ...over, placed: [4.08, 2.96, 84] }).pallet, [[4.08, 2.96, 84]]); // where it came to stand
+});
+
+test("an offered place is taken by its box or its name at any zoom, not from beside it; under a handle by a press that stays", () => {
+  const p = [4, 3, 0], places = [p];
+  for (const s of [40, 100, 250]) {
+    for (const at of [[4, 3], [4.29, 3.2], [4.15, 3 + nameUp(s) / s]]) assert.equal(offerAt(places, at, s), p, `${s} ${at}`);
+    assert.equal(offerAt(places, [4.295 + 20 / s, 3], s), undefined);
+    assert.equal(offerAt(places, [4, 3 - 0.2275 - 20 / s], s), undefined);
+  }
+  const m = createMarks();
+  const offers = { what: "drop", places: [[3.1025, 3, 0]] }; // its middle on the handle that turns the pallet's mark
+  m.set("pallet", p);
+  assert.ok(m.down([3.25, 3], { scale: 80, offers }));
+  m.move([3.27, 3.05], 80);
+  m.up();
+  assert.deepEqual([m.pallet, m.drop], [p, [3.1025, 3, 0]]);
+  m.set("drop", null);
+  m.down([3.25, 3], { scale: 80, offers });
+  m.move([4, 2], 80);
+  m.up();
+  assert.deepEqual([m.pallet, m.drop], [[4, 3, 90], null]); // dragged: the handle
+});
+
+test("nothing is offered while a round runs or before its pallet is down, nor a drop where the pallet is", () => {
+  const r = { state: "stopped", done: ["ready", "goto", "in", "lift"], pallet: [1, 1, 0], drop: [4, 3, 90] };
+  assert.equal(offered(roundOffers(r), createMarks()), null);
+  assert.equal(offered(roundOffers({ ...r, state: "running", done: [...r.done, "carry", "down"] }), createMarks()), null);
+  assert.equal(offered(roundOffers(null), createMarks()), null);
+  assert.equal(offered({ pallet: [], drop: [[1, 1, 0]] }, { pallet: [1.1, 1, 0], drop: null }), null);
+});
+
+test("the seconds until the truck can be driven only go down; the last two are told without a number", () => {
+  const left = createCountdown();
+  assert.deepEqual([12, 9, 11, 7, 10].map(left), [12, 9, 9, 7, 7]);
+  assert.equal(inWords(left(19)), "7초 뒤에");
+  assert.equal(inWords(left(2)), "곧");
+  assert.equal(inWords(left(9)), "곧");
+  assert.equal(left(null), null);
+  assert.equal(left(10), 10); // another program
 });
