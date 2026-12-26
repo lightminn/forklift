@@ -291,3 +291,12 @@ def test_a_pallet_on_a_platform_has_the_forks_raised_to_it_and_is_brought_down_b
                               "pallet_go.py clear --lift-cm 10 --on-cm 12.4 --off-cm 41.0"]
     assert did[3][:2] == ["pallet_put.py", "put"] and pr.child is was
     assert json.loads((looks / "round.json").read_text())["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down"]
+
+
+def test_an_aisle_is_told_to_every_stage_that_drives_and_kept_with_the_round(rig):
+    call, did, codes, _ = rig
+    codes[:] = [0, 1]
+    call(*WITH_HOME, "--aisle", "1.98", "--ready")
+    assert did[0] == ["pallet_ready.py", "all"] and did[1][-1] == "--aisle=1.98"
+    assert call("next") == 0 and all(x[0] == "pallet_ready.py" or x[-1] == "--aisle=1.98" for x in did) and len(did) > 3
+    assert call(*WITH_HOME) == 0 and not [x for x in did if "--aisle" in " ".join(x)]

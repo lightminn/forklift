@@ -1271,6 +1271,23 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
+def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):
+    """docs/plans/2026-12-27-scaled-aisle-trailer.md: the goal's own word, the next one without it as ever."""
+    from forklift_core.planning import hybrid_astar, spot_turn
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    planner = PlannerConfig(clearance_m=0.10)
+    assert gd.way_search({"narrow": True}) is spot_turn.search and gd.way_search({"narrow": False}) is hybrid_astar.plan_hybrid_astar
+    assert gd.planner_for(planner, {"narrow": True}).clearance_m == gd.NARROW_CLEAR_M < 0.10 and gd.planner_for(planner, {}) is planner
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.planner, asked = planner, []
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(*a, **kw))[1])
+    assert _go(c, 0.8, narrow=True)["end"] == "arrived" and set(asked) == {gd.NARROW_CLEAR_M}
+    asked.clear()
+    c, at = _drive_client(monkeypatch, [0.0])
+    assert _go(c, 0.8)["end"] == "arrived" and not asked
+
+
 def test_stands_at_the_goal_that_every_look_denies_end_the_goal(monkeypatch):
     """Lead 2026-12-22: no endless standing and starting -- GOAL_STANDS_MAX stands, then the truck is given back with
     its reason and the distance left."""
