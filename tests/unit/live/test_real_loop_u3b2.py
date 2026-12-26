@@ -410,9 +410,9 @@ def test_a_gap_with_the_wheels_turning_is_a_break_as_before(ticks):
     r = rig()
     r.tick(20)
 
-    def turn():
-        r.mcu.counts[0] += 40
-        r.mcu.counts[1] += 40
+    def turn():  # 0.06 m/s, the slowest the truck is driven
+        r.mcu.counts[0] += 600
+        r.mcu.counts[1] += 600
 
     if ticks == 1:
         for _ in range(3):
@@ -457,3 +457,33 @@ def test_a_gap_with_a_wheel_command_still_acting_is_a_break():
     r.loop._wheel_mcu_until = int(r.loop.samples[-1].state.mcu_time_us) + 100_000  # noqa: SLF001
     _gap_for(r, 1)
     assert not r.loop.gap_standing and r.core.relocalize_generation() is not None
+
+
+def test_a_second_late_tick_while_it_stands_is_no_break_once_it_rolls():
+    """UBAI 1180676, 2026-12-27: two gaps within a second at a stand; the report outlived the first one's second, the truck by
+    then on its way."""
+    r = rig()
+    r.tick(20)
+    _gap_for(r, 40)  # the second gap at 0.4 s: the report goes on for a second from there
+    _gap_for(r, 30, lambda: _roll(r, 4000))
+    r.mcu.faults = type(r.mcu.faults)(0)
+    r.tick(5)
+    assert r.core.relocalize_generation() is None and sum(e.get("kind") == "gap_standing" for e in r.events) == 1
+
+
+def _roll(r, counts):
+    r.mcu.counts[0] += counts
+    r.mcu.counts[1] += counts
+
+
+@pytest.mark.parametrize("last, kept", [(3, True), (4000, False)])
+def test_a_late_tick_as_the_truck_comes_to_rest_loses_no_place(last, kept):
+    """UBAI, 2026-12-27: 0.2 s after the stop, the wheels a few counts from still -- the place was given up and the truck stood
+    for 19 min. ``last``: the counts of each STATE before it (0.3 mm is about 150)."""
+    r = rig()
+    r.tick(20)
+    for n in (4000, 2000, 1000, last, last, last):
+        _roll(r, n)
+        r.tick()
+    _gap_for(r, 1, lambda: _roll(r, 1 if kept else last))
+    assert r.loop.gap_standing is kept and (r.core.relocalize_generation() is None) is kept

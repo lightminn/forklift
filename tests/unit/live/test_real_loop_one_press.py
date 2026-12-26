@@ -874,3 +874,50 @@ def test_with_a_recovery_a_retry_or_a_look_open_the_stand_in_front_of_the_pallet
     else:
         r.loop._relook["state"] = "person"  # noqa: SLF001
     assert not r.loop.map_registration_due(PID)
+
+
+def arrived_and_not_handed_over(r):
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    assert r.core.commands.end_reason == "approach_only_done" and r.loop._b_done is not None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("lost, why", [("wheels", "odometry_broken"), ("place", "relocalized"), ("moved", "handoff_gone")])
+def test_a_stand_lost_before_the_look_calls_the_person_at_once(lost, why):
+    """UBAI, 2026-12-27: the approach done, its stand dropped for a lost place -- the truck stood for 19 min, nobody told."""
+    import dataclasses
+
+    from forklift_core.mcu_link.messages import FaultFlag
+
+    r = press_rig()
+    arrived_and_not_handed_over(r)
+    if lost == "wheels":
+        r.mcu.faults = FaultFlag.ENCODER_JUMP_L
+    elif lost == "place":
+        view_ = r.loop._rec_view  # noqa: SLF001
+        r.loop._rec_view = lambda ns: dataclasses.replace(view_(ns), reloc_key=("moved", 1))  # noqa: SLF001
+    else:
+        r.loop._b_done["arrival_odom_rear"][0] -= 1.0  # noqa: SLF001
+    r.tick(60)
+    assert notes(r) == ["person"] and r.loop.relook_last["why"] == why, r.loop.relook_last
+    assert r.loop.real_status(r.now)["c_relook"]["state"] == "person"
+
+
+def test_a_stand_that_is_never_handed_over_calls_the_person_in_time(monkeypatch):
+    r = press_rig()
+    arrived_and_not_handed_over(r)
+    monkeypatch.setattr(r.loop, "_disarm_confirmed", lambda now_ns: False)
+    r.tick(int((rl_mod.RELOOK_HANDOFF_S - 2.0) / 0.02))
+    assert notes(r) == []
+    r.tick(200)
+    assert notes(r) == ["person"] and r.loop.relook_last["why"] == "handoff_not_made"
+
+
+def test_a_stand_dropped_by_the_persons_own_new_place_calls_nobody():
+    r = press_rig()
+    arrived_and_not_handed_over(r)
+    r.spot[0] += 0.3
+    put(r)
+    r.tick(60)
+    assert r.loop._b_done is None and notes(r) == []  # noqa: SLF001

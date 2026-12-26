@@ -274,12 +274,15 @@ const ENDS = [
   [/plan|route/, ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."]],
   [/hold_expired|slam|locali/, ["차의 자리를 놓쳐 멈췄습니다", "차 둘레를 보고 누르세요."]],
 ];
+const strandedAt = (st) => st.c_relook?.goes_on && st.c_relook.state === "person" && st.c_relook.step === "stand" && !st.recognition_handoff;
 function endWords(st) {
   if (st.why?.clear) {
     const { title, text } = stopWords(st.why);
     return [title, text];
   }
   const own = String(st.permit?.reason ?? "").startsWith("mission_end:");
+  // it came up to the pallet and cannot look from there: the start does it all again from where it stands
+  if (own && strandedAt(st)) return ["팔레트 앞에서 멈췄습니다", `${goesOnText(st)} 차 둘레를 보고 누르면 여기서 다시 시작합니다.`];
   const said = own ? ENDS.find(([re]) => re.test(String(st.mission?.end_reason ?? "")))?.[1] : null;
   if (said) return said;
   if (own) return ["하던 일이 멈췄습니다", "차 둘레를 보고 누르세요. 까닭은 [정비]에 적혀 있습니다."];
