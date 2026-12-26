@@ -4117,6 +4117,7 @@ class MissionCore:
     # way in by the camera (docs/plans/2026-12-26-insert-deck-tracking.md, the switch insert_steer); None: not steered by it
     insert_sight = None
     insert_sight_n = 0  # the reads it has had
+    _side_at = 0.0  # when ``docking_end`` last had a new answer to judge
 
     def insert_follow_pose(self, rear):
         """The pose the insert's follower drives by: along the way in the one below's, the side and the heading the
@@ -4277,6 +4278,9 @@ class MissionCore:
         count = self._side_seen[1]
         if scan != self._side_seen[0]:
             count = count + 1 if side > margin else 0
+            self._side_seen, self._side_at = (scan, count), float(t)
+        elif count and self.insert_sight is not None and ms.phase == "insert" and float(t) - self._side_at > 1.0:
+            count = 0  # the camera said so and then nothing more: no stand for a read that does not come
             self._side_seen = (scan, count)
         if count < SIDE_ANSWERS:
             return None

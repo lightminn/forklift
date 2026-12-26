@@ -532,7 +532,8 @@ def test_the_pose_as_seen_keeps_the_way_along_the_pallet(yaw):
 
 @pytest.mark.parametrize("reads", [False, True])
 def test_the_camera_outside_the_margin_ends_the_insert_on_new_reads_alone(reads):
-    """5 cm beside by the camera: one read of it, however many scans come meanwhile, is one answer (Codex)."""
+    """5 cm beside by the camera: one read of it, however many scans come meanwhile, is one answer; and with no more reads
+    coming the truck does not stand there for one (Codex)."""
     r = rig()
     insert_begun(r)
     look, n = r.loop._deck_look_tick, [0]  # noqa: SLF001
@@ -546,7 +547,9 @@ def test_the_camera_outside_the_margin_ends_the_insert_on_new_reads_alone(reads)
     r.loop._deck_look_tick = seen  # noqa: SLF001
     r.tick(40)
     assert ended(r) is reads
-    if reads:
+    if not reads:
+        to_lift(r)
+    else:
         assert r.core.commands.end_reason == "insert_side_margin:inside"
 
 
