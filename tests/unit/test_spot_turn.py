@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 from math import cos, pi, sin
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -117,3 +118,13 @@ def test_between_two_walls_it_lines_up_before_them_and_goes_straight_in(start):
         checker = ha.make_checker(walls, BOX, bounds, None)
         assert all(checker.free(tuple(q), 0.045) for q in got.poses)
         assert np.hypot(*np.diff(got.poses[:, :2], axis=0).T).max() < 0.11 and got.length_m < 12.0
+
+
+def test_a_way_found_first_is_kept_when_the_time_runs_out_after_it(monkeypatch):
+    """Codex 2026-12-27: more than FEW_CHANGES gear changes sent it looking on, and a later failure was what came back."""
+    found = SimpleNamespace(success=True, status="success", directions=np.array([1, -1] * 8))
+    none = SimpleNamespace(success=False, status="timeout")
+    monkeypatch.setattr(st.ha, "plan_hybrid_astar", lambda *a, **k: none)
+    monkeypatch.setattr(st, "lined_up", lambda *a, **k: None)
+    monkeypatch.setattr(st, "plan", lambda *a, shots=False, **k: found if shots else none)
+    assert st.search(None, None, (), None, None, None, deadline=time.monotonic() + 5) is found

@@ -72,6 +72,27 @@ def test_the_surveys_wall_that_no_beam_sees_still_holds_it():
     assert v < 0.1 and why == "occupied" and w.permit.permit_block(why)["map_cells"] > 0
 
 
+def test_the_surveys_wall_under_another_things_mark_is_not_lost_with_the_mark():
+    """Codex 2026-12-27: the mark of a post 20 cm from it lay over the wall, and went where the post's own points are."""
+    from forklift_core.survey import permit_fallback as pf
+
+    w = world([], narrow=True, walls=[(-0.45, -0.25, -0.3, 0.3)])
+    w.override = lambda a, r: np.where(np.abs(a) > 2.0, np.nan, r)
+    w.permit.put_fix(fix(w.permit))
+    w.step(40)
+    snap, pose, *rest = w.permit._fb_walls
+    alone = pf.map_walls(snap, pose, *rest)
+    state = snap.state.copy()
+    state[alone] = OCCUPIED  # grown over it by something beside it
+    under = replace(snap, state=state)
+    assert alone.any() and not pf.map_walls(under, pose, *rest).any()
+    assert (pf.map_walls(under, pose, *rest, marked=True) >= alone).all()
+    w.permit._fb_walls = (under, pose, *rest)
+    post = [(snap.origin_x_m + 0.05 * i, snap.origin_y_m + 0.05 * j + 0.25) for i, j in np.argwhere(alone)[-1:]]
+    got = point_marks(under, post, pose, pf.map_walls(under, pose, *rest, marked=True))
+    assert got.occupied.sum() >= 4 * alone.sum()
+
+
 def test_a_wall_remembered_where_no_beam_looks_now_is_where_its_points_were():
     """HIL 2026-12-27: the loaded truck stood with the rack's wall in the LiDAR's blind sector, and the wall's marks, 44 cm out of it,
     under the pallet: it never got away. The wall itself, remembered, still ends the way."""

@@ -1277,12 +1277,18 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
     from forklift_core.planning.hybrid_astar import PlannerConfig
 
     planner = PlannerConfig(clearance_m=0.10)
-    assert gd.way_search({"narrow": 0.02}) is spot_turn.search and gd.way_search({"narrow": 0.0}) is hybrid_astar.plan_hybrid_astar
+    assert gd.way_search({"narrow": 0.02}) is not hybrid_astar.plan_hybrid_astar and gd.way_search({"narrow": 0.0}) is hybrid_astar.plan_hybrid_astar
     assert gd.planner_for(planner, {"narrow": 0.02}).clearance_m == 0.02 and gd.planner_for(planner, {}) is planner
     c, at = _drive_client(monkeypatch, [0.0])
     c.planner, asked = planner, []
     monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(*a, **kw))[1])
-    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {0.02}
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {gd.NARROW_TURN_M}  # nearer only where that finds none
+    asked.clear()
+    c, at = _drive_client(monkeypatch, [0.0])
+    c.planner = planner
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(
+        *a, **kw) if a[5].clearance_m < 0.05 else hybrid_astar._failure("invalid_goal"))[1])
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {gd.NARROW_TURN_M, 0.02}
     asked.clear()
     c, at = _drive_client(monkeypatch, [0.0])
     assert _go(c, 0.8)["end"] == "arrived" and not asked

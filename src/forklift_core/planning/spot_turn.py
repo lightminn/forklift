@@ -188,7 +188,9 @@ def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *,
     lined = lined_up(start, goal, *around, **rest, each_s=short_s)
     if lined is not None and (not turned.success or gear_changes(lined) < gear_changes(turned)):
         return lined
-    turned = plan(start, goal, *around, **rest)
+    again = plan(start, goal, *around, **rest)
+    if again.success and (not turned.success or gear_changes(again) < gear_changes(turned)):
+        return again
     if turned.success:
         return turned
     if got.status == "timeout" and time.monotonic() < deadline:

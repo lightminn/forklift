@@ -42,6 +42,7 @@ from forklift_core.planning.geometry import (  # noqa: E402
 from forklift_core.plant import steer_link as sl  # noqa: E402
 from forklift_core.plant.steer_push import SteerPush  # noqa: E402
 from forklift_core.survey import pallet_align as pa  # noqa: E402
+from forklift_core.survey import short_strokes as ss  # noqa: E402
 from tools import goto_link_sim as gl  # noqa: E402
 
 SHAPE = pa.Shape()
@@ -100,6 +101,7 @@ class Case:
     far_read: float = 0.83  # a look at 1.3-1.75 m reads (5 of 6 windows)
     mid_read: float = 0.3  # and between 0.7 and 1.3 m
     fast: float = pa.FAST_MPS  # m/s of the drive to line up
+    short: dict | None = None  # lined up by short strokes: short_strokes.line_up's room
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
 
 
@@ -121,6 +123,9 @@ def _grid():
         out += [replace(base, name=f"{link}_wide", side0=0.30, yaw0_deg=15.0),
                 *[replace(base, name=f"{link}_enc_bias{e:+.3f}", enc=e) for e in (0.005, -0.005, 0.010, -0.010, 0.028, -0.028)],
                 replace(base, name=f"{link}_lens1.2", lens0=1.20),
+                *[replace(base, name=f"{link}_{n}", lens0=0.68, side0=0.07, yaw0_deg=5.0, back_room=back - 0.17 - 0.68 - AXLE_LENS, short=room)
+                  for n, back, room in (("aisle1.98", 1.98, {"back_m": 1.98, **ss.AISLE}),
+                                        ("trailer1.35", 4.2, {"back_m": 4.2, "sides": (0.43, 0.92), **ss.BESIDE}))],
                 replace(base, name=f"{link}_lens1.7", lens0=1.70),
                 replace(base, name=f"{link}_back0.6", back_room=0.6),
                 replace(base, name=f"{link}_side0.8", side_room=0.8),
@@ -341,7 +346,10 @@ class Run:
 
     def align(self) -> str:
         """One planned drive to the stand, the straight before it as long as a plan is found for."""
-        plan = pa.plan_to_stand(self.truck.believed, self.sure, self.bounds, gl.FOOTPRINT, self.k, SHAPE, straights=self.c.straights)
+        if self.c.short is not None:
+            plan = ss.line_up(self.truck.believed, pa.PLAN_K * self.k, SHAPE, **self.c.short)
+        else:
+            plan = pa.plan_to_stand(self.truck.believed, self.sure, self.bounds, gl.FOOTPRINT, self.k, SHAPE, straights=self.c.straights)
         return plan if isinstance(plan, str) else self.follow(*plan, self.c.fast)
 
     def go_in(self, tip_goal: float) -> str:

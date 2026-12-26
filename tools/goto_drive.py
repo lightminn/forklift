@@ -153,6 +153,7 @@ SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be m
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
 NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 24.0
+NARROW_TURN_M = 0.06  # an aisle's; a trailer's goal says less, for the way along its wall
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -464,10 +465,22 @@ def search_told(job) -> None:
 
 
 def way_search(goal: dict):
-    """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none."""
+    """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none, and keeps
+    NARROW_TURN_M off things where the whole way can."""
     from forklift_core.planning import hybrid_astar, spot_turn
 
-    return spot_turn.search if goal.get("narrow") else hybrid_astar.plan_hybrid_astar
+    if not goal.get("narrow"):
+        return hybrid_astar.plan_hybrid_astar
+
+    def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
+        if config.clearance_m < NARROW_TURN_M:
+            first = None if deadline is None else time.monotonic() + (deadline - time.monotonic()) * 0.4
+            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=NARROW_TURN_M), deadline=first, **kw)
+            if got.success:
+                return got
+        return spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+
+    return search
 
 
 def planner_for(planner, goal: dict):
@@ -1212,7 +1225,7 @@ class GotoClient:
     def map_for(self, goal: dict, pose=None):
         """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go
         round."""
-        dmap = self.dmap.avoiding(goal.get("avoid") or (), NARROW_PAD_M if goal.get("narrow") else self.G.AVOID_PAD_M)
+        dmap = self.dmap.avoiding(goal.get("avoid") or (), NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M)
         drawn = self.platforms()
         return dmap.round_platforms(drawn, pose, self.G.grown(self.footprint, goal.get("outline")), planner_for(self.planner, goal).clearance_m) if drawn else dmap
 
@@ -1221,7 +1234,8 @@ class GotoClient:
         if pose is None:
             return None
         xy, yaw, planner = goal["goal"], goal.get("yaw"), planner_for(self.planner, goal)
-        more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S} if goal.get("narrow") else {}
+        more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
+                "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
         sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), self.G.grown(self.footprint, goal.get("outline")),
                                                           planner, pose, tuple(xy), yaw, clearance_m=planner.clearance_m,

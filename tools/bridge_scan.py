@@ -494,7 +494,7 @@ class ScanPermit:
         self.bundle = BundlePermit(self.layer.permission.config)
         self.generation += 1
         self._points = None  # where the scans' points are, with it (a narrow goal's)
-        self._fb_walls = None  # the survey map's walls on the cells of fb_snap, seen or not
+        self._fb_walls = None  # what the survey map's walls are laid on fb_snap's cells by (a narrow goal's)
         self._points_view: tuple = (None, None)  # (snapshot, its copy with the points marked)
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
@@ -830,7 +830,12 @@ class ScanPermit:
         if self._points is None or snap is None:
             return snap
         if self._points_view[0] is not snap:
-            self._points_view = (snap, point_marks(snap, self._points, self.pose, self._fb_walls if snap is self.fb_snap else None))
+            walls = None
+            if snap is self.fb_snap and self._fb_walls is not None:  # one under another thing's mark too: the points may take that mark away
+                from forklift_core.survey import permit_fallback as pf
+
+                walls = pf.map_walls(*self._fb_walls, marked=True)
+            self._points_view = (snap, point_marks(snap, self._points, self.pose, walls))
         return self._points_view[1]
 
     def _footprints(self, direction: int = 0) -> tuple:
@@ -1371,7 +1376,7 @@ class ScanPermit:
 
             t = pf.map_from_layer(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])), self.pose)
             walls = pf.map_walls(snap, self.pose, self._footprints()[0], self.fb_map, t)
-            self._fb_walls = walls
+            self._fb_walls = (snap, self.pose, self._footprints()[0], self.fb_map, t)
             walls = walls & (view.state != OCCUPIED)
             c["occupied"] = int(walls.sum())
             if c["occupied"]:

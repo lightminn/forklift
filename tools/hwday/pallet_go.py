@@ -870,6 +870,7 @@ class Go:
         self.k = min(K_MOST, sl.reach_curvature(self.link, math.radians(Q_MAX_DEG), a.wheelbase_m))
         left, right = getattr(a, "beside", None) or (FLOOR[1], FLOOR[1])
         self.bounds = Bounds(-FLOOR[0], self.shape.depth + 0.5, -right, left)
+        self.tight = "AISLE" if getattr(a, "aisle", None) else "BESIDE" if getattr(a, "beside", None) else None
         self.footprint = Footprint(1.29, 0.17, 0.36)
         self.loop = pa.Loop(self.shape)
         # until a look: where it is to stand
@@ -1108,7 +1109,17 @@ class Go:
     async def align(self):
         p, sure, others = self.pose, self.sure, self.platforms()
         self.c.put("platforms", n=len(others), at=[[o.x_m, o.y_m, o.yaw_rad, o.length_m, o.width_m] for o in others])
-        run = asyncio.create_task(asyncio.to_thread(self.pa.plan_to_stand, p, sure, self.bounds, self.footprint, self.k, self.shape, others=others))
+        def plan():
+            if self.tight is not None and sure:
+                from forklift_core.survey import short_strokes as ss
+
+                got = ss.line_up(p, self.pa.PLAN_K * self.k, self.shape, back_m=-self.bounds.x_min_m,
+                                 sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight))
+                if not isinstance(got, str):
+                    return got
+            return self.pa.plan_to_stand(p, sure, self.bounds, self.footprint, self.k, self.shape, others=others)
+
+        run = asyncio.create_task(asyncio.to_thread(plan))
         while not run.done():  # up to 20 s a try: the steering stays held
             self.c.check()
             self.see(self.c.q())

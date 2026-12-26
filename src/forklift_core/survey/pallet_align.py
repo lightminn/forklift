@@ -315,13 +315,16 @@ def straight_room(p, m: float, others, footprint: Footprint) -> float:
     return d
 
 
+PLAN_K = 0.84  # of the curvature the steering holds, a plan's: the tracker has the rest
+
+
 def plan_to_stand(p, sure: bool, bounds: Bounds, footprint: Footprint, k_max: float, shape: Shape = BUNDLED, *,
                   straights=STRAIGHTS_M, plan_s: float = 20.0, others=()):
     """(poses, directions, curvatures) to the stand STAND_TIP_M before the face, its end straight and forward (FAR_MORE_M
     farther off after a rough look); or
     "no_path:..." . The pallet is in the way, larger after a rough look; ``k_max``: 1/m the steering holds; ``others``: Rectangles
     of the pallet's frame to go round (the platforms drawn on the map)."""
-    cfg = PlannerConfig(curvature_limit_inv_m=0.84 * k_max, clearance_m=0.08, max_expansions=20000, primitive_length_m=0.3,
+    cfg = PlannerConfig(curvature_limit_inv_m=PLAN_K * k_max, clearance_m=0.08, max_expansions=20000, primitive_length_m=0.3,
                         obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp", yaw_resolution_rad=math.radians(5.0))
     stand, pad, why = -(STAND_TIP_M + (0.0 if sure else FAR_MORE_M) + shape.axle_tip), 0.0 if sure else FAR_PAD_M, "no_path"
     round_ = clear_of(p, others, footprint, cfg.clearance_m)
