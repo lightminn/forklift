@@ -872,12 +872,13 @@ def test_a_carry_found_ahead_with_less_room_is_held_to_the_first_clearance():
 
 # ---------------------------------------------------------------- docs/plans/2026-12-25-confirmed-way.md: a way over cells
 # nobody has seen empty is asked once more round them
-def _way(*points, ok=True):
+def _way(*points, ok=True, length_m=None):
     poses = np.array([(x, y, 0.0) for x, y in points], dtype=float) if ok else np.empty((0, 3))
-    return SimpleNamespace(status="success" if ok else "no_path", success=ok, poses=poses, length_m=3.0 + len(points))
+    return SimpleNamespace(status="success" if ok else "no_path", success=ok, poses=poses,
+                           length_m=3.0 + len(points) if length_m is None else length_m)
 
 
-def _leg_over(monkeypatch, unseen, round_=None, permit=True):
+def _leg_over(monkeypatch, unseen, round_=None, permit=True, first=None, **more):
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.hybrid_astar import PlannerConfig
 
@@ -886,12 +887,12 @@ def _leg_over(monkeypatch, unseen, round_=None, permit=True):
 
     def fake(*args, **kw):
         calls.append((args[-1].clearance_m, int(kw["occupancy"].occupied.sum())))
-        return _way((0, 0), (4, 0)) if len(calls) == 1 else round_ if round_ is not None else _way(ok=False)
+        return (first or _way((0, 0), (4, 0))) if len(calls) == 1 else round_ if round_ is not None else _way(ok=False)
 
     monkeypatch.setattr("forklift_core.planning.pallet_mission.plan_return_leg", fake)
     config = PlannerConfig(1.5, clearance_m=0.2)
     kw = {"geometry": geo, "occupancy": grid}
-    got = pw._run("leg", {"kind": "return", "args": (config,), "kwargs": kw, "retry_on": (), **(
+    got = pw._run("leg", {"kind": "return", "args": (config,), "kwargs": kw, "retry_on": (), **more, **(
         {"permit_args": (replace(config, clearance_m=0.06),), "permit_kwargs": dict(kw)} if permit else {})})
     return got, calls
 
@@ -907,6 +908,40 @@ def test_a_way_over_cells_not_seen_empty_gives_way_to_one_round_them(monkeypatch
     got, calls = _leg_over(monkeypatch, dark, _way((0, 0), (1, 1), (4, 0)))
     assert len(got["result"].poses) == 3 and got["confirmed"]["taken"] is True
     assert calls == [(0.2, 0), (0.06, int(dark.sum()))]
+
+
+@pytest.mark.parametrize("first_m, round_m, held, taken", [
+    (10.3, 18.6, False, False), (10.3, 12.2, False, True), (10.3, 12.5, False, False), (20.0, 23.9, False, True),
+    (20.0, 24.1, False, False), (10.3, 18.6, True, True)])
+def test_a_much_longer_way_round_them_is_not_taken_before_the_truck_is_held(monkeypatch, first_m, round_m, held, taken):
+    """Mock sgN, third way home (2026-12-26): 18.6 m driven where 10.3 m was found. What is not seen yet is seen on the way
+    there, and a truck held before it asks again (``same_as``) -- then any way round is better than standing."""
+    short, long = _way((0, 0), (4, 0), length_m=first_m), _way((0, 0), (1, 1), (4, 0), length_m=round_m)
+    more = {"same_as": {"poses": short.poses, "remaining_m": first_m}} if held else {}
+    got, _ = _leg_over(monkeypatch, _dark(1.5, 2.0, -0.3, 0.3), long, first=short, **more)
+    assert got["result"] is (long if taken else short)
+    told = got["confirmed"]
+    assert told["taken"] is taken and told["why"] == ("success" if taken else "longer")
+    assert told["length_m"] == [first_m, round_m]
+
+
+@pytest.mark.parametrize("ahead_m", [0.12, 0.17, 0.25])
+def test_a_truck_held_right_before_them_is_given_the_way_round(ahead_m):
+    """The cells that hold it are the nearest of all: only those it could not stand beside are left out (Codex)."""
+    from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
+
+    front = SyntheticMissionGeometry().loaded_footprint.front_m
+    job = _carry_job(drop=(3.0, 0.0), start=(-2.8, 0.0))
+    grid = job["kwargs"]["occupancy"]
+    dark = np.zeros((160, 160), bool)
+    dark[int(np.ceil((front - 2.8 + ahead_m + 4.0) / 0.05 - 0.5)), 76:84] = True
+    job["kwargs"]["occupancy"] = grid.with_near(None, dark)
+    world, here, config = job["args"]
+    permit = replace(config, clearance_m=0.06)
+    job.update(permit_args=(world, here, permit), permit_kwargs={**job["kwargs"], "travel_config": permit})
+    first = pw._run("leg", dict(job))["result"]
+    held = pw._run("leg", {**job, "same_as": {"poses": first.poses, "remaining_m": float(first.length_m)}})
+    assert held["confirmed"]["taken"] is True and held["same_path"] is False
 
 
 def test_with_no_way_round_them_the_first_one_is_taken(monkeypatch):

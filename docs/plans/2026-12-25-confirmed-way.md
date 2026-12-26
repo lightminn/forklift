@@ -7,7 +7,24 @@ did. The operating run's carry and way back now do both things the lead asked fo
 ## 1. Planned as the permission judges
 
 A leg's way that crosses cells not seen empty is asked for once more with those cells as obstacles, at the permission's own
-clearance (0.06 m), for at most 5 s or half of what the job has left. Found, it is taken; else the first one stays. The cells
+clearance (0.06 m), for at most 5 s or half of what the job has left. Found, it is taken; else the first one stays. Since
+2026-12-26 it may be longer by 2 m or a fifth of the first way, the larger (lead): what is not seen yet is seen on the way
+there, and a truck held before it asks again, then for a way of any length. Held, only the cells no plan could start
+beside are left out of that search (clearance and half a cell), for the ones that hold the truck are the nearest. (Mock sgN drove 18.6 m home where 10.3 m was
+found; the only one taken of 97 ways looked for ahead in the stored mock runs of 2026-12-25 and 26.) The limit is a rule
+of thumb: with one pair of lengths stored, every limit below 8.3 m gives the same choices.
+
+| limit on the way round | of the one way round found (10.3 → 18.6 m) |
+|---|---|
+| none (before) | taken, 18.6 m |
+| 4 m or 40 % | the short one, 10.3 m |
+| 2 m or 20 % (now) | the short one, 10.3 m |
+
+What a short way over such cells costs, from the same runs: 14 were driven because no way round was found in 5 s; on 7 of
+them the truck stood without getting on and searched again, 8 times in all, up to 26 s each. Those stands include the ones at a
+leg's end that have nothing to do with the cells, so this is the most it can have been.
+
+The cells
 are the layer's own, after its rule that ground the map holds empty counts as seen (#1181), so an old map's open floor is no
 obstacle. Not asked where it cannot help: the way crosses none, or the goal itself lies on such ground. Cells around the
 truck where it stands do not count. The answer says `confirmed: {taken, why, wall_s, length_m}`.
