@@ -5,7 +5,7 @@
 // A place is moves.js's: [x, y, deg], the middle of the front face on the map and the way the forks go in. The vehicle's
 // is the pallet's centre, in radians.
 
-import { steps } from "./moves.js";
+import { DROP_TOO, offered, PALLET_TOO, steps } from "./moves.js";
 import { waitView } from "./operatorwait.js";
 import { SEARCH_NOT_YET_S, SEARCH_USUAL, missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
 import { under } from "./platforms.js";
@@ -39,6 +39,12 @@ export function placesNow(st) {
   const p = placementOf(st);
   const size = sizeOf(p);
   return { pallet: p?.pallet ? faceOf(p.pallet.pose, size) : null, drop: p?.drop ? faceOf(p.drop.pose, size) : null };
+}
+
+// Where the pallets it put down stand, the newest first (placement.put_down); one the next drop was laid over is gone.
+export function putPlaces(st) {
+  const p = placementOf(st);
+  return (p?.put_down ?? []).filter((q) => q.under !== "drop").map((q) => faceOf(q.pose, sizeOf(p))).reverse();
 }
 
 // Which of the two the vehicle does not have as marked; null: both are there.
@@ -405,7 +411,7 @@ function choiceCard(places, elsewhere) {
   return { title, text: "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
 }
 
-function markCard({ st, marks, notes: told = [], task, elsewhere = false }, { stopped, why }) {
+function markCard({ st, marks, notes: told = [], task, elsewhere = false, offers = null }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
   if (why && (STUCK[why] || why === "choose_place")) {
     if (why === "choose_place") {
@@ -417,8 +423,8 @@ function markCard({ st, marks, notes: told = [], task, elsewhere = false }, { st
     return { ...RED, title, text,  ...(go ? { go } : {}), side, stage: null, stopped };
   }
   const tags = `<ul class="jobs"><li>${marks?.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks?.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks?.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
-  if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
-  if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
+  if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: offered(offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
+  if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: offered(offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
   const p = placementOf(st);
   const mid = tags + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle

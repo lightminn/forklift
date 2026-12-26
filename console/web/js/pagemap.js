@@ -4,7 +4,7 @@
 import { siteGridLike } from "./sitemap.js";
 import { MIDDLE_M, placeNumbers, TRUCK } from "./goto.js";
 import { goalOf } from "./spot.js";
-import { BOX, ahead, tailM } from "./moves.js";
+import { BOX, ahead, nameUp, tailM } from "./moves.js";
 import { EDGES, edgeAt, outOf, turnAt } from "./platforms.js";
 import { contentBounds, easeView, worldToScreen } from "./mapview.js";
 
@@ -155,7 +155,7 @@ function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its t
   c.fill();
   c.stroke();
 }
-const markNameY = (y, s) => y - 34 - 0.24 * s;
+const markNameY = (y, s) => y - nameUp(s);
 function drawMarks(c, P, s, m, tok, away = null) {
   c.lineJoin = c.lineCap = "round";
   const far = (k, f) => (away && m.edit.includes(k) ? `, 차에서 ${away(f).toFixed(1)} m` : ""); // while it is being marked
@@ -172,6 +172,17 @@ function drawMarks(c, P, s, m, tok, away = null) {
     c.setLineDash([9, 6]);
     c.stroke();
     c.setLineDash([]);
+  }
+  for (const f of m.offers?.places ?? []) { // one press takes it as it is
+    const pallet = m.offers.what === "pallet";
+    if (pallet) drawBox(c, P, f, tok);
+    const [d, h] = [BOX.deep + 0.05, BOX.half + 0.05];
+    shape(c, P, f, [[-0.05, h], [d, h], [d, -h], [-0.05, -h]]);
+    Object.assign(c, { strokeStyle: pallet ? tok.pallet : tok.drop, lineWidth: 3 });
+    c.setLineDash([4, 5]);
+    c.stroke();
+    c.setLineDash([]);
+    tag(c, beside(f), pallet ? "옮긴 팔레트" : "지난번 자리", pallet ? tok.pallet : tok.drop, tok, true);
   }
   if (m.spot || m.target) drawSpot(c, P, s, m, tok, away);
   if (m.pallet && m.drop && m.edit.length) {
@@ -245,6 +256,32 @@ export function wallCells(site) {
     cells.set(site.bitmap, out);
   }
   return cells.get(site.bitmap);
+}
+// where a made map shows floor the truck may drive on: what is a wall, was erased, was never seen, is off the map or outside
+// ``zone`` ([x0, x1, y0, y1], or null) is closed to its planner too. Of an erased place every other cell is drawn as one: floor
+// beside such a cell is taken for erased as well
+const grounds = new WeakMap();
+export function groundOf(site, zone = null) {
+  if (!site) return null;
+  const { origin_m: o, width, height, resolution_m: r } = siteGridLike(site.decl).head;
+  if (!grounds.has(site.bitmap)) {
+    const c = canvas(width, height).getContext("2d", { willReadFrequently: true });
+    c.drawImage(site.bitmap, 0, 0);
+    grounds.set(site.bitmap, floorCells(c.getImageData(0, 0, width, height).data, width, height));
+  }
+  const floor = grounds.get(site.bitmap);
+  return { step: r, free: (x, y) => {
+    const [i, j] = [Math.floor((x - o[0]) / r), height - 1 - Math.floor((y - o[1]) / r)];
+    return i >= 0 && i < width && j >= 0 && j < height && floor[j * width + i] === 1 && !(zone && (x < zone[0] || x > zone[1] || y < zone[2] || y > zone[3]));
+  } };
+}
+export function floorCells(rgba, width, height) {
+  const is = (i, j, what) => i >= 0 && i < width && j >= 0 && j < height && classify(rgba[4 * (j * width + i) + 3]) === what;
+  const out = new Uint8Array(width * height);
+  for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+    out[j * width + i] = is(i, j, "floor") && ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => is(i + a, j + b, "erased")) ? 1 : 0;
+  }
+  return out;
 }
 function drawStood(c, [x, y], tok) { // where the truck stopped short of home; which way it faces is not told
   c.beginPath();
