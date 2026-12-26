@@ -25,7 +25,12 @@
    Re-recorded 2026-12-21 for the gear ratio 100 (user; 80 before): 959 output frames differ, only in the wheel counts
    and rates, the wheel duties the loop makes of them, the vehicle_calibration and the frame CRC.
    Re-recorded 2026-12-21 for the wheel radius 0.127 m (S8): 959 output frames differ, every one only in the 4-byte
-   vehicle_calibration and the frame CRC -- the board does not compute with the radius. */
+   vehicle_calibration and the frame CRC -- the board does not compute with the radius.
+   Re-recorded 2026-12-27 for the faster steering of 2026-12-23 (8916aceda: steering kp 5 -> 8, the reference's rate
+   0.5 -> 3 rad/s): 350 STATE frames of arm_drive_disarm differ, from the first turn (tick 3040) on, only in steering_rad,
+   the steering duty, the steering KTH alt_crc_errors counter (it counts by the angles passed) and the frame CRC. With
+   those two values put back the frames of 2026-12-21 are written again, byte for byte. The falling duty of 2026-12-24
+   changes none and is not seen here: no script drives a wheel open loop, or past the 3 rad/s it starts from (2 at most). */
 #include <stdlib.h>
 #include <string.h>
 
