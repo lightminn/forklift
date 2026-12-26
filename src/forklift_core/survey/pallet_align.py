@@ -136,12 +136,13 @@ def since(pose, was, now) -> tuple[float, float, float]:
 
 
 class Sight:
-    """Where the truck is by the camera on the way in: the middle of its last three reads, each brought to now by the wheels --
-    one read that is wrong moves it by nothing, and with none coming any more the wheels carry it on. None before three.
+    """Where the truck is by the camera on the way in: the middle of its last seven reads, each brought to now by the wheels --
+    up to three wrong ones in a row leave it with the others (of three, two in a row took it with them: 150 to 160 of 200 ways in
+    instead of 197, simulation 2026-12-27), and with none coming any more the wheels carry it on. None before three.
     The middle is of the side at the forks' tips, ``tip_m`` before the axle, not at the axle: a read that turns the pallet a
-    little swings the axle aside with it, and the middles of the two apart are a place none of the three said."""
+    little swings the axle aside with it, and the middles of the two apart are a place none of them said."""
 
-    def __init__(self, tip_m: float, n: int = 3):
+    def __init__(self, tip_m: float, n: int = 7):
         self.tip_m, self.n, self.reads = tip_m, n, []
 
     def rolled(self, was, now) -> None:

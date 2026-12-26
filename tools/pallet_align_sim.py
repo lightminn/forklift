@@ -114,7 +114,7 @@ class Case:
     eye_deg: tuple = (0.5, 0.2)
     eye_fault: str = ""  # jump: one read in each way in 4 cm and 6 deg off; cut: none for 0.5 s; gone: none any more from 5 cm in; blind: never one
     # jump2, jump3: so many in a row, all off the same way; first2, first3: the way in's first ones
-    eye_n: int = 3  # the reads the middle is taken of
+    eye_n: int = 7  # the reads the middle is taken of
     eye_x_m: float = 0.010  # the distance, 1 sigma: 24 to 27 mm short of the standing looks' at 0.61 m, taken as known
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
 
@@ -191,6 +191,8 @@ def _grid():
             out += [replace(held, name=f"wrong_{n}_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **kw)
                     for m in (3, 5, 7) for f in ("", "jump", "jump2", "jump3", "first2", "first3")]
     poor = dict(enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8)
+    out += [replace(held, name=f"wrong_poor_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **poor)
+            for e, flow in (("both", ""), ("flow_once", "once")) for m in (3, 7) for f in ("", "jump", "jump2", "jump3")]
     out += [replace(held, name=f"eye_poor{e}", **poor, **ekw) for e, ekw in (*eyes[1:], *((f"_flow_{f}", dict(eye="both", flow=f)) for f in ("once", "none")))]
     return {c.name: c for c in out}
 
