@@ -1026,9 +1026,13 @@ def test_one_press_takes_another_way_inside_the_area_already_drawn_and_never_dra
     assert ask_(0.5, **drawn) is None
     assert ask_(0.4, **drawn) == "b_plan_changed"  # confirmed way by way
     assert ask_(0.4, **drawn, goes_on=True) is None
-    assert ask_(-0.4, **drawn, goes_on=True) == "b_plan_changed"  # outside: drawn over what was drawn before
-    both = {"preview_ok": r.core.b_preview["hash"], "preview_area": r.core.b_preview["area"], "goes_on": True}
-    assert ask_(-0.4, **both) is None and ask_(0.5, **both) is None
+    # outside: with the one press taken too, the area drawn around it and over what was drawn before (mock e1_d_130: short
+    # turns gave another way each time, four in 171 s, and the person was called)
+    inputs = {"b": {**b, **drawn, "goes_on": True}}
+    poses = np.array([[0.0, 0.0, 0.0], [0.5, -0.4, 0.0], [1.0, 0.0, 0.0]])
+    assert r.core._b_adoption_refusal(SimpleNamespace(approach=SimpleNamespace(poses=poses)), inputs) is None  # noqa: SLF001
+    both = {"preview_ok": first["hash"], "preview_area": inputs["b"]["preview_area"]}
+    assert ask_(-0.4, **both, goes_on=True) is None and ask_(0.5, **both, goes_on=True) is None
 
 
 def test_the_confirmed_area_includes_the_stopping_reach():

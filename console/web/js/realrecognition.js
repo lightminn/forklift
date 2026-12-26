@@ -58,6 +58,8 @@ export const WARN_TEXT = {
   b_too_close: "B 출발이 가까움",
   b_reverse: "B 후진 포함",
   b_backs_off: "팔레트가 가까워 먼저 물러남",
+  b_reads_first: "물러난 자리에서 팔레트를 보고 길을 다시 찾음",
+  b_short_turns: "좁아서 짧게 앞뒤로 움직여 자리를 잡음",
   // plan 2026-12-17: the pallets seen beside the target
   other_pallet_close: "옆 팔레트 가까이 지남",
   fork_trial_nominal: "포크 공칭 기하",
@@ -196,6 +198,7 @@ const RELOOK_WHY = {
   lease_lost: "조종 권한이 없습니다", relocalized: "차의 위치를 다시 잡았습니다", odometry_broken: "바퀴 위치가 끊겼습니다",
   drop_changed: "내려놓을 자리가 바뀌었습니다", not_read_again: "다시 봤을 때 팔레트를 못 읽었습니다",
   handoff_gone: "차가 선 자리에서 움직였습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
+  not_read_back: "뒤로 물러난 자리에서 카메라가 팔레트를 못 읽었습니다",
   not_in_line: "다시 다가가도 팔레트와 반듯하게 서지 못했습니다", cusp_off_tolerance: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다",
   mid_leg_stall: "가던 길에서 멈춘 뒤 더 나아가지 못했습니다", b_off_path: "길에서 자꾸 벗어납니다", cross_track_off: "길에서 자꾸 벗어납니다",
   invalid_start: "선 자리가 팔레트나 장애물에 너무 가까워 길을 못 냅니다", no_path: "팔레트까지 가는 길을 못 찾았습니다",
@@ -220,6 +223,7 @@ export function relookLine(status) {
   if (rl.goes_on) {
     if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
     if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;
+    if (rl.state === "read_back" || (rl.state === "going" && rl.why === "read_back")) return "팔레트를 읽었습니다 · 그 자리로 가는 길을 찾는 중";
     if (rl.state === "going") return rl.step === "way" ? (rl.why ? "가던 길에서 멈춰 길을 다시 정하는 중" : "길을 다시 정하는 중") : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
     if (rl.state === "gone_in") return "";
     if (rl.why === "not_in_line" && ["waiting", "submitted", "moved"].includes(rl.state)) {

@@ -1403,8 +1403,10 @@ class MissionCore:
     def _real_latched_endpoint(self) -> bool:
         """Refusal bundle 4 item 2 and docs/plans/2026-12-07-a-endpoint-warn.md 1: a real A or C mission's approach or
         insert -- their final ends take the transport core's endpoint branch after a latched heading miss (wheels 0, a
-        1 s stand, ``endpoint_off_tolerance``, the arrival where it stands). B's approach-only end is its own."""
-        return (self._real_vehicle() and self.mission_kind in ("A", "C") and self.ms.phase in ("approach", "insert")
+        1 s stand, ``endpoint_off_tolerance``, the arrival where it stands). B's too (mock f2_d_100: short turns ended 18 mm
+        beside the stand, the way run out, and the truck stood there with nothing said): the camera reads the pallet from
+        where it stands, and that says whether it is brought up again."""
+        return (self._real_vehicle() and self.mission_kind in ("A", "B", "C") and self.ms.phase in ("approach", "insert")
                 and self.slam is not None)
 
     def _real_insert_end(self, t: float) -> str | None:
@@ -4593,7 +4595,7 @@ class MissionCore:
         c_end_, beside_ = self._real_latched_endpoint(), False
         if c_end_:
             # by the camera the tips are brought to the middle, the axle maybe beside the way: the end is there too
-            ends_beside_ = (self.mission_kind == "C" or self.docking_follows_slam()
+            ends_beside_ = (self.mission_kind in ("B", "C") or self.docking_follows_slam()
                             or ms.phase == "insert" and self.insert_sight is not None)
             key_ = (self.commands.mission_id, self.commands.mission_gen, ms.phase, float(ms.phase_started))
             if (slam is not None and not dock_stop and tracking.status == "failed"
@@ -12223,6 +12225,7 @@ class MissionCore:
             # pallets beside, the target fixed on the map; the grid and correction of now
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
+            payload["kwargs"].pop("read_half_rad", None)  # the way it is on goes to the stand
             if payload["kwargs"].get("others") or getattr(payload["args"][0], "others", None) is not None:
                 # the ways round them (seen beside the target or on the map) get the transport's share (Codex impl r1
                 # P2-3, r2 P2-2)
@@ -13445,6 +13448,8 @@ class MissionCore:
             kwargs_["relook_m"] = float(b["relook_m"])
         else:
             kwargs_.update(self._permit_clearance_kwargs(), **back_)
+            if self.b_back_off_m() > 0.0:  # what is tried where no search has a way (plan 2026-12-27-too-close-read-first)
+                kwargs_.update({k: b[k] for k in ("read_half_rad", "turns_s") if b.get(k)})
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
             kwargs_["others"], kwargs_["truck_parts"] = self._b_others(b)
         world = hooks.grid_world(inputs["scenario"]) if world is None else world
@@ -13493,6 +13498,9 @@ class MissionCore:
             area = drawn  # never drawn smaller, or two ways could take turns
         wide = ba.widened_area(Rectangle(*(float(v) for v in area)), poses, fp,
                                grow_m=float(b.get("stop_reach_m", 0.0)))
+        if b.get("goes_on"):  # taken unasked anyway, and a search again gives another one: the area is drawn around this
+            b["preview_area"] = [wide.x_m, wide.y_m, wide.length_m, wide.width_m, wide.yaw_rad]
+            return None
         self.b_preview = {"hash": h, "poses": [[float(v) for v in q] for q in poses[:: max(1, len(poses) // 50)]],
                           "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None),
                           # the area the gate allows once confirmed, drawn with the preview (round 1 P1-2)

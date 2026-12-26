@@ -287,6 +287,8 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.match(card(real({ c_relook: line })).text, /반듯하게 서려고 다시 다가가는 중/);
   const near = { b_mission_warnings: ["b_reverse", "b_backs_off"] };
   assert.match(card(on("approach", near)).text, /팔레트가 가까워 먼저 조금 물러난 뒤/);
+  assert.match(card(on("approach", { b_mission_warnings: ["b_backs_off", "b_reads_first"] })).text, /물러나 카메라로 본 뒤 길을 다시 찾습니다/);
+  assert.match(card(real({ c_relook: { goes_on: true, state: "going", step: "way", why: "read_back" } })).text, /그 자리로 가는 길을 찾는 중/);
   assert.doesNotMatch(card(on("approach", { b_mission_warnings: ["b_reverse"] })).text, /물러난/);
   assert.doesNotMatch(card(on("transport", near)).text, /물러난/);
 });

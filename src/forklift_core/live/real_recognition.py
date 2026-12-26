@@ -551,11 +551,17 @@ class Recognition:
         self.s.ring.commit_if_valid(cand.token, view.now_ns, commit)
         return out["why"], {**out["fields"]}
 
-    def register_from_map(self, pallet_id: str, pose, view: View, register: Callable, *, again: bool = False) -> tuple:
+    def register_from_map(self, pallet_id: str, pose, view: View, register: Callable, *, again: bool = False,
+                          near: tuple | None = None) -> tuple:
         """docs/plans/2026-12-25-one-press-camera.md: the pallet a person put on the map, registered for the approach (a B)
         with nothing seen of it: the way there needs no more than where it was put, and C reads it from near before the
         forks go in. Valid as any B is: while the truck stands where it stood, the camera and its mount the same. ``again``:
-        the pallets seen beside it stay known."""
+        the pallets seen beside it stay known. ``near``: the outline (map) of a pallet read from near just now, its read's
+        error in it (docs/plans/2026-12-27-too-close-read-first.md); it goes on with the same ``pose`` registered ``again``."""
+        was = self.registration
+        if (near is None and again and was is not None and was.pallet_id == pallet_id and was.extra.get("near") is not None
+                and all(abs(float(a) - float(b)) < 1e-6 for a, b in zip(was.pose, pose, strict=True))):
+            near = was.extra["near"]
         if not self.approved:
             return "recognition_not_approved", {}
         rng, stop = self.s.ranges.recognition_range(pallet_id), self.tracker.current()
@@ -593,7 +599,8 @@ class Recognition:
             self._forget_others(pallet_id)
         self.registration = Registration(pallet_id, "B", cand, rw.Result(fz, "candidate", (cand,), ()),
                                          int(fields["register_serial"]), int(fields["targets_revision"]),
-                                         tuple(view.correction), (x, y, yaw), int(rng[1]), {"from_map": True})
+                                         tuple(view.correction), (x, y, yaw), int(rng[1]),
+                                         {"from_map": True, **({} if near is None else {"near": tuple(near)})})
         if self._emit is not None:
             self._emit({"t": "recognition_registered", "from_map": True, "stage": "B", "pallet_id": pallet_id,
                         "candidate_id": cand.candidate_id, "register_serial": int(fields["register_serial"]),
@@ -641,12 +648,7 @@ class Recognition:
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
                                          int(fz.range_revision), extra)
         if cand.stage == "B":
-            # their size is the recognised pallet's, whatever the run takes the target to be (Codex round 2 P1-3)
-            self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
-                           "face_odom": tuple(float(v) for v in cand.face_odom),
-                           "deck_width_m": getattr(fz.spec, "deck_width_m", None),
-                           "correction": tuple(float(v) for v in view.correction),  # what puts them in the map
-                           "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
+            self.others = self._beside(cand, res, view.correction)
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
             pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
@@ -785,6 +787,29 @@ class Recognition:
             return []
         return [{"id": o.name, "pose": [float(v) for v in bd.pallet_centre(rw.compose(correction, o.face_odom),
                                                                           got["deck_depth_m"])]} for o in got["rows"]]
+
+    @staticmethod
+    def _beside(cand, res, correction) -> dict:
+        """What B's read has beside ``cand``: their size is the recognised pallet's, whatever the run takes the target to be
+        (Codex round 2 P1-3)."""
+        fz = res.frozen
+        return {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
+                "face_odom": tuple(float(v) for v in cand.face_odom),
+                "deck_width_m": getattr(fz.spec, "deck_width_m", None),
+                "correction": tuple(float(v) for v in correction),  # what puts them in the map
+                "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
+
+    def read_again(self, cand, res, correction) -> None:
+        """The same pallet read from another place, its registration kept (docs/plans/2026-12-27-too-close-read-first.md): what
+        this read has beside it, and of what was seen before what it does not have, where the map says it is now."""
+        was, now = self.others, self._beside(cand, res, correction)
+        if was is not None and was["pallet_id"] == cand.pallet_id:
+            back = rw.compose(rw.inverse(correction), was["correction"])
+            near = min(now["deck_depth_m"], now["deck_width_m"] or math.inf) / 2
+            has = [now["face_odom"], *(o.face_odom for o in now["rows"])]
+            kept = [replace(o, face_odom=rw.compose(back, o.face_odom)) for o in was["rows"]]
+            now["rows"] += tuple(o for o in kept if all(math.dist(o.face_odom[:2], f[:2]) > near for f in has))
+        self.others = now
 
     def b_start_warnings(self) -> list:
         """10b-2 (lead 2026-12-06): what the existing start confirmation shows for a B -- no button, no step:
@@ -950,7 +975,7 @@ class Recognition:
 
     def b_plan_inputs(self, pallet_id, geometry, footprint, pose, start_tol_m: float,
                       stop_reach_m: float = 0.0, hull_reach_m: float = 0.0, fork_margin_m: float = 0.05,
-                      clearance_m: float = 0.0) -> dict | str:
+                      clearance_m: float = 0.0, near: tuple | None = None) -> dict | str:
         """B's ``plan_approach`` inputs or the refusal (plan 10b-2): the lens's stop, the lens-to-fork-tip distance,
         the range rectangle (a pallet picked by hand: the registered ``pose`` +- the observation's error) grown along /
         across by the clearance (``footprint``: the pallet's (depth, width)), the
@@ -961,7 +986,7 @@ class Recognition:
         clearance covers ``hull_reach_m`` (the sweep's reach at the standing speed bound), what the search with its
         own ``clearance_m`` takes (``stand_back``) and the stop error plus ``fork_margin_m`` -- warned ``b_stand_moved_back``, never refused (Codex round 4 P2; user 2026-12-05)."""
         from forklift_core.planning import b_approach as ba
-        from forklift_core.planning.geometry import Pose2D
+        from forklift_core.planning.geometry import Pose2D, Rectangle
 
         s = self.s
         got = s.ranges.recognition_range(pallet_id)
@@ -1000,6 +1025,12 @@ class Recognition:
                                       float(footprint[1]), grow_m=along, grow_lateral_m=lateral)
             if read.length_m * read.width_m < hull.length_m * hull.width_m:
                 hull, hull_from = read, "read"
+        if near is None and reg_ is not None and reg_.pallet_id == pallet_id and reg_.stage == "B":
+            near = reg_.extra.get("near")
+        if near is not None:
+            # read from near just now: its outline with the read's error, which is wider than what the map moves meanwhile. What
+            # the grown one keeps for the truck beside its way is asked of the truck's own place in every cycle (``_b_sweep_at``)
+            hull, hull_from = Rectangle(*(float(v) for v in near)), "near"
         stand_off = (float(geometry.axle_to_fork_tip_m) + float(footprint[0]) / 2
                      + float(s.c_stop_distance_m) - lens_to_tip)
         px, py, pyaw = (float(v) for v in pose)
