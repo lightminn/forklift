@@ -46,6 +46,7 @@ BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (th
 # 15 deg off its mark is in the forks' way: at 0.75 m 20 of 3456 ways with every error at its limit touch it, at 0.85 m and here none
 SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
+GOTO_CLEAR_M = 0.10  # what goto_drive.py's ways keep off things (its --clearance-m)
 ANSWER_S = 120.0  # the planner's answer to a goal
 STATE_GONE_S = 10.0  # while another program drives the truck: the console's state missing this long ends this one (its goal's own wait)
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
@@ -117,6 +118,14 @@ class NoWay(End):
     def __init__(self, reason):
         super().__init__(f"갈 길이 없음: {reason}")
         self.reason = reason
+
+
+class TooNear(NoWay):
+    """The pallet stands within what the drive keeps off it, where the truck is: no way begins there, however long it is asked."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.args = ("팔레트가 너무 가까워 길이 시작되지 않음 — [운전하기]로 뒤로 물러난 뒤 다시 하세요",)
 
 
 class NoAnswer(End):
@@ -571,6 +580,15 @@ class Way:
         return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
 
 
+def too_near(p, shape, clear_m: float) -> bool:
+    """Whether the empty truck at ``p`` (the pallet's frame) has the pallet within ``clear_m``."""
+    from forklift_core.planning.geometry import Bounds, Footprint, Rectangle
+    from forklift_core.planning.grid_collision import make_checker
+
+    box = Rectangle(shape.depth / 2, 0.0, shape.depth, shape.width, 0.0)
+    return not make_checker((box,), Footprint(shape.axle_tip, 0.17, 0.36), Bounds(-9.0, 9.0, -9.0, 9.0), None).free(tuple(p), clear_m)
+
+
 async def rest(c, for_s):
     """Waits before the drive over the map is tried again, less long when the truck is somewhere else: a person may have moved it or
     picked its place and given the lease back. A STOP ends it, and is not gone on over."""
@@ -689,7 +707,10 @@ async def goto(c, a, way=None, wait=True):
         snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        none = NoWay(snap.get("reason"))
+        none, at = NoWay(snap.get("reason")), (view().get("localize") or {}).get("pose")
+        if none.reason in ("no_path", "timeout") and box is not None and at is not None and math.dist(at[:2], a.pallet[:2]) < 3.0 and too_near(
+                seen_from_face(at), shape, AISLE_CLEAR_M if narrow(a) else GOTO_CLEAR_M):
+            raise TooNear(none.reason)
         # that spot is taken whoever asks from where
         for_s = way.rest() if (wait or none.reason == "no_answer") and none.reason != "no_spot" else None  # no answer: not a no
         if for_s is None:
