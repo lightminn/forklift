@@ -24,13 +24,14 @@ TURN_RAD = pi / 2  # as far as a bay lies across its aisle
 SHARES = (1.0, 0.75, 0.5, 0.25, 0.0)  # how many of an end's strokes are driven before the search takes over
 JOIN = {"xy_resolution_m": 0.10, "yaw_resolution_rad": pi / 36, "primitive_length_m": 0.25, "goal_connection": "reeds_shepp"}
 JOIN_EXPANSIONS = 6000  # one join's
-SEARCH_SHARE = 0.4  # of the time given, the usual search's in ``search``
-MISSION_WALL_S = 20.0  # a mission leg's, where its search has no deadline of its own
+SHOT = {**JOIN, "max_expansions": 1, "analytic_expansion_interval": 1, "obstacle_heuristic_resolution_m": None}  # every join first by one curve: ms each
+MISSION_WALL_S = 30.0  # a mission leg's, where its search has no deadline of its own
 ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
 LINED_MOST_M, LINED_LEAST_M = 3.0, 0.5  # a goal's own straight way in, as between a trailer's walls: so long at most, and at least to count
 LINED = (1.0, 0.75, 0.5, 0.25)  # how much of it is driven straight after the search's way
-LINED_SHARE = 0.1  # of the time given: the usual search's before those, and each of theirs
-LOOK_ON = 6  # joins tried after the best way so far (1-3 s each where they fail)
+SHORT_SHARE = 0.1  # of the time given: the usual search's before the others, and each of ``lined_up``'s
+FEW_CHANGES = 6  # gear changes with which turning on the spot is taken without looking whether lining up has fewer
+LOOK_ON, LOOK_ON_S = 6, 6.0  # joins searched after the best way so far, and for how long: 0.3-3 s each where they fail
 
 
 def strokes(pose, turn: int, gear: int, checker, config, *, barred=(), driven: int = 1, deadline=None) -> list:
@@ -85,9 +86,9 @@ def gear_changes(plan: ha.PlanResult) -> int:
     return int(np.count_nonzero(np.diff(plan.directions.astype(int))))
 
 
-def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
+def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), shots=False) -> ha.PlanResult:
     """The way with the fewest gear changes among those found by ``deadline`` (None: among all tried); the search's own failure
-    when there is none. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
+    when there is none. ``shots``: only those joined by one curve, a second or two. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
     checker = ha.make_checker(obstacles, footprint, bounds, occupancy)
     ends = [(p.x_m, p.y_m, ha._wrap(p.yaw_rad)) for p in (start, goal)]
     for end, name in zip(ends, ("start", "goal"), strict=True):
@@ -105,21 +106,26 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
                     if n + m or ends[0] == ends[1]:
                         apart = abs(ha._wrap(p[2] - q[2])) / config.curvature_limit_inv_m + hypot(p[0] - q[0], p[1] - q[1])
                         tries.setdefault((*np.round(p, 3), *np.round(q, 3)), (apart, n + m, out[:n], into[:m]))
-    join = replace(config, **JOIN, max_expansions=JOIN_EXPANSIONS, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
+    least = max(config.rs_min_segment_m, 0.15)
     best, failed, late, since = None, ha._failure("no_path"), deadline is not None and time.monotonic() > deadline, 0
-    for _, _, out, into in sorted(tries.values(), key=lambda t: t[:2]):
-        if late := deadline is not None and time.monotonic() > deadline:
-            break
-        if best is not None and (since >= LOOK_ON or gear_changes(best) <= ENOUGH_CHANGES or len(out) + len(into) - 1 >= gear_changes(best)):
-            continue
-        a, b = (Pose2D(*way[-1][0][-1]) if way else end for way, end in ((out, start), (into, goal)))
-        extra = {"barred": barred} if barred else {}
-        got = ha.plan_hybrid_astar(a, b, obstacles, footprint, bounds, join, occupancy=occupancy, deadline=deadline, **extra)
-        since += 1
-        if got.success:
-            whole = joined(ends[0], out, got, into)
-            if best is None or gear_changes(whole) < gear_changes(best):
-                best, since = whole, 0
+    extra = {"barred": barred} if barred else {}
+    ordered = sorted(tries.values(), key=lambda t: t[:2])
+    joins = [replace(config, **SHOT, rs_min_segment_m=least), replace(config, **JOIN, max_expansions=JOIN_EXPANSIONS, rs_min_segment_m=least)]
+    for join in joins[:1] if shots else joins:
+        searched, on_until = join.max_expansions > 1, time.monotonic() + LOOK_ON_S
+        for _, _, out, into in ordered:
+            if late := deadline is not None and time.monotonic() > deadline:
+                break
+            if best is not None and (gear_changes(best) <= ENOUGH_CHANGES or len(out) + len(into) - 1 >= gear_changes(best)
+                                     or searched and (since >= LOOK_ON or time.monotonic() > on_until)):
+                continue
+            a, b = (Pose2D(*way[-1][0][-1]) if way else end for way, end in ((out, start), (into, goal)))
+            got = ha.plan_hybrid_astar(a, b, obstacles, footprint, bounds, join, occupancy=occupancy, deadline=deadline, **extra)
+            since += searched
+            if got.success:
+                whole = joined(ends[0], out, got, into)
+                if best is None or gear_changes(whole) < gear_changes(best):
+                    best, since, on_until = whole, 0, time.monotonic() + LOOK_ON_S
     if best is not None:
         return best
     return replace(failed, status="timeout") if late else failed
@@ -137,14 +143,16 @@ def straight_in(goal, checker, config, *, barred=()) -> list:
     return way
 
 
-def lined_up(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), each_s=None):
-    """The way to a place before the goal and straight in from there; None where there is no such way. Between two walls hardly wider
+def lined_up(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), each_s=None, shots=False):
+    """The way to a place before the goal, by one curve (``shots``) or searched, and straight in from there; None where there is no such way. Between two walls hardly wider
     than the truck the search's own motions seldom end on the one line that leads in."""
     checker = ha.make_checker(obstacles, footprint, bounds, occupancy)
     way = straight_in((goal.x_m, goal.y_m, ha._wrap(goal.yaw_rad)), checker, config, barred=barred)
     if (len(way) - 1) * STEP_M < LINED_LEAST_M - 1e-9:
         return None
     extra = {"barred": barred} if barred else {}
+    if shots:
+        config = replace(config, **SHOT, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
     for share in LINED:
         now = time.monotonic()
         if deadline is not None and now > deadline:
@@ -159,24 +167,30 @@ def lined_up(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, 
 
 
 def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
-    """``plan_hybrid_astar``, and where it finds nothing in its share of the time ``lined_up`` and ``plan``, in the rest."""
+    """``plan_hybrid_astar``, and where it finds nothing in a short time ``lined_up`` and ``plan``; then the usual search again, in the
+    rest."""
     began, extra = time.monotonic(), {"barred": barred} if barred else {}
-    all_s = None if deadline is None else max(deadline - began, 0.0)
+    short_s = None if deadline is None else SHORT_SHARE * max(deadline - began, 0.0)
+    around, rest = (obstacles, footprint, bounds, config), dict(occupancy=occupancy, deadline=deadline, barred=barred)
 
-    def usual(share):
-        return ha.plan_hybrid_astar(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy,
-                                    deadline=None if all_s is None else time.monotonic() + share * all_s, **extra)
+    def usual(until):
+        return ha.plan_hybrid_astar(start, goal, *around, occupancy=occupancy, deadline=until, **extra)
 
-    rest = dict(occupancy=occupancy, deadline=deadline, barred=barred)
-    got = usual(LINED_SHARE)
+    got = usual(None if deadline is None else began + short_s)
     if got.success or got.status in ("invalid_start", "invalid_goal"):
         return got
-    lined = lined_up(start, goal, obstacles, footprint, bounds, config, **rest, each_s=None if all_s is None else LINED_SHARE * all_s)
+    lined = lined_up(start, goal, *around, **rest, shots=True)
     if lined is not None:
         return lined
-    if got.status == "timeout":
-        got = usual(SEARCH_SHARE - LINED_SHARE)
-        if got.success:
-            return got
-    turned = plan(start, goal, obstacles, footprint, bounds, config, **rest)
-    return turned if turned.success or turned.status == "timeout" else got
+    turned = plan(start, goal, *around, **rest, shots=True)
+    if turned.success and gear_changes(turned) <= FEW_CHANGES:
+        return turned
+    lined = lined_up(start, goal, *around, **rest, each_s=short_s)
+    if lined is not None and (not turned.success or gear_changes(lined) < gear_changes(turned)):
+        return lined
+    turned = plan(start, goal, *around, **rest)
+    if turned.success:
+        return turned
+    if got.status == "timeout" and time.monotonic() < deadline:
+        got = usual(deadline)
+    return got

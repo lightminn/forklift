@@ -14,7 +14,7 @@ from test_pallet_go_map_hil import BACK_M, on
 from test_pallet_round_hil import DROPS, judge, round_
 
 DOOR, LONG, COLUMN = 4.0, 5.5 * 0.521, 0.245  # x of the door, the trailer's length, the columns' middle lines off the trailer's
-DEPTH, GAP, END = 0.295, 0.10, 0.15  # the pallet's, between two rows, from the inner one to the trailer's end (the loaded front needs 0.09 of it and a cell)
+DEPTH, GAP, END = 0.295, 0.10, 0.30  # the pallet's, between two rows, from the inner one to the trailer's end (nearer than 0.2 its place is moved)
 WALLS = [(-3.4, 8.4, 2.8, 3.2), (-3.4, 8.4, -3.2, -2.8), (8.0, 8.4, -2.8, 2.8), (-3.4, -3.0, -2.8, 2.8)]
 ZONE = [-2.95, 7.95, -2.75, 2.75]
 FLOOR = (2.0, -1.4, -90.0)  # the place before the door: the face (m, m, deg)

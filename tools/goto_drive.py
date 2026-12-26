@@ -972,7 +972,8 @@ class GotoClient:
           and the one after the operator's word, ask as ever.
         - ``kept``: no match was accepted, and at the belief one was refused for too little in view alone
           (``degenerate``) with KEPT_SHARE of the look on the walls. Not past the matcher's own ``lost_m`` (10 m)
-          without an accepted one.
+          without an accepted one, standing or on the way (HIL 2026-12-27: matched each second into a trailer, and refused
+          in it for the 10 m since the last stand outside).
 
         Said in ``rec["kept"]`` and the report's warnings. A rival nearer than the encoders' bound is asked for still."""
         believed = rec.get("believed")
@@ -992,7 +993,8 @@ class GotoClient:
                 others = [q for q in others if q not in far]
             return None, others
         near = self.at_belief if "map" in rec else None  # the whole map was asked first
-        if (near is None or near.status != "refused" or near.reason != "degenerate" or m.lost(path)
+        if (near is None or near.status != "refused" or near.reason != "degenerate"
+                or path - max(float(m.driven_at_accept), self.live_path) >= m.cfg.lost_m
                 or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, self.G.fits_at(near), wheels, path)):
             return None, others
         if held and not (drove and self.G.as_good(near, res)):

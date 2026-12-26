@@ -92,10 +92,6 @@ class PlannerConfig:
     # searching for minutes). plan_hybrid_astar itself ignores it. None (default): off -- the records and the search are
     # as before.
     ladder_steps: int | None = field(default=None, metadata={"record_omit_default": True})
-    # A leg search (pallet_mission._search) that found no way tries turning on the spot (spot_turn.plan,
-    # docs/plans/2026-12-27-scaled-aisle-trailer.md). plan_hybrid_astar itself ignores it. False (default): off -- the
-    # records and the search are as before.
-    spot_turns: bool = field(default=False, metadata={"record_omit_default": True})
 
     def __post_init__(self) -> None:
         positive = (
@@ -192,8 +188,6 @@ def planner_config_record(config: PlannerConfig) -> dict:
         del out["margin_ratio"]
     if out["ladder_steps"] is None:
         del out["ladder_steps"]
-    if not out["spot_turns"]:
-        del out["spot_turns"]
     return out
 
 
