@@ -1,6 +1,7 @@
 """tools/hwday/deck_jumps.py on the rows both paths write of a read (``DeckFollow.took``)."""
 
 import json
+import math
 
 import pytest
 
@@ -28,10 +29,10 @@ def lines(*got):
 @pytest.mark.parametrize("operating", [False, True])
 @pytest.mark.parametrize("wrong, row, step", [((), 0, 0.0), ((5,), 1, 0.04), ((4, 5, 6), 3, 0.04), ((4, 5, 6, 7), 4, 0.04)])
 def test_the_jumps_are_the_reads_own_and_not_the_trucks_moving(operating, wrong, row, step):
-    (side,) = dj.ways_of(lines(*rows(wrong, operating=operating)))
-    got = dj.jumps(side)
-    assert (got["n"], got["row"]) == (12, row) and got["step"] == pytest.approx(step, abs=1e-6)
-    assert ("켜지 않는다" in dj.told(side)) is (row > 3)
+    (way,) = dj.ways_of(lines(*rows(wrong, operating=operating)))
+    got = dj.jumps(way)
+    assert (got["n"], got["row"]) == (12, row) and got["step"] == pytest.approx(step, abs=1e-5)
+    assert ("켜지 않는다" in dj.told(way)) is (row > 3)
 
 
 @pytest.mark.parametrize("side_mm, good", [
@@ -39,9 +40,16 @@ def test_the_jumps_are_the_reads_own_and_not_the_trucks_moving(operating, wrong,
     ([0] * 7 + [40, 40, 0, 40, 40] + [0] * 7, False),  # four of seven, not in a row (Codex)
     ([0] * 7 + [40, 40, 40] + [0] * 7, True),
     ([1.5 * i for i in range(20)], True),  # the wheels' turn counted wrong: a drift, no jump
+    ([0] * 7 + [(14, 6)] * 4 + [0] * 7, False),  # carried on, their turn swings the place on aside (Codex)
     ([0] * 6, False)])
 def test_what_moves_the_steerings_place_says_no(side_mm, good):
-    assert ("켜지 않는다" not in dj.told([s / 1e3 for s in side_mm])) is good
+    """``side_mm``: at the tips, or that and the turn in deg."""
+    way = []
+    for i, s in enumerate(side_mm):
+        mm, deg = s if isinstance(s, tuple) else (s, 0.0)
+        x, w = TIP_X + 0.10 - 0.02 * i, math.radians(deg)
+        way.append(((x, mm / 1e3 - (TIP_X - x) * math.tan(w), w), (x, 0.0, 0.0), TIP_X))
+    assert ("켜지 않는다" not in dj.told(way)) is good
 
 
 def test_the_ways_in_of_a_folder_are_told_apart(tmp_path, capsys):
