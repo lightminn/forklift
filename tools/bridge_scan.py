@@ -28,6 +28,7 @@ from forklift_core.hostclock import mono_budget_s
 from forklift_core.live.teleop_parts import PartsConfig
 from forklift_core.mcu_link.messages import FaultFlag, Mode, wheel_count_delta
 from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, AgeErrorTable, ObstacleScan
+from forklift_core.perception.point_marks import SeenPoints, point_marks
 from forklift_core.perception.seen_obstacles import SeenObstacles
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, RealOdometry
@@ -38,6 +39,7 @@ from forklift_core.survey.goto import WheelCountPose
 
 REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
+POINT_CELL_M = 0.025  # half a cell of config/real/obstacle_layer_real.yaml (point_marks.FINER)
 # The permit's odometry (fw-minimal-stops): the shared gap bit breaks it; a wheel's own report -- a jump, a stuck or a
 # wrong-way count, held for the arming on the newer image while the wheel runs open loop -- takes that wheel out, the
 # odometry running on the other wheel and the steering (both out: a break), so a held report does not break the
@@ -125,13 +127,14 @@ class LayerResult:
     refresh_ms: float
     scans: int
     kept: object = None  # a survey's: the cells of ``snapshot`` kept occupied (perception.seen_obstacles)
+    points: object = None  # with it: where the scans' points are, (n, 2) m (perception.point_marks)
 
 
-def run_jobs(jobs, seen=None) -> LayerResult | None:
+def run_jobs(jobs, seen=None, points=None) -> LayerResult | None:
     """The newest generation's scans into its layer, in order, then one refresh (the synchronous path's own calls).
     ``seen``: the worker's memory of a survey's obstacles. It takes every scan, whatever the generation, before the
     layer forgets it: the ones an older layer still had (a hand-over's), and the first ones of a backlog longer than
-    the layer's memory, which the last refresh alone would drop unread."""
+    the layer's memory, which the last refresh alone would drop unread. ``points``: its memory of the points themselves."""
     gen, run = jobs[-1].generation, jobs[-1].odom_run
     seen = None if run is None else seen
     t0 = time.perf_counter()
@@ -163,6 +166,9 @@ def run_jobs(jobs, seen=None) -> LayerResult | None:
             first, before = sc.stamp_s if first is None else first, j
             if seen is not None:
                 seen.look(run, sc)
+                if points is not None:
+                    cfg = j.layer.grid.config
+                    points.look(run, sc, cfg.range_min_m, cfg.max_mark_m)
             n += j.generation == gen
     last = jobs[-1]
     read_before(last)
@@ -170,7 +176,8 @@ def run_jobs(jobs, seen=None) -> LayerResult | None:
     if last.memory is not None:
         last.memory.add(last.layer.snapshot, last.driven_m, clears=last.memory_clears)  # before the result is published
     return LayerResult(gen, last.layer.snapshot, dict(last.layer.last_scan_s), last.input_ns,
-                       (time.perf_counter() - t0) * 1e3, n, kept)
+                       (time.perf_counter() - t0) * 1e3, n, kept,
+                       None if seen is None or points is None else points.points())
 
 
 class InlineLayer:
@@ -181,10 +188,10 @@ class InlineLayer:
 
     def __init__(self) -> None:
         self._result = None
-        self._seen = SeenObstacles()
+        self._seen, self._points = SeenObstacles(), SeenPoints(POINT_CELL_M)
 
     def submit(self, job: LayerJob) -> None:
-        self._result = run_jobs([job], self._seen)
+        self._result = run_jobs([job], self._seen, self._points)
 
     def latest(self):
         return self._result
@@ -220,7 +227,7 @@ class LayerThread:
             self._wake.notify()
 
     def _run(self) -> None:
-        seen = SeenObstacles()
+        seen, points = SeenObstacles(), SeenPoints(POINT_CELL_M)
         while True:
             with self._wake:
                 while not self._jobs and not self._stop:
@@ -229,7 +236,7 @@ class LayerThread:
                     return
                 jobs, self._jobs = self._jobs, []
             try:
-                result = run_jobs(jobs, seen)
+                result = run_jobs(jobs, seen, points)
             except Exception as exc:  # noqa: BLE001 -- the permit reads alive and closes (layer_worker_dead)
                 with self._wake:
                     self.error = f"{type(exc).__name__}: {exc}"
@@ -486,7 +493,8 @@ class ScanPermit:
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
         self.bundle = BundlePermit(self.layer.permission.config)
         self.generation += 1
-        self._points: deque = deque()  # (stamp_s, odometry-frame points) of the last scans, for a narrow goal alone
+        self._points = None  # where the scans' points are, with it (a narrow goal's)
+        self._fb_walls = None  # the survey map's walls on the cells of fb_snap, seen or not
         self._points_view: tuple = (None, None)  # (snapshot, its copy with the points marked)
         # a result of the old layer is never read (its generation); nothing handed over to it is pending any more
         self.snapshot, self.snap_last_s, self.snap_input_ns = None, {}, None
@@ -816,29 +824,13 @@ class ScanPermit:
         """A goal between walls (``Goal.narrow``): what the LiDAR sees is marked where its points are instead of grown by
         the layer's bounds (``perception.point_marks``). Set with a policy change, as the outline."""
         self.narrow = bool(on)
-        self._points.clear()
-
-    def _keep_points(self, scan) -> None:
-        from forklift_core.perception.point_marks import KEEP_S
-
-        r = scan.ranges_m
-        ok = np.isfinite(r) & ~scan.self_hit & (r >= self.layer.grid.config.range_min_m) & (r <= scan.limit_m)
-        x, y, yaw = scan.odom_rear
-        mx, my, myaw = scan.laser_in_rear
-        a, c, s = yaw + myaw + scan.angles_rad[ok], math.cos(yaw), math.sin(yaw)
-        self._points.append((scan.stamp_s, np.column_stack((x + mx * c - my * s + r[ok] * np.cos(a),
-                                                            y + mx * s + my * c + r[ok] * np.sin(a)))))
-        while self._points[0][0] < scan.stamp_s - KEEP_S:
-            self._points.popleft()
 
     def _at_points(self, snap):
-        """``snap`` as a narrow goal is held by it. Made once a snapshot; without a scan yet, ``snap`` itself."""
-        if not self._points or snap is None:
+        """``snap`` as a narrow goal is held by it. Made once a snapshot; without the points of one, ``snap`` itself."""
+        if self._points is None or snap is None:
             return snap
         if self._points_view[0] is not snap:
-            from forklift_core.perception.point_marks import point_marks
-
-            self._points_view = (snap, point_marks(snap, np.concatenate([p for _, p in self._points]), self.pose))
+            self._points_view = (snap, point_marks(snap, self._points, self.pose, self._fb_walls if snap is self.fb_snap else None))
         return self._points_view[1]
 
     def _footprints(self, direction: int = 0) -> tuple:
@@ -1076,8 +1068,6 @@ class ScanPermit:
             batch.append(ObstacleScan(
                 t_scan, SENSOR, pose, (mx, my, myaw), angles, ranges, self_hit, True,
                 (own.front_m, own.rear_m, own.half_width_m), np.full(len(angles), self.limit_m)))
-            if self.narrow:
-                self._keep_points(batch[-1])
             self.last_used_s = t_scan
             # references the permit already holds, for the console display only (never read back by the permit)
             self.shown_scan = (t_scan, pose, angles, ranges, self.generation)
@@ -1114,7 +1104,7 @@ class ScanPermit:
         # it made the permit flicker between results on the Jetson)
         self._late = self._read_ns() - r.input_ns > self.layer_budget_s * 1e9
         self.snapshot, self.snap_last_s, self.snap_input_ns = r.snapshot, dict(r.last_scan_s), r.input_ns
-        self._kept = r.kept
+        self._kept, self._points = r.kept, r.points
         while self._pending and self._pending[0] <= r.input_ns:
             self._pending.popleft()
 
@@ -1372,7 +1362,7 @@ class ScanPermit:
         if self._fb_prev is not None and self._fb_prev[0][0] is snap and self._fb_prev[0][1] == key[1]:
             self.fb_snap = self._fb_prev[1]
             return
-        c["occupied"], self._fb_occ_xy, self._fb_prev = 0, set(), None
+        c["occupied"], self._fb_occ_xy, self._fb_prev, self._fb_walls = 0, set(), None, None
         if snap is None:
             return
         view = self._seen_only(snap)
@@ -1381,7 +1371,8 @@ class ScanPermit:
 
             t = pf.map_from_layer(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])), self.pose)
             walls = pf.map_walls(snap, self.pose, self._footprints()[0], self.fb_map, t)
-            walls &= view.state != OCCUPIED
+            self._fb_walls = walls
+            walls = walls & (view.state != OCCUPIED)
             c["occupied"] = int(walls.sum())
             if c["occupied"]:
                 view = replace(view, state=np.where(walls, OCCUPIED, view.state).astype(view.state.dtype))

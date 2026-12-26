@@ -72,6 +72,47 @@ def test_the_surveys_wall_that_no_beam_sees_still_holds_it():
     assert v < 0.1 and why == "occupied" and w.permit.permit_block(why)["map_cells"] > 0
 
 
+def test_a_wall_remembered_where_no_beam_looks_now_is_where_its_points_were():
+    """HIL 2026-12-27: the loaded truck stood with the rack's wall in the LiDAR's blind sector, and the wall's marks, 44 cm out of it,
+    under the pallet: it never got away. The wall itself, remembered, still ends the way."""
+    wall = (1.50, 1.8, -1.0, 1.0)  # 0.08 m beyond a load's front (1.42)
+    w = World([LEFT, RIGHT, wall])
+    w.permit.set_fallback(SHOWN, survey())
+    w.step(40)
+    w.permit.mask = [(-1.2, 1.2)]  # the truck's own from here on: nothing ahead is looked at
+    for narrow in (False, True):
+        w.permit.set_strict(False)
+        w.permit.set_outline([1.42, 0.17, 0.36])
+        w.permit.set_narrow(narrow)
+        w.permit.set_strict(True)
+        w.step(200)
+        assert straight(w)[0] < 0.1 and (straight(w, -1)[0] >= 0.1) == narrow
+
+
+def test_a_point_looked_through_for_three_seconds_goes():
+    from types import SimpleNamespace
+
+    from forklift_core.perception.point_marks import SeenPoints
+
+    m, a = SeenPoints(0.025), np.linspace(-0.1, 0.1, 81)
+
+    def scan(t, r):
+        return SimpleNamespace(stamp_s=t, odom_rear=(0.0, 0.0, 0.0), laser_in_rear=(0.0, 0.0, 0.0), angles_rad=a, ranges_m=np.full(81, r),
+                               self_hit=np.zeros(81, bool), limit_m=np.full(81, 10.0))
+
+    m.look(0, scan(0.0, 1.0), 0.15, 5.0)
+    near = lambda: int((np.hypot(*m.points().T) < 1.1).sum())  # noqa: E731
+    began = near()
+    for k in range(1, 30):
+        m.look(0, scan(0.1 * k, 1.2), 0.15, 5.0)
+    assert near() == began > 0  # the wall 0.2 m behind it is seen, the point is not gone yet
+    for k in range(30, 40):
+        m.look(0, scan(0.1 * k, 1.2), 0.15, 5.0)
+    assert near() == 0 and len(m.points()) > 0
+    m.look(1, scan(4.1, np.inf), 0.15, 5.0)
+    assert len(m.points()) == 0  # another frame
+
+
 def test_a_mark_with_no_point_near_it_stays_and_a_grown_one_gives_way():
     state = np.full((200, 200), FREE, dtype=np.uint8)
     state[100:105, 100:110] = OCCUPIED  # x 5.00-5.25, y 5.0-5.5: a wall at x = 5.24 grown towards the truck
@@ -84,3 +125,9 @@ def test_a_mark_with_no_point_near_it_stays_and_a_grown_one_gives_way():
     assert got.resolution_m == 0.025 and wall.sum() == 20 and np.allclose(x[wall], 5.2375)
     assert np.allclose(sorted(set(x[~wall])), [3.0125, 3.0375]) and (~wall).sum() == 4
     assert snap.occupied.sum() == 51  # the layer's own is as it was
+    walls = np.zeros(state.shape, dtype=bool)
+    walls[104, 80:110] = True  # the map's wall there, and where no point is
+    got = point_marks(snap, [(5.24, y) for y in np.arange(5.0, 5.5, 0.01)], (4.0, 4.0, 0.0), walls)
+    ij = np.argwhere(got.occupied)
+    x, y = got.origin_x_m + (ij[:, 0] + 0.5) * got.resolution_m, got.origin_y_m + (ij[:, 1] + 0.5) * got.resolution_m
+    assert ((x > 4.5) & (y < 4.85)).sum() == 17 * 4 and ((x > 4.5) & (y > 4.85)).sum() == 20
