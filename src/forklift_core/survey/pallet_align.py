@@ -315,6 +315,14 @@ def straight_room(p, m: float, others, footprint: Footprint) -> float:
     return d
 
 
+def keeps_off(poses, others, footprint: Footprint) -> bool:
+    """Whether the truck comes within STRAIGHT_CLEAR_M of none of ``others`` along ``poses``, but for what it begins nearer to."""
+    if not others:
+        return True
+    check = FootprintCollisionChecker(clear_of(tuple(poses[0]), others, footprint, STRAIGHT_CLEAR_M), footprint, Bounds(-1e3, 1e3, -1e3, 1e3))
+    return all(check.free(tuple(float(v) for v in q), STRAIGHT_CLEAR_M) for q in poses)
+
+
 PLAN_K = 0.84  # of the curvature the steering holds, a plan's: the tracker has the rest
 
 

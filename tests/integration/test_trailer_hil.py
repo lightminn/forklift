@@ -47,3 +47,5 @@ def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa:
                                  "driven_m": round(float(np.hypot(*np.diff(path[:, :2], axis=0).T).sum()), 1), "end": path[-1].round(3).tolist(),
                                  "why": ev["why"]}, ensure_ascii=False), flush=True)
     judge(a, cam, ev)
+    if way == "in":  # nearer than the next row's pallet, and than the one beside it
+        assert abs(ev["put_off"][0]) < GAP - 0.02 and abs(ev["put_off"][1]) < 0.06, ev

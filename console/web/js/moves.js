@@ -30,31 +30,41 @@ export function createMarks() {
       drag = null;
     },
     get need() { return m.pallet === null ? "pallet" : m.drop === null ? "drop" : null; },
-    // a finger down at world (x, y); true when it holds a mark, else the map moves. only: the marks that may change
-    down([x, y], { scale, truck = null, only = ["pallet", "drop"] }) {
+    // a finger down at world (x, y); true when it holds a mark, else the map moves. only: the marks that may change; offers:
+    // offered()'s, a press on one takes it as it is
+    down([x, y], { scale, truck = null, only = ["pallet", "drop"], offers = null }) {
       const near = (p, px) => Math.hypot(p[0] - x, p[1] - y) * scale < px;
       const here = [...only].reverse().filter((k) => m[k] !== null);
       const by = here.find((k) => near(ahead(m[k], -tailM(scale)), 22));
       const on = by === undefined ? here.find((k) => near(ahead(m[k], 0.1), 30)) : undefined;
-      if (by !== undefined) drag = { k: by, how: "turn" };
-      else if (on !== undefined) drag = { k: on, how: "move", from: [m[on][0] - x, m[on][1] - y] };
+      const there = only.includes(offers?.what) && m[offers.what] === null ? offerAt(offers.places, [x, y], scale) : undefined;
+      const over = there && { k: offers.what, there, from: [x, y] }; // under a mark's handle: a press that stays takes it, a drag is the handle's
+      if (by !== undefined) drag = { k: by, how: "turn", over };
+      else if (on !== undefined) drag = { k: on, how: "move", from: [m[on][0] - x, m[on][1] - y], over };
       else {
         const k = m.pallet === null ? "pallet" : m.drop === null ? "drop" : null;
         if (k === null || !only.includes(k)) return false;
         const at = truck ?? [x - 1, y]; // not dragged: straight on from where the truck stands
-        m[k] = [cm(x), cm(y), deg(y - at[1], x - at[0])];
+        m[k] = there ? [...there] : [cm(x), cm(y), deg(y - at[1], x - at[0])];
         drag = { k, how: "aim", from: [x, y], made: true };
       }
       return true;
     },
     move([x, y], scale) {
       if (!drag) return;
+      if (drag.over) {
+        if (Math.hypot(x - drag.over.from[0], y - drag.over.from[1]) * scale <= DRAG_PX) return;
+        drag.over = undefined;
+      }
       const p = m[drag.k];
       if (drag.how === "move") [p[0], p[1]] = [cm(x + drag.from[0]), cm(y + drag.from[1])];
       else if (drag.how === "turn") p[2] = deg(p[1] - y, p[0] - x);
-      else if (Math.hypot(x - drag.from[0], y - drag.from[1]) * scale > DRAG_PX) p[2] = deg(y - drag.from[1], x - drag.from[0]);
+      else if (Math.hypot(x - drag.from[0], y - drag.from[1]) * scale > DRAG_PX) m[drag.k] = [cm(drag.from[0]), cm(drag.from[1]), deg(y - drag.from[1], x - drag.from[0])]; // a person's own, over an offered one too
     },
-    up() { drag = null; },
+    up() {
+      if (drag?.over) m[drag.over.k] = [...drag.over.there];
+      drag = null;
+    },
     drop_new() { // a second finger: it was the map that was meant
       if (drag?.made) m[drag.k] = null;
       drag = null;
@@ -62,6 +72,36 @@ export function createMarks() {
     get held() { return drag !== null; },
   };
 }
+
+// ------------------------------------------------------------------ places taken with one press
+// What the last job left: {pallet: where pallets were put down, drop: where the last one was picked up}. A pallet is taken
+// up again from the side the forks came out of, so the place of a drop is a pallet's as it is, and the other way round.
+// placed: where it came to stand; not known after the hub was started again: the drop as marked, the camera finds the rest
+export function roundOffers(r) {
+  const down = r && !["running", "stopping"].includes(r.state) && r.done?.includes("down");
+  return { pallet: down && (r.placed ?? r.drop) ? [r.placed ?? r.drop] : [], drop: down && r.pallet ? [r.pallet] : [] };
+}
+export const nameUp = (s) => 34 + 0.24 * s; // px a place's name stands over it
+// the offered place a press at world (x, y) is on: its box with a finger's room, or its name; the nearest of several
+export function offerAt(places, [x, y], scale) {
+  const off = (p) => {
+    const [dx, dy, a] = [x - p[0], y - p[1], p[2] * Math.PI / 180];
+    const [f, l] = [dx * Math.cos(a) + dy * Math.sin(a), dy * Math.cos(a) - dx * Math.sin(a)];
+    const box = Math.max(Math.abs(f - BOX.deep / 2) - BOX.deep / 2, Math.abs(l) - BOX.half) * scale;
+    const [nx, ny] = ahead(p, 0.15);
+    const name = Math.max(Math.abs(x - nx) * scale - 50, Math.abs((y - ny) * scale - nameUp(scale)) - 13);
+    return Math.min(box - 14, name);
+  };
+  return places.map((p) => [off(p), p]).filter(([d]) => d <= 0).sort((a, b) => a[0] - b[0])[0]?.[1];
+}
+// of those, the ones for the mark that is due now; null: none
+export function offered(offers, marks) {
+  const what = !marks?.pallet ? "pallet" : !marks.drop ? "drop" : null;
+  const places = (what && offers?.[what] || []).filter((p) => what === "pallet" || Math.hypot(p[0] - marks.pallet[0], p[1] - marks.pallet[1]) > BOX.half * 2);
+  return places.length ? { what, places } : null;
+}
+export const PALLET_TOO = "지도의 [옮긴 팔레트]를 누르면 그 자리로 고릅니다. 다른 팔레트는 포크가 들어갈 앞면을 누른 채, 들어갈 쪽으로 끕니다.";
+export const DROP_TOO = "[지난번 자리]를 누르면 집었던 곳에 다시 놓습니다. 다른 곳은 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.";
 
 // ------------------------------------------------------------------ what to ask for next
 export const onDrive = (hub) => hub?.mode === "teleop" && hub.teleop_variant?.kind === "drive";
@@ -169,6 +209,8 @@ export function relives(r, st, hub) {
 // high: its pallet was marked on a platform the forks reach
 const stagesOf = (r, high) => (high && !r.stages.includes("raise") && !r.done.includes("goto") ? r.stages.flatMap((x) => (x === "goto" ? [x, "raise"] : x === "lift" ? [x, "clear"] : [x])) : r.stages);
 // what a marked place on a platform cannot have done to it. on: the platform's height, null for the floor; most: the highest served, null for none
+// whether a place is on the floor or on a platform the forks reach
+export const served = (p) => Boolean(p) && (p.on === null || (p.most !== null && p.on <= p.most + 1e-9));
 export function highNotes(raised) {
   const { pallet = null, drop = null } = raised ?? {};
   const upTo = (most) => `${Math.floor(most * 100 + 1e-6)} cm 까지`;
@@ -184,7 +226,44 @@ export function highNotes(raised) {
   return out;
 }
 
-// v: {st, hub, task, marks, watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
+// ------------------------------------------------------------------ the floor before the drop
+// What the truck takes of the floor before a pallet's face, from it back: again, to stand straight before it and come for it once
+// more; out, to put it down and back out; half, to each side of the way; aside, how far it may stand off the middle for that.
+// near: the operating run's straight in (planning/placement_check.py); round: the spots of the drive over the map (survey/goto.py
+// snap_goal). tests/unit/planning/test_placement_check.py holds them to the planners' own.
+export const FRONT = {
+  near: { again: 2.45, out: 2.15, half: 0.43, aside: 0 },
+  round: { again: 2.35, out: 2.15, half: 0.56, aside: 0.2 },
+};
+const AT_FACE_M = 0.1; // what the map shows this near the face is the pallet that stood there
+
+// m of floor free before the face of ``at``, no farther than ``need.again``. ground: pagemap.js's groundOf, {free(x, y), step}
+export function frontFree(ground, at, need) {
+  const [c, s] = [Math.cos(rad(at[2])), Math.sin(rad(at[2]))];
+  const step = ground.step / 2;
+  const line = (mid) => {
+    for (let d = AT_FACE_M; d < need.again; d += step) {
+      for (let l = mid - need.half; l <= mid + need.half + 1e-9; l += step) {
+        if (!ground.free(at[0] - d * c - l * s, at[1] - d * s + l * c)) return d;
+      }
+    }
+    return need.again;
+  };
+  let best = line(0);
+  for (let m = 0.1; m <= need.aside + 1e-9 && best < need.again; m += 0.1) best = Math.max(best, line(m), line(-m));
+  return best;
+}
+// told as the drop is marked, on both ways of moving; it keeps nobody from the start. No map, no word.
+export function frontNotes(ground, drop, need) {
+  if (!ground || !drop) return [];
+  const free = frontFree(ground, drop, need);
+  if (free > need.again - 0.01) return [];
+  const more = `${(Math.ceil((need.again - free) * 10 - 1e-6) / 10).toFixed(1)} m`;
+  return [free >= need.out ? `여기는 내릴 수 있지만, 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`
+    : `내릴 곳 앞이 좁아 못 내릴 수 있습니다. 내리고 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`];
+}
+
+// v: {st, hub, task, marks, front: frontNotes', watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
 export function moveView(v) {
   const { st, hub, task, marks } = v;
   const r = hub?.round;
@@ -240,9 +319,9 @@ export function moveView(v) {
   const both = ["pallet", "drop"];
   const old = r.can?.next ? [["oldround", "하던 작업 보기"]] : null; // set aside: still there to go on with
   const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
-  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지 아직 찾고 있습니다. 자리는 먼저 찍어도 됩니다.</p>'), side: old, marks: both };
-  if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
-  const raised = highNotes(v.raised).map((x) => `<p class="note">${x}</p>`).join("");
+  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: offered(v.offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지 아직 찾고 있습니다. 자리는 먼저 찍어도 됩니다.</p>'), side: old, marks: both };
+  if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: offered(v.offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
+  const raised = [...highNotes(v.raised), ...(v.front ?? [])].map((x) => `<p class="note">${x}</p>`).join("");
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
   return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
 }

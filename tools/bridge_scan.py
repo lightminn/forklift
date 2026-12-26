@@ -117,7 +117,7 @@ class LayerJob:
     # a survey's: the odometry's run the poses are in, for the worker's memory of seen obstacles; None: none is kept
     odom_run: int | None = None
     points: bool = False  # the scans' points are remembered with them: a narrow goal's
-    forget: tuple | None = None  # (x, y, s): what is remembered there and nothing came back from since then goes
+    forget: tuple | None = None  # (x, y, s): the points remembered there that nothing came back from since then go
 
 
 @dataclass(frozen=True)
@@ -174,9 +174,8 @@ def run_jobs(jobs, seen=None, points=None) -> LayerResult | None:
                     cfg = j.layer.grid.config
                     points.look(run, sc, cfg.range_min_m, cfg.max_mark_m)
             n += j.generation == gen
-        if j.forget is not None and seen is not None and points is not None:
+        if j.forget is not None and points is not None:
             points.forget(j.forget[:2], j.forget[2])
-            seen.forget(j.forget[:2], GROWN_M)  # what is still seen there is occupied in the grid, and kept again
     last = jobs[-1]
     if points is not None and not last.points:
         points.__init__(points.res)
@@ -382,7 +381,8 @@ class ScanPermit:
         self.outline: Footprint | None = None  # drive to a spot with a load: set_outline
         self.narrow = False  # a goal between walls: set_narrow
         self._points_until = 0  # ns: the points are remembered until then (want_points)
-        self._forget, self._stuck = None, None  # a place to be forgotten; [x, y, s held by it, the last ns, forgotten once]
+        self._forget, self._stuck = None, None  # a place whose points are to be forgotten; [x, y, s held by it, the last ns]
+        self._gone: list = []  # the places forgotten for this goal
         self.body_front_m = float(b["body_front_m"])
         h = float(b["hall_half_m"])
         self.hall = SimpleNamespace(x_min_m=-h, x_max_m=h, y_min_m=-h, y_max_m=h)
@@ -625,6 +625,8 @@ class ScanPermit:
             self._clear_hist()
             # a coast keeps the odometry's frame: what was seen in it stays (Codex truck r1 P1-1)
             self._odom_run += bool(step.continuity_broken)
+            if step.continuity_broken:  # another frame
+                self._forget, self._stuck, self._gone = None, None, []
             self._new_layer()
         was = self._wheels_yaw()
         # drive-to-spot plan D2: the rear encoders' own pose (heading from their difference, not the steering), on
@@ -835,7 +837,7 @@ class ScanPermit:
         """A goal between walls (``Goal.narrow``): what the LiDAR sees is marked where its points are instead of grown by
         the layer's bounds (``perception.point_marks``). Set with a policy change, as the outline."""
         self.narrow = bool(on)
-        self._stuck = None
+        self._stuck, self._gone = None, []
 
     def want_points(self) -> None:
         """A narrow goal is set, driven yet or not: where the scans' points are is remembered from now on, and through what
@@ -844,16 +846,18 @@ class ScanPermit:
 
     def _hidden(self, now_ns: int, cells) -> None:
         """A narrow goal held by ``cells`` for STUCK_S in all with nothing coming back from there meanwhile: something was there
-        and the truck, or a thing before it, hides the place now. Forgotten, once a place; what stands there is seen again
+        and the truck, or a thing before it, hides the place now. Forgotten for this goal alone; what stands there is seen again
         or a wall of the survey's map (lead 2026-12-27)."""
         x, y = cells[0]
         k = self._stuck
         if k is None or math.hypot(x - k[0], y - k[1]) > GROWN_M:
-            k = self._stuck = [x, y, 0.0, now_ns, False]
+            k = self._stuck = [x, y, 0.0, now_ns]
         k[2] += min(now_ns - k[3], 100_000_000) / 1e9
         k[3] = now_ns
-        if k[2] >= STUCK_S and not k[4]:
-            k[4], self._forget = True, (x, y, now_ns / 1e9 - STUCK_S)
+        if k[2] >= STUCK_S:  # and again after as long: somebody may have stood there in sight until now
+            k[2], self._forget = 0.0, (x, y, now_ns / 1e9 - STUCK_S)
+            if (x, y) not in self._gone:
+                self._gone.append((x, y))
 
     def _at_points(self, snap):
         """``snap`` as a narrow goal is held by it. Made once a snapshot; without the points of one, ``snap`` itself."""
@@ -865,7 +869,7 @@ class ScanPermit:
                 from forklift_core.survey import permit_fallback as pf
 
                 walls = pf.map_walls(*self._fb_walls, marked=True)
-            self._points_view = (snap, point_marks(snap, self._points, self.pose, walls))
+            self._points_view = (snap, point_marks(snap, self._points, self.pose, walls, self._gone))
         return self._points_view[1]
 
     def _footprints(self, direction: int = 0) -> tuple:

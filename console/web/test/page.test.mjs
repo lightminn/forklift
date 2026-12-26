@@ -2,14 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords, relives } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, roundOffers, served, setAside, tailM, tookWords, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
-import { awayM, classify, ruleM } from "../js/pagemap.js";
+import { awayM, classify, floorCells, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
 import { createSpot, createSpotTask, goalOf, leftWords, spotView, watched } from "../js/spot.js";
-import { batteryWords, driveWords, forkWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, createCountdown, driveWords, forkWords, inWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
@@ -384,6 +384,39 @@ test("a place on a platform says what cannot be done there, and nothing when all
   assert.deepEqual(highNotes({ pallet: on(0.12, 0.199), drop: on(null, null) }), []);
   assert.match(highNotes({ pallet: on(0.25, 0.199), drop: on(0.12, null) }).join(), /19 cm 까지 집을.*바닥에만 내려놓습니다/);
   assert.deepEqual(highNotes(null), []);
+});
+// floor from x = 0 to 6 and y = -3 to 3, but ``block``
+const floor = (block = () => false) => ({ step: 0.05, free: (x, y) => x > 0 && x < 6 && Math.abs(y) < 3 && !block(x, y) });
+const post = (px, py) => floor((x, y) => Math.hypot(x - px, y - py) < 0.05);
+test("a drop that leaves too little floor before the pallet to come for it again says how much more, and keeps nobody", () => {
+  const near = (g, at) => frontNotes(g, at, FRONT.near).join();
+  assert.equal(near(floor(), [2.6, 0, 0]), ""); // the truck comes from x = 0
+  assert.match(near(floor(), [2.25, 0, 0]), /내릴 수 있지만, 다시 집으려면 팔레트 앞이 0\.[23] m 더/);
+  assert.match(near(floor(), [1.45, 0, 0]), /못 내릴 수 있습니다.* 1\.[01] m 더/);
+  assert.equal(near(floor(), [1.45, 0, 180]), ""); // the other way round there is room
+  assert.match(near(floor(), [3, -0.9, 90]), /팔레트 앞이/);
+  assert.ok(Math.abs(frontFree(post(2, 0.35), [4, 0, 0], FRONT.near) - 1.95) < 0.06); // beside the way in, and in the truck's
+  assert.equal(frontFree(post(2, 0.6), [4, 0, 0], FRONT.near), 2.45); // clear of it
+  assert.equal(near(floor((x) => Math.abs(x - 4) < 0.06), [4, 0, 0]), ""); // the pallet itself, seen when the map was made
+  assert.deepEqual([frontNotes(null, [0, 0, 0], FRONT.near), frontNotes(floor(), null, FRONT.near)], [[], []]);
+  const m = mover();
+  m.marks.set("pallet", [4, 0, 0]), m.marks.set("drop", [2.25, 0, 0]);
+  const card = m.view({ front: frontNotes(floor(), m.marks.drop, FRONT.near) });
+  assert.match(card.mid, /다시 집으려면/);
+  assert.equal(card.go.act, "start");
+});
+test("the round asks for a wider lane than the operating run, and may stand a little aside in it", () => {
+  const lane = floor((x, y) => Math.abs(y) > 0.5);
+  assert.deepEqual(frontNotes(lane, [4, 0, 0], FRONT.near), []);
+  assert.match(frontNotes(lane, [4, 0, 0], FRONT.round).join(), /못 내릴 수 있습니다/);
+  assert.deepEqual(frontNotes(post(2, 0.45), [4, 0, 0], FRONT.round), []); // one thing on one side: past it
+  assert.deepEqual(frontNotes(floor(), [2.4, 0, 0], FRONT.round), []);
+  for (let x = 1; x < 2.6; x += 0.01) for (const n of [FRONT.near, FRONT.round]) assert.doesNotMatch(frontNotes(floor(), [x, 0, 0], n).join(), / 0\.0 m/);
+  assert.deepEqual([null, { on: null, most: null }, { on: 0.1, most: null }, { on: 0.1, most: 0.19 }, { on: 0.2, most: 0.19 }].map(served), [false, true, false, true, false]);
+});
+test("floor beside an erased cell is taken for erased: every other one of such a place is drawn as floor", () => {
+  const row = (s) => [...s].flatMap((c) => [0, 0, 0, { f: 70, e: 170, w: 235, u: 0 }[c]]);
+  assert.deepEqual([...floorCells([...row("ffffff"), ...row("ffefef"), ...row("ffffuw")], 6, 3)], [1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0]);
 });
 test("a step cut with nothing to tell how far it got: what the person does first, whatever else has stopped the truck", () => {
   for (const [why, says] of [["들다가 끊겼는데 얼마나 올라갔는지 기록이 없음", /다시 놓일 때까지 포크를 내린/], ["내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음", /10 cm 쯤 뜨게/],
@@ -984,7 +1017,7 @@ test("the first screen says whether the truck can be driven now, else why not (t
   const clock = st({ notes: ["다른 말", "MCU 시계 확인 중 3/10 s — 확인 뒤 무장할 수 있습니다"] });
   assert.equal(readyIn(clock), 7);
   assert.equal(readyIn(st()), null);
-  assert.match(driveWords(clock), /준비를 하고 있습니다.*data-live="soon"/);
+  assert.match(driveWords(clock), /준비를 하고 있습니다.*data-live="wake"/);
   assert.match(driveWords(st({ notes: ["MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다"] })), /곧 몰 수 있습니다/);
   assert.match(driveWords(st({ teleop_allowed: false })), /지금은 몰 수 없습니다/);
   assert.match(driveWords(st({ drive_allowed: false })), /지금은 몰 수 없습니다/); // the forks alone may move
@@ -1188,4 +1221,70 @@ test("a press that waits gives way to what only a person can do: the place among
     assert.equal(s.task.job, null);
     assert.ok(s.view({ sent: "g1" }).title);
   }
+});
+
+// ------------------------------------------------------------------ the same pallet again (one real pallet: there and back)
+test("after a job its pallet and the place it came from are taken with one press each; a drag marks another place", () => {
+  const over = { state: "done", done: ["ready", "goto", "in", "lift", "carry", "down", "home"], pallet: [1, 1, 0], drop: [4, 3, 90] };
+  const offers = roundOffers(over);
+  const m = createMarks();
+  const at = (p) => m.down(p, { scale: 50, truck: [0, 0, 0], offers: offered(offers, m) });
+  assert.deepEqual(offered(offers, m), { what: "pallet", places: [[4, 3, 90]] });
+  at([4.1, 3.2]);
+  m.up();
+  assert.deepEqual(m.pallet, [4, 3, 90]); // the place and the way, as it was put down
+  assert.deepEqual(offered(offers, m), { what: "drop", places: [[1, 1, 0]] });
+  at([1.1, 0.9]);
+  m.up();
+  assert.deepEqual([m.drop, offered(offers, m)], [[1, 1, 0], null]);
+  m.clear();
+  at([4.1, 3.2]);
+  m.move([5.1, 3.2], 50);
+  m.up();
+  assert.deepEqual(m.pallet, [4.1, 3.2, 0]); // dragged: a person's own
+  m.clear();
+  at([8, 8]);
+  m.up();
+  assert.deepEqual(m.pallet, [8, 8, 45]); // elsewhere: as before
+  assert.deepEqual(over.drop, [4, 3, 90]);
+  assert.deepEqual(roundOffers({ ...over, placed: [4.08, 2.96, 84] }).pallet, [[4.08, 2.96, 84]]); // where it came to stand
+});
+
+test("an offered place is taken by its box or its name at any zoom, not from beside it; under a handle by a press that stays", () => {
+  const p = [4, 3, 0], places = [p];
+  for (const s of [40, 100, 250]) {
+    for (const at of [[4, 3], [4.29, 3.2], [4.15, 3 + nameUp(s) / s]]) assert.equal(offerAt(places, at, s), p, `${s} ${at}`);
+    assert.equal(offerAt(places, [4.295 + 20 / s, 3], s), undefined);
+    assert.equal(offerAt(places, [4, 3 - 0.2275 - 20 / s], s), undefined);
+  }
+  const m = createMarks();
+  const offers = { what: "drop", places: [[3.1025, 3, 0]] }; // its middle on the handle that turns the pallet's mark
+  m.set("pallet", p);
+  assert.ok(m.down([3.25, 3], { scale: 80, offers }));
+  m.move([3.27, 3.05], 80);
+  m.up();
+  assert.deepEqual([m.pallet, m.drop], [p, [3.1025, 3, 0]]);
+  m.set("drop", null);
+  m.down([3.25, 3], { scale: 80, offers });
+  m.move([4, 2], 80);
+  m.up();
+  assert.deepEqual([m.pallet, m.drop], [[4, 3, 90], null]); // dragged: the handle
+});
+
+test("nothing is offered while a round runs or before its pallet is down, nor a drop where the pallet is", () => {
+  const r = { state: "stopped", done: ["ready", "goto", "in", "lift"], pallet: [1, 1, 0], drop: [4, 3, 90] };
+  assert.equal(offered(roundOffers(r), createMarks()), null);
+  assert.equal(offered(roundOffers({ ...r, state: "running", done: [...r.done, "carry", "down"] }), createMarks()), null);
+  assert.equal(offered(roundOffers(null), createMarks()), null);
+  assert.equal(offered({ pallet: [], drop: [[1, 1, 0]] }, { pallet: [1.1, 1, 0], drop: null }), null);
+});
+
+test("the seconds until the truck can be driven only go down; the last two are told without a number", () => {
+  const left = createCountdown();
+  assert.deepEqual([12, 9, 11, 7, 10].map(left), [12, 9, 9, 7, 7]);
+  assert.equal(inWords(left(19)), "7초 뒤에");
+  assert.equal(inWords(left(2)), "곧");
+  assert.equal(inWords(left(9)), "곧");
+  assert.equal(left(null), null);
+  assert.equal(left(10), 10); // another program
 });

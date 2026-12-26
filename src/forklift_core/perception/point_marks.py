@@ -79,10 +79,10 @@ def _within(mask, n: int) -> np.ndarray:
     return mask
 
 
-def point_marks(snap: GridSnapshot, points_xy, pose, walls=None) -> GridSnapshot:
+def point_marks(snap: GridSnapshot, points_xy, pose, walls=None, gone=()) -> GridSnapshot:
     """``snap`` round ``pose`` in finer cells: an OCCUPIED cell within ``GROWN_M`` of a point gives way to the cells the points
     themselves are in; one with no point near it stays as it is. ``walls``: the survey map's walls on ``snap``'s cells, each kept
-    where no point is within ``MAP_M`` of it."""
+    where no point is within ``MAP_M`` of it. ``gone``: places whose marks give way with no point near them too."""
     res = snap.resolution_m
     n = int(round(AROUND_M / res))
     at = [int(np.floor((p - o) / res)) for p, o in zip(pose[:2], (snap.origin_x_m, snap.origin_y_m), strict=True)]
@@ -94,7 +94,11 @@ def point_marks(snap: GridSnapshot, points_xy, pose, walls=None) -> GridSnapshot
     fine = fine[((fine >= 0) & (fine < np.array(state.shape) * FINER)).all(axis=1)]
     hit = np.zeros(state.shape, dtype=bool)
     hit[fine[:, 0] // FINER, fine[:, 1] // FINER] = True
-    given = (state == OCCUPIED) & _within(hit, round(GROWN_M / res))
+    near = _within(hit, round(GROWN_M / res))
+    for x, y in gone:
+        i, j = np.ogrid[:state.shape[0], :state.shape[1]]
+        near = near | (np.hypot(origin[0] + (i + 0.5) * res - x, origin[1] + (j + 0.5) * res - y) <= GROWN_M)
+    given = (state == OCCUPIED) & near
     state[given], stamp[given] = FREE, np.inf
     if walls is not None:
         kept = walls[cut] & ~_within(hit, round(MAP_M / res))

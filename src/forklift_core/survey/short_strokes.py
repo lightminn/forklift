@@ -76,7 +76,7 @@ def line_up(p, k: float, shape, *, back_m: float, sides=(1.5, 1.5), half_m: floa
         ends = np.flatnonzero((tip >= ENDS_M[0]) & (tip <= ENDS_M[1]))
         if len(ends):
             i = ends[np.argmax(gap[ends])]
-            if gap[i] > best[0] + (0.002 * n if best[1] is not None else 0.0):
+            if gap[i] > best[0] + (0.002 * n if best[1] is not None else 0.0) or best[1] is None and gap[i] >= ENOUGH_M:  # in line, but the tips too far or near
                 best = (float(gap[i]), (n, i))
             if gap[i] >= ENOUGH_M or time.monotonic() > until:
                 break
