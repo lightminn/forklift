@@ -127,27 +127,84 @@ def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+def since(pose, was, now) -> tuple[float, float, float]:
+    """``pose`` moved on as the truck went from ``was`` to ``now`` by its wheels."""
+    dx, dy, c, s = now[0] - was[0], now[1] - was[1], math.cos(pose[2] - was[2]), math.sin(pose[2] - was[2])
+    return pose[0] + c * dx - s * dy, pose[1] + s * dx + c * dy, _wrap(pose[2] + now[2] - was[2])
+
+
+class Sight:
+    """Where the truck is by the camera on the way in: the middle of its last three reads, each brought to now by the wheels --
+    one read that is wrong moves it by nothing, and with none coming any more the wheels carry it on. None before three.
+    The middle is of the side at the forks' tips, ``tip_m`` before the axle, not at the axle: a read that turns the pallet a
+    little swings the axle aside with it, and the middles of the two apart are a place none of the three said."""
+
+    def __init__(self, tip_m: float):
+        self.tip_m, self.reads = tip_m, []
+
+    def rolled(self, was, now) -> None:
+        self.reads = [since(p, was, now) for p in self.reads]
+
+    def took(self, p) -> None:
+        """A read, already where the truck is now."""
+        self.reads = [*self.reads[-2:], tuple(p)]
+
+    @property
+    def pose(self) -> tuple[float, float, float] | None:
+        if len(self.reads) < 3:
+            return None
+        x, tip, yaw = (sorted(v)[1] for v in zip(*((x, y + self.tip_m * math.sin(a), a) for x, y, a in self.reads), strict=True))
+        return x, tip - self.tip_m * math.sin(yaw), yaw
+
+
+def bend_in(shape: Shape, p, x1: float, k_most: float) -> float:
+    """1/m: the bend that brings the tips, the axle at ``x1`` at the end, to the pallet's middle: held over the way left it
+    moves them there by k * left * (axle_tip + left / 2)."""
+    left = max(0.10, x1 - p[0])
+    end = p[1] + (shape.axle_tip + left) * math.sin(p[2])
+    return max(-k_most, min(k_most, -end / (left * (shape.axle_tip + left / 2.0))))
+
+
+def room_in(shape: Shape, p, x1: float, k: float) -> float:
+    """The least room beside the blades from ``p`` on with the bend ``k`` until the axle is at ``x1``."""
+    p, least = tuple(p), math.inf
+    while p[0] < x1:
+        p = _on(p, 0.01, k)
+        room = shape.room(p)
+        least = least if room is None else min(least, room)
+    return least
+
+
 class WayIn:
     """The watch on a way in with the motor held (D5): where the blades will be 5 cm on (the truck stands 3.7 cm after its
     stop from 0.10 m/s), turning on as they have since it began. ``least``: the least room so far, for the way back."""
 
     def __init__(self, shape: Shape, watch_m: float | None = GAP_WATCH_M):
         self.shape, self.watch, self.yaw0, self.rolled, self.least = shape, watch_m, None, 0.0, None
+        self.inside = self.turned = None  # (yaw, rolled) as the blades came past the face, and now
 
     def step(self, p, rolled_m: float, seen=None) -> bool:
         """``rolled_m``: since it began. True: leave it now. ``seen``: the camera's pose of the moment, the room judged by it
-        and ``p``, the wheels', left the bend only (tools/pallet_align_sim.py; the truck gives none)."""
+        and ``p``, the wheels', left the bend only (a way in steered by it)."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
         self.rolled = rolled_m
         at = p if seen is None else seen
         room = self.shape.room(at)
         if room is not None:
+            self.turned = p[2], rolled_m
+            self.inside = self.inside or self.turned
             self.least = room if self.least is None else min(self.least, room)
         if self.watch is None:
             return False
         k = _wrap(p[2] - self.yaw0) / rolled_m if rolled_m > 0.10 else 0.0
         room = self.shape.room(_on(at, 0.05, k))
         return room is not None and room < self.watch
+
+    def bend(self) -> float:
+        """1/m: how it turned with the blades in, by the wheels -- a way in that was steered is backed out of on this."""
+        if self.inside is None or self.turned[1] - self.inside[1] < 0.03:
+            return 0.0
+        return _wrap(self.turned[0] - self.inside[0]) / (self.turned[1] - self.inside[1])
 
     def closed(self) -> bool:
         """Stood: whether the room had gone under the watch on the way, the stop's own included."""
@@ -159,14 +216,15 @@ class WayOut:
     are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or under
     ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm), or nothing says what that was, the blades in."""
 
-    def __init__(self, shape: Shape, least: float | None):
-        self.shape, self.least, self.yaw0 = shape, least, None
+    def __init__(self, shape: Shape, least: float | None, bend: float = 0.0):
+        """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight)."""
+        self.shape, self.least, self.yaw0, self.k0 = shape, least, None, -bend
 
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
         known = rolled_m > 0.10
-        k = _wrap(p[2] - self.yaw0) / rolled_m if known else 0.0  # per metre backed
+        k = _wrap(p[2] - self.yaw0) / rolled_m if known else self.k0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
         return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, BACK_LEAST_M if known else BACK_FIRST_M))

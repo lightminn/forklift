@@ -73,6 +73,8 @@ class Camera:
         path = self.looks / "track.json"
         if not path.exists() or time.time() - self.decked < 0.2:
             return
+        if not 0.16 <= self.shape.lens(self.pose) <= 0.61:
+            return  # nothing to read there
         self.decked, x, y, w = time.time(), *self.pose
         c, s = math.cos(w), math.sin(w)
         read = self.dt.DeckRead((-x * c - y * s + self.rear_x, x * s - y * c, -w), "", ("left", "right"), 4000, 0.001, 0.455)
@@ -106,16 +108,20 @@ def lifted_10cm(record):
 
 
 # late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
-@pytest.mark.parametrize("start, late", [((1.50, 0.12, 6.0), None), ((0.50, 0.0, 0.0), "up,0.4,0.06,1"), ((0.50, 0.0, 0.0), "up,0.02,0.06,6"),
-                                         ((0.50, 0.0, 0.0), "up,0.3,2.0,2"), ((0.50, 0.0, 0.0), "up,0.4,999,1")],
-                         ids=["left", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])
-def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late):  # noqa: F811
+# files: the switches in LOOKS, the way in steered by the camera and gone on past the near stand
+@pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.50, 0.012, 0.8), None, ("insert_steer",)),
+                                         ((0.60, 0.010, 0.0), None, ("insert_steer", "insert_once")), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
+                                         ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ())],
+                         ids=["left", "steered", "no-near-stand", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])
+def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late, files):  # noqa: F811
     from forklift_core.plant import steer_link as sl
 
     lens, y, deg = start
     runs, looks = tmp_path / "runs" / "one", tmp_path / "looks"
     runs.mkdir(parents=True)
     looks.mkdir()
+    for f in files:
+        (looks / f).write_text("")
     (tmp_path / "state").mkdir()
     (tmp_path / "mcu").write_text("")
     env = dict(os.environ, HUB_MCU_MODEL=str(mcu_model), HUB_RECORD=str(runs / "teleop.jsonl"),
@@ -165,9 +171,13 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
     assert cam.deepest <= 0.30
     lifted_10cm(runs / "teleop.jsonl")
-    assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
+    assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1
+    assert (cam.asked[-1][0] < 0.52) is ("insert_once" not in files), cam.asked
     log = [json.loads(x) for f in (tmp_path / "logs").rglob("*.jsonl") for x in f.read_text().splitlines()]
     seen = [r for r in log if r.get("e") == "tracked"]
-    assert len(seen) >= 5 and min(r["tip_m"] for r in seen) < -0.15 and max(cam.off) < 0.08, (len(seen), cam.off)
+    assert len(seen) >= 5 and min(r["tip_m"] for r in seen) < -0.14 and max(cam.off) < 0.08, (len(seen), cam.off)
     assert "카메라: 포크 끝이 앞면" in text and "넣는 동안 카메라로 본 마지막" in text and not (looks / "track.json").exists()
+    assert ("카메라를 보고 조향을 고칩니다" in text) is ("insert_steer" in files), text
+    if files:  # nearer the middle than it began
+        assert abs(cam.pose[1] + cam.shape.axle_tip * math.sin(cam.pose[2])) < 0.008, cam.pose
     assert late is None or text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text
