@@ -1,6 +1,7 @@
 // Wiring: connections, inputs, the per-animation-frame teleop loop and rendering.
 // The vehicle judges every command; this page only reports what it read and shows state.
 
+import { arrive } from "./arrive.js";
 import { drawCamera } from "./camera.js";
 import { cameraExpired, cameraTakenAt } from "./camerafresh.js";
 import { depthAccepts, depthLegend, emptyDepth } from "./depthview.js";
@@ -527,6 +528,7 @@ function connectMedia() {
       // its age at send taken off (a teleop picture carries age_s): a resent old picture is not fresh
       m.camera = { bitmap, frameId: head.frame_id, lastAt: cameraTakenAt(performance.now(), head.age_s),
                    aged: Number.isFinite(head.age_s) };
+      $("p-cam").classList.remove("none"); // its size counts for the drawing
       drawCamera($("cam"), { ...m.camera, state: m.session.state, cameraModel: m.cameraModel, chassis: m.chassis }, tok);
       frames.drawn(head.session_epoch, head.frame_id);
     } else if (head.t === "scan") {
@@ -1491,4 +1493,9 @@ m.goto = bindGoto(m, { clientId, req, send, pressStop, askLease, log, mapShown: 
 m.operatorWait = bindOperatorWait(m, { clientId, askLease, rejectText, pressStop });
 connectControl();
 connectMedia();
+$("to-new").hidden = location.pathname !== "/old"; // served by the hub, whose own page is the new one
+arrive(location.hash, { find: $, showView, showTab, now: () => performance.now(), every: (f) => {
+  const t = setInterval(f, 200);
+  return () => clearInterval(t);
+} });
 requestAnimationFrame(frame);

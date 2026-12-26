@@ -76,6 +76,29 @@ export function waitWords(why) {
   return { text: "", ...count };
 }
 
+// The board's clock is checked from the moment the truck's program is up, armed or not (state.notes): seconds left, null when it is over.
+export function readyIn(st) {
+  const n = /시계 확인 중 ([\d.]+)\/([\d.]+) s/.exec((st?.notes ?? []).join("\n"));
+  return n ? Math.max(1, Math.ceil(Number(n[2]) - Number(n[1]))) : null;
+}
+
+// On the first screen: whether the truck can be driven now, else why not. st: null while no teleop program answers.
+export function driveWords(st, { mine = false } = {}) {
+  if (!st) return "[운전하기]를 누르면 준비한 뒤 몰 수 있습니다.";
+  const notes = (st.notes ?? []).join("\n");
+  if (notes.includes("MCU STATE 없음")) return "지금은 몰 수 없습니다. 차 안의 제어 보드가 대답하지 않습니다. 보드의 USB 선과 전원을 보세요.";
+  if (st.lease?.holder != null && !mine) return "지금은 몰 수 없습니다. 다른 화면이 차를 쓰고 있습니다. 그 화면에서 [처음] 으로 나가면 됩니다.";
+  if (notes.includes("시계 속도 확인이 범위 밖")) return "지금은 몰 수 없습니다. 차의 시계가 아직 맞지 않습니다. 몇 분 뒤 [정비]의 예전 화면에서 [이동 모드]를 눌러 프로그램을 다시 켜세요.";
+  if (st.mode !== "STOPPED" && st.why?.faults?.length) {
+    const w = stopWords(st.why);
+    return `지금은 몰 수 없습니다. ${w.title}. ${w.text}`.trim();
+  }
+  if (st.teleop_allowed === false || st.drive_allowed === false) return "지금은 몰 수 없습니다. 까닭은 [정비]에 적혀 있습니다.";
+  if (readyIn(st) !== null) return '몰 준비를 하고 있습니다. <span data-live="soon"></span> 뒤에 몰 수 있습니다.';
+  if (notes.includes("시계 확인 중")) return "몰 준비를 하고 있습니다. 곧 몰 수 있습니다."; // how long is not known yet
+  return "지금 몰 수 있습니다. [운전하기]를 누르세요.";
+}
+
 // Why the fork buttons do nothing now; "" when they work.
 export function forkWords(st) {
   const j = st?.parts?.lift_jog;
@@ -83,7 +106,7 @@ export function forkWords(st) {
   if (dirs.length) return "";
   const why = [j?.raise?.why, j?.lower?.why, j?.why].filter(Boolean);
   if (why.some((w) => ["drive_input", "wheels_settling", "stand_unconfirmed", "motion_held"].includes(w))) return "포크는 차가 멈춰 있을 때만 움직입니다.";
-  if (st?.parts?.lift === "off" || why.includes("lift_off")) return "포크가 꺼져 있습니다. [정비]의 예전 화면에서 켭니다.";
+  if (st?.parts?.lift === "off" || why.includes("lift_off")) return "포크가 꺼져 있습니다. [정비]의 [부품 켜고 끄기]에서 켭니다.";
   if (why.includes("release_first")) return "단추를 놓았다가 다시 누르세요.";
   if (!j && !st?.lift_allowed && st?.rear_axle_speed_mps) return "포크는 차가 멈춰 있을 때만 움직입니다.";
   return "이 차는 지금 포크를 움직일 수 없습니다. 까닭은 [정비]에 적혀 있습니다.";
@@ -111,7 +134,7 @@ export function batteryWords(bat, wasLow = false) {
 // what holds up a truck driving over the map by itself, of its own warnings (goto.status.warning): reasons, not faults
 const ON_THE_WAY = { near_slow: "장애물이 가까워 느리게 갑니다.", way_again: "길이 막혀 다시 찾습니다.", no_scans: "라이다 값이 들어오지 않아 서서 기다립니다. 다시 들어오면 이어 갑니다.",
   wait_scans: "라이다 값이 늦어 서서 기다립니다. 들어오면 이어 갑니다.", wait_place: "차 위치를 잠깐 놓쳐 서서 기다립니다. 다시 잡으면 이어 갑니다.",
-  wait_state: "차의 답이 늦어 서서 기다립니다. 돌아오면 이어 갑니다.", lidar_off: "라이다가 꺼져 있어 갈 수 없습니다. [정비]의 [예전 화면 열기]에서 라이다를 켜세요.",
+  wait_state: "차의 답이 늦어 서서 기다립니다. 돌아오면 이어 갑니다.", lidar_off: "라이다가 꺼져 있어 갈 수 없습니다. [정비]의 [부품 켜고 끄기]에서 켜세요.",
   layer_dead: "장애물 계산이 멈춰 갈 수 없습니다. 팔레트 옮기기 화면에서 [다시 켜기]를 누르세요." };
 export const onTheWay = (st) => {
   const { goal, status } = st?.goto ?? {};

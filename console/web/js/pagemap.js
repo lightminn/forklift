@@ -69,7 +69,7 @@ export function drawPageMap(cv, m, tok, view) {
   if (m.platforms) drawPlatforms(c, P, s, m.platforms, [m.move?.pallet, m.move?.drop].filter(Boolean), tok);
   for (const u of m.unseen ?? []) drawUnseen(c, P(...u.at), Math.max(15, (u.size_m / 2) * s), tok);
   if (m.stood) drawStood(c, P(...m.stood), tok);
-  if (m.move) drawMarks(c, P, s, m.move, tok);
+  if (m.move) drawMarks(c, P, s, m.move, tok, m.pose && ((at) => awayM(m.pose, m.chassis, at)));
   if (m.pose) {
     const p = [m.pose.x_m, m.pose.y_m, (m.pose.yaw_rad * 180) / Math.PI];
     if (m.move?.load) drawBox(c, P, [...ahead(p, 0.96), p[2]], tok); // on its forks
@@ -78,6 +78,35 @@ export function drawPageMap(cv, m, tok, view) {
   const places = m.move?.places ?? [];
   for (const [x, y, yaw] of places) drawTruck(c, P, s, { x_m: x, y_m: y, yaw_rad: yaw }, m.chassis, tok);
   if (places.length > 1) placeNumbers(places).forEach((at, i) => tag(c, P(...at), `${i + 1}`, tok.ink, tok)); // where a press is told apart by (candidateHit)
+  drawRule(c, w, h, s, tok);
+}
+
+const bodyOf = (chassis) => ({ front: chassis?.nose_from_rear_m ?? 1.29, rear: chassis?.rear_overhang_m ?? 0.17, half: chassis?.half_width_m ?? 0.315 });
+// from the truck's outline, its forks counted in, to a place on the map: what a person measures on the floor
+export function awayM(pose, chassis, [x, y]) {
+  const { front, rear, half } = bodyOf(chassis);
+  const [dx, dy, cs, sn] = [x - pose.x_m, y - pose.y_m, Math.cos(pose.yaw_rad), Math.sin(pose.yaw_rad)];
+  const [along, side] = [dx * cs + dy * sn, dy * cs - dx * sn];
+  return Math.hypot(Math.max(0, along - front, -rear - along), Math.max(0, Math.abs(side) - half));
+}
+// the map's measure: 1 m, but where that is too short to see or too long for the map
+export function ruleM(scale, width) {
+  const fits = (m) => m * scale >= 40 && m * scale <= width * 0.4;
+  return [1, 2, 5, 10, 20, 50, 0.5, 0.2, 0.1, 0.05].find(fits) ?? 1;
+}
+function drawRule(c, w, h, s, tok) { // over the size buttons
+  const m = ruleM(s, w);
+  const [x1, y] = [w - 16, h - 74];
+  const x0 = x1 - m * s;
+  c.lineCap = c.lineJoin = "round";
+  for (const [color, wide] of [[tok.panel, 8], [tok.ink, 3]]) {
+    Object.assign(c, { strokeStyle: color, lineWidth: wide });
+    c.beginPath();
+    for (const [x, up] of [[x0, 8], [x0, 0], [x1, 0], [x1, 8]]) c.lineTo(x, y - up);
+    c.stroke();
+  }
+  Object.assign(c, { font: `600 15px ${FACE}`, textAlign: "center", textBaseline: "alphabetic", strokeStyle: tok.panel, lineWidth: 5, fillStyle: tok.ink });
+  for (const how of ["strokeText", "fillText"]) c[how](`${m} m`, (x0 + x1) / 2, y - 8);
 }
 
 // ------------------------------------------------------------------ the places of a pallet move
@@ -124,8 +153,9 @@ function arrow(c, P, s, f, color, tok, held) { // the way the forks go in; its t
   c.stroke();
 }
 const markNameY = (y, s) => y - 34 - 0.24 * s;
-function drawMarks(c, P, s, m, tok) {
+function drawMarks(c, P, s, m, tok, away = null) {
   c.lineJoin = c.lineCap = "round";
+  const far = (k, f) => (away && m.edit.includes(k) ? `, 차에서 ${away(f).toFixed(1)} m` : ""); // while it is being marked
   const beside = (f) => { const [x, y] = P(...ahead(f, 0.15)); return [x, markNameY(y, s)]; };
   if (m.path?.length > 1) {
     c.beginPath();
@@ -158,13 +188,13 @@ function drawMarks(c, P, s, m, tok) {
     c.setLineDash([7, 5]);
     c.stroke();
     c.setLineDash([]);
-    tag(c, beside(m.drop), "내릴 곳", tok.drop, tok, true);
+    tag(c, beside(m.drop), `내릴 곳${far("drop", m.drop)}`, tok.drop, tok, true);
   }
   if (m.pallet && !m.load) {
     const f = m.down ? m.drop : m.pallet;
     if (!m.down) arrow(c, P, s, f, tok.pallet, tok, m.edit.includes("pallet"));
     drawBox(c, P, f, tok);
-    tag(c, beside(f), m.down ? "옮긴 팔레트" : "팔레트", tok.pallet, tok);
+    tag(c, beside(f), m.down ? "옮긴 팔레트" : `팔레트${far("pallet", f)}`, tok.pallet, tok);
   }
 }
 
@@ -264,9 +294,7 @@ function drawPlatforms(c, P, s, { list, picked, over = null }, marks, tok) {
 }
 
 function drawTruck(c, P, s, p, chassis, tok) {
-  const front = chassis?.nose_from_rear_m ?? 1.29;
-  const rear = chassis?.rear_overhang_m ?? 0.17;
-  const half = chassis?.half_width_m ?? 0.315;
+  const { front, rear, half } = bodyOf(chassis);
   const body = front * 0.72;
   const [cs, sn] = [Math.cos(p.yaw_rad), Math.sin(p.yaw_rad)];
   const path = (pts, close = true) => {

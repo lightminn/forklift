@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" translate="no">
 <head>
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>지게차 운용 콘솔</title>
 <link rel="icon" href="data:,">
@@ -16,6 +17,9 @@
       </div>
       <b>운용 콘솔</b>
     </div>
+    <a class="rail-item" id="to-new" href="/" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>새 화면으로
+    </a>
     <button class="rail-item" type="button" data-view="monitor" aria-current="page">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>모니터링
     </button>
@@ -135,7 +139,7 @@
             <span><i class="sw" style="background:var(--teleop)"></i>조종 예상 궤적</span>
             <span>LiDAR 반사 없음은 빈 공간이 아님</span>
           </div>
-          <div class="pip" id="p-cam">
+          <div class="pip none" id="p-cam">
             <header><b>전방 카메라</b><span class="hint mono" id="cam-meta">영상 대기 중</span><button class="icon" id="cam-toggle" type="button" aria-expanded="true" aria-label="카메라 접기">–</button></header>
             <div class="cam-wrap"><canvas id="cam"></canvas><div class="cam-banner" id="cam-banner" hidden></div></div>
             <footer><span><i class="sw" style="background:var(--teleop)"></i>예상 궤적 바닥 투영</span><span id="cam-age">마지막 프레임 이후 —</span></footer>

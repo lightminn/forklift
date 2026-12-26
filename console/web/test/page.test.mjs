@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
 import { createMarks, createRoundTask, doingWords, highNotes, setAside, tailM, tookWords, relives } from "../js/moves.js";
-import { classify } from "../js/pagemap.js";
+import { arrive, PARTS } from "../js/arrive.js";
+import { awayM, classify, ruleM } from "../js/pagemap.js";
+import { driveLine } from "../js/profile.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
-import { batteryWords, forkWords, onTheWay, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, driveWords, forkWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
@@ -969,4 +971,76 @@ test("what slows or holds a truck driving over the map is told under what it doe
   }
   const m = mover({ hub: { ...DRIVE, round: RUNS }, state: on("near_slow") });
   assert.match(m.view().text, /data-live="way"/);
+});
+
+test("the first screen says whether the truck can be driven now, else why not (trial of 2026-12-26)", () => {
+  assert.match(driveWords(st()), /지금 몰 수 있습니다/);
+  assert.match(driveWords(null), /준비한 뒤 몰 수 있습니다/);
+  assert.match(driveWords(st({ lease: { holder: "someone" } })), /지금은 몰 수 없습니다.*다른 화면/);
+  assert.match(driveWords(st({ lease: { holder: ME } }), { mine: true }), /지금 몰 수 있습니다/);
+  assert.match(driveWords(st({ why: { text: "x", faults: ["ESTOP_INPUT"] } })), /비상정지 단추가 눌려 있습니다/);
+  assert.match(driveWords(st({ notes: ["MCU STATE 없음 — USB 가 멈췄으면 주 전원을 재투입하세요(자동 리셋 없음)"] })), /대답하지 않습니다/);
+  const clock = st({ notes: ["다른 말", "MCU 시계 확인 중 3/10 s — 확인 뒤 무장할 수 있습니다"] });
+  assert.equal(readyIn(clock), 7);
+  assert.equal(readyIn(st()), null);
+  assert.match(driveWords(clock), /준비를 하고 있습니다.*data-live="soon"/);
+  assert.match(driveWords(st({ notes: ["MCU 시계 확인 중 — 확인 뒤 무장할 수 있습니다"] })), /곧 몰 수 있습니다/);
+  assert.match(driveWords(st({ teleop_allowed: false })), /지금은 몰 수 없습니다/);
+  assert.match(driveWords(st({ drive_allowed: false })), /지금은 몰 수 없습니다/); // the forks alone may move
+  const s = truck({ hub: HUB, state: st() });
+  const home = (over = {}, v = {}) => { Object.assign(s, { state: st(over) }); return s.view({ screen: "home", starting: null, finding: null, ...v }); };
+  assert.match(home().text, /지금 몰 수 있습니다/);
+  assert.equal(home({ mode: "STOPPED", why: { text: "정지: STOP 버튼(화면)", faults: [] } }).text, "");
+  assert.match(home({ mode: "STOPPED", why: { text: "정지", faults: ["ESTOP_INPUT"] } }).mid, /단추를 풀고/);
+});
+
+test("while it gets ready the controls say that they come on by themselves, and the forks that they move while held", () => {
+  const s = truck({ hub: HUB, state: st() });
+  assert.match(s.view({ screen: "drive" }).mid, /준비되면 저절로 켜집니다/);
+  s.state = st({ mode: "TELEOP", armed: true, lease: { holder: ME } });
+  const card = s.view({ screen: "drive", hasLease: true });
+  assert.equal(card.driving, true);
+  assert.doesNotMatch(card.mid, /저절로/);
+  assert.match(card.mid, /누르고 있는 동안 움직입니다/);
+});
+
+test("the map's measure is 1 m where that can be seen, and a place is told from the truck's outline", () => {
+  assert.equal(ruleM(70, 880), 1);
+  assert.equal(ruleM(12, 880), 5);
+  assert.equal(ruleM(600, 880), 0.5);
+  const body = { nose_from_rear_m: 1.3, rear_overhang_m: 0.2, half_width_m: 0.3 };
+  const at = { x_m: 1, y_m: 2, yaw_rad: Math.PI / 2 };
+  const near = (p, m) => assert.ok(Math.abs(awayM(at, body, p) - m) < 1e-9, `${p}: ${awayM(at, body, p)}`);
+  near([1, 5.3], 2); // 2 m before the forks
+  near([1, 0.8], 1); // behind
+  near([2.3, 2.5], 1); // beside
+  near([1, 2.5], 0); // under it
+});
+
+test("the page before this one: standing is not driving, and a row of [정비] opens it at its own part", () => {
+  const armed = (over, mine = true) => driveLine(st({ mode: "TELEOP", armed: true, ...over }), mine);
+  assert.match(armed({ rear_axle_speed_mps: 0 }, false), /다른 화면이 조종 중/);
+  assert.match(armed({ rear_axle_speed_mps: 0 }), /^서 있음/);
+  assert.match(armed({ rear_axle_speed_mps: null }), /^지금 몰 수 있습니다/); // no wheel seen yet: standing is not said
+  assert.match(armed({ rear_axle_speed_mps: -0.2 }), /^주행 중 · 속도 -0.20/);
+  assert.match(armed({ rear_axle_speed_mps: null, parts: { applied_duty: [0.3, 0.3] } }), /^주행 중/);
+  assert.equal(driveLine(st()), "");
+  const done = [];
+  const e = { offsetParent: null, disabled: false, scrollIntoView: () => done.push("seen"), click: () => done.push("click"), classList: { add() {}, remove() {} } };
+  let [t, tick, stopped] = [0, null, false];
+  const go = (hash) => arrive(hash, { find: () => e, showView: (v) => done.push(v), showTab: (v) => done.push(v), now: () => t, every: (f) => { tick = f; return () => { stopped = true; }; } });
+  assert.equal(go("#none"), null);
+  assert.deepEqual(done, []);
+  go("#flash");
+  tick();
+  assert.deepEqual(done, ["monitor"]); // not there yet
+  e.offsetParent = {};
+  tick();
+  assert.deepEqual(done, ["monitor", "seen", "click"]);
+  assert.ok(stopped);
+  go("#goto");
+  [e.offsetParent, t, stopped] = [null, 21000, false];
+  tick();
+  assert.ok(stopped); // it did not come: looked for no longer
+  assert.ok(Object.values(PARTS).every((p) => p.view && p.at));
 });
