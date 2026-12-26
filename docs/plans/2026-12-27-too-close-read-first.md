@@ -28,3 +28,20 @@ Planner, tips 20 cm before the face, 45 cm aside, a box 0.55 m beside the pallet
 With the one press a way that leaves the area drawn is now taken with the area drawn around it, as a way redrawn on the
 road already was (`b_area_next`). Refused and searched for again, short turns gave another way each time: four in 171 s, and
 the person was called (mock, 1.3 m behind).
+
+What the read has beside the pallet, and what was seen before and this read does not have, is kept off by the way asked anew
+(`Recognition.read_again`); a later move's stand keeps the face read (`read_face`). The short turns' own time out is not
+"late": a held stop's replan would ask for the same two minutes again and again (Codex, one round, all three).
+
+**Mock runs** (the truck's model, slowed as the Jetson; fork tips 0.20 m before the face; a box behind, one beside):
+
+| pallet | behind the truck | result | time | pallet put down | home |
+|---|---|---|---|---|---|
+| straight ahead | 0.75 m | done | 398 s | 4.0 cm | 3.4 cm, 0.8 deg |
+| straight ahead | 0.55 m | backs off, reads, in line; the insert's plan is refused where it stands (`invalid_start`) | | | |
+| straight ahead | 0.45 m and less | no room to back off | | | |
+| 45 cm aside | 1.3 m | done | 599 s | | 3.6 cm |
+| 45 cm aside | 1.0 m | done twice | 617, 541 s | 2.3, 3.0 cm | 3.3, 3.2 cm, 0.1 and 0.6 deg |
+| 45 cm aside | 0.75 m | reads, then no way | | | |
+
+**Left.** The insert's plan from 0.55 m behind; the way at 0.75 m, 45 cm aside.
