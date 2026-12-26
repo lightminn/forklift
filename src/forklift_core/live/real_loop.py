@@ -503,7 +503,6 @@ def lift_of(loop, state):
     return state.lift_m if tl is None else tl.of(state)
 
 
-GAP_CYCLE_US = 20_000  # STATEs further apart than this may hold another gap (firmware ENC_GAP_MAX_US_CEIL)
 GAP_REPORT_US = 1_000_000  # how long the board repeats one gap (firmware DRIVE_PART_REPORT_HOLD_MS)
 
 
@@ -4668,17 +4667,13 @@ class RealLoop:
             return state
         clean = dataclasses.replace(state, fault_flags=FaultFlag(flags & ~int(FaultFlag.ENCODER_GAP)))
         boot, us = int(state.boot_id), int(state.mcu_time_us)
-        stands = self._undriven_since_last(state) and (
-            counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params) or self._gap_rolled_out(clean))
-        told = self._gap_from
-        if told is None or not self.samples or told[0] != boot or us - told[1] > GAP_REPORT_US:
+        if self._gap_from is None or not self.samples or self._gap_from[0] != boot or us - self._gap_from[1] > GAP_REPORT_US:
             self._gap_from = None
-            if not stands:
+            if not self._undriven_since_last(state) or not (
+                    counts_still([*self.samples, Sample(int(rx_ns), clean)], self.params) or self._gap_rolled_out(clean)):
                 return state
-            self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)
             self._gap_from = (boot, us)
-        elif stands and us - int(self.samples[-1].state.mcu_time_us) > GAP_CYCLE_US:
-            self._gap_from = (boot, us)  # another gap that dropped nothing: the board's second began anew with it (2026-12-27)
+            self.warn(self._t(int(rx_ns)), "gap_standing", {"phase": self.core.ms.phase}, key=us)
         return clean
 
     def _undriven_since_last(self, state) -> bool:
