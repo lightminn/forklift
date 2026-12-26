@@ -16,11 +16,13 @@ to 4.2 m before the face and 1.5 m each side of it is driven on, backwards too, 
 watches with STOP (Esc). Every look and leg is told and kept in the log. Exit 0: it ended where --until says."""
 import argparse
 import asyncio
+import collections
 import contextlib
 import json
 import math
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -108,6 +110,9 @@ def walls_checked(ap, a):
         ap.error(f"--beside takes {BESIDE_M[0]} to {BESIDE_M[1]} m")
 
 
+TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
+
+
 class NoLook(End):
     """The reading itself failed: nothing is said of the pallet."""
 
@@ -174,7 +179,8 @@ class Leg(ir.Drive):
         if self.went > self.mean_cap + (self.roll_out if self.stopping else 0.0):
             raise d.Over(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
         if self.watch is not None:
-            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0) or self.closing
+            seen = None if self.go.eyes is None else self.go.eyes.seen()
+            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0, **({} if seen is None else {"seen": seen})) or self.closing
 
     async def tick(self, want, deg, cmd_max=None):
         self.c.check()
@@ -245,6 +251,105 @@ class Leg(ir.Drive):
         speed comes down at ACC and the real one with it, in the same time also where it is not the wanted one."""
         v = abs(self.c.speed())
         return v * (time.monotonic() - self.c.made_at()) + v * self.v / (2 * d.ACC)
+
+
+class Eyes:
+    """What the camera reads of the pallet's deck while the forks go in (pallet_cam.py's ``Track``): asked for, kept in the log and
+    told. ``steers`` (a file LOOKS/insert_steer): the way in is steered by it, from its third read on; a camera that reads nothing
+    leaves the way in as it was. The files are a thread's: the drive's loop hands over where it is and takes what has come."""
+
+    def __init__(self, go, steers=False):
+        self.steers, self.sight, self.was, self.push = steers, go.pa.Sight(go.shape.axle_tip), None, None
+        self.poses = collections.deque(maxlen=200)  # (time.time(), the pose by the wheels): a read is of a frame taken before
+        self.go, self.id, self.last, self.deepest = go, f"{os.getpid()}-{time.time()}", None, None
+        self.path, self.back = go.a.looks / "track.json", go.a.looks / "tracked.json"
+        self.want, self.came, self.over = None, collections.deque(), threading.Event()
+        self.step()  # what to ask for, before the thread writes it
+        self.files = threading.Thread(target=self.exchange, daemon=True)
+        with contextlib.suppress(RuntimeError):  # no thread to be had: nothing is read
+            self.files.start()
+
+    def exchange(self):
+        told, seen, wall = -math.inf, None, None
+        while not self.over.wait(0.03):
+            with contextlib.suppress(Exception):  # a record: whatever is wrong with it, the way in goes on
+                if time.monotonic() - told > TRACK_S:
+                    told = time.monotonic()
+                    tmp = self.path.with_name("track.json.tmp")
+                    tmp.write_text(json.dumps(self.want))
+                    os.replace(tmp, self.path)
+                at = self.back.stat().st_mtime_ns
+                if at != seen:
+                    seen, g = at, json.loads(self.back.read_text())
+                    if g["id"] == self.id and g["wall"] != wall:  # a frame once, whatever was put in place between the two calls
+                        wall = g["wall"]
+                        self.came.append(g)
+        with contextlib.suppress(OSError):
+            self.path.unlink(missing_ok=True)
+
+    def step(self):
+        go = self.go
+        with contextlib.suppress(Exception):
+            by, now = go.pa.to_face(go.pose, go.rear_x), tuple(go.pose)  # now, by the wheels: a read is of a frame taken at ``wall``
+            self.want = {"id": self.id, "face": by, "on_m": go.on_m}
+            if self.was is not None:
+                self.sight.rolled(self.was, now)
+            self.was = now
+            made = time.time() - (time.monotonic() - go.c.made_at())  # when the counts were read
+            if not self.poses or made > self.poses[-1][0] + 1e-3:
+                self.poses.append((made, now))
+            while self.came:
+                g = self.came.popleft()
+                self.took(g, now)
+                go.c.put("tracked", **g, wheels_face=by, wheels_gap_m=go.shape.room(go.pose), seen=self.sight.pose)
+
+    def took(self, g, now):
+        if not g.get("face"):
+            return
+        then = next((p for t, p in reversed(self.poses) if t <= g["wall"]), self.poses[0][1])
+        _, y, w = self.go.pa.from_face(g["face"], self.go.rear_x)
+        self.sight.took(self.go.pa.since((then[0], y, w), then, now))  # how far off the wheels tell better: 2.5 cm short by the deck's edge
+        if self.last is None or self.last["tip_m"] - g["tip_m"] >= 0.05:
+            say(f"  카메라: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, 팔레트가 {told_side(g['side_m'])}")
+            self.last = g
+        self.deepest = g
+
+    def seen(self):
+        """Where the truck is by the camera, what the way in is steered and watched by; None: as without it."""
+        return self.sight.pose if self.steers else None
+
+    def cmd(self, leg, cmd, x1):
+        """deg: the steering's command: ``cmd``, the straight one, until the camera says where the truck is; then the bend that
+        ends in the pallet's middle."""
+        go, at = self.go, self.seen()
+        if at is None:
+            return cmd
+        from forklift_core.plant.steer_push import SteerPush
+
+        if self.push is None:
+            self.push, leg.steer_at = SteerPush(), None  # from here on this leg steers
+            say("  카메라를 보고 조향을 고칩니다")
+        q = go.c.q()
+        want = go.steer.motor_for(go.pa.bend_in(go.shape, at, x1, go.k))
+        return max(-Q_MAX_DEG, min(Q_MAX_DEG, math.degrees(self.push.step(time.monotonic(), want, q, True))))
+
+    def end(self):
+        self.over.set()
+        with contextlib.suppress(Exception):
+            g, at = self.deepest, self.sight.pose
+            by_wheels, by_eye = (None if p is None else self.go.pa.to_face(p, self.go.rear_x)[1] for p in (self.was, at))
+            self.go.c.put("tracked_all", read=g is not None, last=g, wheels_gap_m=self.go.shape.room(self.go.pose), steered=self.push is not None,
+                          face_side_m=by_eye, wheels_face_side_m=by_wheels)
+            if g is not None:
+                say(f"  넣는 동안 카메라로 본 마지막: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, "
+                    f"팔레트가 {told_side(g['side_m'])}, 옆 틈 {g['gap_m'] * 1000:.0f} mm")
+            if by_eye is not None and self.go.shape.tip(at) < 0.0:  # where a ruler reaches: the left blade's outer gap less the right one's, halved
+                say(f"  앞면에서 팔레트가 포크 가운데보다: 카메라로 {told_side(by_eye)}, 바퀴로 {told_side(by_wheels)} "
+                    "(자로는 왼쪽 포크 바깥 틈에서 오른쪽 포크 바깥 틈을 뺀 값의 반, 왼쪽이 +)")
+
+
+def told_side(m):
+    return f"{'왼쪽' if m > 0 else '오른쪽'} {abs(m) * 1000:.0f} mm"
 
 
 def pushed_out(a, *, over=False):
@@ -894,6 +999,8 @@ class Go:
     def see(self, q):
         self.counted()
         self.steer.observe(q)
+        if self.eyes is not None:
+            self.eyes.step()  # standing and in the stop too
 
     async def look(self):
         """(read, sure) with the pose set from the camera, the truck standing and its steering held meanwhile."""
@@ -951,6 +1058,9 @@ class Go:
         return max(abs(n - o) * k for n, o, k in zip(c.counts(), self.looked_at, c.m_per_count, strict=True)) > ir.STOOD
 
     # ---------------------------------------------------------------- the legs
+    eyes = short_of = None  # on a way in: Eyes; go_in
+    to_x = bent = 0.0
+
     async def roll(self, leg, cmd, way, arrived, watch=None):
         """Straight on with the command left as it is until ``arrived(pose, the stop's own way)``; the way it ended."""
         c, how = self.c, "arrived"
@@ -960,6 +1070,8 @@ class Go:
         try:
             while True:
                 leg.see(c.q())  # the pose of the very state whose age is reckoned with
+                if self.eyes is not None:
+                    cmd = self.eyes.cmd(leg, cmd, self.to_x)
                 if arrived(self.pose, leg.ahead()):
                     break
                 await leg.tick(d.V, cmd)
@@ -991,6 +1103,21 @@ class Go:
         return None
 
     async def go_in(self, goal):
+        """How it ended; ``self.short_of``: it stands before the face after all, to look from there."""
+        self.short_of, self.bent = None, 0.0
+        self.eyes = Eyes(self, goal < 0.0 and (self.a.looks / "insert_steer").exists())  # the camera's first read is taken standing, while the steering is set
+        try:
+            return await self.gone_in(goal)
+        finally:
+            eyes, self.eyes = self.eyes, None
+            if eyes.seen() is not None:  # judged by the camera to the end: on from there
+                self.pose = eyes.seen()
+            if eyes.push is not None:  # steered: out again on the bend it came in by, not on the last correction
+                self.bent = self.watch.bend()
+                self.hold_cmd = math.degrees(self.steer.motor_for(self.bent))
+            eyes.end()
+
+    async def gone_in(self, goal):
         cmd = await self.straight()
         if cmd is None:
             return "play"
@@ -999,8 +1126,21 @@ class Go:
         far = max(0.0, self.shape.tip(self.pose) - goal)
         over = self.a.setup["deepest_m"] - self.shape.insert if goal < 0.0 else 0.05
         leg, x1 = Leg(self, "포켓 안으로" if goal < 0.0 else "앞면 앞까지", far, over=over, steer_at=cmd), -(goal + self.shape.axle_tip)
-        self.watch, self.hold_cmd = self.pa.WayIn(self.shape), cmd
-        return await self.roll(leg, cmd, 1, lambda p, on: p[0] + on >= x1, self.watch)
+        self.watch, self.hold_cmd, self.to_x = self.pa.WayIn(self.shape), cmd, x1
+        near = goal < 0.0 and self.shape.tip(self.pose) > self.pa.NEAR_TIP_M + self.pa.NEAR_BAND_M  # past the near stand with no stand
+
+        def there(p, on):
+            nonlocal near
+            if near and self.shape.tip(p) - on <= self.pa.NEAR_TIP_M:
+                near, at = False, self.eyes.seen()
+                room = None if at is None else self.pa.room_in(self.shape, at, x1, self.pa.bend_in(self.shape, at, x1, self.k))
+                self.c.put("near_rolling", seen=at, room_m=room)
+                if room is None or room < self.pa.GAP_NEAR_M:
+                    self.short_of = self.pa.NEAR_TIP_M
+                    return True
+            return p[0] + on >= x1
+
+        return await self.roll(leg, cmd, 1, there, self.watch)
 
     async def back_out(self, watched=False):
         """Straight back to the stand; the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back
@@ -1012,7 +1152,7 @@ class Go:
                 _, q = await Leg(self, "조향", 0.0).aimed(at)
                 at = at if abs(q - at) <= ir.STEER_ROLL * 0.6 else q
             leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=at)
-            watch = None if shallow else self.pa.WayOut(self.shape, self.watch.least)
+            watch = None if shallow else self.pa.WayOut(self.shape, self.watch.least, self.bent)
             how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, watch)
             if how != "steer" or self.shape.nearer_tip(self.pose) > 0.0:
                 break
@@ -1131,6 +1271,11 @@ class Go:
     # ---------------------------------------------------------------- the whole
     async def run(self):
         c, loop, do, goal, blocked, begun = self.c, self.loop, ("look",), 0.0, 0, False
+        steers, once = ((self.a.looks / f).exists() for f in ("insert_steer", "insert_once"))
+        if steers or once:
+            say("켜진 것: " + ("넣는 동안 카메라로 조향 고치기" + (", 앞면 앞에서 안 서기" if once else "") if steers else
+                            "없음 (앞면 앞에서 안 서기는 조향 고치기 insert_steer 도 켜야 됩니다)"))
+        loop.near = not (steers and once) or self.a.until == "near"  # tools/pallet_align_sim.py: with the steering held it gains nothing
         if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
             self.hold_cmd, self.watch.least, do, begun = math.degrees(c.q()), self.shape.room(self.pose), ("back",), True
         while do[0] != "end":
@@ -1158,6 +1303,7 @@ class Go:
             elif do[0] == "in":
                 goal = do[1]
                 how = await self.go_in(goal)
+                goal = self.short_of or goal
                 say(f"  {how}: 포크 끝이 앞면 {'앞' if self.shape.tip(self.pose) > 0 else '뒤'} {abs(self.shape.tip(self.pose)) * 100:.1f} cm")
                 do = loop.went_in(how, self.pose, goal)
             else:

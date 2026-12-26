@@ -878,6 +878,9 @@ def _real_body(args, rlt, rr, AssemblyRefused, record, held, end, stop, factory,
                                                       owner=owner,
                                                       recognition_spec=None if getattr(owner, "ring", None) is None
                                                       else _bundled_spec(),
+                                                      insert_deck_dir=Path(args.out_dir) / "insert_deck",
+                                                      # the round tool's own switch (tools/hwday/pallet_go.py): one file for both
+                                                      insert_steer_file=Path.home() / "hwday_looks" / "insert_steer",
                                                       record_recognition_dir=Path(args.out_dir) / "recognition"
                                                       if getattr(args, "record_recognition", False) else None)
         if args.imu_device is not None:  # C7's answer for the owner's IMU, with its reason (5b-2 plan step 5)
@@ -1018,7 +1021,8 @@ def _start_place(rr, prep, host, tr, sock, record, stop) -> float:
             prep.cfg = replace(prep.cfg, start_rear=tuple(got["pose"]))
     else:
         prep.start_choice = {"id": uuid.uuid4().hex[:8], "candidates": got["candidates"], "why": got["why"], "said": False}
-    record.put({"t": "start_place", **got, "start_rear": list(prep.cfg.start_rear)})
+    prep.start_known = sp.known({**got, "pose": prep.cfg.start_rear}, left)  # of the pose the run starts from
+    record.put({"t": "start_place", **got, "start_rear": list(prep.cfg.start_rear), "known": prep.start_known})
     if prep.start_choice is not None:
         _screen_lines([f"start_place: {got['why']}: the truck's place on the map is the operator's to say"])
     return time.monotonic() - began

@@ -143,6 +143,36 @@ def one(task):
             "valid": float((z16 > 0).mean())}
 
 
+def deck(task):
+    """One depth frame read by the pallet's deck while the forks go in (``perception.deck_tracking``): (DeckRead, the camera's
+    pose it was read by, to give to the next one). ``pose`` None: found from this frame's floor first."""
+    global _SETUP
+    repo, z16, scale, k, face, on_m, pose = task
+    if _SETUP is None:
+        _SETUP = setup(Path(repo))
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception import deck_tracking as dt
+    from forklift_core.perception import raised_level
+    from forklift_core.perception.scene_dataset import SceneInput
+    from forklift_core.sensors.rgbd import PinholeIntrinsics
+
+    d = z16.astype(float) * scale
+    d[z16 == 0] = np.nan
+    rows, cols = z16.shape
+    m = _SETUP["mount"]
+    scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
+                       pose or RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+    if pose is None and on_m > 0.0:
+        scene, _ = raised_level.raised(scene, on_m, LENS_DOWN_M)
+    return dt.read_scene(scene, face, deck_of(_SETUP), refit=pose is None and on_m <= 0.0)
+
+
+def deck_of(s):
+    from forklift_core.perception.deck_tracking import Deck
+
+    return Deck.of(s["spec"])
+
+
 def lens_height(rows):
     """The lens's height (m) by the frames' median floor; None: too few of them found it."""
     high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
