@@ -500,21 +500,27 @@ def _run(name: str, payload: dict):
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
+        deadline = kwargs.get("deadline")
+
+        def spent() -> bool:  # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too
+            return isinstance(deadline, (int, float)) and time.monotonic() >= float(deadline)
         for ask, nearer in tries:
             if got.plan.success:
                 break
+            late = late or spent()
             if late and "permit_clearance_m" in ask and not {"read_half_rad", "turns_s"} & set(ask):
                 continue  # out of time: asked again, longer, first
             if trace is not None:
                 ask = {**ask, "trace": []}
             again = ba.plan_approach(*payload["args"], **ask)
-            late = late or late_(again)
+            if "turns_s" in ask:  # their own time, which a longer search does not lengthen (Codex)
+                deadline = None
+            else:
+                late = late or late_(again)
             if again.plan.success:
                 near_from = got.plan.status if nearer else None
                 got, trace = again, ask.get("trace")
-        deadline = kwargs.get("deadline")
-        # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too
-        late = late or (isinstance(deadline, (int, float)) and time.monotonic() >= float(deadline))
+        late = late or spent()
         from forklift_core.planning.path_compare import same_as_answer
 
         same = same_as_answer(getattr(got.plan, "approach", None), payload.get("same_as")) if got.plan.success else {}

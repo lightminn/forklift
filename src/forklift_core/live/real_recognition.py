@@ -646,12 +646,7 @@ class Recognition:
                                          int(fields["targets_revision"]), tuple(view.correction), tuple(pose),
                                          int(fz.range_revision), extra)
         if cand.stage == "B":
-            # their size is the recognised pallet's, whatever the run takes the target to be (Codex round 2 P1-3)
-            self.others = {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
-                           "face_odom": tuple(float(v) for v in cand.face_odom),
-                           "deck_width_m": getattr(fz.spec, "deck_width_m", None),
-                           "correction": tuple(float(v) for v in view.correction),  # what puts them in the map
-                           "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
+            self.others = self._beside(cand, res, view.correction)
         if self._emit is not None:
             ranks = rw.b_ranked(res, view.correction) if cand.stage == "B" else {}
             pos, yaw = rw.projection_drift([cand.face_odom], fz.correction, view.correction)
@@ -790,6 +785,29 @@ class Recognition:
             return []
         return [{"id": o.name, "pose": [float(v) for v in bd.pallet_centre(rw.compose(correction, o.face_odom),
                                                                           got["deck_depth_m"])]} for o in got["rows"]]
+
+    @staticmethod
+    def _beside(cand, res, correction) -> dict:
+        """What B's read has beside ``cand``: their size is the recognised pallet's, whatever the run takes the target to be
+        (Codex round 2 P1-3)."""
+        fz = res.frozen
+        return {"pallet_id": cand.pallet_id, "deck_depth_m": float(fz.deck_depth_m),
+                "face_odom": tuple(float(v) for v in cand.face_odom),
+                "deck_width_m": getattr(fz.spec, "deck_width_m", None),
+                "correction": tuple(float(v) for v in correction),  # what puts them in the map
+                "rows": tuple(o for o in res.seen if o.name != cand.candidate_id)}
+
+    def read_again(self, cand, res, correction) -> None:
+        """The same pallet read from another place, its registration kept (docs/plans/2026-12-27-too-close-read-first.md): what
+        this read has beside it, and of what was seen before what it does not have, where the map says it is now."""
+        was, now = self.others, self._beside(cand, res, correction)
+        if was is not None and was["pallet_id"] == cand.pallet_id:
+            back = rw.compose(rw.inverse(correction), was["correction"])
+            near = min(now["deck_depth_m"], now["deck_width_m"] or math.inf) / 2
+            has = [now["face_odom"], *(o.face_odom for o in now["rows"])]
+            kept = [replace(o, face_odom=rw.compose(back, o.face_odom)) for o in was["rows"]]
+            now["rows"] += tuple(o for o in kept if all(math.dist(o.face_odom[:2], f[:2]) > near for f in has))
+        self.others = now
 
     def b_start_warnings(self) -> list:
         """10b-2 (lead 2026-12-06): what the existing start confirmation shows for a B -- no button, no step:

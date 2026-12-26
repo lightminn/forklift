@@ -3448,6 +3448,9 @@ class RealLoop:
             if view.correction is None:
                 return
             face_ = rec_.settle_odom(view.correction)
+        read = (self._relook or {}).get("read_face")
+        if read is not None and read[0] == int(rec_.registration.register_serial) and view.correction is not None:
+            face_ = compose(rw.inverse(view.correction), read[1])  # read since, from where it backed off to (Codex)
         # the face in base_link at the settled pose, not in the rear-axle frame (round 2 P2-5)
         off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
         base_ = rw.base_pose(end, off_)
@@ -4054,6 +4057,7 @@ class RealLoop:
             self._relook_person(rl, why, observe_id=o["observe_id"], status=o.get("status"))
             return True
         cand, res = min(found, key=lambda f: math.dist(f[0].face_odom[:2], mark[:2]))
+        rec_.read_again(cand, res, tuple(view.correction))
         face = compose(tuple(view.correction), tuple(float(v) for v in cand.face_odom))
         depth = float(res.frozen.deck_depth_m)
         lined, _ = self._in_line(self.core.hooks.rear(), cand.face_odom)
@@ -4063,7 +4067,7 @@ class RealLoop:
             at = tuple(float(v) for v in cand.face_odom)
             rec_.handoff = {**{k: v for k, v in h.items() if k != "reads_first"}, "b_face_odom": list(at),
                             "b_face_base": list(rw.compose(rw.inverse(base), at))}
-            rl["looked"] = False
+            rl["looked"], rl["read_face"] = False, (int(rl["serial"]), face)
             self._relook_note(rl, "read_back", observe_id=o["observe_id"], votes=int(cand.votes), in_line=True,
                               **{k: lined[k] for k in ("side_m", "yaw_deg", "gap_m")})
             return True
