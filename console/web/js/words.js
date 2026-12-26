@@ -82,6 +82,17 @@ export function readyIn(st) {
   return n ? Math.max(1, Math.ceil(Number(n[2]) - Number(n[1]))) : null;
 }
 
+// That estimate goes up and down: told as the lowest so far, on every screen; null once it has proved wrong.
+export function createCountdown() {
+  let low = null;
+  return (left) => {
+    if (left === null) return low = null;
+    low = Math.min(low ?? Infinity, left);
+    return left > low + 3 ? null : low;
+  };
+}
+export const inWords = (left) => (left === null ? "곧" : `${left}초 뒤에`);
+
 // On the first screen: whether the truck can be driven now, else why not. st: null while no teleop program answers.
 export function driveWords(st, { mine = false } = {}) {
   if (!st) return "[운전하기]를 누르면 준비한 뒤 몰 수 있습니다.";
@@ -94,7 +105,7 @@ export function driveWords(st, { mine = false } = {}) {
     return `지금은 몰 수 없습니다. ${w.title}. ${w.text}`.trim();
   }
   if (st.teleop_allowed === false || st.drive_allowed === false) return "지금은 몰 수 없습니다. 까닭은 [정비]에 적혀 있습니다.";
-  if (readyIn(st) !== null) return '몰 준비를 하고 있습니다. <span data-live="soon"></span> 뒤에 몰 수 있습니다.';
+  if (readyIn(st) !== null) return '몰 준비를 하고 있습니다. <span data-live="wake"></span> 몰 수 있습니다.';
   if (notes.includes("시계 확인 중")) return "몰 준비를 하고 있습니다. 곧 몰 수 있습니다."; // how long is not known yet
   return "지금 몰 수 있습니다. [운전하기]를 누르세요.";
 }

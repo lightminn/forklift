@@ -173,6 +173,17 @@ function drawMarks(c, P, s, m, tok, away = null) {
     c.stroke();
     c.setLineDash([]);
   }
+  for (const f of m.offers?.places ?? []) { // one press takes it as it is
+    const pallet = m.offers.what === "pallet";
+    if (pallet) drawBox(c, P, f, tok);
+    const [d, h] = [BOX.deep + 0.05, BOX.half + 0.05];
+    shape(c, P, f, [[-0.05, h], [d, h], [d, -h], [-0.05, -h]]);
+    Object.assign(c, { strokeStyle: pallet ? tok.pallet : tok.drop, lineWidth: 3 });
+    c.setLineDash([4, 5]);
+    c.stroke();
+    c.setLineDash([]);
+    tag(c, beside(f), pallet ? "옮긴 팔레트" : "지난번 자리", pallet ? tok.pallet : tok.drop, tok, true);
+  }
   if (m.spot || m.target) drawSpot(c, P, s, m, tok, away);
   if (m.pallet && m.drop && m.edit.length) {
     c.beginPath();

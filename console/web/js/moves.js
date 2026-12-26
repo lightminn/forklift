@@ -30,8 +30,9 @@ export function createMarks() {
       drag = null;
     },
     get need() { return m.pallet === null ? "pallet" : m.drop === null ? "drop" : null; },
-    // a finger down at world (x, y); true when it holds a mark, else the map moves. only: the marks that may change
-    down([x, y], { scale, truck = null, only = ["pallet", "drop"] }) {
+    // a finger down at world (x, y); true when it holds a mark, else the map moves. only: the marks that may change; offers:
+    // offered()'s, a press on one takes it as it is
+    down([x, y], { scale, truck = null, only = ["pallet", "drop"], offers = null }) {
       const near = (p, px) => Math.hypot(p[0] - x, p[1] - y) * scale < px;
       const here = [...only].reverse().filter((k) => m[k] !== null);
       const by = here.find((k) => near(ahead(m[k], -tailM(scale)), 22));
@@ -42,7 +43,8 @@ export function createMarks() {
         const k = m.pallet === null ? "pallet" : m.drop === null ? "drop" : null;
         if (k === null || !only.includes(k)) return false;
         const at = truck ?? [x - 1, y]; // not dragged: straight on from where the truck stands
-        m[k] = [cm(x), cm(y), deg(y - at[1], x - at[0])];
+        const there = offers?.what === k ? offers.places.filter((p) => near(ahead(p, BOX.deep / 2), 34)).sort((a, b) => Math.hypot(a[0] - x, a[1] - y) - Math.hypot(b[0] - x, b[1] - y))[0] : undefined;
+        m[k] = there ? [...there] : [cm(x), cm(y), deg(y - at[1], x - at[0])];
         drag = { k, how: "aim", from: [x, y], made: true };
       }
       return true;
@@ -52,7 +54,7 @@ export function createMarks() {
       const p = m[drag.k];
       if (drag.how === "move") [p[0], p[1]] = [cm(x + drag.from[0]), cm(y + drag.from[1])];
       else if (drag.how === "turn") p[2] = deg(p[1] - y, p[0] - x);
-      else if (Math.hypot(x - drag.from[0], y - drag.from[1]) * scale > DRAG_PX) p[2] = deg(y - drag.from[1], x - drag.from[0]);
+      else if (Math.hypot(x - drag.from[0], y - drag.from[1]) * scale > DRAG_PX) m[drag.k] = [cm(drag.from[0]), cm(drag.from[1]), deg(y - drag.from[1], x - drag.from[0])]; // a person's own, over an offered one too
     },
     up() { drag = null; },
     drop_new() { // a second finger: it was the map that was meant
@@ -62,6 +64,22 @@ export function createMarks() {
     get held() { return drag !== null; },
   };
 }
+
+// ------------------------------------------------------------------ places taken with one press
+// What the last job left: {pallet: where pallets were put down, drop: where the last one was picked up}. A pallet is taken
+// up again from the side the forks came out of, so the place of a drop is a pallet's as it is, and the other way round.
+export function roundOffers(r) {
+  const down = r && !["running", "stopping"].includes(r.state) && r.done?.includes("down");
+  return { pallet: down && r.drop ? [r.drop] : [], drop: down && r.pallet ? [r.pallet] : [] };
+}
+// of those, the ones for the mark that is due now; null: none
+export function offered(offers, marks) {
+  const what = !marks?.pallet ? "pallet" : !marks.drop ? "drop" : null;
+  const places = (what && offers?.[what] || []).filter((p) => what === "pallet" || Math.hypot(p[0] - marks.pallet[0], p[1] - marks.pallet[1]) > BOX.half * 2);
+  return places.length ? { what, places } : null;
+}
+export const PALLET_TOO = "지도의 [옮긴 팔레트]를 누르면 그 자리로 고릅니다. 다른 팔레트는 포크가 들어갈 앞면을 누른 채, 들어갈 쪽으로 끕니다.";
+export const DROP_TOO = "[지난번 자리]를 누르면 집었던 곳에 다시 놓습니다. 다른 곳은 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.";
 
 // ------------------------------------------------------------------ what to ask for next
 export const onDrive = (hub) => hub?.mode === "teleop" && hub.teleop_variant?.kind === "drive";
@@ -240,8 +258,8 @@ export function moveView(v) {
   const both = ["pallet", "drop"];
   const old = r.can?.next ? [["oldround", "하던 작업 보기"]] : null; // set aside: still there to go on with
   const onForks = !r.can?.next && r.carrying ? '<p class="note">포크에 팔레트가 실려 있으면 [처음]의 운전하기로 먼저 내려놓으세요.</p>' : ""; // a round of another map
-  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지 아직 찾고 있습니다. 자리는 먼저 찍어도 됩니다.</p>'), side: old, marks: both };
-  if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
+  if (marks.need === "pallet") return { ...STILL, title: "팔레트가 있는 자리를 누르세요", text: offered(v.offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다.", mid: onForks + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지 아직 찾고 있습니다. 자리는 먼저 찍어도 됩니다.</p>'), side: old, marks: both };
+  if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: offered(v.offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
   const raised = highNotes(v.raised).map((x) => `<p class="note">${x}</p>`).join("");
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
   return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
