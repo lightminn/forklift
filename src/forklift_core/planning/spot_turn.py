@@ -193,7 +193,7 @@ def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, confi
     if abs(ha._wrap(start.yaw_rad - goal.yaw_rad)) > ON_RAD:
         return None
     gear = 1 if (goal.x_m - start.x_m) * ahead + (goal.y_m - start.y_m) * across > 0.0 else -1
-    one = replace(config, **SHOT, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
+    one = replace(config, **{**SHOT, "collision_step_m": STEP_M}, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
     extra = {"barred": barred} if barred else {}
     for off in (0.0, *(s * n * 0.01 for n in range(1, round(BESIDE_MOST_M * 100) + 1) for s in (1, -1))):
         if deadline is not None and time.monotonic() > deadline:

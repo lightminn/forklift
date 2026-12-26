@@ -179,9 +179,9 @@ def test_a_truck_a_little_turned_between_the_walls_is_evened_out_on_its_way_out(
 
 def test_a_goal_behind_on_the_same_line_is_backed_to():
     """Codex 2026-12-27: 0.6 m back between the walls was no way, or 10.6 m out and in."""
-    walls = [Rectangle(2.0, 0.89, 4.0, 1.0, 0.0), Rectangle(2.0, -1.46, 4.0, 1.0, 0.0)]
+    walls = [Rectangle(2.0, 0.88, 4.0, 1.0, 0.0), Rectangle(2.0, -1.47, 4.0, 1.0, 0.0)]
     box, bounds = Footprint(1.42, 0.17, 0.345), Bounds(-6.0, 4.5, -3.0, 3.0)
-    got = st.straight_on(Pose2D(2.0, 0.0, 0.0), Pose2D(1.4, 0.0, 0.0), walls, box, bounds, replace(CONFIG, clearance_m=0.005))
+    got = st.straight_on(Pose2D(2.0, 0.005, 0.0), Pose2D(1.4, 0.005, 0.0), walls, box, bounds, replace(CONFIG, clearance_m=0.005))
     assert got is not None and got.directions.max() < 0 and got.length_m < 0.7
 
 

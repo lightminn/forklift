@@ -231,6 +231,13 @@ def test_along_a_trailers_wall_the_truck_goes_on_a_little_nearer_than_in_an_aisl
     assert not goes(near, 0.06, (2.0, 0.0, 0.0)) and goes(near, 0.005, (2.0, 0.0, 0.0), far)
     assert goes(near, 0.005, far) and not goes(near, 0.005, far, far)  # out of where it set out from; on no such line
     assert not goes((-1.0, 3.5, 0.37, 0.6), 0.005, (2.0, 0.0, 0.0))
+    w = world([near, RIGHT], narrow=True)
+    w.permit.put_fix(fix(w.permit))
+    w.permit.set_narrow(0.005, far)
+    w.permit._lines[1] = (-3.1, 0.0, 0.0)
+    w.permit.put_fix(fix(w.permit, "L2", "refused"))  # Codex 2026-12-27: a look refused where it stands, and planned on from there
+    w.step(5)
+    assert straight(w)[0] >= 0.1
 
 
 def test_the_line_is_the_goals_own_and_no_longer_than_a_trailer():

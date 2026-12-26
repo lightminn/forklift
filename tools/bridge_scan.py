@@ -1325,6 +1325,8 @@ class ScanPermit:
         moving = fix is not None and fix.get("moving") is True
         if moving and self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
             return
+        if fix is not None and not moving:
+            self._lines[1] = None  # stood for a look, taken or refused: the next way is planned out of here
         self.fb_fix = fix
         if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
             if self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
@@ -1334,8 +1336,6 @@ class ScanPermit:
             if float(fix["stamp_s"]) > self._fb_void_s:
                 self.fb_void = None
             self._short, self._short_top = [0.0, 0.0], 0.0  # what came before the look is in it
-            if not moving:
-                self._lines[1] = None  # the next way is planned out of here
             for t, add in self._short_log if moving else ():
                 if t > float(fix["stamp_s"]):  # ... and what came after the scan is not
                     self._short = [0.0, 0.0] if add is None else [max(0.0, a + b) for a, b in zip(self._short, add)]
