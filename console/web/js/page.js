@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { BOX, createMarks, createRoundTask, dropTooHigh, onDrive, placesOf, relives, setAside, tookWords } from "./moves.js";
+import { BOX, createMarks, createRoundTask, dropTooHigh, offered, onDrive, placesOf, relives, roundOffers, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { createOperateTask, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
@@ -27,7 +27,7 @@ import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createSpot, createSpotTask, goalOf, leftWords, watched } from "./spot.js";
 import { createSurveyTask, madeOf, newName, newTitle, START_MS, stoodOf, titleOf, unseenOf } from "./surveys.js";
-import { batteryWords, forkWords, onTheWay, readyIn, STILL } from "./words.js";
+import { batteryWords, createCountdown, forkWords, inWords, onTheWay, readyIn, STILL, waitWords } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -135,6 +135,8 @@ function settleDrop() { // on a platform the truck puts down on, the place goes 
   const p = marks.drop && under(platforms.list, marks.drop, BOX);
   if (p && M.can?.includes("drop") && mostHigh().put !== null && p.high <= mostHigh().put + 1e-9) marks.set("drop", settle(p, marks.drop, BOX));
 }
+const countdown = createCountdown();
+const BLANK = { ...STILL, title: "지도를 불러오지 못했습니다", text: "화면을 새로 고쳐도 안 나오면 [처음]의 지도 만들기에서 지도를 다시 고르세요." };
 const glide = createGlide(); // the truck as drawn: between two states too
 let placing = createPlacing();
 const hub = createHubLink({ clientId, leaseId: () => session.generations.lease_id, onStatus: (st) => {
@@ -847,7 +849,7 @@ map.addEventListener("pointerdown", (e) => {
   if (S.screen === "map" || S.care || e.button !== 0 || !S.view.fitted) return;
   if (M.pick) Object.assign(M, { down: to, gen: genNow(), downId: M.pickId, on: S.screen });
   else if (S.screen === "go" && S.shows?.spot) spot.down(world(to), S.view.scale, to);
-  else if (M.can && S.screen === "move") marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can });
+  else if (M.can && S.screen === "move") marks.down(world(to), { scale: S.view.scale, truck: truckAt(), only: M.can, offers: M.offers });
 });
 map.addEventListener("pointermove", (e) => {
   const was = ptr.get(e.pointerId);
@@ -904,7 +906,7 @@ function movePicture(st) {
   const r = hub.status?.round;
   const live = r && !M.anew && (r.state === "running" || r.state === "stopping" || r.can?.next || (r.state === "done" && M.watched));
   const done = live ? r.done : [];
-  return { pallet: live ? r.pallet : marks.pallet, drop: live && !M.can ? r.drop : marks.drop, home: live && r.state !== "done" && done.includes("goto") ? r.home : null,
+  return { offers: M.offers, pallet: live ? r.pallet : marks.pallet, drop: live && !M.can ? r.drop : marks.drop, home: live && r.state !== "done" && done.includes("goto") ? r.home : null,
     load: Boolean(live && r.carrying), down: done.includes("down"), edit: M.can ?? [], places: M.pick, path: live ? gotoDrawing(st.goto, null)?.path ?? null : null };
 }
 // the place the truck is sent to: as marked, then where it is to stand and the way there; a goal of another page's too
@@ -933,8 +935,9 @@ function drawOperate() {
   const own = has?.site_map ? siteMapToDraw(has.pose ? has : { ...has, pose: { frame: "map" } }, siteFetch.site, siteFetch.off) : null;
   const site = own ?? (dm?.ready && (!has?.site_map || has.site_map.map_id === dm.map_id) ? madePicture(dm) : null);
   const move = S.screen === "move" || run && holdsJob(run) ? operatePicture(other ? null : ran.shown(hub.status), { marks, keep: ran, edit: M.can ?? [], places: M.pick && M.aim ? [M.aim] : M.pick }) : null;
+  if (move) move.offers = M.offers;
   ofTheMap(site, own ? has.site_map.map_id : dm?.map_id ?? null);
-  S.onMap = [[has?.pose && [has.pose.x_m, has.pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1]].filter(([p]) => p).map(([p, weight]) => [p[0], p[1], weight]);
+  S.onMap = [[has?.pose && [has.pose.x_m, has.pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], ...(move?.offers?.places ?? []).map((p) => [p, 1])].filter(([p]) => p).map(([p, weight]) => [p[0], p[1], weight]);
   drawPageMap(map, { site, pose: site && !M.pick && has?.pose, chassis: S.chassis, move: site && move, platforms: site && flat(), held: ptr.size > 0 }, tok, S.view);
 }
 function drawMap() {
@@ -966,9 +969,9 @@ function drawMap() {
   const pose = kept ?? (on ? { x_m: on[0], y_m: on[1], yaw_rad: on[2] } : null);
   const scan = !st.goto && S.scan && S.scan.frame === st.pose?.frame && viewGenMatches(S.scan.viewGen, st.view)
     && scanDrawable({ ageS: (now() - S.scan.at) / 1000 }) ? (site ? S.scan.points : onPicture(S.scan.points)) : null;
-  const move = S.screen === "move" && operates() ? operatePicture(null, { marks, keep: ran, edit: M.can ?? [] }) : S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : S.screen === "go" || st.goto?.goal?.handed ? spotPicture(st) : M.pick ? { places: M.pick, edit: [] } : null;
+  const move = S.screen === "move" && operates() ? { ...operatePicture(null, { marks, keep: ran, edit: M.can ?? [] }), offers: M.offers } : S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : S.screen === "go" || st.goto?.goal?.handed ? spotPicture(st) : M.pick ? { places: M.pick, edit: [] } : null;
   if (st.goto) ofTheMap(site, st.goto.map_id);
-  S.onMap = [[pose && [pose.x_m, pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], [move?.home, 1], [move?.target ?? move?.spot?.at, 1]].filter(([at]) => at).map(([at, weight]) => [at[0], at[1], weight]); // the truck before the marks
+  S.onMap = [[pose && [pose.x_m, pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], [move?.home, 1], [move?.target ?? move?.spot?.at, 1], ...(move?.offers?.places ?? []).map((p) => [p, 1])].filter(([at]) => at).map(([at, weight]) => [at[0], at[1], weight]); // the truck before the marks
   drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null, held: ptr.size > 0 }, tok, S.view);
 }
 
@@ -986,15 +989,19 @@ function draw() {
   S.startAt = coming ? S.startAt ?? now() : null;
   S.findAt = st?.goto && !gotoPose(st.goto) && !placesOf(st) ? S.findAt ?? now() : null;
   G.lacks = st && !st.goto ? G.lacks ?? now() : null;
+  const offers = S.screen !== "move" ? null : operates() ? ran.offers(hub.status) : roundOffers(hub.status?.round);
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
-    move: { relives: S.r !== null, task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
+    move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) } },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
-    oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
+    oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), offers, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
       notes: limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status }) } : null };
-  const card0 = pageView(seen0);
+  const seen1 = pageView(seen0);
+  // nothing can be marked where no map is drawn
+  S.blankAt = S.screen === "move" && Array.isArray(seen1.marks) && seen1.marks.length === 2 && (operates() ? oper : round).job === null && !P.site ? S.blankAt ?? now() : null;
+  const card0 = S.blankAt !== null && now() - S.blankAt > 4000 ? BLANK : seen1;
   // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? (st?.goto || operates()) && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
@@ -1006,11 +1013,10 @@ function draw() {
     marks.clear();
   }
   if (v.marks?.length === 1 && marks.drop === null) for (const k of ["pallet", "drop"]) marks.set(k, r[k]);
-  Object.assign(M, { can: v.marks ?? null, pick: v.choice ?? (v.pick && round.job === null ? placesOf(st) : null), pickFor: v.pick === "here" ? "place" : v.pick,
+  Object.assign(M, { can: v.marks ?? null, offers: v.marks?.length === 2 ? offered(offers, operates() ? operateMarks() : marks) : null, pick: v.choice ?? (v.pick && round.job === null ? placesOf(st) : null), pickFor: v.pick === "here" ? "place" : v.pick,
     pickId: v.choice ? startPlaces(runNow())?.id ?? null : null });
-  // its estimate goes up and down: the page's only down
-  if (!v.wait?.left) S.wait = null;
-  else S.wait = { left: Math.min(v.wait.left, S.wait?.left ?? Infinity), part: Math.max(v.wait.part, S.wait?.part ?? 0) };
+  const left = countdown((st?.armed ? waitWords(st.why)?.left : null) ?? readyIn(st));
+  S.wait = v.wait?.left ? { part: Math.max(v.wait.part, S.wait?.part ?? 0) } : null;
   const card = `<h2>${v.title}</h2>${v.text ? `<p>${v.text}</p>` : ""}${v.mid ?? ""}`;
   S.shows = v;
   const press = (v.go ? `<button class="go${v.go.moves ? " moves" : ""}" type="button" data-act="${v.go.act}">${v.go.label}</button>` : "")
@@ -1066,8 +1072,7 @@ function draw() {
   set("way", onTheWay(st));
   set("left", leftWords(st));
   set("starting", S.startAt === null ? "" : `${Math.floor((now() - S.startAt) / 1000)}초 지났습니다.`);
-  set("wake", S.wait ? `${S.wait.left}초` : "");
-  set("soon", `${readyIn(st) ?? 1}초`);
+  set("wake", inWords(left));
   set("speed", Number.isFinite(st?.rear_axle_speed_mps) ? `지금 초속 ${Math.abs(st.rear_axle_speed_mps).toFixed(1)} m 입니다.` : "");
   if (st?.survey && now() - (S.areaAt ?? 0) > 1000) Object.assign(S, { areaAt: now(), seenM2: S.seen.seenM2 });
   const mins = (ms) => (ms < 60000 ? `${Math.floor(ms / 1000)}초` : `${Math.floor(ms / 60000)}분 ${Math.floor(ms / 1000) % 60}초`);
