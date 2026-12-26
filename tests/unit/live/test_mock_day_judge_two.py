@@ -19,7 +19,7 @@ def day(tmp_path, monkeypatch, home=((0.0, 0.0, 0.0),) * 2, way_home=None, steps
     """A run by its poses, 1 s each (the ones of ws1 29797): pick, carry, put down, out, home -- twice."""
     w = tmp_path / "w1"
     w.mkdir(parents=True)
-    rows, events, said, t = [(0, 0.0, 0.0, 0.0)], [{"event": "world_up", "mono_ns": 0}], [], 0
+    rows, events, said, t = [(0, 0.0, 0.0, 0.0)], [{"event": "world_up", "mono_ns": 0, "pallets": [[3.6, 0, 0]]}], [], 0
 
     def at(pose):
         nonlocal t
@@ -28,12 +28,13 @@ def day(tmp_path, monkeypatch, home=((0.0, 0.0, 0.0),) * 2, way_home=None, steps
 
     for n, x in enumerate((3.5, 4.6), 1):
         if n == 2:
-            events.append({"event": "put", "mono_ns": t, "pallet": [3.6, 0, 0], "before": [3.5, -1.516, DOWN]})
+            events.append({"event": "put", "mono_ns": t, "pallet": [3.6, 0, 0], "before": [3.5, -1.516, DOWN], "id": 1})
+        said.append({"what": "the job begins", "n": n, "mono": t / S, "mark": [3.6, 0, 0], "pallet": [3.6, 0.05, 0]})
         at((2.318, 0.0, 0.0))
-        events.append({"event": "lifted", "mono_ns": t, "pallet_in_rear": list(rel), "taken": True, "least_gap_m": 0.05})
+        events.append({"event": "lifted", "mono_ns": t, "pallet_in_rear": list(rel), "taken": True, "least_gap_m": 0.05, "id": n - 1})
         at((1.69, 0.0, 0.0))
         at((x, -0.234, DOWN))
-        events.append({"event": "lowered", "mono_ns": t, "pallet": [x, -1.516, DOWN], "carried": True})
+        events.append({"event": "lowered", "mono_ns": t, "pallet": [x, -1.516, DOWN], "carried": True, "id": n - 1})
         at((x, 0.3, DOWN))
         events.append({"event": "forks_out", "mono_ns": t, "least_gap_m": 0.05})
         at((x, 0.3, DOWN))
@@ -75,6 +76,27 @@ def test_not_home_or_not_ended_is_not_complete(tmp_path, monkeypatch, off):
 def test_the_way_home_through_its_own_pallet_is_a_collision(tmp_path, monkeypatch):
     code, out = day(tmp_path, monkeypatch, way_home=(4.6, -1.5, 0.0))
     assert code == 1 and out["collision"] and out["pallets"][1]["truck_to_it_after_m"] == 0.0
+
+
+def test_a_pallet_taken_from_where_it_was_put_and_one_that_stood_by(tmp_path, monkeypatch):
+    """The second job takes the first one's pallet again: it is none of the others, wherever the truck passes; another that
+    stands where the truck drives is met."""
+    code, out = day(tmp_path, monkeypatch)
+    assert [r["pallet"] for r in out["pallets"]] == [0, 1] and out["pallets"][1]["loaded_to_others_m"] > 0
+    assert out["pallets"][0]["mark_off"] == {"cm": 5.0, "deg": 0.0} and out["pallets"][0]["others_m"] is None
+    w = tmp_path / "w1"
+    ev = [json.loads(x) for x in (w / "events.jsonl").read_text().splitlines()]
+    said = json.loads((w / "person_two.json").read_text())
+    said["spots"][1] = {"pallet": "put", "turn": 8.0, "drop": [4.6, -1.5, -90]}
+    (w / "person_two.json").write_text(json.dumps(said))
+    again = [{**e, "id": 0, **({"event": "turned"} if e["event"] == "put" else {})} if "id" in e else e for e in ev]
+    (w / "events.jsonl").write_text("\n".join(map(json.dumps, again)))
+    assert judge_two.main() == 0
+    out = json.loads((w / "judge_two.json").read_text())
+    assert [r["pallet"] for r in out["pallets"]] == [0, 0] and out["pallets"][1]["others_m"] is None
+    again[0]["pallets"].append([2.3, 0.0, 0.0])
+    (w / "events.jsonl").write_text("\n".join(map(json.dumps, again)))
+    assert judge_two.main() == 1 and json.loads((w / "judge_two.json").read_text())["collision"]
 
 
 def test_a_carried_pallet_counts_as_it_lies_on_the_forks():
