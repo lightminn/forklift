@@ -29,8 +29,11 @@ from forklift_core.planning.pallet_mission import (
     SyntheticMissionGeometry,
     TransportScenario,
     _append_straight,
+    _join_prefix,
     _keepout_of,
+    _reversed_by,
     _search,
+    _straight_path,
     _straight_plan,
     make_transport_planner_config,
     scenario_props,
@@ -195,6 +198,85 @@ def hull_clear_of_reach(poses, footprint, hull: Rectangle, reach_m: float) -> bo
     poses, rc = np.asarray(poses, float), _rect_corners(hull)
     near = poses[~(_apart_at_least(poses, footprint, hull) > float(reach_m) + 1e-9)]  # the others are clear without it
     return all(polygon_distance(_corners(p, footprint), rc) > float(reach_m) for p in near)
+
+
+def leaving(poses, directions, footprint, hull: Rectangle, reach_m: float) -> int:
+    """How many poses at the head of a way are the straight back out of the pallet's reach (0: it does not start in it, or
+    not so). There the outline passes over nothing but the floor it stands on and what is behind the truck
+    (``_backs_off`` looks at that), so the pallet before it is not asked about; from the pose of this index on it is."""
+    poses, back = np.asarray(poses, float), np.asarray(directions) < 0
+    if len(poses) < 2 or not back[1] or hull_clear_of_reach(poses[:1], footprint, hull, reach_m):
+        return 0
+    x, y, yaw = poses[0]
+    aside = (poses[:, 0] - x) * -math.sin(yaw) + (poses[:, 1] - y) * math.cos(yaw)
+    straight = back & (np.abs(aside) < 1e-4) & (np.abs(poses[:, 2] - yaw) < 1e-4)
+    straight[0] = True
+    for n in range(1, len(poses)):
+        if not straight[n]:
+            return 0
+        if hull_clear_of_reach(poses[n:n + 1], footprint, hull, reach_m):
+            return n
+    return 0
+
+
+def clipped(hull: Rectangle, clip_m: float) -> Rectangle:
+    """``hull`` with its near side (the one the truck goes in by) ``clip_m`` farther in."""
+    c, s = math.cos(hull.yaw_rad), math.sin(hull.yaw_rad)
+    return Rectangle(hull.x_m + clip_m / 2 * c, hull.y_m + clip_m / 2 * s, hull.length_m - clip_m, hull.width_m, hull.yaw_rad)
+
+
+BACK_OFF_STEP_M = 0.01
+BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
+BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
+
+
+def _backs_off(start: Pose2D, footprint: Footprint, pallet: Rectangle, least: Rectangle | None, obstacles, bounds, clearance_m: float,
+               occupancy, limit_m: float) -> dict | None:
+    """How far straight back a start inside the pallet's grown rectangle goes first (the brief's cases C and D):
+    ``length_m``, ``clip_m`` (at most ``clip_most_m``) and ``blocked``; None: not at all. Behind it, everything but the pallet is kept
+    ``clearance_m`` off, or not touched where the truck stands nearer than that already. With no room to come all the way
+    out it goes as far as there is, and the pallet's near side is taken that much farther in (``clip_m``), never nearer
+    to the pallet as it was put or seen than ``least``."""
+    from forklift_core.planning.grid_collision import make_checker
+
+    others, whole = make_checker(obstacles, footprint, bounds, occupancy), make_checker([*obstacles, pallet], footprint, bounds, occupancy)
+
+    def at(d):
+        p = _reversed_by(start, d)
+        return (p.x_m, p.y_m, p.yaw_rad)
+
+    far, most = None, []
+    for margin in (clearance_m, 0.0):
+        run, k = [], 0
+        while k * BACK_OFF_STEP_M <= limit_m + 1e-9 and others.free(at(k * BACK_OFF_STEP_M), margin):
+            run.append(round(k * BACK_OFF_STEP_M, 6))
+            k += 1
+        out = next((d for d in run if d > 0.0 and whole.free(at(d), clearance_m)), None)
+        if out is not None:
+            far = {"length_m": min(out + BACK_OFF_PAD_M, run[-1]), "clip_m": 0.0, "blocked": False}
+            if not whole.free(at(far["length_m"]), clearance_m):
+                far["length_m"] = out
+            break
+        most = run if len(run) > len(most) else most
+    room = 0.0
+    if least is not None:
+        c, s = math.cos(pallet.yaw_rad), math.sin(pallet.yaw_rad)
+        room = max(0.0, (least.x_m - pallet.x_m) * c + (least.y_m - pallet.y_m) * s + (pallet.length_m - least.length_m) / 2)
+    if far is None:
+        ends = [d for d in reversed(most) if others.free(at(d), clearance_m)]
+        for i in range(1, int(math.floor(room / BACK_OFF_STEP_M + 1e-9)) + 1) if ends else ():
+            clip = round(i * BACK_OFF_STEP_M, 6)
+            if make_checker([clipped(pallet, clip)], footprint, bounds, None).free(at(ends[0]), clearance_m):
+                far = {"length_m": ends[0], "clip_m": clip, "blocked": True}
+                break
+    if far is None:
+        return None
+    if far["length_m"] > 0.0:
+        half = far["length_m"] / 2
+        behind = Footprint(half, half, footprint.half_width_m)
+        if not polygon_distance(_corners(_reversed_by(start, footprint.rear_m + half), behind), _rect_corners(pallet)) > 0.0:
+            return None  # the pallet is behind the truck
+    return {**far, "clip_most_m": room}
 
 
 HULL_REACH_ROOM_M = 0.002  # the search's checks step along the way; the adoption looks at every pose
@@ -426,18 +508,18 @@ def straight_free(start, to_m: float, footprint, hull: Rectangle, area: Rectangl
     return d, None
 
 
-def b_sweep_refusal(rear, footprint, hull: Rectangle, area: Rectangle, *, speed_mps: float, latency_s: float,
+def b_sweep_refusal(rear, footprint, hull: Rectangle | None, area: Rectangle, *, speed_mps: float, latency_s: float,
                     decel_mps2: float, kappa_max_inv_m: float, margin_m: float = 0.0) -> str | None:
     """Both blades (the whole outline) through the full stop (plan 10b-2, Codex rounds 10-18): the rear axle may
     travel ``s = v * latency + v^2 / (2 a)`` along an arc of curvature at most ``kappa_max`` (the steering interval,
     seeded at the mechanical limits), so every outline point moves at most ``s (1 + r kappa)`` with ``r`` its
     distance from the rear axle. Refused (``b_sweep_bound``) when that reach meets the target rectangle or leaves the
-    confirmed area."""
+    confirmed area. No ``hull``: the area alone."""
     corners = _corners(rear, footprint)
     x0 = (rear.x_m, rear.y_m) if hasattr(rear, "x_m") else (float(rear[0]), float(rear[1]))
     reach = sweep_reach(footprint, speed_mps=speed_mps, latency_s=latency_s, decel_mps2=decel_mps2,
                         kappa_max_inv_m=kappa_max_inv_m, margin_m=margin_m)
-    if not polygon_distance(corners, _rect_corners(hull)) > reach:
+    if hull is not None and not polygon_distance(corners, _rect_corners(hull)) > reach:
         return "b_sweep_bound"
     if not path_inside([(x0[0], x0[1], rear.yaw_rad if hasattr(rear, "yaw_rad") else float(rear[2]))], footprint,
                        area, margin_m=reach):
@@ -455,6 +537,7 @@ class BApproach:
     blocking_pallets: tuple = ()  # plan 2026-12-17: the other pallets a failed plan's way goes through
     other_gaps: dict | None = None  # name -> the truck's smallest distance to it on the path (None: none were given)
     out_of_time: bool = False  # a way round the other pallets was still being looked for when its time ended
+    back_off: dict | None = None  # the straight back from a start too close to the pallet (``_backs_off``)
 
 
 def plan_approach(scenario: TransportScenario, config=None, *, geometry: SyntheticMissionGeometry,
@@ -462,7 +545,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
                   budget_s: float | None = None, relook_m: float | None = None,
-                  permit_clearance_m: float = 0.0) -> BApproach:
+                  permit_clearance_m: float = 0.0, back_off_m: float = 0.0,
+                  back_off_least: Rectangle | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -478,7 +562,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md 6): searched at this clearance, the
     permission's own, where the planner's is wider; the pallet itself is kept as far from as before. Not for the relook
-    move. The worker asks it after both grids had no way at the planner's."""
+    move. The worker asks it after both grids had no way at the planner's.
+
+    ``back_off_m`` > 0 (docs/plans/2026-12-27-too-close-start.md): a start the pallet's rectangle leaves no search from goes
+    straight back first, at most this far, and the way is searched from there (``_backs_off``; ``back_off_least``: the
+    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
@@ -490,6 +578,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
                      straight_m=straight)
 
+    backed: dict = {}
+
     def note(stage, result):
         if trace is not None:
             trace.append({"stage": stage, "status": result.status, "length_m": float(result.length_m),
@@ -500,7 +590,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         warn = tuple(warnings)
         if plan.success and np.any(np.asarray(plan.approach.directions) < 0):
             warn = warn + ("b_reverse",)
-        return BApproach(plan, straight, warn, geo, d_now)
+        if plan.success and backed:
+            warn = warn + ("b_backs_off",)
+        return BApproach(plan, straight, warn, geo, d_now, back_off=dict(backed) if backed else None)
 
     props = scenario_props(scenario)
     more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
@@ -523,18 +615,46 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         more = 2 * (clearance - permit_clearance_m)
         pallet = replace(pallet, length_m=pallet.length_m + more, width_m=pallet.width_m + more)
         clearance = float(permit_clearance_m)
+        if back_off_least is not None:
+            back_off_least = replace(back_off_least, length_m=back_off_least.length_m + more, width_m=back_off_least.width_m + more)
     approach_config = replace(config, clearance_m=clearance)
 
+    def search(start, pallet, also, limit, to=pickup):
+        return _search(start, to["prealign"], search_props + [pallet, *also], geo.unloaded_footprint, bounds,
+                       approach_config, occupancy=occupancy, deadline=op.sooner(deadline, limit))
+
     def way(also=(), limit=None):
-        approach = note("approach_search", _search(start, pickup["prealign"], search_props + [pallet, *also],
-                                                   geo.unloaded_footprint, bounds, approach_config,
-                                                   occupancy=occupancy, deadline=op.sooner(deadline, limit)))
+        approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
+        if approach.status == "invalid_start" and back_off_m > 0.0:
+            off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
+                             float(back_off_m))
+            if off is not None:
+                end = _reversed_by(start, off["length_m"])
+                # with little room behind, the last straight may be shorter, and with too little for that the stand is as
+                # much nearer as the pallet's near side
+                last, clip = straight, off["clip_m"]
+                asks = [(x, clip) for x in (straight, *(x for x in BACK_OFF_STRAIGHTS_M if x < straight))]
+                short = BACK_OFF_STRAIGHTS_M[-1]
+                while asks[-1][1] + short + BACK_OFF_STEP_M <= off["clip_most_m"]:
+                    asks.append((short, asks[-1][1] + short + BACK_OFF_STEP_M))
+                for last, clip in asks:
+                    pallet_ = clipped(pallet, clip)
+                    to = site_poses(target_pickup, b_geometry(
+                        geometry, c_stop_distance_m=c_stop_distance_m - clip, lens_to_fork_tip_m=lens_to_fork_tip_m,
+                        straight_m=last))
+                    rest = note("approach_search", search(end, pallet_, also, limit, to))
+                    if rest.status != "invalid_goal":
+                        break
+                backed.update(off, status=rest.status, straight_m=last, clip_m=clip)
+                approach = rest
+                if rest.success and off["length_m"] > 0.0:
+                    approach = _join_prefix(_straight_path(start, end, -1), rest, dict(off), "start_backoff")
         if trace is not None:
             trace[-1]["clearance_m"] = float(approach_config.clearance_m)
         if not approach.success:
             return done(MissionPlan(False, f"approach:{approach.status}"))
         tail = note("approach_straight", _straight_plan(
-            pickup["prealign"], pickup["approach"], 1, props + [pallet], geo.unloaded_footprint, bounds,
+            to["prealign"], to["approach"], 1, props + [pallet_], geo.unloaded_footprint, bounds,
             approach_config.clearance_m, docking_occupancy if docking_occupancy is not None else occupancy))
         if not tail.success:
             return done(MissionPlan(False, f"approach:{tail.status}"))
@@ -605,5 +725,5 @@ def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, cl
 
 
 __all__ = ["BOUND_KEYS", "B_MIN_STRAIGHT_M", "BApproach", "Rectangle", "b_clearance", "b_envelope", "b_geometry",
-           "b_straight_m", "b_sweep_refusal", "fork_clearance", "lens_face_distance", "path_deviation", "path_inside", "plan_approach",
+           "b_straight_m", "b_sweep_refusal", "clipped", "leaving", "fork_clearance", "lens_face_distance", "path_deviation", "path_inside", "plan_approach",
            "b_path_hash", "polygon_distance", "range_rectangle", "stop_shape_clear", "stop_shape_inside", "stop_way"]
