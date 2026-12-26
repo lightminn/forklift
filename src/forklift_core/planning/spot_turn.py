@@ -30,19 +30,20 @@ ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
 LOOK_ON = 6  # joins tried after the best way so far (1-3 s each where they fail)
 
 
-def strokes(pose, turn: int, gear: int, checker, config) -> list:
+def strokes(pose, turn: int, gear: int, checker, config, *, barred=(), driven: int = 1, deadline=None) -> list:
     """``[(poses, gear, curvature), ...]``: the first pose of each is where it starts. ``turn``: 1 left, -1 right; ``gear``:
-    the first stroke's. Empty when there is room neither way."""
+    the first stroke's. Empty when there is room neither way. ``driven``: -1 for a goal's, which the truck drives the other way
+    round: the gear a ``barred`` way is held against. ``deadline``: no stroke is begun after it."""
     k = config.curvature_limit_inv_m
     margin = ha.sweep_margin_m(config.clearance_m, STEP_M, checker.radius_m, k)
     got, at, left, stuck = [], tuple(float(v) for v in pose), TURN_RAD, 0
-    while len(got) < STROKES_MOST and left > 1e-6 and stuck < 2:
+    while len(got) < STROKES_MOST and left > 1e-6 and stuck < 2 and (deadline is None or time.monotonic() <= deadline):
         curvature, way, turned = gear * turn * k, [at], 0.0
         while len(way) * STEP_M <= STROKE_MOST_M + 1e-9 and turned < left - 1e-6:
             if not checker.free(ha._advance(way[-1], gear * STEP_M / 2, curvature), margin):
                 break
             on = ha._advance(way[-1], gear * STEP_M, curvature)
-            if not checker.free(on, margin):  # as the next stroke's first step asks: ended nearer it could not start
+            if barred and ha._through_bar(way[-1], driven * gear, barred) or not checker.free(on, margin):  # as the next stroke's first step asks: ended nearer it could not start
                 break
             way.append(on)
             turned += STEP_M * k
@@ -89,25 +90,26 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
     for end, name in zip(ends, ("start", "goal"), strict=True):
         if not checker.free(end, config.clearance_m):
             return ha._failure(f"invalid_{name}")
-    outs, intos = ([strokes(end, turn, gear, checker, config) for turn in (1, -1) for gear in (1, -1)] for end in ends)
+    outs, intos = ([strokes(end, turn, gear, checker, config, barred=barred, driven=driven, deadline=deadline)
+                    for turn in (1, -1) for gear in (1, -1)] for end, driven in zip(ends, (1, -1), strict=True))
     tries = {}  # the nearest ends first: the turn left between them, as the way it takes, and what lies between
-    for a in SHARES:
+    for a in SHARES if deadline is None or time.monotonic() <= deadline else ():
         for b in SHARES:
             for out in outs:
                 for into in intos:
                     n, m = round(a * len(out)), round(b * len(into))
                     p, q = out[n - 1][0][-1] if n else ends[0], into[m - 1][0][-1] if m else ends[1]
-                    if n + m:
+                    if n + m or ends[0] == ends[1]:
                         apart = abs(ha._wrap(p[2] - q[2])) / config.curvature_limit_inv_m + hypot(p[0] - q[0], p[1] - q[1])
                         tries.setdefault((*np.round(p, 3), *np.round(q, 3)), (apart, n + m, out[:n], into[:m]))
     join = replace(config, **JOIN, max_expansions=JOIN_EXPANSIONS, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
-    best, failed, late, since = None, ha._failure("no_path"), False, 0
+    best, failed, late, since = None, ha._failure("no_path"), deadline is not None and time.monotonic() > deadline, 0
     for _, _, out, into in sorted(tries.values(), key=lambda t: t[:2]):
         if late := deadline is not None and time.monotonic() > deadline:
             break
         if best is not None and (since >= LOOK_ON or gear_changes(best) <= ENOUGH_CHANGES or len(out) + len(into) - 1 >= gear_changes(best)):
             continue
-        a, b = (Pose2D(*out[-1][0][-1]) if out else start), (Pose2D(*into[-1][0][-1]) if into else goal)
+        a, b = (Pose2D(*way[-1][0][-1]) if way else end for way, end in ((out, start), (into, goal)))
         extra = {"barred": barred} if barred else {}
         got = ha.plan_hybrid_astar(a, b, obstacles, footprint, bounds, join, occupancy=occupancy, deadline=deadline, **extra)
         since += 1
