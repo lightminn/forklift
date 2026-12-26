@@ -187,6 +187,26 @@ def ended_short(grid: slam_map.Grid, laser_xy, points) -> np.ndarray:
     return length + 2 * res < first
 
 
+def clear_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
+                   range_min_m: float, range_max_m: float) -> float:
+    """The share of the endpoints on a wall with those that ended before one left out, never more than half of the scan."""
+    points = endpoints(laser_pose, ranges, angle_min_rad, angle_increment_rad, range_min_m, range_max_m)
+    if not len(points):
+        return math.nan
+    rows, cols, inside = grid.cells_of(points)
+    on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
+    judged = on_wall | ~ended_short(grid, laser_pose[:2], points)
+    return float(on_wall.sum()) / max(float(judged.sum()), len(points) / 2)
+
+
+def endpoints(laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float, range_min_m: float, range_max_m: float):
+    r = np.asarray(ranges, float)
+    angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
+    measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
+    return np.column_stack((laser_pose[0] + r[measured] * np.cos(angles[measured]),
+                            laser_pose[1] + r[measured] * np.sin(angles[measured])))
+
+
 def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
                          range_min_m: float, range_max_m: float) -> float:
     """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (endpoints on the survey's occupied cells
@@ -196,24 +216,13 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     (``matched_wall_normal_eig`` at least ``EDGE_MIN_NORMAL_EIG``, a hit only through the dilation giving no
     direction) -- one wall, or two parallel ones, cannot tell a slide along them; otherwise the score is the
     shared one. An endpoint further out (an open door, an object outside the map) or past the -x / -y edges is a miss.
-    The shared score (sim L4) is unchanged.
-
-    Things the map does not know stand between the truck and its walls on most days (docs/plans/2026-12-27-start-check-hidden.md):
-    the points that ended before a wall are left out too, never more than half of the scan, and that share is taken where it
-    is ``HIDDEN_MIN`` at least."""
-    r = np.asarray(ranges, float)
-    angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
-    measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
-    if not measured.any():
+    The shared score (sim L4) is unchanged."""
+    points = endpoints(laser_pose, ranges, angle_min_rad, angle_increment_rad, range_min_m, range_max_m)
+    if not len(points):
         return math.nan
-    points = np.column_stack((laser_pose[0] + r[measured] * np.cos(angles[measured]),
-                              laser_pose[1] + r[measured] * np.sin(angles[measured])))
     rows, cols, inside = grid.cells_of(points)
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
     shared = float(on_wall.sum()) / len(points)
-    clear = float(on_wall.sum()) / max(float((on_wall | ~ended_short(grid, laser_pose[:2], points)).sum()), len(points) / 2)
-    if clear >= HIDDEN_MIN:
-        return clear
     band = karto_edge_band(grid, points)
     if on_wall.sum() < 3 or matched_wall_normal_eig(grid, points, on_wall) < EDGE_MIN_NORMAL_EIG:
         return shared
@@ -273,7 +282,7 @@ class BridgeCore:
                                       f"{list(self.laser)}")
                 self.laser_checked = rl.laser_digest(obj.base_from_laser)
             self.session = obj
-            return self._begin(obj.start_id, "start", obj.start_pose, obj.deadline_ns)
+            return self._begin(obj.start_id, "start", obj.start_pose, obj.deadline_ns, obj.known)
         if self.session is None:
             return self.fault("protocol: a frame before hello")
         if isinstance(obj, rl.Seed):
@@ -286,7 +295,7 @@ class BridgeCore:
                 return self.fault("protocol: a seed with a scan in flight")
             if not self._stop():
                 return
-            return self._begin(obj.seed_id, "seed", obj.start_pose, obj.deadline_ns)
+            return self._begin(obj.seed_id, "seed", obj.start_pose, obj.deadline_ns, True)  # a declaration's: a person's word
         if isinstance(obj, rl.Cancel):
             if self.cur is None or self.cur["kind"] != "seed" or self.cur["id"] != obj.seed_id:
                 return self.fault(f"protocol: cancel of seed {obj.seed_id}, which is not the current seed")
@@ -299,12 +308,13 @@ class BridgeCore:
             return self._scan(obj)
         return self.fault(f"protocol: unexpected frame {type(obj).__name__}")
 
-    def _begin(self, ident: int, kind: str, pose, deadline_ns: int) -> None:
+    def _begin(self, ident: int, kind: str, pose, deadline_ns: int, known: bool) -> None:
         self.k += 1
         self.cur = {"id": int(ident), "kind": kind, "phase": "starting", "pose": tuple(pose),
                     "deadline_ns": int(deadline_ns), "sent": 0, "loads": 1, "active_ns": None,
                     "stopped_k": None, "map": None,
-                    "fractions": [], "poses": []}
+                    # a place known otherwise too (a person's word, or where the truck was left): the walls it sees will do
+                    "known": known, "fractions": [], "clear": [], "poses": []}
         self._state(ident, "seeding")
         self.io.start_instance(self.k, tuple(pose))
 
@@ -402,9 +412,11 @@ class BridgeCore:
             if aw["index"] in CHECK:
                 x, y, _z, yaw = self.laser
                 laser_pose = compose(pose, (x, y, yaw))
-                cur["fractions"].append(start_check_fraction(
-                    self.bundle.grid, laser_pose, scan.ranges_m, scan.angle_min_rad, scan.angle_increment_rad,
-                    scan.range_min_m, scan.range_max_m))
+                seen = (self.bundle.grid, laser_pose, scan.ranges_m, scan.angle_min_rad, scan.angle_increment_rad,
+                        scan.range_min_m, scan.range_max_m)
+                f = start_check_fraction(*seen)
+                cur["fractions"].append(f)
+                cur["clear"].append(None if f >= slam_map.READY_MIN else clear_fraction(*seen))
                 cur["poses"].append(pose)
         self._reply(scan, "processed")
         if cur["phase"] == "bootstrap" and aw["index"] == STARTUP_SCANS:
@@ -461,13 +473,17 @@ class BridgeCore:
             return
         coverage = slam_map.map_coverage(self.bundle.grid, cur["map"])
         localized = slam_map.localized(cur["fractions"], cur["poses"], cur["pose"])
+        hidden = not localized and slam_map.localized(  # the walls it sees fit, something new stands before the others
+            [f if c is None else 1.0 if c >= HIDDEN_MIN else 0.0 for f, c in zip(cur["fractions"], cur["clear"], strict=True)],
+            cur["poses"], cur["pose"])
+        localized = localized or hidden and cur["known"]
         if self._expired(cur):  # read again after the computation, right before an end state goes out
             return
         if not localized:
             cur["phase"] = "not_localized"
             return self._state(cur["id"], "not_localized",
                                f"{slam_map.NOT_LOCALIZED}: endpoint fractions "
-                               f"{[round(f, 3) for f in cur['fractions']]}")
+                               f"{[round(f, 3) for f in cur['fractions']]}" + (f", {rl.WALLS_HIDDEN}" if hidden else ""))
         cur["phase"] = "ready"
         self._state(cur["id"], "ready", None if coverage >= slam_map.MAP_LOADED_MIN else
                     f"{MAP_DIFFERS}: the loaded map shows {coverage:.3f} of the survey's occupied cells")
@@ -475,6 +491,6 @@ class BridgeCore:
 
 __all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
            "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "HIDDEN_MIN", "LOADS", "LOAD_S", "MAP_DIFFERS",
-           "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "ended_short", "karto_cells", "karto_edge_band",
+           "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "clear_fraction", "ended_short", "endpoints", "karto_cells", "karto_edge_band",
            "matched_wall_normal_eig", "scan_surface_normal",
            "start_check_fraction"]

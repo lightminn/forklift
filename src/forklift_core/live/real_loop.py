@@ -1996,6 +1996,8 @@ class RealLoop:
             "relocalize_ready": (None if core.relocalize_generation() is None
                                  else self._source_accepts("relocalize_confirm")
                                  or (None if self._source_accepts("relocalize_declare") else False)),
+            # why the start's place was not taken: the walls in sight fit, something new hides the others
+            **({"start_walls_hidden": True} if getattr(self.slam_source, "start_walls_hidden", False) else {}),
             "operator_start": None if start is None else self._start_shown(a, reg_why=reg_why),
             # U3b-2: what the D5 confirmation bound (pallet, revision, relocalization generation, region), or None
             "operator_start_binding": None if start is None or start.binding is None else dict(start.binding),

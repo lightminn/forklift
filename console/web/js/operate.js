@@ -246,6 +246,7 @@ const STUCK = {
     { label: "그 자리에 있음, 시작", act: "start_here", moves: true }, [["reopen", "다시 켜기"]]],
   camera: ["카메라가 켜지지 않았습니다", "카메라의 USB 선을 보고 다시 켜세요. 카메라 없이 가면 지도에 찍은 자리 그대로 포크를 넣습니다.", { label: "다시 켜기", act: "reopen" }, [["blind", "카메라 없이 가기"]]],
 };
+const WALLS_HIDDEN = [STUCK.start_place[0], "새 물건이 벽을 가려 확실하지 않습니다. 차가 지도에 그려진 자리에 있으면 누르세요. 다른 곳에 있으면 다시 켜세요.", ...STUCK.start_place.slice(2)];
 const PLACE = { outside_zone: "지도에서 다니기로 한 곳 밖입니다.", on_wall: "벽이나 물건과 겹칩니다.", on_truck: "차와 너무 가깝습니다.", no_route_to_pallet: "팔레트까지 가는 길이 없습니다.",
   no_route_out: "팔레트를 들고 빠져나올 길이 없습니다.", no_route_to_drop: "내릴 곳까지 가는 길이 없습니다.", no_route_home: "일을 마치고 돌아올 길이 없습니다.", pallet_in_way: "앞서 내려놓은 팔레트가 길을 막고 있습니다.",
   support_in_way: "플랫폼이 길을 막고 있습니다.", no_room_front: "차가 들어갈 앞자리가 모자랍니다.", no_route: "길을 찾지 못했습니다.", truck_boxed: "차가 벽이나 팔레트에 너무 붙어 있습니다." };
@@ -412,7 +413,7 @@ function markCard({ st, marks, notes: told = [], task, elsewhere = false }, { st
       if (task?.refused?.why === "start_place_not_written") card.text = `고른 자리를 차에 적지 못했습니다. 차의 저장 공간이 찼는지 보세요. ${card.text}`;
       return { ...RED, ...card, stage: null, stopped };
     }
-    const [title, text, go, side = []] = STUCK[why];
+    const [title, text, go, side = []] = why === "start_place" && st.start_walls_hidden ? WALLS_HIDDEN : STUCK[why];
     return { ...RED, title, text,  ...(go ? { go } : {}), side, stage: null, stopped };
   }
   const tags = `<ul class="jobs"><li>${marks?.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks?.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks?.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
