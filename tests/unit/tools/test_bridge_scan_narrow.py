@@ -24,7 +24,7 @@ def world(boxes, *, narrow, walls=()):
     if narrow:
         w.permit.want_points()
     w.step(5)
-    w.permit.set_narrow(narrow)
+    w.permit.set_narrow(0.06 if narrow is True else narrow or 0.0)
     w.permit.set_strict(True)
     w.step(35)
     return w
@@ -57,7 +57,7 @@ def test_what_stands_in_the_way_holds_it(box):
 def test_the_next_goal_is_held_as_ever():
     w = world([LEFT, RIGHT], narrow=True)
     w.permit.set_strict(False)
-    w.permit.set_narrow(False)
+    w.permit.set_narrow(0.0)
     w.permit.set_strict(True)
     w.step(35)
     assert straight(w)[0] == 0.0
@@ -107,7 +107,7 @@ def test_a_wall_remembered_where_no_beam_looks_now_is_where_its_points_were():
     for narrow in (False, True):
         w.permit.set_strict(False)
         w.permit.set_outline([1.42, 0.17, 0.36])
-        w.permit.set_narrow(narrow)
+        w.permit.set_narrow(0.06 if narrow is True else narrow or 0.0)
         w.permit.set_strict(True)
         w.step(200)
         assert straight(w)[0] < 0.1 and (straight(w, -1)[0] >= 0.1) == narrow
@@ -189,7 +189,7 @@ def test_a_place_hidden_since_something_stood_there_is_tried_after_ten_seconds(t
     assert straight(w)[0] < 0.1  # not yet
     held_for(w, 2.0)
     assert (straight(w)[0] >= 0.1) == (not there)
-    w.permit.set_narrow(False)  # an ordinary drive's own memory of the place is as it was
+    w.permit.set_narrow(0.0)  # an ordinary drive's own memory of the place is as it was
     w.step(5)
     assert straight(w)[0] < 0.1
 
@@ -212,3 +212,11 @@ def test_a_wall_of_the_survey_hidden_so_long_still_holds_it():
     w.permit.mask = [(-0.5, 0.5)]
     held_for(w, 12.0)
     assert straight(w)[0] < 0.1
+
+
+def test_along_a_trailers_wall_the_truck_goes_on_a_little_nearer_than_in_an_aisle():
+    """HIL 2026-12-27: the pallet put in between two walls was held a metre before its place, the truck 4 cm off the wall by the
+    outline and none of it nearer than 7."""
+    near = (-1.0, 3.5, 0.39, 0.6)
+    assert straight(world([near, RIGHT], narrow=0.06))[0] < 0.1 <= straight(world([near, RIGHT], narrow=0.005))[0]
+    assert straight(world([(-1.0, 3.5, 0.37, 0.6), RIGHT], narrow=0.005))[0] < 0.1
