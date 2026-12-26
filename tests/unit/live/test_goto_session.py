@@ -20,7 +20,7 @@ def setup():
     s = GotoSession(map_id="m1", zone=(-1.0, 7.0, -2.5, 2.5), child_token=TOKEN)
     a.goto_request = lambda kind, msg, now, cid: s.request(kind, msg, now, cid, a)
     a.goto_handoff_ok = lambda cid: s.handoff_ok(cid, a)  # as the bridge wires it
-    a.goto_place_open = lambda cid: s.place_open(cid, a)
+    a.goto_refused = lambda cid, now: s.handover_refused(cid, a, now)
     a.goto_taker_ok = lambda cid: s.taker_ok(cid, a)
     a.goto_watch = lambda cid, msg, now: s.watch(cid, msg, now, a.conns.get(cid))
     a.connect("page", 0.0)
@@ -522,6 +522,12 @@ def test_a_handover_refused_for_the_place_alone_says_so(now, also):
     reply = send("page", "lease_release", 0.1, handoff="goto")
     assert reply["reason"] == "goto_not_ready" and reply.get("detail") == ("place" if also is None else None)
     assert a.lease is not None and a.handoff is None
+    # and the record says where the truck was held to stand just then (lead 2026-12-26)
+    said = s.events[-1]
+    at = now.get("candidates") or [s.localize["pose"]]
+    assert said["event"] == "handover_refused" and said["t"] == 0.1 and said["place_alone"] is (also is None)
+    assert said["status"] == now.get("status", "accepted") and said["at"] == at and said["places"] == len(at)
+    assert said["word_waiting"] is False and said["wheels_ok"] is (also != "wheels")
 
 
 def test_none_of_the_places_right_takes_the_operators_own_and_nothing_while_the_truck_is_handed_over():

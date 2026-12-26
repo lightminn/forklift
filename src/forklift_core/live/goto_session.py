@@ -183,6 +183,16 @@ class GotoSession:
         in yet. Whoever asked may wait for it and ask again (pallet_go.py)."""
         return self._handoff_but_place(client_id, arbiter) and self._place_open()
 
+    def handover_refused(self, client_id: str, arbiter, now_mono: float) -> bool:
+        """A refused handover, with the truck's place at that moment in the record; ``place_open``: for that alone."""
+        loc, alone = self.localize or {}, self.place_open(client_id, arbiter)
+        found = loc.get("candidates") or ([loc["pose"]] if loc.get("pose") is not None else [])
+        self.events.append({"t": now_mono, "event": "handover_refused", "place_alone": alone, "status": loc.get("status"),
+                            "in_zone": loc.get("in_zone"), "places": len(found), "at": found,
+                            "word_waiting": self.place is not None, "wheels_ok": bool(self.wheels_ok()),
+                            "look": (loc.get("look") or {}).get("status")})
+        return alone
+
     def _place_open(self) -> bool:
         # the look fits more than one place, or the operator's word on it is not worked in yet (D8)
         return (self.localize or {}).get("status") != "accepted" or self.undecided() or self.place is not None

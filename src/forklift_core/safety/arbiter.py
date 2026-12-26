@@ -231,7 +231,7 @@ class Arbiter:
         self.lease_handoff: str | None = None
         self.goto_request = None
         self.goto_handoff_ok = None
-        self.goto_place_open = None  # (client_id) refused for the truck's place alone
+        self.goto_refused = None  # (client_id, now) told of a refused handover: was it for the truck's place alone
         self.goto_taker_ok = None
         self.goto_watch = None
         self.mode = "PAUSED"
@@ -803,7 +803,7 @@ class Arbiter:
         if goto and not (self.goto_handoff_ok is not None and self.goto_handoff_ok(client_id)):
             # plan D5: a goto handover the goal does not allow (no goal, no client, a STOP since) keeps the lease
             # where it is -- never a plain release that opens the truck to anyone (Codex BC r3 P1-1)
-            place = self.goto_place_open is not None and self.goto_place_open(client_id)  # that alone: it may be asked again
+            place = self.goto_refused is not None and self.goto_refused(client_id, now_mono)  # that alone: it may be asked again
             return self._reply("lease_release", request_id, "goto_not_ready", detail="place" if place else None)
         if msg.get("handoff") == "explore" and self.mode == "STOPPED":
             return self._reply("lease_release", request_id, "stopped_locked")  # as the goto's: rearmed first
