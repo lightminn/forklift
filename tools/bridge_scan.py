@@ -379,7 +379,9 @@ class ScanPermit:
         fp = b["footprint"]
         self.footprint = Footprint(float(fp["front_m"]), float(fp["rear_m"]), float(fp["half_width_m"]))
         self.outline: Footprint | None = None  # drive to a spot with a load: set_outline
-        self.narrow = False  # a goal between walls: set_narrow
+        self.narrow = 0.0  # a goal between walls: set_narrow
+        self._lines: list = [None, None]  # its spot and where the truck last stood for a look, on the map: ``_along``
+        self._near = False
         self._points_until = 0  # ns: the points are remembered until then (want_points)
         self._forget, self._stuck = None, None  # a place whose points are to be forgotten; [x, y, s held by it, the last ns]
         self._gone: list = []  # the places forgotten for this goal
@@ -833,10 +835,12 @@ class ScanPermit:
 
         self.outline = None if outline is None else grown(self.footprint, outline)
 
-    def set_narrow(self, on: bool) -> None:
+    def set_narrow(self, clear_m: float, spot=None) -> None:
         """A goal between walls (``Goal.narrow``): what the LiDAR sees is marked where its points are instead of grown by
-        the layer's bounds (``perception.point_marks``). Set with a policy change, as the outline."""
-        self.narrow = bool(on)
+        the layer's bounds (``perception.point_marks``). ``spot``: where the truck will stand, on the map. Set with a policy
+        change, as the outline."""
+        self.narrow = float(clear_m)
+        self._lines = [None if spot is None else tuple(float(v) for v in spot), None]
         self._stuck, self._gone = None, []
 
     def want_points(self) -> None:
@@ -874,7 +878,30 @@ class ScanPermit:
 
     def _footprints(self, direction: int = 0) -> tuple:
         fp, own = self.layer.footprints(False, direction)
-        return fp if self.outline is None else self.outline, own
+        fp = fp if self.outline is None else self.outline
+        if self.narrow:
+            from forklift_core.survey.goto import beside
+
+            near = self._along()
+            if near is not self._near:
+                self._near = near
+                self.bundle.forget()  # its arcs are another width's
+            fp = beside(fp, self.narrow) if near else fp
+        return fp, own
+
+    def _along(self) -> bool:
+        """Whether the truck is on the straight way into its spot or out of where it last stood for a look: along a trailer's wall."""
+        from forklift_core.localization.slam_pose import compose
+        from forklift_core.planning.spot_turn import along
+
+        fix, w = self.fb_corr, self.wheel_pose.view()
+        if fix is None or w is None or w.get("restarts") != fix.get("restarts"):
+            return False
+        at = compose(tuple(fix["corr"]), (float(w["x_m"]), float(w["y_m"]), float(w["yaw_rad"])))
+        if self._lines[1] is None:
+            self._lines[1] = at
+        spot, out = self._lines
+        return spot is not None and along(at, spot) or along(at, out, True)
 
     def set_explorer(self, on: bool) -> None:
         """The autonomous survey's explorer takes (or gives back) the wheel (lead 2026-12-22, a person watching beside
@@ -1298,6 +1325,8 @@ class ScanPermit:
         moving = fix is not None and fix.get("moving") is True
         if moving and self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
             return
+        if fix is not None and not moving:
+            self._lines[1] = None  # stood for a look, taken or refused: the next way is planned out of here
         self.fb_fix = fix
         if fix is not None and fix.get("status") == "accepted" and fix.get("corr") is not None:
             if self.fb_corr is not None and float(fix["stamp_s"]) < float(self.fb_corr["stamp_s"]):
