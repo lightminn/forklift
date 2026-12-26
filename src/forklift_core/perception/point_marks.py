@@ -28,6 +28,7 @@ class SeenPoints:
         self.res, self._epoch = float(res), None
         self._cells = np.empty((0, 2), dtype=np.int64)
         self._since, self._last = np.empty(0), np.empty(0)  # looked through, on end; nan: not
+        self._hit = np.empty(0)  # the last return from it
 
     def look(self, epoch, scan, range_min_m: float, range_max_m: float) -> None:
         """One scan, in its order. ``epoch``: the odometry's run; another one is another frame."""
@@ -41,7 +42,7 @@ class SeenPoints:
             self._last = np.where(through, scan.stamp_s, self._last)
             self._since[cut] = self._last[cut] = np.nan
             held = ~(self._last - self._since >= QUIET_S)
-            self._cells, self._since, self._last = self._cells[held], self._since[held], self._last[held]
+            self._keep(held)
         r = np.asarray(scan.ranges_m, dtype=float)
         hit = np.isfinite(r) & ~np.asarray(scan.self_hit) & (r >= range_min_m) & (r <= range_max_m)
         if scan.limit_m is not None:
@@ -55,6 +56,14 @@ class SeenPoints:
         none = np.full(len(new), np.nan)
         self._cells = cells[at]
         self._since, self._last = np.concatenate((none, self._since))[at], np.concatenate((none, self._last))[at]
+        self._hit = np.concatenate((np.full(len(new), scan.stamp_s), self._hit))[at]
+
+    def _keep(self, held) -> None:
+        self._cells, self._since, self._last, self._hit = (v[held] for v in (self._cells, self._since, self._last, self._hit))
+
+    def forget(self, xy, before_s: float) -> None:
+        """The cells round ``xy`` that nothing came back from since ``before_s`` go."""
+        self._keep((np.hypot(*(self.points() - np.asarray(xy, dtype=float)).T) > GROWN_M) | (self._hit >= before_s))
 
     def points(self) -> np.ndarray:
         """The middles of the cells kept, (n, 2) m."""

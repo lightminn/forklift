@@ -21,6 +21,8 @@ LEFT, RIGHT = (-1.0, 3.5, 0.43, 0.6), (-1.0, 3.5, -1.1, -0.92)
 def world(boxes, *, narrow, walls=()):
     w = World(boxes)
     w.permit.set_fallback(SHOWN, survey(walls))
+    if narrow:
+        w.permit.want_points()
     w.step(5)
     w.permit.set_narrow(narrow)
     w.permit.set_strict(True)
@@ -99,6 +101,7 @@ def test_a_wall_remembered_where_no_beam_looks_now_is_where_its_points_were():
     wall = (1.50, 1.8, -1.0, 1.0)  # 0.08 m beyond a load's front (1.42)
     w = World([LEFT, RIGHT, wall])
     w.permit.set_fallback(SHOWN, survey())
+    w.permit.want_points()
     w.step(40)
     w.permit.mask = [(-1.2, 1.2)]  # the truck's own from here on: nothing ahead is looked at
     for narrow in (False, True):
@@ -152,3 +155,46 @@ def test_a_mark_with_no_point_near_it_stays_and_a_grown_one_gives_way():
     ij = np.argwhere(got.occupied)
     x, y = got.origin_x_m + (ij[:, 0] + 0.5) * got.resolution_m, got.origin_y_m + (ij[:, 1] + 0.5) * got.resolution_m
     assert ((x > 4.5) & (y < 4.85)).sum() == 17 * 4 and ((x > 4.5) & (y > 4.85)).sum() == 20
+
+
+def test_an_ordinary_drive_remembers_no_points():
+    """Lead 2026-12-27: its scans cost what they did."""
+    w = world([LEFT, RIGHT], narrow=False)
+    assert w.permit._points is None
+    w.permit.want_points()
+    w.step(10)
+    assert len(w.permit._points)
+    w.permit._points_until = 0  # long after the last narrow goal
+    w.step(10)
+    assert w.permit._points is None
+
+
+def held_for(w, s):
+    """The truck asked to go on for ``s`` seconds, standing."""
+    for _ in range(int(s / 0.1)):
+        w.step(5)
+        straight(w), straight(w, -1)
+        w.permit.note_held(w.host, 0.0, 0.028)
+
+
+@pytest.mark.parametrize("there", (False, True), ids=("walked on", "still seen"))
+def test_a_place_hidden_since_something_stood_there_is_tried_after_ten_seconds(there):
+    """Lead 2026-12-27: somebody stood there, and the place cannot be seen again: it held the truck for good."""
+    w = world([LEFT, RIGHT, (1.32, 1.37, -0.05, 0.05)], narrow=True)
+    assert straight(w)[0] < 0.1
+    if not there:
+        w.boxes = [LEFT, RIGHT]
+        w.permit.mask = [(-0.3, 0.3)]
+    held_for(w, 9.0)
+    assert straight(w)[0] < 0.1  # not yet
+    held_for(w, 2.0)
+    assert (straight(w)[0] >= 0.1) == (not there)
+
+
+def test_a_wall_of_the_survey_hidden_so_long_still_holds_it():
+    wall = (1.32, 1.8, -0.4, 0.4)
+    w = world([LEFT, RIGHT, wall], narrow=True, walls=[wall])
+    w.permit.put_fix(fix(w.permit))
+    w.permit.mask = [(-0.5, 0.5)]
+    held_for(w, 12.0)
+    assert straight(w)[0] < 0.1

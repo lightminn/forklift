@@ -172,3 +172,18 @@ def test_a_match_on_the_way_there_counts_as_one():
     c.belief.path_m += c.matcher.cfg.lost_m + 0.2
     c.live_path = c.belief.path_m - 3.0
     assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+
+
+def test_only_a_scan_that_matched_the_map_counts_on_the_way_not_the_wheels_alone():
+    """Lead 2026-12-27: what the wheels carried since is no match."""
+    c, _, d = _round("little_in_view")
+    c.live_step = types.MethodType(gd.GotoClient.live_step, c)
+    c.live_told, c.live_n, c.p.scans, c.read_scan = True, 0, [], None
+    before = c.belief.path_m
+    c.belief.path_m += 4.0
+    s = _state((*d["wheel"][0][:4], d["wheel"][0][4] + 4.0))
+    answers = [None, {"why": "refused"}, {"corr": c.belief.corr, "driven_m": d["wheel"][0][4] + 3.0, "stamp_s": 1.0, "rear": (0.0, 0.0, 0.0), "stats": {}}]
+    c.live = types.SimpleNamespace(off=None, trail=types.SimpleNamespace(add=lambda *a: None), step=lambda *a: answers.pop(0))
+    c.live_step(s), c.live_step(s)  # no scan answered yet; one that did not fit
+    assert c.live_path == 0.0
+    assert "fix" in c.live_step(s) and c.live_path == pytest.approx(before + 3.0)
