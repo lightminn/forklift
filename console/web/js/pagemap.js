@@ -257,21 +257,31 @@ export function wallCells(site) {
   }
   return cells.get(site.bitmap);
 }
-// where a made map shows floor: what is a wall, was erased, was never seen or is off the map is closed to the truck's planner too
+// where a made map shows floor the truck may drive on: what is a wall, was erased, was never seen, is off the map or outside
+// ``zone`` ([x0, x1, y0, y1], or null) is closed to its planner too. Of an erased place every other cell is drawn as one: floor
+// beside such a cell is taken for erased as well
 const grounds = new WeakMap();
-export function groundOf(site) {
+export function groundOf(site, zone = null) {
   if (!site) return null;
+  const { origin_m: o, width, height, resolution_m: r } = siteGridLike(site.decl).head;
   if (!grounds.has(site.bitmap)) {
-    const { origin_m: o, width, height, resolution_m: r } = siteGridLike(site.decl).head;
     const c = canvas(width, height).getContext("2d", { willReadFrequently: true });
     c.drawImage(site.bitmap, 0, 0);
-    const d = c.getImageData(0, 0, width, height).data;
-    grounds.set(site.bitmap, { step: r, free: (x, y) => {
-      const [i, j] = [Math.floor((x - o[0]) / r), height - 1 - Math.floor((y - o[1]) / r)];
-      return i >= 0 && i < width && j >= 0 && j < height && classify(d[4 * (j * width + i) + 3]) === "floor";
-    } });
+    grounds.set(site.bitmap, floorCells(c.getImageData(0, 0, width, height).data, width, height));
   }
-  return grounds.get(site.bitmap);
+  const floor = grounds.get(site.bitmap);
+  return { step: r, free: (x, y) => {
+    const [i, j] = [Math.floor((x - o[0]) / r), height - 1 - Math.floor((y - o[1]) / r)];
+    return i >= 0 && i < width && j >= 0 && j < height && floor[j * width + i] === 1 && !(zone && (x < zone[0] || x > zone[1] || y < zone[2] || y > zone[3]));
+  } };
+}
+export function floorCells(rgba, width, height) {
+  const is = (i, j, what) => i >= 0 && i < width && j >= 0 && j < height && classify(rgba[4 * (j * width + i) + 3]) === what;
+  const out = new Uint8Array(width * height);
+  for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
+    out[j * width + i] = is(i, j, "floor") && ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => is(i + a, j + b, "erased")) ? 1 : 0;
+  }
+  return out;
 }
 function drawStood(c, [x, y], tok) { // where the truck stopped short of home; which way it faces is not told
   c.beginPath();

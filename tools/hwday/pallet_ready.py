@@ -31,8 +31,8 @@ from drive_run import End, say  # noqa: E402
 # is on one side, and it ends near where it began.
 ROLLS = (("back", 0.05), ("ahead", 0.10), ("back", 0.20))
 # No harder than this (duty 0.126, 4.5 A where the wheels stand against it): the bridge's stop at 6 A for 0.5 s, which a person
-# lifts, came at drive_run.py's 0.27 before the roll had ended by itself. The truck's wheels broke loose at duty 0.097 at
-# most, 0.139 once while turning about (docs/validation/2026-12-22-low-speed-start/README.md).
+# lifts, came at drive_run.py's 0.27 before the roll had ended by itself. In the truck's records of 2026-12-22 and 23 no wheel
+# took more than duty 0.109 and 3.4 A to break loose from a stand (946 times).
 ROLL_CMD_MAX = 0.16  # m/s
 BLINDS = 5  # the lift's current not told in the middle of the way down: so often gone on with
 EXTRA_S = 1.0  # pressed longer than the way down takes: ended by the floor (the held motor's current), not by the time

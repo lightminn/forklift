@@ -209,6 +209,8 @@ export function relives(r, st, hub) {
 // high: its pallet was marked on a platform the forks reach
 const stagesOf = (r, high) => (high && !r.stages.includes("raise") && !r.done.includes("goto") ? r.stages.flatMap((x) => (x === "goto" ? [x, "raise"] : x === "lift" ? [x, "clear"] : [x])) : r.stages);
 // what a marked place on a platform cannot have done to it. on: the platform's height, null for the floor; most: the highest served, null for none
+// whether a place is on the floor or on a platform the forks reach
+export const served = (p) => Boolean(p) && (p.on === null || (p.most !== null && p.on <= p.most + 1e-9));
 export function highNotes(raised) {
   const { pallet = null, drop = null } = raised ?? {};
   const upTo = (most) => `${Math.floor(most * 100 + 1e-6)} cm 까지`;
@@ -225,30 +227,39 @@ export function highNotes(raised) {
 }
 
 // ------------------------------------------------------------------ the floor before the drop
-// What the truck takes of the floor before a pallet's face, from it back: to come for the pallet it stands straight before it
-// first (planning/placement_check.py's straight in, by the measured truck; the round's own stand is 0.1 m nearer), to put it down
-// it only backs out. HALF_M: to each side of the way in. tests/unit/planning/test_placement_check.py holds these to the planner's.
-export const FRONT = { again: 2.45, out: 2.15, half: 0.43 };
+// What the truck takes of the floor before a pallet's face, from it back: again, to stand straight before it and come for it once
+// more; out, to put it down and back out; half, to each side of the way; aside, how far it may stand off the middle for that.
+// near: the operating run's straight in (planning/placement_check.py); round: the spots of the drive over the map (survey/goto.py
+// snap_goal). tests/unit/planning/test_placement_check.py holds them to the planners' own.
+export const FRONT = {
+  near: { again: 2.45, out: 2.15, half: 0.43, aside: 0 },
+  round: { again: 2.35, out: 2.15, half: 0.56, aside: 0.2 },
+};
 const AT_FACE_M = 0.1; // what the map shows this near the face is the pallet that stood there
 
-// m of floor free before the face of `at`, no farther than asked for. ground: pagemap.js's groundOf, {free(x, y), step}
-export function frontFree(ground, at, most = FRONT.again) {
+// m of floor free before the face of ``at``, no farther than ``need.again``. ground: pagemap.js's groundOf, {free(x, y), step}
+export function frontFree(ground, at, need) {
   const [c, s] = [Math.cos(rad(at[2])), Math.sin(rad(at[2]))];
   const step = ground.step / 2;
-  for (let d = AT_FACE_M; d < most; d += step) {
-    for (let l = -FRONT.half; l <= FRONT.half; l += step) {
-      if (!ground.free(at[0] - d * c - l * s, at[1] - d * s + l * c)) return d;
+  const line = (mid) => {
+    for (let d = AT_FACE_M; d < need.again; d += step) {
+      for (let l = mid - need.half; l <= mid + need.half + 1e-9; l += step) {
+        if (!ground.free(at[0] - d * c - l * s, at[1] - d * s + l * c)) return d;
+      }
     }
-  }
-  return most;
+    return need.again;
+  };
+  let best = line(0);
+  for (let m = 0.1; m <= need.aside + 1e-9 && best < need.again; m += 0.1) best = Math.max(best, line(m), line(-m));
+  return best;
 }
 // told as the drop is marked, on both ways of moving; it keeps nobody from the start. No map, no word.
-export function frontNotes(ground, drop) {
+export function frontNotes(ground, drop, need) {
   if (!ground || !drop) return [];
-  const free = frontFree(ground, drop);
-  if (free >= FRONT.again) return [];
-  const more = `${(Math.ceil((FRONT.again - free) * 10 - 1e-6) / 10).toFixed(1)} m`;
-  return [free >= FRONT.out ? `여기는 내릴 수 있지만, 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`
+  const free = frontFree(ground, drop, need);
+  if (free >= need.again) return [];
+  const more = `${(Math.ceil((need.again - free) * 10 - 1e-6) / 10).toFixed(1)} m`;
+  return [free >= need.out ? `여기는 내릴 수 있지만, 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`
     : `내릴 곳 앞이 좁아 못 내릴 수 있습니다. 내리고 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`];
 }
 

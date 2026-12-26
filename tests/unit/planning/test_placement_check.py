@@ -472,7 +472,7 @@ def test_the_pages_room_before_a_drop_is_the_planners():
 
     repo = Path(__file__).resolve().parents[3]
     text = (repo / "console/web/js/moves.js").read_text(encoding="utf-8")
-    again, out, half = (float(v) for v in re.search(r"FRONT = \{ again: ([0-9.]+), out: ([0-9.]+), half: ([0-9.]+) \}", text).groups())
+    again, out, half = (float(v) for v in re.search(r"near: \{ again: ([0-9.]+), out: ([0-9.]+), half: ([0-9.]+),", text).groups())
     geometry = mission_geometry((repo / "sim/models/dls08_measured/forklift.urdf").read_bytes(), 0.295, 0.455)
     bounds = Bounds(-6.0, 6.0, -3.0, 3.0)
     face = -0.295 / 2
@@ -490,3 +490,33 @@ def test_the_pages_room_before_a_drop_is_the_planners():
     # a wall along the way in: its nearest cell's middle is half a cell past its face
     assert goes("pallet", *((-1.6, s * (half + 0.075 + 0.05), 3.0, 0.1) for s in (1, -1)))
     assert not goes("pallet", *((-1.6, s * (half - 0.05 + 0.05), 3.0, 0.1) for s in (1, -1)))
+
+
+def test_the_pages_room_before_a_rounds_drop_is_the_drives_over_the_map():
+    """``FRONT.round`` against ``survey.goto.snap_goal`` with the round's own goals: the lens 1.0 m before the face to come for the
+    pallet, the blades in it and 0.75 m straight back out to put it down (tools/hwday/pallet_go.py ``marked``, pallet_put.py)."""
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+    from forklift_core.survey import goto as G
+
+    repo = Path(__file__).resolve().parents[3]
+    text = (repo / "console/web/js/moves.js").read_text(encoding="utf-8")
+    again, out, half = (float(v) for v in re.search(r"round: \{ again: ([0-9.]+), out: ([0-9.]+), half: ([0-9.]+),", text).groups())
+    planner = PlannerConfig(curvature_limit_inv_m=0.36, clearance_m=0.10)
+
+    def as_asked(axle_m, front_m, back_m, free_m, half_m=3.0):
+        """Whether the truck stands on the very spot asked for, ``free_m`` of floor before the face at x = 0."""
+        n = 200
+        x = -6.0 + (np.arange(n) + 0.5) * 0.05
+        y = -5.0 + (np.arange(n) + 0.5) * 0.05
+        data = np.where((x[None, :] > -free_m) & (np.abs(y[:, None]) < half_m), 0, 100).astype(np.int8)
+        dmap = G.DriveMap(data=data, origin=(-6.0, -5.0, 0.0), resolution_m=0.05, zone=(-6.0, 4.0, -5.0, 5.0))
+        got = G.snap_goal(dmap, Footprint(front_m, 0.17, 0.36), planner, (-axle_m, 0.0, 0.0), (-axle_m, 0.0), 0.0, clearance_m=0.10,
+                          back_m=back_m, plan=lambda *a, **k: SimpleNamespace(success=True, length_m=1.0, directions=()))
+        return got.reason == "as_clicked"
+
+    for need, how in ((again, (1.959, 1.29, 0.0)), (out, (1.015, 1.45, 0.75))):
+        assert as_asked(*how, need + 0.05)
+        assert not as_asked(*how, need - 0.10)
+    assert as_asked(1.959, 1.29, 0.0, 3.0, half + 0.05)
+    assert not as_asked(1.959, 1.29, 0.0, 3.0, half - 0.05)

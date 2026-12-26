@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { BOX, createMarks, createRoundTask, dropTooHigh, frontNotes, offered, onDrive, placesOf, relives, roundOffers, setAside, tookWords } from "./moves.js";
+import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, relives, roundOffers, served, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { createOperateTask, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
@@ -990,7 +990,9 @@ function draw() {
   S.findAt = st?.goto && !gotoPose(st.goto) && !placesOf(st) ? S.findAt ?? now() : null;
   G.lacks = st && !st.goto ? G.lacks ?? now() : null;
   const offers = S.screen !== "move" ? null : operates() ? ran.offers(hub.status) : roundOffers(hub.status?.round);
-  const front = S.screen === "move" ? frontNotes(groundOf(P.site), marks.drop) : [];
+  // nothing of the floor before a place it does not put down at (the operating run: on the floor alone)
+  const [byRun, to] = [operates(), standing(marks.drop, mostHigh().put)];
+  const front = S.screen === "move" && (byRun ? to?.on === null : served(to)) ? frontNotes(groundOf(P.site, st?.goto?.zone), marks.drop, byRun ? FRONT.near : FRONT.round) : [];
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,

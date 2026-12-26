@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, roundOffers, setAside, tailM, tookWords, relives } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, roundOffers, served, setAside, tailM, tookWords, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
-import { awayM, classify, ruleM } from "../js/pagemap.js";
+import { awayM, classify, floorCells, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
@@ -387,23 +387,35 @@ test("a place on a platform says what cannot be done there, and nothing when all
 });
 // floor from x = 0 to 6 and y = -3 to 3, but ``block``
 const floor = (block = () => false) => ({ step: 0.05, free: (x, y) => x > 0 && x < 6 && Math.abs(y) < 3 && !block(x, y) });
+const post = (px, py) => floor((x, y) => Math.hypot(x - px, y - py) < 0.05);
 test("a drop that leaves too little floor before the pallet to come for it again says how much more, and keeps nobody", () => {
-  assert.deepEqual(frontNotes(floor(), [2.6, 0, 0]), []); // the truck comes from x = 0
-  assert.match(frontNotes(floor(), [2.25, 0, 0]).join(), /내릴 수 있지만, 다시 집으려면 팔레트 앞이 0\.[23] m 더/);
-  assert.match(frontNotes(floor(), [1.45, 0, 0]).join(), /못 내릴 수 있습니다.* 1\.0 m 더|못 내릴 수 있습니다.* 1\.1 m 더/);
-  assert.deepEqual(frontNotes(floor(), [1.45, 0, 180]), []); // the other way round there is room
-  assert.match(frontNotes(floor(), [3, 1.45, 90]).join(), /^$/);
-  assert.match(frontNotes(floor(), [3, -0.9, 90]).join(), /팔레트 앞이/);
-  const post = floor((x, y) => Math.hypot(x - 2, y - 0.35) < 0.05);
-  assert.ok(Math.abs(frontFree(post, [4, 0, 0]) - 1.95) < 0.06); // beside the way in, and in the truck's
-  assert.equal(frontFree(floor((x, y) => Math.hypot(x - 2, y - 0.6) < 0.05), [4, 0, 0]), 2.45); // clear of it
-  assert.deepEqual(frontNotes(floor((x) => Math.abs(x - 4) < 0.06), [4, 0, 0]), []); // the pallet itself, seen when the map was made
-  assert.deepEqual([frontNotes(null, [0, 0, 0]), frontNotes(floor(), null)], [[], []]);
+  const near = (g, at) => frontNotes(g, at, FRONT.near).join();
+  assert.equal(near(floor(), [2.6, 0, 0]), ""); // the truck comes from x = 0
+  assert.match(near(floor(), [2.25, 0, 0]), /내릴 수 있지만, 다시 집으려면 팔레트 앞이 0\.[23] m 더/);
+  assert.match(near(floor(), [1.45, 0, 0]), /못 내릴 수 있습니다.* 1\.[01] m 더/);
+  assert.equal(near(floor(), [1.45, 0, 180]), ""); // the other way round there is room
+  assert.match(near(floor(), [3, -0.9, 90]), /팔레트 앞이/);
+  assert.ok(Math.abs(frontFree(post(2, 0.35), [4, 0, 0], FRONT.near) - 1.95) < 0.06); // beside the way in, and in the truck's
+  assert.equal(frontFree(post(2, 0.6), [4, 0, 0], FRONT.near), 2.45); // clear of it
+  assert.equal(near(floor((x) => Math.abs(x - 4) < 0.06), [4, 0, 0]), ""); // the pallet itself, seen when the map was made
+  assert.deepEqual([frontNotes(null, [0, 0, 0], FRONT.near), frontNotes(floor(), null, FRONT.near)], [[], []]);
   const m = mover();
   m.marks.set("pallet", [4, 0, 0]), m.marks.set("drop", [2.25, 0, 0]);
-  const card = m.view({ front: frontNotes(floor(), m.marks.drop) });
+  const card = m.view({ front: frontNotes(floor(), m.marks.drop, FRONT.near) });
   assert.match(card.mid, /다시 집으려면/);
   assert.equal(card.go.act, "start");
+});
+test("the round asks for a wider lane than the operating run, and may stand a little aside in it", () => {
+  const lane = floor((x, y) => Math.abs(y) > 0.5);
+  assert.deepEqual(frontNotes(lane, [4, 0, 0], FRONT.near), []);
+  assert.match(frontNotes(lane, [4, 0, 0], FRONT.round).join(), /못 내릴 수 있습니다/);
+  assert.deepEqual(frontNotes(post(2, 0.45), [4, 0, 0], FRONT.round), []); // one thing on one side: past it
+  assert.deepEqual(frontNotes(floor(), [2.4, 0, 0], FRONT.round), []);
+  assert.deepEqual([null, { on: null, most: null }, { on: 0.1, most: null }, { on: 0.1, most: 0.19 }, { on: 0.2, most: 0.19 }].map(served), [false, true, false, true, false]);
+});
+test("floor beside an erased cell is taken for erased: every other one of such a place is drawn as floor", () => {
+  const row = (s) => [...s].flatMap((c) => [0, 0, 0, { f: 70, e: 170, w: 235, u: 0 }[c]]);
+  assert.deepEqual([...floorCells([...row("ffffff"), ...row("ffefef"), ...row("ffffuw")], 6, 3)], [1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0]);
 });
 test("a step cut with nothing to tell how far it got: what the person does first, whatever else has stopped the truck", () => {
   for (const [why, says] of [["들다가 끊겼는데 얼마나 올라갔는지 기록이 없음", /다시 놓일 때까지 포크를 내린/], ["내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음", /10 cm 쯤 뜨게/],
