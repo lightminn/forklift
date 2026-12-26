@@ -17,6 +17,7 @@ from forklift_core.localization.real_bridge_core import (
     RESEND_S,
     WARMUP_S,
     BridgeCore,
+    ended_short,
     karto_edge_band,
     matched_wall_normal_eig,
     start_check_fraction,
@@ -248,6 +249,35 @@ def test_the_band_needs_matched_walls_facing_two_ways(walls, kw):
     ranges = rect_scan_of(pose, *walls)(5, 0).ranges_m
     shared = slam_map.endpoint_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0)
     assert start_check_fraction(grid, pose, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) == pytest.approx(shared)
+
+
+def boxes_before(ranges, *spans, at_m=0.8):
+    """The scan with things ``at_m`` from the laser over ``spans`` of its beams."""
+    out = np.array(ranges, float)
+    for a, b in spans:
+        out[a:b] = np.minimum(out[a:b], at_m)
+    return out
+
+
+@pytest.mark.parametrize("hidden, ok", [((60, 170), True), ((60, 250), False)])
+def test_a_new_box_before_the_walls_does_not_refuse_the_right_place(hidden, ok):
+    """docs/plans/2026-12-27-start-check-hidden.md: 110 of 360 beams on a box the map does not know; with over half of them hidden
+    too few are left to say, as before."""
+    ranges = boxes_before(ranges_at(A), hidden)
+    args = (-math.pi, 2 * math.pi / 360, 0.1, 8.0)
+    assert slam_map.endpoint_fraction(GRID, A, ranges, *args) < slam_map.READY_MIN
+    assert (start_check_fraction(GRID, A, ranges, *args) >= slam_map.READY_MIN) is ok
+
+
+def test_points_past_the_walls_are_still_misses():
+    """0.6 m aside, half of the points end past a wall or before it: what is past it is not hidden."""
+    ranges = ranges_at(A)
+    wrong = (A[0] + 0.6, A[1] - 0.5, A[2])
+    points = np.column_stack((wrong[0] + ranges * np.cos(-math.pi + np.arange(360) * math.pi / 180),
+                              wrong[1] + ranges * np.sin(-math.pi + np.arange(360) * math.pi / 180)))
+    short = ended_short(GRID, wrong[:2], points)
+    assert 0.2 < short.mean() < 0.8
+    assert start_check_fraction(GRID, wrong, ranges, -math.pi, 2 * math.pi / 360, 0.1, 8.0) < slam_map.READY_MIN
 
 
 def eig_of(grid, *runs):

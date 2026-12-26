@@ -166,6 +166,27 @@ def karto_edge_band(grid: slam_map.Grid, points) -> np.ndarray:
             | ((gy >= h - 0.5) & (gy < h + 0.5) & (gx >= 0) & (gx < w + 0.5)))
 
 
+HIDDEN_MIN = 0.93  # the share on the walls with the points cut short left out, for it to say more than the plain share
+# (docs/plans/2026-12-27-start-check-hidden.md: of 2340 wrong places on the truck's maps the best reached 0.90)
+
+
+def ended_short(grid: slam_map.Grid, laser_xy, points) -> np.ndarray:
+    """Which endpoints lie before the map's first wall along their own beam, by more than two cells: something stands there
+    that the map does not know, and says nothing of whether the place is right. With no wall farther on the beam: not."""
+    laser, points = np.asarray(laser_xy, float), np.asarray(points, float).reshape(-1, 2)
+    if not len(points):
+        return np.zeros(0, bool)
+    way = points - laser
+    length = np.hypot(way[:, 0], way[:, 1])
+    way = way / np.maximum(length, 1e-9)[:, None]
+    res = grid.resolution_m
+    far = np.arange(res / 2, res * math.hypot(*grid.data.shape), res / 2)
+    rows, cols, inside = grid.cells_of((laser + far[None, :, None] * way[:, None, :]).reshape(-1, 2))
+    wall = (inside & grid.occupied()[rows, cols]).reshape(len(points), len(far))
+    first = np.where(wall.any(1), far[wall.argmax(1)], -np.inf)
+    return length + 2 * res < first
+
+
 def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad: float, angle_increment_rad: float,
                          range_min_m: float, range_max_m: float) -> float:
     """The start check's endpoint fraction: ``slam_map.endpoint_fraction`` (endpoints on the survey's occupied cells
@@ -175,7 +196,11 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     (``matched_wall_normal_eig`` at least ``EDGE_MIN_NORMAL_EIG``, a hit only through the dilation giving no
     direction) -- one wall, or two parallel ones, cannot tell a slide along them; otherwise the score is the
     shared one. An endpoint further out (an open door, an object outside the map) or past the -x / -y edges is a miss.
-    The shared score (sim L4) is unchanged."""
+    The shared score (sim L4) is unchanged.
+
+    Things the map does not know stand between the truck and its walls on most days (docs/plans/2026-12-27-start-check-hidden.md):
+    the points that ended before a wall are left out too, never more than half of the scan, and that share is taken where it
+    is ``HIDDEN_MIN`` at least."""
     r = np.asarray(ranges, float)
     angles = laser_pose[2] + angle_min_rad + angle_increment_rad * np.arange(len(r))
     measured = np.isfinite(r) & (r >= range_min_m) & (r <= range_max_m)
@@ -186,6 +211,9 @@ def start_check_fraction(grid: slam_map.Grid, laser_pose, ranges, angle_min_rad:
     rows, cols, inside = grid.cells_of(points)
     on_wall = inside & slam_map.dilated(grid.occupied(), 1)[rows, cols]
     shared = float(on_wall.sum()) / len(points)
+    clear = float(on_wall.sum()) / max(float((on_wall | ~ended_short(grid, laser_pose[:2], points)).sum()), len(points) / 2)
+    if clear >= HIDDEN_MIN:
+        return clear
     band = karto_edge_band(grid, points)
     if on_wall.sum() < 3 or matched_wall_normal_eig(grid, points, on_wall) < EDGE_MIN_NORMAL_EIG:
         return shared
@@ -446,7 +474,7 @@ class BridgeCore:
 
 
 __all__ = ["BridgeCore", "CHECK", "EDGE_MIN_NORMAL_EIG", "EDGE_NORMAL_CELLS", "EDGE_NORMAL_LINEAR", "EDGE_SURFACE_DEG",
-           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "LOADS", "LOAD_S", "MAP_DIFFERS",
-           "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "karto_cells", "karto_edge_band",
+           "EDGE_SURFACE_HALF_M", "EDGE_SURFACE_SPAN_M", "EXPECT", "HIDDEN_MIN", "LOADS", "LOAD_S", "MAP_DIFFERS",
+           "RESEND_S", "STARTUP_SCANS", "WARMUP_S", "ended_short", "karto_cells", "karto_edge_band",
            "matched_wall_normal_eig", "scan_surface_normal",
            "start_check_fraction"]
