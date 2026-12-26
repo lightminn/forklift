@@ -114,3 +114,23 @@ test("the way the run is on is drawn while its job goes on, and no other", () =>
   assert.deepEqual(drawn({ ...runs("approach"), path: way }), way);
   for (const st of [{ ...runs("lift"), path: null }, runs("approach"), { ...real(), path: way }]) assert.equal(drawn(st), null);
 });
+
+test("the next job is offered the pallet the vehicle put down, and the place it was picked up from (there and back)", () => {
+  const k = kept(runs("transport"));
+  assert.deepEqual(k.offers(HUB), { pallet: [], drop: [] });
+  const put = (more = []) => ({ ...done(), placement: { ...PLACE, pallet: null, put_down: [...more, { id: "P1-2", pose: [6.1475, 1, 0], under: null }] } });
+  k.take(put([{ id: "P1-1", pose: [2.1475, 5, 0], under: null }, { id: "P1-0", pose: [9, 9, 0], under: "drop" }]));
+  k.ask();
+  const near = ([x, y, d]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100, d];
+  assert.deepEqual(k.offers(HUB).pallet.map(near), [[6, 1, 0], [2, 5, 0]]); // the newest first, one a drop was laid over is gone
+  assert.deepEqual(k.offers(HUB).drop.map(near), [MARKS.pallet]);
+  const none = { pallet: null, drop: null };
+  const see = (marks) => pageView({ screen: "move", hands: createHands({ clientId: "me", now: () => 1 }), st: null, hub: HUB, real: put(), link: { down: false, ever: true }, now: 1, hasLease: false, clientId: "me",
+    oper: { st: put(), live: true, task: createOperateTask({ now: () => 1 }), marks, anew: true, notes: [], offers: k.offers(HUB) } }).text;
+  assert.match(see(none), /옮긴 팔레트/);
+  assert.match(see({ pallet: [6, 1, 0], drop: null }), /지난번 자리/);
+  k.take({ ...put(), placement: { ...PLACE, put_down: [] } }); // the pallet stands where it was: that place is not free
+  assert.deepEqual(k.offers(HUB).drop, []);
+  k.take({ ...put(), map: { site_map: { map_id: "another" } } });
+  assert.equal(k.offers(HUB), null);
+});

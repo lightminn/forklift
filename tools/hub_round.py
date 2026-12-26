@@ -73,16 +73,22 @@ def plain(text: str) -> str:
     return " — ".join(parts) or "멈췄습니다"
 
 
+PLACED = re.compile(r"팔레트 앞면은 지도 (-?\d+\.\d+) (-?\d+\.\d+) (-?\d+)°")  # tools/hwday/pallet_put.py place(): as it arrives, and once more when one run does it all
+
+
 class Said:
     """What the round's output says, line by line."""
 
     def __init__(self) -> None:
         self.stage = self.wait = self.why = self.again_from = self.doing = self.stage_at = None
+        self.placed = None  # [x m, y m, deg] of the pallet put down
         self._step = None
         self.begun = 0  # how often the stage was begun again by itself
 
     def line(self, text: str) -> bool:
         """Takes one line in; True when what is shown changed."""
+        if (m := PLACED.search(text)) is not None:
+            self.placed = [float(v) for v in m.groups()]
         was = (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun)
         if (m := STAGE.match(text)) is not None:
             if m[1] == "wheels":  # looked at in between: the page's step is the one it goes on with
@@ -135,6 +141,7 @@ class Round:
     def __init__(self, cfg: RoundConfig, changed, log=print) -> None:
         self.cfg, self.changed, self.log = cfg, changed, log
         self.proc = self.cam = None
+        self._placed: tuple = (None, None)  # (round.json's "at", where its pallet stands): known until the hub ends
         self.said, self.code, self.ended_at, self.tail = Said(), None, None, collections.deque(maxlen=20)
         self.stopping = self.starting = False
         self._ended = {}  # how the last round ended, over a restart of the hub too (hub_round.json)
@@ -217,7 +224,9 @@ class Round:
             "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
             "why": why, "why_code": None if why is None else code_of(why),
             "can": {"start": not going and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
-            "pallet": place(r.get("pallet")), "drop": place(r.get("drop")), "home": self.home(r) if r else None, "lift_cm": r.get("lift_cm"),
+            "pallet": place(r.get("pallet")), "drop": place(r.get("drop")),
+            "placed": self._placed[1] if r and "down" in done and self._placed[0] == r.get("at") else None,  # where it was put down: some cm off the drop
+            "home": self.home(r) if r else None, "lift_cm": r.get("lift_cm"),
             "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why}
 
     # --- the round ------------------------------------------------------------------------------------------------
@@ -305,6 +314,8 @@ class Round:
                     self.tail.append(text.strip())
                 if self.said.line(text):
                     self.changed()
+                if self.said.placed is not None:
+                    self._placed = (self.kept().get("at"), self.said.placed)
             self.code = await proc.wait()
         self.ended_at = time.time()
         if self.code != 0 and self.said.why is None:
