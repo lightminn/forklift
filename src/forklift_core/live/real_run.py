@@ -1346,7 +1346,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
 
     box: dict = {}
     fixed, pallet = list(prep.obstacles), pallet_box(prep.cfg)
-    seen = pallet_returns(prep.paths.s10a)
+    returned = pallet_returns(prep.paths.s10a)
     truth = None
     if steer_play is not None:
         from forklift_core.live.hil_truth import HilWheelTruth
@@ -1359,12 +1359,12 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
         # transport plan PR-a 11 / PR-c1 C5: the box is fixed; the pallet is picked when the mission enters the
         # extract (only after its ``lifted`` answer; ``loaded()`` is no cue: it holds while lifting and after a
         # recovery restore, Codex round 21 P2), carried until the lowering ends and left there (``HilPallet``)
-        box["pallet"] = HilPallet(pallet, returns=seen)
+        box["pallet"] = HilPallet(pallet, returns=returned)
 
         def boxes():
             loop = box.get("loop")
             if loop is None:
-                return fixed + [pallet] * seen
+                return fixed + [pallet] * returned
             return fixed + box["pallet"].boxes(loop.core.ms.phase, pose())
 
         seen: dict = {}
@@ -1377,7 +1377,7 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
                 box["pallet"].note(loop.core.ms.phase, seen["pose"], getattr(loop.core, "settled_at", None) is not None)
             seen["pose"] = tuple(pose())
     else:
-        boxes = fixed + [pallet] * seen
+        boxes = fixed + [pallet] * returned
     scan = ss.SyntheticScan(transport, Client.HIL, prep.start_ns, odom_pose=pose,
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
