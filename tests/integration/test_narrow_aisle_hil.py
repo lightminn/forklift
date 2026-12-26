@@ -41,21 +41,24 @@ CASES = {  # scale, what is opposite, the turn the wheels do not tell, the camer
     "block-3.50": (0.521, "block", 0.0, 85, 3.5),
 }
 
+ASIDE = {"true": (0.0, 0.0, 0.0), "left": (0.0, 0.03, math.radians(3.0)), "right": (0.0, -0.03, math.radians(-3.0))}  # the place marked, off the pallet's own
+
 
 @pytest.mark.slow
+@pytest.mark.parametrize("aside", ASIDE)
 @pytest.mark.parametrize("name", CASES)
-def test_the_aisles_round(run, tmp_path, name, monkeypatch):  # noqa: F811
+def test_the_aisles_round(run, tmp_path, name, aside, monkeypatch):  # noqa: F811
     scale, opposite, bend, seed, wide = CASES[name]
     walls, blocks, zone, face, drop, w = place(scale, opposite, wide)
     monkeypatch.setattr(hil.bscan_t, "WALLS", walls)
     monkeypatch.setitem(DROPS, name, (drop[0], drop[1], 90.0))
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
-    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), (0.0, 0.0, 0.0), bend, None, name),
-                        calls=(("start", f"--aisle={w:.2f}"),), seed=seed, zone=zone, room=blocks, clear=False,
+    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], bend, None, name),
+                        calls=(("start", f"--aisle={w:.2f}"),), seed=seed + 100 * list(ASIDE).index(aside), zone=zone, room=blocks, clear=False,
                         time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)
     t = [t for t, _ in a["truth_path"]]
-    print("AISLE", json.dumps({"case": name, "aisle_m": round(w, 2), "whole_s": round(sum(s for _, s, _ in ev["tries"])),
+    print("AISLE", json.dumps({"case": name, "aside": aside, "aisle_m": round(w, 2), "whole_s": round(sum(s for _, s, _ in ev["tries"])),
                                "stages": [(n, round(s), c) for n, s, c in ev["tries"]], "put_off": ev["put_off"], "home_off": ev["home_off"],
                                "driven_m": round(float(np.hypot(*np.diff(path[:, :2], axis=0).T).sum()), 1), "truth_s": round(t[-1] - t[0]),
                                "end": path[-1].round(3).tolist(), "why": ev["why"]}, ensure_ascii=False), flush=True)

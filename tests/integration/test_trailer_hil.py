@@ -21,10 +21,13 @@ FLOOR = (2.0, -1.4, -90.0)  # the place before the door: the face (m, m, deg)
 ROWS = {"inner": 0, "middle": 1, "outer": 2}
 CASES = [f"{way}-{row}-{wide}" for wide in ("1.35", "1.45") for row in ROWS for way in ("out", "in")]
 
+ASIDE = {"true": (0.0, 0.0, 0.0), "left": (0.0, 0.03, math.radians(3.0)), "right": (0.0, -0.03, math.radians(-3.0))}  # the place marked, off the pallet's own
+
 
 @pytest.mark.slow
+@pytest.mark.parametrize("aside", ASIDE)
 @pytest.mark.parametrize("name", CASES)
-def test_a_row_of_the_trailer(run, tmp_path, name, monkeypatch):  # noqa: F811
+def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa: F811
     way, row, wide = name.split("-")
     half, t, end = float(wide) / 2, 0.1, DOOR + LONG
     trailer = [(DOOR, end + t, half, half + t), (DOOR, end + t, -half - t, -half), (end, end + t, -half, half)]
@@ -35,11 +38,11 @@ def test_a_row_of_the_trailer(run, tmp_path, name, monkeypatch):  # noqa: F811
     monkeypatch.setattr(hil.bscan_t, "WALLS", WALLS)
     monkeypatch.setitem(DROPS, name, (*drop[:2], math.degrees(drop[2])))
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
-    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), (0.0, 0.0, 0.0), 0.0, None, name),
-                        calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=90 + CASES.index(name), zone=ZONE,
+    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], 0.0, None, name),
+                        calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=90 + CASES.index(name) + 100 * list(ASIDE).index(aside), zone=ZONE,
                         room=trailer, clear=False, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)
-    print("TRAILER", json.dumps({"case": name, "whole_s": round(sum(s for _, s, _ in ev["tries"])), "stages": [(n, round(s), c) for n, s, c in ev["tries"]],
+    print("TRAILER", json.dumps({"case": name, "aside": aside, "whole_s": round(sum(s for _, s, _ in ev["tries"])), "stages": [(n, round(s), c) for n, s, c in ev["tries"]],
                                  "put_off": ev["put_off"], "home_off": ev["home_off"], "room_loaded": ev["room_loaded"],
                                  "driven_m": round(float(np.hypot(*np.diff(path[:, :2], axis=0).T).sum()), 1), "end": path[-1].round(3).tolist(),
                                  "why": ev["why"]}, ensure_ascii=False), flush=True)
