@@ -150,6 +150,11 @@ BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not
 
 SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again
 
+# a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
+# spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
+NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 24.0
+BESIDE_HALF_M = 0.015  # the outline's half width is 4.5 cm past the truck's own; the walls of the map are up to a cell (5 cm) nearer than they are
+NARROW_TURN_M = 0.06  # an aisle's; a trailer's goal says less, for the way along its wall
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -458,6 +463,39 @@ def search_told(job) -> None:
     """The start's compile over; one that failed is said (the look then meets it itself)."""
     if not job.cancelled() and job.exception() is not None:
         print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+
+
+def way_search(goal: dict):
+    """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none, and keeps
+    NARROW_TURN_M off things where the whole way can."""
+    from forklift_core.planning import hybrid_astar, spot_turn
+
+    if not goal.get("narrow"):
+        return hybrid_astar.plan_hybrid_astar
+
+    def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
+        if config.clearance_m < NARROW_TURN_M:
+            got = spot_turn.straight_on(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+            if got is not None:
+                return got
+            first = None if deadline is None else time.monotonic() + (deadline - time.monotonic()) * 0.4
+            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=NARROW_TURN_M), deadline=first, **kw)
+            if got.success:
+                return got
+        return spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+
+    return search
+
+
+def outline_for(G, footprint, goal: dict):
+    """The truck as the way is looked for: with what it carries, and between walls as wide as the permission to drive takes it."""
+    got = G.grown(footprint, goal.get("outline"))
+    beside = 0.0 < (goal.get("narrow") or 0.0) < NARROW_TURN_M
+    return dataclasses.replace(got, half_width_m=got.half_width_m - BESIDE_HALF_M) if beside else got
+
+
+def planner_for(planner, goal: dict):
+    return dataclasses.replace(planner, clearance_m=float(goal["narrow"])) if goal.get("narrow") else planner
 
 
 class GotoClient:
@@ -958,7 +996,8 @@ class GotoClient:
           and the one after the operator's word, ask as ever.
         - ``kept``: no match was accepted, and at the belief one was refused for too little in view alone
           (``degenerate``) with KEPT_SHARE of the look on the walls. Not past the matcher's own ``lost_m`` (10 m)
-          without an accepted one.
+          without an accepted one, standing or on the way (HIL 2026-12-27: matched each second into a trailer, and refused
+          in it for the 10 m since the last stand outside).
 
         Said in ``rec["kept"]`` and the report's warnings. A rival nearer than the encoders' bound is asked for still."""
         believed = rec.get("believed")
@@ -978,7 +1017,8 @@ class GotoClient:
                 others = [q for q in others if q not in far]
             return None, others
         near = self.at_belief if "map" in rec else None  # the whole map was asked first
-        if (near is None or near.status != "refused" or near.reason != "degenerate" or m.lost(path)
+        if (near is None or near.status != "refused" or near.reason != "degenerate"
+                or path - max(float(m.driven_at_accept), self.live_path) >= m.cfg.lost_m
                 or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, self.G.fits_at(near), wheels, path)):
             return None, others
         if held and not (drove and self.G.as_good(near, res)):
@@ -1196,20 +1236,22 @@ class GotoClient:
     def map_for(self, goal: dict, pose=None):
         """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go
         round."""
-        dmap = self.dmap.avoiding(goal.get("avoid") or (), self.G.AVOID_PAD_M)
+        dmap = self.dmap.avoiding(goal.get("avoid") or (), NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M)
         drawn = self.platforms()
-        return dmap.round_platforms(drawn, pose, self.G.grown(self.footprint, goal.get("outline")), self.planner.clearance_m) if drawn else dmap
+        return dmap.round_platforms(drawn, pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m) if drawn else dmap
 
     async def snap_for(self, goal: dict):
         pose = self.belief.pose(self.state())
         if pose is None:
             return None
-        xy, yaw = goal["goal"], goal.get("yaw")
+        xy, yaw, planner = goal["goal"], goal.get("yaw"), planner_for(self.planner, goal)
+        more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
+                "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
-        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), self.G.grown(self.footprint, goal.get("outline")),
-                                                          self.planner, pose, tuple(xy), yaw, clearance_m=self.planner.clearance_m,
+        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
+                                                          planner, pose, tuple(xy), yaw, clearance_m=planner.clearance_m,
                                                           back_m=float(goal.get("back_m") or 0.0),
-                                                          line_m=float(goal.get("line_m") or 0.0)))
+                                                          line_m=float(goal.get("line_m") or 0.0), plan=way_search(goal), **more))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
@@ -1320,13 +1362,13 @@ class GotoClient:
             return "failed", "way_blocked", None
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
-    def short_move(self, pose, held, shorts, grid, footprint, away=False):
+    def short_move(self, pose, held, shorts, grid, footprint, away=False, clearance_m=None):
         """``survey.goto.short_move`` from here, none made from here before; None: none is left. ``away``: what held it stays
         (a wall, cells never seen) -- the other gear is asked for first, as if that one had been held."""
         tried = [m for at, m in shorts if near(at, pose)]
         return self.G.short_move(pose, (-held[0], held[1]) if away else held, tried, grid, footprint, self.bounds,
                                  min(self.planner.curvature_limit_inv_m, self.track_k),
-                                 clearance_m=self.planner.clearance_m + 0.02, platforms=self.platforms())  # the look moves it a little
+                                 clearance_m=(clearance_m or self.planner.clearance_m) + 0.02, platforms=self.platforms())  # the look moves it a little
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -1390,15 +1432,16 @@ class GotoClient:
         from survey_tour import TourDriver, arm_if_asked
 
         from forklift_core.planning.geometry import Pose2D
-        from forklift_core.planning.hybrid_astar import plan_hybrid_astar
         from forklift_core.survey.link_drive import LOOKAHEAD_M
+
+        plan_hybrid_astar, usual = way_search(goal), planner_for(self.planner, goal)
 
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
         rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [],
                "outline": goal.get("outline"), "legs": [], "end": None}
-        footprint = self.G.grown(self.footprint, goal.get("outline"))  # for the first plan and every one after it
+        footprint = outline_for(self.G, self.footprint, goal)  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
         given = time.monotonic()
         self.seeks = None
@@ -1412,7 +1455,7 @@ class GotoClient:
         live = getattr(self, "live", None) if live_wanted(self.args) else None
         rec.update(live_fix=live is not None,
                    live_ready=live is not None and live.off is None and live.matcher.ready, began_s=time.monotonic(), stands=0)
-        planner = self.planner  # reverse discouraged for the rest of the goal once backing was refused unseen
+        planner = usual  # reverse discouraged for the rest of the goal once backing was refused unseen
         waits_out, leaves = False, True  # leaves: what held the last leg may walk off
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
         shorts, no_way, held_turn, in_row = [], None, 0, 0  # the short moves made since a leg last got on; where there was no way round
@@ -1458,21 +1501,22 @@ class GotoClient:
                 rec["legs"][-1]["blocked_way"], way = list(bars[-1]), None
             # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1). No way round what
             # blocked it: forgotten and planned once more -- it may have been a person (lead 2026-12-22)
-            costs = (planner,) if planner is self.planner else (planner, self.planner)
+            costs = (planner,) if planner is usual else (planner, usual)
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
                     if not left_out or not late:
                         continue
-                    cost = self.planner
-                began, limit_s = time.monotonic(), self.args.plan_s * (2 if late else 1)
+                    cost = usual
+                began, limit_s = time.monotonic(), (NARROW_PLAN_S if goal.get("narrow") else self.args.plan_s) * (2 if late else 1)
                 plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid, s=limit_s: plan_hybrid_astar(
                     Pose2D(*pose), Pose2D(*target), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + s, barred=left_out))
                 rec["searches"].append({"leg": len(rec["legs"]), "bars": len(left_out), "status": getattr(plan, "status", None),
                                         "s": round(time.monotonic() - began, 2), "limit_s": limit_s})
-                late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late
+                # (between walls there is hardly another way: 72 s went by at a trailer's door looking for one, HIL 2026-12-27)
+                late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late and not goal.get("narrow")
                 if plan is not None and plan.success:
                     waits_out = bool(bars) and not left_out  # no way round: the leg stands as long as any other
                     again = waits_out and no_way is not None and near(pose, no_way)
@@ -1482,7 +1526,7 @@ class GotoClient:
                         # -- and the way itself again after every third, what held it may be gone
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
                         if (again or not leaves and not in_row) and in_row < 3:
-                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves)
+                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m)
                             again = nudge is not None or bool(in_row)
                         no_way = pose
                     if nudge is not None:
@@ -1495,7 +1539,7 @@ class GotoClient:
                     break
             if (plan is None or not plan.success) and rec["legs"] and getattr(plan, "status", None) == "invalid_start":
                 # too near something for any plan to begin where it stands (the look moved it, or a short move)
-                nudge = self.short_move(pose, (rec["legs"][-1]["gear"], 0), shorts, grid, footprint)
+                nudge = self.short_move(pose, (rec["legs"][-1]["gear"], 0), shorts, grid, footprint, clearance_m=usual.clearance_m)
                 if nudge is not None:
                     plan, move = nudge
                     shorts.append((pose, move))
@@ -1646,8 +1690,8 @@ class GotoClient:
                                 "events": driver.events[-6:], "last_command": held,
                                 "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty,
                                 "gear": int(plan.directions[0])})
-            if leg_end == "stalled" and planner is self.planner and backing_refused_unseen(driver.events):
-                planner = dataclasses.replace(self.planner, reverse_penalty=REVERSE_AVOID_PENALTY)
+            if leg_end == "stalled" and planner is usual and backing_refused_unseen(driver.events):
+                planner = dataclasses.replace(usual, reverse_penalty=REVERSE_AVOID_PENALTY)
             way = blocked_way(driver.events, held) if leg_end == "stalled" else None
             if nudge is not None:
                 way = None  # the place's bar is there already; no short move counts as a way tried

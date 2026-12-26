@@ -48,6 +48,7 @@ BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (th
 # 15 deg off its mark is in the forks' way: at 0.75 m 20 of 3456 ways with every error at its limit touch it, at 0.85 m and here none
 SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
+GOTO_CLEAR_M = 0.10  # what goto_drive.py's ways keep off things (its --clearance-m)
 ANSWER_S = 120.0  # the planner's answer to a goal
 STATE_GONE_S = 10.0  # while another program drives the truck: the console's state missing this long ends this one (its goal's own wait)
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
@@ -75,6 +76,39 @@ SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it wen
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
+AISLE_M = (1.7, 4.0)  # --aisle: narrower none turns in it, wider needs none of it
+AISLE_CLEAR_M, BESIDE_CLEAR_M = 0.06, 0.005  # what a way keeps off the map's walls: turning in an aisle, straight along a trailer's wall
+BESIDE_M = (0.38, 3.0)  # --beside: the truck's half width is 0.36
+AISLE_LENS_M, AISLE_REAR_M = 0.68, 0.10  # the lens before the face, where one look is sure; the least behind the truck there
+
+
+def in_aisle(a):
+    """``--aisle M``: the drive over the map ends where the near look is, and the ground behind the truck ends at what stands opposite."""
+    global BEFORE_M, SPOT, FLOOR
+    if getattr(a, "aisle", None) is None:
+        return
+    from forklift_core.survey import pallet_align as pa
+
+    BEFORE_M = min(AISLE_LENS_M, a.aisle - AISLE_REAR_M - 0.17 - shape_of(a.setup, pa).axle_lens)
+    SPOT, FLOOR = ((0.45, SPOT[0][1]), *SPOT[1:]), (a.aisle, FLOOR[1])
+
+
+def narrow(a):
+    """What a goal between walls asks of the goto client."""
+    clear = AISLE_CLEAR_M if getattr(a, "aisle", None) else BESIDE_CLEAR_M if getattr(a, "near_walls", False) or getattr(a, "beside", None) else None
+    return {} if clear is None else {"narrow": clear}
+
+
+def walls_args(ap):
+    ap.add_argument("--beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="walls beside the pallet, as in a trailer: so far (m) "
+                    "from its middle line, seen going in. The truck keeps within them, and nearer to them than it would")
+    ap.add_argument("--near-walls", action="store_true", help="the way alone runs along such walls")
+
+
+def walls_checked(ap, a):
+    if a.beside is not None and not all(BESIDE_M[0] <= v <= BESIDE_M[1] for v in a.beside):
+        ap.error(f"--beside takes {BESIDE_M[0]} to {BESIDE_M[1]} m")
+
 
 TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
 
@@ -89,6 +123,14 @@ class NoWay(End):
     def __init__(self, reason):
         super().__init__(f"갈 길이 없음: {reason}")
         self.reason = reason
+
+
+class TooNear(NoWay):
+    """The pallet stands within what the drive keeps off it, where the truck is: no way begins there, however long it is asked."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.args = ("팔레트가 너무 가까워 길이 시작되지 않음 — [운전하기]로 뒤로 물러난 뒤 다시 하세요",)
 
 
 class NoAnswer(End):
@@ -513,12 +555,13 @@ async def drop_ahead(c, a, until):
     here. The map's own answer to that goal; nothing is handed over."""
     import pallet_put as pp
 
+    pp.in_aisle(a)
     sh, gid = pp.shape(a), f"{s.ME}-drop-{time.time():.0f}"
     put = pp.on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.then, sh)
     if put is not None and put["on_m"] > (top := pp.high_put_m(lift_table(a))):
         raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
     at = pp.standing(a.then if put is None else put["before"], sh)
-    await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put))
+    await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
     await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "놓을 자리를 묻는 답이 안 옴")
     snap = (c.state.get("goto") or {})["snap"]
     c.put("drop_ahead", at=at, snap={k: v for k, v in snap.items() if k != "path"})
@@ -642,6 +685,15 @@ class Way:
         return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
 
 
+def too_near(p, shape, clear_m: float) -> bool:
+    """Whether the empty truck at ``p`` (the pallet's frame) has the pallet within ``clear_m``."""
+    from forklift_core.planning.geometry import Bounds, Footprint, Rectangle
+    from forklift_core.planning.grid_collision import make_checker
+
+    box = Rectangle(shape.depth / 2, 0.0, shape.depth, shape.width, 0.0)
+    return not make_checker((box,), Footprint(shape.axle_tip, 0.17, 0.36), Bounds(-9.0, 9.0, -9.0, 9.0), None).free(tuple(p), clear_m)
+
+
 async def rest(c, for_s):
     """Waits before the drive over the map is tried again, less long when the truck is somewhere else: a person may have moved it or
     picked its place and given the lease back. A STOP ends it, and is not gone on over."""
@@ -747,7 +799,7 @@ async def goto(c, a, way=None, wait=True):
         await drop_ahead(c, a, until)
         a.then = None  # once
     try:
-        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box], **narrow(a))
     except s.Refused as no:
         if no.reason not in ("place_undecided", "place_pending"):
             raise
@@ -760,7 +812,10 @@ async def goto(c, a, way=None, wait=True):
         snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        none = NoWay(snap.get("reason"))
+        none, at = NoWay(snap.get("reason")), (view().get("localize") or {}).get("pose")
+        if none.reason in ("no_path", "timeout") and box is not None and at is not None and math.dist(at[:2], a.pallet[:2]) < 3.0 and too_near(
+                seen_from_face(at), shape, AISLE_CLEAR_M if narrow(a) else GOTO_CLEAR_M):
+            raise TooNear(none.reason)
         # that spot is taken whoever asks from where
         for_s = way.rest() if (wait or none.reason == "no_answer") and none.reason != "no_spot" else None  # no answer: not a no
         if for_s is None:
@@ -918,7 +973,9 @@ class Go:
         self.link = sl.load()
         self.steer = sl.ClientSteer(self.link, wheelbase_m=a.wheelbase_m, q_max_rad=math.radians(Q_MAX_DEG))
         self.k = min(K_MOST, sl.reach_curvature(self.link, math.radians(Q_MAX_DEG), a.wheelbase_m))
-        self.bounds = Bounds(-FLOOR[0], self.shape.depth + 0.5, -FLOOR[1], FLOOR[1])
+        left, right = getattr(a, "beside", None) or (FLOOR[1], FLOOR[1])
+        self.bounds = Bounds(-FLOOR[0], self.shape.depth + 0.5, -right, left)
+        self.tight = "AISLE" if getattr(a, "aisle", None) else "BESIDE" if getattr(a, "beside", None) else None
         self.footprint = Footprint(1.29, 0.17, 0.36)
         self.loop = pa.Loop(self.shape)
         # until a look: where it is to stand
@@ -1192,7 +1249,17 @@ class Go:
     async def align(self):
         p, sure, others = self.pose, self.sure, self.platforms()
         self.c.put("platforms", n=len(others), at=[[o.x_m, o.y_m, o.yaw_rad, o.length_m, o.width_m] for o in others])
-        run = asyncio.create_task(asyncio.to_thread(self.pa.plan_to_stand, p, sure, self.bounds, self.footprint, self.k, self.shape, others=others))
+        def plan():
+            if self.tight is not None and sure:
+                from forklift_core.survey import short_strokes as ss
+
+                got = ss.line_up(p, self.pa.PLAN_K * self.k, self.shape, back_m=-self.bounds.x_min_m,
+                                 sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight))
+                if not isinstance(got, str) and self.pa.keeps_off(got[0], others, self.footprint):
+                    return got
+            return self.pa.plan_to_stand(p, sure, self.bounds, self.footprint, self.k, self.shape, others=others)
+
+        run = asyncio.create_task(asyncio.to_thread(plan))
         while not run.done():  # up to 20 s a try: the steering stays held
             self.c.check()
             self.see(self.c.q())
@@ -1645,6 +1712,9 @@ def main():
     ap.add_argument("--go-on", action="store_true", help="align: begin with where the last run left the truck to the pallet")
     ap.add_argument("--until", choices=("there", "far", "stand", "near", "in", "lift"), help="align: in; go: lift")
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks go up, from the floor")
+    ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
+                    "stands nearer the pallet, keeps nearer the walls and turns on the spot")
+    walls_args(ap)
     ap.add_argument("--on-cm", type=float, default=0.0, help="the height of the platform the pallet stands on, the forks raised to it (raise)")
     ap.add_argument("--off-cm", type=float, default=0.0, help="clear: how far back until none of the pallet is over the platform")
     ap.add_argument("--dry-run", action="store_true")
@@ -1664,6 +1734,8 @@ def main():
         ap.error(f"{a.kind} does not end at {a.until}")
     if a.ahead is not None and not AHEAD_M[0] <= a.ahead <= AHEAD_M[1]:
         ap.error(f"--ahead takes {AHEAD_M[0]} to {AHEAD_M[1]} m")
+    if a.aisle is not None and not AISLE_M[0] <= a.aisle <= AISLE_M[1]:
+        ap.error(f"--aisle takes {AISLE_M[0]} to {AISLE_M[1]} m")
     if a.kind == "go" and a.rearm:
         ap.error("go never clears a STOP: clear it on the console first")
     if not 2.0 <= a.lift_cm <= 22.0:
@@ -1677,6 +1749,8 @@ def main():
         s.countdown = warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
+    walls_checked(ap, a)
+    in_aisle(a)
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)
     path = Path(a.log_dir) / f"{time.strftime('%Y%m%d_%H%M%S')}_pallet_go_{os.getpid()}.jsonl"

@@ -671,6 +671,8 @@ class Bridge:
             self.arbiter.stop(now, why)
         self.core.hold_for = self.goto.waits() if self.arbiter.lease_handoff == "goto" else None
         strict = self.goto.strict(self.arbiter)
+        if self.goto.narrow() and hasattr(self.scan_permit, "want_points"):
+            self.scan_permit.want_points()
         if strict != self.goto_strict:
             self.goto_strict = strict
             self.core.strict = strict
@@ -682,6 +684,8 @@ class Bridge:
             if self.scan_permit is not None and hasattr(self.scan_permit, "set_strict"):
                 if hasattr(self.scan_permit, "set_outline"):
                     self.scan_permit.set_outline(outline)  # a carried pallet is part of the truck while the client drives
+                if hasattr(self.scan_permit, "set_narrow"):
+                    self.scan_permit.set_narrow(strict and self.goto.narrow())
                 self.scan_permit.set_strict(strict)
                 self._fb_fix_sent = None  # a new goto: the current fix is handed over again below
             if self.record is not None:

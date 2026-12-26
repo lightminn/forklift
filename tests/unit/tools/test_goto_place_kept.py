@@ -43,6 +43,7 @@ def _round(case: str, settled: int | None = 0):
     m.preset(dmap.wall_points())
     c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
     c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path, c.drove_path = [], False, 0, None, None, 0.0, None
+    c.live_path = 0.0
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
@@ -163,3 +164,26 @@ def test_a_seed_that_fits_far_worse_is_no_second_place_at_the_first_look():
     assert look(0, everywhere=False) == "accepted" and c.rivals == [] and "candidates" not in c.said
     assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][0]), abs=0.02)
     assert c.report["goto"]["looks"][0]["tried"][1][1:] == ("refused", "degenerate") and c.said["look"]["kept"] is None
+
+
+def test_a_match_on_the_way_there_counts_as_one():
+    """HIL 2026-12-27: driven 10.2 m since the last stand it was matched at, matched on the way until 3 m before."""
+    c, look, d = _round("little_in_view")
+    c.belief.path_m += c.matcher.cfg.lost_m + 0.2
+    c.live_path = c.belief.path_m - 3.0
+    assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+
+
+def test_only_a_scan_that_matched_the_map_counts_on_the_way_not_the_wheels_alone():
+    """Lead 2026-12-27: what the wheels carried since is no match."""
+    c, _, d = _round("little_in_view")
+    c.live_step = types.MethodType(gd.GotoClient.live_step, c)
+    c.live_told, c.live_n, c.p.scans, c.read_scan = True, 0, [], None
+    before = c.belief.path_m
+    c.belief.path_m += 4.0
+    s = _state((*d["wheel"][0][:4], d["wheel"][0][4] + 4.0))
+    answers = [None, {"why": "refused"}, {"corr": c.belief.corr, "driven_m": d["wheel"][0][4] + 3.0, "stamp_s": 1.0, "rear": (0.0, 0.0, 0.0), "stats": {}}]
+    c.live = types.SimpleNamespace(off=None, trail=types.SimpleNamespace(add=lambda *a: None), step=lambda *a: answers.pop(0))
+    c.live_step(s), c.live_step(s)  # no scan answered yet; one that did not fit
+    assert c.live_path == 0.0
+    assert "fix" in c.live_step(s) and c.live_path == pytest.approx(before + 3.0)

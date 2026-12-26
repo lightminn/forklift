@@ -1,0 +1,51 @@
+"""The company's trailer (scenario 5) at the truck's own scale: a pallet taken out of its row and put on the floor before the door, and
+one from the floor put into the row, over the map and straight in along the wall (docs/plans/2026-12-27-scaled-aisle-trailer.md). The
+two columns stand gathered to the middle, the rows outside of the one asked are empty already. The trailer's walls stand at the
+LiDAR's height."""
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+import test_goto_drive_hil as hil
+from test_goto_drive_hil import mcu_model, run  # noqa: F401
+from test_pallet_go_map_hil import BACK_M, on
+from test_pallet_round_hil import DROPS, judge, round_
+
+DOOR, LONG, COLUMN = 4.0, 5.5 * 0.521, 0.245  # x of the door, the trailer's length, the columns' middle lines off the trailer's
+DEPTH, GAP, END = 0.295, 0.10, 0.30  # the pallet's, between two rows, from the inner one to the trailer's end (nearer than 0.2 its place is moved)
+WALLS = [(-3.4, 8.4, 2.8, 3.2), (-3.4, 8.4, -3.2, -2.8), (8.0, 8.4, -2.8, 2.8), (-3.4, -3.0, -2.8, 2.8)]
+ZONE = [-2.95, 7.95, -2.75, 2.75]
+FLOOR = (2.0, -1.4, -90.0)  # the place before the door: the face (m, m, deg)
+ROWS = {"inner": 0, "middle": 1, "outer": 2}
+CASES = [f"{way}-{row}-{wide}" for wide in ("1.35", "1.45") for row in ROWS for way in ("out", "in")]
+
+ASIDE = {"true": (0.0, 0.0, 0.0), "left": (0.0, 0.03, math.radians(3.0)), "right": (0.0, -0.03, math.radians(-3.0))}  # the place marked, off the pallet's own
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("aside", ASIDE)
+@pytest.mark.parametrize("name", CASES)
+def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa: F811
+    way, row, wide = name.split("-")
+    half, t, end = float(wide) / 2, 0.1, DOOR + LONG
+    trailer = [(DOOR, end + t, half, half + t), (DOOR, end + t, -half - t, -half), (end, end + t, -half, half)]
+    inside = (end - END - DEPTH - ROWS[row] * (DEPTH + GAP), COLUMN, 0.0)
+    outside = (*FLOOR[:2], math.radians(FLOOR[2]))
+    face, drop = (inside, outside) if way == "out" else (outside, inside)
+    beside = [f"{half - COLUMN:.3f}", f"{half + COLUMN:.3f}"]
+    monkeypatch.setattr(hil.bscan_t, "WALLS", WALLS)
+    monkeypatch.setitem(DROPS, name, (*drop[:2], math.degrees(drop[2])))
+    x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
+    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], 0.0, None, name),
+                        calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=90 + CASES.index(name) + 100 * list(ASIDE).index(aside), zone=ZONE,
+                        room=trailer, kept_blocks=trailer, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
+    path = np.array([q for _, q in a["truth_path"]], float)
+    print("TRAILER", json.dumps({"case": name, "aside": aside, "whole_s": round(sum(s for _, s, _ in ev["tries"])), "stages": [(n, round(s), c) for n, s, c in ev["tries"]],
+                                 "put_off": ev["put_off"], "home_off": ev["home_off"], "room_loaded": ev["room_loaded"],
+                                 "driven_m": round(float(np.hypot(*np.diff(path[:, :2], axis=0).T).sum()), 1), "end": path[-1].round(3).tolist(),
+                                 "why": ev["why"]}, ensure_ascii=False), flush=True)
+    judge(a, cam, ev)
+    if way == "in":  # nearer than the next row's pallet, and than the one beside it
+        assert abs(ev["put_off"][0]) < GAP - 0.02 and abs(ev["put_off"][1]) < 0.06, ev
