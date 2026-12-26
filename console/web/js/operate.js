@@ -274,7 +274,7 @@ const ENDS = [
   [/plan|route/, ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."]],
   [/hold_expired|slam|locali/, ["차의 자리를 놓쳐 멈췄습니다", "차 둘레를 보고 누르세요."]],
 ];
-const strandedAt = (st) => st.c_relook?.goes_on && st.c_relook.state === "person" && st.c_relook.step === "stand" && !st.recognition_handoff;
+const strandedAt = (st) => st?.c_relook?.goes_on && st.c_relook.state === "person" && st.c_relook.step === "stand" && !st.recognition_handoff;
 function endWords(st) {
   if (st.why?.clear) {
     const { title, text } = stopWords(st.why);
