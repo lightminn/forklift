@@ -740,6 +740,7 @@ def parsed(argv=None):
         ap.error(f"{a.kind} does not end at {a.until}")
     if not 2.0 <= a.lift_cm <= 22.0:
         ap.error("--lift-cm takes 2 to 22")
+    pg.walls_checked(ap, a)
     return a
 
 
@@ -751,7 +752,6 @@ def main():
         s.countdown = pg.warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
-    pg.walls_checked(ap, a)
     pg.in_aisle(a)
     in_aisle(a)
     a.looks.mkdir(parents=True, exist_ok=True)
