@@ -257,7 +257,7 @@ export function frontFree(ground, at, need) {
 export function frontNotes(ground, drop, need) {
   if (!ground || !drop) return [];
   const free = frontFree(ground, drop, need);
-  if (free >= need.again) return [];
+  if (free > need.again - 0.01) return [];
   const more = `${(Math.ceil((need.again - free) * 10 - 1e-6) / 10).toFixed(1)} m`;
   return [free >= need.out ? `여기는 내릴 수 있지만, 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`
     : `내릴 곳 앞이 좁아 못 내릴 수 있습니다. 내리고 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`];

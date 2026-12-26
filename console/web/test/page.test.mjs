@@ -411,6 +411,7 @@ test("the round asks for a wider lane than the operating run, and may stand a li
   assert.match(frontNotes(lane, [4, 0, 0], FRONT.round).join(), /못 내릴 수 있습니다/);
   assert.deepEqual(frontNotes(post(2, 0.45), [4, 0, 0], FRONT.round), []); // one thing on one side: past it
   assert.deepEqual(frontNotes(floor(), [2.4, 0, 0], FRONT.round), []);
+  for (let x = 1; x < 2.6; x += 0.01) for (const n of [FRONT.near, FRONT.round]) assert.doesNotMatch(frontNotes(floor(), [x, 0, 0], n).join(), / 0\.0 m/);
   assert.deepEqual([null, { on: null, most: null }, { on: 0.1, most: null }, { on: 0.1, most: 0.19 }, { on: 0.2, most: 0.19 }].map(served), [false, true, false, true, false]);
 });
 test("floor beside an erased cell is taken for erased: every other one of such a place is drawn as floor", () => {
