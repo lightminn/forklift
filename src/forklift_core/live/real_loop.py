@@ -196,6 +196,10 @@ GO_ROOMIER_M = 0.002
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
+# a start too close to the pallet with no way to its stand (docs/plans/2026-12-27-too-close-read-first.md)
+READ_HALF_RAD = math.radians(38.0)  # both ends of the face this near the lens' axis are in the depth picture (0.82 of the way ahead)
+TURNS_S = 60.0  # a way of short turns is looked for this long at most, once the pallet was read from near: 18 to 24 s for the first
+# with something 1 m behind and the pallet 45 cm aside (laptop, mock h3_d_100's request), 8 s had none
 START_TOL_RAD = math.radians(5.0)
 
 
@@ -1464,13 +1468,13 @@ class RealLoop:
         """The run may go on by itself from the approach to the look and the insert (with C's relook)."""
         return self._relook_open()
 
-    def register_from_map(self, pallet_id: str, pose: tuple, *, again: bool = False) -> tuple:
+    def register_from_map(self, pallet_id: str, pose: tuple, *, again: bool = False, near: tuple | None = None) -> tuple:
         """The placed pallet registered for the approach from the map alone: (why not, fields). ``again``: the same place,
-        from another stand."""
+        from another stand; ``near``: its outline as the camera read it from near."""
         now_ns = int(self.clock())
         self._rec_boundary()
         why, fields = self.recognition.register_from_map(pallet_id, pose, self._rec_view(now_ns), self._register_recognised,
-                                                         again=again)
+                                                         again=again, **({} if near is None else {"near": near}))
         if why is None and self._stand_left():
             self.recognition.invalidate_handoff("registered_from_map")
         return why, fields
@@ -2806,8 +2810,8 @@ class RealLoop:
         # 3b-1 (Codex design round 2 P1-2): once a stop replan was taken, the confirmed area alone -- the preview's grown
         # area was confirmed for the first path only
         asked = (self.core.b_request or {}).get("b") or b  # grown by a way round found on the way (``b_area_next``)
-        area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
-                                              and not self.core.b_replanned
+        drawn = asked.get("preview_area") or b.get("preview_area")  # with the one press, around the way as it was taken
+        area = Rectangle(*(float(x) for x in (drawn if drawn is not None and not self.core.b_replanned
                                               else asked["area"] if self.core.b_replanned else b["area"])))
         if b.get("relook_m") is not None:  # C's move to read: the stop's own shape (plan 2026-12-23-c-near-read 2)
             model = self._b_stop_model()
@@ -3216,6 +3220,7 @@ class RealLoop:
                         "b_register_serial": reg.register_serial, "b_candidate_id": reg.candidate.candidate_id,
                         "arrival_odom_rear": list(end),
                         "b_openings_through": bool(reg.candidate.openings_through), "odom_gen": self.odom_gen,
+                        **({"reads_first": True} if ((self.core.b_plan or {}).get("back_off") or {}).get("reads") else {}),
                         "handoff_gen": rec_.handoff_gen, "t": float(t),
                         # a place on the map nobody has seen: it is where the map says, whatever the wheels drifted
                         "followed": followed or rec_.from_map(fz.pallet_id), "from_map": rec_.from_map(fz.pallet_id),
@@ -3445,6 +3450,9 @@ class RealLoop:
             if view.correction is None:
                 return
             face_ = rec_.settle_odom(view.correction)
+        read = (self._relook or {}).get("read_face")
+        if read is not None and read[0] == int(rec_.registration.register_serial) and view.correction is not None:
+            face_ = compose(rw.inverse(view.correction), read[1])  # read since, from where it backed off to (Codex)
         # the face in base_link at the settled pose, not in the rear-axle frame (round 2 P2-5)
         off_ = float(self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m)
         base_ = rw.base_pose(end, off_)
@@ -3563,7 +3571,7 @@ class RealLoop:
         self.relook_last = {"b_register_serial": rl["serial"], "looks": rl["looks"], "moves": rl["moves"],
                             "steps": list(rl["steps"]), "state": state,
                             **({"goes_on": True} if rl.get("goes_on") else {}),
-                            **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("aim") else {}), **extra}
+                            **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("aim") and rl.get("lines") else {}), **extra}
         self._emit({"t": "c_relook", **self.relook_last})
 
     def _relook_tick(self, now_ns: int) -> None:
@@ -3583,7 +3591,7 @@ class RealLoop:
         if rl is not None and rl.get("state") in ("going", "gone_in"):
             self._go_tick(rl, now_ns)
             return
-        if rec_.busy() or self._go_way(rl, now_ns) or self._go_look(rl, now_ns):
+        if rec_.busy() or self._go_way(rl, now_ns) or self._go_look(rl, now_ns) or self._go_read(rl, now_ns):
             return
         o, h = rec_.observe, rec_.handoff
         if h is None and rl is not None and rl.get("state") is None and (self.relook_last or {}).get("state") == "observing":
@@ -3917,10 +3925,10 @@ class RealLoop:
             self._relook_person(rl, "handoff_not_made")
             return
         if rl.get("aim") is not None:  # far enough back for a way to start here (``_go_line``)
-            fields = self.placement.register_from_here(self, rl["aim"])
+            fields = self.placement.register_from_here(self, rl["aim"], rl.get("near_rect"))
             if fields is not None:
-                rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None)
-                self._go_out(rl, now_ns, why="not_in_line", lines=rl["lines"])
+                rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None, near_rect=None)
+                self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else {"why": "read_back"}))
             return
         h = rec_.handoff
         if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
@@ -4010,15 +4018,71 @@ class RealLoop:
             return True
         why = self._relook_why(rl, now_ns)
         if why is None:
-            why, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
+            # backed off to read it: from there the far read has it, whose openings are not looked into
+            stage = "B" if h.get("reads_first") else "C"
+            why, fields = self._real_request_("recognize", {"stage": stage, "pallet_id": rl["pallet_id"]}, relook=True)
             if why in GO_WAITS:
                 return True  # the stand settles first
             if why is None:
                 rl["looked"] = True
+                if stage == "B":
+                    rl.update(reading=fields.get("observe_id"), reads=rl.get("reads", 0) + 1)
                 self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"))
                 return True
         self._relook_person(rl, f"recognize:{why}")
         return True
+
+    def _go_read(self, rl: dict | None, now_ns: int) -> bool:
+        """The read from where a start too close backed off to (``reads_first``): the way is asked anew from here, to the
+        pallet where it was read, kept off as wide as that read may be wrong. True while it is this one's to say."""
+        from forklift_core.live import recognition_worker as rw
+        from forklift_core.perception.bundled_decision import pallet_centre
+
+        rec_ = self.recognition
+        o, h = rec_.observe, rec_.handoff
+        if (rl is None or rl.get("reading") is None or rl.get("state") is not None or h is None or not h.get("reads_first")
+                or o is None or o.get("observe_id") != rl["reading"]):
+            return False
+        view = self._rec_view(now_ns)
+        mark = tuple(float(v) for v in h["b_face_odom"])
+        found = [] if view.correction is None else [
+            (c, res) for c, res in self._read_here(o)
+            if int(c.votes) >= GO_VOTES and rw.b_gate(c, res, tuple(view.correction)) is None]
+        why = self._relook_why(rl, now_ns)
+        if why is None and not found:
+            if rl["reads"] < RELOOK_STAND_LOOKS:
+                rl["looked"] = False  # once more from the same stand
+                return True
+            why = "not_read_back"
+        rl["reading"] = None
+        if why is not None:
+            self._relook_person(rl, why, observe_id=o["observe_id"], status=o.get("status"))
+            return True
+        cand, res = min(found, key=lambda f: math.dist(f[0].face_odom[:2], mark[:2]))
+        rec_.read_again(cand, res, tuple(view.correction))
+        face = compose(tuple(view.correction), tuple(float(v) for v in cand.face_odom))
+        depth = float(res.frozen.deck_depth_m)
+        lined, _ = self._in_line(self.core.hooks.rear(), cand.face_odom)
+        if lined["why"] is None:  # straight before it already: no way to look for, C from here and nearer as it needs
+            base = rw.base_pose(tuple(h["end_odom_rear"]), float(self.rear_offset_m if self.rear_offset_m is not None
+                                                                 else rec_.s.rear_offset_m))
+            at = tuple(float(v) for v in cand.face_odom)
+            rec_.handoff = {**{k: v for k, v in h.items() if k != "reads_first"}, "b_face_odom": list(at),
+                            "b_face_base": list(rw.compose(rw.inverse(base), at))}
+            rl["looked"], rl["read_face"] = False, (int(rl["serial"]), face)
+            self._relook_note(rl, "read_back", observe_id=o["observe_id"], votes=int(cand.votes), in_line=True,
+                              **{k: lined[k] for k in ("side_m", "yaw_deg", "gap_m")})
+            return True
+        rl.update(aim=tuple(float(v) for v in pallet_centre(face, depth)), state="moved", since_ns=int(now_ns),
+                  near_rect=self._near_rect(face, depth))
+        self._relook_note(rl, "read_back", observe_id=o["observe_id"], votes=int(cand.votes), pose=list(rl["aim"]))
+        return True
+
+    def _read_here(self, o: dict) -> list:
+        """[(candidate, its result), ...] the observation made."""
+        rec_ = self.recognition
+        got = [(cid, rec_._results.get(cid)) for cid, oid in rec_._observe_of.items() if oid == o["observe_id"]]  # noqa: SLF001
+        return [(c, res) for cid, res in got if res is not None for c in res.candidates if c.candidate_id == cid]
 
     def _relook_broken_off(self, rl: dict, o: dict, now_ns: int) -> bool:
         """The loop's own look ended with its stand, the board silent for a moment or a tick late, and the truck has not left
@@ -4135,7 +4199,11 @@ class RealLoop:
         if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
-        back = self._go_back_m(rl["pallet_id"], pose)
+        near = None  # come up from too close, on its near read's outline: on this one's again
+        if rec_.registration.extra.get("near") is not None:
+            near = self._near_rect(c["face_map"], float(rec_.s.spec.deck_depth_m))
+        rl["near_rect"] = near
+        back = self._go_back_m(rl["pallet_id"], pose, *(() if near is None else (near,)))
         if back > 0.0:
             far, stop = self._relook_free(rl, rec_.handoff, -(back + GO_BACK_ROOM_M))
             if -far < back:
@@ -4147,13 +4215,20 @@ class RealLoop:
         rl.update(aim=pose, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
         return True
 
-    def _go_back_m(self, pallet_id: str, pose) -> float:
-        """How far straight back from here the approach to the pallet at ``pose`` may start: its search keeps the same
-        room to the pallet at both ends of the way."""
+    def _near_rect(self, face_map, depth_m: float) -> tuple:
+        """The outline (map) a pallet read from near just now may fill: as wrong as such a read may be."""
+        from forklift_core.live import c_region as cr
+
+        return tuple(float(v) for v in cr.pose_rect(tuple(face_map), depth_m, float(self.recognition.s.spec.deck_width_m),
+                                                    lateral_m=RELOOK_FALSE_M, along_m=RELOOK_FALSE_M, yaw_rad=RELOOK_FALSE_RAD))
+
+    def _go_back_m(self, pallet_id: str, pose, near=None) -> float:
+        """How far straight back from here the approach to the pallet at ``pose`` (its outline ``near``) may start: its
+        search keeps the same room to the pallet at both ends of the way."""
         from forklift_core.planning import b_approach as ba
         from forklift_core.planning.geometry import Pose2D, Rectangle
 
-        b, core = self._b_inputs_for(pallet_id, pose), self.core
+        b, core = self._b_inputs_for(pallet_id, pose, near), self.core
         if isinstance(b, str):
             return 0.0  # the approach's own refusal says it
         clearance = min(float(core.options.planner_config.clearance_m),
@@ -4911,31 +4986,17 @@ class RealLoop:
         at every DRIVE (``c_transition_check``, ``_c_insert_write_refusal``: the fit, the reach), at both ends of the
         way in and over the stop the insert goes on with (``_c_straight_envelope``), the wheels straight. {"why": None | "gap" | the check's,
         "tips_to_face_m" along the truck's axis, the offset, the angle and the room}."""
-        from forklift_core.live import c_region as cr, fork_trial as ft
-        from forklift_core.perception.bundled_decision import pallet_centre
+        from forklift_core.live import c_region as cr
         from forklift_core.perception.pallet_geometry import target_insertion_depth_m
 
         rec_, region = self.recognition, reg.extra["c_region"]
 
         def line_up(rear, gap_m):
-            # the pallet where it was read, under the correction the truck itself is put there by (as the transition's)
-            applied = tuple(float(v) for v in self.core._applied_now())  # noqa: SLF001
-            face = tuple(float(v) for v in compose(applied, reg.candidate.face_odom))
+            out, face = self._in_line(rear, reg.candidate.face_odom)
+            if out["why"] is not None:
+                return out
             g = self.core.geometry_for_c()
-            tip = float(g.axle_to_fork_tip_m)
             x, y, yaw = (float(v) for v in rear)
-            along, side, turn = cr.relative_pose(rear, face)
-            out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None,
-                   "applied": list(applied), "pallet": list(pallet_centre(face, rec_.s.spec.deck_depth_m))}
-            fit = self._c_fit(self._c_stop_error_m())
-            if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
-                return {**out, "why": "gap"}
-            ahead = -along / math.cos(turn)  # the axle to the face plane on the truck's axis
-            out["tips_to_face_m"] = ahead - tip
-            out["gap_m"] = ft.insert_gap_m(fit, offset_m=ft.offset_at_face_m(side, yaw_deg=math.degrees(turn),
-                                                                           reference_to_face_m=-along), yaw_rad=turn)
-            if out["gap_m"] is None or out["gap_m"] < self.LINED_UP_GAP_M:
-                return {**out, "why": "gap"}
             env = self._c_straight_envelope()
             deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
             for tips in (-float(gap_m), deep):  # where the insert begins, and its end
@@ -4951,6 +5012,29 @@ class RealLoop:
             return out
 
         return line_up
+
+    def _in_line(self, rear, face_odom) -> tuple:
+        """({"why": None | "gap", the offset, the angle and the room beside the blades, ...}, the face in the map) of the truck
+        going straight ahead from ``rear`` to the face."""
+        from forklift_core.live import c_region as cr, fork_trial as ft
+        from forklift_core.perception.bundled_decision import pallet_centre
+
+        # the pallet where it was read, under the correction the truck itself is put there by (as the transition's)
+        applied = tuple(float(v) for v in self.core._applied_now())  # noqa: SLF001
+        face = tuple(float(v) for v in compose(applied, face_odom))
+        along, side, turn = cr.relative_pose(rear, face)
+        out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None, "applied": list(applied),
+               "pallet": list(pallet_centre(face, self.recognition.s.spec.deck_depth_m))}
+        fit = self._c_fit(self._c_stop_error_m())
+        if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
+            return {**out, "why": "gap"}, face
+        ahead = -along / math.cos(turn)  # the axle to the face plane on the truck's axis
+        out["tips_to_face_m"] = ahead - float(self.core.geometry_for_c().axle_to_fork_tip_m)
+        out["gap_m"] = ft.insert_gap_m(fit, offset_m=ft.offset_at_face_m(side, yaw_deg=math.degrees(turn),
+                                                                       reference_to_face_m=-along), yaw_rad=turn)
+        if out["gap_m"] is None or out["gap_m"] < self.LINED_UP_GAP_M:
+            out["why"] = "gap"
+        return out, face
 
     # what the encoders may read over the insert's own speed, as the send check takes their upper bound: 0.028 m/s at most
     # in the HIL's inserts (2026-12-23), 0.033 on the truck. A bound past it is still the send check's to slow or stop
@@ -6842,9 +6926,9 @@ class RealLoop:
             return "b_preview_changed"
         return None
 
-    def _b_inputs_for(self, pallet_id, pose=None):
+    def _b_inputs_for(self, pallet_id, pose=None, near=None):
         """B's plan inputs for that pallet's registered pose (the preparation's and the confirmation's), or for it at
-        ``pose``."""
+        ``pose``, read from near with the outline ``near``."""
         core = self.core
         pal_ = core.targets.pallets.get(pallet_id)
         if pal_ is None or pal_.pose is None or self.recognition is None:
@@ -6856,7 +6940,7 @@ class RealLoop:
             (pal_.pose.x_m, pal_.pose.y_m, pal_.pose.yaw_rad) if pose is None else pose, START_TOL_M,
             stop_reach_m=self._b_preview_reach(),
             hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M,
-            clearance_m=float(getattr(core.options.planner_config, "clearance_m", 0.0)))
+            clearance_m=float(getattr(core.options.planner_config, "clearance_m", 0.0)), **({} if near is None else {"near": near}))
 
     def _b_hull_reach(self) -> float:
         """The sweep's reach against the hull near the stand (Codex 10b-2 impl rounds 4-5 P2): at the cap plus the
@@ -7721,7 +7805,8 @@ class RealLoop:
                     return
                 # stop_reach_m came with the inputs (the confirmed area and any later preview are grown by it)
                 b_in_ = {**b_in_, "preview_ok": used_.get("b_preview"), "preview_area": used_.get("b_preview_area"),
-                         **({"goes_on": True} if used_.get("goes_on") else {})}
+                         **({} if not used_.get("goes_on") else {"goes_on": True, **(
+                             {"turns_s": TURNS_S} if b_in_.get("hull_from") == "near" else {"read_half_rad": READ_HALF_RAD})})}
             self.frozen = freeze_submit(core, kind=kind_, start_rear=start_ref_,
                                         register_serial=getattr(cmds.mission, "register_serial", None), b=b_in_,
                                         c=c_in_)
