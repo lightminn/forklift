@@ -355,6 +355,13 @@ def _search(
                 result, interval = tail_result, tail.analytic_expansion_interval
             else:
                 result = ladder_result
+    if (getattr(config, "spot_turns", False) and not result.success and result.status in (*_RETRIED_STATUSES, "timeout")
+            and (deadline is None or time.monotonic() < deadline)):
+        from forklift_core.planning import spot_turn
+
+        turned = spot_turn.plan(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy,
+                                deadline=time.monotonic() + determinism.budget(spot_turn.MISSION_WALL_S) if deadline is None else deadline)
+        result = turned if turned.success else result
     if budget is not None:
         ended = time.monotonic()
         budget.spent_s.append(ended - started)

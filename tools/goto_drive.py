@@ -1193,6 +1193,12 @@ class GotoClient:
                 print(f"PLATFORMS {why}", flush=True)
         return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m"))] for p in got]
 
+    def way_search(self):
+        """The search a way is looked for with; ``--spot-turns``: turning on the spot too, where the usual one finds none."""
+        from forklift_core.planning import hybrid_astar, spot_turn
+
+        return spot_turn.search if self.args.spot_turns else hybrid_astar.plan_hybrid_astar
+
     def map_for(self, goal: dict, pose=None):
         """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go
         round."""
@@ -1209,7 +1215,7 @@ class GotoClient:
         sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), self.G.grown(self.footprint, goal.get("outline")),
                                                           self.planner, pose, tuple(xy), yaw, clearance_m=self.planner.clearance_m,
                                                           back_m=float(goal.get("back_m") or 0.0),
-                                                          line_m=float(goal.get("line_m") or 0.0)))
+                                                          line_m=float(goal.get("line_m") or 0.0), plan=self.way_search()))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
@@ -1390,8 +1396,9 @@ class GotoClient:
         from survey_tour import TourDriver, arm_if_asked
 
         from forklift_core.planning.geometry import Pose2D
-        from forklift_core.planning.hybrid_astar import plan_hybrid_astar
         from forklift_core.survey.link_drive import LOOKAHEAD_M
+
+        plan_hybrid_astar = self.way_search()
 
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
@@ -1761,6 +1768,9 @@ def main(argv=None) -> int:
     ap.add_argument("--live-fix", action=argparse.BooleanOptionalAction, default=True,
                     help="correct the place once a second while driving; off: only standing looks, every --look-m")
     ap.add_argument("--plan-s", type=float, default=8.0)
+    ap.add_argument("--spot-turns", action="store_true",
+                    help="where no way is found: turn on the spot with short strokes forward and back (a narrow aisle; "
+                         "docs/plans/2026-12-27-scaled-aisle-trailer.md)")
     ap.add_argument("--stall-s", type=float, default=30.0)
     ap.add_argument("--time-s", type=float, default=None, help="end after this many wall seconds (tests)")
     args = ap.parse_args(argv)

@@ -1,0 +1,80 @@
+"""Turning where the truck stands (planning/spot_turn.py): the company's aisle at the truck's scale."""
+from __future__ import annotations
+
+import time
+from math import cos, pi, sin
+
+import numpy as np
+import pytest
+
+from forklift_core.planning import hybrid_astar as ha
+from forklift_core.planning import spot_turn as st
+from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
+
+K = 0.300  # what the truck's steering surely reaches
+BOX = Footprint(1.29, 0.17, 0.36)
+BOUNDS = Bounds(-4.0, 4.0, -4.0, 4.0)
+CONFIG = ha.PlannerConfig(curvature_limit_inv_m=K, clearance_m=0.06, max_expansions=4000, primitive_length_m=0.5,
+                          obstacle_heuristic_resolution_m=0.2, goal_connection="reeds_shepp", yaw_resolution_rad=pi / 36)
+
+
+def aisle(wide):
+    return tuple(Rectangle(0.0, s * (wide / 2 + 0.5), 8.0, 1.0, 0.0) for s in (1, -1))
+
+
+def checked(plan, start, goal, obstacles):
+    """Every sample free, each step what its gear and curvature say, the ends exact."""
+    free = ha.make_checker(obstacles, BOX, BOUNDS, None)
+    assert np.allclose(plan.poses[0], start) and np.allclose(plan.poses[-1][:2], goal[:2], atol=1e-6)
+    assert abs(ha._wrap(plan.poses[-1][2] - goal[2])) < 1e-6
+    assert len(plan.poses) == len(plan.directions) == len(plan.curvatures_inv_m)
+    assert np.abs(plan.curvatures_inv_m).max() <= K + 1e-9
+    total = 0.0
+    for a, b, gear, bend in zip(plan.poses[:-1], plan.poses[1:], plan.directions[1:], plan.curvatures_inv_m[1:], strict=True):
+        assert free.free(tuple(b), CONFIG.clearance_m - 1e-9)
+        d = float(np.hypot(*(b[:2] - a[:2])))
+        mid = a[2] + ha._wrap(b[2] - a[2]) / 2
+        assert (b[0] - a[0]) * cos(mid) * gear + (b[1] - a[1]) * sin(mid) * gear == pytest.approx(d, abs=1e-4)
+        assert ha._wrap(b[2] - a[2]) == pytest.approx(gear * d * bend, abs=1e-3)
+        total += d
+    assert plan.length_m == pytest.approx(total, abs=0.02)
+
+
+def test_the_truck_is_turned_across_an_aisle_the_search_has_no_way_in():
+    walls, start, goal = aisle(1.98), (0.0, 0.0, 0.0), (0.4, -0.5, pi / 2)
+    assert not ha.plan_hybrid_astar(Pose2D(*start), Pose2D(*goal), walls, BOX, BOUNDS, CONFIG).success
+    plan = st.plan(Pose2D(*start), Pose2D(*goal), walls, BOX, BOUNDS, CONFIG, deadline=time.monotonic() + 20)
+    assert plan.success, plan.status
+    checked(plan, start, goal, walls)
+    assert st.gear_changes(plan) >= 3  # nothing less turns it with 3.3 m of radius
+
+
+def test_strokes_turn_one_way_and_change_gear_each_time():
+    checker = ha.make_checker(aisle(1.98), BOX, BOUNDS, None)
+    for turn in (1, -1):
+        got = st.strokes((0.4, -0.5, pi / 2), turn, 1, checker, CONFIG)
+        assert got and all(b[1] == -a[1] for a, b in zip(got[:-1], got[1:], strict=True))
+        assert all(turn * ha._wrap(way[-1][2] - way[0][2]) > 0 for way, _, _ in got)
+        assert all(a[0][-1] == b[0][0] for a, b in zip(got[:-1], got[1:], strict=True))
+
+
+def test_no_room_at_all_ends_as_no_way():
+    """A box with 8 cm round the truck: no stroke, so the failure, and at once."""
+    box = Footprint(1.29, 0.17, 0.36)
+    tight = (Rectangle(0.56, 0.95, 3.0, 1.0, 0.0), Rectangle(0.56, -0.95, 3.0, 1.0, 0.0),
+             Rectangle(1.87, 0.0, 1.0, 3.0, 0.0), Rectangle(-0.75, 0.0, 1.0, 3.0, 0.0))
+    began = time.monotonic()
+    got = st.plan(Pose2D(0, 0, 0), Pose2D(0.0, 0.0, 0.02), tight, box, BOUNDS, CONFIG, deadline=time.monotonic() + 5)
+    assert not got.success and got.status in ("no_path", "invalid_goal") and time.monotonic() - began < 5
+
+
+def test_an_end_in_a_wall_is_said_as_the_search_says_it():
+    walls = aisle(1.98)
+    assert st.plan(Pose2D(0, 0.7, 0), Pose2D(0, 0, 0), walls, BOX, BOUNDS, CONFIG).status == "invalid_start"
+    assert st.plan(Pose2D(0, 0, 0), Pose2D(0, 0.7, 0), walls, BOX, BOUNDS, CONFIG).status == "invalid_goal"
+
+
+def test_the_time_given_is_kept():
+    began = time.monotonic()
+    got = st.plan(Pose2D(0, 0, 0), Pose2D(0.4, -0.5, pi / 2), aisle(1.98), BOX, BOUNDS, CONFIG, deadline=began)
+    assert got.status == "timeout" and time.monotonic() - began < 3

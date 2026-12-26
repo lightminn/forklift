@@ -1,0 +1,132 @@
+"""Turning where the truck stands, for an aisle too narrow for the search's own motions.
+
+``plan_hybrid_astar`` moves by whole primitives (0.15-0.5 m). In the company's aisle at the truck's scale (1.98 m) a stroke has
+17-40 cm, so none of them starts. Here the truck goes forward one way and back the other, each stroke as far as there is room:
+out of the start, out of the goal (driven the other way round), and the search joins the two. The curvature is the search's own.
+Plan and tables: docs/plans/2026-12-27-scaled-aisle-trailer.md.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+from math import hypot, pi
+
+import numpy as np
+
+from forklift_core.planning import hybrid_astar as ha
+from forklift_core.planning.geometry import Pose2D
+
+STROKE_MOST_M = 0.60  # a longer one the search has itself
+STROKE_LEAST_M = 0.06
+STROKES_MOST = 60
+STEP_M = 0.02  # between two samples of a stroke
+TURN_RAD = pi / 2  # as far as a bay lies across its aisle
+SHARES = (1.0, 0.75, 0.5, 0.25, 0.0)  # how many of an end's strokes are driven before the search takes over
+JOIN = {"xy_resolution_m": 0.10, "yaw_resolution_rad": pi / 36, "primitive_length_m": 0.25, "goal_connection": "reeds_shepp"}
+JOIN_EXPANSIONS = 6000  # one join's
+SEARCH_SHARE = 0.4  # of the time given, the usual search's in ``search``
+MISSION_WALL_S = 20.0  # a mission leg's, where its search has no deadline of its own
+ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
+LOOK_ON = 6  # joins tried after the best way so far (1-3 s each where they fail)
+
+
+def strokes(pose, turn: int, gear: int, checker, config) -> list:
+    """``[(poses, gear, curvature), ...]``: the first pose of each is where it starts. ``turn``: 1 left, -1 right; ``gear``:
+    the first stroke's. Empty when there is room neither way."""
+    k = config.curvature_limit_inv_m
+    margin = ha.sweep_margin_m(config.clearance_m, STEP_M, checker.radius_m, k)
+    got, at, left, stuck = [], tuple(float(v) for v in pose), TURN_RAD, 0
+    while len(got) < STROKES_MOST and left > 1e-6 and stuck < 2:
+        curvature, way, turned = gear * turn * k, [at], 0.0
+        while len(way) * STEP_M <= STROKE_MOST_M + 1e-9 and turned < left - 1e-6:
+            if not checker.free(ha._advance(way[-1], gear * STEP_M / 2, curvature), margin):
+                break
+            on = ha._advance(way[-1], gear * STEP_M, curvature)
+            if not checker.free(on, margin):  # as the next stroke's first step asks: ended nearer it could not start
+                break
+            way.append(on)
+            turned += STEP_M * k
+        if (len(way) - 1) * STEP_M >= STROKE_LEAST_M - 1e-9:
+            got.append((way, gear, curvature))
+            at, left, stuck = way[-1], left - turned, 0
+        else:
+            stuck += 1  # no room that way: the other gear, and with none there either it is over
+        gear = -gear
+    return got
+
+
+def _pieces(way: ha.PlanResult):
+    return way.poses[1:].tolist(), way.directions[1:].tolist(), way.curvatures_inv_m[1:].tolist()
+
+
+def joined(start, out, between: ha.PlanResult, into) -> ha.PlanResult:
+    """The strokes out of the start, the search's way, and the goal's strokes driven back into it, as one plan."""
+    poses, gears, bends = [list(start)], [], []
+    for way, gear, curvature in out:
+        poses += [list(p) for p in way[1:]]
+        gears += [gear] * (len(way) - 1)
+        bends += [curvature] * (len(way) - 1)
+    p, g, c = _pieces(between)
+    poses, gears, bends = poses + p, gears + g, bends + c
+    for way, gear, curvature in reversed(into):
+        poses += [list(q) for q in way[-2::-1]]
+        gears += [-gear] * (len(way) - 1)
+        bends += [curvature] * (len(way) - 1)  # both the travel and the turn change sign: the wheels stand the same
+    length = between.length_m + STEP_M * sum(len(way) - 1 for way, _, _ in (*out, *into))
+    return replace(between, poses=np.asarray(poses, dtype=float), directions=np.asarray(gears[:1] + gears, dtype=np.int8),
+                   curvatures_inv_m=np.asarray(bends[:1] + bends, dtype=float), length_m=float(length))
+
+
+def gear_changes(plan: ha.PlanResult) -> int:
+    return int(np.count_nonzero(np.diff(plan.directions.astype(int))))
+
+
+def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
+    """The way with the fewest gear changes among those found by ``deadline`` (None: among all tried); the search's own failure
+    when there is none. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
+    checker = ha.make_checker(obstacles, footprint, bounds, occupancy)
+    ends = [(p.x_m, p.y_m, ha._wrap(p.yaw_rad)) for p in (start, goal)]
+    for end, name in zip(ends, ("start", "goal"), strict=True):
+        if not checker.free(end, config.clearance_m):
+            return ha._failure(f"invalid_{name}")
+    outs, intos = ([strokes(end, turn, gear, checker, config) for turn in (1, -1) for gear in (1, -1)] for end in ends)
+    tries = {}  # the nearest ends first: the turn left between them, as the way it takes, and what lies between
+    for a in SHARES:
+        for b in SHARES:
+            for out in outs:
+                for into in intos:
+                    n, m = round(a * len(out)), round(b * len(into))
+                    p, q = out[n - 1][0][-1] if n else ends[0], into[m - 1][0][-1] if m else ends[1]
+                    if n + m:
+                        apart = abs(ha._wrap(p[2] - q[2])) / config.curvature_limit_inv_m + hypot(p[0] - q[0], p[1] - q[1])
+                        tries.setdefault((*np.round(p, 3), *np.round(q, 3)), (apart, n + m, out[:n], into[:m]))
+    join = replace(config, **JOIN, max_expansions=JOIN_EXPANSIONS, rs_min_segment_m=max(config.rs_min_segment_m, 0.15))
+    best, failed, late, since = None, ha._failure("no_path"), False, 0
+    for _, _, out, into in sorted(tries.values(), key=lambda t: t[:2]):
+        if late := deadline is not None and time.monotonic() > deadline:
+            break
+        if best is not None and (since >= LOOK_ON or gear_changes(best) <= ENOUGH_CHANGES or len(out) + len(into) - 1 >= gear_changes(best)):
+            continue
+        a, b = (Pose2D(*out[-1][0][-1]) if out else start), (Pose2D(*into[-1][0][-1]) if into else goal)
+        extra = {"barred": barred} if barred else {}
+        got = ha.plan_hybrid_astar(a, b, obstacles, footprint, bounds, join, occupancy=occupancy, deadline=deadline, **extra)
+        since += 1
+        if got.success:
+            whole = joined(ends[0], out, got, into)
+            if best is None or gear_changes(whole) < gear_changes(best):
+                best, since = whole, 0
+    if best is not None:
+        return best
+    return replace(failed, status="timeout") if late else failed
+
+
+def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
+    """``plan_hybrid_astar``, and where it finds nothing in its share of the time, ``plan`` in the rest."""
+    now = time.monotonic()
+    first = None if deadline is None else now + SEARCH_SHARE * max(deadline - now, 0.0)
+    extra = {"barred": barred} if barred else {}
+    got = ha.plan_hybrid_astar(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=first, **extra)
+    if got.success or got.status in ("invalid_start", "invalid_goal"):
+        return got
+    turned = plan(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=deadline, barred=barred)
+    return turned if turned.success or turned.status == "timeout" else got

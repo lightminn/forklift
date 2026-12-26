@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from forklift_core import kernels  # noqa: E402
 from forklift_core.planning import hybrid_astar as ha  # noqa: E402
+from forklift_core.planning import spot_turn  # noqa: E402
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle  # noqa: E402
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker  # noqa: E402
 
@@ -188,105 +189,41 @@ def straight_free(checker, a, b, clear: float) -> bool:
 
 
 STEPS = ((0.10, 5.0, 0.25, 40000), (0.05, 3.0, 0.15, 400000))  # cell m, heading deg, a motion's length m, places looked at
-STROKE_M, LEAST_M, STROKES = 0.60, 0.06, 60  # turning on the spot: a stroke at most and at least, and so many
-
-
-def on_the_spot(pose, turn: int, gear: int, checker, k: float, clear: float) -> list:
-    """The strokes that turn the truck where it stands: forward one way, back the other, each as far as there is room, until it
-    lies along the aisle: [(poses, gear), ...]."""
-    got, p, stop = [], tuple(pose), pose[2] + turn * UP
-    ds = 0.01
-    while len(got) < STROKES and abs(p[2] - stop) > 1e-6:
-        way, m = [p], 0.0
-        while m < STROKE_M and abs(p[2] - stop) > 1e-6:
-            d = min(ds, abs(p[2] - stop) / k)
-            yaw = p[2] + turn * d * k
-            q = (p[0] + gear * d * math.cos((yaw + p[2]) / 2), p[1] + gear * d * math.sin((yaw + p[2]) / 2), yaw)
-            if not checker.free(q, clear):
-                break
-            way.append(q)
-            p, m = q, m + d
-        if m < LEAST_M:
-            if got:
-                break
-            got.append(([p], gear))  # no room that way from where it stands: the other gear first
-        else:
-            got.append((way, gear))
-        gear = -gear
-    return [g for g in got if len(g[0]) > 1]
-
-
-def planned(scene, setting, start, goal, loaded, step, wall_s: float, made) -> dict | None:
-    parts, clear, _, k = setting
-    checker, grid, things = made
-    cell, deg, length, most = step
-    cfg = ha.PlannerConfig(curvature_limit_inv_m=k, clearance_m=clear, max_expansions=most, primitive_length_m=length,
-                           xy_resolution_m=cell, yaw_resolution_rad=math.radians(deg), collision_step_m=0.04,
-                           goal_connection="reeds_shepp", rs_min_segment_m=0.15, obstacle_heuristic_resolution_m=0.1)
-    held = ha.make_checker
-    ha.make_checker = lambda *a: checker
-    try:
-        return ha.plan_hybrid_astar(Pose2D(*start), Pose2D(*goal), things, outline(loaded, parts)[0], scene["bounds"], cfg,
-                                    occupancy=grid, deadline=time.monotonic() + wall_s)
-    finally:
-        ha.make_checker = held
-
-
-def joined(before_, got, after) -> dict:
-    """The strokes out of the start, the way between, and the strokes into the goal (driven out of it, so turned round)."""
-    poses = [p for way, _ in before_ for p in way] + [tuple(p) for p in got.poses] + [p for way, _ in after[::-1] for p in way[::-1]]
-    gears = [g for _, g in before_] + [int(d) for d in got.directions[1:]] + [-g for _, g in after[::-1]]
-    m = sum(math.dist(a[:2], b[:2]) for a, b in zip(poses[:-1], poses[1:], strict=True))
-    return {"found": True, "m": round(m, 2), "turns": int(np.count_nonzero(np.diff(gears))), "strokes": len(before_) + len(after),
-            "poses": np.round(poses[::3] + poses[-1:], 3).tolist()}
 
 
 def search(scene, setting, start, goal, loaded, wall_s: float, own=()) -> dict:
-    """The planner alone; with no way, from where strokes on the spot out of the start and out of the goal bring it, the fewest
-    gear changes of what is found in the time."""
-    begun, made, best = time.monotonic(), checker_for(scene, setting, loaded, own), None
-    checker, clear, k = made[0], setting[1], setting[3]
+    """The planner alone, on a coarse and a fine lattice; then turning on the spot (planning/spot_turn.py), as the truck's own
+    way search with ``--spot-turns``."""
+    parts, clear, _, k = setting
+    begun, (checker, grid, things) = time.monotonic(), checker_for(scene, setting, loaded, own)
     for name, at in (("start", start), ("goal", goal)):
         if not checker.free(at, clear):
             return {"found": False, "why": f"invalid_{name}", "s": 0.0}
-
-    def left():
-        return begun + wall_s - time.monotonic()
-
-    for step, share in zip(STEPS, (0.15, 0.25), strict=True):
-        got = planned(scene, setting, start, goal, loaded, step, share * wall_s, made)
-        why = got.status
-        if got.success:
-            best = joined([], got, [])
-            break
-    if best is None or best["turns"] > 6:
-        outs = {(end, turn, gear): on_the_spot(at, turn, gear, checker, k, clear) for end, at in (("start", start), ("goal", goal))
-                for turn in (1, -1) for gear in (1, -1)}
-        reach = {name: round(math.degrees(sum(abs(w[-1][2] - w[0][2]) for w, _ in v))) for name, v in outs.items()}
-        pairs = []
-        for share in (1.0, 0.75, 0.5, 0.25, 0.0):
-            for share_b in (1.0, 0.75, 0.5, 0.25, 0.0):
-                for (_, ta, ga), a in ((n, v) for n, v in outs.items() if n[0] == "start"):
-                    for (_, tb, gb), b in ((n, v) for n, v in outs.items() if n[0] == "goal"):
-                        pairs.append((abs(share - share_b), -share - share_b, a[:round(share * len(a))], b[:round(share_b * len(b))]))
-        pairs.sort(key=lambda q: q[:2])
-        seen = set()
-        for _, _, a, b in pairs:
-            if left() < 1.0:
-                break
-            pa, pb = (a[-1][0][-1] if a else start), (b[-1][0][-1] if b else goal)
-            tag = tuple(round(v, 2) for v in (*pa, *pb))
-            if tag in seen or best is not None and len(a) + len(b) >= best["turns"]:
-                continue
-            seen.add(tag)
-            got = planned(scene, setting, pa, pb, loaded, STEPS[0], min(4.0, left()), made)
+    held, ha.make_checker = ha.make_checker, lambda *a: checker
+    try:
+        ends, best, spot = (Pose2D(*start), Pose2D(*goal)), None, False
+        around = (things, outline(loaded, parts)[0], scene["bounds"])
+        for (cell, deg, length, most), share in zip(STEPS, (0.15, 0.4), strict=True):
+            cfg = ha.PlannerConfig(curvature_limit_inv_m=k, clearance_m=clear, max_expansions=most, primitive_length_m=length,
+                                   xy_resolution_m=cell, yaw_resolution_rad=math.radians(deg), collision_step_m=0.04,
+                                   goal_connection="reeds_shepp", rs_min_segment_m=0.15, obstacle_heuristic_resolution_m=0.1)
+            got = ha.plan_hybrid_astar(*ends, *around, cfg, occupancy=grid, deadline=begun + share * wall_s)
+            why = got.status
             if got.success:
-                one_ = joined(a, got, b)
-                best = one_ if best is None or one_["turns"] < best["turns"] else best
-        if best is None:
-            return {"found": False, "why": why, "spot_deg": {"/".join(map(str, n)): v for n, v in reach.items()},
-                    "s": round(time.monotonic() - begun, 1)}
-    return {**best, "s": round(time.monotonic() - begun, 1)}
+                best = got
+                break
+        if best is None or spot_turn.gear_changes(best) > 6:
+            turned = spot_turn.plan(*ends, *around, cfg, occupancy=grid, deadline=begun + wall_s)
+            why = turned.status if best is None else why
+            if turned.success and (best is None or spot_turn.gear_changes(turned) < spot_turn.gear_changes(best)):
+                best, spot = turned, True
+    finally:
+        ha.make_checker = held
+    took = round(time.monotonic() - begun, 1)
+    if best is None:
+        return {"found": False, "why": why, "s": took}
+    return {"found": True, "m": round(best.length_m, 2), "turns": spot_turn.gear_changes(best), "spot": spot, "s": took,
+            "poses": np.round(best.poses, 3).tolist()}
 
 
 def ask(scene, setting, leg, wall_s: float, own=()) -> dict:
