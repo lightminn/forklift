@@ -91,6 +91,12 @@ def test_a_barred_way_is_not_taken_by_the_strokes_either():
             assert int(plan.directions[k]) == -gear
 
 
+def test_no_sample_of_a_stroke_is_at_a_barred_way():
+    bar = (0.21, 0.0, 0.0, 1)
+    plan = st.plan(Pose2D(0, 0, 0), Pose2D(-0.41986368669068636, -0.011038894112292199, 0.024), (), BOX, BOUNDS, CONFIG, barred=(bar,))
+    assert plan.success and not any(ha._through_bar(tuple(q), int(g), (bar,)) for q, g in zip(plan.poses[1:], plan.directions[1:], strict=True))
+
+
 def test_standing_at_the_goal_nothing_is_driven():
     plan = st.plan(Pose2D(0, 0, 0), Pose2D(0, 0, 0), (), BOX, BOUNDS, CONFIG)
     assert plan.success and plan.length_m == 0.0
