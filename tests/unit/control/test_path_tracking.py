@@ -31,6 +31,25 @@ def route(direction=1):
     )
 
 
+def test_the_straight_at_its_head_is_driven_without_turning_the_wheels_before_its_end():
+    """docs/plans/2026-12-27-too-close-start.md: straight back out of the pallet's reach, then a reverse curve on the
+    same leg; without it the lookahead turns the wheels while the forks are still before the pallet."""
+    d = np.linspace(0.0, 0.40, 41)
+    a = np.linspace(0.02, 0.4, 41)
+    poses = np.vstack((np.column_stack((-d, 0 * d, 0 * d)),
+                       np.column_stack((-0.40 - np.sin(a) / 0.4, -(1 - np.cos(a)) / 0.4, a))))
+    way = poses, np.full(len(poses), -1), np.r_[np.zeros(41), np.full(41, -0.4)]
+    steered = {}
+    for first in (0.0, 0.40):
+        tracker = RearAxlePathTracker(*way, TrackerConfig(max_curvature_inv_m=1.0))
+        tracker.straight_first_m = first
+        steered[first] = {round(x, 2): tracker.update(np.array([-x, 0.0, 0.0]), 0.0, 0.02).curvature_inv_m
+                          for x in np.arange(0.0, 0.46, 0.05)}
+    assert any(abs(k) > 1e-3 for x, k in steered[0.0].items() if x < 0.39)
+    assert all(abs(k) < 1e-9 for x, k in steered[0.40].items() if x < 0.39)
+    assert abs(steered[0.40][0.45]) > 1e-3
+
+
 def rollout(tracker, initial, count=20000):
     pose = np.array(initial, dtype=float)
     speed = 0.0

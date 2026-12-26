@@ -9,11 +9,13 @@ feeds (``scan.sock``: the driver's topic; ``scan_sdk.sock``: the patched driver'
 (z 1.05 m) and never in a scan; it goes with the forks while the lift is up with the forks in it.
 
     python world.py OUT SCAN_DIR [--model-arg ARG ...]
-A person sets the next pallet down by writing OUT/put.json ([x, y, yaw], renamed into place; person_two.py): the one before
-stays where the truck left it.
+A person sets the next pallet down by writing OUT/put.json ([x, y, yaw], renamed into place; person_two.py): the ones
+before stay where the truck left them. {"turn": [x, y, yaw]}: the pallet standing nearest there is put right to it by hand.
+The forks take whichever pallet they are in.
 OUT gets bench.json (the pty; tools/rehearsal_bench.py's), truth.csv (50 Hz), events.jsonl and ``truth_now`` (the newest
 true pose, 7 doubles: monotonic s, x, y, yaw, v, lift, steering), which the person's script reads as a person's eyes, and
-``pallet_now`` (the pallet's, 3 doubles: x, y, yaw), which with it is what the camera of MOCK_CAMERA=1 reads.
+``pallet_now`` (3 doubles each: x, y, yaw; first the one at the forks, else the last set down), which with it is what the
+camera of MOCK_CAMERA=1 reads.
 """
 
 from __future__ import annotations
@@ -62,11 +64,15 @@ if os.environ.get("MOCK_ROOM", "").endswith(".json"):
     MAPPED = json.loads(Path(os.environ["MOCK_ROOM"]).read_text())
 elif os.environ.get("MOCK_ROOM"):  # "x0,x1,y0,y1;x0,x1,y0,y1;...", the walls and the blocks of a larger one
     ROOM, *BLOCKS = [tuple(float(v) for v in box.split(",")) for box in os.environ["MOCK_ROOM"].split(";")]
+# "x0,x1,y0,y1;...": put down by a person once the truck knows where it stands (OUT/blocks_now; person_two.py), in no map
+LATE = [tuple(float(v) for v in box.split(",")) for box in os.environ.get("MOCK_LATE", "").split(";") if box]
 WALL = 0.2
 # its centre; the layout file registers the same place. At 3.6 m a start 7 cm beside and 3 deg off still needs no
 # reverse (planner table, 2026-12-17); nearer than 3.0 m a few millimetres do
-PALLET = tuple(f(float(v)) for f, v in zip((float, float, math.radians),
-                                          os.environ.get("MOCK_PALLET", "3.6,0,0").split(",")))
+# "x,y,deg;x,y,deg;...": more of them stand there from the beginning
+PALLETS = [tuple(f(float(v)) for f, v in zip((float, float, math.radians), one.split(",")))
+           for one in os.environ.get("MOCK_PALLET", "3.6,0,0").split(";")]
+PALLET = PALLETS[0]
 # where the truck stands when the world comes up, in the map the day before made (x, y, deg)
 START = tuple(f(float(v)) for f, v in zip((float, float, math.radians), os.environ.get("MOCK_START", "0,0,0").split(",")))
 NOISE_M = 0.01
@@ -94,11 +100,22 @@ if os.environ.get("MOCK_KIND") == "bundled":  # the truck's own pallet by its 45
     HALF_DEPTH, BLOCKS_Y = _d / 2, ((-_w / 2, _y[0]), (_y[1], _y[2]), (_y[3], _w / 2))
     PLACED_LIFT_M = _m["entry_height_cm"]["value"] / 100 - (0.04 + 0.025 / 2)
     FORK_Y = (NOMINAL_REAL_FORK["blades"][0][0], NOMINAL_REAL_FORK["blades"][0][1] / 2)
+
+
+def job(entry) -> dict:
+    """One of MOCK_TWO_SPOTS: [the pallet's place, its drop, a drop tried first] or {"pallet", "drop", "tried", "turn"}.
+    ``pallet`` "put": the one the truck put down last, marked where the console has it; ``turn``: turned by a person first, deg."""
+    if isinstance(entry, dict):
+        return {"tried": None, "turn": 0.0, **entry}
+    pallet, drop, *tried = entry
+    return {"pallet": pallet, "drop": drop, "tried": tried[0] if tried else None, "turn": 0.0}
+
+
+JOBS = [job(e) for e in json.loads(os.environ.get("MOCK_TWO_SPOTS", "[]"))]
 # what a person put under a drop (person_two.py's spots with a height: x, y, yaw deg, its height, depth, width): the front
 # edge in line with the pallet's entry face. The plant has no contact: a pallet let down over one stays at its height
 STANDS = [(x + (d / 2 - HALF_DEPTH) * math.cos(math.radians(a)), y + (d / 2 - HALF_DEPTH) * math.sin(math.radians(a)),
-           math.radians(a), h, d / 2, w / 2) for _pallet, (x, y, a, h, d, w), *_tried in (
-               job for job in json.loads(os.environ.get("MOCK_TWO_SPOTS", "[]")) if len(job[1]) > 3)]
+           math.radians(a), h, d / 2, w / 2) for x, y, a, h, d, w in (j["drop"] for j in JOBS if len(j["drop"]) > 3)]
 
 
 def surface_under(xy) -> float:
@@ -182,12 +199,13 @@ class Truth:
         self.hist: deque = deque(maxlen=2000)  # host ns, x, y, yaw, v, kappa (2 s of 1 ms ticks)
         self.lift = self.steer = self.v = 0.0
         self.lock = threading.Lock()
+        self.out = out
         self.csv = open(out / "truth.csv", "w", buffering=1 << 16)  # noqa: SIM115 -- open for the whole day
         self.csv.write("mono_ns,x,y,yaw,v,steer_wheel,steer_motor,lift,mode\n")
         self.events = open(out / "events.jsonl", "a", buffering=1)  # noqa: SIM115
         self.now_fd = os.open(out / "truth_now", os.O_RDWR | os.O_CREAT, 0o644)
         self.pallet_fd = os.open(out / "pallet_now", os.O_RDWR | os.O_CREAT, 0o644)
-        self.pallet, self.grip, self.up = PALLET, None, False
+        self.pallets, self.k, self.grip, self.up = list(PALLETS), 0, None, False  # k: the one at the forks, else the last set down
         self.lag_max_s = 0.0  # the longest a scan's beams ran past the newest plant row: its poses were carried on
         self.gap = None  # the least fork-block gap while the forks are in the pallet, down
         self.guess, self.guess_error_m = None, 0.0  # a scan's last pose carried on, against the row that came later
@@ -250,23 +268,46 @@ class Truth:
             self.csv.write(f"{host},{x:.5f},{y:.5f},{yaw:.6f},{self.v:.5f},{wheel:.5f},{motor:.5f},{lift:.5f},"
                            f"{int(f[2])}\n")
             os.pwrite(self.now_fd, TRUTH.pack(host * 1e-9, x, y, yaw, self.v, lift, wheel), 0)
-            os.pwrite(self.pallet_fd, struct.pack("<3d", *self.pallet), 0)
+            first = [self.pallet, *(p for i, p in enumerate(self.pallets) if i != self.k)]
+            os.pwrite(self.pallet_fd, struct.pack(f"<{3 * len(first)}d", *(v for p in first for v in p)), 0)
 
-    def _rel(self) -> tuple:
+    @property
+    def pallet(self) -> tuple:
+        return self.pallets[self.k]
+
+    def _rel(self, k: int | None = None) -> tuple:
         x, y, yaw = self.pose
-        c, s, dx, dy = math.cos(yaw), math.sin(yaw), self.pallet[0] - x, self.pallet[1] - y
-        return dx * c + dy * s, -dx * s + dy * c, math.remainder(self.pallet[2] - yaw, 2 * math.pi)
+        px, py, pyaw = self.pallets[self.k if k is None else k]
+        c, s, dx, dy = math.cos(yaw), math.sin(yaw), px - x, py - y
+        return dx * c + dy * s, -dx * s + dy * c, math.remainder(pyaw - yaw, 2 * math.pi)
 
-    def put(self, pose) -> None:
-        """A person sets another pallet down; the truck's forks are from now on judged against this one."""
+    def _at_forks(self) -> None:
+        """``k`` is the pallet the forks are in, or stays: of two (one passed close beside counts), the one they clear."""
+        if self.up:
+            return
+        gaps = [(g, k) for k in range(len(self.pallets)) if (g := fork_gap(self._rel(k))) is not None]
+        self.k = max(gaps)[1] if gaps else self.k
+
+    def put(self, ask) -> None:
+        """A person sets another pallet down, or turns one that stands there."""
+        turn = isinstance(ask, dict)
+        pose = tuple(float(v) for v in (ask["turn"] if turn else ask))
         with self.lock:
-            if self.up or fork_gap(self._rel()) is not None:
+            k = min(range(len(self.pallets)), key=lambda i: math.dist(self.pallets[i][:2], pose[:2])) if turn else self.k
+            if self.up or fork_gap(self._rel()) is not None or fork_gap(self._rel(k)) is not None:
                 self.event("put_refused", pallet=self.pallet, truck=self.pose)
                 return
-            self.event("put", pallet=tuple(pose), before=self.pallet, truck=self.pose)
-            self.pallet = tuple(pose)
+            before = self.pallets[k]
+            if turn:
+                self.pallets[k] = pose
+            else:
+                self.pallets.append(pose)
+                k = len(self.pallets) - 1
+            self.k = k
+            self.event("turned" if turn else "put", pallet=pose, before=before, truck=self.pose, id=k)
 
     def _insertion(self) -> None:
+        self._at_forks()
         gap = None if self.up else fork_gap(self._rel())
         if gap is not None:
             self.gap = gap if self.gap is None else min(self.gap, gap)
@@ -281,21 +322,23 @@ class Truth:
         c, s = math.cos(yaw), math.sin(yaw)
         meets = PLACED_LIFT_M + surface_under(self.pallet)
         if self.lift > meets and not self.up:
+            self._at_forks()
             self.up = True
             rel = self._rel()
             gap = fork_gap(rel)
             # up with it only past its centre (short of it the pallet tips) and with both forks in its openings
             over = gap is not None and gap >= 0 and rel[0] < FORK_TIP_M
             self.grip = rel if over else None
-            self.event("lifted", pallet_in_rear=rel, taken=over, truck=self.pose, gap_m=gap, least_gap_m=self.gap)
+            self.event("lifted", pallet_in_rear=rel, taken=over, truck=self.pose, gap_m=gap, least_gap_m=self.gap, id=self.k)
             self.gap = None
         elif self.lift <= meets and self.up:
             self.up = False
-            self.event("lowered", pallet=self.pallet, surface_m=round(meets - PLACED_LIFT_M, 4), carried=self.grip is not None, truck=self.pose)
+            self.event("lowered", pallet=self.pallet, surface_m=round(meets - PLACED_LIFT_M, 4), carried=self.grip is not None, truck=self.pose,
+                       id=self.k)
             self.grip = None
         if self.grip is not None:
             a, b, th = self.grip
-            self.pallet = (x + a * c - b * s, y + a * s + b * c, yaw + th)
+            self.pallets[self.k] = (x + a * c - b * s, y + a * s + b * c, yaw + th)
 
     def at(self, t_ns: np.ndarray) -> np.ndarray:
         """(n, 3) poses at the host times; past the newest row (the FIFO is ~55 ms behind) the newest motion goes on."""
@@ -322,6 +365,7 @@ class Lidar(threading.Thread):
         import test_real_run_operating as op
 
         self.truth, self.rects, self.halt = truth, boxes(), threading.Event()
+        self.blocks_now = truth.out / "blocks_now"
         self.lidar = load_lidar_config(REPO / "config/real/lidar.yaml")
         self.view = bench_lidar.bench_view()
         self.room = None if MAPPED is None else MappedRoom(self.rects)
@@ -360,6 +404,9 @@ class Lidar(threading.Thread):
         return np.remainder(np.degrees(bearing) - COVER[2], 360.0) <= (COVER[3] - COVER[2]) % 360.0
 
     def _scan(self, first: int, span_ns: int) -> None:
+        if LATE and self.blocks_now is not None and self.blocks_now.exists():
+            self.rects, self.blocks_now = np.vstack((self.rects, LATE)), None
+            self.truth.event("blocks_down", blocks=LATE)
         idx = np.arange(SAMPLES)
         # which slot the turn's first sample falls on differs from turn to turn, as on the truck: no slot is always empty
         shift = self.rng.uniform(0.0, 2.0)
@@ -445,12 +492,12 @@ def main() -> int:
         time.sleep(0.05)
     lidar = Lidar(truth, args.scan_dir)
     lidar.start()
-    truth.event("world_up", pts=bench["pts"], model_pid=proc.pid,
+    truth.event("world_up", pallets=PALLETS, pts=bench["pts"], model_pid=proc.pid,
                 steer_play="--steer-play" in args.model_arg or "--steer-link" in args.model_arg)
     while not stop.wait(0.05) and proc.poll() is None and lidar.is_alive() and reader.is_alive():
         drain_between_programs(hold)
         if (ask := args.out / "put.json").exists():
-            truth.put([float(v) for v in json.loads(ask.read_text())])
+            truth.put(json.loads(ask.read_text()))
             ask.unlink()
     whole = proc.poll() is None and lidar.is_alive() and reader.is_alive()
     truth.event("world_down", whole=whole, model=proc.poll(), scans=lidar.n, late_scans=lidar.late,
