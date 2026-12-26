@@ -33,6 +33,7 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
+CLIENT = REPO / "tools" / "goto_drive.py"
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 sys.path.insert(0, str(REPO / "tools"))
 from test_bringup_tool import (
@@ -401,7 +402,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         cycler.start()
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(REPO / "src"), os.environ.get("PYTHONPATH", "")]),
                    FORKLIFT_GOTO_TOKEN=TOKEN)
-        client = subprocess.Popen([sys.executable, str(REPO / "tools" / "goto_drive.py"), "--port", str(port),
+        client = subprocess.Popen([sys.executable, str(CLIENT), "--port", str(port),
                                    "--drive-map", str(drive_map), "--report", str(client_path),
                                    # by hand, to compare: only standing looks
                                    *([] if cruise_mps is None else ["--cruise-mps", str(cruise_mps)]),
