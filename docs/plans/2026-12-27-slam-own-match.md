@@ -31,12 +31,14 @@ It drifts while driving too, not only from standing, and neither setting mends i
 Each answer that goes to the loop is weighed first (`live/slam_check.py`): the share of the scan's points on the map's
 walls with the truck where the SLAM says, and where the own match puts it, started from where the wheels carry the last
 answer taken. Below 0.75 of the own share (the matcher's existing `rival_share`) the own correction goes on in its
-stead. In every other case the SLAM's does, unchanged. A match that settles nowhere is replaced by the carried place.
-Things that hide the walls lower both shares, so they decide nothing.
+stead. In every other case the SLAM's does, unchanged. An own match that settles nowhere, or farther than a look's own
+bound (0.15 m, 2 degrees) from the carried place, is replaced by the carried place: a cover 0.2 m before two walls
+matched them 0.27 m off with 0.96 of the scan (Codex). Things that hide the walls otherwise lower both shares.
 
 - It never stops the truck and refuses nothing.
 - It runs in a process of its own. An answer waits for it 0.1 s at most and then goes on: as the SLAM gave it, or with
-  the last own correction where the SLAM was last heard to be lost.
+  the last own correction where the SLAM was heard to be lost within the last second. A relocalization's forced request
+  never takes an own correction that was not measured on its own scan, and a new epoch forgets the one before.
 - Where the own match takes over and gives back is a warning row of the run (`slam_own_match`, `slam_own_match_over`)
   with both corrections and both shares.
 - `slam_scans.bin` in the run's folder holds every scan weighed, with its odometry and corrections (about 15 kB/s), so
@@ -49,4 +51,9 @@ It does not mend slam_toolbox's own state: while that stays lost, the own match 
 
 | replay | noise seed | bad: SLAM | bad: taken | worst taken, rad / m | own match, ms median / max |
 |---|---|---|---|---|---|
-RESULTS
+| the failed run, last 195 s (2075 scans) | 0 | 674 | 0 | 0.017 / 0.063 | 3.3 / 29 |
+| same | 1 | 0 | 0 | 0.015 / 0.071 | 3.5 / 48 |
+| same | 2 | 705 | 0 | 0.024 / 0.040 | 3.3 / 67 |
+
+The scans are the run's own truth cast again with fresh noise, played to the real SLAM bridge in its container; the milliseconds
+are an UBAI node's beside other work, not the Jetson's. With seed 1 the SLAM never lost the place, and nothing was made worse.
