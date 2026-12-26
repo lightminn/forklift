@@ -8,8 +8,7 @@ record cases the claim meets: a run stopped with its insert record open leaves i
 motion), and a missing or a broken record opens unconfirmed (no motion). The second full transport, on the layer file's
 inside-free value, is in test_real_run_hil_transport_layer_file.py: the realtime shards are dealt by file.
 
-The synthetic LiDAR's pallet box is fixed: in the full transport it leaves the scan once the pallet is loaded
-(``make_hil_sources``; PR-c's moving model replaces this). The synthetic scan and the identity SLAM come from the same
+The synthetic LiDAR looks over the pallet (``make_hil_sources``). The synthetic scan and the identity SLAM come from the same
 pose, so nothing here is evidence of position accuracy or pocket contact.
 CPU: 4 CPUs or more, as test_real_run_hil.py."""
 

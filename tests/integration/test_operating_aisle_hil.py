@@ -26,7 +26,8 @@ def scene(name: str) -> dict:
     d.update(bounds=[zone[0], zone[1], zone[2], zone[3]], check_pallet_pose=middle(face), start_rear=[0.0, 0.0, 0.0], wait_pose=[0.0, 0.0, 0.0])
     d["pallet"].update(depth_m=DEPTH, width_m=WIDTH)
     d["destination"]["pose"] = middle(drop)
-    d["hil"] = {"obstacles": [[(a + b) / 2, (c + e) / 2, (b - a) / 2, (e - c) / 2] for a, b, c, e in [*walls, *blocks]]}
+    d["hil"] = {"obstacles": [[(a + b) / 2, (c + e) / 2, (b - a) / 2, (e - c) / 2] for a, b, c, e in [*walls, *blocks]],
+                "pallet_returns": os.environ.get("OP_PALLET_SEEN") == "1"}
     return d
 
 

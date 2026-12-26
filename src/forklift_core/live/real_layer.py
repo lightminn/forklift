@@ -58,7 +58,7 @@ from forklift_core.perception.obstacle_grid import (
     compose,
     snapshot_to_occupancy,
 )
-from forklift_core.perception.point_marks import on_points, scan_points, snapshot_on_points
+from forklift_core.perception.point_marks import looked_past, on_points, scan_points, snapshot_on_points
 from forklift_core.planning.geometry import Footprint
 
 __all__ = ["VALID_FRACTION_MIN", "LayerKey", "ManualWorker", "RealLayer", "RealScan", "ThreadWorker",
@@ -411,6 +411,7 @@ class RealLayer:
         self._exempt = None
         self.exempt_serial = 0
         self.context = (None, ())  # (mission generation, path id) -- the loop sets it each tick
+        self.looked_past = False  # the operating run's (real_run): what the beams went past beside a mark is free (point_marks)
         self.planning_pallet = None  # (pallet rectangle, key) the planning grid suppresses
         # 10b-3b: a C mission's jobs also return the raw snapshot (before the exemption) and the rear pose in the map
         # and age of every scan placed in it -- the C grids and the c_region check's scan bound (the loop sets it)
@@ -595,6 +596,7 @@ class RealLayer:
         job["moved"] = self._moved(r["correction"])
         job["shut"] = self._shut_at
         job["planning_pallet"] = self.planning_pallet
+        job["looked_past"] = self.looked_past
         job["c_raw"] = bool(self.c_raw)
         job["on_points"] = self.on_points
         footprint, own = self.footprints(r["loaded"], r["direction"])
@@ -1192,10 +1194,13 @@ def _compute(job: dict) -> dict:
     else:
         raw = grid.snapshot(now_s, job["correction"], job["version"])
     points = None
-    if job.get("on_points"):
+    if job.get("looked_past") or job.get("on_points"):
         cfg = grid.config
         points, looks = scan_points(grid.scans, now_s, job["correction"], cfg.occupied_max_age_s, cfg.range_min_m, cfg.max_mark_m)
-        raw = snapshot_on_points(raw, points, looks)
+        if job.get("looked_past"):
+            raw = looked_past(raw, points, looks)
+        if job.get("on_points"):
+            raw = snapshot_on_points(raw, points)
     snapshot = exempt_region(raw, job["exempt"]) if job["exempt"] is not None else raw
     planning = None
     pallet = job.get("planning_pallet")
@@ -1206,7 +1211,7 @@ def _compute(job: dict) -> dict:
                                                        table_marks=True))
         # plan 2026-12-17-far-growth-replan: the plan worker's second try, with a far wall as it looks from near
         near = plan_grid.near_occupied(now_s, job["correction"], occ.occupied, suppress=suppress)
-        if points is not None:  # the pallet's own returns off, as they are from ``occ``
+        if job.get("on_points"):  # the pallet's own returns off, as they are from ``occ``
             (cx, cy, yaw, half_l, half_w), c, s = rect, math.cos(rect[2]), math.sin(rect[2])
             u, v = (points[:, 0] - cx) * c + (points[:, 1] - cy) * s, (points[:, 1] - cy) * c - (points[:, 0] - cx) * s
             others = points[(np.abs(u) > half_l + PALLET_AROUND_M) | (np.abs(v) > half_w + PALLET_AROUND_M)]

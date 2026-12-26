@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import yaml
 
 from forklift_core.live import real_autonomy as ra
@@ -53,7 +54,7 @@ def _raycast(rects, n=720):
     return ang, r
 
 
-def _occupancy(rects, split: bool, on_points: bool = False):
+def _layer(rects, n=720, looked_past=False, on_points=False):
     age = json.loads((ROOT / LAYER["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
     hall = SimpleNamespace(x_min_m=-1.0, x_max_m=6.0, y_min_m=-2.5, y_max_m=2.5)
@@ -63,16 +64,19 @@ def _occupancy(rects, split: bool, on_points: bool = False):
     lay = RealLayer(grid, perm, sensors={"lidar": ((0.0, 0.0, 0.0), True, {"measured": False})}, unloaded=body,
                     loaded=body, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=0.1, overdue_end_s=1.0,
                     scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
-    lay.on_points = on_points
+    lay.looked_past, lay.on_points = looked_past, on_points
     # the loop's rectangle (RealLoop._layer_tick): the registered pallet's half sizes (the worker grows them)
     lay.planning_pallet = ((*PAL, G.pallet_depth_m / 2, G.pallet_width_m / 2), KEY)
-    ang, r = _raycast(rects)
+    ang, r = _raycast(rects, n)
     lay.add_scan(RealScan("lidar", 1.0, 1.1, ang, r, np.ones(len(ang), bool), np.zeros(len(ang), bool),
                           np.full(len(ang), np.inf)), 1.1)
     lay.worker.step()
     lay.install_ready(1.12)
-    if split is None:
-        return lay.snapshot
+    return lay
+
+
+def _occupancy(rects, split: bool, on_points: bool = False):
+    lay = _layer(rects, on_points=on_points)
     return lay.planning_grid(KEY) if split else snapshot_to_occupancy(lay.snapshot)
 
 
@@ -119,34 +123,51 @@ def test_a_narrow_aisles_walls_are_where_the_points_are_for_the_plan_and_for_the
     assert _occupancy([PALLET], False, on_points=True).occupied.any()
 
 
-def test_beside_a_corner_what_the_beams_went_past_is_free_and_what_it_hides_is_not():
-    """ws1 33704, 33705, 33752: the operating truck stood 25 min before one cell 15 cm beside the corner of what it saw. The beams, 1
-    degree apart, had gone past it to the wall behind."""
-    from forklift_core.perception.point_marks import looked_through
-
-    box, wall = _corners(1.6, 0.4, 0.0, 0.4, 0.4), _corners(3.0, 0.0, 0.0, 0.2, 6.0)
-    ang, r = _raycast([box, wall], n=360)
-    hit = np.isfinite(r)
-    points = np.column_stack((r * np.cos(ang), r * np.sin(ang)))[hit]
-    look = [((0.0, 0.0), ang[hit], r[hit])]
-    seen = looked_through((80, 80), (0.0, -2.0), 0.05, points, look)
-    at = lambda x, y: seen[int(x / 0.05 + 1e-6), int((y + 2.0) / 0.05 + 1e-6)]  # noqa: E731
-    assert all(at(x, y) for x in np.arange(1.375, 1.8, 0.05) for y in np.arange(-0.225, 0.125, 0.05))  # beside its near corner
-    assert all(at(2.775, y) for y in np.arange(-1.375, 0.2, 0.05))  # before the wall, between the beams too
-    assert not any(at(x, 0.425) for x in np.arange(1.475, 2.7, 0.05))  # in the box and behind it
-    assert not at(3.225, -1.0)  # behind the wall
-    few = [((0.0, 0.0), ang[hit][::8], r[hit][::8])]  # beams 8 degrees apart say nothing of what is between them
-    assert not looked_through((80, 80), (0.0, -2.0), 0.05, points, few).any()
-
-
 def test_no_unseen_row_is_left_between_a_wall_and_the_ground_before_it():
     """In an aisle 2.12 m wide, between a wall's marks, given way to the points, and what the layer calls free."""
     from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
 
-    snap = _occupancy([_corners(1.0, side * 0.95, 0.0, 6.0, 0.2) for side in (1, -1)], None, on_points=True)
+    snap = _layer([_corners(1.0, side * 0.95, 0.0, 6.0, 0.2) for side in (1, -1)], looked_past=True, on_points=True).snapshot
     i = [int((x - snap.origin_x_m) / snap.resolution_m) for x in np.arange(0.4, 2.0, 0.05)]
     y = snap.origin_y_m + (np.arange(snap.state.shape[1]) + 0.5) * snap.resolution_m
     assert (snap.state[np.ix_(i, np.abs(y) < 0.78)] == FREE).all() and (snap.state[np.ix_(i, np.abs(np.abs(y) - 0.85) < 0.05)] == OCCUPIED).any()
+
+
+def test_beside_what_it_marks_the_layer_leaves_nothing_unseen_that_the_beams_went_past():
+    """ws1 33704, 33705: the operating truck stood 25 min before one UNKNOWN cell beside the corner of what it saw, the beams, 1 degree
+    apart, gone past it to the wall behind; at a pillar's face the same (2026-12-27)."""
+    from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, UNKNOWN
+
+    box, wall = _corners(1.0, 0.6, 0.0, 0.4, 0.4), _corners(1.8, 0.0, 0.0, 0.2, 5.0)
+    was, now = (_layer([box, wall], n=360, looked_past=on).snapshot for on in (False, True))
+    x = was.origin_x_m + (np.arange(was.state.shape[0]) + 0.5) * was.resolution_m
+    y = was.origin_y_m + (np.arange(was.state.shape[1]) + 0.5) * was.resolution_m
+    changed = was.state != now.state
+    assert changed.any() and (was.state[changed] == UNKNOWN).all() and (now.state[changed] == FREE).all()
+    assert (now.free_stamp[changed] == 1.0).all()  # the scan's: it grows old as the layer's own
+    for beside in (np.ix_((x > 0.65) & (x < 0.8), (y > 0.95) & (y < 1.2)), np.ix_((x > 1.3) & (x < 1.6), (y > -0.6) & (y < 0.0))):
+        assert (was.state[beside] == UNKNOWN).any() and not (now.state[beside] == UNKNOWN).any()  # the box's corner, the wall's face
+    hidden = np.ix_((x > 1.25) & (x < 1.6), (y > 0.85) & (y < 0.95))  # behind the box
+    assert (now.state[hidden] != FREE).all()
+    assert (now.state[x > 1.95] != FREE).all()  # behind the wall
+    assert ((now.state == OCCUPIED) == (was.state == OCCUPIED)).all()
+
+
+@pytest.mark.parametrize("n", [360, 397])  # the HIL's beams, the A2M12's in its Standard mode
+@pytest.mark.parametrize("wide", [0.03, 0.05])
+def test_a_thin_pole_between_two_beams_is_not_free(n, wide):
+    """A pole no beam meets, half a metre before a wall: the layer does not know it, and neither do the beams beside it."""
+    met = missed = 0
+    for x in np.arange(0.6, 4.4, 0.4):
+        for k in (0, 3, 4):
+            a = (0.05 + k / 8) * 2 * math.pi / n  # from on a beam to between two
+            pole, wall = _corners(x * math.cos(a), x * math.sin(a), a, wide, wide), _corners(x + 0.5, 0.0, 0.0, 0.2, 5.0)
+            was, now = (_layer([pole, wall], n=n, looked_past=on).snapshot for on in (False, True))
+            i, j = int((x * math.cos(a) - now.origin_x_m) / now.resolution_m), int((x * math.sin(a) - now.origin_y_m) / now.resolution_m)
+            hit = np.isfinite(_raycast([pole], n)[1]).any()
+            met, missed = met + hit, missed + (not hit)
+            assert now.state[i, j] == was.state[i, j], (x, k, hit)
+    assert met and missed
 
 
 def _c_layer(c_raw: bool, exempt=None, less=None):
