@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from math import cos, pi, sin
 
 import numpy as np
@@ -100,3 +101,19 @@ def test_no_sample_of_a_stroke_is_at_a_barred_way():
 def test_standing_at_the_goal_nothing_is_driven():
     plan = st.plan(Pose2D(0, 0, 0), Pose2D(0, 0, 0), (), BOX, BOUNDS, CONFIG)
     assert plan.success and plan.length_m == 0.0
+
+
+@pytest.mark.parametrize("start", [(-3.5, 1.2, 0.0), (-3.0, -1.0, pi / 2), (-2.5, 0.0, 0.0)])
+def test_between_two_walls_it_lines_up_before_them_and_goes_straight_in(start):
+    """A trailer 1.35 m wide inside, the pallets' line 0.43 m off its left wall: 5 cm kept on that side."""
+    walls = [Rectangle(1.0, 0.43 + 0.5, 3.0, 1.0, 0.0), Rectangle(1.0, -0.92 - 0.5, 3.0, 1.0, 0.0)]
+    config = replace(CONFIG, clearance_m=0.05)
+    bounds = Bounds(-6.0, 3.0, -3.0, 3.0)
+    for x in (0.3, 0.7, 1.1):
+        got = st.search(Pose2D(*start), Pose2D(x, 0.0, 0.0), walls, BOX, bounds, config, deadline=time.monotonic() + 24)
+        assert got.success, (x, got.status)
+        ends = np.asarray(got.poses[[0, -1]], float)
+        assert np.allclose(ends, [start, (x, 0.0, 0.0)], atol=0.02)
+        checker = ha.make_checker(walls, BOX, bounds, None)
+        assert all(checker.free(tuple(q), 0.045) for q in got.poses)
+        assert np.hypot(*np.diff(got.poses[:, :2], axis=0).T).max() < 0.11 and got.length_m < 12.0

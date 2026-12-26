@@ -27,6 +27,9 @@ JOIN_EXPANSIONS = 6000  # one join's
 SEARCH_SHARE = 0.4  # of the time given, the usual search's in ``search``
 MISSION_WALL_S = 20.0  # a mission leg's, where its search has no deadline of its own
 ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
+LINED_MOST_M, LINED_LEAST_M = 3.0, 0.5  # a goal's own straight way in, as between a trailer's walls: so long at most, and at least to count
+LINED = (1.0, 0.75, 0.5, 0.25)  # how much of it is driven straight after the search's way
+LINED_SHARE = 0.1  # of the time given: the usual search's before those, and each of theirs
 LOOK_ON = 6  # joins tried after the best way so far (1-3 s each where they fail)
 
 
@@ -122,13 +125,58 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
     return replace(failed, status="timeout") if late else failed
 
 
-def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
-    """``plan_hybrid_astar``, and where it finds nothing in its share of the time, ``plan`` in the rest."""
-    now = time.monotonic()
-    first = None if deadline is None else now + SEARCH_SHARE * max(deadline - now, 0.0)
+def straight_in(goal, checker, config, *, barred=()) -> list:
+    """The poses from ``goal`` straight back, as far as there is room."""
+    margin = ha.sweep_margin_m(config.clearance_m, STEP_M, checker.radius_m, 0.0)
+    way = [tuple(float(v) for v in goal)]
+    while (len(way) - 1) * STEP_M < LINED_MOST_M - 1e-9:
+        on = ha._advance(way[-1], -STEP_M, 0.0)
+        if barred and any(ha._through_bar(q, 1, barred) for q in (way[-1], on)) or not checker.free(on, margin):
+            break
+        way.append(on)
+    return way
+
+
+def lined_up(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), each_s=None):
+    """The way to a place before the goal and straight in from there; None where there is no such way. Between two walls hardly wider
+    than the truck the search's own motions seldom end on the one line that leads in."""
+    checker = ha.make_checker(obstacles, footprint, bounds, occupancy)
+    way = straight_in((goal.x_m, goal.y_m, ha._wrap(goal.yaw_rad)), checker, config, barred=barred)
+    if (len(way) - 1) * STEP_M < LINED_LEAST_M - 1e-9:
+        return None
     extra = {"barred": barred} if barred else {}
-    got = ha.plan_hybrid_astar(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=first, **extra)
+    for share in LINED:
+        now = time.monotonic()
+        if deadline is not None and now > deadline:
+            return None
+        ends = [v for v in (deadline, None if each_s is None else now + each_s) if v is not None]
+        into = way[:1 + round(share * (len(way) - 1))]
+        got = ha.plan_hybrid_astar(start, Pose2D(*into[-1]), obstacles, footprint, bounds, config, occupancy=occupancy,
+                                   deadline=min(ends) if ends else None, **extra)
+        if got.success:
+            return joined((start.x_m, start.y_m, ha._wrap(start.yaw_rad)), [], got, [(into, -1, 0.0)])
+    return None
+
+
+def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
+    """``plan_hybrid_astar``, and where it finds nothing in its share of the time ``lined_up`` and ``plan``, in the rest."""
+    began, extra = time.monotonic(), {"barred": barred} if barred else {}
+    all_s = None if deadline is None else max(deadline - began, 0.0)
+
+    def usual(share):
+        return ha.plan_hybrid_astar(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy,
+                                    deadline=None if all_s is None else time.monotonic() + share * all_s, **extra)
+
+    rest = dict(occupancy=occupancy, deadline=deadline, barred=barred)
+    got = usual(LINED_SHARE)
     if got.success or got.status in ("invalid_start", "invalid_goal"):
         return got
-    turned = plan(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=deadline, barred=barred)
+    lined = lined_up(start, goal, obstacles, footprint, bounds, config, **rest, each_s=None if all_s is None else LINED_SHARE * all_s)
+    if lined is not None:
+        return lined
+    if got.status == "timeout":
+        got = usual(SEARCH_SHARE - LINED_SHARE)
+        if got.success:
+            return got
+    turned = plan(start, goal, obstacles, footprint, bounds, config, **rest)
     return turned if turned.success or turned.status == "timeout" else got
