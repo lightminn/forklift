@@ -538,3 +538,13 @@ test("the card says what the camera reads while the forks go in, and nothing whe
   assert.equal(going({ insert_camera: null }).text, "");
   assert.equal(going({}).text, "");
 });
+
+test("a start whose walls are hidden by something new says so, with the same one press", () => {
+  const st = real({ relocalize_generation: 3, relocalize_ready: null });
+  const card = (more) => operateView({ st: { ...st, ...more }, hub: HUB, task: null, marks: MARKS });
+  const [plain, hidden] = [card({}), card({ start_walls_hidden: true })];
+  assert.match(hidden.text, /새 물건이 벽을 가려/);
+  assert.doesNotMatch(plain.text, /새 물건/);
+  assert.equal(hidden.go.act, "start_here");
+  assert.deepEqual(hidden.go, plain.go);
+});

@@ -28,6 +28,7 @@ ROLLED_COUNTS_M = 0.02  # a wheel turned this much since: the truck was moved (i
 LOOK_RANGE_M, LOOK_AGREE_M = 14.0, 0.06  # tools/goto_drive.py's, whose looks were checked on the truck
 FRESH_LOOKS = 3  # stands tried again when the truck rolled meanwhile
 SCANS_WAIT_S = 4.0
+KNOWN_M, KNOWN_RAD = 1.0, math.radians(20.0)  # of where the truck was left last: known by more than its scans
 
 
 def _pose(v):
@@ -171,6 +172,17 @@ def find_place(dmap, footprint, mount, scans, *, start, left: dict | None, rolle
     else:
         return {**out, "status": "found"}
     return {**out, "status": "choose", "candidates": [list(p) for p in places], "why": why}
+
+
+def known(got: dict, left: dict | None) -> bool:
+    """Whether a found place is known by more than its scans: a person said so, or it is near where the truck was left last, moved
+    by hand or not (lead 2026-12-27; docs/plans/2026-12-27-start-check-hidden.md)."""
+    if got["status"] != "found" or got["pose"] is None:
+        return False
+    if str(got["seed"]).startswith("person"):
+        return True
+    return left is not None and math.dist(got["pose"][:2], left["pose"][:2]) <= KNOWN_M and abs(
+        math.remainder(got["pose"][2] - left["pose"][2], math.tau)) <= KNOWN_RAD
 
 
 def look_now(prep, *, read_board, board, read_scans, now_s, left: dict | None, look_config, stopped=lambda: False,

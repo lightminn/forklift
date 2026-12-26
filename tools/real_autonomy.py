@@ -1021,7 +1021,8 @@ def _start_place(rr, prep, host, tr, sock, record, stop) -> float:
             prep.cfg = replace(prep.cfg, start_rear=tuple(got["pose"]))
     else:
         prep.start_choice = {"id": uuid.uuid4().hex[:8], "candidates": got["candidates"], "why": got["why"], "said": False}
-    record.put({"t": "start_place", **got, "start_rear": list(prep.cfg.start_rear)})
+    prep.start_known = sp.known({**got, "pose": prep.cfg.start_rear}, left)  # of the pose the run starts from
+    record.put({"t": "start_place", **got, "start_rear": list(prep.cfg.start_rear), "known": prep.start_known})
     if prep.start_choice is not None:
         _screen_lines([f"start_place: {got['why']}: the truck's place on the map is the operator's to say"])
     return time.monotonic() - began
