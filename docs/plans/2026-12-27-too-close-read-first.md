@@ -20,7 +20,7 @@ behind the truck, no search has a way (planner, 2026-12-27; mock runs with 0.30 
    0.075 m meanwhile. The rest of the grown rectangle stood for the truck beside its way: that is asked of the truck's
    own place in every cycle (`_b_sweep_at`), with the stop's reach, as before.
 4. Straight before the pallet already (the room beside the blades as at the insert's own judgement, `_in_line`): no way is
-   looked for; C from there, and nearer as its relook needs. Otherwise the way is asked again. Where the searches have none, short turns (`spot_turn`, 8 s a try): `b_short_turns`.
+   looked for; C from there, and nearer as its relook needs. Otherwise the way is asked again. Where the searches have none, short turns (`spot_turn`, 60 s a try at most, on the grid as seen from near at the permission's clearance): `b_short_turns`.
 5. From the stand C reads it and goes in as ever.
 
 Planner, tips 20 cm before the face, 45 cm aside, a box 0.55 m beside the pallet: 0.55 m behind no way, 0.80 m and more a way.

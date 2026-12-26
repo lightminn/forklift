@@ -198,7 +198,8 @@ GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan i
 GO_VOTES = 2
 # a start too close to the pallet with no way to its stand (docs/plans/2026-12-27-too-close-read-first.md)
 READ_HALF_RAD = math.radians(38.0)  # both ends of the face this near the lens' axis are in the depth picture (0.82 of the way ahead)
-TURNS_S = 8.0  # a way of short turns is looked for this long, once the pallet was read from near
+TURNS_S = 60.0  # a way of short turns is looked for this long at most, once the pallet was read from near: 18 to 24 s for the first
+# with something 1 m behind and the pallet 45 cm aside (laptop, mock h3_d_100's request), 8 s had none
 START_TOL_RAD = math.radians(5.0)
 
 

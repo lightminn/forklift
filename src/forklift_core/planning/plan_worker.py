@@ -498,7 +498,8 @@ def _run(name: str, payload: dict):
         if kwargs.get("relook_m") is None and (half is not None or turns > 0.0):
             asks = [{"read_half_rad": half}] if half is not None else [
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
-            tries += [({**k, **more}, n) for more in asks for k, n in [(kwargs, False), *tries]]
+            # short turns stay by the truck: only on what is seen from near, at the permission's clearance
+            tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
         for ask, nearer in tries:
             if got.plan.success:
                 break

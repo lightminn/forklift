@@ -723,7 +723,8 @@ def test_b_tries_what_is_left_after_every_search_had_no_way(monkeypatch, more):
         monkeypatch.setattr(pw, "near_kwargs", lambda kw: {**kw, "near": 1})
         out = pw._run("plan_approach", {"args": (), "kwargs": {"permit_clearance_m": 0.06, **more}})
         usual = [(False, 0, 0), (False, 1, 0)] + ([(False, 0, 1), (False, 1, 1)] if first == "no_path" else [])
-        assert seen == [*usual, (True, 0, 0), (True, 1, 0)] and out["result"].success
+        # short turns stay by the truck: only on the grid as seen from near, at the permission's clearance
+        assert seen == [*usual, *([(True, 0, 0), (True, 1, 0)] if key == "read_half_rad" else [(True, 1, 1)])] and out["result"].success
         monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: seen.append(k) or _b_answer("approach_only"))
         seen.clear()
         assert pw._run("plan_approach", {"args": (), "kwargs": dict(more)})["result"].success and seen == [{}]
