@@ -274,6 +274,29 @@ def test_too_close_with_no_way_it_backs_off_reads_the_pallet_there_and_asks_the_
     assert b["hull"][2:4] == pytest.approx([0.30 + 0.20 + 0.04, 0.42 + 0.20 + 0.03], abs=0.03)
 
 
+def test_backed_off_straight_before_the_pallet_it_looks_and_goes_in_with_no_way_between():
+    """Mock e1_d0_075: 0.29 m back, read 10 of 10 and straight before it; the way asked to a stand 4 cm on was refused."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    asked = approaches_asked(r)
+    put(r)
+    way = r.plan
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 0.02)
+    r.plan = way
+    run_until(r, lambda: notes(r).count("observing") == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    said = next(e for e in r.got if e.get("t") == "c_relook" and e["state"] == "read_back")
+    assert said["in_line"] is True and abs(said["side_m"]) < 0.005 and len(asked) == 1, r.loop.relook_last
+    h = r.loop.recognition.handoff
+    assert not h.get("reads_first") and r.loop.recognition.observe["stage"] == "C"
+    assert h["b_face_base"][0] == pytest.approx(r.reads.ahead, abs=0.01)  # where it was read, not where it was put
+
+
 def test_not_read_from_where_it_backed_off_the_person_is_called():
     r = press_rig()
     r.core.options.real_b_back_off_m = 1.2

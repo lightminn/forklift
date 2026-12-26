@@ -496,8 +496,9 @@ def _run(name: str, payload: dict):
         if permit > 0.0 and kwargs.get("relook_m") is None:
             tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
         if kwargs.get("relook_m") is None and (half is not None or turns > 0.0):
-            more = {"read_half_rad": half} if half is not None else {"turns_s": turns}
-            tries += [({**k, **more}, n) for k, n in [(kwargs, False), *tries]]
+            asks = [{"read_half_rad": half}] if half is not None else [
+                {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
+            tries += [({**k, **more}, n) for more in asks for k, n in [(kwargs, False), *tries]]
         for ask, nearer in tries:
             if got.plan.success:
                 break

@@ -13467,6 +13467,9 @@ class MissionCore:
             area = drawn  # never drawn smaller, or two ways could take turns
         wide = ba.widened_area(Rectangle(*(float(v) for v in area)), poses, fp,
                                grow_m=float(b.get("stop_reach_m", 0.0)))
+        if b.get("goes_on"):  # taken unasked anyway, and a search again gives another one: the area is drawn around this
+            b["preview_area"] = [wide.x_m, wide.y_m, wide.length_m, wide.width_m, wide.yaw_rad]
+            return None
         self.b_preview = {"hash": h, "poses": [[float(v) for v in q] for q in poses[:: max(1, len(poses) // 50)]],
                           "pallet_id": (self.commands.mission.pallet_id if self.commands.mission else None),
                           # the area the gate allows once confirmed, drawn with the preview (round 1 P1-2)

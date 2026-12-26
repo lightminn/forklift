@@ -565,7 +565,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   budget_s: float | None = None, relook_m: float | None = None,
                   permit_clearance_m: float = 0.0, back_off_m: float = 0.0,
                   back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
-                  turns_s: float = 0.0) -> BApproach:
+                  turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0]) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -592,7 +592,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     reads the pallet there, and the way is asked anew from it.
 
     ``turns_s`` > 0: a way of short turns (``spot_turn``) instead of the search's, looked for this long, on to a short last
-    straight (``b_short_turns``). For after the search had none."""
+    straight of ``turns_straight_m`` (``b_short_turns``). For after the search had none."""
     from forklift_core.planning import other_pallets as op
 
     config = config if config is not None else make_transport_planner_config()
@@ -602,7 +602,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     d_now = lens_face_distance(probe, start, target_pickup, lens_to_fork_tip_m)
     straight, warnings = b_straight_m(d_now, c_stop_distance_m, geometry.alignment_straight_m)
     if turns_s > 0.0:
-        straight = min(straight, BACK_OFF_STRAIGHTS_M[0])
+        straight = min(straight, float(turns_straight_m))
     geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
                      straight_m=straight)
 

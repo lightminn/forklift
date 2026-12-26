@@ -2807,8 +2807,8 @@ class RealLoop:
         # 3b-1 (Codex design round 2 P1-2): once a stop replan was taken, the confirmed area alone -- the preview's grown
         # area was confirmed for the first path only
         asked = (self.core.b_request or {}).get("b") or b  # grown by a way round found on the way (``b_area_next``)
-        area = Rectangle(*(float(x) for x in (b["preview_area"] if b.get("preview_area") is not None
-                                              and not self.core.b_replanned
+        drawn = asked.get("preview_area") or b.get("preview_area")  # with the one press, around the way as it was taken
+        area = Rectangle(*(float(x) for x in (drawn if drawn is not None and not self.core.b_replanned
                                               else asked["area"] if self.core.b_replanned else b["area"])))
         if b.get("relook_m") is not None:  # C's move to read: the stop's own shape (plan 2026-12-23-c-near-read 2)
             model = self._b_stop_model()
@@ -4055,6 +4055,17 @@ class RealLoop:
         cand, res = min(found, key=lambda f: math.dist(f[0].face_odom[:2], mark[:2]))
         face = compose(tuple(view.correction), tuple(float(v) for v in cand.face_odom))
         depth = float(res.frozen.deck_depth_m)
+        lined, _ = self._in_line(self.core.hooks.rear(), cand.face_odom)
+        if lined["why"] is None:  # straight before it already: no way to look for, C from here and nearer as it needs
+            base = rw.base_pose(tuple(h["end_odom_rear"]), float(self.rear_offset_m if self.rear_offset_m is not None
+                                                                 else rec_.s.rear_offset_m))
+            at = tuple(float(v) for v in cand.face_odom)
+            rec_.handoff = {**{k: v for k, v in h.items() if k != "reads_first"}, "b_face_odom": list(at),
+                            "b_face_base": list(rw.compose(rw.inverse(base), at))}
+            rl["looked"] = False
+            self._relook_note(rl, "read_back", observe_id=o["observe_id"], votes=int(cand.votes), in_line=True,
+                              **{k: lined[k] for k in ("side_m", "yaw_deg", "gap_m")})
+            return True
         rl.update(aim=tuple(float(v) for v in pallet_centre(face, depth)), state="moved", since_ns=int(now_ns),
                   near_rect=self._near_rect(face, depth))
         self._relook_note(rl, "read_back", observe_id=o["observe_id"], votes=int(cand.votes), pose=list(rl["aim"]))
@@ -4968,31 +4979,17 @@ class RealLoop:
         at every DRIVE (``c_transition_check``, ``_c_insert_write_refusal``: the fit, the reach), at both ends of the
         way in and over the stop the insert goes on with (``_c_straight_envelope``), the wheels straight. {"why": None | "gap" | the check's,
         "tips_to_face_m" along the truck's axis, the offset, the angle and the room}."""
-        from forklift_core.live import c_region as cr, fork_trial as ft
-        from forklift_core.perception.bundled_decision import pallet_centre
+        from forklift_core.live import c_region as cr
         from forklift_core.perception.pallet_geometry import target_insertion_depth_m
 
         rec_, region = self.recognition, reg.extra["c_region"]
 
         def line_up(rear, gap_m):
-            # the pallet where it was read, under the correction the truck itself is put there by (as the transition's)
-            applied = tuple(float(v) for v in self.core._applied_now())  # noqa: SLF001
-            face = tuple(float(v) for v in compose(applied, reg.candidate.face_odom))
+            out, face = self._in_line(rear, reg.candidate.face_odom)
+            if out["why"] is not None:
+                return out
             g = self.core.geometry_for_c()
-            tip = float(g.axle_to_fork_tip_m)
             x, y, yaw = (float(v) for v in rear)
-            along, side, turn = cr.relative_pose(rear, face)
-            out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None,
-                   "applied": list(applied), "pallet": list(pallet_centre(face, rec_.s.spec.deck_depth_m))}
-            fit = self._c_fit(self._c_stop_error_m())
-            if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
-                return {**out, "why": "gap"}
-            ahead = -along / math.cos(turn)  # the axle to the face plane on the truck's axis
-            out["tips_to_face_m"] = ahead - tip
-            out["gap_m"] = ft.insert_gap_m(fit, offset_m=ft.offset_at_face_m(side, yaw_deg=math.degrees(turn),
-                                                                           reference_to_face_m=-along), yaw_rad=turn)
-            if out["gap_m"] is None or out["gap_m"] < self.LINED_UP_GAP_M:
-                return {**out, "why": "gap"}
             env = self._c_straight_envelope()
             deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
             for tips in (-float(gap_m), deep):  # where the insert begins, and its end
@@ -5008,6 +5005,29 @@ class RealLoop:
             return out
 
         return line_up
+
+    def _in_line(self, rear, face_odom) -> tuple:
+        """({"why": None | "gap", the offset, the angle and the room beside the blades, ...}, the face in the map) of the truck
+        going straight ahead from ``rear`` to the face."""
+        from forklift_core.live import c_region as cr, fork_trial as ft
+        from forklift_core.perception.bundled_decision import pallet_centre
+
+        # the pallet where it was read, under the correction the truck itself is put there by (as the transition's)
+        applied = tuple(float(v) for v in self.core._applied_now())  # noqa: SLF001
+        face = tuple(float(v) for v in compose(applied, face_odom))
+        along, side, turn = cr.relative_pose(rear, face)
+        out = {"why": None, "side_m": side, "yaw_deg": math.degrees(turn), "gap_m": None, "applied": list(applied),
+               "pallet": list(pallet_centre(face, self.recognition.s.spec.deck_depth_m))}
+        fit = self._c_fit(self._c_stop_error_m())
+        if fit is None or not abs(math.degrees(turn)) < ft.YAW_MAX_DEG:
+            return {**out, "why": "gap"}, face
+        ahead = -along / math.cos(turn)  # the axle to the face plane on the truck's axis
+        out["tips_to_face_m"] = ahead - float(self.core.geometry_for_c().axle_to_fork_tip_m)
+        out["gap_m"] = ft.insert_gap_m(fit, offset_m=ft.offset_at_face_m(side, yaw_deg=math.degrees(turn),
+                                                                       reference_to_face_m=-along), yaw_rad=turn)
+        if out["gap_m"] is None or out["gap_m"] < self.LINED_UP_GAP_M:
+            out["why"] = "gap"
+        return out, face
 
     # what the encoders may read over the insert's own speed, as the send check takes their upper bound: 0.028 m/s at most
     # in the HIL's inserts (2026-12-23), 0.033 on the truck. A bound past it is still the send check's to slow or stop

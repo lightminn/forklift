@@ -19,7 +19,12 @@ behind the truck, no search has a way (planner, 2026-12-27; mock runs with 0.30 
    `RELOOK_FALSE_M`, what the relook's own moves keep off). The read is right to a few centimetres and the map moves by up to
    0.075 m meanwhile. The rest of the grown rectangle stood for the truck beside its way: that is asked of the truck's
    own place in every cycle (`_b_sweep_at`), with the stop's reach, as before.
-4. The way is asked again. Where the searches have none, short turns (`spot_turn`, 8 s a try): `b_short_turns`.
+4. Straight before the pallet already (the room beside the blades as at the insert's own judgement, `_in_line`): no way is
+   looked for; C from there, and nearer as its relook needs. Otherwise the way is asked again. Where the searches have none, short turns (`spot_turn`, 8 s a try): `b_short_turns`.
 5. From the stand C reads it and goes in as ever.
 
 Planner, tips 20 cm before the face, 45 cm aside, a box 0.55 m beside the pallet: 0.55 m behind no way, 0.80 m and more a way.
+
+With the one press a way that leaves the area drawn is now taken with the area drawn around it, as a way redrawn on the
+road already was (`b_area_next`). Refused and searched for again, short turns gave another way each time: four in 171 s, and
+the person was called (mock, 1.3 m behind).
