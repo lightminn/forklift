@@ -90,7 +90,7 @@ def _client(state):
 
     veh = load_real_vehicle(REPO / "config" / "real" / "vehicle.yaml")
     link = sl.load(use="loose")
-    c = SimpleNamespace(belief=gd.Belief(), at_belief=None, kept_path=0.0, drove_path=None, shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
+    c = SimpleNamespace(belief=gd.Belief(), at_belief=None, kept_path=0.0, drove_path=None, seen_at=[], narrow_to=None, go_out=None, shown=None, not_here=[], vehicle=veh, q_sent=None, push=gd.SteerPush(), going=False,
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state, c.platforms = lambda: state, lambda: []
@@ -348,7 +348,7 @@ def _bays_client():
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
-                 "corrected_m", "keep_place", "drove_here"):
+                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 
@@ -1205,7 +1205,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
     for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "look_again", "live_stood",
-                 "corrected_m", "keep_place", "drove_here"):
+                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
@@ -1228,6 +1228,31 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     assert min(rec["times_s"].values()) >= 0.0 and rec["times_s"]["stood"] > 0.0
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+@pytest.mark.parametrize("way", [True, False])
+def test_a_goal_too_long_without_the_map_goes_out_to_it_first_and_on_without_a_way_there(monkeypatch, way):
+    """The leg out ends in a look, not in an arrival; the goal's own way follows it."""
+    from forklift_core.planning import hybrid_astar
+
+    c, at = _drive_client(monkeypatch, [0.0])
+    plan, look, aims = hybrid_astar.plan_hybrid_astar, c.look, []
+
+    def planned(start, goal, *a, **k):
+        aims.append(goal.x_m)
+        return plan(start, goal, *a, **k) if way or goal.x_m > 1.0 else SimpleNamespace(success=False, status="no_path")
+
+    async def kept(*a, **k):
+        c.go_out = (0.6, 0.0, 0.0) if at["x"] < 0.5 else None
+        return await look(*a, **k)
+
+    from types import SimpleNamespace
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", planned)
+    c.look = kept
+    rec = _go(c, 1.4)
+    assert rec["end"] == "arrived" and abs(c.truth[-1] - 1.4) <= gd.ARRIVE_BELIEF_M
+    assert [(leg["end"], leg["out"]) for leg in rec["legs"]] == [("look", (0.6, 0.0, 0.0))] * way + [("at_goal", None)]
+    assert sorted(set(aims)) == [0.6, 1.4]
 
 
 def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
@@ -1275,6 +1300,7 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
     """docs/plans/2026-12-27-scaled-aisle-trailer.md: the goal's own word, the next one without it as ever."""
     from forklift_core.planning import hybrid_astar, spot_turn
     from forklift_core.planning.geometry import Footprint
+    from forklift_core.survey import goto as G
     from forklift_core.planning.hybrid_astar import PlannerConfig
 
     planner = PlannerConfig(clearance_m=0.10)
@@ -1286,14 +1312,11 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
     straight = spot_turn.straight_on
     monkeypatch.setattr(spot_turn, "straight_on", lambda *a, **kw: None)
     monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(*a, **kw))[1])
-    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {gd.NARROW_TURN_M}  # nearer only where that finds none
-    asked.clear()
-    c, at = _drive_client(monkeypatch, [0.0])
-    c.footprint = Footprint(0.1, 0.1, 0.1)
-    c.planner = planner
-    monkeypatch.setattr(spot_turn, "search", lambda *a, **kw: (asked.append(a[5].clearance_m), hybrid_astar.plan_hybrid_astar(
-        *a, **kw) if a[5].clearance_m < 0.05 else hybrid_astar._failure("invalid_goal"))[1])
-    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {gd.NARROW_TURN_M, 0.02}
+    monkeypatch.setattr(spot_turn, "by_straights", lambda s, g, o, fps, b, cfgs, **kw: (
+        widths.append([f.half_width_m for f in fps]), spot_turn.search(s, g, o, fps[1], b, cfgs[1], **kw))[1])
+    widths = []
+    assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {G.NARROW_TURN_M}  # nearer on its straights alone
+    assert widths[0] == pytest.approx([0.1 - G.BESIDE_HALF_M, 0.1])
     asked.clear()
     monkeypatch.setattr(spot_turn, "straight_on", straight)  # one curve on is taken before any search
     c, at = _drive_client(monkeypatch, [0.0])
@@ -2294,6 +2317,6 @@ def test_only_between_walls_the_way_is_looked_for_as_wide_as_the_permission_take
     from forklift_core.survey import goto as G
 
     truck, loaded = Footprint(1.29, 0.17, 0.36), [1.42, 0.17, 0.36]
-    assert gd.outline_for(G, truck, {"outline": loaded}) == G.grown(truck, loaded) == gd.outline_for(G, truck, {"outline": loaded, "narrow": gd.NARROW_TURN_M})
+    assert gd.outline_for(G, truck, {"outline": loaded}) == G.grown(truck, loaded) == gd.outline_for(G, truck, {"outline": loaded, "narrow": G.NARROW_TURN_M})
     beside = gd.outline_for(G, truck, {"outline": loaded, "narrow": 0.005})
     assert beside.half_width_m == pytest.approx(0.345) and beside.front_m == 1.42 and beside.rear_m == 0.17

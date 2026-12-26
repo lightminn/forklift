@@ -42,10 +42,20 @@ def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa:
                         calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=90 + CASES.index(name) + 100 * list(ASIDE).index(aside), zone=ZONE,
                         room=trailer, kept_blocks=trailer, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)
+    went = np.hypot(*np.diff(path[:, :2], axis=0).T)  # the rear axle's; inside: past the door, twice in and out at the least
     print("TRAILER", json.dumps({"case": name, "aside": aside, "whole_s": round(sum(s for _, s, _ in ev["tries"])), "stages": [(n, round(s), c) for n, s, c in ev["tries"]],
                                  "put_off": ev["put_off"], "home_off": ev["home_off"], "room_loaded": ev["room_loaded"],
-                                 "driven_m": round(float(np.hypot(*np.diff(path[:, :2], axis=0).T).sum()), 1), "end": path[-1].round(3).tolist(),
+                                 "driven_m": round(float(went.sum()), 1), "inside_m": round(float(went[path[1:, 0] > DOOR].sum()), 1), "end": path[-1].round(3).tolist(),
                                  "why": ev["why"]}, ensure_ascii=False), flush=True)
     judge(a, cam, ev)
     if way == "in":  # nearer than the next row's pallet, and than the one beside it
         assert abs(ev["put_off"][0]) < GAP - 0.02 and abs(ev["put_off"][1]) < 0.06, ev
+
+
+@pytest.mark.slow
+def test_a_row_put_in_with_the_map_unseen_too_long_goes_out_to_it_and_in_again(run, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(hil, "CLIENT", hil.REPO / "tests" / "integration" / "goto_long_unseen.py")
+    test_a_row_of_the_trailer(run, tmp_path, "in-inner-1.45", "true", monkeypatch)
+    legs = [leg for g in json.loads(next((tmp_path / "a").rglob("goto_drive.json")).read_text())["goto"]["goals"] for leg in g["legs"]]
+    print("OUT", [(leg["end"], leg["out"]) for leg in legs], flush=True)
+    assert any(leg["out"] for leg in legs), legs

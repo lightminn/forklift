@@ -43,7 +43,7 @@ def _round(case: str, settled: int | None = 0):
     m.preset(dmap.wall_points())
     c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
     c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path, c.drove_path = [], False, 0, None, None, 0.0, None
-    c.live_path = 0.0
+    c.live_path, c.seen_at, c.narrow_to, c.go_out = 0.0, [], None, None
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
@@ -51,7 +51,7 @@ def _round(case: str, settled: int | None = 0):
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track",
-                 "look_map", "corrected_m", "keep_place", "drove_here", "found_here"):
+                 "look_map", "corrected_m", "keep_place", "drove_here", "found_here", "saw", "goes_on"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
 
     async def off_loop(fn):
@@ -174,6 +174,22 @@ def test_a_match_on_the_way_there_counts_as_one():
     assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
 
 
+@pytest.mark.parametrize("left_m, seen, out", [(0.8, True, False), (1.6, True, True), (1.6, False, None)])
+def test_between_a_trailers_walls_the_place_is_kept_however_long_ago_the_map_was_seen(left_m, seen, out):
+    """HIL 1180385, a row put in: 17 m to and fro among walls that hold the truck sideways alone, given up as lost 6 cm before the place.
+    Near the end it drives on; farther it goes to where the map was last matched, and in again from there."""
+    c, look, d = _round("little_in_view")
+    x, y, yaw = (float(v) for v in d["pose"][1])
+    on = lambda m: (x + m * math.cos(yaw), y + m * math.sin(yaw), yaw)
+    c.belief.path_m += c.matcher.cfg.lost_m
+    c.narrow_to = on(left_m)
+    c.seen_at = [on(-3.0), on(-2.0), on(-0.1)] if seen else []  # the last one is where it stands: not matched there now
+    assert look(1) == ("refused" if out is None else "accepted")
+    assert c.go_out == (on(-2.0) if out else None)
+    if out is not None:
+        assert c.report["goto"]["warnings"][-1]["path_m"] >= c.matcher.cfg.lost_m
+
+
 def test_only_a_scan_that_matched_the_map_counts_on_the_way_not_the_wheels_alone():
     """Lead 2026-12-27: what the wheels carried since is no match."""
     c, _, d = _round("little_in_view")
@@ -186,4 +202,4 @@ def test_only_a_scan_that_matched_the_map_counts_on_the_way_not_the_wheels_alone
     c.live = types.SimpleNamespace(off=None, trail=types.SimpleNamespace(add=lambda *a: None), step=lambda *a: answers.pop(0))
     c.live_step(s), c.live_step(s)  # no scan answered yet; one that did not fit
     assert c.live_path == 0.0
-    assert "fix" in c.live_step(s) and c.live_path == pytest.approx(before + 3.0)
+    assert "fix" in c.live_step(s) and c.live_path == pytest.approx(before + 3.0) and c.seen_at == [(0.0, 0.0, 0.0)]

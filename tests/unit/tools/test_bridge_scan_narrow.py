@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -24,7 +25,7 @@ def world(boxes, *, narrow, walls=()):
     if narrow:
         w.permit.want_points()
     w.step(5)
-    w.permit.set_narrow(narrow)
+    w.permit.set_narrow(0.06 if narrow is True else narrow or 0.0)
     w.permit.set_strict(True)
     w.step(35)
     return w
@@ -57,7 +58,7 @@ def test_what_stands_in_the_way_holds_it(box):
 def test_the_next_goal_is_held_as_ever():
     w = world([LEFT, RIGHT], narrow=True)
     w.permit.set_strict(False)
-    w.permit.set_narrow(False)
+    w.permit.set_narrow(0.0)
     w.permit.set_strict(True)
     w.step(35)
     assert straight(w)[0] == 0.0
@@ -107,7 +108,7 @@ def test_a_wall_remembered_where_no_beam_looks_now_is_where_its_points_were():
     for narrow in (False, True):
         w.permit.set_strict(False)
         w.permit.set_outline([1.42, 0.17, 0.36])
-        w.permit.set_narrow(narrow)
+        w.permit.set_narrow(0.06 if narrow is True else narrow or 0.0)
         w.permit.set_strict(True)
         w.step(200)
         assert straight(w)[0] < 0.1 and (straight(w, -1)[0] >= 0.1) == narrow
@@ -189,7 +190,7 @@ def test_a_place_hidden_since_something_stood_there_is_tried_after_ten_seconds(t
     assert straight(w)[0] < 0.1  # not yet
     held_for(w, 2.0)
     assert (straight(w)[0] >= 0.1) == (not there)
-    w.permit.set_narrow(False)  # an ordinary drive's own memory of the place is as it was
+    w.permit.set_narrow(0.0)  # an ordinary drive's own memory of the place is as it was
     w.step(5)
     assert straight(w)[0] < 0.1
 
@@ -212,3 +213,36 @@ def test_a_wall_of_the_survey_hidden_so_long_still_holds_it():
     w.permit.mask = [(-0.5, 0.5)]
     held_for(w, 12.0)
     assert straight(w)[0] < 0.1
+
+
+def test_along_a_trailers_wall_the_truck_goes_on_a_little_nearer_than_in_an_aisle_and_nowhere_else():
+    """HIL 2026-12-27: the pallet put in between two walls was held a metre before its place, 0.6 deg off its line."""
+    near = (-1.0, 3.5, 0.39, 0.6)
+
+    def goes(wall, narrow, spot, set_out=(0.0, 0.0, 0.0)):
+        w = world([wall, RIGHT], narrow=True)
+        w.permit.put_fix(fix(w.permit))
+        w.permit.set_narrow(narrow, spot)
+        w.permit._lines[1] = set_out
+        w.step(5)
+        return straight(w)[0] >= 0.1
+
+    far = (5.0, 3.0, 1.5)
+    assert not goes(near, 0.06, (2.0, 0.0, 0.0)) and goes(near, 0.005, (2.0, 0.0, 0.0), far)
+    assert goes(near, 0.005, far) and not goes(near, 0.005, far, far)  # out of where it set out from; on no such line
+    assert not goes((-1.0, 3.5, 0.37, 0.6), 0.005, (2.0, 0.0, 0.0))
+    w = world([near, RIGHT], narrow=True)
+    w.permit.put_fix(fix(w.permit))
+    w.permit.set_narrow(0.005, far)
+    w.permit._lines[1] = (-3.1, 0.0, 0.0)
+    w.permit.put_fix(fix(w.permit, "L2", "refused"))  # Codex 2026-12-27: a look refused where it stands, and planned on from there
+    w.step(5)
+    assert straight(w)[0] >= 0.1
+
+
+def test_the_line_is_the_goals_own_and_no_longer_than_a_trailer():
+    from forklift_core.planning.spot_turn import along
+
+    line = (2.0, 1.0, math.pi / 2)
+    assert along((2.03, -1.5, 1.55), line) and along(line, line)
+    assert not along((2.08, -1.5, 1.57), line) and not along((2.0, -1.5, 1.50), line) and along((2.18, -1.5, 1.53), line, True) and not along((2.3, -1.5, 1.53), line, True) and not along((2.0, -2.1, 1.57), line)

@@ -152,6 +152,16 @@ class Snap:
     tried: int = 0
 
 
+BESIDE_HALF_M = 0.015  # the outline's half width is 4.5 cm past the truck's own; the walls of the map are up to a cell (5 cm) nearer than they are
+NARROW_TURN_M = 0.06  # an aisle's; a trailer's goal says less, for the way along its wall
+
+
+def beside(footprint: Footprint, narrow) -> Footprint:
+    """``footprint`` on the way to a goal (its ``narrow``) along a wall, as between a trailer's: 3 cm past the truck's own on a
+    side, for the plan and the permission alike (HIL 2026-12-27: held 10 min at 0.6 deg off its line, the wall 4 cm off)."""
+    return replace(footprint, half_width_m=footprint.half_width_m - BESIDE_HALF_M) if 0.0 < (narrow or 0.0) < NARROW_TURN_M else footprint
+
+
 def grown(footprint: Footprint, outline) -> Footprint:
     """``footprint`` as large as ``outline`` ([front, rear, half width] from the rear axle, m; None: as it is) on every
     side: what the forks carry past the truck. Never smaller than the truck."""
