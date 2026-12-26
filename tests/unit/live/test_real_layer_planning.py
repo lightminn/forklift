@@ -71,6 +71,8 @@ def _occupancy(rects, split: bool, on_points: bool = False):
                           np.full(len(ang), np.inf)), 1.1)
     lay.worker.step()
     lay.install_ready(1.12)
+    if split is None:
+        return lay.snapshot
     return lay.planning_grid(KEY) if split else snapshot_to_occupancy(lay.snapshot)
 
 
@@ -115,6 +117,17 @@ def test_a_narrow_aisles_walls_are_where_the_points_are_for_the_plan_and_for_the
     occ = _occupancy([PALLET], True, on_points=True)
     assert not occ.occupied.any() and not occ.near.any()
     assert _occupancy([PALLET], False, on_points=True).occupied.any()
+
+
+def test_no_unseen_row_is_left_between_a_wall_and_the_ground_before_it():
+    """ws1 33648, an aisle 2.12 m wide: backing to a gear change the truck was held 22 min by a row of unseen cells 20 cm before the
+    wall, between its marks, given way to the points, and what the layer calls free."""
+    from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
+
+    snap = _occupancy([_corners(1.0, side * 0.95, 0.0, 6.0, 0.2) for side in (1, -1)], None, on_points=True)
+    i = [int((x - snap.origin_x_m) / snap.resolution_m) for x in np.arange(0.4, 2.0, 0.05)]
+    y = snap.origin_y_m + (np.arange(snap.state.shape[1]) + 0.5) * snap.resolution_m
+    assert (snap.state[np.ix_(i, np.abs(y) < 0.78)] == FREE).all() and (snap.state[np.ix_(i, np.abs(np.abs(y) - 0.85) < 0.05)] == OCCUPIED).any()
 
 
 def _c_layer(c_raw: bool, exempt=None, less=None):

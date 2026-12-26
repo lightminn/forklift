@@ -11,7 +11,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, GridSnapshot
+from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, UNKNOWN, GridSnapshot
 from forklift_core.perception.seen_obstacles import LOOK_GAP_S, QUIET_S, _looks, _sensor
 
 FINER = 2  # cells of the layer's per side: 5 cm -> 2.5 cm
@@ -110,11 +110,11 @@ def point_marks(snap: GridSnapshot, points_xy, pose, walls=None, gone=()) -> Gri
                    resolution_m=res / FINER)
 
 
-def scan_points(scans, now_s: float, correction, max_age_s: float, range_min_m: float, range_max_m: float) -> np.ndarray:
-    """Where the points of ``scans`` not older than ``max_age_s`` are in the map, (n, 2) m."""
+def scan_points(scans, now_s: float, correction, max_age_s: float, range_min_m: float, range_max_m: float) -> tuple:
+    """Where the points of ``scans`` not older than ``max_age_s`` are in the map, and the LiDAR when it saw each: (n, 2) m both."""
     from forklift_core.perception.obstacle_grid import compose
 
-    out = [np.empty((0, 2))]
+    out, eyes = [np.empty((0, 2))], [np.empty((0, 2))]
     for scan in scans:
         r = np.asarray(scan.ranges_m, dtype=float)
         hit = np.isfinite(r) & ~np.asarray(scan.self_hit) & (r >= range_min_m) & (r <= range_max_m)
@@ -123,7 +123,8 @@ def scan_points(scans, now_s: float, correction, max_age_s: float, range_min_m: 
         x, y, yaw = compose(compose(correction, scan.odom_rear), scan.laser_in_rear)
         a = np.asarray(scan.angles_rad)[hit] + yaw
         out.append(np.column_stack((x + r[hit] * np.cos(a), y + r[hit] * np.sin(a))))
-    return np.concatenate(out)
+        eyes.append(np.broadcast_to((x, y), out[-1].shape))
+    return np.concatenate(out), np.concatenate(eyes)
 
 
 def on_points(occupied: np.ndarray, origin, res: float, points_xy) -> np.ndarray:
@@ -135,12 +136,29 @@ def on_points(occupied: np.ndarray, origin, res: float, points_xy) -> np.ndarray
     return occupied & ~_within(hit, round(GROWN_M / res)) | hit
 
 
-def snapshot_on_points(snap: GridSnapshot, points_xy) -> GridSnapshot:
-    """The whole of ``snap`` so, in its own cells: what gives way is FREE, as in ``point_marks``."""
+def looked_through(shape, origin, res: float, points_xy, eyes_xy) -> np.ndarray:
+    """The cells the LiDAR at ``eyes_xy`` saw each of ``points_xy`` through, within ``GROWN_M`` before it, one point asked of each cell."""
+    out = np.zeros(shape, dtype=bool)
+    _, one = np.unique(np.floor(points_xy / res).astype(np.int64) @ (1 << 32, 1), return_index=True)
+    points_xy, eyes_xy = points_xy[one], eyes_xy[one]
+    way = eyes_xy - points_xy
+    far = np.hypot(*way.T)
+    for back in np.arange(res, GROWN_M + res, res / 2):
+        on = far > back
+        at = np.floor((points_xy[on] + way[on] * (back / far[on])[:, None] - np.asarray(origin)) / res + 1e-6).astype(np.int64)
+        at = at[((at >= 0) & (at < np.array(shape))).all(axis=1)]
+        out[at[:, 0], at[:, 1]] = True
+    return out
+
+
+def snapshot_on_points(snap: GridSnapshot, points_xy, eyes_xy) -> GridSnapshot:
+    """The whole of ``snap`` so, in its own cells: what gives way is FREE, as in ``point_marks``, and so is what was looked through
+    to a point: between a wall's marks and the ground the layer calls free it leaves a row UNKNOWN, 20 cm before the wall."""
     was = snap.state == OCCUPIED
     now = on_points(was, (snap.origin_x_m, snap.origin_y_m), snap.resolution_m, points_xy)
+    was = was | (snap.state == UNKNOWN) & looked_through(snap.state.shape, (snap.origin_x_m, snap.origin_y_m), snap.resolution_m, points_xy, eyes_xy)
     return replace(snap, state=np.where(now, OCCUPIED, np.where(was, FREE, snap.state)).astype(snap.state.dtype),
                    free_stamp=np.where(now, np.nan, np.where(was, np.inf, snap.free_stamp)))
 
 
-__all__ = ["on_points", "scan_points", "snapshot_on_points", "FINER", "SeenPoints", "point_marks"]
+__all__ = ["looked_through", "on_points", "scan_points", "snapshot_on_points", "FINER", "SeenPoints", "point_marks"]
