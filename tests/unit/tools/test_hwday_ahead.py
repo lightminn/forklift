@@ -88,6 +88,7 @@ def test_the_one_that_waits_ends_with_the_round_however_that_ends(tmp_path):
         waits, runs = map(int, me.stdout.readline().split())
         me.send_signal(how)
         me.wait()
+        me.stdout.close()
         assert gone(waits, 10.0)
         os.kill(runs, signal.SIGKILL)  # the stage itself lives on, as before: the round's own handlers hand a kill on to it
 
