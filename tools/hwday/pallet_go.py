@@ -16,11 +16,13 @@ to 4.2 m before the face and 1.5 m each side of it is driven on, backwards too, 
 watches with STOP (Esc). Every look and leg is told and kept in the log. Exit 0: it ended where --until says."""
 import argparse
 import asyncio
+import collections
 import contextlib
 import json
 import math
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -72,6 +74,9 @@ TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stan
 SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it went in, whatever the counts say of the room
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
+
+
+TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
 
 
 class NoLook(End):
@@ -203,6 +208,66 @@ class Leg(ir.Drive):
         speed comes down at ACC and the real one with it, in the same time also where it is not the wanted one."""
         v = abs(self.c.speed())
         return v * (time.monotonic() - self.c.made_at()) + v * self.v / (2 * d.ACC)
+
+
+class Eyes:
+    """What the camera reads of the pallet's deck while the forks go in (pallet_cam.py's ``Track``): asked for, kept in the log and
+    told. Nothing is driven by it: a camera that reads nothing leaves the way in as it was. The files are a thread's: the
+    drive's loop hands over where it is and takes what has come."""
+
+    def __init__(self, go):
+        self.go, self.id, self.last, self.deepest = go, f"{os.getpid()}-{time.time()}", None, None
+        self.path, self.back = go.a.looks / "track.json", go.a.looks / "tracked.json"
+        self.want, self.came, self.over = None, collections.deque(), threading.Event()
+        self.step()
+        self.files = threading.Thread(target=self.exchange, daemon=True)
+        self.files.start()
+
+    def exchange(self):
+        told, seen = -math.inf, None
+        while not self.over.wait(0.03):
+            with contextlib.suppress(Exception):  # a record: whatever is wrong with it, the way in goes on
+                if time.monotonic() - told > TRACK_S:
+                    told = time.monotonic()
+                    tmp = self.path.with_name("track.json.tmp")
+                    tmp.write_text(json.dumps(self.want))
+                    os.replace(tmp, self.path)
+                at = self.back.stat().st_mtime_ns
+                if at != seen:
+                    seen, g = at, json.loads(self.back.read_text())
+                    if g["id"] == self.id:
+                        self.came.append(g)
+        with contextlib.suppress(OSError):
+            self.path.unlink(missing_ok=True)
+
+    def step(self):
+        go = self.go
+        with contextlib.suppress(Exception):
+            by = go.pa.to_face(go.pose, go.rear_x)  # now, by the wheels: a read is of a frame taken at ``wall``
+            self.want = {"id": self.id, "face": by, "on_m": go.on_m}
+            if not self.came:
+                return
+            g = self.came.popleft()
+            go.c.put("tracked", **g, wheels_face=by, wheels_gap_m=go.shape.room(go.pose))
+            if g.get("face"):
+                if self.last is None or self.last["tip_m"] - g["tip_m"] >= 0.05:
+                    say(f"  카메라: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, 팔레트가 {told_side(g['side_m'])}")
+                    self.last = g
+                self.deepest = g
+
+    def end(self):
+        self.over.set()
+        with contextlib.suppress(Exception):
+            self.files.join(1.0)
+            g = self.deepest
+            self.go.c.put("tracked_all", read=g is not None, last=g, wheels_gap_m=self.go.shape.room(self.go.pose))
+            if g is not None:
+                say(f"  넣는 동안 카메라로 본 마지막: 포크 끝이 앞면 {'앞' if g['tip_m'] > 0 else '뒤'} {abs(g['tip_m']) * 100:.0f} cm, "
+                    f"팔레트가 {told_side(g['side_m'])}, 옆 틈 {g['gap_m'] * 1000:.0f} mm")
+
+
+def told_side(m):
+    return f"{'왼쪽' if m > 0 else '오른쪽'} {abs(m) * 1000:.0f} mm"
 
 
 def pushed_out(a, *, over=False):
@@ -894,6 +959,8 @@ class Go:
         return max(abs(n - o) * k for n, o, k in zip(c.counts(), self.looked_at, c.m_per_count, strict=True)) > ir.STOOD
 
     # ---------------------------------------------------------------- the legs
+    eyes = None  # on a way in: Eyes
+
     async def roll(self, leg, cmd, way, arrived, watch=None):
         """Straight on with the command left as it is until ``arrived(pose, the stop's own way)``; the way it ended."""
         c, how = self.c, "arrived"
@@ -903,6 +970,8 @@ class Go:
         try:
             while True:
                 leg.see(c.q())  # the pose of the very state whose age is reckoned with
+                if self.eyes is not None:
+                    self.eyes.step()
                 if arrived(self.pose, leg.ahead()):
                     break
                 await leg.tick(d.V, cmd)
@@ -934,6 +1003,14 @@ class Go:
         return None
 
     async def go_in(self, goal):
+        self.eyes = Eyes(self)  # the camera's first read is taken standing, while the steering is set
+        try:
+            return await self.gone_in(goal)
+        finally:
+            eyes, self.eyes = self.eyes, None
+            eyes.end()
+
+    async def gone_in(self, goal):
         cmd = await self.straight()
         if cmd is None:
             return "play"

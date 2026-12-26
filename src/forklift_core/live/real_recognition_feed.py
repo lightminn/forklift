@@ -411,6 +411,84 @@ class WayLook:
             box["out"] = f"failed:{type(exc).__name__}"
 
 
+class DeckLook:
+    """The pallet's deck read a few times a second while the forks go in (``perception.deck_tracking``, plan
+    2026-12-26-insert-deck-tracking): the loop's tick says where the pallet is by its own reckoning and takes what the last frame
+    said. Taking the frame, the read (on a pool of its own) and the frame kept under ``record_dir`` are a thread's of its own.
+    Records only: nothing is driven by it, and a read that fails is one missing."""
+
+    STALL_S = 5.0            # a read this long is none any more, and there are no more
+    EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s
+    FRESH_NS = 250_000_000   # the newest frame, no older
+
+    def __init__(self, adapter, mount: Mount, pool, spec, record_dir=None) -> None:
+        from forklift_core.perception.deck_tracking import Deck
+
+        self._adapter, self._mount, self._pool, self._deck, self._dir = adapter, mount, pool, Deck.of(spec), record_dir
+        self._begun, self._box, self.follow, self._pose, self._seen, self._n = 0, None, None, None, 0, 0
+
+    def step(self, now_ns: int, face, tip_x_m: float) -> dict | None:
+        """``face``: the pallet's face (x, y, way in) in base_link by the loop. A new read's row, else None."""
+        from forklift_core.perception.deck_tracking import DeckFollow
+
+        if self.follow is None:
+            self.follow, self._pose, self._seen = DeckFollow(tip_x_m, deck=self._deck), None, 0
+            self._n += 1
+        row, box = None, self._box
+        if box is not None and "out" in box:
+            self._box = None
+            if box["n"] == self._n and box["out"] is not None:
+                read, pose, at_ns = box["out"]
+                if read.face is not None:
+                    self._pose = pose
+                self._seen = at_ns
+                row = {**self.follow.took(at_ns / 1e9, read), "t1_ns": at_ns, "took_ms": round((now_ns - at_ns) / 1e6)}
+            elif box["n"] == self._n and box.get("why"):
+                row = {"why": box["why"]}
+        if self._box is None and now_ns - self._begun >= self.EVERY_NS and self._pool.state == "ready":
+            self._begun, self._box = now_ns, {"n": self._n}
+            threading.Thread(target=self._read, args=(self._box, now_ns, tuple(face), self.follow, self._pose, self._seen), name="deck-look",
+                             daemon=True).start()
+        return row
+
+    def end(self) -> dict | None:
+        """The way in is over: what was read of it (None: nothing was going on)."""
+        if self.follow is None:
+            return None
+        out, self.follow = self.follow.summary(), None
+        return out
+
+    def _read(self, box, now_ns, face, follow, pose, seen) -> None:
+        import dataclasses
+
+        try:
+            w = self._adapter.window(max(seen + 1, now_ns - self.FRESH_NS), now_ns, 1)
+            if w is None:
+                box["out"] = None
+                return
+            scene, at = scene_from_frame(w.frames[-1], self._mount)[0], int(w.t_last_ns)
+            if pose is not None:
+                scene = dataclasses.replace(scene, base_from_optical=pose)
+            try:
+                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None))
+            finally:
+                self._keep(w.frames[-1], at, box["n"])
+            box["out"] = read, pose, at
+        except Exception as exc:  # noqa: BLE001 -- a read missing
+            box.update(why=f"failed:{type(exc).__name__}", out=None)
+
+    def _keep(self, frame, at_ns: int, n: int) -> None:
+        if self._dir is None:
+            return
+        try:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            i = frame["intrinsics"]
+            np.savez_compressed(self._dir / f"{n:03d}_{at_ns}.npz", z16=np.asarray(frame["z16"], np.uint16), t1_ns=at_ns,
+                                scale=float(frame["depth_scale"]), k=[float(i[x]) for x in ("fx", "fy", "ppx", "ppy")])
+        except OSError:
+            self._dir = None  # a full disk: the reads go on
+
+
 # --- the ring ------------------------------------------------------------------------------------------------------
 class RingAdapter:
     def __init__(self, ring, *, clock, rides_lift: bool = False, lift_now=None, lift_homed_now=None,
@@ -632,7 +710,7 @@ def nominal_fork_fit(spec):
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
                 worker=None, closers: list | None = None, read_workers: int | None = None,
-                record_dir=None) -> Feed:
+                record_dir=None, insert_dir=None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
     run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
@@ -640,7 +718,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     (``ParentReadGate``) decides when this process may read a window the pool could not: the run hands it to the
     loop, which publishes it and holds the ARM on it. ``record_dir``: the run's ``recognition/`` folder when
     ``real_autonomy --record-recognition`` asked for it -- every observation's input and result kept there
-    (``recognition_record``; ``Feed.recorder``), closed after the worker."""
+    (``recognition_record``; ``Feed.recorder``), closed after the worker. ``insert_dir``: where the depth read on the way in
+    is kept (``DeckLook``)."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -649,7 +728,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now, nominal_record=mount.record if mount.nominal else None)
-    pool = gate = recorder = None
+    pool = deck_pool = gate = recorder = None
     record_error = None
     if worker is None and record_dir is not None:
         try:  # optional: a recorder that does not start leaves the recognition on (Codex review round 1 P2-1)
@@ -663,12 +742,15 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
 
         n_workers = rp.WORKERS if read_workers is None else int(read_workers)
         pool = rp.ReadPool(workers=n_workers).start() if n_workers > 0 else None  # start() never raises
+        # the way in's deck reads on a child of their own: one that hangs holds up no look and gives up no other's pool
+        deck_pool = rp.ReadPool(workers=1, stall_s=DeckLook.STALL_S).start() if pool is not None else None
         try:
             gate = ParentReadGate() if pool is not None else None
             worker = rw.Worker(read=make_read(mount, pool, gate), record=recorder)
         except BaseException:
             if pool is not None:
                 pool.close()
+                deck_pool.close()
             if recorder is not None:
                 recorder.close()
             raise
@@ -687,6 +769,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
 
             def close_with_pool(*a, **kw):
                 pool.close()  # an in-flight read ends (ReadPoolClosed) and every child is reaped first
+                deck_pool.close()
                 return worker_close(*a, **kw)
 
             worker.close = close_with_pool  # every path that closes the worker (closers or not) closes the pool
@@ -719,6 +802,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
         if pool is not None and getattr(recognition["params"], "blade_way", False):
             setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
+        if pool is not None:
+            setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir)
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool
@@ -731,5 +816,5 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         raise
 
 
-__all__ = ["Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",
+__all__ = ["DeckLook", "Feed", "FeedRefused", "Mount", "PlacementRanges", "RingAdapter", "build_setup", "camera_xy",
            "check_counts", "lower_stop_reading_m", "make_read", "mount_from_depth", "nominal_fork_fit", "scene_from_frame"]

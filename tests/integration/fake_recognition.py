@@ -92,7 +92,7 @@ def install(cfg: dict) -> None:
     where: dict = {}
     made = real_run._real_recognition  # noqa: SLF001
 
-    def keep_box(prep, owner, spec_pair, closers, clock, box, record_dir=None):
+    def keep_box(prep, owner, spec_pair, closers, clock, box, record_dir=None, **_):  # no deck to look at here
         where.update(box=box, rear_offset_m=float(prep.rear_offset_m))  # the loop is put in the box later
         return made(prep, owner, spec_pair, closers, clock, box, record_dir)
 

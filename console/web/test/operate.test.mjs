@@ -530,6 +530,14 @@ test("a job refused before the start says which way was missing", () => {
   assert.doesNotMatch(operateView({ st: real({}), hub: HUB, task: null, marks: MARKS }).mid, /시작하지 못했습니다/);
 });
 
+test("the card says what the camera reads while the forks go in, and nothing where it reads nothing", () => {
+  const going = (over) => operateView({ st: real({ mission: { status: "running", mission_id: "M1", phase: "insert", end_reason: null }, ...over }), hub: HUB, task: null, marks: MARKS, hasLease: true });
+  assert.match(going({ insert_camera: { tip_m: -0.12, side_m: 0.006, gap_m: 0.039, yaw_deg: 0.4 } }).text, /팔레트 안 12 cm.*왼쪽으로 6 mm/);
+  assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0 } }).text, /팔레트 앞 4 cm.*오른쪽으로 3 mm/);
+  assert.equal(going({ insert_camera: null }).text, "");
+  assert.equal(going({}).text, "");
+});
+
 test("a start whose walls are hidden by something new says so, with the same one press", () => {
   const st = real({ relocalize_generation: 3, relocalize_ready: null });
   const card = (more) => operateView({ st: { ...st, ...more }, hub: HUB, task: null, marks: MARKS });

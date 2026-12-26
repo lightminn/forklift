@@ -36,6 +36,9 @@ class Camera:
 
         car = load_real_vehicle(REPO / "config/real/vehicle.yaml")
         self.pa, self.shape, self.looks, self.page = pa, pa.Shape(), looks, page
+        from forklift_core.perception import deck_tracking as dt
+
+        self.dt, self.decked, self.off = dt, 0.0, []
         self.pose, self.last, self.track = start, None, float(car.track_m)
         self.k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
         self.rear_x, self.asked, self.worst, self.deepest = -pl.setup(REPO)["rear_x"], [], None, 0.0
@@ -65,9 +68,24 @@ class Camera:
         (self.looks / "latest.json").write_text(json.dumps(g))
         (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": g["ok"], "lines": g["lines"]}))
 
+    def deck(self):
+        """``Track``'s side: the deck read while the way in asks for it."""
+        path = self.looks / "track.json"
+        if not path.exists() or time.time() - self.decked < 0.2:
+            return
+        self.decked, x, y, w = time.time(), *self.pose
+        c, s = math.cos(w), math.sin(w)
+        read = self.dt.DeckRead((-x * c - y * s + self.rear_x, x * s - y * c, -w), "", ("left", "right"), 4000, 0.001, 0.455)
+        want = json.loads(path.read_text())
+        self.off.append(math.hypot(want["face"][0] - read.face[0], want["face"][1] - read.face[1]))
+        tmp = self.looks / "tracked.tmp"
+        tmp.write_text(json.dumps({"id": want["id"], **self.dt.DeckFollow(0.95).took(time.time(), read), "wall": time.time()}))
+        os.replace(tmp, self.looks / "tracked.json")
+
     async def run(self):
         while True:
             self.follow()
+            self.deck()
             (self.looks / "live.jpg").write_text("x")
             if (self.looks / "ask.json").exists():
                 self.answer()
@@ -148,4 +166,8 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     assert cam.deepest <= 0.30
     lifted_10cm(runs / "teleop.jsonl")
     assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1 and cam.asked[-1][0] < 0.52
+    log = [json.loads(x) for f in (tmp_path / "logs").rglob("*.jsonl") for x in f.read_text().splitlines()]
+    seen = [r for r in log if r.get("e") == "tracked"]
+    assert len(seen) >= 5 and min(r["tip_m"] for r in seen) < -0.15 and max(cam.off) < 0.08, (len(seen), cam.off)
+    assert "카메라: 포크 끝이 앞면" in text and "넣는 동안 카메라로 본 마지막" in text and not (looks / "track.json").exists()
     assert late is None or text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text
