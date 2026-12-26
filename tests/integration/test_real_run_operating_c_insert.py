@@ -96,10 +96,10 @@ def test_c_goes_in_though_the_start_goes_faster_than_asked(mcu_model, tmp_path, 
 
 
 @pytest.mark.parametrize("deck", [False, True], ids=["as-read", "steered"])
-def test_c_read_beside_the_pallet_goes_to_its_middle_where_the_camera_steers(mcu_model, tmp_path, deck):
-    """C reads the pallet 15 mm to the left of where it is: the forks go in that far beside its middle, or, the camera
-    steering (hwday_looks/insert_steer), in its middle -- and the mission's own fit checks let it."""
-    with relooking(mcu_model, tmp_path, linked=True, duration_s=300, c_aside_m=0.015, deck=deck) as r:
+def test_from_beside_the_way_the_forks_go_to_the_middle_where_the_camera_steers(mcu_model, tmp_path, deck):
+    """B read the pallet 15 mm to the left and the truck stands that far beside its way: C goes straight in from there, the forks
+    that far beside its middle, or, the camera steering (hwday_looks/insert_steer), in its middle."""
+    with relooking(mcu_model, tmp_path, linked=True, duration_s=300, b_off_m=(0.0, 0.015), deck=deck) as r:
         r.b_driven()
         end = r.c_lifted()
         assert end["reason"] == "s10_lifted", end

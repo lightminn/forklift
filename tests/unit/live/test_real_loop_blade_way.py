@@ -504,3 +504,15 @@ def test_with_the_switch_the_insert_goes_to_where_the_camera_has_the_pallet(left
     assert abs(was) < 0.004 and (now - was) * left > 0.0 and abs(now - left) < 0.006, (was, now)
     assert any(x is not None and x["steers"] for x in shown)
     assert any(e["t"] == "deck_track" and e["steered_by"] is not None for e in events)
+
+
+def test_the_insert_ends_where_the_camera_has_the_axle_beside_the_way():
+    """The truck on its way, the camera having the tips in the pallet's middle and the axle 15 mm beside: the follower does not
+    arrive, being told the camera's place -- the insert ends in the last 8 mm all the same: the permission may not let the last
+    millimetre be crept, and the truck stood there for good (HIL 33525)."""
+    class Beside(DeckLook):
+        seen = property(lambda self: (0.015, -0.015 / self.r.core.geometry.axle_to_fork_tip_m))
+
+    r, look, events, shown, trail = _inserted(Beside)
+    assert not ended(r) and trail, r.core.commands.end_reason
+    assert r.core.trackers["insert"].here_to_goal_m() > 0.002

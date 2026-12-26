@@ -9,7 +9,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_sure_m``: a C whose lens stands farther from the face than this reads it in ``c_far_frames`` of its frames only (the
   truck's camera, 2026-12-23: every frame at 0.52 and 0.66 m, 3 and 0 of 15 at 0.83 m), and says it does not see through
   the openings;
-- ``c_aside_m``: C reads it this far aside; ``deck``: the camera then has it where it is while the forks go in, and steers;
+- ``deck``: the camera has the pallet while the forks go in, and steers;
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
@@ -139,8 +139,6 @@ def install(cfg: dict) -> None:
             if stage == "B":
                 along, aside = (float(v) for v in cfg.get("b_off_m", (0.0, 0.0)))
                 face_odom = compose(face_odom, (along, aside, 0.0))
-            else:
-                face_odom = compose(face_odom, (0.0, float(cfg.get("c_aside_m", 0.0)), 0.0))
             return compose(inverse(base_pose(rear, where["rear_offset_m"])), face_odom)
 
         def seen_here(at):

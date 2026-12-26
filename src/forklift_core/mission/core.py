@@ -1394,8 +1394,10 @@ class MissionCore:
     _end_miss = None  # refusal bundle 4: (mission, generation, phase, start) whose final heading miss was taken
 
     def _end_off_m(self, tracker) -> float:
-        """How far the truck stands from the end of ``tracker``'s path."""
+        """How far the truck stands from the end of ``tracker``'s path: by the camera where the insert's follower goes by it."""
         end, rear = tracker.path_arrays()[0][-1], tuple(self.hooks.rear())
+        if self.insert_sight is not None:
+            rear = self.insert_follow_pose(rear)
         return math.hypot(float(end[0]) - float(rear[0]), float(end[1]) - float(rear[1]))
 
     def _real_latched_endpoint(self) -> bool:
