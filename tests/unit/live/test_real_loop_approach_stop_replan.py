@@ -210,3 +210,22 @@ def test_in_a_narrow_aisle_the_approach_goes_on_from_a_small_heading_miss_withou
     rows = r.loop.session.results[-1]["cusp_releases"]
     assert [(x["phase"], x["decision"]) for x in rows] == [("approach", "released")]
     assert [w.get("continued") for w in warnings(r, "cusp_off_tolerance")] == [True]
+
+
+def test_in_a_narrow_aisle_the_first_frame_is_waited_for_past_the_last_gear_change():
+    """Codex 2026-12-27: the last gear change 26-45 cm before the end lay inside the stand's 45 cm, which closed the replans there."""
+    from types import SimpleNamespace as NS
+
+    from forklift_core.mission.core import MissionCore
+
+    def stands(narrow, leg_end_m):
+        way = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+        tracker = NS(remaining_to_goal_m=lambda: 0.40, path_arrays=lambda: (way, None, None), leg_ahead=lambda: (np.array([[1.5, 0.0, 0.0], [leg_end_m, 0.0, 0.0]]), -1))
+        core = NS(ms=NS(phase="approach"), pocket={}, slam={"stop_now": False}, hooks=NS(require=lambda ok, why: None), mission_kind="A",
+                  options=NS(pocket_check=True, planner_config=NS(spot_turns=narrow)), operator_target=lambda: True,
+                  trackers={"approach": tracker}, geometry=NS(alignment_straight_m=0.25), KNOWN_FRAME_LEAD_M=0.20, KNOWN_FRAME_WAIT_S=5.0,
+                  commands=NS(work_elapsed=lambda a, b: b - a))
+        MissionCore._known_first_frame(core, 1.0, (1.5, 0.0, 0.0), 0.1)  # noqa: SLF001
+        return "first_frame_since" in core.pocket
+    assert not stands(True, 1.7) and stands(True, 2.0)  # a gear change ahead; the last straight
+    assert stands(False, 1.7)  # as it was
