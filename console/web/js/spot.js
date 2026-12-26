@@ -84,6 +84,7 @@ export const watched = (st, clientId) => {
 };
 
 // ------------------------------------------------------------------ the card
+const OPENS_MS = 20000; // a truck that names no map for longer has none to drive on
 const GO_ON = "차 둘레를 보고 누르세요.";
 const NO_WAY = { no_spot: "그 둘레에는 차가 설 자리가 없습니다.", no_path: "그곳까지 갈 길이 없습니다.", timeout: "길을 찾는 데 너무 오래 걸렸습니다.", plan_timeout: "길을 찾는 데 너무 오래 걸렸습니다." };
 const ENDED = {
@@ -114,7 +115,7 @@ const OTHER = ["respot", "다른 곳 찍기"];
 const HOW = "지도에서 차가 설 자리를 누르세요. 바라볼 쪽도 정하려면 누른 채 그쪽으로 끕니다.";
 
 // v: {st, hub, task, tells: the round's task (it opens the map and tells the truck's place), place, sent: the goal this page
-// sent last, nudging, hand(): the driving card, relives, doing, unfinished, hasLease, clientId, starting}
+// sent last, nudging, hand(): the driving card, relives, doing, unfinished, hasLease, clientId, starting, lacks: how long the truck has named no map (ms)}
 export function spotView(v) {
   const { st, hub, task, tells, place } = v;
   const job = task.job;
@@ -131,6 +132,7 @@ export function spotView(v) {
   if (v.relives) return { ...STILL, title: "차의 프로그램을 다시 켜고 있습니다", text: st.lease?.holder ? WAITING.lease : "10초쯤 걸립니다." };
   if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 차를 보낼 수 있습니다." };
   const g = st.goto;
+  if (!g && !(v.lacks > OPENS_MS)) return { ...STILL, title: "지도를 여는 중입니다", text: startsIn(v.lacks) }; // the program before is still the one heard
   if (!g) return { ...STILL, title: "이 지도로는 차를 보낼 수 없습니다", text: "까닭은 [정비]에 적혀 있습니다." };
   const goal = g.goal;
   if (goal?.handed) {

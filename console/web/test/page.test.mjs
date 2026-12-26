@@ -1131,6 +1131,9 @@ test("a free spot farther off is asked about once, no way there and a STOP leave
 test("what keeps the truck from being sent says what to do, in plain words", () => {
   const see = (g, over = {}, state = {}) => sender(st({ goto: GO(g), ...state })).view(over);
   assert.equal(see({ wheels_ok: false, ready: false }).go.act, "nudge");
+  const none = (lacks) => sender(st({ goto: null })).view({ lacks }).title;
+  assert.match(none(1500), /여는 중/); // the map was asked for just now: the program before is still heard
+  assert.match(none(25000), /보낼 수 없습니다/);
   assert.match(see({ wheels_ok: false }, { nudging: true }).title, /조금 움직이세요/);
   assert.match(see({ localize: { status: "accepted", pose: [0, 0, 0], in_zone: false } }).title, /구역 밖/);
   assert.equal(see({ localize: { status: "accepted", pose: [0, 0, 0], candidates: [[0, 0, 0], [5, 0, 0]] } }).pick, "place");
