@@ -19,3 +19,17 @@ The adoption, the answer to a stop's replan and the check before each write leav
 (`b_approach.leaving`), and only while the wheels turn backwards. It is driven at the low speed. The warning is `b_backs_off`.
 The lookahead does not turn the wheels before the end of that straight (`straight_first_m`), and once the truck has come that
 far no correction brings the exemption back. A stop's replan keeps the stand and near side the installed way has.
+
+**Mocks** (the operating mode, the truck's own model slowed as the Jetson; tips to face / aside; put down and home in cm):
+
+| start | result |
+|---|---|
+| 5 cm | done, 527 s, home 3.6 |
+| 20 cm | done, 528 s, home 4.0 |
+| 20 cm / 45 cm | done, 498 s |
+| 40 cm / 45 cm | done, home 2.3 |
+| tips 8 cm in the pocket | done, 470 s, home 4.0 |
+| D: 20 cm, something 0.30 to 0.75 or 2.0 and 2.5 m behind | refused before it moves: the place on the map is 5 cm and 3 degrees off, the stand is on that place's axis, and no way comes up to it in the room. The next change reads the pallet from as far back as there is room and asks again (`2026-12-27-too-close-read-first.md`) |
+
+One pallet carried four times between two places (second and fourth back, before the third turned 8 degrees by hand): four of four
+done in 395, 327, 365, 287 s; put down 2.8, 4.3, 2.5, 4.4 cm and at most 0.25 degrees off, home 2.2, 2.7, 2.8, 3.1 cm: no growth.
