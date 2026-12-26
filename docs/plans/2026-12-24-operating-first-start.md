@@ -47,7 +47,7 @@
 | # | 할 일 | 되면 | 안 되면 |
 |---|---|---|---|
 | 1 | 차에 올리고 콘솔을 다시 켠다 (가) | 마지막 줄 `synced`, 콘솔 `active` | 동기만 다시 |
-| 2 | 계산 시간 둘을 잰다. 바퀴는 돌지 않는다, 2 분 (나) | 첫 명령의 세 줄 모두 `late` 가 거의 0. 둘째 명령의 두 줄에서 `s` 를 적고 `"route_search": "compiled"` 인지 본다(노트북 0.3 초와 0.4 초. 빠른 검사가 없던 12-21 의 Jetson 은 3.6 초와 4.6 초) | 첫 사용의 90 % 가 200 ms 를, 길 찾기가 6 초를 넘거나, `"python"` 이면 적는다. 차가 자주 서거나 오래 서 있지만 가기는 한다 |
+| 2 | 계산 시간 셋을 잰다. 바퀴는 돌지 않는다, 2 분 (나) | 첫 명령의 세 줄 모두 `late` 가 거의 0. 둘째 명령의 두 줄에서 `s` 를 적고 `"route_search": "compiled"` 인지 본다(노트북 0.3 초와 0.4 초. 빠른 검사가 없던 12-21 의 Jetson 은 3.6 초와 4.6 초). 셋째 명령은 두 줄의 값을 적는다 | 첫 사용의 90 % 가 200 ms 를, 길 찾기가 6 초를 넘거나, `"python"` 이면 적는다. 차가 자주 서거나 오래 서 있지만 가기는 한다 |
 | 3 | 차에 있는 지도 `261224-1_s1` 을 등록한다 (다) | 마지막 줄 `"ok": true` (`config_changed` 경고는 괜찮다) | `reason` 을 적는다. 라이다 자리, 차체, 바퀴 보정이 바뀌었거나 방이 크게 바뀌었으면 팔레트를 치우고 콘솔에서 지도를 새로 만든 뒤 다시 한다 |
 | 4 | 운용 설정 한 줄 (라). 처음 한 번만 | `grep` 이 한 줄을 보여 준다 | |
 | 5 | 가까운 자리에서 몇 번 읽어 본다. 콘솔의 카메라는 꺼 둔다. 팔레트를 똑바로 두고 **카메라 렌즈에서 앞면까지** 0.65, 0.68, 0.72 m 에서 세 번씩 (사) | 거리마다 읽은 수를 적는다. 차가 스스로 서는 자리는 0.68 m 다 | 한 거리에서 세 번 다 못 읽으면 적고 넘어간다 |
@@ -71,6 +71,25 @@ sshpass -e ssh -o ClearAllForwardings=yes zetin@$IP 'systemctl --user restart fo
 ```bash
 cd ~/forklift && .venv/bin/python tools/hwday/layer_cost.py
 PYTHONPATH=src OPENBLAS_NUM_THREADS=1 .venv/bin/python tools/hwday/plan_time_bench.py --places easy
+```
+
+셋째 명령은 다가가다 앞뒤를 바꿀 때 한 제어 주기에 도는 계산이다. 고친 코드 전(`one by one`)에는 서버에서 20 ms 안팎이었고 Jetson 은 80–100 ms 로 추정했다(늦은 주기 한도 60 ms). 두 줄의 값을 적는다. 고친 코드가 올라가 있지 않으면 `at once` 자리에 `not in this version` 이 나온다.
+
+```bash
+cd ~/forklift && PYTHONPATH=src OPENBLAS_NUM_THREADS=1 taskset -c 1,2 .venv/bin/python - <<'PY'
+import time, numpy as np
+from forklift_core.planning import b_approach as ba
+def ms(f):
+    took = []
+    for _ in range(20):
+        t = time.perf_counter(); f(); took.append(1e3 * (time.perf_counter() - t))
+    return f"p50 {sorted(took)[10]:.1f} max {max(took):.1f} ms"
+for length in (2, 5):
+    x = np.arange(0.0, length + 0.01, 0.02); leg = np.column_stack((x, 0 * x, 0 * x)); way = leg[:75] + 0.003
+    new = getattr(ba, "path_deviations", None)
+    print(f"next leg {length} m: one by one", ms(lambda: [ba.path_deviation(leg, tuple(p)) for p in way]),
+          "| at once", ms(lambda: new(leg, way)) if new else "not in this version")
+PY
 ```
 
 운용 모드를 한 번 켠 뒤에는, 그 실행이 정말 빠른 검사로 길을 찾는지 기록에서 본다. `"route_search": "compiled"` 면 된다. `"python"` 이면 가의 동기를 다시 하고, 그 출력의 `SLOW` 줄을 총괄에 보낸다.

@@ -581,17 +581,47 @@ def test_the_free_way_straight_is_judged_at_once_and_as_one_pose_after_the_other
     assert {("hull_too_close", True), ("outside_area", True), (None, True)} <= set(whys), set(whys)
 
 
-@pytest.mark.parametrize("sign", [1.0, -1.0])
-def test_a_whole_ways_deviations_are_those_of_its_poses(sign):
-    """All of a predicted way against all of a leg at once (a control tick has 20 ms), as ``path_deviation`` one by one."""
-    from forklift_core.planning.b_approach import path_deviation, path_deviations
+def _stored_leg(name):
+    """A gear change a run stood at: its next leg, and the way the tracker is predicted to take from that stand."""
+    import json
+    from pathlib import Path
 
+    from forklift_core.control import cusp_stall
+    from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
+
+    case = json.loads((Path(__file__).resolve().parents[2] / "fixtures" / name).read_text())
+    path = case.get("path") or case["transport_path"]
+    stall = case.get("stall") or {"rear": case["rear"], "leg_index": case["stalled_leg"]}
+    tracker = RearAxlePathTracker(*(np.asarray(path[k], float) for k in ("poses", "directions", "curvatures_inv_m")),
+                                  TrackerConfig(**(case.get("config") or case["tracker_config"])))
+    tracker.skip_legs(int(stall["leg_index"]))
+    steps = cusp_stall.next_leg_steps(tracker, stall["rear"], lambda pose: True)
+    try:
+        while True:
+            next(steps)
+    except StopIteration as done:
+        way = done.value[1]
+    at, ends = int(tracker.leg_end_index), [int(e) for e in tracker._leg_ends]  # noqa: SLF001
+    return np.asarray(path["poses"], float)[at:min(e for e in ends if e > at) + 1], np.asarray(way, float)
+
+
+def _made_leg(sign):
     rng = np.random.default_rng(5)
     s = np.linspace(0.0, 4.0, 201)
     leg = np.column_stack((sign * np.sin(s / 2.0) * 2.0, 2.0 - 2.0 * np.cos(s / 2.0), sign * s / 2.0))
     leg = np.insert(leg, 50, leg[50], axis=0)  # a pose twice: a segment without a length
-    way = leg[rng.integers(0, len(leg), 60)] + rng.normal(0.0, (0.05, 0.05, 0.1), (60, 3))
-    for poses in (leg, leg[:1], leg[::-1]):
-        across, turned = path_deviations(poses, way)
-        one = np.array([path_deviation(poses, tuple(p)) for p in way])
-        assert np.allclose(across, one[:, 0], atol=1e-12) and np.allclose(turned, one[:, 1], atol=1e-9)
+    on = leg[rng.integers(0, len(leg), 60)]  # half of them on the path's own poses: two segments equally near
+    return leg, np.vstack((on, on + rng.normal(0.0, (0.05, 0.05, 0.1), on.shape)))
+
+
+@pytest.mark.parametrize("made", [
+    lambda: _stored_leg("cusp_goal_stall/seed4_return.json"), lambda: _stored_leg("scene_replan_line_m_s1_m3_cusp.json"),
+    lambda: _made_leg(1.0), lambda: _made_leg(-1.0)], ids=["return", "transport", "made", "made_reversed"])
+def test_a_whole_ways_deviations_are_its_poses_own_to_the_last_bit(made):
+    """All of a predicted way against all of a leg at once (a control tick has 20 ms), as one by one."""
+    leg, way = made()
+    assert len(leg) > 10 and len(way) > 10
+    for poses in (leg, leg[::-1], leg[:1]):
+        one = [ba.path_deviation(poses, tuple(float(v) for v in p)) for p in way]
+        assert [(a.hex(), b.hex()) for a, b in ba.path_deviations(poses, way)] == [
+            (float(a).hex(), float(b).hex()) for a, b in one]
