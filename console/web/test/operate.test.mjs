@@ -326,6 +326,18 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
 });
 
+test("a truck that came up to the pallet and lost its place there says why, and one press starts again", () => {
+  const at = (why, start_rearms) => operateView({ hub: HUB, task: null, marks: MARKS, hasLease: true, now: 1, st: real({ mode: "STOPPED", why: null,
+    permit: { state: "LATCHED", reason: "mission_end:approach_only_done", start_rearms }, mission: { status: "done", end_reason: "approach_only_done" },
+    recognition_handoff: null, c_relook: { goes_on: true, state: "person", step: "stand", why } }) });
+  for (const rearms of [true, false]) for (const [why, said] of [["odometry_broken", /바퀴 위치가 끊겼습니다/], ["relocalized", /위치를 다시 잡았습니다/], ["handoff_not_made", /다 섰는지/]]) {
+    const card = at(why, rearms);
+    assert.match(card.title, /팔레트 앞에서 멈췄습니다/);
+    assert.match(card.text, said);
+    assert.equal(card.go.act, "start");
+  }
+});
+
 test("no code of the vehicle's reaches the card", () => {
   const odd = real({ mode: "STOPPED", why: { tone: "bad", text: "정지: x_unknown_code", faults: [], clear: false }, permit: { state: "LATCHED", reason: "x_unknown_code", start_rearms: false } });
   const person = real({ recognition_handoff: {}, c_relook: { goes_on: true, state: "person", why: "x_unknown_code" } });
