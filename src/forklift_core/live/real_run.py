@@ -1815,6 +1815,10 @@ class _SlamGuard:
             if callable(getattr(src, name, None)):
                 setattr(self, name, lambda *a, _n=name: self._call(_n, *a))
 
+    # what the bridge said at the session's start, for the page
+    start_reason = property(lambda self: getattr(self._src, "start_reason", None))
+    start_walls_hidden = property(lambda self: getattr(self._src, "start_walls_hidden", False))
+
     def _call(self, name, *a):
         try:
             return getattr(self._src, name)(*a)
