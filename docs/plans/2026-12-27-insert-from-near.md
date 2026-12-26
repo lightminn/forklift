@@ -9,3 +9,10 @@ The legs after the extract (`2026-12-25-return-in-narrow.md` 5) and B's approach
 clearance where there is no way at the planner's own. The approach, its last straight and the insert of `plan_transport` now do
 too. The pallet itself is kept as far from as before (its rectangle grows by the difference). The extract has no clearance
 on a grid already. Without `permit_clearance_m` (the simulator's runs) nothing changes.
+
+**The straight back to read from is drawn where the truck stands when it is taken** (`_b_back_from_here`). In a second run at 0.55 m
+the localization had moved by a centimetre in the 16 s of the search. The truck steered after that on 0.17 m of way, wheels hard
+over, stood turned by 1.5 degrees and was no longer straight before the pallet; to turn again there was no room.
+
+**Straight in, refused for something low** (`blade_way_blocked`): C's own way is asked for, as where straight in had no way. A way
+found at 0.06 m would else have ended a mission that went on before (Codex).
