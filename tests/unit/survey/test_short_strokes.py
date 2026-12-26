@@ -50,3 +50,18 @@ def test_a_truck_already_nearer_a_wall_than_asked_still_gets_away_from_it():
 
 def test_no_room_at_all_is_said():
     assert ss.line_up((-1.40, 0.10, 0.0), K, S, back_m=1.60, **ss.AISLE) == "no_path:strokes"
+
+
+def test_a_truck_in_line_already_but_too_far_off_goes_nearer():
+    """Codex 2026-12-27: with nothing left to gain by it no way was given, and the usual plan has none there."""
+    p = (-(0.79 + S.axle_lens), 0.0, 0.0)
+    poses, gears, _ = ss.line_up(p, K, S, **AISLE)
+    assert S.way_in_gap(poses[-1]) >= ss.ENOUGH_M and ss.ENDS_M[0] <= S.tip(poses[-1]) <= ss.ENDS_M[1] and set(gears) == {1}
+
+
+def test_what_is_drawn_beside_the_strokes_is_kept_off():
+    from forklift_core.planning.geometry import Rectangle
+
+    truck, way = Footprint(1.29, 0.17, 0.36), [(-1.7 + d, 0.0, 0.0) for d in (0.0, 0.1, 0.2)]
+    assert pa.keeps_off(way, [], truck) and pa.keeps_off(way, [Rectangle(-0.2, 1.0, 0.4, 0.4, 0.0)], truck)
+    assert not pa.keeps_off(way, [Rectangle(-0.1, 0.3, 0.4, 0.4, 0.0)], truck)

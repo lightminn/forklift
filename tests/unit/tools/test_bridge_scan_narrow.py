@@ -189,6 +189,20 @@ def test_a_place_hidden_since_something_stood_there_is_tried_after_ten_seconds(t
     assert straight(w)[0] < 0.1  # not yet
     held_for(w, 2.0)
     assert (straight(w)[0] >= 0.1) == (not there)
+    w.permit.set_narrow(False)  # an ordinary drive's own memory of the place is as it was
+    w.step(5)
+    assert straight(w)[0] < 0.1
+
+
+def test_somebody_who_stood_there_in_sight_for_long_and_is_hidden_then_is_forgotten_too():
+    """Codex 2026-12-27: the one try was spent while they were still seen."""
+    w = world([LEFT, RIGHT, (1.32, 1.37, -0.05, 0.05)], narrow=True)
+    held_for(w, 11.0)
+    assert straight(w)[0] < 0.1
+    w.boxes = [LEFT, RIGHT]
+    w.permit.mask = [(-0.3, 0.3)]
+    held_for(w, 21.0)
+    assert straight(w)[0] >= 0.1
 
 
 def test_a_wall_of_the_survey_hidden_so_long_still_holds_it():
