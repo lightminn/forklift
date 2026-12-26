@@ -12,6 +12,7 @@ import pytest
 
 from forklift_core.live import real_assembly as asm
 from forklift_core.live.real_assembly import RealRequireFailed
+from forklift_core.mcu_link.messages import Mode
 
 from real_loop_rig import PALLET, Rig
 from test_real_loop_console import ask, run_until
@@ -454,9 +455,20 @@ def test_a_gap_with_a_wheel_command_still_acting_is_a_break():
     """Codex: the first cycle of a drive off may be the late one -- the step it dropped was the truck's."""
     r = rig()
     r.tick(20)
+    r.mcu.mode, r.mcu.gen = Mode.ARMED, r.mcu.gen + 1
+    r.tick()
     r.loop._wheel_mcu_until = int(r.loop.samples[-1].state.mcu_time_us) + 100_000  # noqa: SLF001
     _gap_for(r, 1)
     assert not r.loop.gap_standing and r.core.relocalize_generation() is not None
+
+
+def test_a_board_let_go_drives_nothing_whatever_it_was_sent_before():
+    """HIL 1180787: 0.1 s after the stop the last drive had not run out by its time; the board had been disarmed for 0.1 s."""
+    r = rig()
+    r.tick(20)
+    r.loop._wheel_mcu_until = int(r.loop.samples[-1].state.mcu_time_us) + 100_000  # noqa: SLF001
+    _gap_for(r, 1)
+    assert r.loop.gap_standing and r.core.relocalize_generation() is None
 
 
 def _roll(r, counts):
@@ -481,6 +493,8 @@ def test_a_wheel_command_that_ran_out_within_the_gap_is_a_break():
     """Codex: over by this STATE, not by the one before: the step dropped may be its start."""
     r = rig()
     r.tick(20)
+    r.mcu.mode, r.mcu.gen = Mode.ARMED, r.mcu.gen + 1
+    r.tick()
     r.loop._wheel_mcu_until = r.loop.samples[-1].state.mcu_time_us + 10_000  # noqa: SLF001
     _gap_for(r, 1)
     assert r.core.relocalize_generation() is not None

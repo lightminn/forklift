@@ -32,7 +32,7 @@ def _late_after_the_stop(r, after_s, told):
         time.sleep(0.002)
 
 
-@pytest.mark.parametrize("after_s", [0.0, 0.05, 0.1])
+@pytest.mark.parametrize("after_s", [0.05, 0.1, 0.2])  # the board has let go by then
 def test_a_board_late_as_the_truck_comes_to_rest_ends_nothing(mcu_model, tmp_path, after_s):  # noqa: F811
     with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=WHOLE_S,
                    placed=(0.0, 0.0, 0.0)) as r:

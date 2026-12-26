@@ -4677,9 +4677,11 @@ class RealLoop:
         return clean
 
     def _undriven_since_last(self, state) -> bool:
-        """The last wheel command had run out by the STATE before this one, or the step dropped may be its start (Codex)."""
+        """No wheel command acted from the STATE before this one on, or the step dropped may be its start (Codex): the last one had
+        run out by then, or the board had been let go by then and was not armed since (what it was sent before that cannot act)."""
         until, last = self._wheel_mcu_until, self.samples[-1].state if self.samples else None
-        return until is None or last is not None and last.boot_id == state.boot_id and int(last.mcu_time_us) > until
+        return until is None or last is not None and last.boot_id == state.boot_id and (
+            int(last.mcu_time_us) > until or last.mode == state.mode == Mode.DISARMED and last.arm_gen == state.arm_gen)
 
     def _gap_rolled_out(self, state) -> bool:
         """Nothing drives the wheels and they have all but stopped: over the gap, and over as long just before it, each rolled
