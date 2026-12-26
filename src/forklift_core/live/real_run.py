@@ -1404,7 +1404,7 @@ def make_run_sources(prep: RunPrep, host, transport, *, slam_socket: str | None 
 
 def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket: str, imu_device=None,
                       clock=time.monotonic_ns, connect_timeout_s: float = 5.0, owner=None,
-                      recognition_spec=None, record_recognition_dir=None, insert_depth_dir=None) -> RunSources:
+                      recognition_spec=None, record_recognition_dir=None, insert_deck_dir=None) -> RunSources:
     """The operating REAL run's sources (docs/plans/2026-11-26-real-operating-assembly.md 2.2, unlock U2a). This call
     owns ``scan_sock`` (the scan container's socket, bound by the caller): it is closed on any failure here and by the
     run's closers afterwards.
@@ -1443,7 +1443,7 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
             qualified, imu = _real_imu(prep, imu_device, closers, start_real_imu)
         # the feed inside the closers' scope: whatever it starts is closed with the rest on a failure (round 3 P2-3)
         feed_made, recognition_reason = _real_recognition(prep, owner, recognition_spec, closers, clock, box,
-                                                          record_dir=record_recognition_dir, insert_dir=insert_depth_dir)
+                                                          record_dir=record_recognition_dir, insert_dir=insert_deck_dir)
     except BaseException:
         _run_closers(closers)
         raise
