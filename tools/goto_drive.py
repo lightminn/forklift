@@ -150,9 +150,9 @@ BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not
 
 SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again
 
-# a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md): kept off the map's walls and off a marked pallet, a spot's own more,
-# and s for a way, whose search turns on the spot after the usual one gave up
-NARROW_CLEAR_M, NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.06, 0.05, 0.01, 24.0
+# a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
+# spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
+NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 24.0
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -471,7 +471,7 @@ def way_search(goal: dict):
 
 
 def planner_for(planner, goal: dict):
-    return dataclasses.replace(planner, clearance_m=NARROW_CLEAR_M) if goal.get("narrow") else planner
+    return dataclasses.replace(planner, clearance_m=float(goal["narrow"])) if goal.get("narrow") else planner
 
 
 class GotoClient:

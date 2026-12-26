@@ -300,3 +300,13 @@ def test_an_aisle_is_told_to_every_stage_that_drives_and_kept_with_the_round(rig
     assert did[0] == ["pallet_ready.py", "all"] and did[1][-1] == "--aisle=1.98"
     assert call("next") == 0 and all(x[0] == "pallet_ready.py" or x[-1] == "--aisle=1.98" for x in did) and len(did) > 3
     assert call(*WITH_HOME) == 0 and not [x for x in did if "--aisle" in " ".join(x)]
+
+
+def test_the_walls_of_each_end_are_told_to_its_own_stages(rig):
+    call, did, _, _ = rig
+    assert call(*WITH_HOME, "--beside", "0.43", "0.92") == 0
+    for x in did:
+        assert " ".join(x).endswith("--near-walls --beside 0.43 0.92" if x[0] == "pallet_go.py" else "--near-walls"), x
+    assert call(*WITH_HOME, "--drop-beside", "0.43", "0.92") == 0
+    for x in did:
+        assert " ".join(x).endswith("--near-walls --beside 0.43 0.92" if x[0] == "pallet_put.py" else "--near-walls"), x

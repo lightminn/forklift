@@ -716,6 +716,7 @@ def parsed(argv=None):
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks are now, from the floor")
     ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
                     "stands nearer the pallet, keeps nearer the walls and turns on the spot")
+    pg.walls_args(ap)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--rearm", action="store_true")
     ap.add_argument("--counted", action="store_true", help="somebody has been counted down to already: not again")
@@ -750,6 +751,7 @@ def main():
         s.countdown = pg.warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
+    pg.walls_checked(ap, a)
     pg.in_aisle(a)
     in_aisle(a)
     a.looks.mkdir(parents=True, exist_ok=True)

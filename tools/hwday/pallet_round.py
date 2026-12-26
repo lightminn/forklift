@@ -105,6 +105,13 @@ def show(r):
         print(f"  {t['stage']:6s} {t['s']:6.0f} s  {'됨' if t['code'] == 0 else '안 됨(' + str(t['code']) + ')'}")
 
 
+def walls(r, script):
+    """What a stage's own script is told of the walls round the pallet and round its place."""
+    mine = r.get("beside" if script == "pallet_go.py" else "drop_beside")
+    return ([f"--aisle={r['aisle']:g}"] if r.get("aisle") else []) + (["--near-walls"] if r.get("beside") or r.get("drop_beside") else []) \
+        + (["--beside", *(f"{v:g}" for v in mine)] if mine else [])
+
+
 def child(cmd, start=None, meanwhile=None):
     """The stage's script as a child of this one; Ctrl+C and a kill go on to it, and its own way out is waited for."""
     p = (start or fresh)(cmd)
@@ -234,8 +241,8 @@ def go_on(path, r, a, run=child):
             r["pallet"] = r["pallet"] or read(a.looks / "pallet.json").get("pallet")  # --ahead: where the drive to it found it on the map
             cmd = [*command(stage, r, read(a.looks / "on_forks.json")), *passed]
             print(f"\n=== {stage}: {LOWER if stage == 'down' and r['pause'] else SAID[stage]} ===", flush=True)
-            if r.get("aisle") and cmd[0] != "pallet_ready.py":
-                cmd.append(f"--aisle={r['aisle']:g}")
+            if cmd[0] != "pallet_ready.py":
+                cmd += walls(r, cmd[0])
             if not console_there(a.port):
                 roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
                 print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
@@ -297,6 +304,9 @@ def parsed(argv=None):
     ap.add_argument("--lift-cm", type=float, default=10.0)
     ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
                     "stands nearer the pallet, keeps nearer the walls and turns on the spot")
+    ap.add_argument("--beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="walls beside the pallet, as in a trailer: so far (m) from "
+                    "its middle line, seen going in")
+    ap.add_argument("--drop-beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="the same beside where it is put")
     ap.add_argument("--map", metavar="ID", help="start: the map the places are on, kept with them (the console's hub)")
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--from", dest="stage", choices=STAGES)
@@ -324,7 +334,7 @@ def main(argv=None, run=None):
             if old != "on_forks.json" or not a.ready:  # pallet_ready.py asks it whether the raised forks carry a pallet
                 (a.looks / old).unlink(missing_ok=True)
         r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "home": a.home,
-             "no_home": a.no_home, "ready": a.ready, "map": a.map, "aisle": a.aisle, "done": [], "tries": []}
+             "no_home": a.no_home, "ready": a.ready, "map": a.map, "aisle": a.aisle, "beside": a.beside, "drop_beside": a.drop_beside, "done": [], "tries": []}
     else:
         r = read(path)
         if not r:

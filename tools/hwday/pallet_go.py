@@ -74,6 +74,8 @@ STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 AISLE_M = (1.7, 4.0)  # --aisle: narrower none turns in it, wider needs none of it
+AISLE_CLEAR_M, BESIDE_CLEAR_M = 0.06, 0.02  # what a way keeps off the map's walls: turning in an aisle, straight along a trailer's wall
+BESIDE_M = (0.38, 3.0)  # --beside: the truck's half width is 0.36
 AISLE_LENS_M, AISLE_REAR_M = 0.68, 0.10  # the lens before the face, where one look is sure; the least behind the truck there
 
 
@@ -89,8 +91,20 @@ def in_aisle(a):
 
 
 def narrow(a):
-    """What a goal in an aisle asks of the goto client."""
-    return {"narrow": True} if getattr(a, "aisle", None) else {}
+    """What a goal between walls asks of the goto client."""
+    clear = AISLE_CLEAR_M if getattr(a, "aisle", None) else BESIDE_CLEAR_M if getattr(a, "near_walls", False) or getattr(a, "beside", None) else None
+    return {} if clear is None else {"narrow": clear}
+
+
+def walls_args(ap):
+    ap.add_argument("--beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="walls beside the pallet, as in a trailer: so far (m) "
+                    "from its middle line, seen going in. The truck keeps within them, and nearer to them than it would")
+    ap.add_argument("--near-walls", action="store_true", help="the way alone runs along such walls")
+
+
+def walls_checked(ap, a):
+    if a.beside is not None and not all(BESIDE_M[0] <= v <= BESIDE_M[1] for v in a.beside):
+        ap.error(f"--beside takes {BESIDE_M[0]} to {BESIDE_M[1]} m")
 
 
 class NoLook(End):
@@ -833,7 +847,8 @@ class Go:
         self.link = sl.load()
         self.steer = sl.ClientSteer(self.link, wheelbase_m=a.wheelbase_m, q_max_rad=math.radians(Q_MAX_DEG))
         self.k = min(K_MOST, sl.reach_curvature(self.link, math.radians(Q_MAX_DEG), a.wheelbase_m))
-        self.bounds = Bounds(-FLOOR[0], self.shape.depth + 0.5, -FLOOR[1], FLOOR[1])
+        left, right = getattr(a, "beside", None) or (FLOOR[1], FLOOR[1])
+        self.bounds = Bounds(-FLOOR[0], self.shape.depth + 0.5, -right, left)
         self.footprint = Footprint(1.29, 0.17, 0.36)
         self.loop = pa.Loop(self.shape)
         # until a look: where it is to stand
@@ -1521,6 +1536,7 @@ def main():
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks go up, from the floor")
     ap.add_argument("--aisle", type=float, metavar="M", help="a narrow aisle: so far (m) from the pallet's face to what stands opposite. The truck "
                     "stands nearer the pallet, keeps nearer the walls and turns on the spot")
+    walls_args(ap)
     ap.add_argument("--on-cm", type=float, default=0.0, help="the height of the platform the pallet stands on, the forks raised to it (raise)")
     ap.add_argument("--off-cm", type=float, default=0.0, help="clear: how far back until none of the pallet is over the platform")
     ap.add_argument("--dry-run", action="store_true")
@@ -1555,6 +1571,7 @@ def main():
         s.countdown = warned
     own_cores.keep_off()
     a.setup = pl.setup(Path(a.repo))
+    walls_checked(ap, a)
     in_aisle(a)
     a.looks.mkdir(parents=True, exist_ok=True)
     Path(a.log_dir).mkdir(parents=True, exist_ok=True)

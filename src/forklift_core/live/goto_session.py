@@ -39,6 +39,7 @@ AVOID_MAX, AVOID_SIDE_M = 4, 3.0  # boxes a goal may name to be planned round, a
 PLATFORMS_MAX = 100  # site_platforms.MOST
 OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck reaches: ahead, behind, to each side
 BACK_MAX_M = 2.0
+NARROW_MAX_M = 0.10  # what every goal keeps off the walls (goto_drive.py)
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
 
 
@@ -122,7 +123,8 @@ class Goal:
     outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
     back_m: float = 0.0  # way straight back the goal's spot keeps free
     line_m: float = 0.0  # so far back on the goal's own line before any spot beside it (straight on from there afterwards)
-    narrow: bool = False  # an aisle hardly longer than the truck: nearer the walls, and turning on the spot (goto_drive.py)
+    narrow: float = 0.0  # between walls (an aisle hardly longer than the truck, a trailer): the way keeps so far (m) off them and may
+    # turn on the spot (goto_drive.py), the permit goes by the LiDAR's points (bridge_scan.py); 0: a goal as ever
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
     stops_at_set: int = 0
@@ -276,9 +278,9 @@ class GotoSession:
             return None, {"goto": self.view()}
         avoid = _boxes(msg.get("avoid"))
         outline, back = msg.get("outline"), msg.get("back_m", 0.0)
-        line = msg.get("line_m", 0.0)
+        line, narrow = msg.get("line_m", 0.0), msg.get("narrow", 0.0)
         if avoid is None or (outline is not None and _outline(outline) is None) or not all(
-                _finite(v) and 0.0 <= v <= BACK_MAX_M for v in (back, line)):
+                _finite(v) and 0.0 <= v <= most for v, most in ((back, BACK_MAX_M), (line, BACK_MAX_M), (narrow, NARROW_MAX_M))):
             return "invalid", {}
         if gid in self.used_ids:
             return "goal_id_used", {}
@@ -289,7 +291,7 @@ class GotoSession:
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
                          outline=None if outline is None else _outline(outline), back_m=float(back), line_m=float(line),
-                         narrow=msg.get("narrow") is True, stops_at_set=arbiter.stops, watch_mono=now_mono,
+                         narrow=float(narrow), stops_at_set=arbiter.stops, watch_mono=now_mono,
                          watch_conn=conn)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
@@ -474,7 +476,7 @@ class GotoSession:
 
     def narrow(self) -> bool:
         """Whether the goal lies between walls the truck passes closely."""
-        return self.goal is not None and self.goal.narrow
+        return self.goal is not None and self.goal.narrow > 0.0
 
     def view(self, arbiter=None) -> dict:
         """The state's goto card. With the arbiter: the client counts only while connected on its bound connection
