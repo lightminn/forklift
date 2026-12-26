@@ -480,7 +480,8 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     geometry, start, pallet = kwargs["geometry"], kwargs["start_rear"], kwargs.get("pickup_obstacle")
     others, parts, more = tuple(kwargs.get("others") or ()), kwargs.get("truck_parts"), getattr(world, "others", None)
     if more is not None:
-        others, parts = (*others, *more.on("approach")), parts or more.parts
+        names = {o.name for o in others}  # as ``plan_approach``: the one seen before the map's
+        others, parts = (*others, *(o for o in more.on("approach") if o.name not in names)), parts or more.parts
     held = np.asarray(ask["way"][0], float)
     ahead = held[np.cumsum(np.r_[0.0, np.hypot(*np.diff(held[:, :2], axis=0).T)]) <= 0.5]
 
@@ -540,6 +541,9 @@ def _run(name: str, payload: dict):
         # both for after every search had no way (docs/plans/2026-12-27-too-close-read-first.md): back to where the camera has
         # the pallet, or, that read, a way of short turns
         half, turns = kwargs.pop("read_half_rad", None), float(kwargs.pop("turns_s", 0.0))
+        if payload.get("short") is not None:  # a quarter of what is left in all: the short move's search comes after them
+            left = max(payload["short"]["until"] - time.monotonic(), 0.0)
+            turns = min(turns, left / 4 / len(ba.BACK_OFF_STRAIGHTS_M))
         trace = kwargs.get("trace")
         got = ba.plan_approach(*payload["args"], **kwargs)
         near = None if getattr(got.plan, "success", True) else near_kwargs(kwargs)

@@ -870,26 +870,49 @@ def test_a_stand_no_way_begins_at_is_left_by_a_short_move_first():
     assert tuple(again.get("short_move", ())) != tuple(got["short_move"])  # never the same one from here
 
 
-@pytest.mark.parametrize("why", ["no way from there either", "no room to move"])
+@pytest.mark.parametrize("why", ["no way from there either", "every one tried", "walls all round"])
 def test_after_a_short_move_with_no_way_from_its_end_the_way_it_was_held_on_is_gone_on(monkeypatch, why):
     from forklift_core.planning import plan_worker as pw
     from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
 
-    start, _, job = _beside(0.03, front=why == "no room to move")
+    start, _, job = _beside(0.03, front=why == "walls all round")
     job["args"] = (job["args"][0], make_transport_planner_config())
-    if why == "no room to move":
+    if why == "every one tried":
         job["short"]["tried"] = [(gear, turn, m) for gear in (1, -1) for turn in (-1, 0, 1) for m in (0.4, 0.2)]
     asked = []
 
     def none(*a, **k):
-        asked.append(k["start_rear"])
+        asked.append((k["start_rear"], k.get("turns_s", 0.0)))
         return ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
     monkeypatch.setattr(ba, "plan_approach", none)
     got = pw._run("plan_approach", job)
-    if why == "no room to move":
-        assert not got["result"].success and "short_move" not in got and all(p == start for p in asked)
+    assert sum(s for _, s in asked) <= 20.0 / 4 + 0.01  # the short turns leave the short move its time
+    if why != "no way from there either":
+        assert not got["result"].success and "short_move" not in got and all(p == start for p, _ in asked)
         return
     held, poses = job["short"]["way"][0], np.asarray(got["result"].approach.poses)
-    assert got["result"].success and asked[-1] != start
+    assert got["result"].success and asked[-1][0] != start
     assert poses[0] == pytest.approx(held[0]) and poses[-1] == pytest.approx(held[-1])
     assert min(np.hypot(*(poses[1:-1] - held[0])[:, :2].T)) < 0.03  # back past where it stood
+
+
+def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
+    """Codex: both have one name, and the later one replaced the earlier in the check."""
+    from types import SimpleNamespace
+
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.03)
+    fp = G.unloaded_footprint
+    parts = ((fp.front_m, fp.rear_m, fp.half_width_m, 0.0),)
+    seen = op.OtherPallet("P2", start.x_m + fp.front_m + 0.05 + 0.15, start.y_m, 0.0, 0.3, 1.2)  # right before it
+    behind = op.OtherPallet("P3", start.x_m - fp.rear_m - 0.05 - 0.15, start.y_m, 0.0, 0.3, 1.2)
+    far = dataclasses.replace(seen, x_m=6.0, y_m=3.0)
+    more = SimpleNamespace(on=lambda leg: (far, behind), parts=parts)
+    job["args"] = (dataclasses.replace(job["args"][0], others=more), make_transport_planner_config())
+    job["kwargs"].update(others=(seen,), truck_parts=parts)
+    none = ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
+    got, move = pw._short_approach(ba, job, {k: v for k, v in job["kwargs"].items() if k not in ("permit_clearance_m", "turns_s")}, 0.06, none)
+    assert got is none and move is None

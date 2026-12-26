@@ -12657,7 +12657,11 @@ class MissionCore:
             return
         path, leg_dir = self.paths[phase], self.trackers[phase].leg_ahead()[1]
         poses = np.asarray(path.poses, dtype=float)
-        near = int(np.argmin(np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))))
+        off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))
+        along = np.cumsum(np.r_[0.0, np.hypot(*np.diff(poses[:, :2], axis=0).T)])
+        # where it is on the way, not another pass over the same place (a short move there and back; Codex)
+        off[np.abs(along - float(self.trackers[phase].progress_m())) > 0.3] += 1e3
+        near = int(np.argmin(off))
         curvature = float(np.asarray(path.curvatures_inv_m, dtype=float)[min(near + 1, len(poses) - 1)])
         turn = 0 if abs(curvature) < 0.02 else 1 if curvature > 0.0 else -1
         now, left = time.monotonic(), max(left_s, 0.0)
