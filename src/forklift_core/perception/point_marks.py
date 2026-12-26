@@ -16,6 +16,7 @@ from forklift_core.perception.seen_obstacles import LOOK_GAP_S, QUIET_S, _looks,
 
 FINER = 2  # cells of the layer's per side: 5 cm -> 2.5 cm
 AROUND_M = 4.0  # of the truck: past the longest way the permit walks and the loaded front
+BEAM_GAP_RAD = np.radians(3.0)  # two beams further apart are not side by side: the truck's stand about 1 degree apart
 GROWN_M = 0.50  # how far out of a point the layer's marks reach
 MAP_M = 0.15  # a wall of the map this near a point is the one the LiDAR sees, a little aside by the place's error
 
@@ -111,20 +112,22 @@ def point_marks(snap: GridSnapshot, points_xy, pose, walls=None, gone=()) -> Gri
 
 
 def scan_points(scans, now_s: float, correction, max_age_s: float, range_min_m: float, range_max_m: float) -> tuple:
-    """Where the points of ``scans`` not older than ``max_age_s`` are in the map, and the LiDAR when it saw each: (n, 2) m both."""
+    """Where the points of ``scans`` not older than ``max_age_s`` are in the map, (n, 2) m, and each scan's look (``looked_through``):
+    the LiDAR's place, the beams that came back and how far each went, the ones past ``range_max_m`` too."""
     from forklift_core.perception.obstacle_grid import compose
 
-    out, eyes = [np.empty((0, 2))], [np.empty((0, 2))]
+    out, looks = [np.empty((0, 2))], []
     for scan in scans:
         r = np.asarray(scan.ranges_m, dtype=float)
-        hit = np.isfinite(r) & ~np.asarray(scan.self_hit) & (r >= range_min_m) & (r <= range_max_m)
-        if not -1e-9 <= now_s - scan.stamp_s <= max_age_s or not hit.any():
+        back = np.isfinite(r) & ~np.asarray(scan.self_hit) & (r >= range_min_m)
+        if not -1e-9 <= now_s - scan.stamp_s <= max_age_s or not back.any():
             continue
         x, y, yaw = compose(compose(correction, scan.odom_rear), scan.laser_in_rear)
-        a = np.asarray(scan.angles_rad)[hit] + yaw
-        out.append(np.column_stack((x + r[hit] * np.cos(a), y + r[hit] * np.sin(a))))
-        eyes.append(np.broadcast_to((x, y), out[-1].shape))
-    return np.concatenate(out), np.concatenate(eyes)
+        a, r = np.asarray(scan.angles_rad)[back] + yaw, r[back]
+        looks.append(((x, y), a, r))
+        hit = r <= range_max_m
+        out.append(np.column_stack((x + r[hit] * np.cos(a[hit]), y + r[hit] * np.sin(a[hit]))))
+    return np.concatenate(out), looks
 
 
 def on_points(occupied: np.ndarray, origin, res: float, points_xy) -> np.ndarray:
@@ -136,27 +139,39 @@ def on_points(occupied: np.ndarray, origin, res: float, points_xy) -> np.ndarray
     return occupied & ~_within(hit, round(GROWN_M / res)) | hit
 
 
-def looked_through(shape, origin, res: float, points_xy, eyes_xy) -> np.ndarray:
-    """The cells the LiDAR at ``eyes_xy`` saw each of ``points_xy`` through, within ``GROWN_M`` before it, one point asked of each cell."""
+def looked_through(shape, origin, res: float, points_xy, looks) -> np.ndarray:
+    """The cells within ``GROWN_M`` of one of ``points_xy`` that a look went past: at the bearing of the cell's middle, the beam on
+    either side of it came back from beyond the cell. ``looks``: (eye xy, bearings in the map, ranges) of each scan. Asked of the cell,
+    not along each beam: at the truck's 1 degree the beams leave cells between them (ws1 33752)."""
+    at = np.floor((np.asarray(points_xy, dtype=float).reshape(-1, 2) - np.asarray(origin)) / res + 1e-6).astype(np.int64)
+    at = at[((at >= 0) & (at < np.array(shape))).all(axis=1)]
+    hit = np.zeros(shape, dtype=bool)
+    hit[at[:, 0], at[:, 1]] = True
+    ci, cj = np.nonzero(_within(hit, round(GROWN_M / res)))
+    seen = np.zeros(len(ci), dtype=bool)
+    for (ex, ey), bearings, ranges in looks:
+        a = np.asarray(bearings, dtype=float) % (2 * np.pi)
+        order = np.argsort(a)
+        a, r = a[order], np.asarray(ranges, dtype=float)[order]
+        if len(a) < 2:
+            continue
+        x, y = origin[0] + (ci + 0.5) * res - ex, origin[1] + (cj + 0.5) * res - ey
+        k = np.searchsorted(a, np.arctan2(y, x) % (2 * np.pi))
+        one, two = (k - 1) % len(a), k % len(a)
+        close = (a[two] - a[one]) % (2 * np.pi) <= BEAM_GAP_RAD  # a direction without beams says nothing
+        seen |= close & (np.minimum(r[one], r[two]) > np.hypot(x, y) + res * 0.75)
     out = np.zeros(shape, dtype=bool)
-    _, one = np.unique(np.floor(points_xy / res).astype(np.int64) @ (1 << 32, 1), return_index=True)
-    points_xy, eyes_xy = points_xy[one], eyes_xy[one]
-    way = eyes_xy - points_xy
-    far = np.hypot(*way.T)
-    for back in np.arange(res, GROWN_M + res, res / 2):
-        on = far > back
-        at = np.floor((points_xy[on] + way[on] * (back / far[on])[:, None] - np.asarray(origin)) / res + 1e-6).astype(np.int64)
-        at = at[((at >= 0) & (at < np.array(shape))).all(axis=1)]
-        out[at[:, 0], at[:, 1]] = True
+    out[ci[seen], cj[seen]] = True
     return out
 
 
-def snapshot_on_points(snap: GridSnapshot, points_xy, eyes_xy) -> GridSnapshot:
-    """The whole of ``snap`` so, in its own cells: what gives way is FREE, as in ``point_marks``, and so is what was looked through
-    to a point: between a wall's marks and the ground the layer calls free it leaves a row UNKNOWN, 20 cm before the wall."""
+def snapshot_on_points(snap: GridSnapshot, points_xy, looks) -> GridSnapshot:
+    """The whole of ``snap`` so, in its own cells: what gives way is FREE, as in ``point_marks``, and so is what a look went past near
+    a point: round what it marks the layer leaves cells UNKNOWN, a row before a wall and beside a corner."""
     was = snap.state == OCCUPIED
-    now = on_points(was, (snap.origin_x_m, snap.origin_y_m), snap.resolution_m, points_xy)
-    was = was | (snap.state == UNKNOWN) & looked_through(snap.state.shape, (snap.origin_x_m, snap.origin_y_m), snap.resolution_m, points_xy, eyes_xy)
+    origin = (snap.origin_x_m, snap.origin_y_m)
+    now = on_points(was, origin, snap.resolution_m, points_xy)
+    was = was | (snap.state == UNKNOWN) & looked_through(snap.state.shape, origin, snap.resolution_m, points_xy, looks)
     return replace(snap, state=np.where(now, OCCUPIED, np.where(was, FREE, snap.state)).astype(snap.state.dtype),
                    free_stamp=np.where(now, np.nan, np.where(was, np.inf, snap.free_stamp)))
 

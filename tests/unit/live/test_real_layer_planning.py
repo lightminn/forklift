@@ -119,9 +119,28 @@ def test_a_narrow_aisles_walls_are_where_the_points_are_for_the_plan_and_for_the
     assert _occupancy([PALLET], False, on_points=True).occupied.any()
 
 
+def test_beside_a_corner_what_the_beams_went_past_is_free_and_what_it_hides_is_not():
+    """ws1 33704, 33705, 33752: the operating truck stood 25 min before one cell 15 cm beside the corner of what it saw. The beams, 1
+    degree apart, had gone past it to the wall behind."""
+    from forklift_core.perception.point_marks import looked_through
+
+    box, wall = _corners(1.6, 0.4, 0.0, 0.4, 0.4), _corners(3.0, 0.0, 0.0, 0.2, 6.0)
+    ang, r = _raycast([box, wall], n=360)
+    hit = np.isfinite(r)
+    points = np.column_stack((r * np.cos(ang), r * np.sin(ang)))[hit]
+    look = [((0.0, 0.0), ang[hit], r[hit])]
+    seen = looked_through((80, 80), (0.0, -2.0), 0.05, points, look)
+    at = lambda x, y: seen[int(x / 0.05 + 1e-6), int((y + 2.0) / 0.05 + 1e-6)]  # noqa: E731
+    assert all(at(x, y) for x in np.arange(1.375, 1.8, 0.05) for y in np.arange(-0.225, 0.125, 0.05))  # beside its near corner
+    assert all(at(2.775, y) for y in np.arange(-1.375, 0.2, 0.05))  # before the wall, between the beams too
+    assert not any(at(x, 0.425) for x in np.arange(1.475, 2.7, 0.05))  # in the box and behind it
+    assert not at(3.225, -1.0)  # behind the wall
+    few = [((0.0, 0.0), ang[hit][::8], r[hit][::8])]  # beams 8 degrees apart say nothing of what is between them
+    assert not looked_through((80, 80), (0.0, -2.0), 0.05, points, few).any()
+
+
 def test_no_unseen_row_is_left_between_a_wall_and_the_ground_before_it():
-    """ws1 33648, an aisle 2.12 m wide: backing to a gear change the truck was held 22 min by a row of unseen cells 20 cm before the
-    wall, between its marks, given way to the points, and what the layer calls free."""
+    """In an aisle 2.12 m wide, between a wall's marks, given way to the points, and what the layer calls free."""
     from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
 
     snap = _occupancy([_corners(1.0, side * 0.95, 0.0, 6.0, 0.2) for side in (1, -1)], None, on_points=True)
