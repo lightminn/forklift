@@ -974,3 +974,34 @@ def test_a_search_for_the_way_back_only_just_begun_is_not_told_as_not_found():
     a.lacking -= r.core.AHEAD_AGAIN_S
     r.tick()
     assert [w[1] for w in r.warned if w[0] == "return_not_found_yet"] == ["lower"]
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_an_extract_held_near_its_end_by_what_nobody_has_seen_ends_there_and_the_load_goes_on(monkeypatch, seen):
+    """docs/plans/2026-12-27-insert-from-near.md (mock r1_d0_055b): 3.3 cm before the extract's end the stop arc met
+    cells never seen, and the stage stood there until it timed out. The end watch ends it where the truck stands, warned;
+    the transport goes on. Something seen there (``seen``) is waited for as before."""
+    r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
+    orig = r.core.permission
+
+    def permission(t, *a, **kw):
+        p = orig(t, *a, **kw)
+        if r.core.ms.phase == "extract" and r.core.trackers["extract"].remaining_to_goal_m() < 0.035:
+            p.requested_speed, p.allowed, p.obstacle_hold, p.why = 0.0, 0.0, True, "measured_over_allowed"
+            r.core.state["motion_hold"] = "measured_over_allowed"
+            r.core._limit_trace = {"questions": [{"asked_mps": 0.0168, "answer": {  # noqa: SLF001
+                "branch": "stop_arc", "arc_blocked": "occupied" if seen else "unknown", "arc_limit": 0.0157,
+                "path_blocked": None, "reached_end": True}}]}
+            r.core.end_hold_t = float(t) if r.core._unknown_past_end() else None  # noqa: SLF001
+        return p
+    monkeypatch.setattr(r.core, "permission", permission)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    rows = [w for w in warnings(r, "endpoint_off_tolerance") if w["phase"] == "extract"]
+    if seen:
+        assert r.core.commands.status != "done" and rows == []
+        return
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    stop, = [s for s in r.core.hooks.cusp_monitor().records if s.get("phase") == "extract"]
+    assert stop["reason"] == "end_stall" and stop["end_hold"] is True
+    assert len(rows) == 1 and rows[0]["way_left_m"] <= 0.036 and rows[0]["time_s"] - stop["t"] >= 1.0 - 1e-6
+    assert r.stop_asked == []

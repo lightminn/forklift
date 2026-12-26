@@ -3150,7 +3150,7 @@ class MissionCore:
         if measured_kw_ and direction is not None and bool(speed_.valid):
             width_ = self._leg_end_width(t, speed_)  # every such tick, held or not
             if motion_hold_:
-                if self._end_slack_decided():
+                if self._end_slack_decided() or self._unknown_past_end():
                     self.end_hold_t = float(t)
                 self._leg_end_note = {"ahead_m": self._diag_value(measured_kw_.get("path_end_ahead_m")),
                                       "width_mps": width_, "end_hold": self.end_hold_t is not None}
@@ -4628,8 +4628,11 @@ class MissionCore:
         # the warning and the arrival where it stands; never a replan
         mon_stop_ = (getattr(hooks.cusp_monitor(), "stop", None)
                      if self.real_transport_core() and hasattr(hooks, "cusp_monitor") else None)
-        end_stall_ = (slam is not None and not d7_owned and ms.phase in ("transport", "return_home")
+        end_stall_ = (slam is not None and not d7_owned and ms.phase in ("transport", "return_home", "extract")
                       and mon_stop_ is not None and mon_stop_.get("reason") == "end_stall")
+        if end_stall_ and ms.phase == "extract":
+            # docs/plans/2026-12-27-insert-from-near.md: its end watch's stop alone, else the extract's end is as it was
+            endpoint_phases_ = endpoint_phases_ + (ms.phase,)
         stalled = (
             slam is not None
             and ms.phase in endpoint_phases_
@@ -9486,10 +9489,34 @@ class MissionCore:
         arc_, asked_ = ans_.get("arc_limit"), q_.get("asked_mps")
         return arc_ is not None and asked_ is not None and float(arc_) >= float(asked_)
 
+    def _unknown_past_end(self) -> bool:
+        """docs/plans/2026-12-27-insert-from-near.md: in the real extract, every refusal of this tick's traced
+        permission is a stop arc meeting cells nobody has seen, while the way left is seen free to its end -- what is
+        not known lies past the way's end. Near that end it is waited for as the leg end's slack is: with nothing
+        coming, the extract ends where the truck stands (the end watch), for going on needs no more of it. Anything
+        seen there (occupied), on the way itself, or stale evidence is the obstacle side's as before."""
+        if not (self._real_vehicle() and self.real_transport_core() and self.ms.phase == "extract"):
+            return False
+        found_ = False
+        for q_ in (self._limit_trace or {}).get("questions") or ():
+            a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
+            if a_.get("branch") in ("evidence_stale", "no_snapshot", "sensor_silent"):
+                return False
+            lim_ = a_.get("arc_limit")
+            if a_.get("path_blocked") or not a_.get("reached_end"):
+                return False
+            if a_.get("arc_blocked") and (lim_ is None or float(lim_) < asked_):
+                if a_["arc_blocked"] != "unknown":
+                    return False
+                found_ = True
+        return found_
+
     def obstacle_evidence(self) -> bool:
         """8.1 (Codex impl round 1 P2-1): this tick's traced permission met an obstacle -- a blocked stop arc or path
         (occupied or unknown cells) whose limit refuses the speed asked (a cell at the end of an arc that still lets it
         through stops nothing, round 2 P2-1), or stale evidence, in any of its questions."""
+        if self._unknown_past_end():
+            return False
         for q_ in (self._limit_trace or {}).get("questions") or ():
             a_, asked_ = q_.get("answer") or {}, float(q_.get("asked_mps") or 0.0)
             if a_.get("branch") == "evidence_stale":

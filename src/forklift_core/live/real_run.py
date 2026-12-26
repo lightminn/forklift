@@ -404,6 +404,7 @@ def planning_settings(data: dict, kin) -> tuple:
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
+REAL_END_PHASES = ("extract",)  # its end-hold watch alone (docs/plans/2026-12-27-insert-from-near.md)
 
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
@@ -2441,6 +2442,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                            # PR-b 4+0: the replan phases with the transport core (core_options turns it on)
                            cusp_monitor=RealCuspMonitor(
                                replan_phases=REAL_REPLAN_PHASES, window_phases=("approach",),
+                               end_phases=REAL_END_PHASES,
                                window_open=lambda: box["loop"].core.approach_waits_known(),
                                # docs/plans/2026-12-18-swing-creep.md: a stall on a halved leg gives the leg its creep
                                # back first (none with it off: the monitor asks nothing, Codex impl round 3 P1-1)

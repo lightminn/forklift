@@ -18,3 +18,12 @@ truck set off, was 1.4 cm aside and was steered after the same way.
 
 **Straight in, refused for something low** (`blade_way_blocked`): C's own way is asked for, as where straight in had no way. A way
 found at 0.06 m would else have ended a mission that went on before (Codex).
+
+**The extract, stopped just before its end by what nobody has seen.** Two of the four runs at 0.55 m had the load on the forks
+and stood 2.4 and 3.3 cm before the extract's end until the stage timed out. The way left was seen free to its end. What
+refused was the stop arc, 6 cm long: it met two cells past that end, in the corner between the box behind and the one beside,
+which the LiDAR sees only now and then. The truck had never been on them, so counting the way it had come in by as free does
+not help. The extract now ends there after 5 s without progress, as the legs' last 5 cm do when the leg end's slack holds them
+(`2026-12-08-real-leg-end-creep.md`): a warning (`endpoint_off_tolerance`) and the transport from where the truck stands, which
+looks for its way from there. Only in the last 5 cm, only for cells not seen; something seen there, or not seen on the way
+itself, is waited for as before.

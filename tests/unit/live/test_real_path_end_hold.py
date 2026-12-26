@@ -22,7 +22,7 @@ from forklift_core.live import real_teleop as rt
 from forklift_core.live.real_assembly import BypassPocketCheck
 from forklift_core.mission.core import MissionCore
 from forklift_core.mcu_link.messages import FaultFlag, McuState, Mode, RejectReason, StateFlag
-from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, GridSnapshot
+from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, UNKNOWN, GridSnapshot
 from forklift_core.planning.geometry import Footprint
 from forklift_core.plant.bringup import Sample
 from forklift_core.safety.truth_access import SafetySpeed
@@ -453,3 +453,33 @@ def test_an_obstacle_in_the_opposite_stop_arc_still_holds_in_a_c1_stretch(phase,
     c, _, _ = c1_core(standing_speed(), behind, phase=phase, sign=sign)
     out = c.permission(T, (0.0, 0.0, 0.0), 0.0, sign * 0.02, False, None)
     assert out.obstacle_hold and out.requested_speed == 0.0, out
+
+
+def unseen(perm, layer, *cells, direction=-1, left=0.0328, occupied=()):
+    """The layer's grid with cells (metres) nobody has seen, the path asked again on it."""
+    snap = grid(*occupied)
+    for x, y in cells:
+        i, j = int(math.floor((x + 1.0) / 0.05)), int(math.floor((y + 3.0) / 0.05))
+        snap.state[i, j], snap.free_stamp[i, j] = UNKNOWN, np.nan
+    path = np.array([[0.0, 0.0, 0.0], [direction * left, 0.0, 0.0]])
+    perm.update(snap, path, FOOT, BODY, current_pose=(0.0, 0.0, 0.0), direction=direction)
+    perm.path_direction = direction
+
+
+BEHIND = (-0.28, 0.0)  # past the way's end (rear 0.17 + 0.033 left), in the stop arc
+
+
+@pytest.mark.parametrize("phase,cells,occupied,says", [
+    ("extract", (BEHIND,), (), True),  # mock r1_d0_055b: 3.3 cm before the end, what lies past it never seen
+    ("extract", (), (BEHIND,), False),  # seen there: the obstacle side's
+    ("extract", ((-0.19, 0.0),), (), False),  # on the way left itself
+    ("withdraw", (BEHIND,), (), False),
+])
+def test_an_extract_held_only_by_what_nobody_has_seen_past_its_end_is_an_end_hold(phase, cells, occupied, says):
+    """docs/plans/2026-12-27-insert-from-near.md: held as before either way; what differs is who times it."""
+    c, layer, perm = c1_core(standing_speed(), phase=phase, sign=-1, left=0.0328)
+    unseen(perm, layer, *cells, occupied=occupied)
+    out = c.permission(T, (0.0, 0.0, 0.0), 0.0, -0.06, False, None)
+    assert out.obstacle_hold and out.requested_speed == 0.0, out
+    assert (c.end_hold_t == T) is says
+    assert c.obstacle_evidence() is not says
