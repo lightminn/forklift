@@ -346,6 +346,7 @@ function standWords(st) {
 }
 
 const BACKS_OFF = "팔레트가 가까워 먼저 조금 물러난 뒤 들어갑니다";
+const READS_FIRST = "팔레트가 가까워 뒤로 물러나 카메라로 본 뒤 길을 다시 찾습니다";
 function runningCard(st, { stopped, live, job, task }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
@@ -362,7 +363,8 @@ function runningCard(st, { stopped, live, job, task }) {
   }
   const held = missionActive(st) && live ? standWords(st) : null;
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
-  const line = looking(st) ? relookLine(st) : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off") ? BACKS_OFF : "";
+  const line = looking(st) ? relookLine(st) : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off")
+    ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF) : "";
   return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
 }
 
