@@ -925,6 +925,25 @@ def test_a_much_longer_way_round_them_is_not_taken_before_the_truck_is_held(monk
     assert told["length_m"] == [first_m, round_m]
 
 
+@pytest.mark.parametrize("ahead_m", [0.12, 0.17, 0.25])
+def test_a_truck_held_right_before_them_is_given_the_way_round(ahead_m):
+    """The cells that hold it are the nearest of all: only those it could not stand beside are left out (Codex)."""
+    from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
+
+    front = SyntheticMissionGeometry().loaded_footprint.front_m
+    job = _carry_job(drop=(3.0, 0.0), start=(-2.8, 0.0))
+    grid = job["kwargs"]["occupancy"]
+    dark = np.zeros((160, 160), bool)
+    dark[int(np.ceil((front - 2.8 + ahead_m + 4.0) / 0.05 - 0.5)), 76:84] = True
+    job["kwargs"]["occupancy"] = grid.with_near(None, dark)
+    world, here, config = job["args"]
+    permit = replace(config, clearance_m=0.06)
+    job.update(permit_args=(world, here, permit), permit_kwargs={**job["kwargs"], "travel_config": permit})
+    first = pw._run("leg", dict(job))["result"]
+    held = pw._run("leg", {**job, "same_as": {"poses": first.poses, "remaining_m": float(first.length_m)}})
+    assert held["confirmed"]["taken"] is True and held["same_path"] is False
+
+
 def test_with_no_way_round_them_the_first_one_is_taken(monkeypatch):
     got, calls = _leg_over(monkeypatch, _dark(1.5, 2.0))
     assert len(got["result"].poses) == 2 and got["result"].success and len(calls) == 2

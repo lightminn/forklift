@@ -350,9 +350,11 @@ def _confirmed(fn, payload: dict, result, near: bool) -> tuple:
         return result, None
     body = geometry.loaded_footprint if payload["kind"] == "transport" else geometry.unloaded_footprint
     config = payload["permit_args"][-1]
-    # around the truck where it stands nothing is asked: it is there
+    # around the truck where it stands nothing is asked: it is there. Held before such cells, only of those no plan could start
+    # beside: what holds it is among the nearest
     x, y, yaw = (float(v) for v in result.poses[0])
-    grow, res = config.clearance_m + 2 * grid.half_diagonal_m + grid.resolution_m, grid.resolution_m
+    res = grid.resolution_m
+    grow = config.clearance_m + (grid.half_diagonal_m if payload.get("same_as") is not None else 2 * grid.half_diagonal_m + res)
     dx = grid.origin_x_m + (np.arange(unseen.shape[0]) + 0.5) * res - x
     dy = grid.origin_y_m + (np.arange(unseen.shape[1]) + 0.5) * res - y
     along = dx[:, None] * math.cos(yaw) + dy[None, :] * math.sin(yaw)

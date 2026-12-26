@@ -9,7 +9,8 @@ did. The operating run's carry and way back now do both things the lead asked fo
 A leg's way that crosses cells not seen empty is asked for once more with those cells as obstacles, at the permission's own
 clearance (0.06 m), for at most 5 s or half of what the job has left. Found, it is taken; else the first one stays. Since
 2026-12-26 it may be longer by 2 m or a fifth of the first way, the larger (lead): what is not seen yet is seen on the way
-there, and a truck held before it asks again, then for a way of any length. (Mock sgN drove 18.6 m home where 10.3 m was
+there, and a truck held before it asks again, then for a way of any length. Held, only the cells no plan could start
+beside are left out of that search (clearance and half a cell), for the ones that hold the truck are the nearest. (Mock sgN drove 18.6 m home where 10.3 m was
 found; the only one taken of 97 ways looked for ahead in the stored mock runs of 2026-12-25 and 26.) The limit is a rule
 of thumb: with one pair of lengths stored, every limit below 8.3 m gives the same choices.
 
