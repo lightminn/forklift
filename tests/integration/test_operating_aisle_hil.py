@@ -39,7 +39,18 @@ def least_room(poses, boxes, front: float) -> float | None:
     for x, y, a, b, w in boxes:
         u, v = (px - x) * math.cos(w) + (py - y) * math.sin(w), (py - y) * math.cos(w) - (px - x) * math.sin(w)
         got = min(got, float(np.hypot(np.maximum(np.abs(u) - a, 0.0), np.maximum(np.abs(v) - b, 0.0)).min()))
+        for i, j in ((a, b), (a, -b), (-a, b), (-a, -b)):  # and from its corners, which pass between the points of an edge
+            ox, oy = x + i * math.cos(w) - j * math.sin(w) - q[:, 0], y + i * math.sin(w) + j * math.cos(w) - q[:, 1]
+            u, v = ox * c[:, 0] + oy * s[:, 0], oy * c[:, 0] - ox * s[:, 0]
+            got = min(got, float(np.hypot(np.maximum(np.maximum(x0 - u, u - x1), 0.0), np.maximum(np.maximum(y0 - v, v - y1), 0.0)).min()))
     return round(got, 3)
+
+
+def test_a_corner_between_the_points_of_an_edge_is_a_contact():
+    """Codex 2026-12-27: 5 mm into the front, and the room told was 8 mm."""
+    pose, front = (0.805667786, -0.081267786, -math.pi / 4), 1.29
+    tip = 0.805667786 + (front - 0.005) * math.cos(-math.pi / 4), -0.081267786 + (front - 0.005) * math.sin(-math.pi / 4)
+    assert least_room([pose], [[tip[0] + 0.5, tip[1] - 0.4, 0.5, 0.4, 0.0]], front) == 0.0
 
 
 def put_off(ticks, picked, asked) -> list | None:
