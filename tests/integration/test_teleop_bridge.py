@@ -812,7 +812,7 @@ def test_the_goto_clients_drive_stops_at_the_vehicle_limit_not_degrades_raised_b
 
     strict = {"on": True}
     goto = SimpleNamespace(fix=None, step=lambda now, arb: None, strict=lambda arb: strict["on"], events=[],
-                           outline=lambda: None)
+                           outline=lambda: None, narrow=lambda: 0.0, spot=lambda: None)
     own, judging = rt_limits(1.016), rt_limits(0.3)
     arb = SimpleNamespace(config=ArbiterConfig(teleop_limits=own), drive=SimpleNamespace(limits=own), lease_handoff=None)
     br = SimpleNamespace(goto=goto, arbiter=arb, goto_strict=False, core=SimpleNamespace(strict=False, limit_mps=1.27,
