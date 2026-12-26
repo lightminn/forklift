@@ -705,6 +705,52 @@ def test_b_is_asked_at_the_permissions_clearance_after_both_grids_had_no_way(mon
     assert ("late" in out) is ("timeout" in answers)
 
 
+@pytest.mark.parametrize("more", [{"read_half_rad": 0.66}, {"turns_s": 8.0}])
+def test_b_tries_what_is_left_after_every_search_had_no_way(monkeypatch, more):
+    """Late or not: back to where the camera has the pallet, or short turns, are for when the searches gave nothing."""
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning import plan_worker as pw
+
+    (key, value), seen = *more.items(), []
+    for first in ("no_path", "timeout"):
+        seen.clear()
+
+        def fake(*a, **k):
+            seen.append((key in k, int(k.get("near", 0)), int("permit_clearance_m" in k)))
+            return _b_answer("approach_only" if k.get(key) == value and k.get("near") else f"approach:{first}")
+
+        monkeypatch.setattr(ba, "plan_approach", fake)
+        monkeypatch.setattr(pw, "near_kwargs", lambda kw: {**kw, "near": 1})
+        out = pw._run("plan_approach", {"args": (), "kwargs": {"permit_clearance_m": 0.06, **more}})
+        usual = [(False, 0, 0), (False, 1, 0)] + ([(False, 0, 1), (False, 1, 1)] if first == "no_path" else [])
+        # short turns stay by the truck: only on the grid as seen from near, at the permission's clearance
+        assert seen == [*usual, *([(True, 0, 0), (True, 1, 0)] if key == "read_half_rad" else [(True, 1, 1)])] and out["result"].success
+        monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: seen.append(k) or _b_answer("approach_only"))
+        seen.clear()
+        assert pw._run("plan_approach", {"args": (), "kwargs": dict(more)})["result"].success and seen == [{}]
+
+
+def test_short_turns_out_of_their_own_time_are_not_late(monkeypatch):
+    """Codex: a held stop's replan would ask for the same two minutes again and again; more time for the usual searches is what
+    "late" asks for, and the short turns' own does not grow with it."""
+    import time
+
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning import plan_worker as pw
+
+    until = time.monotonic() + 0.05
+
+    def fake(*a, **k):
+        if "turns_s" in k:
+            time.sleep(0.06)  # past the asker's deadline too
+        return _b_answer("approach:invalid_goal", late="turns_s" in k)
+
+    monkeypatch.setattr(ba, "plan_approach", fake)
+    monkeypatch.setattr(pw, "near_kwargs", lambda kw: {**kw, "near": 1})
+    out = pw._run("plan_approach", {"args": (), "kwargs": {"permit_clearance_m": 0.06, "turns_s": 60.0, "deadline": until}})
+    assert out["result"].status == "approach:invalid_goal" and "late" not in out
+
+
 # --- docs/plans/2026-12-24-carry-ahead.md: the carry planned as the forks go in -----------------------------------
 def _carry_job(occupied=(), start=(0.0, 0.0), drop=(3.0, 1.0), others=None, clearance_m=None):
     """A carry in an empty 8 m hall on a 5 cm grid, as the core asks it; ``occupied``: (x, y) of 20 cm blocks."""

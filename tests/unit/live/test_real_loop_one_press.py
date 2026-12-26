@@ -5,6 +5,7 @@ import math
 
 import pytest
 from real_loop_rig import Path_, Plan
+from test_other_pallets_b import with_others
 from test_real_loop_b_mission import b_rig, ended, moving_drives, run_until
 from test_real_loop_c_mission import answered_until
 from test_real_loop_c_observe import N_C, c_grid
@@ -13,6 +14,7 @@ from test_real_loop_stop_replan import inject
 from test_real_placement import DROP, PlacedRanges
 
 from forklift_core.live import fork_trial as ft
+from forklift_core.live import real_loop as rl_mod
 from forklift_core.live import recognition_worker as rw
 from forklift_core.live.real_placement import MapPlacement
 
@@ -231,6 +233,142 @@ def test_out_of_line_too_near_for_a_way_to_start_it_goes_straight_back_first():
     assert arrived_again(r, 4) == ["approach_only_done"] * 4  # there, nearer, back, and by the approach again
     assert r.core.targets.pallets[PID].pose.y_m == pytest.approx(0.05, abs=0.005)
     assert goes_in(r, 5) == "complete"
+
+
+def approaches_asked(r):
+    """The approach jobs' own arguments, as they are sent."""
+    asked, request = [], r.core._request  # noqa: SLF001
+
+    def sent(site, job, payload, *a, **k):
+        if job == "plan_approach":
+            asked.append(payload["kwargs"])
+        return request(site, job, payload, *a, **k)
+    r.core._request = sent  # noqa: SLF001
+    return asked
+
+
+def test_too_close_with_no_way_it_backs_off_reads_the_pallet_there_and_asks_the_way_anew():
+    """docs/plans/2026-12-27-too-close-read-first.md: the place put 5 cm and 3 degrees off had no way with 1.6 m behind."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    asked = approaches_asked(r)
+    put(r)
+    way = r.plan
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: asked or ended(r))
+    assert asked[0]["read_half_rad"] == pytest.approx(rl_mod.READ_HALF_RAD) and "turns_s" not in asked[0]
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 0.02, 0.06)
+    r.reads.yaw, r.plan = math.radians(3.0), way
+    r.plan.approach = Path_(-0.40, r.spot[0] - 0.15 - r.core.geometry.axle_to_fork_tip_m - 0.44)
+    run_until(r, lambda: len(asked) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
+    assert "read_back" in notes(r) and len(asked) >= 2, r.loop.relook_last
+    looks = [e for e in r.got if e.get("t") == "recognition_result"]
+    assert asked[1]["turns_s"] == rl_mod.TURNS_S and "read_half_rad" not in asked[1]
+    b = r.loop.frozen.b
+    assert b["hull_from"] == "near" and b["hull"][:2] == pytest.approx([r.spot[0] + 0.02, r.spot[1] + 0.06], abs=0.02), looks
+    assert b["hull"][4] == pytest.approx(math.radians(3.0), abs=0.01)
+    assert b["hull"][2:4] == pytest.approx([0.30 + 0.20 + 0.04, 0.42 + 0.20 + 0.03], abs=0.03)
+
+
+@pytest.mark.parametrize("side", [0.0, 0.06])
+def test_what_stands_beside_the_pallet_read_from_where_it_backed_off_is_kept(side):
+    """Codex: the read back found another pallet beside it, and the way was asked as if there were none."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    asked = approaches_asked(r)
+    put(r)
+    rec = r.loop.recognition
+    far = rw.SeenPallet("X9", (r.spot[0] - 0.15, r.spot[1] - 1.6, 0.0), 3)
+    twice = rw.SeenPallet("X8", (r.spot[0] - 0.15, r.spot[1] + 0.70, 0.0), 3)
+    rec.others = {"pallet_id": PID, "deck_depth_m": 0.3, "face_odom": (r.spot[0] - 0.15, r.spot[1], 0.0), "deck_width_m": 0.42,
+                  "correction": (0.0, 0.0, 0.0), "rows": (far, twice)}
+    way = r.plan
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 0.0, side)
+    with_others(r, (r.reads.ahead, r.reads.side + 0.60))
+    r.plan = way
+    if side:
+        r.plan.approach = Path_(-0.40, r.spot[0] - 0.15 - r.core.geometry.axle_to_fork_tip_m - 0.44)
+    run_until(r, lambda: "read_back" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert "read_back" in notes(r), r.loop.relook_last
+    view = r.loop._rec_view(r.now)  # noqa: SLF001
+    ys = sorted(o.y_m for o in rec.others_for(PID, view.correction, r.core.geometry))
+    assert ys == pytest.approx([r.spot[1] - 1.6, r.spot[1] + side + 0.60], abs=0.03)  # the one seen before, and the one of now
+    if side:
+        run_until(r, lambda: len(asked) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
+        assert len(asked[1]["others"]) == 2, r.loop.relook_last
+
+
+def test_a_look_from_nearer_after_the_read_back_goes_by_the_face_read():
+    """Codex: the stand's record made anew after the move had the face where the person put it, 5 cm nearer or farther."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    way = r.plan
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, -0.05)
+    r.plan = way
+    run_until(r, lambda: "read_back" in notes(r), limit=8000)
+    r.reads.ahead += 1.0  # C has nothing where it looks: nearer, and looked at again
+    r.loop._relook_step = lambda rl: (0.10, None)  # noqa: SLF001
+    run_until(r, lambda: "waiting" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert "waiting" in notes(r), r.loop.relook_last
+    moved_straight(r, 0.10)
+    run_until(r, lambda: r.loop.recognition.handoff is not None, limit=2000)
+    assert r.loop.recognition.handoff["b_face_odom"][0] == pytest.approx(r.spot[0] - 0.15 - 0.05, abs=0.01)
+
+
+def test_backed_off_straight_before_the_pallet_it_looks_and_goes_in_with_no_way_between():
+    """Mock e1_d0_075: 0.29 m back, read 10 of 10 and straight before it; the way asked to a stand 4 cm on was refused."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    asked = approaches_asked(r)
+    put(r)
+    way = r.plan
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 0.02)
+    r.plan = way
+    run_until(r, lambda: notes(r).count("observing") == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    said = next(e for e in r.got if e.get("t") == "c_relook" and e["state"] == "read_back")
+    assert said["in_line"] is True and abs(said["side_m"]) < 0.005 and len(asked) == 1, r.loop.relook_last
+    h = r.loop.recognition.handoff
+    assert not h.get("reads_first") and r.loop.recognition.observe["stage"] == "C"
+    assert h["b_face_base"][0] == pytest.approx(r.reads.ahead, abs=0.01)  # where it was read, not where it was put
+
+
+def test_not_read_from_where_it_backed_off_the_person_is_called():
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 9.0)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.relook_last["why"] == "not_read_back" and notes(r).count("observing") == 2
 
 
 def test_out_of_line_with_no_room_behind_the_person_is_called():

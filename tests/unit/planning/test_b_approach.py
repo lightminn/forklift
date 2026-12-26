@@ -3,6 +3,7 @@ rule, the conservative range rectangle and the approach-only planner job."""
 
 import dataclasses
 import math
+import time
 
 import numpy as np
 import pytest
@@ -766,3 +767,61 @@ def test_another_pallet_on_the_nominal_straight_does_not_close_the_shorter_one()
     on, off = ask((other,), 1.20), ask((other,), 0.0)
     assert off.plan.status == "approach:straight_collision"
     assert on.plan.success and on.other_gaps["P2"] > 0.0
+
+
+NEAR_HULL = ba.range_rectangle((PAL.x_m, PAL.y_m, PAL.yaw_rad), 0.10, 5.0, G.pallet_depth_m, G.pallet_width_m)
+
+
+def _boxed(room_m, aside_m, *, back_m=0.0, side=True):
+    """The brief's D, the truck ``aside_m`` beside the pallet's line: something behind it and beside the pallet."""
+    start = Pose2D(PAL.x_m - G.pallet_depth_m / 2 - 0.20 - G.axle_to_fork_tip_m, PAL.y_m - aside_m, 0.0)
+    walls = [Rectangle(start.x_m - G.unloaded_footprint.rear_m - room_m - 0.20, start.y_m, 0.40, 2.0, 0.0)]
+    if side:
+        walls.append(Rectangle(PAL.x_m - 0.80, PAL.y_m + 0.36 + 0.55 + 0.20, 0.80, 0.40, 0.0))
+    start = Pose2D(start.x_m - back_m, start.y_m, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    return start, sc, rasterize(walls, sc.bounds, 0.05)
+
+
+@pytest.mark.parametrize("room_m, sees", [(0.40, False), (0.80, True), (1.60, True)])
+def test_a_start_too_close_goes_straight_back_to_where_the_pallet_is_in_the_picture(room_m, sees):
+    start, sc, seen = _boxed(room_m, 0.45)
+    half = math.radians(38.0)
+    got = ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK,
+                           lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                           back_off_m=1.20, back_off_least=LEAST, occupancy=seen, read_half_rad=half)
+    assert got.plan.success and {"b_backs_off", "b_reads_first"} <= set(got.warnings), got.plan.status
+    poses, dirs = np.asarray(got.plan.approach.poses), np.asarray(got.plan.approach.directions)
+    assert np.all(dirs < 0) and np.allclose(poses[:, 1:], [start.y_m, 0.0])
+    ahead = PAL.x_m - G.pallet_depth_m / 2 - (poses[-1][0] + G.axle_to_fork_tip_m - LENS_TO_TIP)
+    assert (math.atan2(0.45 + G.pallet_width_m / 2, ahead) <= half + 1e-9) is sees
+    hull = ba.clipped(CLOSE_HULL, got.back_off["clip_m"])
+    assert ba.hull_clear_of_reach(poses[-1:], G.unloaded_footprint, hull, REACH)
+    assert start.x_m - poses[-1][0] <= room_m - 0.05
+
+
+def test_a_start_that_is_not_too_close_is_not_sent_back_to_read():
+    start, sc, seen = _boxed(3.0, 0.0, back_m=1.5, side=False)
+    got = ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK,
+                           lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
+                           back_off_m=1.20, back_off_least=LEAST, occupancy=seen, read_half_rad=math.radians(38.0))
+    assert not got.plan.success
+
+
+def test_short_turns_find_the_way_the_search_has_not():
+    """Read from where it backed off to: the outline as read, 0.8 m behind where it stood."""
+    start, sc, seen = _boxed(0.80, 0.45, back_m=0.47)
+    stand, back = ba.stand_back(Pose2D(PAL.x_m - G.pallet_depth_m / 2 - G.axle_to_fork_tip_m - (C_STOP - LENS_TO_TIP), PAL.y_m, 0.0),
+                                G.unloaded_footprint, NEAR_HULL, need_m=REACH + 0.005, reach_m=REACH, clearance_m=0.10)
+
+    def ask(turns_s):
+        return ba.plan_approach(sc, geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + back,
+                                lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(NEAR_HULL, REACH, 0.10),
+                                back_off_m=1.20, occupancy=seen, turns_s=turns_s, deadline=time.monotonic() + 2.0)
+    assert not ask(0.0).plan.success
+    got = ask(8.0)
+    assert got.plan.success, got.plan.status
+    poses = np.asarray(got.plan.approach.poses)
+    assert ba.hull_clear_of_reach(poses, G.unloaded_footprint, NEAR_HULL, REACH) and "b_short_turns" in got.warnings
+    assert poses[-1] == pytest.approx([stand.x_m, stand.y_m, 0.0], abs=2e-3)

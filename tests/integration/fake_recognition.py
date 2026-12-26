@@ -128,7 +128,7 @@ def install(cfg: dict) -> None:
             pallets, rear = places()
             rear = tuple(float(v) for v in rear)
             at = [face(p, rear, stage) for p in pallets]
-            if len(at) > 1:
+            if len(at) > 1 or cfg.get("truth") is not None:
                 at = [f for f in at if seen_here(f)]
             own = min(at, key=lambda f: math.hypot(f[0] - cam_x, f[1]), default=None)
             entries, rows = [], []
