@@ -229,7 +229,8 @@ class RealSlamSource:
 
     def __init__(self, link: RealSlamLink, *, mode: str, map_id: str, start_ns: int, start_pose, odom_history,
                  odom_base, odom_gen, boot, rear_offset_m: float, session_epoch=0, clock=time.monotonic_ns,
-                 events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S) -> None:
+                 events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S,
+                 check=None) -> None:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         self.mode, self.reply_wait_s = mode, float(reply_wait_s)
@@ -265,6 +266,10 @@ class RealSlamSource:
         # the HIL check (7r plan 3): the boot it last held for, whether it is lost now, and the instances that were
         # ready when it was lost (never confirmed again)
         self.hil_gate = hil_gate
+        # ``slam_check.CheckApart``: each answer weighed against the truck's own match before it goes on (None: none is).
+        # The answers waited for, oldest first: (its row of ``_out``, received ns); ``own_rows``: where the own match took
+        # over and gave back, for the run's record
+        self.check, self._checking, self.own_rows, self._own = check, [], [], None  # _own: its correction, while it holds
         self._hil_boot = None
         self._hil_losses = None
         self._hil_lost = False
@@ -662,6 +667,7 @@ class RealSlamSource:
         self._watch_seed(looked)
         self._try_odom(looked)
         self._pump(looked)
+        self._checked(received)
         out, self._out = self._out, []
         if not held and out:
             # read while the check was lost: the slot is freed, the loop takes none (7r plan 3)
@@ -783,7 +789,38 @@ class RealSlamSource:
                                 epoch=f["epoch"], attempt=None if f["attempt"] is None else f["attempt"][1],
                                 evidence_lo_s=self._s(f["flo_ns"]), evidence_hi_s=self._s(f["fhi_ns"]))
         self._event(**rec, passed=True)
-        self._out.append((reply, {"source": "real_slam"}, f["sent_ns"] / 1e9, received / 1e9))
+        row = (reply, {"source": "real_slam"}, f["sent_ns"] / 1e9, received / 1e9)
+        if self.check is None:
+            self._out.append(row)
+            return
+        asked = self.check.ask(f["scan"], f["stamp_ns"], r.map_from_odom, f["target"])
+        self._checking.append((row, received if asked else None, f["target"]))  # in order, those not asked too
+
+    def _checked(self, now: int) -> None:
+        """The answers the own match has spoken of, and those it did not in time as the SLAM gave them."""
+        while self._checking:
+            row, received, ident = self._checking[0]
+            got = None if received is None else self.check.take(row[0].scan_id)
+            if got is None and received is not None and now - received <= self.check.wait_s * 1e9 and not self.check.gone:
+                return
+            self._checking.pop(0)
+            if self._own is not None and self._own[0] != ident:
+                self._own = None  # another instance's: a place given anew
+            if got is None:
+                self.counts["slam_check_late"] += 1
+                if self._own is not None and not self.check.gone:  # the SLAM was last heard to be lost
+                    row[0].map_from_odom = self._own[1]
+            elif got["own"]:
+                self.counts["slam_own_match"] += 1
+                row[0].map_from_odom = got["use"]
+            if got is not None:
+                was, self._own = self._own, (ident, got["use"]) if got["own"] else None
+            if got is not None and (was is None) != (self._own is None):
+                self.own_rows.append({"kind": "slam_own_match" if got["own"] else "slam_own_match_over",
+                                      "scan_id": row[0].scan_id, "slam": [round(float(v), 4) for v in got["slam"]],
+                                      "use": [round(float(v), 4) for v in got["use"]],
+                                      "share": round(got["share"], 3), "own_share": round(got["own_share"], 3)})
+            self._out.append(row)
 
     def _on_state(self, st, received: int) -> None:
         t = self.target

@@ -721,6 +721,8 @@ class RunPaths:
     # docs/validation/2026-12-22-low-speed-start/README.md: the wheels' start on the real truck (on | off): its least
     # speed until both turn, the wheel watch and the stall windows from then
     wheel_start: str = "on"
+    # the SLAM's answers weighed against the truck's own match to the map (slam_check.py); ``off``: taken as they are
+    slam_own_match: str = "on"
     # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
     # then after up to two straight moves the loop makes itself, confirmed with the B start (on | off; off by default)
     c_relook: str = "off"
@@ -1711,9 +1713,10 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
         st = host.state
         return None if st is None else int(st.boot_id)
 
+    check = own_match_check(prep)
     try:
         slam = RealSlamSource(
-            RealSlamLink(sock), mode="operating", map_id=prep.map_id, start_ns=prep.start_ns,
+            RealSlamLink(sock), mode="operating", map_id=prep.map_id, start_ns=prep.start_ns, check=check,
             start_pose=base_from_rear(tuple(float(v) for v in prep.cfg.start_rear), prep.rear_offset_m),
             odom_history=lambda: box["loop"].odom_history,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
@@ -1722,12 +1725,44 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m))
     except BaseException:
         sock.close()
+        if check is not None:
+            check.close()
         raise
     slam.client = Client.REAL
     sources = RunSources(client=Client.REAL, host=host, transport=transport, scans=None, slam=slam, imu=None)
     sources.on_assembled.append(lambda loop: loop.odom_listeners.append(slam.odom_step))
     sources.closers.append(sock.close)
+    if check is not None:
+        sources.closers.append(check.close)
+        sources.on_assembled.append(lambda loop: setattr(slam, "own_rows", _WarnedRows(loop)))
     return sources
+
+
+class _WarnedRows:
+    """The SLAM source's rows of the own match, as the loop's warnings (the record and the status's last few)."""
+
+    def __init__(self, loop) -> None:
+        self._loop, self.n = loop, 0
+
+    def append(self, row: dict) -> None:
+        self.n += 1
+        self._loop.warn(self._loop._t(int(self._loop.clock())), row["kind"],  # noqa: SLF001
+                        {k: v for k, v in row.items() if k != "kind"}, key=self.n)
+
+
+def own_match_check(prep: RunPrep):
+    """The truck's own match beside the SLAM's answers (plan 2026-12-27-slam-own-match.md), or None: switched off, no
+    map at hand, or a process that cannot start -- the run goes on with the SLAM's answers as they are."""
+    from forklift_core.live.slam_check import CheckApart
+
+    if getattr(prep.paths, "slam_own_match", "on") != "on" or getattr(prep, "map_grid", None) is None:
+        return None
+    out = getattr(prep.paths, "insert_depth_dir", None)  # the run's folder, when it has one
+    try:
+        return CheckApart(prep.map_grid, prep.geometry.unloaded_footprint, lidar_mount(prep), prep.rear_offset_m,
+                          log=None if out is None else str(Path(out) / "slam_scans.bin"))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _real_slam_sources(prep: RunPrep, host, transport, scan, imu, box: dict, path: str) -> RunSources:
@@ -3457,6 +3492,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
             "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
+            "slam_own_match": getattr(getattr(prep, "paths", None), "slam_own_match", "on"),
             **({} if linked_play(getattr(prep, "kin", None)) is None else {"steer_link": prep.kin.play.link.spec()}),
             "state_max_age_s": RUN_HOST_CFG.state_max_age_s,
             "scope": "S10-A commands, STATEs, odometry and stop transitions (no position accuracy, pocket contact, "
