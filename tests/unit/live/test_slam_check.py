@@ -161,6 +161,7 @@ class Check:
 
     def ask(self, scan, stamp_ns, slam, epoch):
         self.asked.append(scan.scan_id)
+        self.epoch = epoch
         return self.takes
 
     def take(self, scan_id):
@@ -228,6 +229,7 @@ def test_what_the_own_match_said_before_is_no_evidence_for_a_place_looked_for_an
     r = Rig(check=c)
     r.started()
     _, sent = r.one()
+    before = c.epoch
     c.say[sent.scan.scan_id] = said(True)
     r.step(20)
     c.takes = False
@@ -235,3 +237,4 @@ def test_what_the_own_match_said_before_is_no_evidence_for_a_place_looked_for_an
     r.step(100)  # a scan taken after it
     [(reply, *_)], _ = r.one()
     assert reply.epoch == 1 and reply.map_from_odom == (0.0, 0.0, 0.0)
+    assert c.epoch != before  # and the check's own memory starts over (its ``judge``'s epoch)

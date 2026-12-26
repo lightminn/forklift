@@ -797,7 +797,7 @@ class RealSlamSource:
         if self.check is None:
             self._out.append(row)
             return
-        asked = self.check.ask(f["scan"], f["stamp_ns"], r.map_from_odom, f["target"])
+        asked = self.check.ask(f["scan"], f["stamp_ns"], r.map_from_odom, (f["target"], f["epoch"]))
         self._checking.append((row, received if asked else None, f["target"]))  # in order, those not asked too
 
     def _checked(self, now: int) -> None:
