@@ -91,7 +91,7 @@ function keptStop(id) {
 }
 // sending the truck to a place: sent: the goal this page sent last; moved: the place was changed since; nudge: driven by hand until its
 // wheels were seen turning; resume: {id, until}: [이어 가기], said again until the state shows it taken; map: the map the place is on
-const G = { sent: null, moved: false, nudge: false, resume: null, map: null, held: keptStop(), again: keptStop() !== null }; // held: the goal a STOP was pressed on: not watched from then on; again: pressed before this page was loaded anew, perhaps never sent
+const G = { lacks: null, sent: null, moved: false, nudge: false, resume: null, map: null, held: keptStop(), again: keptStop() !== null }; // held: the goal a STOP was pressed on: not watched from then on; again: pressed before this page was loaded anew, perhaps never sent
 const marks = createMarks();
 const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, pickId: null, elsewhere: null, down: null, aim: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
@@ -985,12 +985,13 @@ function draw() {
   const coming = hub.status?.switching || hub.status?.child && !hub.status.child.listening;
   S.startAt = coming ? S.startAt ?? now() : null;
   S.findAt = st?.goto && !gotoPose(st.goto) && !placesOf(st) ? S.findAt ?? now() : null;
+  G.lacks = st && !st.goto ? G.lacks ?? now() : null;
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { relives: S.r !== null, task: round, marks, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) } },
-    spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, relives: S.r !== null },
+    spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
     oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
       notes: limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status }) } : null };
   const card0 = pageView(seen0);
