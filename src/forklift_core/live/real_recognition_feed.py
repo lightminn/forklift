@@ -21,6 +21,7 @@ Warnings (quality shortfalls; the observation goes on, the user's 2026-12-05 rul
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 
 import hashlib
@@ -415,25 +416,42 @@ class DeckLook:
     """The pallet's deck read a few times a second while the forks go in (``perception.deck_tracking``, plan
     2026-12-26-insert-deck-tracking): the loop's tick says where the pallet is by its own reckoning and takes what the last frame
     said. Taking the frame, the read (on a pool of its own) and the frame kept under ``record_dir`` are a thread's of its own.
-    Records only: nothing is driven by it, and a read that fails is one missing."""
+    A read that fails is one missing. ``seen``: the rear axle's side of the way in (m, left positive) and heading off it by the
+    last three reads (``pallet_align.Sight``), for the insert to be steered by -- only with the file ``steer_file`` there as
+    the way in begins (looked for on the thread); None: nothing is driven by the camera."""
 
     STALL_S = 5.0            # a read this long is none any more, and there are no more
     EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s
     FRESH_NS = 250_000_000   # the newest frame, no older
 
-    def __init__(self, adapter, mount: Mount, pool, spec, record_dir=None) -> None:
+    def __init__(self, adapter, mount: Mount, pool, spec, record_dir=None, steer_file=None) -> None:
         from forklift_core.perception.deck_tracking import Deck
+        from forklift_core.survey import pallet_align
+
+        self._pa, self._steer_file, self._steers, self._sight = pallet_align, steer_file, False, pallet_align.Sight(0.0)
+        self.seen_n = 0  # the reads ``seen`` has had: what is judged by it is judged again on a new one alone
+        self._odoms = collections.deque(maxlen=400)  # (ns, the wheels' pose): a read is of a frame taken before
 
         self._adapter, self._mount, self._pool, self._deck, self._dir = adapter, mount, pool, Deck.of(spec), record_dir
         self._begun, self._box, self.follow, self._pose, self._seen, self._n = 0, None, None, None, 0, 0
 
-    def step(self, now_ns: int, face, tip_x_m: float) -> dict | None:
-        """``face``: the pallet's face (x, y, way in) in base_link by the loop. A new read's row, else None."""
+    @property
+    def seen(self) -> tuple[float, float] | None:
+        return None if not self._steers or self._sight.pose is None else self._sight.pose[1:]
+
+    def step(self, now_ns: int, face, tip_x_m: float, odom, rear_x_m: float, odom_ns: int | None = None) -> dict | None:
+        """``face``: the pallet's face (x, y, way in) in base_link by the loop; ``odom``: the wheels' pose, of the state that came
+        at ``odom_ns``; ``rear_x_m``: the rear axle in base_link. A new read's row, else None."""
         from forklift_core.perception.deck_tracking import DeckFollow
 
         if self.follow is None:
             self.follow, self._pose, self._seen = DeckFollow(tip_x_m, deck=self._deck), None, 0
             self._n += 1
+            self._steers, self._sight = False, self._pa.Sight(tip_x_m - rear_x_m)
+            self._odoms.clear()
+        if self._odoms:
+            self._sight.rolled(self._odoms[-1][1], odom)
+        self._odoms.append((now_ns if odom_ns is None else odom_ns, odom))
         row, box = None, self._box
         if box is not None and "out" in box:
             self._box = None
@@ -441,7 +459,11 @@ class DeckLook:
                 read, pose, at_ns = box["out"]
                 if read.face is not None:
                     self._pose = pose
-                self._seen = at_ns
+                self._seen, self._steers = at_ns, box["steers"]
+                if read.face is not None:
+                    then = next((o for t, o in reversed(self._odoms) if t <= at_ns), self._odoms[0][1])
+                    self.seen_n += 1
+                    self._sight.took(self._pa.since(self._pa.from_face(read.face, rear_x_m), then, odom))
                 row = {**self.follow.took(at_ns / 1e9, read), "t1_ns": at_ns, "took_ms": round((now_ns - at_ns) / 1e6)}
             elif box["n"] == self._n and box.get("why"):
                 row = {"why": box["why"]}
@@ -455,13 +477,15 @@ class DeckLook:
         """The way in is over: what was read of it (None: nothing was going on)."""
         if self.follow is None:
             return None
-        out, self.follow = self.follow.summary(), None
+        out, self.follow = {**self.follow.summary(), "steered": self.seen is not None}, None
+        self._steers = False
         return out
 
     def _read(self, box, now_ns, face, follow, pose, seen) -> None:
         import dataclasses
 
         try:
+            box["steers"] = self._steer_file is not None and self._steer_file.exists()
             w = self._adapter.window(max(seen + 1, now_ns - self.FRESH_NS), now_ns, 1)
             if w is None:
                 box["out"] = None
@@ -710,7 +734,7 @@ def nominal_fork_fit(spec):
 def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, config_hash: str, pallet_id: str,
                 check_pallet_pose, map_id, rear_offset_m: float, clock, lift_now=None, lift_homed_now=None,
                 worker=None, closers: list | None = None, read_workers: int | None = None,
-                record_dir=None, insert_dir=None) -> Feed:
+                record_dir=None, insert_dir=None, steer_file=None) -> Feed:
     """``recognition``: ``bundled_recognition.load_recognition_config``'s dict. The thread worker (unless one is
     given) is put on ``closers`` at once, ahead of whatever the caller adds after (the camera's). Its frame reads
     run on ``read_workers`` child processes (``read_pool``; default ``read_pool.WORKERS``, 0 = in the worker's own
@@ -719,7 +743,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
     loop, which publishes it and holds the ARM on it. ``record_dir``: the run's ``recognition/`` folder when
     ``real_autonomy --record-recognition`` asked for it -- every observation's input and result kept there
     (``recognition_record``; ``Feed.recorder``), closed after the worker. ``insert_dir``: where the depth read on the way in
-    is kept (``DeckLook``)."""
+    is kept, ``steer_file``: the switch of the insert steered by it (``DeckLook``)."""
     from forklift_core.live import recognition_worker as rw
     from forklift_core.live.real_recognition import Setup
 
@@ -803,7 +827,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         if pool is not None and getattr(recognition["params"], "blade_way", False):
             setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
         if pool is not None:
-            setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir)
+            setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir, steer_file=steer_file)
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
+from forklift_core.mission.insert_follow import bend_to_middle
 from forklift_core.planning.geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 
@@ -158,11 +159,8 @@ class Sight:
 
 
 def bend_in(shape: Shape, p, x1: float, k_most: float) -> float:
-    """1/m: the bend that brings the tips, the axle at ``x1`` at the end, to the pallet's middle: held over the way left it
-    moves them there by k * left * (axle_tip + left / 2)."""
-    left = max(0.10, x1 - p[0])
-    end = p[1] + (shape.axle_tip + left) * math.sin(p[2])
-    return max(-k_most, min(k_most, -end / (left * (shape.axle_tip + left / 2.0))))
+    """1/m: the bend that brings the tips, the axle at ``x1`` at the end, to the pallet's middle."""
+    return bend_to_middle(p[1], p[2], x1 - p[0], shape.axle_tip, k_most)
 
 
 def room_in(shape: Shape, p, x1: float, k: float) -> float:

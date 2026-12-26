@@ -424,9 +424,9 @@ class DeckLook:
     def __init__(self, r, fails=False):
         self.r, self.fails, self.steps, self.ends, self.on = r, fails, [], 0, False
 
-    def step(self, now_ns, face, tip_x_m):
-        assert self.r.core.ms.phase == "insert"
-        self.on = True
+    def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+        assert self.r.core.ms.phase == "insert" and odom == self.r.loop.odom_pose and rear_x_m < 0.0 and odom_ns <= now_ns
+        self.on, self.pallet = True, self.r.core.pocket["planning_pickup"]
         self.steps.append((face, tip_x_m))
         if self.fails:
             raise ValueError("x")
@@ -472,3 +472,47 @@ def test_the_camera_on_the_deck_is_recorded_and_shown_and_moves_nothing():
     _, _, failed, _, same = _inserted(lambda r: DeckLook(r, fails=True))
     assert same == trail  # nor does its failure
     assert any(e["t"] == "deck_track" and e["why"] == "failed:ValueError" for e in failed)
+
+
+class Steers(DeckLook):
+    """The camera has the pallet ``left`` m beside where it was registered, the switch on."""
+
+    def __init__(self, r, left):
+        super().__init__(r)
+        self.left = left
+
+    @property
+    def seen(self):
+        x, y, yaw = self.r.loop._rear_now  # noqa: SLF001
+        p = self.r.core.pocket["planning_pickup"]
+        off = math.remainder(yaw - p.yaw_rad, math.tau)
+        return -math.sin(p.yaw_rad) * (x - p.x_m) + math.cos(p.yaw_rad) * (y - p.y_m) - self.left, off
+
+
+@pytest.mark.parametrize("left", [0.012, -0.012])
+def test_with_the_switch_the_insert_goes_to_where_the_camera_has_the_pallet(left):
+    def tips(look_of):
+        r, look, events, shown, trail = _inserted(look_of)
+        assert not ended(r) and trail, r.core.commands.end_reason
+        x, y, yaw = r.loop._rear_now  # noqa: SLF001
+        p, tip = look.pallet, r.core.geometry.axle_to_fork_tip_m
+        x, y = x + tip * math.cos(yaw) - p.x_m, y + tip * math.sin(yaw) - p.y_m
+        return -math.sin(p.yaw_rad) * x + math.cos(p.yaw_rad) * y, events, shown
+
+    was, _, _ = tips(DeckLook)
+    now, events, shown = tips(lambda r: Steers(r, left))
+    assert abs(was) < 0.004 and (now - was) * left > 0.0 and abs(now - left) < 0.006, (was, now)
+    assert any(x is not None and x["steers"] for x in shown)
+    assert any(e["t"] == "deck_track" and e["steered_by"] is not None for e in events)
+
+
+def test_the_insert_ends_where_the_camera_has_the_axle_beside_the_way():
+    """The truck on its way, the camera having the tips in the pallet's middle and the axle 15 mm beside: the follower does not
+    arrive, being told the camera's place -- the insert ends in the last 8 mm all the same: the permission may not let the last
+    millimetre be crept, and the truck stood there for good (HIL 33525)."""
+    class Beside(DeckLook):
+        seen = property(lambda self: (0.015, -0.015 / self.r.core.geometry.axle_to_fork_tip_m))
+
+    r, look, events, shown, trail = _inserted(Beside)
+    assert not ended(r) and trail, r.core.commands.end_reason
+    assert r.core.trackers["insert"].here_to_goal_m() > 0.002

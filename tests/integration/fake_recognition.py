@@ -9,6 +9,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_sure_m``: a C whose lens stands farther from the face than this reads it in ``c_far_frames`` of its frames only (the
   truck's camera, 2026-12-23: every frame at 0.52 and 0.66 m, 3 and 0 of 15 at 0.83 m), and says it does not see through
   the openings;
+- ``deck``: the camera has the pallet while the forks go in, and steers;
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
@@ -94,18 +95,40 @@ def install(cfg: dict) -> None:
 
     def keep_box(prep, owner, spec_pair, closers, clock, box, record_dir=None, **_):  # no deck to look at here
         where.update(box=box, rear_offset_m=float(prep.rear_offset_m))  # the loop is put in the box later
-        return made(prep, owner, spec_pair, closers, clock, box, record_dir)
+        got = made(prep, owner, spec_pair, closers, clock, box, record_dir)
+        if cfg.get("deck"):
+            got[0].setup.deck_look = Deck()
+        return got
+
+    class Deck:
+        """The camera on the pallet's deck while the forks go in (``feed.DeckLook``), steering: every tick, without error."""
+
+        n = seen_n = 0
+
+        def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+            ((cx, cy, yaw), *_), rear = places()
+            half = float(cfg["depth_m"]) / 2
+            _, side, off = compose(inverse((cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)), rear)
+            self.seen, self.n = (side, math.remainder(off, math.tau)), self.n + 1
+            self.seen_n += 1
+            return {"why": "", "side_true_m": side} if self.n % 10 == 0 else None
+
+        def end(self):
+            n, self.n, self.seen = self.n, 0, None
+            return {"reads": n} if n else None
+
+        seen = None
+
+    def places():
+        """The pallets' and the rear axle's places, in one frame."""
+        if cfg.get("truth") is None:
+            return [cfg["pallet"]], where["box"]["loop"].odom_pose
+        at = Path(cfg["truth"])
+        all_ = np.frombuffer((at / "pallet_now").read_bytes(), "<f8").reshape(-1, 3)
+        return all_.tolist(), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
 
     def make_read(mount, pool=None, gate=None):
         cam_x = float(mount.transform[0, 3])
-
-        def places():
-            """The pallets' and the rear axle's places, in one frame."""
-            if cfg.get("truth") is None:
-                return [cfg["pallet"]], where["box"]["loop"].odom_pose
-            at = Path(cfg["truth"])
-            all_ = np.frombuffer((at / "pallet_now").read_bytes(), "<f8").reshape(-1, 3)
-            return all_.tolist(), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
 
         def face(pallet, rear, stage):
             """The middle of its entry face from base_link, as the stage reads it."""

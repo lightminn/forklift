@@ -2694,7 +2694,9 @@ class RealLoop:
 
     def _deck_look_tick(self, now_ns: int, rear) -> None:
         """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
-        read, ``deck_track_end`` when the insert is over. Recorded and shown; nothing of the insert goes by it."""
+        read, ``deck_track_end`` when the insert is over. Recorded and shown; the insert is steered by it only with the switch
+        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``)."""
+        self.core.insert_sight = None
         look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
         if look is None:
             return
@@ -2712,14 +2714,17 @@ class RealLoop:
             face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
                                   float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
-            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off)
+            row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
+                            self.samples[-1].host_ns if self.samples else None)
+            seen = self.core.insert_sight = getattr(look, "seen", None)
+            self.core.insert_sight_n = getattr(look, "seen_n", 0)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
             self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
             return
         if row is not None:
-            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), **row})
+            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
             if row.get("face"):
-                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")}
+                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
 
     GYRO_BATCH_S = 0.2
 
@@ -5371,8 +5376,7 @@ class RealLoop:
                 or "c_region" not in reg.extra:
             return "c_registration_lost"
         region = reg.extra["c_region"]
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        rear_, face_ = self._c_rear_face(reg)
         fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
         # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
@@ -5420,6 +5424,16 @@ class RealLoop:
     INSERT_PLACE_M = 0.01
     INSERT_CORNER_M = 0.15  # half the forks' outer width, and more, where their record is missing
 
+    def _c_rear_face(self, reg) -> tuple:
+        """Where C's fork fit is judged: the rear axle and the pallet's face on the map -- the axle's side and heading the
+        camera's while the insert is steered by it (``MissionCore.insert_sight``), or the correction would read as a miss."""
+        from forklift_core.live.recognition_worker import compose
+        from forklift_core.mission.insert_follow import rear_as_seen
+
+        applied, seen = self.core._applied_now(), self.core.insert_sight  # noqa: SLF001
+        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        return (rear if seen is None else rear_as_seen(rear, face, *seen)), face
+
     def _c_fit_at_stop(self, booked, reg) -> dict:
         """The fork fit over the stop this piece leaves room for (``_c_envelope``). ``over``: what of it is the speed's
         alone, the truck fitting as it stands here -- None (it does not), ``"outside"`` (the stop ends with the forks'
@@ -5427,11 +5441,9 @@ class RealLoop:
         ``INSERT_SLOW_MPS`` its stop fits, ``_slowed_mps``) or ``"slow"`` (not at that either)."""
         from forklift_core.live import c_region as cr
         from forklift_core.live import fork_trial as ft
-        from forklift_core.live.recognition_worker import compose
 
         recog = reg.extra["c_region"]["recognition"]
-        applied = self.core._applied_now()  # noqa: SLF001
-        rear, face = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
+        rear, face = self._c_rear_face(reg)
 
         def at_stop(env):
             return cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
