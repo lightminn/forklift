@@ -10247,15 +10247,15 @@ class MissionCore:
     def _b_way_off(self, tracker, way) -> str | None:
         """Whether a B's next leg, driven back to its path from the stand, leaves the bounds the loop stops a B at
         (``b_off_path``): a heading bound of its own, narrower than the steering's coming back needs."""
-        from forklift_core.planning.b_approach import path_deviation
+        from forklift_core.planning.b_approach import path_deviations
 
         poses, _, _ = tracker.path_arrays()
         at = int(tracker.leg_end_index)
         ends = [int(e) for e in getattr(tracker, "_leg_ends", ()) if int(e) > at]
         leg = np.asarray(poses[at:(min(ends) if ends else len(poses) - 1) + 1], float)
-        off = [path_deviation(leg, tuple(float(v) for v in p)) for p in way]
+        across, turned = path_deviations(leg, [tuple(float(v) for v in p) for p in way])
         bounds = self.b_request["b"]["bounds"]
-        most = max(ct for ct, _ in off), math.degrees(max(hd for _, hd in off))
+        most = float(across.max()), math.degrees(float(turned.max()))
         return "b_off_path" if (most[0] > float(bounds["cross_track_max_m"])
                                 or most[1] > float(bounds["heading_max_deg"])) else None
 

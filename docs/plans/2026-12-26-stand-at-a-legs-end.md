@@ -72,3 +72,10 @@ Found by the operating mock after that (three camera jobs, helpers slowed, side 
 tick and finished the leg on the next; the core then looked at the leg after the new one, and where the new one was the last it
 raised "no further leg to start", which ended the third job's approach. The check now runs only while the tracker is on the very
 leg the monitor saw the wheels stand on (`standing_on`).
+
+Codex, second look (only what changed after the first):
+- Taken: the B's own bound (`_b_way_off`) compared the whole predicted way with the whole next leg in one tick, 21 ms for a 2 m
+  leg and 73-83 ms for 5 m on its machine; that now runs while the truck is still asked to roll. It is computed at once
+  (`path_deviations`, the same values).
+- Not taken: a finished check is used within 5 mm / 5 mrad of where it was made (`STAND_MOVED`), so a pallet exactly at the
+  edge of touching can change the answer. The tolerance is main's, and the pose itself is known no better than that.
