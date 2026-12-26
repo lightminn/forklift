@@ -657,8 +657,8 @@ def main(argv=None) -> int:
               f"{med('looks')} backed out {sum(r['outs'] for r in mine)} in {sum(r['outs'] > 0 for r in mine)} runs t {med('t_s')} s back {med('back_m')} m worst gap min "
               f"{min((r['worst_gap_mm'] for r in ins if r['worst_gap_mm'] is not None), default=None)} mm", flush=True)
         came = [w for r in mine for _, w in r.get("wrong", ()) if w]
-        if came:  # ways in by how many wrong reads came on them; the runs every one of whose ways in had them all
-            most = max(came)
+        if came:  # ways in by how many wrong reads came on them (none: over before the fault); the runs where each fault had them all
+            most = int(CASES[n].eye_fault[-1]) if CASES[n].eye_fault[-1:].isdigit() else 1
             full = [r for r in mine if (ways := [w for _, w in r["wrong"] if w]) and min(ways) == most]
             print(f"{'':24s} wrong reads a way in {({k: came.count(k) for k in sorted(set(came))})}, all {most} in {len(full)} runs: in {sum(r['end'] == 'in' for r in full)}", flush=True)
     return 0

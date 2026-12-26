@@ -4281,11 +4281,15 @@ class MissionCore:
         self.state["insert_side_max_m"] = max(side, float(self.state.get("insert_side_max_m", 0.0)))
         count = self._side_seen[1]
         if scan != self._side_seen[0]:
+            if isinstance(scan, tuple) != isinstance(self._side_seen[0], tuple):
+                count = 0  # counted by the other's answers
             count = count + 1 if side > margin else 0
             self._side_seen, self._side_at = (scan, count), float(t)
         elif count and self.insert_sight is not None and ms.phase == "insert" and float(t) - self._side_at > 1.0:
-            count = 0  # the camera said so and then nothing more: no stand for a read that does not come
-            self._side_seen = (scan, count)
+            if count < SIDE_ANSWERS:
+                count = 0  # the camera said so and then nothing more: no stand for a read that does not come
+                self._side_seen = (scan, count)
+            answers = SIDE_ANSWERS  # said so often, and nothing since that they are inside again
         if count < answers:
             return None
         self.state["insert_side"] = {"phase": ms.phase, "time_s": float(t), "tips_m": float(tips), "face_m": float(face),

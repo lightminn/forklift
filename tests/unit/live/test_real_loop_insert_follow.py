@@ -553,9 +553,30 @@ def test_the_camera_outside_the_margin_ends_the_insert_on_new_reads_alone(reads)
         assert r.core.commands.end_reason == "insert_side_margin:inside"
 
 
-@pytest.mark.parametrize("good, wrong", [(0, 3), (7, 4)])
-def test_wrong_reads_in_a_row_stand_the_truck_and_do_not_end_the_insert(good, wrong):
-    """The middle of the last seven keeps wrong ones in it after they stopped: that is no answer more (Codex)."""
+@pytest.mark.parametrize("came, ends", [(2, False), (3, True), (4, True)])
+def test_the_camera_outside_and_then_silent(came, ends):
+    """Three answers of it and no more reads: nothing has said the forks are inside again, the insert ends (Codex)."""
+    r = rig()
+    insert_begun(r)
+    look, n = r.loop._deck_look_tick, [0]  # noqa: SLF001
+
+    def seen(now_ns, rear):
+        look(now_ns, rear)
+        if r.core.ms.phase == "insert":
+            n[0] += 1
+            r.core.insert_sight, r.core.insert_sight_n = (0.05, 0.0), min(n[0] // 5, came - 1)  # the first is number 0
+
+    r.loop._deck_look_tick = seen  # noqa: SLF001
+    r.tick(120)
+    assert ended(r) is ends
+    if not ends:
+        to_lift(r)
+
+
+@pytest.mark.parametrize("good, wrong, by_slam", [(0, 3, 0), (7, 4, 0), (0, 3, 2)])
+def test_wrong_reads_in_a_row_stand_the_truck_and_do_not_end_the_insert(good, wrong, by_slam):
+    """The middle of the last seven keeps wrong ones in it after they stopped: that is no answer more, and what the SLAM's
+    answers had counted before the camera's came is none of the camera's (Codex)."""
     from forklift_core.survey.pallet_align import Sight
 
     r = rig()
@@ -569,6 +590,8 @@ def test_wrong_reads_in_a_row_stand_the_truck_and_do_not_end_the_insert(good, wr
             if n[0] % 5 == 0:
                 sight.took((0.0, 0.10 if good < n[0] // 5 <= good + wrong else 0.0, 0.0))
             if sight.pose is not None:
+                if by_slam and r.core.insert_sight_n == 0:
+                    r.core._side_seen = (-1, by_slam)  # noqa: SLF001
                 r.core.insert_sight, r.core.insert_sight_n = sight.pose[1:], n[0] // 5
 
     r.loop._deck_look_tick = seen  # noqa: SLF001
