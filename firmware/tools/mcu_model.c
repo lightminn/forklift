@@ -117,8 +117,8 @@
    --catch-up-ms N (0, the default: none): cycles a busy host kept the model from are run when it wakes, each at its own
    ms, when it is no more than N ms late; later than that they are skipped, a gap the core sees. The truck's own board was
    never late (2026-12-22 to 24, 300 min of STATEs 10.0 ms apart), the model on a loaded node was, by 29-33 ms.
-   What came over the link meanwhile is taken in the first cycle caught up, so a host silent in the same N ms can pass for
-   one that was not: keep N well under a DRIVE's validity, and leave it out of a test of the command timeout.
+   What came over the link meanwhile is read once it has caught up, never in a cycle before it was sent: keep N well under
+   a DRIVE's validity.
    --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
@@ -156,6 +156,7 @@ typedef struct {
     FILE *accept_log, *axis_log;              /* 6a: per frame / per tick records */
     bool log_failed;                          /* 6a-2b (design 10.8): a log write, flush or close failed -> exit 4 */
     bool was_state_silent;
+    bool behind; /* this cycle is one caught up (--catch-up-ms), a whole ms or more before the host's now */
     bool tx_mid; /* the last flush stopped inside a frame (its delimiter not yet out) */
     bool resync_after_cut; /* a frame was cut mid-way at a STATE cut: the poison goes first when it ends */
     long short_write_at_ms; /* test injection (see --short-write-at-ms) */
@@ -354,8 +355,8 @@ static void hal_write(void *ctx, const drive_outputs *out)
 static size_t hal_link_read(void *ctx, uint8_t *buf, size_t cap)
 {
     (void)ctx;
-    if (silent()) {
-        return 0;
+    if (silent() || B.behind) {
+        return 0; /* behind: --catch-up-ms, what came meanwhile was sent later than this cycle */
     }
     ssize_t n = read(B.fd, buf, cap);
     return n > 0 ? (size_t)n : 0;
@@ -1240,6 +1241,7 @@ int main(int argc, char **argv)
         }
         uint64_t prev = B.now_ns;
         B.now_ns = mono_ns();
+        B.behind = B.now_ns - next <= catch_up_ns && B.now_ns - next >= 1000000u;
         if (B.now_ns - next <= catch_up_ns) {
             B.now_ns = next; /* --catch-up-ms: this cycle in its own time, the missed ones after it with no wait */
         } else if (next < B.now_ns) {
