@@ -655,6 +655,64 @@ def test_a_place_picked_and_the_lease_given_back_at_once_is_gone_on_with(tmp_pat
     assert len(c.asked) == 6
 
 
+class Refusing(Console):
+    """The first ``n`` handovers refused; the place is settled again (or not) by the time it is looked at."""
+
+    def __init__(self, n, reason="goto_not_ready", detail="place"):
+        super().__init__()
+        self.n, self.no, self.closed = n, {"reason": reason, "detail": detail}, False
+
+    async def must(self, kind, **f):
+        if kind == "lease_release" and ("handoff" not in f or self.n > 0):
+            self.asked.append((kind, f))
+            if "handoff" not in f:
+                return {}
+            self.n -= 1
+            self.state["goto"]["ready"] = False
+            raise pg.s.Refused(kind, self.no)
+        return await super().must(kind, **f)
+
+    def check(self):  # a person picked the place, or the next look settled it
+        self.state["goto"]["ready"] = True
+
+
+def test_a_place_in_doubt_at_the_handover_is_waited_for_and_the_way_asked_again(tmp_path):
+    c = Refusing(1)
+    a = there(tmp_path, c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release", "lease_release", "lease_request", "goto_set", "lease_release"]
+    assert [f for k, f in c.asked if k == "lease_release"] == [{"handoff": "goto"}, {}, {"handoff": "goto"}] and a.start is not None
+
+
+@pytest.mark.parametrize("reason,detail", [("goto_not_ready", None), ("no_lease", None)])
+def test_a_handover_refused_for_anything_else_ends_as_ever(tmp_path, reason, detail):
+    c = Refusing(1, reason, detail)
+    with pytest.raises(pg.End, match=f"lease_release 거부: {reason}"):
+        there(tmp_path, c)
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]  # no stop sent: the lease is still held
+
+
+def test_a_place_in_doubt_as_the_goal_is_set_is_waited_for_too(tmp_path):
+    c, was, no = Refusing(0), Refusing.must, ["place_undecided"]
+
+    async def must(kind, **f):
+        if kind == "goto_set" and no:
+            c.asked.append((kind, f))
+            raise pg.s.Refused(kind, {"reason": no.pop()})
+        return await was(c, kind, **f)
+
+    c.must = must
+    assert there(tmp_path, c).start is not None
+    assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"] * 2
+
+
+def test_a_place_that_opens_every_time_is_not_asked_for_without_end(tmp_path, soon):
+    c = Refusing(10**6)
+    c.other = False
+    with pytest.raises(pg.NoPlace):
+        there(tmp_path, c)
+    assert len(c.asked) >= 4 and c.asked[-1] == ("lease_release", {"handoff": "goto"})
+
+
 def test_a_stop_after_a_lost_place_is_not_driven_on_from(tmp_path, monkeypatch):
     c = Console()
     c.ends = [("failed", "lost")]

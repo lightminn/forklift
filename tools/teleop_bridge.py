@@ -437,6 +437,7 @@ class Bridge:
             a_ = self.arbiter
             a_.goto_request = lambda kind, msg, now, cid: goto.request(kind, msg, now, cid, a_)
             a_.goto_handoff_ok = lambda cid: goto.handoff_ok(cid, a_)
+            a_.goto_refused = lambda cid, now: goto.handover_refused(cid, a_, now)
             a_.goto_taker_ok = lambda cid: goto.taker_ok(cid, a_)
             a_.goto_watch = lambda cid, msg, now: goto.watch(cid, msg, now, a_.conns.get(cid))
             # read when asked: the core is made below (Codex BC r1 P1-5: no handover before both MTs are measured)

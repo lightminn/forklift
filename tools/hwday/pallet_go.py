@@ -90,6 +90,10 @@ class NoAnswer(End):
     """The map's side did not answer in time."""
 
 
+class NoPlace(End):
+    """The truck's place on the map was in doubt again by the time it was to be handed over; the lease is still held."""
+
+
 class Stood(d.Again):
     """The wheels stand with the tips at the pallet: not pushed on, out and looked at anew."""
 
@@ -637,7 +641,12 @@ async def goto(c, a, way=None, wait=True):
     if getattr(a, "then", None) is not None:
         await drop_ahead(c, a, until)
         a.then = None  # once
-    await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
+    try:
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box])
+    except s.Refused as no:
+        if no.reason not in ("place_undecided", "place_pending"):
+            raise
+        return await place_again(c, a, way, wait, NoPlace(str(no)))
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
     try:
         await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "길 찾기의 답이 안 옴")
@@ -665,7 +674,31 @@ async def goto(c, a, way=None, wait=True):
     if snap.get("confirm"):
         await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, confirm=True, snap_pose=snap["pose"])
 
-    return await watched(c, a, gid, goal, shape, p, way, wait)
+    try:
+        return await watched(c, a, gid, goal, shape, p, way, wait)
+    except NoPlace as why:
+        return await place_again(c, a, way, wait, why)
+
+
+async def place_again(c, a, way, wait, why):
+    """The lease given back and the drive asked for anew: ``goto`` waits for the place first, a person's word on it too."""
+    if way.rest() is None:
+        raise why
+    c.put("goto_again", why=str(why), after_s=0.0, n=way.n)
+    say(f"  {why} — 자리가 정해지면 다시 찾습니다", big=True)
+    await give_back(c)
+    return await goto(c, a, way, wait)
+
+
+async def hand_over(c):
+    """The truck to goto_drive.py. A look taken while the way was searched may have left the truck's place open (a wheel's
+    bad reading, 2026-12-26): refused for that alone, it is asked for again; for anything else it ends as ever."""
+    try:
+        await c.must("lease_release", handoff="goto")
+    except s.Refused as no:
+        if (no.reason, no.detail) == ("goto_not_ready", "place"):
+            raise NoPlace("길을 찾는 사이 차 자리가 다시 불확실해짐") from no
+        raise
 
 
 def from_mark(a, goal, at):
@@ -694,7 +727,7 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
     watcher, others = None, False
     try:
         if c.lease is not None:
-            await c.must("lease_release", handoff="goto")
+            await hand_over(c)
             c.lease = c.gen = None
         watcher = asyncio.create_task(watch())
         said, end, last = None, time.monotonic() + GOTO_S, time.monotonic()
