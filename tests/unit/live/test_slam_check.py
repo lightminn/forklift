@@ -84,6 +84,15 @@ def test_an_answer_that_jumped_gives_way_to_the_own_match(match, boxes):
     assert not back["own"] and back["use"] == CORR
 
 
+def test_a_match_that_settles_nowhere_leaves_the_place_the_wheels_carry(match, monkeypatch):
+    """The replay of 2026-12-27 took one answer 0.23 m off: the own match had not settled on that scan."""
+    m = match()
+    ask(m, CORR, "unsettled")
+    monkeypatch.setattr(m.m, "solve_from", lambda live, start: SimpleNamespace(accepted=False, pose=start, inlier_fraction=0.0))
+    got = ask(m, JUMPED, "unsettled")
+    assert got["own"] and got["use"] == pytest.approx(CORR) and got["own_share"] > 0.8
+
+
 def test_a_scan_with_nothing_in_it_changes_nothing(match):
     got = match().judge(np.full(360, np.nan), 0.0, math.radians(1.0), ODOM, JUMPED, "blind")
     assert got["use"] == JUMPED and not got["own"]

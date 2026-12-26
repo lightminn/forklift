@@ -230,7 +230,7 @@ class RealSlamSource:
     def __init__(self, link: RealSlamLink, *, mode: str, map_id: str, start_ns: int, start_pose, odom_history,
                  odom_base, odom_gen, boot, rear_offset_m: float, session_epoch=0, clock=time.monotonic_ns,
                  events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S,
-                 check=None) -> None:
+                 start_known: bool = False, check=None) -> None:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         self.mode, self.reply_wait_s = mode, float(reply_wait_s)
@@ -248,7 +248,9 @@ class RealSlamSource:
         self._next_id = 2
         # the session's start, in progress from now on (its acceptance and deadline at the first poll, when it goes)
         self.target: dict | None = self._target(1, "start", self.start_pose, None, None)
+        self.start_known = bool(start_known)  # by more than its scans (docs/plans/2026-12-27-start-check-hidden.md)
         self.start_reason: str | None = None  # what the bridge said with the session start's ready
+        self.start_walls_hidden = False  # the start was refused with every wall in sight fitting
         self.seeds: dict = {}  # epoch -> (kind, reason): seed_state's answers
         self._ended: set = set()  # ids of seeds cancelled or voided: their late frames are counted, never taken
         self._discarded: set = set()  # (scan_id, stamp_s) of scans in flight dropped with a void
@@ -595,7 +597,7 @@ class RealSlamSource:
             if t["kind"] == "start":
                 epoch = self.session_epoch() if callable(self.session_epoch) else self.session_epoch
                 frame = rl.encode_hello(rl.Hello(int(epoch), self.map_id, t["id"], t["pose"], t["deadline_ns"],
-                                                 self.base_from_laser))
+                                                 self.base_from_laser, self.start_known))
             else:
                 frame = rl.encode_seed(rl.Seed(t["id"], t["epoch"], t["pose"], t["snapshot"], int(t["boot"]),
                                                t["deadline_ns"]))
@@ -872,6 +874,8 @@ class RealSlamSource:
             self.seeds[t["epoch"]] = (st.kind, st.reason)
         elif st.kind == "ready":
             self.start_reason = st.reason  # a warning of the bridge's (its loaded map differs), or None
+        else:
+            self.start_walls_hidden = rl.WALLS_HIDDEN in (st.reason or "")
 
     # --- the seed's inputs -------------------------------------------------------------------------------------------
     def _input_broken(self, t) -> str | None:

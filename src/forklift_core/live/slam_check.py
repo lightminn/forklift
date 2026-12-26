@@ -45,7 +45,8 @@ class OwnMatch:
     def __init__(self, points, footprint, mount, rear_offset_m: float) -> None:
         from forklift_core.survey.standing_match import StandingMatchConfig, StandingMatcher
 
-        self.m = StandingMatcher(footprint, mount, StandingMatchConfig(range_max_m=RANGE_M, count_by_wall=True))
+        self.m = StandingMatcher(footprint, mount, StandingMatchConfig(range_max_m=RANGE_M, count_by_wall=True,
+                                                                             max_iterations=80))
         self.m.preset(points)
         self.m.fit()
         self.off, self.kept, self.epoch = float(rear_offset_m), None, None
@@ -60,10 +61,13 @@ class OwnMatch:
         out = {"use": slam, "own": False, "slam": slam, "share": None, "own_share": None}
         live = self.m.look_points([(ranges, a0, da)])
         if len(live) >= 10 and len(self.m.reference) >= 10:
-            got = self.m.solve_from(live, compose(self.kept or slam, rear))
-            out["share"], out["own_share"] = self.m.share_at(live, compose(slam, rear)), got.inlier_fraction
-            if got.accepted and out["share"] < RIVAL_SHARE * got.inlier_fraction:
-                out["use"], out["own"] = tuple(float(v) for v in compose(got.pose, invert(rear))), True
+            carried = compose(self.kept or slam, rear)
+            got = self.m.solve_from(live, carried)
+            # a match that settled nowhere: where the wheels carry the last answer taken, on its own share
+            at, own = (got.pose, got.inlier_fraction) if got.accepted else (carried, self.m.share_at(live, carried))
+            out["share"], out["own_share"] = self.m.share_at(live, compose(slam, rear)), own
+            if out["share"] < RIVAL_SHARE * own:
+                out["use"], out["own"] = tuple(float(v) for v in compose(at, invert(rear))), True
         self.kept = out["use"]
         return out
 
