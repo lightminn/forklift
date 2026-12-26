@@ -3011,7 +3011,7 @@ class MissionCore:
             pocket.pop("first_frame_still_since", None)  # the still span ends wherever the truck is (Codex 4b P2)
         if self.trackers["approach"].remaining_to_goal_m() > self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M:
             return None
-        if getattr(options.planner_config, "spot_turns", False):
+        if getattr(getattr(options, "planner_config", None), "spot_turns", False):
             # a narrow aisle's last gear change may lie within the lead (``known_lead_m``): the stand begins past it, so that a
             # miss at it is still planned again
             tracker_ = self.trackers["approach"]
