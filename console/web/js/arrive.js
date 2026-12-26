@@ -7,7 +7,6 @@ export const PARTS = {
   health: { view: "health", at: "v-health" },
   bench: { view: "monitor", at: "hub-modes" },
   flash: { view: "monitor", at: "hub-fw-open", open: true },
-  goto: { view: "monitor", tab: "tele", at: "goto" },
 };
 const LOOK_MS = 20000;
 const FRAME_MS = 6000;

@@ -2,7 +2,8 @@
 // scan, and the truck to scale. Display only.
 
 import { siteGridLike } from "./sitemap.js";
-import { placeNumbers } from "./goto.js";
+import { MIDDLE_M, placeNumbers, TRUCK } from "./goto.js";
+import { goalOf } from "./spot.js";
 import { BOX, ahead, tailM } from "./moves.js";
 import { EDGES, edgeAt, outOf, turnAt } from "./platforms.js";
 import { contentBounds, easeView, worldToScreen } from "./mapview.js";
@@ -170,6 +171,7 @@ function drawMarks(c, P, s, m, tok, away = null) {
     c.stroke();
     c.setLineDash([]);
   }
+  if (m.spot || m.target) drawSpot(c, P, s, m, tok, away);
   if (m.pallet && m.drop && m.edit.length) {
     c.beginPath();
     c.moveTo(...P(...m.pallet));
@@ -196,6 +198,34 @@ function drawMarks(c, P, s, m, tok, away = null) {
     drawBox(c, P, f, tok);
     tag(c, beside(f), m.down ? "옮긴 팔레트" : `팔레트${far("pallet", f)}`, tok.pallet, tok);
   }
+}
+
+// where the truck is sent: a ring as pressed, the outline it is to stand in once the way to look or the free spot is known
+function drawSpot(c, P, s, { spot, target }, tok, away) {
+  const yaw = target?.[2] ?? spot?.yaw ?? null;
+  const rear = target ?? (spot && yaw !== null ? [...goalOf(spot).goal, yaw] : null);
+  const at = rear ? [rear[0] + MIDDLE_M * Math.cos(yaw), rear[1] + MIDDLE_M * Math.sin(yaw)] : spot.at;
+  if (rear) {
+    const f = [rear[0], rear[1], (yaw * 180) / Math.PI];
+    shape(c, P, f, [[TRUCK.front, 0.33], [TRUCK.front, -0.33], [-TRUCK.rear, -0.33], [-TRUCK.rear, 0.33]]);
+    Object.assign(c, { strokeStyle: tok.drop, lineWidth: 3 });
+    c.setLineDash([9, 6]);
+    c.stroke();
+    c.setLineDash([]);
+    shape(c, P, f, [[0.5, 0.16], [0.8, 0], [0.5, -0.16]], false); // which way it looks there
+    c.stroke();
+  } else {
+    c.beginPath();
+    c.arc(...P(...at), 13, 0, 7);
+    Object.assign(c, { strokeStyle: tok.drop, lineWidth: 4 });
+    c.stroke();
+    c.beginPath();
+    c.arc(...P(...at), 4, 0, 7);
+    c.fillStyle = tok.drop;
+    c.fill();
+  }
+  const [x, y] = P(...at);
+  tag(c, [x, y - 32 - (rear ? 0.45 * s : 0)], `갈 곳${away && spot ? `, 차에서 ${away(at).toFixed(1)} m` : ""}`, tok.drop, tok, true);
 }
 
 // low boxes the truck goes round: hatched as something that stands there; the one being changed has its edges and its turn to hold

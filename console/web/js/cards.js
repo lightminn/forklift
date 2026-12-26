@@ -3,6 +3,7 @@
 
 import { drivable, selfDriving } from "./hands.js";
 import { moveView, placesOf, startsIn, WAITING } from "./moves.js";
+import { spotView } from "./spot.js";
 import { byOperating, operateCard } from "./operatepage.js";
 import { madeOf, mapView } from "./surveys.js";
 import { driveWords, NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
@@ -10,6 +11,7 @@ import { driveWords, NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords 
 export const ICON = {
   drive: '<svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="17"/><circle cx="22" cy="22" r="4.5"/><path d="M5.5 19h12M26.5 19h12M22 26.5V39"/></svg>',
   map: '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M5 9h20v8h14v20H5z"/><path d="M12 30c4-8 10-1 13-7" stroke-dasharray="3 4"/><circle cx="29" cy="24" r="2.5"/></svg>',
+  go: '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M27 39s11-11 11-20a11 11 0 0 0-22 0c0 9 11 20 11 20z"/><circle cx="27" cy="19" r="4"/><path d="M4 37h12" stroke-dasharray="3 4"/></svg>',
   move: '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M4 32h34M8 32v6M21 32v6M34 32v6M4 38h34"/><rect x="10" y="12" width="22" height="16"/><path d="M21 12v6"/></svg>',
 };
 const choice = (act, icon, name, say, moves = false) => `<button class="choice${moves ? " moves" : ""}" type="button" data-act="${act}">${ICON[icon]}<b>${name}</b><span>${say}</span></button>`;
@@ -57,22 +59,23 @@ export function pageView(v) {
       text: v.doingBefore ? "차는 하던 일을 계속하고 있을 수 있습니다. 다시 잇고 있습니다." : "차는 1초 안에 스스로 섭니다. 다시 잇고 있습니다.",
       mid: `<p class="note">${screen === "drive" && hands.go && now - link.since < 10000 ? "10초 안에 돌아오면 누르지 않아도 이어집니다. " : ""}지도에 보이는 차는 끊기기 전 자리입니다.</p>` };
   }
-  if (link.down && !(["move", "map"].includes(screen) && hub) && !(screen === "home" && hub?.child && now - link.since < 10000)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
+  if (link.down && !(["move", "map", "go"].includes(screen) && hub) && !(screen === "home" && hub?.child && now - link.since < 10000)) return { tone: "idle", word: "차와 잇는 중입니다", title: "차를 찾고 있습니다", text: "차의 전원이 켜져 있으면 곧 이어집니다. 켠 지 얼마 안 됐으면 1분쯤 걸립니다.", far: "지금은 차에 닿지 않습니다" };
   const place = doing ? null : placeNote(v);
   if (screen === "home") {
     const starts = v.starting !== null && v.starting !== undefined || link.down;
-    const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${DOING[doing]}</b>세우려면 STOP 을 누르세요${["goto", "round"].includes(doing) ? '<br><span data-live="way"></span>' : ""}</div>`
+    const note = stuck ? `<div class="doing"><b>${stuck.title}</b>${stuck.text}</div>` : doing ? `<div class="doing"><b>${doing === "goto" && st.goto.goal.waiting?.press ? "지켜보는 화면이 없어 서 있습니다" : DOING[doing]}</b>${doing === "goto" && st.goto.goal.waiting?.press ? "[한 곳으로 보내기]에서 이어 갑니다" : "세우려면 STOP 을 누르세요"}${["goto", "round"].includes(doing) ? '<br><span data-live="way"></span>' : ""}</div>`
       : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>${stopWords(st.why).text || "할 일을 고르면 다시 움직일 수 있습니다"}</div>`
       : starts ? `<div class="doing"><b>차의 프로그램을 준비하고 있습니다</b>${startsIn(v.starting)} <span data-live="starting"></span></div>`
       : place ? `<div class="doing"><b>${place.title}</b>${place.text}</div>` : "";
     return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: stuck || doing || starts || st?.mode === "STOPPED" ? "" : driveWords(st, { mine: v.hasLease }), pick: note.includes(place?.title) ? place.pick : undefined,
       mid: `${note}<div class="choices">${choice("drive", "drive", "운전하기", "키보드, 게임패드, 화면으로 몹니다")}${
-        choice("map", "map", "지도 만들기", hub?.survey?.build?.state === "running" ? "지도를 그리고 있습니다" : madeOf(hub, v.map?.dismissed) ? "그린 지도가 나왔습니다. 보고 쓰세요" : hub?.survey?.drive_map?.ready ? "새로 만들거나 다른 지도로 바꿉니다" : "아직 지도가 없습니다. 여기서 시작하세요")}${choice("move", "move", "팔레트 옮기기", !hub?.survey?.drive_map?.ready ? "지도를 먼저 만들어야 합니다" : byOperating(hub) ? "지도에서 자리를 찍으면 운용 모드로 옮깁니다" : "지도에서 자리를 찍으면 차가 옮깁니다")}</div>` };
+        choice("map", "map", "지도 만들기", hub?.survey?.build?.state === "running" ? "지도를 그리고 있습니다" : madeOf(hub, v.map?.dismissed) ? "그린 지도가 나왔습니다. 보고 쓰세요" : hub?.survey?.drive_map?.ready ? "새로 만들거나 다른 지도로 바꿉니다" : "아직 지도가 없습니다. 여기서 시작하세요")}${choice("spot", "go", "한 곳으로 보내기", hub?.survey?.drive_map?.ready ? "지도에서 찍은 곳까지 차가 스스로 갑니다" : "지도를 먼저 만들어야 합니다")}${choice("move", "move", "팔레트 옮기기", !hub?.survey?.drive_map?.ready ? "지도를 먼저 만들어야 합니다" : byOperating(hub) ? "지도에서 자리를 찍으면 운용 모드로 옮깁니다" : "지도에서 자리를 찍으면 차가 옮깁니다")}</div>` };
   }
   if (stuck) return stuck;
   const other = (own) => (doing && doing !== own ? DOING[doing] : null);
   if (screen === "move" && v.oper) return operateCard({ ...v, ...v.oper, doing: other("operating"), unfinished: st?.survey?.state === "started" && doing === null });
   if (screen === "move") return moveView({ ...v, ...v.move, doing: other("round"), unfinished: st?.survey?.state === "started" && doing === null });
+  if (screen === "go") return spotView({ ...v, ...v.spot, doing: other("goto"), unfinished: st?.survey?.state === "started" && doing === null, hand: () => driveView(v, null) });
   if (screen === "map") return mapView({ ...v, ...v.map, doing: other("survey"), drive: () => driveView(v, null), choices: (list) => `<div class="choices">${list.map((x) => choice(...x)).join("")}</div>` });
   const drive = driveView(v, doing);
   return { ...drive, pick: place?.pick, mid: `${drive.mid ?? ""}<p class="note" data-live="place"></p>` }; // its words come and go while the stick is held: the card stays
