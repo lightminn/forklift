@@ -34,6 +34,16 @@ def test_the_jumps_are_the_reads_own_and_not_the_trucks_moving(operating, wrong,
     assert ("켜지 않는다" in dj.told(side)) is (row > 3)
 
 
+@pytest.mark.parametrize("side_mm, good", [
+    ([24, 24, 24, 24, 0, 0, 0, 0], False),  # the first ones wrong: the middle of them all is neither (Codex)
+    ([0] * 7 + [40, 40, 0, 40, 40] + [0] * 7, False),  # four of seven, not in a row (Codex)
+    ([0] * 7 + [40, 40, 40] + [0] * 7, True),
+    ([1.5 * i for i in range(20)], True),  # the wheels' turn counted wrong: a drift, no jump
+    ([0] * 6, False)])
+def test_what_moves_the_steerings_place_says_no(side_mm, good):
+    assert ("켜지 않는다" not in dj.told([s / 1e3 for s in side_mm])) is good
+
+
 def test_the_ways_in_of_a_folder_are_told_apart(tmp_path, capsys):
     missed = {"e": "tracked", "id": "b", "face": None, "why": "no_plane"}
     (tmp_path / "logs").mkdir()
@@ -42,6 +52,6 @@ def test_the_ways_in_of_a_folder_are_told_apart(tmp_path, capsys):
     (tmp_path / "run.jsonl").write_text("\n".join(lines(*rows(operating=True), end, *rows(operating=True, n=2), end)))
     assert dj.main([str(tmp_path)]) == 0
     said = capsys.readouterr().out.splitlines()
-    assert len(said) == 4 and "개수 1" in said[1] and "볼 수 없음" in said[3]
+    assert len(said) == 4 and "개수 1" in said[1] and "판단 못 함" in said[3]
     (tmp_path / "none.jsonl").write_text('{"e": "say"}\n')
     assert dj.main([str(tmp_path / "none.jsonl")]) == 1
