@@ -127,6 +127,49 @@ def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+def since(pose, was, now) -> tuple[float, float, float]:
+    """``pose`` moved on as the truck went from ``was`` to ``now`` by its wheels."""
+    dx, dy, c, s = now[0] - was[0], now[1] - was[1], math.cos(pose[2] - was[2]), math.sin(pose[2] - was[2])
+    return pose[0] + c * dx - s * dy, pose[1] + s * dx + c * dy, _wrap(pose[2] + now[2] - was[2])
+
+
+class Sight:
+    """Where the truck is by the camera on the way in: the middle of its last three reads, each brought to now by the wheels --
+    one read that is wrong moves it by nothing, and with none coming any more the wheels carry it on. None before three."""
+
+    def __init__(self):
+        self.reads = []
+
+    def rolled(self, was, now) -> None:
+        self.reads = [since(p, was, now) for p in self.reads]
+
+    def took(self, p) -> None:
+        """A read, already where the truck is now."""
+        self.reads = [*self.reads[-2:], tuple(p)]
+
+    @property
+    def pose(self) -> tuple[float, float, float] | None:
+        return None if len(self.reads) < 3 else tuple(sorted(v)[1] for v in zip(*self.reads, strict=True))
+
+
+def bend_in(shape: Shape, p, x1: float, k_most: float) -> float:
+    """1/m: the bend that brings the tips, the axle at ``x1`` at the end, to the pallet's middle: held over the way left it
+    moves them there by k * left * (axle_tip + left / 2)."""
+    left = max(0.10, x1 - p[0])
+    end = p[1] + (shape.axle_tip + left) * math.sin(p[2])
+    return max(-k_most, min(k_most, -end / (left * (shape.axle_tip + left / 2.0))))
+
+
+def room_in(shape: Shape, p, x1: float, k: float) -> float:
+    """The least room beside the blades from ``p`` on with the bend ``k`` until the axle is at ``x1``."""
+    p, least = tuple(p), math.inf
+    while p[0] < x1:
+        p = _on(p, 0.01, k)
+        room = shape.room(p)
+        least = least if room is None else min(least, room)
+    return least
+
+
 class WayIn:
     """The watch on a way in with the motor held (D5): where the blades will be 5 cm on (the truck stands 3.7 cm after its
     stop from 0.10 m/s), turning on as they have since it began. ``least``: the least room so far, for the way back."""
@@ -136,7 +179,7 @@ class WayIn:
 
     def step(self, p, rolled_m: float, seen=None) -> bool:
         """``rolled_m``: since it began. True: leave it now. ``seen``: the camera's pose of the moment, the room judged by it
-        and ``p``, the wheels', left the bend only (tools/pallet_align_sim.py; the truck gives none)."""
+        and ``p``, the wheels', left the bend only (a way in steered by it)."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
         self.rolled = rolled_m
         at = p if seen is None else seen
