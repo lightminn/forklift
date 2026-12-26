@@ -211,6 +211,18 @@ def margin_record(result) -> dict:
     return {"margin_attempt": margin, "path_source": source}
 
 
+def _narrow_search(start, goal, obstacles, footprint, bounds, config, occupancy, deadline) -> PlanResult:
+    """``config.spot_turns``: a short usual search, then lining up with the goal and turning on the spot. The whole ladder, which
+    takes minutes to say no in an aisle hardly longer than the truck, only after these."""
+    from forklift_core.planning import spot_turn
+
+    now = time.monotonic()
+    until = {SearchBudget: lambda: now + float(deadline.seconds), op.WayLimit: lambda: deadline.now(),
+             type(None): lambda: inf}.get(type(deadline), lambda: deadline)()
+    until = min(until, now + determinism.budget(spot_turn.MISSION_WALL_S))
+    return spot_turn.search(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=until)
+
+
 def _search(
     start, goal, obstacles, footprint, bounds, config, extended=True, occupancy=None, deadline=None
 ) -> PlanResult:
@@ -218,6 +230,15 @@ def _search(
     intervals, then (``extended``) on the fine lattice with more budget and a
     shorter primitive, if it runs out. With ``config.margin_ratio`` set, one
     attempt at that share of the curvature limit first (``_margin_rung``)."""
+    if getattr(config, "spot_turns", False):
+        began, config = time.monotonic(), replace(config, spot_turns=False)
+        got = _narrow_search(start, goal, obstacles, footprint, bounds, config, occupancy, deadline)
+        if got.success:
+            if isinstance(deadline, SearchBudget):
+                deadline.spent_s.append(time.monotonic() - began)
+            return replace(got, analytic_expansion_interval=config.analytic_expansion_interval, search_attempts=())
+        if isinstance(deadline, op.WayLimit):
+            deadline.given_s += time.monotonic() - began  # as the margin rung's
     budget = deadline if isinstance(deadline, SearchBudget) else None
     if budget is not None:
         started = time.monotonic()

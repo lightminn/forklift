@@ -738,6 +738,7 @@ def run_paths(args):
                        insert_depth_check=args.insert_depth_check,
                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer, wheel_start=args.wheel_start,
+                       narrow_aisle=args.narrow_aisle,
                        c_relook=args.c_relook, steer_link=link, steer_link_off=off,
                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
 
@@ -1674,6 +1675,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         insert_follow_slam=getattr(args, "insert_follow_slam", "on"),
                         swing_creep=getattr(args, "swing_creep", "on"),
                         cusp_presteer=getattr(args, "cusp_presteer", "off"),
+                        narrow_aisle=getattr(args, "narrow_aisle", "off"),
                         steer_link=named_table(args),
                         wheel_start=getattr(args, "wheel_start", "on"),
                         lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
@@ -2045,6 +2047,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run: in transport and return_home, a new leg whose steering is more than the creep "
                          "threshold away stands and steers first, at most 10 s, then goes on with a warning "
                          "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
+    ap.add_argument("--narrow-aisle", choices=("on", "off"), default="off",
+                    help="--run: in an aisle hardly longer than the truck, turn on the spot where the planner finds no way, "
+                         "and drive straight at a pallet only as far as it needs "
+                         "(docs/plans/2026-12-27-scaled-aisle-trailer.md; off by default)")
     ap.add_argument("--steer-link", type=Path, default=None, metavar="PATH|none",
                     help="--run: steer through the measured play table; --client real: config/real/steer_link.yaml by "
                          "default, off with a warning when the truck has none, off with none; --hil: only when given "

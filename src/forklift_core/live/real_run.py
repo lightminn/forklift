@@ -190,16 +190,26 @@ def _urdf_source(urdf):
     return io.BytesIO(urdf) if isinstance(urdf, (bytes, bytearray)) else urdf
 
 
-def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016):
+# --narrow-aisle (docs/plans/2026-12-27-scaled-aisle-trailer.md): straight before the pallet from where the camera reads it, straight
+# away from it only until the pallet, or the forks, are this far out of its place, and this much kept off everything
+NARROW_ALIGN_M, NARROW_PAST_M, NARROW_CLEAR_M = 0.25, 0.08, 0.06
+
+
+def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016, *, narrow_aisle: bool = False):
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
 
     ig = _insertion_geometry()
     axle_to_tip, _ = ig.read_chassis_reference_m(_urdf_source(urdf))
-    return SyntheticMissionGeometry(unloaded_footprint=Footprint(axle_to_tip, 0.17, 0.36), pallet_depth_m=depth_m,
-                                    pallet_width_m=width_m, axle_to_fork_tip_m=axle_to_tip,
-                                    carriage_limit_m=ig.read_carriage_limit_m(_urdf_source(urdf)),
-                                    insertion_reserve_m=reserve_m)
+    got = SyntheticMissionGeometry(unloaded_footprint=Footprint(axle_to_tip, 0.17, 0.36), pallet_depth_m=depth_m,
+                                   pallet_width_m=width_m, axle_to_fork_tip_m=axle_to_tip,
+                                   carriage_limit_m=ig.read_carriage_limit_m(_urdf_source(urdf)),
+                                   insertion_reserve_m=reserve_m)
+    if not narrow_aisle:
+        return got
+    inside = axle_to_tip + depth_m / 2 - got.inserted_offset_m
+    return replace(got, alignment_straight_m=NARROW_ALIGN_M, extraction_m=depth_m + NARROW_PAST_M,
+                   delivery_straight_m=depth_m + NARROW_PAST_M, withdrawal_m=inside + NARROW_PAST_M)
 
 
 def chassis_reference(urdf) -> tuple:
@@ -374,7 +384,7 @@ def linked_play(kin):
     return play if getattr(play, "everywhere", False) else None
 
 
-def planning_settings(data: dict, kin) -> tuple:
+def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
     """(settings, planner config, the plan's curvature cap): every cap is the steering's command range (the map's ends
     drawn in by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a); with the
     measured play table the plan's is what the wheels surely reach."""
@@ -400,7 +410,8 @@ def planning_settings(data: dict, kin) -> tuple:
                                      "withdraw_speed_mps")}
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
     return settings, pm.make_transport_planner_config(
-        curvature_limit_inv_m=plan, margin_ratio=ratio), plan
+        curvature_limit_inv_m=plan, margin_ratio=ratio,
+        **({"spot_turns": True, "clearance_m": NARROW_CLEAR_M} if narrow_aisle else {})), plan
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
@@ -716,6 +727,9 @@ class RunPaths:
     # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stands and steers before it drives off when
     # the steering is more than the creep threshold away (on | off; off by default, lead 2026-12-19)
     cusp_presteer: str = "off"
+    # docs/plans/2026-12-27-scaled-aisle-trailer.md: short straights and turning on the spot, for an aisle hardly longer
+    # than the truck (on | off; off by default)
+    narrow_aisle: str = "off"
     # docs/validation/2026-12-22-low-speed-start/README.md: the wheels' start on the real truck (on | off): its least
     # speed until both turn, the wheel watch and the stall windows from then
     wheel_start: str = "on"
@@ -1044,7 +1058,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                 watches = asm.build_watches(data, watch_copy, vehicle.wheel_radius_m)
         except OSError as err:
             raise AssemblyRefused([f"config_unreadable:watch_copy:{type(err).__name__}"]) from err
-    settings, planner, cap = planning_settings(data, kin)
+    narrow = getattr(paths, "narrow_aisle", "off") == "on"
+    settings, planner, cap = planning_settings(data, kin, narrow_aisle=narrow)
     obstacles: list = []
     replay = None
     site = None
@@ -1088,7 +1103,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         if not cfg.map_id:
             raise AssemblyRefused(["map_id_unset"])
         map_id = cfg.map_id
-        occupancy = scene_occupancy(cfg, obstacles)
+        occupancy = scene_occupancy(cfg, obstacles, **({"resolution_m": 0.05} if narrow else {}))  # as a survey's map
     else:
         raise AssemblyRefused(["map_bundle_required"])
     refused = ra.s10a_refusal(cfg, map_id)
@@ -1109,7 +1124,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         if hashlib.sha256(urdf_src).hexdigest() != hashes_at_start.get("chassis_urdf"):
             raise AssemblyRefused(["files_changed_while_preparing:chassis_urdf"])
     try:
-        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m)
+        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow)
         axle_to_tip, rear_offset, carriage = chassis_reference(urdf_src)
         def bound_yaml(path, name):
             # the operating run: parsed from the very bytes whose hash the assembly's judgement binds -- a file
@@ -3452,6 +3467,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
+            **({"narrow_aisle": "on"} if getattr(getattr(prep, "paths", None), "narrow_aisle", "off") == "on" else {}),
             "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
             **({} if linked_play(getattr(prep, "kin", None)) is None else {"steer_link": prep.kin.play.link.spec()}),
