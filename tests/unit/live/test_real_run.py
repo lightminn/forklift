@@ -734,13 +734,12 @@ def test_the_full_transport_exit_needs_the_mission_done():
     assert rr.exit_verdict("confirmed", "exception:X", done, ok, full_transport=True) == (1, "exception:X")
 
 
+@pytest.mark.parametrize("seen", [False, True])
 @pytest.mark.parametrize("full", [False, True])
-def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base_prep, full):
-    """Transport plan PR-a 11 (the completion condition of PR-c 5 brought forward; Codex round 21 P2): the synthetic
-    LiDAR's pallet box is fixed, and the carried pallet's front stops 5 cm short of it at the extract's end -- so in
-    the full transport the box leaves the scan when the mission enters the extract (after its ``lifted`` answer) and
-    stays out after the lowering. ``loaded()`` alone is no cue: it holds while lifting and after a recovery restore.
-    S10 casts it as before. Judged on the cast beams, not only the box list."""
+def test_the_hil_scan_looks_over_the_pallet_unless_the_scene_says_it_is_seen(base_prep, monkeypatch, full, seen):
+    """The truck's LiDAR, 1.05 m up, sees none on the floor; with ``pallet_returns`` it reflects at its place, picked and put down
+    too. Judged on the cast beams, not only the box list."""
+    monkeypatch.setattr(rr, "pallet_returns", lambda _path: seen)
     prep = dataclasses.replace(base_prep, channels=RealChannels(), jobs=InlineJobs(),
                                paths=dataclasses.replace(base_prep.paths, full_transport=full))
     host = real_host(rr.RUN_HOST_CFG, client=Client.HIL)
@@ -760,15 +759,10 @@ def test_the_full_transport_hil_scan_leaves_the_pallet_out_from_the_extract(base
         ahead = int(np.argmax(np.cos(scan.angles_rad + rr.lidar_mount(prep)[2])))  # the sensor sits turned round
         return bool(abs(scan.ranges_m[ahead] - face) < 0.02)
 
-    assert pallet_seen()
-    for phase, loaded in (("lift", True), ("approach", True)):  # lifting; a recovery restore's unknown outline
+    for phase, loaded in (("approach", False), ("lift", True), ("extract", True), ("transport", True), ("lower", True), ("withdraw", False),
+                          ("return_home", False)):
         loop.core.ms.phase, loop.is_loaded = phase, loaded
-        assert pallet_seen(), phase
-    loop.core.ms.phase = "extract"
-    assert pallet_seen() is (not full)
-    for phase, loaded in (("transport", True), ("lower", True), ("withdraw", False), ("return_home", False)):
-        loop.core.ms.phase, loop.is_loaded = phase, loaded
-        assert pallet_seen() is (not full), phase
+        assert pallet_seen() is seen, phase
     assert all(tuple(b) in sources.scans.boxes for b in prep.obstacles)
 
 
