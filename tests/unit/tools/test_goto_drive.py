@@ -1865,6 +1865,18 @@ def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
     assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
 
 
+@pytest.mark.parametrize("narrow,near", [(None, ()), (0.06, gd.NARROW_BAR)])
+def test_a_way_held_in_an_aisle_leaves_out_its_own_spot_alone(monkeypatch, narrow, near):
+    from forklift_core.planning import hybrid_astar
+
+    c = _blocked_client(monkeypatch)
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
+    rec = _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
+    assert c.legs == [1, -1] and rec["end"] == "arrived"
+    assert c.plans[1][0][4:] == near and rec["legs"][0]["blocked_way"] == list(c.plans[1][0][:4])
+
+
 def test_with_no_way_left_the_blocks_are_forgotten_and_it_is_planned_once_more(monkeypatch):
     """Lead 2026-12-22: a person who walked on is no wall for the rest of the goal."""
     c = _blocked_client(monkeypatch, open_after=1, no_way_with_bars=True)

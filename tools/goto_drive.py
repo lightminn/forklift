@@ -159,6 +159,9 @@ NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
 # rows gone (``DriveMap.thinned``), 6 cm off the pallet as marked either way. The share of what is left of the time each but the last may
 # take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
 NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
+# how near a way held in an aisle counts as driven again (m, rad): its strokes are 6-12 cm, and the usual 15 cm and 10 deg shut every one
+# of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27)
+NARROW_BAR = 0.03, math.radians(2.5)
 HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
@@ -1556,8 +1559,10 @@ class GotoClient:
                 end, reason = "failed", "no_belief"
                 break
             if way is not None:  # at the pose this look gives, not the one the leg believed it stopped at
-                bars.append((*(float(v) for v in pose), way))
-                rec["legs"][-1]["blocked_way"], way = list(bars[-1]), None
+                rec["legs"][-1]["blocked_way"] = [*(float(v) for v in pose), way]
+                near_by = NARROW_BAR if goal.get("narrow", 0.0) >= self.G.NARROW_TURN_M else ()
+                bars.append((*rec["legs"][-1]["blocked_way"], *near_by))
+                way = None
             # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1). No way round what
             # blocked it: forgotten and planned once more -- it may have been a person (lead 2026-12-22)
             costs = (planner,) if planner is usual else (planner, usual)
