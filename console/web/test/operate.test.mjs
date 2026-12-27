@@ -69,7 +69,7 @@ test("one press on a console that drives by hand: the run comes up, the places g
   s.press();
   assert.deepEqual(await s.run(), ["mode", "lease", "relocalize", "place_pallet", "place_drop", "confirm", "submit"]);
   assert.equal(s.task.job, null);
-  assert.deepEqual(s.sent[0], { to: "hub", type: "mode", fields: { to: "operating" } });
+  assert.deepEqual(s.sent[0], { to: "hub", type: "mode", fields: { to: "operating", narrow_aisle: false } });
   const put = s.sent[3].fields; // the vehicle's place is the pallet's middle, half its depth behind the face
   assert.deepEqual([put.item, put.kind, put.pose.map((x) => Math.round(x * 1e4) / 1e4)], ["pallet", "bundled", [4, 3.1475, 1.5708]]);
   assert.deepEqual(s.sent[5].fields, { pallet_id: "P1", targets_revision: 3, register_serial: 2, still_serial: 5, b_key: "k", goes_on: true });
@@ -559,4 +559,41 @@ test("a start whose walls are hidden by something new says so, with the same one
   assert.doesNotMatch(plain.text, /새 물건/);
   assert.equal(hidden.go.act, "start_here");
   assert.deepEqual(hidden.go, plain.go);
+});
+
+test("a narrow aisle is told with the program's start, and one that runs the other way is started anew", async () => {
+  const wide = { ...HUB, narrow_aisle: false }, narrow = { ...HUB, narrow_aisle: true };
+  const seen = (s) => s.sent.filter((r) => r.type === "mode").map((r) => r.fields);
+  const switched = (state, hub, job) => {
+    let t = 10000, held = null, s = { state, hub };
+    const sent = [], task = createOperateTask({ now: () => t });
+    task.enter();
+    task.press("start", s.state, { ...MARKS, ...job });
+    return (async () => {
+      for (let i = 0; i < 25; i += 1) {
+        t += 2000;
+        task.observe(s.state, s.hub);
+        task.step(s.state, { hub: s.hub, hasLease: s.state.lease.holder === ME, doing: null }, (what, _f, j) => {
+          const r = operateRequest(what, { job: j, st: s.state, targets: null });
+          sent.push(r);
+          if (r.type === "mode") {
+            held = r.fields.narrow_aisle;
+            s = { hub: { ...HUB, narrow_aisle: held }, state: real({ session_epoch: s.state.session_epoch + 1, control_gen: 0 }) };
+          } else if (r.type === "lease") s.state = { ...s.state, lease: { holder: ME } };
+          else if (r.type === "mission_submit") s.state = { ...s.state, mission: { status: "accepted", mission_id: "M1", phase: "planning", end_reason: null } };
+          else if (r.type === "operator_start") s.state = { ...s.state, operator_start: true };
+          return Promise.resolve({ t: "ack", ok: true });
+        });
+        await new Promise((ok) => { setImmediate(ok); });
+      }
+      return { sent, state: s.state };
+    })();
+  };
+  const a = await switched(real(), wide, { narrow: true });
+  assert.deepEqual(seen(a), [{ to: "operating", narrow_aisle: true }]);
+  assert.equal(a.state.mission.mission_id, "M1");
+  const b = await switched(real(), narrow, { narrow: false });
+  assert.deepEqual(seen(b), [{ to: "operating", narrow_aisle: false }]);
+  assert.equal(b.state.mission.mission_id, "M1");
+  for (const [hub, job] of [[wide, { narrow: false }], [narrow, { narrow: true }], [HUB, { narrow: true }], [wide, {}]]) assert.deepEqual(seen(await switched(real(), hub, job)), []); // as it runs already, or a hub that does not say
 });
