@@ -1744,6 +1744,8 @@ def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
     assert gd.blocked_way([_stall(None, None, reason="scan_stale")], ahead) is None  # that one ends by itself
     assert gd.blocked_way([_stall(1, limit_mps=0.019)], ahead) == 1  # too slow to start the truck (0.39 m)
     assert gd.blocked_way([_stall(1, limit_mps=0.12)], ahead) is None  # it could have gone: held by something else
+    assert gd.blocked_way([_stall(1, limit_mps=0.085)], ahead) is None and gd.blocked_way([_stall(1, limit_mps=0.085)], ahead, 0.10) == 1  # between walls
+    assert gd.CUSP_RELEASE_S < gd.NARROW_STALL_S < 1.5  # before the bridge's own stop for wheels that stand
     assert gd.blocked_way([{"event": "permit_blocked", "permit": {"direction": 1, "blocked": "occupied"}}], ahead) is None
     assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
 
