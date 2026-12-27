@@ -9401,6 +9401,7 @@ class MissionCore:
             (allowed, why), decided_ = min(answers_, key=lambda r: r[0][0])
         basis_ = ("layer", driving[0] if len(driving) == 1 else None)  # PR-c1 C2a: what decided a zero, and which way
         hold = False
+        front_ = (why, basis_, decided_) if direction is not None and why in ("occupied", "unknown") else None
         if direction is not None and residual.get(direction, 0.0) > allowed:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
@@ -9445,6 +9446,13 @@ class MissionCore:
             n_ = None if trace is None else len(trace)
             covered, w_ = self._motion_covered(ask, d_, motion, end_kw,  # U3e-1b: D5 stages' end slack
                                                reading_arc=acting_, role_="opposite")
+            if not covered and front_ is not None and (w_ == "ok" or (hold and front_[0] == "occupied" and w_ == "unknown")):
+                # something stands in the asked way, and the other way's hold names nothing (or only cells not seen, the
+                # wheels held for the asked way already): that reason stays, or the stand is never counted as blocked and
+                # no other way is searched (ws1 33952: 8 minutes)
+                allowed, why, hold = 0.0, front_[0], True
+                basis_, decided_ = front_[1:]
+                continue
             if not covered:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "direction_unsure"), True
                 if trace is not None and len(trace) > n_:

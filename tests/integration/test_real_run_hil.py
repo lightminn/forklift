@@ -695,7 +695,9 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
     _active_moving(rows, acc, inj["ns"], axis_rows(tmp_path / "axis.log"))
     if name == "scan":
         assert inj["scan_delivered_s"] is not None
-        f_ns = head["start_ns"] + int((inj["last_scan_s"]["lidar"] + SCAN_MAX_AGE_S) * 1e9)
+        # the last scan the layer was given (the model's have one instant for all beams): cut in the tick after it, it is
+        # not in ``last_scan_s`` yet and the one before it is 0.12 s older
+        f_ns = head["start_ns"] + int((inj["scan_delivered_s"] + SCAN_MAX_AGE_S) * 1e9)
     else:
         assert inj["slam_fresh_ns"] is not None
         f_ns = inj["slam_fresh_ns"] + int(0.5 * 1e9)

@@ -457,3 +457,47 @@ def test_the_pocket_stop_timer_does_not_carry_across_the_raise_pick_stand():
     assert not failed
     c.permission(34.32, (0.0, 0.0, 0.0), 0.0, 0.0, False, None)  # the insert's own 5 s
     assert failed and failed[0].startswith("pocket_stop in insert")
+
+
+def _held_end(front, reverse=(0.02, "ok")):
+    """The limits of a truck at rest before a leg's end with ``front`` close ahead, its reading good for 0.025 m/s either
+    way: the real core's question (the measured motion asked too)."""
+    c, _ = permission_core(SafetySpeed(0.0, 0.025, (1, -1)))
+    ask = lambda d_, cap, **kw: (min(cap, 0.016), front) if d_ > 0 else (min(cap, reverse[0]), reverse[1])  # noqa: E731
+    return c, c._direction_limits(ask, SafetySpeed(0.0, 0.025, (1, -1)), 1, 0.02, measured_kw={"path_end_slack_m": 0.008})
+
+
+@pytest.mark.parametrize("front", ["occupied", "unknown"])
+def test_what_stands_in_the_asked_way_stays_the_reason_beside_an_unsure_reverse(front):
+    """ws1 33952 (2026-12-27): 13 mm before a leg's end with a block ahead, the wheels held for the block; the possible
+    reverse, short of the path's end creep, renamed it ``direction_unsure`` every tick, so the stand was never counted
+    as blocked, no other way was searched, and the truck stood for 8 minutes. The hold is the same, its reason stays."""
+    c, (allowed, why, hold, *_) = _held_end(front)
+    assert (allowed, why, hold) == (0.0, front, True) and c.state["motion_hold"] == front
+
+
+def test_a_reverse_refused_for_something_there_still_names_it():
+    _, (allowed, why, hold, *_) = _held_end("unknown", reverse=(0.0, "occupied"))
+    assert (allowed, why, hold) == (0.0, "occupied", True)
+
+
+def test_an_unsure_reverse_alone_keeps_its_own_name():
+    _, (allowed, why, hold, *_) = _held_end("ok")
+    assert (allowed, why, hold) == (0.0, "direction_unsure", True)
+
+
+@pytest.mark.parametrize("asked, reading, reverse", [
+    ((0.016, "occupied"), (0.0146, "ok"), (0.02, "ok")),  # the leg end's slack refuses the reading before the block does
+    ((0.016, "occupied"), (0.025, "ok"), (0.02, "ok")),  # the block only slows the asked way; the reverse alone holds
+    ((0.016, "occupied"), (0.016, "occupied"), (0.0, "unknown")),  # cells behind the truck not seen
+])
+def test_a_block_ahead_stays_the_reason_whatever_the_other_answers(asked, reading, reverse):
+    c, _ = permission_core(SafetySpeed(0.0, 0.025, (1, -1)))
+
+    def ask(d_, cap, **kw):
+        a, w = reverse if d_ < 0 else (reading if "path_end_slack_m" in kw else asked)
+        return min(cap, a), w
+
+    allowed, why, hold, *_ = c._direction_limits(ask, SafetySpeed(0.0, 0.025, (1, -1)), 1, 0.02,
+                                                 measured_kw={"path_end_slack_m": 0.008})
+    assert (allowed, why, hold) == (0.0, "occupied", True)
