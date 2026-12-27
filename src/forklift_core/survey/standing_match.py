@@ -22,13 +22,17 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from forklift_core.localization.scan_match import _normals, match_scans, transform_points
+from forklift_core.localization.scan_match import (
+    _normals,
+    match_scans,
+    transform_points,
+)
 from forklift_core.planning.geometry import Footprint
 
 UNSETTLED_RESIDUAL_M = 0.03  # match_scans' own limit on the median residual, which it does not say of an unsettled match
 # a match out of iterations that these many further steps leave within these of its end has settled: its pairings go round
-# in a cycle longer than the two match_scans knows (a mock go-to stood 120 s on 43 looks refused so, each going round four
-# poses 0.06 mm apart with every point on the walls; bounds as the insert-depth check's)
+# in a cycle longer than the two match_scans knows (a mock go-to stood 120 s, 43 looks refused so with every point on the
+# walls; its scans, within their record's rounding, go round four poses 0.06 mm apart; bounds as the insert-depth check's)
 SETTLE_STEPS = 8
 SETTLE_M, SETTLE_RAD = 2e-3, 2e-4
 MIN_INFORMATION = 50.0  # match_scans' own, applied to a settled match
