@@ -57,6 +57,45 @@ def test_a_way_round_is_searched_after_a_second_and_driven():
     assert goes_in(r, 2) == "complete"
 
 
+def test_standing_on_there_it_asks_for_a_short_move_as_any_leg(monkeypatch):
+    """Mocks lkrep4 and dm_rb, 2026-12-27: beside a pillar it asked for the same way every 30 s for 20 min."""
+    r, block = held_rig()
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    asked = []
+    for n in (1, 2, 3):
+        run_until(r, lambda: len(rows(r)) == n and rows(r)[-1]["status"] != "asked", limit=20000)
+        job, payload = r.jobs.submitted[-1][:2]
+        assert job == "plan_approach"
+        asked.append(payload.get("short"))
+        if n == 2:
+            r.core._shorts_made.append(("approach", tuple(rows(r)[-1]["odom"]), (1, 0, 0.4)))  # noqa: SLF001
+    assert asked[0] is None and asked[1]["tried"] == [] and asked[2]["tried"] == [[1, 0, 0.4]]
+    assert asked[1]["way"][0][-1] == pytest.approx(r.core.paths["approach"].poses[-1], abs=1e-6)
+
+
+def test_what_is_left_of_the_way_starts_from_this_pass_over_the_place_not_an_earlier_one(monkeypatch):
+    """Codex: there and back over its own place, the arc already driven would be joined on again."""
+    import numpy as np
+
+    r, block = held_rig()
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    run_until(r, lambda: len(rows(r)) == 1 and rows(r)[-1]["status"] != "asked", limit=20000)
+    core = r.core
+    x = np.r_[np.linspace(0.0, 0.4, 21), np.linspace(0.38, -1.0, 70)]
+    way = core.paths["approach"]
+    core.paths["approach"] = type("P", (), {"poses": np.column_stack((x, 0 * x, 0 * x)), "curvatures_inv_m": 0 * x,
+                                            "directions": np.where(np.arange(len(x)) < 21, 1, -1)})()
+    tracker = core.trackers["approach"]
+    monkeypatch.setattr(tracker, "progress_m", lambda: 0.8)
+    payload = {"kwargs": {}}
+    row = dict(rows(r)[-1])
+    row["why"] = "unknown"
+    core._ask_short({"phase": "approach", "row": row}, payload, (0.0, 0.0, 0.0), 10.0)  # noqa: SLF001
+    left = payload["short"]["way"][0]
+    core.paths["approach"] = way
+    assert abs(left[0][0]) < 0.02 and (left[:, 0] < 0.03).all()
+
+
 @pytest.mark.parametrize("why", ["occupied", "unknown"])
 def test_no_way_it_waits_says_so_and_goes_on_when_it_is_clear(monkeypatch, why):
     r, block = held_rig(why)

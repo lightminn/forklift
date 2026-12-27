@@ -1,7 +1,6 @@
 """Transport plan PR-c1 C5: the synthetic HIL's moving pallet (docs/plans/2026-12-03-real-full-pipeline.md PR-c rows)
--- carried with the forks from the extract until the lowering ends, then left where it was put down; by default the
-carried and placed pallet give no returns (PR-a 11's stand-in: the pallet out of the scan plane), ``returns`` True makes
-them reflect (the loaded self-reflection case)."""
+-- carried with the forks from the extract until the lowering ends, then left where it was put down; by default it gives no
+returns (the truck's LiDAR, 1.05 m up, looks over it), ``returns`` True makes it reflect (the loaded self-reflection case)."""
 
 import math
 
@@ -13,13 +12,14 @@ BOX = (2.0, 0.0, 0.6, 0.4, 0.0)  # x, y, half length, half width, yaw
 
 
 def test_the_pallet_stands_at_its_pose_before_the_extract():
-    p = HilPallet(BOX)
+    p = HilPallet(BOX, returns=True)
     assert p.boxes("approach", (0.0, 0.0, 0.0)) == [BOX]
     assert p.boxes("insert", (1.0, 0.0, 0.0)) == [BOX]
 
 
-def test_the_carried_pallet_gives_no_returns_by_default():
+def test_the_pallet_gives_no_returns_by_default():
     p = HilPallet(BOX)
+    assert p.boxes("approach", (0.0, 0.0, 0.0)) == [] and p.boxes("insert", (1.0, 0.0, 0.0)) == []
     assert p.boxes("extract", (1.0, 0.0, 0.0)) == []
     assert p.boxes("transport", (3.0, 1.0, 0.5)) == []
     assert p.boxes("return_home", (3.0, 1.0, 0.5)) == []
@@ -59,3 +59,11 @@ def test_a_settled_answer_outside_the_lower_or_before_the_pick_moves_nothing():
     p.boxes("extract", (1.0, 0.0, 0.0))
     p.note("transport", (3.0, 0.0, 0.0), True)  # carried, not lowering
     assert p.boxes("transport", (3.0, 0.0, 0.0)) == [pytest.approx((4.0, 0.0, 0.6, 0.4, 0.0))]
+
+
+@pytest.mark.parametrize("text, seen", [("hil: {obstacles: []}", False), ("hil: {pallet_returns: true}", True), ("map_id: a", False), ("hil:", False)])
+def test_a_scene_says_whether_the_lidar_sees_the_pallet(tmp_path, text, seen):
+    from forklift_core.live.real_run import pallet_returns
+
+    (tmp_path / "s.yaml").write_text(text)
+    assert pallet_returns(tmp_path / "s.yaml") is seen

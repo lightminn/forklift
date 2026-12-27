@@ -45,6 +45,10 @@ there, back along it and on the way the truck had.
 Of a need's time the first search has half, the one at the permission's clearance up to 0.7, the short move's the rest.
 Before an occupied cell the short move comes from the second need at one place on: the first is a plan's own.
 
+The approach to the camera's stand does the same since 2026-12-27 (`plan_worker._short_approach`): beside a pillar it had
+asked for the same way every 30 s for 20 minutes, each answer `approach:invalid_start`, with a metre free ahead (mock
+lkrep4). Its arc also keeps off the target and the pallets beside it. C's own last straight still waits.
+
 The page says why it stands: "앞을 아직 다 보지 못해 서 있습니다", for how long, and that it moves a little and looks again.
 
 ## 3. What it is for
@@ -62,4 +66,7 @@ finds nothing still makes the short move and goes on along the way the truck was
 - The cells not seen empty come from the newest scan alone: one hidden for a moment behind somebody walking by may send a way
   round them although the permission, which keeps several scans, would pass.
 - FREE begins 24-26.5 cm off a wall: its parts are to be measured first.
-- The approach is not replanned for unknown cells: a B or a C has its own re-approach.
+- C's last straight before the pallet is not replanned: it waits.
+- The straight before the pallet needs 27 cm from the truck's side to a pillar for the permission, 31 cm for the plan. Four
+  carries at a pillar (mock, one run each, 2026-12-27): at 24 cm the second approach called a person, at 34 cm the fourth was
+  held for 17 s and went on by a short move, at 44 cm none was held. The margins are not made less.

@@ -54,7 +54,7 @@ def _raycast(rects, n=720):
     return ang, r
 
 
-def _layer(rects, n=720, looked_past=False):
+def _layer(rects, n=720, looked_past=False, on_points=False):
     age = json.loads((ROOT / LAYER["odometry_age"]).read_text())
     table = AgeErrorTable(tuple(age["ages_s"]), tuple(age["cumulative_position_m"]), tuple(age["cumulative_yaw_rad"]))
     hall = SimpleNamespace(x_min_m=-1.0, x_max_m=6.0, y_min_m=-2.5, y_max_m=2.5)
@@ -64,7 +64,7 @@ def _layer(rects, n=720, looked_past=False):
     lay = RealLayer(grid, perm, sensors={"lidar": ((0.0, 0.0, 0.0), True, {"measured": False})}, unloaded=body,
                     loaded=body, body=body, placer=lambda a, b: (0.0, 0.0, 0.0), budget_s=0.1, overdue_end_s=1.0,
                     scan_period_s=0.1, scan_max_age_s=0.35, worker=ManualWorker())
-    lay.looked_past = looked_past
+    lay.looked_past, lay.on_points = looked_past, on_points
     # the loop's rectangle (RealLoop._layer_tick): the registered pallet's half sizes (the worker grows them)
     lay.planning_pallet = ((*PAL, G.pallet_depth_m / 2, G.pallet_width_m / 2), KEY)
     ang, r = _raycast(rects, n)
@@ -75,8 +75,8 @@ def _layer(rects, n=720, looked_past=False):
     return lay
 
 
-def _occupancy(rects, split: bool):
-    lay = _layer(rects)
+def _occupancy(rects, split: bool, on_points: bool = False):
+    lay = _layer(rects, on_points=on_points)
     return lay.planning_grid(KEY) if split else snapshot_to_occupancy(lay.snapshot)
 
 
@@ -104,6 +104,71 @@ def test_a_box_beside_the_approach_still_blocks_with_the_split():
     box = _corners(2.2, 0.75, 0.0, 0.3, 0.3)
     plan = _plan(_occupancy([PALLET, box], split=True))
     assert not plan.success and plan.status.startswith("approach:"), plan.status
+
+
+def test_a_narrow_aisles_walls_are_where_the_points_are_for_the_plan_and_for_the_permit():
+    """--narrow-aisle: a wall 0.45 m beside stands within a cell of itself, and the pallet's own returns are off the plan."""
+    walls = [_corners(1.0, side * 0.55, 0.0, 4.0, 0.2) for side in (1, -1)]
+
+    def nearest(occ, near=(0.5, 2.0)):
+        i, j = np.nonzero(occ.occupied)
+        x, y = occ.origin_x_m + (i + 0.5) * occ.resolution_m, occ.origin_y_m + (j + 0.5) * occ.resolution_m
+        return np.abs(y[(x > near[0]) & (x < near[1])]).min()
+
+    for split in (True, False):
+        assert nearest(_occupancy([PALLET, *walls], split)) < 0.35
+        assert 0.42 < nearest(_occupancy([PALLET, *walls], split, on_points=True)) < 0.50
+    occ = _occupancy([PALLET], True, on_points=True)
+    assert not occ.occupied.any() and not occ.near.any()
+    assert _occupancy([PALLET], False, on_points=True).occupied.any()
+
+
+def test_in_a_narrow_aisle_a_pole_seen_and_then_answered_by_no_beam_does_not_become_free():
+    """Codex 2026-12-27: the wall's marks gave way 0.5 m round its points, and a pole beside it, a few beams of whose bearings came back
+    from nothing for 0.4 s, went with them."""
+    from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
+
+    pole, wall = _corners(-0.45, 0.31, 0.0, 0.018, 0.018), _corners(0.0, 0.551, 0.0, 6.0, 0.2)
+    lay = _layer([pole, wall], looked_past=True, on_points=True)
+    snap = lay.snapshot
+    at = tuple(int((v - o) / snap.resolution_m) for v, o in zip((-0.45, 0.31), (snap.origin_x_m, snap.origin_y_m)))
+    assert snap.state[at] == OCCUPIED
+    ang, r = _raycast([wall], 720)
+    r[np.abs(np.arctan2(np.sin(ang - math.atan2(0.31, -0.45)), np.cos(ang - math.atan2(0.31, -0.45)))) < math.radians(4.0)] = np.inf
+    for k in range(1, 7):
+        t = 1.0 + 0.1 * k
+        lay.add_scan(RealScan("lidar", t, t + 0.1, ang, r, np.ones(len(ang), bool), np.zeros(len(ang), bool), np.full(len(ang), np.inf)), t + 0.1)
+        lay.worker.step()
+        lay.install_ready(t + 0.12)
+        snap = lay.snapshot
+        assert snap.stamp_s > t and snap.state[at] != FREE, k
+    assert snap.state[at[0] + 12, at[1]] == FREE  # 0.6 m along the wall, looked past
+
+
+def test_in_a_narrow_aisle_no_unseen_row_is_left_before_the_marks_of_a_corner_behind():
+    """ws1 33865: standing at (2.533, -0.303, 0.826) the row of cells before the block's face stayed UNKNOWN, 2 cm nearer than what
+    was seen, and the truck was stopped there 31 times until its time was over."""
+    from forklift_core.perception.obstacle_grid import OCCUPIED, UNKNOWN
+
+    x, y, yaw, width, depth, turn = 2.678, -1.422, 0.826, 1.7714, 1.2, 0.0524  # the block opposite, in the map
+    c, s, lidar = math.cos(yaw), math.sin(yaw), 0.21
+    dx, dy = x - 2.533, y + 0.303
+    snap = _layer([_corners(c * dx + s * dy - lidar, c * dy - s * dx, turn - yaw, width, depth)], n=360, looked_past=True, on_points=True).snapshot
+    i, j = np.indices(snap.state.shape)
+    u, v = snap.origin_x_m + (i + 0.5) * snap.resolution_m + lidar, snap.origin_y_m + (j + 0.5) * snap.resolution_m
+    off = np.hypot(np.maximum(np.maximum(-0.17 - u, u - 1.29), 0.0), np.maximum(np.abs(v) - 0.315, 0.0))  # of the truck's outline
+    near = {what: off[(snap.state == what) & (off > 0.0)].min() for what in (UNKNOWN, OCCUPIED)}
+    assert near[UNKNOWN] > near[OCCUPIED] + 0.05, near
+
+
+def test_no_unseen_row_is_left_between_a_wall_and_the_ground_before_it():
+    """In an aisle 2.12 m wide, between a wall's marks, given way to the points, and what the layer calls free."""
+    from forklift_core.perception.obstacle_grid import FREE, OCCUPIED
+
+    snap = _layer([_corners(1.0, side * 0.95, 0.0, 6.0, 0.2) for side in (1, -1)], looked_past=True, on_points=True).snapshot
+    i = [int((x - snap.origin_x_m) / snap.resolution_m) for x in np.arange(0.4, 2.0, 0.05)]
+    y = snap.origin_y_m + (np.arange(snap.state.shape[1]) + 0.5) * snap.resolution_m
+    assert (snap.state[np.ix_(i, np.abs(y) < 0.78)] == FREE).all() and (snap.state[np.ix_(i, np.abs(np.abs(y) - 0.85) < 0.05)] == OCCUPIED).any()
 
 
 def test_beside_what_it_marks_the_layer_leaves_nothing_unseen_that_the_beams_went_past():
