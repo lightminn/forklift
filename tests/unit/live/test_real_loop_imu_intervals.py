@@ -5,7 +5,7 @@ new sample still reaches the watch), and the run's IMU guard keeps that call beh
 from types import SimpleNamespace
 
 import pytest
-from test_real_loop_imu import rig, run_until
+from test_real_loop_imu import held_at_read, rig, run_until
 from test_teleop_bridge_cycle import MS
 
 from forklift_core.live import real_autonomy as ra
@@ -69,6 +69,25 @@ def test_a_restart_with_no_new_sample_ends_a_drive_on_the_next_read():
     gen[0] = 2
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=2)
     assert "watch_imu_gap" in rec.reason
+
+
+@pytest.mark.parametrize("k", [1, 2])
+def test_the_new_generation_of_a_program_that_stood_still_itself_is_its_late_tick(k):
+    """The real source (HIL 2026-12-27, 11 of 60): a receive gap of 0.1 s is a new generation, so a program stopped for 0.3 s
+    within its tick finds one behind it. In time, a new generation is the emergency (the test above)."""
+    r = rig()
+    src, t0 = r.imu.samples, []
+    r.loop.imu_source = SimpleNamespace(
+        samples=lambda upto, limit: [(1 + bool(t0 and ns >= t0[0]), ns, ns, a) for ns, a in src(upto, limit)],
+        generation=lambda: 1 + bool(t0 and r.now + r.tick_cost_ns >= t0[0]))
+    fresh_watch(r.loop)
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and rec.branch == "auto")
+    r.tick(40)
+    t0.append(r.now + 300 * MS)
+    held_at_read(r, k, 300)
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running", r.loop.records[-1]
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING, limit=200)
 
 
 def test_a_capped_read_leaves_the_new_generation_for_after_the_older_samples():

@@ -55,6 +55,7 @@ def test_the_forks_take_the_pallet_they_are_in_and_leave_the_others(tmp_path, mo
     t.put({"turn": [2.25, -1.0, 0.1]})
     t.put([5.0, 0.0, 0.0])
     assert t.pallets == [a, (2.25, -1.0, 0.1), (5.0, 0.0, 0.0)] and t.k == 2
+    t.close()
 
 
 def test_a_job_is_a_list_or_names_what_it_takes():
