@@ -360,3 +360,24 @@ def test_a_tilt_seen_after_the_program_stood_still_is_the_emergency():
     held_at_read(r, 1, 80, tilted(12))
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=40)
     assert "watch_tilt" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+def test_an_imu_lost_before_the_tick_began_is_lost_however_late_the_tick():
+    r = driving()
+    r.tick(40)
+    last = r.now + 5 * MS  # between two ticks: 95 ms old at one tick's start, 115 ms at the next
+    r.imu.samples = lambda upto_ns, limit: [(last, r.imu.accel)]
+    r.tick(5)
+    assert r.permit.state == ra.DRIVING
+    r.imu.next_ns = 0
+    rec = held_at_read(r, 1, 80)
+    assert "watch_imu" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+def test_a_move_while_the_program_stood_still_before_the_arm_was_answered_is_a_move():
+    r = rig()
+    r.mcu.arm_delay = 6
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.ARMING, limit=400)
+    rec = held_at_read(r, 1, 300, tilted(4))
+    assert "watch_imu_moved" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)

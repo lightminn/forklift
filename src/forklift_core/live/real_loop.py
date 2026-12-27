@@ -6832,8 +6832,11 @@ class RealLoop:
 
     def _own_gap(self, trip: str, now_ns: int) -> bool:
         """The samples are missing because this program stood still itself since the tick began: a late tick, after which the
-        board has let go and the mission arms anew on a baseline of its own (HIL 2026-12-27). A tilt or a move is none."""
-        return trip in ("watch_imu_gap", "watch_imu_stale") and (int(self.clock()) - now_ns) / 1e9 > LATE_TICK_S
+        board has let go and the mission arms anew on a baseline of its own (HIL 2026-12-27). A tilt, a move, a new source and
+        samples that were missing as the tick began are none."""
+        w = self.imu_watch
+        return trip in ("watch_imu_gap", "watch_imu_stale") and w.lost_from_ns is not None \
+            and now_ns - w.lost_from_ns <= w.cfg.gap_max_s * 1e9 and (int(self.clock()) - now_ns) / 1e9 > LATE_TICK_S
 
     def _pull_imu(self, upto_ns: int | None = None) -> int:
         """The source's samples taken up to ``upto_ns`` (the clock read just before, by default) into the IMU watch,

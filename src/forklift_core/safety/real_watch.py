@@ -355,6 +355,7 @@ class ImuWatch:
         self._tilt_start = None  # the first ``lo`` of the current tilted run
         self._tilt_n = 0  # the tilted samples in it
         self._trip = None
+        self.lost_from_ns = None  # the last sample before a gap or a stale end ``judge`` found; None for a new source
 
     def add(self, sample_ns: int, accel, now_ns: int) -> str | None:
         """One point sample from the source: None when valid, else why it was not counted."""
@@ -451,7 +452,7 @@ class ImuWatch:
         d = _unit(tuple(float(x) for x in direction))
         if d is None:
             raise ValueError("imu baseline direction")
-        self._baseline, self._trip = d, None
+        self._baseline, self._trip, self.lost_from_ns = d, None, None
         last = int(last_ns)
         if isinstance(baseline, ImuBaseline) and baseline.owner is self:
             self._prev = (baseline.serial, int(baseline.lo), last)
@@ -473,7 +474,7 @@ class ImuWatch:
             self._arm_until = int(boundary_ns)
 
     def disarm(self) -> None:
-        self._baseline = self._trip = self._prev = self._tilt_start = None
+        self._baseline = self._trip = self._prev = self._tilt_start = self.lost_from_ns = None
         self._tilt_n = 0
         self._arm_until = None
 
@@ -496,7 +497,10 @@ class ImuWatch:
             if (serial <= p_serial) if p_serial is not None else (hi <= p_hi):
                 continue  # judged already (or the baseline's own)
             if hi - p_lo > c.gap_max_s * 1e9:
-                self._trip = "watch_imu_gap"  # sparse samples cannot carry a hold: the watch is lost
+                # sparse samples cannot carry a hold: the watch is lost. A move behind the gap before the ARM's answer is a
+                # move: a stand made anew would take it for its baseline (Codex 2026-12-27)
+                moved = self._arm_until is None and _angle_deg(u, self._baseline) > c.baseline_spread_deg
+                self._trip, self.lost_from_ns = "watch_imu_moved" if moved else "watch_imu_gap", None if moved else p_lo
                 return self._trip
             self._prev = (serial, lo, hi)
             arming = self._arm_until is None or lo <= self._arm_until
@@ -516,7 +520,7 @@ class ImuWatch:
             else:
                 self._tilt_start, self._tilt_n = None, 0
         if int(now_ns) - self._prev[1] > c.max_age_s * 1e9:
-            self._trip = "watch_imu_stale"
+            self._trip, self.lost_from_ns = "watch_imu_stale", self._prev[1]
         return self._trip
 
 
