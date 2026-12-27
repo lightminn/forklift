@@ -17,6 +17,8 @@
 # judge_two.py; --time=01:20:00). It writes DIR's placements; the next run on DIR sets them aside.
 # MOCK_CAMERA=1 (with MOCK_TWO=1): each pallet is taken from one start by a made-up camera (operating_pty.camera), as on
 # the truck; else the forks go in at the place on the map, the pocket check given up.
+# MOCK_PAGE=1 (with MOCK_CAMERA=1): one pallet moved from the console's own page, from another machine through a tunnel (demo_whole.mjs with
+# PAGE_BY=operating), its places marked there; the page's port in WN/page_port, its exit in WN/page_done.
 # MOCK_ATTENDED=1: as mock_day.sbatch's. The lift is the truck's, by drive time with no encoder that reads;
 # MOCK_LIFT="" has the encoder's, to compare.  MOCK_BUILD: the board model's own build folder (another tree on the same DIR).
 set -u
@@ -128,6 +130,23 @@ CONSOLE_PORT=$PORT
 CONSOLE_CHILD_PORT=$((PORT + 1))
 CONSOLE_STATE_DIR=
 C
+if [ "${MOCK_PAGE:-0}" != 0 ]; then  # the page marks places on the drive map: the one that is registered
+  echo "CONSOLE_BUNDLE_ROOT=$SLAM_BUNDLE_ROOT" >> "$HOME/.config/forklift-console/env"
+  run - "$SLAM_BUNDLE_ROOT" <<'P' || { echo "no drive map"; exit 1; }
+import sys
+from pathlib import Path
+sys.path.insert(0, "tools")
+import teleop_site_map
+from forklift_core.live.site_pointer import read_pointer
+from forklift_core.survey import drive_map_file as dmf
+root = Path(sys.argv[1])
+want = read_pointer(str(root))["map_id"]
+builds = [dmf.judge_build(p.parent, int(p.stem.rsplit("b", 1)[1]), teleop_site_map.read_bundle) for p in root.glob("*/site_survey_b*.json")]
+hit = [r for r in builds if r["map_id"] == want]
+print([(r["map_id"], r["drivable"], r["refusals"]) for r in builds], want)
+dmf.write_drive_map(hit[0], root / "drive_map.json")
+P
+fi
 teleop_env() {
   cat > "$HOME/.config/forklift-teleop/env" <<C
 $common
@@ -139,7 +158,7 @@ C
 }
 # one transport ends the day's run: past #964 an operating run waits for the next mission unless told so
 ONE=; grep -q -e "--one-mission" tools/real_autonomy.py && ONE=--one-mission
-[ "${MOCK_TWO:-0}" != 0 ] && ONE=
+[ "${MOCK_TWO:-0}${MOCK_PAGE:-0}" != 00 ] && ONE=
 [ "${MOCK_ATTENDED:-0}" = 0 ] || ONE="$ONE --attended lead-2026-12-22-attended"
 cat > "$HOME/.config/forklift-operating/env" <<C
 $common
@@ -160,9 +179,14 @@ bash deploy/jetson/console_run.sh > "$J/log/hub.log" 2>&1 & HUB=$!; pids+=("$HUB
 for _ in $(seq 90); do ss -ltn | grep -q ":$((PORT + 1)) " && break; sleep 1; done
 kill -0 "$HUB" || { cat "$J/log/hub.log"; exit 1; }
 hub_ours || exit 1
+if [ "${MOCK_PAGE:-0}" != 0 ]; then
+  echo "$PORT" > "$W/page_port"
+  step page timeout 2700 bash -c 'until [ -e "$0/page_done" ]; do sleep 1; done; exit "$(cat "$0/page_done")"' "$W"
+else
 step hub_operating asked "$HERE/person.py" mode "$PORT" "$W" operating
 if [ "${MOCK_TWO:-0}" != 0 ]; then step operate asked "$HERE/person_two.py" "$PORT" "$W"
 else step operate asked "$HERE/person.py" operate "$PORT" "$W"; fi
+fi
 sleep 5
 step hub_off2 asked "$HERE/person.py" mode "$PORT" "$W" off
 echo "=== steps"; cat "$J/steps.tsv"

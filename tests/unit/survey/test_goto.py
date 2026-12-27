@@ -610,3 +610,22 @@ def test_a_truck_across_an_aisle_stands_nearer_what_is_behind_it_than_its_half_w
     usual = goto.snap_goal(m, FP, PLANNER, (0.0, 1.0, math.pi / 2), (1.0, 0.03), math.pi / 2, **ask)
     got = goto.snap_goal(m, FP, PLANNER, (0.0, 1.0, math.pi / 2), (1.0, 0.03), math.pi / 2, reach_m=FP.rear_m, **ask)
     assert usual.reason == "moved" and got.reason == "as_clicked"
+
+
+def test_a_look_refused_for_a_place_five_centimetres_on_holds_and_one_farther_does_not():
+    """Page mock 2026-12-27 (ws1 34241): a wall two cells thick held the look at two places 7 cm apart, 0.99 of it on the walls at
+    both; refused for that, the truck was asked about a place 8 m off that 0.72 of it fit."""
+    from forklift_core.survey.standing_match import LookMatch
+
+    def refused(rivals, *, reason="ambiguous", shift=0.01, bound=0.6):
+        return LookMatch("refused", reason, (-2.247, 0.327, 0.070), (0.011, 0.007, -0.006),
+                         {"inlier_fraction": 0.99, "shift_m": shift, "bound_m": bound, "turn_rad": 0.006, "bound_rad": 0.17,
+                          "rivals": rivals})
+
+    near, far = [-2.192, 0.29, 0.068], [-1.7, 0.33, 0.07]
+    held = goto.one_place(refused([near]))
+    assert held.status == "accepted" and held.rear == pytest.approx((-2.236, 0.334, 0.064)) and held.stats["rivals"] == []
+    for r in (refused([near, far]), refused([[-2.236, 0.334, 0.2]]), refused([near], reason="degenerate")):
+        assert goto.one_place(r) is r
+    assert goto.one_place(refused([near], shift=0.7)).reason == "bound"
+    assert goto.one_place(None) is None

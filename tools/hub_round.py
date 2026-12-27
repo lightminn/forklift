@@ -137,6 +137,26 @@ def place(v) -> list | None:
     return [float(x) for x in v] if ok else None
 
 
+AISLE_M, BESIDE_M = (1.7, 4.0), (0.38, 3.0)  # what pallet_go.py takes of them
+
+
+def walls_of(aisle, beside, drop_beside) -> list | None:
+    """pallet_round.py's arguments for the walls round the places, [] for none; None: no such numbers."""
+    def within(v, least, most):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and least <= v <= most
+
+    if aisle is not None and not within(aisle, *AISLE_M):
+        return None
+    out = [] if aisle is None else [f"--aisle={aisle:g}"]
+    for name, v in (("--beside", beside), ("--drop-beside", drop_beside)):
+        if v is None:
+            continue
+        if not isinstance(v, (list, tuple)) or len(v) != 2 or not all(within(x, *BESIDE_M) for x in v):
+            return None
+        out += [name, *(f"{x:g}" for x in v)]
+    return out
+
+
 class Round:
     def __init__(self, cfg: RoundConfig, changed, log=print) -> None:
         self.cfg, self.changed, self.log = cfg, changed, log
@@ -230,14 +250,17 @@ class Round:
             "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why}
 
     # --- the round ------------------------------------------------------------------------------------------------
-    async def start(self, pallet, drop, *, home=None, lift_cm=None) -> tuple[bool, str | None]:
+    async def start(self, pallet, drop, *, home=None, lift_cm=None, aisle=None, beside=None, drop_beside=None) -> tuple[bool, str | None]:
+        """``aisle``, ``beside``, ``drop_beside``: the walls round the two places, as pallet_round.py takes them; none: a wide floor."""
         a, b, h = place(pallet), place(drop), place(home)
         if a is None or b is None or home is not None and h is None:
             return False, "round_places_missing"
         if lift_cm is not None and not (isinstance(lift_cm, (int, float)) and 2.0 <= lift_cm <= 22.0):
             return False, "round_lift_cm"
+        if (walls := walls_of(aisle, beside, drop_beside)) is None:
+            return False, "round_walls"
         more = [*(() if h is None else ("--home", *(f"{v:.3f}" for v in h))), *(() if lift_cm is None else ("--lift-cm", f"{lift_cm:g}")),
-                *(() if (m := self.map_now()) is None else ("--map", m))]
+                *(() if (m := self.map_now()) is None else ("--map", m)), *walls]
         return await self._run(["start", "--ready", "--pallet", *(f"{v:.3f}" for v in a), "--drop", *(f"{v:.3f}" for v in b), *more])
 
     async def next(self, drop=None, home=None) -> tuple[bool, str | None]:

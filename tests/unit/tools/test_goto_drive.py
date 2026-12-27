@@ -1205,7 +1205,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "nearer_for", "look_again", "live_stood",
                  "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -1295,6 +1295,51 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     c.footprint = Footprint(1.29, 0.17, 0.36)
     rec = _go(c, 1.0, outline=[1.35, 0.17, 0.36])
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
+
+
+def test_an_aisle_without_a_way_is_searched_nearer_a_step_at_a_time(monkeypatch):
+    """ws1 34206-34223, 2026-12-27: a map the truck made has its walls up to a cell nearer than they are, and a round in 1.98 m stood."""
+    from types import SimpleNamespace as N
+
+    from forklift_core.planning import spot_turn
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    asked, ways = [], set()
+    monkeypatch.setattr(spot_turn, "search", lambda *a, deadline=None, occupancy=None, **kw: (
+        asked.append((a[5].clearance_m, occupancy, deadline)), N(success=occupancy in ways, status=occupancy))[1])
+    steps = [(0.06, "thin"), (0.04, "last")]
+    look = lambda nearer=steps, **kw: gd.way_search({"narrow": 0.06}, nearer)(  # noqa: E731
+        None, None, (), None, None, PlannerConfig(clearance_m=0.06), occupancy="usual", **kw)
+    ways.add("usual")
+    assert look().status == "usual" and len(asked) == 1
+    asked.clear()
+    ways = {"last"}
+    end = time.monotonic() + 60
+    assert look(deadline=end).status == "last" and [v[:2] for v in asked] == [(0.06, "usual"), *steps]
+    assert asked[0][2] < asked[1][2] < asked[2][2] and end - 46 < asked[0][2] < end - 40 and asked[2][2] == pytest.approx(end)
+    asked.clear()
+    assert not look((), deadline=end).success and asked[0][2] == pytest.approx(end) and len(asked) == 1
+    ways = set()
+    assert look().status == "usual" and not look().success  # none anywhere: the first's own word
+
+
+def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_walls_alone():
+    from types import SimpleNamespace as N
+
+    from forklift_core.survey import goto as G
+
+    data = np.zeros((80, 80), np.int8)
+    data[10:12], data[:10] = 100, -1  # a wall two rows deep, seen from above
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: ())
+    c.map_for = lambda *a: gd.GotoClient.map_for(c, *a)
+    goal = {"goal": [2.0, 1.0], "narrow": 0.06, "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
+    usual = c.map_for(goal, None).grid().occupied
+    steps = gd.GotoClient.nearer_for(c, goal, None)
+    assert [clear for clear, _ in steps] == [0.06, 0.04] and all(clear + pad >= 0.06 for clear, pad in gd.NARROW_LESS)
+    for _, grid in steps:
+        assert grid.occupied[:, 10].all() and not grid.occupied[:, 11].any() and usual[:, 11].all()
+        assert 0 < grid.occupied[:, 40:].sum() < usual[:, 40:].sum() and not (grid.occupied & ~usual).any()
+    assert gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) == ()
 
 
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):
@@ -1496,7 +1541,8 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
     async def off_loop(fn):
         return fn()
 
-    c.off_loop, c.map_for = off_loop, lambda goal, pose=None: gd.GotoClient.map_for(c, goal, pose)
+    c.off_loop, c.map_for = off_loop, lambda goal, pose=None, pad_m=None: gd.GotoClient.map_for(c, goal, pose, pad_m)
+    c.nearer_for = lambda goal, pose: gd.GotoClient.nearer_for(c, goal, pose)
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
@@ -1818,6 +1864,18 @@ def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
     assert said.count(("looking", "way_again")) == 1  # the page says that another way is looked for
     assert c.plans[0] == () and [b[3] for b in c.plans[1]] == [1]
     assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
+
+
+@pytest.mark.parametrize("narrow,near", [(None, ()), (0.06, gd.NARROW_BAR)])
+def test_a_way_held_in_an_aisle_leaves_out_its_own_spot_alone(monkeypatch, narrow, near):
+    from forklift_core.planning import hybrid_astar
+
+    c = _blocked_client(monkeypatch)
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
+    rec = _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
+    assert c.legs == [1, -1] and rec["end"] == "arrived"
+    assert c.plans[1][0][4:] == near and rec["legs"][0]["blocked_way"] == list(c.plans[1][0][:4])
 
 
 def test_with_no_way_left_the_blocks_are_forgotten_and_it_is_planned_once_more(monkeypatch):
@@ -2166,9 +2224,11 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     import asyncio
     import time
 
+    from forklift_core.survey import goto
+
     at = _state(0.0, 0.0, 0.0)
     c = _client(at)
-    c.G, c.matcher, c.rivals, c.localized, c.refused_row = None, None, [], True, 0
+    c.G, c.matcher, c.rivals, c.localized, c.refused_row = goto, None, [], True, 0
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
     c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
     c.belief.set((0.0, 0.0, 0.0), at)

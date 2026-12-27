@@ -119,6 +119,19 @@ class DriveMap:
             d[(np.abs(u) <= length / 2 + pad_m + half) & (np.abs(v) <= width / 2 + pad_m + half)] = 100
         return replace(self, data=d)
 
+    def thinned(self) -> DriveMap:
+        """This map without the near row of each wall drawn two rows deep. The LiDAR sees a wall's face alone: marks in two rows say the
+        face is about where they meet, the near one holds the returns that fell a cm or two before it (ws1 34223: 7 cm). One seen free
+        from behind too stays whole."""
+        d = np.asarray(self.data)
+        occ, free = np.pad(d >= OCCUPIED_MIN, 2), np.pad(d == 0, 2)
+        near = np.zeros_like(occ)
+        for axis, way in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            near |= occ & np.roll(free, way, axis) & np.roll(occ, -way, axis) & ~np.roll(free, -2 * way, axis)
+        out = np.array(d)
+        out[near[2:-2, 2:-2]] = 0
+        return replace(self, data=out)
+
     def round_platforms(self, platforms, pose, footprint: Footprint, clear_m: float) -> DriveMap:
         """This map with the platforms drawn on it ([x, y, yaw, depth, width, ...], lower than the LiDAR) blocked too, for
         the body, the forks and the load alike (docs/plans/2026-12-17-raised-drop.md 5, the approach). What the truck at
@@ -414,6 +427,20 @@ def fits_at(res) -> tuple | None:
     return None
 
 
+def one_place(res):
+    """``res``, accepted where its scans fit when it was refused as ambiguous for places all nearer than SAME_PLACE_M: a wall
+    drawn two cells thick holds the same look 5 cm on (page mock 2026-12-27, ws1 34241: two places 7 cm apart, 0.99 of the look
+    on the walls at both, were refused, and one 8 m off with 0.72 was then asked about). The matcher's bound still holds."""
+    if res is None or res.status != "refused" or res.reason != "ambiguous":
+        return res
+    at, s = fits_at(res), res.stats
+    if not all(same_place(at, q) for q in s.get("rivals") or ()):
+        return res
+    if not (s.get("shift_m", math.inf) <= s.get("bound_m", 0.0) and s.get("turn_rad", math.inf) <= s.get("bound_rad", 0.0)):
+        return replace(res, reason="bound")
+    return replace(res, status="accepted", reason="ok", rear=at, stats={**s, "rivals": []})
+
+
 def share_of(res) -> float:
     """How much of the look lies on the map's walls at a match."""
     return float(res.stats.get("inlier_fraction", 1.0))
@@ -435,7 +462,7 @@ def localize(matcher, seeds, *, scans, driven_m: float, commit: bool = True, bar
     ``barred(rear)``: a place the operator said the truck is not at; tried, never held nor a rival."""
     tried, held, fits, rivals = [], None, [], []
     for name, pose in seeds:
-        res = matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False)
+        res = one_place(matcher.look(tuple(float(v) for v in pose), scans, float(driven_m), commit=False))
         tried.append((name, res))
         at = fits_at(res)
         if at is None or (barred is not None and barred(at)):
@@ -580,7 +607,7 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     status, found = search.places(matcher.rear_points(scans), cancel)
 
     def look(p):
-        return matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False)
+        return one_place(matcher.look(p, scans, matcher.driven_at_accept + SHOWN_PATH_M, commit=False))
 
     tried, ends = [], []  # every match, for the record; the last of each place asked
     for n, p in [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]:

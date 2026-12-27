@@ -493,3 +493,30 @@ def test_what_moves_the_pallets_is_the_round_until_changed_and_stays_while_one_g
         await h.round_stop()
 
     asyncio.run(go())
+
+
+def test_the_walls_round_the_places_reach_the_round_as_it_takes_them(rig, monkeypatch):
+    cfg, looks = rig
+    (looks / "how").write_text("carry fail")
+    assert (hr.AISLE_M, hr.BESIDE_M, pr.BESIDE_M) == (pg.AISLE_M, pg.BESIDE_M, pg.BESIDE_M)
+    page = (REPO / "console/web/js/placekind.js").read_text()
+    assert f"AISLE_M = [{hr.AISLE_M[0]}, {hr.AISLE_M[1]}]" in page and f"BESIDE_M = [{hr.BESIDE_M[0]}, {hr.BESIDE_M[1]}]" in page
+
+    def taken(**walls):
+        a = pr.parsed(["start", "--pallet", "1", "2", "3", "--drop", "4", "5", "6", *hr.walls_of(*(walls.get(k) for k in ("aisle", "beside", "drop_beside")))])
+        return a.aisle, a.beside, a.drop_beside
+    assert taken() == (None, None, None) and taken(aisle=1.98) == (1.98, None, None)
+    assert taken(beside=[0.48, 0.97]) == (None, [0.48, 0.97], None) and taken(drop_beside=[0.48, 3]) == (None, None, [0.48, 3.0])
+    for bad in ({"aisle": 1.2}, {"aisle": "2"}, {"aisle": True}, {"beside": [0.48]}, {"beside": [0.1, 1]}, {"drop_beside": [0.5, float("nan")]}):
+        assert hr.walls_of(*(bad.get(k) for k in ("aisle", "beside", "drop_beside"))) is None, bad
+
+    async def go():
+        r = hr.Round(cfg, lambda: None, lambda x: None)
+        assert await r.start(A, B, aisle=9) == (False, "round_walls")
+        assert await r.start(A, B, beside=[0.48, 0.97]) == (True, None)
+        await until(lambda: not r.running)
+        await r.close()
+
+    asyncio.run(go())
+    args = json.loads((looks / "args").read_text())
+    assert args[args.index("--beside"):][:3] == ["--beside", "0.48", "0.97"] and "--drop-beside" not in args

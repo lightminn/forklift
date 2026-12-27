@@ -39,6 +39,7 @@ LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 OVER_MAP = ("goto", "carry", "home")  # need wheels that have counted since the console began
 AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 PASSING_S, PASSING_CODE = 300.0, 4  # steer_lift_run.Passing: begun again for so long since the first of them in a stage
+BESIDE_M = (0.38, 3.0)  # pallet_go.py's
 SAID = {"ready": "포크를 바닥까지 내리고 바퀴 확인", "wheels": "바퀴 확인", "goto": "팔레트 앞까지 이동", "raise": "포크를 플랫폼 높이로 올리기", "clear": "플랫폼에서 물러나 내리기", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
         "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기", "home": "출발 자리로 복귀"}
 LOWER = "바닥까지 내리기(빼기는 다음 단계)"  # down with --pause
@@ -110,6 +111,14 @@ def walls(r, script):
     mine = r.get("beside" if script == "pallet_go.py" else "drop_beside")
     return ([f"--aisle={r['aisle']:g}"] if r.get("aisle") else []) + (["--near-walls"] if r.get("beside") or r.get("drop_beside") else []) \
         + (["--beside", *(f"{v:g}" for v in mine)] if mine else [])
+
+
+def besides(was, before, now):
+    """``--drop-beside`` of a place moved on the map: the walls stand where they stood."""
+    if not was or not now:
+        return was
+    left = (now[1] - before[1]) * math.cos(math.radians(before[2])) - (now[0] - before[0]) * math.sin(math.radians(before[2]))
+    return [round(min(BESIDE_M[1], max(BESIDE_M[0], v)), 3) for v in (was[0] - left, was[1] + left)]
 
 
 def child(cmd, start=None, meanwhile=None):
@@ -341,6 +350,7 @@ def main(argv=None, run=None):
             print("시작한 바퀴가 없음 — pallet_round.py start 부터")
             return 2
         r["pause"] = r["pause"] if a.pause is None else a.pause
+        r["drop_beside"] = a.drop_beside or besides(r.get("drop_beside"), r["drop"], a.drop)
         r["drop"] = a.drop or r["drop"]
         r["home"] = a.home or r.get("home")
         r["no_home"] = a.no_home or bool(r.get("no_home")) and a.home is None

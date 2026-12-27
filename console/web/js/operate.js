@@ -124,7 +124,7 @@ const lostWait = (st) => (missionActive(st) && st.operator_wait && !st.operator_
 // The vehicle's scans fit more than one place of the map, or none: [[x, y, rad], …], the best first; null: its place is known
 export const startPlaces = (st) => (isOperating(st) && st.start_choice && !st.start_choice.said ? { id: st.start_choice.id, places: st.start_choice.candidates ?? [] } : null);
 
-// job.kind: "start" ({pallet, drop, camera, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
+// job.kind: "start" ({pallet, drop, camera, narrow: in a narrow aisle, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
 export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false, now = null }) {
   const since = job?.wants ?? null;
   if (job) job.wants = null; // what alone is missing for the start now that the way is found, and since when
@@ -132,6 +132,9 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (!job || !hub.child.listening || !isOperating(st)) return null;
   if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
   if (missionActive(st)) return null;
+  // a narrow aisle is an argument the run is started with: one that came up the other way is started anew
+  // (a place to be picked first: it starts the run anew too)
+  if (job.kind === "start" && !st.start_choice && typeof hub.narrow_aisle === "boolean" && hub.narrow_aisle !== Boolean(job.narrow)) return "mode";
   if (stuck(job, st, hub)) return null;
   if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
   // the place a person picked is the run's next start: written, and the run started anew
@@ -180,7 +183,8 @@ export function operateRequest(what, { job = null, st, targets = null }) {
     case "mode":
       // over the run that took the person's word: what it still says ends nothing
       if (st?.start_choice?.said) job.comes = (s) => isOperating(s) && !s.start_choice?.said;
-      return { to: "hub", type: "mode", fields: { to: "operating" } };
+      else if (job?.kind === "start" && isOperating(st)) { const epoch = st.session_epoch; job.comes = (s) => isOperating(s) && s.session_epoch !== epoch; }
+      return { to: "hub", type: "mode", fields: { to: "operating", ...(job?.kind === "start" ? { narrow_aisle: Boolean(job.narrow) } : {}) } };
     case "lease": return truck("lease");
     case "clear": return truck("fault_clear");
     case "rearm": return truck("rearm");
@@ -293,7 +297,7 @@ function endWords(st) {
 const FORKS = { label: "포크 비었음, 시작", act: "start_clear", moves: true };
 
 // v: {st: the operating run's state, or the last one kept, hub, task, marks, hasLease, live, doing, anew: new places were
-// asked for, notes: limitsOf's}
+// asked for, notes: limitsOf's, kinds: placekind.js's choice}
 export function operateView(v) {
   const { st, hub, task, marks, live = true } = v;
   const job = task?.job ?? null;
@@ -427,7 +431,7 @@ function choiceCard(places, elsewhere) {
   return { title, text: "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
 }
 
-function markCard({ st, marks, notes: told = [], task, elsewhere = false, offers = null, anew }, { stopped, why }) {
+function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = false, offers = null, anew }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
   if (why && (STUCK[why] || why === "choose_place")) {
     if (why === "choose_place") {
@@ -442,7 +446,7 @@ function markCard({ st, marks, notes: told = [], task, elsewhere = false, offers
   if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: offered(offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
   if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: offered(offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
   const p = placementOf(st);
-  const mid = tags + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
+  const mid = tags + kinds + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle
   if (why === "forks") {
     const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요. 팔레트가 포크에 있으면 운전하기로 내려놓고 빠져나온 뒤에 누르세요.";

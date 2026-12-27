@@ -52,6 +52,17 @@ def test_the_truck_is_turned_across_an_aisle_the_search_has_no_way_in():
     assert st.gear_changes(plan) >= 3  # nothing less turns it with 3.3 m of radius
 
 
+def test_a_join_that_is_there_is_found_before_the_others_are_searched_through(monkeypatch):
+    """ws1 34206, 2026-12-27: on the map the truck had made itself, its walls a cell nearer, 60 joins with no way took 45 s to their limit
+    before the first that has one: 48 s, "timeout", and the round stood. The blocks and the gap between them as that map had them."""
+    walls = (Rectangle(-1.507, -1.6, 3.0, 1.352, 0.0), Rectangle(2.593, -1.6, 1.8, 1.352, 0.0), Rectangle(3.5, -2.4, 13.0, 0.5, 0.0),
+             Rectangle(3.5, 1.85, 13.0, 0.5, 0.0), Rectangle(2.6, 1.1375, 0.555, 0.395, 0.0))
+    monkeypatch.setattr(st, "JOIN_EXPANSIONS", st.FIRST_EXPANSIONS)
+    start, goal, config = (0.4, 0.0, 0.0), (2.6, -0.649, pi / 2), replace(CONFIG, clearance_m=0.03, xy_resolution_m=0.2)
+    plan = st.plan(Pose2D(*start), Pose2D(*goal), walls, BOX, Bounds(-2.9, 9.9, -2.14, 1.585), config, deadline=time.monotonic() + 30)
+    assert plan.success, plan.status
+
+
 def test_strokes_turn_one_way_and_change_gear_each_time():
     checker = ha.make_checker(aisle(1.98), BOX, BOUNDS, None)
     for turn in (1, -1):

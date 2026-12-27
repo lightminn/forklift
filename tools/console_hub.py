@@ -269,6 +269,7 @@ class Hub:
         self.start_limit_s, self.lock_wait_s, self.restart_delay_s = start_limit_s, lock_wait_s, restart_delay_s
         self.mode = "off"  # the mode asked for (what runs, or what failed to)
         self.previous_mode: str | None = None
+        self.narrow_aisle = False  # the operating run's --narrow-aisle, as the page last asked for it
         self.move_by = "round"  # what moves a pallet marked on the page: a new hub begins with the round again
         self.child: Child | None = None
         self.epoch = 0
@@ -323,7 +324,7 @@ class Hub:
                                                       "dfu_seen": self.dfu_seen},
             "teleop_variant": self.variant, "previous_variant": self.previous_variant,
             "survey": self._survey_status(), "round": None if self.round is None else self.round.status(),
-            "move_by": self.move_by,
+            "move_by": self.move_by, "narrow_aisle": self.narrow_aisle,
         }
 
     def _survey_status(self) -> dict | None:
@@ -361,6 +362,8 @@ class Hub:
         os.set_blocking(r, False)
         env = dict(self.env, CONSOLE_HUB_PORT=str(self.child_port), CONSOLE_HUB_DEVICE=self.device,
                    CONSOLE_HUB_ARGS=f"--handover-gate --hub-fd {w}", PYTHONUNBUFFERED="1")
+        if mode == "operating" and self.narrow_aisle:
+            env["CONSOLE_HUB_ARGS"] += " --narrow-aisle on"
         env.pop("CONSOLE_HUB_TELEOP_ARGS", None)
         if mode == "teleop" and self.teleop_args:  # the variant's arguments, one JSON list (PR-E)
             env["CONSOLE_HUB_TELEOP_ARGS"] = json.dumps(self.teleop_args)
@@ -712,8 +715,8 @@ class Hub:
         return False
 
     async def switch(self, to: str, *, client_id=None, lease_id=None, epoch=None, why: str = "request",
-                     teleop=None, prepare=None) -> tuple[bool, str | None]:
-        """``teleop``: the teleop variant (hub_survey.variant_args); ``prepare()`` runs under the lock once every
+                     teleop=None, narrow_aisle=None, prepare=None) -> tuple[bool, str | None]:
+        """``teleop``: the teleop variant (hub_survey.variant_args); ``narrow_aisle``: the operating run's, None the one that runs or none; ``prepare()`` runs under the lock once every
         check passed and before anything changes, its refusal string ending the switch (the drive map's write)."""
         if to not in ("off",) + MODES:
             return False, f"unknown_mode:{to}"
@@ -771,6 +774,8 @@ class Hub:
                 self.previous_mode, self.previous_variant = frm, self.variant
             self.mode = to
             self.variant, self.teleop_args = new_variant, args
+            if to == "operating" and (narrow_aisle is not None or frm != to and why != "revert"):  # started anew it stays what it was
+                self.narrow_aisle = narrow_aisle is True
             self.restarts.clear()
             if to == "off":
                 self.switching = None
@@ -943,7 +948,8 @@ class Hub:
         """The round begun. No lease is asked for here: the round's scripts wait for it and say whose it is."""
         if (why := self._no_round()) is not None:
             return False, why
-        return await self.round.start(msg.get("pallet"), msg.get("drop"), home=msg.get("home"), lift_cm=msg.get("lift_cm"))
+        return await self.round.start(msg.get("pallet"), msg.get("drop"), home=msg.get("home"), lift_cm=msg.get("lift_cm"),
+                                      **{k: msg.get(k) for k in ("aisle", "beside", "drop_beside")})
 
     async def round_next(self, msg: dict) -> tuple[bool, str | None]:
         if (why := self._no_round()) is not None:
@@ -1574,7 +1580,7 @@ class Hub:
                 kw = {"client_id": msg.get("client_id"), "lease_id": msg.get("lease_id"), "epoch": msg.get("epoch")}
                 t = msg.get("t")
                 if t == "mode":
-                    fn = self.switch(str(msg.get("to")), teleop=msg.get("teleop"), **kw)
+                    fn = self.switch(str(msg.get("to")), teleop=msg.get("teleop"), narrow_aisle=msg.get("narrow_aisle"), **kw)
                 elif t == "survey_build":
                     fn = self.survey_build(msg.get("folder"), **kw)
                 elif t == "drive_map":
