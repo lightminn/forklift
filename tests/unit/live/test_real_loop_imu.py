@@ -318,3 +318,66 @@ def test_samples_of_the_arming_read_on_the_ready_tick_meet_the_arming_rule():
     assert rec.branch == "emergency" and "watch_imu_moved" in rec.reason, rec
     assert not [m for _, _, _, m in r.transport.sent[k:] if isinstance(m, Drive)
                 and (m.left_wheel_rad_s or m.right_wheel_rad_s)]
+
+
+def held_at_read(r, k, ms, accel=None):
+    """The whole program stands still for ``ms`` just before the tick's ``k``-th read of the IMU: neither the reader nor the
+    loop has anything of that time but the sample as it goes on."""
+    orig, calls = r.loop._pull_imu, {"n": 0}  # noqa: SLF001
+
+    def pull(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == k:
+            r.tick_cost_ns = ms * MS
+            r.imu.next_ns += (ms - 5) * MS
+            r.imu.accel = accel or r.imu.accel
+        return orig(*a, **kw)
+
+    r.loop._pull_imu = pull  # noqa: SLF001
+    rec = r.tick()
+    assert calls["n"] >= k
+    r.loop._pull_imu, r.tick_cost_ns = orig, 0  # noqa: SLF001
+    r.now += ms * MS
+    return rec
+
+
+@pytest.mark.parametrize("k", [1, 2])  # the tick's own read, the one at the first byte
+def test_a_program_that_stood_still_within_the_tick_is_late_and_no_lost_imu(k):
+    """HIL 2026-12-27 (asm3 relook_stop): stopped for 0.3 s between the tick's start and its read of the IMU, the program took
+    its own gap for a lost IMU and called a person; before or after that instant it arms anew by itself."""
+    r = driving()
+    r.tick(40)
+    arms = r.mcu.arms
+    held_at_read(r, k, 300)
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running", r.loop.records[-1]
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING, limit=200)
+    assert r.mcu.arms == arms + 1
+
+
+def test_a_tilt_seen_after_the_program_stood_still_is_the_emergency():
+    r = driving()
+    r.tick(40)
+    held_at_read(r, 1, 80, tilted(12))
+    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=40)
+    assert "watch_tilt" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+def test_an_imu_lost_before_the_tick_began_is_lost_however_late_the_tick():
+    r = driving()
+    r.tick(40)
+    last = r.now + 5 * MS  # between two ticks: 95 ms old at one tick's start, 115 ms at the next
+    r.imu.samples = lambda upto_ns, limit: [(last, r.imu.accel)]
+    r.tick(5)
+    assert r.permit.state == ra.DRIVING
+    r.imu.next_ns = 0
+    rec = held_at_read(r, 1, 80)
+    assert "watch_imu" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)
+
+
+def test_a_move_while_the_program_stood_still_before_the_arm_was_answered_is_a_move():
+    r = rig()
+    r.mcu.arm_delay = 6
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.ARMING, limit=400)
+    rec = held_at_read(r, 1, 300, tilted(4))
+    assert "watch_imu_moved" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)

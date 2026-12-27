@@ -212,6 +212,13 @@ class Truth:
         self.next_csv, self.under, self.over = 0, out / "under_the_forks", False
         self.ended = False
 
+    def close(self) -> None:
+        """After ``run`` has ended: nothing writes any more."""
+        self.csv.close()
+        self.events.close()
+        for fd in (self.fd, self.now_fd, self.pallet_fd):
+            os.close(fd)
+
     def event(self, kind: str, **kw) -> None:
         self.events.write(json.dumps({"event": kind, "mono_ns": time.monotonic_ns(), **kw}) + "\n")
 
@@ -510,7 +517,10 @@ def main() -> int:
         proc.terminate()
         proc.wait(timeout=10)
     reader.join(5)
-    truth.csv.flush()
+    if reader.is_alive():
+        truth.csv.flush()
+    else:
+        truth.close()
     return 0 if whole else 1
 
 

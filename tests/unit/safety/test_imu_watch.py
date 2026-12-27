@@ -234,3 +234,18 @@ def test_the_arming_rule_follows_the_acquisition_time_not_the_read():
     w.settled(t * MS)
     t2 = fed(w, t + 5, 3, tilted(3))  # taken after it
     assert w.judge(t2 * MS) is None
+
+
+def test_the_watch_says_since_when_the_samples_are_missing():
+    w, end = armed()
+    assert w.lost_from_ns is None
+    w.add((end + 100) * MS, G, (end + 100) * MS)
+    assert w.judge((end + 100) * MS) == "watch_imu_gap" and w.lost_from_ns == (end - 5) * MS
+    w, end = armed()
+    assert w.judge((end + 200) * MS) == "watch_imu_stale" and w.lost_from_ns == (end - 5) * MS
+    w.disarm()
+    assert w.lost_from_ns is None
+    w, end = armed()
+    w.note_generation(1)
+    w.note_generation(2)
+    assert w.judge(end * MS) == "watch_imu_gap" and w.lost_from_ns == (end - 5) * MS
