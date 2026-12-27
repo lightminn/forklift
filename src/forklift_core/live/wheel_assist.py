@@ -77,6 +77,7 @@ class _Wheel:
         self.again = False  # starting again after a moment's stand: ``duty`` is kept, not given
         self.went = False  # made way since then
         self.starts = False  # it stood, held up, and does not turn as asked yet
+        self.given = 0.0  # the most given since then (rad/s): a command that grows meanwhile comes out of what was added
 
 
 class WheelAssist:
@@ -173,9 +174,10 @@ class WheelAssist:
             return None
         return wheel_count_delta(c, first[1]) * self._dir * self.rad[i] / (t - first[0])
 
-    def held(self, i: int) -> bool:
-        """The wheel's current over its duty, on average over ``slow_s``: a held-up motor's."""
+    def held(self, i: int, over_s: float = math.inf) -> bool:
+        """The wheel's current over its duty, on average over ``slow_s`` (``over_s`` where that is less): a held-up motor's."""
         h = self.w[i].hist
+        h = [x for x in h if h[-1][0] - x[0] <= over_s]
         rate = self._rate(i, self.cfg.window_s)
         if rate is None or not self._sensed:
             return False
@@ -188,9 +190,10 @@ class WheelAssist:
         w = self.w[i]
         return 0.0 if w.mark is None or not w.hist else w.hist[-1][0] - w.mark[0]
 
-    def stalled(self) -> list[int]:
+    def stalled(self, for_s: float | None = None) -> list[int]:
         """The wheels standing now, held up (their current says so): what a still-wheel stop is told as."""
-        return [i for i in (0, 1) if self.stood_s(i) >= self.cfg.slow_s - 1e-9 and self.held(i)]
+        for_s, over_s = (self.cfg.slow_s, math.inf) if for_s is None else (for_s, for_s / 2)
+        return [i for i in (0, 1) if self.stood_s(i) >= for_s - 1e-9 and self.held(i, over_s)]
 
     def wants(self) -> bool:
         """A wheel is behind, or has duty added: the permit is asked how fast the truck may go, not only this command."""
@@ -244,7 +247,7 @@ class WheelAssist:
             elif w.slow_since is None:
                 w.slow_since = t
             w.again = w.again and rate is None
-            starts = w.starts and c.start
+            starts, grown = w.starts and c.start, 0.0
             if soon is None or (soon >= top and not w.starts):
                 w.duty = 0.0
             elif soon >= near or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):
@@ -252,8 +255,12 @@ class WheelAssist:
             elif rate is not None and rate < c.slow * top and soon < c.slow * top and w.slow_since is not None \
                     and t - w.slow_since >= c.slow_s - 1e-9 and self.held(i) and w.hist[-1][3] < (c.start_max_a if starts else c.current_max_a):
                 w.duty = min(math.inf if starts else c.max_duty, w.duty + c.up_per_s * dt)
+                grown = c.up_per_s * dt / self.kff
             ceiling = max(float(ceilings[i]), cap_rad_s if starts else 0.0)
+            if starts and w.given:
+                ceiling = min(ceiling, w.given + grown)
             most = max(top, min(top + w.duty / self.kff, ceiling))
+            w.given = max(w.given, most) if starts else 0.0
             w.duty = (most - top) * self.kff  # no more kept than was let through: it goes as soon as it may
             out.append(d * most)
         return out[0], out[1]

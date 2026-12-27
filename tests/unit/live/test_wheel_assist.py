@@ -239,6 +239,37 @@ def test_wheels_that_will_not_turn_shut_the_way_once_and_then_are_a_persons():
     assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
 
 
+def test_a_current_over_its_limit_lets_go_at_once_and_another_way_is_looked_for_too():
+    """0.2 m/s and more asks for 6 A by itself: 0.5 s of it and the output goes, as ever; the first time no person's."""
+    from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
+
+    r, mcu, log = from_stand((0.02, 0.02), None, 0.0, s=1.0, mps=0.25)
+    r.bridge.watch = SafetyWatch(load_watch_config(REPO / "config/real/safety_watch.yaml"), wheel_radius_m=PARAMS.radius_m)
+    mcu.run_f, k = (0.4, 0.4), len(mcu.log)
+    drive(r, 0.25, 1.5)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1] and not [x for x in r.recs if x.get("stop")]
+    out = next(n for n, x in enumerate(mcu.log[k:]) if x[3] == 0.0) / 1000
+    assert out < 0.9 and r.arbiter.mode == "TELEOP" and mcu.duty == (0.0, 0.0), out
+
+
+def test_a_permit_that_grows_does_not_add_to_what_a_standing_wheel_was_given():
+    """Codex 2026-12-27 P1: 0.145 given under a slow permit and 0.04 more by the command were 6.7 A."""
+    for seen in (False, True):
+        r, mcu, log = from_stand((0.3, 0.3), 0.055, 0.0, s=2.0)
+        if seen:
+            r.bridge.floor_permit = lambda arcs, d, v: (abs(v), "ok")
+        drive(r, 0.14, 1.0)
+        assert max(abs(x[3]) for x in mcu.log[-2500:]) * A_PER_DUTY < 5.9 and mcu.w == [0.0, 0.0], seen
+
+
+def test_one_wheel_stopped_dead_at_speed_has_another_way_looked_for():
+    """Codex 2026-12-27 P2: the other wheel is 29 mm ahead before the stand is 0.15 s old; that was "no speed", a person's."""
+    r, mcu, log = from_stand((0.02, 0.02), None, 0.0, s=1.5, mps=0.25)
+    mcu.run_f = (0.5, 0.02)
+    drive(r, 0.25, 1.0)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1] and not [x for x in r.recs if x.get("stop")], r.recs[-1]
+
+
 def test_the_other_way_is_open_at_once_and_somewhere_else_a_way_is_looked_for_again():
     r, mcu, log = from_stand((0.3, 0.3), 0.085, 0.0, s=6.0)
     assert r.bridge.wheel_shut == 1

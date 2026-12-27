@@ -553,6 +553,7 @@ class RateGuard:
 
 WHEEL_HELD = "wheel_held"  # a permit's word: the wheels would not turn that way (``_wheel_shuts``)
 WHEEL_ANEW_M = 0.3  # from where a way was shut: another place, and another way may be looked for again
+WHEEL_SOON_S = 0.08  # a wheel's stand and its current's word, where the other wheel's way ended the speed first
 WHEEL_LET_GO_NS = 1_000_000_000
 STILL_WINDOW_S = 0.2  # a stand before an MCU ARM: counts still over at least this much of contiguous STATEs ...
 STILL_COUNTS = 2  # ... within this many counts per wheel
@@ -1685,7 +1686,8 @@ class TeleopBridge:
         coming or a wheel the board reports a fault of."""
         if not self.strict or self.assist is None or reading.reason in FRESHNESS_REASONS:
             return False
-        held = [i for i in self.assist.stalled() if self.assist.stood_s(i) >= for_s - 1e-9 and not self.mt.w[i].diag]
+        # (the speed judged already: the other wheel is 29 mm ahead in 0.12 s at 0.25 m/s)
+        held = [i for i in self.assist.stalled(for_s or WHEEL_SOON_S) if not self.mt.w[i].diag]
         if any(w.diag for w in self.mt.w) or not held:
             return False
         rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
@@ -2051,7 +2053,11 @@ class TeleopBridge:
             rec.setdefault("watch", {}).update(warn=res.warn, counts=dict(self.watch.counts))
         if res.trip is not None:
             rec.setdefault("watch", {}).update(trip=res.trip, counts=dict(self.watch.counts))
-            self._stop(now_ns, res.trip, rec)
+            if res.trip == "watch_current" and res.values.get("current_channel") in (0, 1) and self.reading is not None \
+                    and self._wheel_held(rec, self.reading) and self._wheel_shuts(now_ns, rec):
+                self._pause(now_ns, WHEEL_HELD, rec)  # let go of as at once; a goto looks for another way first
+            else:
+                self._stop(now_ns, res.trip, rec)
             self._urgent = True
 
     def _step_s(self) -> float:
