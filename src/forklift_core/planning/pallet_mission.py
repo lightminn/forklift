@@ -669,6 +669,13 @@ def _ran_out(result: PlanResult) -> bool:
     return result.status == "timeout" or bool((result.other_pallets or {}).get("out_of_time"))
 
 
+def _late_too(first: PlanResult, again: PlanResult) -> PlanResult:
+    """``again``, tried after ``first`` failed: a way ``first`` did not look for to its end leaves its failure open too."""
+    if again.success or not _ran_out(first) or _ran_out(again):
+        return again
+    return replace(again, other_pallets={**(again.other_pallets or {}), "out_of_time": True})
+
+
 def site_poses(
     site: PalletSite,
     geometry: SyntheticMissionGeometry | None = None,
@@ -2339,10 +2346,8 @@ def plan_loaded_delivery(
 
     transport = note("transport_search", transport_from(loaded_travel))
     if transport.status == "invalid_start" and occupancy is not None:
-        late = _ran_out(transport)
-        transport = note("transport_search_tight", transport_from(replace(loaded_travel, clearance_m=0.0)))
-        if late and not transport.success and not _ran_out(transport):  # a way round was not looked for to its end
-            transport = replace(transport, other_pallets={**(transport.other_pallets or {}), "out_of_time": True})
+        transport = _late_too(transport, note("transport_search_tight",
+                                              transport_from(replace(loaded_travel, clearance_m=0.0))))
     if not transport.success:
         return _failed("transport", transport)
     tail = note("transport_straight", op.straight(
@@ -2648,7 +2653,8 @@ def plan_transport(
         # clearance of a grid mark beside it (L3c seed 4). As the runner's
         # replans do, once more with no clearance -- the swelling holds the
         # placement error and the permission guards every tick.
-        transport = note("transport_search_tight", transport_from(replace(loaded_travel, clearance_m=0.0)))
+        transport = _late_too(transport, note("transport_search_tight",
+                                              transport_from(replace(loaded_travel, clearance_m=0.0))))
     if transport.status == LADDER_STOPPED:
         # the map screen's check (``ladder_steps``): its approach is judged too (too_close), so the legs before stay
         return replace(_failed("transport", transport), approach=approach, insert=insert, extract=extract)

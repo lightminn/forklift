@@ -201,9 +201,10 @@ def test_a_support_in_the_transports_way_is_gone_round_not_called_blocked():
     body = FootprintCollisionChecker([Rectangle(2.6, 0.0, 0.6, 0.4, 0.0)], Footprint(0.944, 0.17, 0.36), BOUNDS)
 
     def goes_round(got):
+        assert got["state"] == "ok" and not got.get("unconfirmed"), got
         way = got["ways"]["transport"].poses
         assert np.hypot(*np.diff(way, axis=0)[:, :2].T).max() < 0.06  # so 4 cm at its poses is none between them either
-        return got["state"] == "ok" and not got.get("unconfirmed") and all(body.free(tuple(q), 0.04) for q in way)
+        return all(body.free(tuple(q), 0.04) for q in way)
 
     began = time.monotonic()
     got = pc.judge(**ask)

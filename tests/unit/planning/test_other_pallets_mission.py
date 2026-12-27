@@ -385,3 +385,24 @@ def test_a_return_over_a_pallet_needs_the_longer_time(slower, monkeypatch):
     assert not short.success and short.other_pallets == {"blocking": ["other_1"], "out_of_time": True}
     got = ask(45.0, 50.0)
     assert got.success and op.gaps(got.poses, EMPTY, [on_way])["other_1"] > 0.0
+
+
+@pytest.mark.parametrize("second", ["no_path", pm.LADDER_STOPPED])
+def test_the_tight_transport_search_keeps_the_first_ones_lack_of_time(second, monkeypatch):
+    """The ways round the pallet cut short from the start as it is, then none from it without a clearance: not looked for
+    to the end is no "in the way" (Codex, 2026-12-27; ``plan_loaded_delivery`` kept it already)."""
+    from forklift_core.planning.grid_collision import rasterize
+
+    real, answers = pm._round, [_spent("invalid_start", False), _spent(second, False)]
+    answers[0] = replace(answers[0], other_pallets={"blocking": ["other_1"], "out_of_time": True})
+    answers[1] = replace(answers[1], other_pallets={"blocking": ["other_1"]})
+    legs = []
+
+    def round_(scenario, search, *a, **k):
+        legs.append(1)
+        return real(scenario, search, *a, **k) if len(legs) == 1 else answers.pop(0)
+
+    monkeypatch.setattr(pm, "_round", round_)
+    got = mission(pallet(3.2, 1.3), occupancy=rasterize([], WORLD.bounds, 0.05))
+    assert not answers and got.status == f"transport:{second}"
+    assert got.out_of_time and got.blocking_pallets == ("other_1",)
