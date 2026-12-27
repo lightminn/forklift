@@ -26,6 +26,12 @@ from forklift_core.localization.scan_match import _normals, match_scans, transfo
 from forklift_core.planning.geometry import Footprint
 
 UNSETTLED_RESIDUAL_M = 0.03  # match_scans' own limit on the median residual, which it does not say of an unsettled match
+# a match out of iterations that these many further steps leave within these of its end has settled: its pairings go round
+# in a cycle longer than the two match_scans knows (a mock go-to stood 120 s on 43 looks refused so, each going round four
+# poses 0.06 mm apart with every point on the walls; bounds as the insert-depth check's)
+SETTLE_STEPS = 8
+SETTLE_M, SETTLE_RAD = 2e-3, 2e-4
+MIN_INFORMATION = 50.0  # match_scans' own, applied to a settled match
 
 
 @dataclass(frozen=True)
@@ -290,12 +296,27 @@ class StandingMatcher:
         m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
                         max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
                         min_inlier_fraction=floor)
+        if (m.reason == "not_converged" and m.median_residual_m <= UNSETTLED_RESIDUAL_M
+                and m.min_information >= MIN_INFORMATION and m.inlier_fraction >= floor
+                and self._settled(live, m.pose, normals, nearest)):
+            m = replace(m, accepted=True, reason="ok")
         if not cfg.count_by_wall:
             return m
         share = self._share_by_wall(live, m.pose, normals, nearest)
         few = m.accepted and share < cfg.min_inlier_fraction
         return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
                        reason="few_inliers" if few else m.reason)
+
+    def _settled(self, live: np.ndarray, pose: tuple, normals, nearest) -> bool:
+        """Whether ``SETTLE_STEPS`` further steps from ``pose`` all stay beside it."""
+        at = pose
+        for _ in range(SETTLE_STEPS):
+            at = match_scans(self.reference, live, initial=at, max_correspondence_m=self.cfg.max_correspondence_m,
+                             max_iterations=1, normals=normals, nearest=nearest, inlier_m=self.cfg.inlier_m).pose
+            if (math.hypot(at[0] - pose[0], at[1] - pose[1]) > SETTLE_M
+                    or abs(math.remainder(at[2] - pose[2], 2 * math.pi)) > SETTLE_RAD):
+                return False
+        return True
 
     def solve_from(self, live: np.ndarray, start: tuple):
         """One match of ``look_points`` from ``start`` alone, without the looks about it that tell a rival (a check many

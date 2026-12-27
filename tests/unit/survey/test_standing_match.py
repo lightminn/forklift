@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -534,3 +535,42 @@ def test_a_coarser_scan_that_adds_no_point_grants_no_more_along_the_wall():
     coarse = (np.asarray(fine[0])[::2], fine[1], 2 * fine[2])
     a, b = (m.look((0.0, 0.0, 0.0), [fine, fine, x], 0.0, commit=False) for x in (fine, coarse))
     assert np.array_equal(a.points, b.points) and np.array_equal(a.along, b.along)
+
+
+FOUR = json.loads((Path(__file__).parents[2] / "fixtures" / "standing_match_four_poses.json").read_text())
+
+
+def _four_poses():
+    m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, agree_m=0.06, max_iterations=80,
+                                                              count_by_wall=True))
+    x, y = ((FOUR["origin_m"][k] + (np.array(FOUR[n]) + 0.5) * FOUR["resolution_m"]) for k, n in enumerate(("cols", "rows")))
+    m.preset(np.column_stack((x, y)))
+    return m, np.array(FOUR["look_um"]) / 1e6
+
+
+def test_a_match_going_round_poses_a_hair_apart_is_taken():
+    """A mock go-to (2026-12-27) stood 120 s and gave up: every look had all its points on the walls and went round four
+    poses 0.06 mm apart, which the matcher knows as settled for two only. (With the compiled search, the Jetson's; the
+    others choose otherwise between equally near points and settle here.)"""
+    m, live = _four_poses()
+    got = m.solve_from(live, tuple(FOUR["believed"]))
+    assert got.accepted and got.reason == "ok" and got.inlier_fraction == 1.0
+    assert math.dist(got.pose[:2], FOUR["believed"][:2]) < 0.005
+
+
+@pytest.mark.parametrize("apart_m, information, reason", [
+    (6e-5, 300.0, "ok"), (0.05, 300.0, "not_converged"), (6e-5, 20.0, "not_converged")])
+def test_only_a_still_and_sure_unsettled_match_is_taken(monkeypatch, apart_m, information, reason):
+    """Four poses in turn, 80 iterations a whole number of rounds: a wide round ends where it began and is still refused;
+    so is a still one that leaves a direction free."""
+    from forklift_core.localization.scan_match import MatchResult
+    from forklift_core.survey import standing_match
+
+    def going_round(reference, live, initial, *, max_iterations, **kw):
+        k = round(initial[0] / apart_m) + max_iterations
+        return MatchResult(False, "not_converged", (apart_m * (k % 4), 0.0, 0.0), 1.0, 0.02, information, max_iterations)
+
+    monkeypatch.setattr(standing_match, "match_scans", going_round)
+    m, live = _four_poses()
+    monkeypatch.setattr(m, "_share_by_wall", lambda *a: 1.0)
+    assert m.solve_from(live, (0.0, 0.0, 0.0)).reason == reason
