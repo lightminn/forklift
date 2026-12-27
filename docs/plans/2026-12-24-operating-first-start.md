@@ -1,7 +1,7 @@
 # 운용 모드를 실차에서 처음 켜는 날 (2026-12-24, 12-27 고침)
 
 지도에서 팔레트와 내릴 곳을 찍고 [시작]을 한 번 누르면 차가 가서 카메라로 보고, 들고, 나르고, 내려놓고, 처음 자리로 돌아온다. 모의에서는 끝까지 간다.
-차에 올릴 커밋은 main `c0e54a2df` 다. 실차에서는 아직 켠 적이 없다. 아래 시간은 계산을 Jetson 만큼 늦춘 모의에서 잰 것이라 실차에서는 다를 수 있다.
+차에 올릴 커밋은 main `598103b89` 다. 실차에서는 아직 켠 적이 없다. 아래 시간은 계산을 Jetson 만큼 늦춘 모의에서 잰 것이라 실차에서는 다를 수 있다.
 
 ## 화면에서 할 것
 
@@ -72,7 +72,7 @@
 ```bash
 export HW_DAY=<날짜> SSHPASS="$JETSON_SSH_PASS"
 bash tools/hwday/jetson_find.sh; IP=$(cat data/jetson_check/$HW_DAY/host.txt)
-git fetch -q && git checkout --detach c0e54a2df
+git fetch -q && git checkout --detach 598103b89
 bash tools/hwday/jetson_sync.sh
 sshpass -e ssh -o ClearAllForwardings=yes zetin@$IP 'systemctl --user restart forklift-console; sleep 15; systemctl --user is-active forklift-console'
 ```
@@ -153,4 +153,4 @@ cd ~/forklift; D=070; for i in 1 2 3; do .venv/bin/python tools/hwday/pallet_loo
 ## 뒤에 볼 것
 
 `run.jsonl` 에서 `layer_overdue`·`snapshot_installing`·`scan_stale` 로 선 시간, `corrections_carried`, 주기 최대와 60 ms 를 넘은 수, 첫 사용 시간을 모의와 견준다
-([지도 기한 기록](../validation/2026-12-24-layer-budget-020.md)). 되돌리려면 가에서 `c0e54a2df` 대신 전에 차에 있던 커밋(`020424bdb`)을 쓴다.
+([지도 기한 기록](../validation/2026-12-24-layer-budget-020.md)). 되돌리려면 가에서 `598103b89` 대신 전에 차에 있던 커밋(`020424bdb`)을 쓴다.
