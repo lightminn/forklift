@@ -183,7 +183,7 @@ def slow_for(permit, command) -> bool:
 
 # what the permit holds a way for that is there as long as the truck stands and looks from the same place: something in it,
 # cells no scan has seen, the grid's edge, too little of it verified. Only what was seen itself may walk off (``may_leave``)
-HELD_FOR = ("occupied", "unknown", "edge", "limit")
+HELD_FOR = ("occupied", "unknown", "edge", "limit", "wheel_held")  # the last: the wheels would not turn that way (real_teleop)
 # ... and what is over by itself, or by a person's hand on the console, by what the page is told (goto.js WARNING_TEXT)
 WAITS_FOR = {"no_scan": "wait_scans", "no_scan_yet": "wait_scans", "scan_stale": "wait_scans", "scan_period": "wait_scans",
              "sensor_silent": "wait_scans", "no_snapshot": "wait_scans", "layer_pending": "wait_scans", "no_scan_in_grid": "wait_scans",
@@ -1694,6 +1694,10 @@ class GotoClient:
                 early = stood.over(time.monotonic(), held_way(s.get("permit"), held) is not None and not (waits_out and may_leave(s.get("permit"))),
                                    self.belief.path_m)
                 driver.stall_s = 0.0 if early else stall_s
+                if held_kind(s.get("permit"), held)[1] == "wheel_held":  # it stood its time already, armed or not
+                    driver.events.append({"event": "stalled", "t": time.time(), "permit": s["permit"]})
+                    leg_end, early = "stalled", True
+                    break
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done

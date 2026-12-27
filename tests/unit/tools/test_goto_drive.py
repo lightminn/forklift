@@ -1747,6 +1747,8 @@ def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
     assert gd.blocked_way([_stall(1, limit_mps=0.12)], ahead) is None  # it could have gone: held by something else
     assert gd.blocked_way([{"event": "permit_blocked", "permit": {"direction": 1, "blocked": "occupied"}}], ahead) is None
     assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
+    held = {"limit_mps": 0.0, "reason": "wheel_held", "blocked": "wheel_held", "direction": 1}  # wheels that would not turn (the bridge's)
+    assert gd.held_way(held, ahead) == 1 and not gd.may_leave(held) and gd.blocked_way([{"event": "stalled", "permit": held}], ahead) == 1
 
 
 def test_only_what_was_seen_there_may_walk_off():
