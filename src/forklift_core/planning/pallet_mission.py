@@ -211,6 +211,31 @@ def margin_record(result) -> dict:
     return {"margin_attempt": margin, "path_source": source}
 
 
+NARROW_MORE_M = 0.02  # a narrow aisle's way is looked for this much wider first: its clearance is all the drive permission asks for, and
+# a truck 1-2 cm aside of a way drawn at it is stopped, and stopped again on the same way planned again (ws1 33862, 25 min)
+
+
+def _approach_clearance_m(config, geometry) -> float:
+    """The clearance the approach is searched at: not over half the stopping gap before the pallet, except in a narrow aisle, whose
+    search ends the alignment straight earlier: less than the permission's own had it stopped beside the block opposite."""
+    if getattr(config, "spot_turns", False):
+        return config.clearance_m
+    return min(config.clearance_m, geometry.approach_gap_m / 2)
+
+
+def _narrow_search(start, goal, obstacles, footprint, bounds, config, occupancy, deadline, share: float = 1.0) -> PlanResult:
+    """``config.spot_turns``: a short usual search, then lining up with the goal and turning on the spot. The whole ladder, which
+    takes minutes to say no in an aisle hardly longer than the truck, only after these. ``share``: of the time there is."""
+    from forklift_core.planning import spot_turn
+
+    now = time.monotonic()
+    until = {SearchBudget: lambda: now + float(deadline.seconds), op.WayLimit: lambda: deadline.now(),
+             type(None): lambda: inf}.get(type(deadline), lambda: deadline)()
+    until = min(until, now + determinism.budget(spot_turn.MISSION_WALL_S))
+    until = now + share * (until - now) if until < inf else until
+    return spot_turn.search(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=until)
+
+
 def _search(
     start, goal, obstacles, footprint, bounds, config, extended=True, occupancy=None, deadline=None
 ) -> PlanResult:
@@ -218,6 +243,19 @@ def _search(
     intervals, then (``extended``) on the fine lattice with more budget and a
     shorter primitive, if it runs out. With ``config.margin_ratio`` set, one
     attempt at that share of the curvature limit first (``_margin_rung``)."""
+    if getattr(config, "spot_turns", False):
+        began, config = time.monotonic(), replace(config, spot_turns=False)
+        for more, share in ((NARROW_MORE_M, 0.5), (0.0, 1.0)):
+            got = _narrow_search(start, goal, obstacles, footprint, bounds, replace(config, clearance_m=config.clearance_m + more),
+                                 occupancy, deadline, share)
+            if got.success:
+                break
+        if got.success:
+            if isinstance(deadline, SearchBudget):
+                deadline.spent_s.append(time.monotonic() - began)
+            return replace(got, analytic_expansion_interval=config.analytic_expansion_interval, search_attempts=())
+        if isinstance(deadline, op.WayLimit):
+            deadline.given_s += time.monotonic() - began  # as the margin rung's
     budget = deadline if isinstance(deadline, SearchBudget) else None
     if budget is not None:
         started = time.monotonic()
@@ -1701,6 +1739,7 @@ def plan_approach_leg(
     search_props = scenario_props(scenario, **_keepout_of(geometry))
     near_bounds = pickup_bounds if pickup_bounds is not None else scenario.bounds
     approach_config = replace(config, clearance_m=min(config.clearance_m, geometry.approach_gap_m / 2))
+    searched_m = _approach_clearance_m(config, geometry)
     others, empty, _ = _others_of(scenario, geometry)
     search = _round(scenario, lambda also, limit: _search(
         start_rear,
@@ -1708,10 +1747,10 @@ def plan_approach_leg(
         search_props + [pickup_obstacle, *also],
         geometry.unloaded_footprint,
         near_bounds,
-        approach_config,
+        replace(config, clearance_m=searched_m),
         occupancy=occupancy,
         deadline=op.sooner(deadline, limit),
-    ), others("approach"), empty, geometry.unloaded_footprint, (start_rear, line_start), approach_config.clearance_m)
+    ), others("approach"), empty, geometry.unloaded_footprint, (start_rear, line_start), searched_m)
     if not search.success:
         return search
     tail = op.straight(_straight_plan(
@@ -2512,7 +2551,7 @@ def plan_transport(
             occupancy=grid_of("approach", occupancy),
             deadline=op.sooner(deadline, limit),
         ), others("approach"), empty, geometry.unloaded_footprint, (from_, pickup["prealign"]), clearance_m),
-        approach_config.clearance_m,
+        _approach_clearance_m(config, geometry),
     )
     if not approach.success:
         return _failed("approach", approach)
