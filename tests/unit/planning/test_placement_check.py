@@ -176,15 +176,16 @@ def test_a_pallet_put_down_behind_the_truck_that_takes_the_way_back_is_named():
 
 
 
-def test_a_support_with_no_way_round_is_told_in_seconds():
-    """The lead, 2026-12-18 (ws1 job 30117: a mission took 296 s to refuse such a placement): the screen's judgement
-    gives the ways round the pallets and supports its own short time, so a spot with none is told while the operator
-    is still at the map. The real truck's outline in the HIL scene: the conveyor under the pallet stands where the
-    floor job's transport drives on to the drop; a drop behind it is reached."""
+def test_a_support_in_the_transports_way_is_gone_round_not_called_blocked():
+    """The real truck's outline in the HIL scene: the conveyor under the pallet stands where the floor job's transport
+    drives on to the drop. There is a way round it (ws1 and the laptop, 2026-12-27; "in the way" was said of it before,
+    once the first, plain look had the time to end). The screen's judgement gives the ways round its own short time
+    (lead 2026-12-18, ws1 job 30117: a mission took 296 s): a slow computer has not found it by then, and is asked again
+    with more. A drop behind it is reached."""
     import time
 
     from forklift_core.planning import other_pallets as op
-    from forklift_core.planning.geometry import Footprint
+    from forklift_core.planning.geometry import Footprint, FootprintCollisionChecker
     from forklift_core.planning.pallet_mission import make_transport_planner_config
 
     truck = SyntheticMissionGeometry(unloaded_footprint=Footprint(1.29, 0.17, 0.36), pallet_depth_m=0.6,
@@ -197,14 +198,21 @@ def test_a_support_with_no_way_round_is_told_in_seconds():
     ask = {"spots": {"pallet": (2.6, 0.0, 0.0), "drop": (4.0, -1.5, -math.pi / 2)}, "first": "pallet", "truck": TRUCK,
            "home": TRUCK, "scene": given, "supports": conveyor}
     assert pc.judge(**{**ask, "supports": None})["state"] == "ok"
+    body = FootprintCollisionChecker([Rectangle(2.6, 0.0, 0.6, 0.4, 0.0)], Footprint(0.944, 0.17, 0.36), BOUNDS)
+
+    def goes_round(got):
+        assert got["state"] == "ok" and not got.get("unconfirmed"), got
+        way = got["ways"]["transport"].poses
+        assert np.hypot(*np.diff(way, axis=0)[:, :2].T).max() < 0.06  # so 4 cm at its poses is none between them either
+        return all(body.free(tuple(q), 0.04) for q in way)
+
     began = time.monotonic()
     got = pc.judge(**ask)
     took = time.monotonic() - began
-    # with that time: told as in the way, or as not found out yet (lead 2026-12-25) -- then asked again with more
-    assert got.get("late") or (got["reason"], got["pallets"]) == (pc.PALLET_IN_WAY, ["pallet_support"]), got
-    assert took < 4 * pc.JUDGE_DETOUR_S, took  # other_pallets.DETOUR_S alone is 60 s
-    got = pc.judge(**ask, detour_s=80.0)
-    assert (got["state"], got["reason"], got["pallets"]) == ("bad", pc.PALLET_IN_WAY, ["pallet_support"]), got
+    assert got.get("late") or goes_round(got), got
+    assert took < op.DETOUR_S, took  # what a mission's ways round alone have
+    got = pc.judge(**ask, detour_s=80.0)  # asked again with more: found, on a slow computer too
+    assert goes_round(got), got
     behind = pc.judge(**{**ask, "spots": {"pallet": (2.6, 0.0, 0.0), "drop": (1.0, -1.5, -math.pi / 2)}})
     assert behind["state"] == "ok", behind
     assert pc.others_of([], truck, given["parts"], conveyor).budget_s is None  # a mission planned with it has its own
