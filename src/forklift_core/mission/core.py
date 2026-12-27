@@ -9445,6 +9445,10 @@ class MissionCore:
             n_ = None if trace is None else len(trace)
             covered, w_ = self._motion_covered(ask, d_, motion, end_kw,  # U3e-1b: D5 stages' end slack
                                                reading_arc=acting_, role_="opposite")
+            if not covered and hold and w_ == "ok" and why in ("occupied", "unknown"):
+                # the asked way is held already for what stands in it, and nothing stands in the other: that reason is
+                # kept, or the stand is never counted as blocked and no other way is searched (ws1 33952: 8 minutes)
+                continue
             if not covered:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "direction_unsure"), True
                 if trace is not None and len(trace) > n_:
