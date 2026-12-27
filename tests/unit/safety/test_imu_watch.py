@@ -236,7 +236,7 @@ def test_the_arming_rule_follows_the_acquisition_time_not_the_read():
     assert w.judge(t2 * MS) is None
 
 
-def test_the_watch_says_since_when_the_samples_are_missing_but_not_for_a_new_source():
+def test_the_watch_says_since_when_the_samples_are_missing():
     w, end = armed()
     assert w.lost_from_ns is None
     w.add((end + 100) * MS, G, (end + 100) * MS)
@@ -248,4 +248,4 @@ def test_the_watch_says_since_when_the_samples_are_missing_but_not_for_a_new_sou
     w, end = armed()
     w.note_generation(1)
     w.note_generation(2)
-    assert w.judge(end * MS) == "watch_imu_gap" and w.lost_from_ns is None
+    assert w.judge(end * MS) == "watch_imu_gap" and w.lost_from_ns == (end - 5) * MS

@@ -355,7 +355,7 @@ class ImuWatch:
         self._tilt_start = None  # the first ``lo`` of the current tilted run
         self._tilt_n = 0  # the tilted samples in it
         self._trip = None
-        self.lost_from_ns = None  # the last sample before a gap or a stale end ``judge`` found; None for a new source
+        self.lost_from_ns = None  # the last sample judged before the watch was lost
 
     def add(self, sample_ns: int, accel, now_ns: int) -> str | None:
         """One point sample from the source: None when valid, else why it was not counted."""
@@ -409,6 +409,7 @@ class ImuWatch:
         self.samples.clear()
         if self._baseline is not None and self._trip is None:
             self._trip = "watch_imu_gap"  # the old generation's baseline and hold do not carry over
+            self.lost_from_ns = None if self._prev is None else self._prev[1]
 
     def baseline(self, still_since_ns):
         """``((direction, last_ns), None)`` from the valid samples taken in the current stand (``lo`` not before it)
