@@ -67,3 +67,6 @@ finds nothing still makes the short move and goes on along the way the truck was
   round them although the permission, which keeps several scans, would pass.
 - FREE begins 24-26.5 cm off a wall: its parts are to be measured first.
 - C's last straight before the pallet is not replanned: it waits.
+- The straight before the pallet needs 27 cm from the truck's side to a pillar for the permission, 31 cm for the plan. Four
+  carries at a pillar (mock, one run each, 2026-12-27): at 24 cm the second approach called a person, at 34 cm the fourth was
+  held for 17 s and went on by a short move, at 44 cm none was held. The margins are not made less.
