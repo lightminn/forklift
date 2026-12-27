@@ -870,7 +870,7 @@ class GotoClient:
         far = far or also is not None and beyond_bound(m, believed, also, path)
 
         def about(place=believed, also=also):
-            return m.look(place, scans, path, commit=False, also=also)
+            return self.G.one_place(m.look(place, scans, path, commit=False, also=also))
 
         near = quick = None
         if got is None and everywhere and getattr(self, "found", False) and self.found_here():

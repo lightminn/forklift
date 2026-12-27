@@ -246,3 +246,18 @@ def test_the_line_is_the_goals_own_and_no_longer_than_a_trailer():
     line = (2.0, 1.0, math.pi / 2)
     assert along((2.03, -1.5, 1.55), line) and along(line, line)
     assert not along((2.08, -1.5, 1.57), line) and not along((2.0, -1.5, 1.50), line) and along((2.18, -1.5, 1.53), line, True) and not along((2.3, -1.5, 1.53), line, True) and not along((2.0, -2.1, 1.57), line)
+
+
+def test_a_short_stroke_back_to_a_wall_is_let_go_as_far_as_its_margins_say():
+    """Page mock 2026-12-27 (ws1 34240): 15 cm before a wall the arcs' samples, 2 cm apart, left 6 cm of the 9 there were: 0.019 m/s,
+    which starts no truck, and the way home stood there to its end. A narrow goal's are 0.5 cm apart; the margins, and an ordinary goal's samples, stay."""
+    from forklift_core.safety.teleop_drive import BundlePermit
+
+    w = world([(-0.6, -0.32, -1.5, 1.5)], narrow=True)
+    turn = [0.55, 0.65, 0.75]
+    v, why = w.permit(turn, -1, 0.15)
+    w.permit.bundle = BundlePermit(w.permit.layer.permission.config)
+    coarse = w.permit(turn, -1, 0.15)[0]
+    assert coarse + 0.015 < v < 0.10 and why == "occupied", (coarse, v)
+    w.permit.set_narrow(0.0)
+    assert w.permit.bundle.config == w.permit.layer.permission.config

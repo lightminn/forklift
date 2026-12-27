@@ -2211,9 +2211,11 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     import asyncio
     import time
 
+    from forklift_core.survey import goto
+
     at = _state(0.0, 0.0, 0.0)
     c = _client(at)
-    c.G, c.matcher, c.rivals, c.localized, c.refused_row = None, None, [], True, 0
+    c.G, c.matcher, c.rivals, c.localized, c.refused_row = goto, None, [], True, 0
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
     c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
     c.belief.set((0.0, 0.0, 0.0), at)
