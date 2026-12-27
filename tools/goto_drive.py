@@ -159,9 +159,7 @@ NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
 # rows gone (``DriveMap.thinned``), 6 cm off the pallet as marked either way. The share of what is left of the time each but the last may
 # take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
 NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
-# a stroke's end the permission to drive lets it no nearer to than this is taken as reached (a turn on the spot is made of 6-12 cm); farther from it
-# the leg is planned round after ``NARROW_STALL_S``, before the bridge calls the wheels stalled (1.5 s) and the drive is over (ws1 34227: 80 times)
-HELD_CUSP_M, NARROW_STALL_S = 0.12, 1.2
+HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -192,22 +190,22 @@ WAITS_FOR = {"no_scan": "wait_scans", "no_scan_yet": "wait_scans", "scan_stale":
 WAIT_TOLD_S = 1.0  # a wait this long is told, with its seconds
 
 
-def held_kind(permit, command, limit_mps: float = BLOCKED_LIMIT_MPS) -> tuple:
+def held_kind(permit, command) -> tuple:
     """(the gear (1 or -1) ``command`` drives in, what ``permit`` holds that way to a stand for), (None, None) unless held.
     By what was sent: a truck told to stand (its steering settling, no new state) is answered for ahead all the same."""
     sent, pm = (command or {}).get("sent") or 0.0, permit or {}
     way, limit = 1 if sent > 0 else -1, pm.get("limit_mps")
     kind = str(pm.get("blocked") or pm.get("reason")).split(":")[0]
-    if not sent or limit is None or limit >= limit_mps or pm.get("direction") not in (
+    if not sent or limit is None or limit >= BLOCKED_LIMIT_MPS or pm.get("direction") not in (
             (way, None) if kind == "limit" or kind in WAITS_FOR else (way,)):
         return None, None
     return way, kind
 
 
-def held_way(permit, command, limit_mps: float = BLOCKED_LIMIT_MPS) -> int | None:
+def held_way(permit, command) -> int | None:
     """That gear when it is held for what no waiting opens but a person's or a thing's leaving: another way is looked for
     after ``BLOCKED_STALL_S`` (lead 2026-12-25: walls behind and unseen cells too, 30 s before)."""
-    way, kind = held_kind(permit, command, limit_mps)
+    way, kind = held_kind(permit, command)
     return way if kind in HELD_FOR else None
 
 
@@ -248,14 +246,14 @@ class HeldStand:
         return self._since is not None and now - self._since >= self.hold_s
 
 
-def blocked_way(events, command, limit_mps: float = BLOCKED_LIMIT_MPS) -> int | None:
+def blocked_way(events, command) -> int | None:
     """The gear (1 or -1) a stalled leg was held in by something seen in its way, for the next plans to leave out
     (docs/plans/2026-12-22-goto-blocked-way.md: the permit keeps more room than the plan, and the plan came back to the same way);
     None for anything else -- the other way's word (the permit of a cycle is its strictest answer, whichever way), a
     permit that would have let it go, a wait that ends by itself. ``command``: the leg's last (``last_command``)."""
     for e in reversed(events or []):
         if e.get("event") == "stalled":
-            return held_way(e.get("permit"), command, limit_mps)
+            return held_way(e.get("permit"), command)
     return None
 
 
@@ -1436,7 +1434,7 @@ class GotoClient:
         """The state the tour driver reads: the pose is the belief (map frame); the applied curvature is the wheel's
         estimate (what the steering settles on), not the motor's (plan D3)."""
         pose = self.belief.pose(s)
-        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s, GOTO_SETTLE_RAD[0]), "driven": self.going}
+        out = {**s, "applied": applied_through(self.steer, self.push, self.q_sent, s, GOTO_SETTLE_RAD[0])}
         if pose is not None:
             out["pose"] = {**(s.get("pose") or {}), "x_m": pose[0], "y_m": pose[1], "yaw_rad": pose[2]}
         else:
@@ -1488,7 +1486,7 @@ class GotoClient:
 
     async def drive(self, goal: dict, snap: dict):
         import numpy as np
-        from survey_tour import HELD_START_MPS, TourDriver, arm_if_asked
+        from survey_tour import TourDriver, arm_if_asked
 
         from forklift_core.planning.geometry import Pose2D
         from forklift_core.survey.link_drive import LOOKAHEAD_M
@@ -1637,8 +1635,7 @@ class GotoClient:
             waits = driver.steer_tolerance, driver.steer_settle_rad
             path_xy = [[float(x), float(y)] for x, y, *_ in plan.poses[::4]]
             waiting = Waiting()
-            hold_s, starts = (NARROW_STALL_S, HELD_START_MPS) if goal.get("narrow") else (BLOCKED_STALL_S, BLOCKED_LIMIT_MPS)
-            stood, early = HeldStand(hold_s), False  # early: ended for what holds its way before --stall-s
+            stood, early = HeldStand(BLOCKED_STALL_S), False  # early: ended for what holds its way before --stall-s
             # a correction taken on the way the bridge has not acknowledged; the one in the report out; the last one tried
             fix_out = fix_sent = fix_tried = None
             fix_at = 0.0
@@ -1689,7 +1686,7 @@ class GotoClient:
                         "wanted_deg": round(math.degrees(self.q_sent), 2),
                         "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
                         "push_deg": round(math.degrees(self.push.push), 2)})
-                early = stood.over(time.monotonic(), held_way(s.get("permit"), held, starts) is not None and not (waits_out and may_leave(s.get("permit"))),
+                early = stood.over(time.monotonic(), held_way(s.get("permit"), held) is not None and not (waits_out and may_leave(s.get("permit"))),
                                    self.belief.path_m)
                 driver.stall_s = 0.0 if early else stall_s
                 new, done = driver.step(time.monotonic(), ls)
@@ -1761,7 +1758,7 @@ class GotoClient:
                                 "gear": int(plan.directions[0])})
             if leg_end == "stalled" and planner is usual and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(usual, reverse_penalty=REVERSE_AVOID_PENALTY)
-            way = blocked_way(driver.events, held, starts) if leg_end == "stalled" else None
+            way = blocked_way(driver.events, held) if leg_end == "stalled" else None
             if nudge is not None:
                 way = None  # the place's bar is there already; no short move counts as a way tried
             elif way is not None:

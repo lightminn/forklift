@@ -94,26 +94,21 @@ def test_after_a_release_the_next_leg_waits_for_its_steering():
 
 def test_a_cusp_the_permit_lets_the_truck_no_nearer_to_is_taken_as_reached_between_walls():
     """ws1 34215, 2026-12-27: 2 cm before a cusp the permit allowed 0.05 m/s, which turned no wheel: 30 s, then 28 stops there."""
-    def held(short_m, legs=(1.0, -1.0), blocked="occupied", limit=0.085, driven=True, **args):
+    def held(short_m, legs=(1.0, -1.0), blocked="occupied", **args):
         driver = st.TourDriver(*path(*legs), waypoints=None, cusp_release_s=1.0, **args)
         driver.start(0.0)
         t = 0.0
         for n, px in enumerate(np.linspace(0.0, legs[0] - short_m, 40)):
             t += 0.1
             driver.step(t, state(n + 1, px, v=0.2))
-        t0 = t
-        for n in range(40):
+        for n in range(30):
             t += 0.1
-            driver.step(t, {**state(100 + n, legs[0] - short_m), "driven": driven and n >= 10, "permit": {"blocked": blocked, "limit_mps": limit}})
-            if any(e["event"] == "cusp_released" for e in driver.events):
-                return round(t - t0, 1)
-        return None
+            driver.step(t, {**state(100 + n, legs[0] - short_m), "permit": {"blocked": blocked, "limit_mps": 0.054}})
+        return [e["event"] for e in driver.events if e["event"] == "cusp_released"]
 
-    took = held(0.05, held_cusp_m=0.12)
-    assert 1.9 <= took <= 2.3  # a second from when the wheels were asked, not from when it stood waiting for its steering
-    assert held(0.10, (0.15, -1.0), held_cusp_m=0.12) == took  # a short stroke's first half too (ws1 34227: 80 stops there)
-    assert held(0.05) is None and held(0.05, blocked=None, held_cusp_m=0.12) is None and held(0.20, held_cusp_m=0.12) is None
-    assert held(0.05, limit=0.114, held_cusp_m=0.12) is None and held(0.05, driven=False, held_cusp_m=0.12) is None
+    assert held(0.05, held_cusp_m=0.10) == ["cusp_released"]
+    assert held(0.05) == held(0.05, held_cusp_m=0.10, blocked=None) == held(0.20, held_cusp_m=0.10) == []
+    assert held(0.09, (0.15, -1.0), held_cusp_m=0.10) == []  # not past the middle of a short stroke: it is not left out
 
 
 def test_a_goal_between_walls_alone_takes_such_a_cusp(monkeypatch):

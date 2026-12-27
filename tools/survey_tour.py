@@ -591,11 +591,6 @@ def page_away(s: dict) -> bool:
     return bool(((s.get("goto") or {}).get("goal") or {}).get("waiting"))
 
 
-# told to go under a permit slower than this for something near, the truck stood: 0.085 m/s and less started it 0 times of 95, 0.114 and more
-# 7 of 7 (mock world of 2026-12-27, whose friction is an estimate; ws1 34215-34227)
-HELD_START_MPS = 0.10
-
-
 class TourDriver:
     """The tour's teleop driver (the console probe's tour scenario; plan L2 v2.5): one call per poll with the latest
     state message, returns ``(command, end)`` -- the teleop ``(speed_ratio, curvature_ratio)`` to send now (None: keep
@@ -639,9 +634,9 @@ class TourDriver:
     - ``lookahead_m``: how far along the path the tracker aims. The Isaac tours drive on 0.28; the real truck's loose
       steering link and the place corrected once a second (1-3 cm) ask for more (truck 2026-12-22).
     - ``goal_tolerance_m``: how near the path's end the tracker stops; at the tours' 0.10 the truck stops that far short.
-    - ``held_cusp_m`` (None: not): a cusp the permit lets the truck no nearer to, this near, is released as one at the leg's end
-      is, once the truck was told to go for ``cusp_release_s`` (``driven`` in the state) and stood: short strokes between walls.
-      A permit under ``HELD_START_MPS`` starts no truck with its wheels turned.
+    - ``held_cusp_m`` (None: not): a cusp the permit lets the truck no nearer to, this near and in the second half of its stroke,
+      is released as one at the leg's end is. Between walls the last cm of a stroke are allowed at 0.05 m/s, which starts no
+      truck with its wheels turned (ws1 34215: 2 cm before a cusp for 30 s, then 28 stops at the same place).
     """
 
     def __init__(self, poses, directions, curvatures, *, forward_mps=0.5, reverse_mps=0.25, kappa=0.36,
@@ -660,7 +655,7 @@ class TourDriver:
         self.replan_request = None  # (pose, waypoints left) once the truck stands after a tracker failure
         self.steer_tolerance, self.steer_wait_s = float(steer_tolerance), float(steer_wait_s)
         self._leg, self._steer_since = None, None
-        self.held_cusp_m, self._held_since = held_cusp_m, None
+        self.held_cusp_m, self._stroke_m = held_cusp_m, 0.0
         self.steer_settle_rad, self._last_steer = float(steer_settle_rad), None
         self.stop_wait_s, self._stop_since = float(stop_wait_s), None
         self.replan_stall_s = float(replan_stall_s)
@@ -898,16 +893,8 @@ class TourDriver:
         handled = False
         within = None
         if self.held_cusp_m is not None and not last and self._steer_since is None and (s.get("permit") or {}).get("blocked") == "occupied":
-            limit = s["permit"].get("limit_mps")
-            if standing and s.get("driven") and limit is not None and limit < HELD_START_MPS:
-                self._held_since = now if self._held_since is None else self._held_since
-                if now - self._held_since >= self.cusp_release_s:
-                    within = max(tracker.leg_end_window_m(), self.held_cusp_m)
-            else:
-                self._held_since = None
-            at_leg_end = at_leg_end or within is not None and tracker.leg_remaining_m() <= within
-        else:
-            self._held_since = None
+            within = max(tracker.leg_end_window_m(), min(self.held_cusp_m, self._stroke_m / 2))
+            at_leg_end = tracker.leg_remaining_m() <= within
         if standing and at_leg_end and now - self.stand_since >= (self.release_s if last else self.cusp_release_s):
             if last:
                 if cmd.position_error_m <= self.goal_slack_m:
@@ -916,7 +903,7 @@ class TourDriver:
                 # short of the goal by more than the slack: the stall below replans (Codex v2.5 round 4 P2-1)
             elif tracker.release_cusp(True, within):
                 self._event(now, "cusp_released", position_error_m=cmd.position_error_m, yaw_error_rad=cmd.yaw_error_rad)
-                self.stand_since = self._held_since = None
+                self.stand_since = None
                 handled = True
         if (not handled and standing and self.stand_since is not None and now - self.stand_since >= self.release_s
               and self._steer_since is None and tracker.leg_remaining_m() <= STUCK_NEAR_END_M
@@ -937,7 +924,7 @@ class TourDriver:
         # steer standing at a leg's start (see the class doc); the tick the leg changes on carries the old leg's last
         # command, so the new leg's is judged from the next state on (Codex v2.5 round 3 P2-1)
         if tracker.leg_index != self._leg:
-            self._leg, self._steer_since = tracker.leg_index, now
+            self._leg, self._steer_since, self._stroke_m = tracker.leg_index, now, tracker.leg_remaining_m()
             tracker.restart_speed_slew(0.0)
             self.command = (0.0, self.command[1] if self.command else 0.0)
             return self.command, None
