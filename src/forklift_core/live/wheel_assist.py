@@ -13,7 +13,11 @@ the STATEs and adds a little duty to one that turns below ``slow`` of its target
   (``near``) or the command is on its way down (``easing``), and gone at once when it reaches it, when the direction
   changes, at a zero command or past ``gap_s``;
 - each wheel's own ceiling (its rate at the permitted speed on this turn, as ``free_ceiling`` has it, and the duty cap)
-  always holds: a wheel let go of at once turns no faster than the permit lets it.
+  holds: a wheel let go of at once turns no faster than the permit lets it;
+- but for a wheel that **starts**: one that stands under a slow permit (something near) gets up to ``start_duty`` until it
+  turns as it was asked, else it never does (2026-12-27: 0.085 m/s and less started none of 95 before a wall, and the drive
+  ended with a person called). The permit's speed stays what is asked for; ``test_a_wheel_that_starts_under_a_slow_permit``
+  has what it runs past it when it comes loose.
 
 Nothing here lifts a stop: the current watch, the duty cap and the still-wheel time are as they were, and
 ``stood_s`` is what the last one is told by (a wheel that made no way, whatever its counts tremble).
@@ -41,10 +45,11 @@ class AssistConfig:
     held_a_per_duty: float = 21.0
     stood_a_per_duty: float = 28.0  # counts that stand: a stood motor's own (a turning one with much friction drew 22)
     stood_rad_s: float = 0.05
-    duty_min: float = 0.05  # below it a free wheel may stand (PartsConfig.duty_min)
+    duty_min: float = 0.038  # nothing is given under it: 0.05 m/s, under which a permit is a hold (goto_drive.BLOCKED_LIMIT_MPS)
     up_per_s: float = 0.1
     down_per_s: float = 0.4
     max_duty: float = 0.06
+    start_duty: float = 0.12  # in all, for a wheel that starts: what a stood motor draws ``current_max_a`` at is 0.125
     current_max_a: float = 4.5  # no more duty from here (the current watch stops at 6 A held 0.5 s)
     way_m: float = 0.001  # this far along the command is way made: the standing time starts again
     gap_s: float = 0.1
@@ -66,6 +71,7 @@ class _Wheel:
         self.mark: tuple[float, int] | None = None  # (since when, count) no way was made
         self.again = False  # starting again after a moment's stand: ``duty`` is kept, not given
         self.went = False  # made way since then
+        self.starts = False  # it stood, held up, and does not turn as asked yet
 
 
 class WheelAssist:
@@ -104,7 +110,7 @@ class WheelAssist:
         self._step_ns = self._stood = self._again_ns = self._still_ns = None
         self._way, self._fresh = 0, True
         for w in self.w:
-            w.duty, w.slow_since, w.again, w.went = 0.0, None, False, False
+            w.duty, w.slow_since, w.again, w.went, w.starts = 0.0, None, False, False, False
 
     def _forget(self) -> None:
         self.reset()
@@ -213,7 +219,7 @@ class WheelAssist:
                 out.append(float(target))
                 continue
             if d == 0 or d != self._dir or top * self.kff < c.duty_min or not self._sensed:
-                w.duty, w.slow_since = 0.0, None
+                w.duty, w.slow_since, w.starts = 0.0, None, False
                 out.append(float(target))
                 continue
             rate, soon = self._rate(i, c.window_s), self._rate(i, c.release_window_s)
@@ -225,14 +231,19 @@ class WheelAssist:
             elif w.slow_since is None:
                 w.slow_since = t
             w.again = w.again and rate is None
+            if soon is not None and soon >= c.near * top:
+                w.starts = False
+            elif rate is not None and abs(rate) < c.stood_rad_s and self.held(i):
+                w.starts = True
             if soon is None or soon >= top:
                 w.duty = 0.0
             elif soon >= c.near * top or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):
                 w.duty = max(0.0, w.duty - c.down_per_s * dt)
             elif rate is not None and rate < c.slow * top and soon < c.slow * top and w.slow_since is not None \
                     and t - w.slow_since >= c.slow_s - 1e-9 and self.held(i) and w.hist[-1][3] < c.current_max_a:
-                w.duty = min(c.max_duty, w.duty + c.up_per_s * dt)
-            most = max(top, min(top + w.duty / self.kff, float(ceilings[i])))
+                w.duty = min(max(c.max_duty, c.start_duty - top * self.kff if w.starts else 0.0), w.duty + c.up_per_s * dt)
+            ceiling = max(float(ceilings[i]), c.start_duty / self.kff if w.starts else 0.0)
+            most = max(top, min(top + w.duty / self.kff, ceiling))
             w.duty = (most - top) * self.kff  # no more kept than was let through: it goes as soon as it may
             out.append(d * most)
         return out[0], out[1]
