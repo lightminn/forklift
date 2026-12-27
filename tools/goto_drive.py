@@ -158,6 +158,7 @@ NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 40.0
 # where that finds an aisle's goal no way within this share of the time, the pallet is taken as large as it was marked for the rest. The walls
 # keep their clearance: the permission to drive holds the truck about there, a way 4 cm off them was never driven to its end (ws1 34211)
 NARROW_PAD_SHARE = 0.4
+HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -1615,7 +1616,8 @@ class GotoClient:
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
                                 cruise_mps=self.args.cruise_mps, stall_s=stall_s, waypoints=None,
                                 lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
-                                steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf)
+                                steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf,
+                                held_cusp_m=HELD_CUSP_M if goal.get("narrow") else None)
             driver.start(time.monotonic())
             marks.setdefault("planned", time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
