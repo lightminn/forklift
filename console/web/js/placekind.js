@@ -160,11 +160,16 @@ export function createPlaceKind() {
 
 // ------------------------------------------------------------------ on the last card
 const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-gap="${what}" aria-label="${label} cm">cm</span></label>`;
+// what the operating run needs to stand where its camera reads the pallet (2.1 m, and the walls of a map stand up to a cell or two nearer)
+export const CAMERA_AISLE_M = 2.2;
 const NO_TRAILER = "트레일러는 운용 모드로 아직 못 합니다. [정비]에서 '한 바퀴'로 바꾸면 고를 수 있습니다.";
 // kind: the one chosen; run: the operating run moves the pallets. The numbers go into the fields, and says() into data-live="kind", by page.js
-export function kindView(kind, { run = false } = {}) {
+// aisle: its measured width, for the operating run
+export function kindView(kind, { run = false, aisle = null } = {}) {
   const buttons = KINDS.map(([k, name]) => `<button type="button" data-act="kind" data-kind="${k}" aria-pressed="${k === kind}"${run && k === "trailer" ? " disabled" : ""}>${name}</button>`).join("");
-  const more = run ? `<p class="note">${kind === "aisle" ? "통로의 벽은 차가 지도와 라이다로 스스로 봅니다. " : ""}${NO_TRAILER}</p>`
+  const tight = run && kind === "aisle" && aisle !== null && aisle < CAMERA_AISLE_M
+    ? `<p class="note">지도에서 잰 통로 폭이 ${aisle.toFixed(2)} m 입니다. ${CAMERA_AISLE_M} m 보다 좁으면 운용 모드는 카메라로 팔레트를 볼 자리가 없습니다. '한 바퀴'는 됩니다. <button type="button" class="link" data-act="moveby" data-by="round">한 바퀴로 바꾸기</button></p>` : "";
+  const more = run ? `${tight}<p class="note">${kind === "aisle" ? "통로의 벽은 차가 지도와 라이다로 스스로 봅니다. " : ""}${NO_TRAILER}</p>`
     : kind === "aisle" ? `<div class="sizes one">${field("aisle", "팔레트 앞면에서 맞은편까지")}</div>`
       : kind === "trailer" ? `<div class="sizes two">${field("pallet_left", "집을 자리 왼쪽 벽")}${field("pallet_right", "집을 자리 오른쪽 벽")}${field("drop_left", "내릴 자리 왼쪽 벽")}${field("drop_right", "내릴 자리 오른쪽 벽")}</div>` : "";
   return `<div class="kinds" role="group" aria-label="팔레트가 있는 곳">${buttons}</div>${more}${run || kind === "wide" ? "" : '<p class="note" data-live="kind"></p>'}`;
