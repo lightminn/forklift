@@ -2053,7 +2053,9 @@ class TeleopBridge:
             rec.setdefault("watch", {}).update(warn=res.warn, counts=dict(self.watch.counts))
         if res.trip is not None:
             rec.setdefault("watch", {}).update(trip=res.trip, counts=dict(self.watch.counts))
-            if res.trip == "watch_current" and res.values.get("current_channel") in (0, 1) and self.reading is not None \
+            over = [] if st is None else [i for i, (a, lim) in enumerate(zip(st.current_a, self.watch.cfg.current_limit_a, strict=False))
+                                          if abs(a) > lim]
+            if res.trip == "watch_current" and over and max(over) < 2 and self.reading is not None \
                     and self._wheel_held(rec, self.reading) and self._wheel_shuts(now_ns, rec):
                 self._pause(now_ns, WHEEL_HELD, rec)  # let go of as at once; a goto looks for another way first
             else:

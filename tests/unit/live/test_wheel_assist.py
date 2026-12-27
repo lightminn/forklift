@@ -239,13 +239,18 @@ def test_wheels_that_will_not_turn_shut_the_way_once_and_then_are_a_persons():
     assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
 
 
-def test_a_current_over_its_limit_lets_go_at_once_and_another_way_is_looked_for_too():
+@pytest.mark.parametrize("steer_a", [0.0, 9.0])
+def test_a_current_over_its_limit_lets_go_at_once_and_another_way_is_looked_for_too(steer_a):
     """0.2 m/s and more asks for 6 A by itself: 0.5 s of it and the output goes, as ever; the first time no person's."""
     from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
 
     r, mcu, log = from_stand((0.02, 0.02), None, 0.0, s=1.0, mps=0.25)
     r.bridge.watch = SafetyWatch(load_watch_config(REPO / "config/real/safety_watch.yaml"), wheel_radius_m=PARAMS.radius_m)
     mcu.run_f, k = (0.4, 0.4), len(mcu.log)
+    if steer_a:  # Codex 2026-12-27: the steering's current, not watched, may be the largest at its end
+        plain = SafetyWatch.step
+        r.bridge.watch.step = lambda *a, currents_a=None, **kw: plain(
+            r.bridge.watch, *a, currents_a=None if currents_a is None else (*currents_a[:2], steer_a, *currents_a[3:]), **kw)
     drive(r, 0.25, 1.5)
     assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1] and not [x for x in r.recs if x.get("stop")]
     out = next(n for n, x in enumerate(mcu.log[k:]) if x[3] == 0.0) / 1000

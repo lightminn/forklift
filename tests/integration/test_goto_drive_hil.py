@@ -782,12 +782,13 @@ def test_wheels_that_will_not_turn_have_the_truck_look_for_another_way_before_a_
     recs, ended = a["r"].recs, a["page"]["view"]["ended"]
     shut = [(round((rec["now_ns"] - at["held"]) / 1e9, 2), rec["wheel_shut"]) for rec in recs if rec.get("wheel_shut")]
     stopped = [(round((rec["now_ns"] - at["held"]) / 1e9, 2), rec["stop"]) for rec in recs if rec.get("stop")]
-    why = {"shut": shut, "stopped": stopped, "ended": ended, "said": a.get("said"), "truth": a["truth"], "amps": amps[0], "timing": a["timing"]}
+    tripped = [round((rec["now_ns"] - at["held"]) / 1e9, 2) for rec in recs if (rec.get("watch") or {}).get("trip") == "watch_current"]
+    why = {"shut": shut, "tripped": tripped, "stopped": stopped, "ended": ended, "said": a.get("said"), "truth": a["truth"], "amps": amps[0], "timing": a["timing"]}
     print("HELD", json.dumps(why, default=str))
     assert "loop_slow" not in stood_for(recs) and not a["mcu_stops"], why
-    assert shut and shut[0][0] < 7.5, why
+    # by the 5 s, or by the current's watch where the command alone draws 6 A (a turn at 0.2 m/s)
+    assert shut and shut[0][0] < 7.5 and (shut[0][0] > 4.5 or tripped[:1] == [shut[0][0]]), why
     if for_good:
-        # by the 5 s, or by the current's watch where the command alone draws 6 A (a turn at 0.2 m/s)
         assert [w for _, w in stopped][:1] in (["wheel_stalled"], ["watch_current"]) and ended["end"] == "stopped", why
         assert stopped[0][0] < 90.0, why
     else:
