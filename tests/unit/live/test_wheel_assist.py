@@ -82,7 +82,7 @@ def goto(mcu, cap_mps=None, assist=True):
     r.arm()
     assert r.bridge.phase == rt.READY, r.recs[-1]
     if not assist:
-        r.bridge.assist.cfg = replace(r.bridge.assist.cfg, max_duty=0.0)
+        r.bridge.assist.cfg = replace(r.bridge.assist.cfg, max_duty=0.0, start_duty=0.0)
     return r
 
 
@@ -136,8 +136,9 @@ def test_the_trucks_stall_ends_the_drive_without_the_assist_and_rolls_on_with_it
 
 
 @pytest.mark.parametrize("cap", (None, 0.12))
-def test_a_wheel_let_go_at_once_jumps_little_and_never_past_the_permit(cap):
-    """The friction gone in one moment while the most is added: the speed's peak and the way beyond the command's."""
+def test_a_wheel_let_go_at_once_jumps_little(cap):
+    """The friction gone in one moment while the most is added: the speed's peak and the way beyond the command's (under a permit
+    that was the starting wheel's too: its margin is 5 cm)."""
     worst = (0.0, 0.0)
     for lag in (20, 40, 70):
         mcu = LoadedMcu(lag_ms=lag)
@@ -158,9 +159,38 @@ def test_a_wheel_let_go_at_once_jumps_little_and_never_past_the_permit(cap):
         peak = max(max(abs(x[1]), abs(x[2])) for x in after) * R
         extra = max(sum(max(0.0, abs(x[1 + i]) - steady[i]) for x in after) * 1e-3 * R for i in (0, 1))
         worst = (max(worst[0], peak), max(worst[1], extra))
-        assert cap is None or peak <= cap + 1e-3
     print("JUMP", cap, [round(x, 4) for x in worst])
     assert worst[0] < 0.2 and worst[1] < 0.015
+
+
+@pytest.mark.parametrize("way", (1, -1))
+@pytest.mark.parametrize("cap", (0.055, 0.07, 0.085, 0.10))
+def test_a_wheel_that_starts_under_a_slow_permit(cap, way):
+    """2026-12-27: 9-12 cm before a wall the permit is 0.055-0.10 m/s, whose duty starts no wheel: it stood 1.5 s, the drive ended
+    and a person was called. The mock's wheels start at 0.107, the truck's at 0.04-0.076. How far past the permit's speed it runs."""
+    worst = [0.0, 0.0, 0.0]
+    for lag in (20, 40, 70):
+        for run in ((0.097, 0.097), (0.076, 0.05)):
+            mcu = LoadedMcu(run=(0.02, 0.02), lag_ms=lag)
+            r = goto(mcu, cap)
+            drive(r, way * 0.10, 1.5)  # both encoders seen turning, by hand
+            drive(r, 0.0, 1.5)
+            assert mcu.w == [0.0, 0.0]
+            r.bridge.strict = r.bridge.mt.goto = True
+            mcu.run_f, k = run, len(mcu.log)
+            drive(r, way * 0.10, 4.0)
+            assert r.arbiter.mode == "TELEOP" and not [x for x in r.recs if x.get("stop")], (lag, run, r.recs[-1])
+            after = mcu.log[k:]
+            began = next(n for n, x in enumerate(after) if x[1] and x[2]) / 1000
+            over, most = 0.0, 0.0
+            for x in after:  # the longest way beyond the permit's in one go
+                over = max(0.0, over + ((abs(x[1]) + abs(x[2])) / 2 * R - cap) * 1e-3)
+                most = max(most, over)
+            gone = sum((abs(x[1]) + abs(x[2])) / 2 * R * 1e-3 for x in after)
+            worst = [max(worst[0], began), max(worst[1], most), max(worst[2], max((abs(x[1]) + abs(x[2])) / 2 * R for x in after))]
+            assert gone > 0.03, (lag, run, gone)  # and it goes on: a few cm in 4 s at the slowest
+    print("START", cap, way, [round(x, 4) for x in worst])
+    assert worst[0] < 1.2 and worst[1] < 0.01
 
 
 @pytest.mark.parametrize("more, stops", [(0.04, False), (0.05, False), (0.3, True)])
@@ -185,8 +215,8 @@ def test_one_wheel_held_gets_the_duty_alone_and_the_truck_turns_little(more, sto
     assert [x["stop"] for x in r.recs if x.get("stop")] == (["wheel_stalled"] if stops else [])
 
 
-def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_the_permit():
-    """Codex r1 P1-1: each wheel up to its own rate at the permitted speed, not both to the outer one's."""
+def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_run_little_past_the_permit():
+    """Codex r1 P1-1: each wheel up to its own rate, not both to the outer one's; they started, so past the permit's for a moment."""
     cap, mcu = 0.12, LoadedMcu(run=(0.022, 0.022))
     r = goto(mcu, cap)
     drive(r, 0.09, 0.5)
@@ -202,7 +232,9 @@ def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_the_permit():
     block, k = (0.0, 0.0), len(mcu.log)
     drive(r, 0.09, 0.6, turn=0.3)
     peak = max((x[1] + x[2]) / 2 * R for x in mcu.log[k:])
-    assert peak <= cap + 1e-3
+    over = sum(max(0.0, (x[1] + x[2]) / 2 * R - cap) * 1e-3 for x in mcu.log[k:])
+    print("JUMP turn", round(peak, 4), round(over, 4))
+    assert peak <= 0.16 and over < 0.005
     assert max(x[1] for x in mcu.log[k:]) < max(x[2] for x in mcu.log[k:])  # the inner wheel under the outer still
 
 
@@ -362,9 +394,17 @@ def test_what_keeps_it_from_adding(why):
         kw = {"faults": FaultFlag.CURRENT_SENSE_INVALID}
     if why == "turning motor":
         kw = {"ma": 1500}
-    rates = (0.4, 0.4) if why == "low duty" else (-0.8, -0.8) if why == "other way" else (0.8, 0.8)
+    rates = (0.35, 0.35) if why == "low duty" else (-0.8, -0.8) if why == "other way" else (0.8, 0.8)
     t = standing(a, 0.0, 0.3, **kw)
-    assert ramp(a, t, 50, rates, 0.8 if why == "ceiling" else 3.0, **kw) == rates
+    if why == "ceiling":  # for one that turns, slowly: a standing one starts
+        rates, n = (1.2, 1.2), [0.0]
+        for k in range(130):
+            n[0] += 0.2 * 0.01 / (2 * math.pi) * PARAMS.counts_per_rev[0]
+            a.on_state(S(t + 0.01 * k, (n[0], -n[0]), (0.12, -0.12), (3000, 3000)))
+            out = a.step(round((t + 0.01 * k) * 1e9), rates, (1.2, 1.2))
+        assert out == rates
+        return
+    assert ramp(a, t, 50, rates, **kw) == rates
 
 
 # (s the permit is open, s it is shut) over and over; "record": as they came in teleop_20261224_224243, 78 s of it

@@ -1698,7 +1698,7 @@ class TeleopBridge:
 
     def _assisted(self, now_ns: int, drive, rec: dict):
         """(the DRIVE with the slow wheels' added duty, the axle speed it may come to): each wheel within its own rate at
-        this cycle's permitted speed, were nothing to hold it any more, and the duty cap. The speed is what the send gate
+        this cycle's permitted speed, were nothing to hold it any more (but one that starts), and the duty cap. The speed is what the send gate
         and the residual check hold against a permit that falls afterwards."""
         speed = float(drive.speed_mps)
         if self.assist is not None and self.strict and not speed and self._asked_mps:
@@ -1723,7 +1723,8 @@ class TeleopBridge:
         if out == rates:
             return drive, speed
         free = sum(max(abs(o), self.assist.free_rate(o)) for o in out) / sum(abs(w) for w in rates)
-        return replace(drive, wheel_rates_rad_s=out), speed * max(1.0, free)
+        # a wheel that starts gets more than turns a free one at the permit, until it turns: the gate holds it to the permit
+        return replace(drive, wheel_rates_rad_s=out), d * min(abs(speed) * max(1.0, free), max(abs(speed), lim))
 
     def _deadline_ns(self, now_ns: int, teleop_cut: bool) -> int:
         """Design 6: decision + 100 ms, the teleop command's deadline (nonzero) and the lease's."""
