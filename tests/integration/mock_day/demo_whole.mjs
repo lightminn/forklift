@@ -32,6 +32,10 @@ async function shows(words, waitS, goon = null) { // goon: the button that goes 
     const c = await title().catch(() => was);
     if (c !== was) say('  card:', was = c);
     if (words.some((w) => c.includes(w))) return;
+    if (goon && await page.locator('#press .go[data-act="start_clear"]').count()) { // the operating run's first start: the forks are empty
+      await press('start_clear');
+      await page.waitForTimeout(3000);
+    }
     if (goon && await page.locator(`#press .go[data-act="${goon}"]`).count()) {
       say('  STOPPED BY ITSELF:', (await page.locator('#card').innerText()).replace(/\s+/g, ' ').slice(0, 200));
       await shot(`by_itself_${presses}`);

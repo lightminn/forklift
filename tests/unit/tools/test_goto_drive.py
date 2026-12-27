@@ -1296,44 +1296,49 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
-def test_an_aisle_without_a_way_is_searched_with_nothing_round_its_pallet_and_the_walls_keep_their_clearance(monkeypatch):
-    """ws1 34206 and 34211, 2026-12-27: a map the truck made has its walls up to a cell nearer than they are, and a round in 1.98 m stood;
-    ways 4 cm off the walls instead were held by the permission to drive four times over."""
+def test_an_aisle_without_a_way_is_searched_nearer_a_step_at_a_time(monkeypatch):
+    """ws1 34206-34223, 2026-12-27: a map the truck made has its walls up to a cell nearer than they are, and a round in 1.98 m stood."""
     from types import SimpleNamespace as N
 
     from forklift_core.planning import spot_turn
     from forklift_core.planning.hybrid_astar import PlannerConfig
 
-    asked, ways = [], {}
+    asked, ways = [], set()
     monkeypatch.setattr(spot_turn, "search", lambda *a, deadline=None, occupancy=None, **kw: (
-        asked.append((a[5].clearance_m, occupancy, deadline)), N(success=ways.get(occupancy, False), status=occupancy))[1])
-    look = lambda nearer="less", **kw: gd.way_search({"narrow": 0.06}, nearer)(  # noqa: E731
+        asked.append((a[5].clearance_m, occupancy, deadline)), N(success=occupancy in ways, status=occupancy))[1])
+    steps = [(0.06, "thin"), (0.04, "last")]
+    look = lambda nearer=steps, **kw: gd.way_search({"narrow": 0.06}, nearer)(  # noqa: E731
         None, None, (), None, None, PlannerConfig(clearance_m=0.06), occupancy="usual", **kw)
-    ways["usual"] = True
+    ways.add("usual")
     assert look().status == "usual" and len(asked) == 1
     asked.clear()
-    ways["usual"], ways["less"] = False, True
-    end = time.monotonic() + 40
-    assert look(deadline=end).status == "less" and [v[:2] for v in asked] == [(0.06, "usual"), (0.06, "less")]
-    assert end - 25 < asked[0][2] < end - 20 and asked[1][2] == end
+    ways = {"last"}
+    end = time.monotonic() + 60
+    assert look(deadline=end).status == "last" and [v[:2] for v in asked] == [(0.06, "usual"), *steps]
+    assert asked[0][2] < asked[1][2] < asked[2][2] and end - 46 < asked[0][2] < end - 40 and asked[2][2] == pytest.approx(end)
     asked.clear()
-    assert not look(None, deadline=end).success and [v[1:] for v in asked] == [("usual", end)]  # no pallet: the whole time for the one
-    ways.clear()
+    assert not look((), deadline=end).success and asked[0][2] == pytest.approx(end) and len(asked) == 1
+    ways = set()
     assert look().status == "usual" and not look().success  # none anywhere: the first's own word
 
 
-def test_the_pallet_alone_is_drawn_smaller_for_the_second_search():
+def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_walls_alone():
     from types import SimpleNamespace as N
 
     from forklift_core.survey import goto as G
 
-    dmap = G.DriveMap(np.zeros((80, 80), np.int8), (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m")
-    c = N(dmap=dmap, G=G, platforms=lambda: ())
+    data = np.zeros((80, 80), np.int8)
+    data[10:12], data[:10] = 100, -1  # a wall two rows deep, seen from above
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: ())
     c.map_for = lambda *a: gd.GotoClient.map_for(c, *a)
     goal = {"goal": [2.0, 1.0], "narrow": 0.06, "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
-    usual, less = c.map_for(goal, None).grid().occupied, gd.GotoClient.nearer_for(c, goal, None).occupied
-    assert 0 < less.sum() < usual.sum() and not (less & ~usual).any()
-    assert gd.GotoClient.nearer_for(c, {**goal, "avoid": []}, None) is None and gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) is None
+    usual = c.map_for(goal, None).grid().occupied
+    steps = gd.GotoClient.nearer_for(c, goal, None)
+    assert [clear for clear, _ in steps] == [0.06, 0.04] and all(clear + pad >= 0.06 for clear, pad in gd.NARROW_LESS)
+    for _, grid in steps:
+        assert grid.occupied[:, 10].all() and not grid.occupied[:, 11].any() and usual[:, 11].all()
+        assert 0 < grid.occupied[:, 40:].sum() < usual[:, 40:].sum() and not (grid.occupied & ~usual).any()
+    assert gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) == ()
 
 
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):

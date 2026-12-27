@@ -154,10 +154,11 @@ SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be m
 
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
-NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 40.0
-# where that finds an aisle's goal no way within this share of the time, the pallet is taken as large as it was marked for the rest. The walls
-# keep their clearance: the permission to drive holds the truck about there, a way 4 cm off them was never driven to its end (ws1 34211)
-NARROW_PAD_SHARE = 0.4
+NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
+# where that finds an aisle's goal no way: (clearance to the walls, m; round the pallet besides, m), both on the map with its walls' near
+# rows gone (``DriveMap.thinned``), 6 cm off the pallet as marked either way. The share of what is left of the time each but the last may
+# take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
+NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
 HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
@@ -469,10 +470,10 @@ def search_told(job) -> None:
         print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
 
 
-def way_search(goal: dict, nearer=None):
+def way_search(goal: dict, nearer=()):
     """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none. Along a trailer's
-    wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else. ``nearer``: an aisle's grid with
-    nothing round its pallet, for when the one given has no way."""
+    wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else. ``nearer``: an
+    aisle's (clearance, grid) for when the one given has no way, in turn."""
     from forklift_core.planning import hybrid_astar, spot_turn
     from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M
 
@@ -489,14 +490,15 @@ def way_search(goal: dict, nearer=None):
             if got is not None:
                 return got
             return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
-        until = deadline
-        if nearer is not None and deadline is not None:
-            until = time.monotonic() + NARROW_PAD_SHARE * (deadline - time.monotonic())
-        got = spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=until, **kw)
-        if got.success or nearer is None:
-            return got
-        less = spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **{**kw, "occupancy": nearer})
-        return less if less.success else got
+        first = None
+        for (clear, grid), share in zip(((config.clearance_m, kw.pop("occupancy", None)), *nearer), (*NARROW_SHARES[:len(nearer)], 1.0), strict=True):
+            until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
+            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
+                                   occupancy=grid, **kw)
+            if got.success:
+                return got
+            first = first or got
+        return first
 
     return search
 
@@ -1275,19 +1277,22 @@ class GotoClient:
         return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m"))] for p in got]
 
     def nearer_for(self, goal: dict, pose):
-        """``way_search``'s: an aisle's goal with a pallet to go round, else None."""
+        """``way_search``'s, of an aisle's goal."""
         from forklift_core.survey.goto import NARROW_TURN_M
 
-        return self.map_for(goal, pose, 0.0).grid() if goal.get("avoid") and goal.get("narrow", 0.0) >= NARROW_TURN_M else None
+        if goal.get("narrow", 0.0) < NARROW_TURN_M:
+            return ()
+        return [(clear, self.map_for(goal, pose, pad).grid()) for clear, pad in NARROW_LESS]
 
     def map_for(self, goal: dict, pose=None, pad_m: float | None = None):
-        """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes (``pad_m`` round them, else the usual)
-        and the platforms to go round."""
+        """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go round.
+        ``pad_m``: ``NARROW_LESS``'s, its walls thinned."""
         from forklift_core.survey.goto import NARROW_TURN_M
 
+        dmap = self.dmap if pad_m is None else self.dmap.thinned()
         if pad_m is None:
             pad_m = NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M
-        dmap = self.dmap.avoiding(goal.get("avoid") or (), pad_m)
+        dmap = dmap.avoiding(goal.get("avoid") or (), pad_m)
         drawn = self.platforms()
         return dmap.round_platforms(drawn, pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m) if drawn else dmap
 

@@ -119,6 +119,19 @@ class DriveMap:
             d[(np.abs(u) <= length / 2 + pad_m + half) & (np.abs(v) <= width / 2 + pad_m + half)] = 100
         return replace(self, data=d)
 
+    def thinned(self) -> DriveMap:
+        """This map without the near row of each wall drawn two rows deep. The LiDAR sees a wall's face alone: marks in two rows say the
+        face is about where they meet, the near one holds the returns that fell a cm or two before it (ws1 34223: 7 cm). One seen free
+        from behind too stays whole."""
+        d = np.asarray(self.data)
+        occ, free = np.pad(d >= OCCUPIED_MIN, 2), np.pad(d == 0, 2)
+        near = np.zeros_like(occ)
+        for axis, way in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            near |= occ & np.roll(free, way, axis) & np.roll(occ, -way, axis) & ~np.roll(free, -2 * way, axis)
+        out = np.array(d)
+        out[near[2:-2, 2:-2]] = 0
+        return replace(self, data=out)
+
     def round_platforms(self, platforms, pose, footprint: Footprint, clear_m: float) -> DriveMap:
         """This map with the platforms drawn on it ([x, y, yaw, depth, width, ...], lower than the LiDAR) blocked too, for
         the body, the forks and the load alike (docs/plans/2026-12-17-raised-drop.md 5, the approach). What the truck at
