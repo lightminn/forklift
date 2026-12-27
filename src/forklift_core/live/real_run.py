@@ -190,16 +190,26 @@ def _urdf_source(urdf):
     return io.BytesIO(urdf) if isinstance(urdf, (bytes, bytearray)) else urdf
 
 
-def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016):
+# --narrow-aisle (docs/plans/2026-12-27-scaled-aisle-trailer.md): straight before the pallet from where the camera reads it, straight
+# away from it only until the pallet, or the forks, are this far out of its place, and this much kept off everything
+NARROW_ALIGN_M, NARROW_PAST_M, NARROW_CLEAR_M = 0.25, 0.08, 0.06
+
+
+def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016, *, narrow_aisle: bool = False):
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
 
     ig = _insertion_geometry()
     axle_to_tip, _ = ig.read_chassis_reference_m(_urdf_source(urdf))
-    return SyntheticMissionGeometry(unloaded_footprint=Footprint(axle_to_tip, 0.17, 0.36), pallet_depth_m=depth_m,
-                                    pallet_width_m=width_m, axle_to_fork_tip_m=axle_to_tip,
-                                    carriage_limit_m=ig.read_carriage_limit_m(_urdf_source(urdf)),
-                                    insertion_reserve_m=reserve_m)
+    got = SyntheticMissionGeometry(unloaded_footprint=Footprint(axle_to_tip, 0.17, 0.36), pallet_depth_m=depth_m,
+                                   pallet_width_m=width_m, axle_to_fork_tip_m=axle_to_tip,
+                                   carriage_limit_m=ig.read_carriage_limit_m(_urdf_source(urdf)),
+                                   insertion_reserve_m=reserve_m)
+    if not narrow_aisle:
+        return got
+    inside = axle_to_tip + depth_m / 2 - got.inserted_offset_m
+    return replace(got, alignment_straight_m=NARROW_ALIGN_M, extraction_m=depth_m + NARROW_PAST_M,
+                   delivery_straight_m=depth_m + NARROW_PAST_M, withdrawal_m=inside + NARROW_PAST_M)
 
 
 def chassis_reference(urdf) -> tuple:
@@ -374,7 +384,7 @@ def linked_play(kin):
     return play if getattr(play, "everywhere", False) else None
 
 
-def planning_settings(data: dict, kin) -> tuple:
+def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
     """(settings, planner config, the plan's curvature cap): every cap is the steering's command range (the map's ends
     drawn in by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a); with the
     measured play table the plan's is what the wheels surely reach."""
@@ -400,7 +410,8 @@ def planning_settings(data: dict, kin) -> tuple:
                                      "withdraw_speed_mps")}
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
     return settings, pm.make_transport_planner_config(
-        curvature_limit_inv_m=plan, margin_ratio=ratio), plan
+        curvature_limit_inv_m=plan, margin_ratio=ratio,
+        **({"spot_turns": True, "clearance_m": NARROW_CLEAR_M} if narrow_aisle else {})), plan
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
@@ -409,7 +420,7 @@ REAL_END_PHASES = ("extract",)  # its end-hold watch alone (docs/plans/2026-12-2
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
                  insert_follow: bool = True, swing_creep: bool = False, cusp_presteer: bool = False,
-                 c_relook: bool = False, permit_clearance_m: float = 0.0) -> dict:
+                 c_relook: bool = False, permit_clearance_m: float = 0.0, narrow_aisle: bool = False) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -432,11 +443,14 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
     # (docs/plans/2026-12-07-real-blocked-replan.md); its return replan from an invalid start backs straight off up to
     # real_blocked_backoff_m (1.20), the straight checked for contact only (docs/plans/2026-12-11-real-blocked-escape.md).
     return {"cusp_heading_hold_rad": 0.05, "cusp_heading_hold_phases": (), "tracker_profile": None,
-            "real_cusp_release_rad": 0.070, "real_cusp_release_phases": ("return_home",),
+            "real_cusp_release_rad": 0.070, 
+            # narrow_aisle: the approach changes gear ten times and more in one place there, each of them within 2 cm and 3.2 deg in the
+            # mock (ws1 33646), where 0.05 rad had it planned again until its two tries were used up
+            "real_cusp_release_phases": ("return_home", "approach") if narrow_aisle else ("return_home",),
             # a gear change (carry, way home, B's and C's approach) stood just outside the 8 mm window, within 3 cm and
             # 0.05 rad: the next leg starts there once it passes its steering and obstacle checks (lead 2026-12-23)
             "real_cusp_stand_release": True,
-            "real_transport_core": True, "real_stop_replans": 2, "real_blocked_replans": 5,
+            "real_transport_core": True, "real_stop_replans": 6 if narrow_aisle else 2, "real_blocked_replans": 5,
             "real_blocked_backoff_m": 1.20,
             # docs/plans/2026-12-25-steady-follow.md: the steering takes the SLAM's small corrections over this time
             "real_steady_follow_s": 0.5,
@@ -726,6 +740,9 @@ class RunPaths:
     # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stands and steers before it drives off when
     # the steering is more than the creep threshold away (on | off; off by default, lead 2026-12-19)
     cusp_presteer: str = "off"
+    # docs/plans/2026-12-27-scaled-aisle-trailer.md: short straights and turning on the spot, for an aisle hardly longer
+    # than the truck (on | off; off by default)
+    narrow_aisle: str = "off"
     # docs/validation/2026-12-22-low-speed-start/README.md: the wheels' start on the real truck (on | off): its least
     # speed until both turn, the wheel watch and the stall windows from then
     wheel_start: str = "on"
@@ -1057,7 +1074,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
                 watches = asm.build_watches(data, watch_copy, vehicle.wheel_radius_m)
         except OSError as err:
             raise AssemblyRefused([f"config_unreadable:watch_copy:{type(err).__name__}"]) from err
-    settings, planner, cap = planning_settings(data, kin)
+    narrow = getattr(paths, "narrow_aisle", "off") == "on"
+    settings, planner, cap = planning_settings(data, kin, narrow_aisle=narrow)
     obstacles: list = []
     replay = None
     site = None
@@ -1101,7 +1119,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         if not cfg.map_id:
             raise AssemblyRefused(["map_id_unset"])
         map_id = cfg.map_id
-        occupancy = scene_occupancy(cfg, obstacles)
+        occupancy = scene_occupancy(cfg, obstacles, **({"resolution_m": 0.05} if narrow else {}))  # as a survey's map
     else:
         raise AssemblyRefused(["map_bundle_required"])
     refused = ra.s10a_refusal(cfg, map_id)
@@ -1122,7 +1140,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         if hashlib.sha256(urdf_src).hexdigest() != hashes_at_start.get("chassis_urdf"):
             raise AssemblyRefused(["files_changed_while_preparing:chassis_urdf"])
     try:
-        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m)
+        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow)
         axle_to_tip, rear_offset, carriage = chassis_reference(urdf_src)
         def bound_yaml(path, name):
             # the operating run: parsed from the very bytes whose hash the assembly's judgement binds -- a file
@@ -2090,7 +2108,7 @@ def placement_judge(prep):
     from forklift_core.mission.core import MissionCore
     from forklift_core.planning.geometry import Bounds
 
-    lead = prep.geometry.alignment_straight_m + MissionCore.KNOWN_FRAME_LEAD_M
+    lead = MissionCore.known_lead_m(prep.geometry, prep.planner)
     return PlacementJudge(scene={"geometry": prep.geometry, "bounds": Bounds(*(float(v) for v in prep.cfg.bounds)),
                                  "occupancy": prep.occupancy, "planner": prep.planner,
                                  "parts": truck_parts(prep.geometry),
@@ -2118,8 +2136,8 @@ def _case_a_started(prep, box=None):
         if pose_ is None:
             raise asm.RealRequireFailed("case_a:placement_unset")
         seg = rca.corridor(cfg.start_rear, pose_, prep.geometry.inserted_offset_m)
-        check = rca.path_check(plan, seg, d5_lead_m=float(prep.geometry.alignment_straight_m)
-                               + float(MissionCore.KNOWN_FRAME_LEAD_M))
+        lead_ = MissionCore.known_lead_m(prep.geometry, getattr(prep, "planner", None))
+        check = rca.path_check(plan, seg, d5_lead_m=lead_)
         core_ = getattr(loop_, "core", None)
         again = ((core_.state.get("async_plans") or [{}])[-1].get("lead_retry") if core_ is not None else None) or {}
         check.figures["planned_again"] = bool(again.get("taken"))
@@ -2128,7 +2146,7 @@ def _case_a_started(prep, box=None):
                 # the second plan did not go either: the way back it lacked (its straight is that much longer than the
                 # refused first plan's), and how far back the first plan would have had the truck
                 back = float(check.figures["reverse_m"])
-                loop_.case_a_no_room = {"need_m": back + MissionCore.KNOWN_FRAME_LEAD_M
+                loop_.case_a_no_room = {"need_m": back + lead_ - prep.geometry.alignment_straight_m
                                         + MissionCore.LEAD_RETRY_MARGIN_M, "push_m": back,
                                         # put down earlier, in that way back: the truck is not to be pushed there
                                         "pallets": list(again.get("blocking_pallets", ()))}
@@ -2592,6 +2610,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                           scan_max_age_s=layer_max_age_s(lc),
                           late_maps=True, worker=worker,
                           odom_now=lambda: box["loop"].odom_travel)
+        layer.on_points = getattr(prep.paths, "narrow_aisle", "off") == "on"  # the marks' usual growth closes the aisle: 21 cm of each side
         if prep.replay is None:  # a replayed scan was not taken by this run's wheels
             layer.scan_less = lambda a, b_: box["loop"].scan_less_error(a, b_)
         if inside_gate is not None:
@@ -2664,7 +2683,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        swing_creep=getattr(prep.paths, "swing_creep", "on") == "on",
                                        cusp_presteer=getattr(prep.paths, "cusp_presteer", "off") == "on",
                                        c_relook=getattr(prep.paths, "c_relook", "off") == "on",
-                                       permit_clearance_m=permit_clearance_m(layer.permission.config)),
+                                       permit_clearance_m=permit_clearance_m(layer.permission.config),
+                                       narrow_aisle=getattr(prep.paths, "narrow_aisle", "off") == "on"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -3505,6 +3525,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
+            **({"narrow_aisle": "on"} if getattr(getattr(prep, "paths", None), "narrow_aisle", "off") == "on" else {}),
             "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
             "slam_own_match": getattr(getattr(prep, "paths", None), "slam_own_match", "on"),

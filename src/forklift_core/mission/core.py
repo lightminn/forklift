@@ -3011,6 +3011,13 @@ class MissionCore:
             pocket.pop("first_frame_still_since", None)  # the still span ends wherever the truck is (Codex 4b P2)
         if self.trackers["approach"].remaining_to_goal_m() > self.geometry.alignment_straight_m + self.KNOWN_FRAME_LEAD_M:
             return None
+        if getattr(getattr(options, "planner_config", None), "spot_turns", False):
+            # a narrow aisle's last gear change may lie within the lead (``known_lead_m``): the stand begins past it, so that a
+            # miss at it is still planned again
+            tracker_ = self.trackers["approach"]
+            end_, goal_ = tracker_.leg_ahead()[0][-1], tracker_.path_arrays()[0][-1]
+            if math.hypot(float(end_[0]) - float(goal_[0]), float(end_[1]) - float(goal_[1])) > 1e-6:
+                return None
         since_ = pocket.setdefault("first_frame_since", float(t))
         hooks.require(self.commands.work_elapsed(since_, t) < self.KNOWN_FRAME_WAIT_S,
                       "pocket_stop in approach: pocket_first_frame")  # checked before a late frame is taken
@@ -12048,8 +12055,15 @@ class MissionCore:
     # docs/plans/2026-12-18-approach-stop-replan.md: the real A approach's stop, before the D5 lead
     def approach_lead_m(self) -> float:
         """The approach's last stretch kept forward and straight: the D5 straight and the first frame's lead (a camera
-        mission has read its pallet already: the straight alone)."""
-        return float(self.geometry.alignment_straight_m) + (0.0 if self.mission_kind == "C" else self.KNOWN_FRAME_LEAD_M)
+        mission has read its pallet already, and in a narrow aisle the block opposite is no farther back: the straight alone)."""
+        return (float(self.geometry.alignment_straight_m) if self.mission_kind == "C" else
+                MissionCore.known_lead_m(self.geometry, self.options.planner_config))
+
+    @classmethod
+    def known_lead_m(cls, geometry, planner_config) -> float:
+        """``approach_lead_m`` of a mission to a registered pallet: its first plan's, its adoption's and its replans'."""
+        alone = getattr(planner_config, "spot_turns", False)
+        return float(geometry.alignment_straight_m) + (0.0 if alone else cls.KNOWN_FRAME_LEAD_M)
 
     def approach_line(self) -> tuple:
         """The replanned approach's final straight: the installed approach's end, and the pose ``approach_lead_m`` plus
@@ -13364,7 +13378,7 @@ class MissionCore:
         if getattr(options, "known_approach_lead_retry", False):
             # the real truck (mock day 2026-12-17): a plan that reverses inside the D5 lead, which the adoption refuses,
             # is planned once more with a straight just longer than the lead
-            lead_ = float(self.geometry.alignment_straight_m) + self.KNOWN_FRAME_LEAD_M
+            lead_ = self.known_lead_m(self.geometry, options.planner_config)
             payload_["lead_retry"] = {"lead_m": lead_, "straight_m": lead_ + self.LEAD_RETRY_MARGIN_M}
         if found is not None:
             payload_["found"] = found
