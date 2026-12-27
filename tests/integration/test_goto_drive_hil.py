@@ -778,7 +778,7 @@ def test_wheels_that_will_not_turn_have_the_truck_look_for_another_way_before_a_
             at["let_go"] = now_ns
             signal_model()
 
-    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble, load="0.04:0.04:0:0:0:0")
     recs, ended = a["r"].recs, a["page"]["view"]["ended"]
     shut = [(round((rec["now_ns"] - at["held"]) / 1e9, 2), rec["wheel_shut"]) for rec in recs if rec.get("wheel_shut")]
     stopped = [(round((rec["now_ns"] - at["held"]) / 1e9, 2), rec["stop"]) for rec in recs if rec.get("stop")]
