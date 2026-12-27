@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { rejectText } from "../js/profile.js";
-import { centreOf, createOperateTask, faceOf, limitsOf, operateRequest, operateScene, operateView, placesNow, startPlaces } from "../js/operate.js";
+import { hubRequest } from "../js/hub.js";
+import { centreOf, createOperateTask, faceOf, limitsOf, nextOfOperate, operateRequest, operateScene, operateView, placesNow, startPlaces } from "../js/operate.js";
 
 const ME = "me";
 const MARKS = { pallet: [4, 3, 90], drop: [6, 1, 0] };
@@ -577,7 +578,7 @@ test("a narrow aisle is told with the program's start, and one that runs the oth
           const r = operateRequest(what, { job: j, st: s.state, targets: null });
           sent.push(r);
           if (r.type === "mode") {
-            held = r.fields.narrow_aisle;
+            held = hubRequest("mode", { epoch: 1 }, r.fields).narrow_aisle; // as it goes over the wire
             s = { hub: { ...HUB, narrow_aisle: held }, state: real({ session_epoch: s.state.session_epoch + 1, control_gen: 0 }) };
           } else if (r.type === "lease") s.state = { ...s.state, lease: { holder: ME } };
           else if (r.type === "mission_submit") s.state = { ...s.state, mission: { status: "accepted", mission_id: "M1", phase: "planning", end_reason: null } };
@@ -596,4 +597,34 @@ test("a narrow aisle is told with the program's start, and one that runs the oth
   assert.deepEqual(seen(b), [{ to: "operating", narrow_aisle: false }]);
   assert.equal(b.state.mission.mission_id, "M1");
   for (const [hub, job] of [[wide, { narrow: false }], [narrow, { narrow: true }], [HUB, { narrow: true }], [wide, {}]]) assert.deepEqual(seen(await switched(real(), hub, job)), []); // as it runs already, or a hub that does not say
+});
+test("a run that takes a minute to come up for an aisle keeps the press, and a STOP seen before it went still ends it", async () => {
+  for (const stop of [false, true]) {
+    let t = 10000, answer = null, s = real();
+    const task = createOperateTask({ now: () => t });
+    task.enter();
+    task.press("start", s, { ...MARKS, narrow: true });
+    const hub = { ...HUB, narrow_aisle: false };
+    const step = () => { task.step(s, { hub, hasLease: false, doing: null }, (what, _f, j) => { operateRequest(what, { job: j, st: s }); return new Promise((ok) => { answer = ok; }); }); };
+    task.observe(s, hub);
+    step();
+    if (stop) task.observe({ ...s, mode: "STOPPED", control_gen: s.control_gen + 1 }, hub);
+    for (let i = 0; i < 12; i += 1) { t += 5000; step(); }
+    assert.equal(task.job !== null, !stop);
+    if (stop) continue;
+    answer({ ok: true });
+    await new Promise((ok) => { setImmediate(ok); });
+    s = real({ session_epoch: s.session_epoch + 1, control_gen: 0 });
+    task.observe(s, hub);
+    assert.ok(task.job);
+    assert.equal(task.job.program, null);
+  }
+});
+test("where the truck is, picked, is said to the run that asked before it is started for the aisle", () => {
+  const st = real({ start_choice: { id: "c1", candidates: [[1, 2, 0]], said: null } });
+  const job = { kind: "start", ...MARKS, narrow: true, clears: 0, pick: [1, 2, 0], pickId: "c1" };
+  const hub = { ...HUB, narrow_aisle: false };
+  assert.equal(nextOfOperate({ job, st, hub, hasLease: true }), "start_place");
+  st.start_choice.said = [1, 2, 0];
+  assert.equal(nextOfOperate({ job, st, hub, hasLease: true }), "mode");
 });

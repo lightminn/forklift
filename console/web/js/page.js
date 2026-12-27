@@ -181,7 +181,9 @@ const gapsDrawn = () => (S.screen === "move" && kindNow() !== "wide" && M.can?.l
 function measureKind() { // it goes with the places marked: a job begun anew is on a wide floor again
   const { pallet, drop } = placesNow();
   if (S.screen !== "move" || !pallet || !drop) return pallet || drop || S.screen !== "move" ? null : kind.clear();
-  if (!marks.held && kind.kind !== "wide") kind.measure(P.site?.bitmap ?? null, wallCells(P.site), P.site ? groundOf(P.site).step : 0.05, { pallet, drop });
+  if (marks.held) return;
+  kind.marked(pallet, drop);
+  if (kind.kind !== "wide") kind.measure(P.site?.bitmap ?? null, wallCells(P.site), P.site ? groundOf(P.site).step : 0.05, { pallet, drop });
 }
 function askOperate(what, job = null) {
   const r = operateRequest(what, { job, st: runNow(), targets: session.targets });
@@ -706,8 +708,10 @@ const ACT = {
     hands.enter(nowState());
   },
   start() {
+    measureKind(); // the places as they are at the press
     const walls = kind.fields();
     if (walls === null) return document.querySelector("[data-gap]")?.focus(); // the number the map does not show: its line says so
+    kind.begun([marks.pallet, marks.drop]);
     round.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop, ...walls } });
   },
   goon() {
@@ -794,6 +798,7 @@ const ACT = {
 const start = (more = {}) => {
   const { pallet, drop } = operateMarks();
   const st = runNow();
+  if (pallet && drop) kind.begun([pallet, drop]);
   oper.press("start", st, { pallet, drop, camera: true, narrow: kindNow() === "aisle", ...more, ...(st ? {} : { program: isOperating }) });
 };
 const newPlaces = () => {

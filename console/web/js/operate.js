@@ -133,7 +133,8 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
   if (missionActive(st)) return null;
   // a narrow aisle is an argument the run is started with: one that came up the other way is started anew
-  if (job.kind === "start" && typeof hub.narrow_aisle === "boolean" && hub.narrow_aisle !== Boolean(job.narrow)) return "mode";
+  // (a place to be picked first: it starts the run anew too)
+  if (job.kind === "start" && !st.start_choice && typeof hub.narrow_aisle === "boolean" && hub.narrow_aisle !== Boolean(job.narrow)) return "mode";
   if (stuck(job, st, hub)) return null;
   if (!hasLease) return (st.lease?.holder ?? null) === null ? "lease" : null;
   // the place a person picked is the run's next start: written, and the run started anew

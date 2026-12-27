@@ -12,6 +12,7 @@ export const KINDS = [["wide", "넓은 곳"], ["aisle", "좁은 통로"], ["trai
 export const AISLE_M = [1.7, 4.0];
 export const BESIDE_M = [0.38, 3.0];
 const OPPOSITE = { half: 2.0, from: 1.0, least: 8 }; // looked for so far to each side of the pallet's middle, from so far before its face; in so many of the map's rows
+const POST = { half: 0.6, least: 2 }; // and a post alone, where the truck itself backs and turns: a single cell is none
 const SIDES = { from: -1.0, to: 0.5, near: 0.3, least: 6 }; // the walls beside: along so much of the way in and the pallet
 const TRAILER_WIDE_M = 2.5; // a wall on each side, farther apart than this: no trailer (temporary: 1.45 m is ours, 2.6 m the company's)
 const LINE_M = 0.08; // cells of one wall lie within
@@ -54,7 +55,10 @@ const seenFrom = (cells, [x, y, deg]) => {
 // from the pallet's face to what stands opposite; null: nothing within AISLE_M on the map. cells: the map's walls ([x, y] each), step: its cell
 export function oppositeOf(cells, step, at) {
   const far = seenFrom(cells, at).filter(([a, l]) => -a >= OPPOSITE.from && -a <= AISLE_M[1] + step && Math.abs(l) <= OPPOSITE.half).map(([a, l]) => [l, -a]);
-  const d = nearestLine(firsts(far, step), OPPOSITE.least);
+  const rows = firsts(far, step), wall = nearestLine(rows, OPPOSITE.least);
+  const near = rows.filter(([l]) => Math.abs(l) <= POST.half).map(([, d]) => d).sort((a, b) => a - b);
+  const post = near.find((d, i) => near[i + POST.least - 1] - d <= LINE_M) ?? null;
+  const d = wall === null || post === null ? wall ?? post : post < wall - LINE_M ? post : wall; // of one wall, its line
   return d === null ? null : cm(d - step / 2); // the wall is somewhere in its cell: its near side
 }
 // from the pallet's middle line to the walls, [left, right] as the truck goes in; null: not between two walls of a trailer
@@ -66,6 +70,7 @@ export function besideOf(cells, step, at) {
   return [cm(left - step / 2), cm(right - step / 2)];
 }
 
+const SAME_M = 0.3; // a place as near to one of the job before is that one
 const PLACES = { pallet: ["pallet_left", "pallet_right"], drop: ["drop_left", "drop_right"] };
 
 export function createPlaceKind() {
@@ -73,6 +78,8 @@ export function createPlaceKind() {
   let typed = {}; // over what was measured; null: emptied by the person
   let got = {};
   let was = null;
+  let last = null; // {kind, places} of the job begun last
+  let fresh = true; // nothing chosen for these places yet
   const value = (what) => (what in typed ? typed[what] : got[what] ?? null);
   const pair = (where) => { // a wall on one side alone: the other as far as the round takes
     const v = PLACES[where].map(value);
@@ -80,19 +87,28 @@ export function createPlaceKind() {
   };
   return {
     get kind() { return kind; },
-    choose(k) { if (KINDS.some(([x]) => x === k)) kind = k; },
-    clear() { [kind, typed, was, got] = ["wide", {}, null, {}]; },
+    choose(k) { if (KINDS.some(([x]) => x === k)) [kind, fresh] = [k, false]; },
+    clear() { [kind, typed, was, got, fresh] = ["wide", {}, null, {}, true]; },
+    begun(places) { last = { kind, places: places.map((p) => [...p]) }; },
+    // both places are marked: back between those of the job before, it is where that one was
+    marked(pallet, drop) {
+      if (!fresh) return;
+      fresh = false;
+      if (last && [pallet, drop].every((p) => last.places.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= SAME_M))) kind = last.kind;
+    },
     value,
     // a number of the person's, in metres; null: none
-    type(what, m) { typed[what] = m !== null && Number.isFinite(m) && m > 0 ? m : null; },
+    type(what, m) {
+      typed[what] = m !== null && Number.isFinite(m) && m > 0 ? m : null;
+      if (what === "aisle" && typed.aisle === null) delete typed.aisle; // emptied: what the map says again; beside a place, emptied is no wall there
+    },
     // the places and the map (its picture, to know it by) as they are now; what was typed for a place goes with it when it is moved
     measure(map, cells, step, { pallet, drop }) {
       if (was && was.map === map && String(was.pallet) === String(pallet) && String(was.drop) === String(drop)) return;
-      for (const [k, p] of [["pallet", pallet], ["drop", drop]]) if (was && String(was[k]) !== String(p)) for (const x of PLACES[k]) delete typed[x];
+      for (const [k, p] of [["pallet", pallet], ["drop", drop]]) if (was && String(was[k]) !== String(p)) for (const x of [...PLACES[k], ...(k === "pallet" ? ["aisle"] : [])]) delete typed[x];
       was = { map, pallet: pallet && [...pallet], drop: drop && [...drop] };
-      const both = [pallet, drop].filter(Boolean);
-      const aisle = both.map((p) => oppositeOf(cells, step, p)).filter((d) => d !== null);
-      got = { aisle: aisle.length ? Math.min(...aisle) : null };
+      const opposite = (p) => p && oppositeOf(cells, step, p);
+      got = { aisle: opposite(pallet) ?? opposite(drop) ?? null }; // the truck lines up by it before the pallet alone (pallet_go.py); put down, it drives by the map
       for (const [k, p] of [["pallet", pallet], ["drop", drop]]) [got[PLACES[k][0]], got[PLACES[k][1]]] = (p && besideOf(cells, step, p)) ?? [null, null];
     },
     // what the round is told, {} for a wide floor; null: the number it needs is neither on the map nor typed

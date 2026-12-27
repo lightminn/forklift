@@ -4,7 +4,8 @@
 //   PLAYWRIGHT_CORE=<folder> PUT='<command that has the pallet put down>' node demo_whole.mjs PORT OUT ["x y deg" ...]
 // The places, m m deg, each the pallet's front face and the way the forks go in: where it is, then each place it is moved to.
 // PAGE_FROM=move: the map is there already. PAGE_KIND=aisle|trailer: what stands round the places, chosen on the last card, its
-// numbers left as the page measured them. PAGE_STOP=0: no STOP on the way.
+// numbers left as the page measured them. PAGE_STOP=0: no STOP on the way. PAGE_BY=operating: [정비] is told
+// first that the operating run moves the pallets (deploy/slurm/mock_ops.sbatch MOCK_PAGE=1).
 import { execSync } from 'child_process';
 import fs from 'fs';
 import { createRequire } from 'module';
@@ -103,7 +104,7 @@ async function move(from, to, k, stopIt) {
     await shot(`${k}_kind`);
   }
   await press('start');
-  await shows(['맞추고 있습니다', '팔레트를 들고'], 600, 'goon');
+  await shows(['맞추고 있습니다', '포크를 넣고', '팔레트를 들고'], 600, 'goon');
   await shot(`${k}_in`);
   await shows(['내릴 곳으로'], 600, 'goon');
   await page.waitForTimeout(6000);
@@ -120,6 +121,13 @@ try {
   if (process.env.PAGE_FROM !== 'move') {
     await drive();
     await survey();
+  }
+  if (process.env.PAGE_BY) {
+    await press('care');
+    await page.locator(`[data-by="${process.env.PAGE_BY}"]`).click();
+    say(`press ${presses += 1}: moved by ${process.env.PAGE_BY}`);
+    await page.waitForTimeout(500);
+    await press('care');
   }
   if (process.env.PUT) execSync(process.env.PUT, { stdio: 'inherit' });
   await press(process.env.PAGE_FROM === 'move' ? 'move' : 'adopt');

@@ -36,6 +36,48 @@ test("the aisle is as wide as from the pallet to the blocks opposite, however th
 test("with a gap opposite it is the blocks beside the gap", () => {
   near(oppositeOf(cellsOf(AISLE(1.98, 0.83)), STEP, [2.6, 0.99, 90]), 1.98, 0.05);
 });
+test("a post before the wall opposite counts where the truck backs, a single cell and a post aside do not", () => {
+  const wall = [-3, 10, -3, -2.6], face = [-3, 10, 0.99, 1.4];
+  near(oppositeOf(cellsOf([wall, face, [2.45, 2.75, -1.29, -0.99]]), STEP, [2.6, 0.99, 90]), 1.98);
+  near(oppositeOf(cellsOf([wall, face, [2.55, 2.64, -1.29, -0.99]]), STEP, [2.6, 0.99, 90]), 1.98);
+  near(oppositeOf(cellsOf([wall, face, [3.6, 3.9, -1.29, -0.99]]), STEP, [2.6, 0.99, 90]), 3.59);
+  near(oppositeOf([...cellsOf([wall, face]), [2.625, -0.525]], STEP, [2.6, 0.99, 90]), 3.59);
+});
+test("what stands opposite the drop alone does not narrow the aisle the pallet is taken in", () => {
+  const cells = cellsOf([[0, 4, -1.5, -0.99], [6, 10, -1.5, -0.99], [6.7, 7.4, -1, -0.61]]);
+  near(chosen("aisle", cells, { pallet: [2, 0.99, 90], drop: [8, 0.99, 90] }).fields().aisle, 1.95);
+  assert.ok(chosen("aisle", cells, { pallet: [2, 5, -90], drop: [8, 0.99, 90] }).fields().aisle < 1.8); // nothing is measured at the pallet: the drop's
+});
+test("back between the two places of the job before it is where that one was, and anywhere else on a wide floor", () => {
+  const k = createPlaceKind();
+  k.marked(inner, drop);
+  assert.equal(k.kind, "wide");
+  k.choose("trailer");
+  k.begun([inner, drop]);
+  k.clear();
+  assert.equal(k.kind, "wide");
+  k.marked([2.1, -1.4, 90], inner);
+  assert.equal(k.kind, "trailer");
+  k.choose("wide");
+  k.marked(drop, inner);
+  assert.equal(k.kind, "wide"); // the person's own
+  k.clear();
+  k.marked([3, -1.4, 90], inner);
+  assert.equal(k.kind, "wide");
+});
+test("a width typed goes with the pallet when that is moved, and an emptied field is the map's again", () => {
+  const cells = cellsOf([[0, 4, -1.5, -0.99], [6, 10, -2.5, -2]]);
+  const k = chosen("aisle", cells, { pallet: [8, 0.99, 90], drop: [2, 0.99, 90] });
+  k.type("aisle", 3);
+  assert.deepEqual(k.fields(), { aisle: 3 });
+  k.measure("m1", cells, STEP, { pallet: [8, 0.99, 90], drop: [3, 0.99, 90] });
+  assert.deepEqual(k.fields(), { aisle: 3 });
+  k.measure("m1", cells, STEP, { pallet: [2, 0.99, 90], drop: [3, 0.99, 90] });
+  near(k.fields().aisle, 1.95);
+  k.type("aisle", 2.5);
+  k.type("aisle", null);
+  near(k.fields().aisle, 1.95);
+});
 test("nothing opposite within four metres is no number", () => {
   assert.equal(oppositeOf(cellsOf([[-3, 10, 3, 3.2], [-3, 10, -4, -3.8]]), STEP, [2.6, 0.99, 90]), null);
   assert.equal(oppositeOf([], STEP, [2.6, 0.99, 90]), null);
