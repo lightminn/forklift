@@ -1204,7 +1204,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "nearer_for", "look_again", "live_stood",
                  "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -1296,26 +1296,44 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
-def test_an_aisle_without_a_way_at_its_own_clearance_is_searched_nearer_and_only_then(monkeypatch):
-    """ws1 34206, 2026-12-27: a map the truck made has its walls up to a cell nearer than they are, and a round in 1.98 m stood."""
+def test_an_aisle_without_a_way_is_searched_with_nothing_round_its_pallet_and_the_walls_keep_their_clearance(monkeypatch):
+    """ws1 34206 and 34211, 2026-12-27: a map the truck made has its walls up to a cell nearer than they are, and a round in 1.98 m stood;
+    ways 4 cm off the walls instead were held by the permission to drive four times over."""
     from types import SimpleNamespace as N
 
     from forklift_core.planning import spot_turn
     from forklift_core.planning.hybrid_astar import PlannerConfig
 
     asked, ways = [], {}
-    monkeypatch.setattr(spot_turn, "search", lambda *a, deadline=None, **kw: (
-        asked.append((a[5].clearance_m, deadline)), N(success=ways.get(a[5].clearance_m, False), status=a[5].clearance_m))[1])
-    look = lambda **kw: gd.way_search({"narrow": 0.06})(None, None, (), None, None, PlannerConfig(clearance_m=0.06), **kw)  # noqa: E731
-    ways[0.06] = True
-    assert look().status == 0.06 and [c for c, _ in asked] == [0.06]
+    monkeypatch.setattr(spot_turn, "search", lambda *a, deadline=None, occupancy=None, **kw: (
+        asked.append((a[5].clearance_m, occupancy, deadline)), N(success=ways.get(occupancy, False), status=occupancy))[1])
+    look = lambda nearer="less", **kw: gd.way_search({"narrow": 0.06}, nearer)(  # noqa: E731
+        None, None, (), None, None, PlannerConfig(clearance_m=0.06), occupancy="usual", **kw)
+    ways["usual"] = True
+    assert look().status == "usual" and len(asked) == 1
     asked.clear()
-    ways[0.06], ways[0.02] = False, True
+    ways["usual"], ways["less"] = False, True
     end = time.monotonic() + 40
-    assert look(deadline=end).status == 0.02 and [c for c, _ in asked] == [0.06, 0.04, 0.02]
-    assert asked[0][1] < asked[1][1] < asked[2][1] <= end + 0.1 and asked[0][1] < end - 20
+    assert look(deadline=end).status == "less" and [v[:2] for v in asked] == [(0.06, "usual"), (0.06, "less")]
+    assert end - 25 < asked[0][2] < end - 20 and asked[1][2] == end
+    asked.clear()
+    assert not look(None, deadline=end).success and [v[1:] for v in asked] == [("usual", end)]  # no pallet: the whole time for the one
     ways.clear()
-    assert look().status == 0.06 and not look().success  # none anywhere: the first's own word
+    assert look().status == "usual" and not look().success  # none anywhere: the first's own word
+
+
+def test_the_pallet_alone_is_drawn_smaller_for_the_second_search():
+    from types import SimpleNamespace as N
+
+    from forklift_core.survey import goto as G
+
+    dmap = G.DriveMap(np.zeros((80, 80), np.int8), (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m")
+    c = N(dmap=dmap, G=G, platforms=lambda: ())
+    c.map_for = lambda *a: gd.GotoClient.map_for(c, *a)
+    goal = {"goal": [2.0, 1.0], "narrow": 0.06, "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
+    usual, less = c.map_for(goal, None).grid().occupied, gd.GotoClient.nearer_for(c, goal, None).occupied
+    assert 0 < less.sum() < usual.sum() and not (less & ~usual).any()
+    assert gd.GotoClient.nearer_for(c, {**goal, "avoid": []}, None) is None and gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) is None
 
 
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):
@@ -1517,7 +1535,8 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
     async def off_loop(fn):
         return fn()
 
-    c.off_loop, c.map_for = off_loop, lambda goal, pose=None: gd.GotoClient.map_for(c, goal, pose)
+    c.off_loop, c.map_for = off_loop, lambda goal, pose=None, pad_m=None: gd.GotoClient.map_for(c, goal, pose, pad_m)
+    c.nearer_for = lambda goal, pose: gd.GotoClient.nearer_for(c, goal, pose)
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
