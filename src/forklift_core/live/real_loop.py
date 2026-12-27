@@ -6765,7 +6765,8 @@ class RealLoop:
                 # the permit turned READY (5b round 7 P2-1); then the tilt hold rules
                 trip_ = self.imu_watch.judge(now_ns)
                 if trip_ is not None:
-                    rec.branch, rec.reason = "emergency", f"watch:{trip_}"  # design 4: a lost watch or a tilt is ①
+                    # design 4: a lost watch or a tilt is ①
+                    rec.branch, rec.reason = "emergency", "tick_late" if self._own_gap(trip_, now_ns) else f"watch:{trip_}"
                     self._emergency(now_ns, rec.reason)
                     return
                 if permit.state != ra.ARMING:
@@ -6828,6 +6829,11 @@ class RealLoop:
                 self._emergency(now_ns, "lease_lost")
 
     IMU_BATCH = 64  # the most samples taken from the source per read (its contract: non-blocking, ascending)
+
+    def _own_gap(self, trip: str, now_ns: int) -> bool:
+        """The samples are missing because this program stood still itself since the tick began: a late tick, after which the
+        board has let go and the mission arms anew on a baseline of its own (HIL 2026-12-27). A tilt or a move is none."""
+        return trip in ("watch_imu_gap", "watch_imu_stale") and (int(self.clock()) - now_ns) / 1e9 > LATE_TICK_S
 
     def _pull_imu(self, upto_ns: int | None = None) -> int:
         """The source's samples taken up to ``upto_ns`` (the clock read just before, by default) into the IMU watch,
@@ -10771,7 +10777,7 @@ class RealLoop:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
             if imu_trip is not None:
-                return f"send:watch:{imu_trip}", "alarm"
+                return "tick_late" if self._own_gap(imu_trip, now_ns) else f"send:watch:{imu_trip}", "alarm"
             if int(self.clock()) > ns:
                 return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
