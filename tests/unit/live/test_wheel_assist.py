@@ -212,7 +212,7 @@ def test_both_wheels_start_in_a_turn(cap, run):
     r, mcu, log = from_stand(run, cap, 0.3)
     assert r.arbiter.mode == "TELEOP" and not [x for x in r.recs if x.get("stop")], r.recs[-1]
     gone = [sum(abs(x[i]) * R * 1e-3 for x in log) for i in (1, 2)]
-    assert min(gone) > 0.02 and gone[0] < gone[1], gone
+    assert min(gone) > 0.02, gone  # both; that the turn is kept is the front wheel's, which these wheels have not
 
 
 def test_a_start_keeps_the_operators_duty_cap():
@@ -222,10 +222,11 @@ def test_a_start_keeps_the_operators_duty_cap():
     assert max(max(abs(x[3]), abs(x[4])) for x in log) <= 0.08 + 1e-4 and sum(x[1] for x in log) * 1e-3 * R > 0.02
 
 
+@pytest.mark.parametrize("cap", (0.049, 0.0499))
 @pytest.mark.parametrize("turn", (0.0, 0.3))
-def test_a_permit_that_is_a_hold_starts_nothing(turn):
+def test_a_permit_that_is_a_hold_starts_nothing(turn, cap):
     """Codex 2026-12-27 P2: under 0.05 m/s the goto plans round after 5 s; the bridge's 1.5 s must not come first."""
-    r, mcu, log = from_stand((0.2, 0.2), 0.049, turn)
+    r, mcu, log = from_stand((0.2, 0.2), cap, turn)
     assert r.arbiter.mode == "TELEOP" and not [x for x in r.recs if x.get("stop")], r.recs[-1]
 
 

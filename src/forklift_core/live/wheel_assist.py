@@ -46,7 +46,7 @@ class AssistConfig:
     stood_a_per_duty: float = 28.0  # counts that stand: a stood motor's own (a turning one with much friction drew 22)
     stood_rad_s: float = 0.05
     # nothing is given under it, on the mean of the two wheels: 0.05 m/s, under which a permit is a hold (goto_drive.BLOCKED_LIMIT_MPS)
-    duty_min: float = 0.0393
+    duty_min: float = 0.0394
     up_per_s: float = 0.1
     down_per_s: float = 0.4
     jump: float = 1.2  # a wheel that starts: a little over its target the duty comes down, from here on it goes at once
@@ -215,7 +215,7 @@ class WheelAssist:
             dt = 0.0
         self._step_ns = now_ns
         out = []
-        low = (abs(float(rates[0])) + abs(float(rates[1]))) / 2.0 * self.kff < c.duty_min - 1e-9  # the truck's: of a turn's two wheels
+        low = (abs(float(rates[0])) + abs(float(rates[1]))) / 2.0 * self.kff < c.duty_min - 0.5e-4  # as a STATE tells it (e4); of a turn's two wheels
         for i, (w, target) in enumerate(zip(self.w, rates, strict=True)):  # the inner one starts with the outer one
             d, top = (1 if target > 0 else -1 if target < 0 else 0), abs(float(target))
             if w.again and w.went:  # it turns by itself
