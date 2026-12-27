@@ -484,3 +484,20 @@ def test_a_reverse_refused_for_something_there_still_names_it():
 def test_an_unsure_reverse_alone_keeps_its_own_name():
     _, (allowed, why, hold, *_) = _held_end("ok")
     assert (allowed, why, hold) == (0.0, "direction_unsure", True)
+
+
+@pytest.mark.parametrize("asked, reading, reverse", [
+    ((0.016, "occupied"), (0.0146, "ok"), (0.02, "ok")),  # the leg end's slack refuses the reading before the block does
+    ((0.016, "occupied"), (0.025, "ok"), (0.02, "ok")),  # the block only slows the asked way; the reverse alone holds
+    ((0.016, "occupied"), (0.016, "occupied"), (0.0, "unknown")),  # cells behind the truck not seen
+])
+def test_a_block_ahead_stays_the_reason_whatever_the_other_answers(asked, reading, reverse):
+    c, _ = permission_core(SafetySpeed(0.0, 0.025, (1, -1)))
+
+    def ask(d_, cap, **kw):
+        a, w = reverse if d_ < 0 else (reading if "path_end_slack_m" in kw else asked)
+        return min(cap, a), w
+
+    allowed, why, hold, *_ = c._direction_limits(ask, SafetySpeed(0.0, 0.025, (1, -1)), 1, 0.02,
+                                                 measured_kw={"path_end_slack_m": 0.008})
+    assert (allowed, why, hold) == (0.0, "occupied", True)
