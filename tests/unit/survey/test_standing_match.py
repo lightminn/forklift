@@ -554,12 +554,12 @@ def test_a_match_going_round_poses_a_hair_apart_is_taken():
     others choose otherwise between equally near points and settle here.)"""
     m, live = _four_poses()
     got = m.solve_from(live, tuple(FOUR["believed"]))
-    assert got.accepted and got.reason == "ok" and got.inlier_fraction == 1.0
+    assert got.accepted and got.reason == "settled" and got.inlier_fraction == 1.0
     assert math.dist(got.pose[:2], FOUR["believed"][:2]) < 0.005
 
 
 @pytest.mark.parametrize("apart_m, information, reason", [
-    (6e-5, 300.0, "ok"), (0.05, 300.0, "not_converged"), (6e-5, 20.0, "not_converged")])
+    (6e-5, 300.0, "settled"), (0.05, 300.0, "not_converged"), (6e-5, 20.0, "not_converged")])
 def test_only_a_still_and_sure_unsettled_match_is_taken(monkeypatch, apart_m, information, reason):
     """Four poses in turn, 80 iterations a whole number of rounds: a wide round ends where it began and is still refused;
     so is a still one that leaves a direction free."""
@@ -574,3 +574,21 @@ def test_only_a_still_and_sure_unsettled_match_is_taken(monkeypatch, apart_m, in
     m, live = _four_poses()
     monkeypatch.setattr(m, "_share_by_wall", lambda *a: 1.0)
     assert m.solve_from(live, (0.0, 0.0, 0.0)).reason == reason
+
+
+@pytest.mark.parametrize("share, status", [(0.61, "accepted"), (0.95, "refused")])
+def test_a_settled_answer_elsewhere_speaks_as_an_unsettled_one_did(monkeypatch, share, status):
+    """Codex: a near start that settles 0.10 m off on 0.61 of the points was passed over beside a place that holds them all, and
+    still is; one about as good is a rival, as before."""
+    from forklift_core.localization.scan_match import MatchResult
+
+    m, live = _four_poses()
+    here, off = tuple(FOUR["believed"]), (FOUR["believed"][0] + 0.10, *FOUR["believed"][1:])
+
+    def solve(live_, start, *a):
+        away = start[0] > here[0] + 0.05
+        return MatchResult(True, "settled" if away else "ok", off if away else here, share if away else 1.0, 0.01, 300.0, 5)
+
+    monkeypatch.setattr(m, "_solve", solve)
+    monkeypatch.setattr(m, "_points", lambda scans: (live, np.zeros(len(live))))
+    assert m.look(here, [], 1.0, commit=False).status == status

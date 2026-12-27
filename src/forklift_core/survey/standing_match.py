@@ -303,7 +303,7 @@ class StandingMatcher:
         if (m.reason == "not_converged" and m.median_residual_m <= UNSETTLED_RESIDUAL_M
                 and m.min_information >= MIN_INFORMATION and m.inlier_fraction >= floor
                 and self._settled(live, m.pose, normals, nearest)):
-            m = replace(m, accepted=True, reason="ok")
+            m = replace(m, accepted=True, reason="settled")
         if not cfg.count_by_wall:
             return m
         share = self._share_by_wall(live, m.pose, normals, nearest)
@@ -354,7 +354,7 @@ class StandingMatcher:
             information, 0.59 on the walls, or going round within 0.3 mm without settling, and the wrong one stood
             alone (Codex r1-r3 P1: 0.52-0.59 m off)."""
             settled = o.reason in ("degenerate", "few_inliers")
-            unsettled = o.reason in ("not_converged", "wide_cycle") and o.median_residual_m <= UNSETTLED_RESIDUAL_M
+            unsettled = o.reason in ("not_converged", "wide_cycle", "settled") and o.median_residual_m <= UNSETTLED_RESIDUAL_M
             return (cfg.count_by_wall and (settled or unsettled)
                     and o.inlier_fraction >= cfg.rival_share * m.inlier_fraction)
 
@@ -370,7 +370,7 @@ class StandingMatcher:
                     start = list(believed)
                     start[k] += sign * step
                     o = solve(tuple(start))
-                    if o.accepted:
+                    if o.accepted and o.reason != "settled":  # that one speaks as an unsettled one always did
                         spread.append((math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]),
                                        abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi))))
                     elif near_as_good(o):
@@ -411,7 +411,7 @@ class StandingMatcher:
                 # 2026-12-22: places 0.26-0.6 m off held 0.61-0.66 of the points against 0.87-0.91 at the truth, and
                 # the operator was asked)
                 worse = also is not None and o.inlier_fraction < cfg.rival_share * m.inlier_fraction
-                if (o.accepted and not worse or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
+                if (o.accepted and o.reason != "settled" and not worse or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
                     rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
