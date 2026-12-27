@@ -655,7 +655,7 @@ class TourDriver:
         self.replan_request = None  # (pose, waypoints left) once the truck stands after a tracker failure
         self.steer_tolerance, self.steer_wait_s = float(steer_tolerance), float(steer_wait_s)
         self._leg, self._steer_since = None, None
-        self.held_cusp_m, self._stroke_m = held_cusp_m, 0.0
+        self.held_cusp_m, self._stroke_m, self._stroke_at = held_cusp_m, 0.0, (0.0, 0.0)
         self.steer_settle_rad, self._last_steer = float(steer_settle_rad), None
         self.stop_wait_s, self._stop_since = float(stop_wait_s), None
         self.replan_stall_s = float(replan_stall_s)
@@ -893,8 +893,10 @@ class TourDriver:
         handled = False
         within = None
         if self.held_cusp_m is not None and not last and self._steer_since is None and (s.get("permit") or {}).get("blocked") == "occupied":
-            within = max(tracker.leg_end_window_m(), min(self.held_cusp_m, self._stroke_m / 2))
-            at_leg_end = tracker.leg_remaining_m() <= within
+            # what an earlier stroke lacked lies on this one's path: what the truck itself drove since counts (Codex 2026-12-27)
+            if math.dist(self._stroke_at, (pose["x_m"], pose["y_m"])) >= self._stroke_m / 2:
+                within = max(tracker.leg_end_window_m(), min(self.held_cusp_m, self._stroke_m / 2))
+                at_leg_end = tracker.leg_remaining_m() <= within
         if standing and at_leg_end and now - self.stand_since >= (self.release_s if last else self.cusp_release_s):
             if last:
                 if cmd.position_error_m <= self.goal_slack_m:
@@ -925,6 +927,7 @@ class TourDriver:
         # command, so the new leg's is judged from the next state on (Codex v2.5 round 3 P2-1)
         if tracker.leg_index != self._leg:
             self._leg, self._steer_since, self._stroke_m = tracker.leg_index, now, tracker.leg_remaining_m()
+            self._stroke_at = pose["x_m"], pose["y_m"]
             tracker.restart_speed_slew(0.0)
             self.command = (0.0, self.command[1] if self.command else 0.0)
             return self.command, None

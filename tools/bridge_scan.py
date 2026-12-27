@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 SENSOR = "lidar"
 POINTS_FOR_NS = 300_000_000_000  # after a narrow goal was last set: lowering, lifting and looking lie between two
 STUCK_S = 10.0
-NARROW_STEP_M = 0.005
+NARROW_STEP_M, NARROW_WALK_MPS = 0.005, 0.3
 POINT_CELL_M = 0.025  # half a cell of config/real/obstacle_layer_real.yaml (point_marks.FINER)
 # The permit's odometry (fw-minimal-stops): the shared gap bit breaks it; a wheel's own report -- a jump, a stuck or a
 # wrong-way count, held for the arming on the newer image while the wheel runs open loop -- takes that wheel out, the
@@ -500,18 +500,21 @@ class ScanPermit:
         self._new_layer()
 
     # ------------------------------------------------------------------ parts
-    def _permission_config(self):
-        """The layer's own; between walls its arcs are sampled finer: of 2 cm steps up to 4 cm of free way before a wall were
-        not counted, and a stroke of 8 cm that had 10 was held where it began (ws1 34240, 2026-12-27). Its margins stay."""
+    def _bundle(self) -> BundlePermit:
+        """The arcs' permission by the layer's own configuration; between walls its arcs are sampled finer: of 2 cm steps up to 4 cm of free way before a wall were
+        not counted, and a stroke of 8 cm that had 10 was held where it began (ws1 34240, 2026-12-27). Its margins stay. No
+        farther than a goto's speeds can use, or four times the samples took 90 ms (Codex 2026-12-27)."""
         cfg = self.layer.permission.config
-        return replace(cfg, step_m=NARROW_STEP_M) if getattr(self, "narrow", 0.0) else cfg
+        if not getattr(self, "narrow", 0.0):
+            return BundlePermit(cfg)
+        return BundlePermit(replace(cfg, step_m=NARROW_STEP_M), walk_mps=NARROW_WALK_MPS)
 
     def _new_layer(self) -> None:
         lm = _layer_module()
         self.layer = lm.ObstacleLayer(self.cfg, hall=self.hall, error_table=self.table, unloaded=self.footprint,
                                       loaded=self.footprint, body_front_m=self.body_front_m,
                                       rear_axle_x_in_base_m=0.0, noise_seed=0, blades_rear_m=())
-        self.bundle = BundlePermit(self._permission_config())
+        self.bundle = self._bundle()
         self.generation += 1
         self._points = None  # where the scans' points are, with it (a narrow goal's)
         self._fb_walls = None  # what the survey map's walls are laid on fb_snap's cells by (a narrow goal's)
@@ -847,7 +850,7 @@ class ScanPermit:
         the layer's bounds (``perception.point_marks``). ``spot``: where the truck will stand, on the map. Set with a policy
         change, as the outline."""
         self.narrow = float(clear_m)
-        self.bundle = BundlePermit(self._permission_config())
+        self.bundle = self._bundle()
         self._lines = [None if spot is None else tuple(float(v) for v in spot), None]
         self._stuck, self._gone = None, []
 

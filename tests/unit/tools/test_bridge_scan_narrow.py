@@ -260,4 +260,4 @@ def test_a_short_stroke_back_to_a_wall_is_let_go_as_far_as_its_margins_say():
     coarse = w.permit(turn, -1, 0.15)[0]
     assert coarse + 0.015 < v < 0.10 and why == "occupied", (coarse, v)
     w.permit.set_narrow(0.0)
-    assert w.permit.bundle.config == w.permit.layer.permission.config
+    assert w.permit.bundle.config == w.permit.layer.permission.config and w.permit.bundle.walk_mps == BundlePermit(None).walk_mps
