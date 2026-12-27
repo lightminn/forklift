@@ -82,7 +82,7 @@ def goto(mcu, cap_mps=None, assist=True):
     r.arm()
     assert r.bridge.phase == rt.READY, r.recs[-1]
     if not assist:
-        r.bridge.assist.cfg = replace(r.bridge.assist.cfg, max_duty=0.0, start_duty=0.0)
+        r.bridge.assist.cfg = replace(r.bridge.assist.cfg, max_duty=0.0, start=False)
     return r
 
 
@@ -124,10 +124,9 @@ def test_the_trucks_stall_ends_the_drive_without_the_assist_and_rolls_on_with_it
         drive(r, -0.090, 4.0)
         out[assist] = (r, mcu, k, a)
     r, mcu, k, _ = out[False]
-    assert r.arbiter.mode != "TELEOP" and mcu.w == [0.0, 0.0]
-    assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
-    stood = next(n for n, x in enumerate(mcu.log[k:]) if x[1] == 0.0 and x[2] == 0.0) / 1000
-    assert (len(mcu.log) - k) / 1000 - stood < 1.8  # the still-wheel time as it was
+    assert mcu.w == [0.0, 0.0]
+    drive(r, -0.090, 3.0)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [-1]  # a start's 5 s, then the goto looks for another way
     r, mcu, k, a = out[True]
     assert r.arbiter.mode == "TELEOP" and mcu.travel > a + 0.4 + 0.5  # through the stretch and on
     assert not [x for x in r.recs if x.get("stop")]
@@ -160,7 +159,7 @@ def test_a_wheel_let_go_at_once_jumps_little(cap):
         extra = max(sum(max(0.0, abs(x[1 + i]) - steady[i]) for x in after) * 1e-3 * R for i in (0, 1))
         worst = (max(worst[0], peak), max(worst[1], extra))
     print("JUMP", cap, [round(x, 4) for x in worst])
-    assert worst[0] < 0.2 and worst[1] < 0.017
+    assert worst[0] < 0.26 and worst[1] < 0.025  # half the permit's 5 cm margin
 
 
 @pytest.mark.parametrize("way", (1, -1))
@@ -215,6 +214,78 @@ def test_both_wheels_start_in_a_turn(cap, run):
     assert min(gone) > 0.02, gone  # both; that the turn is kept is the front wheel's, which these wheels have not
 
 
+@pytest.mark.parametrize("load", (0.12, 0.135))
+def test_a_loaded_wheel_starts_by_its_current_not_by_a_duty(load):
+    """Lead 2026-12-27: with a pallet on, or at a sill, 0.12 may turn no wheel: 1.5 s and a person was called."""
+    r, mcu, log = from_stand((load, load), 0.085, 0.0)
+    assert r.arbiter.mode == "TELEOP" and not [x for x in r.recs if x.get("stop") or x.get("wheel_shut")], r.recs[-1]
+    assert sum(x[1] for x in log) * 1e-3 * R > 0.03
+    assert max(abs(x[3] - BACK_DUTY * x[1]) for x in log) * A_PER_DUTY < 6.0  # the current's watch
+
+
+def test_wheels_that_will_not_turn_shut_the_way_once_and_then_are_a_persons():
+    """Lead 2026-12-27: not a person at once -- another way is looked for first. The current's watch (6 A) has no part in it."""
+    r, mcu, log = from_stand((0.3, 0.3), 0.085, 0.0, s=5.0)
+    assert not [x for x in r.recs if x.get("stop") or x.get("wheel_shut")]  # the 5 s the operating run gives a start
+    drive(r, 0.10, 1.0)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1] and r.arbiter.mode == "TELEOP"
+    assert r.bridge.permit_view()["reason"] == rt.WHEEL_HELD and mcu.duty == (0.0, 0.0)
+    assert max(max(abs(x[3]), abs(x[4])) for x in mcu.log) * A_PER_DUTY < 6.0
+    drive(r, 0.10, 3.0)  # kept shut for as long as the same is asked
+    assert r.bridge.wheel_shut == 1 and mcu.duty == (0.0, 0.0)
+    drive(r, 0.0, 1.2)  # the goto stands and looks
+    assert r.bridge.wheel_shut == 0
+    drive(r, 0.10, 6.0)  # the same way from the same place
+    assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
+
+
+@pytest.mark.parametrize("steer_a", [0.0, 9.0])
+def test_a_current_over_its_limit_lets_go_at_once_and_another_way_is_looked_for_too(steer_a):
+    """0.2 m/s and more asks for 6 A by itself: 0.5 s of it and the output goes, as ever; the first time no person's."""
+    from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
+
+    r, mcu, log = from_stand((0.02, 0.02), None, 0.0, s=1.0, mps=0.25)
+    r.bridge.watch = SafetyWatch(load_watch_config(REPO / "config/real/safety_watch.yaml"), wheel_radius_m=PARAMS.radius_m)
+    mcu.run_f, k = (0.4, 0.4), len(mcu.log)
+    if steer_a:  # Codex 2026-12-27: the steering's current, not watched, may be the largest at its end
+        plain = SafetyWatch.step
+        r.bridge.watch.step = lambda *a, currents_a=None, **kw: plain(
+            r.bridge.watch, *a, currents_a=None if currents_a is None else (*currents_a[:2], steer_a, *currents_a[3:]), **kw)
+    drive(r, 0.25, 1.5)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1] and not [x for x in r.recs if x.get("stop")]
+    out = next(n for n, x in enumerate(mcu.log[k:]) if x[3] == 0.0) / 1000
+    assert out < 0.9 and r.arbiter.mode == "TELEOP" and mcu.duty == (0.0, 0.0), out
+
+
+def test_a_permit_that_grows_does_not_add_to_what_a_standing_wheel_was_given():
+    """Codex 2026-12-27 P1: 0.145 given under a slow permit and 0.04 more by the command were 6.7 A."""
+    for seen in (False, True):
+        r, mcu, log = from_stand((0.3, 0.3), 0.055, 0.0, s=2.0)
+        if seen:
+            r.bridge.floor_permit = lambda arcs, d, v: (abs(v), "ok")
+        drive(r, 0.14, 1.0)
+        assert max(abs(x[3]) for x in mcu.log[-2500:]) * A_PER_DUTY < 5.9 and mcu.w == [0.0, 0.0], seen
+
+
+def test_one_wheel_stopped_dead_at_speed_has_another_way_looked_for():
+    """Codex 2026-12-27 P2: the other wheel is 29 mm ahead before the stand is 0.15 s old; that was "no speed", a person's."""
+    r, mcu, log = from_stand((0.02, 0.02), None, 0.0, s=1.5, mps=0.25)
+    mcu.run_f = (0.5, 0.02)
+    drive(r, 0.25, 1.0)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1] and not [x for x in r.recs if x.get("stop")], r.recs[-1]
+
+
+def test_the_other_way_is_open_at_once_and_somewhere_else_a_way_is_looked_for_again():
+    r, mcu, log = from_stand((0.3, 0.3), 0.085, 0.0, s=6.0)
+    assert r.bridge.wheel_shut == 1
+    mcu.run_f = (0.03, 0.03)
+    drive(r, -0.10, 6.0)
+    assert r.bridge.wheel_shut == 0 and sum(x[1] for x in mcu.log[-6000:]) * 1e-3 * R < -0.35
+    mcu.run_f = (0.3, 0.3)
+    drive(r, -0.10, 7.0)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1, -1] and r.arbiter.mode == "TELEOP"
+
+
 def test_a_start_keeps_the_operators_duty_cap():
     """Codex 2026-12-27 P2: a frame over the cap was dropped by the gate and the board stopped."""
     r, mcu, log = from_stand((0.07, 0.07), 0.055, 0.0, duty_cap=0.08)
@@ -249,7 +320,8 @@ def test_one_wheel_held_gets_the_duty_alone_and_the_truck_turns_little(more, sto
         turn += (x[2] - x[1]) * 1e-3 * R / VEH.track_m
         worst = max(worst, abs(turn))
     assert math.degrees(worst) < 7.0
-    assert [x["stop"] for x in r.recs if x.get("stop")] == (["wheel_stalled"] if stops else [])
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == ([1] if stops else [])
+    assert not [x for x in r.recs if x.get("stop")]
 
 
 def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_run_little_past_the_permit():
@@ -271,7 +343,7 @@ def test_both_wheels_let_go_in_a_turn_keep_the_turn_and_run_little_past_the_perm
     peak = max((x[1] + x[2]) / 2 * R for x in mcu.log[k:])
     over = sum(max(0.0, (x[1] + x[2]) / 2 * R - cap) * 1e-3 for x in mcu.log[k:])
     print("JUMP turn", round(peak, 4), round(over, 4))
-    assert peak <= 0.18 and over < 0.005
+    assert peak <= 0.23 and over < 0.01
     way = [sum(x[i] for x in mcu.log[k:]) for i in (1, 2)]
     assert way[0] < way[1]  # the turn is kept, though both started at the same duty
 
@@ -369,9 +441,8 @@ def test_counts_that_tremble_do_not_hold_the_still_wheel_stop_off():
     roll(r, 0.1)
     mcu.extra, mcu.tremble = (lambda travel, t: (0.3, 0.3)), 5
     k = len(mcu.log)
-    drive(r, 0.1, 4.0)
-    assert [x["stop"] for x in r.recs if x.get("stop")] == ["wheel_stalled"]
-    assert (len(mcu.log) - k) / 1000 < 1.9
+    drive(r, 0.1, 5.6)
+    assert [x["wheel_shut"] for x in r.recs if x.get("wheel_shut")] == [1]
     duty = max(max(abs(x[3]), abs(x[4])) for x in mcu.log[k:])
     assert duty * A_PER_DUTY < 6.0  # the current watch's limit is not reached by what is added
 
@@ -420,14 +491,17 @@ def test_it_starts_after_slow_s_and_climbs_at_its_rate_to_its_most():
     assert ramp(a, t, 2) == (0.8, 0.8)
     out = ramp(a, t + 0.1, 25)
     assert 0.8 + 0.2 < out[0] == out[1] < 0.8 + 0.6
-    assert ramp(a, t + 0.6, 40)[0] == pytest.approx(0.8 + 0.6)  # max_duty 0.06 over kff
+    assert ramp(a, t + 0.6, 60)[0] > 0.8 + 1.0  # one that stands: no duty is its bound
+    a = make(start=False)
+    t = standing(a, 0.0, 0.3)
+    assert ramp(a, t, 80)[0] == pytest.approx(0.8 + 0.6)  # one that turns: max_duty 0.06 over kff
 
 
 @pytest.mark.parametrize("why", ("ceiling", "current", "sense", "low duty", "other way", "turning motor"))
 def test_what_keeps_it_from_adding(why):
     a, kw = make(), {}
     if why == "current":
-        kw = {"ma": 4600}
+        kw = {"ma": 5600}
     if why == "sense":
         kw = {"faults": FaultFlag.CURRENT_SENSE_INVALID}
     if why == "turning motor":
@@ -435,7 +509,8 @@ def test_what_keeps_it_from_adding(why):
     rates = (0.35, 0.35) if why == "low duty" else (-0.8, -0.8) if why == "other way" else (0.8, 0.8)
     t = standing(a, 0.0, 0.3, **kw)
     if why == "ceiling":  # for one that turns, slowly: a standing one starts
-        rates, n = (1.2, 1.2), [0.0]
+        a = make(start=False)
+        t, rates, n = standing(a, 0.0, 0.3), (1.2, 1.2), [0.0]
         for k in range(130):
             n[0] += 0.2 * 0.01 / (2 * math.pi) * PARAMS.counts_per_rev[0]
             a.on_state(S(t + 0.01 * k, (n[0], -n[0]), (0.12, -0.12), (3000, 3000)))
@@ -508,7 +583,8 @@ def test_a_wheel_come_loose_while_the_permit_was_shut_gets_nothing_of_what_was_a
             steady = max(abs(w) for w in mcu.w) * R
             alone, worst = (alone, max(worst, peak - steady)) if loose else (max(alone, peak - steady), worst)
     print("LOOSE", shut, cap, "over the steady speed:", round(worst, 4), "without the pause:", round(alone, 4))
-    assert worst <= max(0.002, alone + 1e-6 if shut < 0.03 else 0.0)  # one cycle's stop is over before the board lets go
+    # one cycle's stop is over before the board lets go; 0.06 s is shorter than its slowest answer (70 ms)
+    assert worst <= (alone + 1e-6 if shut < 0.03 else 0.03 if shut < 0.07 else 0.002)
 
 
 @pytest.mark.parametrize("stood, way, kept", [(0.3, 1, True), (0.9, 1, True), (1.2, 1, False), (0.3, -1, False)])

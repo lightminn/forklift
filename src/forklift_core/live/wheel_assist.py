@@ -14,9 +14,10 @@ the STATEs and adds a little duty to one that turns below ``slow`` of its target
   changes, at a zero command or past ``gap_s``;
 - each wheel's own ceiling (its rate at the permitted speed on this turn, as ``free_ceiling`` has it, and the duty cap)
   holds: a wheel let go of at once turns no faster than the permit lets it;
-- but for a wheel that **starts**: one that stands under a slow permit (something near) gets up to ``start_duty`` until it
-  turns as fast as asked, else it never does (2026-12-27: 0.085 m/s and less started none of 95 before a wall, and the drive
-  ended with a person called). The permit's speed stays what is asked for; ``test_a_wheel_that_starts_under_a_slow_permit``
+- but for a wheel that **starts**: one that stands (a slow permit before something near, a load, a sill) gets more until it
+  turns as fast as asked or its motor draws ``start_max_a``: no duty is its bound, as the operating run's board has none
+  (2026-12-27: 0.085 m/s and less started none of 95 before a wall, and the drive ended with a person called). For
+  ``start_s`` at most (``PartsConfig.goto_held_s``). The permit's speed stays what is asked for; ``test_a_wheel_that_starts_under_a_slow_permit``
   has what it runs past it when it comes loose.
 
 Nothing here lifts a stop: the current watch, the duty cap and the still-wheel time are as they were, and
@@ -51,8 +52,10 @@ class AssistConfig:
     down_per_s: float = 0.4
     jump: float = 1.2  # a wheel that starts: a little over its target the duty comes down, from here on it goes at once
     max_duty: float = 0.06
-    start_duty: float = 0.12  # in all, for a wheel that starts: what a stood motor draws ``current_max_a`` at is 0.125
+    start: bool = True  # more for a wheel that stands, by its current alone
     current_max_a: float = 4.5  # no more duty from here (the current watch stops at 6 A held 0.5 s)
+    # ... for a wheel that starts: with what is on its way to the board 5.4 A, a stood motor's at the operating run's 0.15
+    start_max_a: float = 5.2
     way_m: float = 0.001  # this far along the command is way made: the standing time starts again
     gap_s: float = 0.1
     # a stand this short (a scan a moment late, its permit back at once) forgets nothing (2026-12-24: the permit came and
@@ -74,6 +77,7 @@ class _Wheel:
         self.again = False  # starting again after a moment's stand: ``duty`` is kept, not given
         self.went = False  # made way since then
         self.starts = False  # it stood, held up, and does not turn as asked yet
+        self.given = 0.0  # the most given since then (rad/s): a command that grows meanwhile comes out of what was added
 
 
 class WheelAssist:
@@ -170,9 +174,10 @@ class WheelAssist:
             return None
         return wheel_count_delta(c, first[1]) * self._dir * self.rad[i] / (t - first[0])
 
-    def held(self, i: int) -> bool:
-        """The wheel's current over its duty, on average over ``slow_s``: a held-up motor's."""
+    def held(self, i: int, over_s: float = math.inf) -> bool:
+        """The wheel's current over its duty, on average over ``slow_s`` (``over_s`` where that is less): a held-up motor's."""
         h = self.w[i].hist
+        h = [x for x in h if h[-1][0] - x[0] <= over_s]
         rate = self._rate(i, self.cfg.window_s)
         if rate is None or not self._sensed:
             return False
@@ -185,9 +190,10 @@ class WheelAssist:
         w = self.w[i]
         return 0.0 if w.mark is None or not w.hist else w.hist[-1][0] - w.mark[0]
 
-    def stalled(self) -> list[int]:
+    def stalled(self, for_s: float | None = None) -> list[int]:
         """The wheels standing now, held up (their current says so): what a still-wheel stop is told as."""
-        return [i for i in (0, 1) if self.stood_s(i) >= self.cfg.slow_s - 1e-9 and self.held(i)]
+        for_s, over_s = (self.cfg.slow_s, math.inf) if for_s is None else (for_s, for_s / 2)
+        return [i for i in (0, 1) if self.stood_s(i) >= for_s - 1e-9 and self.held(i, over_s)]
 
     def wants(self) -> bool:
         """A wheel is behind, or has duty added: the permit is asked how fast the truck may go, not only this command."""
@@ -241,15 +247,20 @@ class WheelAssist:
             elif w.slow_since is None:
                 w.slow_since = t
             w.again = w.again and rate is None
+            starts, grown = w.starts and c.start, 0.0
             if soon is None or (soon >= top and not w.starts):
                 w.duty = 0.0
             elif soon >= near or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):
                 w.duty = max(0.0, w.duty - c.down_per_s * dt)
             elif rate is not None and rate < c.slow * top and soon < c.slow * top and w.slow_since is not None \
-                    and t - w.slow_since >= c.slow_s - 1e-9 and self.held(i) and w.hist[-1][3] < c.current_max_a:
-                w.duty = min(max(c.max_duty, c.start_duty - top * self.kff if w.starts else 0.0), w.duty + c.up_per_s * dt)
-            ceiling = max(float(ceilings[i]), min(c.start_duty / self.kff, cap_rad_s) if w.starts else 0.0)
+                    and t - w.slow_since >= c.slow_s - 1e-9 and self.held(i) and w.hist[-1][3] < (c.start_max_a if starts else c.current_max_a):
+                w.duty = min(math.inf if starts else c.max_duty, w.duty + c.up_per_s * dt)
+                grown = c.up_per_s * dt / self.kff
+            ceiling = max(float(ceilings[i]), cap_rad_s if starts else 0.0)
+            if starts and w.given:
+                ceiling = min(ceiling, w.given + grown)
             most = max(top, min(top + w.duty / self.kff, ceiling))
+            w.given = max(w.given, most) if starts else 0.0
             w.duty = (most - top) * self.kff  # no more kept than was let through: it goes as soon as it may
             out.append(d * most)
         return out[0], out[1]

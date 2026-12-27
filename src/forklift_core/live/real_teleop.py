@@ -551,6 +551,10 @@ class RateGuard:
         return max(0.0, have), need
 
 
+WHEEL_HELD = "wheel_held"  # a permit's word: the wheels would not turn that way (``_wheel_shuts``)
+WHEEL_ANEW_M = 0.3  # from where a way was shut: another place, and another way may be looked for again
+WHEEL_SOON_S = 0.08  # a wheel's stand and its current's word, where the other wheel's way ended the speed first
+WHEEL_LET_GO_NS = 1_000_000_000
 STILL_WINDOW_S = 0.2  # a stand before an MCU ARM: counts still over at least this much of contiguous STATEs ...
 STILL_COUNTS = 2  # ... within this many counts per wheel
 
@@ -1092,6 +1096,9 @@ class TeleopBridge:
         # a wheel that falls behind while the goto client drives open loop gets a little more duty
         # (docs/plans/2026-12-23-wheel-stall-assist.md)
         self._asked_mps = 0.0  # this cycle's request before the slew
+        self.wheel_shut = 0  # the way (1, -1) shut for wheels that would not turn, until the goto lets go of it (``_wheel_shuts``)
+        self._shut_at: tuple | None = None  # (boot, counts) where one was shut last
+        self._let_go_ns: int | None = None  # nothing asked that way since
         self.assist = None if not self.degrade else WheelAssist(
             kff=self.kff, radius_m=params.radius_m, counts_per_rev=params.counts_per_rev,
             duty_sign=parts.config.duty_sign)
@@ -1195,6 +1202,7 @@ class TeleopBridge:
             self._board_duty(st)
             self.mt.on_state(st)  # before its counts reach any odometry (plan 2.6's order)
             self.assist.on_state(st)
+            self.mt.held = tuple(self.assist.stalled())
             if st.mode == Mode.ARMED and st.fault_flags & FaultFlag.LIFT_SENSOR_INVALID:
                 self._lift_cut = (st.boot_id, st.arm_gen)  # the firmware keeps the axis cut for this arming (1.3)
         if self.lift_jog is not None:
@@ -1338,6 +1346,8 @@ class TeleopBridge:
             lim, why = 0.0, "lidar_off"
         if self.strict:
             self._advisories.pop(direction, None)
+            if self.wheel_shut == direction:
+                lim, why = 0.0, WHEEL_HELD
             self._permit_last = why
             return lim, why
         if not self.degrade:
@@ -1676,11 +1686,44 @@ class TeleopBridge:
         coming or a wheel the board reports a fault of."""
         if not self.strict or self.assist is None or reading.reason in FRESHNESS_REASONS:
             return False
-        held = [i for i in self.assist.stalled() if self.assist.stood_s(i) >= for_s - 1e-9 and not self.mt.w[i].diag]
+        # (the speed judged already: the other wheel is 29 mm ahead in 0.12 s at 0.25 m/s)
+        held = [i for i in self.assist.stalled(for_s or WHEEL_SOON_S) if not self.mt.w[i].diag]
         if any(w.diag for w in self.mt.w) or not held:
             return False
         rec["wheel_stalled"] = {"wheels": ["LR"[i] for i in held], **(self.assist.view() or {})}
         return True
+
+    def _wheel_shuts(self, now_ns: int, rec: dict) -> bool:
+        """Wheels that will not turn, the goto's: that way is shut once, as if something stood in it, and the goto looks for
+        another (its ``HELD_FOR``). False where that was done at this place already: then it is a person's (lead 2026-12-27)."""
+        st, d = self.host.state, 1 if self._asked_mps > 0.0 else -1
+        if st is None or not self._asked_mps:
+            return False
+        if self.wheel_shut == d:
+            return True  # its zero is on its way to the board
+        counts = (int(st.wheel_count_left), int(st.wheel_count_right))
+        if self._shut_at is not None and self._shut_at[0] == st.boot_id:
+            gone = [abs(wheel_count_delta(c, o)) * 2.0 * math.pi * r / n for c, o, r, n in zip(
+                counts, self._shut_at[1], self.params.radius_m, self.params.counts_per_rev, strict=True)]
+            if max(gone) < WHEEL_ANEW_M:
+                return False
+        self._shut_at, self.wheel_shut, self._let_go_ns = (st.boot_id, counts), d, None
+        self._cut_pending(now_ns, "permit")
+        rec["wheel_shut"] = d
+        return True
+
+    def _shut_lets_go(self, now_ns: int) -> None:
+        """The shut way opens once the goto asked for the other way or for none for a second: it stood and looked."""
+        t = self.arbiter.teleop
+        asked = 0.0 if t is None else float(t.get("speed_ratio") or 0.0) * self.wheel_shut
+        if not self.strict or asked < 0.0:
+            self.wheel_shut = 0
+        elif asked:
+            self._let_go_ns = None
+        elif self._let_go_ns is None:
+            self._let_go_ns = now_ns
+        elif now_ns - self._let_go_ns >= WHEEL_LET_GO_NS:
+            self.wheel_shut = 0
 
     def _assist_room(self, curvs, speed: float, q_cmd) -> float:
         """The speed the obstacle layer lets the truck go at on this cycle's arcs, up to what the most added duty turns
@@ -1854,15 +1897,19 @@ class TeleopBridge:
         mcu_stopping = st_now is not None and st_now.mode == Mode.STOPPING
         if was_driving and not reading.speed.valid and not self._unmeasured(reading) and not mcu_stopping:
             if self._wheel_held(rec, reading):
-                self._stop(now_ns, "wheel_stalled", rec)
+                if self._wheel_shuts(now_ns, rec):  # its count reads as missing until the wheels were let go for a second
+                    self._pause(now_ns, WHEEL_HELD, rec)
+                else:
+                    self._stop(now_ns, "wheel_stalled", rec)
             elif (reading.cause or reading.reason) in PASSING_REASONS:
                 self._pause(now_ns, "speed_invalid", rec)
             else:  # a wheel or the steering that does not read: driven on, it would go on unmeasured
                 self._stop(now_ns, "speed_invalid", rec)
             self._urgent = True
-        elif was_driving and self.strict and self._wheel_held(rec, reading, self.parts.config.goto_still_s) and not mcu_stopping:
-            # no way made for the still-wheel time though the counts tremble (their every change restarts the MT's)
-            self._stop(now_ns, "wheel_stalled", rec)
+        elif was_driving and self.strict and self._wheel_held(rec, reading, self.parts.config.goto_held_s) and not mcu_stopping:
+            # no way made for the time a start may take, though the counts tremble (their every change restarts the MT's)
+            if not self._wheel_shuts(now_ns, rec):
+                self._stop(now_ns, "wheel_stalled", rec)
             self._urgent = True
         elif a.armed and reading.speed.valid and reading.speed.bound_mps > self.limit_mps \
                 and (not self.degrade or self.mt.measured()):
@@ -2006,7 +2053,13 @@ class TeleopBridge:
             rec.setdefault("watch", {}).update(warn=res.warn, counts=dict(self.watch.counts))
         if res.trip is not None:
             rec.setdefault("watch", {}).update(trip=res.trip, counts=dict(self.watch.counts))
-            self._stop(now_ns, res.trip, rec)
+            over = [] if st is None else [i for i, (a, lim) in enumerate(zip(st.current_a, self.watch.cfg.current_limit_a, strict=False))
+                                          if abs(a) > lim]
+            if res.trip == "watch_current" and over and max(over) < 2 and self.reading is not None \
+                    and self._wheel_held(rec, self.reading) and self._wheel_shuts(now_ns, rec):
+                self._pause(now_ns, WHEEL_HELD, rec)  # let go of as at once; a goto looks for another way first
+            else:
+                self._stop(now_ns, res.trip, rec)
             self._urgent = True
 
     def _step_s(self) -> float:
@@ -2339,6 +2392,8 @@ class TeleopBridge:
     # ------------------------------------------------------------------ design 6
     def _output(self, now_ns: int, out, reading: EncoderReading, rec: dict) -> float:
         a = self.arbiter
+        if self.wheel_shut:
+            self._shut_lets_go(now_ns)
         self._dir_cut = None
         self._perm_lim = None  # this cycle's arbiter permit limit (m/s), None without one
         self._board_hold = False  # this cycle's output held at 0 for the board's reversal wait

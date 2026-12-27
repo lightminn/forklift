@@ -299,7 +299,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     if not assist:
-        r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0, start_duty=0.0)
+        r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0, start=False)
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
     assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real, dmap=dmap)
     if drive is not None:
@@ -723,8 +723,8 @@ STALL = "0.044:0.0204:0.040:0.066:8.0:0.4"
 
 @pytest.mark.parametrize("assist", [False, True])
 def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tmp_path, assist):  # noqa: F811
-    """The stall of teleop_20261222_235505 (docs/plans/2026-12-23-wheel-stall-assist.md): without the assist the drive
-    ends there and says the wheels do not turn; with it the truck gets to its goal, no faster than the permit let it."""
+    """The stall of teleop_20261222_235505 (docs/plans/2026-12-23-wheel-stall-assist.md): without the assist the wheels stand
+    there and another way is looked for; with it the truck rolls on to its goal, no faster than the permit let it."""
     a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, load=STALL, cruise_mps=0.1, assist=assist)
     recs, ended = a["r"].recs, a["page"]["view"]["ended"]
     stops = stood_for(recs)
@@ -744,10 +744,55 @@ def test_wheels_that_stand_at_a_small_duty_get_a_little_more_and_roll_on(run, tm
     (tmp_path / "why.json").write_text(json.dumps(why, indent=1, default=str))
     assert "loop_slow" not in stops and not a["mcu_stops"], why
     if not assist:
-        assert ended["end"] == "stopped" and "wheel_stalled" in stops and "바퀴가 안 돌아감" in ended["why"], why
+        shut = [rec["wheel_shut"] for rec in recs if rec.get("wheel_shut")]
+        assert shut[:1] == [1] and (ended["end"] == "arrived" or "바퀴가 안 돌아감" in ended["why"]), (shut, why)
         return
+    assert not [rec for rec in recs if rec.get("wheel_shut")], why
     assert ended["end"] == "arrived" and "wheel_stalled" not in stops and "speed_invalid" not in stops, why
     assert why["most_duty"] > 0.0 and fast > 0.0 and over <= 0.005, why
+
+
+def counts_per_m() -> float:
+    v = bscan_t.VEH
+    return v.counts_per_wheel_rev[0] / (2 * math.pi * v.wheel_radius_m[0])
+
+
+@pytest.mark.parametrize("for_good", [False, True])
+def test_wheels_that_will_not_turn_have_the_truck_look_for_another_way_before_a_person(run, tmp_path, for_good):  # noqa: F811
+    """Lead 2026-12-27. Something holds the wheels 1 m on: 5 s, the way is shut and another looked for. Let go meanwhile, the goal
+    is reached with nobody called; held whatever is tried, a person is, by the wheels' own words."""
+    at, amps, per_m = {"held": None, "let_go": None}, [0.0], counts_per_m()
+
+    def signal_model():
+        threading.Thread(target=subprocess.run, args=(["pkill", "-USR2", "-f", f"mcu_model.*{tmp_path}"],), daemon=True).start()
+
+    def trouble(now_ns, core):
+        if core.host.state is not None:
+            amps[0] = max(amps[0], *(abs(c) / 1e3 for c in core.host.state.current_ma[:2]))
+        if at["held"] is None and core.strict and core.host.state is not None:
+            at.setdefault("from", core.host.state.wheel_count_left)
+            if abs(core.host.state.wheel_count_left - at["from"]) > per_m:
+                at["held"] = now_ns
+                signal_model()
+        elif at["held"] is not None and at["let_go"] is None and core.wheel_shut and not for_good:
+            at["let_go"] = now_ns
+            signal_model()
+
+    a = _attempt(run, tmp_path / "attempt", GOAL_OPEN, trouble=trouble, load="0.04:0.04:0:0:0:0")
+    recs, ended = a["r"].recs, a["page"]["view"]["ended"]
+    shut = [(round((rec["now_ns"] - at["held"]) / 1e9, 2), rec["wheel_shut"]) for rec in recs if rec.get("wheel_shut")]
+    stopped = [(round((rec["now_ns"] - at["held"]) / 1e9, 2), rec["stop"]) for rec in recs if rec.get("stop")]
+    tripped = [round((rec["now_ns"] - at["held"]) / 1e9, 2) for rec in recs if (rec.get("watch") or {}).get("trip") == "watch_current"]
+    why = {"shut": shut, "tripped": tripped, "stopped": stopped, "ended": ended, "said": a.get("said"), "truth": a["truth"], "amps": amps[0], "timing": a["timing"]}
+    print("HELD", json.dumps(why, default=str))
+    assert "loop_slow" not in stood_for(recs) and not a["mcu_stops"], why
+    # by the 5 s, or by the current's watch where the command alone draws 6 A (a turn at 0.2 m/s)
+    assert shut and shut[0][0] < 7.5 and (shut[0][0] > 4.5 or tripped[:1] == [shut[0][0]]), why
+    if for_good:
+        assert [w for _, w in stopped][:1] in (["wheel_stalled"], ["watch_current"]) and ended["end"] == "stopped", why
+        assert stopped[0][0] < 90.0, why
+    else:
+        assert ended["end"] == "arrived" and not [w for _, w in stopped if w == "wheel_stalled"], why
 
 
 SLOW = 0.0193  # m/s: what the permit left beside a block on the way home (UBAI 1174825)

@@ -40,6 +40,10 @@ class PartsConfig:
     # the same while a goto drives: friction at a small duty holds a good truck past 0.5 s (goto_run5, 2026-12-22). By
     # hand it stays 0.5 s: the wait before the other direction rests on it (Codex truck r2 P1-1)
     goto_still_s: float = 1.5
+    # ... and with a stood motor's current: it is being started (``live.wheel_assist``), as long as the operating run tries
+    # (``wheel_start.StartConfig.start_max_s``). An encoder that does not read is no such wheel: it turns, and draws less.
+    # The bridge shuts the way then; ``still_s`` later the count is said to be missing
+    goto_held_s: float = 5.0
     # (b) the other wheel rolled this far, by one sign of the duties, while this one counted nothing. 15000 is about
     # 29 mm at the wheel (0.127 m, gear ratio 100). On the truck a good wheel stood while the other rolled 2.5 mm at most
     # over the 83 m of loops and the gotos of 2026-12-21/22 (backlash, friction at small duties); the former 200 counts in 0.3 s (0.4 mm)
@@ -96,6 +100,7 @@ class MtTracker:
         self.cfg = cfg
         self.off = (False, False)
         self.goto = False  # the goto client drives (``goto_still_s``)
+        self.held: tuple = ()  # the wheels that stood with a held-up motor's current at the last STATE (``goto_held_s``)
         self._eased_s = 0.0  # of the time both have stood, what that was so for
         self.eased = False  # the permit gives less than was asked for: a duty that turns no wheel may be its doing
         self._boot: int | None = None
@@ -203,6 +208,7 @@ class MtTracker:
     def _judge_moving(self, t: float, duty: tuple[float, float]) -> None:
         c = self.cfg
         still_s = c.goto_still_s if self.goto else c.still_s
+        held_s = max(still_s, c.goto_held_s + c.still_s) if self.goto else still_s
         if self._zero_since is not None and t - self._zero_since >= c.t_coast_s - 1e-9:
             for wh in self.w:
                 wh.unconfirmed = None
@@ -211,12 +217,12 @@ class MtTracker:
             wh, other = self.w[w], self.w[1 - w]
             if duty[w] == 0.0 or wh.unconfirmed is not None:
                 continue
-            if wh.big_since is not None and t - max(wh.still_since, wh.big_since) >= still_s - 1e-9:
+            if wh.big_since is not None and t - max(wh.still_since, wh.big_since) >= (held_s if w in self.held else still_s) - 1e-9:
                 wh.unconfirmed = "still_under_duty"
             elif self._other_moved(w):
                 wh.unconfirmed = "other_moved"
             elif (self._both_since is not None and other.unconfirmed in (None, "both_still")
-                  and t - max(wh.still_since, other.still_since, self._both_since) - self._eased_s >= still_s - 1e-9):
+                  and t - max(wh.still_since, other.still_since, self._both_since) - self._eased_s >= (held_s if len(self.held) == 2 else still_s) - 1e-9):
                 wh.unconfirmed = other.unconfirmed = "both_still"
 
     def _other_moved(self, w: int) -> bool:

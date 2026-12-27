@@ -481,6 +481,7 @@ def _goto_core(*, strict, degrade=True, both_mts=True, band=None, q=0.2, q_cmd=0
     seen = {}
     c = object.__new__(rt.TeleopBridge)
     c.strict, c.degrade, c.link_band = strict, degrade, band
+    c.wheel_shut = 0
     c.part_off = {"lidar": False}
     c._advisories, c._permit_last = {}, None
     c.mt = SimpleNamespace(measured=lambda: both_mts)

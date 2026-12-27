@@ -160,8 +160,10 @@ NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
 # take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
 NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
 # how near a way held in an aisle counts as driven again (m, rad): its strokes are 6-12 cm, and the usual 15 cm and 10 deg shut every one
-# of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27)
-NARROW_BAR = 0.03, math.radians(2.5)
+# of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27). Each stroke turns the truck
+# 4-5 deg: with 2.5 deg the way that goes ahead first was still left out, with 1.5 it is found
+NARROW_BAR = 0.03, math.radians(1.5)
+WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
 HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
@@ -183,7 +185,7 @@ def slow_for(permit, command) -> bool:
 
 # what the permit holds a way for that is there as long as the truck stands and looks from the same place: something in it,
 # cells no scan has seen, the grid's edge, too little of it verified. Only what was seen itself may walk off (``may_leave``)
-HELD_FOR = ("occupied", "unknown", "edge", "limit")
+HELD_FOR = ("occupied", "unknown", "edge", "limit", "wheel_held")  # the last: the wheels would not turn that way (real_teleop)
 # ... and what is over by itself, or by a person's hand on the console, by what the page is told (goto.js WARNING_TEXT)
 WAITS_FOR = {"no_scan": "wait_scans", "no_scan_yet": "wait_scans", "scan_stale": "wait_scans", "scan_period": "wait_scans",
              "sensor_silent": "wait_scans", "no_snapshot": "wait_scans", "layer_pending": "wait_scans", "no_scan_in_grid": "wait_scans",
@@ -216,6 +218,20 @@ def may_leave(permit) -> bool:
     """Whether what holds the way was seen there: a wall of the map, unseen cells and the edge do not walk off."""
     pm = permit or {}
     return pm.get("blocked") == "occupied" and not pm.get("map_cells")
+
+
+def seen_wall(permit, pose, walls) -> bool:
+    """Whether what the scans saw in the way is a wall of the map (``walls``: its cells, x and y) a little off its marks, with the
+    truck at ``pose`` on the map: 30 s were stood before one, four times over (2026-12-27)."""
+    pm = permit or {}
+    at, cells = pm.get("pose"), pm.get("cells_xy_m") or ([pm["first_cell_xy_m"]] if pm.get("first_cell_xy_m") else [])
+    if pose is None or not at or not cells or not len(walls):
+        return False
+    import numpy as np
+
+    c, s = math.cos(pose[2] - at[2]), math.sin(pose[2] - at[2])
+    return all(np.hypot(walls[:, 0] - pose[0] - (x - at[0]) * c + (y - at[1]) * s,
+                        walls[:, 1] - pose[1] - (x - at[0]) * s - (y - at[1]) * c).min() <= WALL_NEAR_M for x, y in cells)
 
 
 class Waiting:
@@ -1487,6 +1503,12 @@ class GotoClient:
     def in_control(self, s):
         return s.get("mode") == "TELEOP" and (s.get("lease") or {}).get("holder") == self.p.client_id
 
+    def leaves(self, permit, pose, goal: dict) -> bool:
+        """``may_leave``; between an aisle's walls what is seen beside one is the wall."""
+        if not may_leave(permit) or not goal.get("narrow"):
+            return may_leave(permit)
+        return not seen_wall(permit, pose, self.dmap.wall_points())
+
     async def drive(self, goal: dict, snap: dict):
         import numpy as np
         from survey_tour import TourDriver, arm_if_asked
@@ -1594,6 +1616,9 @@ class GotoClient:
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
                         if (again or not leaves and not in_row) and in_row < 3:
                             nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m)
+                            if nudge is None and again and not leaves and goal.get("narrow"):
+                                # a wall, no way round, no move left, the way tried twice: whoever asked plans anew at once
+                                end, reason = "failed", "way_blocked"
                             again = nudge is not None or bool(in_row)
                         no_way = pose
                     if nudge is not None:
@@ -1604,6 +1629,8 @@ class GotoClient:
                         bars = list(left_out)
                         waits_out = waits_out and not again  # stood here for its whole time already
                     break
+            if end is not None:
+                break
             if (plan is None or not plan.success) and rec["legs"] and getattr(plan, "status", None) == "invalid_start":
                 # too near something for any plan to begin where it stands (the look moved it, or a short move)
                 nudge = self.short_move(pose, (rec["legs"][-1]["gear"], 0), shorts, grid, footprint, clearance_m=usual.clearance_m)
@@ -1691,9 +1718,14 @@ class GotoClient:
                         "wanted_deg": round(math.degrees(self.q_sent), 2),
                         "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
                         "push_deg": round(math.degrees(self.push.push), 2)})
-                early = stood.over(time.monotonic(), held_way(s.get("permit"), held) is not None and not (waits_out and may_leave(s.get("permit"))),
+                early = stood.over(time.monotonic(), held_way(s.get("permit"), held) is not None and not (
+                    waits_out and self.leaves(s.get("permit"), self.belief.pose(s), goal)),
                                    self.belief.path_m)
                 driver.stall_s = 0.0 if early else stall_s
+                if held_kind(s.get("permit"), held)[1] == "wheel_held":  # it stood its time already, armed or not
+                    driver.events.append({"event": "stalled", "t": time.time(), "permit": s["permit"]})
+                    leg_end, early = "stalled", True
+                    break
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
@@ -1767,7 +1799,8 @@ class GotoClient:
             if nudge is not None:
                 way = None  # the place's bar is there already; no short move counts as a way tried
             elif way is not None:
-                leaves = may_leave(next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit"))
+                leaves = self.leaves(next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit"),
+                                     self.belief.pose(self.state()), goal)
                 held_turn = int(np.sign(round((held or {}).get("kappa") or 0.0, 2)))
             blocked_legs += way is not None and not again
             if nudge is not None and driver.best > 0.05 and freed < BLOCKED_LEGS_MAX:

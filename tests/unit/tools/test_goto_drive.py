@@ -1747,6 +1747,8 @@ def test_the_way_a_leg_was_blocked_is_read_from_its_own_stall():
     assert gd.blocked_way([_stall(1, limit_mps=0.12)], ahead) is None  # it could have gone: held by something else
     assert gd.blocked_way([{"event": "permit_blocked", "permit": {"direction": 1, "blocked": "occupied"}}], ahead) is None
     assert gd.blocked_way([], ahead) is None and gd.blocked_way([_stall(1)], None) is None
+    held = {"limit_mps": 0.0, "reason": "wheel_held", "blocked": "wheel_held", "direction": 1}  # wheels that would not turn (the bridge's)
+    assert gd.held_way(held, ahead) == 1 and not gd.may_leave(held) and gd.blocked_way([{"event": "stalled", "permit": held}], ahead) == 1
 
 
 def test_only_what_was_seen_there_may_walk_off():
@@ -1786,6 +1788,34 @@ def test_a_wall_behind_is_moved_off_at_once_and_not_waited_for(monkeypatch):
     assert gears == [(-1, 1), (1, 1)]
 
 
+def test_a_wall_seen_a_little_off_its_marks_is_that_wall():
+    """Mock 2026-12-27: the tail 5 cm before the aisle's wall, seen 6 cm before its marks: "may walk off", 30 s, four times over."""
+    walls = np.array([(x / 40, -0.96) for x in range(200, 280)])
+    pm = {"blocked": "occupied", "pose": [6.0223, -0.4534, 1.2908], "cells_xy_m": [[6.288, -0.837], [6.312, -0.837]]}  # as recorded
+    pose = (6.1261, -0.5197, 1.2687)  # the same on the map
+    assert gd.seen_wall(pm, pose, walls) and gd.seen_wall({**pm, "cells_xy_m": None, "first_cell_xy_m": [6.288, -0.837]}, pose, walls)
+    assert not gd.seen_wall({**pm, "cells_xy_m": [[6.288, -0.837], [6.3, -0.70]]}, pose, walls)  # something before it, too
+    assert not gd.seen_wall(pm, None, walls) and not gd.seen_wall({"blocked": "occupied"}, pose, walls)
+    from types import SimpleNamespace
+
+    c = SimpleNamespace(dmap=SimpleNamespace(wall_points=lambda: walls))
+    leaves = lambda goal, p=pm: gd.GotoClient.leaves(c, p, pose, goal)  # noqa: E731
+    assert not leaves({"narrow": 0.06}) and leaves({}) and leaves({"narrow": 0.06}, {**pm, "cells_xy_m": [[6.3, -0.70]]})
+
+
+def test_a_wall_with_no_way_round_in_an_aisle_ends_the_goal_for_another_plan(monkeypatch):
+    """The one that asked begins anew at once (pallet_round: five times). What may walk off is waited for as before."""
+    from forklift_core.planning import hybrid_astar
+
+    for wall, legs in ((True, 2), (False, gd.LEG_FAILS_MAX)):
+        c = _blocked_client(monkeypatch, no_way_with_bars=True)
+        monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+        monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
+        c.leaves = lambda permit, pose, goal, wall=wall: not wall
+        rec = _go(c, 0.8, narrow=0.06)
+        assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and len(c.legs) == legs, (wall, c.legs)
+
+
 def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():
     ahead, back = {"sent": 0.45}, {"sent": -0.48}
     pm = lambda d, lim, why="occupied", **f: {"direction": d, "limit_mps": lim, "blocked": why, **f}  # noqa: E731
@@ -1805,6 +1835,7 @@ def _blocked_client(monkeypatch, open_after=None, no_way_with_bars=False, creep=
 
     c, at = _drive_client(monkeypatch, [0.0])
     c.planner, c.plans, c.costs, c.legs = hybrid_astar.PlannerConfig(), [], [], []
+    c.leaves = gd.GotoClient.leaves.__get__(c)
     c.short_move = lambda *a, **k: None  # none left, but for the tests of the short moves
 
     def plan(start, goal, obstacles, footprint, bounds, config, *, barred=(), **k):
