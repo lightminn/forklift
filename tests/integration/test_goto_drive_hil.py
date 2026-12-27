@@ -299,7 +299,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             obstacle_advisory=True)
     assert tb.goto_permit_link({"map_id": map_id}, permit, r.b.vehicle, r.b.core)  # as the CLI's --drive-map
     if not assist:
-        r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0)
+        r.b.core.assist.cfg = replace(r.b.core.assist.cfg, max_duty=0.0, start_duty=0.0)
     # plan (a): the strict permit's survey fallback as the CLI sets it, on the model's or the real truck's bounds
     assert tb.goto_permit_fallback({"map_id": map_id, "bundle": str(base / "bundle"), "zone": ZONE}, permit, real=real, dmap=dmap)
     if drive is not None:

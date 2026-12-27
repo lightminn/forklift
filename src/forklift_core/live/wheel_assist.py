@@ -15,7 +15,7 @@ the STATEs and adds a little duty to one that turns below ``slow`` of its target
 - each wheel's own ceiling (its rate at the permitted speed on this turn, as ``free_ceiling`` has it, and the duty cap)
   holds: a wheel let go of at once turns no faster than the permit lets it;
 - but for a wheel that **starts**: one that stands under a slow permit (something near) gets up to ``start_duty`` until it
-  turns as it was asked, else it never does (2026-12-27: 0.085 m/s and less started none of 95 before a wall, and the drive
+  turns as fast as asked, else it never does (2026-12-27: 0.085 m/s and less started none of 95 before a wall, and the drive
   ended with a person called). The permit's speed stays what is asked for; ``test_a_wheel_that_starts_under_a_slow_permit``
   has what it runs past it when it comes loose.
 
@@ -45,9 +45,11 @@ class AssistConfig:
     held_a_per_duty: float = 21.0
     stood_a_per_duty: float = 28.0  # counts that stand: a stood motor's own (a turning one with much friction drew 22)
     stood_rad_s: float = 0.05
-    duty_min: float = 0.038  # nothing is given under it: 0.05 m/s, under which a permit is a hold (goto_drive.BLOCKED_LIMIT_MPS)
+    # nothing is given under it, on the mean of the two wheels: 0.05 m/s, under which a permit is a hold (goto_drive.BLOCKED_LIMIT_MPS)
+    duty_min: float = 0.0393
     up_per_s: float = 0.1
     down_per_s: float = 0.4
+    jump: float = 1.2  # a wheel that starts: a little over its target the duty comes down, from here on it goes at once
     max_duty: float = 0.06
     start_duty: float = 0.12  # in all, for a wheel that starts: what a stood motor draws ``current_max_a`` at is 0.125
     current_max_a: float = 4.5  # no more duty from here (the current watch stops at 6 A held 0.5 s)
@@ -137,7 +139,8 @@ class WheelAssist:
         elif s.boot_id != self._boot or d != self._dir or gap or self._stood is not None:
             self._forget()
         self._boot, self._dir, self._last_t = s.boot_id, d, t
-        self._fresh = self._fresh or min(abs(x) for x in duty) < self.cfg.duty_min
+        low = (abs(duty[0]) + abs(duty[1])) / 2.0 < self.cfg.duty_min
+        self._fresh = self._fresh or low
         if d == 0:
             return
         self._sensed = not s.fault_flags & FaultFlag.CURRENT_SENSE_INVALID
@@ -153,7 +156,7 @@ class WheelAssist:
                     w.hist.popleft()
             way = w.mark is not None and wheel_count_delta(counts[i], w.mark[1]) * d >= self.way[i]
             w.went = w.went or (way and self._fresh)
-            if w.mark is None or way or abs(duty[i]) < self.cfg.duty_min:
+            if w.mark is None or way or low:
                 w.mark = (t, counts[i])
 
     def _rate(self, i: int, over_s: float) -> float | None:
@@ -190,9 +193,10 @@ class WheelAssist:
         """A wheel is behind, or has duty added: the permit is asked how fast the truck may go, not only this command."""
         return any(w.duty > 0.0 or w.slow_since is not None for w in self.w)
 
-    def step(self, now_ns: int, rates, ceilings, easing: bool = False) -> tuple[float, float]:
+    def step(self, now_ns: int, rates, ceilings, easing: bool = False, cap_rad_s: float = math.inf) -> tuple[float, float]:
         """``rates``: the command's wheel targets (rad/s, one sign). Returns them with what is added; no wheel's
-        magnitude over its own of ``ceilings`` by the addition. ``easing``: the command comes down to a slower one."""
+        magnitude over its own of ``ceilings`` by the addition (one that starts: over ``cap_rad_s``).
+        ``easing``: the command comes down to a slower one."""
         c = self.cfg
         way = 1 if rates[0] > 0 else -1 if rates[0] < 0 else 0
         if self._still_ns is not None:
@@ -211,38 +215,40 @@ class WheelAssist:
             dt = 0.0
         self._step_ns = now_ns
         out = []
-        for i, (w, target) in enumerate(zip(self.w, rates, strict=True)):
+        low = (abs(float(rates[0])) + abs(float(rates[1]))) / 2.0 * self.kff < c.duty_min - 1e-9  # the truck's: of a turn's two wheels
+        for i, (w, target) in enumerate(zip(self.w, rates, strict=True)):  # the inner one starts with the outer one
             d, top = (1 if target > 0 else -1 if target < 0 else 0), abs(float(target))
             if w.again and w.went:  # it turns by itself
-                w.again, w.duty, w.slow_since = False, 0.0, None
-            if w.again and (self._dir != d or not self._fresh or top * self.kff < c.duty_min or self.stood_s(i) < c.still_s - 1e-9):
+                w.again, w.duty, w.slow_since, w.starts = False, 0.0, None, False
+            if w.again and (self._dir != d or not self._fresh or low or self.stood_s(i) < c.still_s - 1e-9):
                 out.append(float(target))
                 continue
-            if d == 0 or d != self._dir or top * self.kff < c.duty_min or not self._sensed:
+            if d == 0 or d != self._dir or low or not self._sensed:
                 w.duty, w.slow_since, w.starts = 0.0, None, False
                 out.append(float(target))
                 continue
             rate, soon = self._rate(i, c.window_s), self._rate(i, c.release_window_s)
             t = w.hist[-1][0] if w.hist else 0.0
+            if soon is not None and soon >= (c.jump * top if w.starts and w.duty > 0.0 else top):
+                w.starts = False
+            elif rate is not None and abs(rate) < c.stood_rad_s and self.held(i):
+                w.starts = True
+            near = top if w.starts else c.near * top  # what made it start keeps it going: it is held until it turns as fast as asked
             if rate is None or soon is None:
                 w.slow_since = w.slow_since if w.again else None
-            elif soon >= c.near * top or (rate >= c.slow * top and w.duty == 0.0):
+            elif soon >= near or (rate >= c.slow * top and w.duty == 0.0):
                 w.slow_since = None
             elif w.slow_since is None:
                 w.slow_since = t
             w.again = w.again and rate is None
-            if soon is not None and soon >= c.near * top:
-                w.starts = False
-            elif rate is not None and abs(rate) < c.stood_rad_s and self.held(i):
-                w.starts = True
-            if soon is None or soon >= top:
+            if soon is None or (soon >= top and not w.starts):
                 w.duty = 0.0
-            elif soon >= c.near * top or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):
+            elif soon >= near or easing or (rate is not None and abs(rate) < c.stood_rad_s and not self.held(i)):
                 w.duty = max(0.0, w.duty - c.down_per_s * dt)
             elif rate is not None and rate < c.slow * top and soon < c.slow * top and w.slow_since is not None \
                     and t - w.slow_since >= c.slow_s - 1e-9 and self.held(i) and w.hist[-1][3] < c.current_max_a:
                 w.duty = min(max(c.max_duty, c.start_duty - top * self.kff if w.starts else 0.0), w.duty + c.up_per_s * dt)
-            ceiling = max(float(ceilings[i]), c.start_duty / self.kff if w.starts else 0.0)
+            ceiling = max(float(ceilings[i]), min(c.start_duty / self.kff, cap_rad_s) if w.starts else 0.0)
             most = max(top, min(top + w.duty / self.kff, ceiling))
             w.duty = (most - top) * self.kff  # no more kept than was let through: it goes as soon as it may
             out.append(d * most)

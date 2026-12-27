@@ -1716,7 +1716,7 @@ class TeleopBridge:
         cap = self._wheel_cap(d, self.kin.held_curvature(drive.steering_rad) or 0.0)
         permitted = [abs(w) * lim / abs(speed) for w in rates]
         out = self.assist.step(now_ns, rates, self.assist.ceilings(rates, permitted, cap),
-                               easing=abs(self._asked_mps) < abs(speed) - 0.005)
+                               easing=abs(self._asked_mps) < abs(speed) - 0.005, cap_rad_s=cap)
         view = self.assist.view()
         if view is not None:
             rec["wheel_assist"] = {**view, "lim_mps": round(lim, 4)}
