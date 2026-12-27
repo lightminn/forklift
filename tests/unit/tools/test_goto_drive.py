@@ -1198,8 +1198,9 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.lead_m, c.truth, c.doubt = 0.0, [], None
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
-    c.G, c.planner, c.track_k, c.bounds, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None, None
+    c.G, c.planner, c.track_k, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None
     c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
+    c.bounds = c.dmap.bounds()  # the compiled search, left on by another test of the same process, reads them
     c.outlines = []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
