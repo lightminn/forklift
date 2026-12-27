@@ -12,6 +12,7 @@ import time
 
 import numpy as np
 import pytest
+import rt_evidence
 import yaml
 from forklift_core.plant import steer_link
 from test_goto_drive_hil import BODY
@@ -136,6 +137,9 @@ def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name, aside):  # n
                                    "ticks_s": round((ticks[-1]["ns"] - first) / 1e9), "answered": answered, "end": end.get("reason"),
                                    "results": end.get("results")}, ensure_ascii=False, default=str), flush=True)
     print("STORY", transport_story(rows), flush=True)
+    stood = [w for w in events(rows, "warning") if w.get("kind") == "progress_stalled"]
+    if stood:  # a minute got it nowhere: its record is kept though it came home (ws1 33952 stood 8 of them, unexplained)
+        print("STOOD", json.dumps(stood, default=str)[:6000], rt_evidence.keep_failed(f"stood_{name}_{aside}", tmp_path), flush=True)
     assert end["reason"] == "mission_done" and [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], transport_story(rows)
     assert room > 0.0 and loaded > 0.0, (room, loaded)
     assert abs(off[0]) < 0.10 and abs(off[1]) < 0.10 and abs(off[2]) < math.radians(6.0), off  # the next bay holds it
