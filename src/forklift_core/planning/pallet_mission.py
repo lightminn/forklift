@@ -268,7 +268,7 @@ def _search(
             short = op.WayLimit(now + min(ROUND_PLAIN_S, (deadline - now) / 3))
             short.plain, short.cap = True, way.cap
             plain = _search(start, goal, obstacles, footprint, bounds, config, extended, occupancy, deadline=short)
-            if plain.success or plain.status not in (*_RETRIED_STATUSES, "timeout"):  # a ladder stopped short stays so
+            if plain.success or plain.status not in (*_RETRIED_STATUSES, "timeout", LADDER_STOPPED):
                 way.given_s += short.given_s
                 return plain
             way.given_s += time.monotonic() - now  # the second one starts anew: it has the whole time a way has

@@ -195,7 +195,9 @@ def test_a_way_round_is_joined_with_gear_changes_only_after_the_plain_search(mon
         assert seen[1][1] == 0.25 and seen[1][2] == pytest.approx(now + 45.0)
 
 
-def test_a_check_that_searches_one_step_only_is_not_searched_again(monkeypatch):
+def test_a_check_of_one_step_tries_the_gear_changes_too_before_it_says_there_is_no_way(monkeypatch):
+    """The map screen's check (``ladder_steps`` 1) ended with the plain look's one step: a place with a way round was
+    called blocked as soon as that look had the time to end (lead 2026-12-27, in place of 2026-12-25's)."""
     seen = []
 
     def planned(start, goal, obstacles, footprint, bounds, config, **kw):
@@ -206,7 +208,7 @@ def test_a_check_that_searches_one_step_only_is_not_searched_again(monkeypatch):
     config = make_transport_planner_config(ladder_steps=1)
     got = pm._search(Pose2D(0, 0, 0), Pose2D(3, 0, 0), [], SyntheticMissionGeometry().unloaded_footprint, Bounds(-5, 5, -5, 5),
                      config, deadline=op.WayLimit(time.monotonic() + 45.0))
-    assert got.status == pm.LADDER_STOPPED and seen == ["dubins"]
+    assert got.status == pm.LADDER_STOPPED and seen == ["dubins", "reeds_shepp"]  # one step of each
 
 
 def test_the_plain_searchs_try_with_steering_room_takes_none_of_the_ways_time(monkeypatch):
