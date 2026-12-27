@@ -825,3 +825,94 @@ def test_short_turns_find_the_way_the_search_has_not():
     poses = np.asarray(got.plan.approach.poses)
     assert ba.hull_clear_of_reach(poses, G.unloaded_footprint, NEAR_HULL, REACH) and "b_short_turns" in got.warnings
     assert poses[-1] == pytest.approx([stand.x_m, stand.y_m, 0.0], abs=2e-3)
+
+
+def _beside(gap_m, *, front=False):
+    """A truck on its way to the pallet that stands ``gap_m`` beside a wall, held there before it backs on along the way."""
+    start = Pose2D(1.0, 1.0, 0.0)
+    fp = G.unloaded_footprint
+    walls = [Rectangle(start.x_m - 0.6, start.y_m + fp.half_width_m + gap_m + 0.10, 1.2, 0.20, 0.0)]
+    if front:
+        walls.append(Rectangle(start.x_m + fp.front_m + 0.10 + 0.05, start.y_m, 0.20, 1.2, 0.0))
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP + BACK, lens_to_fork_tip_m=LENS_TO_TIP,
+              pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10), back_off_m=1.20, back_off_least=LEAST,
+              occupancy=rasterize(walls, sc.bounds, 0.02), permit_clearance_m=0.06, turns_s=8.0, trace=[])
+    xs = np.linspace(0.0, -1.0, 26)
+    held = (np.column_stack((start.x_m + xs, np.full(26, start.y_m), np.zeros(26))), np.full(26, -1, np.int8), np.zeros(26))
+    now = time.monotonic()
+    job = {"args": (sc, None), "kwargs": {**kw, "deadline": now + 5.0}, "same_as": {"poses": held[0], "remaining_m": 1.0},
+           "short": {"held": (-1, 0), "first": False, "tried": [], "way": held, "until": now + 20.0}}
+    return start, walls, job
+
+
+def test_a_stand_no_way_begins_at_is_left_by_a_short_move_first():
+    """Mocks lkrep4 and dm_rb, 2026-12-27: beside a pillar, ``approach:invalid_start`` every 30 s for 20 min, a metre free ahead."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    start, walls, job = _beside(0.03)
+    job["args"] = (job["args"][0], make_transport_planner_config())
+    without = pw._run("plan_approach", {k: v for k, v in job.items() if k != "short"} | {"kwargs": {**job["kwargs"], "turns_s": 0.0}})
+    assert without["result"].status == "approach:invalid_start"
+    got = pw._run("plan_approach", job)
+    assert got["result"].success, got["result"].status
+    way = got["result"].approach
+    poses = np.asarray(way.poses)
+    assert got["short_move"][2] in (0.4, 0.2) and got["same_path"] is False and "late" not in got
+    assert poses[0] == pytest.approx([start.x_m, start.y_m, start.yaw_rad]) and way.start_backoff["status"] == "prefix"
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, w) for p in poses for w in walls) >= 0.0
+    lens = PAL.x_m - G.pallet_depth_m / 2 - (poses[-1][0] + G.axle_to_fork_tip_m) + LENS_TO_TIP
+    assert lens == pytest.approx(C_STOP + BACK, abs=1e-3)  # on to the stand, as any way
+    again = pw._run("plan_approach", {**job, "short": {**job["short"], "tried": [tuple(got["short_move"])], "until": time.monotonic() + 20.0},
+                                      "kwargs": {**job["kwargs"], "deadline": time.monotonic() + 5.0}})
+    assert tuple(again.get("short_move", ())) != tuple(got["short_move"])  # never the same one from here
+
+
+@pytest.mark.parametrize("why", ["no way from there either", "every one tried", "walls all round"])
+def test_after_a_short_move_with_no_way_from_its_end_the_way_it_was_held_on_is_gone_on(monkeypatch, why):
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.03, front=why == "walls all round")
+    job["args"] = (job["args"][0], make_transport_planner_config())
+    if why == "every one tried":
+        job["short"]["tried"] = [(gear, turn, m) for gear in (1, -1) for turn in (-1, 0, 1) for m in (0.4, 0.2)]
+    asked = []
+
+    def none(*a, **k):
+        asked.append((k["start_rear"], k.get("turns_s", 0.0)))
+        return ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", none)
+    got = pw._run("plan_approach", job)
+    assert sum(s for _, s in asked) <= 20.0 / 4 + 0.01  # the short turns leave the short move its time
+    if why != "no way from there either":
+        assert not got["result"].success and "short_move" not in got and all(p == start for p, _ in asked)
+        return
+    held, poses = job["short"]["way"][0], np.asarray(got["result"].approach.poses)
+    assert got["result"].success and asked[-1][0] != start
+    assert poses[0] == pytest.approx(held[0]) and poses[-1] == pytest.approx(held[-1])
+    assert min(np.hypot(*(poses[1:-1] - held[0])[:, :2].T)) < 0.03  # back past where it stood
+
+
+def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
+    """Codex: both have one name, and the later one replaced the earlier in the check."""
+    from types import SimpleNamespace
+
+    from forklift_core.planning import other_pallets as op
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.03)
+    fp = G.unloaded_footprint
+    parts = ((fp.front_m, fp.rear_m, fp.half_width_m, 0.0),)
+    seen = op.OtherPallet("P2", start.x_m + fp.front_m + 0.05 + 0.15, start.y_m, 0.0, 0.3, 1.2)  # right before it
+    behind = op.OtherPallet("P3", start.x_m - fp.rear_m - 0.05 - 0.15, start.y_m, 0.0, 0.3, 1.2)
+    far = dataclasses.replace(seen, x_m=6.0, y_m=3.0)
+    more = SimpleNamespace(on=lambda leg: (far, behind), parts=parts)
+    job["args"] = (dataclasses.replace(job["args"][0], others=more), make_transport_planner_config())
+    job["kwargs"].update(others=(seen,), truck_parts=parts)
+    none = ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
+    got, move = pw._short_approach(ba, job, {k: v for k, v in job["kwargs"].items() if k not in ("permit_clearance_m", "turns_s")}, 0.06, none)
+    assert got is none and move is None
