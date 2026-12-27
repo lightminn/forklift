@@ -22,10 +22,20 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from forklift_core.localization.scan_match import _normals, match_scans, transform_points
+from forklift_core.localization.scan_match import (
+    _normals,
+    match_scans,
+    transform_points,
+)
 from forklift_core.planning.geometry import Footprint
 
 UNSETTLED_RESIDUAL_M = 0.03  # match_scans' own limit on the median residual, which it does not say of an unsettled match
+# a match out of iterations that these many further steps leave within these of its end has settled: its pairings go round
+# in a cycle longer than the two match_scans knows (a mock go-to stood 120 s, 43 looks refused so with every point on the
+# walls; its scans, within their record's rounding, go round four poses 0.06 mm apart; bounds as the insert-depth check's)
+SETTLE_STEPS = 8
+SETTLE_M, SETTLE_RAD = 2e-3, 2e-4
+MIN_INFORMATION = 50.0  # match_scans' own, applied to a settled match
 
 
 @dataclass(frozen=True)
@@ -290,12 +300,27 @@ class StandingMatcher:
         m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
                         max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
                         min_inlier_fraction=floor)
+        if (m.reason == "not_converged" and m.median_residual_m <= UNSETTLED_RESIDUAL_M
+                and m.min_information >= MIN_INFORMATION and m.inlier_fraction >= floor
+                and self._settled(live, m.pose, normals, nearest)):
+            m = replace(m, accepted=True, reason="settled")
         if not cfg.count_by_wall:
             return m
         share = self._share_by_wall(live, m.pose, normals, nearest)
         few = m.accepted and share < cfg.min_inlier_fraction
         return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
                        reason="few_inliers" if few else m.reason)
+
+    def _settled(self, live: np.ndarray, pose: tuple, normals, nearest) -> bool:
+        """Whether ``SETTLE_STEPS`` further steps from ``pose`` all stay beside it."""
+        at = pose
+        for _ in range(SETTLE_STEPS):
+            at = match_scans(self.reference, live, initial=at, max_correspondence_m=self.cfg.max_correspondence_m,
+                             max_iterations=1, normals=normals, nearest=nearest, inlier_m=self.cfg.inlier_m).pose
+            if (math.hypot(at[0] - pose[0], at[1] - pose[1]) > SETTLE_M
+                    or abs(math.remainder(at[2] - pose[2], 2 * math.pi)) > SETTLE_RAD):
+                return False
+        return True
 
     def solve_from(self, live: np.ndarray, start: tuple):
         """One match of ``look_points`` from ``start`` alone, without the looks about it that tell a rival (a check many
@@ -329,7 +354,7 @@ class StandingMatcher:
             information, 0.59 on the walls, or going round within 0.3 mm without settling, and the wrong one stood
             alone (Codex r1-r3 P1: 0.52-0.59 m off)."""
             settled = o.reason in ("degenerate", "few_inliers")
-            unsettled = o.reason in ("not_converged", "wide_cycle") and o.median_residual_m <= UNSETTLED_RESIDUAL_M
+            unsettled = o.reason in ("not_converged", "wide_cycle", "settled") and o.median_residual_m <= UNSETTLED_RESIDUAL_M
             return (cfg.count_by_wall and (settled or unsettled)
                     and o.inlier_fraction >= cfg.rival_share * m.inlier_fraction)
 
@@ -345,7 +370,7 @@ class StandingMatcher:
                     start = list(believed)
                     start[k] += sign * step
                     o = solve(tuple(start))
-                    if o.accepted:
+                    if o.accepted and o.reason != "settled":  # that one speaks as an unsettled one always did
                         spread.append((math.hypot(o.pose[0] - m.pose[0], o.pose[1] - m.pose[1]),
                                        abs(math.remainder(o.pose[2] - m.pose[2], 2 * math.pi))))
                     elif near_as_good(o):
@@ -386,7 +411,7 @@ class StandingMatcher:
                 # 2026-12-22: places 0.26-0.6 m off held 0.61-0.66 of the points against 0.87-0.91 at the truth, and
                 # the operator was asked)
                 worse = also is not None and o.inlier_fraction < cfg.rival_share * m.inlier_fraction
-                if (o.accepted and not worse or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
+                if (o.accepted and o.reason != "settled" and not worse or near_as_good(o)) and within(o.pose) and elsewhere(o.pose):
                     rivals.append(o.pose)
         stats = {"points": int(len(live)), "reference": int(len(self.reference)),
                  "inlier_fraction": round(m.inlier_fraction, 4), "median_residual_m": round(m.median_residual_m, 5),
