@@ -59,7 +59,7 @@ export function oppositeOf(cells, step, at) {
   const near = rows.filter(([l]) => Math.abs(l) <= POST.half).map(([, d]) => d).sort((a, b) => a - b);
   const post = near.find((d, i) => near[i + POST.least - 1] - d <= LINE_M) ?? null;
   const d = wall === null || post === null ? wall ?? post : post < wall - LINE_M ? post : wall; // of one wall, its line
-  return d === null ? null : cm(d - step / 2); // the wall is somewhere in its cell: its near side
+  return d === null ? null : cm(d); // the middle of its cell: a wall of a map the truck made stands up to a cell nearer than it is (198 cm were 194, 2026-12-27)
 }
 // from the pallet's middle line to the walls, [left, right] as the truck goes in; null: not between two walls of a trailer
 export function besideOf(cells, step, at) {
@@ -67,7 +67,7 @@ export function besideOf(cells, step, at) {
   const near = seenFrom(cells, at).filter(([a, l]) => a >= SIDES.from && a <= SIDES.to && Math.abs(l) >= SIDES.near && Math.abs(l) <= TRAILER_WIDE_M);
   const [left, right] = [1, -1].map((side) => nearestLine(firsts(near.filter(([, l]) => l * side > 0).map(([a, l]) => [a - mid, l * side]), step), SIDES.least));
   if (left === null || right === null || left + right > TRAILER_WIDE_M) return null;
-  return [cm(left - step / 2), cm(right - step / 2)];
+  return [cm(left - step / 2), cm(right - step / 2)]; // the wall is somewhere in its cell: its near side
 }
 
 const SAME_M = 0.3; // a place as near to one of the job before is that one

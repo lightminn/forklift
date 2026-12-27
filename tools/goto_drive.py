@@ -154,7 +154,10 @@ SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be m
 
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
-NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 24.0
+NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 40.0
+# where an aisle's goal has no way at its own clearance: these, m, and the share of the time each may take. A wall of a map the truck
+# made stands up to a cell (5 cm) nearer than it is: 1.98 m were 1.91 there, and the same way was 11 cm off the true walls (2026-12-27)
+NARROW_LESS = ((0.04, 0.5), (0.02, 1.0))
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -484,7 +487,15 @@ def way_search(goal: dict):
             if got is not None:
                 return got
             return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
-        return spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+        got = None
+        for clear, share in ((config.clearance_m, 0.4), *NARROW_LESS):
+            if got is None or clear < config.clearance_m and (deadline is None or time.monotonic() < deadline):
+                until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
+                less = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until, **kw)
+                got = less if got is None or less.success else got
+            if got.success:
+                break
+        return got
 
     return search
 

@@ -1296,6 +1296,28 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
 
+def test_an_aisle_without_a_way_at_its_own_clearance_is_searched_nearer_and_only_then(monkeypatch):
+    """ws1 34206, 2026-12-27: a map the truck made has its walls up to a cell nearer than they are, and a round in 1.98 m stood."""
+    from types import SimpleNamespace as N
+
+    from forklift_core.planning import spot_turn
+    from forklift_core.planning.hybrid_astar import PlannerConfig
+
+    asked, ways = [], {}
+    monkeypatch.setattr(spot_turn, "search", lambda *a, deadline=None, **kw: (
+        asked.append((a[5].clearance_m, deadline)), N(success=ways.get(a[5].clearance_m, False), status=a[5].clearance_m))[1])
+    look = lambda **kw: gd.way_search({"narrow": 0.06})(None, None, (), None, None, PlannerConfig(clearance_m=0.06), **kw)  # noqa: E731
+    ways[0.06] = True
+    assert look().status == 0.06 and [c for c, _ in asked] == [0.06]
+    asked.clear()
+    ways[0.06], ways[0.02] = False, True
+    end = time.monotonic() + 40
+    assert look(deadline=end).status == 0.02 and [c for c, _ in asked] == [0.06, 0.04, 0.02]
+    assert asked[0][1] < asked[1][1] < asked[2][1] <= end + 0.1 and asked[0][1] < end - 20
+    ways.clear()
+    assert look().status == 0.06 and not look().success  # none anywhere: the first's own word
+
+
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):
     """docs/plans/2026-12-27-scaled-aisle-trailer.md: the goal's own word, the next one without it as ever."""
     from forklift_core.planning import hybrid_astar, spot_turn

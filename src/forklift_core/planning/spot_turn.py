@@ -24,6 +24,8 @@ TURN_RAD = pi / 2  # as far as a bay lies across its aisle
 SHARES = (1.0, 0.75, 0.5, 0.25, 0.0)  # how many of an end's strokes are driven before the search takes over
 JOIN = {"xy_resolution_m": 0.10, "yaw_resolution_rad": pi / 36, "primitive_length_m": 0.25, "goal_connection": "reeds_shepp"}
 JOIN_EXPANSIONS = 6000  # one join's
+FIRST_EXPANSIONS = 200  # every join first with so many: one that is there takes 0.01-0.5 s, one that is not 1 s to its limit, and 60 of those stood before
+# the first that is there on a map the truck had made itself (2026-12-27)
 SHOT = {**JOIN, "max_expansions": 1, "analytic_expansion_interval": 1, "obstacle_heuristic_resolution_m": None}  # every join first by one curve: ms each
 MISSION_WALL_S = 30.0  # a mission leg's, where its search has no deadline of its own
 ENOUGH_CHANGES = 2  # gear changes a way may have with no better one looked for
@@ -115,7 +117,8 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
     best, failed, late, since = None, ha._failure("no_path"), deadline is not None and time.monotonic() > deadline, 0
     extra = {"barred": barred} if barred else {}
     ordered = sorted(tries.values(), key=lambda t: t[:2])
-    joins = [replace(config, **SHOT, rs_min_segment_m=least), replace(config, **JOIN, max_expansions=JOIN_EXPANSIONS, rs_min_segment_m=least)]
+    joins = [replace(config, **SHOT, rs_min_segment_m=least),
+             *(replace(config, **JOIN, max_expansions=n, rs_min_segment_m=least) for n in (FIRST_EXPANSIONS, JOIN_EXPANSIONS))]
     for join in joins[:1] if shots else joins:
         searched, on_until = join.max_expansions > 1, time.monotonic() + LOOK_ON_S
         for _, _, out, into in ordered:
