@@ -88,6 +88,9 @@ WRITE_ALLOWANCE_S = 0.001
 HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 ms + W 35 ms + the 5 ms lookahead
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
+# with the measured table: how far the wheels may turn in one stand. A turned steering lets go as the truck waits: the wheels by
+# up to 0.042 rad in the 2751 stands of the truck's 2026-12-28, twice that here; a motor that goes on by itself passes it
+WAIT_WHEELS_TURN_RAD = 0.08
 HOLDING_KINDS = ("hold", "stop")
 LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
 KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence")  # did not pass in time: the mission is kept for a person
@@ -789,7 +792,7 @@ class RealLoop:
         self._axis: dict | None = None
         self._stand: dict | None = None  # the steering's account over a whole stand: its waits and the zero-wheel DRIVEs between
         self._axis_trip: str | None = None
-        self._axis_turned = False  # that steering trip turned the wheels too, not the motor alone in its play
+        self._axis_turned = False  # that steering trip turned the wheels too, by more than a steering let go does
         self.axis_slips: deque = deque(maxlen=64)  # the motor moving in its play while the truck stood
         self._sample_delay: dict = {}
         self.axis_watch_times: deque = deque(maxlen=1024)
@@ -6281,7 +6284,7 @@ class RealLoop:
 
     def _wheels_turned(self, q: float, over: float, span: dict | None) -> bool:
         """The motor is ``over`` the watch's tolerance: whether the wheels, by the measured table's play, turned by more than
-        it as well since the motor was last within it. Without the table the motor is the wheels."""
+        ``WAIT_WHEELS_TURN_RAD`` since the motor was last within it. Without the table the motor is the wheels."""
         play = self._link_play()
         if play is None or span is None:
             return True
@@ -6289,11 +6292,12 @@ class RealLoop:
         if over <= WAIT_STEER_MOVE_RAD:
             span["wheel_in"] = wheel
             return False
-        return not abs(wheel - span.get("wheel_in", math.nan)) <= WAIT_STEER_MOVE_RAD  # (NaN: not known to have held)
+        return not abs(wheel - span.get("wheel_in", math.nan)) <= WAIT_WHEELS_TURN_RAD  # (NaN: not known to have held)
 
     def _axis_slipped(self, ns: int) -> None:
-        """The motor moved in its play as the truck stood, the wheels where they were: told once a stand, and the stand goes
-        on (the truck, 2026-12-28: turned, let go in a 0.2 s wait, back by 0.028 rad -- the run ended for a person)."""
+        """The motor moved in its play as the truck stood, or a turned steering let go with the wheels: told once a stand, and
+        the stand goes on (the truck, 2026-12-28: turned, back by 0.028 rad in a 0.2 s wait, by 0.043 in one of 0.5 s -- the
+        run ended for a person)."""
         a = self._axis
         if a is None or a.get("slipped"):
             return
