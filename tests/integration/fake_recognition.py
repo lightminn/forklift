@@ -45,6 +45,11 @@ MS = 1_000_000
 PERIOD_NS, TAKE_NS = 33 * MS, 10 * MS  # 30 Hz; a frame's acquisition
 
 
+# the deck read on the way in, against the reads before it (the truck, 2026-12-28; no ruler's truth yet): 16 to
+# 24 mm too near, turned 0.9 to 1.1 degrees too far
+DECK_ERR = (-0.020, math.radians(1.0))
+
+
 def ahead_cells(surface_x_m=None, depth=True):
     """``blade_way.ahead_cells`` of a frame that sees the floor ahead, and a surface ``surface_x_m`` before base_link's origin
     across the forks' way; ``depth`` False: no depth in any pixel."""
@@ -109,17 +114,21 @@ def install(cfg: dict) -> None:
         return got
 
     class Deck:
-        """The camera on the pallet's deck while the forks go in (``feed.DeckLook``), steering: every tick, without error."""
+        """The camera on the pallet's deck while the forks go in (``feed.DeckLook``), steering: every tick, off as the truck's
+        own were (``DECK_ERR``)."""
 
         n = seen_n = 0
 
         def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
             ((cx, cy, yaw), *_), rear = places()
             half = float(cfg["depth_m"]) / 2
-            _, side, off = compose(inverse((cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)), rear)
+            near = (cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)
+            x, y, turn = compose(inverse(rear), near)  # as the truck sees it
+            seen = (x + DECK_ERR[0], y, turn + DECK_ERR[1])
+            side_true, (_, side, off) = compose(inverse(near), rear)[1], inverse(seen)
             self.seen, self.n = (side, math.remainder(off, math.tau)), self.n + 1
             self.seen_n += 1
-            return {"why": "", "side_true_m": side} if self.n % 10 == 0 else None
+            return {"why": "", "side_true_m": side_true} if self.n % 10 == 0 else None
 
         def end(self):
             n, self.n, self.seen = self.n, 0, None
