@@ -1338,6 +1338,11 @@ class MissionCore:
         (``_placed_world``): the registered destination and the return scenario stay as they were (round 4 P2-5)."""
         rear_ = tuple(float(v) for v in self.hooks.rear())
         pose_, source_ = self._pallet_at(rear_)
+        rel_ = ((self.state.get("c_mission") or {}).get("insert_end_fit") or {}).get("load_rel")
+        if rel_ is not None:
+            # it lies as far aside and turned as the forks went in: 10 mm and 0.9 degrees, 9 mm and -0.1 on the truck
+            # (2026-12-28), where the camera had it at 4 and 2.0, 14 and -0.4 once put down
+            pose_ = compose(rear_, (compose(invert(rear_), tuple(pose_))[0], float(rel_[1]), float(rel_[2])))
         applied_ = self._applied_now() or (0.0, 0.0, 0.0)
         odom_ = compose(invert(tuple(applied_)), tuple(pose_))
         self.placed_pallet = {"pose": [float(v) for v in pose_], "pose_odom": [float(v) for v in odom_],
@@ -13697,6 +13702,10 @@ class MissionCore:
         return self._c_straight_in(self.hooks.rear(), c)
 
     _c_straight_failed = None  # the mission whose straight way in could not be planned
+    # how far aside and turned a load may lie that is reckoned as square and centred: its outline then reaches 42 mm past the
+    # nominal one at most (35 + 295 / 2 x 0.05), inside the obstacle layer's own 50 mm. 20 mm and 0.02 rad sent a truck back
+    # that had room beside both blades (2026-12-28: six of eight). It is put down that much off its place at most
+    C_SEAT_SIDE_M, C_SEAT_RAD = 0.035, 0.05
     C_STRAIGHT_IN_LEAST_M = 0.02  # less than this before the approach's end is no straight to drive
 
     def _c_straight_in(self, rear, c: dict) -> dict:
@@ -13726,7 +13735,8 @@ class MissionCore:
         ahead = straight + float(c["approach_gap_m"]) + geometry_.axle_to_fork_tip_m + float(c["deck_depth_m"]) / 2.0
         seat = float(geometry_.inserted_offset_m)
         said["load_rel"] = list(compose(invert(compose((x, y, yaw), (ahead - seat, 0.0, 0.0))), said.pop("pallet")))
-        if not getattr(self.options, "s10_stop_at_lift", False) and not on_the_seat(said["load_rel"], seat):
+        if not getattr(self.options, "s10_stop_at_lift", False) and not on_the_seat(
+                said["load_rel"], seat, side_m=self.C_SEAT_SIDE_M, turned_rad=self.C_SEAT_RAD):
             return {**said, "why": "load_off_seat"}
         return {**said, "straight_m": straight, "target": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw]}
 

@@ -22,6 +22,7 @@ from forklift_core.live import real_loop as rl_mod
 from forklift_core.live import real_recognition as rr
 from forklift_core.live import recognition_worker as rw
 from forklift_core.live.real_placement import MapPlacement
+from forklift_core.localization.slam_pose import compose, invert
 
 
 def press_rig(rig_kw=None, **kw):
@@ -481,13 +482,69 @@ def test_the_next_way_goes_to_where_the_reads_so_far_have_the_pallet():
 
     reads = [((7.022, -1.038, -6.64), 7), ((7.016, -1.032, -7.07), 11), ((7.022, -1.038, -7.60), 6), ((7.038, -1.028, -6.44), 15),
              ((7.045, -1.027, -5.98), 14)]
-    rl = {}
-    for (x, y, deg), votes in reads:
-        got = RealLoop._go_face(rl, (x, y, math.radians(deg)), votes)  # noqa: SLF001
+    rl = {"faces": [((x, y, math.radians(deg)), votes) for (x, y, deg), votes in reads]}
+
+    def after(x, y, deg, votes):
+        at = (x, y, math.radians(deg))
+        return RealLoop._go_face({"faces": [*rl["faces"], (at, votes)]}, at)  # noqa: SLF001
+
+    got = RealLoop._go_face(rl, rl["faces"][-1][0])  # noqa: SLF001
     assert got[:2] == pytest.approx((7.031, -1.031), abs=0.002) and math.degrees(got[2]) == pytest.approx(-6.6, abs=0.1)
     # put elsewhere, or turned: the reads before it say nothing of it
-    assert RealLoop._go_face(rl, (7.12, -1.03, math.radians(-6.5)), 3) == pytest.approx((7.12, -1.03, math.radians(-6.5)))  # noqa: SLF001
-    assert RealLoop._go_face(rl, (7.03, -1.03, math.radians(4.0)), 3) == pytest.approx((7.03, -1.03, math.radians(4.0)))  # noqa: SLF001
+    assert after(7.12, -1.03, -6.5, 3) == pytest.approx((7.12, -1.03, math.radians(-6.5)))
+    assert after(7.03, -1.03, 4.0, 3) == pytest.approx((7.03, -1.03, math.radians(4.0)))
+
+
+@pytest.mark.parametrize("reads, last, lo, hi", [
+    ([(-3.00, 13), (-1.94, 4), (-2.81, 13), (-0.49, 2), (-0.36, 2)], (2.592, -0.572), -2.9, -2.4),
+    ([(-2.79, 2), (-3.46, 9), (-3.62, 8), (-0.36, 2)], (7.045, -1.057), -3.6, -3.1)])
+def test_a_read_of_two_frames_does_not_turn_the_pallet_the_others_agree_on(reads, last, lo, hi):
+    """The truck's own reads of 2026-12-28 23:10-23:25 (the last of the second row put after them)."""
+    from forklift_core.live.real_loop import RealLoop
+
+    rl = {"faces": [((*last, math.radians(deg)), votes) for deg, votes in reads]}
+    assert lo < math.degrees(RealLoop._go_face(rl, rl["faces"][-1][0])[2]) < hi  # noqa: SLF001
+
+
+def test_what_is_registered_and_gone_in_on_has_the_angle_of_all_reads():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.0, 2.95)
+    run_until(r, lambda: looks_from_here(r), limit=8000)
+    r.loop._relook["faces"] = [(f, 2) for f, _ in r.loop._relook["faces"]]  # noqa: SLF001 -- a read of two frames
+    assert goes_in(r, 2) == "complete"
+    used = [e for e in r.got if e.get("t") == "read_angle"][-1]
+    (reg,) = [e for e in r.got if e.get("t") == "recognition_registered" and e["stage"] == "C"]
+    assert used["used_deg"] == pytest.approx(2.95 * 2 / (2 + used["votes"]), abs=0.1) and used["read_deg"] == pytest.approx(0.0, abs=0.1)
+    assert math.degrees(reg["pose"][2]) == pytest.approx(used["used_deg"], abs=0.01)
+
+
+@pytest.mark.parametrize("side, goes", [(0.026, True), (0.040, False)])
+def test_twelve_millimetres_beside_the_blades_are_room_enough(side, goes):
+    """Truck 2026-12-28: five of eight sent back for 0-4 mm of the 20 asked for until then."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 0.0, side)
+    run_until(r, lambda: "gone_in" in notes(r) or looks_from_here(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert ("gone_in" in notes(r)) is goes, r.loop.relook_last
+    if goes:
+        placed, was = [], r.core._place_pallet  # noqa: SLF001
+
+        def place(t):
+            was(t)
+            placed.append(dict(r.core.placed_pallet))
+
+        r.core._place_pallet = place  # noqa: SLF001
+        answered_until(r, lambda: ended(r) and len(r.loop.session.results) >= 2)
+        got = next(e for e in reversed(r.got) if e.get("t") == "mission_result")
+        assert got["reason"] == "complete" and "insert_gap_narrow" in got["c_mission"]["warnings"], got["c_mission"]["warnings"]
+        # the pallet put down is marked where it lay on the forks, not in their middle
+        end = compose(invert(tuple(placed[-1]["rear"])), tuple(placed[-1]["pose"]))
+        assert end[1:] == pytest.approx(got["c_mission"]["insert_end_fit"]["load_rel"][1:], abs=1e-6) and abs(end[1]) > 0.02
 
 
 def approaches_asked(r):

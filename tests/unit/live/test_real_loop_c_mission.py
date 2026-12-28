@@ -13,7 +13,7 @@ import pytest
 
 from forklift_core.live import c_region as cr
 from forklift_core.localization.slam_pose import compose, invert
-from forklift_core.mission import cargo
+from forklift_core.mission.core import MissionCore
 from forklift_core.live import real_recognition as rreco
 from forklift_core.live.real_assembly import RealHooks, RealRequireFailed
 from forklift_core.live.wheel_start import WheelStart
@@ -604,7 +604,7 @@ def test_a_measured_misfit_at_the_stand_ends_cancelled_before_the_transition(c_o
     r = c_rig()
     c_submitted(r)
     rec_ = r.loop.recognition
-    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=0.004)  # walls 4 mm from the blades
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=-0.001)  # the blades 1 mm in the walls (4 mm short of them was the reads' error: warned)
     _ended_before_insert(r, "insert_start_misaligned")
 
 
@@ -688,7 +688,7 @@ def test_a_fit_lost_inside_the_insert_refuses_the_next_piece_and_ends_with_the_f
     c_submitted(r)
     _to_insert(r)
     rec_ = r.loop.recognition
-    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=0.004)  # walls 4 mm off, after the transition
+    rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=-0.001)  # 1 mm in the walls, after the transition
     _ended_in_insert(r, "insert_fit_bound")
 
 
@@ -1131,8 +1131,8 @@ def test_an_unfinished_insert_piece_is_judged_again_before_its_continuation(c_op
 
     r.loop._c_insert_write_refusal = spy  # noqa: SLF001
 
-    def shrink():  # right before the half-written piece goes on: the walls 4 mm off
-        rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=0.004)
+    def shrink():  # right before the half-written piece goes on: 1 mm in the walls
+        rec_.s.fork_fit = dataclasses.replace(rec_.s.fork_fit, m_eff_m=-0.001)
 
     r.transport.before_continue = shrink if lost else None
     k, resyncs = len(r.transport.sent), r.transport.resyncs
@@ -1207,11 +1207,11 @@ def test_a_run_that_carries_on_goes_straight_in_where_the_load_will_lie_on_its_s
     assert g.alignment_straight_m < 0.50
 
 
-@pytest.mark.parametrize("limit", [("LOADED_SEAT_M", 0.004), ("LOADED_SEAT_RAD", 0.005)])
+@pytest.mark.parametrize("limit", [("C_SEAT_SIDE_M", 0.004), ("C_SEAT_RAD", 0.005)])
 def test_a_load_that_would_lie_off_the_seat_is_taken_the_old_way_by_a_run_that_carries_on(c_open, monkeypatch, limit):
     """The bundled pallet's openings refuse a stand before the seat does (20 mm of room): the seat made narrower here. It
     is the plan as ever, never a refusal, and a run that ends at the lift does not ask."""
-    monkeypatch.setattr(cargo, *limit)
+    monkeypatch.setattr(MissionCore, *limit)
     r, _, ((inputs, kw),) = near(full=True, side_m=-0.006, yaw_deg=0.4)
     assert inputs["c"]["straight_in"]["why"] == "load_off_seat", inputs["c"]["straight_in"]
     assert kw["geometry"].alignment_straight_m == pytest.approx(0.50)

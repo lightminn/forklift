@@ -4328,6 +4328,7 @@ class RealLoop:
         rec_, view = self.recognition, self._rec_view(now_ns)
         if self.placement is None or view.correction is None or rec_.c_why(cand, res, view) is not None:
             return False  # the registration's to say
+        cand, res = self._go_same_angle(rl, cand, res, view.correction)
         c = rec_.c_register_inputs(cand, res, view)
         pose = tuple(float(v) for v in pallet_centre(c["face_map"], float(rec_.s.spec.deck_depth_m)))
         said = self.core.c_in_line(self._c_inputs_of(SimpleNamespace(
@@ -4342,7 +4343,6 @@ class RealLoop:
             # nothing moved): backed off for only when a second one from this stand has it out of line too
             refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
             if refused is None:
-                self._go_face(rl, c["face_map"], int(cand.votes))
                 rl["out_of_line"] = {"gen": rec_.handoff_gen, "read": (cand, res), "o": o,
                                      "asked": fields.get("observe_id")}
                 self._relook_note(rl, "observing", why="out_of_line_once", line=line, next_observe_id=fields.get("observe_id"),
@@ -4354,9 +4354,7 @@ class RealLoop:
         if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
-        if first is not None and first["read"][0] is cand and rl.get("faces"):
-            rl["faces"].pop()  # noted already as it was read
-        aim = pallet_centre(self._go_face(rl, c["face_map"], int(cand.votes)), float(rec_.s.spec.deck_depth_m))
+        aim = pallet_centre(self._go_face(rl, c["face_map"]), float(rec_.s.spec.deck_depth_m))
         aim = tuple(float(v) for v in aim)
         near = None  # come up from too close, on its near read's outline: on this one's again
         if rec_.registration.extra.get("near") is not None:
@@ -4384,16 +4382,48 @@ class RealLoop:
             o = first["o"]  # not a frame came in the look again: the camera is the first one's
         return self._go_line(rl, o, *first["read"], now_ns, base)
 
+    def _go_same_angle(self, rl: dict, cand, res, correction) -> tuple:
+        """(the read noted, its angle the one all reads of this start have it at (``_go_face``), its result): what is judged,
+        registered and gone in on. Its place is its own: that repeats to millimetres where a read's angle, of two frames
+        sometimes, is 1-3 degrees out (truck 2026-12-28 23:10, ten reads)."""
+        rec_, face = self.recognition, tuple(float(v) for v in compose(tuple(correction), tuple(cand.face_odom)))
+        noted = rl.setdefault("noted", set())
+        if cand.candidate_id not in noted:
+            noted.add(cand.candidate_id)
+            rl.setdefault("faces", []).append((face, max(1, int(cand.votes))))
+        turn = math.remainder(self._go_face(rl, face)[2] - face[2], math.tau)
+        if abs(turn) < 1e-9 or cand.candidate_id not in rec_._results:  # noqa: SLF001
+            return cand, res
+        x, y, yaw = (float(v) for v in cand.face_odom)
+        same = dataclasses.replace(cand, face_odom=(x, y, math.remainder(yaw + turn, math.tau)))
+        res = dataclasses.replace(res, candidates=tuple(same if c.candidate_id == cand.candidate_id else c for c in res.candidates))
+        row = rec_.table._rows.get(cand.candidate_id)  # noqa: SLF001
+        if row is not None:
+            rec_.table._rows[cand.candidate_id] = (same, *row[1:])  # noqa: SLF001
+        rec_._results[cand.candidate_id] = res  # noqa: SLF001
+        self._emit({"t": "read_angle", "candidate_id": cand.candidate_id, "votes": int(cand.votes),
+                    "read_deg": math.degrees(face[2]), "used_deg": math.degrees(face[2] + turn), "reads": len(rl["faces"])})
+        return same, res
+
     @staticmethod
-    def _go_face(rl: dict, face_map, votes: int) -> tuple:
+    def _go_face(rl: dict, face_map) -> tuple:
         """The face (map) the next way goes to: the reads of this start so far, by their votes, that have the pallet where
-        this one has it (nobody moved it between). One read's place repeats to a centimetre or two and its angle to 1-2
-        degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five ways in turn missed (truck 2026-12-28)."""
-        reads = rl.setdefault("faces", [])
-        reads.append((tuple(float(v) for v in face_map), max(1, int(votes))))
-        x, y, yaw = reads[-1][0]
-        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in reads]
-        same = [q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M and abs(q[2]) <= GO_SAME_RAD]
+        ``face_map`` has it (nobody moved it between) and near the angle most votes give. One read's place repeats to a
+        centimetre or two and its angle to 1-2 degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five
+        ways in turn missed (truck 2026-12-28)."""
+        x, y, yaw = (float(v) for v in face_map)
+        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in rl.get("faces") or ()]
+        same = sorted((q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M), key=lambda q: q[2])
+        if not same:
+            return x, y, yaw
+        total, so_far = sum(q[3] for q in same), 0
+        for q in same:
+            so_far, middle = so_far + q[3], q[2]
+            if 2 * so_far >= total:
+                break
+        if abs(middle) > RELOOK_FALSE_RAD:
+            middle = 0.0  # farther out than a read is: the pallet was turned since, the reads before it say nothing of it
+        same = [q for q in same if abs(q[2] - middle) <= GO_SAME_RAD]
         total = sum(q[3] for q in same)
         dx, dy, dyaw = (sum(q[i] * q[3] for q in same) / total for i in range(3))
         return x + dx, y + dy, yaw + dyaw
@@ -5211,7 +5241,10 @@ class RealLoop:
                 "judge": self._c_judge(fz, stop_err), "warnings": warnings,
                 **({"line_up": self._c_line_up(reg)} if self._relook_open() else {})}
 
-    LINED_UP_GAP_M = 0.020  # the blades' room on the narrow side, as asked by hand on the truck (2026-12-23)
+    # the blades' room on the narrow side at the insert's end. 0.020 (2026-12-23) sent the truck back five times of eight for
+    # 0-4 mm of it (2026-12-28), which had 16-31 mm in truth. 12: the camera has an insert move 1-8 mm sideways on the
+    # truck (lead). Under 25 it is warned (``insert_gap_narrow``)
+    LINED_UP_GAP_M = 0.012
 
     def _c_line_up(self, reg):
         """docs/plans/2026-12-23-c-near-read.md 5: is the truck, going straight ahead from ``rear``, in line with the pallet
@@ -5484,7 +5517,7 @@ class RealLoop:
 
     def _c_fits(self, fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
         """``c_region.fit_check``, the reads' own error left to a warning: a pallet in line as it was read, with the room
-        the line-up asks for (``LINED_UP_GAP_M``: 20 mm, or 3.9 degrees over the deck), was refused for the widest its
+        the line-up asks for (``LINED_UP_GAP_M``: 12 mm, or 2.3 degrees over the deck), was refused for the widest its
         single frames lay apart, added up at the worst (truck 2026-12-28: 5 mm and 0.4 degrees off, "yaw"). Without room as
         read, or over the stop, it is refused as before."""
         from forklift_core.live import c_region as cr
