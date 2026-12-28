@@ -10,7 +10,7 @@ itself, which the stereo matcher smears."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -48,6 +48,9 @@ class DeckRead:
     points: int = 0
     rms_m: float = 0.0
     wide_m: float | None = None  # the deck's width as seen, both sides read
+    # the face by the whole pallet's shape in the same frame (``whole_pallet``), where it was asked for and read. Which of the two
+    # has the turn right is not measured; how far on the face is, the outline says 11-26 mm too near (2026-12-28, 7 ways in)
+    whole: tuple[float, float, float] | None = None
 
 
 def _plane(p):
@@ -156,15 +159,28 @@ def read_deck(depth_m, intrinsics, base_from_optical, expected, deck: Deck = Dec
     return DeckRead(tuple(float(v) for v in state), "", tuple(used), n, math.sqrt(float(np.mean(np.concatenate([r for r, _ in used.values()]) ** 2))), wide)
 
 
-def read_scene(scene, expected, deck: Deck = Deck(), *, refit: bool = True):
+WHOLE_HALF_M, WHOLE_HALF_DEG = 0.08, 6.0  # the whole pallet is looked for so far about the deck, or about where it should be
+
+
+def read_scene(scene, expected, deck: Deck = Deck(), *, refit: bool = True, whole=None):
     """(``read_deck`` on a ``SceneInput``, the camera's pose it was read by). ``refit``: height and tilt from the frame's own
     floor where it shows (``floor_refit``), ten times the read's own time: once at the stand before the way in, the pose
-    given back put into the scenes after it."""
+    given back put into the scenes after it. ``whole``: the ``BundledPalletSpec`` its whole shape is read by too (``DeckRead.whole``),
+    the deck read or not; None: the deck alone."""
     if refit:
         from forklift_core.perception import floor_refit
 
         scene, _ = floor_refit.refit(scene)
-    return read_deck(scene.depth_m, scene.intrinsics, scene.base_from_optical, expected, deck), scene.base_from_optical
+    read = read_deck(scene.depth_m, scene.intrinsics, scene.base_from_optical, expected, deck)
+    if whole is not None:
+        from forklift_core.perception import whole_pallet
+
+        try:
+            got = whole_pallet.locate(scene, whole, (*(read.face or expected), WHOLE_HALF_M, WHOLE_HALF_DEG))
+        except (ValueError, ArithmeticError, np.linalg.LinAlgError):
+            got = []  # the deck's own read stands
+        read = replace(read, whole=tuple(float(v) for v in got[0][0]) if len(got) == 1 else None)
+    return read, scene.base_from_optical
 
 
 class DeckFollow:
@@ -180,6 +196,7 @@ class DeckFollow:
         self.last = None  # (s, the camera's own face) of the last read
         self.v = 0.0
         self.reads = self.missed = 0
+        self.ahead = None  # how much further on the whole pallet's read has the face than the deck's, by the last frame with both
         self.deepest = self.latest = None  # rows: the read with the tips the deepest; the last one, read or not
 
     def expected(self, at_s: float, face):
@@ -195,27 +212,45 @@ class DeckFollow:
     def took(self, at_s: float, read: DeckRead) -> dict:
         """``read`` of the frame taken at ``at_s`` as a row: ``tip_m`` the tips to the face (negative: behind it), ``side_m`` how
         far left of the forks' middle the pallet's middle stands at the tips, ``gap_m`` the least room beside a blade
-        over what of it is behind the face (straight on into it while still before), ``yaw_deg`` the pallet's turn."""
+        over what of it is behind the face (straight on into it while still before), ``yaw_deg`` the pallet's turn. How far on
+        the face is (``tip_m``) is the whole pallet's to say: the deck's own (``deck_tip_m``) and what the last frame with
+        both reads had between them (``ahead_m``; None while there was none, and ``tip_m`` is the deck's)."""
         row = {"at": at_s, "why": read.why or None, "sides": list(read.sides), "points": read.points}
         self.latest = row
+        if read.whole is not None:
+            row["whole"] = list(read.whole)
         if read.face is None:
             self.missed += 1
+            if read.whole is None:
+                return row
+            # deeper than about 19 cm the deck's edges are under the picture; its whole shape reads on to the end. Told as the
+            # deck's would be, for the depth: ``last`` and what the insert is steered by stay the deck's
+            row["by"] = "whole"
+            self._told(row, read.whole, 0.0)
             return row
         if self.last is not None and 0.0 < at_s - self.last[0] <= self.HELD_S:
             self.v = min(self.FAST_MPS, max(-self.FAST_MPS, (self.last[1][0] - read.face[0]) / (at_s - self.last[0])))
         else:
             self.v = 0.0
         self.last, self.reads = (at_s, read.face), self.reads + 1
+        if read.whole is not None:  # both of one frame, whenever it is taken in: along the way in
+            x, y, w = read.face
+            self.ahead = (read.whole[0] - x) * math.cos(w) + (read.whole[1] - y) * math.sin(w)
+        row.update(rms_mm=read.rms_m * 1000.0, ahead_m=self.ahead)
+        self._told(row, read.face, self.ahead or 0.0)
+        row["deck_tip_m"] = row["tip_m"] - (self.ahead or 0.0)
+        return row
+
+    def _told(self, row: dict, face, ahead: float) -> None:
         mx, my, mw = self.move
         c, s = math.cos(mw), math.sin(mw)
-        x, y, w = c * read.face[0] - s * read.face[1] + mx, s * read.face[0] + c * read.face[1] + my, read.face[2] + mw
-        tip = (x - self.tip_x) * math.cos(w) + y * math.sin(w)
+        x, y, w = c * face[0] - s * face[1] + mx, s * face[0] + c * face[1] + my, face[2] + mw
+        tip = (x - self.tip_x) * math.cos(w) + y * math.sin(w) + ahead
         at_tip, at_face = y + (self.tip_x - x) * math.tan(w), y
-        row.update(face=[x, y, w], tip_m=tip, side_m=at_tip, yaw_deg=math.degrees(w), rms_mm=read.rms_m * 1000.0,
+        row.update(face=[x, y, w], tip_m=tip, side_m=at_tip, yaw_deg=math.degrees(w),
                    gap_m=self.side_room - max(abs(at_tip), abs(at_face)) if tip < 0.0 else self.side_room - abs(at_face))
         if self.deepest is None or tip < self.deepest["tip_m"]:
             self.deepest = row
-        return row
 
     def summary(self) -> dict:
         return {"reads": self.reads, "missed": self.missed, "deepest": self.deepest}

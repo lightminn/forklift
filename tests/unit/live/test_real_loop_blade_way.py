@@ -486,6 +486,30 @@ def test_the_camera_on_the_deck_is_recorded_and_shown_and_moves_nothing():
     assert any(e["t"] == "deck_track" and e["why"] == "failed:ValueError" for e in failed)
 
 
+def test_the_insert_knows_how_deep_it_is_where_only_the_whole_pallet_is_read():
+    """Past about 19 cm the deck's edges are under the picture (the truck, 2026-12-28 23:10): the depth went unsaid there."""
+    from forklift_core.perception import deck_tracking as dt
+
+    class Whole(DeckLook):
+        def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+            if super().step(now_ns, face, tip_x_m, odom, rear_x_m, odom_ns) is None:
+                return None
+            row = dt.DeckFollow(tip_x_m).took(now_ns / 1e9, dt.DeckRead(None, "no_side_edge", whole=tuple(face)))
+            self.told = getattr(self, "told", []) + [(tip_x_m - face[0], row)]
+            return row
+
+    seen = []
+
+    def look_of(r):
+        look, tick = Whole(r), r.loop._deck_look_tick  # noqa: SLF001
+        r.loop._deck_look_tick = lambda *a: (tick(*a), seen.append(r.core.insert_seen_depth_m))[0]  # noqa: SLF001
+        return look
+
+    _, look, events, shown, _ = _inserted(look_of)
+    assert max(d for d in seen if d is not None) == pytest.approx(max(d for d, _ in look.told), abs=0.003) and look.told[-1][0] > 0.10
+    assert all(e["by"] == "whole" for e in events if e["t"] == "deck_track") and any(x is not None for x in shown)
+
+
 class Steers(DeckLook):
     """The camera has the pallet ``left`` m beside where it was registered, the switch on."""
 
