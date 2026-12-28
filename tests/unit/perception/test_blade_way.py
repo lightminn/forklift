@@ -1,5 +1,6 @@
 """perception/blade_way.py: what stands where the blades will pass (plan 2026-12-21 2.2)."""
 import dataclasses
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -76,6 +77,23 @@ def test_what_lies_elsewhere_in_each_frame_is_no_thing_and_one_among_it_is():
     assert bw.judge(_way(frames, AHEAD), seen=15)["why"] is None
     there = [np.vstack((f, np.random.default_rng(k).uniform(-0.004, 0.004, (20, 2)) + (1.36, -0.095))) for k, f in enumerate(frames)]
     assert bw.judge(_way(there, AHEAD), seen=15)["why"] == "blade_way_blocked"
+
+
+LOOKS = Path(__file__).parents[2] / "fixtures" / "blade_way"
+
+
+@pytest.mark.parametrize("look", ["evening_1906", "evening_1920", "afternoon"])
+def test_the_truck_s_looks_into_empty_pockets_pass_and_a_thing_drawn_into_them_does_not(look):
+    """Truck 2026-12-28, 15 frames each: the returns at the blades' height, from the rear axle (0.1 mm). The first two ended
+    missions. Drawn into every depth picture and read again: a bar 1 cm wide and 5 cm high against a leg, and one 3 cm wide
+    8 cm in. Past 9 cm the deck hides the floor: no return comes from there, whatever the rule."""
+    with np.load(LOOKS / f"{look}.npz") as z:
+        got = {k: np.split(z[k] / 1e4, np.cumsum(z[f"{k}_n"])[:-1]) for k in
+               ("empty", "beside_middle_leg", "beside_outer_leg", "8cm_in")}
+        path = [(0.0, 0.0, 0.0), (float(z["go_m"]), 0.0, 0.0)]
+    said = {k: bw.judge(_way(frames, path), seen=15) for k, frames in got.items()}
+    assert said.pop("empty")["why"] is None
+    assert {k: (v["why"], v["over"]) for k, v in said.items()} == {k: ("blade_way_blocked", 15) for k in said}
 
 
 def test_the_way_follows_the_path_not_the_truck_s_nose():
