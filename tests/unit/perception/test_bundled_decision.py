@@ -298,6 +298,24 @@ def test_c_one_place_read_turned_two_ways_is_one_pallet_to_look_at_again(yaws, v
     assert {"c_low_votes"} <= set(got.flags) and "c_competitor_seen" not in got.flags and got.confidence == "low"
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_c_the_same_pallet_read_turned_still_says_its_openings_are_blocked(order):
+    """Codex P1: six clear frames at 0 deg, six blocked at +4 and three at -4; which came first must not settle it."""
+    def shut(yaw):
+        return bd.Entry(0.80, 0.0, math.radians(yaw), "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    parts = ([_f(_e(0.80))] * 6, [_f(shut(4.0))] * 6, [_f(shut(-4.0))] * 3)
+    got = _c([f for i in order for f in parts[i]], {**DEC, "n_c_frames": 15}, openings_apart=True)
+    assert got.status == "c_result" and got.blocked == 9 and bd.mostly_blocked(got.blockage)
+
+
+@pytest.mark.parametrize("n, wide", [(5, True), (3, True), (2, True), (1, False)])
+def test_c_a_turn_read_otherwise_more_than_once_is_a_wide_spread(n, wide):
+    """Codex P2: 0 deg against 8 deg, 15 mm aside: looked at again, not gone into on the majority's word."""
+    got = _c([_f(_e(0.80))] * (15 - n) + [_f(_e(0.80, 0.015, 8.0))] * n, {**DEC, "n_c_frames": 15})
+    assert got.status == "c_result" and got.rivals == () and got.votes == 15 - n
+    assert ("c_spread_wide" in got.flags) is wide and got.confidence == ("low" if wide else "high")
+
+
 @pytest.mark.parametrize("other", [_e(0.80, 0.05, 4.0), _e(0.80, 0.0, 180.0)])
 def test_c_another_place_or_a_face_the_other_way_is_still_another_pallet(other):
     reads = [_f(_e(0.80))] * 4 + [_f(other)] * 2

@@ -623,7 +623,8 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     (``HARD_REASONS``). The members are every finite read near a vote of the chosen cluster; a blocked one is the
     physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``) -- but one that stands
     where the chosen cluster does and is only turned otherwise: two pallets do not stand in one place (``_same_ground``;
-    the truck's looks of 2026-12-22 and 23 from 1.4-1.8 m, one pallet read -3 to +5 deg, were called two). Shortfalls warn on
+    the truck's looks of 2026-12-22 and 23 from 1.4-1.8 m, one pallet read -3 to +5 deg, were called two). Such a read is a
+    member -- its openings count into ``blocked`` -- and, in two frames or more, part of the spread. Shortfalls warn on
     the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence.
 
     ``openings_apart`` (docs/plans/2026-12-23-c-near-read.md 4): what is said of the openings alone (``OPENINGS``) takes
@@ -697,17 +698,22 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     best = max(groups, key=len)
     members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
     member_ids = {id(e) for _, e in members}
-    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every
-                   if (not e.evidence_only or legs and legs_alone(e)) and id(e) not in member_ids
-                   and not any(_same_ground(e, v, cm) for _, v in best))
+    others = [(k, e) for k, e in every
+              if (not e.evidence_only or legs and legs_alone(e)) and id(e) not in member_ids]
+    turned = [(k, e) for k, e in others if any(_same_ground(e, v, cm) for _, v in best)]
+    turned_ids = {id(e) for _, e in turned}
+    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in others if id(e) not in turned_ids)
+    members = sorted(members + turned, key=lambda m: m[0])  # the same pallet: what it says of the openings counts too
     rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg, centre_depth_m=centre_depth_m)
     if rv == "c_ambiguous":
         return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
     face = _median(best, win)
     flags = ["c_competitor_seen"] if rv else []
-    along = [_local(win, e.x, e.y)[0] for _, e in best]
-    lateral = [_local(win, e.x, e.y)[1] for _, e in best]
-    yaws = [math.degrees(_wrap(e.yaw - win.yaw)) for _, e in best]
+    # a turn read otherwise in two frames or more is the turn not known yet (Codex P2): wide, looked at from nearer
+    read = [*best, *(turned if len({k for k, _ in turned}) > 1 else ())]
+    along = [_local(win, e.x, e.y)[0] for _, e in read]
+    lateral = [_local(win, e.x, e.y)[1] for _, e in read]
+    yaws = [math.degrees(_wrap(e.yaw - win.yaw)) for _, e in read]
     spread = (max(lateral) - min(lateral), max(along) - min(along), max(yaws) - min(yaws))
     reasons: dict = {}
     if legs:
