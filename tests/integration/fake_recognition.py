@@ -30,6 +30,7 @@ import math
 import os
 import struct
 import time
+import types
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,11 +157,12 @@ def install(cfg: dict) -> None:
 
             self._pa, self.how, self._newest, self.rng = pallet_align, how, DeckLook.newest.fget, np.random.default_rng((seed, 77))
             self.every_ns, self.on, self.seen, self.seen_n = (1000 if how == "look" else 200) * MS, False, None, 0
+            self.follow = types.SimpleNamespace(ahead=0.0)  # no reading of the whole pallet beside the deck's
 
         def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
             odom = tuple(float(v) for v in odom)
             if not self.on:
-                self.on, self.n, self._seen, self.begun, self.box, self.was = True, 0, 0, -10**18, None, odom
+                self.on, self.n, self._took_ns, self.begun, self.box, self.was = True, 0, 0, -10**18, None, odom
                 self._sight = self._pa.Sight(tip_x_m - rear_x_m)
                 self.bias = self.rng.normal(0.0, 0.004), math.radians(self.rng.normal(float(os.environ.get("FK_DECK_BIAS_DEG", "1.0")), 0.5))
             self._sight.rolled(self.was, odom)
@@ -174,7 +176,7 @@ def install(cfg: dict) -> None:
                 self.begun, self.box = now_ns, (now_ns, (x, tip - self._sight.tip_m * math.sin(off), off), odom)
             elif self.box is not None and now_ns - self.box[0] >= 300 * MS:
                 at, pose, then = self.box
-                self.box, self._seen, self.n = None, at, self.n + 1
+                self.box, self._took_ns, self.n = None, at, self.n + 1
                 self._sight.took(self._pa.since(pose, then, odom))
                 x, side, off = pose
                 tip = side + self._sight.tip_m * math.sin(off)
