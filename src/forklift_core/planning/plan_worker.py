@@ -176,6 +176,7 @@ def _scene(path: str) -> dict:
 # the failures a far wall's growth makes (plan 2026-12-17-far-growth-replan); ``no_path`` only where the caller says so
 # (``near_on``): its search costs its time twice
 NEAR_ON = ("invalid_goal", "straight_collision")
+DROP_MOVE_S = 15.0  # the search for the nearest drop place that works, beside the carry's own (4 s for one 20 cm off)
 
 
 def near_kwargs(kwargs: dict) -> dict | None:
@@ -684,7 +685,15 @@ def _run(name: str, payload: dict):
             result, short = _short_first(pm, fn, payload, result, near_from is not None, bool(same.get("same_path")))
             if short is not None:
                 same, late = {"same_path": False, "short_move": list(short)}, False
-        return {"result": result, "tight": tight, **({"permit_clearance": True} if permit else {}),
+        moved = {}
+        if payload.get("drop_moves") and result.status in NEAR_ON:  # refused at the drop itself, not on the way
+            from forklift_core.planning.placement_check import nearest_drop
+
+            ask = payload.get("permit_args", payload["args"])
+            kw = payload.get("permit_kwargs", payload["kwargs"])
+            moved = {"drop_move": nearest_drop(*ask, **{**(near_kwargs(kw) or kw),
+                                                        "until": time.monotonic() + DROP_MOVE_S})}
+        return {"result": result, "tight": tight, **moved, **({"permit_clearance": True} if permit else {}),
                 **({} if confirmed is None else {"confirmed": confirmed}),
                 **({} if near_from is None else {"near_growth": near_from}),
                 **({} if near_try is None else {"near_try": near_try}),

@@ -2315,6 +2315,8 @@ class MissionCore:
                         payload = self._leg_payload("transport", grid_world(sc_), start_, grid_kwargs(None),
                                                     retry_on=("invalid_start", "no_path"))
                         payload.update(self._ahead_tag("transport", rear_))
+                        if self._drop_move_due(t_):
+                            payload["drop_moves"] = True
                     else:
                         sc_ = scenario if slam is None else slam.get("return_scenario", slam.get("transport_scenario", scenario))
                         sc_ = self._placed_world(sc_)  # transport plan PR-b 1: around the put-down pallet
@@ -12205,6 +12207,65 @@ class MissionCore:
             self.arm_docking()
         self._refresh_for_new_leg(t, rear)
 
+    # --- a drop the carry cannot get into, moved by the operator (docs/plans/2026-12-29-drop-place-moves.md) ---------------
+    DROP_REFUSED_TRIES, DROP_MOVE_AGAIN_S = 2, 10.0  # answers refused at the drop before a place is looked for; then anew
+    drop_offer = None  # {"gen", "at", "status", "move", "pose"}: the nearest place that works (move None: none near by)
+    _drop_moved_s = None
+
+    def drop_open(self) -> bool:
+        """The carry's way is still to be found: the truck stands with the load, and the drop may be another place."""
+        site = getattr(self.pending or self.grid_need, "site", None)
+        return (self.real_transport_core() and self.ms.phase == "transport" and self.commands.status == "running"
+                and (site == "live_leg" or not (self.obstacle or {}).get("live_replanned", {}).get("transport")))
+
+    def _drop_move_due(self, t: float) -> bool:
+        if not self.real_transport_core():
+            return False
+        since, own = self._drop_moved_s, self.obstacle.get("live_plans", ())
+        said = [lp["status"] for lp in own if lp["phase"] == "transport" and (since is None or lp["time_s"] >= since)]
+        last = said[-self.DROP_REFUSED_TRIES:]
+        if len(last) < self.DROP_REFUSED_TRIES or not all(s in ("invalid_goal", "straight_collision") for s in last):
+            return False
+        offer = self.drop_offer
+        return offer is None or offer["gen"] != self.commands.mission_gen or t - offer["at"] >= self.DROP_MOVE_AGAIN_S
+
+    def _drop_scenario(self):
+        return (self.slam or {}).get("transport_scenario", self.options.scenario)
+
+    def _drop_offered(self, t: float, move, status: str) -> None:
+        site = self._drop_scenario().destination
+        pose = None if move is None else [float(site.x_m + move[0]), float(site.y_m + move[1]), float(site.yaw_rad)]
+        self.drop_offer = {"gen": self.commands.mission_gen, "at": float(t), "status": str(status), "move": move, "pose": pose}
+        self.hooks.warn(t, "drop_place_refused", {"status": str(status), "move": move, "pose": pose},
+                        key=None if move is None else tuple(move))
+
+    def drop_offer_now(self) -> dict | None:
+        """What the console shows of it: only for this mission's carry, while its way is still to be found."""
+        offer = self.drop_offer
+        return offer if offer is not None and offer["gen"] == self.commands.mission_gen and self.drop_open() else None
+
+    def move_drop(self, t: float, pose) -> bool:
+        """The operator's other drop for the load on the forks: the mission's own from now on, its way looked for at once.
+        False: not now (the truck is on its way, or has no load yet)."""
+        if not self.drop_open():
+            return False
+        x, y, yaw = (float(v) for v in pose)
+        was = self._drop_scenario().destination
+
+        def at(scenario):
+            return replace(scenario, destination=replace(scenario.destination, x_m=x, y_m=y, yaw_rad=yaw))
+        self.options.scenario = at(self.options.scenario)
+        for key in ("transport_scenario", "return_scenario"):
+            if self.slam is not None and key in self.slam:
+                self.slam[key] = at(self.slam[key])
+        if self.pending is not None and self.pending.site == "live_leg":
+            self._drop(self.pending, t, "drop_moved", count=False)  # its answer is about the other place
+        self._aheads_end()  # and so is a way home planned from there
+        self.obstacle["live_retry_after_s"], self._drop_moved_s, self.drop_offer = float(t), float(t), None
+        self.state.setdefault("drop_moved", []).append(
+            {"time_s": float(t), "from": [float(was.x_m), float(was.y_m), float(was.yaw_rad)], "to": [x, y, yaw]})
+        return True
+
     def _live_leg_finish(self, p, value, t: float, rear) -> None:
         ms, obstacle, state, paths, trackers, hooks, slam = (self.ms, self.obstacle, self.state, self.paths,
                                                              self.trackers, self.hooks, self.slam)
@@ -12224,6 +12285,8 @@ class MissionCore:
         if ms.phase == "return_home":  # plan 2026-10-27 R6
             note_return_backoff(state, "live_leg", value.get("first_backoff"), False)
             note_return_backoff(state, "live_leg", getattr(live, "start_backoff", None), live.success)
+        if "drop_move" in value:
+            self._drop_offered(t, value["drop_move"], live.status)
         if not live.success:
             tries = sum(1 for lp in obstacle["live_plans"] if lp["phase"] == ms.phase)
             if self.real_transport_core():

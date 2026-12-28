@@ -528,3 +528,63 @@ def test_the_pages_room_before_a_rounds_drop_is_the_drives_over_the_map():
         assert not as_asked(*how, need - 0.10)
     assert as_asked(1.959, 1.29, 0.0, 3.0, half + 0.05)
     assert not as_asked(1.959, 1.29, 0.0, 3.0, half - 0.05)
+
+
+# --- the place the carry refuses, once the pallet is on the forks (docs/plans/2026-12-29-drop-place-moves.md) --------------
+def _carry(wall_y=None, box=None):
+    import math as m
+
+    import numpy as np
+
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Bounds as B, Pose2D as P
+    from forklift_core.planning.grid_collision import OccupancyGrid as G
+
+    g = pm.SyntheticMissionGeometry()
+    grid = np.zeros((240, 160), dtype=bool)  # x -2..10, y -4..4
+    if wall_y is not None:
+        grid[100:, m.floor((wall_y + 4) / 0.05):] = True  # from x = 3 on: the start stands clear
+    if box is not None:
+        x0, x1, y0, y1 = (round(v / 0.05) for v in (box[0] + 2, box[1] + 2, box[2] + 4, box[3] + 4))
+        grid[x0:x1, y0:y1] = True
+    sc = pm.TransportScenario(0, P(0.0, 0.0, 0.0), pm.PalletSite(-1.0, -3.0, 0.0), pm.PalletSite(5.0, 0.0, 0.0), (),
+                              B(-2.0, 10.0, -4.0, 4.0))
+    cfg = pm.make_transport_planner_config()
+    kw = {"geometry": g, "travel_config": None, "occupancy": G(-2.0, -4.0, 0.05, grid)}
+    return {"kind": "transport", "args": (sc, P(0.0, 0.0, 0.0), cfg), "kwargs": kw, "tight_args": (sc, P(0.0, 0.0, 0.0), cfg),
+            "tight_kwargs": kw}
+
+
+def test_a_carry_refused_at_the_drop_tells_the_nearest_place_it_reaches():
+    from forklift_core.planning import plan_worker as pw
+
+    half = _carry()["kwargs"]["geometry"].loaded_footprint.half_width_m
+    job = _carry(wall_y=half - 0.05)
+    assert "drop_move" not in pw._run("leg", job)  # not asked for: as before
+    out = pw._run("leg", {**job, "drop_moves": True})
+    assert not out["result"].success and out["result"].status in pw.NEAR_ON
+    dx, dy = out["drop_move"]
+    assert dy < 0 and abs(dx) < 0.1 and 0.1 <= -dy <= 0.25  # straight away from the wall, no farther than it needs
+    sc, start, cfg = job["args"]
+    from dataclasses import replace
+    there = replace(sc, destination=replace(sc.destination, x_m=sc.destination.x_m + dx, y_m=sc.destination.y_m + dy))
+    assert pw._run("leg", {**job, "args": (there, start, cfg), "drop_moves": True})["result"].success
+
+
+def test_a_way_that_is_shut_tells_no_place(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.planning import pallet_mission as pm, plan_worker as pw
+
+    monkeypatch.setattr(pm, "plan_transport_leg", lambda *a, **k: SimpleNamespace(success=False, status="no_path"))
+    assert "drop_move" not in pw._run("leg", {**_carry(), "drop_moves": True})  # the drop itself is free
+
+
+def test_no_place_near_by_is_told_in_time():
+    import time as clock
+
+    from forklift_core.planning import plan_worker as pw
+
+    began = clock.monotonic()
+    out = pw._run("leg", {**_carry(box=(3.0, 10.0, -4.0, 4.0)), "drop_moves": True})
+    assert out["drop_move"] is None and clock.monotonic() - began < 10.0

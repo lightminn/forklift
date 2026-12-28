@@ -24,6 +24,7 @@ from .pallet_mission import (
     _straight_plan,
     make_transport_planner_config,
     plan_transport,
+    plan_transport_leg,
     site_poses,
 )
 from .path_compare import reverse_within_end
@@ -36,6 +37,7 @@ NO_ROUTE = {"approach": "no_route_to_pallet", "insert": "no_route_to_pallet", "e
             "transport": "no_route_to_drop", "delivery": "no_route_to_drop", "withdraw": "no_route_to_drop",
             "return": "no_route_home", "return_home": "no_route_home"}
 STEP_M, REACH_M, HEADINGS = 0.05, 1.5, 16
+NO_WAY_APART_M = 0.2  # ``nearest_drop``: the next place tried this far from one with room but no way to it
 PATH_STEP_M = 0.10  # the preview path's sample spacing
 # the ways round the pallets put down and the supports, for the screen's judgement (``judge``): each search of its plan
 # (a failed plan searches round them twice or more). A mission gives them other_pallets.DETOUR_S; a spot with no way round them then took minutes to be told (ws1 job 30117: 296 s),
@@ -103,6 +105,32 @@ def suggest_move(item: str, pose, **scene) -> list | None:
             dx, dy = k * STEP_M * math.cos(a), k * STEP_M * math.sin(a)
             if static_reason(item, (x + dx, y + dy, yaw), **scene) is None:
                 return [round(dx, 3), round(dy, 3)]
+    return None
+
+
+def nearest_drop(scenario: TransportScenario, start: Pose2D, config, *, geometry, occupancy, until: float, **kw) -> list | None:
+    """(dx, dy) on the map from the drop to the nearest place, its heading kept, that the carry from ``start`` reaches with
+    the very call that refused this one (docs/plans/2026-12-29-drop-place-moves.md): the last straight in and the way out
+    looked at first, then the whole way planned. None: none within ``REACH_M``, or not by ``until`` (monotonic)."""
+    site, no_way = scenario.destination, []
+    for k in range(1, round(REACH_M / STEP_M) + 1):
+        for h in range(HEADINGS):
+            a = 2 * math.pi * h / HEADINGS
+            dx, dy = k * STEP_M * math.cos(a), k * STEP_M * math.sin(a)
+            if any(math.hypot(dx - x, dy - y) < NO_WAY_APART_M for x, y in no_way):
+                continue
+            if time.monotonic() >= until:
+                return None
+            moved = dataclasses.replace(site, x_m=site.x_m + dx, y_m=site.y_m + dy)
+            at = site_poses(moved, geometry)
+            if not all(_straight_plan(at[one], at[two], d, [], fp, scenario.bounds, config.clearance_m, occupancy).success
+                       for one, two, d, fp in (("predelivery", "delivery", 1, geometry.loaded_footprint),
+                                               ("delivery", "withdrawn", -1, geometry.unloaded_footprint))):
+                continue
+            if plan_transport_leg(dataclasses.replace(scenario, destination=moved), start, config, geometry=geometry,
+                                  occupancy=occupancy, **{**kw, "deadline": until}).success:
+                return [round(dx, 3), round(dy, 3)]
+            no_way.append((dx, dy))
     return None
 
 
