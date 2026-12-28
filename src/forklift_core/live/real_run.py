@@ -417,6 +417,11 @@ def linked_play(kin):
     return play if getattr(play, "everywhere", False) else None
 
 
+# docs/plans/2026-12-29-shorter-ways.md: how a way's search joins its goal, as the simulator's runs do since D7, no piece of the join
+# shorter than 0.25 m. With the default (one gear, of any length, the first free) an empty room's way home went once round it, 30 m.
+WAY_CONNECTION = {"goal_connection": "reeds_shepp", "shot_cap_m": 4.0, "rs_min_segment_m": 0.25}
+
+
 def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
     """(settings, planner config, the plan's curvature cap): every cap is the steering's command range (the map's ends
     drawn in by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a); with the
@@ -444,7 +449,7 @@ def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
     return settings, pm.make_transport_planner_config(
         curvature_limit_inv_m=plan, margin_ratio=ratio,
-        **({"spot_turns": True, "clearance_m": NARROW_CLEAR_M} if narrow_aisle else {})), plan
+        **({"spot_turns": True, "clearance_m": NARROW_CLEAR_M} if narrow_aisle else WAY_CONNECTION)), plan
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
