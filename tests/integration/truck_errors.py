@@ -12,6 +12,7 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import os
 import random
 import threading
 import time
@@ -157,7 +158,8 @@ class WholeLooks:
     """The reading that fits the whole pallet to 15 frames laid over one another (feat/realdata-reads, da33eab3c), as it read
     the truck's 93 looks again: a place every time, off by one error for as long as the truck stands there and by a little of
     each look's own. ``read_errors_whole_v2.json`` beside the other table: the middle and the spread (mm, mm, degrees) by the
-    lens's distance, two looks from one stand, and how often it asks for a look from nearer. The seconds are assumed."""
+    lens's distance, two looks from one stand, and how often it asks for a look from nearer. The seconds are assumed: 15 frames
+    in 1.05 s and 2 s of reading, from the laptop's times and the truck's ratio to it; ``FK_LOOK_S`` another."""
 
     def __init__(self, seed: int, table=LOOKS.with_name("read_errors_whole_v2.json")) -> None:
         self.rng, self.t, self.stand = random.Random(3000 + seed), json.loads(Path(table).read_text()), None
@@ -173,4 +175,4 @@ class WholeLooks:
             if asks is None and p < share:
                 asks = name
             p -= share
-        return {"votes": 15, "seconds": self.t["seconds_assumed"], "asks": asks, "off": (x / 1e3, y / 1e3, math.radians(yaw))}
+        return {"votes": 15, "seconds": float(os.environ.get("FK_LOOK_S", self.t["seconds_assumed"])), "asks": asks, "off": (x / 1e3, y / 1e3, math.radians(yaw))}
