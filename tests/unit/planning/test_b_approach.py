@@ -949,6 +949,23 @@ def test_a_mission_begins_beside_a_wall_as_near_as_the_permission_lets_it(gap_m,
     assert _lens(poses) == pytest.approx(C_STOP + BACK, abs=1e-3)  # to the stand, as any way
 
 
+@pytest.mark.parametrize("ahead_m, begins", [(0.07, True), (0.03, False)])
+def test_what_lies_before_the_stop_keeps_its_room(ahead_m, begins):
+    """Codex: with 1 cm before the stop too, the permission stood the truck 3.5 cm short of it, and nothing asked again."""
+    from forklift_core.planning import plan_worker as pw
+
+    _, _, job = _to_begin(0.04)
+    poses = np.asarray(pw._run("plan_approach", job)["result"].approach.poses)
+    x, y, yaw = poses[-1]
+    tip = x + G.unloaded_footprint.front_m * math.cos(yaw), y + G.unloaded_footprint.front_m * math.sin(yaw)
+    occ = job["kwargs"]["occupancy"]
+    grid = np.array(occ.occupied)
+    i = math.ceil((tip[0] + ahead_m - occ.origin_x_m) / occ.resolution_m - 1e-9)  # the first cell wholly past it
+    grid[i, int((tip[1] - occ.origin_y_m) / occ.resolution_m)] = True
+    got = pw._run("plan_approach", {**job, "kwargs": {**job["kwargs"], "occupancy": dataclasses.replace(occ, occupied=grid)}})
+    assert got["result"].success is begins, got["result"].status
+
+
 def test_a_start_with_room_is_asked_no_more_than_before(monkeypatch):
     from forklift_core.planning import plan_worker as pw
 

@@ -603,7 +603,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
                   budget_s: float | None = None, relook_m: float | None = None, relook_bend: dict | None = None,
-                  permit_clearance_m: float = 0.0, back_off_m: float = 0.0,
+                  permit_clearance_m: float = 0.0, stop_clearance_m: float = 0.0, back_off_m: float = 0.0,
                   back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
                   turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0]) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
@@ -623,7 +623,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md 6): searched at this clearance, the
     permission's own, where the planner's is wider; the pallet itself is kept as far from as before. Not for the relook
-    move. The worker asks it after both grids had no way at the planner's.
+    move. The worker asks it after both grids had no way at the planner's. ``stop_clearance_m`` over it: what the last straight
+    keeps before the truck all the same, so that it is not stood short of its stop (plan 2026-12-29-leaves-a-wall).
 
     ``back_off_m`` > 0 (docs/plans/2026-12-27-too-close-start.md): a start the pallet's rectangle leaves no search from goes
     straight back first, at most this far, and the way is searched from there (``_backs_off``; ``back_off_least``: the
@@ -750,6 +751,12 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         tail = note("approach_straight", _straight_plan(
             to["prealign"], to["approach"], 1, props + [pallet_], geo.unloaded_footprint, bounds,
             approach_config.clearance_m, docking_occupancy if docking_occupancy is not None else occupancy))
+        if tail.success and stop_clearance_m > approach_config.clearance_m:  # the pallet itself has its room above
+            hull = replace(geo.unloaded_footprint, front_m=geo.unloaded_footprint.front_m + stop_clearance_m
+                           - approach_config.clearance_m)
+            tail = note("approach_stop", _straight_plan(
+                to["prealign"], to["approach"], 1, props, hull, bounds, approach_config.clearance_m,
+                docking_occupancy if docking_occupancy is not None else occupancy))
         if not tail.success:
             return done(MissionPlan(False, f"approach:{tail.status}"))
         return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
