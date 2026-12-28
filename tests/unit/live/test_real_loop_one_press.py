@@ -221,16 +221,15 @@ def test_something_seen_in_the_pocket_it_comes_up_again_and_reads_anew():
     assert goes_in(r, 4) == "complete"
 
 
-def test_seen_just_before_the_forks_go_in_it_comes_up_again_too():
-    r = press_rig()
-    put(r)
-    pressed(r)
-    arrived_again(r, 1)
-    camera_at_the_stand(r)
-    rounds, tip = [True, True, False, False], r.core.geometry.axle_to_fork_tip_m
+def in_the_way_at(r, rounds):
+    """The looks from the stand just before the insert: at each True a thing in the left pocket, in every frame."""
+    tip = r.core.geometry.axle_to_fork_tip_m
 
     class Look:
+        asked = 0
+
         def start(self, t0_ns, n):
+            self.asked += 1
             self.n, self.thing = n, rounds.pop(0) if rounds else False
 
         def poll(self, now_ns):
@@ -238,13 +237,40 @@ def test_seen_just_before_the_forks_go_in_it_comes_up_again_too():
             at = np.random.default_rng(0).uniform(-0.004, 0.004, (30, 2)) + (tip - REAR + 0.35, r.loop.recognition.s.fork_blades[0][0])
             return [np.vstack((legs, at)) if self.thing else legs] * self.n, [True] * self.n, now_ns
 
-    r.loop.recognition.s.way_look = Look()
+    look = r.loop.recognition.s.way_look = Look()
+    return look
+
+
+def test_seen_just_before_the_forks_go_in_it_comes_up_again_too():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    in_the_way_at(r, [True, True, False, False])
     run_until(r, lambda: len(r.loop.session.results) >= 2, limit=8000)
-    assert r.loop.session.results[-1]["reason"] in rl_mod.GO_BLOCKED, r.loop.session.results[-1]
+    assert r.loop.session.results[-1]["reason"] == rl_mod.GO_BLOCKED, r.loop.session.results[-1]
     stood = tuple(r.loop.odom_pose)
     run_until(r, lambda: len([e for e in r.got if e.get("t") == "b_mission"]) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
     again = [e for e in r.got if e.get("t") == "b_mission"][-1]
     assert notes(r)[-1:] != ["person"] and again["start_rear"] == pytest.approx(stood, abs=0.02), r.loop.relook_last
+
+
+def test_seen_first_as_the_insert_s_first_piece_is_written_it_is_the_person_s():
+    """The look gone stale and taken again there: the insert has begun, and its end leaves the field recovery."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    look = in_the_way_at(r, [False, True, True])
+    run_until(r, lambda: r.core.ms.phase == "insert", limit=8000)
+    assert look.asked == 1
+    r.loop._c_way["at_ns"] -= int(3e9)  # noqa: SLF001 -- the first piece waits past the look's hold
+    run_until(r, lambda: len(r.loop.session.results) >= 2, limit=8000)
+    assert r.loop.session.results[-1]["reason"] == "real:first_byte:blade_way_blocked", r.loop.session.results[-1]
+    r.tick(200)
+    assert r.core.field_recovery is not None and len([e for e in r.got if e.get("t") == "b_mission"]) == 1
 
 
 def test_seen_there_every_time_the_person_is_called_and_a_press_reads_anew():
@@ -265,8 +291,10 @@ def test_seen_there_every_time_the_person_is_called_and_a_press_reads_anew():
     last = r.loop.relook_last
     assert last["state"] == "person" and last["why"] == "blade_way_blocked" and last["blocked"] == 3, last
     looks = r.loop.recognition.observe["observe_id"]
+    r.loop._relook["faces"] = [((9.0, 9.0, 0.0), 15)]  # noqa: SLF001 -- a read of before the person set the pallet right
     reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
     assert reply["t"] == "ack" and reply["observe_id"] > looks, reply
+    assert r.loop._relook["faces"] == []  # noqa: SLF001 -- weighs in no more (Codex 2026-12-28)
     r.tick()
     assert goes_in(r, 7) == "complete"
 

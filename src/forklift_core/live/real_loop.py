@@ -205,7 +205,7 @@ GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short stra
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
 # the way in ended before the forks went in, something seen where they would go: come up again and read anew, this often
-GO_BLOCKED = ("blade_way_blocked", "real:first_byte:blade_way_blocked")
+GO_BLOCKED = "blade_way_blocked"
 # a start too close to the pallet with no way to its stand (docs/plans/2026-12-27-too-close-read-first.md)
 READ_HALF_RAD = math.radians(38.0)  # both ends of the face this near the lens' axis are in the depth picture (0.82 of the way ahead)
 TURNS_S = 60.0  # a way of short turns is looked for this long at most, once the pallet was read from near: 18 to 24 s for the first
@@ -3845,7 +3845,7 @@ class RealLoop:
         x, y, yaw = (float(v) for v in h["end_odom_rear"])
         path = np.array([(x, y, yaw), (x + d * math.cos(yaw), y + d * math.sin(yaw), yaw)])
         tip = float(self.core.geometry.axle_to_fork_tip_m)
-        return any(bw.judge(bw.in_the_way(low, path, blades=rec_.s.fork_blades, tip_m=tip), seen=len(low))["why"]
+        return any(bw.judge(bw.in_the_way(low, path, blades=rec_.s.fork_blades, tip_m=tip), seen=len(low), looked=bw.looked(low))["why"]
                    for low in looks)
 
     def _relook_step(self, rl: dict) -> tuple:
@@ -4175,7 +4175,7 @@ class RealLoop:
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0), broken=None,
-                  blocked=None)
+                  blocked=None, faces=[])
         rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
@@ -4461,7 +4461,7 @@ class RealLoop:
         row = row if row is not None else self.session.results[-1] if self.session.results else {}
         return (rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in" and rl.get("step") == "in"
                 and rl.get("in_mission") is not None and row.get("mission_id") == rl["in_mission"]
-                and row.get("reason") in GO_BLOCKED and self.core.commands.status not in self.MISSION_ACTIVE)
+                and row.get("reason") == GO_BLOCKED and self.core.commands.status not in self.MISSION_ACTIVE)
 
     def _go_blocked_again(self, rl: dict, now_ns: int) -> None:
         """The approach once more from here, which backs off first and has the camera read the pallet anew: what one look saw
@@ -5308,14 +5308,13 @@ class RealLoop:
 
         gen, looks = (self._relook or {}).get("low") or (None, [])
         for before in looks if gen is not None and gen == reg.extra.get("handoff_gen") else ():
-            verdict = None if before is low else bw.judge(counts(before), seen=len(before))
+            verdict = None if before is low else bw.judge(counts(before), seen=len(before), looked=bw.looked(before))
             if verdict is not None and verdict["why"] is not None:
                 return {**verdict, "detail": "earlier_look"}
-        return bw.judge(counts(low), seen=int(cand.low_seen))
+        return bw.judge(counts(low), seen=int(cand.low_seen), looked=bw.looked(low))
 
     WAY_LOOK_FRAMES = 5
     WAY_LOOK_S = 4.0  # past it the insert goes on with the first look, warned
-    WAY_LOOK_MIN_POINTS = 100  # the pallet's own legs at the blades' height: a frame with fewer did not see the way
     WAY_LOOK_FRESH_S = 2.0  # a clear look older than this when the insert would start is taken again
     WAY_LOOK_AGAIN = 3
 
@@ -5354,17 +5353,17 @@ class RealLoop:
                 ahead = max(0.0, depth - float(tip_depth_m))
                 rear = (float(s.rear_offset_m), 0.0, 0.0)
                 st["frames"] += [bw.moved(q, rear) for q in low if q is not None]
-                st["points"] = bw.in_the_way(st["frames"], [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)], blades=blades,
-                                              tip_m=float(g.axle_to_fork_tip_m))
+                way = {"rears": [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)], "blades": blades, "tip_m": float(g.axle_to_fork_tip_m)}
+                st["points"] = bw.in_the_way(st["frames"], **way)
                 st["seen"] += sum(1 for q, f in zip(low, floor_seen, strict=True)
-                                  if f and q is not None and len(q) >= self.WAY_LOOK_MIN_POINTS)
+                                  if f and q is not None and len(q) >= bw.SAW_POINTS)
                 st["rounds"] += 1
-                if st["rounds"] == 1 and any(n >= bw.POINTS for n in st["points"]):
+                if st["rounds"] == 1 and bw.fullest(st["frames"], **way) >= bw.POINTS:
                     look.start(st["at_ns"] + 1, self.WAY_LOOK_FRAMES)
                     st["began_ns"] = now_ns
                     return "wait:blade_way"
                 st["done"] = "looked"
-        verdict = bw.judge(st["points"], seen=st["seen"])
+        verdict = bw.judge(st["points"], seen=st["seen"], looked=bw.looked(st["frames"]))
         if verdict["why"] is None and st["done"] == "looked" and st["again"] < self.WAY_LOOK_AGAIN \
                 and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9):
             # a passing look read too late (a wait while its frames were read): new frames first

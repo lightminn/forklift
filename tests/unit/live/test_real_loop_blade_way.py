@@ -159,6 +159,18 @@ def test_a_thing_seen_once_is_looked_at_again_and_half_of_the_ten_stop_it(second
         assert "insert" not in stages(r) and r.core.field_recovery is None  # cargo free
 
 
+def test_a_thing_in_one_frame_is_looked_at_again_though_the_frames_agree_on_thin_returns_elsewhere():
+    """Codex 2026-12-28: ten returns at one place in all five frames hid the thing one frame had, and no more were taken."""
+    r = _rig()
+    first = _stand_frames(r, [1, 0, 0, 0, 0])
+    g = r.core.geometry
+    thin = _block(g.axle_to_fork_tip_m + 0.30 - float(r.loop.recognition.s.rear_offset_m) + 0.12, _blade(r, 1), 10)
+    look = _at_the_stand(r, [[np.vstack((f, thin)) for f in first], _stand_frames(r, [1] * 5)])
+    assert len(look.asked) == 2
+    run_until(r, lambda: r.loop.session.results, limit=2000)
+    assert [e["reason"] for e in r.loop.session.results] == ["blade_way_blocked"]
+
+
 @pytest.mark.parametrize("got, look", [(None, "timeout"), ("no_reader", "no_reader"), ("failed:X", "failed:X"),
                                        ([None] * 5, "looked")])
 def test_no_second_look_is_a_warning_not_a_stop(got, look):

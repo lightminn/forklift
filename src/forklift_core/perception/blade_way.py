@@ -17,6 +17,7 @@ import numpy as np
 LOW_Z_M = (0.025, 0.055)
 AHEAD_M, HALF_Y_M = 1.60, 0.60  # kept: this far ahead of the lens and to each side of it
 POINTS = 16                  # this many in a 2 x 2 cm block stand in the way (empty: 0 in 376 frames)
+SAW_POINTS = 100  # the pallet's own legs at the blades' height: a frame with fewer returns there did not see the way
 FRAMES = 3                   # ... at one place in this many of the frames at least, and in half of them (``needed``)
 BLADE_M = 0.35               # a blade's length behind its tip
 # where the truck stands, the blades' own returns: this much beside and ahead of them (the mount's 2 mm along error
@@ -127,6 +128,11 @@ def _fine(poses) -> np.ndarray:
     return np.column_stack((np.interp(s, at, q[:, 0]), np.interp(s, at, q[:, 1]), np.interp(s, at, yaw)))
 
 
+def looked(frames) -> int:
+    """The frames the camera read the pallet's bottom in at all: the others say nothing of the way."""
+    return sum(1 for f in frames if len(f) >= SAW_POINTS)
+
+
 def needed(looked: int, least: int = FRAMES) -> int:
     """The frames of ``looked`` that must show a thing at one place. A thing lies where it lies in every frame. In the light of
     an evening the camera scattered returns over the empty pockets, 17 to 19 of them in one block of some frames and never
@@ -176,20 +182,27 @@ def in_the_way(frames, rears, *, blades, tip_m: float, least: int = FRAMES) -> l
     grid = np.zeros((len(frames), *(cell.max(axis=0) + 2)), int)
     np.add.at(grid, (of, cell[:, 0], cell[:, 1]), 1)
     block = (grid[:, :-1, :-1] + grid[:, 1:, :-1] + grid[:, :-1, 1:] + grid[:, 1:, 1:]).reshape(len(frames), -1)
-    most = np.sort(block, axis=0)[-min(len(frames), needed(len(frames), least))]
+    most = np.sort(block, axis=0)[-min(len(frames), needed(looked(frames), least))]
     at = int(np.argmax(most * (int(block.sum(axis=0).max()) + 1) + block.sum(axis=0)))  # where equal: the fuller one
     return [int(n) for n in block[:, at]]
 
 
-def judge(counts, *, seen: int, frames: int = FRAMES) -> dict:
-    """``counts``: ``in_the_way`` of each frame; ``seen``: the frames that saw into the pockets. ``why``:
-    ``blade_way_blocked`` when ``needed`` of them (``frames`` at least) have ``POINTS``; ``warning``:
+def fullest(frames, rears, *, blades, tip_m: float) -> int:
+    """The returns in the fullest block of any one frame: what asks for another look."""
+    return max((in_the_way([f], rears, blades=blades, tip_m=tip_m)[0] for f in frames), default=0)
+
+
+def judge(counts, *, seen: int, looked: int | None = None, frames: int = FRAMES) -> dict:
+    """``counts``: ``in_the_way`` of each frame; ``seen``: the frames that saw into the pockets; ``looked``: that of the
+    frames (all of them, if not given). ``why``: ``blade_way_blocked`` when ``needed`` of the ``looked`` have ``POINTS``
+    (``frames`` at least); ``warning``:
     ``blade_way_unseen`` when too few saw the way to call it clear."""
     over = sum(1 for n in counts if n >= POINTS)
-    blocked = over >= needed(len(counts), frames)
+    blocked = over >= needed(len(counts) if looked is None else looked, frames)
     return {"points": [int(n) for n in counts], "over": over, "seen": int(seen),
             "why": "blade_way_blocked" if blocked else None,
             "warning": "blade_way_unseen" if not blocked and seen < frames else None}
 
 
-__all__ = ["FRAMES", "LOW_Z_M", "POINTS", "ahead_cells", "in_the_way", "judge", "low_points", "moved", "nearest_ahead", "needed"]
+__all__ = ["FRAMES", "LOW_Z_M", "POINTS", "SAW_POINTS", "ahead_cells", "fullest", "in_the_way", "judge", "looked", "low_points", "moved",
+           "nearest_ahead", "needed"]

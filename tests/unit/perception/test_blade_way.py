@@ -79,6 +79,23 @@ def test_what_lies_elsewhere_in_each_frame_is_no_thing_and_one_among_it_is():
     assert bw.judge(_way(there, AHEAD), seen=15)["why"] == "blade_way_blocked"
 
 
+def test_a_frame_the_camera_read_nothing_in_says_nothing_of_the_way():
+    """Codex 2026-12-28: a thing in 7 frames of 15, the other 8 with no return at all, was outvoted by the 8."""
+    legs = np.random.default_rng(2).uniform(-0.01, 0.01, (bw.SAW_POINTS, 2)) + (1.45, 0.0)
+    thing, none = np.vstack((legs, _block(1.45, 0.095))), np.zeros((0, 2))
+    for blind, why in ((none, "blade_way_blocked"), (legs, None)):
+        frames = [thing] * 7 + [blind] * 8
+        assert bw.judge(_way(frames, AHEAD), seen=7, looked=bw.looked(frames))["why"] == why
+
+
+def test_a_thing_in_one_frame_is_told_whichever_place_most_frames_share():
+    """What asks for five frames more: the fullest block of any frame, not the one the frames agree on (Codex 2026-12-28)."""
+    thin = [_block(1.60, -0.095, 10) for _ in range(5)]
+    frames = [np.vstack((thin[0], _block(1.45, 0.095, 30))), *thin[1:]]
+    assert max(_way(frames, AHEAD)) == 10
+    assert bw.fullest(frames, AHEAD, blades=BLADES, tip_m=TIP) == 30
+
+
 LOOKS = Path(__file__).parents[2] / "fixtures" / "blade_way"
 
 
