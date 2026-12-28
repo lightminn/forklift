@@ -933,6 +933,32 @@ def test_not_read_the_person_is_called_and_one_press_goes_on():
     assert r.loop.session.results[-1]["reason"] == "complete"
 
 
+def unread_at_the_stand(r, step):
+    """Come up by one press, nothing to read there; ``step``: what the next move may be."""
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r, off=1.0)
+    if step is not None:
+        r.loop._relook_step = lambda rl: step  # noqa: SLF001
+    run_until(r, lambda: "waiting" in notes(r) or notes(r)[-1:] == ["person"], limit=4000)
+    return notes(r).count("observing")
+
+
+def test_not_read_from_afar_it_goes_nearer_after_one_look():
+    """The truck, 2026-12-28: 21 looks from its first stand, the lens 0.9-1.0 m off, gave 0-2 of 15 frames, the second from
+    the same place no better than the first; from 0.27 m nearer 11 of 15 looks gave 8 and more."""
+    r = press_rig()
+    assert unread_at_the_stand(r, (0.27, None)) == 1, notes(r)
+    assert notes(r)[-1] == "waiting" and r.loop.relook_last["step_m"] == 0.27
+
+
+@pytest.mark.parametrize("step", [(-0.10, None), (None, "blade_way_blocked"), (None, "ahead_unseen")])
+def test_with_no_way_nearer_it_looks_once_more_from_there_first(step):
+    r = press_rig()
+    assert unread_at_the_stand(r, step) >= 2, notes(r)
+
+
 def test_a_stop_while_it_looks_leaves_the_rest_to_the_person():
     r = press_rig()
     put(r)

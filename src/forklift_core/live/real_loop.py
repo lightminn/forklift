@@ -3758,12 +3758,14 @@ class RealLoop:
         if rl.get("c_serial"):  # read once already: the moves are B's, whose registration that read has replaced
             self._relook_person(rl, "not_read_again", **base)
             return
-        if rl["looks"] == 0 and rl["moves"] == 0:  # 2.6 1: once more from the same stand, nothing moves
-            self._relook_same_stand(rl, base)
-            return
         why = self._relook_why(rl, now_ns)
         rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
         step, why_step = (None, None) if why is not None else self._relook_step(rl)
+        # 2.6 1: once more from the same stand, nothing moves -- unless one press has it go on and it can go nearer: from
+        # its first stand the truck read next to nothing, the second look as little as the first (2026-12-28)
+        if rl["looks"] == 0 and rl["moves"] == 0 and not (rl.get("goes_on") and rl["unread"] and step is not None and step > 0):
+            self._relook_same_stand(rl, base)
+            return
         if (why is None and why_step != "blade_way_blocked" and (step is None or step < 0) and rl["unread"]
                 and rl.get("stood", (None, 0)) != (rec_.handoff_gen, RELOOK_STAND_LOOKS)):
             self._relook_same_stand(rl, base)
