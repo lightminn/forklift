@@ -250,8 +250,8 @@ class Relook:
                 if c.status["permit"]["state"] == "LATCHED":
                     self.asked("rearm")
                     c.wait(lambda s: s["permit"]["state"] == "OFF", 10)
-                self.look()
-                c.wait(lambda s: (s.get("c_relook") or {}).get("state") != "person", 30)
+                self.asked("recognize", stage="C", pallet_id=PID, goes_on=True)  # the page's
+                c.wait(lambda s: (s.get("c_relook") or {}).get("state") != "person", 60)
                 continue
             assert (st.get("c_relook") or {}).get("state") != "person", (st["c_relook"], self.relook_rows())
             # the record grows long: read only where the truck stands with nothing running

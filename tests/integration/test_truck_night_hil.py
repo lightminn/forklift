@@ -9,6 +9,7 @@ import math
 import os
 
 import pytest
+import yaml
 
 pytest.importorskip("websockets")
 
@@ -20,7 +21,8 @@ R = math.radians
 # rear axle at the start, the pallet as the last reads had it, as the operator had put it on the map, and where it was put down; map
 ROUNDS = {"first": ((-2.2332, -3.3202, 0.36411), (2.7355, -0.5731, R(-2.8)), (2.7174, -0.5851, R(-2.0)), (7.1471, -1.0403, R(-4.0))),
           "second": ((-2.2233, -3.3521, 0.35766), (7.1908, -1.0692, R(-3.4)), (7.1471, -1.0403, R(-4.0)), (2.7174, -0.5851, R(-2.0)))}
-LIDAR_DEG = -1.2  # config/real/lidar.yaml said 180.0 that night, the LiDAR stood at 178.8
+# the LiDAR stood at 178.8 deg (config/real/lidar.yaml said 180.0 that night): what is told less what is
+LIDAR_DEG = 178.8 - yaml.safe_load((te.REPO / "config/real/lidar.yaml").read_text())["mount"]["yaw_deg"]
 SEEDS = range(int(os.environ.get("FK_SEED0", "0")), int(os.environ.get("FK_SEED0", "0")) + int(os.environ.get("FK_SEEDS", "1")))
 
 
