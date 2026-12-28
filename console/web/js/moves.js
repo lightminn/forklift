@@ -256,9 +256,8 @@ export function frontFree(ground, at, need) {
 
 // ------------------------------------------------------------------ the walls round the drop
 // How near a wall of the map may stand to the operating run's last straight into a drop. The truck keeps off a wall it sees by its
-// own clearance (FRONT.near half) and by how far off the wall may be from where it is seen: 0.26 m on its way, 0.21 m creeping up
-// to one ahead. planning/plan_worker.py's last try goes by the same (tests/unit/planning/test_placement_check.py).
-export const WALLS = { beside: FRONT.near.half + 0.26, ahead: 0.06 + 0.21 };
+// own clearance (FRONT.near half) and by how far off the wall may be from where it is seen: 0.26 m. planning/plan_worker.py's last try goes by the same (tests/unit/planning/test_placement_check.py).
+export const WALLS = { beside: FRONT.near.half + 0.26, ahead: 0.06 + 0.26 };
 const LOOK = { step: 0.05, reach: 1.5 }; // for a place near by, as placement_check.suggest_move
 const WAYS = [4, 12, 0, 8, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15].map((h) => (Math.PI * h) / 8); // to its sides first: the easiest said
 

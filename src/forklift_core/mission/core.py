@@ -12504,11 +12504,24 @@ class MissionCore:
             if spent_:
                 self._blocked_close(t, "timeout")  # 8.1 follow-up D3: the limit closes it, the mission goes on
             return
+        if spent_ and sn["phase"] in self.STOP_REPLAN_PHASES and sn["row"].get("answers") and self.obstacle is not None:
+            self._stop_need_to_leg(t)
+            return
         if spent_:
             sn["row"]["status"] = "timeout"
         names_ = sn["row"].get("blocking_pallets")
         beside_ = f": blocked_by_pallet:{','.join(names_)}:" if names_ else ""
         self.hooks.require(not spent_, f"grid_wait_timeout:stop_replan{beside_}")
+
+    def _stop_need_to_leg(self, t: float) -> None:
+        """The held stop's searches were answered, none with a way, for as long as they have: no end either
+        (docs/plans/2026-12-29-drop-place-moves.md). The leg is one still to be found, as at its start: the truck stands, asks
+        once a second, and the console may move the drop."""
+        phase = self.stop_need["phase"]
+        self._need_close(t, "leg_again")
+        self.obstacle.setdefault("live_replanned", {})[phase] = False
+        self.obstacle["live_retry_after_s"] = float(t) + 1.0
+        self.hooks.warn(t, "stop_replan_goes_on", {"phase": phase}, key=phase)
 
     def _stop_need_tick(self, t: float, rear, truth_speed) -> SimpleNamespace:
         """job_hold with no plan out and no grid need: the stop need's own wait -- its 1 s motion watch, and the ask
@@ -13038,6 +13051,15 @@ class MissionCore:
         """D3: the one closing step of a blocked need that installs nothing -- its job and grid need dropped, the plan
         wait ended (the work clock runs again), the next need after BLOCKED_RETRY_S and a fresh second of hold. Never
         the mission's end; a submitted need was charged at its submit."""
+        sn = self._need_close(t, status)
+        row = sn["row"]
+        self._blocked_retry_s, self._blocked_acc = float(t), None
+        self.hooks.warn(t, "obstacle_replan", {"phase": sn["phase"], "stage": "answered", "status": status,
+                                               "installed": False, "count": row["count"], **self._blocked_why(row)},
+                        key=(sn["phase"], row["count"], "answered"))
+
+    def _need_close(self, t: float, status: str) -> dict:
+        """A stop need closed without a way, its job, its grid need and its own wait with it; the need."""
         sn, self.stop_need = self.stop_need, None
         row = sn["row"]
         row.update(status=status, closed_s=float(t))
@@ -13054,10 +13076,7 @@ class MissionCore:
                 self.commands.end_wait(t)
             self.grid_since = None
             self._moving_carry = None
-        self._blocked_retry_s, self._blocked_acc = float(t), None
-        self.hooks.warn(t, "obstacle_replan", {"phase": sn["phase"], "stage": "answered", "status": status,
-                                               "installed": False, "count": row["count"], **self._blocked_why(row)},
-                        key=(sn["phase"], row["count"], "answered"))
+        return sn
 
     def _dock_finish(self, p, value, t: float, rear) -> None:
         """D9b: the match taken -- the rest of the docking from it, then this tick's pose as the asking call sites

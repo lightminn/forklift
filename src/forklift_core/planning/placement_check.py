@@ -38,6 +38,9 @@ NO_ROUTE = {"approach": "no_route_to_pallet", "insert": "no_route_to_pallet", "e
             "return": "no_route_home", "return_home": "no_route_home"}
 STEP_M, REACH_M, HEADINGS = 0.05, 1.5, 16
 NO_WAY_APART_M = 0.2  # ``nearest_drop``: the next place tried this far from one with room but no way to it
+# and with this much more room at its last straight in and out than the drive takes: the map's place under the truck moves by a
+# few cm on the way there, and a place just inside the edge is refused again from near by (scenario round 2, 2026-12-29)
+DROP_ROOM_M = 0.05
 PATH_STEP_M = 0.10  # the preview path's sample spacing
 # the ways round the pallets put down and the supports, for the screen's judgement (``judge``): each search of its plan
 # (a failed plan searches round them twice or more). A mission gives them other_pallets.DETOUR_S; a spot with no way round them then took minutes to be told (ws1 job 30117: 296 s),
@@ -127,7 +130,7 @@ def nearest_drop(scenario: TransportScenario, start: Pose2D, config, *, geometry
                 return None, {"next": here, "no_way": no_way}
             moved = dataclasses.replace(site, x_m=site.x_m + dx, y_m=site.y_m + dy)
             at = site_poses(moved, geometry)
-            if not all(_straight_plan(at[one], at[two], d, [], fp, scenario.bounds, config.clearance_m, occupancy).success
+            if not all(_straight_plan(at[one], at[two], d, [], fp, scenario.bounds, config.clearance_m + DROP_ROOM_M, occupancy).success
                        for one, two, d, fp in (("predelivery", "delivery", 1, geometry.loaded_footprint),
                                                ("delivery", "withdrawn", -1, geometry.unloaded_footprint))):
                 continue

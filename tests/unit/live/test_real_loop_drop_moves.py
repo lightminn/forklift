@@ -4,7 +4,7 @@ near the wall is and the nearest place that works, and one ``place`` of the drop
 import numpy as np
 import pytest
 from real_loop_rig import PALLET, Rig
-from test_real_loop_stop_replan import no_path, run_until
+from test_real_loop_stop_replan import no_path, run_until, transport_cusp
 from test_real_placement import DROP, PID, placed, status
 
 from forklift_core.planning.pallet_mission import PlanResult
@@ -141,3 +141,21 @@ def test_the_way_out_moves_along_with_the_drop():
     was = r.core.paths["withdraw"].poses.copy()
     assert press(r, status(r)["live_search"]["drop"]["pose"])[0] is None
     assert r.core.paths["withdraw"].poses == pytest.approx(was + [0.0, -0.2, 0.0])
+
+
+def test_a_stop_on_the_way_with_no_way_left_to_the_drop_asks_on_and_the_place_may_be_moved():
+    """Scenario round 2, 2026-12-29: near the drop the truck stood off its path, the drop refused by then, and after ten seconds the
+    mission ended with the pallet on the forks."""
+    r = transport_cusp()
+    r.stop_answers = [refused] * 40
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    r.answer_live = r.live_leg
+    r.live_leg = lambda phase, rear, stop=False: refused(rear) if phase == "transport" else r.answer_live(phase, rear, stop)
+    run_until(r, lambda rec: r.core.stop_need is None)
+    assert r.core.commands.status == "running" and r.core.drop_open()
+    run_until(r, lambda rec: sum(lp["status"] == "invalid_goal" for lp in r.core.obstacle["live_plans"]) >= 3)
+    assert r.core.commands.status == "running"
+    assert r.core.state["stop_replans"][-1]["status"] == "leg_again"
+    r.live_leg, r.stop_answers = r.answer_live, []
+    run_until(r, lambda rec: r.core.commands.status not in r.loop.MISSION_ACTIVE)
+    assert r.core.commands.end_reason == "complete"
