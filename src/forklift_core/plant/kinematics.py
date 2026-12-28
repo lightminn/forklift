@@ -12,7 +12,6 @@ kinematics cannot tell (an invalid or out-of-map q) is ``None``, never 0.
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from dataclasses import dataclass
 
