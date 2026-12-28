@@ -602,7 +602,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   target_pickup: PalletSite, start_rear: Pose2D, c_stop_distance_m: float, lens_to_fork_tip_m: float,
                   pickup_bounds=None, occupancy=None, docking_occupancy=None, pickup_obstacle: Rectangle | None = None,
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
-                  budget_s: float | None = None, relook_m: float | None = None,
+                  budget_s: float | None = None, relook_m: float | None = None, relook_bend: dict | None = None,
                   permit_clearance_m: float = 0.0, back_off_m: float = 0.0,
                   back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
                   turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0]) -> BApproach:
@@ -617,7 +617,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``relook_m`` (docs/design/2026-12-22-c-relook-mission-path.md 2.4): C's relook move instead -- a straight from
     the start along its own heading, forward when positive, back when negative, on the same obstacles, range rectangle
-    and other pallets; no search and no way round.
+    and other pallets; no search and no way round. ``relook_bend`` (docs/plans/2026-12-28-steered-step.md): a step forward
+    steered instead, where everything on it stays clear, else that straight -- ``bend`` the two curvatures, and what the adoption
+    asks of its poses: ``area`` (a rectangle), ``stop`` (the way through a stop, the largest curvature), ``need_m`` of the outline.
 
     ``permit_clearance_m`` > 0 (docs/plans/2026-12-25-return-in-narrow.md 6): searched at this clearance, the
     permission's own, where the planner's is wider; the pallet itself is kept as far from as before. Not for the relook
@@ -676,7 +678,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return _relook_straight(start, float(relook_m), props, pickup_obstacle, scenario, geo,
                                 pickup_bounds if pickup_bounds is not None else scenario.bounds,
                                 min(config.clearance_m, geo.approach_gap_m / 2), occupancy, others, truck_parts, note,
-                                done)
+                                done, relook_bend)
     search_props = scenario_props(scenario, **_keepout_of(geo))
     pickup = site_poses(target_pickup, geo)
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
@@ -790,8 +792,26 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                    other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
 
 
+def _relook_bent(start, d, bend, props, pallet, geo, bounds, clearance_m, occupancy, others, truck_parts):
+    """The step steered (``step_bend.way``), or None where anything on it is not clear: judged by the whole outline, whose
+    tail swings out, and by all that its adoption asks. The pallets beside it by the truck's parts."""
+    from forklift_core.planning import other_pallets as op, step_bend
+    from forklift_core.planning.geometry import collision_free_path
+    from forklift_core.planning.hybrid_astar import PlanResult
+
+    poses, kappas = step_bend.way((start.x_m, start.y_m, start.yaw_rad), bend["bend"], d)
+    fp, stop = geo.unloaded_footprint, tuple(float(v) for v in bend["stop"])
+    area = Rectangle(*(float(v) for v in bend["area"]))
+    if not (collision_free_path(poses, props + [pallet], fp, bounds, margin_m=clearance_m, max_step_m=0.04, occupancy=occupancy)
+            and fork_clearance(poses[-1], fp, pallet) >= float(bend["need_m"])
+            and stop_shape_clear(poses, fp, pallet, *stop) and stop_shape_inside(poses, fp, area, *stop)
+            and not (others and truck_parts and op.touched(op.gaps(poses, truck_parts, others)))):
+        return None
+    return PlanResult(True, "success", poses, np.ones(len(poses), dtype=np.int8), kappas, float(d), 0)
+
+
 def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, clearance_m, occupancy, others, truck_parts,
-                     note, done):
+                     note, done, bend=None):
     """``plan_approach``'s relook branch: ``d`` m straight from ``start`` (+ forward, - back). Straight ahead the tail only
     passes where the body stood, so the way is judged from the rear axle on: the grown marks of something 0.12 m behind
     the tail reached into it and kept the truck from going forward. Straight back the front keeps no clearance."""
@@ -801,6 +821,11 @@ def _relook_straight(start, d, props, pickup_obstacle, scenario, geo, bounds, cl
         raise ValueError("relook_m: a finite, non-zero distance")
     pallet = pickup_obstacle if pickup_obstacle is not None else Rectangle(
         scenario.pickup.x_m, scenario.pickup.y_m, geo.pallet_depth_m, geo.pallet_width_m, scenario.pickup.yaw_rad)
+    if bend is not None and d > 0:
+        path = _relook_bent(start, d, bend, props, pallet, geo, bounds, clearance_m, occupancy, others, truck_parts)
+        if path is not None:
+            got = done(MissionPlan(True, "approach_only", approach=note("relook_bent", path)))
+            return replace(got, other_gaps=op.gaps(path.poses, truck_parts, others)) if others else got
     goal = Pose2D(start.x_m + d * math.cos(start.yaw_rad), start.y_m + d * math.sin(start.yaw_rad), start.yaw_rad)
     fp = geo.unloaded_footprint
     # (the check grows the shape by its margin again)

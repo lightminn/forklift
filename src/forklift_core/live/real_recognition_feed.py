@@ -830,6 +830,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
             setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
         if pool is not None:
             setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir, steer_file=steer_file)
+        setup.straight_step = None if steer_file is None else steer_file.with_name("straight_step")
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool

@@ -1453,7 +1453,7 @@ def _write(record: dict, out: Path | None, exclusive: bool = False) -> bool:
 
 
 # --- the HIL run (design 10.3) ---------------------------------------------------------------------------------------
-INJECTIONS = ("scan", "scan_lost", "slam", "tx", "tx_keep", "tx_partial", "tx_release", "axis_push", "leg_end_block")
+INJECTIONS = ("scan", "scan_lost", "slam", "tx", "tx_keep", "tx_partial", "tx_release", "axis_push", "leg_end_block", "next_leg_block")
 LEG_END_BLOCK_M = 0.012  # leg_end_block: this much left to a gear change, over the tracker's 8 mm window
 
 
@@ -1476,8 +1476,9 @@ class Injector:
     DRIVE written after a DRIVE the model took (the STATE's ``last_rx_seq`` naming a DRIVE this run wrote) gets its
     first 4 bytes out, and the rest of that frame only meets EAGAIN until ``tx_release`` -- the poison and the DISARM
     after its abandonment pass. ``leg_end_block`` holds the model's wheels (SIGUSR2) once, the first time after it that
-    a transport or return leg has ``LEG_END_BLOCK_M`` or less left to its gear change, and lets them go once the
-    loop's stop for it is settled (the next leg, or a new path)."""
+    a transport or return leg (a narrow aisle's approach too) has ``LEG_END_BLOCK_M`` or less left to its gear change, and
+    lets them go once the loop's stop for it is settled (the next leg, or a new path). ``next_leg_block`` has the
+    obstacle map say once, at the next leg it is asked of, that something stands on it."""
 
     def __init__(self, items, run, record, model_pid=None) -> None:
         self.todo, self.run, self.record, self.model_pid = list(items), run, record, model_pid
@@ -1547,7 +1548,8 @@ class Injector:
                 self.block_armed, self.blocked = False, None
                 self.record.put({"t": "inject_unblock", "ns": int(now_ns), "stopped": self.block_stopped})
             return
-        tracker = core.trackers.get(phase) if phase in core.STOP_REPLAN_PHASES else None
+        on = phase in core.STOP_REPLAN_PHASES or (phase == "approach" and core._aisle_approach())  # noqa: SLF001
+        tracker = core.trackers.get(phase) if on else None
         if tracker is None or int(tracker.leg_end_index) >= len(tracker.path_arrays()[0]) - 1:
             return  # no gear change ends this leg
         left = float(tracker.leg_remaining_m())
@@ -1556,6 +1558,16 @@ class Injector:
             self.blocked = (tracker, int(tracker.leg_index))
             self.record.put({"t": "inject_block", "ns": int(now_ns), "phase": phase, "leg": int(tracker.leg_index),
                              "remaining_m": left})
+
+    def _next_leg_block(self) -> None:
+        layer = self.run.loop.core.obstacle["layer"]
+
+        def once(way, **how):
+            del layer.next_leg_blocked  # the layer's own answers again
+            self.record.put({"t": "inject_next_leg", "ns": time.monotonic_ns(), "poses": len(way)})
+            return "occupied"
+
+        layer.next_leg_blocked = once
 
     def tick(self, now_ns: int) -> None:
         if self.block_armed and self.model_pid is not None:
@@ -1581,6 +1593,8 @@ class Injector:
                 self.push_armed = True
             elif name == "leg_end_block":
                 self.block_armed = True
+            elif name == "next_leg_block":
+                self._next_leg_block()
             loop = self.run.loop
             self.record.put({"t": "inject", "name": name, "ms": ms, "ns": int(now_ns),
                              "last_scan_s": dict(self.run.layer.last_scan_s),
@@ -2013,7 +2027,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "LiDAR cast from the wheel-side truth; the end row's hil_wheel_truth is the loop's pose gap")
     ap.add_argument("--hil-inject", action="append", default=None,
                     help="tests only: name:ms after the first moving DRIVE written "
-                         "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push|leg_end_block)")
+                         "(scan|scan_lost|slam|tx|tx_keep|tx_partial|tx_release|axis_push|leg_end_block|next_leg_block)")
     ap.add_argument("--hil-rate-rho", type=float, default=None,
                     help=f"--hil: the MCU clock-rate guard's bound (default {HIL_RATE_RHO}; the operating run's is "
                          "0.001 and refuses this argument)")

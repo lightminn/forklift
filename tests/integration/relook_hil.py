@@ -285,12 +285,13 @@ class Relook:
 
 
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, duration_s=300,
-              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, straight=False, duration_s=300,
+              linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
               beam_err_s=None, imu=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
-    starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
+    starts where the truck stands (a taped one's starts at the stand drawn for it). ``link``: the model's table (``model_arg``) instead of the one the
+    run steers by. ``whole``: the whole transport, on a site
     of its own state. ``lift``: ``truck``, by drive time as the truck's (config/real/lift_timed.yaml); ``encoder`` for a
     comparison only -- a whole transport then has its inside-free clearing approved, which the truck cannot have. ``placed``:
     where the operator puts the pallet on the map, (forward m, left m, turned deg) off where it stands (``Relook.one_press``).
@@ -316,14 +317,14 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
-             "no_depth": no_depth, "deck": deck, "thing_looks": thing_looks, "log": str(tmp_path / "reads.jsonl")}
+             "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "log": str(tmp_path / "reads.jsonl")}
     if whole:
         _closed_record(tmp_path / "state")
         run_kw["recovery_state"] = tmp_path / "state"
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
                                *(("--full-transport",) if whole else ())),
-                   model_args=(*(("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
+                   model_args=(*(("--steer-link", link or steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
                                *(("--wheel-friction", wheels, "--wheel-together", "1") if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)})),
