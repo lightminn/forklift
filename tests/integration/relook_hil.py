@@ -235,6 +235,9 @@ class Relook:
         assert s["b_confirm"].get("goes_on") is True and not s["placement"]["start_bypass"], (s["b_confirm"], s["placement"])
         reg = {"targets_revision": s["targets_revision"], "register_serial": s["register_serial"]}
         t0 = time.monotonic()
+        if s["permit"].get("start_rearms"):  # the last job's own end holds the truck: the page's press lets it go first
+            gen = self.asked("rearm")["control_gen"]
+            s = c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == gen and isinstance(s.get("still_serial"), int), 10)
         self.asked("operator_start", pallet_id=PID, still_serial=s["still_serial"], b_key=s["b_confirm"]["key"], relook=True,
                    goes_on=True, **reg)
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, **reg)

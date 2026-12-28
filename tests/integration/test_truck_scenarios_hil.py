@@ -45,6 +45,8 @@ SCENES = {
     "drop_by_walls": scene(boxes=[[6.6, 0.5 + WIDE / 2 + 0.30 + 0.05, 0.8, 0.05, 0.0], [6.6 + DEPTH / 2 + 0.30 + 0.05, 0.5, 0.05, 0.6, 0.0]]),
     "start_by_a_wall": scene(boxes=[[0.4, ts.HALF + 0.30 + 0.05, 1.2, 0.05, 0.0]]),
     "off_10_turned": scene(off=(0.07, -0.07, 10.0)), "off_15_turned_back": scene(off=(-0.1, 0.11, -10.0)), "off_20": scene(off=(0.0, 0.2, 0.0)),
+    # moved by hand after it was picked on the map, the pick left as it was
+    "turned_15_not_told": scene(deg=15.0, off=(0.0, 0.0, -15.0)), "aside_20_not_told": scene(left=0.2, off=(0.0, -0.2, 0.0)),
     "pushed_after_the_look": scene(pushed=(1, 0.02, 0.02, 3.0)),
     "person_on_the_way": scene(people=[(0.5, 0.8, 12.0)]), "person_as_it_carries": scene(people=[(4.0, 0.8, 12.0)]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
@@ -104,8 +106,11 @@ def test_a_scene(mcu_model, tmp_path, name, seed):  # noqa: F811
             finally:
                 room, how = r.run.scan.world.room_left(since), judged(r, s, since)
                 at = how.pop("at", None)
-                print("SCENARIO", json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
-                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **room, **how}))
+                row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
+                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **room, **how})
+                print("SCENARIO", row)
+                with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept
+                    f.write(row + "\n")
             ends.append((end["reason"], room))
             if k + 1 < s.get("jobs", 1):  # picked where it was told to have been put down, and brought back where it was
                 (tmp_path / "pallet_now.json").write_text(json.dumps(at))
