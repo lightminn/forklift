@@ -98,6 +98,7 @@ from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
 from forklift_core.localization.scan_docking import laser_points
 from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.mission.replay_codec import recorded_fields
 from forklift_core.planning import other_pallets
 from forklift_core.planning import PlanResult, Rectangle, collision_free_pose
 from forklift_core.planning.pallet_mission import SearchBudget, failed_plan_reason
@@ -108,11 +109,16 @@ ENTRY_RADIUS_M = 3.0  # --occupied-dumps: the transport's entry, the rear axle t
 __all__ = ["MissionCore"]
 
 
+def settings_record(config) -> dict:
+    """A follower's settings as a record keeps them: a field added later and still at its default is not in it."""
+    return {f.name: getattr(config, f.name) for f in recorded_fields(config)}
+
+
 def rollout_callback_spec(config, start) -> dict:
     """The request descriptor of a dry-run callback (``Trace.callback_spec``, M-a1 replay plan 3.4): the follower
     settings and the start pose it rolls a straight out with. redraw_docking's closures and
     redraw_docking_traced's dry configs describe themselves the same way."""
-    return {"kind": "bicycle_rollout", "config": asdict(config), "start": [float(v) for v in np.ravel(start)]}
+    return {"kind": "bicycle_rollout", "config": settings_record(config), "start": [float(v) for v in np.ravel(start)]}
 
 
 OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-goal stand outside the loose bounds
@@ -300,7 +306,7 @@ def record_tracker_configs_in(state: dict, trackers: dict) -> None:
     """Every tracker's full settings as built (G2 rerun plan, 2026-10-01) -- state the near-field contract
     reads back (M-a1 slice 6e: a module function for the same reason)."""
     state.setdefault("tracker_configs", {}).update(
-        {name: asdict(tracker.config) for name, tracker in trackers.items()}
+        {name: settings_record(tracker.config) for name, tracker in trackers.items()}
     )
 
 
@@ -3154,7 +3160,7 @@ class MissionCore:
             self._limit_trace = None
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
             layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_,
-            measured_kw=measured_kw_, diag=diag_)
+            measured_kw=measured_kw_, diag=diag_, now_s=t)
         # 8.1 record (docs/plans/2026-12-08-real-leg-end-creep.md): on a hold, the leg end's distance, the reading's
         # width over half a second and whether the leg end's slack decided it, so a stall tells width, distance and
         # arrival apart (the motion_hold row already carries the tracker's leg-end values)
@@ -6414,7 +6420,16 @@ class MissionCore:
             else 0.03,
             stop_speed_mps=0.012,
             max_cross_track_error_m=0.35,
+            # docs/plans/2026-12-29-leg-ends.md: the real truck's gear changes, and the ends of its way to the pallet (a
+            # stand to look from, a step nearer), are taken as driven this far before them; None: as before
+            short_end_m=getattr(self.options, "real_short_end_m", None)
+            if name in self.SHORT_END_PHASES else None,
+            short_final=name == "approach" and getattr(self.options, "real_short_end_m", None) is not None
+            and self.mission_kind == "B",
         )
+
+    # the phases whose legs may end short: never the insert, the extract or the withdraw
+    SHORT_END_PHASES = ("approach", "transport", "return_home")
 
     def _install_mission_plan(self, plans, planning_trace: list, planning_start: float, stages=None) -> None:
         """A mission plan's records, its followers and the paths shown and saved -- shared by the observation's
@@ -9403,7 +9418,7 @@ class MissionCore:
     from_stand = None
 
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
-                          measured_kw: dict | None = None, diag: bool = False):
+                          measured_kw: dict | None = None, diag: bool = False, now_s: float | None = None):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
         Returns ``(allowed, why, hold, driving, unsure)``.
 
@@ -9451,7 +9466,11 @@ class MissionCore:
         basis_ = ("layer", driving[0] if len(driving) == 1 else None)  # PR-c1 C2a: what decided a zero, and which way
         hold = False
         front_ = (why, basis_, decided_) if direction is not None and why in ("occupied", "unknown") else None
-        if direction is not None and residual.get(direction, 0.0) > allowed:
+        over_ = False
+        if (direction is not None and why == "ok" and residual.get(direction, 0.0) > allowed
+                and self._little_over(now_s, ask, direction, [(residual[direction], allowed)])):
+            why, over_ = "over_allowed_cap", True  # the limit itself goes out, not a zero
+        elif direction is not None and residual.get(direction, 0.0) > allowed:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
@@ -9462,12 +9481,18 @@ class MissionCore:
             # loop's outputs, not the request -- must stop within what the layer allows that way: ``_motion_covered``'s
             # two questions (outputs and command at no slack; outputs and reading together at the leg end's slack),
             # never the reading alone at the slack. A cap below the possible motion alone does not stop it
-            covered_, w_ = self._motion_covered(ask, direction, motion, measured_kw, role_="measured")
-            if not covered_:
+            short_ = []
+            covered_, w_ = self._motion_covered(ask, direction, motion, measured_kw, role_="measured", short=short_)
+            asked_ = None if trace is None else len(trace)
+            if not covered_ and w_ == "ok" and self._little_over(now_s, ask, direction, short_):
+                allowed, why, over_ = min(allowed, *(a_ for _, a_ in short_)), "over_allowed_cap", True
+            elif not covered_:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "measured_over_allowed"), True
                 basis_ = ("measured", direction)
-                if trace is not None and len(trace) > n_:
-                    decided_ = len(trace) - 1  # _motion_covered returns at its first uncovered question
+                if trace is not None and asked_ > n_:
+                    decided_ = asked_ - 1  # _motion_covered returns at its first uncovered question
+        if not over_ and not hold:
+            self._over_since = None  # under it again; cut for being over it, the same motion's count goes on
         # the asked way refused too: nothing would start, so its hold and reason stay as before
         stood_ = (stood_ and not hold and allowed > 0.0 and len(speed.directions) == 2 and speed.bound_mps > 0.0
                   and MissionCore._limit_applies(self, measured_kw))
@@ -9756,7 +9781,7 @@ class MissionCore:
         return out
 
     def _motion_covered(self, limit_fn, d_, motion: dict, end_kw: dict | None,
-                        reading_arc: bool = False, role_: str | None = None) -> tuple[bool, str]:
+                        reading_arc: bool = False, role_: str | None = None, short: list | None = None) -> tuple[bool, str]:
         """Whether the layer covers the possible motion in direction ``d_``. Without an end slack: one question at
         ``motion[d_]``, as before. With it (U3e-1b, the D5 stages): the loop's own outputs and the command in effect
         at no slack -- a command is held to the path end (Codex round 4 P2: else a 0 request kept slewing on an
@@ -9765,7 +9790,8 @@ class MissionCore:
         ``reading_arc`` (the permission acting): a motion in ``d_`` that only the measured reading may have -- no
         command or output of the loop's still acting that way (Codex review P2) -- is asked held to its own stop arc
         when it is against the installed path, not to that path's end (HIL 2026-12-06: the possible reverse of a truck
-        creeping to a forward end stood on the end creep for 30 s)."""
+        creeping to a forward end stood on the end creep for 30 s). ``short`` (a list): each question the motion is over
+        with nothing in the way is added as (the motion, the limit), and the reading is asked though the outputs are over."""
         v_ = motion.get(d_, 0.0)
         o_ = self._output_motion().get(d_, 0.0) if (reading_arc or end_kw) else 0.0  # unread when neither asks
         arc_ = {"against_path_arc_only": True} if reading_arc and o_ <= 0.0 else {}
@@ -9777,12 +9803,44 @@ class MissionCore:
         if o_ > 0.0:
             a_, w_ = limit_fn(d_, o_, **arc_, **({"role_": f"{role_}_output"} if tr_ else {}))
             if a_ < o_:
-                return False, w_
+                if short is None or w_ != "ok" or getattr(self.options, "real_over_allowed_m", None) is None:
+                    return False, w_
+                short.append((o_, float(a_)))
         if v_ > 0.0:
             a_, w_ = limit_fn(d_, v_, **end_kw, **arc_, **({"role_": f"{role_}_reading"} if tr_ else {}))
             if a_ < v_:
+                if short is not None and w_ == "ok":
+                    short.append((v_, float(a_)))
                 return False, w_
-        return True, "ok"
+        return not short, "ok"
+
+    # docs/plans/2026-12-29-leg-ends.md: the phases where a motion a little over the limit is slowed to it
+    LITTLE_OVER_PHASES = ("observe", "approach", "transport", "return_home")
+    OVER_GAP_S = 0.2  # not asked for so long (a wait for the steering): what comes then is another motion
+    _over_since = None  # since when the same motion has been over
+    _over_key, _over_last = None, None  # its phase and direction, and when it was last asked
+
+    def _little_over(self, now_s, limit_fn, direction, short) -> bool:
+        """The real truck: motions over their limits (``short``: (the motion, the limit) of each question), every one with
+        a stop at most ``real_over_allowed_m`` longer than its limit's, for no longer than the stop model's own response,
+        and the whole of that stop free on the arc it drives (an "ok" names what decided the limit, not that nothing
+        stands further on). More than any of these is cut to zero as before, until the motion is under the limit again."""
+        room = getattr(self.options, "real_over_allowed_m", None)
+        model = getattr(getattr(getattr((self.obstacle or {}).get("layer"), "permission", None), "config", None), "stopping", None)
+        if (room is None or model is None or now_s is None or self.ms.phase not in self.LITTLE_OVER_PHASES
+                or not short):
+            return False
+        now_s, key_ = float(now_s), (self.ms.phase, int(direction))
+        if self._over_since is None or self._over_key != key_ or now_s - self._over_last > self.OVER_GAP_S:
+            self._over_since = now_s
+        self._over_key, self._over_last = key_, now_s
+        if (now_s - self._over_since > float(model.latency_s)
+                or any(not a_ > 0.0 or model.distance_m(v_) - model.distance_m(a_) > float(room) for v_, a_ in short)):
+            return False
+        most_ = max(v_ for v_, _ in short)
+        arc_, w_ = limit_fn(direction, most_, stop_arc_only=True,
+                            **({"role_": "little_over_arc"} if getattr(limit_fn, "traced", False) else {}))
+        return w_ == "ok" and arc_ >= most_
 
     # the latest instant a DRIVE decided this tick may be written (the real loop's SLOW_TICK_S + EVIDENCE_READ_MAX_S;
     # a test pins the sum): the real truck's permission asks the evidence there (real safety wiring design 7.1 6)
@@ -15549,7 +15607,7 @@ class MissionCore:
             "line": [[float(v) for v in (p_.x_m, p_.y_m, p_.yaw_rad)] for p_ in (sites_["prealign"], sites_["approach"])],
             "dry_run_cruise_mps": [acceptance_.cruise_speed_mps, driven_.cruise_speed_mps],
             # The dry runs' full follower settings: the judge rolls them out again.
-            "dry_run_configs": [asdict(acceptance_), asdict(driven_)],
+            "dry_run_configs": [settings_record(acceptance_), settings_record(driven_)],
             "record": record_, "accepted": plans_ is not None,
         }
         if tracking_:
@@ -15594,7 +15652,7 @@ class MissionCore:
                 "retries": int(near.get("retries", 0)), "protected": near["protect"] is not None,
                 "approach": {"sha256": near_tracking.path_digest(*arrays_), "poses": arrays_[0].tolist(),
                              "directions": arrays_[1].tolist(), "curvatures_inv_m": arrays_[2].tolist()},
-                "tracker_config": asdict(config_), "held": json.loads(record_json(latest_.held)),
+                "tracker_config": settings_record(config_), "held": json.loads(record_json(latest_.held)),
                 "widths_m": [float(v) for v in widths_], "observation_stamp_s": float(latest_.stamp_s),
                 "camera_xy_m": [float(v) for v in near["tracker"].config.camera_xy_m],
                 "carriage_limit_m": float(near["carriage_limit_m"]), "fork_tip_x_m": float(near["fork_tip_x_m"]),
