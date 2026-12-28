@@ -3,7 +3,7 @@ truck's own errors (truck_errors.py) and its LiDAR in a room (truck_scene.py). W
 chosen: the four cases, a wall 30 cm off, a pallet 10-20 cm and 10 degrees off its place on the map, one pushed 3 cm after the look, a
 person before the truck, the operator's page gone for 40 s, one pallet there and back and there again. Each run prints SCENARIO.
 
-FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF as test_truck_night_hil.py's ("whole": the whole-pallet read)."""
+FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF and FK_GYRO as test_truck_night_hil.py's."""
 
 import json
 import math
@@ -21,7 +21,7 @@ from relook_hil import DEPTH, relooking  # noqa: E402
 from test_narrow_aisle_hil import CASES  # noqa: E402
 from test_operating_aisle_hil import scene as laid  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
-from test_truck_night_hil import LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
+from test_truck_night_hil import GYRO, LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
 
 R, WIDE = math.radians, 0.455
 ROOM = (-3.0, 12.5, -5.0, 5.0)
@@ -103,11 +103,13 @@ def judged(r, s, since_ns=0) -> dict:
     """How the forks really went in and where the pallet really came to stand, from the model's own way after ``since_ns``."""
     truth, ticks = te.Truth(r.run.axis_log, r.truck["seed"]), [t for t in r.rows("tick") if t["ns"] > since_ns]
     first = {k: next((t["ns"] for t in ticks if t.get("phase") == k), None) for k in ("lift", "lower")}
+    held = [q for q in r.rows("held_heading") if q["ns"] > since_ns]  # whose heading the last of the way there went by
+    by = {"gyro_s": round(sum(q["gyro_s"] for q in held), 1), "wheels_s": round(sum(q["wheels_s"] for q in held), 1)}
     if first["lift"] is None:
-        return {}
+        return by
     pallet = s["pallet"] if not s.get("pushed") else te.comp(s["pallet"], (*s["pushed"][1:3], R(s["pushed"][3])))
     rel = te.comp(te.inv(truth.at(first["lift"])), pallet)
-    out = {"aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2)}
+    out = {**by, "aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2)}
     if first["lower"] is not None:
         out["at"] = te.comp(truth.at(first["lower"]), rel)
         off = te.comp(te.inv(s["drop"]), out["at"])
@@ -115,10 +117,11 @@ def judged(r, s, since_ns=0) -> dict:
     return out
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("name", list(SCENES))
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
-    s, off = SCENES[name], set(os.environ.get("FK_OFF", "").split(","))
+    s, off = SCENES[name], set(os.environ.get("FK_OFF", "whole").split(","))
     sooner, held, stands = float(os.environ.get("FK_STEP_OUT_M", "0")), [], {}
     room_ = s.get("room", ROOM)
     if sooner > 0.0:
@@ -133,7 +136,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), scan_ranges="nr1",
-                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
+                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO) as r:
         stands["world"] = r.run.scan.world
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):

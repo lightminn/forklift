@@ -2,7 +2,8 @@
 run, with the truck's own errors: the pallet, where it was picked on the map and where it was put down stand as they did from where
 each round began. A round that ends prints ROUND; bench/rounds.py's table is made from its record.
 
-FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF (which errors are left out: slam, noise, late, lidar, wheels, looks; "all"; "whole": the camera reads as feat/realdata-reads does, not left out)."""
+FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF (which errors are left out: slam, noise, late, lidar, wheels, looks; "all"; "whole", the usual: the camera reads
+the whole pallet, as main does; without it as the truck did that night)."""
 
 import json
 import math
@@ -26,17 +27,18 @@ LIDAR_DEG = 178.8 - yaml.safe_load((te.REPO / "config/real/lidar.yaml").read_tex
 # the drive wheels' dry friction as the truck's records have it: a stand left at 0.04-0.08 of duty
 # (docs/validation/2026-12-22-low-speed-start/README.md), a stop dead from 20-40 mm/s (0.15-0.3 rad/s)
 WHEELS = os.environ.get("FK_WHEELS", "0.06:0.08:0.03:0.2")
-# FK_GYRO=1: the camera's gyro turns with the truck (its bias in rad/s); else it says 0 on and on, as in the other rounds
-GYRO = (0.002, 0.0) if os.environ.get("FK_GYRO") else None
+# the camera's gyro turns with the truck (its bias in rad/s); FK_GYRO=0: it says 0 on and on, and the heading is the wheels'
+GYRO = None if os.environ.get("FK_GYRO", "1") == "0" else (0.002, 0.0)
 SEEDS = range(int(os.environ.get("FK_SEED0", "0")), int(os.environ.get("FK_SEED0", "0")) + int(os.environ.get("FK_SEEDS", "1")))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("which", list(ROUNDS))
 def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
     start, stood, picked, drop = ROUNDS[which]
     stood, picked, drop = (te.comp(te.inv(start), q) for q in (stood, picked, drop))
-    off = set(os.environ.get("FK_OFF", "").split(","))
+    off = set(os.environ.get("FK_OFF", "whole").split(","))
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True}
