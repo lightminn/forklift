@@ -194,3 +194,51 @@ def test_an_a_approach_is_replanned_as_before():
     r = press_rig()
     r.core.mission_kind = "A"
     assert not r.core.stand_release_open("approach") and r.core.stand_release_open("transport")
+
+
+# --- the camera on the pallet as the forks come out ------------------------------------------------------------------
+class Looks:
+    """``real_recognition_feed.DeckLook``'s side of the tick, in every phase it is asked in."""
+
+    def __init__(self, r, fails=False):
+        self.r, self.fails, self.asked, self.on = r, fails, [], False
+        self.seen_n = 5
+
+    @property
+    def seen(self):
+        """As if the switch were on: what the way out is not to be driven by."""
+        return (0.03, 0.1) if self.r.core.ms.phase == "withdraw" else None
+
+    def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+        self.asked.append((self.r.core.ms.phase, face, tip_x_m))
+        self.on = True
+        if self.fails and self.r.core.ms.phase == "withdraw":
+            raise ValueError("x")
+        return {"face": list(face), "tip_m": face[0] - tip_x_m, "side_m": 0.0, "gap_m": 0.04, "yaw_deg": 2.5}
+
+    def end(self):
+        was, self.on = self.on, False
+        return {"reads": 1} if was else None
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_pallet_put_down_is_looked_at_as_the_forks_come_out_and_nothing_waits_for_it(fails):
+    """The first whole job on the truck (2026-12-28) put the pallet down 2-3 deg turned, by the next job's read: where the turn
+    came from cannot be told without a read taken right after."""
+    r = press_rig()
+    look = r.loop.recognition.s.deck_look = Looks(r, fails=fails)
+    looked, sights = r.loop._deck_look_tick, []  # noqa: SLF001
+    r.loop._deck_look_tick = lambda *a: (looked(*a), sights.append((r.core.ms.phase, r.core.insert_sight)))  # noqa: SLF001
+    put(r)
+    pressed(r)
+    assert arrived_again(r, 1) == ["approach_only_done"] and goes_in(r, 2) == "complete"
+    out = [(face[0] - tip, face[2]) for phase, face, tip in look.asked if phase == "withdraw"]
+    assert {p for p, *_ in look.asked} == {"insert", "withdraw"}
+    assert out[0][0] < -0.15 < 0.0 < out[-1][0]  # from 18 cm in, the rig's depth, till the tips are out of it
+    rows = [e for e in r.got if e.get("t") == "put_look"]
+    if fails:
+        assert rows and {e["why"] for e in rows} == {"failed:ValueError"}
+        return
+    assert len(rows) == len(out) and rows[-1]["yaw_deg"] == 2.5 and rows[-1]["by_map"][2] == pytest.approx(out[-1][1])
+    assert [e["reads"] for e in r.got if e.get("t") == "put_look_end"] == [1]
+    assert {x for phase, x in sights if phase == "withdraw"} == {None} and r.loop.real_status(r.now)["insert_camera"] is None

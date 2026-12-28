@@ -79,8 +79,10 @@ class Relook:
                 return r
             time.sleep(0.2)
 
-    def observed(self, stage, timeout=30.0):
+    def observed(self, stage, timeout=30.0, of=None):
+        """The answer of the look at ``stage``; ``of``: of that very look, an earlier one's being shown until then."""
         s = self.c.wait(lambda s: ((s.get("recognition") or {}).get("observe") or {}).get("stage") == stage
+                        and of in (None, s["recognition"]["observe"]["observe_id"])
                         and s["recognition"]["observe"]["status"] not in ("observing", "computing"), timeout)
         return s["recognition"]
 
@@ -100,16 +102,19 @@ class Relook:
             time.sleep(1.0)
             again = self.asked("rearm")
             c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == again["control_gen"], 5)
+            return self.b_pressed(near=True)
         return self.b_pressed()
 
-    def b_pressed(self, arrived=None):
-        """One start by hand of ``b_driven``: what it registered; ``arrived``: the ends of the missions that failed instead."""
+    def b_pressed(self, arrived=None, near=False):
+        """One start by hand of ``b_driven``: what it registered; ``arrived``: the ends of the missions that failed instead.
+        ``near``: from where a mission ended, nearer than B reads for sure: the page offers that read too (``distance``)."""
         c = self.c
         before = len(self.rows("mission_result"))
-        self.asked("recognize", stage="B", pallet_id=PID)
-        got = self.observed("B")
-        assert got["observe"]["status"] == "candidate", got
-        reg = self.asked("pallet_register", pallet_id=PID, candidate_id=got["candidates"][0]["candidate_id"])
+        got = self.observed("B", of=self.asked("recognize", stage="B", pallet_id=PID)["observe_id"])
+        cand = got["candidates"][0]
+        assert got["observe"]["status"] == "candidate" or (
+            near and got["observe"]["status"] == "low_confidence" and cand["flags"] == ["distance"] and cand["registrable"]), got
+        reg = self.asked("pallet_register", pallet_id=PID, candidate_id=cand["candidate_id"])
         # the status that shows this very registration: the map's own of the pallet was in force until now
         s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int)
                    and s["b_confirm"].get("register_serial") == reg["register_serial"], 20)

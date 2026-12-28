@@ -2698,39 +2698,48 @@ class RealLoop:
                     **{k: st.get(k) for k in ("insert_side", "insert_side_max_m", "insert_along_max_m", "slam_jumps")}})
 
     deck_seen = None  # what the camera last read of the pallet on this way in (``_deck_look_tick``); shown
+    _deck_rows = "deck_track"  # the name its rows go by
 
     def _deck_look_tick(self, now_ns: int, rear) -> None:
         """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
         read, ``deck_track_end`` when the insert is over. Recorded and shown; the insert is steered by it only with the switch
-        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``)."""
+        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``). The pallet put down is looked at the same way as the forks
+        come out of it (``put_look``, ``put_look_end``): records alone, ``by_map`` against ``face`` how it stands off its place."""
         self.core.insert_sight = None
         look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
         if look is None:
             return
+        name = self._deck_rows
         try:
-            pickup = self.core.pocket.get("planning_pickup")
-            if (self.core.ms.phase != "insert" or self.core.commands.status not in self.MISSION_ACTIVE or pickup is None
-                    or self._raised_pick()):  # on a platform: not read yet, the nominal mount stands 6 cm too low for it
+            phase, pallet = self.core.ms.phase, None
+            if self.core.commands.status in self.MISSION_ACTIVE:
+                # on a platform: not read yet, the nominal mount stands 6 cm too low for it
+                if phase == "insert" and not self._raised_pick():
+                    pickup = self.core.pocket.get("planning_pickup")
+                    pallet = None if pickup is None else (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad))
+                elif phase == "withdraw" and not self.core._raised_drop_real():  # noqa: SLF001
+                    pallet = self.core.placed_pose_now()
+            if pallet is None:
                 self.deck_seen = None
                 done = look.end()
                 if done is not None:
-                    self._emit({"t": "deck_track_end", "ns": int(now_ns), **done})
+                    self._emit({"t": f"{name}_end", "ns": int(now_ns), **done})
                 return
+            name = self._deck_rows = "deck_track" if phase == "insert" else "put_look"
             s, g = self.recognition.s, self.core.geometry
             off = float(s.rear_offset_m)
-            face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
-                                  float(g.pallet_depth_m))
+            face = face_from_rear(tuple(float(v) for v in rear), pallet, float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
             row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
                             self.samples[-1].host_ns if self.samples else None)
-            seen = self.core.insert_sight = getattr(look, "seen", None)
+            seen = self.core.insert_sight = getattr(look, "seen", None) if phase == "insert" else None
             self.core.insert_sight_n = getattr(look, "seen_n", 0)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
-            self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
+            self._emit({"t": name, "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
             return
         if row is not None:
-            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
-            if row.get("face"):
+            self._emit({"t": name, "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
+            if row.get("face") and phase == "insert":
                 self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
 
     GYRO_BATCH_S = 0.2
