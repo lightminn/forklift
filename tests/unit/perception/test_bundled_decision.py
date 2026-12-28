@@ -308,6 +308,25 @@ def test_c_the_same_pallet_read_turned_still_says_its_openings_are_blocked(order
     assert got.status == "c_result" and got.blocked == 9 and bd.mostly_blocked(got.blockage)
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_c_a_failed_fits_evidence_of_a_blocked_opening_counts_however_it_is_turned(order):
+    """Codex round 2 P1: six blocked at 0 deg, six clear at +4, three failed fits at +4 that saw the opening blocked."""
+    shut = bd.Entry(0.80, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    seen = bd.Entry(0.80, 0.0, math.radians(4.0), "unconfirmed", ("material_fill",), False, 0.80, blocked=True,
+                    evidence_only=True)
+    parts = ([_f(shut)] * 6, [_f(_e(0.80, 0.0, 4.0))] * 6, [_f(seen)] * 3)
+    got = _c([f for i in order for f in parts[i]], {**DEC, "n_c_frames": 15}, openings_apart=True)
+    assert got.blocked == 9 and bd.mostly_blocked(got.blockage)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_c_a_turn_between_two_does_not_hide_the_farther_one(order):
+    """Codex round 2 P2: nine frames at 0 deg, three at 1.4 and three at 4.3."""
+    parts = ([_f(_e(0.80))] * 9, [_f(_e(0.80, 0.0, 1.4))] * 3, [_f(_e(0.80, 0.0, 4.3))] * 3)
+    got = _c([f for i in order for f in parts[i]], {**DEC, "n_c_frames": 15})
+    assert got.status == "c_result" and "c_spread_wide" in got.flags and got.spread[2] == pytest.approx(4.3)
+
+
 @pytest.mark.parametrize("n, wide", [(5, True), (3, True), (2, True), (1, False)])
 def test_c_a_turn_read_otherwise_more_than_once_is_a_wide_spread(n, wide):
     """Codex P2: 0 deg against 8 deg, 15 mm aside: looked at again, not gone into on the majority's word."""

@@ -696,14 +696,16 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         non_pallet = any(in_win(e) and not e.evidence_only and set(e.reasons) & set(NON_PALLET) for _, e in every)
         return CDecision("c_unresolved", None, 0, ambiguous, frames=frames, non_pallet=non_pallet)
     best = max(groups, key=len)
-    members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
-    member_ids = {id(e) for _, e in members}
-    others = [(k, e) for k, e in every
-              if (not e.evidence_only or legs and legs_alone(e)) and id(e) not in member_ids]
-    turned = [(k, e) for k, e in others if any(_same_ground(e, v, cm) for _, v in best)]
-    turned_ids = {id(e) for _, e in turned}
-    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in others if id(e) not in turned_ids)
-    members = sorted(members + turned, key=lambda m: m[0])  # the same pallet: what it says of the openings counts too
+    # the same pallet, however it was turned: what it says of the openings counts, a failed fit's evidence too (Codex P1)
+    members = [(k, e) for k, e in every
+               if any(_near_entry(e, v, cm, cdeg) or _same_ground(e, v, cm) for _, v in best)]
+    member_ids, best_ids = {id(e) for _, e in members}, {id(e) for _, e in best}
+    rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every
+                   if (not e.evidence_only or legs and legs_alone(e)) and id(e) not in member_ids)
+    # its reads the chosen cluster did not take, the other clusters' votes among them
+    voted = {id(e) for g in groups for _, e in g}
+    turned = [(k, e) for k, e in members if id(e) not in best_ids and (not e.evidence_only or legs and legs_alone(e))
+              and (id(e) in voted or not any(_near_entry(e, v, cm, cdeg) for _, v in best))]
     rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg, centre_depth_m=centre_depth_m)
     if rv == "c_ambiguous":
         return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
