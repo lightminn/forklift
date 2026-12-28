@@ -161,7 +161,8 @@ class WholeLooks:
     of each look's own. ``read_errors_whole_v2.json`` beside the other table: the middle and the spread (mm, mm, degrees) by the
     lens's distance, and two looks from one stand. ``look_scatter_whole.json``: the 93 looks' own five values about their middle,
     their votes, and whether the openings were blocked; a look here is one of those from as far, drawn by the seed. None of the 93
-    was two pallets to the decision. The seconds are assumed: 15 frames in 1.05 s and 2 s of reading, from the laptop's times and
+    was two pallets to the decision. Past 1.2 m from the lens the angles alone are of twelve reads of 2026-12-22 and 23 from five or
+    six stands (``look_yaw_beyond.json``, about their middle), the places a nearer look's. The seconds are assumed: 15 frames in 1.05 s and 2 s of reading, from the laptop's times and
     the truck's ratio to it; ``FK_LOOK_S`` another."""
 
     def __init__(self, seed: int, table=LOOKS.with_name("read_errors_whole_v2.json")) -> None:
@@ -169,6 +170,7 @@ class WholeLooks:
         rows = json.loads(LOOKS.with_name("look_scatter_whole.json").read_text())
         # the lens stands some 0.9 m ahead of the rear axle, and nothing was read between 0.75 and 0.9 m
         self.looks = {k: [q for q in rows if (q["lens_m"] >= 0.85) == (k == "far")] for k in ("near", "far")}
+        self.beyond = json.loads(LOOKS.with_name("look_yaw_beyond.json").read_text())
 
     def draw(self, rear_to_face_m: float, rear=(0.0, 0.0, 0.0)) -> dict:
         g, k = self.rng.gauss, "far" if rear_to_face_m > FAR_M else "near"
@@ -178,7 +180,9 @@ class WholeLooks:
         own = [g(0.0, s / math.sqrt(2.0)) for s in t["two_looks"]]
         x, y, yaw = (a + b for a, b in zip(self.stand[1], own))
         q = self.rng.choice(self.looks[k])
+        if rear_to_face_m - 0.9 > 1.2:
+            q = {**q, **self.rng.choice(self.beyond), "look": None}
         return {"votes": q["votes"], "seconds": float(os.environ.get("FK_LOOK_S", self.t["seconds_assumed"])),
                 "asks": "blocked" if q["look_for"] == "blocked" else None, "off": (x / 1e3, y / 1e3, math.radians(yaw)),
                 "scatter": [(a / 1e3, b / 1e3, math.radians(c)) for a, b, c in zip(q["ahead_mm"], q["left_mm"], q["yaw_deg"])],
-                "of": [q["run"], q["look"]]}
+                "of": [q.get("record", q["run"]), q["look"]]}
