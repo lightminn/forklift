@@ -10,6 +10,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
   truck's camera, 2026-12-23: every frame at 0.52 and 0.66 m, 3 and 0 of 15 at 0.83 m), and says it does not see through
   the openings;
 - ``deck``: the camera has the pallet while the forks go in, and steers;
+- ``straight``: the file that keeps C's step forward straight (hwday_looks/straight_step) is there;
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
@@ -101,6 +102,8 @@ def install(cfg: dict) -> None:
         got = made(prep, owner, spec_pair, closers, clock, box, record_dir)
         if cfg.get("deck"):
             got[0].setup.deck_look = Deck()
+        if cfg.get("straight"):
+            got[0].setup.straight_step = Path(__file__)
         return got
 
     class Deck:

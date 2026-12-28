@@ -3737,9 +3737,11 @@ class RealLoop:
         if cam is None or cam[0] != o["observe_id"]:
             self._relook_person(rl, "camera_unknown", **base)
             return
-        rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"],
+        bend = self._relook_bend(rl, float(step))
+        rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"], bend=bend,
                   token=tuple(cam[1]), mount=cam[2], due=False, wait_s=0.0 if rl.get("goes_on") else RELOOK_WAIT_S)
-        self._relook_note(rl, "waiting", step_m=float(step), wait_s=rl["wait_s"], **base)
+        self._relook_note(rl, "waiting", step_m=float(step), wait_s=rl["wait_s"],
+                          **({} if bend is None else {"bend_inv_m": [round(k, 4) for k in bend]}), **base)
 
     def _relook_candidate(self, o: dict) -> tuple:
         """(the C candidate the observation made, its result), or (None, None)."""
@@ -3833,9 +3835,10 @@ class RealLoop:
         seen = rl.get("seen")
         return self.core.b_hull({**rl["auth"]["b"], "hull_odom": None if seen is None else seen["rect_odom"]})
 
-    def _relook_way_blocked(self, rl: dict, h: dict, d: float) -> bool:
+    def _relook_way_blocked(self, rl: dict, h: dict, d: float, way=None) -> bool:
         """Something at the blades' height where the forks would go, in the frames of any look from this stand (plan
-        2026-12-21 2.2's judgement, C's before its insert): the LiDAR does not see it."""
+        2026-12-21 2.2's judgement, C's before its insert): the LiDAR does not see it. ``way``: the steered step's poses
+        from the axle, else ``d`` straight on."""
         from forklift_core.perception import blade_way as bw
 
         rec_ = self.recognition
@@ -3843,7 +3846,8 @@ class RealLoop:
         if gen != rec_.handoff_gen or rec_.s.fork_blades is None:
             return False
         x, y, yaw = (float(v) for v in h["end_odom_rear"])
-        path = np.array([(x, y, yaw), (x + d * math.cos(yaw), y + d * math.sin(yaw), yaw)])
+        path = np.array([(x, y, yaw), (x + d * math.cos(yaw), y + d * math.sin(yaw), yaw)] if way is None else
+                        [compose((x, y, yaw), tuple(float(v) for v in p)) for p in way])
         tip = float(self.core.geometry.axle_to_fork_tip_m)
         return any(bw.judge(bw.in_the_way(low, path, blades=rec_.s.fork_blades, tip_m=tip), seen=len(low), looked=bw.looked(low))["why"]
                    for low in looks)
@@ -3902,18 +3906,59 @@ class RealLoop:
             return None, stop or why
         return (None, "blade_way_blocked") if self._relook_way_blocked(rl, h, d) else (d, None)
 
-    def _relook_surface(self, ahead: tuple, to: float) -> float | None:
+    def _relook_bend(self, rl: dict, d: float) -> list | None:
+        """docs/plans/2026-12-28-steered-step.md: the two bends the step of ``d`` m forward takes to stand better in line with
+        the pallet -- as this stand's look read it, else as registered. None, straight on: too short, in line already, one
+        of two pallets, the file ``straight_step`` there, or the steered way nearer the pallet or something low than a step may
+        go. What the LiDAR sees and the pallet's outline are asked of it by the planner, which goes straight instead."""
+        from forklift_core.mission.cargo import LOADED_SEAT_M, LOADED_SEAT_RAD
+        from forklift_core.planning import step_bend
+
+        rec_, h, file_ = self.recognition, self.recognition.handoff, self.recognition.s.straight_step
+        if h is None or rec_.s.fork_blades is None or rl.get("two_seen") or d < step_bend.LEAST_M \
+                or (file_ is not None and file_.exists()):
+            return None
+        fit = self._c_fit(self._c_stop_error_m())
+        if fit is None or not fit.ready or fit.depth_line_m is None or fit.m_eff_m is None:
+            return None
+        back, face = invert(tuple(h["end_odom_rear"])), h["b_face_odom"] if rl.get("seen") is None else rl["seen"]["face_odom"]
+        fx, fy, turn = compose(back, tuple(float(v) for v in face))
+        turn = math.remainder(turn, math.tau)
+        bend = step_bend.pick((fx, fy, turn), d, depth_m=float(fit.depth_line_m),
+                              room_m=float(fit.m_eff_m) - self.LINED_UP_GAP_M, centre_m=float(rec_.s.spec.deck_depth_m) / 2,
+                              seat=(LOADED_SEAT_M, LOADED_SEAT_RAD))
+        if bend is None or not any(bend):
+            return None
+        way, _ = step_bend.way((0.0, 0.0, 0.0), bend, d)
+        tip, half = float(self.core.geometry.axle_to_fork_tip_m), self._blades_half_m()
+        x, y, yaw = way.T
+        tips = [(x + tip * np.cos(yaw) - s * np.sin(yaw), y + tip * np.sin(yaw) + s * np.cos(yaw)) for s in (-half, half)]
+        if max(float(np.max((tx - fx) * math.cos(turn) + (ty - fy) * math.sin(turn))) for tx, ty in tips) > -RELOOK_TIP_KEEP_M:
+            return None
+        if rl.get("ahead") is not None:
+            go = max(float(np.max(tx)) for tx, _ in tips) - tip  # the outer blade of a turn goes farther on than the axle
+            left = self._relook_surface(rl["ahead"], go, aside_m=float(np.max(np.abs(y + tip * np.sin(yaw)))))
+            if left is None or left < go - 1e-6:
+                return None
+        return None if self._relook_way_blocked(rl, h, d, way) else [float(v) for v in bend]
+
+    def _blades_half_m(self) -> float:
+        """From the truck's axis to the outer edge of its blades (unknown: the body's)."""
+        blades = self.recognition.s.fork_blades
+        return (float(self.core.geometry.unloaded_footprint.half_width_m) if blades is None else
+                max(abs(at) + width / 2 for at, width in blades))
+
+    def _relook_surface(self, ahead: tuple, to: float, aside_m: float = 0.0) -> float | None:
         """How far of ``to`` metres forward the fork tips keep ``RELOOK_SURFACE_KEEP_M`` to the nearest surface in the
         blades' way, a pallet or not, by the depth of the look that read nothing (lead 2026-12-25: a pallet nearer than
-        it was put on the map, the camera not reading it). None: too little depth there to say."""
+        it was put on the map, the camera not reading it). ``aside_m``: how far to a side the tips swing on a steered step.
+        None: too little depth there to say."""
         from forklift_core.perception import blade_way as bw
 
         rec_ = self.recognition
-        blades, off_ = rec_.s.fork_blades, self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m
+        off_ = self.rear_offset_m if self.rear_offset_m is not None else rec_.s.rear_offset_m
         tip_x_m = float(self.core.geometry.axle_to_fork_tip_m) - float(off_)
-        half = (float(self.core.geometry.unloaded_footprint.half_width_m) if blades is None else
-                max(abs(at) + width / 2 for at, width in blades))
-        x, saw = bw.nearest_ahead(ahead, tip_x_m=tip_x_m, half_y_m=half,
+        x, saw = bw.nearest_ahead(ahead, tip_x_m=tip_x_m, half_y_m=self._blades_half_m() + aside_m,
                                    to_x_m=tip_x_m + max(to + RELOOK_SURFACE_KEEP_M, RELOOK_SURFACE_LOOK_M))
         if saw < bw.FRAMES:
             return None
@@ -3982,7 +4027,9 @@ class RealLoop:
             rl["moves"] += 1
             rl["steps"].append(float(rl["step_m"]))
             rl.update(state="moved", since_ns=int(now_ns))
-            self._relook_note(rl, "moved", step_m=rl["step_m"])
+            way = core.paths.get("approach")  # ``steered``: the planner took the bends, and did not go straight instead
+            self._relook_note(rl, "moved", step_m=rl["step_m"], **({} if rl.get("bend") is None else {
+                "steered": way is not None and bool(np.any(np.asarray(way.curvatures_inv_m)))}))
             return
         # moved: the new handoff (DISARM, the hold released, a new stand), then C on the widened window
         why = self._relook_why(rl, now_ns)
@@ -7956,7 +8003,8 @@ class RealLoop:
                 # C's relook move (design 2.2, 2.4): the B's confirmed geometry from its record, the straight's length;
                 # no preview (the basic area only)
                 b_in_ = {**relook_["auth"]["b"], "relook_m": float(relook_["step_m"]), "preview_ok": None,
-                         "preview_area": None, "stop_shape": list(self._relook_stop())}
+                         "preview_area": None, "stop_shape": list(self._relook_stop()),
+                         **({} if relook_.get("bend") is None else {"relook_bend": list(relook_["bend"])})}
                 if relook_.get("seen") is not None:
                     b_in_["hull_odom"] = tuple(relook_["seen"]["rect_odom"])
             elif kind_ == "B":
