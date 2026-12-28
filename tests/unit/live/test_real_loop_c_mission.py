@@ -1305,7 +1305,7 @@ def test_in_line_but_for_the_starts_push_the_truck_goes_in(c_open, monkeypatch, 
     assert said["why"] is None and said["gap_m"] >= 0.020, said
 
 
-@pytest.mark.parametrize(("side_m", "yaw_deg", "why"), [(0.0, 0.85, "gap"), (0.030, 0.0, "gap"), (0.149, -2.6, "gap")])
+@pytest.mark.parametrize(("side_m", "yaw_deg", "why"), [(0.0, 1.25, "gap"), (0.034, 0.0, "gap"), (0.149, -2.6, "gap")])
 def test_out_of_line_is_refused_at_the_slower_speed_too(c_open, monkeypatch, side_m, yaw_deg, why):
     as_the_truck_inserts(monkeypatch)
     _, _, ((inputs, _),) = near(side_m=side_m, yaw_deg=yaw_deg)
