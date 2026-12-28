@@ -1035,3 +1035,28 @@ def test_a_steered_step_not_clear_is_driven_straight_and_one_neither_way_is_refu
     assert plan.success and not np.any(plan.approach.curvatures_inv_m)
     _, plan = _bent(props=thing(fp.front_m + 0.15, 0.0))
     assert not plan.success
+
+
+@pytest.mark.parametrize("gap_m, way", [(0.12, True), (0.055, True), (0.04, True), (-0.03, False)])
+def test_the_insertion_begins_beside_a_wall_as_near_too(gap_m, way):
+    """Scenario round 2, 2026-12-29: the wall went on along the pallet, and the mission that goes in from the look was refused where
+    the one that came there had begun."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    g = dataclasses.replace(G, pallet_width_m=0.455)  # the bundled pallet, narrower than the truck
+    start = Pose2D(PAL.x_m - 2.2, PAL.y_m, PAL.yaw_rad)
+    wall = Rectangle(PAL.x_m - 1.5, PAL.y_m + G.unloaded_footprint.half_width_m + gap_m + 0.10, 4.0, 0.20, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    job = {"args": (sc, make_transport_planner_config()), "begins": True,
+           "kwargs": dict(geometry=g, target_pickup=Pose2D(PAL.x_m, PAL.y_m, PAL.yaw_rad), start_rear=start, trace=[],
+                          occupancy=rasterize([wall], sc.bounds, 0.02), search_later_legs=False, permit_clearance_m=0.06)}
+    got, before = pw._run("plan_transport", job), pw._run("plan_transport", {**job, "begins": False})
+    assert before["result"].success is (gap_m >= 0.06) and got["result"].success is way
+    if not way:
+        assert got["result"].status == before["result"].status
+        assert [row["status"] for row in got["trace"] if row.get("begins")] == ["invalid_start", "invalid_start"]  # that was tried
+        return
+    poses = np.concatenate((got["result"].approach.poses, got["result"].insert.poses))
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, wall) for p in poses) >= 0.01 - 1e-6
