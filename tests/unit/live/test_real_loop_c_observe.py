@@ -228,6 +228,44 @@ def test_the_unverified_warning_rides_without_a_correction_and_on_every_c_end():
     assert ended[-1]["status"] == "c_unresolved" and "b_openings_unverified" in ended[-1]["warnings"]
 
 
+def test_the_record_says_where_a_looks_time_went():
+    """The truck 2026-12-28 23:10: 37 looks of 6-19 s, and no row said that all but one second of it was the computing."""
+    import dataclasses
+
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    worker = r.loop.recognition.worker  # the rig's: it reads no clock, so its rows have no ``compute``
+    poll = worker.poll
+    worker.poll = lambda: [dataclasses.replace(res, took_ns=(8_200_000_000, 8_000_000_000)) for res in poll()]
+    _, st = observe_c(r)
+    b_row, row = (next(e for e in reversed(got) if e.get("t") == "recognition_observed" and e["stage"] == k) for k in "BC")
+    took = row["took_ms"]
+    assert set(took) == {"all", "wait", "frames", "hand", "answer", "compute", "read"}
+    assert took["wait"] >= 0.0 and took["frames"] > 0.0 and (took["compute"], took["read"]) == (8200.0, 8000.0)
+    assert took["all"] == pytest.approx(took["wait"] + took["frames"] + took["hand"] + took["answer"], abs=0.5)
+    assert isinstance(row["ns"], int) and row["ns"] > b_row["ns"]
+    json.dumps(row, allow_nan=False)
+    assert "took_ms" not in st["observe"]  # the record's alone
+    # one whose computing failed: how long that took is told too
+    worker.poll = lambda: [dataclasses.replace(res, status="error:ValueError", took_ns=(9_000_000, 7_000_000)) for res in poll()]
+    observe_c(r)
+    row = [e for e in got if e.get("t") == "recognition_observed"][-1]
+    assert row["status"] == "worker_failed" and (row["took_ms"]["compute"], row["took_ms"]["read"]) == (9.0, 7.0)
+
+
+def test_a_look_without_enough_frames_says_how_long_it_waited():
+    r = rig()
+    got: list = []
+    r.loop.events = got.append
+    c_ready(r)
+    side = r.loop.recognition
+    side._ctx, side.observe, side._now_ns = {"asked_ns": 1_000_000_000}, {"observe_id": 9, "stage": "C"}, 4_500_000_000  # noqa: SLF001
+    side._end("failed")  # noqa: SLF001
+    assert got[-1]["t"] == "recognition_observed" and got[-1]["took_ms"] == {"all": 3500.0}
+
+
 def test_no_face_near_bs_is_c_unresolved_and_nothing_registrable():
     r = rig()
     c_ready(r)
