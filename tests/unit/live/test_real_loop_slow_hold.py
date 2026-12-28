@@ -77,17 +77,28 @@ def test_a_tick_too_slow_for_its_frame_leaves_the_last_one_to_act_on(phase):
     r = rolling(phase)
     sent = len(r.transport.sent)
     for _ in range(5):
-        rec = costly(r, 35)
+        rec = costly(r, 38)
         assert (rec.branch, rec.reason, rec.seqs) == ("auto", "tick_slow_carried", [])
         assert r.tick().branch == "auto"
     out = drives(r, sent)
     assert len(out) == 5 and not any(still(m) for m in out) and r.permit.state == ra.DRIVING and not rows(r)
 
 
+@pytest.mark.parametrize("ms", [24, 28, 33])
+def test_a_tick_of_the_trucks_usual_length_sends_its_own_frame(ms):
+    """28 % of the truck's moving frames of 2026-12-28 were refused for coming 25 ms or more after their tick began."""
+    r = rolling("transport")
+    sent, was = len(r.transport.sent), r.loop.odom_travel
+    r.step_ns = 40 * MS
+    costly(r, ms, n=20)
+    out = drives(r, sent)
+    assert len(out) == 20 and not any(still(m) for m in out) and r.loop.odom_travel - was > 0.06
+
+
 def test_a_last_command_grown_old_is_not_leaned_on():
     r = rolling("transport")
     sent = len(r.transport.sent)
-    got = [costly(r, 35).reason for _ in range(6)]
+    got = [costly(r, 38).reason for _ in range(6)]
     n = got.index("tick_slow")
     assert set(got[:n]) == {"tick_slow_carried"} and 1 <= n <= 4, got  # 80 ms from its decision
     assert still(drives(r, sent)[0])  # then the zero, before the board's own 150 ms end it

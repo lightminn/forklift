@@ -66,14 +66,17 @@ DRIVE_LIFE_S = 0.15
 D5_STILL_M = 0.01
 D5_STILL_RAD = math.radians(0.5)
 PARTS_TICK_S = 0.020  # a tick longer than this says in its row where its time went (``TickRecord.slow_parts``)
-SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
+# the tick's own elapsed time before its first write: over this, a wait (design 3). 30 ms until 2026-12-28, 25 with the read below:
+# 28 % of the truck's 28369 moving frames that night came later (p50 of its ticks 18 ms), at 40 ms 0.4 % do. What it bounds, the age
+# of what the frame was decided on, is asked for at ``WRITE_MARGIN_S``, which moves with it
+SLOW_TICK_S = 0.040
 LATE_TICK_S = 0.060  # over this once: the driving truck stands and goes on; else the emergency branch
 # the same for the start interval: the last command still lives. At 60 ms the truck's ordinary third 20 ms slot (60.1) was one,
 # 178 stands of 0.5 s in that round trip
 LATE_START_S = 0.085
 # a tick too slow for its own frame leaves the last moving DRIVE to act on, that DRIVE's decision at most this old: the next tick's
-# frame still comes within the 133 ms the board takes 150 of this clock for. Until 2026-12-28 each such tick sent a zero, 21 % of
-# the truck's driving ones: it was braked and started again five times a second
+# frame still comes within the 133 ms the board takes 150 of this clock for. Until 2026-12-28 each such tick sent a zero and the
+# wheels were braked
 CARRY_S = 0.080
 CARRY_SLOWER_MPS = 0.02  # a decision slower than it by more is a slowing down: its zero goes out as before
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
@@ -97,7 +100,7 @@ WRITE_MARGIN_S = SLOW_TICK_S + EVIDENCE_READ_MAX_S  # 5d (7.1 6): the latest wri
 # read-to-write latency, measured on the board day); a position-holding frame's sample at most this old, at the frame's
 # making and again at its write; the axis watch's alarm thresholds over a holding span (provisional, S4)
 WRITE_ALLOWANCE_S = 0.001
-HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 ms + W 35 ms + the 5 ms lookahead
+HOLD_SAMPLE_MAX_AGE_S = 0.080  # one 20 ms read period + link delay headroom 10 ms + W 45 ms + the 5 ms lookahead
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 # with the measured table: how far the wheels may turn in one stand. A turned steering lets go as the truck waits: the wheels by

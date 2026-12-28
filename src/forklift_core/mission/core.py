@@ -9781,7 +9781,7 @@ class MissionCore:
 
     # the latest instant a DRIVE decided this tick may be written (the real loop's SLOW_TICK_S + EVIDENCE_READ_MAX_S;
     # a test pins the sum): the real truck's permission asks the evidence there (real safety wiring design 7.1 6)
-    WRITE_MARGIN_S = 0.035
+    WRITE_MARGIN_S = 0.045
 
     def _pocket_query(self, t: float, rear, kappa: float, requested_speed: float, speed_: SafetySpeed, lift: float,
                       allowed: float, why: str, layer_fn, end_kw: dict | None = None):

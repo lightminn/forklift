@@ -290,7 +290,7 @@ PALLET_AROUND_M = 0.10  # a return so near the pallet planned for is its own (``
 FIRST_MAP_MAX_S = 10.0
 # a wait for an old map ends on one this much inside the limit: the latest write of a tick (real_loop.WRITE_MARGIN_S)
 # -- one over the limit again at its own write would restart the overdue end for ever
-AGE_RELEASE_S = 0.035
+AGE_RELEASE_S = 0.045
 
 
 class ManualWorker:
