@@ -4161,8 +4161,11 @@ class MissionCore:
     _way_out_at = None  # where the wheels had it when the stand began
 
     def _way_out_stands(self, rear) -> bool:
-        odom, at = self._blocked_odom(rear), self._way_out_at
-        return at is not None and math.hypot(odom[0] - at[0], odom[1] - at[1]) <= self.WAY_OUT_STILL_M
+        at = self._way_out_at
+        if at is None:
+            return False
+        odom = self._blocked_odom(rear)
+        return math.hypot(odom[0] - at[0], odom[1] - at[1]) <= self.WAY_OUT_STILL_M
 
     def _way_out_held(self, t: float, rear, why: str) -> None:
         """The way out is held at zero before a cell this tick, by the measured motion's hold or by the loop's last cap."""
