@@ -324,3 +324,17 @@ def test_past_the_angles_known_the_motor_may_be_its_response_further_within_its_
     assert wide == play.curvature_band(q - 0.02, q + 0.02)
     assert play.curvature_band(end, past=0.02) == play.curvature_band(end - 0.02, end)  # no farther than it goes
     assert play.curvature_band(math.nan, past=0.02) == play.curvature_band(math.nan)
+
+
+def test_a_wall_near_by_is_drawn_as_far_off_as_the_page_says(base_prep):
+    """console/web/js/moves.js ``WALLS``: how far off a wall may be from where a scan of the operating run shows it, the
+    planner's (the table's error, at the cap) and the drive permission's, from 1.5 m."""
+    import re
+
+    text = (rr.REPO / "console/web/js/moves.js").read_text(encoding="utf-8")
+    beside = float(re.search(r"beside: FRONT\.near\.half \+ ([0-9.]+),", text).group(1))
+    grid, _ = _operating_grid(base_prep, _linked(base_prep).kin.play)
+    from forklift_core.perception.obstacle_grid import ObstacleGrid
+
+    drawn = ObstacleGrid(grid).radius_m(grid.free_max_age_s, 1.5)
+    assert beside - 0.04 <= drawn <= beside + 0.01, drawn

@@ -417,10 +417,15 @@ def linked_play(kin):
     return play if getattr(play, "everywhere", False) else None
 
 
-def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
+# docs/plans/2026-12-29-shorter-ways.md: how a way's search joins its goal, as the simulator's runs do since D7, no piece of the join
+# shorter than 0.25 m. With the default (one gear, of any length, the first free) an empty room's way home went once round it, 30 m.
+WAY_CONNECTION = {"goal_connection": "reeds_shepp", "shot_cap_m": 4.0, "rs_min_segment_m": 0.25}
+
+
+def planning_settings(data: dict, kin, *, narrow_aisle: bool = False, short_ways: bool = True) -> tuple:
     """(settings, planner config, the plan's curvature cap): every cap is the steering's command range (the map's ends
     drawn in by ``command_margin_rad``: a target on the joint limit latches the firmware, transport plan PR-a); with the
-    measured play table the plan's is what the wheels surely reach."""
+    measured play table the plan's is what the wheels surely reach. ``short_ways``: ``WAY_CONNECTION``, else as before it."""
     from forklift_core.planning import pallet_mission as pm
 
     low, high = kin.cfg.auto_command_curvature_range  # AUTO's: the teleop may reach the mechanism ends, AUTO does not
@@ -444,7 +449,8 @@ def planning_settings(data: dict, kin, *, narrow_aisle: bool = False) -> tuple:
     settings.update(steering_command_rate_rad_s=kin.steering_rate_rad_s, tracker_curvature_inv_m=cap)
     return settings, pm.make_transport_planner_config(
         curvature_limit_inv_m=plan, margin_ratio=ratio,
-        **({"spot_turns": True, "clearance_m": NARROW_CLEAR_M} if narrow_aisle else {})), plan
+        **({"spot_turns": True, "clearance_m": NARROW_CLEAR_M} if narrow_aisle
+           else WAY_CONNECTION if short_ways else {})), plan
 
 
 REAL_REPLAN_PHASES = ("transport", "return_home")  # PR-b 4+0: the real cusp monitor's stop replan phases
@@ -779,6 +785,7 @@ class RunPaths:
     cusp_presteer: str = "off"
     # docs/plans/2026-12-29-leg-ends.md: legs end 2 cm early, a motion a little over the limit is slowed, not cut (on | off)
     leg_ends: str = "on"
+    short_ways: str = "on"  # docs/plans/2026-12-29-shorter-ways.md
     # docs/plans/2026-12-27-scaled-aisle-trailer.md: short straights and turning on the spot, for an aisle hardly longer
     # than the truck (on | off; off by default)
     narrow_aisle: str = "off"
@@ -1114,7 +1121,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         except OSError as err:
             raise AssemblyRefused([f"config_unreadable:watch_copy:{type(err).__name__}"]) from err
     narrow = getattr(paths, "narrow_aisle", "off") == "on"
-    settings, planner, cap = planning_settings(data, kin, narrow_aisle=narrow)
+    settings, planner, cap = planning_settings(data, kin, narrow_aisle=narrow,
+                                               short_ways=getattr(paths, "short_ways", "on") == "on")
     obstacles: list = []
     replay = None
     site = None
@@ -3596,6 +3604,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
             "leg_ends": getattr(getattr(prep, "paths", None), "leg_ends", "on"),
+            "short_ways": getattr(getattr(prep, "paths", None), "short_ways", "on"),
             **({"narrow_aisle": "on"} if getattr(getattr(prep, "paths", None), "narrow_aisle", "off") == "on" else {}),
             "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),

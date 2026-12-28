@@ -306,7 +306,7 @@ def _search(
     def again(attempt_config, extra):
         """The search, or its answer off the kept nodes where only the interval differs (``hybrid_astar.reconnect``)."""
         nonlocal kept
-        if kept is not None and kept[1] and attempt_config.shot_cap_m is None and replace(
+        if kept is not None and kept[1] and replace(
                 attempt_config, analytic_expansion_interval=kept[0].analytic_expansion_interval) == kept[0]:
             result = reconnect(kept[1], kept[2], kept[3], goal, obstacles, footprint, bounds, attempt_config, **extra)
             kept[3].append(attempt_config.analytic_expansion_interval)
@@ -2407,6 +2407,7 @@ def plan_transport(
     search_later_legs: bool = True,
     search_return: bool = True,
     permit_clearance_m: float = 0.0,
+    stop_clearance_m: float = 0.0,
     found: dict | None = None,
 ) -> MissionPlan:
     """Plan all stages with exact final straight approaches and loaded geometry.
@@ -2458,7 +2459,8 @@ def plan_transport(
     search_return False (docs/plans/2026-12-25-return-ahead.md): the return alone is left unsearched, as above.
     permit_clearance_m > 0 (docs/plans/2026-12-25-return-in-narrow.md 5): a leg other than the extract with no way at its
     clearance is tried once more at this smaller one, what the drive permission asks on the same marks -- the pallet kept
-    as far from as before.
+    as far from as before. stop_clearance_m over it: what the approach's last straight and the insertion keep before the truck
+    all the same, so that it is not stood short of its stop (docs/plans/2026-12-29-leaves-a-wall.md).
     found (docs/plans/2026-12-25-start-with-found-way.md): ways of the same mission found a while ago, "approach" and
     "transport", each taken in place of its search where it is still clear from here on the grids of this call. An
     approach that is not ends the plan ``approach:found_blocked`` (the caller plans without it); a transport is searched.
@@ -2537,6 +2539,13 @@ def plan_transport(
         more = 2 * (approach_config.clearance_m - clearance_m)
         return pallet if more <= 0.0 else replace(pallet, length_m=pallet.length_m + more, width_m=pallet.width_m + more)
 
+    def to_its_stop(plan, start, goal, clearance_m: float, grid) -> PlanResult:
+        if not plan.success or stop_clearance_m <= clearance_m:
+            return plan
+        hull = replace(geometry.unloaded_footprint, front_m=geometry.unloaded_footprint.front_m + stop_clearance_m - clearance_m)
+        ahead = _straight_plan(start, goal, 1, props, hull, near_bounds, clearance_m, grid)
+        return plan if ahead.success else ahead
+
     others, empty, loaded = _others_of(scenario, geometry)
     from_ = start_rear if start_rear is not None else scenario.start_rear
     found = found or {}
@@ -2564,7 +2573,7 @@ def plan_transport(
         return _failed("approach", approach)
     approach_tail = kept(
         "approach_straight",
-        lambda clearance_m: op.straight(_straight_plan(
+        lambda clearance_m: op.straight(to_its_stop(_straight_plan(
             pickup["prealign"],
             pickup["approach"],
             1,
@@ -2573,7 +2582,8 @@ def plan_transport(
             near_bounds,
             clearance_m,
             grid_of("approach_straight", docking_grid),
-        ), others("approach"), empty),
+        ), pickup["prealign"], pickup["approach"], clearance_m, grid_of("approach_straight", docking_grid)),
+            others("approach"), empty),
         approach_config.clearance_m,
     )
     if not approach_tail.success:
@@ -2588,7 +2598,7 @@ def plan_transport(
     docking_clearance = approach_config.clearance_m if occupancy is not None else config.clearance_m
     insert = kept(
         "insert",
-        lambda clearance_m: op.straight(_straight_plan(
+        lambda clearance_m: op.straight(to_its_stop(_straight_plan(
             pickup["approach"],
             pickup["inserted"],
             1,
@@ -2597,7 +2607,7 @@ def plan_transport(
             near_bounds,
             clearance_m,
             grid_of("insert", docking_grid),
-        ), others("insert"), empty),
+        ), pickup["approach"], pickup["inserted"], clearance_m, grid_of("insert", docking_grid)), others("insert"), empty),
         docking_clearance,
     )
     if not insert.success:
