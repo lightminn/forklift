@@ -13,7 +13,8 @@ loop freezes every input (``Frozen``) and hands it to the ``Worker`` thread. ``c
 * C: the window is the handed-over B face in the body frame (the truck has not moved since), the chosen C face is
   re-checked against the pick range under the correction.
 
-``commit_check`` is what the loop asks inside the ring's ``commit_if_valid`` (3.4). Nothing here reads a clock.
+``commit_check`` is what the loop asks inside the ring's ``commit_if_valid`` (3.4). Nothing here reads a clock but the
+``Worker``, for the record alone (``Result.took_ns``).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import itertools
 import math
 import queue
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
@@ -176,6 +178,8 @@ class Result:
     ahead: tuple = field(default=(), compare=False, repr=False)  # C without a candidate: each frame's ``blade_way.ahead_cells``
     two_seen: bool = False  # C without a candidate: a frame of it held two different pallets
     look_for: str | None = None  # C with ``openings_apart``: what the look again is for ("place" | "openings" | "blocked")
+    # how long the worker had it, and what of that the frames' reads took: for the record alone
+    took_ns: tuple | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -562,10 +566,20 @@ class Worker:
             fz = self._in.get()
             if fz is None:
                 return
+            began, reads = time.monotonic_ns(), [0]
+
+            def read(*args, reads=reads):
+                t0 = time.monotonic_ns()
+                try:
+                    return self._read(*args)
+                finally:
+                    reads[0] += time.monotonic_ns() - t0
+
             try:
-                res = compute(fz, read=self._read)
+                res = compute(fz, read=read)
             except Exception as exc:  # noqa: BLE001 -- the loop shows it; the worker stays up
                 res = Result(fz, f"error:{type(exc).__name__}", (), ())
+            res = replace(res, took_ns=(time.monotonic_ns() - began, reads[0]))
             self._out.put(res)
             if self._record is not None:
                 try:
