@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
 import time
 from dataclasses import replace
@@ -45,9 +46,11 @@ MS = 1_000_000
 PERIOD_NS, TAKE_NS = 33 * MS, 10 * MS  # 30 Hz; a frame's acquisition
 
 
-# the deck read on the way in, against the reads before it (the truck, 2026-12-28; no ruler's truth yet): 16 to
-# 24 mm too near, turned 0.9 to 1.1 degrees too far
-DECK_ERR = (-0.020, math.radians(1.0))
+def deck_err(lens_m):
+    """(m along, rad) the deck read is off on the way in, the face ``lens_m`` before the lens. The truck, 2026-12-28: outside 0.42 m
+    it read 10 to 16 mm nearer than inside 0.3 m; which of the two is true is not known (here the near one), nor is any error
+    of its angle: ``FK_DECK_DEG`` asks what one would do."""
+    return -0.013 * min(max((lens_m - 0.30) / 0.12, 0.0), 1.0), math.radians(float(os.environ.get("FK_DECK_DEG", "0")))
 
 
 def ahead_cells(surface_x_m=None, depth=True):
@@ -115,7 +118,7 @@ def install(cfg: dict) -> None:
 
     class Deck:
         """The camera on the pallet's deck while the forks go in (``feed.DeckLook``), steering: every tick, off as the truck's
-        own were (``DECK_ERR``)."""
+        own were (``deck_err``)."""
 
         n = seen_n = 0
 
@@ -124,7 +127,8 @@ def install(cfg: dict) -> None:
             half = float(cfg["depth_m"]) / 2
             near = (cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)
             x, y, turn = compose(inverse(rear), near)  # as the truck sees it
-            seen = (x + DECK_ERR[0], y, turn + DECK_ERR[1])
+            along, more = deck_err(x - where["rear_offset_m"] - where["cam_x"])
+            seen = (x + along, y, turn + more)
             side_true, (_, side, off) = compose(inverse(near), rear)[1], inverse(seen)
             self.seen, self.n = (side, math.remainder(off, math.tau)), self.n + 1
             self.seen_n += 1
@@ -149,7 +153,7 @@ def install(cfg: dict) -> None:
         return all_.tolist(), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
 
     def make_read(mount, pool=None, gate=None):
-        cam_x = float(mount.transform[0, 3])
+        cam_x = where["cam_x"] = float(mount.transform[0, 3])
 
         def face(pallet, rear, stage):
             """The middle of its entry face from base_link, as the stage reads it."""
