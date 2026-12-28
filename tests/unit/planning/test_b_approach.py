@@ -916,6 +916,98 @@ def test_after_a_short_move_with_no_way_from_its_end_the_way_it_was_held_on_is_g
     assert min(np.hypot(*(poses[1:-1] - held[0])[:, :2].T)) < 0.03  # back past where it stood
 
 
+def _to_begin(gap_m, **kw):
+    """The first plan of a mission: no way it is held on, and the pallet's own back-off as the operating run asks it."""
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    start, walls, job = _beside(gap_m, **kw)
+    return start, walls, {"args": (job["args"][0], make_transport_planner_config()), "begins": True,
+                          "kwargs": {k: v for k, v in job["kwargs"].items() if k not in ("deadline", "turns_s")}}
+
+
+def _lens(poses):
+    return PAL.x_m - G.pallet_depth_m / 2 - (poses[-1][0] + G.axle_to_fork_tip_m) + LENS_TO_TIP
+
+
+@pytest.mark.parametrize("gap_m, begins", [(0.055, True), (0.04, True), (0.03, True), (-0.03, False)])
+def test_a_mission_begins_beside_a_wall_as_near_as_the_permission_lets_it(gap_m, begins):
+    """Scenario round 1, 2026-12-29: 30 cm beside a wall, its marks 4 cm from the truck: the person was called after 8 s. The
+    planner's marks reach 5 cm farther than those the permission judges a truck at 0.20 m/s by."""
+    from forklift_core.planning import plan_worker as pw
+
+    start, walls, job = _to_begin(gap_m)
+    got = pw._run("plan_approach", job)
+    held = pw._run("plan_approach", {k: v for k, v in job.items() if k != "begins"})  # a truck on its way: as before
+    assert held["result"].status == "approach:invalid_start"
+    if not begins:
+        assert got["result"].status == "approach:invalid_start"
+        return
+    assert got["result"].success, got["result"].status
+    poses = np.asarray(got["result"].approach.poses)
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, w) for p in poses for w in walls) >= 0.01 - 1e-6
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, CLOSE_HULL) for p in poses[-1:]) > 0.0
+    assert _lens(poses) == pytest.approx(C_STOP + BACK, abs=1e-3)  # to the stand, as any way
+
+
+@pytest.mark.parametrize("d, bend", [(0.30, None), (-0.10, None), (0.30, [-0.1125, 0.0])])
+@pytest.mark.parametrize("gap_m, goes", [(0.12, True), (0.07, True), (0.04, True), (-0.03, False)])
+def test_the_move_to_look_again_goes_beside_a_wall_as_near_too(d, bend, gap_m, goes):
+    """Scenario round 2, 2026-12-29: 30 cm beside a wall each move of the second look was refused at the planner's own 10 cm, and the
+    person was called four to six times."""
+    from forklift_core.planning import plan_worker as pw
+
+    start, walls, job = _to_begin(gap_m)
+    more = {"relook_m": d, **({} if bend is None else {"relook_bend": {
+        "bend": bend, "area": [start.x_m, start.y_m, 6.0, 6.0, 0.0], "stop": [0.05, 0.02], "need_m": 0.02}})}
+    kwargs = {k: v for k, v in {**job["kwargs"], **more}.items() if k not in ("back_off_m", "back_off_least")}
+    got = pw._run("plan_approach", {**job, "kwargs": kwargs})
+    assert got["result"].success is goes, got["result"].status
+    if goes:
+        poses = np.asarray(got["result"].approach.poses)
+        assert min(ba.fork_clearance(p, G.unloaded_footprint, w) for p in poses for w in walls) >= 0.01 - 1e-6
+
+
+@pytest.mark.parametrize("d", [0.30, -0.10])
+def test_the_move_to_look_again_keeps_its_room_where_it_goes(d):
+    """Only its sides are nearer: 7 cm of marks before it (behind it, going back) stop it as before."""
+    from forklift_core.planning import plan_worker as pw
+
+    start, _, job = _to_begin(0.04)
+    fp, occ = G.unloaded_footprint, job["kwargs"]["occupancy"]
+    for off, goes in ((0.07, False), (0.16, True)):
+        x = start.x_m + d + (fp.front_m + off if d > 0 else -fp.rear_m - off)
+        grid = np.array(occ.occupied)
+        grid[int((x - occ.origin_x_m) / occ.resolution_m), int((start.y_m - occ.origin_y_m) / occ.resolution_m)] = True
+        kwargs = {**job["kwargs"], "relook_m": d, "occupancy": dataclasses.replace(occ, occupied=grid)}
+        got = pw._run("plan_approach", {**job, "kwargs": kwargs})
+        assert got["result"].success is goes, (off, got["result"].status)
+
+
+@pytest.mark.parametrize("ahead_m, begins", [(0.07, True), (0.03, False)])
+def test_what_lies_before_the_stop_keeps_its_room(ahead_m, begins):
+    """Codex: with 1 cm before the stop too, the permission stood the truck 3.5 cm short of it, and nothing asked again."""
+    from forklift_core.planning import plan_worker as pw
+
+    _, _, job = _to_begin(0.04)
+    poses = np.asarray(pw._run("plan_approach", job)["result"].approach.poses)
+    x, y, yaw = poses[-1]
+    tip = x + G.unloaded_footprint.front_m * math.cos(yaw), y + G.unloaded_footprint.front_m * math.sin(yaw)
+    occ = job["kwargs"]["occupancy"]
+    grid = np.array(occ.occupied)
+    i = math.ceil((tip[0] + ahead_m - occ.origin_x_m) / occ.resolution_m - 1e-9)  # the first cell wholly past it
+    grid[i, int((tip[1] - occ.origin_y_m) / occ.resolution_m)] = True
+    got = pw._run("plan_approach", {**job, "kwargs": {**job["kwargs"], "occupancy": dataclasses.replace(occ, occupied=grid)}})
+    assert got["result"].success is begins, got["result"].status
+
+
+def test_a_start_with_room_is_asked_no_more_than_before(monkeypatch):
+    from forklift_core.planning import plan_worker as pw
+
+    rooms, whole = [], ba.plan_approach
+    monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: rooms.append(k.get("permit_clearance_m", 0.0)) or whole(*a, **k))
+    assert pw._run("plan_approach", _to_begin(0.15)[2])["result"].success and rooms == [0.0]
+
+
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
     """Codex: both have one name, and the later one replaced the earlier in the check."""
     from types import SimpleNamespace
@@ -977,3 +1069,62 @@ def test_a_steered_step_not_clear_is_driven_straight_and_one_neither_way_is_refu
     assert plan.success and not np.any(plan.approach.curvatures_inv_m)
     _, plan = _bent(props=thing(fp.front_m + 0.15, 0.0))
     assert not plan.success
+
+
+def _insertion(gap_m):
+    """The first plan of a mission that goes in from the look, a wall along the truck and the pallet."""
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    g = dataclasses.replace(G, pallet_width_m=0.455)  # the bundled pallet, narrower than the truck
+    start = Pose2D(PAL.x_m - 2.2, PAL.y_m, PAL.yaw_rad)
+    wall = Rectangle(PAL.x_m - 1.5, PAL.y_m + G.unloaded_footprint.half_width_m + gap_m + 0.10, 4.0, 0.20, 0.0)
+    sc = TransportScenario(seed=0, start_rear=start, pickup=PAL, destination=PalletSite(0.5, 3.0, math.pi), props=(),
+                           bounds=Bounds(-4.0, 7.0, -4.0, 4.0))
+    job = {"args": (sc, make_transport_planner_config()), "begins": True,
+           "kwargs": dict(geometry=g, target_pickup=Pose2D(PAL.x_m, PAL.y_m, PAL.yaw_rad), start_rear=start, trace=[],
+                          occupancy=rasterize([wall], sc.bounds, 0.02), search_later_legs=False, permit_clearance_m=0.06)}
+    return wall, job
+
+
+@pytest.mark.parametrize("gap_m, way", [(0.12, True), (0.055, True), (0.04, True), (-0.03, False)])
+def test_the_insertion_begins_beside_a_wall_as_near_too(gap_m, way):
+    """Scenario round 2, 2026-12-29: the wall went on along the pallet, and the mission that goes in from the look was refused where
+    the one that came there had begun."""
+    from forklift_core.planning import plan_worker as pw
+
+    wall, job = _insertion(gap_m)
+    got, before = pw._run("plan_transport", job), pw._run("plan_transport", {**job, "begins": False})
+    assert before["result"].success is (gap_m >= 0.06) and got["result"].success is way
+    if not way:
+        assert got["result"].status == before["result"].status
+        assert [row["status"] for row in got["trace"] if row.get("begins")] == ["invalid_start", "invalid_start"]  # that was tried
+        return
+    poses = np.concatenate((got["result"].approach.poses, got["result"].insert.poses))
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, wall) for p in poses) >= 0.01 - 1e-6
+
+
+@pytest.mark.parametrize("ahead_m, way", [(0.07, True), (0.03, False)])
+def test_what_lies_before_the_insertions_end_keeps_its_room(ahead_m, way):
+    """Codex: the insertion too was stood short of its end by the permission with 1 cm before it."""
+    from forklift_core.planning import plan_worker as pw
+
+    _, job = _insertion(0.04)
+    x, y, _ = np.asarray(pw._run("plan_transport", job)["result"].insert.poses)[-1]
+    occ = job["kwargs"]["occupancy"]
+    grid = np.array(occ.occupied)
+    i = math.ceil((x + G.unloaded_footprint.front_m + ahead_m - occ.origin_x_m) / occ.resolution_m - 1e-9)
+    grid[i, int((y - occ.origin_y_m) / occ.resolution_m)] = True
+    got = pw._run("plan_transport", {**job, "kwargs": {**job["kwargs"], "occupancy": dataclasses.replace(occ, occupied=grid)}})
+    # (the way out judges it by the load, which reaches farther than the forks)
+    assert [row["status"] for row in got["trace"] if row["stage"] == "insert_permit"] == ["success" if way else "straight_collision"]
+
+
+def test_an_insertion_whose_last_try_ran_out_of_time_is_asked_again(monkeypatch):
+    """Codex: told as no way, the mission ended where a longer search would have gone on."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan
+
+    said = [MissionPlan(False, "approach:invalid_start"), MissionPlan(False, "approach:no_path", out_of_time=True)]
+    monkeypatch.setattr(pw, "_mission", lambda pm, payload: {"result": said.pop(0), "trace": []})
+    got = pw._run("plan_transport", _insertion(0.04)[1])["result"]
+    assert got.status == "approach:invalid_start" and got.out_of_time and not said
