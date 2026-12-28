@@ -53,19 +53,19 @@ def test_a_little_over_for_longer_than_the_truck_takes_to_answer_is_cut():
     """One tick, a while, just short of the stop model's own latency, and past it."""
     c = over(0.003)
     lat = c.obstacle["layer"].permission.config.stopping.latency_s
-    said = {dt: ask(c, T + dt).obstacle_hold for dt in (0.0, 0.5 * lat, 0.98 * lat, 1.1 * lat)}
-    assert list(said.values()) == [False, False, False, True], said
+    said = {f: ask(c, T + f * lat).obstacle_hold for f in (0.0, 0.25, 0.5, 0.75, 0.98, 1.1)}
+    assert list(said.values()) == [False] * 5 + [True], said
 
 
 def test_back_under_it_the_count_begins_again():
     c = over(0.003)
     lat = c.obstacle["layer"].permission.config.stopping.latency_s
     a = c.state["outstanding_motion"]
-    assert not ask(c).obstacle_hold
+    assert not ask(c, T + 0.2 * lat).obstacle_hold
     c.state["outstanding_motion"] = {}
     assert not ask(c, T + 0.5 * lat).obstacle_hold
     c.state["outstanding_motion"] = a
-    assert not ask(c, T + 1.2 * lat).obstacle_hold
+    assert not any(ask(c, T + f * lat).obstacle_hold for f in (0.8, 1.1, 1.4))
 
 
 def test_something_in_the_way_is_not_a_little_over():
@@ -78,11 +78,51 @@ def test_the_insert_the_extract_and_the_withdraw_are_cut_as_before():
     c = over(0.003)
     for phase in ("insert", "extract", "withdraw", "transport"):
         c.ms.phase = phase
-        assert c._little_over(T, 0.053, 0.05) is (phase == "transport")  # noqa: SLF001
-        c._over_since = None  # noqa: SLF001
+        free = lambda d, v, stop_arc_only: (v, "ok")  # noqa: E731
+        assert c._little_over(T, free, 1, [(0.053, 0.05)]) is (phase == "transport")  # noqa: SLF001
 
 
 def test_the_real_truck_has_both_and_one_word_takes_both_away():
     s = {"drive_acceleration_mps2": 0.3}
     on, off = core_options(s, 0.0, leg_ends=True), core_options(s, 0.0)
     assert {k: on[k] for k in on.keys() - off.keys()} == {"real_short_end_m": 0.02, "real_over_allowed_m": 0.01}
+
+
+def test_a_command_a_little_over_does_not_hide_a_reading_far_over():
+    """Codex 2026-12-29 P1: the reading was not asked once the command was over."""
+    c = over(0.003)
+    c.safety_speed = lambda: SafetySpeed(0.13, 0.16, (1,))
+    out = ask(c)
+    assert out.obstacle_hold and out.requested_speed == 0.0, out
+
+
+def test_what_stands_past_the_ways_end_keeps_the_whole_stop_free():
+    """The way's end decides the limit ("ok") and something stands further on: over it only where the stop is free."""
+    c = over(0.003)
+    layer, asked = c.obstacle["layer"], []
+    limit = layer.limit
+
+    def answers(t, **k):
+        if k.get("stop_arc_only"):
+            asked.append(k["cap_mps"])
+            return 0.9 * k["cap_mps"], "ok"
+        return limit(t, **k)
+
+    assert not ask(c).obstacle_hold
+    layer.limit = answers
+    out = ask(c)
+    assert asked and out.obstacle_hold and out.requested_speed == 0.0, out
+
+
+def test_over_it_on_and_on_stays_cut():
+    """Codex 2026-12-29 P2-3: a cut tick began the count again, and it went and stopped by turns."""
+    c = over(0.003)
+    lat = c.obstacle["layer"].permission.config.stopping.latency_s
+    said = [ask(c, T + 0.02 * k).obstacle_hold for k in range(int(3 * lat / 0.02))]
+    assert said == sorted(said) and said[-1] and not said[0]
+
+
+def test_a_motion_after_a_wait_is_another_one():
+    c = over(0.003)
+    lat = c.obstacle["layer"].permission.config.stopping.latency_s
+    assert not ask(c).obstacle_hold and not ask(c, T + lat + 1.0).obstacle_hold

@@ -85,8 +85,8 @@ class TrackerConfig:
     # fix A). None fails at once as before. Rollouts ignore it (rollout.py).
     cusp_heading_pending_rad: float | None = None
     # How far before an endpoint, along the path, a leg is taken as driven (docs/plans/2026-12-29-leg-ends.md): the
-    # truck's wheels hardly turn under the creep of the last centimetres. Only within the end's own limits across it
-    # and of heading (else it drives on to where they are judged), and at most a quarter of the leg, so a short move
+    # truck's wheels hardly turn under the creep of the last centimetres. Only within the end's own limit across it
+    # and a quarter of that of heading (else it drives on to where they are judged), and at most a quarter of the leg, so a short move
     # still moves. ``short_final``: at the path's last end too, not at its gear changes alone. None: the windows above.
     short_end_m: float | None = None
     short_final: bool = False
@@ -426,6 +426,10 @@ class RearAxlePathTracker:
             return tolerance
         return max(min(cfg.cusp_brake_window_m, tolerance), self._short_end_m())
 
+    # of the end's heading limit: what a curved leg leaves out is turned neither there nor on the way back, and over turns
+    # on the spot (six legs of 8 cm) it added up to a refused end; of the truck's 90 leg ends on 2026-12-28 14 were over it
+    SHORT_END_YAW = 0.25
+
     def _short_end_m(self) -> float:
         """``short_end_m`` at the current leg's end: at most a quarter of the leg, 0 where it does not count."""
         cfg, end = self.config, self._leg_ends[self._leg]
@@ -652,7 +656,7 @@ class RearAxlePathTracker:
             position_error <= position_tolerance
             or self._overshoot_accepted(pose, goal, endpoint, position_tolerance)
         )
-        if not at_endpoint and remaining <= self._short_end_m() and abs(yaw_error) <= yaw_tolerance:
+        if not at_endpoint and remaining <= self._short_end_m() and abs(yaw_error) <= self.SHORT_END_YAW * yaw_tolerance:
             along, across = self._off_end(pose, goal, endpoint)
             if -self._short_end_m() - 1e-9 <= along <= 0.0 and across <= position_tolerance:
                 at_endpoint, brake_window = True, self._short_end_m()

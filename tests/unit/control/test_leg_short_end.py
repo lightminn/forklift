@@ -1,9 +1,12 @@
 """docs/plans/2026-12-29-leg-ends.md: a leg taken as driven a little before its end, where the truck's wheels hardly turn."""
 
+import math
+
 import numpy as np
 import pytest
 
 from forklift_core.control import RearAxlePathTracker, TrackerConfig
+from forklift_core.control.rollout import bicycle_rollout
 
 BASE = dict(cruise_speed_mps=0.2, max_curvature_inv_m=0.6, max_acceleration_mps2=0.3, lookahead_m=0.28, position_tolerance_m=0.008,
             yaw_tolerance_rad=0.05, stop_speed_mps=0.012, max_cross_track_error_m=0.35, cusp_position_tolerance_m=0.03,
@@ -66,3 +69,24 @@ def test_a_short_leg_still_moves():
 def test_the_window_others_ask_for_is_the_one_used():
     t = there_and_back(short_end_m=0.02)
     assert t.leg_end_window_m() == pytest.approx(0.02) and there_and_back().leg_end_window_m() == 0.008
+
+
+@pytest.mark.parametrize("legs", [6, 10])
+@pytest.mark.parametrize("length", [0.08, 0.12, 0.2, 0.3, 0.4])
+def test_turning_on_the_spot_by_short_legs_still_turns_all_the_way(legs, length):
+    """Codex 2026-12-29 P2: what each curved leg leaves out is not turned, and it added up to 3 degrees and a refused end."""
+    poses, ways, bends = [(0.0, 0.0, 0.0)], [], []
+    for k in range(legs + 1):
+        way, bend, long = (1 if k % 2 == 0 else -1), 0.34 * (-1) ** k, length
+        if k == legs:
+            bend, long = 0.0, 1.2
+        n = round(long / 0.01)
+        for _ in range(n):
+            x, y, a = poses[-1]
+            d, turn = way * long / n, way * long / n * bend
+            poses.append((x + d * math.cos(a + turn / 2), y + d * math.sin(a + turn / 2), a + turn))
+            ways.append(way)
+            bends.append(bend)
+    config = TrackerConfig(**{**BASE, "max_curvature_inv_m": 0.3616}, short_end_m=0.02)
+    end = bicycle_rollout(poses, [ways[0], *ways], [bends[0], *bends], config, poses[0], dt_s=0.02, max_time_s=200.0)
+    assert end.status == "arrived" and abs(end.yaw_error_rad) < math.radians(0.1), end
