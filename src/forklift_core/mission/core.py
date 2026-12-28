@@ -13833,13 +13833,14 @@ class MissionCore:
         kwargs_ = dict(geometry=self.geometry, target_pickup=target, start_rear=start,
                        pickup_bounds=inputs["pickup_bounds"], c_stop_distance_m=float(b["c_stop_distance_m"]) - clip_,
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
+        kwargs_.update(self._permit_clearance_kwargs())
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
             if b.get("relook_bend") is not None:  # steered (docs/plans/2026-12-28-steered-step.md)
                 kwargs_["relook_bend"] = {"bend": list(b["relook_bend"]), "area": list(b["area"]), "stop": list(b["stop_shape"]),
                                           "need_m": float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M}
         else:
-            kwargs_.update(self._permit_clearance_kwargs(), **back_)
+            kwargs_.update(back_)
             if self.b_back_off_m() > 0.0:  # what is tried where no search has a way (plan 2026-12-27-too-close-read-first)
                 kwargs_.update({k: b[k] for k in ("read_half_rad", "turns_s") if b.get(k)})
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before
