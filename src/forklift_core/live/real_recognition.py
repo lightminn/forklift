@@ -200,10 +200,12 @@ class Recognition:
         # 10b-3a-ii (Codex impl round 1 P2): the loop's own C region check (``RealLoop._c_region_why``), so a C row is
         # shown registrable only when the loop would freeze its region; None: the recognition side's checks alone
         self.c_preflight: Callable | None = None
+        self._now_ns: int | None = None  # the newest tick's or request's own time
         self._boundary: Any = _UNSEEN  # the console lease the table was made under (Codex 10b-1 round 1 P2-5)
 
     # --- the tick ------------------------------------------------------------------------------------------------
     def tick(self, view: View, still_serial: int | None) -> None:
+        self._now_ns = int(view.now_ns)
         self.tracker.update(view.now_ns, still_serial, view.reloc_key)
         # the results first: one handed over this tick is applied at a later tick, under that tick's facts
         for res in self.worker.poll():
@@ -272,6 +274,7 @@ class Recognition:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
             return
         self._job = fz
+        ctx["given_ns"] = int(view.now_ns)
         self.observe.update(status="computing", have=len(got[1]))
         self.worker.submit(fz)
 
@@ -346,6 +349,22 @@ class Recognition:
                 self.observe["warnings"] = dict(self.s.warnings(self._frame_warnings))
             self._record_observed(status, ctx, res, view, list(result_warnings))
 
+    def _took(self, ctx, res) -> dict:
+        """Where the look's time went (ms): ``wait`` from the request to the first frame, ``frames`` the frames themselves, ``hand``
+        until the worker was given them, ``answer`` from there until its result was applied -- of which ``compute`` the
+        worker's own and ``read`` the frames' reads in it -- and ``all``. A stage it did not come to is not there."""
+        ms = lambda a, b: round((b - a) / 1e6, 1)  # noqa: E731
+        ctx = ctx or {}
+        asked, given, now, fz = ctx.get("asked_ns"), ctx.get("given_ns"), self._now_ns, None if res is None else res.frozen
+        out = {} if asked is None or now is None else {"all": ms(asked, now)}
+        if fz is not None and asked is not None:
+            out |= {"wait": ms(asked, fz.t_first_ns), "frames": ms(fz.t_first_ns, fz.t_last_ns)}
+        if fz is not None and given is not None:
+            out |= {"hand": ms(fz.t_last_ns, given), "answer": ms(given, now)}
+        if res is not None and res.took_ns is not None:
+            out |= {"compute": ms(0, res.took_ns[0]), "read": ms(0, res.took_ns[1])}
+        return out
+
     def _record_observed(self, status, ctx, res, view, result_warnings) -> None:
         """Plan 2: one ``recognition_observed`` event per observation end."""
         if self._emit is None or self.observe is None:
@@ -379,8 +398,8 @@ class Recognition:
                 for ov in fr.oversize:
                     oversize.append({"frame": k, "x": float(ov.x), "y": float(ov.y), "extent_m": float(ov.extent_m),
                                      "cells": [[float(a), float(b)] for a, b in ov.cells]})
-        self._emit({"t": "recognition_observed", "observe_id": o.get("observe_id"), "pallet_id": o.get("pallet_id"),
-                    "stage": o.get("stage"),
+        self._emit({"t": "recognition_observed", "ns": self._now_ns, "took_ms": self._took(ctx, res),
+                    "observe_id": o.get("observe_id"), "pallet_id": o.get("pallet_id"), "stage": o.get("stage"),
                     "range_revision": int(fz.range_revision) if fz is not None
                     else (None if rng is None else int(rng[1])),
                     "frames": None if res is None or not res.frames else list(res.frames),
@@ -472,11 +491,12 @@ class Recognition:
                                        grace_ns=self.s.copy_grace_ns)
         observe_id = next(self._ids)
         self._ctx = {"stage": stage, "pallet_id": msg["pallet_id"], "stop_id": stop, "range": tuple(rng),
-                     "observe_id": observe_id, "handoff": handoff,
+                     "observe_id": observe_id, "handoff": handoff, "asked_ns": int(now_ns),
                      # the loop's own relook request (design 2026-12-22 c-relook 2.5): the widened centre window
                      # never from the console's message (Codex c-relook impl round 1 P1-1)
                      "relook": stage == "C" and bool(relook),
                      "handoff_gen": None if handoff is None else self.handoff_gen}
+        self._now_ns = int(now_ns)
         self._frame_warnings = {}  # this observation's frames' warnings only (Codex feed round 4 P2-1)
         self.observe = {"observe_id": observe_id, "stage": stage, "pallet_id": msg["pallet_id"],
                         "stop_id": [stop.session, stop.serial], "n": n, "have": 0, "status": "observing",
