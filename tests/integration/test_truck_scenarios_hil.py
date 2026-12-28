@@ -39,7 +39,8 @@ NEAR = ts.TIPS + 0.20  # the fork tips 20 cm before the face
 SCENES = {
     "a_straight": scene(),
     "b_left": scene(left=0.8), "b_right": scene(left=-0.8),
-    "b_left_turned_15": scene(left=0.8, deg=15.0), "b_right_turned_30": scene(left=-0.8, deg=-30.0), "b_left_turned_back_20": scene(left=0.6, deg=-20.0),
+    "b_left_turned_15": scene(left=0.8, deg=15.0), "b_right_turned_30": scene(left=-0.8, deg=-30.0), "b_left_turned_30": scene(left=0.8, deg=30.0),
+    "b_left_turned_back_20": scene(left=0.6, deg=-20.0),
     "c_near": scene(NEAR),
     "d_near_box_behind": scene(NEAR, boxes=[[ts.TAIL - 0.75 - 0.25, 0.0, 0.25, 0.4, 0.0]]),
     "drop_by_walls": scene(boxes=[[6.6, 0.5 + WIDE / 2 + 0.30 + 0.05, 0.8, 0.05, 0.0], [6.6 + DEPTH / 2 + 0.30 + 0.05, 0.5, 0.05, 0.6, 0.0]]),
