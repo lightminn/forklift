@@ -71,6 +71,11 @@ LATE_TICK_S = 0.060  # over this once: the driving truck stands and goes on; els
 # the same for the start interval: the last command still lives. At 60 ms the truck's ordinary third 20 ms slot (60.1) was one,
 # 178 stands of 0.5 s in that round trip
 LATE_START_S = 0.085
+# a tick too slow for its own frame leaves the last moving DRIVE to act on, that DRIVE's decision at most this old: the next tick's
+# frame still comes within the 133 ms the board takes 150 of this clock for. Until 2026-12-28 each such tick sent a zero, 21 % of
+# the truck's driving ones: it was braked and started again five times a second
+CARRY_S = 0.080
+CARRY_SLOWER_MPS = 0.02  # a decision slower than it by more is a slowing down: its zero goes out as before
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
 # this many start intervals over SLOW_START_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md). One missed
 # 20 ms start (40 ms) is none of them, however often: the truck, 2026-12-28 (op1), stood 0.5 s for every three and got nowhere
@@ -10095,9 +10100,13 @@ class RealLoop:
         elif permit.state in (ra.READY, ra.DRIVING) and getattr(self, "_candidate", None) is not None:
             command_, steer, out, sink = self._candidate
             wait = self._wait_reason_now(send_ns, out)
-            if wait is None and elapsed > SLOW_TICK_S:
+            carries = wait is None and elapsed > SLOW_TICK_S and out.source == "auto" and permit.drive_allowed() \
+                and self._acts_on(send_ns, float(command_.drive.speed_mps))
+            if wait is None and elapsed > SLOW_TICK_S and not carries:
                 self._withdraw_stall_this_tick()  # PR-b 4+0 (Codex PR-b round 20 P2): the late send's own wait
-            if wait is not None or elapsed > SLOW_TICK_S:
+            if carries:
+                self._acts_on_row(rec)
+            elif wait is not None or elapsed > SLOW_TICK_S:
                 rec.branch, rec.reason = "wait", wait or ("tick_late" if self._sent_late else "tick_slow")
                 self._snapshot_only = self._snapshot_only and elapsed <= SLOW_TICK_S
                 self._wait_frame(now_ns, rec)
@@ -10170,6 +10179,21 @@ class RealLoop:
         if booked is None or booked.kind == "stop" or not self._operator_waits():
             return "lease_expired", "alarm"
         return None if booked.kind == "hold" else (OPERATOR_LOST, "wait")
+
+    def _acts_on(self, ns: int, speed: float) -> bool:
+        """This tick decided to go on much as the last DRIVE written says, and is only too slow to say so again: that one acts on
+        (``CARRY_S``). Nothing else was written since, the wheels were not stood, it is of this mission."""
+        last = self._moving_out
+        return last is not None and not self._sent_late and self.permit.state == ra.DRIVING \
+            and last[2] == (self.core.commands.mission_id, self.core.ms.phase) and speed * last[1] > 0.0 \
+            and abs(speed) >= abs(last[1]) - CARRY_SLOWER_MPS and int(ns) - last[0] <= CARRY_S * 1e9
+
+    def _acts_on_row(self, rec) -> None:
+        rec.branch, rec.reason = "auto", "tick_slow_carried"
+        if self._lift_before is not None:
+            self.core.ms.lift_command = self._lift_before
+
+    _moving_out = None  # (decided at, speed, of what) of the moving DRIVE that was the last frame written
 
     def _booked_kind(self, frame) -> str | None:
         return next((f.kind for f in self.book.frames if f.seq == (int(frame.seq) & 0xFFFF)), None)
@@ -10961,7 +10985,7 @@ class RealLoop:
         (the latch drops the queue); a new wait reason, or 30 ms passed, turns a normal moving DRIVE into ③. The
         permit's own transmits (``escalate=False``) never come back to ①."""
         a, permit = self.link.a, self.permit
-        refused, alarm, waits = [], [], []
+        refused, alarm, waits, carried = [], [], [], []
         after: list = []  # refusal bundle 2: warnings judged at the gate, emitted after the transmit, outside the lock
         # a frame judged again next time notes its residual again; a frame part-written keeps the residual noted at
         # its first bytes, so a value back within tolerance at its continuation does not lose it (Codex impl r1 P2-2)
@@ -11218,6 +11242,8 @@ class RealLoop:
                 if why is not None:
                     return why, "wait"
                 if late_:
+                    if self._acts_on(ns, float(booked.speed_mps)):
+                        return "tick_slow_carried", "drop"
                     return "tick_late" if self._sent_late else "tick_slow", "wait"
             # 5d (7.1 6), 6a (design 2, rounds 9-16): the write bound read last, on every frame but DISARM -- the
             # instant the evidence was judged at (ns) for every frame, and the decision's own evidence instant
@@ -11391,6 +11417,7 @@ class RealLoop:
             if not ok:
                 refused.append((frame.kind, frame.seq))
                 why, cls = verdict
+                carried.extend([why] if why == "tick_slow_carried" else [])
                 if continuing:
                     if why == OWNER_LOST or (hooked and cls == "alarm") or why == "b_sweep_bound" \
                             or str(why).startswith("rec_write:") or str(why).endswith("slam:hold_too_long"):
@@ -11427,6 +11454,7 @@ class RealLoop:
         self._cancel_arm = self._withdraw_arm = None
         moving_before, self._zero_judged, zero_out = self._insert_moving, False, False
         for kind, seq, written_ns in self.transport.transmit(self.host, now_ns, gate):
+            self._moving_out = None
             self._written_all.append((str(kind), int(seq) & 0xFFFF))  # every frame written whole (C2a / C2b)
             sf_ = self._start_figs.pop((self.core.commands.mission_id, int(seq) & 0xFFFF), None)
             if sf_ is not None:
@@ -11491,6 +11519,8 @@ class RealLoop:
                 if booked is not None and self.timed_lift is not None:
                     self.timed_lift.wrote(booked.seq in self._press_seqs)
                 if booked is not None and booked.kind == "drive":
+                    if float(booked.speed_mps) != 0.0:
+                        self._moving_out = (int(booked.queued_ns), float(booked.speed_mps), (self.core.commands.mission_id, self.core.ms.phase))
                     self.waiting = None  # a normal DRIVE out: the wait is over
                     self._axis_drive(booked, self.steering_command)
                     self._table_stand_written(booked.seq)
@@ -11533,6 +11563,7 @@ class RealLoop:
         if rec_ is not None and refused:
             gone_ = {int(q) & 0xFFFF for _, q in refused}
             rec_.seqs = [q for q in rec_.seqs if (int(q) & 0xFFFF) not in gone_]  # the record keeps written seqs only
+        was_steered = self.steering_command
         owner_lost = OWNER_LOST in alarm  # P4b §1-3 ⓑ: S10's own discard never hides it (round 1 P2-3)
         for kind, seq in refused:
             if kind == "DRIVE":
@@ -11540,6 +11571,10 @@ class RealLoop:
                 if not owner_lost:
                     permit.stop_discarded(now_ns, seq)
                 self.steering_command = None  # an unwritten candidate is never the next slew's start
+        if carried and not alarm and not waits:
+            self.steering_command = was_steered  # the DRIVE that acts on has it
+            if rec_ is not None:
+                self._acts_on_row(rec_)
         if "link_stuck" in alarm and not stuck:
             permit.link_reset(now_ns)
         if alarm and not stuck:

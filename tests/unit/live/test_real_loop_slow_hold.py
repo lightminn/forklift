@@ -40,12 +40,67 @@ def test_every_second_start_missed_is_no_stand(monkeypatch, phase, ms):
     r = at(phase)
     sent, was = len(r.transport.sent), r.loop.odom_travel
     r.tick_cost_ns = 23 * MS
-    slow(r, ms=ms, n=20)
+    if ms == 40:
+        slow(r, ms=ms, n=20)
+    else:  # one now and then, as there (87 of 12548): a scan it falls into is not placed, so not in every one
+        for _ in range(2):
+            slow(r, ms=ms, n=1)
+            r.tick(20)
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
     assert not rows(r) and not [w for w in r.rows if w.get("t") == "warning" and w["kind"] == "loop_slow"]
     assert "wait:loop_slow" not in {rec.reason for rec in r.loop.records} and len(drives(r, sent)) >= 15
     if phase not in ("lift", "lower"):  # those stand on their wheels
-        assert sum(not still(m) for m in drives(r, sent)) >= 10 and r.loop.odom_travel - was > 0.01, phase
+        # after 60 ms the scan it fell into is in no map: about 0.25 s of ``layer_overdue``
+        n, way = (10, 0.01) if ms == 40 else (5, 0.003)
+        assert sum(not still(m) for m in drives(r, sent)) >= n and r.loop.odom_travel - was > way, phase
+
+
+def costly(r, ms, n=1):
+    """``n`` ticks whose own work takes ``ms``, each on the 20 ms grid after it, then the quick ones again."""
+    cost, r.tick_cost_ns = r.tick_cost_ns, int(ms * MS)
+    rec = r.tick(n)
+    r.tick_cost_ns = cost
+    return rec
+
+
+def rolling(phase):
+    r, n = at(phase), 0
+    while n < 15:  # ticks in a row whose DRIVE moves
+        r.tick()
+        n = n + 1 if r.loop._moving_out is not None else 0  # noqa: SLF001
+    return r
+
+
+@pytest.mark.parametrize("phase", ["approach", "insert", "transport", "withdraw"])
+def test_a_tick_too_slow_for_its_frame_leaves_the_last_one_to_act_on(phase):
+    """The truck, 2026-12-28: 21 % of its driving ticks (26 to 45 ms of work) sent a zero, and the wheels were braked each time."""
+    r = rolling(phase)
+    sent = len(r.transport.sent)
+    for _ in range(5):
+        rec = costly(r, 35)
+        assert (rec.branch, rec.reason, rec.seqs) == ("auto", "tick_slow_carried", [])
+        assert r.tick().branch == "auto"
+    out = drives(r, sent)
+    assert len(out) == 5 and not any(still(m) for m in out) and r.permit.state == ra.DRIVING and not rows(r)
+
+
+def test_a_last_command_grown_old_is_not_leaned_on():
+    r = rolling("transport")
+    sent = len(r.transport.sent)
+    got = [costly(r, 35).reason for _ in range(6)]
+    n = got.index("tick_slow")
+    assert set(got[:n]) == {"tick_slow_carried"} and 1 <= n <= 4, got  # 80 ms from its decision
+    assert still(drives(r, sent)[0])  # then the zero, before the board's own 150 ms end it
+
+
+def test_a_slow_tick_that_would_slow_down_or_stand_sends_its_zero():
+    r = rolling("transport")
+    last = r.loop._moving_out  # noqa: SLF001
+    assert last is not None and r.loop._acts_on(r.now, last[1])  # noqa: SLF001
+    for speed in (0.0, -last[1], last[1] * 0.5):
+        assert not r.loop._acts_on(r.now, speed), speed  # noqa: SLF001
+    r.loop._moving_out = (last[0], last[1], ("another", last[2][1]))  # noqa: SLF001
+    assert not r.loop._acts_on(r.now, last[1])  # noqa: SLF001
 
 
 @pytest.mark.parametrize("phase", STAGES)

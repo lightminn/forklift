@@ -15,7 +15,7 @@ def rearms(r):
     return [e for e in r.permit.events if e.event == "rearm_asked"]
 
 
-@pytest.mark.parametrize("phase, ms", [(p, 300) for p in STAGES] + [("transport", 110), ("lift", 700)])
+@pytest.mark.parametrize("phase, ms", [(p, 300) for p in STAGES] + [("transport", 170), ("lift", 700)])
 def test_the_board_let_go_and_the_stage_goes_on(phase, ms):
     r = at(phase)
     arms, sent, lift = r.mcu.arms, len(r.transport.sent), r.core.ms.lift_command
