@@ -38,7 +38,10 @@ from forklift_core.control.drive_permission import (
     DrivePermission,
     PermissionConfig,
     StoppingModel,
+    resample_path,
+    shape_cells,
 )
+from forklift_core.control.start_release import released
 from forklift_core.live.inside_free_gate import (
     BINDING_KEYS,
     Approval,
@@ -51,6 +54,7 @@ from forklift_core.localization.slam_pose import invert
 from forklift_core.perception.obstacle_grid import (
     FREE,
     OCCUPIED,
+    UNKNOWN,
     AgeErrorTable,
     GridConfig,
     ObstacleGrid,
@@ -293,6 +297,37 @@ FIRST_MAP_MAX_S = 10.0
 AGE_RELEASE_S = 0.045
 
 
+WAY_IN_KEPT_M = 1.2  # how much of the way driven last is kept: an extract or a withdraw is under a metre
+WAY_IN_EVERY_M = 0.10
+WAY_OUT_MPS = 0.06  # the fastest the forks go in or come out
+
+
+def on_way_in(snapshot, job):
+    """The snapshot for backing the forks out (docs/plans/2026-12-29-unseen-way-out.md): cells nobody has seen, where the
+    truck's outline stood as it came in or stands now, pass -- read as free, never as evidence of it. A carried pallet
+    hides the ground at its own far edge from the LiDAR, and one such cell held a truck that was leaving it for as long
+    as the run lasted. What was seen there (OCCUPIED) still stops the truck. ``open_ahead_m``: so far along the way ahead
+    too, for the one short look and after a person's word."""
+    way, ahead = job.get("way_in") or (), float(job.get("open_ahead_m") or 0.0)
+    if not way:
+        return snapshot
+    cfg, (loaded, unloaded) = job["permission_config"], job["outlines"]
+    grow = cfg.envelope_offset_m + cfg.step_m
+    now, shape, back = job["current_pose"], job["footprint"], -1 if job["direction"] < 0 else 1
+    spots = [(compose(job["correction"], pose), loaded if full else unloaded) for pose, full in way]
+    # the wheels' measured motion may be the other way, by its own width: its stop is asked there too
+    stop = cfg.stopping.distance_m(WAY_OUT_MPS) + cfg.step_m
+    spots += [((now[0] - back * d * math.cos(now[2]), now[1] - back * d * math.sin(now[2]), now[2]), shape)
+              for d in (0.0, stop / 2, stop)]
+    if ahead > 0.0 and job["path_ahead"] is not None:
+        poses, arc, _ = resample_path(np.asarray(job["path_ahead"], dtype=float), WAY_IN_EVERY_M / 2, ahead + stop)
+        spots += [(tuple(p), shape) for p in poses]
+    nx, ny = snapshot.state.shape
+    cells = np.concatenate([shape_cells(snapshot, p, fp, grow)[0] for p, fp in spots])
+    cells = cells[(cells[:, 0] >= 0) & (cells[:, 0] < nx) & (cells[:, 1] >= 0) & (cells[:, 1] < ny)]
+    return released(snapshot, cells[snapshot.state[cells[:, 0], cells[:, 1]] == UNKNOWN])
+
+
 class ManualWorker:
     """Tests: the computation runs when ``step()`` is called (asynchrony made explicit)."""
 
@@ -456,6 +491,9 @@ class RealLayer:
         self.inside_free_clean_only = False  # ``clean_scan``: a scan with a return from inside the outline frees nothing
         self._inside_free_events: list = []
         self._request = None  # the newest refresh request (dict)
+        self._way_in: list = []  # ((odometry pose), loaded) every WAY_IN_EVERY_M of the way driven last
+        self.backs_out = False  # the loop: the forks are being backed out (``on_way_in``)
+        self.open_ahead_m = 0.0  # the core: how much of the way ahead passes unseen too
         self._installed = None  # {"key", "newest_scan_s", "scan_id", "first_used_s", "planning"}
         self._scan_id = 0
         self._unplaced: list = []  # (scan id, scan, received at): waiting for a STATE measured after the last beam
@@ -572,6 +610,16 @@ class RealLayer:
             self._request["current_pose"] = tuple(float(v) for v in current_pose)
             self._request["path_ahead"] = None if path_ahead is None else np.asarray(path_ahead, dtype=float).copy()
 
+    def note_way(self, pose, correction, loaded: bool) -> None:
+        """The truck is at ``pose`` (the map's, under ``correction``) with this outline: the way it drives, kept in the
+        odometry's frame, so a later correction moves it as it moves the scans."""
+        at = compose(invert(tuple(float(v) for v in correction)), tuple(float(v) for v in pose))
+        if self._way_in:
+            (x, y, _), full = self._way_in[-1]
+            if full == bool(loaded) and math.hypot(at[0] - x, at[1] - y) < WAY_IN_EVERY_M:
+                return
+        self._way_in = [*self._way_in, (at, bool(loaded))][-(int(WAY_IN_KEPT_M / WAY_IN_EVERY_M) + 2):]
+
     def flush(self, now_s: float) -> None:
         """Submit the computation the placements since the last submit asked for (``defer_submit``): after the
         loop's ``track()``, so the check runs from this tick's pose along this tick's path (Codex 5a impl P2-1)."""
@@ -603,6 +651,9 @@ class RealLayer:
         job["on_points"] = self.on_points
         footprint, own = self.footprints(r["loaded"], r["direction"])
         job["footprint"], job["own"] = footprint, own
+        if self.backs_out:
+            job["way_in"], job["open_ahead_m"] = tuple(self._way_in), float(self.open_ahead_m)
+            job["outlines"] = (self.loaded, self.unloaded)
         job["permission_config"] = self.permission.config
         job["odom_travel"] = None if self.odom_now is None else float(self.odom_now())
         self.worker.submit(job, _compute)
@@ -1226,6 +1277,8 @@ def _compute(job: dict) -> dict:
         planning = (pallet_key, occ.with_near(near, grid.unseen(now_s, job["correction"], near)))
         # each hit's own range bound grows the pallet for that hit alone (Codex 5a impl round 7 P2): a far scan's
         # wide bound does not clear what only a near scan saw beside the pallet
+    if job.get("way_in"):
+        snapshot = on_way_in(snapshot, job)
     path = job["path_ahead"]
     if path is None:
         path = np.asarray([job["current_pose"]], dtype=float)

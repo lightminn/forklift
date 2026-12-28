@@ -319,6 +319,12 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const unseen = on({ blocked_wait: { phase: "transport", since_s: 8, limit_s: null, tries: 2, why: "unknown" } });
   assert.match(`${unseen.title} ${unseen.text}`, /아직 다 보지 못해.*8초째.*조금 움직여 다시 보고.*2번째/);
   assert.match(on({ blocked_wait: { phase: "approach", since_s: 22, limit_s: 60 } }).text, /60초가 되면 일을 멈춥니다/);
+  const out = (why) => on({ blocked_wait: { phase: "extract", since_s: 8, limit_s: null, tries: 0, why } });
+  assert.match(`${out("unknown").title} ${out("unknown").text}`, /포크를 빼는 길을 다 보지 못해.*8초째.*조금 더 빼 보고/);
+  assert.match(`${out("occupied").title} ${out("occupied").text}`, /막혀.*치우면 스스로 이어서 뺍니다/);
+  const asks = on({ blocked_wait: { phase: "extract", since_s: 12, why: "unknown" }, operator_request: { kind: "way_clear", serial: 3 } });
+  assert.match(`${asks.title} ${asks.text}`, /차 뒤로 1 m 안에.*없나요\? .*\[예\]를 누르세요/);
+  assert.equal(asks.go.act, "yes");
   assert.match(on({ covered_wait: { phase: "return_home", since_s: 8, sectors: [8] } }).title, /라이다/);
   assert.match(on({ plan_wait: { phase: "return_home", since_s: 3, detour: true, limit_s: 60 } }).title, /다른 길/);
   const long = on({ plan_wait: { phase: "return_home", since_s: 75, detour: true, limit_s: null } });
