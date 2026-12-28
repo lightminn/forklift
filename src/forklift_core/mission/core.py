@@ -2378,6 +2378,7 @@ class MissionCore:
                 obstacle["live_replanned"][ms.phase] = False
                 obstacle["live_retry_after_s"] = t + 1.0
             else:
+                self._leg_anew = None
                 paths[ms.phase] = live
                 state["paths"][ms.phase] = hooks.path_record(live)
                 hooks.write_paths()
@@ -12213,7 +12214,7 @@ class MissionCore:
     drop_offer = None  # {"gen", "at", "status", "move", "pose"}: the nearest place that works (move None: none near by)
     DROP_REFUSED = ("invalid_goal", "straight_collision")
     _drop_moved_s = None
-    _drop_shut = (None, 0)  # (mission, the held stops' searches refused at the drop since a way into it was last found)
+    _drop_shut = (None, 0, 0.0)  # (mission, the held stops' searches refused at the drop, how far from it at the first)
     _drop_more = None  # {"gen", "so_far"}: the search for that place, gone on with in the next try (``DROP_SLICE_S``)
 
     def drop_open(self) -> bool:
@@ -12221,6 +12222,16 @@ class MissionCore:
         site = getattr(self.pending or self.grid_need, "site", None)
         return (self.real_transport_core() and self.ms.phase == "transport" and self.commands.status == "running"
                 and (site == "live_leg" or not (self.obstacle or {}).get("live_replanned", {}).get("transport")))
+
+    def _drop_shut_again(self, rear) -> bool:
+        """One more search of a held stop refused at the drop: whether there were enough. Those of a stand the truck has driven on
+        from, nearer to the drop, are over: who was in the way there has gone."""
+        site, (gen, n, from_m) = self._drop_scenario().destination, self._drop_shut
+        far = math.hypot(float(rear[0]) - site.x_m, float(rear[1]) - site.y_m)
+        if gen != self.commands.mission_gen or far < from_m - self.BLOCKED_PROGRESS_M:
+            n, from_m = 0, far
+        self._drop_shut = (self.commands.mission_gen, n + 1, from_m)
+        return n + 1 >= self.DROP_REFUSED_TRIES
 
     def _drop_move_due(self, t: float) -> bool:
         if not self.real_transport_core():
@@ -12310,6 +12321,7 @@ class MissionCore:
             obstacle["live_replanned"][ms.phase] = False
             obstacle["live_retry_after_s"] = t + 1.0  # from now: the wait is not a retry interval (Codex D8 P2-6)
             return
+        self._leg_anew = None
         paths[ms.phase] = live
         state["paths"][ms.phase] = hooks.path_record(live)
         hooks.write_paths()
@@ -12523,8 +12535,10 @@ class MissionCore:
         self._need_close(t, "leg_again")
         self._leg_again(t, phase)
 
+    _leg_anew = None  # (mission, leg): its way is looked for from the beginning until there is one
+
     def _leg_again(self, t: float, phase: str) -> None:
-        self._drop_shut = (None, 0)
+        self._drop_shut, self._leg_anew = (None, 0, 0.0), (self.commands.mission_gen, phase)
         self.obstacle.setdefault("live_replanned", {})[phase] = False
         self.obstacle["live_retry_after_s"] = float(t) + 1.0
         self.hooks.warn(t, "stop_replan_goes_on", {"phase": phase}, key=phase)
@@ -12673,8 +12687,8 @@ class MissionCore:
             if self.stop_need is sn and (p.ctx.get("others") or sn.get("kind") != "blocked") and self._second_try(
                     sn, out_of_time(live) or bool(value.get("late")), t):
                 return
-        if live.success and value.get("short_move") is None:
-            self._drop_shut = (None, 0)  # a way into the drop: a short move is only a look from beside
+        if live.success and live.status != "held_way":
+            self._drop_shut = (None, 0, 0.0)  # a way into the drop, not a short move back to the way it stood on
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
             if not live.success:
@@ -12684,9 +12698,7 @@ class MissionCore:
                 self._blocked_close(t, str(live.status))
                 if (sn["phase"] == "transport" and self.real_transport_core() and self.obstacle is not None
                         and live.status in self.DROP_REFUSED):  # the place itself is no longer free, seen from nearer
-                    gen, n = self._drop_shut
-                    self._drop_shut = (self.commands.mission_gen, n + 1 if gen == self.commands.mission_gen else 1)
-                    if self._drop_shut[1] >= self.DROP_REFUSED_TRIES:
+                    if self._drop_shut_again(rear):
                         self._leg_again(t, "transport")
                 return
             if value.get("same_path"):
@@ -13104,8 +13116,9 @@ class MissionCore:
 
     def leg_unsearched(self, leg: str) -> bool:
         """Whether ``leg`` still is the placeholder of ``plan_transport(search_later_legs=False)``: no path to follow, hold
-        or arm by -- the live leg plans it (docs/plans/2026-12-24-c-start-without-carry.md)."""
-        return leg in ("transport", "return_home") and getattr(self.paths.get(leg), "status", None) == "not_searched"
+        or arm by -- the live leg plans it (docs/plans/2026-12-24-c-start-without-carry.md). Or is asked anew: nothing goes
+        by its old way, which may lead to a drop that has been moved since (``_leg_again``)."""
+        return self._leg_anew == (self.commands.mission_gen, leg) or leg in ("transport", "return_home") and getattr(self.paths.get(leg), "status", None) == "not_searched"
 
     def job_pending(self) -> bool:
         return self.pending is not None or self.grid_need is not None

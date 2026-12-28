@@ -634,3 +634,18 @@ def test_the_search_for_a_place_is_cut_into_the_carrys_own_tries(monkeypatch):
     monkeypatch.setattr(pw, "DROP_SLICE_S", 0.0)  # one place in each
     assert _looked(job, cuts)["drop_move"] == whole
     assert len(cuts) > 3 and [c["next"] for c in cuts] == sorted({c["next"] for c in cuts})
+
+
+def test_a_place_with_the_drives_room_alone_is_told_where_there_is_none_with_more():
+    """Codex 2026-12-29: between two walls the 5 cm more shut the one place there was, and the search began anew for ever."""
+    job = _carry()
+    grid, half = job["kwargs"]["occupancy"], job["kwargs"]["geometry"].loaded_footprint.half_width_m
+    clear = job["args"][2].clearance_m
+    cells = np.zeros_like(grid.occupied)
+    wide = round(2 * (half + clear) / 0.05) + 2  # a lane with the drive's room and a cell to spare
+    first = 80 + 4 - wide // 2  # its middle 0.2 m beside the drop
+    cells[90:, :first], cells[90:, first + wide:] = True, True
+    from dataclasses import replace
+    out = _looked({**job, "kwargs": {**job["kwargs"], "occupancy": replace(grid, occupied=cells)},
+                   "tight_kwargs": {**job["kwargs"], "occupancy": replace(grid, occupied=cells)}})
+    assert not out["result"].success and out["drop_move"] is not None and 0.05 <= out["drop_move"][1] <= 0.35

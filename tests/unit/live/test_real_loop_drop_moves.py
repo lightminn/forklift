@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 import pytest
-from real_loop_rig import PALLET, CuspPath, Rig
+from real_loop_rig import PALLET, CuspPath, Path_, Rig
 from test_real_loop_blocked_replan import blocked_return, now, other_path
 from test_real_loop_stop_replan import no_path, run_until, transport_cusp
 from test_real_placement import DROP, PID, placed, status
@@ -13,6 +13,10 @@ from test_real_placement import DROP, PID, placed, status
 from forklift_core.planning.pallet_mission import PlanResult
 
 MOVE = [0.0, -0.2]
+
+
+class HeldWay(Path_):
+    success = True  # as the worker's: the short move with what was left of the way joined to it
 
 
 def refused(_rear):
@@ -164,7 +168,7 @@ def test_a_stop_on_the_way_with_no_way_left_to_the_drop_asks_on_and_the_place_ma
     assert r.core.commands.end_reason == "complete"
 
 
-@pytest.mark.parametrize("between, opens", [("short move", True), ("way", False)])
+@pytest.mark.parametrize("between, opens", [("short move", True), ("way", False), ("short move, then a way", False)])
 def test_a_drop_refused_again_from_nearer_may_be_moved_after_the_second_time(between, opens):
     """Scenario round 3, 2026-12-29: a wall seen only from nearer shut the place the drop had been moved to, and the truck went back
     and on again for five minutes before it told. A way into the drop between two refusals starts the count again."""
@@ -182,7 +186,9 @@ def test_a_drop_refused_again_from_nearer_may_be_moved_after_the_second_time(bet
     whole = r.live_leg
     run_until(r, lambda rec: r.core.obstacle.get("live_replanned", {}).get("transport"))
     r.stop_answers = [refused, other_path, refused] + [no_path] * 40
-    r.answer_extras = [{"same_path": False}, {"same_path": False, **({"short_move": [-1, 0, 0.2]} if between == "short move" else {})}]
+    r.answer_extras = [{"same_path": False}, {"same_path": False, **({"short_move": [-1, 0, 0.2]} if between != "way" else {})}]
+    if between == "short move":  # the short move alone: the way it was held on is joined to it
+        r.stop_answers[1] = lambda pend: HeldWay(float(pend.rear[0]), -0.03, -1, "held_way")
     r.live_leg = lambda phase, rear, stop=False: refused(rear) if phase == "transport" and not stop else whole(phase, rear, stop)
     said = r.core.state.setdefault("blocked_replans", [])
     run_until(r, lambda rec: len(said) >= 3 and said[2]["status"] != "asked")
@@ -192,3 +198,16 @@ def test_a_drop_refused_again_from_nearer_may_be_moved_after_the_second_time(bet
         since = now(r)
         run_until(r, lambda rec: sum(lp["status"] == "invalid_goal" for lp in r.core.obstacle["live_plans"]) >= 2)
         assert now(r) - since < 5.0  # the two refusals after which a place is looked for
+        run_until(r, lambda rec: now(r) - since > 12.0)
+        assert len(said) == 3  # Codex: no replan from the old way beside the leg's own search -- after the place was moved it was one to the old
+
+
+@pytest.mark.parametrize("on_m, again", [(0.0, True), (0.25, True), (0.4, False)])
+def test_a_refusal_the_truck_has_driven_on_from_is_over(on_m, again):
+    """Codex 2026-12-29: a person crosses the last straight, the truck goes on, and one more who passes nearer the drop is no second."""
+    r = carrying()
+    run_until(r, lambda rec: r.core.ms.phase == "transport")
+    site = r.core._drop_scenario().destination  # noqa: SLF001
+    r.core._drop_shut = (None, 0, 0.0)  # noqa: SLF001
+    assert not r.core._drop_shut_again((site.x_m - 3.0, site.y_m, 0.0))  # noqa: SLF001
+    assert r.core._drop_shut_again((site.x_m - 3.0 + on_m, site.y_m, 0.0)) is again  # noqa: SLF001

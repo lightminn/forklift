@@ -115,29 +115,30 @@ def nearest_drop(scenario: TransportScenario, start: Pose2D, config, *, geometry
                  slice_s: float = math.inf, way_s: float = math.inf, **kw) -> tuple:
     """(dx, dy) on the map from the drop to the nearest place, its heading kept, that the carry from ``start`` reaches with
     the very call that refused this one (docs/plans/2026-12-29-drop-place-moves.md): the last straight in and the way out
-    looked at first, then the whole way planned (each ``way_s`` at most). None: none within ``REACH_M``. Beside it what goes on
+    looked at first, then the whole way planned (each ``way_s`` at most). None: none within ``REACH_M``, neither with
+    ``DROP_ROOM_M`` nor, looked for after all of those, with the drive's room alone. Beside it what goes on
     with the search as ``so_far``, or None once it is through: no place is begun on after ``slice_s``."""
     site, until = scenario.destination, time.monotonic() + slice_s
     first, no_way = (0, []) if so_far is None else (int(so_far["next"]), list(so_far["no_way"]))
-    for k in range(1, round(REACH_M / STEP_M) + 1):
-        for h in range(HEADINGS):
-            here = (k - 1) * HEADINGS + h
-            a = 2 * math.pi * h / HEADINGS
-            dx, dy = k * STEP_M * math.cos(a), k * STEP_M * math.sin(a)
-            if here < first or any(math.hypot(dx - x, dy - y) < NO_WAY_APART_M for x, y in no_way):
-                continue
-            if here > first and time.monotonic() >= until:
-                return None, {"next": here, "no_way": no_way}
-            moved = dataclasses.replace(site, x_m=site.x_m + dx, y_m=site.y_m + dy)
-            at = site_poses(moved, geometry)
-            if not all(_straight_plan(at[one], at[two], d, [], fp, scenario.bounds, config.clearance_m + DROP_ROOM_M, occupancy).success
-                       for one, two, d, fp in (("predelivery", "delivery", 1, geometry.loaded_footprint),
-                                               ("delivery", "withdrawn", -1, geometry.unloaded_footprint))):
-                continue
-            if plan_transport_leg(dataclasses.replace(scenario, destination=moved), start, config, geometry=geometry,
-                                  occupancy=occupancy, **{**kw, "deadline": time.monotonic() + way_s}).success:
-                return [round(dx, 3), round(dy, 3)], None
-            no_way.append((dx, dy))
+    places = round(REACH_M / STEP_M) * HEADINGS
+    for here in range(first, 2 * places):
+        k, h = here % places // HEADINGS + 1, here % HEADINGS
+        a = 2 * math.pi * h / HEADINGS
+        dx, dy = k * STEP_M * math.cos(a), k * STEP_M * math.sin(a)
+        if any(math.hypot(dx - x, dy - y) < NO_WAY_APART_M for x, y in no_way):
+            continue
+        if here > first and time.monotonic() >= until:
+            return None, {"next": here, "no_way": no_way}
+        moved = dataclasses.replace(site, x_m=site.x_m + dx, y_m=site.y_m + dy)
+        at, room = site_poses(moved, geometry), config.clearance_m + (DROP_ROOM_M if here < places else 0.0)
+        if not all(_straight_plan(at[one], at[two], d, [], fp, scenario.bounds, room, occupancy).success
+                   for one, two, d, fp in (("predelivery", "delivery", 1, geometry.loaded_footprint),
+                                           ("delivery", "withdrawn", -1, geometry.unloaded_footprint))):
+            continue
+        if plan_transport_leg(dataclasses.replace(scenario, destination=moved), start, config, geometry=geometry,
+                              occupancy=occupancy, **{**kw, "deadline": time.monotonic() + way_s}).success:
+            return [round(dx, 3), round(dy, 3)], None
+        no_way.append((dx, dy))
     return None, None
 
 
