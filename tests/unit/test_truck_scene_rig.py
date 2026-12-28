@@ -50,3 +50,15 @@ def test_a_person_steps_out_before_the_truck_and_goes_again():
     near = [t for t, r in zip(np.arange(0.0, 14.0, 0.1), seen) if r < 3.0]
     assert near[0] == pytest.approx(5.0, abs=0.3) and near[-1] == pytest.approx(9.0, abs=0.3)
     assert len(w.stood) == 1 and w.room_left()["people_m"] < 0.1  # this truck does not stop for them
+
+
+def test_the_seconds_stood_for_a_person_and_those_until_it_goes_on():
+    def at(ns):  # drives at 0.2 m/s, stands from 6 s to 11 s: a person was there from 5 s to 9 s
+        t = ns / 1e9
+        return (0.2 * (t if t < 6.0 else 6.0 if t < 11.0 else t - 5.0), 0.0, 0.0)
+
+    w = ts.World(Path_(at), room=(-5.0, 20.0, -5.0, 5.0), people=[(1.0, 2.0, 4.0)])
+    for t in np.arange(0.0, 14.0, 0.05):
+        w(int(t * 1e9), 0, 8, 12.0)
+    got = w.room_left()
+    assert got["stood_for_people_s"] == [pytest.approx(3.0, abs=0.4)] and got["off_again_s"] == [pytest.approx(2.1, abs=0.3)]

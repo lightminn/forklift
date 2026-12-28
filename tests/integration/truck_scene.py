@@ -94,6 +94,20 @@ class World:
         r = r + self.rng.normal(0.0, RANGE_SD_M, n)
         return np.where(r <= far, r, np.inf)
 
+    def waited(self, box, a: int, z: int) -> tuple:
+        """For a person there from ``a`` to ``z``: (the seconds the truck stood in that time, and those from their going to the
+        truck's next 2 cm, or None)."""
+        t = [(ns, p) for ns, p in zip(self.truth.ns, self.truth.poses) if ns >= a - 100_000_000]
+        still, at = 0.0, t[0]
+        for q in t:
+            if q[0] > z:
+                break
+            if q[0] - at[0] >= 200_000_000:
+                still += (q[0] - at[0]) / 1e9 if math.dist(q[1][:2], at[1][:2]) < 0.001 else 0.0
+                at = q
+        here = self.truth.at(z)
+        return round(still, 1), next((round((ns - z) / 1e9, 1) for ns, p in t if ns > z and math.dist(p[:2], here[:2]) > 0.02), None)
+
     def room_left(self, from_ns=0) -> dict:
         """The least room to what stands there and to the people while they stood, over all the way driven."""
         ns, poses = list(self.truth.ns), list(self.truth.poses)
@@ -107,4 +121,5 @@ class World:
             for box, a, z in self.stood:
                 if a <= t <= z:
                     people = min(people, least_room(p, [box]))
-        return {"things_m": round(still, 3), "people_m": None if people == math.inf else round(people, 3), "people": len(self.stood)}
+        waited = [self.waited(box, a, z) for box, a, z in self.stood]
+        return {"stood_for_people_s": [q[0] for q in waited], "off_again_s": [q[1] for q in waited], "things_m": round(still, 3), "people_m": None if people == math.inf else round(people, 3), "people": len(self.stood)}

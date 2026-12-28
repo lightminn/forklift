@@ -211,16 +211,19 @@ class Relook:
         """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
         assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
 
-    def one_press(self, timeout, *, called=False, drop=None, went_on=(), person_s=None):
+    def one_press(self, timeout, *, called=False, drop=None, went_on=(), person_s=None, again=False):
         """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
         (its confirmation and its submit), and nothing asked of anybody on the way: the job's result and the seconds from the
         press to it. Whatever sends the person to the pallet ends it here: a failure, or (``called``) what is waited for.
         ``went_on``: ends the loop goes on from by itself. ``person_s``: the person is there and, called, looks again after so
-        many seconds instead (``called_for``: what for, each time)."""
+        many seconds instead (``called_for``: what for, each time). ``again``: the next job of the same run, its lease held on."""
         self.called_for = []
-        c = self.c
-        _lease(c)
-        _confirm_start(c)
+        c, ended = self.c, 0
+        if again:
+            ended = len(self.rows("mission_result"))
+        else:
+            _lease(c)
+            _confirm_start(c)
         if drop is not None:  # where it is put down, instead of the site's own
             self.asked("place", item="drop", id=DEST, pose=drop, surface_m=0.0)
         put = self.asked("place", item="pallet", id=PID, pose=self.picked)
@@ -258,7 +261,7 @@ class Relook:
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
                 read_at = time.monotonic()
-                got = [r for r in self.rows("mission_result") if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
+                got = [r for r in self.rows("mission_result")[ended:] if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
                 if got:
                     return got[-1], time.monotonic() - t0
             time.sleep(0.05)
@@ -302,7 +305,7 @@ def _erring(truck, pallet):
     if truck is None:
         return {}
     yaw = (truck.get("slam") or {}).get("lidar_yaw_deg", 0.0)
-    return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"], "pushed": truck.get("pushed"),
+    return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"], "pushed": truck.get("pushed"), "pallet_file": truck.get("pallet_file"),
             "wheels_err": bool((truck.get("slam") or {}).get("wheels", truck.get("slam") is not None)),
             **({"looks_seed": truck["seed"], "whole": truck["looks"] == "whole"} if truck.get("looks") else {})}
 
@@ -326,7 +329,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
     ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
     reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
-    pallet, m aside, degrees) it is moved}; ``pallet`` is then its place on the map from the start the run is told."""
+    pallet, m aside, degrees) it is moved, "pallet_file": where the test writes its place [x, y, yaw] once it was carried}; ``pallet`` is then its place on the map from the start the run is told."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))

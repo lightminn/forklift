@@ -146,7 +146,9 @@ def install(cfg: dict) -> None:
             if "truth_at" not in where:
                 where["truth_at"] = truck_errors.Truth(cfg["axis_log"], cfg["truth_seed"] if cfg.get("wheels_err") else None)
             pallet = cfg["pallet"]
-            if cfg.get("pushed") and where.get("looked", 0) >= cfg["pushed"][0]:
+            if cfg.get("pallet_file") and os.path.exists(cfg["pallet_file"]):
+                pallet = json.loads(Path(cfg["pallet_file"]).read_text())
+            elif cfg.get("pushed") and where.get("looked", 0) >= cfg["pushed"][0]:
                 along, aside, deg = cfg["pushed"][1:]
                 pallet = compose(tuple(pallet), (along, aside, math.radians(deg)))
             return [pallet], where["truth_at"].at(time.monotonic_ns())

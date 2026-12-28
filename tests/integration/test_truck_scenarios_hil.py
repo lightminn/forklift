@@ -1,13 +1,15 @@
 """docs/plans/2026-12-29-truck-errors-hil.md: the assignment's cases and what a room does to them, on the operating HIL run with the
 truck's own errors (truck_errors.py) and its LiDAR in a room (truck_scene.py). Where a scene's distances come from no record they are
 chosen: the four cases, a wall 30 cm off, a pallet 10-20 cm and 10 degrees off its place on the map, one pushed 3 cm after the look, a
-person before the truck. Each run prints SCENARIO.
+person before the truck, the operator's page gone for 40 s, one pallet there and back and there again. Each run prints SCENARIO.
 
 FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF as test_truck_night_hil.py's ("whole": the whole-pallet read)."""
 
 import json
 import math
 import os
+import threading
+import time
 
 import pytest
 
@@ -45,12 +47,29 @@ SCENES = {
     "off_10_turned": scene(off=(0.07, -0.07, 10.0)), "off_15_turned_back": scene(off=(-0.1, 0.11, -10.0)), "off_20": scene(off=(0.0, 0.2, 0.0)),
     "pushed_after_the_look": scene(pushed=(1, 0.02, 0.02, 3.0)),
     "person_on_the_way": scene(people=[(0.5, 0.8, 12.0)]), "person_as_it_carries": scene(people=[(4.0, 0.8, 12.0)]),
+    "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
 }
 
 
-def judged(r, s) -> dict:
-    """How the forks really went in and where the pallet really came to stand, from the model's own way."""
-    truth, ticks = te.Truth(r.run.axis_log, r.truck["seed"]), r.rows("tick")
+def page_away(r, seconds: float) -> None:
+    """The operator's page says nothing from the carry on for so long, then takes the lease again, as the page does by itself."""
+    c, end = r.c, time.monotonic() + 1200
+    while time.monotonic() < end and ((c.status or {}).get("mission") or {}).get("phase") != "transport":
+        time.sleep(0.1)
+    time.sleep(2.0)
+    c.lease = None
+    time.sleep(seconds)
+    while time.monotonic() < end:
+        got = c.ask("lease_request")
+        if got["t"] == "ack":
+            c.lease = got["lease_id"]
+            return
+        time.sleep(1.0)
+
+
+def judged(r, s, since_ns=0) -> dict:
+    """How the forks really went in and where the pallet really came to stand, from the model's own way after ``since_ns``."""
+    truth, ticks = te.Truth(r.run.axis_log, r.truck["seed"]), [t for t in r.rows("tick") if t["ns"] > since_ns]
     first = {k: next((t["ns"] for t in ticks if t.get("phase") == k), None) for k in ("lift", "lower")}
     if first["lift"] is None:
         return {}
@@ -58,7 +77,8 @@ def judged(r, s) -> dict:
     rel = te.comp(te.inv(truth.at(first["lift"])), pallet)
     out = {"aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2)}
     if first["lower"] is not None:
-        off = te.comp(te.inv(s["drop"]), te.comp(truth.at(first["lower"]), rel))
+        out["at"] = te.comp(truth.at(first["lower"]), rel)
+        off = te.comp(te.inv(s["drop"]), out["at"])
         out["put_off"] = [round(1000 * off[0]), round(1000 * off[1]), round(math.degrees(off[2]), 1)]
     return out
 
@@ -70,16 +90,28 @@ def test_a_scene(mcu_model, tmp_path, name, seed):  # noqa: F811
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
-             "pushed": s.get("pushed"), "scene": {"room": ROOM, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
+             "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": ROOM, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=ROOM, scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
-        end, took = {"reason": "not_ended"}, None
-        try:
-            end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=("cusp_off_tolerance", "blade_way_blocked"))
-        finally:
-            room = r.run.scan.world.room_left()
-            print("SCENARIO", json.dumps({"scene": name, "seed": seed, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
-                                          "called_for": getattr(r, "called_for", []), "looks": len(r.reads()), **room, **judged(r, s)}))
-    assert end["reason"] == "complete", end
+        if s.get("page_away_s"):
+            threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
+        ends, home = [], list(r.picked)
+        for k in range(s.get("jobs", 1)):
+            end, took, since, seen = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads())
+            try:
+                end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=("cusp_off_tolerance", "blade_way_blocked"), again=k > 0)
+            finally:
+                room, how = r.run.scan.world.room_left(since), judged(r, s, since)
+                at = how.pop("at", None)
+                print("SCENARIO", json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
+                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **room, **how}))
+            ends.append((end["reason"], room))
+            if k + 1 < s.get("jobs", 1):  # picked where it was told to have been put down, and brought back where it was
+                (tmp_path / "pallet_now.json").write_text(json.dumps(at))
+                r.picked, back = list(r.c.status["placement"]["put_down"][-1]["pose"]), r.picked if k else home
+                s = {**s, "pallet": at, "drop": back, "pushed": None}
+                r.c.wait(lambda q: q["permit"]["start_rearms"], 30)
+    assert all(q[0] == "complete" for q in ends), ends
+    room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room
