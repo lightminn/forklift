@@ -2812,11 +2812,13 @@ class RealLoop:
     ASIDE_GAP_M = 0.012  # the blades 34 mm off the middle of the openings (lead 2026-12-29)
     _insert_ends = None  # where the blades come to by the camera's newest reads, going straight on (``_insert_ends_as_seen``)
     _aside_said = None  # the mission it was said of
+    ASIDE_CLOSE_S, _aside_close_ns = 1.0, -(10 ** 18)  # its record's close, not written, is asked for again this often
 
     def _insert_ends_as_seen(self, newest, by_map, rear_offset_m: float) -> dict | None:
         """The room left beside the blades at the insert's end, by where the camera's last reads have the truck (its side and its
         heading off the way in, ``DeckLook.newest``) and going straight on from there. On the truck's seven ways in of 2026-12-28 it
-        told the end from 10 cm out to 3 mm (rms), from 25 cm to 4. ``tips_to_face_m``: the map's or the camera's, the less."""
+        told the end from 10 cm out to 3 mm (rms), from 25 cm to 4. The face is as near as the map or the camera has it;
+        ``tips_to_face_m``: of the nearer blade."""
         from forklift_core.perception.pallet_geometry import target_insertion_depth_m
 
         fit = None if newest is None else self._c_fit(self._c_stop_error_m())
@@ -2824,10 +2826,11 @@ class RealLoop:
             return None
         g, s = self.core.geometry_for_c(), self.recognition.s
         side, off, read_ns, by_camera = newest
-        tip = float(g.axle_to_fork_tip_m)
-        ahead = min(by_map[0] - (tip - rear_offset_m), by_camera)
+        tip, by_map = float(g.axle_to_fork_tip_m), by_map[0] + rear_offset_m
+        to_face = min(by_map, by_camera)
+        ahead = min(by_map - tip, by_camera - tip * math.cos(off) - self._blades_half_m() * abs(math.sin(off)))
         deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
-        face, end = (side + math.tan(off) * (tip + ahead + d) for d in (0.0, deep))
+        face, end = (side + math.tan(off) * (to_face + d) for d in (0.0, deep))
         return {"side_m": side + math.tan(off) * tip, "yaw_deg": math.degrees(off), "tips_to_face_m": ahead, "read_ns": int(read_ns),
                 "gap_m": float(fit.m_eff_m) - max(abs(face), abs(end)), "ends_side_m": end}
 
@@ -3806,6 +3809,7 @@ class RealLoop:
         rec_ = self.recognition
         if not self._relook_open():
             return
+        self._go_record_open(now_ns)  # closed whatever becomes of the way back: a STOP or a lost lease leaves it to nobody else
         rl = self._relook
         if rl is not None and rl.get("state") in ("waiting", "submitted", "moving", "moved"):
             self._relook_move_tick(rl, now_ns)
@@ -4793,7 +4797,8 @@ class RealLoop:
             return False
         if ir["state"] not in ("pending", "durable"):
             return False
-        if ir["recovery_id"] not in self.closes_under_way():
+        if ir["recovery_id"] not in self.closes_under_way() and now_ns - self._aside_close_ns >= self.ASIDE_CLOSE_S * 1e9:
+            self._aside_close_ns = int(now_ns)
             self._withdrawn_close(now_ns, ir["mission_id"])
         return True
 

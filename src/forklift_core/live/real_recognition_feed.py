@@ -460,16 +460,14 @@ class DeckLook:
     @property
     def newest(self) -> tuple[float, float, int, float] | None:
         """The rear axle's side of the way in and heading off it by the last three reads, steered by or not, when the newest
-        was taken, and how far the nearer blade's tip is before the pallet's face (negative: in). Three: the older of seven,
-        brought on by the wheels, have not what the truck turned since."""
+        was taken, and how far the axle is before the pallet's face along the way in. Three: the older of seven, brought on by the
+        wheels, have not what the truck turned since."""
         near = self._pa.Sight(self._sight.tip_m)
         near.reads = self._sight.reads[-3:]
         if near.pose is None:
             return None
         x, side, yaw = near.pose
-        blade = max(abs(at) for at in self._pa.BUNDLED.blades_at)
-        tips = -(x + near.tip_m * math.cos(yaw)) - blade * abs(math.sin(yaw)) + min(self.follow.ahead or 0.0, 0.0)
-        return side, yaw, int(self._took_ns), tips
+        return side, yaw, int(self._took_ns), min(self.follow.ahead or 0.0, 0.0) - x
 
     def step(self, now_ns: int, face, tip_x_m: float, odom, rear_x_m: float, odom_ns: int | None = None) -> dict | None:
         """``face``: the pallet's face (x, y, way in) in base_link by the loop; ``odom``: the wheels' pose, of the state that came

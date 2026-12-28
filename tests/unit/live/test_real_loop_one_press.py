@@ -431,7 +431,8 @@ def the_camera_going_in(r, sides, from_m=1.0, deg=0.0, reads=3, to_m=-1.0, neare
                 self.newest = None
             else:  # the axle's own side, of the truck's line that has the tips' middle there
                 self.newest = (self.now - r.core.geometry.axle_to_fork_tip_m * math.tan(off), off,
-                               now_ns if ahead > to_m else self.newest[2], ahead - nearer_m)
+                               now_ns if ahead > to_m else self.newest[2],
+                               ahead - nearer_m + r.core.geometry.axle_to_fork_tip_m)
             return {"face": list(face), "tip_m": ahead, "side_m": self.now, "gap_m": 0.04, "yaw_deg": deg}
 
         def end(self):
@@ -572,6 +573,28 @@ def test_the_way_back_waits_for_the_last_insert_s_record_to_be_closed(monkeypatc
         if k == fails:
             r.loop._insert_record["state"] = "closed"  # noqa: SLF001
     assert arrived_again(r, 3)[-1] == "approach_only_done" and "person" not in notes(r)
+
+
+def test_the_last_insert_s_record_is_closed_though_a_stop_ended_the_way_back(monkeypatch):
+    """Codex: the close failed once, a STOP came before the next try, and the record stayed open: every later ARM was refused."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    aside_again(r, 2)
+    mid, asked = r.core.commands.mission_id, []
+    r.loop._insert_record = {"mission_id": mid, "state": "durable", "recovery_id": "rec-1"}  # noqa: SLF001
+    monkeypatch.setattr(r.loop, "_withdrawn_close", lambda now_ns, m: asked.append(now_ns))  # each write fails at once
+    r.tick(5)
+    r.say("stop")
+    r.tick(300)
+    assert notes(r)[-1:] == ["person"] and 5 <= len(asked) <= 7, (notes(r)[-3:], len(asked))
+    r.loop._insert_record["state"] = "closed"  # noqa: SLF001
+    n = len(asked)
+    r.tick(200)
+    assert len(asked) == n
 
 
 def test_an_insert_of_the_operator_s_own_is_not_ended():
