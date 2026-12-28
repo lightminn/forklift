@@ -160,6 +160,12 @@ ls -td ~/hwday/operating/run_* | head -1
 cd ~/forklift && .venv/bin/python tools/hwday/tick_intervals.py "$(ls -td ~/hwday/operating/run_* | head -1)/run.jsonl"
 ```
 
+판마다 걸린 시간, 선 시간, 보기·거절·구간 수, 구간 끝 5 cm, 자이로가 맡은 붙들기는 아래 명령이 12-28 의 두 판과 모의 옆에 나란히 찍는다. 받아 온 기록 폴더를 주어도 된다.
+
+```bash
+cd ~/forklift && .venv/bin/python tools/hwday/round_table.py "$(ls -td ~/hwday/operating/run_* | head -1)"
+```
+
 **사. 가까운 자리에서 읽기** (한 번에 세 번 본다. 거리를 바꿀 때마다 `D` 를 고친다)
 
 ```bash
