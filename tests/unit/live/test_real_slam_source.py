@@ -260,11 +260,12 @@ def test_a_reply_up_to_three_tenths_after_the_first_beam_is_taken(after_ms, take
 
 
 def test_with_the_autonomy_runs_bound_a_reply_three_seconds_late_is_dropped_and_the_next_scans_is_taken():
-    """Lead 2026-12-17: a pause of the answers is waited for (the loop holds the wheels from 0.5 s)."""
+    """Lead 2026-12-17: a pause of the answers is waited for (the loop holds the wheels from 1.0 s)."""
+    from forklift_core.live.real_autonomy import SLAM_MAX_AGE_S
     from forklift_core.live.real_loop import RealLoop
     from forklift_core.live.real_run import RUN_REPLY_WAIT_S
 
-    assert RUN_REPLY_WAIT_S > RealLoop.STALE_WAIT_S + 0.5  # the loop's own wait ends first
+    assert RUN_REPLY_WAIT_S > RealLoop.STALE_WAIT_S + SLAM_MAX_AGE_S  # the loop's own wait ends first
     r = Rig(reply_wait_s=RUN_REPLY_WAIT_S)
     r.started()
     r.src.offer(r.scan(lag_ms=30))
@@ -277,7 +278,7 @@ def test_with_the_autonomy_runs_bound_a_reply_three_seconds_late_is_dropped_and_
     assert len(out) == 1
     r.src.offer(r.scan(lag_ms=30))
     r.now += int((RUN_REPLY_WAIT_S + 0.1) * 1e9)
-    with pytest.raises(rss.SlamSourceFatal, match="no reply within 6.0 s"):
+    with pytest.raises(rss.SlamSourceFatal, match="no reply within 6.5 s"):
         r.step(1)
 
 

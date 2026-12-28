@@ -752,7 +752,10 @@ def s10a_refusal(cfg: S10AConfig, loaded_map_id: str | None) -> list[str]:
 
 
 # --- readiness (design 6) ------------------------------------------------------------------------------------------
-SLAM_MAX_AGE_S = 0.5  # a reply that computed a pose, at most this old (provisional, PR 7 measures the link)
+# a reply that computed a pose, at most this old; the wheels and the gyro carry it on meanwhile. The truck, 2026-12-28: a
+# reply is 0.28 s old as it comes and the next one 0.28 s off, so 0.56 s (p50) to 1.0 s (p99) old when it is replaced; at
+# 0.5 s the truck stood 44 % of its driving ticks, at 1.0 s it stands 2 % (the lead's choice)
+SLAM_MAX_AGE_S = 1.0
 SLAM_SAME_CORRECTION = 1e-6  # m and rad: a correction this near the applied one is the same one (rounding alone)
 # the same while the truck stands (m, rad): three steps of slam_toolbox's 10 mm search. Seen on a still truck: 10 mm and
 # 0.4 deg on the desk's A2M12 (2026-12-07 records through slam_toolbox), 22 x 14 mm and 0.13 deg on the model (2026-12-17)

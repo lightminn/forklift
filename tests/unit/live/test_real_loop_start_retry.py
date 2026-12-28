@@ -9,6 +9,12 @@ from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_loop as rl
 from forklift_core.mcu_link.messages import Arm, Drive, RejectReason
 
+
+@pytest.fixture(autouse=True)
+def half_a_second(monkeypatch):
+    """The rules here are tried at a limit of 0.5 s on the pose's age, whatever the run's is (1.0 s since 2026-12-28)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.5)
+
 LIMIT_S = rl.START_RETRY_S
 
 

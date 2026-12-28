@@ -49,8 +49,8 @@ REPO = Path(__file__).resolve().parents[3]
 # the executor's host link (the rig's, bring-up's and the MCU link tool's values): STATE fresh for 50 ms by receipt
 # (the HIL rule, design 10.5), DRIVE cap 150 ms
 # a scan's SLAM reply: past the loop's own wheels-zero wait for a fresh answer (real_loop.STALE_WAIT_S, 5 s from the pose's
-# 0.5 s age), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
-RUN_REPLY_WAIT_S = 6.0
+# 1.0 s age, ra.SLAM_MAX_AGE_S), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
+RUN_REPLY_WAIT_S = 6.5
 # host_gap_max_s: STATEs that waited for a late tick are no gap of the link's; the loop stands the truck for the tick itself
 RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16,
                           host_gap_max_s=0.15)

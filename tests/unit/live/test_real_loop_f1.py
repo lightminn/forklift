@@ -15,6 +15,12 @@ from test_real_loop_relocalize import open_generation, rig, stand, status
 from test_real_loop_slam_real import seeding
 
 
+@pytest.fixture(autouse=True)
+def half_a_second(monkeypatch):
+    """The rules here are tried at a limit of 0.5 s on the pose's age, whatever the run's is (1.0 s since 2026-12-28)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.5)
+
+
 def _declare(r, src, gen, end="ready"):
     """A declaration on the seeding source; ``end``: the seed's end state (ready / not_localized / void) or None for
     a declaration left waiting."""

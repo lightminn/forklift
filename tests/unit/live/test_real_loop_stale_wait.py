@@ -11,6 +11,12 @@ from real_loop_rig import MS, Rig
 from test_real_autonomy_assembly import NOW, evidence
 
 
+@pytest.fixture(autouse=True)
+def half_a_second(monkeypatch):
+    """The rules here are tried at a limit of 0.5 s on the pose's age, whatever the run's is (1.0 s since 2026-12-28)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.5)
+
+
 def run_until(r, cond, limit=6000):
     for _ in range(limit):
         rec = r.tick()
