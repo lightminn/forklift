@@ -6,7 +6,9 @@ import math
 import pytest
 
 from forklift_core.live import real_autonomy as ra
+from forklift_core.live.real_run import RUN_STATE_DELAY_S
 
+import real_loop_rig as rig
 from real_loop_rig import MS
 from test_real_loop_operator_wait import STAGES, at, carrying, cut, drives, run_until, seconds, sink, still
 
@@ -24,10 +26,11 @@ def rows(r):
 
 
 @pytest.mark.parametrize("phase", STAGES)
-def test_every_second_start_missed_is_no_stand(phase):
+def test_every_second_start_missed_is_no_stand(monkeypatch, phase):
     """The truck, 2026-12-28 (op1): a tick's work of 21-26 ms misses one 20 ms start, so the next is 40 ms on: a
     start always comes on the run's 20 ms grid.
     Three of those in a row stood it 0.5 s, over and over, until computer_too_slow 13 s into the first operating run."""
+    monkeypatch.setattr(rig, "STATE_DELAY_S", RUN_STATE_DELAY_S)
     r = at(phase)
     sent, was = len(r.transport.sent), r.loop.odom_travel
     r.tick_cost_ns = 23 * MS
