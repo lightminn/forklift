@@ -339,6 +339,13 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.match(prepare(60).text, /60초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
   for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
+  // the stage's own way, asked for again and again from where it stands (the mock's aisle: five minutes, "옮기고 있습니다")
+  const own = (since_s) => on({ live_search: { phase: "return_home", failed: 4, since_s } });
+  assert.equal(own(3).title, "처음 자리로 돌아오고 있습니다");
+  assert.match(own(8).title, /갈 길을 찾고 있습니다/);
+  assert.match(own(80).title, /아직 길을 못 찾았습니다/);
+  assert.match(own(80).text, /80초째/);
+  assert.match(own(80).text, /스스로 이어 갑니다/);
 });
 
 test("a truck that came up to the pallet and lost its place there says why, and one press starts again", () => {

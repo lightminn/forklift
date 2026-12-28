@@ -353,6 +353,12 @@ function standWords(st) {
     return [Number(st.plan_wait.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "다른 길을 찾고 있습니다",
       `${s(st.plan_wait)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${QUIT}`];
   }
+  const own = st.live_search; // the stage's own way, asked for again and again from where it stands
+  if (own && Number(own.since_s) >= 5) {
+    const last = { transport: "계속 이러면 STOP 을 누르고 내려놓을 자리를 벽에서 띄워 다시 찍어 주세요." }[own.phase] ?? QUIT;
+    return [Number(own.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "갈 길을 찾고 있습니다",
+      `${s(own)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${last}`];
+  }
   if (st.prepare_wait) {
     const n = Number(st.prepare_wait.since_s);
     return n >= SEARCH_NOT_YET_S
