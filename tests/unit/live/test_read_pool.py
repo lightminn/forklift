@@ -65,6 +65,22 @@ def test_the_children_read_every_frame_in_frame_order_as_the_parent_would(pool):
         h.same_as_parent(s, "spec", stage="C", b_openings_through=None) for s in scenes[:4]]
 
 
+def test_several_scenes_of_one_read_are_sent_one_by_one_and_arrive_together(pool):
+    """One message of three scenes holds the loop's threads for as long as it takes to pickle them all (2026-12-29)."""
+    p = pool(read_target="read_pool_helpers:same_as_parent")
+    assert _ready(p) == "ready"
+    sent = [[] for _ in p._children]  # noqa: SLF001
+    for c, kept in zip(p._children, sent):  # noqa: SLF001
+        put = c.out.put
+        c.out.put = lambda m, put=put, kept=kept: (kept.append(m), put(m))
+    runs = [tuple({"k": (r, i)} for i in range(n)) for r, n in enumerate((3, 3, 1, 5, 3))]
+    for _ in range(2):  # the next window's are its own
+        assert [g["scene"] for g in p.read(runs, "spec", "C", None, None)] == runs
+    assert [g["scene"] for g in p.read([{"k": 9}] * 4, "spec", "C", None, None)] == [{"k": 9}] * 4
+    for m in (m for kept in sent for m in kept if m is not None):
+        assert m[0] == "part" or not isinstance(m[2], tuple) or len(m[2]) == 1
+
+
 def test_three_children_niced_with_one_blas_thread_each(pool):
     before = {k: os.environ.get(k) for k in rp.BLAS_VARS}
     p = pool()

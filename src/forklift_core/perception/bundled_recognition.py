@@ -89,6 +89,11 @@ class BundledParams:
     # C: what stands where the blades will pass (``blade_way``, along the path adopted) in place of the dense-returns
     # rule above, which the scattered returns at the legs' edges set off (plan 2026-12-21 2.2). B keeps that rule
     blade_way: bool = True
+    # C: the pallet's place found in so many frames of the standing look together, by its whole shape
+    # (``whole_pallet``) in place of its front edge frame by frame; 0: the front edge
+    whole_frames: int = 3
+    # where that look is for, (x, y, yaw, half_m, half_deg) in base_link: the worker's, never the site's file
+    look_at: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -854,7 +859,7 @@ def load_recognition_config(path, *, data: bytes | None = None) -> dict:
     if not isinstance(fp, dict) or set(fp) != {"bundled"}:
         raise ValueError(f"{path}: format_params holds the bundled format only (EPAL 6 / T11 are not touched)")
     names = {f.name for f in dataclasses.fields(BundledParams)}
-    unknown = set(fp["bundled"]) - names
+    unknown = set(fp["bundled"]) - (names - {"look_at"})
     if unknown:
         raise ValueError(f"{path}: not BundledParams fields: {sorted(unknown)}")
     return {"b_observe_distance_m": float(raw["b_observe_distance_m"]),

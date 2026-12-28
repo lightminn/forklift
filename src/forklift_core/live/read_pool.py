@@ -96,6 +96,7 @@ def _child_main(conn, nice: int, read_target: str) -> None:
         conn.send(("init_failed", f"{type(exc).__name__}: {exc}"))
         return
     conn.send(("ready", info))
+    parts: list = []  # the scenes of a task of several, before the task itself
     while True:
         try:
             msg = conn.recv()
@@ -103,7 +104,13 @@ def _child_main(conn, nice: int, read_target: str) -> None:
             return
         if msg is None:
             return
+        if msg[0] == "part":
+            parts.append(msg[1:])
+            continue
         window, frame, scene, spec, stage, through, kw = msg
+        if isinstance(scene, tuple):
+            scene = (*(p for w, f, p in parts if (w, f) == (window, frame)), *scene)
+        parts = []
         try:
             if stage == "deck":  # the way in's (``real_recognition_feed.DeckLook``): ``spec`` its deck, ``through`` where it is
                 from forklift_core.perception.deck_tracking import read_scene
@@ -284,7 +291,14 @@ class ReadPool:
                 raise PoolUnavailable(reason if state == "broken" else state)
             window = next(self._windows)
             for k, scene in enumerate(scenes):
-                children[k % len(children)].out.put((window, k, scene, spec, stage, through, kw))
+                out = children[k % len(children)].out
+                if isinstance(scene, tuple):
+                    # one by one: three scenes in one message are pickled for 10 ms on a laptop with every other thread
+                    # of this process waiting, one for 0.6 (2026-12-29)
+                    for part in scene[:-1]:
+                        out.put(("part", window, k, part))
+                    scene = scene[-1:]
+                out.put((window, k, scene, spec, stage, through, kw))
             got: dict = {}
             deadline = self._clock() + self.stall_s
             while len(got) < len(scenes):
