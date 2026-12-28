@@ -158,3 +158,16 @@ def test_a_record_cut_as_a_drive_began_took_no_time(tmp_path):
     r.say("b_mission")
     (one,) = told(tmp_path, r)
     assert (one["reason"], one["total_s"]) == ("not_ended", 0.0)
+
+
+def test_what_a_look_took(tmp_path):
+    r = Record()
+    r.say("b_mission")
+    r.drive("approach", 0.2, 0.1)
+    r.say("recognition_observed", stage="B", took_ms={"all": 60000.0})
+    for all_, read in ((3000.0, 1900.0), (4000.0, 2100.0), (9000.0, None)):  # the last one's worker failed
+        r.say("recognition_observed", stage="C", took_ms={"all": all_, **({} if read is None else {"read": read})})
+    r.say("recognition_observed", stage="C", took_ms={})
+    a_round(r)
+    (one,) = told(tmp_path, r)
+    assert one["look_took"] == "4.0, 최대 9.0, 읽기 2.0"

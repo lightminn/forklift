@@ -16,12 +16,13 @@ import sys
 import unicodedata
 from collections import Counter
 from pathlib import Path
+from statistics import median
 
 DRIVEN = ("approach", "insert", "extract", "transport", "withdraw", "return_home")
 STILL_MPS, BACK_M, END_M, STOP_M = 0.003, 0.02, 0.05, 0.002  # the last 2 mm are the stop's own creeping
-KINDS = ("tick", "mission_result", "b_mission", "c_relook", "held_heading", "operator_wait")
+KINDS = ("tick", "mission_result", "b_mission", "c_relook", "held_heading", "operator_wait", "recognition_observed")
 ROWS = (("reason", "끝"), ("total_s", "전체 (초)"), ("to_insert_s", "넣기 시작까지 (초)"), ("still_s", "서 있은 시간 (초)"),
-        ("longest_still_s", "가장 오래 선 시간 (초)"), ("looks", "보기 수"), ("look_s", "보기 (초)"), ("refused", "줄이 안 맞아 거절"),
+        ("longest_still_s", "가장 오래 선 시간 (초)"), ("looks", "보기 수"), ("look_s", "보기 (초)"), ("look_took", "보기 한 번 (초)"), ("refused", "줄이 안 맞아 거절"),
         ("person", "사람을 부른 수"), ("waits", "조종 신호·누르기 기다림 수"), ("wait_s", "그 기다림 (초)"),
         ("legs", "구간 수, 모두"), ("approach_legs", "구간 수, 팔레트까지"), ("end_s", "구간 끝 5 cm (초)"),
         ("holds", "붙들기 수"), ("gyro_holds", "그 가운데 자이로"), ("bias_age_s", "치우침의 나이, 가장 긴 것 (초)"),
@@ -133,6 +134,16 @@ def legs(ticks, drives=()) -> list[tuple[str, float]]:
     return out
 
 
+def look_took(looks: list[dict]) -> str | None:
+    """The middle of what a look took from its asking (``took_ms`` of real_recognition.py), the most, and of the middle the reading."""
+    took = [q["took_ms"] for q in looks if (q.get("took_ms") or {}).get("all") is not None]
+    if not took:
+        return None
+    read = [t["read"] for t in took if t.get("read") is not None]
+    s = lambda v: f"{v / 1000:.1f}"  # noqa: E731
+    return f"{s(median(t['all'] for t in took))}, 최대 {s(max(t['all'] for t in took))}" + (f", 읽기 {s(median(read))}" if read else "")
+
+
 def tell(ticks, events, start: float, end: float, reason: str) -> dict:
     at = [t for t in ticks if start < t[0] <= end]
     of = lambda kind: [q for q in events if q["t"] == kind and start <= q["_s"] <= end]  # noqa: E731
@@ -152,7 +163,7 @@ def tell(ticks, events, start: float, end: float, reason: str) -> dict:
     why = Counter(str(q.get("why")) for q in holds if not q.get("gyro_s") or q.get("wheels_s"))
     inserted = next((t[0] for t in at if t[1] == "insert"), None)
     return {"reason": reason, "total_s": end - start, "to_insert_s": None if inserted is None else inserted - start, "still_s": still,
-            "longest_still_s": longest, "looks": sum(q.get("state") == "observing" for q in looks), "look_s": look_s,
+            "longest_still_s": longest, "looks": sum(q.get("state") == "observing" for q in looks), "look_s": look_s, "look_took": look_took([q for q in of("recognition_observed") if q.get("stage") == "C"]),
             "refused": sum(b.get("why") == "not_in_line" and a.get("state") == "observing" for a, b in zip(looks, looks[1:])),
             "person": sum(q.get("state") == "person" for q in looks), "waits": sum(q.get("event") == "start" for q in waits),
             "wait_s": sum(float(q.get("length_s") or 0.0) for q in waits), "legs": len(driven),
