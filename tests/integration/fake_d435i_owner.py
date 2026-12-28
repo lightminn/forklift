@@ -28,12 +28,15 @@ class AxisTurn:
     """The model truck's own turn out of its axis log (mcu_model.c: MCU us, ..., the wheels' rad/s, host ns, a mark, the steered
     wheel's own angle where the link is loose)."""
 
-    def __init__(self, path) -> None:
+    def __init__(self, path, wheels_seed=None) -> None:
+        """``wheels_seed``: the truck turns beside its wheels as ``truck_errors.Truth`` of that seed has it."""
         from forklift_core.plant.real_vehicle import load_real_vehicle
+        from truck_errors import Beside
 
         root = Path(__file__).resolve().parents[2]
         self.radius = load_real_vehicle(root / "config/real/vehicle.yaml").wheel_radius_m
         self.path, self.off, self.buf, self.last = path, 0, b"", None
+        self.beside = None if wheels_seed is None else Beside(int(wheels_seed))
         self.now = (0.0, False)
         self.rows = []  # (host ns, heading rad, rolling s), where ``keep``
         self.keep, self.yaw, self.rolled_s = False, 0.0, 0.0
@@ -55,6 +58,8 @@ class AxisTurn:
             if self.last is not None:
                 dt = (t - self.last) * 1e-6
                 more = v * math.tan(float(q[9] if len(q) > 9 else q[4])) / WHEELBASE_M * dt
+                if self.beside is not None and v:
+                    more += self.beside(v * dt, more)
                 turned, spent, way = turned + more, spent + dt, way + abs(v) * dt
                 self.yaw, self.rolled_s = self.yaw + more, self.rolled_s + (dt if abs(v) > ROLLS_MPS else 0.0)
             self.last = t
@@ -127,6 +132,7 @@ class FakeOwner:
         self.gravity, self.shake = tuple(cfg.get("gravity", (0.0, 0.0, 9.81))), tuple(cfg.get("shake", (0.0, 0.0, 0.0)))
         self.gyro_bias, self.turn, self.axis_log = cfg.get("gyro_bias"), None, cfg.get("axis_log")
         self.gyro_unseen = float(cfg.get("gyro_unseen", 0.0))
+        self.gyro_seed = cfg.get("gyro_seed")  # the truck turns beside its wheels (truck_errors.Beside)
         self.lose_file = cfg.get("lose_file")
         self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
         # "once" or "always" written there: one sample, or every one from then on, received ``late_ms`` after it was taken,
@@ -219,7 +225,7 @@ class FakeOwner:
         if self.gyro_bias is None:
             return (0.0, 0.0, 0.0)
         if self.turn is None:
-            self.turn = AxisTurn(self.axis_log)
+            self.turn = AxisTurn(self.axis_log, self.gyro_seed)
         rate, rolls = self.turn.read()
         w = self.gyro_bias + rate + (self.gyro_unseen if rolls else 0.0)
         g = math.sqrt(sum(v * v for v in self.gravity))

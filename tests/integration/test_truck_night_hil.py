@@ -26,6 +26,8 @@ LIDAR_DEG = 178.8 - yaml.safe_load((te.REPO / "config/real/lidar.yaml").read_tex
 # the drive wheels' dry friction as the truck's records have it: a stand left at 0.04-0.08 of duty
 # (docs/validation/2026-12-22-low-speed-start/README.md), a stop dead from 20-40 mm/s (0.15-0.3 rad/s)
 WHEELS = os.environ.get("FK_WHEELS", "0.06:0.08:0.03:0.2")
+# FK_GYRO=1: the camera's gyro turns with the truck (its bias in rad/s); else it says 0 on and on, as in the other rounds
+GYRO = (0.002, 0.0) if os.environ.get("FK_GYRO") else None
 SEEDS = range(int(os.environ.get("FK_SEED0", "0")), int(os.environ.get("FK_SEED0", "0")) + int(os.environ.get("FK_SEEDS", "1")))
 
 
@@ -39,7 +41,8 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
-                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
+                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS,
+                   gyro=GYRO) as r:
         r.picked = list(picked)
         end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=("cusp_off_tolerance",))
     print("ROUND", json.dumps({"which": which, "seed": seed, "off": sorted(off), "reason": end["reason"], "took_s": round(took, 1),

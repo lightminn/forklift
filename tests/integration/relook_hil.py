@@ -353,7 +353,8 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                                *(("--wheel-friction", wheels, "--wheel-together", "1") if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)}),
-                                   **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]})),
+                                   **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]}),
+                                   **({"gyro_seed": truck["seed"]} if gyro is not None and _erring(truck, pallet).get("wheels_err") else {})),
                    **run_kw) as run:
         if truck is not None and truck.get("slam") is not None:
             run.bridge.place = truck_errors.Slam(run.axis_log, truck["seed"], **truck["slam"])

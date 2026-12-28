@@ -53,6 +53,20 @@ def true_from_start(lidar_yaw_deg: float, at_map):
     return comp(told(lidar_yaw_deg, LASER_REAR_X), at_map)
 
 
+class Beside:
+    """How far the truck turns beside what its wheels tell, piece by piece of its way; two of one seed over one way agree."""
+
+    def __init__(self, seed: int) -> None:
+        self.rng, self.wander, self.left = random.Random(2000 + seed), 0.0, 0.0
+
+    def __call__(self, d: float, turn: float) -> float:
+        self.left -= abs(d)
+        if self.left <= 0.0:
+            self.left += WANDER_M
+            self.wander = WANDER_KEPT * self.wander + self.rng.gauss(0.0, WANDER * math.sqrt(1.0 - WANDER_KEPT ** 2))
+        return WHEELS_TURN * turn + (WHEELS_BACK * d if d < 0 else 0.0) + self.wander * abs(d) / WANDER_M
+
+
 class Truth:
     """The rear axle's true place from where the model began, out of its axis log (written some 50 ms behind)."""
 
@@ -66,7 +80,7 @@ class Truth:
         self.radius = load_real_vehicle(REPO / "config/real/vehicle.yaml").wheel_radius_m
         self.path, self.off, self.buf, self.last, self.pose = path, 0, b"", None, (0.0, 0.0, 0.0)
         self.ns, self.poses, self.lock = [0], [self.pose], threading.Lock()
-        self.rng, self.wander, self.left = None if wheels_seed is None else random.Random(2000 + wheels_seed), 0.0, 0.0
+        self.beside = None if wheels_seed is None else Beside(wheels_seed)
 
     def read(self) -> None:
         try:
@@ -83,21 +97,14 @@ class Truth:
             if self.last is not None and v:
                 d = v * (t - self.last) * 1e-6
                 turn = d * math.tan(float(q[9] if len(q) > 9 else q[4])) / self.WHEELBASE_M
-                if self.rng is not None:
-                    turn += self._beside(d, turn)
+                if self.beside is not None:
+                    turn += self.beside(d, turn)
                 x, y, yaw = self.pose
                 self.pose = (x + d * math.cos(yaw + turn / 2), y + d * math.sin(yaw + turn / 2), yaw + turn)
             self.last = t
             if int(q[7]) - self.ns[-1] >= 10_000_000:
                 self.ns.append(int(q[7]))
                 self.poses.append(self.pose)
-
-    def _beside(self, d: float, turn: float) -> float:
-        self.left -= abs(d)
-        if self.left <= 0.0:
-            self.left += WANDER_M
-            self.wander = WANDER_KEPT * self.wander + self.rng.gauss(0.0, WANDER * math.sqrt(1.0 - WANDER_KEPT ** 2))
-        return WHEELS_TURN * turn + (WHEELS_BACK * d if d < 0 else 0.0) + self.wander * abs(d) / WANDER_M
 
     def at(self, ns: int):
         """The place at ``ns``, or the newest known where the log is not that far yet."""
