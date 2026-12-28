@@ -18,6 +18,7 @@ pytest.importorskip("websockets")
 import truck_errors as te  # noqa: E402
 import truck_scene as ts  # noqa: E402
 from relook_hil import DEPTH, relooking  # noqa: E402
+from test_narrow_aisle_hil import CASES  # noqa: E402
 from test_operating_aisle_hil import scene as laid  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 from test_truck_night_hil import LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
@@ -36,9 +37,10 @@ def scene(face_m=FAR, left=0.0, deg=0.0, *, drop=(6.6, 0.5, 0.0), off=(0.0, 0.0,
     return {"pallet": stood(face_m, left, deg), "drop": (drop[0], drop[1], R(drop[2])), "off": (off[0], off[1], R(off[2])), **more}
 
 
-def aisle(name: str) -> dict:
-    """The company's aisle at the truck's scale, out of one bay and into the next (docs/plans/2026-12-27-scaled-aisle-trailer.md)."""
-    d = laid(name)
+def aisle(width_m: float) -> dict:
+    """The company's aisle at the truck's scale but ``width_m`` wide, out of one bay and into the next. The operating mode backs to where
+    its camera reads the pallet and needs 2.2 m; the page sends a narrower one to the round tool (2026-12-27-scaled-aisle-trailer.md)."""
+    d = laid(CASES.setdefault(f"block-{width_m:.2f}", (0.521, "block", 0.0, 86, width_m)) and f"block-{width_m:.2f}")
     return {"pallet": tuple(d["check_pallet_pose"]), "drop": tuple(d["destination"]["pose"]), "off": (0.0, 0.0, 0.0), "narrow": True,
             "room": tuple(d["bounds"]), "boxes": d["hil"]["obstacles"]}
 
@@ -62,7 +64,7 @@ SCENES = {
     # two minutes: the truck goes round them, or waits and goes on by itself (2026-12-29)
     "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
-    "aisle_3.50": aisle("block-3.50"), "aisle_2.12": aisle("block-2.12"), "aisle_1.98": aisle("block-1.98"),
+    "aisle_3.50": aisle(3.5), "aisle_2.60": aisle(2.6), "aisle_2.30": aisle(2.3),
 }
 
 
