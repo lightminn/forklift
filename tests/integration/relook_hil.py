@@ -181,13 +181,15 @@ class Relook:
         """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
         assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
 
-    def one_press(self, timeout, *, called=False):
+    def one_press(self, timeout, *, called=False, drop=None):
         """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
         (its confirmation and its submit), and nothing asked of anybody on the way: the job's result and the seconds from the
         press to it. Whatever sends the person to the pallet ends it here: a failure, or (``called``) what is waited for."""
         c = self.c
         _lease(c)
         _confirm_start(c)
+        if drop is not None:  # where it is put down, instead of the site's own
+            self.asked("place", item="drop", id=DEST, pose=drop, surface_m=0.0)
         put = self.asked("place", item="pallet", id=PID, pose=self.picked)
         # the status that shows this very place, its registration in force: what the page's button waits for
         s = c.wait(lambda s: (s.get("placement") or {}).get("rev") == put["placement_rev"]
@@ -255,7 +257,7 @@ class Relook:
 
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, duration_s=300,
-              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", **run_kw):
+              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
@@ -263,11 +265,12 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     comparison only -- a whole transport then has its inside-free clearing approved, which the truck cannot have. ``placed``:
     where the operator puts the pallet on the map, (forward m, left m, turned deg) off where it stands (``Relook.one_press``).
     ``wheels``: the drive wheels' dry friction (--wheel-friction), the two turning as one: the stiffer to start, the further
-    over the speed asked they go once they turn."""
+    over the speed asked they go once they turn. ``pallet``: its centre (x, y, yaw) from the truck's start instead.
+    ``bounds``: the site's (x_min, x_max, y_min, y_max) instead."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
-    pallet, square = pallet_centre(yaw_deg), pallet_centre()
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH),
+    pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), bounds=bounds,
                       also=_approved_inside_free(_board_lift_identity(mcu_model)) if counted else None,
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,

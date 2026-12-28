@@ -498,3 +498,42 @@ def test_a_motor_that_backs_away_between_drives_and_waits_is_stopped_the_second_
         ask += 0.02
         assert w.state(w.write("drive", ask), 0.075 - 0.015 * (k + 1) / drives) is None
     assert w.state(w.write("hold", 0.06), 0.06) == "steer"
+
+
+def test_a_motor_that_settles_back_in_the_play_as_the_truck_waits_ends_nothing(monkeypatch):
+    """The truck, 2026-12-28 (op2): turned to -0.101 and let go in a 0.2 s wait, the motor came back by 0.028 with the wheels
+    where they were, and the run ended for a person. Told once a stand."""
+    table(monkeypatch)
+    r = holding(driving())
+    q0 = r.mcu.q
+    for _ in range(2):
+        r.mcu.q -= 0.025  # it had come up to here
+        rec = r.tick()
+        assert rec.branch != "emergency" and r.core.commands.status == "running", rec.reason
+    slip, = r.loop.axis_slips
+    assert slip["q_rad"] == pytest.approx(q0 - 0.025, abs=1e-6) and slip["q0_rad"] == pytest.approx(q0, abs=1e-6)
+
+
+@pytest.mark.parametrize("way,most", [(1, 0.05), (-1, 0.10)])  # on: the wheels go with it; back: through the play first
+def test_a_motor_that_turns_the_wheels_as_the_truck_waits_is_still_stopped(monkeypatch, way, most):
+    table(monkeypatch)
+    r = holding(driving())
+    q0 = r.mcu.q
+    for _ in range(8):
+        r.mcu.q += 0.025 * way
+        rec = r.tick()
+        if rec.branch == "emergency":
+            break
+    assert rec.reason == "wait_axis_moved:steer" and abs(r.mcu.q - q0) <= most + 1e-9
+
+
+def test_the_forks_rising_as_the_motor_settles_back_are_still_stopped(monkeypatch):
+    """The steering's own trip hid the lift's in the STATEs after it (Codex, P1)."""
+    table(monkeypatch)
+    w = Watch(holding(driving()))
+    q = w.r.mcu.q
+    hold = w.write("hold", q)
+    assert w.state(hold, q) is None
+    assert w.state(hold, q - 0.025) == "steer" and not w.loop._axis_turned  # noqa: SLF001
+    w.r.mcu.lift += 0.006
+    assert w.state(hold, q - 0.025) == "lift"

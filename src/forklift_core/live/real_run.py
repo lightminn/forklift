@@ -57,7 +57,9 @@ RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, z
 TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
 # freshness (which ages a STATE from its receipt, not its measurement)
-RUN_STATE_DELAY_S = 0.05
+# a tick after one missed start (40 ms) reads its oldest STATE 48-51.5 ms after its measurement, 53.9 at most (the truck's op1,
+# 2026-12-28): at 50 ms the scans around it were in no map
+RUN_STATE_DELAY_S = 0.055
 # the MCU clock-rate guard's bound (plan 2026-12-10-rate-guard-autonomy-observe D1): the teleop bridge's D5 3.11 value;
 # the HIL CLI passes its own quicker one (``--hil-rate-rho``), the operating run always this
 RUN_RATE_RHO = 1e-3
@@ -2445,8 +2447,8 @@ def measurement_view(host, timed_lift=None, gap_standing=False):
 def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.monotonic_ns,
                  layer_worker=None, rate_rho: float | None = None) -> "RealRun":
     """The loop on the given sources (design 10.1), or ``AssemblyRefused``. ``layer_worker``: the layer's worker
-    (default a ``ThreadWorker``; the fake-clock tests pass a synchronous one -- the only thing they replace)."""
-    from forklift_core.live.real_layer import V_SCAN_SHARE, V_SCAN_SHARE_PLAIN, RealLayer, ThreadWorker, real_layer_configs
+    (default a ``ProcessWorker``; the fake-clock tests pass a synchronous one -- the only thing they replace)."""
+    from forklift_core.live.real_layer import V_SCAN_SHARE, V_SCAN_SHARE_PLAIN, RealLayer, real_layer_configs
     from forklift_core.planning import Pose2D
     from forklift_core.hostclock import mono_budget_s
     from forklift_core.live.real_teleop import DelayBound, EncoderSpeedParams, real_auto_refusal
@@ -2601,7 +2603,11 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                    "keep_file": bool(getattr(prep.paths, "layer_file_inside_free", False))})
     hull = prep.geometry.unloaded_footprint
     body = Footprint(prep.body_front_m, hull.rear_m, hull.half_width_m)
-    worker = ThreadWorker() if layer_worker is None else layer_worker
+    if layer_worker is None:  # the maps in a process of their own: they held the control thread's Python lock (2026-12-28)
+        from forklift_core.live.layer_process import ProcessWorker
+
+        layer_worker = ProcessWorker(told=lambda row: _emit(events, row))
+    worker = layer_worker
     try:
         layer = RealLayer(grid_cfg, perm_cfg, sensors=_layer_sensors(lc), unloaded=hull,
                           loaded=prep.geometry.loaded_footprint, body=body,
@@ -3118,7 +3124,7 @@ LOOP_MODULES = (
     "concurrent.futures.process", "multiprocessing", "scipy.spatial",
     "forklift_core.control.escape", "forklift_core.control.exit_prefix_exempt", "forklift_core.control.low_clearance",
     "forklift_core.control.restart_confirm", "forklift_core.control.start_release", "forklift_core.control.stop_sweep",
-    "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate",
+    "forklift_core.live.c_region", "forklift_core.live.insert_depth_real", "forklift_core.live.inside_free_gate", "forklift_core.live.layer_process",
     "forklift_core.live.real_cusp", "forklift_core.live.real_layer", "forklift_core.live.real_recognition", "forklift_core.live.recognition_worker",
     "forklift_core.live.timed_lift", "forklift_core.localization.insert_depth", "forklift_core.localization.near_numba",
     "forklift_core.mission.occupied_dumps",

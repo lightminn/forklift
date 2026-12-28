@@ -138,8 +138,14 @@ def main() -> int:
             return False
 
         rrun.RunRecord.close = close_fails
-    if cfg.get("slow"):
-        _slowed(**cfg["slow"])
+    slow = dict(cfg.get("slow") or {})
+    if slow.get("truck") is not None:
+        sys.path.insert(0, str(REPO / "tests" / "integration"))
+        import truck_load
+
+        truck_load.install(**slow.pop("truck"))
+    if slow:
+        _slowed(**slow)
     owner_factory = None
     if cfg.get("fake_owner") is not None:  # 5b-2b: the D435i owner faked (tests/integration/fake_d435i_owner.py)
         sys.path.insert(0, str(REPO / "tests" / "integration"))

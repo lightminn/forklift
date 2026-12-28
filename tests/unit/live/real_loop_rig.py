@@ -18,6 +18,7 @@ from forklift_core.live import real_assembly as asm
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live.real_channels import RealChannels, RealLink
 from forklift_core.live.real_loop import RealLoop, RealSession, real_host
+from forklift_core.live.real_run import RUN_STATE_DELAY_S
 from forklift_core.live.real_teleop import EncoderSpeedParams, real_auto_refusal
 from forklift_core.mcu_link.messages import LinkDecoder, encode
 from forklift_core.mission.commands import Submit
@@ -452,7 +453,7 @@ class Rig:
             hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.0, y_max_m=3.0)
             # scan_period_s: 0.12 is the operating lidar.yaml's (its stop latency 0.52 s, U3e-1b)
             grid_cfg, perm_cfg = real_layer_configs(layer_cfg, error_table=table, budget_s=0.10, scan_period_s=scan_period_s,
-                                                    state_delay_s=0.05, v_scan_mps=V_SCAN_SHARE_PLAIN * 0.20, kappa_max_inv_m=kappa_,
+                                                    state_delay_s=RUN_STATE_DELAY_S, v_scan_mps=V_SCAN_SHARE_PLAIN * 0.20, kappa_max_inv_m=kappa_,
                                                     hall=hall)
             # the hull with the forks is what the permission checks; the scans' own outline is the body alone (the
             # Isaac layer's rule) -- the cells under the forks may be FREE
@@ -584,7 +585,7 @@ class Rig:
                              depth_source=None if no_depth else SimpleNamespace(frames=self._depth_frames),
                              clock=lambda: self.now + self.tick_cost_ns,
                              real_layer=self.layer, delay_bound=self.delay_bound if real_layer else None,
-                             state_delay_s=0.05, pallet_size=(0.6, 0.4),
+                             state_delay_s=RUN_STATE_DELAY_S, pallet_size=(0.6, 0.4),
                              kappa_max_inv_m=max(abs(k) for k in VEH.steering.curvatures_inv_m),
                              operator_start=asm.OperatorStart(EPOCH) if real_requests else None,
                              **({"start_rear": tuple(base_cfg.start_rear), "rear_offset_m": REAR_OFFSET_M}

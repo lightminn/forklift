@@ -787,6 +787,8 @@ class RealLoop:
         self._axis: dict | None = None
         self._stand: dict | None = None  # the steering's account over a whole stand: its waits and the zero-wheel DRIVEs between
         self._axis_trip: str | None = None
+        self._axis_turned = False  # that steering trip turned the wheels too, not the motor alone in its play
+        self.axis_slips: deque = deque(maxlen=64)  # the motor moving in its play while the truck stood
         self._sample_delay: dict = {}
         self.axis_watch_times: deque = deque(maxlen=1024)
         # (clock ns, reason) of each stop the permit decides -- a latch or a DISARM, the loop's or its own -- taken at
@@ -5370,19 +5372,12 @@ class RealLoop:
             self._hold_expired("transition", record["why"])
             return record["why"]
         region = reg.extra["c_region"]
-        spec = rec_.s.spec
         if self.real_layer is None:
             record["region"] = {"why": None, "detail": "no_layer"}  # rigs without the layer only
         else:
             if self.real_layer.installing(ignore_correction=False):
                 return "wait:c_region_installing"
-            got = self.real_layer.installed_c_raw()
-            cfg, lidar_m = self.c_grid
-            got_ = cr.transition_check(region, face_odom=reg.candidate.face_odom,
-                                       correction=self.real_layer.installed_correction(),
-                                       placed=None if got is None else got[1], config=cfg, lidar_m=float(lidar_m),
-                                       depth_m=float(spec.deck_depth_m), width_m=float(spec.deck_width_m))
-            record["region"] = got_
+            got_ = record["region"] = self._c_first_region(reg)
             if got_["why"] is not None:
                 record["why"] = got_["why"]
                 return record["why"]
@@ -5621,6 +5616,33 @@ class RealLoop:
                 "kappa_measured_inv_m": None if k_meas is None else float(k_meas),
                 "kappa_command_inv_m": None if k_cmd is None else float(k_cmd)}
 
+    _c_region_known = None  # (the installed scans, the registration, the correction, ``c_region``'s answer on them)
+
+    def _c_first_region(self, reg) -> dict:
+        """``c_region`` on the installed result. The write asks it again of the same scans, inside its 5 ms: the answer is
+        kept, and asked first before the piece is queued (``_auto_drive``). 2026-12-28, the loaded HIL: 6.5 ms at the write,
+        every tick, held the first insert piece until the insert's time was up."""
+        from forklift_core.live import c_region as cr
+
+        got, correction = self.real_layer.installed_c_raw(), self.real_layer.installed_correction()
+        known = self._c_region_known
+        if got is None or known is None or known[0] is not got or known[1] is not reg or known[2] != correction:
+            cfg, lidar_m = self.c_grid
+            spec = self.recognition.s.spec
+            tc = cr.transition_check(reg.extra["c_region"], face_odom=reg.candidate.face_odom, correction=correction,
+                                     placed=None if got is None else got[1], config=cfg, lidar_m=float(lidar_m),
+                                     depth_m=float(spec.deck_depth_m), width_m=float(spec.deck_width_m))
+            known = self._c_region_known = (got, reg, correction, tc)
+        return known[3]
+
+    def _c_first_region_ahead(self) -> None:
+        """Before a C mission's first insert piece is queued: ``_c_first_region``, outside the write's own time."""
+        reg = None if self.recognition is None else self.recognition.registration
+        if self.core.mission_kind == "C" and self.core.ms.phase == "insert" and self.real_layer is not None \
+                and self._c_first_write != self.core.commands.mission_id and reg is not None and "c_region" in reg.extra \
+                and not self.real_layer.installing(ignore_correction=False):
+            self._c_first_region(reg)
+
     def _c_insert_write_refusal(self, booked):
         """10b-3b-2 (plan items 2, 3 and 8; R3, R4, R5): a C mission's check on every moving insert piece, the first
         and its continuations alike, bound to the mission and the phase (not ``_recognition_write_check``'s first-frame
@@ -5630,8 +5652,6 @@ class RealLoop:
         (``insert_fit_bound`` / ``insert_yaw_bound``; over it by the speed alone: ``_c_over_speed``) and, with a measured
         usable depth, the reach at the stop (``past_forward_limit``). The pocket height has no measured entry or blade
         top yet: the warning ``pocket_height_estimated`` (R4). (reason, class) or None."""
-        from forklift_core.live import c_region as cr
-
         fz, rec_ = self.frozen, self.recognition
         reg = None if rec_ is None else rec_.registration
         mid = self.core.commands.mission_id
@@ -5648,15 +5668,7 @@ class RealLoop:
             if self.real_layer is not None:
                 if self.real_layer.installing(ignore_correction=False):
                     return "wait:c_exemption_snapshot", "wait"
-                got = self.real_layer.installed_c_raw()
-                cfg, lidar_m = self.c_grid
-                spec = rec_.s.spec
-                tc = cr.transition_check(region, face_odom=reg.candidate.face_odom,
-                                         correction=self.real_layer.installed_correction(),
-                                         placed=None if got is None else got[1], config=cfg,
-                                         lidar_m=float(lidar_m), depth_m=float(spec.deck_depth_m),
-                                         width_m=float(spec.deck_width_m))
-                writes["first_region"] = tc
+                tc = writes["first_region"] = self._c_first_region(reg)
                 if tc["why"] is not None:
                     return tc["why"], "alarm"
             # judged again on every pass until a byte of it is out (a zero-byte write is judged once more)
@@ -6159,7 +6171,8 @@ class RealLoop:
     def _axis_from(self, frame) -> dict:
         """What ``_axis_span`` starts from at the position-holding ``frame``."""
         books = [f for f in (self.book.confirmed, *self.book.frames) if f is not None]
-        return {"q0": float(frame.steering[0]), "before": {f.seq for f in books if f.seq != frame.seq},
+        play, q0 = self._link_play(), float(frame.steering[0])
+        return {"q0": q0, "wheel_in": math.nan if play is None else play.wheel(q0), "before": {f.seq for f in books if f.seq != frame.seq},
                 "acting": [float(f.steering[0]) for f in books[:1] if f is self.book.confirmed and f.kind == "drive"]}
 
     def _axis_drive(self, frame, last) -> None:
@@ -6205,14 +6218,15 @@ class RealLoop:
 
     def _axis_judge(self, state) -> None:
         a, s = self._axis, self._stand
-        over = 0.0
+        over, turned = 0.0, False
         if math.isfinite(state.steering_rad):
             q = float(state.steering_rad)
             spans = [] if s is None else [self._axis_span(state, s)]
             if a is not None:
                 spans.append((a["q0"], a["q0"]) if self._link_play() is None else self._axis_span(state, a))
             over = max((max(q - hi, lo - q) for lo, hi in spans), default=0.0)
-        if a is None or self._axis_trip is not None:
+            turned = self._wheels_turned(q, over, a if s is None else s)
+        if a is None or self._axis_trip == "lift" or self._axis_trip is not None and self._axis_turned:
             return
         # (clock, valid): valid when the sample's acquisition is known to be within HOLD_SAMPLE_MAX_AGE_S (impl round 3
         # P2-2) -- the HIL bound counts the gaps between valid judgements only
@@ -6232,7 +6246,31 @@ class RealLoop:
         if math.isfinite(lift_of(self, state)) and float(lift_of(self, state)) - a["h0"] > WAIT_LIFT_RISE_M:
             self._axis_trip = "lift"
         elif over > WAIT_STEER_MOVE_RAD:
-            self._axis_trip = "steer"
+            self._axis_trip, self._axis_turned = "steer", turned
+
+    def _wheels_turned(self, q: float, over: float, span: dict | None) -> bool:
+        """The motor is ``over`` the watch's tolerance: whether the wheels, by the measured table's play, turned by more than
+        it as well since the motor was last within it. Without the table the motor is the wheels."""
+        play = self._link_play()
+        if play is None or span is None:
+            return True
+        wheel = play.wheel(q)
+        if over <= WAIT_STEER_MOVE_RAD:
+            span["wheel_in"] = wheel
+            return False
+        return not abs(wheel - span.get("wheel_in", math.nan)) <= WAIT_STEER_MOVE_RAD  # (NaN: not known to have held)
+
+    def _axis_slipped(self, ns: int) -> None:
+        """The motor moved in its play as the truck stood, the wheels where they were: told once a stand, and the stand goes
+        on (the truck, 2026-12-28: turned, let go in a 0.2 s wait, back by 0.028 rad -- the run ended for a person)."""
+        a = self._axis
+        if a is None or a.get("slipped"):
+            return
+        a["slipped"] = True
+        q = self._measured_steering()
+        row = {"ns": ns, "q_rad": None if q is None else round(float(q), 6), "q0_rad": round(float(a["q0"]), 6)}
+        self.axis_slips.append(row)
+        self._emit({"t": "axis_slipped", **row, "span": a.get("seq")})
 
     def _axis_end(self, state, rx_ns: int) -> None:
         """The watch ends once the MCU confirmed the exact seq of a normal DRIVE of this boot and arm generation (the
@@ -6781,8 +6819,11 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", f"watch:{trip}"
             self._emergency(now_ns, rec.reason)
             return
-        if self._axis_trip is not None:
-            trip, self._axis_trip = self._axis_trip, None
+        trip, self._axis_trip = self._axis_trip, None
+        if trip == "steer" and not self._axis_turned:
+            trip = self._axis_slipped(now_ns)
+        self._axis_turned = False
+        if trip is not None:
             rec.branch, rec.reason = "emergency", f"wait_axis_moved:{trip}"  # 6a (design 2, A'): not bypassable
             self._emergency(now_ns, rec.reason)
             return
@@ -10547,6 +10588,7 @@ class RealLoop:
 
     def _auto_drive(self, now_ns: int, command_, steer, rec: TickRecord) -> None:
         port, permit = self.port, self.permit
+        self._c_first_region_ahead()
         # the newest decision only: every unsent older DRIVE (a held moving frame, the wait's hold) is dropped before
         # this one is queued -- a tick that decided to stop never lets an older moving frame out first (Codex PR 5
         # design round 6 P1-1). The wait itself (its target) ends only when this DRIVE is written -- refused at its
@@ -10774,7 +10816,11 @@ class RealLoop:
             self._gate_at = (ns0, ns)  # 6a-2b (design 10.7): the gate event's instants
             seq = int(frame.seq) & 0xFFFF
             booked = next((f for f in self.book.frames if f.seq == seq), None)
-            why = self._ready(ns, "drive", observed_ns=ns0)
+            # an ARM this tick is too late to ask (over LATE_TICK_S, or its STATE aged past its limit in the tick alone):
+            # nothing was sent, so the start is tried again by the next tick, on evidence judged as this one began
+            late_arm_ = frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None) and (
+                (ns - now_ns) / 1e9 > LATE_TICK_S or not self.host.health(ns).fresh and self.host.health(now_ns).fresh)
+            why = self._ready(now_ns if late_arm_ else ns, "drive", observed_ns=ns0)
             imu_trip = None
             if self.imu_watch is not None and not self._bypassed("imu"):
                 # the IMU read and judged inside the same budget, at the write's latest instant (design 4)
@@ -10782,7 +10828,7 @@ class RealLoop:
                 if self.fatal_source is not None:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
-            if imu_trip is not None:
+            if imu_trip is not None and not (late_arm_ and self._own_gap(imu_trip, now_ns)):
                 return "tick_late" if self._own_gap(imu_trip, now_ns) else f"send:watch:{imu_trip}", "alarm"
             if int(self.clock()) > ns:
                 return "evidence_slow", "alarm"
@@ -10794,6 +10840,8 @@ class RealLoop:
                 why = "wait:imu_backlog" if self.imu_backlog else "wait:imu_generation"
             if booked is not None and booked.kind in ("drive", "hold") and self._own_late(now_ns, ns):
                 self._sent_late = True  # a moving one waits below ("tick_late"), the wait's zero goes out
+            elif late_arm_:
+                pass  # tried again (below)
             elif (ns - now_ns) / 1e9 > LATE_TICK_S:
                 return "tick_late", "alarm"  # a late tick is ① whatever else its frame (design 3)
             elif not self.host.health(ns).fresh:
@@ -10851,6 +10899,8 @@ class RealLoop:
                 sl_ = self.evidence.slam(ns)
                 if sl_.pose_reply_ns is None or ns - sl_.pose_reply_ns > ra.SLAM_MAX_AGE_S * 1e9:
                     again_ = "arm_slam_stale"
+            if late_arm_ and again_ is None:
+                again_ = "arm_tick_late"
             if why is not None and ra.latches(why):
                 return f"send:{why}", "alarm"
             lost_ = self._lease_refusal(booked, ns)

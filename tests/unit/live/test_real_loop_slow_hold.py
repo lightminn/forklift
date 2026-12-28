@@ -25,14 +25,18 @@ def rows(r):
 
 @pytest.mark.parametrize("phase", STAGES)
 def test_every_second_start_missed_is_no_stand(phase):
-    """The truck, 2026-12-28 (op1): a tick's work of 21-26 ms misses one 20 ms start, so the next is 40 ms on (42.5 at most).
+    """The truck, 2026-12-28 (op1): a tick's work of 21-26 ms misses one 20 ms start, so the next is 40 ms on: a
+    start always comes on the run's 20 ms grid.
     Three of those in a row stood it 0.5 s, over and over, until computer_too_slow 13 s into the first operating run."""
     r = at(phase)
-    sent = len(r.transport.sent)
-    slow(r, ms=42.5, n=20)
+    sent, was = len(r.transport.sent), r.loop.odom_travel
+    r.tick_cost_ns = 23 * MS
+    slow(r, ms=40, n=20)
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
     assert not rows(r) and not [w for w in r.rows if w.get("t") == "warning" and w["kind"] == "loop_slow"]
     assert "wait:loop_slow" not in {rec.reason for rec in r.loop.records} and len(drives(r, sent)) >= 15
+    if phase not in ("lift", "lower"):  # those stand on their wheels
+        assert sum(not still(m) for m in drives(r, sent)) >= 10 and r.loop.odom_travel - was > 0.01, phase
 
 
 @pytest.mark.parametrize("phase", STAGES)
