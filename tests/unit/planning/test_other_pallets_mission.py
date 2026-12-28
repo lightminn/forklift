@@ -61,6 +61,15 @@ def test_the_load_part_lies_as_far_aside_as_the_forks_went_in():
     assert op.part_gap([(0.0, 0.0, 0.0)], op.load_part(GEO), neighbour.rectangle) == pytest.approx(0.022)
 
 
+def test_a_load_turned_on_the_forks_is_put_down_beside_another_pallet():
+    """10 mm aside and 2.3 degrees turned, 6 mm clear of the one beside the drop: a box round the turned load met it, and
+    the straight in was refused every time it was asked (Codex 2026-12-29)."""
+    beside = pallet(DROP.x_m + 0.265, DROP.y_m + 0.364, error=0.0, deg=0.0)
+    others = op.OthersOnRoute((beside,), EMPTY, load=(GEO.inserted_offset_m, 0.010, -0.04))
+    plan = pm.plan_transport(replace(WORLD, others=others), CFG, geometry=GEO, return_to=HOME)
+    assert plan.success, plan.status
+
+
 def test_without_other_pallets_the_plan_is_the_same():
     a, b = mission(), pm.plan_transport(replace(WORLD, others=op.OthersOnRoute((), EMPTY)), CFG, geometry=GEO,
                                         return_to=HOME)
