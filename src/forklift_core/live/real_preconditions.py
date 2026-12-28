@@ -369,7 +369,8 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
         hashes["chassis_urdf"] = hashlib.sha256(urdf_raw).hexdigest()
         if s10a.pallet_depth_m is not None and s10a.pallet_width_m is not None:
             inserted = float(mission_geometry(urdf_raw, s10a.pallet_depth_m, s10a.pallet_width_m,
-                                              insert_m=kind_insert_m(s10a.pallet_kind)).inserted_offset_m)
+                                              insert_m=kind_insert_m(s10a.pallet_kind, size=(
+                                                  s10a.pallet_depth_m, s10a.pallet_width_m))).inserted_offset_m)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError):
         inserted = None
     layer = parsed["layer"] if isinstance(parsed["layer"], dict) else {}

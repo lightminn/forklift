@@ -92,7 +92,8 @@ def dry_assemble(s10a_path: Path, settings_path: Path, vehicle_path: Path, map_b
         if cfg.pallet_depth_m is None or cfg.pallet_width_m is None:
             raise asm.AssemblyRefused(ra.s10a_refusal(cfg, map_id))
         urdf = chassis_model_path(vehicle_path).parent / "forklift.urdf"
-        geometry = rr.mission_geometry(urdf, cfg.pallet_depth_m, cfg.pallet_width_m, insert_m=rr.kind_insert_m(cfg.pallet_kind))
+        geometry = rr.mission_geometry(urdf, cfg.pallet_depth_m, cfg.pallet_width_m, insert_m=rr.kind_insert_m(
+            cfg.pallet_kind, size=(cfg.pallet_depth_m, cfg.pallet_width_m)))
         _, rear_offset, _ = rr.chassis_reference(urdf)
         hooks = asm.RealHooks(lift_m=lambda: float("nan"), odom_base=lambda: None, ready=lambda t, i: None,
                               started=lambda *a: None, record=lambda *a: None, geometry=geometry)

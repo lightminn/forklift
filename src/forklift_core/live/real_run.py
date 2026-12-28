@@ -224,13 +224,22 @@ def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.
 PALLET_KINDS = REPO / "config/real/pallet_kinds.yaml"
 
 
-def kind_insert_m(kind: str, path=None) -> float | None:
+KIND_SIZE_M = 0.010  # a size this near a kind's is that kind's: the tape's reading; the next pallet's (EPAL 6) is 30 cm off
+
+
+def kind_insert_m(kind: str, path=None, *, size=None) -> float | None:
     """How deep the forks go into this kind of pallet (``insert_m`` of pallet_kinds.yaml); None: the 0.6 rule, for a kind or
-    a file that says nothing."""
+    a file that says nothing. A kind the file does not know (a map made from the template says ``s10_pallet``) is told by its
+    ``size`` (depth, width)."""
     import yaml
 
     try:
-        v = yaml.safe_load(Path(PALLET_KINDS if path is None else path).read_text())["kinds"][str(kind)].get("insert_m")
+        kinds = yaml.safe_load(Path(PALLET_KINDS if path is None else path).read_text())["kinds"]
+        row = kinds.get(str(kind))
+        if row is None and size is not None and None not in size:
+            row = next((k for k in kinds.values() if abs(float(k["depth_m"]) - float(size[0])) <= KIND_SIZE_M
+                        and abs(float(k["width_m"]) - float(size[1])) <= KIND_SIZE_M), None)
+        v = None if row is None else row.get("insert_m")
         return float(v) if v is not None and math.isfinite(float(v)) and float(v) > 0.0 else None
     except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
         return None
@@ -1165,7 +1174,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
             raise AssemblyRefused(["files_changed_while_preparing:chassis_urdf"])
     try:
         geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow,
-                                    insert_m=kind_insert_m(cfg.pallet_kind))
+                                    insert_m=kind_insert_m(cfg.pallet_kind, size=(cfg.pallet_depth_m, cfg.pallet_width_m)))
         axle_to_tip, rear_offset, carriage = chassis_reference(urdf_src)
         def bound_yaml(path, name):
             # the operating run: parsed from the very bytes whose hash the assembly's judgement binds -- a file

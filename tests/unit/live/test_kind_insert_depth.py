@@ -18,6 +18,15 @@ def test_the_bundled_pallet_has_its_own_and_others_keep_the_rule(tmp_path):
         assert rr.kind_insert_m("bundled", tmp_path / "k.yaml") is None
 
 
+def test_a_kind_the_file_does_not_know_is_told_by_its_size(tmp_path):
+    assert rr.kind_insert_m("s10_pallet", size=(0.295, 0.455)) == 0.275  # the template's kind, the tape's size
+    assert rr.kind_insert_m("s10_pallet", size=(0.29, 0.46)) == 0.275
+    for size in ((0.6, 0.8), (0.66, 0.66), (0.455, 0.295), (0.32, 0.455), (None, 0.455), None):
+        assert rr.kind_insert_m("s10_pallet", size=size) is None
+    (tmp_path / "k.yaml").write_text("kinds: {own: {depth_m: 0.295, width_m: 0.455}, a: {}, b: {depth_m: 0.295, width_m: 0.455, insert_m: 0.2}}")
+    assert rr.kind_insert_m("own", tmp_path / "k.yaml", size=(0.295, 0.455)) is None  # a kind it knows is that kind
+
+
 @pytest.mark.parametrize("narrow", [False, True])
 def test_the_run_goes_in_so_deep_and_comes_as_far_out(narrow):
     was, now = (rr.mission_geometry(URDF, 0.295, 0.455, narrow_aisle=narrow, insert_m=m) for m in (None, 0.275))
