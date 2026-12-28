@@ -65,7 +65,10 @@ D5_STILL_RAD = math.radians(0.5)
 SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
 LATE_TICK_S = 0.060  # over this (or the start interval) once: the driving truck stands and goes on; else the emergency branch
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
-SLOW_STARTS = 3  # this many start intervals over SLOW_TICK_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md)
+# this many start intervals over SLOW_START_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md). One missed
+# 20 ms start (40 ms) is none of them, however often: the truck, 2026-12-28 (op1), stood 0.5 s for every three and got nowhere
+SLOW_STARTS = 3
+SLOW_START_S = 0.050
 MAX_STATES_PER_TICK = 64
 EVIDENCE_READ_MAX_S = 0.005  # the first byte's evidence read must take no longer (its ages are judged at its start)
 SAMPLES_KEPT = 128
@@ -6735,9 +6738,9 @@ class RealLoop:
             core.slam["still_since"] = None if self.still_since_ns is None else self._t(self.still_since_ns)
         # the watches (design 3): the start interval, the absolute wheel cap
         if interval is not None:
-            # the start interval (design 3): three in a row over 30 ms, or one over 60 ms (Codex 4c impl P1-11), or the
+            # the start interval (design 3): three in a row over 50 ms, or one over 60 ms (Codex 4c impl P1-11), or the
             # tick before was as late itself
-            self.slow_starts = self.slow_starts + 1 if interval > SLOW_TICK_S else 0
+            self.slow_starts = self.slow_starts + 1 if interval > SLOW_START_S else 0
             late_, self._sent_late = interval > LATE_TICK_S or self._sent_late, False
             self._lift_seen, self._lift_was = self._measured_lift(), self._lift_seen
             slow_ = self._slow_start(now_ns, t) if late_ or self.slow_starts >= SLOW_STARTS else None

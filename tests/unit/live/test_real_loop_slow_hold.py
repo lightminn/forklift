@@ -11,9 +11,9 @@ from real_loop_rig import MS
 from test_real_loop_operator_wait import STAGES, at, carrying, cut, drives, run_until, seconds, sink, still
 
 
-def slow(r, ms=40, n=3):
+def slow(r, ms=55, n=3):
     """``n`` ticks started ``ms`` after the one before; then the 20 ms ones again."""
-    step, r.step_ns = r.step_ns, ms * MS
+    step, r.step_ns = r.step_ns, int(ms * MS)
     rec = r.tick(n)
     r.step_ns = step
     return rec
@@ -21,6 +21,18 @@ def slow(r, ms=40, n=3):
 
 def rows(r):
     return [e for e in r.rows if e.get("t") == "slow_hold"]
+
+
+@pytest.mark.parametrize("phase", STAGES)
+def test_every_second_start_missed_is_no_stand(phase):
+    """The truck, 2026-12-28 (op1): a tick's work of 21-26 ms misses one 20 ms start, so the next is 40 ms on (42.5 at most).
+    Three of those in a row stood it 0.5 s, over and over, until computer_too_slow 13 s into the first operating run."""
+    r = at(phase)
+    sent = len(r.transport.sent)
+    slow(r, ms=42.5, n=20)
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
+    assert not rows(r) and not [w for w in r.rows if w.get("t") == "warning" and w["kind"] == "loop_slow"]
+    assert "wait:loop_slow" not in {rec.reason for rec in r.loop.records} and len(drives(r, sent)) >= 15
 
 
 @pytest.mark.parametrize("phase", STAGES)
