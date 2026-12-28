@@ -282,12 +282,24 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     exception -- Codex impl round 1 P2-1) and ``warnings["read_pool"]`` says why. A pool closing ends the read
     (``ReadPoolClosed``). With ``gate`` that fallback reads each frame inside ``gate.enter()`` / ``leave()``: a
     shut gate ends the window with ``ParentReadRefused`` -- the loop's own thread is not slowed by a read while a
-    mission may drive. Without a pool (``read_workers=0``) the thread reads as before."""
+    mission may drive. Without a pool (``read_workers=0``) the thread reads as before.
+
+    C with ``params.whole_frames``: so many frames' scenes go to one call, which puts them together itself -- in the pool's
+    child (lead 2026-12-29: nothing more in the loop's process) -- and gives a read for each."""
     from forklift_core.live import read_pool as rp
+    from forklift_core.perception import whole_pallet
 
     def merge(warn, w):
         for key, val in w.items():
             warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
+
+    def scene_of(f, warn):
+        """The scene of a frame, or those of a run of them (a list)."""
+        if isinstance(f, list):
+            return tuple(scene_of(x, warn) for x in f)
+        scene, w = scene_from_frame(f, mount)
+        merge(warn, w)
+        return scene
 
     def closed():
         if pool is not None and pool.state == "closed":
@@ -313,6 +325,9 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
             # the parent reads on the CPU (the same reads, plan 2026-12-09 GPU RANSAC count 3): no CUDA context in the
             # loop's process, and a window the pool gave back is not met by a first CUDA start (Codex plan r1 P2-2)
             kw = {"params": dataclasses.replace(params, ransac_count_gpu=False)}
+        runs = False
+        if stage == "C" and getattr(params, "whole_frames", 0) and params.look_at is not None:
+            frames, runs = whole_pallet.grouped(frames, params.whole_frames), True
         warn = {}
         if pool is None or pool.state != "ready":
             # frame by frame, exactly as without a pool (scene, read, scene, read, ...); frames iterated once
@@ -321,14 +336,12 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
             for f in frames:
                 closed()
                 if pool is None:
-                    scene, w = scene_from_frame(f, mount)
-                    merge(warn, w)
+                    scene = scene_of(f, warn)
                     out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
                     continue
                 entered(why)
                 try:
-                    scene, w = scene_from_frame(f, mount)
-                    merge(warn, w)
+                    scene = scene_of(f, warn)
                     out.append(bd.read_frame(scene, spec, stage=stage, b_openings_through=through, **kw))
                 finally:
                     left()
@@ -336,11 +349,10 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
             scenes, pending, why, out = [], None, None, None
             for f in frames:  # iterated once; the fallback below reads these scenes, never the frames again
                 try:
-                    scene, w = scene_from_frame(f, mount)
+                    scene = scene_of(f, warn)
                 except Exception as exc:  # noqa: BLE001 -- raised below after the frames before it are read
                     pending, why = exc, f"scene_failed:{type(exc).__name__}"
                     break
-                merge(warn, w)
                 scenes.append(scene)
             if pending is None:
                 try:
@@ -366,6 +378,8 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
                     raise pending
         if why is not None:
             warn["read_pool"] = why
+        if runs:
+            out = [r for some in out for r in some]
         got = Reads(out)
         got.warnings = {**warn, **floor_warnings(out)}
         return got
@@ -435,6 +449,7 @@ class DeckLook:
         self._odoms = collections.deque(maxlen=400)  # (ns, the wheels' pose): a read is of a frame taken before
 
         self._adapter, self._mount, self._pool, self._deck, self._dir = adapter, mount, pool, Deck.of(spec), record_dir
+        self._spec = spec
         self._begun, self._box, self.follow, self._pose, self._seen, self._n = 0, None, None, None, 0, 0
 
     @property
@@ -495,8 +510,10 @@ class DeckLook:
             scene, at = scene_from_frame(w.frames[-1], self._mount)[0], int(w.t_last_ns)
             if pose is not None:
                 scene = dataclasses.replace(scene, base_from_optical=pose)
+            # how deep, by the whole pallet's shape: 0.1-0.3 s more on the laptop, which the insert's steering would have to wait for
+            whole = None if box["steers"] else self._spec
             try:
-                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None))
+                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None, whole))
             finally:
                 self._keep(w.frames[-1], at, box["n"])
             box["out"] = read, pose, at

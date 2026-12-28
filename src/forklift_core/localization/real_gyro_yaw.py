@@ -136,8 +136,8 @@ class RealGyroYaw:
         prev = self.gyro.t[-1] if self.gyro.t else None
         if not self.gyro.push(t_ns, w_xyz, int(self.cfg.keep_s * 1e9), rx_ns):
             return
-        if self.up is None or prev is None or self._gravity_lp is None:
-            return
+        if self.up is None or prev is None or self._gravity_lp is None or t_ns - prev > self.cfg.gap_s * 1e9:
+            return  # (over a gap one sample says nothing of the time before it)
         (wx, wy, wz), (ux, uy, uz) = (self.gyro.v[-1] - self.bias).tolist(), self.up.tolist()
         gx, gy, gz = self._gravity_lp.tolist()
         along = wx * ux + wy * uy + wz * uz

@@ -160,6 +160,15 @@ ls -td ~/hwday/operating/run_* | head -1
 cd ~/forklift && .venv/bin/python tools/hwday/tick_intervals.py "$(ls -td ~/hwday/operating/run_* | head -1)/run.jsonl"
 ```
 
+판마다 걸린 시간, 선 시간, 보기·거절·구간 수, 구간 끝 5 cm, 자이로가 맡은 붙들기는 아래 명령이 12-28 의 두 판과 모의 옆에 나란히 찍는다. 받아 온 기록 폴더를 주어도 된다.
+
+```bash
+cd ~/forklift && .venv/bin/python tools/hwday/round_table.py "$(ls -td ~/hwday/operating/run_* | head -1)"
+```
+
+표 아래에 "팔레트 앞에 선 자리"가 한 줄 더 나온다. 옆의 가운데 값이 0 cm 근처면 라이다 방향 고침이 실차에서 맞은 것이다(12-28 에는 +2.0 cm, 모의에서는 고치면
++1.7 → +0.2 cm). 읽은 보기가 몇 번뿐이면 1–2 cm 는 우연일 수 있다.
+
 **사. 가까운 자리에서 읽기** (한 번에 세 번 본다. 거리를 바꿀 때마다 `D` 를 고친다)
 
 ```bash

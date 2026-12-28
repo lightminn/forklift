@@ -453,7 +453,8 @@ REAL_END_PHASES = ("extract",)  # its end-hold watch alone (docs/plans/2026-12-2
 
 def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_retry: bool = False,
                  insert_follow: bool = True, swing_creep: bool = False, cusp_presteer: bool = False,
-                 c_relook: bool = False, permit_clearance_m: float = 0.0, narrow_aisle: bool = False) -> dict:
+                 c_relook: bool = False, permit_clearance_m: float = 0.0, narrow_aisle: bool = False,
+                 leg_ends: bool = False) -> dict:
     """The core's options beyond ``real_options`` that the control tick reads (the dry and the run assembly alike).
     S10-A has no cusp, observation or dwell (those stay at their off values); the command ramp and the mid-path
     stop's deceleration are autonomy.yaml's ``drive_acceleration_mps2`` (provisional, as that file); the observation
@@ -518,7 +519,10 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             **({"real_cusp_presteer": True} if cusp_presteer else {}),
             # docs/design/2026-12-22-c-relook-mission-path.md: a C not read looked at again, then up to two straight moves
             # (off: no key)
-            **({"real_c_relook": True} if c_relook else {})}
+            **({"real_c_relook": True} if c_relook else {}),
+            # docs/plans/2026-12-29-leg-ends.md: a leg taken as driven 2 cm before its end, and a motion over the limit by
+            # less than 1 cm of stopping way slowed to it instead of cut to zero (off: no key)
+            **({"real_short_end_m": 0.02, "real_over_allowed_m": 0.01} if leg_ends else {})}
 
 
 def permit_clearance_m(permission) -> float:
@@ -773,6 +777,8 @@ class RunPaths:
     # docs/plans/2026-12-19-cusp-presteer.md: a new transport / return leg stands and steers before it drives off when
     # the steering is more than the creep threshold away (on | off; off by default, lead 2026-12-19)
     cusp_presteer: str = "off"
+    # docs/plans/2026-12-29-leg-ends.md: legs end 2 cm early, a motion a little over the limit is slowed, not cut (on | off)
+    leg_ends: str = "on"
     # docs/plans/2026-12-27-scaled-aisle-trailer.md: short straights and turning on the spot, for an aisle hardly longer
     # than the truck (on | off; off by default)
     narrow_aisle: str = "off"
@@ -2739,7 +2745,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        cusp_presteer=getattr(prep.paths, "cusp_presteer", "off") == "on",
                                        c_relook=getattr(prep.paths, "c_relook", "off") == "on",
                                        permit_clearance_m=permit_clearance_m(layer.permission.config),
-                                       narrow_aisle=getattr(prep.paths, "narrow_aisle", "off") == "on"),
+                                       narrow_aisle=getattr(prep.paths, "narrow_aisle", "off") == "on",
+                                       leg_ends=getattr(prep.paths, "leg_ends", "on") == "on"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
@@ -3188,7 +3195,8 @@ LOOP_MODULES = (
     "forklift_core.perception.bundled_pallet", "forklift_core.perception.floor_refit",
     "forklift_core.perception.bundled_recognition", "forklift_core.perception.geometric_proposals",
     "forklift_core.perception.known_obstacles", "forklift_core.perception.near_field_tracking",
-    "forklift_core.perception.ransac_gpu", "forklift_core.planning.b_approach", "forklift_core.planning.path_compare",
+    "forklift_core.perception.ransac_gpu", "forklift_core.perception.whole_pallet",
+    "forklift_core.planning.b_approach", "forklift_core.planning.path_compare",
     "forklift_core.planning.spot_turn", "forklift_core.planning.step_bend",
     "forklift_core.plant.port",
 )
@@ -3587,6 +3595,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "insert_follow_slam": getattr(getattr(prep, "paths", None), "insert_follow_slam", "on"),
             "swing_creep": getattr(getattr(prep, "paths", None), "swing_creep", "on"),
             "cusp_presteer": getattr(getattr(prep, "paths", None), "cusp_presteer", "off"),
+            "leg_ends": getattr(getattr(prep, "paths", None), "leg_ends", "on"),
             **({"narrow_aisle": "on"} if getattr(getattr(prep, "paths", None), "narrow_aisle", "off") == "on" else {}),
             "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),

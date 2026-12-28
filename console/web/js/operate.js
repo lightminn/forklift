@@ -232,7 +232,9 @@ function stageOf(st) {
 }
 
 const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌나요?", settled: "팔레트가 바닥에 다 내려앉았나요?", withdrawn: "포크가 팔레트에서 다 빠졌나요?",
-  overhang: "팔레트가 받침 밖으로 나갑니다. 그대로 내려도 되나요?" };
+  overhang: "팔레트가 받침 밖으로 나갑니다. 그대로 내려도 되나요?",
+  way_clear: "차 뒤로 1 m 안에 사람이나 물건이 없나요?" };
+const ASKS_MORE = { way_clear: "포크를 빼다가 라이다로 보이지 않는 바닥 앞에 섰습니다. 비어 있으면 [예]를 누르세요. 이어서 천천히 빼고, 무엇이 보이면 바로 섭니다." };
 // what the run went on without anybody or anything having told it
 const UNSURE = { lifted: { not_checked: () => "팔레트가 들렸는지는 확인하지 않았습니다." }, settled: {
   not_felt: () => "플랫폼에 닿은 것을 느끼지 못했습니다. 끝까지 내렸으니 놓은 것으로 보고 이어 갑니다.",
@@ -329,6 +331,7 @@ function goesOnText(st) {
 }
 
 const QUIT = "STOP 을 누르면 그만둡니다.";
+const WAY_OUT = ["extract", "withdraw"];
 const DETOUR_NOT_YET_S = 60; // on the way another way is found in ten to thirty seconds, or it is long
 
 // why the truck stands on its way, while it goes on by itself -> [what, what helps]
@@ -338,12 +341,23 @@ function standWords(st) {
   if (st.covered_wait) return ["라이다 앞을 봐 주세요", `벽이 있어야 할 쪽에서 돌아오는 빛이 없습니다. ${s(st.covered_wait)} 가린 것을 치우면 스스로 이어 갑니다.`];
   if (b) {
     const unseen = b.why === "unknown"; // nothing stands there: nobody has seen it empty
+    if (WAY_OUT.includes(b.phase)) { // backing the forks out: no other way to look for
+      return unseen
+        ? ["포크를 빼는 길을 다 보지 못해 서 있습니다", `${s(b)} 스스로 조금 더 빼 보고, 그래도 보이지 않으면 여기서 여쭙니다. 라이다를 가린 것이 있으면 치워 주세요.`]
+        : ["포크를 빼는 길이 막혀 서 있습니다", `${s(b)} 차 가까이에 놓인 것을 치우면 스스로 이어서 뺍니다.`];
+    }
     if (unseen) return ["앞을 아직 다 보지 못해 서 있습니다", `${s(b)} 조금 움직여 다시 보고, 보이는 곳으로 가는 길을 찾습니다${b.tries > 0 ? ` (${b.tries}번째)` : ""}. 라이다를 가린 것이 있으면 치워 주세요.`];
     return ["앞이 막혀 서 있습니다", `${s(b)} ${b.limit_s == null ? `다른 길을 ${b.tries > 0 ? `${b.tries}번 찾았고 계속 찾습니다` : "찾고 있습니다"}.` : `${Math.round(Number(b.limit_s))}초가 되면 일을 멈춥니다.`} 가는 길에 놓인 것을 치우면 스스로 이어 갑니다.`];
   }
   if (st.plan_wait?.detour) {
     return [Number(st.plan_wait.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "다른 길을 찾고 있습니다",
       `${s(st.plan_wait)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${QUIT}`];
+  }
+  const own = st.live_search; // the stage's own way, asked for again and again from where it stands
+  if (own && Number(own.since_s) >= 5) {
+    const last = { transport: "계속 이러면 STOP 을 누르고 내려놓을 자리를 벽에서 띄워 다시 찍어 주세요." }[own.phase] ?? QUIT;
+    return [Number(own.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "갈 길을 찾고 있습니다",
+      `${s(own)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${last}`];
   }
   if (st.prepare_wait) {
     const n = Number(st.prepare_wait.since_s);
@@ -369,16 +383,16 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
   const mid = notes(uncheckedLines(st)) + list(st, stage);
-  if (ask) {
-    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
-  }
-  const w = lostWait(st);
+  const w = lostWait(st); // before a question: nothing takes its answer until the run goes on
   const kept = task?.refused?.step === "lease" && task.refused.why === "lease_reserved"; // for the screen that broke off
   if (w && live && (kept || job?.kind !== "resume")) {
     const { title, text, goOn } = waitView(st, { clientId });
     if (kept) return { ...STILL, title, text: "조종권이 처음 조종하던 화면에 남아 있습니다. 처음 조종하던 화면에서 누르세요. 그 화면을 쓸 수 없으면 10초쯤 뒤에 여기서 다시 누르세요.", mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
     if (!goOn) return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, side: [], stage, stopped }; // the other screen's to go on
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
+  }
+  if (ask) {
+    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
   }
   const held = missionActive(st) && live ? standWords(st) : null;
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };

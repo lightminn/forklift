@@ -1112,9 +1112,91 @@ def test_a_slow_read_of_the_deck_is_waited_for_and_no_other_is_begun():
     assert look._begun > _now(4)  # noqa: SLF001
 
 
+def test_a_whole_shape_read_two_seconds_late_is_of_its_own_frame_and_holds_no_tick(tmp_path):
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t, go, asked = _ring(), {"now": _now(4)}, threading.Event(), threading.Event()
+    _feed(r, 5, start=0)
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool = _DeckPool([])
+    read = DeckRead((0.85, 0.0, 0.0), "", ("left", "right"), 4000, 0.001, 0.455, whole=(0.87, 0.0, 0.0))
+    pool.read = lambda *a: (pool.asked.append(a[-1]), asked.set(), go.wait(10), [(read, pose)])[3]
+    spec = _spec_pair()[0]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, spec)
+    try:
+        for i in range(100):  # 2 s of ticks, the truck going 10 cm further in; none waits for the read, which is not let go yet
+            assert look.step(_now(4) + i * 20_000_000, (0.87 - 0.001 * i, 0.0, 0.0), 0.95, (0.001 * i, 0.0, 0.0), -0.34) is None
+            assert i or asked.wait(10)
+        assert len(pool.asked) == 1 and pool.asked[0][2] is spec
+    finally:
+        reading = [x for x in threading.enumerate() if x.name == "deck-look"]
+        go.set()
+        for x in reading:
+            x.join(10)
+    row = look.step(_now(4) + 2_000_000_000, (0.77, 0.0, 0.0), 0.95, (0.10, 0.0, 0.0), -0.34)
+    assert row["tip_m"] == pytest.approx(-0.08) and row["took_ms"] >= 1990 and row["t1_ns"] <= _now(4)  # as deep as it was then
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_the_insert_steered_by_the_deck_never_waits_for_the_whole_shape(tmp_path, on):
+    """Codex 2026-12-29: 0.48 s more before the deck's good read, and the side's 1 s of silence had ended the insert."""
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t, switch = _ring(), {"now": _now(4)}, tmp_path / "insert_steer"
+    if on:
+        switch.write_text("")
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool, spec = _DeckPool([]), _spec_pair()[0]
+    pool.read = lambda *a: (pool.asked.append(a[-1]), [(DeckRead((0.90, 0.0, 0.0), "", ("left", "right"), 4000, 0.001, 0.455), pose)])[1]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, spec, steer_file=switch)
+    for i in range(4, 44):  # each frame a new one
+        _feed(r, 1, start=i)
+        t["now"] = _now(i)
+        _step(look, _now(i), (0.97, 0.0, 0.0))
+    assert len(pool.asked) >= 2 and all(a[2] is (None if on else spec) for a in pool.asked)
+
+
 def test_no_deck_is_read_while_the_pool_is_not_ready():
     pool = _DeckPool([])
     pool.state = "broken"
     mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
     look = feed.DeckLook(feed.RingAdapter(_ring(), clock=lambda: _now(0)), mount, pool, _spec_pair()[0])
     assert _step(look, _now(0), (0.97, 0.0, 0.0)) is None and _step(look, _now(9), (0.97, 0.0, 0.0)) is None
+
+
+@pytest.mark.parametrize("pool", ["none", "ready", "broken"])
+def test_cs_frames_are_read_three_together_by_the_pallets_whole_shape(pool):
+    """7 frames go as 3 and 4, put together where the read runs (the pool's child too), and come back as 7 reads."""
+    import dataclasses
+
+    from forklift_core.live import read_pool as rp
+    from forklift_core.perception.bundled_recognition import BundledParams
+    from test_bundled_layered_front import _spec
+
+    spec, sent = _spec(), []
+    frames = _z16_frames(spec, 7, face_x=0.75, y=0.03, yaw_deg=4.0)
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    given = [{"z16": z, "depth_scale": 0.001, "intrinsics": i, "lift_m": 0.0} for z, i, _ in frames]
+    params = dataclasses.replace(BundledParams(whole_frames=3), look_at=(0.80, 0.0, 0.0, 0.30, 20.0))
+
+    class Pool:
+        state, reason = pool, "died"
+
+        def read(self, scenes, spec, stage, params, through):
+            sent.extend(scenes)
+            return [bd.read_frame(s, spec, stage=stage, params=params, b_openings_through=through) for s in scenes]
+
+    reads = feed.make_read(mount, None if pool == "none" else Pool())(given, spec, "C", params, True)
+    assert [len(s) for s in sent] == ([3, 4] if pool == "ready" else [])
+    assert len(reads) == 7 and (reads.warnings.get("read_pool") is not None) == (pool == "broken")
+    for r in reads:
+        (e,) = r.entries
+        assert e.identity == "confirmed_shape"
+        assert abs(e.x - 0.75) < 0.006 and abs(e.y - 0.03) < 0.004 and abs(math.degrees(e.yaw) - 4.0) < 0.8
+    assert rp.DEFAULT_READ.endswith(":read_frame")
+    # B, or a C without a place told, reads frame by frame
+    assert len(feed.make_read(mount)(given[:2], spec, "C", BundledParams(whole_frames=3), True)) == 2
