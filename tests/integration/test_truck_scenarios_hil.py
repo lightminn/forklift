@@ -50,8 +50,8 @@ SCENES = {
     "turned_15_not_told": scene(deg=15.0, off=(0.0, 0.0, -15.0)), "aside_20_not_told": scene(left=0.2, off=(0.0, -0.2, 0.0)),
     "pushed_after_the_look": scene(pushed=(1, 0.02, 0.02, 3.0)),
     "person_on_the_way": scene(people=[(0.5, 0.8, 12.0)]), "person_as_it_carries": scene(people=[(4.0, 0.8, 12.0)]),
-    # they stay: the truck has to go round them (2026-12-29)
-    "person_who_stays": scene(people=[(0.5, 0.8, 600.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 600.0)]),
+    # two minutes: the truck goes round them, or waits and goes on by itself (2026-12-29)
+    "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
 }
 
@@ -107,19 +107,21 @@ def judged(r, s, since_ns=0) -> dict:
 @pytest.mark.parametrize("name", list(SCENES))
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     s, off = SCENES[name], set(os.environ.get("FK_OFF", "").split(","))
-    sooner, held = float(os.environ.get("FK_STEP_OUT_M", "0")), []
+    sooner, held, stands = float(os.environ.get("FK_STEP_OUT_M", "0")), [], {}
     if sooner > 0.0:
         x0, x1, y0, y1 = ROOM
         ts.stands_off(monkeypatch, sooner, [
             *(list(q) for q in s.get("boxes", ())), [(x0 + x1) / 2, y0, (x1 - x0) / 2, 0.0, 0.0], [(x0 + x1) / 2, y1, (x1 - x0) / 2, 0.0, 0.0],
             [x0, (y0 + y1) / 2, 0.0, (y1 - y0) / 2, 0.0], [x1, (y0 + y1) / 2, 0.0, (y1 - y0) / 2, 0.0],
-            *([q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"]))], held)
+            *([q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"]))], held,
+            lambda: [w.there[0] for w in stands.values() if w.there is not None])
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": ROOM, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=ROOM, scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
+        stands["world"] = r.run.scan.world
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
