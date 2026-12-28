@@ -29,8 +29,20 @@ From the days before, where they are written: the steering's play and its table,
 8 m on 2026-12-22 (`docs/plans/2026-12-23-c-start-from-stand.md`); the LiDAR's and the board's own values
 (`docs/validation/2026-12-24-mock-against-truck.md`).
 
-Not in it: the steering's play and lag beyond the board model's, a pallet that slips as it is put down, gaps of the link, late IMU
+Not in it: the steering's play and lag beyond the board model's, a pallet that slips as it is put down, the trailer, gaps of the link, late IMU
 samples, the Jetson's own load. The mock stays easier than the truck; each table of its results says so.
 
 What the rounds are judged by: within about half as much again of the truck's refusals, looks and stands (lead, 2026-12-29). Then it is
 used, not refined.
+
+## The scenes
+
+`tests/integration/test_truck_scenarios_hil.py`: the assignment's four cases (straight, aside, too near, too near with something behind)
+and what a room does to them -- walls 30 cm from the drop or the start, a pallet 10 to 20 cm and 10 to 15 degrees off its place on the
+map, one pushed 3 cm after the look, a person before the truck for 12 s or two minutes, the operator's page gone for 40 s, something
+before the pocket for three looks, one pallet there and back and there again, the narrow aisle from 2.3 m. The distances come from no record; they are
+chosen. Both files are `slow`: they run where they are named. By default the camera reads the whole pallet and its gyro turns with the
+truck (`FK_GYRO=0`: it says 0 on and on and the truck goes by its wheels). Each scene's row says how long the way went by each.
+
+Round 3 (2026-12-29, two seeds, by the wheels: the scenes' gyro was not joined yet): 41 jobs of 41 finished, nothing touched, nobody
+called, 146 to 319 s, the longest stand 45 s (the first way beside a wall).
