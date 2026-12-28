@@ -916,6 +916,47 @@ def test_after_a_short_move_with_no_way_from_its_end_the_way_it_was_held_on_is_g
     assert min(np.hypot(*(poses[1:-1] - held[0])[:, :2].T)) < 0.03  # back past where it stood
 
 
+def _to_begin(gap_m, **kw):
+    """The first plan of a mission: no way it is held on, and the pallet's own back-off as the operating run asks it."""
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    start, walls, job = _beside(gap_m, **kw)
+    return start, walls, {"args": (job["args"][0], make_transport_planner_config()), "begins": True,
+                          "kwargs": {k: v for k, v in job["kwargs"].items() if k not in ("deadline", "turns_s")}}
+
+
+def _lens(poses):
+    return PAL.x_m - G.pallet_depth_m / 2 - (poses[-1][0] + G.axle_to_fork_tip_m) + LENS_TO_TIP
+
+
+@pytest.mark.parametrize("gap_m, begins", [(0.055, True), (0.04, True), (0.03, True), (-0.03, False)])
+def test_a_mission_begins_beside_a_wall_as_near_as_the_permission_lets_it(gap_m, begins):
+    """Scenario round 1, 2026-12-29: 30 cm beside a wall, its marks 4 cm from the truck: the person was called after 8 s. The
+    planner's marks reach 5 cm farther than those the permission judges a truck at 0.20 m/s by."""
+    from forklift_core.planning import plan_worker as pw
+
+    start, walls, job = _to_begin(gap_m)
+    got = pw._run("plan_approach", job)
+    held = pw._run("plan_approach", {k: v for k, v in job.items() if k != "begins"})  # a truck on its way: as before
+    assert held["result"].status == "approach:invalid_start"
+    if not begins:
+        assert got["result"].status == "approach:invalid_start"
+        return
+    assert got["result"].success, got["result"].status
+    poses = np.asarray(got["result"].approach.poses)
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, w) for p in poses for w in walls) >= 0.01 - 1e-6
+    assert min(ba.fork_clearance(p, G.unloaded_footprint, CLOSE_HULL) for p in poses[-1:]) > 0.0
+    assert _lens(poses) == pytest.approx(C_STOP + BACK, abs=1e-3)  # to the stand, as any way
+
+
+def test_a_start_with_room_is_asked_no_more_than_before(monkeypatch):
+    from forklift_core.planning import plan_worker as pw
+
+    rooms, whole = [], ba.plan_approach
+    monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: rooms.append(k.get("permit_clearance_m", 0.0)) or whole(*a, **k))
+    assert pw._run("plan_approach", _to_begin(0.15)[2])["result"].success and rooms == [0.0]
+
+
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
     """Codex: both have one name, and the later one replaced the earlier in the check."""
     from types import SimpleNamespace

@@ -521,6 +521,11 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     return dataclasses.replace(got, plan=pm.MissionPlan(True, "approach_only", approach=way)), move
 
 
+# the planner's marks count the truck at 0.34 m/s while the scan is taken, the permission's at the speed it had: a wall's reach
+# 5 cm less far at the operating 0.20 m/s (docs/plans/2026-12-25-scan-own-speed.md, 25.8 and 20.8 cm)
+TABLE_MORE_M = 0.05
+
+
 def _leg_fn(pm, payload: dict):
     return {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
             "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
@@ -560,6 +565,10 @@ def _run(name: str, payload: dict):
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
+        if payload.get("begins") and permit > TABLE_MORE_M and kwargs.get("relook_m") is None:
+            # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md)
+            tries += [({**k, "permit_clearance_m": permit - TABLE_MORE_M}, n)
+                      for k, n in [(kwargs, False), *([] if near is None else [(near, True)])][-1:]]
         deadline = kwargs.get("deadline")
 
         def spent() -> bool:  # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too
