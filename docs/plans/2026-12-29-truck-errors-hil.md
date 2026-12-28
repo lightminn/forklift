@@ -13,6 +13,22 @@ be left out alone (`FK_OFF`), and drives those two rounds again: `tests/integrat
 | The drive wheels at a creep | dry friction 0.06 and 0.08 of duty, stopping dead under 0.2 rad/s | `docs/validation/2026-12-22-low-speed-start/README.md`, the hand survey of 2026-12-23 |
 | The person | is there and answers a call after 5 s | assumed |
 
+Read out of the same day's records and not put in yet (`ticks_link_stops_20261228.json` there):
+
+| | 20:52 | 21:19 | 23:10 (the control on its own cores) |
+|---|---|---|---|
+| A tick while driving, ms: middle, 1 in 100, longest | 40, 60, 80 | 40, 60, 65 | 20, 40, 61 |
+| Of them over 60 ms | 178 of 26,566 | 87 of 12,548 | 5 of 35,485 |
+| Between two STATEs, ms: 1 in 100, 1 in 1000, longest | 45, 61, 164 | 41, 60, 156 | 41, 59, 124 |
+| An IMU sample's lateness, ms: 1 in 100, longest | not recorded | not recorded | 39, 41 |
+
+Stops after a permit let go (16, from 0.03 to 0.13 m/s): 0 to 9 mm, 0.10 to 0.24 s. The stop model asks 53 mm from 0.125 m/s.
+
+From the days before, where they are written: the steering's play and its table, 0.46 degrees rms at the wheel, over the legs of a drive
+1.8 degrees rms of heading (`docs/validation/2026-12-22-steer-table/README.md`); the wheels' place, 0.55 m and 9 degrees off after
+8 m on 2026-12-22 (`docs/plans/2026-12-23-c-start-from-stand.md`); the LiDAR's and the board's own values
+(`docs/validation/2026-12-24-mock-against-truck.md`).
+
 Not in it: the steering's play and lag beyond the board model's, a pallet that slips as it is put down, gaps of the link, late IMU
 samples, the Jetson's own load. The mock stays easier than the truck; each table of its results says so.
 
