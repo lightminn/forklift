@@ -1928,6 +1928,14 @@ class _ImuGuard:
             self._mark(f"imu:{exc}")
             return True
 
+    @property
+    def stopped(self) -> str | None:
+        return getattr(self._src, "stopped", None)
+
+    @property
+    def gone(self) -> bool:
+        return getattr(self._src, "gone", False) is True
+
     def _generation(self):
         try:
             return self._src.generation()

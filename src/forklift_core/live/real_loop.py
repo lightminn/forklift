@@ -92,7 +92,8 @@ WAIT_STEER_MOVE_RAD = 0.02
 # up to 0.042 rad in the 2751 stands of the truck's 2026-12-28, twice that here; a motor that goes on by itself passes it
 WAIT_WHEELS_TURN_RAD = 0.08
 HOLDING_KINDS = ("hold", "stop")
-LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
+# the send's own lateness: the board's command runs out behind it; and the tilt watch's samples missing for a moment
+LET_GO = ("tick_late", "measurement_stale", "evidence_slow", "imu_late")
 KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence")  # did not pass in time: the mission is kept for a person
 REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 ARM_REFUSED = tuple(f"rejected: {r}" for r in (  # by the board's state; its others (a stale echo, still stopping) pass by themselves
@@ -268,6 +269,9 @@ START_RETRY_S = PARENT_READ_HOLD_S
 SLAM_OLD = "slam:stale"  # the readiness's name for a pose reply past SLAM_MAX_AGE_S
 START_PASSING = ("not_still", "outstanding", SLAM_OLD)  # the pre-ARM refusals a standing truck passes by itself
 IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation")
+# no baseline for the tilt watch because its samples are missing: standing so long for them (one takes 0.05 s of them),
+# the start goes on without the watch, as before there was one, told and recorded (lead 2026-12-28)
+IMU_ABSENT, IMU_WAIT_S = ("imu_no_baseline", "imu_wait_expired", "imu_backlog", "imu_generation"), 5.0
 # plan 2026-12-10-rate-guard-autonomy-observe D3 (lead 2026-12-10): a mission submitted before the MCU clock rate is
 # verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
 # 10-40 s on the real link)
@@ -724,6 +728,8 @@ class RealLoop:
         self._gyro_on, self._gyro_ns = False, 0
         self.imu_backlog = False  # the last IMU read reached its per-call cap (6a-2b design 10.7)
         self.imu_gen_unknown = False  # the last read could not ask the source's generation (PR 7 design 5)
+        self.imu_off: str | None = None  # why the truck goes without the tilt watch, until a stand has a baseline again
+        self._imu_absent = None  # (mission id, since ns): standing for the samples of a baseline
         self._imu_wait_until: dict = {}  # mission id -> the baseline's wait deadline (host ns), set once
         self._watch_rx: int | None = None
         # the host monotonic clock the tick's own elapsed time is read on before the first write (design 3); the
@@ -2087,6 +2093,7 @@ class RealLoop:
             # refusal and evidence boundaries (plan 2.5)
             "operating": self.operating,
             "imu_unqualified": self.imu_unqualified,
+            "imu_off": self.imu_off,
             # plan D4: the MCU clock-rate verdict (None without a delay bound)
             "rate": None if self.rate is None else {**self.rate.view(),
                                                      "holding_arm_s": None if self._rate_hold is None
@@ -6872,7 +6879,7 @@ class RealLoop:
                 trip_ = self.imu_watch.judge(now_ns)
                 if trip_ is not None:
                     # design 4: a lost watch or a tilt is ①
-                    rec.branch, rec.reason = "emergency", "tick_late" if self._own_gap(trip_, now_ns) else f"watch:{trip_}"
+                    rec.branch, rec.reason = "emergency", self._imu_trip_reason(trip_, now_ns)
                     self._emergency(now_ns, rec.reason)
                     return
                 if permit.state != ra.ARMING:
@@ -6947,6 +6954,14 @@ class RealLoop:
         return trip in ("watch_imu_gap", "watch_imu_stale") and w.lost_from_ns is not None \
             and now_ns - w.lost_from_ns <= w.cfg.gap_max_s * 1e9 and (int(self.clock()) - now_ns) / 1e9 > LATE_TICK_S
 
+    def _imu_trip_reason(self, trip: str, now_ns: int, prefix: str = "") -> str:
+        """What a trip of the tilt watch is called. Samples that only do not come, from a camera that is still there, are no
+        tilt: the truck stands, and goes on with a baseline of its own or, past ``IMU_WAIT_S``, without the watch."""
+        if self._own_gap(trip, now_ns):
+            return "tick_late"
+        late = trip in ("watch_imu_gap", "watch_imu_stale") and not getattr(self.imu_source, "gone", False)
+        return "imu_late" if late else f"{prefix}watch:{trip}"
+
     def _pull_imu(self, upto_ns: int | None = None) -> int:
         """The source's samples taken up to ``upto_ns`` (the clock read just before, by default) into the IMU watch,
         in acquisition order (design 4: later ones stay in the source for the next read); a failing source gives
@@ -7003,6 +7018,8 @@ class RealLoop:
             base, why = None, "imu_backlog" if self.imu_backlog else "imu_generation"
         else:
             base, why = (None, "not_still") if not_still else self.imu_watch.baseline(self.still_since_ns)
+        if not not_still and self._imu_go_without(now_ns, why):
+            return "ok", None
         if why is None:
             until = self._imu_wait_until.get(mission_id)
             # judged on the clock read now, just before the baseline is frozen -- not the tick's start (round 3 P1-2)
@@ -7015,6 +7032,31 @@ class RealLoop:
             if retrying or int(now_ns) < until:
                 return "wait", why
         return "refuse", why
+
+    def _imu_go_without(self, now_ns: int, why: str | None) -> bool:
+        """Standing for a baseline whose samples do not come: past ``IMU_WAIT_S`` the truck goes without the tilt watch.
+        Once gone so, or with a source that gives nothing more, the usual short wait is enough."""
+        mid = self.core.commands.mission_id
+        if why not in IMU_ABSENT:
+            self._imu_absent = None
+            return False
+        if self._imu_absent is None or self._imu_absent[0] != mid:
+            self._imu_absent = (mid, int(now_ns))
+        short = self.imu_off is not None or getattr(self.imu_source, "stopped", None) is not None
+        if now_ns - self._imu_absent[1] < (self.imu_watch.cfg.baseline_wait_s if short else IMU_WAIT_S) * 1e9:
+            return False
+        t = self._t(now_ns)
+        if self.imu_off is None:
+            self._emit({"t": "imu_watch", "event": "off", "ns": int(now_ns), "why": why})
+        self.imu_off, self._imu_absent = why, None
+        self.warn(t, "imu_watch_off", {"why": why}, key=mid)
+        return True
+
+    def _imu_watch_arm(self, now_ns: int, base) -> None:
+        self.imu_watch.arm(base)
+        if self.imu_off is not None:
+            self._emit({"t": "imu_watch", "event": "on", "ns": int(now_ns), "why": self.imu_off})
+            self.imu_off = None
 
     def _before_arm(self) -> bool:
         """A mission the permit does not collect yet: accepted or preparing, or adopted and running with the permit
@@ -8210,7 +8252,7 @@ class RealLoop:
             elif gate_imu[0] != "wait":  # a wait leaves adopted_for unset: the ARM is asked again next tick
                 self.adopted_for = cmds.mission_id
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
-                    self.imu_watch.arm(gate_imu[1])  # frozen before the ARM is asked (design 4)
+                    self._imu_watch_arm(now_ns, gate_imu[1])  # frozen before the ARM is asked (design 4)
                 if not (cmds.waits and cmds.waits[-1][1] is None
                         and any(cmds.waits[-1] is w for w in (self._rate_wait, self._arm_wait))):
                     cmds.begin_wait(t)
@@ -9645,7 +9687,7 @@ class RealLoop:
         if imu_:
             trip = self.imu_watch.judge(ns)
             if trip is not None:
-                return f"send:watch:{trip}"
+                return self._imu_trip_reason(trip, now_ns, "send:")
         if self.real_layer is not None:
             lw = self.real_layer.watchdog(self._t(ns))
             if lw in LAYER_ENDS:
@@ -10348,6 +10390,8 @@ class RealLoop:
         why = why or self._pre_arm_refusal(now_ns)
         if why is None and self.imu_watch is not None and not self._bypassed("imu"):
             base, why = self.imu_watch.baseline(self.still_since_ns)
+            if self._imu_go_without(now_ns, why):
+                why = None
         if why is None and w["start"]:
             self._start_over(now_ns)
         elif why is None:
@@ -10358,7 +10402,7 @@ class RealLoop:
             if why is None:
                 w["asks"] += 1
                 if base is not None:
-                    self.imu_watch.arm(base)
+                    self._imu_watch_arm(now_ns, base)
         if why != w["why"]:
             w["why"] = why
             self._emit({"t": "rearm", "ns": int(now_ns), "asks": w["asks"], "waits_for": why})
@@ -10904,11 +10948,14 @@ class RealLoop:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
             if imu_trip is not None and not (late_arm_ and self._own_gap(imu_trip, now_ns)):
-                return "tick_late" if self._own_gap(imu_trip, now_ns) else f"send:watch:{imu_trip}", "alarm"
+                why_imu = self._imu_trip_reason(imu_trip, now_ns, "send:")
+                if why_imu == "imu_late" and frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None):
+                    return "arm_imu_late", "cancel" if self.permit.rearming else "retry"  # nothing sent: asked again
+                return why_imu, "alarm"
             if int(self.clock()) > ns:
                 return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
-                    and not self._bypassed("imu") and why is None:
+                    and not self._bypassed("imu") and self.imu_off is None and why is None:
                 # 6a-2b (design 10.8): only after SourceFatal, the watch's trips and every alarm before it -- the read
                 # stopped at its cap, so the newest samples were not judged, or the source's generation could not be
                 # asked (PR 7 design 5): this frame waits

@@ -83,21 +83,24 @@ def test_the_baseline_is_frozen_before_the_arm_and_s10_runs():
     assert not r.loop.imu_watch.armed
 
 
-def test_the_arm_waits_for_the_baseline_within_the_starts_one_limit_then_latches():
-    """A stand with no IMU samples yet: the ARM waits (adopted_for unset), past baseline_wait_s as the start tried
-    again (row 10), and past that limit it latches and the mission ends."""
+def test_a_start_whose_samples_never_come_goes_without_the_tilt_watch_and_says_so():
+    """The lead, 2026-12-28: no baseline to the end is no refusal but a truck without its tilt watch, as before it had one."""
     r = rig()
+    rows = []
+    r.loop.events = rows.append
     r.imu.paused = True
     r.submit()
     run_until(r, lambda rec: r.core.commands.status == "running" and r.core.commands.adopted_id is not None)
     first = r.now
     r.tick(5)
     assert r.permit.state == ra.OFF and r.mcu.arms == 0 and r.loop.adopted_for is None
-    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=1600)
-    assert "imu_no_baseline" in rec.reason and r.now - first >= (rl.START_RETRY_S + 0.45) * 1e9
-    assert r.mcu.arms == 0
-    r.tick(2)
-    assert r.core.commands.status not in ("running", "accepted", "preparing")
+    run_until(r, lambda rec: r.mcu.arms > 0, limit=400)
+    assert rl.IMU_WAIT_S - 0.1 <= (r.now - first) / 1e9 <= rl.IMU_WAIT_S + 0.5 and not r.loop.imu_watch.armed
+    assert r.loop.imu_off == "imu_no_baseline"
+    run_until(r, lambda rec: r.loop.session.results)
+    assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"]
+    assert [w["why"] for w in r.loop.warnings if w["kind"] == "imu_watch_off"] == ["imu_no_baseline"]
+    assert [e["event"] for e in rows if e.get("t") == "imu_watch"] == ["off"]
 
 
 def test_a_baseline_that_comes_in_time_arms():
@@ -129,14 +132,6 @@ def test_an_unsteady_stand_refuses_the_arm():
     assert "imu_baseline_unsteady" in rec.reason and r.mcu.arms == 0
 
 
-def test_a_lost_imu_while_driving_is_the_emergency():
-    r = driving()
-    r.imu.paused = True
-    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=20)
-    assert rec.reason in ("watch:watch_imu_stale", "watch:watch_imu_gap") or "watch_imu" in rec.reason
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
-
-
 def test_a_held_tilt_while_driving_is_the_emergency():
     r = driving()
     r.imu.accel = tilted(12)
@@ -145,11 +140,11 @@ def test_a_held_tilt_while_driving_is_the_emergency():
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
 
 
-def test_a_failing_source_is_a_lost_watch_not_a_crash():
+def test_a_failing_source_is_missing_samples_not_a_crash():
     r = driving()
     r.imu.fail = True
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=20)
-    assert "watch_imu" in rec.reason
+    assert "imu_late" in rec.reason and r.permit.state == ra.REARMING
 
 
 def test_the_first_byte_judges_the_imu_inside_its_budget():
@@ -362,7 +357,7 @@ def test_a_tilt_seen_after_the_program_stood_still_is_the_emergency():
     assert "watch_tilt" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)
 
 
-def test_an_imu_lost_before_the_tick_began_is_lost_however_late_the_tick():
+def test_samples_missing_before_the_tick_began_are_the_imus_however_late_the_tick():
     r = driving()
     r.tick(40)
     last = r.now + 5 * MS  # between two ticks: 95 ms old at one tick's start, 115 ms at the next
@@ -371,7 +366,7 @@ def test_an_imu_lost_before_the_tick_began_is_lost_however_late_the_tick():
     assert r.permit.state == ra.DRIVING
     r.imu.next_ns = 0
     rec = held_at_read(r, 1, 80)
-    assert "watch_imu" in rec.reason and r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert rec.reason == "imu_late" and r.permit.state == ra.REARMING
 
 
 def test_a_move_while_the_program_stood_still_before_the_arm_was_answered_is_a_move():
