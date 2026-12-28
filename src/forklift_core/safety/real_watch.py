@@ -405,6 +405,8 @@ class ImuWatch:
             return
         self.counts["generation"] += 1
         self._epoch += 1
+        if self._baseline is not None and self._trip is None and self.samples:
+            self.judge(self.samples[-1][0])  # a tilt or a move the old generation's own samples show is told as one
         self._gen = gen
         self.samples.clear()
         if self._baseline is not None and self._trip is None:

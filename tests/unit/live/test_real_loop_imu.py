@@ -113,7 +113,9 @@ def test_a_baseline_that_comes_in_time_arms():
     run_until(r, lambda rec: r.mcu.arms > 0, limit=40)
 
 
-def test_an_unsteady_stand_refuses_the_arm():
+@pytest.mark.parametrize("ms", [100, 600, 5000, None])
+def test_an_unsteady_stand_waits_for_the_arm_and_goes_once_it_is_steady(ms):
+    """A truck touched as it starts: nothing is sent meanwhile, and the start goes on (``START_RETRY_S`` at most)."""
     r = rig()
     flip = {"k": 0}
     src = r.imu.samples
@@ -123,12 +125,17 @@ def test_an_unsteady_stand_refuses_the_arm():
         res = []
         for ns, a in out:
             flip["k"] += 1
-            res.append((ns, tilted(6) if flip["k"] % 2 else a))
+            res.append((ns, tilted(6) if flip["k"] % 2 and (ms is None or ns < flip["until"]) else a))
         return res
 
     r.imu.samples = wobble  # the stand's samples alternate 0 and 6 deg (each 3 deg off the mean > 2 deg spread)
     r.submit()
-    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=400)
+    if ms is not None:
+        flip["until"] = r.now + 10**9 + ms * 10**6
+        run_until(r, lambda rec: r.mcu.arms > 0, limit=600)
+        assert r.now >= flip["until"]
+        return
+    rec = run_until(r, lambda rec: rec.branch == "emergency", limit=2000)
     assert "imu_baseline_unsteady" in rec.reason and r.mcu.arms == 0
 
 
@@ -225,7 +232,7 @@ def test_a_sample_with_a_broken_time_is_dropped_alone():
     assert r.loop.imu_watch.counts["not_finite"] >= 10
 
 
-@pytest.mark.parametrize("lost, why", [(16, "imu_baseline_unsteady"), (24, "imu_not_level")])
+@pytest.mark.parametrize("lost, why", [(16, "imu_not_level"), (24, "imu_not_level")])
 def test_a_pose_changed_behind_a_short_gap_in_the_stand_refuses_the_arm(lost, why):
     """5b rounds 4-6 P1: level, an 80 or 120 ms IMU gap (within and over the gap limit), then 14 deg in the same stand -- not a baseline."""
     r = rig()

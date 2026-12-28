@@ -268,7 +268,8 @@ PARENT_READ_HOLD_S = 30.0
 START_RETRY_S = PARENT_READ_HOLD_S
 SLAM_OLD = "slam:stale"  # the readiness's name for a pose reply past SLAM_MAX_AGE_S
 START_PASSING = ("not_still", "outstanding", SLAM_OLD)  # the pre-ARM refusals a standing truck passes by itself
-IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation")
+IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation",
+               "imu_baseline_unsteady")  # (the truck touched as it starts)
 # no baseline for the tilt watch because its samples are missing: standing so long for them (one takes 0.05 s of them),
 # the start goes on without the watch, as before there was one, told and recorded (lead 2026-12-28)
 IMU_ABSENT, IMU_WAIT_S = ("imu_no_baseline", "imu_wait_expired", "imu_backlog", "imu_generation"), 5.0
@@ -6871,15 +6872,23 @@ class RealLoop:
                 rec.branch, rec.reason = "emergency", f"source_fatal:{self.fatal_source}"  # 6a-2b: SourceFatal
                 self._emergency(now_ns, rec.reason)
                 return
+            if self.imu_off is not None and permit.state in (ra.READY, ra.DRIVING) and not self.imu_watch.armed \
+                    and self.still_since_ns is not None and not (self.imu_backlog or self.imu_gen_unknown):
+                base_, why_ = self.imu_watch.baseline(self.still_since_ns)  # the samples are back: watched from this stand on
+                if why_ is None:
+                    self._imu_watch_arm(now_ns, base_)
             if permit.state in (ra.OFF, ra.LATCHED):
                 self.imu_watch.disarm()
             elif permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
                 # judged first: samples taken while the ARM was unanswered still meet the ARMING rule on the tick
                 # the permit turned READY (5b round 7 P2-1); then the tilt hold rules
                 trip_ = self.imu_watch.judge(now_ns)
-                if trip_ is not None:
+                why_ = None if trip_ is None else self._imu_trip_reason(trip_, now_ns)
+                if why_ == "imu_late" and permit.state == ra.ARMING and not (permit.arm_written or permit.rearming):
+                    why_ = None  # not a byte of the ARM is out: the send gate takes it back, the start is tried again (row 10)
+                if why_ is not None:
                     # design 4: a lost watch or a tilt is ①
-                    rec.branch, rec.reason = "emergency", self._imu_trip_reason(trip_, now_ns)
+                    rec.branch, rec.reason = "emergency", why_
                     self._emergency(now_ns, rec.reason)
                     return
                 if permit.state != ra.ARMING:
@@ -7049,6 +7058,7 @@ class RealLoop:
         if self.imu_off is None:
             self._emit({"t": "imu_watch", "event": "off", "ns": int(now_ns), "why": why})
         self.imu_off, self._imu_absent = why, None
+        self.imu_watch.disarm()  # what it was let go for (``watch_imu_stale``) would hold the new ARM back
         self.warn(t, "imu_watch_off", {"why": why}, key=mid)
         return True
 
