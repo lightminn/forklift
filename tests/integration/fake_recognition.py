@@ -30,7 +30,6 @@ import math
 import os
 import struct
 import time
-import types
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -157,7 +156,7 @@ def install(cfg: dict) -> None:
 
             self._pa, self.how, self._newest, self.rng = pallet_align, how, DeckLook.newest.fget, np.random.default_rng((seed, 77))
             self.every_ns, self.on, self.seen, self.seen_n = (1000 if how == "look" else 200) * MS, False, None, 0
-            self.follow = types.SimpleNamespace(ahead=0.0)  # no reading of the whole pallet beside the deck's
+            self.follow = SimpleNamespace(ahead=0.0)  # no reading of the whole pallet beside the deck's
 
         def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
             odom = tuple(float(v) for v in odom)
