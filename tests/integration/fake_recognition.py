@@ -144,9 +144,10 @@ def install(cfg: dict) -> None:
         seen = None
 
     class DeckAsTheTrucks:
-        """``feed.DeckLook`` with the truck's figures (2026-12-28, 164 frames before the face): a read 1.5 mm and, assumed, 0.3 deg off
-        one from the next, and all of one way in 3 mm and 0.4 deg (assumed) off together; one a second for the record (``look``), five to
-        steer by; the answer 0.3 s after its frame. ``side``: steered by the camera's side at the tips and the map's angle;
+        """``feed.DeckLook`` with the deck reads' figures of the truck's seven ways in of 2026-12-28 (tips 10 to 0 cm before the face): a
+        read 1.2 mm and 0.3 deg off one from the next; all of one way in 4 mm (its difference to the whole pallet's read, which of the
+        two is true is not known) and 1 +- 0.5 deg off together (against the map: not known which is true; ``FK_DECK_BIAS_DEG`` the other
+        sign). One a second for the record (``look``), five to steer by; the answer 0.3 s after its frame. ``side``: steered by the camera's side at the tips and the map's angle;
         ``both``: by the camera's side and angle."""
 
         def __init__(self, how, seed):
@@ -161,7 +162,7 @@ def install(cfg: dict) -> None:
             if not self.on:
                 self.on, self.n, self._seen, self.begun, self.box, self.was = True, 0, 0, -10**18, None, odom
                 self._sight = self._pa.Sight(tip_x_m - rear_x_m)
-                self.bias = self.rng.normal(0.0, 0.003), self.rng.normal(0.0, math.radians(0.4))
+                self.bias = self.rng.normal(0.0, 0.004), math.radians(self.rng.normal(float(os.environ.get("FK_DECK_BIAS_DEG", "1.0")), 0.5))
             self._sight.rolled(self.was, odom)
             self.was, row = odom, None
             if self.box is None and now_ns - self.begun >= self.every_ns:
@@ -169,7 +170,7 @@ def install(cfg: dict) -> None:
                 half = float(cfg["depth_m"]) / 2
                 x, side, off = compose(inverse((cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)), rear)
                 off = math.remainder(off, math.tau) + self.bias[1] + self.rng.normal(0.0, math.radians(0.3))
-                tip = side + self._sight.tip_m * math.sin(off - self.bias[1]) + self.bias[0] + self.rng.normal(0.0, 0.0015)
+                tip = side + self._sight.tip_m * math.sin(off - self.bias[1]) + self.bias[0] + self.rng.normal(0.0, 0.0012)
                 self.begun, self.box = now_ns, (now_ns, (x, tip - self._sight.tip_m * math.sin(off), off), odom)
             elif self.box is not None and now_ns - self.box[0] >= 300 * MS:
                 at, pose, then = self.box
