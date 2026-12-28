@@ -2,6 +2,7 @@
 silent while the check is false and across a boot change, the SLAM replies stamped with the scan they came from and
 keeping a seeded correction, separate delivery stops for the layer and the SLAM side."""
 
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -83,12 +84,13 @@ def test_the_layer_and_the_slam_deliveries_stop_apart():
     assert sl.replies(START + 200 * MS) == []
 
 
-def test_the_imu_reads_gravity_every_5_ms_up_to_the_asked_instant():
+@pytest.mark.parametrize("up", [(0.0, 0.0, 1.0), (-0.00311, -0.999319, -0.03678)])  # the truck's own of 2026-12-28
+def test_the_imu_reads_gravity_every_5_ms_up_to_the_asked_instant(up):
     tr = transport()
-    imu = ss.SyntheticImu(tr, Client.HIL)
+    imu = ss.SyntheticImu(tr, Client.HIL, up=up)
     imu.samples(START, 64)
     out = imu.samples(START + 20 * MS, 64)
-    assert len(out) == 4 and all(abs(a[2] - 9.81) < 0.2 for _, a in out)
+    assert len(out) == 4 and all(math.dist(a, [9.81 * v for v in up]) < 0.2 for _, a in out)
     tr.hil_plant = False
     assert imu.samples(START + 40 * MS, 64) == []
 

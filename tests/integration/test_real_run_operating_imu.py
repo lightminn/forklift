@@ -56,16 +56,21 @@ RIG_IMU_MAX_AGE_S = 0.25
 
 
 def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], level=True, measured=True, bound=0.03,
-               watch_gap=RIG_IMU_GAP_MAX_S, stand=False, also=None, **site_kw):
-    """``also``: another change of the configuration folder. ``stand``: as ``real_calibrate imu-stand`` leaves the files with no camera mount measured."""
+               watch_gap=RIG_IMU_GAP_MAX_S, stand=False, as_shipped=False, also=None, **site_kw):
+    """``as_shipped``: the truck's own stand (2026-12-28) and its watch's own limits, only the device's names the rig's. ``also``: another change of the configuration folder. ``stand``: as ``real_calibrate imu-stand`` leaves the files with no camera mount measured."""
     def over(cfg):
         imu = yaml.safe_load((cfg / "imu.yaml").read_text())
-        imu["timing"].update(delay_bound_s=bound, measured=False)
+        assert not as_shipped or imu["timing"]["basis"] == "stand" and imu["timing"]["delay_bound_s"]
+        own = dict(imu["timing"], applies_to={"profile_sha256": PROFILE})
+        imu["timing"].update(delay_bound_s=bound, measured=False, basis=None, decision_id=None, basis_doc=None,
+                             applies_to={"profile_sha256": None})
         if approval:
             imu["timing"].update(basis="engineering", decision_id="D-IMU-E2E", basis_doc=BOUND,
                                  applies_to={"profile_sha256": PROFILE})
         if stand:
             imu["timing"].update(basis="stand", decision_id="real_calibrate:imu-stand:0123456789ab")
+        if as_shipped:
+            imu["timing"] = own
         (cfg / "imu.yaml").write_text(yaml.safe_dump(imu, sort_keys=False))
         watch = yaml.safe_load((cfg / "safety_watch.yaml").read_text())
         if level:
@@ -74,8 +79,9 @@ def owner_site(root, *, approval=True, serial=MOUNT[0], level_sha=MOUNT[1], leve
             watch["imu"].pop("level_ref_for", None)
         if stand:  # one stand's: its reference names the record the approval names
             watch["imu"]["provenance"]["source"] = imu["timing"]["decision_id"]
-        watch["imu"]["max_age_s"] = RIG_IMU_MAX_AGE_S
-        watch["imu"]["gap_max_s"] = watch_gap
+        if not as_shipped:
+            watch["imu"]["max_age_s"] = RIG_IMU_MAX_AGE_S
+            watch["imu"]["gap_max_s"] = watch_gap
         (cfg / "safety_watch.yaml").write_text(yaml.safe_dump(watch, sort_keys=False))
         # edited as text: the shipped one-line values stay one-line, so real_calibrate's patch_config can rewrite
         # them (invalidate-mount refuses a block mapping with not_a_line_value)
@@ -106,7 +112,8 @@ def owner_argv(site):
 def fake(tmp_path, **kw):
     from forklift_core.sensors import device_lock
 
-    return {"serial": MOUNT[0], "profile": PROFILE, "approvable": True, "hz": 200,
+    level = yaml.safe_load((REAL / "safety_watch.yaml").read_text())["imu"]["level_ref"]
+    return {"gravity": [9.81 * float(v) for v in level], "serial": MOUNT[0], "profile": PROFILE, "approvable": True, "hz": 200,
             "owner_log": str(tmp_path / "owner.jsonl"), "lock_root": device_lock.RUN_USER_ROOT, **kw}
 
 

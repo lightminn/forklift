@@ -54,11 +54,11 @@ imu:
   baseline_spread_deg: 2.0   # every baseline sample within this of the mean direction
   baseline_wait_s: 0.5       # a stand shorter than this may still be gathering its baseline (the ARM waits)
   norm_tol_frac: 0.30        # | |a| - 9.81 | over 0.30 x 9.81 m/s^2: not a valid sample (a fraction, not m/s^2)
-  level_ref: [0.0, 0.0, 1.0] # gravity in the IMU frame on the level floor: placeholder until imu-stand (or
+  level_ref: [-0.00311, -0.999319, -0.03678] # gravity in the IMU frame on the level floor: placeholder until imu-stand (or
                              # imu-level) measures it -- tools/real_calibrate.py
   level_tol_deg: 5.0         # the stand's baseline within this of level_ref, or the ARM is refused (imu_not_level)
   # the device and mount level_ref was measured on: depth.yaml mount.record's serial and sha12 when imu-level ran
   # (tools/real_calibrate.py); a remount (a new mount.record) leaves it stale until imu-level is run again.
   # imu-stand with no camera mount measured writes mount_record: unmeasured; it stands until camera-mount measures one
-  level_ref_for: {serial: null, mount_record: null}
-  provenance: {source: d435i_accel_200hz_and_flat_floor_assumption, measured: false, until: S8}
+  level_ref_for: {serial: '261822074539', mount_record: unmeasured}
+  provenance: {source: 'real_calibrate:imu-stand:71109ee8ecff', measured: true, until: null}

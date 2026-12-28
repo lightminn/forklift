@@ -27,6 +27,7 @@ from forklift_core.plant.port import RealPlantPort
 from forklift_core.plant.real_vehicle import RealOdometry
 from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
 from forklift_core.safety.arbiter import FAULT_CLEAR_LEASED, REAL_LEASED, Arbiter, ArbiterConfig
+from forklift_core.safety.real_watch import ImuWatch
 
 from test_teleop_bridge_cycle import MS, VEH, FakeMcu
 
@@ -621,8 +622,9 @@ class Rig:
 
             autonomy = yaml.safe_load((ROOT / "config/real/autonomy.yaml").read_text())
             watches = asm.build_watches(autonomy, ROOT / "config/real/safety_watch.yaml", VEH.wheel_radius_m)
-            if watch is not None:
-                watches = asm.Watches(watch, watches.imu, watches.imu_policy)
+            # this rig's gravity is on +z, whichever way the truck's camera was measured to hang
+            upright = ImuWatch(replace(watches.imu.cfg, level_ref=(0.0, 0.0, 1.0)))
+            watches = asm.Watches(watches.safety if watch is None else watch, upright, watches.imu_policy)
             self.imu = FakeImu(lambda: self.now)
             return {"watches": watches, "imu_source": self.imu}
         return {} if watch is None else {"watches": asm.Watches(watch, None, "none")}
