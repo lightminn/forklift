@@ -115,7 +115,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
           if (no && job === mine) end(); // the places changed meanwhile: they are asked for anew
         }
         if (no && job === mine && ends(what, why)) end();
-        if (last.includes(what) && job === mine && !(no && keeps(what, mine))) end();
+        if (last.includes(what) && job === mine && !(no && keeps(what, mine, why))) end();
         nextAt = now() + (no ? SLOW_MS : what === "clear" ? 1200 : GAP_MS);
       }).finally(() => { busy = false; });
       return what;

@@ -3914,8 +3914,12 @@ class RealLoop:
         return True
 
     def _relook_wait(self, rl: dict, o: dict, step: float, now_ns: int, base: dict) -> None:
-        if rl.get("c_serial") and self._go_anew(rl, "not_read_again", now_ns, base):
+        if rl.get("c_serial"):  # a move of the approach's own registration, which the read has replaced, would be refused
+            if not self._go_anew(rl, "not_read_again", now_ns, base):
+                self._relook_person(rl, "not_read_again", **base)
             return
+        for was in ("asked_ns", "asked_why"):
+            rl.pop(was, None)  # another move's
         cam = self.recognition.observed_camera
         if cam is None or cam[0] != o["observe_id"]:
             self._relook_person(rl, "camera_unknown", **base)
@@ -4331,10 +4335,13 @@ class RealLoop:
             # backed off to read it: from there the far read has it, whose openings are not looked into
             stage = "B" if h.get("reads_first") else "C"
             why, fields = self._real_request_("recognize", {"stage": stage, "pallet_id": rl["pallet_id"]}, relook=True)
-            if why in GO_WAITS:
-                return True  # the stand settles first
+            if why in GO_WAITS:  # the stand settles first; one that does not is told, never waited for without a word
+                since = rl["settling"] = rl.get("settling") or int(now_ns)
+                if now_ns - since > RELOOK_HANDOFF_S * 1e9:
+                    self._relook_person(rl, f"recognize:{why}")
+                return True
             if why is None:
-                rl["looked"] = True
+                rl["looked"], rl["settling"] = True, None
                 first = rl.get("out_of_line")
                 if first is not None and first["gen"] == self.recognition.handoff_gen:
                     first["asked"] = fields.get("observe_id")  # that look broken off by a stop: this one is in its place
@@ -4406,7 +4413,7 @@ class RealLoop:
         its reader (``LOOK_LOST``), and the truck has not left the place (``handoff`` is kept): asked for anew by
         ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
         if (o.get("status") not in LOOK_LOST or not rl.get("goes_on") or rl.get("state") is not None
-                or not o.get("relook_asked") or self.core.commands.status in self.MISSION_ACTIVE
+                or not (o.get("relook_asked") or o["observe_id"] == rl.get("pressed")) or self.core.commands.status in self.MISSION_ACTIVE
                 or self._relook_why(rl, now_ns) is not None):
             return False
         first = rl.get("out_of_line")
@@ -4431,6 +4438,9 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
+        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling"):
+            rl.pop(was, None)  # what was asked before the person was called has no say in this press
+        rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
                   stood=(None, 0), broken=None, blocked=None, faces=[])
         if rl.get("shut") is not None:
@@ -4489,8 +4499,8 @@ class RealLoop:
     def _go_failure(self, rl: dict, now_ns: int) -> str | None:
         """Why the approach of the joined start failed, while nobody was told."""
         last = self.session.results[-1] if self.session.results else {}
-        begun = rl.get("state") is None or (rl["state"] == "gone_in" and rl["step"] == "way")  # its own, or its record's yet
-        if (not rl.get("goes_on") or not begun or rl["handled"] is not None or rl.get("looked")
+        early = rl.get("state") == "gone_in" and rl["step"] == "way"  # before its own record was made: this one's looks are over
+        if (not rl.get("goes_on") or not (early or rl.get("state") is None and rl["handled"] is None and not rl.get("looked"))
                 or last.get("mission_id") is None or last["mission_id"] != rl.get("way_mission") or last["outcome"] == "done"
                 or self.core.commands.status in self.MISSION_ACTIVE or last["reason"] in GO_PERSONS
                 # a latch of the loop's own counts as a stop too (UBAI 1174181: ``rec_write:stop_changed``)

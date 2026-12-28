@@ -171,8 +171,9 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
 // inertial sensor to look at (nothing else opens it, and a start would wait for ever; the card says it is off)
 const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?.start_bypass ?? [] : []), ...(st.imu_unqualified ? ["imu"] : [])].find((c) => !st.bypassed?.includes(c)) ?? null;
 
-const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
-export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what) => what !== "look",
+const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : job.kind === "look" && !st.recognition_handoff ? true : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
+const SETTLES = ["not_still", "slam_stale", "recognition_busy", "armed"]; // refused for a moment only: the look is asked for again
+export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what, job, why) => what !== "look" || SETTLES.includes(why),
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
   ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });
 

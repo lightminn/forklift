@@ -20,9 +20,52 @@ took 515 s against 150 s. The truck stood in front of the pallet for 317 s while
 - A look that needs a move after the pallet was registered as read: the joined start comes up again from where it stands, with a new
   registration, instead of calling the person (`not_read_again`) or asking for what cannot be had.
 
-No new rule stops anything; two that ended the start are gone.
+- A press ("look again and go in") carries nothing over from before the person was called: the clock, number and confirmation of what was
+  asked then are dropped. A small move refused for 30 s left its clock behind just as the start had (found by the sweep below; the press
+  after it was refused before it was asked).
+- The look a person pressed for is asked again when its frames or its stand break off, as the loop's own look was.
+- A way taken and ended before the run had made its record (the obstacle layer missing just then) calls the person; the truck stood there
+  without a word, because the look before it had been dealt with.
+- The page asks for the look again when it is refused for a moment only (`not_still`, `slam_stale`, `recognition_busy`, `armed`); the
+  press used to be over with the first refusal. It ends when the stand is gone.
+
+## Every press, gone through
+
+What each request is judged by, on the server and on the page:
+
+| Press | Judged by | From before the press |
+|---|---|---|
+| look again and go in (`recognize`) | lease, stand, map, the approach's stand | the joined start's record: fixed here |
+| start (`operator_start`, `mission_submit`) | the list, registration and stand of now, sent anew by the page | nothing: the record is made anew |
+| place / move the pallet or the drop (`place`) | the placement of now | nothing |
+| let go of a stop (`rearm`), clear a fault | the board of now | nothing |
+| go on (`mission_resume`), yes / no (`operator_answer`) | the number of the question open now, which the page reads from the state | nothing; a question closed meanwhile is refused and the page shows the next |
+| where the truck stands (`relocalize_*`, `start_place`) | the generation of now | nothing |
+| forks empty (`recovery`) | the record open now | nothing |
+
+## The one limit added
+
+A look that cannot be asked for because the stand does not settle was waited for without end and without a word.
+
+| | |
+|---|---|
+| Harm prevented | the truck stands and nobody is told why |
+| Already there | nothing for this wait; the same 30 s for a look that breaks off |
+| Value | `RELOOK_HANDOFF_S`, the 30 s of the other waits here; no measurement of its own |
+| Back in time | the look goes on by itself |
+| Lasting | the person is told the reason; one press goes on |
+| Lost | nothing drives in that time either way |
+| Tests | `test_a_stand_that_does_not_settle_is_told`, 3 s and lasting |
+
+No rule that ended a start is new; two that did are gone.
 
 ## Tests
 
-`test_real_loop_one_press.py`: late for 0.05, 1 and 25 s (goes in by itself), for 40 s (the person, with the reason), and a press after it
-with the pallet out of line or not read.
+`test_real_loop_one_press.py`, each in one line from the approach to the end of the job:
+
+- late for 0.05, 1 and 25 s (goes in by itself), for 40 s (the person, with the reason), and a press after it with the pallet out of
+  line or not read;
+- the sweep: the person called at nine points of the joined start (not read; a small move asked for, under way or over; registering;
+  confirming; the way in asked for; the way asked for or just taken), nobody there for 35 s, then one press with the pallet read,
+  needing a move first, or out of line: 27 of 27 complete;
+- the way in ended before the arming, then a press.

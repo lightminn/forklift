@@ -275,6 +275,23 @@ test("the pallet not read: put right, one press looks again and goes in", async 
   assert.match(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).title, /보고 있습니다/);
 });
 
+test("a look refused for a moment is asked for again; one refused for good, or whose stand is gone, ends", async () => {
+  const at = { recognition_handoff: { serial: 4 }, c_relook: { goes_on: true, state: "person", why: "submit:not_ready:slam:stale" }, lease: { holder: ME } };
+  for (const why of ["not_still", "slam_stale", "recognition_busy"]) {
+    let left = 3;
+    const s = truck(real(at), { answer: (what) => (what === "look" && left-- > 0 ? { t: "reject", reason: why } : null) });
+    s.press("look");
+    assert.deepEqual(await s.run(), ["look", "look", "look", "look"]);
+    assert.equal(s.task.job, null);
+  }
+  const no = truck(real(at), { answer: () => ({ t: "reject", reason: "parent_moved" }) });
+  no.press("look");
+  assert.deepEqual([await no.run(), no.task.job], [["look"], null]);
+  const gone = truck(real(at), { answer: () => { gone.state = { ...gone.state, recognition_handoff: null }; return { t: "reject", reason: "not_still" }; } });
+  gone.press("look");
+  assert.deepEqual([await gone.run(), gone.task.job], [["look"], null]);
+});
+
 test("on the way: the stage, a question only when the vehicle has one, and what nobody checked is told", () => {
   const on = (phase, more = {}) => real({ mission: { status: "running", mission_id: "M1", phase, end_reason: null }, ...more });
   const card = (st) => operateView({ st, hub: HUB, task: null, marks: MARKS });
