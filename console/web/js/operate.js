@@ -377,16 +377,16 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
   const mid = notes(uncheckedLines(st)) + list(st, stage);
-  if (ask) {
-    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
-  }
-  const w = lostWait(st);
+  const w = lostWait(st); // before a question: nothing takes its answer until the run goes on
   const kept = task?.refused?.step === "lease" && task.refused.why === "lease_reserved"; // for the screen that broke off
   if (w && live && (kept || job?.kind !== "resume")) {
     const { title, text, goOn } = waitView(st, { clientId });
     if (kept) return { ...STILL, title, text: "조종권이 처음 조종하던 화면에 남아 있습니다. 처음 조종하던 화면에서 누르세요. 그 화면을 쓸 수 없으면 10초쯤 뒤에 여기서 다시 누르세요.", mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
     if (!goOn) return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, side: [], stage, stopped }; // the other screen's to go on
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
+  }
+  if (ask) {
+    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
   }
   const held = missionActive(st) && live ? standWords(st) : null;
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };

@@ -75,6 +75,16 @@ def test_one_move_or_a_persons_word_opens_so_much_of_the_way_ahead():
     assert backing(came_m=0.0, reach_m=0.9, open_m=1.0, at_m=0.6)[0].blocked == "occupied"
 
 
+def test_a_persons_word_opens_the_stop_past_the_ways_end_too():
+    """2 cm of the way left and the ground dark just behind the truck: the stop is asked past the end."""
+    def allowed(open_m):
+        _, lay = backing(came_m=0.0, reach_m=0.02, open_m=open_m)
+        return lay.limit(1.13, current_pose=HERE, curvature_inv_m=0.0, direction=-1, loaded=True, cap_mps=0.06)
+
+    assert allowed(0.0)[0] == 0.0
+    assert allowed(1.0)[0] > 0.0
+
+
 @pytest.mark.parametrize("noted", [HERE, (0.4, -0.3, math.radians(20.0))])
 def test_the_way_in_moves_with_the_correction_as_the_scans_do(noted):
     assert backing(correction=(0.2, 0.1, math.radians(10.0)), noted=noted)[0].blocked is None

@@ -3425,9 +3425,11 @@ class MissionCore:
             unseen_ = bool((acting or out_) and obstacle_hold and why == "unknown"
                            and not (self.covered_stands and self.covered_stands[-1][1] == float(t)))
             blocked_now_ = bool((acting or out_) and obstacle_hold and why == "occupied")
+            if out_ and (blocked_now_ or unseen_):
+                self._way_out_held(t, rear, why)
             self._blocked_tick(t, rear, blocked_now_ or unseen_, why=why)
             waits_ = self.approach_blocked_on()
-            blocked_now_ = blocked_now_ or unseen_ and (ms.phase in REAL_GOES_ON_PHASES or waits_)
+            blocked_now_ = blocked_now_ or unseen_ and (ms.phase in REAL_PROGRESS_WARN_PHASES or waits_)
         watched_ = acting or self.real_transport_core() and ms.phase in self.WAY_OUT_PHASES
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
@@ -3441,9 +3443,12 @@ class MissionCore:
                 self._progress_tracker = trackers[ms.phase]
                 self._near_trail, self._blocked_since_s = deque(), None
         if self.real_transport_core() and not gate_only:
-            if not stopped_now or self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0:
+            # (backing out, a stand is told by the way not driven: the stop detector also asks for a still lift, a fresh
+            # SLAM and an expired command, and one tick without it would start the count again)
+            if not (self._way_out_stands(rear) if out_ else stopped_now) or self._blocked_seen_s is None \
+                    or t - self._blocked_seen_s > 1.0:
                 self._blocked_since_s = None
-            if blocked_now_:
+            if blocked_now_ and not out_:
                 self._blocked_seen_s = float(t)
                 if stopped_now and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
@@ -3452,7 +3457,7 @@ class MissionCore:
                     if not self.blocked_stands or t - self.blocked_stands[-1][1] > 0.1:
                         self.blocked_stands = [*self.blocked_stands, [float(t), float(t)]]
                     self.blocked_stands[-1][1] = float(t)
-            self._way_out_tick(t, rear, blocked_now_ and why == "unknown")
+            self._way_out_tick(t, rear)
         stalled_ = options.grid_planning and watched_ and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
         goes_on_ = ms.phase in REAL_GOES_ON_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
@@ -4151,14 +4156,29 @@ class MissionCore:
     WAY_OUT_WAIT_S = 5.0  # many whole scans: what is unseen by then stays unseen from here
     WAY_OUT_MOVE_M = 0.10  # the one move by itself, along the way out
     WAY_OUT_OPEN_M = 1.0  # after the person's word: more than a way out is long
+    WAY_OUT_STILL_M = 0.02
     _way_out = None  # {"key", "step": 0 | "move" | "ask" | "open", "at", "odom", "left_m"}
+    _way_out_at = None  # where the wheels had it when the stand began
+
+    def _way_out_stands(self, rear) -> bool:
+        odom, at = self._blocked_odom(rear), self._way_out_at
+        return at is not None and math.hypot(odom[0] - at[0], odom[1] - at[1]) <= self.WAY_OUT_STILL_M
+
+    def _way_out_held(self, t: float, rear, why: str) -> None:
+        """The way out is held at zero before a cell this tick, by the measured motion's hold or by the loop's last cap."""
+        self._blocked_seen_s, self._blocked_why_now = float(t), str(why)
+        if self._blocked_since_s is None:
+            self._blocked_since_s, self._way_out_at = float(t), self._blocked_odom(rear)
+        guard = self.withdraw_guard
+        if guard is not None and guard["phase"] == self.ms.phase:
+            guard["since"] = float(t)  # its check is passed and goes on: the ten seconds are not for this stand
 
     def way_out_open_m(self) -> float:
         """How far along the way out the layer lets cells nobody has seen pass; what is seen there still stops it."""
         st = self._way_out
         return 0.0 if st is None or st["key"] != (self.commands.mission_id, self.ms.phase) else float(st["left_m"])
 
-    def _way_out_tick(self, t: float, rear, unseen: bool) -> None:
+    def _way_out_tick(self, t: float, rear) -> None:
         """The way the truck came in by passes unseen (``real_layer.on_way_in``). Held before unseen cells even so, it
         goes ``WAY_OUT_MOVE_M`` further once by itself, to see from there; standing again, it asks the person whether
         the way behind is clear, and waits: the mission does not end on it."""
@@ -4172,13 +4192,18 @@ class MissionCore:
         if st["step"] == "move":
             odom = self._blocked_odom(rear)
             st["left_m"] = max(0.0, self.WAY_OUT_MOVE_M - math.hypot(odom[0] - st["odom"][0], odom[1] - st["odom"][1]))
-        since = self._blocked_since_s
-        stood = unseen and since is not None and self.commands.work_elapsed(max(since, st["at"]), t) >= self.WAY_OUT_WAIT_S
+        since, seen = self._blocked_since_s, self._blocked_seen_s
+        held = since is not None and seen is not None and t - seen <= 0.5
+        unseen = held and self._blocked_why_now == "unknown"
+        if held and not unseen:
+            self._operator_drop(t, "way_clear")  # something stands there now: an answer from before is not about it
+        stood = (unseen and seen > st["at"]
+                 and self.commands.work_elapsed(max(since, st["at"]), seen) >= self.WAY_OUT_WAIT_S)
         if st["step"] == 0 and stood:
             st.update(step="move", at=float(t), odom=self._blocked_odom(rear), left_m=self.WAY_OUT_MOVE_M)
             self.hooks.warn(t, "way_out_unseen", {"phase": ms.phase, "does": "moves", "ahead_m": self.WAY_OUT_MOVE_M},
                             key=(*key, "moves"))
-        elif st["step"] == "move" and stood:
+        elif st["step"] in ("move", "open") and stood:
             st.update(step="ask", at=float(t), left_m=0.0)
             self.hooks.warn(t, "way_out_unseen", {"phase": ms.phase, "does": "asks"}, key=(*key, "asks"))
         if st["step"] == "ask":
@@ -4186,12 +4211,12 @@ class MissionCore:
 
     def _way_out_ask(self, t: float, st: dict, unseen: bool) -> None:
         if not unseen:
-            if self._blocked_since_s is None:
+            if self._blocked_since_s is None:  # a second without the hold, or on its way again
                 self._operator_drop(t, "way_clear")  # it has seen the ground meanwhile: nothing to ask
             return
         verdict = self._operator_gate(t, "way_clear", True)
         if verdict == "confirm":
-            st.update(step="open", left_m=self.WAY_OUT_OPEN_M)
+            st.update(step="open", at=float(t), left_m=self.WAY_OUT_OPEN_M)
             self._operator_drop(t, "way_clear")
         elif verdict == "reject":
             self.operator_request_again(t)  # it stands; the question stays, for when the way has been cleared
@@ -12609,7 +12634,7 @@ class MissionCore:
         limit = int(getattr(self.options, "real_blocked_replans", 0) or 0)
         if limit <= 0 or ms.phase not in trackers or not (ms.phase in self.STOP_REPLAN_PHASES or self.approach_way_open()):
             self._blocked_acc = None
-            if self.approach_blocked_on() or ms.phase in self.WAY_OUT_PHASES:
+            if self.approach_blocked_on():
                 self._blocked_why_now = str(why) if held else self._blocked_why_now
             return
         tracker = trackers[ms.phase]
@@ -12649,6 +12674,8 @@ class MissionCore:
         if self.real_transport_core():
             if held and why == "occupied":
                 self.note_end_refusal(t)
+            if held and self.ms.phase in self.WAY_OUT_PHASES:
+                self._way_out_held(t, rear, why)
             self._blocked_tick(t, rear, held, at_goal=True, why=why)
 
     _end_refused_t = None
@@ -15209,7 +15236,7 @@ class MissionCore:
         self.backoff_steer, self.steer_stands = None, ()
         self.covered_stands, self.covered_sectors, self.blocked_stands = (), (), ()
         self.own_stands = self.held_stands = ()
-        self._way_out = None
+        self._way_out = self._way_out_at = None
         self.real_cusp_ready = self._stand_check = self._stand_left = None  # a stand at a leg's end is that way's
         self.observe_failed_needed = None
         self.fresh_depth_wait = None

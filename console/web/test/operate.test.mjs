@@ -325,6 +325,8 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const asks = on({ blocked_wait: { phase: "extract", since_s: 12, why: "unknown" }, operator_request: { kind: "way_clear", serial: 3 } });
   assert.match(`${asks.title} ${asks.text}`, /차 뒤로 1 m 안에.*없나요\? .*\[예\]를 누르세요/);
   assert.equal(asks.go.act, "yes");
+  const both = on({ operator_request: { kind: "way_clear", serial: 3 }, operator_wait: { reason: "moved_in_silence", left_s: null, resume: false, loaded: true } });
+  assert.equal(both.go.act, "resume"); // the question comes back once the run goes on: until then nothing takes its answer
   assert.match(on({ covered_wait: { phase: "return_home", since_s: 8, sectors: [8] } }).title, /라이다/);
   assert.match(on({ plan_wait: { phase: "return_home", since_s: 3, detour: true, limit_s: 60 } }).title, /다른 길/);
   const long = on({ plan_wait: { phase: "return_home", since_s: 75, detour: true, limit_s: null } });

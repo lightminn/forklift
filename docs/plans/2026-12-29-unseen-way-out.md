@@ -19,11 +19,23 @@ floor there from the LiDAR. The truck was leaving that cell, not driving to it. 
 - **Held even so for 5 s**, it goes 10 cm further once by itself at the stage's own speed, to see from there.
 - **Standing again**, it asks: "차 뒤로 1 m 안에 사람이나 물건이 없나요?" [예] opens the rest of the way (what is seen still
   stops it). [아니오] leaves it standing and the question stays. The mission does not end on it, however long it takes.
+- Any moment the cells are seen empty it goes on by itself, answered or not. If something is seen there while the question is
+  open, the question goes, and a new one comes only if the ground is unseen again: an old answer opens nothing. A [예] that did
+  not free the truck within 5 s is asked about again.
+- The ten seconds a withdrawal has from its check to its first drive do not count this stand (they ended the mission before
+  the question came).
 - The page says from the fifth second why it stands and what helps, for unseen and for occupied cells.
 - `progress_stalled` is recorded each minute, and `way_out_unseen` when it moves and when it asks.
 
 The 1.2 m, the 10 cm and the 5 s are not measured values. A way out is 0.55 m at most today, so 1.2 m covers it; 10 cm is less than the
 stopping distance the layer keeps clear anyway; 5 s is the time after which the page tells of a stand.
+
+## Review
+
+Codex, once (2026-12-29): one P1 (the ten seconds before a withdrawal's first drive) and four P2 (the stop past the way's end stayed
+closed after a [예]; a question hid the [이어 가기] button; an answer from before something was seen there; a stand the
+stop detector doubts now and then, or held by the last cap alone, was not told). All taken, each with a test. The HIL's
+stand-in for a person answers every question [예], so a run that needed `way_clear` is not counted as going by itself.
 
 ## The rule that still stops: an unseen cell behind, off the way in
 

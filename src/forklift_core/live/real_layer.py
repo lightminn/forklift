@@ -321,7 +321,10 @@ def on_way_in(snapshot, job):
               for d in (0.0, stop / 2, stop)]
     if ahead > 0.0 and job["path_ahead"] is not None:
         poses, arc, _ = resample_path(np.asarray(job["path_ahead"], dtype=float), WAY_IN_EVERY_M / 2, ahead + stop)
+        x, y, yaw = poses[-1]  # and straight on past the way's end: the stop is asked there too
+        past = np.arange(0.0, ahead + stop - float(arc[-1]) + WAY_IN_EVERY_M / 2, WAY_IN_EVERY_M / 2)
         spots += [(tuple(p), shape) for p in poses]
+        spots += [((x + back * d * math.cos(yaw), y + back * d * math.sin(yaw), yaw), shape) for d in past]
     nx, ny = snapshot.state.shape
     cells = np.concatenate([shape_cells(snapshot, p, fp, grow)[0] for p, fp in spots])
     cells = cells[(cells[:, 0] >= 0) & (cells[:, 0] < nx) & (cells[:, 1] >= 0) & (cells[:, 1] < ny)]
