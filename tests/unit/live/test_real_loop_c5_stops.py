@@ -34,7 +34,7 @@ def rear_gap(r, box):
     return (rx - box[0]) * hx + (ry - box[1]) * hy - box[2] * abs(hx) - box[3] * abs(hy)
 
 
-def stands_short_of(r, box, ticks=600, margin=0.05):
+def stands_short_of(r, box, ticks=600, margin=0.05, phase="withdraw"):
     """The permission's stop: the allowed speed falls with the gap (v·latency + v²/2a + margin within it), so the
     truck may still creep while its speed allows a stop short of the box -- the gap never closes past the margin and
     the truck is (nearly) still at the end."""
@@ -42,7 +42,7 @@ def stands_short_of(r, box, ticks=600, margin=0.05):
     for _ in range(ticks):
         r.tick()
         gaps.append(rear_gap(r, box))
-    assert r.core.ms.phase == "withdraw"
+    assert r.core.ms.phase == phase
     assert min(gaps) >= margin - 1e-3, (min(gaps), gaps[-1])
     assert abs(r.loop.speed.signed_mps) <= 0.01, r.loop.speed.signed_mps
 
@@ -57,7 +57,7 @@ def real_gate(r):
     revolution inside one approved segment can be ``on`` and only the gate's own rules turn it off (Codex PR-c1 impl
     rounds 4-5 P2)."""
     from forklift_core.live.inside_free_gate import Approval, InsideFreeGate
-    from forklift_core.live.real_loop import LATE_TICK_S
+    from forklift_core.live.real_loop import LATE_START_S
 
     m = r.mcu
     m.count_valid = True
@@ -65,7 +65,7 @@ def real_gate(r):
             "lift_origin_count": m.LIFT_ORIGIN, "lift_epoch": m.LIFT_EPOCH, "lidar_sha256": "rig"}
     gate = InsideFreeGate(approvals={k: Approval((-1.0, 1.0), bind) for k in ("loaded", "unloaded")},
                           counts_per_m=m.COUNTS_PER_M, reading_error_m=0.001, speed_bound_mps=0.02,
-                          lidar_sha256="rig", transition_margin_s=LATE_TICK_S)
+                          lidar_sha256="rig", transition_margin_s=LATE_START_S)
     r.loop.inside_free = gate
     r.layer.inside_free_gate = gate.verdict
     return gate
@@ -116,22 +116,24 @@ def test_a_layer_context_changed_after_the_ask_waits_for_its_own_key():
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
 
 
-def test_a_carried_pallet_that_reflects_stands_the_extract_with_bounded_cause_rows():
-    """The loaded self-reflection case (2a rows, a stop expected): the extract stands while the carried pallet gives
-    returns; the cause rows stay bounded over the stand (a re-install alone adds none) and carry the zero's basis and
-    the frames actually written; the returns gone, the transport goes on."""
+def test_a_carried_pallet_that_reflects_does_not_hold_the_extract_and_a_box_behind_it_does():
+    """The loaded self-reflection case: the carried pallet's returns hide the ground at its far edge. Nobody has seen it
+    ("unknown", the one reason the extract stood here before 2026-12-29), and the truck is leaving it by the way it came:
+    it goes on, backwards only. A box behind it is seen: it stands short of it, and goes on once the box is gone. The
+    returns gone, the transport completes (docs/plans/2026-12-29-unseen-way-out.md)."""
     r = rig()
     run_until(r, lambda rec: r.core.ms.phase == "extract", limit=30000)
     r.carried_returns = True
-    r.tick(20)
     k = len(r.transport.sent)
-    n0 = len(rows(r, "cap_zero"))
-    r.tick(200)
-    assert r.core.ms.phase == "extract" and not moving(r.loop_drives(k))
-    cz = rows(r, "cap_zero")
-    assert 1 <= len(cz) and len(cz) - n0 <= 2, [(e["reason"], e["check"]) for e in cz]
-    assert all("written" in e and e["check"] in ("layer", "residual", "measured", "opposite",
-                                                   "key_wait") for e in cz), cz
+    r.tick(60)
+    sent = moving(r.loop_drives(k))
+    assert r.core.ms.phase == "extract" and sent and all(d.left_wheel_rad_s < 0.0 for d in sent)
+    assert not [e for e in rows(r, "cap_zero") if e["reason"] == "unknown"]
+    box = behind(r, 0.55)
+    r.extra_boxes = (box,)
+    stands_short_of(r, box, phase="extract")
+    r.extra_boxes = ()
+    run_until(r, lambda rec: r.core.ms.phase != "extract", limit=30000)
     r.carried_returns = False
     run_until(r, lambda rec: r.core.commands.status in ENDED, limit=30000)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")

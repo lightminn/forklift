@@ -38,7 +38,7 @@ def late(r, how):
         r.tick()
 
 
-@pytest.mark.parametrize("how", [100, 300, "silent"])
+@pytest.mark.parametrize("how", [200, 300, "silent"])  # at 100 the board still has its command (150 ms)
 @pytest.mark.parametrize("at", ["arming", "unproven"])
 @pytest.mark.parametrize("leg", [1, 2])
 def test_a_moment_lost_at_the_start_starts_again(leg, at, how):
@@ -170,21 +170,12 @@ def test_a_new_arm_on_the_way_whose_first_byte_came_late_is_asked_again():
     assert r.core.commands.status == "running" and "back_to_start" not in [e.event for e in r.permit.events]
 
 
-def test_a_start_lost_again_and_again_waits_for_a_person_and_their_press_starts_it():
-    from test_real_loop_operator_wait import resume
-
+def test_a_start_lost_again_and_again_is_tried_on():
     r = starting(1, "arming")
     for _ in range(12):
         late(r, 300)
         run_until(r, lambda: r.permit.state == ra.ARMING or r.arbiter.operator_wait is not None, limit=1500)
-        if r.arbiter.operator_wait is not None:
-            break
-    assert r.arbiter.operator_wait.reason == "computer_too_slow" and r.core.commands.status == "running"
-    arms = r.mcu.arms
-    r.tick(1700)  # 34 s: longer than a start is tried for
-    assert r.mcu.arms == arms  # nothing is asked meanwhile
-    r.loop._fresh_ns = r.now  # noqa: SLF001 -- a scan of now (the rig has no processed ones)
-    resume(r)
+        assert r.arbiter.operator_wait is None and r.core.commands.status == "running"
     run_until(r, lambda: ended(r), limit=6000)
     assert r.core.commands.end_reason == "approach_only_done"
 

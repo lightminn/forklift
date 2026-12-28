@@ -122,7 +122,7 @@ class Site:
     to it, the S10 precondition record bound to the board this test gives."""
 
     def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True, bounds=None,
-                 pallet=None, pallet_size=(0.6, 0.4), product=PRODUCT):
+                 pallet=None, pallet_size=(0.6, 0.4), pallet_kind=None, product=PRODUCT):
         self.root, self.product = root, product
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -155,6 +155,8 @@ class Site:
         self.pallet = list(PALLET if pallet is None else pallet)
         s10a.update(map_id=self.map_id, check_pallet_pose=self.pallet, start_rear=[0.0, 0.0, 0.0])
         s10a["pallet"].update(depth_m=float(pallet_size[0]), width_m=float(pallet_size[1]), surface_m=0.0)
+        if pallet_kind is not None:  # its own insertion depth (config/real/pallet_kinds.yaml)
+            s10a["pallet"]["kind"] = pallet_kind
         s10a["destination"].update(surface_m=0.0)
         if bounds is not None:
             s10a["bounds"] = list(bounds)

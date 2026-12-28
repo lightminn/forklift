@@ -196,3 +196,12 @@ def test_target_insertion_depth_takes_a_diagnostic_reserve():
             pallet_geometry.target_insertion_depth_m(
                 0.60, carriage_limit_m=0.346, reserve_m=reserve
             )
+
+
+def test_a_kinds_own_insertion_depth_takes_the_rules_place_within_the_pallet_and_the_carriage():
+    assert pallet_geometry.target_insertion_depth_m(0.295, 0.346) == pytest.approx(0.177)
+    assert pallet_geometry.target_insertion_depth_m(0.295, 0.346, kind_insert_m=0.275) == pytest.approx(0.275)
+    assert pallet_geometry.target_insertion_depth_m(0.25, 0.346, kind_insert_m=0.275) == pytest.approx(0.25)
+    assert pallet_geometry.target_insertion_depth_m(0.6, 0.27, kind_insert_m=0.275) == pytest.approx(0.27 - 0.016)
+    with pytest.raises(ValueError):
+        pallet_geometry.target_insertion_depth_m(0.295, 0.346, kind_insert_m=0.0)

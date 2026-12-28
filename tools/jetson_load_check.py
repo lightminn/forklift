@@ -24,7 +24,7 @@ import yaml
 
 TICK_NS = 20_000_000          # real_run.TICK_NS: the 50 Hz schedule
 SKIP_FACTOR = 1.5             # an interval this many ticks long skipped a boundary
-GATE_BUDGET_NS = 25_000_000   # real_loop tick_slow: SLOW_TICK_S - EVIDENCE_READ_MAX_S after the tick's start
+GATE_BUDGET_NS = 35_000_000   # real_loop tick_slow: SLOW_TICK_S - EVIDENCE_READ_MAX_S after the tick's start
 MIN_CANDIDATES = 500          # row 31: provisional, the normal DRIVE candidates that reached the gate
 GATE_FAILS = ("tick_slow", "write_late", "measurement_stale", "evidence_slow")
 LAYER_EVENTS = ("layer_overdue", "layer_latency_exceeded", "layer_first_map_missing", "layer_worker_dead")

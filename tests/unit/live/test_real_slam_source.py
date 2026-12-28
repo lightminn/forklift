@@ -297,6 +297,37 @@ def test_a_forced_request_tags_the_first_scan_after_its_time():
     assert out[0][0].attempt == 3
 
 
+@pytest.mark.parametrize("map_yaw_deg", [180.0, 178.8])
+def test_the_slam_goes_on_with_the_laser_its_map_was_made_with(map_yaw_deg):
+    """The LiDAR's direction corrected by 1.2 degrees on a map made before (2026-12-28): slam_toolbox would lay the map's own
+    scans again with the new one at its first loop closure. The laser stands where it stands, whoever is told of the truck."""
+    from forklift_core.localization.slam_pose import compose
+
+    now, then = (-0.13, 0.0, 1.05, math.radians(178.8)), (-0.13, 0.0, 1.05, math.radians(map_yaw_deg))
+    flat = lambda v: (v[0], v[1], v[3])  # noqa: E731
+    r = Rig(base_from_laser=now, map_laser=then)
+    r.bridge.laser_checked = rl.laser_digest(then)
+    r.odom = (2.0, -1.0, 0.7)
+    r.history.clear()
+    r.hist_to(r.now)
+    r.started()
+    hello = next(f for f in r.bridge.got if isinstance(f, rl.Hello))
+    assert hello.base_from_laser == pytest.approx(then)
+    assert compose(hello.start_pose, flat(then)) == pytest.approx(compose((1.0, 2.0, 0.3), flat(now)))
+    items, sent = r.one()
+    assert compose(sent.scan.odom_from_base, flat(then)) == pytest.approx(compose(r.odom, flat(now)))
+    # what comes back is the truck's: the laser in the map by the bridge's pose is the laser by the truck's
+    corr = (0.4, -0.2, 0.1)
+    assert compose(corr, compose(sent.scan.odom_from_base, flat(then))) == pytest.approx(compose(compose(corr, r.odom), flat(now)))
+    assert items
+    if map_yaw_deg == 178.8:  # the map's own: told as ever
+        assert sent.scan.odom_from_base == pytest.approx(r.odom) and hello.start_pose == pytest.approx((1.0, 2.0, 0.3))
+    r.src.seed(1, (3.0, 1.0, 0.0), r.s(r.now))
+    r.step()
+    [seed] = [f for f in r.bridge.frames() if isinstance(f, rl.Seed)]
+    assert compose(seed.start_pose, flat(then)) == pytest.approx(compose((3.0, 1.0, 0.0), flat(now)))
+
+
 def seed_to_ready(r, epoch=1, pose=(3.0, 1.0, 0.0)):
     sid = r.src.seed(epoch, pose, r.s(r.now))
     assert not r.src.can_seed() and not r.src.can_confirm() and r.src.seed_state(epoch) == ("seeding", None)

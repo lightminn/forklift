@@ -81,6 +81,9 @@ class FakeOwner:
         self.gravity, self.shake = tuple(cfg.get("gravity", (0.0, 0.0, 9.81))), tuple(cfg.get("shake", (0.0, 0.0, 0.0)))
         self.lose_file = cfg.get("lose_file")
         self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
+        # "once" or "always" written there: one sample, or every one from then on, received ``late_ms`` after it was taken,
+        # as a program held up in its receiving thread has them (the truck 2026-12-28)
+        self.late_file, self.late_ms, self._late_ns = cfg.get("late_file"), float(cfg.get("late_ms", 0.0)), 0
         self._cap_armed = False
         self.log = log
         self.guard = threading.Lock()
@@ -180,11 +183,27 @@ class FakeOwner:
             with self.guard:
                 c = self.consumer if self.lost is None else None
                 if c is not None:
-                    dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
+                    taken = time.monotonic_ns()
+                    late = self._late()
+                    dev_us = ((time.monotonic_ns() - self._late_ns if late != "once" else taken) // 1000) % (1 << 32)
                     c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", self._accel())
                     c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 0.0))
             nxt += period
             self._halt.wait(max(0.0, nxt - time.monotonic()))
+
+    def _late(self):
+        """The late file seen: this sample waits its ``late_ms`` here."""
+        if self.late_file is None or not os.path.exists(self.late_file):
+            return None
+        with open(self.late_file, encoding="utf-8") as f:
+            how = f.read()
+        if not how:
+            return None
+        self.late_file = None
+        self.log.later("late", time.monotonic_ns(), how=how)
+        time.sleep(self.late_ms / 1000.0)
+        self._late_ns = int(self.late_ms * 1e6) if how == "always" else 0
+        return how
 
     def start(self):
         self.running = True

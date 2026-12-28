@@ -174,6 +174,40 @@ def test_an_approved_owner_imu_arms_and_drives_without_the_imu_bypass(mcu_model,
         assert ev[:3] == ["locked", "started", "attached"] and ev[-3:] == ["detached", "closed", "released"], ev
 
 
+@pytest.mark.parametrize("how", ["once", "always"])
+def test_samples_received_late_as_the_mission_starts_do_not_keep_it_from_going(mcu_model, tmp_path, how):
+    """The truck, 2026-12-28 (three starts of three): one sample received 0.12 s late as a mission starts, under the truck's
+    own bound and limits; then every sample so late from there on."""
+    site, late = owner_site(tmp_path / "site", stand=True, as_shipped=True), tmp_path / "late"
+    with operating(mcu_model, tmp_path, site, duration_s=150, extra_argv=owner_argv(site),
+                   fake_owner=fake(tmp_path, late_file=str(late), late_ms=120)) as run:
+        assert run.wait_console() is not None, _explain(run)
+        c = OperatingConsole(run.port)
+        try:
+            reg = _ready_without_imu_bypass(c)
+            late.write_text(how)
+            r = _submit(c, reg)
+            assert r["t"] == "ack", r
+            s = c.wait(lambda s: s["self_checks"] or s["permit"]["state"] == "LATCHED", 120)
+            assert [q["kind"] for q in s["self_checks"]] == ["lifted"], (s["permit"], s["mission"], s["last_refusal"])
+            assert s["imu_off"] == (None if how == "once" else "imu_no_baseline") and "imu" not in s["bypassed"], s
+        finally:
+            with contextlib.suppress(Exception):
+                c.close()
+            run.bridge.closing()
+            code = run.finish(signal.SIGINT, timeout=60)
+        rows = run.rows()
+        assert code == 0, _explain(run)
+        assert [e["reason"] for e in _events(rows, "end")[-1]["results"]] == ["s10_lifted"]
+        assert [e["how"] for e in owner_events(tmp_path) if e["event"] == "late"] == [how]
+        diag = _events(rows, "imu_delay_diag")[-1]
+        warned = [w["kind"] for w in _events(rows, "warning") if w["kind"] in ("imu_watch_off", "board_let_go", "arm_retry")]
+        print("LATE", json.dumps({"how": how, "diag": diag, "warned": warned}))
+        assert diag["stopped"] is None and diag["late_n"] >= 1 and diag["apart"] is (how == "always")
+        assert ("imu_watch_off" in warned) is (how == "always")
+        assert imu_delay_check.check(run.out / "run.jsonl")["verdict"] == ("not_exceeded" if how == "once" else "exceeded")
+
+
 def test_no_approval_keeps_the_imu_closed_and_nothing_moves(mcu_model, tmp_path):
     site = owner_site(tmp_path / "site", approval=False)
     with operating(mcu_model, tmp_path, site, duration_s=60, extra_argv=owner_argv(site),

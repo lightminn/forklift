@@ -353,6 +353,14 @@ class ReplayImu(_Anchored):
         self.counts["before_boot_boundary"] += len(out) - len(kept)
         return kept
 
+    @property
+    def stopped(self) -> str | None:
+        return self.src.stopped
+
+    @property
+    def gone(self) -> bool:
+        return self.src.gone
+
     def generation(self) -> int:
         if self.input_ns is not None:
             self._clock["ns"] = max(self._clock["ns"], self.input_ns)

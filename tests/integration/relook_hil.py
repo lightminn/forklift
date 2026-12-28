@@ -20,6 +20,7 @@ from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, Op
                                      _motion_bytes, operating)
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
+from forklift_core.live.real_run import kind_insert_m
 from forklift_core.plant import steer_link
 from forklift_core.plant.lift_timed import load_lift_timed
 
@@ -29,6 +30,7 @@ LINK = steer_link.DEFAULT_PATH
 # 0.619 with its taped row. The bench had set the nominal to this, and the taped row then took the 4.3 cm off twice
 LENS_BASE_X = 0.576
 DEPTH, WIDTH = 0.30, 0.42  # the bundled pallet's 42 face
+INSERT_M = kind_insert_m("bundled")  # how deep the forks go into it (config/real/pallet_kinds.yaml)
 B_LENS_M = 1.75  # recognition_bundled.yaml b_observe_distance_m
 # the lens-to-face distance the fake camera is sure of the pallet within: the truck's own frames of 2026-12-23, as the
 # operating run reads them since 2026-12-25, are counted at 0.73 m (8 of 12) and nearer, and are not at 0.83 m (2 of 11)
@@ -311,7 +313,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
         if approved is not None:  # bound to the file as it is now
             approved(cfg)
 
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), bounds=bounds, also=also, as_shipped=imu is not None,
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), pallet_kind="bundled", bounds=bounds, also=also, as_shipped=imu is not None,
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
@@ -342,4 +344,4 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                 run.finish(signal.SIGINT, timeout=60)
 
 
-__all__ = ["B_LENS_M", "DEPTH", "Relook", "relooking", "_motion_bytes"]
+__all__ = ["B_LENS_M", "DEPTH", "INSERT_M", "Relook", "relooking", "_motion_bytes"]

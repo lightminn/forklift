@@ -273,12 +273,15 @@ LOADED_SEAT_M = 0.02
 LOADED_SEAT_RAD = 0.02
 
 
-def on_the_seat(rel, inserted_offset_m: float) -> bool:
+def on_the_seat(rel, inserted_offset_m: float, *, side_m: float | None = None, turned_rad: float | None = None) -> bool:
     """The pallet's centre as seen from the rear axle (``rel``) within LOADED_SEAT_M along and across and LOADED_SEAT_RAD in
-    heading (either way round) of the nominal seat (``inserted_offset_m`` ahead, centred, aligned)."""
+    heading (either way round) of the nominal seat (``inserted_offset_m`` ahead, centred, aligned). ``side_m`` /
+    ``turned_rad``: another bound across and in heading."""
+    side = LOADED_SEAT_M if side_m is None else side_m
+    most = LOADED_SEAT_RAD if turned_rad is None else turned_rad
     dx, dy, dyaw = float(rel[0]) - inserted_offset_m, float(rel[1]), float(rel[2])
     turned = math.atan2(math.sin(2.0 * dyaw), math.cos(2.0 * dyaw)) / 2.0  # 0 and pi are the same seat
-    return abs(dx) <= LOADED_SEAT_M and abs(dy) <= LOADED_SEAT_M and abs(turned) <= LOADED_SEAT_RAD
+    return abs(dx) <= LOADED_SEAT_M and abs(dy) <= side and abs(turned) <= most
 
 
 def deliverable_as_carried(cargo: CargoState, rel, inserted_offset_m: float, *, supported: bool) -> str | None:

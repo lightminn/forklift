@@ -448,6 +448,20 @@ def _pose3(v) -> bool:
             and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v))
 
 
+def map_laser(bundle) -> tuple | None:
+    """base_link <- laser (x, y, z, yaw) the map in the folder ``bundle`` was made with (its manifest's settings); None: a
+    map that does not say, or none. The SLAM goes on with it on that map whatever ``lidar.yaml`` says since: slam_toolbox lays the map's
+    own scans again with the laser of the new ones at a loop closure, 2 cm out per metre and degree."""
+    if bundle is None:
+        return None
+    try:
+        said = json.loads((Path(bundle) / "manifest.json").read_text("utf-8"))["settings"]["laser_xyz_yaw"]
+        said = tuple(float(v) for v in said)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return said if len(said) == 4 and all(map(math.isfinite, said)) else None
+
+
 def read_site_map(site: SiteBundle, expected_map_id):
     """``(map_id, Grid)`` of the row's bundle, every file read once and hashed and parsed from the same bytes (the
     shared ``slam_map.load_bundle`` reads the grid twice: Codex U2b round 1 P2-3). ``SiteRefused`` naming the first
