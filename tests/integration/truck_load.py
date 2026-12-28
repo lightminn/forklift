@@ -49,8 +49,29 @@ def _hook(call_us: float):
     return hook
 
 
-def install(*, call_us: float = 0.0, layer_ms: float = 0.0) -> None:
+def _walled(y_m: float) -> None:
+    """The registered map the LiDAR's silence is asked of (``MapView`` alone) with a wall along the left, ``y_m`` off the
+    start: the HIL's own map is empty, the truck's had something in the sectors that never answered."""
+    import numpy as np
+
+    from forklift_core.live import map_view
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    init = map_view.MapView.__init__
+    occ = np.zeros((600, 300), bool)
+    occ[:, int((y_m + 7.5) / 0.05):int((y_m + 7.5) / 0.05) + 3] = True
+
+    def init_(self, _occupancy, *a, **k):
+        init(self, OccupancyGrid(-10.0, -7.5, 0.05, occ), *a, **k)
+
+    map_view.MapView.__init__ = init_
+
+
+def install(*, call_us: float = 0.0, layer_ms: float = 0.0, wall_y_m: float | None = None) -> None:
     from forklift_core.live import real_layer, real_run
+
+    if wall_y_m is not None:
+        _walled(wall_y_m)
 
     os.environ[LAYER_MS] = str(layer_ms)
     if layer_ms > 0:

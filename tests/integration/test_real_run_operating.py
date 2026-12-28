@@ -306,6 +306,7 @@ class ScanProducer(threading.Thread):
         self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
         self.first_empty_ns = None
         self.behind_m, self.behind_unseen, self.ahead_unseen = None, False, False
+        self.silent_deg = None  # (from, to): nothing comes back from these bearings of the truck (0 ahead, left positive)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
     def cut(self):
@@ -331,6 +332,9 @@ class ScanProducer(threading.Thread):
             r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) <= math.radians(60.0)] = self.no_return
         if self.ahead_unseen and not empty_:
             r[np.abs(-math.pi + 2 * math.pi / self.n * np.arange(self.n)) >= math.radians(120.0)] = self.no_return
+        if self.silent_deg is not None and not empty_:
+            b = np.mod(360.0 / self.n * np.arange(self.n) + 180.0, 360.0) - 180.0  # from its -180 deg, straight ahead
+            r[(b >= self.silent_deg[0]) & (b < self.silent_deg[1])] = self.no_return
         return list(r)
 
     def run(self):

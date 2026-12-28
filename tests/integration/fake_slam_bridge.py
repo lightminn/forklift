@@ -5,6 +5,8 @@ instance's first scan's odometry, the seventh start scan followed by the end sta
 ``start_end`` for the hello),
 ``cancel`` answered ``void``. ``fault_after`` scans of a localized instance: a ``fault`` state instead of a reply.
 ``reply_delay_s``: each reply held that long (the next scan waits for it, as the bridge's one scan in flight).
+``reply_span``: (from, to) s: each held for a time between them instead; ``reply_slow``: (every so many, s): one of so
+many held that long instead.
 ``hold_end``: ids whose end state waits for ``release(id)``. ``hold_replies()`` / ``release_replies()``: scan
 replies kept from now until released. ``closing()``: the test is ending the run -- a broken
 connection after it ends the thread quietly; before it, it is the bridge's error.
@@ -16,6 +18,7 @@ Not slam_toolbox: nothing here is evidence of matching or of the bridge's timing
 from __future__ import annotations
 
 import os
+import random
 import select
 import socket
 import threading
@@ -35,6 +38,8 @@ class FakeBridge(threading.Thread):
         self.digest = None  # the hello's base_from_laser digest once compared (laser mode)
         self.path, self.seed_delay_s, self.seed_end, self.fault_after = str(path), seed_delay_s, seed_end, fault_after
         self.reply_delay_s = float(reply_delay_s)
+        self.reply_span = self.reply_slow = None
+        self._rng = random.Random(1)
         self._held = {int(i): threading.Event() for i in hold_end}
         self._holding = threading.Event()
         self.held_replies: list = []
@@ -186,7 +191,10 @@ class FakeBridge(threading.Thread):
                 if last:
                     self._end(c)
 
-            if self.reply_delay_s > 0:
-                self._timers.append((now + self.reply_delay_s, answer))
+            hold = self.reply_delay_s if self.reply_span is None else self._rng.uniform(*self.reply_span)
+            if self.reply_slow is not None and c["n"] % self.reply_slow[0] == 0:
+                hold = float(self.reply_slow[1])
+            if hold > 0:
+                self._timers.append((now + hold, answer))
             else:
                 answer()
