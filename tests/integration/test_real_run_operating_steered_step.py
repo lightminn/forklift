@@ -13,6 +13,7 @@ from relook_hil import LINK, SURE_M, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 from forklift_core.localization.slam_pose import compose, invert  # noqa: E402
+from forklift_core.mission.core import MissionCore  # noqa: E402
 from forklift_core.plant import steer_link  # noqa: E402
 
 WHOLE_S = 1200
@@ -63,7 +64,8 @@ def stood(mcu_model, tmp_path, name, **kw):
             "sideways_mm": None if rel is None else round(rel[1] * 1000, 1),
             "turned_deg": None if rel is None else round(math.degrees(rel[2]), 2)}))
         assert end["reason"] == "complete", end
-        assert abs(rel[1]) < 0.02 and abs(math.degrees(rel[2])) < 2.0, rel
+        # as far aside and turned as C takes a load (35 mm, 2.9 degrees; lead 2026-12-28)
+        assert abs(rel[1]) < MissionCore.C_SEAT_SIDE_M and abs(rel[2]) < MissionCore.C_SEAT_RAD, rel
         assert all(k is None or abs(k) <= 0.3 + 1e-6 for k in asks), max(abs(k) for k in asks if k is not None)
         assert any(q.get("steered") for q in went) is not bool(kw.get("straight"))
 
