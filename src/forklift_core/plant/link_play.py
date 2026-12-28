@@ -25,6 +25,7 @@ class LinkPlay:
         self._odo = LinkOdometry(link, steering)  # the one wheel estimate (it keeps it in an attribute named ``wheel``)
         self._reach: tuple[float, float] | None = None  # the wheels the history allows; None: a gap, any in the band
         self._reach_before: tuple[float, float] | None = None
+        self._bands: dict = {}  # ``curvature_band``'s answers
 
     # --- the STATE path (``odom_history.odometry_step``) -------------------------------------------------------------
     def valid(self, q: float) -> bool:
@@ -85,7 +86,17 @@ class LinkPlay:
         """The curvatures the wheels may really hold with the motor at any of ``angles`` or between them (the permit's
         stop arc, 2b): both branches, by the table's uncertainty either way. The history is not asked: the floor may push
         a standing wheel across the play with the motor held (Codex 2b r1 P1). One not read: any the motor is sent to.
-        ``past``: how far the motor may go beyond the outermost of them, within its range (the axis' response)."""
+        ``past``: how far the motor may go beyond the outermost of them, within its range (the axis' response). The table
+        does not change: the answers for the few angles a control cycle asks about again and again are kept."""
+        key = (angles, past)
+        got = self._bands.get(key)
+        if got is None:
+            if len(self._bands) >= 1024:
+                self._bands.clear()
+            got = self._bands[key] = self._curvature_band(*angles, past=past)
+        return got
+
+    def _curvature_band(self, *angles: float, past: float) -> tuple[float, float]:
         qs = [float(q) for q in angles]
         if not qs or not all(self.valid(q) for q in qs):
             qs = [-self.q_max, self.q_max]

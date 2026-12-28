@@ -1,5 +1,6 @@
 """docs/plans/2026-12-17-operator-loss-pause.md: the operator's lost connection stands the real truck armed for at most
-``grace_s`` in every stage; the same operator resumes it on evidence from after the loss, and any stop ends it."""
+``operator_wait_s`` in every stage; the same operator, back and answering, goes on on evidence from after the loss, and any stop
+ends it."""
 
 from dataclasses import replace
 
@@ -52,6 +53,14 @@ def back(r):
     r.lease = r.arbiter.lease.lease_id
 
 
+def stand(r, s):
+    """The lease back, the page's answers not counted yet: the wait goes on."""
+    renew, r.arbiter._renew = r.arbiter._renew, lambda *a: True  # noqa: SLF001
+    seconds(r, s)
+    r.arbiter._renew = renew  # noqa: SLF001
+    r.arbiter.lease = replace(r.arbiter.lease, renewed_mono=r.now / 1e9)
+
+
 def resume(r):
     r.say("mission_resume", mission_id=r.core.commands.mission_id)
 
@@ -81,10 +90,8 @@ def test_a_five_second_cut_stands_and_the_stage_goes_on(phase):
     assert {e["purpose"] for e in r.rows[begun:] if e.get("t") == "frame_queued"} == {"hold"}
     assert r.core.ms.phase == phase and r.core.ms.lift_command == lift
     assert r.core.commands.status == "running"
-    back(r)
-    r.tick(20)
-    assert r.arbiter.operator_wait is not None and r.core.ms.phase == phase  # the lease alone moves nothing
-    resume(r)
+    back(r)  # no press: the page answers again (the lead, 2026-12-28)
+    assert r.arbiter.operator_wait is not None
     run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
     run_until(r, lambda rec: r.core.commands.end_reason is not None)
     assert r.core.commands.end_reason == "complete", (r.core.commands.end_reason, r.permit.reason)
@@ -262,8 +269,19 @@ def test_a_second_loss_during_the_raise_counts_its_time_once_and_sinking_afresh(
     assert len([w for w in r.loop.warnings if w["kind"] == "operator_wait_lift_sank"]) == 1
 
 
-def test_twelve_seconds_without_the_operator_disarm_and_end():
+def test_five_minutes_are_waited_by_default():
     r = at("approach")
+    cut(r)
+    assert r.arbiter.operator_wait.until - r.arbiter.operator_wait.since == 300.0
+    seconds(r, 30.0)  # three times what ended the truck's mission on 2026-12-28
+    back(r)
+    run_until(r, lambda rec: r.arbiter.operator_wait is None, 60)
+    assert r.core.commands.status == "running" and r.permit.state == ra.DRIVING
+
+
+def test_past_its_time_without_the_operator_disarm_and_end():
+    r = at("approach")
+    r.arbiter.config = replace(r.arbiter.config, operator_wait_s=10.0)
     cut(r)
     seconds(r, 9.9)
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running"
@@ -273,9 +291,11 @@ def test_twelve_seconds_without_the_operator_disarm_and_end():
         ("start", None), ("end", "operator_lost")]
 
 
-def test_the_lease_back_without_the_button_ends_at_the_deadline():
+def test_the_lease_back_with_nothing_answered_ends_at_the_deadline():
     r = at("approach")
+    r.arbiter.config = replace(r.arbiter.config, operator_wait_s=10.0)
     cut(r)
+    r.echo = False  # the lease was the last thing the link brought
     back(r)
     run_until(r, lambda rec: r.core.commands.end_reason is not None, 700)
     assert r.core.commands.end_reason == "real:operator_lost"
@@ -357,10 +377,10 @@ def test_a_dead_slam_link_ends_the_wait_without_a_lease():
 def test_the_resume_waits_for_evidence_from_after_the_loss(phase):
     r = at(phase)
     cut(r)
-    back(r)
-    seconds(r, 1.0)
     new = r.loop._operator_evidence_new  # noqa: SLF001
     r.loop._operator_evidence_new = lambda: False  # noqa: SLF001
+    back(r)
+    seconds(r, 1.0)
     lift, sent = r.core.ms.lift_command, len(r.transport.sent)
     resume(r)
     r.tick(15)
@@ -442,7 +462,7 @@ def test_a_resume_read_past_the_deadline_is_late():
     r = at("approach")
     cut(r)
     back(r)
-    seconds(r, 1.0)
+    stand(r, 1.0)
     r.arbiter.operator_wait = replace(r.arbiter.operator_wait, resume=True, until=(r.now + r.step_ns) / 1e9 + 0.002)
     clock = r.loop.clock
     tick = r.loop._operator_wait_tick  # noqa: SLF001
@@ -464,7 +484,7 @@ def test_a_lease_or_a_page_gone_during_the_resumes_own_tick_is_no_resume(gone):
     r = at("approach")
     cut(r)
     back(r)
-    seconds(r, 1.0)
+    stand(r, 1.0)
     until = r.arbiter.operator_wait.until
     r.arbiter.operator_wait = replace(r.arbiter.operator_wait, resume=True)
     plain = r.loop._operator_evidence_new  # noqa: SLF001
@@ -511,7 +531,7 @@ def test_the_status_says_how_long_and_with_what():
     cut(r)
     seconds(r, 2.0)
     w = r.loop.real_status(r.now)["operator_wait"]
-    assert w["left_s"] == pytest.approx(8.0, abs=0.1) and w["phase"] == "approach" and w["loaded"] is False
+    assert w["left_s"] == pytest.approx(298.0, abs=0.1) and w["client_id"] == "op" and w["phase"] == "approach" and w["loaded"] is False
     assert w["reason"] == "disconnected" and w["resume"] is False
 
 

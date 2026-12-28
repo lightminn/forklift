@@ -6,14 +6,16 @@ import math
 import pytest
 
 from forklift_core.live import real_autonomy as ra
+from forklift_core.live.real_run import RUN_STATE_DELAY_S
 
+import real_loop_rig as rig
 from real_loop_rig import MS
 from test_real_loop_operator_wait import STAGES, at, carrying, cut, drives, run_until, seconds, sink, still
 
 
-def slow(r, ms=40, n=3):
+def slow(r, ms=55, n=3):
     """``n`` ticks started ``ms`` after the one before; then the 20 ms ones again."""
-    step, r.step_ns = r.step_ns, ms * MS
+    step, r.step_ns = r.step_ns, int(ms * MS)
     rec = r.tick(n)
     r.step_ns = step
     return rec
@@ -21,6 +23,23 @@ def slow(r, ms=40, n=3):
 
 def rows(r):
     return [e for e in r.rows if e.get("t") == "slow_hold"]
+
+
+@pytest.mark.parametrize("phase", STAGES)
+def test_every_second_start_missed_is_no_stand(monkeypatch, phase):
+    """The truck, 2026-12-28 (op1): a tick's work of 21-26 ms misses one 20 ms start, so the next is 40 ms on: a
+    start always comes on the run's 20 ms grid.
+    Three of those in a row stood it 0.5 s, over and over, until computer_too_slow 13 s into the first operating run."""
+    monkeypatch.setattr(rig, "STATE_DELAY_S", RUN_STATE_DELAY_S)
+    r = at(phase)
+    sent, was = len(r.transport.sent), r.loop.odom_travel
+    r.tick_cost_ns = 23 * MS
+    slow(r, ms=40, n=20)
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
+    assert not rows(r) and not [w for w in r.rows if w.get("t") == "warning" and w["kind"] == "loop_slow"]
+    assert "wait:loop_slow" not in {rec.reason for rec in r.loop.records} and len(drives(r, sent)) >= 15
+    if phase not in ("lift", "lower"):  # those stand on their wheels
+        assert sum(not still(m) for m in drives(r, sent)) >= 10 and r.loop.odom_travel - was > 0.01, phase
 
 
 @pytest.mark.parametrize("phase", STAGES)

@@ -151,7 +151,7 @@ def evidence(**over):
     ({"measurement": lambda n: ra.MeasurementView(True, True, False, True)}, "measurement:lift_origin"),
     ({"odometry_continuous": lambda n: False}, "odometry:cut"),
     ({"slam": lambda n: ra.SlamView("holding", n)}, "slam:mode_holding"),
-    ({"slam": lambda n: ra.SlamView("tracking", n - 10**9)}, "slam:stale"),
+    ({"slam": lambda n: ra.SlamView("tracking", n - 11 * 10**8)}, "slam:stale"),
     ({"slam": lambda n: ra.SlamView("tracking", None)}, "slam:stale"),
     ({"snapshot": lambda n: ra.SnapshotView((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), n - 10**9, False, 4, 4)},
      "snapshot:scan_stale"),

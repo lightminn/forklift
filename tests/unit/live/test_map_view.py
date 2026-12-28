@@ -1,6 +1,6 @@
 """docs/plans/2026-12-24-far-empty-front.md: a beam without a value in a direction the registered map has nothing in is
-cleared as a no-return is, NaN or +inf; where the map has a wall, a sector without any return stays closed and is named
-while the truck stands before it."""
+cleared as a no-return is, NaN or +inf, and since 2026-12-28 where the map has something farther off than the length it
+clears too; the whole way the truck looks into without any return stays closed and is named while the truck stands."""
 
 import math
 from dataclasses import replace
@@ -91,7 +91,8 @@ def looked(lay, *scans, t_end):
 def test_the_way_ahead_is_known_free_where_the_map_is_empty_that_way(value):
     s = scan(1.0, 13.0, value, shut=())
     assert looked(layer(None), s, t_end=1.15) != FREE  # the scan alone
-    assert looked(layer(MapView(hall(11.0), POLICY, 12.0)), s, t_end=1.15) != FREE  # a mapped wall that gave nothing
+    assert looked(layer(MapView(hall(11.0), POLICY, 12.0)), s, t_end=1.15) == FREE  # a mapped wall that gave nothing
+    assert looked(layer(MapView(hall(1.6), POLICY, 12.0)), s, t_end=1.15) != FREE  # nearer than a beam clears (1.5 m)
     assert looked(layer(MapView(hall(30.0 - 11.0), POLICY, 12.0)), s, t_end=1.15) == FREE
 
 
@@ -112,11 +113,36 @@ def test_a_covered_sector_is_named_on_the_way_driven_where_the_map_has_something
         looked(lay, s, t_end=1.15)
         return lay.shut_hold(way)
 
-    covered, near = scan(1.0, 21.0, shut=(8, 9)), MapView(hall(11.0), POLICY, 12.0)
-    assert hold(near, covered) == (8, 9)
+    covered, near = scan(1.0, 41.0, shut=(7, 8, 9, 10)), MapView(hall(11.0), POLICY, 12.0)
+    assert hold(near, covered) == (7, 8, 9, 10)
     assert hold(near, covered, way=-1) == ()  # backing out: what is covered is behind the way
     assert hold(MapView(EMPTY, POLICY, 12.0), covered) == ()
     assert hold(near, scan(1.0, 5.0)) == ()  # uncovered: returns either side
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_two_sectors_that_never_answer_hold_nothing_and_are_still_told(value):
+    """The truck, 2026-12-28 (op3): two sectors ahead gave nothing for a whole run, the map had a mark in them and no scan
+    of the day anything within 12 m. It stood before their cells for 85 s, 0.22 m short of its goal."""
+    lay = layer(MapView(hall(11.0), POLICY, 12.0))
+    s = scan(1.0, 21.0, value, shut=(8, 9))
+    assert looked(lay, s, t_end=1.15) == FREE and lay.shut_hold() == ()
+    if np.isinf(value):  # warned and recorded as before
+        assert lay.no_return_state["lidar"]["closed"] == (8, 9)
+
+
+def test_what_was_seen_in_a_silent_direction_stays_an_obstacle():
+    lay = layer(MapView(hall(11.0), POLICY, 12.0))
+    s = scan(1.0, 21.0, shut=())
+    at = np.abs(BEARING) < 6.0  # seen a metre ahead, and then nothing comes back from there
+    seen = replace(s, ranges_m=np.where(at, 0.8, s.ranges_m), valid=s.valid | at, silent_rad=np.where(at, np.nan, s.silent_rad))
+    assert looked(lay, seen, scan(1.0 + PERIOD, 21.0, shut=(8, 9)), t_end=1.15 + PERIOD) != FREE
+
+
+def test_covered_is_the_whole_way_one_looks_into():
+    view = MapView(EMPTY, POLICY, 12.0)
+    assert view.covered((7, 8, 9, 10, 13)) == {7, 8, 9, 10} and view.covered((8, 9, 10)) == frozenset()
+    assert view.covered((16, 17, 0, 1)) == {16, 17, 0, 1} and view.covered(range(18)) == frozenset(range(18))
 
 
 def test_which_sectors_are_on_the_way():
@@ -129,11 +155,11 @@ def test_which_sectors_are_on_the_way():
 def test_the_cover_is_told_of_the_snapshot_in_use_not_of_a_scan_only_placed():
     """Codex 2026-12-24 P2-5: the next scan sees again, but the permission still judges on the covered one."""
     lay = layer(MapView(hall(11.0), POLICY, 12.0))
-    looked(lay, scan(1.0, 21.0, shut=(8, 9)), t_end=1.15)
+    looked(lay, scan(1.0, 41.0, shut=(7, 8, 9, 10)), t_end=1.15)
     s = scan(1.1, 0.0)
     lay.add_scan(s, s.last_s + 0.01)
     lay.place_pending(1.25)
-    assert lay.shut_hold() == (8, 9)
+    assert lay.shut_hold() == (7, 8, 9, 10)
     ask(lay, 1.25)
     lay.worker.step()
     lay.install_ready(1.27)

@@ -27,6 +27,7 @@ from forklift_core.plant.port import RealPlantPort
 from forklift_core.plant.real_vehicle import RealOdometry
 from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
 from forklift_core.safety.arbiter import FAULT_CLEAR_LEASED, REAL_LEASED, Arbiter, ArbiterConfig
+from forklift_core.safety.real_watch import ImuWatch
 
 from test_teleop_bridge_cycle import MS, VEH, FakeMcu
 
@@ -39,6 +40,11 @@ KIN = RealKinematics(VEH)
 CAP = min(-KIN.cfg.auto_command_curvature_range[0], KIN.cfg.auto_command_curvature_range[1])  # AUTO's command range (PR-a; capped since the truck night)
 STAGES = ra.S10A_STAGES
 PALLET = (3.0, 0.0, 0.0)
+
+
+# the rig's own, not the run's (``real_run.RUN_STATE_DELAY_S``): with the rig's other numbers 0.055 rounds the map's near
+# band up by a cell (45 -> 49 to a disk), which the truck's do not (69 at 0.050 and 0.055, 2026-12-28)
+STATE_DELAY_S = 0.05
 
 
 class Path_:
@@ -452,7 +458,7 @@ class Rig:
             hall = SimpleNamespace(x_min_m=-2.0, x_max_m=7.0, y_min_m=-3.0, y_max_m=3.0)
             # scan_period_s: 0.12 is the operating lidar.yaml's (its stop latency 0.52 s, U3e-1b)
             grid_cfg, perm_cfg = real_layer_configs(layer_cfg, error_table=table, budget_s=0.10, scan_period_s=scan_period_s,
-                                                    state_delay_s=0.05, v_scan_mps=V_SCAN_SHARE_PLAIN * 0.20, kappa_max_inv_m=kappa_,
+                                                    state_delay_s=STATE_DELAY_S, v_scan_mps=V_SCAN_SHARE_PLAIN * 0.20, kappa_max_inv_m=kappa_,
                                                     hall=hall)
             # the hull with the forks is what the permission checks; the scans' own outline is the body alone (the
             # Isaac layer's rule) -- the cells under the forks may be FREE
@@ -584,7 +590,7 @@ class Rig:
                              depth_source=None if no_depth else SimpleNamespace(frames=self._depth_frames),
                              clock=lambda: self.now + self.tick_cost_ns,
                              real_layer=self.layer, delay_bound=self.delay_bound if real_layer else None,
-                             state_delay_s=0.05, pallet_size=(0.6, 0.4),
+                             state_delay_s=STATE_DELAY_S, pallet_size=(0.6, 0.4),
                              kappa_max_inv_m=max(abs(k) for k in VEH.steering.curvatures_inv_m),
                              operator_start=asm.OperatorStart(EPOCH) if real_requests else None,
                              **({"start_rear": tuple(base_cfg.start_rear), "rear_offset_m": REAR_OFFSET_M}
@@ -616,8 +622,9 @@ class Rig:
 
             autonomy = yaml.safe_load((ROOT / "config/real/autonomy.yaml").read_text())
             watches = asm.build_watches(autonomy, ROOT / "config/real/safety_watch.yaml", VEH.wheel_radius_m)
-            if watch is not None:
-                watches = asm.Watches(watch, watches.imu, watches.imu_policy)
+            # this rig's gravity is on +z, whichever way the truck's camera was measured to hang
+            upright = ImuWatch(replace(watches.imu.cfg, level_ref=(0.0, 0.0, 1.0)))
+            watches = asm.Watches(watches.safety if watch is None else watch, upright, watches.imu_policy)
             self.imu = FakeImu(lambda: self.now)
             return {"watches": watches, "imu_source": self.imu}
         return {} if watch is None else {"watches": asm.Watches(watch, None, "none")}

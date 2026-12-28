@@ -651,6 +651,23 @@ def test_every_moving_insert_piece_is_judged_and_the_mission_still_lifts(c_open)
     assert "pocket_height_estimated" in r.core.state["c_mission"]["warnings"]
 
 
+def test_a_region_check_dearer_than_the_write_allows_does_not_hold_the_first_insert_piece(c_open, monkeypatch):
+    """2026-12-28, the loaded HIL: ``c_region`` took 6.5 ms inside the write's 5 ms on every tick, and the insert timed out
+    before its first piece."""
+    r = c_rig(rig_kw={"real_layer": True})
+    orig = cr.transition_check
+
+    def slow(*a, **kw):
+        r.now += 7_000_000
+        return orig(*a, **kw)
+
+    monkeypatch.setattr(cr, "transition_check", slow)
+    c_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "lift" or ended(r), limit=8000)
+    assert r.core.ms.phase == "lift", r.core.commands.end_reason
+    assert "write_late" not in {rec.reason for rec in r.loop.records}
+
+
 def test_the_start_inside_the_insert_keeps_the_supervised_speed_and_the_mission_lifts(c_open):
     """Codex 2026-12-22 P1: one insert piece raised to the start's 0.09 m/s left the next one refused
     (``insert_yaw_bound``) with the forks in the pallet."""

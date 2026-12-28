@@ -54,6 +54,13 @@ def scan(n=8, first=None, step=None, ranges=None, synthetic=False, recv=10**12, 
                        producer_gen=producer)
 
 
+def test_a_lidar_just_switched_on_is_not_too_slow_for_the_layer():
+    """The truck, 2026-12-28 16:03: 210 of 212 scans were over the 0.12 s then shipped with the bound on both ends (a
+    rotation of 94 ms), and the run ended before it started. The LiDAR's own 10 Hz is 100 ms."""
+    c = lc.load_lidar_config(REPO / "config" / "real" / "lidar.yaml")
+    assert 0.100 + 2 * c.first_beam_err_s < c.scan_period_s
+
+
 def test_the_shipped_bound_holds_only_for_the_source_it_names():
     # the lead's assumption, never written as measured (docs/validation/2026-12-22-a2m12-first-beam-bound.md)
     c = lc.load_lidar_config(REPO / "config" / "real" / "lidar.yaml")

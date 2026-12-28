@@ -1,4 +1,4 @@
-"""The SLAM's answers pause (lead 2026-12-17, ws1 job 29826), through the real source: the truck stands from 0.5 s, goes
+"""The SLAM's answers pause (lead 2026-12-17, ws1 job 29826), through the real source: the truck stands from 1.0 s (0.5 s before 2026-12-28), goes
 on when they are back within 5 s and ends on the SLAM link past that -- driving, and while the mission is prepared."""
 
 import dataclasses
@@ -35,7 +35,7 @@ def paused(stage):
     else:
         run_until(r, lambda rec: speed(r) != 0.0, 400)
     bridge.hold = True
-    r.tick(30)  # 0.6 s: past the pose's age
+    r.tick(55)  # 1.1 s: past the pose's age
     assert speed(r) == 0.0 and r.loop._stale_wait is not None  # noqa: SLF001
     if stage == "preparing":
         r.jobs.answers.held = False  # the plan comes while the SLAM's answers are away
@@ -48,7 +48,7 @@ def speed(r):
 
 
 @pytest.mark.parametrize("stage", ["preparing", "driving"])
-def test_back_after_1_5_s_the_mission_goes_on(stage):
+def test_back_after_2_s_the_mission_goes_on(stage):
     r, bridge, marks = paused(stage)
     for _ in range(45):
         rec = r.tick()
@@ -88,7 +88,7 @@ def test_the_run_builds_its_source_with_the_longer_bound(base_prep, monkeypatch,
             monkeypatch.setattr(rr, "bridge_laser_xyz_yaw", lambda *a: (0.0, 0.0, 0.2, 0.0))
             src = rr._real_slam_operating(prep, host, transport, {}, str(path))  # noqa: SLF001
         try:
-            assert src.slam.reply_wait_s == rr.RUN_REPLY_WAIT_S == 6.0
+            assert src.slam.reply_wait_s == rr.RUN_REPLY_WAIT_S == 6.5
         finally:
             for close in src.closers:
                 close()

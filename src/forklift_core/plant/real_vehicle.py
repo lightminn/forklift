@@ -22,6 +22,7 @@ import json
 import math
 import struct
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -122,10 +123,23 @@ class SteeringMap:
               *(a - w for a in self.angles_rad if low <= a - w <= high - w)}
         return max(float(self.curvature(min(x + w, high))) - float(self.curvature(x)) for x in xs)
 
+    @cached_property
+    def _asked(self) -> dict:
+        return {}
+
     def curvature(self, angle_rad: float) -> float | None:
         """None outside the map (non-finite or beyond its ends): no extrapolation. An angle that is
         outside only by the float32 rounding of an end (the wire and the firmware header are f32)
-        reads as that end."""
+        reads as that end. Asked some eighty times a control cycle, mostly for the few angles of now: they are kept."""
+        known = self._asked
+        got = known.get(angle_rad, known)
+        if got is known:
+            if len(known) >= 4096:
+                known.clear()
+            got = known[angle_rad] = self._curvature(angle_rad)
+        return got
+
+    def _curvature(self, angle_rad: float) -> float | None:
         if not math.isfinite(angle_rad):
             return None
         low, high = self.angle_range

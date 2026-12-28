@@ -146,6 +146,24 @@ def test_out_of_line_it_comes_up_again_to_where_the_camera_reads_it_and_goes_str
     assert goes_in(r, 3) == "complete"
 
 
+def test_the_second_way_goes_by_both_reads():
+    """Truck 2026-12-28: each way aimed at the last read alone, whose angle was a degree or two out, and missed again."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.07, 3.0)
+    arrived_again(r, 2)
+    votes = r.loop._relook["faces"][0][1]  # noqa: SLF001
+    off_the_line(r, 0.05, 1.0)
+    arrived_again(r, 3)
+    assert [n for _, n in r.loop._relook["faces"]] == [votes, votes]  # noqa: SLF001 -- kept over the ways of one start
+    at = r.core.targets.pallets[PID].pose
+    assert math.degrees(at.yaw_rad) == pytest.approx(2.0, abs=0.1)
+    assert at.y_m == pytest.approx(0.06 + 0.15 * math.sin(math.radians(2.0)), abs=0.005)
+    assert goes_in(r, 4) == "complete"
+
+
 def test_out_of_line_every_time_the_person_is_called_with_the_figures():
     r = press_rig()
     put(r)
@@ -204,7 +222,7 @@ def moved_straight(r, step):
     return x0
 
 
-def near_and_off_the_line(r, nearer=0.15):
+def near_and_off_the_line(r, nearer=0.15, off=-0.10):
     """Not read at the stand and gone ``nearer`` to it: read there, 0.10 m nearer than placed and aside, and no way to it
     starts from here."""
     put(r)
@@ -217,7 +235,7 @@ def near_and_off_the_line(r, nearer=0.15):
     assert "waiting" in notes(r), r.loop.relook_last
     moved_straight(r, nearer)
     r.loop._relook_step, way = steps, r.plan  # noqa: SLF001
-    camera_at_the_stand(r, -0.10, 0.05)
+    camera_at_the_stand(r, off, 0.05)
     r.plan = way
 
 
@@ -234,6 +252,33 @@ def test_out_of_line_too_near_for_a_way_to_start_it_goes_straight_back_first():
     assert arrived_again(r, 4) == ["approach_only_done"] * 4  # there, nearer, back, and by the approach again
     assert r.core.targets.pallets[PID].pose.y_m == pytest.approx(0.05, abs=0.005)
     assert goes_in(r, 5) == "complete"
+
+
+def test_read_with_the_stand_itself_in_the_pallets_reach_it_backs_out_and_calls_nobody():
+    """Truck 2026-12-28, three times: ``hull_too_close`` for a move that only leaves the pallet."""
+    r = press_rig()
+    near_and_off_the_line(r, off=-0.20)
+    run_until(r, lambda: notes(r).count("waiting") == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    said, rl = r.loop.relook_last, r.loop._relook  # noqa: SLF001
+    assert said["state"] == "waiting" and said["step_m"] < -0.05, said
+    assert r.loop._relook_free(rl, r.loop.recognition.handoff, 0.05) == (0.0, "hull_too_close")  # noqa: SLF001
+    moved_straight(r, said["step_m"])
+
+
+def test_the_next_way_goes_to_where_the_reads_so_far_have_the_pallet():
+    """The reads of the truck's second pallet (2026-12-28 16:27-16:33), 1.6 degrees apart: by their votes -6.7, the angle
+    the lead then marked by hand and went straight in with."""
+    from forklift_core.live.real_loop import RealLoop
+
+    reads = [((7.022, -1.038, -6.64), 7), ((7.016, -1.032, -7.07), 11), ((7.022, -1.038, -7.60), 6), ((7.038, -1.028, -6.44), 15),
+             ((7.045, -1.027, -5.98), 14)]
+    rl = {}
+    for (x, y, deg), votes in reads:
+        got = RealLoop._go_face(rl, (x, y, math.radians(deg)), votes)  # noqa: SLF001
+    assert got[:2] == pytest.approx((7.031, -1.031), abs=0.002) and math.degrees(got[2]) == pytest.approx(-6.6, abs=0.1)
+    # put elsewhere, or turned: the reads before it say nothing of it
+    assert RealLoop._go_face(rl, (7.12, -1.03, math.radians(-6.5)), 3) == pytest.approx((7.12, -1.03, math.radians(-6.5)))  # noqa: SLF001
+    assert RealLoop._go_face(rl, (7.03, -1.03, math.radians(4.0)), 3) == pytest.approx((7.03, -1.03, math.radians(4.0)))  # noqa: SLF001
 
 
 def approaches_asked(r):

@@ -598,6 +598,21 @@ def test_the_second_moving_frame_waits_for_the_first_ones_state_proof():
     assert moving[0][1] == fd["seq"] and moving[1][0] >= fd["proven_ns"]
 
 
+def test_the_state_that_names_the_first_moving_frame_lets_the_next_one_out():
+    """Truck 2026-12-28, 15 of a run's 27 re-ARMs: STATEs come several at once at the Jetson's 40 ms tick, one time for all,
+    so none came "after" the one naming the first frame -- the next was dropped, and the board let go after 60 ms."""
+    r = b_rig()
+    events = []
+    r.loop.events = events.append
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
+    fd = r.loop._first_drive  # noqa: SLF001
+    run_until(r, lambda: r.loop.book.confirmed is not None and r.loop.book.confirmed.seq == fd["seq"])
+    assert fd["proven"] is True
+    run_until(r, lambda: ended(r))
+    assert "first_drive_wait:drop" not in [e["verdict"] for e in events if e.get("t") == "gate"]
+
+
 def test_a_first_drive_never_proven_before_its_expiry_ends_the_mission_stop_ended():
     r = b_rig()
     b_submitted(r)

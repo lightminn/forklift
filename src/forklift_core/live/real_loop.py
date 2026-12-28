@@ -65,7 +65,10 @@ D5_STILL_RAD = math.radians(0.5)
 SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
 LATE_TICK_S = 0.060  # over this (or the start interval) once: the driving truck stands and goes on; else the emergency branch
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
-SLOW_STARTS = 3  # this many start intervals over SLOW_TICK_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md)
+# this many start intervals over SLOW_START_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md). One missed
+# 20 ms start (40 ms) is none of them, however often: the truck, 2026-12-28 (op1), stood 0.5 s for every three and got nowhere
+SLOW_STARTS = 3
+SLOW_START_S = 0.050
 MAX_STATES_PER_TICK = 64
 EVIDENCE_READ_MAX_S = 0.005  # the first byte's evidence read must take no longer (its ages are judged at its start)
 SAMPLES_KEPT = 128
@@ -194,6 +197,7 @@ GO_NEARER_M = 0.05
 GO_PERSONS = frozenset({"real:stop", "real:console_disarm", "real:signal"})  # an approach the person ended: nobody is called
 GO_WAYS = 2
 GO_ROOMIER_M = 0.002
+GO_SAME_M, GO_SAME_RAD = 0.05, math.radians(3.0)  # reads this near one another are of the pallet standing where it stood
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
@@ -594,6 +598,7 @@ class RealLoop:
         channels.lease_client = lambda: None if link.a.lease is None else link.a.lease.client_id
         link.a.operator_may_wait = self._operator_may_wait
         self._operator_row: dict | None = None  # the open ``operator_wait`` row
+        self._operator_wait_t: float | None = None  # the tick before of the stand for the operator
         self._lift_back: dict | None = None  # the height held before that wait, and since when it is taken up again
         self.odometry, self.kin, self.max_speed_mps = odometry, kinematics, float(max_speed_mps)
         self.start_ns, self.slam_source, self.evidence = int(start_ns), slam_source, evidence
@@ -784,6 +789,8 @@ class RealLoop:
         self._axis: dict | None = None
         self._stand: dict | None = None  # the steering's account over a whole stand: its waits and the zero-wheel DRIVEs between
         self._axis_trip: str | None = None
+        self._axis_turned = False  # that steering trip turned the wheels too, not the motor alone in its play
+        self.axis_slips: deque = deque(maxlen=64)  # the motor moving in its play while the truck stood
         self._sample_delay: dict = {}
         self.axis_watch_times: deque = deque(maxlen=1024)
         # (clock ns, reason) of each stop the permit decides -- a latch or a DISARM, the loop's or its own -- taken at
@@ -2691,39 +2698,48 @@ class RealLoop:
                     **{k: st.get(k) for k in ("insert_side", "insert_side_max_m", "insert_along_max_m", "slam_jumps")}})
 
     deck_seen = None  # what the camera last read of the pallet on this way in (``_deck_look_tick``); shown
+    _deck_rows = "deck_track"  # the name its rows go by
 
     def _deck_look_tick(self, now_ns: int, rear) -> None:
         """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
         read, ``deck_track_end`` when the insert is over. Recorded and shown; the insert is steered by it only with the switch
-        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``)."""
+        insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``). The pallet put down is looked at the same way as the forks
+        come out of it (``put_look``, ``put_look_end``): records alone, ``by_map`` against ``face`` how it stands off its place."""
         self.core.insert_sight = None
         look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
         if look is None:
             return
+        name = self._deck_rows
         try:
-            pickup = self.core.pocket.get("planning_pickup")
-            if (self.core.ms.phase != "insert" or self.core.commands.status not in self.MISSION_ACTIVE or pickup is None
-                    or self._raised_pick()):  # on a platform: not read yet, the nominal mount stands 6 cm too low for it
+            phase, pallet = self.core.ms.phase, None
+            if self.core.commands.status in self.MISSION_ACTIVE:
+                # on a platform: not read yet, the nominal mount stands 6 cm too low for it
+                if phase == "insert" and not self._raised_pick():
+                    pickup = self.core.pocket.get("planning_pickup")
+                    pallet = None if pickup is None else (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad))
+                elif phase == "withdraw" and not self.core._raised_drop_real():  # noqa: SLF001
+                    pallet = self.core.placed_pose_now()
+            if pallet is None:
                 self.deck_seen = None
                 done = look.end()
                 if done is not None:
-                    self._emit({"t": "deck_track_end", "ns": int(now_ns), **done})
+                    self._emit({"t": f"{name}_end", "ns": int(now_ns), **done})
                 return
+            name = self._deck_rows = "deck_track" if phase == "insert" else "put_look"
             s, g = self.recognition.s, self.core.geometry
             off = float(s.rear_offset_m)
-            face = face_from_rear(tuple(float(v) for v in rear), (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad)),
-                                  float(g.pallet_depth_m))
+            face = face_from_rear(tuple(float(v) for v in rear), pallet, float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
             row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
                             self.samples[-1].host_ns if self.samples else None)
-            seen = self.core.insert_sight = getattr(look, "seen", None)
+            seen = self.core.insert_sight = getattr(look, "seen", None) if phase == "insert" else None
             self.core.insert_sight_n = getattr(look, "seen_n", 0)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
-            self._emit({"t": "deck_track", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
+            self._emit({"t": name, "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
             return
         if row is not None:
-            self._emit({"t": "deck_track", "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
-            if row.get("face"):
+            self._emit({"t": name, "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
+            if row.get("face") and phase == "insert":
                 self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
 
     GYRO_BATCH_S = 0.2
@@ -2855,7 +2871,7 @@ class RealLoop:
             model = self._b_stop_model()
             kappa, fp = float(model.pop("kappa_max_inv_m")), self.core.geometry.unloaded_footprint
             s, at = ba.stop_way(speed_mps=v, **model), [tuple(float(x) for x in rear)]
-            clear = ba.stop_shape_clear(at, fp, self.core.b_hull(b), s, kappa)
+            clear = self._b_backing_off() or ba.stop_shape_clear(at, fp, self.core.b_hull(b), s, kappa)
             return None if clear and ba.stop_shape_inside(at, fp, area, s, kappa) else "b_sweep_bound"
         hull = None if self._b_backing_off() else self.core.b_hull({**b, "clip_m": asked.get("clip_m")})
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
@@ -2867,8 +2883,11 @@ class RealLoop:
         """The truck is on the straight back out of the pallet's reach that a way from too close begins with (plan
         2026-12-27-too-close-start): going back it only leaves the pallet, whose outline is asked about again from the
         end of that straight on (the tracker's own progress, which no correction takes back). It is kept straight that
-        far. A piece that goes forward is asked about it here too (``_b_sweep_refusal``)."""
-        core = self.core
+        far. A piece that goes forward is asked about it here too (``_b_sweep_refusal``). C's move back to read is that
+        straight and nothing else."""
+        core, step = self.core, None if self.frozen is None else (self.frozen.b or {}).get("relook_m")
+        if step is not None:
+            return float(step) < 0.0
         path, tracker = core.paths.get("approach"), core.trackers.get("approach")
         if not core.b_back_off_m() > 0.0 or path is None or tracker is None or int(tracker.leg_start_index) != 0:
             return False
@@ -3217,9 +3236,10 @@ class RealLoop:
         c = self.book.confirmed
         if (c is not None and c.seq == fd["seq"] and (c.boot_id, c.arm_gen) == (fd["boot"], fd["arm_gen"])
                 and c.confirmed_ns is not None and c.confirmed_ns <= fd["expires_ns"]):
-            # a fresh sample measured after the application and before the expiry (round 1 P1-4, round 2 P1-2)
+            # a sample measured after the application and before the expiry (round 1 P1-4, round 2 P1-2): the STATE that
+            # names the frame is one, and those read with it have its time (truck 2026-12-28)
             fresh = [int(s.host_ns) for s in self.samples
-                     if int(c.confirmed_ns) < int(s.host_ns) <= int(fd["expires_ns"])]
+                     if int(c.confirmed_ns) <= int(s.host_ns) <= int(fd["expires_ns"])]
             if not fresh:
                 return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) and not fd["superseded"] else None
             last_rx = max(fresh)
@@ -4262,21 +4282,37 @@ class RealLoop:
         if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
+        aim = pallet_centre(self._go_face(rl, c["face_map"], int(cand.votes)), float(rec_.s.spec.deck_depth_m))
+        aim = tuple(float(v) for v in aim)
         near = None  # come up from too close, on its near read's outline: on this one's again
         if rec_.registration.extra.get("near") is not None:
             near = self._near_rect(c["face_map"], float(rec_.s.spec.deck_depth_m))
         rl["near_rect"] = near
-        back = self._go_back_m(rl["pallet_id"], pose, *(() if near is None else (near,)))
+        back = self._go_back_m(rl["pallet_id"], aim, *(() if near is None else (near,)))
         if back > 0.0:
             far, stop = self._relook_free(rl, rec_.handoff, -(back + GO_BACK_ROOM_M))
             if -far < back:
                 self._relook_person(rl, stop or "no_room_behind", lines=lines)
                 return True
-            rl["aim"] = pose
+            rl["aim"] = aim
             self._relook_wait(rl, o, far, now_ns, base)
             return True
-        rl.update(aim=pose, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
+        rl.update(aim=aim, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
         return True
+
+    @staticmethod
+    def _go_face(rl: dict, face_map, votes: int) -> tuple:
+        """The face (map) the next way goes to: the reads of this start so far, by their votes, that have the pallet where
+        this one has it (nobody moved it between). One read's place repeats to a centimetre or two and its angle to 1-2
+        degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five ways in turn missed (truck 2026-12-28)."""
+        reads = rl.setdefault("faces", [])
+        reads.append((tuple(float(v) for v in face_map), max(1, int(votes))))
+        x, y, yaw = reads[-1][0]
+        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in reads]
+        same = [q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M and abs(q[2]) <= GO_SAME_RAD]
+        total = sum(q[3] for q in same)
+        dx, dy, dyaw = (sum(q[i] * q[3] for q in same) / total for i in range(3))
+        return x + dx, y + dy, yaw + dyaw
 
     def _near_rect(self, face_map, depth_m: float) -> tuple:
         """The outline (map) a pallet read from near just now may fill: as wrong as such a read may be."""
@@ -5367,19 +5403,12 @@ class RealLoop:
             self._hold_expired("transition", record["why"])
             return record["why"]
         region = reg.extra["c_region"]
-        spec = rec_.s.spec
         if self.real_layer is None:
             record["region"] = {"why": None, "detail": "no_layer"}  # rigs without the layer only
         else:
             if self.real_layer.installing(ignore_correction=False):
                 return "wait:c_region_installing"
-            got = self.real_layer.installed_c_raw()
-            cfg, lidar_m = self.c_grid
-            got_ = cr.transition_check(region, face_odom=reg.candidate.face_odom,
-                                       correction=self.real_layer.installed_correction(),
-                                       placed=None if got is None else got[1], config=cfg, lidar_m=float(lidar_m),
-                                       depth_m=float(spec.deck_depth_m), width_m=float(spec.deck_width_m))
-            record["region"] = got_
+            got_ = record["region"] = self._c_first_region(reg)
             if got_["why"] is not None:
                 record["why"] = got_["why"]
                 return record["why"]
@@ -5618,6 +5647,33 @@ class RealLoop:
                 "kappa_measured_inv_m": None if k_meas is None else float(k_meas),
                 "kappa_command_inv_m": None if k_cmd is None else float(k_cmd)}
 
+    _c_region_known = None  # (the installed scans, the registration, the correction, ``c_region``'s answer on them)
+
+    def _c_first_region(self, reg) -> dict:
+        """``c_region`` on the installed result. The write asks it again of the same scans, inside its 5 ms: the answer is
+        kept, and asked first before the piece is queued (``_auto_drive``). 2026-12-28, the loaded HIL: 6.5 ms at the write,
+        every tick, held the first insert piece until the insert's time was up."""
+        from forklift_core.live import c_region as cr
+
+        got, correction = self.real_layer.installed_c_raw(), self.real_layer.installed_correction()
+        known = self._c_region_known
+        if got is None or known is None or known[0] is not got or known[1] is not reg or known[2] != correction:
+            cfg, lidar_m = self.c_grid
+            spec = self.recognition.s.spec
+            tc = cr.transition_check(reg.extra["c_region"], face_odom=reg.candidate.face_odom, correction=correction,
+                                     placed=None if got is None else got[1], config=cfg, lidar_m=float(lidar_m),
+                                     depth_m=float(spec.deck_depth_m), width_m=float(spec.deck_width_m))
+            known = self._c_region_known = (got, reg, correction, tc)
+        return known[3]
+
+    def _c_first_region_ahead(self) -> None:
+        """Before a C mission's first insert piece is queued: ``_c_first_region``, outside the write's own time."""
+        reg = None if self.recognition is None else self.recognition.registration
+        if self.core.mission_kind == "C" and self.core.ms.phase == "insert" and self.real_layer is not None \
+                and self._c_first_write != self.core.commands.mission_id and reg is not None and "c_region" in reg.extra \
+                and not self.real_layer.installing(ignore_correction=False):
+            self._c_first_region(reg)
+
     def _c_insert_write_refusal(self, booked):
         """10b-3b-2 (plan items 2, 3 and 8; R3, R4, R5): a C mission's check on every moving insert piece, the first
         and its continuations alike, bound to the mission and the phase (not ``_recognition_write_check``'s first-frame
@@ -5627,8 +5683,6 @@ class RealLoop:
         (``insert_fit_bound`` / ``insert_yaw_bound``; over it by the speed alone: ``_c_over_speed``) and, with a measured
         usable depth, the reach at the stop (``past_forward_limit``). The pocket height has no measured entry or blade
         top yet: the warning ``pocket_height_estimated`` (R4). (reason, class) or None."""
-        from forklift_core.live import c_region as cr
-
         fz, rec_ = self.frozen, self.recognition
         reg = None if rec_ is None else rec_.registration
         mid = self.core.commands.mission_id
@@ -5645,15 +5699,7 @@ class RealLoop:
             if self.real_layer is not None:
                 if self.real_layer.installing(ignore_correction=False):
                     return "wait:c_exemption_snapshot", "wait"
-                got = self.real_layer.installed_c_raw()
-                cfg, lidar_m = self.c_grid
-                spec = rec_.s.spec
-                tc = cr.transition_check(region, face_odom=reg.candidate.face_odom,
-                                         correction=self.real_layer.installed_correction(),
-                                         placed=None if got is None else got[1], config=cfg,
-                                         lidar_m=float(lidar_m), depth_m=float(spec.deck_depth_m),
-                                         width_m=float(spec.deck_width_m))
-                writes["first_region"] = tc
+                tc = writes["first_region"] = self._c_first_region(reg)
                 if tc["why"] is not None:
                     return tc["why"], "alarm"
             # judged again on every pass until a byte of it is out (a zero-byte write is judged once more)
@@ -6156,7 +6202,8 @@ class RealLoop:
     def _axis_from(self, frame) -> dict:
         """What ``_axis_span`` starts from at the position-holding ``frame``."""
         books = [f for f in (self.book.confirmed, *self.book.frames) if f is not None]
-        return {"q0": float(frame.steering[0]), "before": {f.seq for f in books if f.seq != frame.seq},
+        play, q0 = self._link_play(), float(frame.steering[0])
+        return {"q0": q0, "wheel_in": math.nan if play is None else play.wheel(q0), "before": {f.seq for f in books if f.seq != frame.seq},
                 "acting": [float(f.steering[0]) for f in books[:1] if f is self.book.confirmed and f.kind == "drive"]}
 
     def _axis_drive(self, frame, last) -> None:
@@ -6202,14 +6249,15 @@ class RealLoop:
 
     def _axis_judge(self, state) -> None:
         a, s = self._axis, self._stand
-        over = 0.0
+        over, turned = 0.0, False
         if math.isfinite(state.steering_rad):
             q = float(state.steering_rad)
             spans = [] if s is None else [self._axis_span(state, s)]
             if a is not None:
                 spans.append((a["q0"], a["q0"]) if self._link_play() is None else self._axis_span(state, a))
             over = max((max(q - hi, lo - q) for lo, hi in spans), default=0.0)
-        if a is None or self._axis_trip is not None:
+            turned = self._wheels_turned(q, over, a if s is None else s)
+        if a is None or self._axis_trip == "lift" or self._axis_trip is not None and self._axis_turned:
             return
         # (clock, valid): valid when the sample's acquisition is known to be within HOLD_SAMPLE_MAX_AGE_S (impl round 3
         # P2-2) -- the HIL bound counts the gaps between valid judgements only
@@ -6229,7 +6277,31 @@ class RealLoop:
         if math.isfinite(lift_of(self, state)) and float(lift_of(self, state)) - a["h0"] > WAIT_LIFT_RISE_M:
             self._axis_trip = "lift"
         elif over > WAIT_STEER_MOVE_RAD:
-            self._axis_trip = "steer"
+            self._axis_trip, self._axis_turned = "steer", turned
+
+    def _wheels_turned(self, q: float, over: float, span: dict | None) -> bool:
+        """The motor is ``over`` the watch's tolerance: whether the wheels, by the measured table's play, turned by more than
+        it as well since the motor was last within it. Without the table the motor is the wheels."""
+        play = self._link_play()
+        if play is None or span is None:
+            return True
+        wheel = play.wheel(q)
+        if over <= WAIT_STEER_MOVE_RAD:
+            span["wheel_in"] = wheel
+            return False
+        return not abs(wheel - span.get("wheel_in", math.nan)) <= WAIT_STEER_MOVE_RAD  # (NaN: not known to have held)
+
+    def _axis_slipped(self, ns: int) -> None:
+        """The motor moved in its play as the truck stood, the wheels where they were: told once a stand, and the stand goes
+        on (the truck, 2026-12-28: turned, let go in a 0.2 s wait, back by 0.028 rad -- the run ended for a person)."""
+        a = self._axis
+        if a is None or a.get("slipped"):
+            return
+        a["slipped"] = True
+        q = self._measured_steering()
+        row = {"ns": ns, "q_rad": None if q is None else round(float(q), 6), "q0_rad": round(float(a["q0"]), 6)}
+        self.axis_slips.append(row)
+        self._emit({"t": "axis_slipped", **row, "span": a.get("seq")})
 
     def _axis_end(self, state, rx_ns: int) -> None:
         """The watch ends once the MCU confirmed the exact seq of a normal DRIVE of this boot and arm generation (the
@@ -6735,9 +6807,9 @@ class RealLoop:
             core.slam["still_since"] = None if self.still_since_ns is None else self._t(self.still_since_ns)
         # the watches (design 3): the start interval, the absolute wheel cap
         if interval is not None:
-            # the start interval (design 3): three in a row over 30 ms, or one over 60 ms (Codex 4c impl P1-11), or the
+            # the start interval (design 3): three in a row over 50 ms, or one over 60 ms (Codex 4c impl P1-11), or the
             # tick before was as late itself
-            self.slow_starts = self.slow_starts + 1 if interval > SLOW_TICK_S else 0
+            self.slow_starts = self.slow_starts + 1 if interval > SLOW_START_S else 0
             late_, self._sent_late = interval > LATE_TICK_S or self._sent_late, False
             self._lift_seen, self._lift_was = self._measured_lift(), self._lift_seen
             slow_ = self._slow_start(now_ns, t) if late_ or self.slow_starts >= SLOW_STARTS else None
@@ -6778,8 +6850,11 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", f"watch:{trip}"
             self._emergency(now_ns, rec.reason)
             return
-        if self._axis_trip is not None:
-            trip, self._axis_trip = self._axis_trip, None
+        trip, self._axis_trip = self._axis_trip, None
+        if trip == "steer" and not self._axis_turned:
+            trip = self._axis_slipped(now_ns)
+        self._axis_turned = False
+        if trip is not None:
             rec.branch, rec.reason = "emergency", f"wait_axis_moved:{trip}"  # 6a (design 2, A'): not bypassable
             self._emergency(now_ns, rec.reason)
             return
@@ -7927,7 +8002,8 @@ class RealLoop:
                 # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
                 own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
                                                        and last_.get("way_mission") == cmds.mission_id)
-                kept_ = {k: last_.get(k) for k in ("way_ns", "near", "lines")} if last_.get("goes_on") and own_ else {}
+                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces") if last_.get(k) is not None}
+                         if last_.get("goes_on") and own_ else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
                     self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed
@@ -7987,6 +8063,12 @@ class RealLoop:
                 core.abandon_jobs(t)
                 if self._prepare is not None:
                     self._prepare["dropped"] += 1
+        if self.link.a.operator_wait is None:
+            self._operator_wait_t = None
+        else:
+            if self._operator_wait_t is not None:
+                core.limits_without(float(t) - self._operator_wait_t)
+            self._operator_wait_t = float(t)
         # as the Isaac loop: paused, resuming or cancelling, or no mission yet (or over) -- a preparation is not
         paused_ = cmds.stopped or cmds.status in ("idle", *FINAL)
         defer_ = self.real_layer is not None and cmds.status in ("accepted", "preparing") and (
@@ -9961,7 +10043,7 @@ class RealLoop:
         if w is None:
             return None
         # ``id``: one per wait, a second loss inside it included (a page's repeated press goes to its own wait only)
-        return {"id": round(w.since * 1e9), "left_s": None if w.until == math.inf else max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
+        return {"id": round(w.since * 1e9), "client_id": w.client_id, "left_s": None if w.until == math.inf else max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
                 "resume": w.resume, "phase": self.core.ms.phase, "loaded": bool(self.loaded())}
 
     def _operator_row_end(self, t: float, why: str) -> None:
@@ -9973,7 +10055,8 @@ class RealLoop:
 
     def _operator_wait_tick(self, now_ns: int, t: float, layer_stop) -> bool:
         """True while the lost operator is waited for: this tick sends a hold frame and runs nothing of the mission.
-        It ends when the operator is back, asked to go on, the truck stands and the evidence is newer than the loss."""
+        It ends when the operator is back (``Arbiter._renew``) or asked to go on, the truck stands and the evidence is newer
+        than the loss."""
         a, cmds = self.link.a, self.core.commands
         w = a.operator_wait
         if w is None:
@@ -10034,6 +10117,8 @@ class RealLoop:
         times = self._slow_times
         if len(times) < self.SLOW_HOLDS_MAX:
             return False
+        if self.core.stands_blocked(self._t(times[-1])):
+            return False  # something in its way holds it, not the computer (the truck 2026-12-28: ended 85 s into such a stand)
         was = self._slow_at.get(times[-self.SLOW_HOLDS_MAX])
         return was is None or was[:2] == (self.core.commands.mission_id, self.core.ms.phase) \
             and self.odom_travel - was[2] < self.SLOW_PROGRESS_M \
@@ -10544,6 +10629,7 @@ class RealLoop:
 
     def _auto_drive(self, now_ns: int, command_, steer, rec: TickRecord) -> None:
         port, permit = self.port, self.permit
+        self._c_first_region_ahead()
         # the newest decision only: every unsent older DRIVE (a held moving frame, the wait's hold) is dropped before
         # this one is queued -- a tick that decided to stop never lets an older moving frame out first (Codex PR 5
         # design round 6 P1-1). The wait itself (its target) ends only when this DRIVE is written -- refused at its
@@ -10771,7 +10857,11 @@ class RealLoop:
             self._gate_at = (ns0, ns)  # 6a-2b (design 10.7): the gate event's instants
             seq = int(frame.seq) & 0xFFFF
             booked = next((f for f in self.book.frames if f.seq == seq), None)
-            why = self._ready(ns, "drive", observed_ns=ns0)
+            # an ARM this tick is too late to ask (over LATE_TICK_S, or its STATE aged past its limit in the tick alone):
+            # nothing was sent, so the start is tried again by the next tick, on evidence judged as this one began
+            late_arm_ = frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None) and (
+                (ns - now_ns) / 1e9 > LATE_TICK_S or not self.host.health(ns).fresh and self.host.health(now_ns).fresh)
+            why = self._ready(now_ns if late_arm_ else ns, "drive", observed_ns=ns0)
             imu_trip = None
             if self.imu_watch is not None and not self._bypassed("imu"):
                 # the IMU read and judged inside the same budget, at the write's latest instant (design 4)
@@ -10779,7 +10869,7 @@ class RealLoop:
                 if self.fatal_source is not None:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
-            if imu_trip is not None:
+            if imu_trip is not None and not (late_arm_ and self._own_gap(imu_trip, now_ns)):
                 return "tick_late" if self._own_gap(imu_trip, now_ns) else f"send:watch:{imu_trip}", "alarm"
             if int(self.clock()) > ns:
                 return "evidence_slow", "alarm"
@@ -10791,6 +10881,8 @@ class RealLoop:
                 why = "wait:imu_backlog" if self.imu_backlog else "wait:imu_generation"
             if booked is not None and booked.kind in ("drive", "hold") and self._own_late(now_ns, ns):
                 self._sent_late = True  # a moving one waits below ("tick_late"), the wait's zero goes out
+            elif late_arm_:
+                pass  # tried again (below)
             elif (ns - now_ns) / 1e9 > LATE_TICK_S:
                 return "tick_late", "alarm"  # a late tick is ① whatever else its frame (design 3)
             elif not self.host.health(ns).fresh:
@@ -10848,6 +10940,8 @@ class RealLoop:
                 sl_ = self.evidence.slam(ns)
                 if sl_.pose_reply_ns is None or ns - sl_.pose_reply_ns > ra.SLAM_MAX_AGE_S * 1e9:
                     again_ = "arm_slam_stale"
+            if late_arm_ and again_ is None:
+                again_ = "arm_tick_late"
             if why is not None and ra.latches(why):
                 return f"send:{why}", "alarm"
             lost_ = self._lease_refusal(booked, ns)

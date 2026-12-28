@@ -3,11 +3,17 @@ again standing, 30 s at most; everything else ends the mission as before."""
 import dataclasses
 
 import pytest
-from real_loop_rig import Rig
+from real_loop_rig import MS, Rig
 
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_loop as rl
 from forklift_core.mcu_link.messages import Arm, Drive, RejectReason
+
+
+@pytest.fixture(autouse=True)
+def half_a_second(monkeypatch):
+    """The rules here are tried at a limit of 0.5 s on the pose's age, whatever the run's is (1.0 s since 2026-12-28)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.5)
 
 LIMIT_S = rl.START_RETRY_S
 
@@ -75,6 +81,28 @@ def test_a_pose_aged_at_the_first_byte_is_tried_again():
     assert [e["event"] for e in rows] == ["start", "end"] and rows[0]["why"] == "arm_slam_stale"
     assert rows[1]["why"] == "armed" and rows[1]["tries"] == 3
     assert len([w for w in r.loop.warnings if w["kind"] == "arm_retry"]) == 1
+
+
+@pytest.mark.parametrize("cost_ms", [68, 200])
+def test_a_tick_too_long_to_ask_the_arm_is_tried_again(cost_ms):
+    """The loaded HIL of 2026-12-28: the tick that takes the mission on took 68 ms, and its late ARM ended the mission."""
+    r = rig()
+    left, transmit = [3], r.loop._transmit  # noqa: SLF001
+
+    def transmit_(*a, **kw):
+        if r.permit.state == ra.ARMING and not arms(r) and left[0] > 0:
+            left[0] -= 1
+            r.now += cost_ms * MS
+        return transmit(*a, **kw)
+
+    r.loop._transmit = transmit_  # noqa: SLF001
+    r.submit()
+    run_until(r, lambda rec: left[0] == 0)
+    assert not arms(r) and r.permit.state == ra.OFF and r.core.commands.status == "running", r.permit.reason
+    run_until(r, lambda rec: r.loop.session.results)
+    assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"] and len(arms(r)) == 1
+    rows = [e for e in r.rows if e.get("t") == "arm_retry"]
+    assert [e["event"] for e in rows] == ["start", "end"] and rows[0]["why"] == "arm_tick_late"
 
 
 def test_a_wait_first_seen_at_the_first_byte_is_tried_again():

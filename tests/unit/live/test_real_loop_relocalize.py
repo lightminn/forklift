@@ -15,6 +15,12 @@ from real_loop_rig import EPOCH, PALLET, REAR_OFFSET_M, Rig
 from test_real_loop_console import ask, replies, run_until, start_and_submit
 
 
+@pytest.fixture(autouse=True)
+def half_a_second(monkeypatch):
+    """The rules here are tried at a limit of 0.5 s on the pose's age, whatever the run's is (1.0 s since 2026-12-28)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.5)
+
+
 def rig(**kw):
     kw.setdefault("real_layer", True)  # no generation closes without the layer (impl round 1 P2-3)
     r = Rig(frames=True, real_requests=True, reloc=True, **kw)

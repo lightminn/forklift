@@ -10,6 +10,12 @@ from test_real_loop_operator_wait import at, cut, drives, run_until, seconds, st
 from forklift_core.live import real_autonomy as ra
 
 
+@pytest.fixture(autouse=True)
+def half_a_second(monkeypatch):
+    """The rules here are tried at a limit of 0.5 s on the pose's age, whatever the run's is (1.0 s since 2026-12-28)."""
+    monkeypatch.setattr(ra, "SLAM_MAX_AGE_S", 0.5)
+
+
 def late(phase):
     r = at(phase)
     r.slam.auto = False

@@ -4,6 +4,8 @@
 #   deploy/jetson/console_mode.sh bench    start in the bench console
 #   deploy/jetson/console_mode.sh off      start with no backend (the board left free)
 #   deploy/jetson/console_mode.sh status   the hub unit, the start mode and what the hub runs now
+#   deploy/jetson/console_mode.sh install  the start scripts of this checkout put in place, nothing stopped or started
+#                                          (jetson_sync.sh runs it after each copy; the hub takes them at its next start)
 # The mode is switched on the console page while it runs (plan docs/plans/2026-12-10-console-hub.md); this sets the
 # one a power-up starts in (CONSOLE_MODE in ~/.config/forklift-console/env) and restarts the hub so it takes effect:
 # the running backend closes the way a switch closes it (DISARM first).
@@ -30,6 +32,17 @@ install_all() {
   install -m 755 "$here/../bench/bench_console_run.sh" "$scripts/forklift-bench/"
   install -m 755 "$here/operating_console_run.sh" "$scripts/forklift-operating/"  # switched to on the page only
   install -m 644 "$here/$HUB.service" "$units/"
+}
+
+install_said() {
+  # install_all, naming the start scripts that were another version's
+  local f changed=()
+  for f in "$here/console_run.sh:forklift-console" "$here/teleop_console_run.sh:forklift-teleop" \
+    "$here/../bench/bench_console_run.sh:forklift-bench" "$here/operating_console_run.sh:forklift-operating"; do
+    cmp -s "${f%:*}" "$scripts/${f##*:}/$(basename "${f%:*}")" || changed+=("$(basename "${f%:*}")")
+  done
+  install_all
+  if (( ${#changed[@]} )); then echo "changed: ${changed[*]}"; else echo "start scripts as they were"; fi
 }
 
 stop_old() {
@@ -77,11 +90,15 @@ case "${1:-}" in
     systemctl --user restart "$HUB"
     show
     ;;
+  install)
+    install_said
+    systemctl --user daemon-reload
+    ;;
   status)
     show
     ;;
   *)
-    echo "usage: $0 teleop|bench|off|status" >&2
+    echo "usage: $0 teleop|bench|off|install|status" >&2
     exit 2
     ;;
 esac

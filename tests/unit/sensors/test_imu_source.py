@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 
 from forklift_core.live.real_run import IMU_APPROVAL_GAP_BUDGET_S
 from forklift_core.safety.real_watch import ImuWatch, load_imu_config
@@ -22,7 +23,7 @@ from forklift_core.sensors.imu_source import (
 
 MS = 1_000_000
 G = (0.0, 0.0, 9.81)
-CFG = load_imu_source_config()
+CFG = replace(load_imu_source_config(), delay_bound_s=None, measured=False)  # as before any stand
 MEASURED = replace(CFG, delay_bound_s=0.02, measured=True)
 SAFETY = Path(IMU_YAML).with_name("safety_watch.yaml")
 
@@ -46,7 +47,7 @@ def feed(s, host0_ms, dev0_us, n, *, step_ms=5, dev_step_us=5000):
 
 
 # --- the shipped config --------------------------------------------------------------------------------------------
-def test_the_shipped_config_is_diagnostic_and_no_operating_source_can_be_built():
+def test_an_unmeasured_config_is_diagnostic_and_no_operating_source_can_be_built():
     assert CFG.delay_bound_s is None and not CFG.measured
     with pytest.raises(ValueError, match="delay_unmeasured"):
         ImuSource(CFG, operating=True)
@@ -55,9 +56,11 @@ def test_the_shipped_config_is_diagnostic_and_no_operating_source_can_be_built()
 
 
 def test_a_measured_flag_without_a_bound_is_refused(tmp_path):
-    raw = Path(IMU_YAML).read_text().replace("measured: false", "measured: true")
+    raw = yaml.safe_load(Path(IMU_YAML).read_text())
+    raw["timing"].update(delay_bound_s=None, measured=True, basis=None, decision_id=None, basis_doc=None,
+                         applies_to={"profile_sha256": None})
     p = tmp_path / "imu.yaml"
-    p.write_text(raw)
+    p.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="measured without"):
         load_imu_source_config(p)
 
@@ -232,7 +235,7 @@ def test_a_reported_loss_opens_a_generation_on_the_next_read():
 # --- with the watch ------------------------------------------------------------------------------------------------
 def _watch_on(bound_s, gap_max_s=0.05):
     s, clock = src(replace(MEASURED, delay_bound_s=bound_s))
-    w = ImuWatch(replace(load_imu_config(SAFETY), gap_max_s=gap_max_s))
+    w = ImuWatch(replace(load_imu_config(SAFETY), gap_max_s=gap_max_s, level_ref=(0.0, 0.0, 1.0)))
     feed(s, 1000, 0, 20)
     clock.ns = 1095 * MS
     for item in s.samples(clock.ns, 64):

@@ -30,7 +30,7 @@ pytest.importorskip("websockets")
 
 from websockets.asyncio.client import connect  # noqa: E402
 
-from forklift_core.live.real_autonomy import SCAN_MAX_AGE_S  # noqa: E402
+from forklift_core.live.real_autonomy import SCAN_MAX_AGE_S, SLAM_MAX_AGE_S  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
@@ -108,6 +108,8 @@ class Console:
     """The operator's console on its own thread: hello, then an echo for every tick while a lease is held; requests
     answered by request id; real_status kept."""
 
+    client_id = "hil-test"
+
     def __init__(self, port):
         self.port, self.status, self.replies, self.lease, self.token, self.epoch = port, None, {}, None, None, None
         self.final, self.seen = None, []  # PR-c2: the session's real_final, and the status / final order received
@@ -121,7 +123,7 @@ class Console:
 
     async def _open(self):
         self.ws = await connect(f"ws://127.0.0.1:{self.port}/api/v1/control")
-        await self.ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "hil-test"}))
+        await self.ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": self.client_id}))
         welcome = json.loads(await self.ws.recv())
         self.token, self.epoch = welcome.get("request_token"), welcome["session_epoch"]
         self.reader = asyncio.ensure_future(self._read())
@@ -676,8 +678,8 @@ def test_a_state_cut_makes_the_runner_write_a_disarm_the_model_takes_before_the_
 @pytest.mark.parametrize("name", ["scan", "slam"])
 def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
     """The layer's scans or the SLAM replies stop while moving. With F the expiry the gate judges by (scan: the last
-    scan's first beam + ``SCAN_MAX_AGE_S``, the stop longer by its age till then (lead 2026-12-24); SLAM: the last processed reply's first beam + 0.5 s): no normal DRIVE
-    (wheels, lift or steering alike) decided after F, every one written judged <= F - A, <= its decision + W - A and
+    scan's first beam + ``SCAN_MAX_AGE_S``, the stop longer by its age till then (lead 2026-12-24); SLAM: the last
+    processed reply's first beam + ``SLAM_MAX_AGE_S``): no normal DRIVE (wheels, lift or steering alike) decided after F, every one written judged <= F - A, <= its decision + W - A and
     written <= F + 1 ms; every holding DRIVE written within its own decision + W; the latch names exactly this
     source's expiry, at or after F; that latch's DISARM is written by the tick deadline after F (scan: after the
     watchdog's stored first overdue evaluation + overdue_end); the STATEs stay fresh to the latch.
@@ -700,7 +702,7 @@ def test_a_stopped_source_stops_motion_by_its_expiry(mcu_model, tmp_path, name):
         f_ns = head["start_ns"] + int((inj["scan_delivered_s"] + SCAN_MAX_AGE_S) * 1e9)
     else:
         assert inj["slam_fresh_ns"] is not None
-        f_ns = inj["slam_fresh_ns"] + int(0.5 * 1e9)
+        f_ns = inj["slam_fresh_ns"] + int(SLAM_MAX_AGE_S * 1e9)
     written = {(e["kind"], e["seq"]): e for e in events(rows, "frame_written")}
     for q in events(rows, "frame_queued"):
         w = written.get(("DRIVE", q["seq"]))

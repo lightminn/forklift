@@ -101,8 +101,10 @@ test("an unanswered STOP survives a vehicle session change", () => {
   s.stop("console");
   const id = sent.at(-1).request_id;
   s.onMessage({ t: "welcome", api: "console/1", session_epoch: 4, capabilities: {} });
+  const said = () => sent.filter((m) => m.t === "stop" && m.request_id === id).length;
+  assert.equal(said(), 2); // at once on the new connection, before anything else is asked there
   t += 600; s.pump();
-  assert.equal(sent.filter((m) => m.t === "stop" && m.request_id === id).length, 2);
+  assert.equal(said(), 3);
 });
 
 test("a lease-reclaim mark belongs to the client id that set it", async () => {
