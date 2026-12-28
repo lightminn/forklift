@@ -1379,3 +1379,63 @@ def test_what_the_last_job_read_is_not_this_ones(monkeypatch):
     run_until(r, lambda: ended(r))
     r.tick(300)
     assert r.loop.relook_last["state"] == "person" and r.loop.relook_last["why"] == "recognize:relocalized", r.loop.relook_last
+
+
+# --- the map a little late at the way in, and a press after it (docs/plans/2026-12-29-asked-again-after-a-refusal.md) ---
+def late_map_at_the_way_in(r, monkeypatch, seconds, why="slam:stale"):
+    """The camera has read the pallet and the way in is asked for; from the first asking on ``why`` holds for ``seconds``."""
+    from forklift_core.live import real_loop as rl_
+
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    ready, since = rl_.ra.auto_ready_refusal, []
+
+    def refusal(now_ns, stage, ev, **kw):
+        got = ready(now_ns, stage, ev, **kw)
+        rl = r.loop._relook  # noqa: SLF001
+        if stage != "submit" or rl is None or rl.get("state") != "going" or rl.get("step") != "in":
+            return got
+        since.append(now_ns) if not since else None
+        return why if now_ns - since[0] < seconds * 1e9 else got
+
+    monkeypatch.setattr(rl_.ra, "auto_ready_refusal", refusal)
+    run_until(r, lambda: notes(r)[-1:] in (["gone_in"], ["person"]), limit=8000)
+    return since
+
+
+@pytest.mark.parametrize("why", ["slam:stale", "slam:mode_holding", "snapshot:scan_stale"])
+@pytest.mark.parametrize("seconds", [0.05, 1.0, 25.0])
+def test_a_map_late_for_a_while_at_the_way_in_is_waited_for(monkeypatch, seconds, why):
+    """Mock, 2026-12-29: 0.2 s of it called the person, and the presses after it were refused for 300 s."""
+    r = press_rig()
+    assert late_map_at_the_way_in(r, monkeypatch, seconds, why)
+    assert notes(r)[-1] == "gone_in", r.loop.relook_last
+
+
+def test_a_map_that_stays_late_calls_the_person_with_its_reason(monkeypatch):
+    r = press_rig()
+    late_map_at_the_way_in(r, monkeypatch, 40.0)
+    assert notes(r)[-1] == "person" and r.loop.relook_last["why"] == "not_ready:slam:stale"
+
+
+@pytest.mark.parametrize("seen", ["off", "aside"])
+def test_pressed_again_after_the_way_in_was_refused_a_look_that_needs_a_move_comes_up_anew(monkeypatch, seen):
+    """What the camera read is registered already, and a move of the approach's own registration would be refused at each press."""
+    r = press_rig()
+    late_map_at_the_way_in(r, monkeypatch, 40.0)
+    r.tick(int(35 / 0.02))  # long after the refused start was asked for
+    n = len(r.loop.session.results)
+    if seen == "off":
+        camera_at_the_stand(r, off=1.0)  # not read where it was
+    else:
+        off_the_line(r, 0.06)
+    r.loop._relook_step = lambda rl: (0.10, None)  # noqa: SLF001
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    k = len(notes(r))
+    r.plan = Plan(approach_to=float(r.core.hooks.rear()[0]) + 0.001)
+    run_until(r, lambda: len(r.loop.session.results) > n or "person" in notes(r)[k:], limit=8000)
+    assert "person" not in notes(r)[k:], r.loop.relook_last
+    assert goes_in(r, n + 2) == "complete"
