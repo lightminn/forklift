@@ -21,23 +21,28 @@ def press(r, pose, **fields):
     return r.loop.placement.request(r.loop, {"item": "drop", "id": DROP, "pose": pose, **fields})
 
 
-def carrying(answer=refused, move=MOVE):
+def carrying(answer=refused, move=MOVE, slices=0):
     """The mission stands with its load, every way to the drop answered with ``answer`` until the drop is another one."""
     r = placed(Rig(frames=True, operator="confirm_all", full_transport=True, core_options={"real_transport_core": True}))
     r.start()
     r.loop.placement.request(r.loop, {"item": "pallet", "id": PID, "pose": list(PALLET)})
     r.submit()
-    r.tries, r.was, whole = [], list(r.loop.placement.drop["pose"]), type(r).live_leg
+    r.tries, r.asks, r.was, whole = [], [], list(r.loop.placement.drop["pose"]), type(r).live_leg
 
     def leg(phase, rear, stop=False):
         if phase != "transport" or stop:
             return whole(r, phase, rear, stop)
-        site = r.core._drop_scenario().destination  # noqa: SLF001
+        site, out = r.core._drop_scenario().destination, r.core.paths["withdraw"]  # noqa: SLF001
+        if not isinstance(out, PlanResult):  # the rig's own is no plan
+            r.core.paths["withdraw"] = PlanResult(True, "success", np.asarray(out.poses, float), out.directions, out.curvatures_inv_m,
+                                                  out.length_m, 0)
         if [site.x_m, site.y_m] != pytest.approx(r.was[:2]):
             return whole(r, phase, rear, stop)
-        due = bool(r.jobs.submitted[r.core.pending.job - 1][1].get("drop_moves"))
-        r.tries.append(due)
-        r.answer_extras = [{"drop_move": move}] if due else []
+        ask = r.jobs.submitted[r.core.pending.job - 1][1].get("drop_moves")
+        r.tries.append(ask is not None)
+        r.asks.append(ask)
+        r.answer_extras = [] if ask is None else [{"drop_move": move} if len(r.asks) - r.asks.index({}) > slices else
+                                                  {"drop_more": {"next": len(r.asks), "no_way": []}}]
         return answer(rear)
     r.live_leg = leg
     return r
@@ -103,3 +108,36 @@ def test_only_another_place_on_the_floor_goes_in_a_mission(fields):
     run_until(r, lambda rec: r.core.drop_offer is not None)
     assert press(r, **{"pose": [r.was[0], r.was[1] - 0.2, r.was[2]], **fields})[0] == "mission_active"
     assert status(r)["placement"]["drop"]["pose"] == pytest.approx(r.was)
+
+
+def test_the_search_goes_on_in_the_carrys_next_tries():
+    r = carrying(slices=3)
+    run_until(r, lambda rec: r.core.drop_offer is not None)
+    assert r.tries == [False, False, True, True, True, True]
+    assert r.asks[2:] == [{}, *({"so_far": {"next": n, "no_way": []}} for n in (3, 4, 5))]
+    rows = [lp["time_s"] for lp in r.core.obstacle["live_plans"] if lp["phase"] == "transport"]
+    assert max(b - a for a, b in zip(rows, rows[1:])) < 2.0  # the carry itself is asked as often as ever
+
+
+def test_a_drop_moved_while_the_grid_is_waited_for_is_the_one_planned_to():
+    """Codex 2026-12-29 P1: the request put off for the grid kept the drop of when it was asked."""
+    r = carrying()
+    run_until(r, lambda rec: r.core.drop_offer is not None)
+    ready = r.core.hooks.grid_ready
+    r.core.hooks.grid_ready = lambda *a: False
+    run_until(r, lambda rec: r.core.grid_need is not None and r.core.grid_need.site == "live_leg")
+    to, n = status(r)["live_search"]["drop"]["pose"], len(r.jobs.submitted)
+    assert press(r, to)[0] is None
+    r.core.hooks.grid_ready = ready
+    run_until(r, lambda rec: any(p.get("kind") == "transport" for _, p in r.jobs.submitted[n:]))
+    asked = [p for _, p in r.jobs.submitted[n:] if p.get("kind") == "transport"]
+    site = asked[0]["args"][0].destination
+    assert [site.x_m, site.y_m] == pytest.approx(to[:2])
+
+
+def test_the_way_out_moves_along_with_the_drop():
+    r = carrying()
+    run_until(r, lambda rec: r.core.drop_offer is not None)
+    was = r.core.paths["withdraw"].poses.copy()
+    assert press(r, status(r)["live_search"]["drop"]["pose"])[0] is None
+    assert r.core.paths["withdraw"].poses == pytest.approx(was + [0.0, -0.2, 0.0])

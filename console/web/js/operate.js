@@ -126,6 +126,7 @@ export const startPlaces = (st) => (isOperating(st) && st.start_choice && !st.st
 
 // with the load on, no way into the drop: {move, pose, wall_m} of the nearest place that works (move null: none near by)
 export const dropOffer = (st) => (missionActive(st) ? st.live_search?.drop ?? null : null);
+const stillOffered = (st, to) => same(dropOffer(st)?.pose, to); // another place by now, or none: that press is over
 
 // job.kind: "drop" ({to}: the load goes there instead), "start" ({pallet, drop, camera, narrow: in a narrow aisle, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
 export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false, now = null }) {
@@ -134,7 +135,7 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (hub.mode !== "operating" || !hub.child || again && !hub.child.listening) return job && !doing && !asked ? "mode" : null;
   if (!job || !hub.child.listening || !isOperating(st)) return null;
   if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
-  if (job.kind === "drop") return !dropOffer(st) ? null : hasLease ? "move_drop" : (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (job.kind === "drop") return !stillOffered(st, job.to) ? null : hasLease ? "move_drop" : (st.lease?.holder ?? null) === null ? "lease" : null;
   if (missionActive(st)) return null;
   // a narrow aisle is an argument the run is started with: one that came up the other way is started anew
   // (a place to be picked first: it starts the run anew too)
@@ -170,7 +171,7 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
 // inertial sensor to look at (nothing else opens it, and a start would wait for ever; the card says it is off)
 const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?.start_bypass ?? [] : []), ...(st.imu_unqualified ? ["imu"] : [])].find((c) => !st.bypassed?.includes(c)) ?? null;
 
-const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : job.kind === "drop" ? !dropOffer(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
+const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
 export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what) => what !== "look",
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
   ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });

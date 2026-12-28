@@ -670,6 +670,17 @@ test("with the load on and no way into the drop the card says how near the wall 
   await s.run(3);
   assert.deepEqual([s.asked.length, s.task.job], [1, null]);
 });
+test("a press for a place no longer offered is over: another one, or none, is not driven to by it", async () => {
+  for (const drop of [{ ...OFFER, pose: [6.1475, 0.6, 0] }, { move: null, pose: null, wall_m: 0.3 }]) {
+    const s = truck(loaded(OFFER), { answer: () => ({ t: "reject", reason: "no_lease" }) });
+    s.press("drop", { to: OFFER.pose });
+    await s.run(1);
+    assert.deepEqual(s.asked, ["move_drop"]);
+    s.state = { ...s.state, live_search: loaded(drop).live_search };
+    await s.run(10);
+    assert.deepEqual([s.asked.length, s.task.job], [1, null]);
+  }
+});
 test("no place near by, or something else than a wall, is said as it is", () => {
   const view = (drop) => operateView({ st: loaded(drop), hub: HUB, task: { job: null }, marks: MARKS, hasLease: true, live: true });
   const none = view({ move: null, pose: null, wall_m: 0.12 });

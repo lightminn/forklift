@@ -108,19 +108,23 @@ def suggest_move(item: str, pose, **scene) -> list | None:
     return None
 
 
-def nearest_drop(scenario: TransportScenario, start: Pose2D, config, *, geometry, occupancy, until: float, **kw) -> list | None:
+def nearest_drop(scenario: TransportScenario, start: Pose2D, config, *, geometry, occupancy, so_far: dict | None = None,
+                 slice_s: float = math.inf, way_s: float = math.inf, **kw) -> tuple:
     """(dx, dy) on the map from the drop to the nearest place, its heading kept, that the carry from ``start`` reaches with
     the very call that refused this one (docs/plans/2026-12-29-drop-place-moves.md): the last straight in and the way out
-    looked at first, then the whole way planned. None: none within ``REACH_M``, or not by ``until`` (monotonic)."""
-    site, no_way = scenario.destination, []
+    looked at first, then the whole way planned (each ``way_s`` at most). None: none within ``REACH_M``. Beside it what goes on
+    with the search as ``so_far``, or None once it is through: no place is begun on after ``slice_s``."""
+    site, until = scenario.destination, time.monotonic() + slice_s
+    first, no_way = (0, []) if so_far is None else (int(so_far["next"]), list(so_far["no_way"]))
     for k in range(1, round(REACH_M / STEP_M) + 1):
         for h in range(HEADINGS):
+            here = (k - 1) * HEADINGS + h
             a = 2 * math.pi * h / HEADINGS
             dx, dy = k * STEP_M * math.cos(a), k * STEP_M * math.sin(a)
-            if any(math.hypot(dx - x, dy - y) < NO_WAY_APART_M for x, y in no_way):
+            if here < first or any(math.hypot(dx - x, dy - y) < NO_WAY_APART_M for x, y in no_way):
                 continue
-            if time.monotonic() >= until:
-                return None
+            if here > first and time.monotonic() >= until:
+                return None, {"next": here, "no_way": no_way}
             moved = dataclasses.replace(site, x_m=site.x_m + dx, y_m=site.y_m + dy)
             at = site_poses(moved, geometry)
             if not all(_straight_plan(at[one], at[two], d, [], fp, scenario.bounds, config.clearance_m, occupancy).success
@@ -128,10 +132,10 @@ def nearest_drop(scenario: TransportScenario, start: Pose2D, config, *, geometry
                                                ("delivery", "withdrawn", -1, geometry.unloaded_footprint))):
                 continue
             if plan_transport_leg(dataclasses.replace(scenario, destination=moved), start, config, geometry=geometry,
-                                  occupancy=occupancy, **{**kw, "deadline": until}).success:
-                return [round(dx, 3), round(dy, 3)]
+                                  occupancy=occupancy, **{**kw, "deadline": time.monotonic() + way_s}).success:
+                return [round(dx, 3), round(dy, 3)], None
             no_way.append((dx, dy))
-    return None
+    return None, None
 
 
 def check_static(item: str, pose, **scene) -> dict:

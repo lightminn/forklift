@@ -263,21 +263,26 @@ const LOOK = { step: 0.05, reach: 1.5 }; // for a place near by, as placement_ch
 const WAYS = [4, 12, 0, 8, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15].map((h) => (Math.PI * h) / 8); // to its sides first: the easiest said
 
 // the wall nearest to the drop that keeps the truck out, in m from the pallet's own side or far edge; null: none does.
-// walls: pagemap.js wallCells, step: the map's cell
-export function wallBeside(walls, step, at) {
+// walls: pagemap.js wallCells, step: the map's cell; stood: what the map shows under it is the pallet that stood there
+export function wallBeside(walls, step, at, stood = true) {
   const [c, s] = [Math.cos(rad(at[2])), Math.sin(rad(at[2]))];
   let near = null;
   for (const [x, y] of walls) {
     const a = (x - at[0]) * c + (y - at[1]) * s - step / 2;
     const l = Math.abs((y - at[1]) * c - (x - at[0]) * s) - step / 2;
     if (a < -FRONT.near.out || a > BOX.deep + WALLS.ahead || l > WALLS.beside - 1e-9) continue;
-    if (a > -AT_FACE_M && a < BOX.deep && l < BOX.half) continue; // the pallet that stood there as the map was made
+    if (stood && a > -AT_FACE_M && a < BOX.deep && l < BOX.half) continue; // as the map was made
     if (a < -AT_FACE_M && l < FRONT.near.half) continue; // on the way in itself: frontNotes says that
     const gap = Math.hypot(Math.max(0, a - BOX.deep), Math.max(0, l - BOX.half));
     if (near === null || gap < near) near = gap;
   }
   return near;
 }
+const under = (ground, [x, y, deg]) => { // the floor there free as far as the pallet covers it
+  const [c, s] = [Math.cos(rad(deg)), Math.sin(rad(deg))];
+  for (let a = 0; a <= BOX.deep; a += ground.step / 2) for (let l = -BOX.half; l <= BOX.half; l += ground.step / 2) if (!ground.free(x + a * c - l * s, y + a * s + l * c)) return false;
+  return true;
+};
 // told as the drop is marked: {text, to: the nearest place that goes, or null}; null: the walls leave it room. It keeps nobody
 // from the start.
 export function wallNote(walls, ground, drop, say) {
@@ -291,7 +296,7 @@ export function wallNote(walls, ground, drop, say) {
       if (to !== null) break;
       const a = rad(drop[2]) + turn;
       const at = [drop[0] + k * LOOK.step * Math.cos(a), drop[1] + k * LOOK.step * Math.sin(a), drop[2]].map((v, i) => (i < 2 ? Math.round(v * 1000) / 1000 : v));
-      if (wallBeside(close, ground.step, at) === null && frontFree(ground, at, FRONT.near) >= FRONT.near.out) to = at;
+      if (wallBeside(close, ground.step, at, false) === null && under(ground, at) && frontFree(ground, at, FRONT.near) >= FRONT.near.out) to = at;
     }
   }
   const near = `내릴 곳이 벽까지 ${Math.round(gap * 100)} cm 라 차가 들어가지 못할 수 있습니다.`;

@@ -1302,6 +1302,11 @@ test("a drop too near a wall for the truck is told as it is marked, with the nea
   assert.equal(wallNote(front(0.3), wide, at, say), null); // ahead it may come nearer than beside
   assert.match(wallNote(front(0.15), wide, at, say).text, /벽까지 15 cm/);
   assert.equal(wallNote(row(4.05, 4.25, 0.2), wide, at, say), null); // the pallet itself, on the map
+  const post = [[4.125, 0.275]]; // a thin one: the place is not moved on to it (Codex 2026-12-29)
+  const round = { step: 0.05, free: (x, y) => wide.free(x, y) && !(Math.abs(x - 4.125) < 0.026 && Math.abs(y - 0.275) < 0.026) };
+  assert.ok(wallNote(post, round, at, say).to[1] < -0.1);
+  const seen = { step: 0.05, free: (x, y) => wide.free(x, y) && !(y < -0.3 && x > 3.9) }; // nor on to a floor never seen
+  assert.ok(wallNote(side(0.3), seen, at, say).to?.[1] !== -0.2);
   const pen = [...side(0.3), ...row(0, 6, -0.55)];
   const none = wallNote(pen, { step: 0.05, free: (x, y) => Math.abs(y) < 0.5 }, at, say);
   assert.equal(none.to, null);

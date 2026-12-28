@@ -176,7 +176,10 @@ def _scene(path: str) -> dict:
 # the failures a far wall's growth makes (plan 2026-12-17-far-growth-replan); ``no_path`` only where the caller says so
 # (``near_on``): its search costs its time twice
 NEAR_ON = ("invalid_goal", "straight_collision")
-DROP_MOVE_S = 15.0  # the search for the nearest drop place that works, beside the carry's own (4 s for one 20 cm off)
+# The search for the nearest drop place that works goes along with the carry's own, a slice in each try: the place it is on ends
+# by the second time (of two places as near, one's way took 4 s to find and the other's none). So the carry itself is asked again
+# soon, and a grid wait (``GRID_WAIT_S``) is not used up by it.
+DROP_SLICE_S, DROP_WAY_S = 1.0, 3.0
 
 
 def near_kwargs(kwargs: dict) -> dict | None:
@@ -687,13 +690,14 @@ def _run(name: str, payload: dict):
             if short is not None:
                 same, late = {"same_path": False, "short_move": list(short)}, False
         moved = {}
-        if payload.get("drop_moves") and result.status in NEAR_ON:  # refused at the drop itself, not on the way
+        if payload.get("drop_moves") is not None and result.status in NEAR_ON:  # refused at the drop itself, not on the way
             from forklift_core.planning.placement_check import nearest_drop
 
             ask = payload.get("permit_args", payload["args"])
             kw = payload.get("permit_kwargs", payload["kwargs"])
-            moved = {"drop_move": nearest_drop(*ask, **{**(near_kwargs(kw) or kw),
-                                                        "until": time.monotonic() + DROP_MOVE_S})}
+            told, more = nearest_drop(*ask, so_far=payload["drop_moves"].get("so_far"), slice_s=DROP_SLICE_S, way_s=DROP_WAY_S,
+                                      **(near_kwargs(kw) or kw))
+            moved = {"drop_move": told} if more is None else {"drop_more": more}
         return {"result": result, "tight": tight, **moved, **({"permit_clearance": True} if permit else {}),
                 **({} if confirmed is None else {"confirmed": confirmed}),
                 **({} if near_from is None else {"near_growth": near_from}),
