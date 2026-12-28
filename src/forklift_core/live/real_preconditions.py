@@ -361,14 +361,15 @@ def gather(*, record_path=RECORD_YAML, lidar_path, imu_path, settings_path, s10a
         lidar_error = f"{type(err).__name__}"
     inserted = None
     try:
-        from forklift_core.live.real_run import mission_geometry
+        from forklift_core.live.real_run import kind_insert_m, mission_geometry
 
         urdf = params.parent / "forklift.urdf"
         hashes["chassis_urdf"] = None  # unread: a missing fact, never compared away
         urdf_raw = urdf.read_bytes()  # hashed and parsed once (U3e-2 Codex round 3)
         hashes["chassis_urdf"] = hashlib.sha256(urdf_raw).hexdigest()
         if s10a.pallet_depth_m is not None and s10a.pallet_width_m is not None:
-            inserted = float(mission_geometry(urdf_raw, s10a.pallet_depth_m, s10a.pallet_width_m).inserted_offset_m)
+            inserted = float(mission_geometry(urdf_raw, s10a.pallet_depth_m, s10a.pallet_width_m,
+                                              insert_m=kind_insert_m(s10a.pallet_kind)).inserted_offset_m)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError):
         inserted = None
     layer = parsed["layer"] if isinstance(parsed["layer"], dict) else {}

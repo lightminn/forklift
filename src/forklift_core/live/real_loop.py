@@ -1575,7 +1575,7 @@ class RealLoop:
         g = self.core.geometry
         fit = c["fit"]
         try:
-            target = target_insertion_depth_m(float(c["deck_depth_m"]), g.carriage_limit_m, g.insertion_reserve_m)
+            target = target_insertion_depth_m(float(c["deck_depth_m"]), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
         except (TypeError, ValueError):
             target = None
         tracker = {"lateral_m": cr.TRACKER_LATERAL_M, "yaw_rad": cr.TRACKER_YAW_RAD, "stop_m": c.get("stop_error_m")}
@@ -5161,7 +5161,7 @@ class RealLoop:
             g = self.core.geometry_for_c()
             x, y, yaw = (float(v) for v in rear)
             env = self._c_straight_envelope()
-            deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+            deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
             for tips in (-float(gap_m), deep):  # where the insert begins, and its end
                 go = out["tips_to_face_m"] + tips
                 at = (x + go * math.cos(yaw), y + go * math.sin(yaw), yaw)
@@ -5265,7 +5265,7 @@ class RealLoop:
             if depth is None:
                 return "depth_unknown", [], {}
             try:
-                target = target_insertion_depth_m(float(depth), g.carriage_limit_m, g.insertion_reserve_m)
+                target = target_insertion_depth_m(float(depth), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
             except (TypeError, ValueError):
                 return "depth_unknown", [], {}
             warnings = ["depth_estimated"]  # the spec's deck, not a measured one (lead 2026-12-06)
@@ -5357,7 +5357,7 @@ class RealLoop:
                 st["done"] = got
             else:
                 low, floor_seen, st["at_ns"] = got[0], got[1], int(got[2])
-                depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+                depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
                 ahead = max(0.0, depth - float(tip_depth_m))
                 rear = (float(s.rear_offset_m), 0.0, 0.0)
                 st["frames"] += [bw.moved(q, rear) for q in low if q is not None]
@@ -5405,7 +5405,7 @@ class RealLoop:
         if fit is None or getattr(fit, "basis", "trial") != "nominal":
             return fit
         try:
-            deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+            deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
         except (TypeError, ValueError):
             return fit
         if rear is not None and face is not None:

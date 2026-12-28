@@ -197,7 +197,10 @@ def _urdf_source(urdf):
 NARROW_ALIGN_M, NARROW_PAST_M, NARROW_CLEAR_M = 0.25, 0.08, 0.06
 
 
-def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016, *, narrow_aisle: bool = False):
+def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016, *, narrow_aisle: bool = False,
+                     insert_m: float | None = None):
+    """``insert_m``: the pallet kind's own insertion depth (``kind_insert_m``); the way out grows by what it is deeper than
+    the rule, so the tips stand as far off the pallet put down."""
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
 
@@ -207,11 +210,30 @@ def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.
                                    pallet_width_m=width_m, axle_to_fork_tip_m=axle_to_tip,
                                    carriage_limit_m=ig.read_carriage_limit_m(_urdf_source(urdf)),
                                    insertion_reserve_m=reserve_m)
+    if insert_m is not None:
+        rule = got.inserted_offset_m
+        got = replace(got, kind_insert_m=insert_m)
+        got = replace(got, withdrawal_m=got.withdrawal_m + max(0.0, rule - got.inserted_offset_m))
     if not narrow_aisle:
         return got
     inside = axle_to_tip + depth_m / 2 - got.inserted_offset_m
     return replace(got, alignment_straight_m=NARROW_ALIGN_M, extraction_m=depth_m + NARROW_PAST_M,
                    delivery_straight_m=depth_m + NARROW_PAST_M, withdrawal_m=inside + NARROW_PAST_M)
+
+
+PALLET_KINDS = REPO / "config/real/pallet_kinds.yaml"
+
+
+def kind_insert_m(kind: str, path=None) -> float | None:
+    """How deep the forks go into this kind of pallet (``insert_m`` of pallet_kinds.yaml); None: the 0.6 rule, for a kind or
+    a file that says nothing."""
+    import yaml
+
+    try:
+        v = yaml.safe_load(Path(PALLET_KINDS if path is None else path).read_text())["kinds"][str(kind)].get("insert_m")
+        return float(v) if v is not None and math.isfinite(float(v)) and float(v) > 0.0 else None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return None
 
 
 def chassis_reference(urdf) -> tuple:
@@ -1142,7 +1164,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         if hashlib.sha256(urdf_src).hexdigest() != hashes_at_start.get("chassis_urdf"):
             raise AssemblyRefused(["files_changed_while_preparing:chassis_urdf"])
     try:
-        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow)
+        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow,
+                                    insert_m=kind_insert_m(cfg.pallet_kind))
         axle_to_tip, rear_offset, carriage = chassis_reference(urdf_src)
         def bound_yaml(path, name):
             # the operating run: parsed from the very bytes whose hash the assembly's judgement binds -- a file

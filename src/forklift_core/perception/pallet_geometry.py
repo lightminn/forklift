@@ -258,8 +258,12 @@ def target_insertion_depth_m(
     pallet_depth_m: float,
     carriage_limit_m: float = CARRIAGE_INSERTION_LIMIT_M,
     reserve_m: float = INSERTION_RESERVE_M,
+    kind_insert_m: float | None = None,
 ) -> float:
     """min(depth * 0.6, carriage limit - reserve); a rule, not a constant (ADR 0004 D3).
+
+    ``kind_insert_m``: the depth this kind of pallet is carried at (``config/real/pallet_kinds.yaml`` insert_m) in place of
+    depth * 0.6, no deeper than the pallet and the carriage allow.
 
     The default limit is the provisional model's; a run on another chassis model
     passes the limit read from that model. ``reserve_m`` defaults to the policy
@@ -272,6 +276,10 @@ def target_insertion_depth_m(
         raise ValueError("insertion reserve must not be negative")
     if _finite_scalar(carriage_limit_m, "carriage limit") <= reserve:
         raise ValueError("carriage limit must exceed the insertion reserve")
+    if kind_insert_m is not None:
+        if _finite_scalar(kind_insert_m, "kind insertion depth") <= 0:
+            raise ValueError("kind insertion depth must be positive")
+        return min(kind_insert_m, pallet_depth_m, carriage_limit_m - reserve)
     return min(
         pallet_depth_m * INSERTION_DEPTH_FRACTION,
         carriage_limit_m - reserve,
