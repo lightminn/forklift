@@ -1759,6 +1759,7 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
     check, and no layer branch (the scan source offers its own scans)."""
     import socket as socket_
 
+    from forklift_core.live.real_site import map_laser
     from forklift_core.live.real_slam_source import RealSlamLink, RealSlamSource
     from forklift_core.localization.start_reloc import base_from_rear
 
@@ -1784,7 +1785,7 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
             odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
             session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S, start_known=prep.start_known,
-            base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m))
+            base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m), map_laser=map_laser(getattr(prep, "site", None)))
     except BaseException:
         sock.close()
         if check is not None:

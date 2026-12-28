@@ -78,12 +78,14 @@ import socket
 import struct
 import time
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 
 from forklift_core.live.slam_check import SAID_S
 from forklift_core.localization import slam_link
 from forklift_core.localization import slam_real_link as rl
 from forklift_core.localization import slam_real_scan as srs
+from forklift_core.localization.slam_pose import compose, invert
 from forklift_core.localization.start_reloc import base_from_rear
 
 SEED_WAIT_S = 20.0  # a start or seed's end state from its acceptance (provisional; bench item 4 on the Jetson)
@@ -232,11 +234,19 @@ class RealSlamSource:
     def __init__(self, link: RealSlamLink, *, mode: str, map_id: str, start_ns: int, start_pose, odom_history,
                  odom_base, odom_gen, boot, rear_offset_m: float, session_epoch=0, clock=time.monotonic_ns,
                  events=None, hil_gate=None, base_from_laser=None, reply_wait_s: float = REPLY_WAIT_S,
-                 start_known: bool = False, check=None) -> None:
+                 start_known: bool = False, check=None, map_laser=None) -> None:
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         self.mode, self.reply_wait_s = mode, float(reply_wait_s)
         self.base_from_laser = None if base_from_laser is None else tuple(float(v) for v in base_from_laser)
+        # ``map_laser``: the laser the bridge's map was made with (``real_site.map_laser``), where it is not this run's. The bridge
+        # and the SLAM go on with it, and are told of the truck as the pose that has the laser where it is: the correction
+        # that comes back is the truck's own, map and scans as they were laid
+        self._as_mapped = None
+        if self.base_from_laser is not None and map_laser is not None:
+            now, then = self.base_from_laser, tuple(float(v) for v in map_laser)
+            self._as_mapped = compose((now[0], now[1], now[3]), invert((then[0], then[1], then[3])))
+            self.base_from_laser = then
         self._laser_digest = None if base_from_laser is None else rl.laser_digest(self.base_from_laser)
         self.link, self.map_id, self.start_ns = link, str(map_id), int(start_ns)
         self.start_pose = tuple(float(v) for v in start_pose)
@@ -289,6 +299,10 @@ class RealSlamSource:
     # --- helpers -----------------------------------------------------------------------------------------------------
     def _s(self, ns: int) -> float:
         return (int(ns) - self.start_ns) / 1e9
+
+    def _told(self, base) -> tuple:
+        """A base_link pose as the bridge is told it (``map_laser``)."""
+        return tuple(base) if self._as_mapped is None else compose(tuple(base), self._as_mapped)
 
     def _event(self, **kw) -> None:
         self.events.append({"ns": int(self.clock()), **kw})
@@ -599,10 +613,10 @@ class RealSlamSource:
                 return  # the session's start goes at the first poll
             if t["kind"] == "start":
                 epoch = self.session_epoch() if callable(self.session_epoch) else self.session_epoch
-                frame = rl.encode_hello(rl.Hello(int(epoch), self.map_id, t["id"], t["pose"], t["deadline_ns"],
+                frame = rl.encode_hello(rl.Hello(int(epoch), self.map_id, t["id"], self._told(t["pose"]), t["deadline_ns"],
                                                  self.base_from_laser, self.start_known))
             else:
-                frame = rl.encode_seed(rl.Seed(t["id"], t["epoch"], t["pose"], t["snapshot"], int(t["boot"]),
+                frame = rl.encode_seed(rl.Seed(t["id"], t["epoch"], self._told(t["pose"]), self._told(t["snapshot"]), int(t["boot"]),
                                                t["deadline_ns"]))
             self._all_deadlines(int(self.clock()))  # right before its first byte (round 5 P2-2)
             t["state"] = "sent"
@@ -644,7 +658,8 @@ class RealSlamSource:
                         flo_ns=w["flo_ns"], fhi_ns=w["fhi_ns"], measured=w["measured"],
                         odom_from_base=list(w["odom_from_base"]), target=ident, phase=phase)
 
-        link.write(rl.encode_scan(w["scan"], w["stamp_ns"]), "scan", sent, self._gate_now)
+        told = w["scan"] if self._as_mapped is None else replace(w["scan"], odom_from_base=self._told(w["scan"].odom_from_base))
+        link.write(rl.encode_scan(told, w["stamp_ns"]), "scan", sent, self._gate_now)
 
     # --- receiving ---------------------------------------------------------------------------------------------------
     def replies(self, now_ns: int) -> list:

@@ -532,6 +532,7 @@ class LiveSlam:
                 or not self.still.still():
             self._set("starting", "hold_still")
             return
+        from forklift_core.live.real_site import map_laser
         from forklift_core.live.real_slam_source import RealSlamLink, RealSlamSource
         from forklift_core.localization.start_reloc import base_from_rear
 
@@ -543,7 +544,7 @@ class LiveSlam:
             odom_history=lambda: self.history,
             odom_base=lambda: base_from_rear(self.newest[1], self.rear_offset_m),
             odom_gen=lambda: self.gen, boot=lambda: self.boot, rear_offset_m=self.rear_offset_m, session_epoch=0,
-            base_from_laser=self.base_from_laser)
+            base_from_laser=self.base_from_laser, map_laser=map_laser(site))
         self._row({"t": "slam_hello", "start_pose": list(hello), "permit_rear": list(permit_rear),
                    "slam_rear": list(rear)})
         self._set("localizing")
