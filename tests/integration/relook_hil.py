@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import rt_evidence
+import yaml
 from test_pallet_put_hil import DOWN, HELD_A, UP
 from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, OperatingConsole, _approved_inside_free,
                                      _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
@@ -257,7 +258,8 @@ class Relook:
 
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, duration_s=300,
-              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None, **run_kw):
+              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
+              beam_err_s=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
@@ -266,12 +268,22 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     where the operator puts the pallet on the map, (forward m, left m, turned deg) off where it stands (``Relook.one_press``).
     ``wheels``: the drive wheels' dry friction (--wheel-friction), the two turning as one: the stiffer to start, the further
     over the speed asked they go once they turn. ``pallet``: its centre (x, y, yaw) from the truck's start instead.
-    ``bounds``: the site's (x_min, x_max, y_min, y_max) instead."""
+    ``bounds``: the site's (x_min, x_max, y_min, y_max) instead. ``beam_err_s``: the bound on a scan's times (the rig's
+    0.002 s; the truck's lidar.yaml says 0.013)."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), bounds=bounds,
-                      also=_approved_inside_free(_board_lift_identity(mcu_model)) if counted else None,
+    approved = _approved_inside_free(_board_lift_identity(mcu_model)) if counted else None
+
+    def also(cfg):
+        if beam_err_s is not None:
+            lidar = yaml.safe_load((cfg / "lidar.yaml").read_text())
+            lidar["timing"]["first_beam_err_s"] = float(beam_err_s)
+            (cfg / "lidar.yaml").write_text(yaml.safe_dump(lidar, sort_keys=False))
+        if approved is not None:  # bound to the file as it is now
+            approved(cfg)
+
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), bounds=bounds, also=also,
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),

@@ -21,16 +21,19 @@ from forklift_core.localization.slam_pose import compose, invert  # noqa: E402
 # sent 15 ms younger here. One in twenty slower: a pose of 0.7-0.8 s before the next
 ANSWER_S, SLOW = (0.115, 0.195), (20, 0.45)
 SILENT_DEG, WALL_Y_M = (0.0, 40.0), 3.5
+# the LiDAR just switched on, slower than any seen there (94 ms), with the truck's bound on its times: the fourth run
+# (16:03) dropped nearly every scan at the 0.12 s then allowed and ended before it started
+SCAN_S, BEAM_ERR_S = 0.100, 0.013
 
 
 def test_the_whole_transport_with_the_trucks_late_poses_and_silent_sectors(mcu_model, tmp_path):  # noqa: F811
     centre = compose(compose(invert(START), FACE), (DEPTH / 2, 0.0, 0.0))
     drop = [float(v) for v in compose(invert(START), DROP)]
     with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=WHOLE_S,
-                   pallet=centre, placed=(0.0, 0.0, 0.0), bounds=BOUNDS, scan_ranges="nr1",
+                   pallet=centre, placed=(0.0, 0.0, 0.0), bounds=BOUNDS, scan_ranges="nr1", beam_err_s=BEAM_ERR_S,
                    slow={"truck": {"call_us": CALL_US, "layer_ms": LAYER_MS, "wall_y_m": WALL_Y_M}}) as r:
         r.run.bridge.reply_span, r.run.bridge.reply_slow = ANSWER_S, SLOW
-        r.run.scan.silent_deg = SILENT_DEG
+        r.run.scan.silent_deg, r.run.scan.span_s = SILENT_DEG, SCAN_S
         try:
             end, took = r.one_press(WHOLE_S, drop=drop)
         finally:

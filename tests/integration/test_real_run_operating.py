@@ -306,6 +306,7 @@ class ScanProducer(threading.Thread):
         self.mode, self.long_next, self.long_sent, self.sparse_next, self.last_valid_ns = "normal", 0, 0, 0, None
         self.first_empty_ns = None
         self.behind_m, self.behind_unseen, self.ahead_unseen = None, False, False
+        self.span_s = 0.098  # first beam to last
         self.silent_deg = None  # (from, to): nothing comes back from these bearings of the truck (0 ahead, left positive)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
@@ -343,7 +344,7 @@ class ScanProducer(threading.Thread):
             if not self._cut.is_set() and os.path.exists(self.path):
                 long_ = self.long_next > 0
                 empty_ = self.mode == "empty"  # one read: the frame made and its record agree (Codex impl r3)
-                span = 0.2 if long_ else 0.098
+                span = 0.2 if long_ else self.span_s
                 now = time.monotonic_ns()
                 first = now - int(span * 1e9) - 2_000_000
                 msg = SimpleNamespace(
