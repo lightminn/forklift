@@ -1031,12 +1031,12 @@ def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
 
 
 # --- docs/plans/2026-12-28-steered-step.md: the step steered, or straight where that is not clear -----------------------
-def _bent(gap=0.95, d=0.25, area=None, need_m=0.0, props=(), **kw):
+def _bent(gap=0.95, d=0.25, area=None, need_m=0.0, props=(), stop=(0.02, 0.5), **kw):
     from dataclasses import replace
 
     start = _start_at(gap, ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
                                          straight_m=G.alignment_straight_m))
-    bend = {"bend": [0.3, -0.2], "area": area or [start.x_m, start.y_m, 6.0, 6.0, 0.0], "stop": [0.02, 0.5], "need_m": need_m}
+    bend = {"bend": [0.3, -0.2], "area": area or [start.x_m, start.y_m, 6.0, 6.0, 0.0], "stop": list(stop), "need_m": need_m}
     got = ba.plan_approach(replace(_scenario(start), props=props), geometry=G, target_pickup=PAL, start_rear=start,
                            c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, relook_m=d, relook_bend=bend, **kw)
     return start, got.plan
@@ -1048,6 +1048,28 @@ def test_a_steered_step_ends_as_far_on_and_a_little_to_the_side():
     end = np.asarray(plan.approach.poses)[-1]
     assert end[0] == pytest.approx(start.x_m + 0.25, abs=2e-3) and end[1] > start.y_m + 1e-3
     assert np.any(plan.approach.curvatures_inv_m) and plan.approach.curvatures_inv_m[-1] == 0.0
+
+
+@pytest.mark.parametrize("over_m, steered", [(0.004, True), (0.012, True), (0.04, False)])
+def test_a_step_whose_bent_way_ends_a_little_too_near_is_steered_and_a_little_shorter(over_m, steered):
+    """Mock rounds, 2026-12-29: the step is as long as a stop on it lets the truck go straight; bent, 13 of 60 were 5-10 mm too
+    long, were driven straight, and most of those did not come in line (45 s each)."""
+    from forklift_core.planning import step_bend
+
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    fp, stop, pallet = geo.unloaded_footprint, (0.15, 0.82), ba.Rectangle(PAL.x_m, PAL.y_m, geo.pallet_depth_m, geo.pallet_width_m, 0.0)
+
+    def reach(gap):  # how far the bent way goes from there before a stop on it would reach the pallet
+        start = _start_at(gap, geo)
+        return next(d for d in np.arange(0.40, 0.15, -0.001) if ba.stop_shape_clear(
+            step_bend.way((start.x_m, start.y_m, start.yaw_rad), (0.3, -0.2), d)[0], fp, pallet, *stop))
+    d = float(reach(0.85)) + over_m
+    start, plan = _bent(gap=0.85, d=d, stop=stop)
+    assert plan.success, plan.status
+    assert bool(np.any(plan.approach.curvatures_inv_m)) is steered
+    if steered:
+        assert d - 0.02 - 1e-9 <= plan.approach.length_m < d
+        assert ba.stop_shape_clear(np.asarray(plan.approach.poses), fp, pallet, *stop)
 
 
 def test_a_steered_step_not_clear_is_driven_straight_and_one_neither_way_is_refused():
