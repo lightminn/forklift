@@ -19,8 +19,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from forklift_core.perception.bundled_pallet import BundledPalletSpec
-from forklift_core.perception.bundled_recognition import (BundledParams, bundled_candidates, opening_blockage,
-                                                          registration_blocked)
+from forklift_core.perception.bundled_recognition import (BundledParams, LayeredFront, bundled_candidates,
+                                                          opening_blockage, registration_blocked)
 
 
 @dataclass(frozen=True)
@@ -731,6 +731,7 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     and read whole as before, so ``_outlines`` (all components) needs no crop. With ``params.floor_refit`` the frame is
     read over its own floor (``FrameRead.floor`` says how far off the stated one was), by the stated one where none is
     found. Stage ``W``: no pallet is read, only the returns at the blades' height (the look just before the insert).
+    A tuple of scenes is a standing look's few frames read as one (``whole_pallet.one_scene``).
     ``shared``: an empty dict for one frame read under more than one stage with the same ``spec``, ``params`` and ``crop``:
     its floor, proposals, fits and evidence are made once (``shared["scene"]``: the frame over its own floor)."""
     from forklift_core.perception import blade_way
@@ -739,6 +740,10 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     from forklift_core.perception.instance_fit import camera_xyz
 
     shared = {} if shared is None else shared
+    if isinstance(scene, tuple):
+        from forklift_core.perception.whole_pallet import one_scene
+
+        scene = one_scene(scene)
     if "scene" not in shared:
         shared["scene"] = refit(scene) if params.floor_refit else (scene, None)
     scene, floor = shared["scene"]
@@ -746,6 +751,8 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     if stage == "W":
         return FrameRead((), floor=floor, low=low)
     ahead = blade_way.ahead_cells(scene) if stage == "C" else None
+    if stage == "C" and params.whole_frames and params.look_at is not None:
+        return FrameRead(*_whole(scene, spec, params, b_openings_through), floor=floor, low=low, ahead=ahead)
     if "found" not in shared:
         shared["found"] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
     found = shared["found"]
@@ -775,6 +782,34 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     over = tuple(Oversize(float(o.centre_xy[0]), float(o.centre_xy[1]), float(o.extent_m), cells)
                  for o, cells in zip(big, outlines))
     return FrameRead(tuple(ents), over, counts, floor, low, ahead)
+
+
+def _whole(scene, spec: BundledPalletSpec, params: BundledParams, through: bool | None) -> tuple:
+    """(entries, oversize, counts) of one frame read by the pallet's whole shape about ``params.look_at``: the place
+    comes from ``whole_pallet``, whether a pallet stands there from the same evidence as the front's fit. What the evidence
+    holds for no pallet, and a place of which neither the openings nor the sides returned anything, stays as evidence alone:
+    no vote (on 2026-12-21..28's records no look at the pallet was such; two places on bare ground were)."""
+    from forklift_core.perception import whole_pallet
+    from forklift_core.perception.bundled_recognition import bundled_evidence, judge_evidence
+    from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
+
+    found = whole_pallet.locate(scene, spec, params.look_at)
+    if not found:
+        return (), (), {"whole:nothing_measured": 1}
+    cam, rays = np.asarray(camera_xyz(scene), float), pixel_rays(scene)
+    quick, ents, counts = replace(params, evidence_ray_subset=True), [], {}
+    for (x, y, yaw), _ in found:
+        fit = LayeredFront(True, None, yaw_rad=yaw, face_centre_xy=(x, y), face="a", floor=(0.0, 0.0, 0.0),
+                           reach_m=math.hypot(x - cam[0], y - cam[1]))
+        ev = bundled_evidence(scene.depth_m, rays, cam, fit, spec, quick)
+        why, _, open_ = judge_evidence("C", fit, ev, spec, params, b_openings_through=through)
+        none = bool(set(why) & set(NON_PALLET)) or {"opening_unobserved", "exterior_unobserved"} <= set(why)
+        if none:
+            counts["whole:no_pallet"] = counts.get("whole:no_pallet", 0) + 1
+        ents.append(Entry(x, y, yaw, "unconfirmed" if why else "confirmed_shape", why, open_,
+                          (x - cam[0]) * math.cos(yaw) + (y - cam[1]) * math.sin(yaw),
+                          blocked=registration_blocked(ev, params, stage="C"), evidence_only=none, blockage=opening_blockage(ev)))
+    return tuple(ents), (), counts
 
 
 def _outlines(scene, centres, found=None) -> tuple:

@@ -68,4 +68,8 @@ format_params:
     c_max_reach_m: 1.1
     # the camera's height and tilt over the floor taken from each frame (up to 4.5 cm and 4 deg off the mount's)
     floor_refit: true
+    # C: every 3 frames of the standing look taken as one and the pallet found in it by its whole shape (deck, legs,
+    # openings) and not by its front edge alone; 0 goes back to the front edge, frame by frame. n_c_frames above still
+    # says how many frames a look takes; the votes are then of 5 reads.
+    whole_frames: 3
     blade_way: true

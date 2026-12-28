@@ -1094,3 +1094,37 @@ def test_no_deck_is_read_while_the_pool_is_not_ready():
     mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
     look = feed.DeckLook(feed.RingAdapter(_ring(), clock=lambda: _now(0)), mount, pool, _spec_pair()[0])
     assert _step(look, _now(0), (0.97, 0.0, 0.0)) is None and _step(look, _now(9), (0.97, 0.0, 0.0)) is None
+
+
+@pytest.mark.parametrize("pool", ["none", "ready", "broken"])
+def test_cs_frames_are_read_three_together_by_the_pallets_whole_shape(pool):
+    """7 frames: two reads (3 and 4 frames). The frames are put together where the read runs, the pool's child too."""
+    import dataclasses
+
+    from forklift_core.live import read_pool as rp
+    from forklift_core.perception.bundled_recognition import BundledParams
+    from test_bundled_layered_front import _spec
+
+    spec, sent = _spec(), []
+    frames = _z16_frames(spec, 7, face_x=0.75, y=0.03, yaw_deg=4.0)
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    given = [{"z16": z, "depth_scale": 0.001, "intrinsics": i, "lift_m": 0.0} for z, i, _ in frames]
+    params = dataclasses.replace(BundledParams(whole_frames=3), look_at=(0.80, 0.0, 0.0, 0.30, 20.0))
+
+    class Pool:
+        state, reason = pool, "died"
+
+        def read(self, scenes, spec, stage, params, through):
+            sent.extend(scenes)
+            return [bd.read_frame(s, spec, stage=stage, params=params, b_openings_through=through) for s in scenes]
+
+    reads = feed.make_read(mount, None if pool == "none" else Pool())(given, spec, "C", params, True)
+    assert [len(s) for s in sent] == ([3, 4] if pool == "ready" else [])
+    assert len(reads) == 2 and (reads.warnings.get("read_pool") is not None) == (pool == "broken")
+    for r in reads:
+        (e,) = r.entries
+        assert e.identity == "confirmed_shape"
+        assert abs(e.x - 0.75) < 0.006 and abs(e.y - 0.03) < 0.004 and abs(math.degrees(e.yaw) - 4.0) < 0.8
+    assert rp.DEFAULT_READ.endswith(":read_frame")
+    # B, or a C without a place told, reads frame by frame
+    assert len(feed.make_read(mount)(given[:2], spec, "C", BundledParams(whole_frames=3), True)) == 2
