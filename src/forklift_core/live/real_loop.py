@@ -203,6 +203,8 @@ RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "armed", "not_stopped",
             "no_feedback:rear_axle_speed", "real_rearm_refused",
             "not_ready:operator_start:unconfirmed")
+# a look that ended with nothing said of the pallet: its stand not shown, no frame in time, a gap in the frames, an exception
+LOOK_LOST = ("stop_ended", "stop_changed", "frames_short", "camera_changed", "worker_failed")
 GO_WAY_S = 120.0
 # the approach's own ends the way is drawn anew after, from where it stopped; until GO_WAY_S goes by with the truck no
 # GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet, until GO_WAYS
@@ -3780,7 +3782,9 @@ class RealLoop:
         rl["stood"] = (self.recognition.handoff_gen, n + 1 if gen == self.recognition.handoff_gen else 1)
         rl["looks"] += 1
         refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
-        if refused is not None:
+        if refused in GO_WAITS and rl.get("goes_on"):  # the stand settles first: ``_go_look`` asks
+            rl.update(broken=(int(self.clock()), f"recognize:{refused}"), handled=None, looked=False)
+        elif refused is not None:
             self._relook_person(rl, f"recognize:{refused}", **base)
         else:
             self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
@@ -4256,9 +4260,10 @@ class RealLoop:
         return [(c, res) for cid, res in got if res is not None for c in res.candidates if c.candidate_id == cid]
 
     def _relook_broken_off(self, rl: dict, o: dict, now_ns: int) -> bool:
-        """The loop's own look ended with its stand, the board silent for a moment or a tick late, and the truck has not left
-        the place (``handoff`` is kept): asked for anew by ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
-        if (o.get("status") not in ("stop_ended", "stop_changed") or not rl.get("goes_on") or rl.get("state") is not None
+        """The loop's own look ended with its stand, the board silent for a moment or a tick late, or without the camera or
+        its reader (``LOOK_LOST``), and the truck has not left the place (``handoff`` is kept): asked for anew by
+        ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
+        if (o.get("status") not in LOOK_LOST or not rl.get("goes_on") or rl.get("state") is not None
                 or not o.get("relook_asked") or self.core.commands.status in self.MISSION_ACTIVE
                 or self._relook_why(rl, now_ns) is not None):
             return False

@@ -211,3 +211,64 @@ def test_a_look_that_cannot_be_asked_again_in_time_calls_the_person(monkeypatch)
     r.tick(1400)
     assert notes(r)[-1] == "observing"
     run_until(r, lambda: notes(r)[-1] == "person", limit=250)
+
+
+def spoiled(r, why, times):
+    """The next ``times`` looks end with ``why`` as they are under way."""
+    rec, end, n = r.loop.recognition, r.loop.recognition._end, [times]  # noqa: SLF001
+
+    def ends(status, **kw):
+        if n[0] and status != "computing":
+            n[0] -= 1
+            return end(why)
+        return end(status, **kw)
+
+    rec._end = ends  # noqa: SLF001
+    return n
+
+
+@pytest.mark.parametrize("why", ["worker_failed", "camera_changed", "frames_short"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_look_the_camera_or_its_reader_lost_is_made_again(why, times):
+    """One exception in the reader, a gap in the camera's frames as it computed, or no frame in time called the person."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    left = spoiled(r, why, times)
+    run_until(r, lambda: notes(r)[-1:] in (["gone_in"], ["person"]), limit=4000)
+    assert notes(r)[-1] == "gone_in" and left == [0], r.loop.relook_last
+    assert goes_in(r, 2) == "complete"
+
+
+def test_a_camera_lost_for_good_calls_the_person_and_says_why():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    left = spoiled(r, "worker_failed", 10_000)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=6000)
+    assert r.loop.relook_last["why"] == "worker_failed" and 10_000 - left[0] > 2, (r.loop.relook_last, left)
+
+
+def test_a_second_look_refused_for_a_moment_is_asked_again(monkeypatch):
+    """Nothing read, and the look once more from there refused as the stand was not shown for a tick: the person was called."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (None, "lens_too_close")  # noqa: SLF001
+    ask, refused = r.loop._real_request_, []  # noqa: SLF001
+
+    def once(kind, msg, **kw):
+        if kind == "recognize" and notes(r).count("observing") and len(refused) < 3:
+            refused.append(1)
+            return "not_still", {}
+        return ask(kind, msg, **kw)
+
+    monkeypatch.setattr(r.loop, "_real_request_", once)
+    run_until(r, lambda: notes(r).count("observing") >= 2 or notes(r)[-1:] == ["person"], limit=4000)
+    assert notes(r)[-1] == "observing" and len(refused) == 3, r.loop.relook_last
