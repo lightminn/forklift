@@ -651,3 +651,30 @@ test("where the truck is, picked, is said to the run that asked before it is sta
   st.start_choice.said = [1, 2, 0];
   assert.equal(nextOfOperate({ job, st, hub, hasLease: true }), "mode");
 });
+
+// docs/plans/2026-12-29-drop-place-moves.md
+const loaded = (drop) => real({ mode: "AUTO", lease: { holder: ME }, mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null },
+  live_search: { phase: "transport", failed: 3, since_s: 6.2, ...(drop ? { drop } : {}) } });
+const OFFER = { move: [0, -0.2], pose: [6.1475, 0.8, 0], wall_m: 0.3 };
+test("with the load on and no way into the drop the card says how near the wall is, and one press goes to the place that works", async () => {
+  const s = truck(loaded(OFFER));
+  const card = operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS, hasLease: true, live: true });
+  assert.match(card.text, /벽까지 30 cm 라 놓을 수 없습니다\. 지도에서 아래쪽으로 20 cm 옮긴 자리는 됩니다\./);
+  assert.deepEqual([card.go.act, card.go.moves], ["drop_there", true]);
+  const gone = s.state;
+  s.press("drop", { to: OFFER.pose });
+  await s.run(1);
+  assert.deepEqual(s.asked, ["move_drop"]);
+  assert.deepEqual(s.sent[0], { to: "truck", type: "place", fields: { item: "drop", id: "D1", support: "floor", pose: OFFER.pose } });
+  s.state = { ...gone, live_search: null };
+  await s.run(3);
+  assert.deepEqual([s.asked.length, s.task.job], [1, null]);
+});
+test("no place near by, or something else than a wall, is said as it is", () => {
+  const view = (drop) => operateView({ st: loaded(drop), hub: HUB, task: { job: null }, marks: MARKS, hasLease: true, live: true });
+  const none = view({ move: null, pose: null, wall_m: 0.12 });
+  assert.match(none.text, /벽까지 12 cm .*가까이에는 놓을 수 있는 자리가 없습니다/);
+  assert.equal(none.go, undefined);
+  assert.match(view({ ...OFFER, wall_m: 2.4 }).text, /둘레가 좁아/);
+  assert.match(view(null).title, /길을 찾고/); // refused once or twice: as before
+});

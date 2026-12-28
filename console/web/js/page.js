@@ -12,7 +12,7 @@ import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
 import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, relives, roundOffers, served, setAside, tookWords } from "./moves.js";
 import { parseFrame } from "./media.js";
-import { createOperateTask, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
+import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
@@ -813,6 +813,11 @@ const ACT_OPERATE = {
   blind: () => start({ camera: false }),
   look: () => oper.press("look", runNow()),
   resume: () => oper.press("resume", runNow()),
+  drop_there() {
+    const st = runNow();
+    const pose = st && dropOffer(st)?.pose;
+    if (pose) oper.press("drop", st, { to: pose });
+  },
   yes: () => answerRun("yes"),
   no: () => answerRun("no"),
   clear: () => ASK.clear(),
@@ -956,7 +961,7 @@ function drawOperate() {
   const own = has?.site_map ? siteMapToDraw(has.pose ? has : { ...has, pose: { frame: "map" } }, siteFetch.site, siteFetch.off) : null;
   const site = own ?? (dm?.ready && (!has?.site_map || has.site_map.map_id === dm.map_id) ? madePicture(dm) : null);
   const move = S.screen === "move" || run && holdsJob(run) ? operatePicture(other ? null : ran.shown(hub.status), { marks, keep: ran, edit: M.can ?? [], places: M.pick && M.aim ? [M.aim] : M.pick }) : null;
-  if (move) move.offers = M.offers;
+  if (move) move.offers = M.offers ?? move.offers;
   ofTheMap(site, own ? has.site_map.map_id : dm?.map_id ?? null);
   S.onMap = [[has?.pose && [has.pose.x_m, has.pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], ...(move?.offers?.places ?? []).map((p) => [p, 1])].filter(([p]) => p).map(([p, weight]) => [p[0], p[1], weight]);
   drawPageMap(map, { site, pose: site && !M.pick && has?.pose, chassis: S.chassis, move: site && move, platforms: site && flat(), rules: gapsDrawn(), held: ptr.size > 0 }, tok, S.view);
