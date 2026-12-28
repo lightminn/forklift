@@ -169,7 +169,7 @@ def test_one_read_out_of_line_is_read_again_from_there_before_the_truck_backs_of
     assert len(looks_from_here(r)) == 1
 
 
-@pytest.mark.parametrize("again", ["nothing", "few"])
+@pytest.mark.parametrize("again", ["nothing", "few", "no_frame"])
 def test_the_look_again_without_a_read_leaves_the_first_one_s_word(again, monkeypatch):
     r = press_rig()
     put(r)
@@ -182,6 +182,19 @@ def test_the_look_again_without_a_read_leaves_the_first_one_s_word(again, monkey
         run_until(r, lambda: r.loop.recognition.observe["observe_id"] == looks_from_here(r)[0]["next_observe_id"]
                   and r.loop.recognition.observe["status"] not in ("observing", "computing"), limit=8000)
         r.reads.ahead = kept
+    elif again == "no_frame":  # its camera noted by no observation: the first one's is gone by (Codex 2026-12-28)
+        rec_ = r.loop.recognition
+        first, o = rec_.observed_camera, None
+        go = r.loop._relook_tick  # noqa: SLF001
+
+        def tick(now_ns):
+            nonlocal o
+            o = rec_.observe
+            if o is not None and o["observe_id"] == looks_from_here(r)[0]["next_observe_id"] and o["status"] == "c_result":
+                rec_.observe, rec_.observed_camera = {**o, "status": "frames_short"}, first
+            go(now_ns)
+
+        r.loop._relook_tick = tick  # noqa: SLF001
     else:
         go_in, seen = r.loop._go_in, []  # noqa: SLF001
 
@@ -195,6 +208,18 @@ def test_the_look_again_without_a_read_leaves_the_first_one_s_word(again, monkey
     assert arrived_again(r, 2) == ["approach_only_done"] * 2
     assert len(r.loop._relook["faces"]) == 1  # noqa: SLF001 -- the one read, once
     assert goes_in(r, 3) == "complete"
+
+
+def test_a_press_after_the_person_was_called_starts_with_a_first_read_again():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05, 3.0)
+    run_until(r, lambda: looks_from_here(r), limit=8000)
+    r.loop._relook_person(r.loop._relook, "not_read_again")  # noqa: SLF001
+    r.loop._go_again(r.now)  # noqa: SLF001
+    assert r.loop._relook["out_of_line"] is None  # noqa: SLF001
 
 
 def test_in_line_with_its_frames_far_apart_it_goes_in_warned(monkeypatch):

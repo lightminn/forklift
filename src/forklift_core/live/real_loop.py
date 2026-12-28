@@ -4225,8 +4225,8 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0), broken=None,
-                  blocked=None, faces=[])
+        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
+                  stood=(None, 0), broken=None, blocked=None, faces=[])
         rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
@@ -4343,7 +4343,8 @@ class RealLoop:
             refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
             if refused is None:
                 self._go_face(rl, c["face_map"], int(cand.votes))
-                rl["out_of_line"] = {"gen": rec_.handoff_gen, "read": (cand, res), "asked": fields.get("observe_id")}
+                rl["out_of_line"] = {"gen": rec_.handoff_gen, "read": (cand, res), "o": o,
+                                     "asked": fields.get("observe_id")}
                 self._relook_note(rl, "observing", why="out_of_line_once", line=line, next_observe_id=fields.get("observe_id"),
                                   **base)
                 return True
@@ -4375,9 +4376,13 @@ class RealLoop:
 
     def _go_line_first(self, rl: dict, o: dict, now_ns: int, base: dict) -> bool:
         """The look again (``_go_line``) read nothing to go by: the truck is out of line as the one before it had the pallet."""
-        first = rl.get("out_of_line")
-        return (first is not None and first["gen"] == self.recognition.handoff_gen and first["asked"] == o["observe_id"]
-                and rl.get("state") != "person" and self._go_line(rl, o, *first["read"], now_ns, base))
+        first, cam = rl.get("out_of_line"), self.recognition.observed_camera
+        if (first is None or first["gen"] != self.recognition.handoff_gen or first["asked"] != o["observe_id"]
+                or rl.get("state") == "person"):
+            return False
+        if cam is None or cam[0] != o["observe_id"]:
+            o = first["o"]  # not a frame came in the look again: the camera is the first one's
+        return self._go_line(rl, o, *first["read"], now_ns, base)
 
     @staticmethod
     def _go_face(rl: dict, face_map, votes: int) -> tuple:
@@ -4543,7 +4548,8 @@ class RealLoop:
             self._relook_person(rl, "blade_way_blocked", blocked=n)
             return
         at = self.core.targets.pallets[rl["pallet_id"]].pose
-        rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None, state="moved",
+        rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None,
+                  out_of_line=None, state="moved",
                   since_ns=int(now_ns), in_mission=None)  # registered at the next tick, once it stands
         self._relook_note(rl, "moved", why="blade_way_blocked", blocked=n)
 
