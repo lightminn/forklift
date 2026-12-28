@@ -108,6 +108,8 @@ class Console:
     """The operator's console on its own thread: hello, then an echo for every tick while a lease is held; requests
     answered by request id; real_status kept."""
 
+    client_id = "hil-test"
+
     def __init__(self, port):
         self.port, self.status, self.replies, self.lease, self.token, self.epoch = port, None, {}, None, None, None
         self.final, self.seen = None, []  # PR-c2: the session's real_final, and the status / final order received
@@ -121,7 +123,7 @@ class Console:
 
     async def _open(self):
         self.ws = await connect(f"ws://127.0.0.1:{self.port}/api/v1/control")
-        await self.ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "hil-test"}))
+        await self.ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": self.client_id}))
         welcome = json.loads(await self.ws.recv())
         self.token, self.epoch = welcome.get("request_token"), welcome["session_epoch"]
         self.reader = asyncio.ensure_future(self._read())

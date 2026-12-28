@@ -102,8 +102,10 @@ class ArbiterConfig:
     decel_mps2: float = 1.5  # the stopping model's (config/obstacle_layer.yaml), the slew's braking
     # Design 2026-11-19-real-assembly 7: what AUTO does when the lease is lost -- "continue" (the simulation's user
     # decision, design 2), "stop" (lead decision 2026-11-19: STOPPED, a rearm needed) or "wait" (the real truck, lead
-    # decision 2026-12-17: armed and standing for at most ``grace_s``, where ``operator_may_wait`` allows; else "stop")
+    # decision 2026-12-17: armed and standing for at most ``operator_wait_s``, where ``operator_may_wait`` allows; else
+    # "stop"). The first ``grace_s`` of it nobody else takes the lease; one who does later ends the wait
     auto_lease_loss: str = "continue"
+    operator_wait_s: float = 300.0  # the lead, 2026-12-28 (10 s before): the truck's Wi-Fi was gone for 10 s and the mission with it
     # docs/design/2026-11-19-real-loop.md 2.1 (the real truck; off: as before): the stand judged from the loop's own
     # evidence (``Arbiter.stop_evidence``) inside the one observe(); a DISARM taken whatever its control generation
     external_stop: bool = False
@@ -136,7 +138,7 @@ class ArbiterConfig:
         if self.auto_lease_loss not in ("continue", "stop", "wait"):
             raise ValueError("auto_lease_loss must be 'continue', 'stop' or 'wait'")
         for name in ("command_max_age_s", "lease_timeout_s", "grace_s", "video_max_age_s", "camera_latency_bound_s",
-                     "feedback_max_age_s", "not_stopped_s", "tick_s", "decel_mps2", "frame_window_s", "lift_limit_m"):
+                     "operator_wait_s", "feedback_max_age_s", "not_stopped_s", "tick_s", "decel_mps2", "frame_window_s", "lift_limit_m"):
             value = getattr(self, name)
             if not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be a positive finite number (a NaN or inf would disable its expiry)")
@@ -187,7 +189,8 @@ class Lease:
 @dataclass(frozen=True)
 class OperatorWait:
     """AUTO without its operator (``auto_lease_loss="wait"``, docs/plans/2026-12-17-operator-loss-pause.md): the truck
-    stands armed until the same operator resumes, or stops at ``until``."""
+    stands armed until the same operator is back -- the lease taken again and a tick sent since answered -- or resumes, or
+    stops at ``until``. Kept for a person (``until`` inf) it goes on by the press alone."""
     client_id: str
     since: float  # the first loss
     until: float  # fixed by the first loss: a later one gives no more time
@@ -378,7 +381,7 @@ class Arbiter:
               and self.operator_may_wait(lost)):
             w = self.operator_wait
             self.operator_wait = (
-                OperatorWait(holder, now_mono, now_mono + self.config.grace_s, now_mono, reason) if w is None
+                OperatorWait(holder, now_mono, now_mono + self.config.operator_wait_s, now_mono, reason) if w is None
                 else replace(w, lost_at=now_mono, reason=reason, losses=w.losses + 1, resume=False))
             self._boundary(now_mono, reason)
         elif self.mode == "AUTO" and self.config.auto_lease_loss in ("stop", "wait"):
@@ -786,6 +789,11 @@ class Arbiter:
             # while the truck is being handed to the goto client only the page that handed it takes it back plainly;
             # anyone else waits (a STOP ends the handover) (Codex BC r1 P1-2)
             return self._reply("lease_request", request_id, "goto_handoff")
+        w = self.operator_wait
+        if w is not None and w.until != math.inf and w.client_id != client_id:
+            if msg.get("back") is True:  # a page back on its own, nobody at it asked for the truck: it ends no other's mission
+                return self._reply("lease_request", request_id, "lease_reserved")
+            self.stop(now_mono, "operator_lost")  # another screen has the truck now: the lost one's mission is over
         self.reserved = None
         self.handoff = None
         self.lease_handoff = "goto" if goto else "explore" if msg.get("handoff") == "explore" else None
@@ -1122,6 +1130,12 @@ class Arbiter:
         sent = self.ticks.sent_mono(echo.get("state_seq"), echo.get("token"))
         if sent is None:
             return False
+        w = self.operator_wait
+        if w is not None and w.until != math.inf and not w.resume and w.client_id == client_id and sent > lease.renewed_mono:
+            # the lost operator is back: it holds the lease and answers what was sent since -- the lease alone may be the
+            # last thing a dying link brought. The loop goes on once the truck stands and its evidence is newer than the loss
+            self.operator_wait = replace(w, resume=True)
+            self.events.append({"t": sent, "event": "operator_back"})
         lease.renewed_mono = max(lease.renewed_mono, sent)
         return True
 

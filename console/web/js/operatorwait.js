@@ -1,6 +1,7 @@
 // The truck waits for its lost operator (docs/plans/2026-12-17-operator-loss-pause.md): armed and standing for at most
-// ten seconds, until the same page asks to go on. What the strip on top says, and the one press that goes on: it takes
-// the control back first when this page has not got it yet. Getting the control back moves nothing by itself.
+// five minutes, until the same page is heard again (protocol.js asks for the control) or asks to go on. Kept for a person
+// (left_s null) it goes on by the press alone. What the strip on top says, and that press: it takes the control back first
+// when this page has not got it yet.
 import { missionActive, onForks } from "./placement.js";
 
 export const LOST = "real:operator_lost";
@@ -25,16 +26,21 @@ export function waitView(status, { clientId = null, ageS = 0 } = {}) {
         text: `${load}차가 완전히 섰는지와 지금 위치를 확인하고 있습니다${w.loaded ? " · 내려간 포크는 먼저 올린 뒤 움직입니다" : ""}` };
     }
     const other = status.lease?.holder && status.lease.holder !== clientId;
-    return { kind: "wait", title: kept ? KEPT[w.reason] ?? "차가 서서 기다리고 있습니다" : "화면 연결이 끊겨 차가 서 있습니다", left, goOn: !other,
-      text: load + (other ? "다른 화면이 조종하고 있습니다 · 그 화면에서 이어 갈 수 있습니다" : kept ? "작업은 그대로 있습니다 · 이어가기를 누르면 하던 작업을 계속합니다"
-        : "이어가기를 누르면 하던 작업을 계속합니다 · 시간이 지나면 작업을 끝냅니다") };
+    if (!kept) {
+      const mine = w.mine ?? (clientId === null || !w.client_id || w.client_id === clientId);
+      return { kind: "wait", title: "조종 화면의 신호가 끊겨 차가 서 있습니다", left, goOn: mine && !other,
+        text: load + (mine ? "신호가 돌아오면 하던 작업을 스스로 이어 갑니다 · 5분이 지나면 작업을 끝냅니다"
+          : "조종하던 화면의 신호가 돌아오면 스스로 이어 갑니다 · 다른 화면이 조종권을 받으면 작업을 끝냅니다") };
+    }
+    return { kind: "wait", title: KEPT[w.reason] ?? "차가 서서 기다리고 있습니다", left, goOn: !other,
+      text: load + (other ? "다른 화면이 조종하고 있습니다 · 그 화면에서 이어 갈 수 있습니다" : "작업은 그대로 있습니다 · 이어가기를 누르면 하던 작업을 계속합니다") };
   }
   const m = status?.mission;
   if (m?.end_reason !== LOST || missionActive(status) || !(status.mode === "STOPPED" || status.permit?.state === "LATCHED")) return null;
   const loaded = onForks(status, true);
   const load = loaded ? "팔레트를 들고 있습니다 · " : IN_PALLET.includes(m.phase) ? "포크가 팔레트에 들어가 있을 수 있습니다 · " : "";
   return { kind: "ended", title: "기다리는 시간이 지나 작업을 끝냈습니다", left: null, goOn: false,
-    text: `화면 연결이 끊긴 뒤 10초 안에 다시 이어지지 않았습니다 · ${load}${Number.isInteger(status.field_recovery)
+    text: `조종 화면의 신호가 5분 동안 돌아오지 않았거나 다른 화면이 조종권을 받았습니다 · ${load}${Number.isInteger(status.field_recovery)
       ? "현장에서 팔레트를 정리한 뒤 현장 복구 완료를 누르세요" : "주변을 확인하고 정지를 풀어 주세요"}` };
 }
 

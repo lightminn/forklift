@@ -37,7 +37,7 @@ export const REASONS = {
   // the real loop's other mission ends (10b-2, Codex impl round 2 P3: scanned from real_loop.py too)
   "real:loop_slow": "컴퓨터가 느려 차를 세우고 끝냈습니다",
   "real:computer_too_slow": "컴퓨터가 너무 느립니다 · 1분에 10번 멈춰 끝냈습니다 · 다른 프로그램이 도는지 확인하세요",
-  "real:operator_lost": "화면 연결이 끊긴 뒤 10초 안에 다시 이어지지 않아 끝냈습니다",
+  "real:operator_lost": "조종 화면의 신호가 5분 동안 돌아오지 않았거나 다른 화면이 조종권을 받아 끝냈습니다",
   "real:": "실차 쪽에서 임무를 멈췄습니다(사유는 뒤에 붙은 값)",
   // lead 2026-12-23: a wheel that did not turn is told as that, not as a lost position (the board cannot tell it from a
   // stopped encoder)

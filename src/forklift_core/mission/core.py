@@ -13018,6 +13018,18 @@ class MissionCore:
         dyaw = math.atan2(math.sin(float(rear[2]) - float(then[2])), math.cos(float(rear[2]) - float(then[2])))
         return math.hypot(dx, dy) > self.ASYNC_DRIFT_M or abs(dyaw) > self.ASYNC_DRIFT_RAD
 
+    def limits_without(self, dt: float) -> None:
+        """The ten-second limits that run through a stand for the lost operator (the real loop, each tick of it): that
+        stand may last minutes and is no time of theirs."""
+        if self.withdraw_guard is not None:
+            self.withdraw_guard["since"] = float(self.withdraw_guard["since"]) + dt
+        if self.grid_since is not None:
+            self.grid_since += dt
+        if self.stop_need is not None:
+            self.stop_need["first_s"] += dt
+        if getattr(self.pending, "first_need_s", None) is not None:
+            self.pending.first_need_s += dt
+
     def job_hold(self, t: float, rear, truth_speed: float, paused: bool, adopt: bool = True) -> SimpleNamespace:
         """At each control tick's start in a real-time run (D8b): whether this tick stands for a plan. A finished
         plan is checked and taken (or dropped) here, once; a dropped release replan is asked again when the

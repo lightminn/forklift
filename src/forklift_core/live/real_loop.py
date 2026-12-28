@@ -597,6 +597,7 @@ class RealLoop:
         channels.lease_client = lambda: None if link.a.lease is None else link.a.lease.client_id
         link.a.operator_may_wait = self._operator_may_wait
         self._operator_row: dict | None = None  # the open ``operator_wait`` row
+        self._operator_wait_t: float | None = None  # the tick before of the stand for the operator
         self._lift_back: dict | None = None  # the height held before that wait, and since when it is taken up again
         self.odometry, self.kin, self.max_speed_mps = odometry, kinematics, float(max_speed_mps)
         self.start_ns, self.slam_source, self.evidence = int(start_ns), slam_source, evidence
@@ -8031,6 +8032,12 @@ class RealLoop:
                 core.abandon_jobs(t)
                 if self._prepare is not None:
                     self._prepare["dropped"] += 1
+        if self.link.a.operator_wait is None:
+            self._operator_wait_t = None
+        else:
+            if self._operator_wait_t is not None:
+                core.limits_without(float(t) - self._operator_wait_t)
+            self._operator_wait_t = float(t)
         # as the Isaac loop: paused, resuming or cancelling, or no mission yet (or over) -- a preparation is not
         paused_ = cmds.stopped or cmds.status in ("idle", *FINAL)
         defer_ = self.real_layer is not None and cmds.status in ("accepted", "preparing") and (
@@ -10005,7 +10012,7 @@ class RealLoop:
         if w is None:
             return None
         # ``id``: one per wait, a second loss inside it included (a page's repeated press goes to its own wait only)
-        return {"id": round(w.since * 1e9), "left_s": None if w.until == math.inf else max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
+        return {"id": round(w.since * 1e9), "client_id": w.client_id, "left_s": None if w.until == math.inf else max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
                 "resume": w.resume, "phase": self.core.ms.phase, "loaded": bool(self.loaded())}
 
     def _operator_row_end(self, t: float, why: str) -> None:
@@ -10017,7 +10024,8 @@ class RealLoop:
 
     def _operator_wait_tick(self, now_ns: int, t: float, layer_stop) -> bool:
         """True while the lost operator is waited for: this tick sends a hold frame and runs nothing of the mission.
-        It ends when the operator is back, asked to go on, the truck stands and the evidence is newer than the loss."""
+        It ends when the operator is back (``Arbiter._renew``) or asked to go on, the truck stands and the evidence is newer
+        than the loss."""
         a, cmds = self.link.a, self.core.commands
         w = a.operator_wait
         if w is None:

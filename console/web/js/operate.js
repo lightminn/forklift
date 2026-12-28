@@ -302,7 +302,7 @@ export function operateView(v) {
   if (hub?.failed && !hub.child?.listening && !hub.switching) {
     return { ...RED, title: "운용 모드를 켜지 못했습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 켜기", act: "reopen" }, stage: null, stopped };
   }
-  if (run && (missionActive(st) || looking(st))) return runningCard(st, { stopped, live, job, task });
+  if (run && (missionActive(st) || looking(st))) return runningCard(st, { stopped, live, job, task, clientId: v.clientId ?? null });
   if (run && !v.anew) {
     const rl = st.c_relook;
     if (!job && !faulted(st) && rl?.goes_on && rl.state === "person" && st.recognition_handoff && !recoveryOpen(st)) {
@@ -360,7 +360,7 @@ function insertCameraLine(st) {
 
 const BACKS_OFF = "팔레트가 가까워 먼저 조금 물러난 뒤 들어갑니다";
 const READS_FIRST = "팔레트가 가까워 뒤로 물러나 카메라로 본 뒤 길을 다시 찾습니다";
-function runningCard(st, { stopped, live, job, task }) {
+function runningCard(st, { stopped, live, job, task, clientId }) {
   const stage = stageOf(st);
   const ask = missionActive(st) ? st.operator_request : null;
   const mid = notes(uncheckedLines(st)) + list(st, stage);
@@ -370,8 +370,9 @@ function runningCard(st, { stopped, live, job, task }) {
   const w = lostWait(st);
   const kept = task?.refused?.step === "lease" && task.refused.why === "lease_reserved"; // for the screen that broke off
   if (w && live && (kept || job?.kind !== "resume")) {
-    const { title, text } = waitView(st);
+    const { title, text, goOn } = waitView(st, { clientId });
     if (kept) return { ...STILL, title, text: "조종권이 처음 조종하던 화면에 남아 있습니다. 처음 조종하던 화면에서 누르세요. 그 화면을 쓸 수 없으면 10초쯤 뒤에 여기서 다시 누르세요.", mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
+    if (!goOn) return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, side: [], stage, stopped }; // the other screen's to go on
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
   }
   const held = missionActive(st) && live ? standWords(st) : null;

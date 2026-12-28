@@ -530,6 +530,8 @@ test("the page's connection broke on the way: the truck stands, and one press ta
   assert.deepEqual(await s.run(), ["lease", "resume"]);
   assert.deepEqual(s.sent[1].fields, { mission_id: "M1", wait_id: 77 });
   assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).title, "내릴 곳으로 가고 있습니다");
+  const mine = real({ mode: "AUTO", lease: { holder: ME }, mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, operator_wait: { id: 78, left_s: null, reason: "loop_slow", resume: false, loaded: true, client_id: ME } });
+  assert.equal(operateView({ st: mine, hub: HUB, task: null, marks: MARKS, clientId: ME }).go.act, "resume"); // the control still held here
 });
 
 test("a job refused before the start says which way was missing", () => {

@@ -1,6 +1,7 @@
 """docs/plans/2026-12-17-operator-loss-pause.md on the MCU model: the operator's page goes away and comes back during the
-insertion and the transport -- the truck stands armed, the same operator resumes it and the mission completes; away for
-over 10 s it disarms and ends.
+insertion, and its answers in the transport -- the truck stands armed for longer than the ten seconds that ended the truck's
+mission on 2026-12-28, goes on by itself once the same page answers again, and the mission completes; another screen that takes
+the control ends it.
 CPU: 4 CPUs or more, as test_real_run_hil.py."""
 
 from __future__ import annotations
@@ -63,18 +64,20 @@ def leave(c) -> None:
     asyncio.run_coroutine_threadsafe(c.ws.close(), c.loop).result(5)
 
 
-def come_back_and_resume(c) -> None:
+def come_back(c) -> None:
+    """The page opened again takes the control back and answers; no press (the lead, 2026-12-28)."""
     c.status = None
     asyncio.run_coroutine_threadsafe(c._open(), c.loop).result(15)  # noqa: SLF001 -- the page opened again
+    take_back(c)
+
+
+def take_back(c) -> None:
     s = c.wait(lambda s: s["operator_wait"] is not None, 5)
-    assert 0.0 < s["operator_wait"]["left_s"] < 10.0
+    assert 200.0 < s["operator_wait"]["left_s"] < 300.0 and s["operator_wait"]["client_id"] == c.client_id
     lease = c.ask("lease_request")
     assert lease["t"] == "ack", lease
     c.lease = lease["lease_id"]
-    c.wait(lambda s: s["lease"]["holder"] is not None, 2)
-    r = c.ask("mission_resume", mission_id=c.status["mission"]["mission_id"])
-    assert r["t"] == "ack", r
-    c.wait(lambda s: s["operator_wait"] is None and s["permit"]["state"] == "DRIVING", 3)
+    c.wait(lambda s: s["operator_wait"] is None and s["permit"]["state"] == "DRIVING", 5)
 
 
 def started(mcu_model, tmp_path):
@@ -84,15 +87,18 @@ def started(mcu_model, tmp_path):
     return Runner(mcu_model, out, duration_s=FULL_DURATION_S, extra_args=args_for(state), mode="default"), state
 
 
-def test_a_page_lost_for_seconds_in_the_insertion_and_the_transport_still_completes(mcu_model, tmp_path):
+def test_a_page_lost_in_the_insertion_and_the_transport_still_completes(mcu_model, tmp_path):
     run, state = started(mcu_model, tmp_path)
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
-        for phase, away_s in (("insert", 3.0), ("transport", 5.0)):
-            reach(c, run, phase)
-            leave(c)
-            time.sleep(away_s)
-            come_back_and_resume(c)
+        reach(c, run, "insert")
+        leave(c)
+        time.sleep(12.0)
+        come_back(c)
+        reach(c, run, "transport")
+        c.lease = None  # the link slow, not gone: nothing answered, the connection open
+        time.sleep(15.0)
+        take_back(c)
         outer = time.monotonic() + FULL_DURATION_S
         answered = answer_until_ended(c, run, FULL_DURATION_S)
         try:
@@ -122,21 +128,23 @@ def test_a_page_lost_for_seconds_in_the_insertion_and_the_transport_still_comple
         raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
 
 
-def test_a_page_lost_for_over_ten_seconds_disarms_and_ends(mcu_model, tmp_path):
+def test_another_screen_that_takes_the_control_disarms_and_ends(mcu_model, tmp_path):
     run, _state = started(mcu_model, tmp_path)
     with session(run) as c, explained(run):
         start_s10(c, answer=False)
         reach(c, run, "approach", 60)
         leave(c)
         time.sleep(12.0)
-        c.status = None
+        c.status, c.client_id = None, "another"
         asyncio.run_coroutine_threadsafe(c._open(), c.loop).result(15)  # noqa: SLF001
+        assert c.wait(lambda s: s["operator_wait"] is not None, 5)["permit"]["state"] == "DRIVING"  # seeing it ends nothing
+        assert c.ask("lease_request")["t"] == "ack"
         s = c.wait(lambda s: s["permit"]["state"] in ("LATCHED", "OFF"), 5)
         assert s["mission"]["end_reason"] == "real:operator_lost" and s["operator_wait"] is None, s
         run.finish(signal.SIGTERM, timeout=60)
     rows = run.rows()
     start, end = events(rows, "operator_wait")
-    assert end["why"] == "operator_lost" and 9.9 <= end["length_s"] <= 10.2, end
+    assert end["why"] == "operator_lost" and end["length_s"] > 11.0, end
     tick = next(iter(events(rows, "tick")))
     ended_ns = tick["ns"] + round((end["time"] - tick["core_t"]) * 1e9)
     disarms = [w["written_ns"] for w in events(rows, "frame_written") if w["kind"] == "DISARM"
