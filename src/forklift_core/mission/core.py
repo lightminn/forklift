@@ -13550,8 +13550,8 @@ class MissionCore:
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
         shape = b.get("stop_shape")  # C's move to read (plan 2026-12-23-c-near-read 2): the stop's own shape
-        if not (not self._b_reach_refusal(plan.approach, b) if shape is None
-                else ba.stop_shape_clear(poses, fp, hull, *shape)):
+        asked = ba.shape_clear_leaving if float(b.get("relook_m") or 0.0) < 0.0 else ba.stop_shape_clear
+        if not (not self._b_reach_refusal(plan.approach, b) if shape is None else asked(poses, fp, hull, *shape)):
             return "b_fork_clearance"  # a pose the transmit sweep would stop at (Codex 10b-2 impl round 4 P2)
         if shape is not None:
             inside = ba.stop_shape_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])), *shape)

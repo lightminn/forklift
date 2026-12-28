@@ -197,6 +197,7 @@ GO_NEARER_M = 0.05
 GO_PERSONS = frozenset({"real:stop", "real:console_disarm", "real:signal"})  # an approach the person ended: nobody is called
 GO_WAYS = 2
 GO_ROOMIER_M = 0.002
+GO_SAME_M, GO_SAME_RAD = 0.05, math.radians(3.0)  # reads this near one another are of the pallet standing where it stood
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
@@ -2861,7 +2862,7 @@ class RealLoop:
             model = self._b_stop_model()
             kappa, fp = float(model.pop("kappa_max_inv_m")), self.core.geometry.unloaded_footprint
             s, at = ba.stop_way(speed_mps=v, **model), [tuple(float(x) for x in rear)]
-            clear = ba.stop_shape_clear(at, fp, self.core.b_hull(b), s, kappa)
+            clear = self._b_backing_off() or ba.stop_shape_clear(at, fp, self.core.b_hull(b), s, kappa)
             return None if clear and ba.stop_shape_inside(at, fp, area, s, kappa) else "b_sweep_bound"
         hull = None if self._b_backing_off() else self.core.b_hull({**b, "clip_m": asked.get("clip_m")})
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
@@ -2873,8 +2874,11 @@ class RealLoop:
         """The truck is on the straight back out of the pallet's reach that a way from too close begins with (plan
         2026-12-27-too-close-start): going back it only leaves the pallet, whose outline is asked about again from the
         end of that straight on (the tracker's own progress, which no correction takes back). It is kept straight that
-        far. A piece that goes forward is asked about it here too (``_b_sweep_refusal``)."""
-        core = self.core
+        far. A piece that goes forward is asked about it here too (``_b_sweep_refusal``). C's move back to read is that
+        straight and nothing else."""
+        core, step = self.core, None if self.frozen is None else (self.frozen.b or {}).get("relook_m")
+        if step is not None:
+            return float(step) < 0.0
         path, tracker = core.paths.get("approach"), core.trackers.get("approach")
         if not core.b_back_off_m() > 0.0 or path is None or tracker is None or int(tracker.leg_start_index) != 0:
             return False
@@ -3223,9 +3227,10 @@ class RealLoop:
         c = self.book.confirmed
         if (c is not None and c.seq == fd["seq"] and (c.boot_id, c.arm_gen) == (fd["boot"], fd["arm_gen"])
                 and c.confirmed_ns is not None and c.confirmed_ns <= fd["expires_ns"]):
-            # a fresh sample measured after the application and before the expiry (round 1 P1-4, round 2 P1-2)
+            # a sample measured after the application and before the expiry (round 1 P1-4, round 2 P1-2): the STATE that
+            # names the frame is one, and those read with it have its time (truck 2026-12-28)
             fresh = [int(s.host_ns) for s in self.samples
-                     if int(c.confirmed_ns) < int(s.host_ns) <= int(fd["expires_ns"])]
+                     if int(c.confirmed_ns) <= int(s.host_ns) <= int(fd["expires_ns"])]
             if not fresh:
                 return "stop_ended" if int(now_ns) > int(fd["expires_ns"]) and not fd["superseded"] else None
             last_rx = max(fresh)
@@ -4268,21 +4273,37 @@ class RealLoop:
         if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
+        aim = pallet_centre(self._go_face(rl, c["face_map"], int(cand.votes)), float(rec_.s.spec.deck_depth_m))
+        aim = tuple(float(v) for v in aim)
         near = None  # come up from too close, on its near read's outline: on this one's again
         if rec_.registration.extra.get("near") is not None:
             near = self._near_rect(c["face_map"], float(rec_.s.spec.deck_depth_m))
         rl["near_rect"] = near
-        back = self._go_back_m(rl["pallet_id"], pose, *(() if near is None else (near,)))
+        back = self._go_back_m(rl["pallet_id"], aim, *(() if near is None else (near,)))
         if back > 0.0:
             far, stop = self._relook_free(rl, rec_.handoff, -(back + GO_BACK_ROOM_M))
             if -far < back:
                 self._relook_person(rl, stop or "no_room_behind", lines=lines)
                 return True
-            rl["aim"] = pose
+            rl["aim"] = aim
             self._relook_wait(rl, o, far, now_ns, base)
             return True
-        rl.update(aim=pose, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
+        rl.update(aim=aim, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
         return True
+
+    @staticmethod
+    def _go_face(rl: dict, face_map, votes: int) -> tuple:
+        """The face (map) the next way goes to: the reads of this start so far, by their votes, that have the pallet where
+        this one has it (nobody moved it between). One read's place repeats to a centimetre or two and its angle to 1-2
+        degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five ways in turn missed (truck 2026-12-28)."""
+        reads = rl.setdefault("faces", [])
+        reads.append((tuple(float(v) for v in face_map), max(1, int(votes))))
+        x, y, yaw = reads[-1][0]
+        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in reads]
+        same = [q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M and abs(q[2]) <= GO_SAME_RAD]
+        total = sum(q[3] for q in same)
+        dx, dy, dyaw = (sum(q[i] * q[3] for q in same) / total for i in range(3))
+        return x + dx, y + dy, yaw + dyaw
 
     def _near_rect(self, face_map, depth_m: float) -> tuple:
         """The outline (map) a pallet read from near just now may fill: as wrong as such a read may be."""
@@ -7972,7 +7993,8 @@ class RealLoop:
                 # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
                 own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
                                                        and last_.get("way_mission") == cmds.mission_id)
-                kept_ = {k: last_.get(k) for k in ("way_ns", "near", "lines")} if last_.get("goes_on") and own_ else {}
+                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces") if last_.get(k) is not None}
+                         if last_.get("goes_on") and own_ else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
                     self._relook_bind(now_ns, b_in_)  # the relook's own authority, at the B the operator confirmed

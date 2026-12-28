@@ -547,15 +547,17 @@ def test_the_shape_of_a_way_is_asked_at_every_pose_of_it():
 def _free_step_by_step(start, to, fp, hull, area, s, kappa, need):
     """The way of C's move to read as it was judged before: one pose after the other."""
     x, y, yaw = start
-    d = 0.0
+    d, out = 0.0, to > 0.0  # straight back it is asked about the pallet from where it is clear of it on
     for f in np.linspace(0.0, to, 2 + int(math.ceil(abs(to) / 0.005))):
         pose = (x + f * math.cos(yaw), y + f * math.sin(yaw), yaw)
-        if not ba.stop_shape_clear([pose], fp, hull, s, kappa) or ba.fork_clearance(pose, fp, hull) < need:
+        clear = ba.stop_shape_clear([pose], fp, hull, s, kappa) and ba.fork_clearance(pose, fp, hull) >= need
+        if out and not clear:
             return d, "hull_too_close"
+        out = clear
         if not ba.stop_shape_inside([pose], fp, area, s, kappa):
             return d, "outside_area"
-        d = float(f)
-    return d, None
+        d = float(f) if out else 0.0
+    return (d, None) if out else (0.0, "hull_too_close")
 
 
 def test_the_free_way_straight_is_judged_at_once_and_as_one_pose_after_the_other(monkeypatch):
@@ -580,6 +582,24 @@ def test_the_free_way_straight_is_judged_at_once_and_as_one_pose_after_the_other
         assert len(asked) - n <= 3, "the exact distance is asked where the bound does not tell, not at every pose"
         whys.append((got[1], got[0] > 0.0))
     assert {("hull_too_close", True), ("outside_area", True), (None, True)} <= set(whys), set(whys)
+
+
+def test_a_truck_standing_in_the_pallets_reach_backs_straight_out_of_it_and_never_goes_nearer():
+    """Truck 2026-12-28: called a person with 0.30 m free behind it, its stand itself 3 mm inside what a stop could reach."""
+    fp, s, kappa = Footprint(1.29, 0.17, 0.36), 0.1004, 0.9
+    hull, area = Rectangle(fp.front_m + 0.06 + 0.2, 0.0, 0.4, 0.6, 0.0), Rectangle(0.0, 0.0, 9.0, 9.0, 0.0)
+
+    def free(to, area=area):
+        return ba.straight_free((0.0, 0.0, 0.0), to, fp, hull, area, s_m=s, kappa_max_inv_m=kappa, need_m=0.05)
+
+    assert free(0.05) == (0.0, "hull_too_close")
+    assert free(-0.30) == (pytest.approx(-0.30), None)
+    assert free(-0.02) == (0.0, "hull_too_close"), "not out of it yet: no stand to leave the truck at"
+    assert free(-0.30, Rectangle(0.6, 0.0, 1.6, 9.0, 0.0)) == (0.0, "outside_area")  # what is behind is asked all the way
+    back = [(-d, 0.0, 0.0) for d in np.linspace(0.0, 0.30, 31)]
+    assert ba.shape_clear_leaving(back, fp, hull, s, kappa) and not ba.stop_shape_clear(back, fp, hull, s, kappa)
+    assert not ba.shape_clear_leaving(back[:2], fp, hull, s, kappa)
+    assert not ba.shape_clear_leaving([*back, back[0]], fp, hull, s, kappa)
 
 
 def _stored_leg(name):

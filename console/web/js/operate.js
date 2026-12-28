@@ -305,7 +305,8 @@ export function operateView(v) {
   if (run && (missionActive(st) || looking(st))) return runningCard(st, { stopped, live, job, task, clientId: v.clientId ?? null });
   if (run && !v.anew) {
     const rl = st.c_relook;
-    if (!job && !faulted(st) && rl?.goes_on && rl.state === "person" && st.recognition_handoff && !recoveryOpen(st)) {
+    // a STOP pressed here ends what it waited for: the card to let it go and start again (the lead, 2026-12-28)
+    if (!job && !faulted(st) && !stopped && rl?.goes_on && rl.state === "person" && st.recognition_handoff && !recoveryOpen(st)) {
       return { ...STILL, title: "팔레트를 봐 주세요", text: `${goesOnText(st)} 팔레트를 바로 놓은 뒤 누르면 다시 읽고 이어서 들어갑니다.`, mid: list(st, "look"),
         go: { label: "다시 읽고 들어가기", act: "look", moves: true }, side: [["blind", "카메라 없이 가기"]], stage: "look", stopped };
     }

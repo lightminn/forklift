@@ -174,6 +174,12 @@ test("an over-current while the pallet was read is told before the look that bro
   const st = real({ ...look, mode: "STOPPED", permit: { state: "LATCHED", reason: "mcu_fault" }, why: { clear: true, code: "mcu_fault", faults: ["OVERCURRENT_L"] } });
   assert.doesNotMatch(card(st).title, /팔레트를 봐 주세요/);
   assert.match(card(st).go.label, /풀고 시작/);
+  // a STOP pressed while it waits for the person (truck 2026-12-28: the card stayed and nothing let the stop go)
+  const stop = card(real({ ...look, mode: "STOPPED", permit: { state: "LATCHED", reason: "stop", start_rearms: false }, why: { clear: false, text: "정지: STOP 버튼", faults: [] } }));
+  assert.deepEqual([stop.title, stop.go.label], ["STOP 을 눌러 멈췄습니다", "정지 풀고 시작"]);
+  // the end of the approach before the look is no stop of anybody's
+  const end = { ...look, mode: "STOPPED", permit: { state: "LATCHED", reason: "mission_end:approach_only_done", start_rearms: true } };
+  assert.match(card(real(end)).title, /팔레트를 봐 주세요/);
 });
 
 test("a camera that did not come up, a place that cannot be, another map: the press ends and the card says which", async () => {
