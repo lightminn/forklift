@@ -514,17 +514,76 @@ def test_a_motor_that_settles_back_in_the_play_as_the_truck_waits_ends_nothing(m
     assert slip["q_rad"] == pytest.approx(q0 - 0.025, abs=1e-6) and slip["q0_rad"] == pytest.approx(q0, abs=1e-6)
 
 
-@pytest.mark.parametrize("way,most", [(1, 0.05), (-1, 0.10)])  # on: the wheels go with it; back: through the play first
+def test_what_a_stand_let_pass_is_no_move_as_the_truck_sets_off_again(monkeypatch):
+    """The truck, 2026-12-28 18:58:25, 0.466 let go to 0.423 in the wait (Codex): the stand's account went with the DRIVE's
+    write, and until the STATE that names it the watch was back to the wheels as the wait began, 0.0204 rad off."""
+    monkeypatch.setattr(rl, "WAIT_WHEELS_TURN_RAD", 0.02)  # the truck's then
+    w = watch(monkeypatch)
+    q, hold = 0.466, w.write("hold", 0.466)
+    w.state(hold, q)
+    for _ in range(25):
+        q -= 0.043 / 25
+        w.state(hold, q)
+        assert not w.loop._axis_turned, q  # noqa: SLF001
+    w.write("drive", q, 0.1)
+    w.state(hold, q)  # the hold still
+    assert w.loop._stand is None and not w.loop._axis_turned  # noqa: SLF001
+
+
+@pytest.mark.parametrize("way", (1, -1))
+@pytest.mark.parametrize("step", (0.002, 0.02))
+def test_a_motor_creeping_over_waits_and_standing_drives_in_turn_ends_the_run_once_the_wheels_turned(monkeypatch, way, step):
+    """The trip that ends it, not the one of the motor alone: slow or fast, by twice the play and the bound."""
+    w = watch(monkeypatch)
+    q = 0.0
+    w.state(w.write("hold", 0.0), 0.0)
+    for k in range(200):
+        seq = standing_drive(w, w.last[0], True) if k % 2 == 0 else w.write("hold", q)
+        for _ in range(2):
+            q += step * way
+            w.state(seq, q)
+            if w.loop._axis_turned:  # noqa: SLF001
+                assert w.loop._axis_trip == "steer" and 0.05 < abs(q) <= 0.26  # noqa: SLF001
+                return
+    raise AssertionError(q)
+
+
+def test_a_turned_steering_that_lets_go_as_the_truck_waits_ends_nothing_and_it_drives_on(monkeypatch):
+    """The truck, 2026-12-28 18:58:25: a steering turned to 0.47 came back to 0.423 in 0.5 s of a wait, the wheels with it, and the
+    run ended for a person. From 0.49 here: 0.02 rad of the wheels past the watch's own tolerance, what ended a run until then. In
+    the day's 2751 stands before it the wheels came back by up to 0.042."""
+    table(monkeypatch)
+    r = holding(driving())
+    r.mcu.q, r.loop._axis, r.loop._stand = 0.49, None, None  # noqa: SLF001 -- the wait begins there
+    r.tick(2)
+    assert r.loop._axis["q0"] == pytest.approx(0.49, abs=1e-6)  # noqa: SLF001
+    play, k = rig.KIN.play, len(r.transport.sent)
+    was = play.wheel(r.mcu.q)
+    for _ in range(25):
+        r.mcu.q -= 0.067 / 25
+        rec = r.tick()
+        assert rec.branch != "emergency" and r.core.commands.status == "running", rec.reason
+    assert was - play.wheel(r.mcu.q) > rl.WAIT_STEER_MOVE_RAD and len(r.loop.axis_slips) == 1  # not the play alone
+    r.loop.evidence = r._ev0  # noqa: SLF001 -- what it waited for is here
+    for _ in range(200):
+        r.tick()
+        if len(moving(drives_since(r, k))) >= 5:
+            return
+    raise AssertionError("it did not drive on")
+
+
+# on: the wheels go with it; back: through the play first. (0.05 and 0.10 while 0.02 rad of the wheels ended it)
+@pytest.mark.parametrize("way,most", [(1, 0.20), (-1, 0.25)])
 def test_a_motor_that_turns_the_wheels_as_the_truck_waits_is_still_stopped(monkeypatch, way, most):
     table(monkeypatch)
     r = holding(driving())
     q0 = r.mcu.q
-    for _ in range(8):
+    for _ in range(12):
         r.mcu.q += 0.025 * way
         rec = r.tick()
         if rec.branch == "emergency":
             break
-    assert rec.reason == "wait_axis_moved:steer" and abs(r.mcu.q - q0) <= most + 1e-9
+    assert rec.reason == "wait_axis_moved:steer" and abs(r.mcu.q - q0) <= most + 1e-6
 
 
 def test_the_forks_rising_as_the_motor_settles_back_are_still_stopped(monkeypatch):

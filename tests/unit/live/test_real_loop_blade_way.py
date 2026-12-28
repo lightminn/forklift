@@ -36,7 +36,7 @@ def _legs(x):
     return p + (x + 0.02, 0.0) + np.where(np.arange(150)[:, None] % 2, (0.0, 0.0), (0.0, 0.19))
 
 
-def _rig(thing=None, saw=SAW, frames=(0, 1, 2)):
+def _rig(thing=None, saw=SAW, frames=range(N_C)):
     """The C rig whose C reads carry the returns at the blades' height; ``thing``: (x past the face, y) in ``frames``."""
     r = c_rig()
 
@@ -89,8 +89,8 @@ def test_a_thing_in_a_pocket_on_the_blades_path_is_not_adopted(k):
 
 
 @pytest.mark.parametrize("dx, dy, frames", [(0.05, None, (0, 1)),   # in two of the frames only
-                                            (0.27, None, (0, 1, 2)),  # deeper than the forks go
-                                            (0.05, 0.0, (0, 1, 2))])  # between the blades
+                                            (0.27, None, range(N_C)),  # deeper than the forks go
+                                            (0.05, 0.0, range(N_C))])  # between the blades
 def test_a_thing_the_blades_do_not_meet_does_not_stop_the_mission(dx, dy, frames):
     r = _rig()
     r = _adopted(_rig((dx, _blade(r) if dy is None else dy), frames=frames))
@@ -146,8 +146,8 @@ def test_a_clear_second_look_lets_the_insert_go_on():
     assert len(look.asked) == 1 and look.asked[0][1] == 5
 
 
-@pytest.mark.parametrize("second, why", [([0] * 5, None), ([0, 0, 1, 0, 0], "blade_way_blocked")])
-def test_a_thing_seen_once_is_looked_at_again_and_two_of_ten_stop_it(second, why):
+@pytest.mark.parametrize("second, why", [([0] * 5, None), ([0, 0, 1, 0, 0], None), ([1] * 5, "blade_way_blocked")])
+def test_a_thing_seen_once_is_looked_at_again_and_half_of_the_ten_stop_it(second, why):
     r = _rig()
     look = _at_the_stand(r, [_stand_frames(r, [0, 1, 0, 0, 0]), _stand_frames(r, second)])
     assert len(look.asked) == 2 and look.asked[1][0] > look.asked[0][0]
@@ -157,6 +157,18 @@ def test_a_thing_seen_once_is_looked_at_again_and_two_of_ten_stop_it(second, why
         run_until(r, lambda: r.loop.session.results, limit=2000)
         assert [(e["outcome"], e["reason"]) for e in r.loop.session.results] == [("cancelled", why)]
         assert "insert" not in stages(r) and r.core.field_recovery is None  # cargo free
+
+
+def test_a_thing_in_one_frame_is_looked_at_again_though_the_frames_agree_on_thin_returns_elsewhere():
+    """Codex 2026-12-28: ten returns at one place in all five frames hid the thing one frame had, and no more were taken."""
+    r = _rig()
+    first = _stand_frames(r, [1, 0, 0, 0, 0])
+    g = r.core.geometry
+    thin = _block(g.axle_to_fork_tip_m + 0.30 - float(r.loop.recognition.s.rear_offset_m) + 0.12, _blade(r, 1), 10)
+    look = _at_the_stand(r, [[np.vstack((f, thin)) for f in first], _stand_frames(r, [1] * 5)])
+    assert len(look.asked) == 2
+    run_until(r, lambda: r.loop.session.results, limit=2000)
+    assert [e["reason"] for e in r.loop.session.results] == ["blade_way_blocked"]
 
 
 @pytest.mark.parametrize("got, look", [(None, "timeout"), ("no_reader", "no_reader"), ("failed:X", "failed:X"),
