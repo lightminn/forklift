@@ -52,7 +52,7 @@ REPO = Path(__file__).resolve().parents[3]
 # 1.0 s age, ra.SLAM_MAX_AGE_S), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
 RUN_REPLY_WAIT_S = 6.5
 # host_gap_max_s: STATEs that waited for a late tick are no gap of the link's; the loop stands the truck for the tick itself
-RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16,
+RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=150, outbox_max=16,
                           host_gap_max_s=0.15)
 TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
@@ -2340,9 +2340,9 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
     ``true`` is the synthetic HIL's run-wide form only: the operating client refuses it. The synthetic HIL run keeps its
     own run-wide rule (``layer_grid_for``) unless ``keep_file`` (``--layer-file-inside-free``) or a replay of recorded
     real scans asks for the file's (Codex PR-c1 impl round 1 P2-4: its synthetic STATEs never match a real 4b
-    binding). A segment change counts one late tick later (a tick's commands go out within ``LATE_TICK_S``)."""
+    binding). A segment change counts one late tick later (a tick's commands go out within ``LATE_START_S``)."""
     from forklift_core.live.real_layer import inside_free_gate_from
-    from forklift_core.live.real_loop import LATE_TICK_S
+    from forklift_core.live.real_loop import LATE_START_S
 
     if client is Client.REAL and (layer_cfg.get("grid") or {}).get("inside_free_observed") is True:
         raise AssemblyRefused(["inside_free_observed_true_operating"])
@@ -2350,7 +2350,7 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
         return None
     gate = inside_free_gate_from(layer_cfg, counts_per_m=counts_per_m, lidar_sha256=lidar_sha256)
     if gate is not None:
-        gate.transition_margin_s = float(LATE_TICK_S)
+        gate.transition_margin_s = float(LATE_START_S)
     return gate
 
 

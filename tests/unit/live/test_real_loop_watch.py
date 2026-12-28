@@ -24,17 +24,17 @@ def driving(**kw):
     return r
 
 
-def test_three_start_intervals_over_50_ms_stand_the_truck():
+def test_three_start_intervals_over_65_ms_stand_the_truck():
     r = driving()
-    r.step_ns = 55 * MS
+    r.step_ns = 70 * MS
     recs = [r.tick() for _ in range(3)]
     assert [x.branch for x in recs[:2]] != ["emergency", "emergency"]
     assert (recs[2].branch, recs[2].reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 
 
-def test_one_start_interval_over_60_ms_stands_the_truck():
+def test_one_start_interval_over_85_ms_stands_the_truck():
     r = driving()
-    r.step_ns = 70 * MS
+    r.step_ns = 95 * MS
     rec = r.tick()
     assert (rec.branch, rec.reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 

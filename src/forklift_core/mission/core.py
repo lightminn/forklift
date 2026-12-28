@@ -4079,6 +4079,26 @@ class MissionCore:
         """The truck stands before something in its way, without a second's gap."""
         return self._blocked_since_s is not None and self._blocked_seen_s is not None and t - self._blocked_seen_s <= 1.0
 
+    INSERT_SHORT_M, INSERT_NEARER_M, INSERT_SHORT_S = 0.03, 0.005, 10.0
+
+    def _insert_stands_short(self, t: float, key, here: float | None) -> bool:
+        """The forks are in but for the last bit and have come no nearer (``INSERT_NEARER_M``) for ``INSERT_SHORT_S``, stands and all: in
+        far enough. The truck, 2026-12-28 21:13: 11 mm short for four minutes, then ended. At most ``INSERT_SHORT_M`` and half
+        of what the tips go past the pallet's middle."""
+        if here is None:
+            return False
+        near = self._insert_near
+        if near is None or near[0] != key or near[1] - here >= self.INSERT_NEARER_M:
+            near = self._insert_near = (key, float(here), float(t))
+        g = self.geometry
+        past = float(g.axle_to_fork_tip_m) - float(g.inserted_offset_m)
+        # the camera has the tips as deep as the way's end would (18.4 cm of 17.7 there, the map 11 mm short): in, no waiting
+        deep = self.insert_seen_depth_m is not None and self.insert_seen_depth_m >= float(g.pallet_depth_m) / 2.0 + past
+        return here <= min(self.INSERT_SHORT_M, past / 2.0) and (deep or float(t) - near[2] >= self.INSERT_SHORT_S)
+
+    _insert_near = None  # (the insert, the least way left, since when)
+    insert_seen_depth_m = None  # how deep the camera last read the tips in this insert (``RealLoop._deck_look_tick``)
+
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
         ``PROGRESS_LIMIT_S`` of work time (True while that much time is not noted yet)."""
@@ -4641,6 +4661,10 @@ class MissionCore:
                 # correction moved back drives on (Codex round 4)
                 # A C standing inside them arrives by its tracker: its retry begins there, and wheels stopped at once
                 # would leave its first DRIVE unproven
+                self._end_miss, beside_ = key_, True
+            elif (slam is not None and ms.phase == "insert" and tracking.status == "tracking"
+                    and not tracking.at_cusp and not tracking.off_path
+                    and self._insert_stands_short(t, key_, trackers["insert"].here_to_goal_m())):
                 self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:

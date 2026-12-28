@@ -998,11 +998,14 @@ def test_an_extract_held_near_its_end_by_what_nobody_has_seen_ends_there_and_the
             r.core.end_hold_t = float(t) if r.core._unknown_past_end() else None  # noqa: SLF001
         return p
     monkeypatch.setattr(r.core, "permission", permission)
+    if seen:  # the way out's time only warns now (2026-12-28): it stands for what is there
+        run_until(r, lambda rec: r.core.ms.phase == "extract")
+        r.tick(3500)
+        assert (r.core.commands.status, r.core.ms.phase) == ("running", "extract")
+        assert not [w for w in warnings(r, "endpoint_off_tolerance") if w["phase"] == "extract"]
+        return
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     rows = [w for w in warnings(r, "endpoint_off_tolerance") if w["phase"] == "extract"]
-    if seen:
-        assert r.core.commands.status != "done" and rows == []
-        return
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     stop, = [s for s in r.core.hooks.cusp_monitor().records if s.get("phase") == "extract"]
     assert stop["reason"] == "end_stall" and stop["end_hold"] is True

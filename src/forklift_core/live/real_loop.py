@@ -57,19 +57,25 @@ from forklift_core.safety.arbiter import DEFERRED, Feedback, OperatorWait
 from forklift_core.safety.truth_access import SafetySpeed
 
 TICK_S = 1 / 50
-DRIVE_LIFE_S = 0.10  # a decision's absolute life from its tick (the MCU's cap is 150 ms)
+# a decision's absolute life from its tick: the MCU's own cap. At 0.10 a cycle of 40 ms followed by a slow one left the board without
+# a command 58 times in one round trip of the truck (2026-12-28 20:52), each a new ARM of 2-3 s. The stop it is planned with
+# (obstacle_layer_real.yaml ``latency_s`` 0.30) and the travel of a silence (``cap_ms``) had the cap in them already
+DRIVE_LIFE_S = 0.15
 # U3b-2 (Codex round 2 P1): the truck as the eyes left it, from the used D5 confirmation to the first ARM written --
 # odometry travel and heading, and the lift beyond the port's own still tolerance
 D5_STILL_M = 0.01
 D5_STILL_RAD = math.radians(0.5)
 PARTS_TICK_S = 0.020  # a tick longer than this says in its row where its time went (``TickRecord.slow_parts``)
 SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
-LATE_TICK_S = 0.060  # over this (or the start interval) once: the driving truck stands and goes on; else the emergency branch
+LATE_TICK_S = 0.060  # over this once: the driving truck stands and goes on; else the emergency branch
+# the same for the start interval: the last command still lives. At 60 ms the truck's ordinary third 20 ms slot (60.1) was one,
+# 178 stands of 0.5 s in that round trip
+LATE_START_S = 0.085
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
 # this many start intervals over SLOW_START_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md). One missed
 # 20 ms start (40 ms) is none of them, however often: the truck, 2026-12-28 (op1), stood 0.5 s for every three and got nowhere
 SLOW_STARTS = 3
-SLOW_START_S = 0.050
+SLOW_START_S = 0.065
 MAX_STATES_PER_TICK = 64
 EVIDENCE_READ_MAX_S = 0.005  # the first byte's evidence read must take no longer (its ages are judged at its start)
 SAMPLES_KEPT = 128
@@ -2733,7 +2739,6 @@ class RealLoop:
 
     deck_seen = None  # what the camera last read of the pallet on this way in (``_deck_look_tick``); shown
     _deck_rows = "deck_track"  # the name its rows go by
-    PUT_LOOK_EVERY_NS = 2_000_000_000  # the pallet put down is looked at for the record alone: five a second loaded the truck
 
     def _deck_look_tick(self, now_ns: int, rear) -> None:
         """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
@@ -2754,6 +2759,8 @@ class RealLoop:
                     pallet = None if pickup is None else (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad))
                 elif phase == "withdraw" and not self.core._raised_drop_real():  # noqa: SLF001
                     pallet = self.core.placed_pose_now()
+            if phase != "insert" or pallet is None:
+                self.core.insert_seen_depth_m = None
             if pallet is None:
                 self.deck_seen = None
                 done = look.end()
@@ -2766,8 +2773,7 @@ class RealLoop:
             face = face_from_rear(tuple(float(v) for v in rear), pallet, float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
             row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
-                            self.samples[-1].host_ns if self.samples else None,
-                            every_ns=None if phase == "insert" else self.PUT_LOOK_EVERY_NS)
+                            self.samples[-1].host_ns if self.samples else None)
             seen = self.core.insert_sight = getattr(look, "seen", None) if phase == "insert" else None
             self.core.insert_sight_n = getattr(look, "seen_n", 0)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
@@ -2777,6 +2783,7 @@ class RealLoop:
             self._emit({"t": name, "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
             if row.get("face") and phase == "insert":
                 self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
+                self.core.insert_seen_depth_m = -float(row["tip_m"])
 
     GYRO_BATCH_S = 0.2
 
@@ -6894,10 +6901,10 @@ class RealLoop:
             core.slam["still_since"] = None if self.still_since_ns is None else self._t(self.still_since_ns)
         # the watches (design 3): the start interval, the absolute wheel cap
         if interval is not None:
-            # the start interval (design 3): three in a row over 50 ms, or one over 60 ms (Codex 4c impl P1-11), or the
+            # the start interval (design 3): three in a row over ``SLOW_START_S``, or one over ``LATE_START_S`` (Codex 4c impl P1-11), or the
             # tick before was as late itself
             self.slow_starts = self.slow_starts + 1 if interval > SLOW_START_S else 0
-            late_, self._sent_late = interval > LATE_TICK_S or self._sent_late, False
+            late_, self._sent_late = interval > LATE_START_S or self._sent_late, False
             self._lift_seen, self._lift_was = self._measured_lift(), self._lift_seen
             slow_ = self._slow_start(now_ns, t) if late_ or self.slow_starts >= SLOW_STARTS else None
             if slow_ is not None:
@@ -10263,6 +10270,14 @@ class RealLoop:
             and self.odom_travel - was[2] < self.SLOW_PROGRESS_M \
             and abs(self._slow_lift() - was[3]) < self.SLOW_PROGRESS_LIFT_M
 
+    def _slow_told(self, now_ns: int, t: float) -> None:
+        """Slow again and again and no further: told, and gone on -- no person makes the computer faster (the lead, 2026-12-28; the truck
+        called four times in one insertion, and each press lasted 10-15 s)."""
+        if self._slow_stuck():
+            self.warn(t, "computer_too_slow", {"count": len(self._slow_times), "window_s": self.SLOW_HOLDS_WINDOW_S,
+                                               "phase": self.core.ms.phase}, key=float(t))
+            self._slow_times.clear()
+
     def _slow_start(self, now_ns: int, t: float) -> str | None:
         """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
         driving truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
@@ -10283,8 +10298,7 @@ class RealLoop:
             return None
         if not self._may_stand(ra.READY, ra.DRIVING) and not self.permit.rearming:
             return "loop_slow"
-        if self._slow_stuck():
-            return "computer_too_slow"
+        self._slow_told(now_ns, t)
         if self.link.a.operator_wait is not None or permit != ra.DRIVING:
             return None  # it stands already: goes on after the operator's own loss only, or has not begun to move
         self._slow_hold_open(now_ns, t, n, "loop_slow")
@@ -10431,8 +10445,7 @@ class RealLoop:
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
                 self._slow_hold_open(now_ns, t, len(times), "board_let_go")
-                if self._slow_stuck():
-                    self._keep_for_person(now_ns, "computer_too_slow")
+                self._slow_told(now_ns, t)
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
 
@@ -10496,8 +10509,7 @@ class RealLoop:
             return None
         times = self._slow_times
         self._slow_count(now_ns)
-        if self._slow_stuck():
-            return "computer_too_slow"
+        self._slow_told(now_ns, t)
         self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
         return None
 

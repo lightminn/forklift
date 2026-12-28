@@ -143,17 +143,16 @@ def test_the_operator_s_page_lost_meanwhile_is_waited_for():
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running" and len(rearms(r)) == 1
 
 
-def test_letting_go_again_and_again_is_a_computer_too_slow():
+def test_letting_go_again_and_again_is_told_and_armed_again():
     r = at("transport")
     r.loop.SLOW_HOLDS_MAX = 3
     for k in range(3):
         assert r.core.commands.status == "running", k
         late_start(r, 300)
-        if k < 2:
-            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
-            r.tick(5)
-    r.tick(2)
-    assert kept(r)["reason"] == "computer_too_slow" and r.core.commands.status == "running" and len(rearms(r)) == 2
+        run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+        r.tick(5)
+    assert kept(r) is None and len([w for w in r.rows if w.get("t") == "warning" and w["kind"] == "computer_too_slow"]) == 1
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running" and len(rearms(r)) == 3
 
 
 # --- Codex, 2026-12-24 --------------------------------------------------------------------------------------------------
@@ -205,7 +204,7 @@ def test_a_late_tick_in_the_new_arming_asks_again():
 
 def test_a_stand_already_open_is_counted_once():
     r = at("transport")
-    late_start(r)  # 62 ms: the hold alone
+    late_start(r)  # the hold alone
     n = len(r.loop._slow_times)  # noqa: SLF001
     late_start(r, 300)
     assert r.permit.state == ra.REARMING and len(r.loop._slow_times) == n  # noqa: SLF001
@@ -284,20 +283,6 @@ def test_a_map_that_stays_late_keeps_the_mission_until_the_person_goes_on(phase)
     if phase in ("insert", "transport"):
         run_until(r, lambda rec: r.core.commands.status == "idle")
         assert r.core.commands.end_reason == "complete"
-
-
-def test_a_computer_slow_again_and_again_is_a_person_s_look_and_counts_anew():
-    r = at("transport")
-    r.loop.SLOW_HOLDS_MAX = 3
-    for k in range(3):
-        late_start(r)
-        if k < 2:
-            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
-    assert kept(r)["reason"] == "computer_too_slow" and not r.loop._slow_times  # noqa: SLF001
-    seconds(r, 3.0)
-    go_on(r)
-    late_start(r)
-    assert kept(r) is None and r.core.commands.status == "running"
 
 
 def test_a_stop_or_a_fault_ends_the_kept_mission():

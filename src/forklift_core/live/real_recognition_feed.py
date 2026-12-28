@@ -421,7 +421,9 @@ class DeckLook:
     the way in begins (looked for on the thread); None: nothing is driven by the camera."""
 
     STALL_S = 5.0            # a read this long is none any more, and there are no more
-    EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s
+    EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s, to steer by
+    # for the record alone: at five a second half the truck's cycles were over 20 ms while a frame was read, 17-23 % between (2026-12-28)
+    RECORD_NS = 1_000_000_000
     FRESH_NS = 250_000_000   # the newest frame, no older
 
     def __init__(self, adapter, mount: Mount, pool, spec, record_dir=None, steer_file=None) -> None:
@@ -439,11 +441,9 @@ class DeckLook:
     def seen(self) -> tuple[float, float] | None:
         return None if not self._steers or self._sight.pose is None else self._sight.pose[1:]
 
-    def step(self, now_ns: int, face, tip_x_m: float, odom, rear_x_m: float, odom_ns: int | None = None,
-             every_ns: int | None = None) -> dict | None:
+    def step(self, now_ns: int, face, tip_x_m: float, odom, rear_x_m: float, odom_ns: int | None = None) -> dict | None:
         """``face``: the pallet's face (x, y, way in) in base_link by the loop; ``odom``: the wheels' pose, of the state that came
-        at ``odom_ns``; ``rear_x_m``: the rear axle in base_link; ``every_ns``: a read no oftener (``EVERY_NS``). A new read's
-        row, else None."""
+        at ``odom_ns``; ``rear_x_m``: the rear axle in base_link. A new read's row, else None."""
         from forklift_core.perception.deck_tracking import DeckFollow
 
         if self.follow is None:
@@ -469,7 +469,7 @@ class DeckLook:
                 row = {**self.follow.took(at_ns / 1e9, read), "t1_ns": at_ns, "took_ms": round((now_ns - at_ns) / 1e6)}
             elif box["n"] == self._n and box.get("why"):
                 row = {"why": box["why"]}
-        if self._box is None and now_ns - self._begun >= (every_ns or self.EVERY_NS) and self._pool.state == "ready":
+        if self._box is None and now_ns - self._begun >= (self.EVERY_NS if self._steers else self.RECORD_NS) and self._pool.state == "ready":
             self._begun, self._box = now_ns, {"n": self._n}
             threading.Thread(target=self._read, args=(self._box, now_ns, tuple(face), self.follow, self._pose, self._seen), name="deck-look",
                              daemon=True).start()
@@ -509,7 +509,7 @@ class DeckLook:
         try:
             self._dir.mkdir(parents=True, exist_ok=True)
             i = frame["intrinsics"]
-            np.savez_compressed(self._dir / f"{n:03d}_{at_ns}.npz", z16=np.asarray(frame["z16"], np.uint16), t1_ns=at_ns,
+            np.savez(self._dir / f"{n:03d}_{at_ns}.npz", z16=np.asarray(frame["z16"], np.uint16), t1_ns=at_ns,
                                 scale=float(frame["depth_scale"]), k=[float(i[x]) for x in ("fx", "fy", "ppx", "ppy")])
         except OSError:
             self._dir = None  # a full disk: the reads go on
