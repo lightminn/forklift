@@ -112,7 +112,9 @@ def install(cfg: dict) -> None:
         where.update(box=box, rear_offset_m=float(prep.rear_offset_m))  # the loop is put in the box later
         got = made(prep, owner, spec_pair, closers, clock, box, record_dir)
         if cfg.get("deck"):
-            got[0].setup.deck_look = Deck()
+            got[0].setup.deck_look = Deck() if cfg["deck"] is True else DeckAsTheTrucks(cfg["deck"], int(cfg.get("looks_seed") or 0))
+        if os.environ.get("FK_GOES_IN_ASIDE"):
+            got[0].setup.goes_in_aside = Path(__file__)
         if cfg.get("straight"):
             got[0].setup.straight_step = Path(__file__)
         return got
@@ -140,6 +142,62 @@ def install(cfg: dict) -> None:
             return {"reads": n} if n else None
 
         seen = None
+
+    class DeckAsTheTrucks:
+        """``feed.DeckLook`` with the truck's figures (2026-12-28, 164 frames before the face): a read 1.5 mm and, assumed, 0.3 deg off
+        one from the next, and all of one way in 3 mm and 0.4 deg (assumed) off together; one a second for the record (``look``), five to
+        steer by; the answer 0.3 s after its frame. ``side``: steered by the camera's side at the tips and the map's angle;
+        ``both``: by the camera's side and angle."""
+
+        def __init__(self, how, seed):
+            from forklift_core.live.real_recognition_feed import DeckLook
+            from forklift_core.survey import pallet_align
+
+            self._pa, self.how, self._newest, self.rng = pallet_align, how, DeckLook.newest.fget, np.random.default_rng((seed, 77))
+            self.every_ns, self.on, self.seen, self.seen_n = (1000 if how == "look" else 200) * MS, False, None, 0
+
+        def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+            odom = tuple(float(v) for v in odom)
+            if not self.on:
+                self.on, self.n, self._seen, self.begun, self.box, self.was = True, 0, 0, -10**18, None, odom
+                self._sight = self._pa.Sight(tip_x_m - rear_x_m)
+                self.bias = self.rng.normal(0.0, 0.003), self.rng.normal(0.0, math.radians(0.4))
+            self._sight.rolled(self.was, odom)
+            self.was, row = odom, None
+            if self.box is None and now_ns - self.begun >= self.every_ns:
+                ((cx, cy, yaw), *_), rear = places()
+                half = float(cfg["depth_m"]) / 2
+                x, side, off = compose(inverse((cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)), rear)
+                off = math.remainder(off, math.tau) + self.bias[1] + self.rng.normal(0.0, math.radians(0.3))
+                tip = side + self._sight.tip_m * math.sin(off - self.bias[1]) + self.bias[0] + self.rng.normal(0.0, 0.0015)
+                self.begun, self.box = now_ns, (now_ns, (x, tip - self._sight.tip_m * math.sin(off), off), odom)
+            elif self.box is not None and now_ns - self.box[0] >= 300 * MS:
+                at, pose, then = self.box
+                self.box, self._seen, self.n = None, at, self.n + 1
+                self._sight.took(self._pa.since(pose, then, odom))
+                x, side, off = pose
+                tip = side + self._sight.tip_m * math.sin(off)
+                row = {"why": "", "tip_m": -x - self._sight.tip_m * math.cos(off), "side_m": -tip, "yaw_deg": -math.degrees(off),
+                       "gap_m": 0.04625 - abs(tip), "face": list(self._pa.to_face(pose, rear_x_m))}
+                self.seen_n += 1
+            self.seen = None
+            if self.how != "look" and self._sight.pose is not None:
+                _, side, off = self._sight.pose
+                if self.how == "side":  # where the tips are by the camera, the axle behind them by the map's angle
+                    tip, off = side + self._sight.tip_m * math.sin(off), -math.remainder(float(face[2]), math.tau)
+                    side = tip - self._sight.tip_m * math.sin(off)
+                self.seen = side, off
+            return row
+
+        @property
+        def newest(self):
+            return self._newest(self) if self.on else None
+
+        def end(self):
+            if not self.on:
+                return None
+            self.on = False
+            return {"reads": self.n, "steered": self.how != "look"}
 
     def places():
         """The pallets' and the rear axle's places, in one frame."""

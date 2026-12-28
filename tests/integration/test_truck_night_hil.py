@@ -30,6 +30,8 @@ LIDAR_DEG = 178.8 - yaml.safe_load((te.REPO / "config/real/lidar.yaml").read_tex
 WHEELS = os.environ.get("FK_WHEELS", "0.06:0.08:0.03:0.2")
 # the camera's gyro turns with the truck (its bias in rad/s); FK_GYRO=0: it says 0 on and on, and the heading is the wheels'
 GYRO = None if os.environ.get("FK_GYRO", "1") == "0" else (0.002, 0.0)
+# the camera while the forks go in: "look" (recorded, and what the run makes of it), "side" or "both" steered by (fake_recognition.DeckAsTheTrucks)
+DECK = os.environ.get("FK_DECK", "look")
 SEEDS = range(int(os.environ.get("FK_SEED0", "0")), int(os.environ.get("FK_SEED0", "0")) + int(os.environ.get("FK_SEEDS", "1")))
 
 
@@ -45,9 +47,9 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS,
-                   gyro=GYRO) as r:
+                   gyro=GYRO, deck=DECK) as r:
         r.picked = list(picked)
-        end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked"))
+        end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked", "insert_aside"))
     print("ROUND", json.dumps({"which": which, "seed": seed, "off": sorted(off), "reason": end["reason"], "took_s": round(took, 1),
                                "called_for": r.called_for, "record": str(tmp_path / "run/run.jsonl")}))
     assert end["reason"] == "complete", end

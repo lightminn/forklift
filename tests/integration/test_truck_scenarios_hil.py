@@ -22,7 +22,7 @@ from relook_hil import DEPTH, relooking  # noqa: E402
 from test_narrow_aisle_hil import CASES  # noqa: E402
 from test_operating_aisle_hil import scene as laid  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
-from test_truck_night_hil import GYRO, LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
+from test_truck_night_hil import DECK, GYRO, LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
 
 R, WIDE = math.radians, 0.455
 ROOM = (-3.0, 12.5, -5.0, 5.0)
@@ -142,7 +142,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), scan_ranges="nr1",
-                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO) as r:
+                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
         if sooner > 0.0:  # the pallet where it stands and where it goes are on the map as the walls are
             r.run.scan.world.known, r.run.scan.world.tell = [[q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"])], str(tell)
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
@@ -153,7 +153,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
         for k in range(s.get("jobs", 1)):
             end, took, since, seen = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads())
             try:
-                end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked"), again=k > 0)
+                end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked", "insert_aside"), again=k > 0)
             finally:
                 moved = [t["move"] for t in told if t.get("answer") == "ack"]
                 put = (s["drop"][0] + sum(m[0] for m in moved), s["drop"][1] + sum(m[1] for m in moved), s["drop"][2])
@@ -163,7 +163,8 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 at = how.pop("at", None)
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
                                               "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told} if told else {}),
-                                              **({"sooner_m": sooner, "held": len(held), "held_at": held[::max(len(held) // 12, 1)][:14]} if sooner else {}), **room, **how})
+                                              **({"sooner_m": sooner, "held": len(held), "held_at": held[::max(len(held) // 12, 1)][:14]} if sooner else {}), **room, **how,
+                                              "asides": [q["goes_back"] for q in r.rows("insert_aside") if q["ns"] > since]})
                 print("SCENARIO", row)
                 with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept
                     f.write(row + "\n")
