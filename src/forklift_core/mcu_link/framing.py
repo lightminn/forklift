@@ -42,6 +42,18 @@ def cobs_encode(data: bytes) -> bytes:
 
 def cobs_decode(data: bytes) -> bytes:
     """Inverse of :func:`cobs_encode`; raises :class:`FrameError` on malformed input."""
+    size = len(data)
+    if 0 < size < 255 and 0 not in data:
+        # every frame of this link, some hundred a second: no block is full, so each code after the first stands where a
+        # zero of the body was
+        out, index = bytearray(data), data[0]
+        while index < size:
+            code = data[index]
+            out[index] = 0
+            index += code
+        if index != size:
+            raise FrameError("bad COBS code")
+        return bytes(out[1:])
     out = bytearray()
     index = 0
     while index < len(data):
@@ -88,13 +100,9 @@ class FrameDecoder:
 
     def feed(self, data: bytes) -> list[bytes]:
         bodies = []
-        for byte in data:
-            if byte != 0:
-                if len(self._buffer) > _ENCODED_MAX:
-                    self._overflow = True
-                else:
-                    self._buffer.append(byte)
-                continue
+        *ended, rest = bytes(data).split(b"\x00")
+        for piece in ended:
+            self._take(piece)
             encoded, overflow = bytes(self._buffer), self._overflow
             self._buffer.clear()
             self._overflow = False
@@ -106,7 +114,15 @@ class FrameDecoder:
                 bodies.append(_checked_body(encoded))
             except FrameError:
                 self.errors += 1
+        self._take(rest)
         return bodies
+
+    def _take(self, piece: bytes) -> None:
+        """Bytes of the frame now arriving; past the longest one only that it is too long is kept."""
+        room = _ENCODED_MAX + 1 - len(self._buffer)
+        if len(piece) > room:
+            self._overflow = True
+        self._buffer += piece[:room]
 
     def discard(self) -> None:
         """Forget a frame begun on a connection that is gone: its tail must not join the next connection's bytes

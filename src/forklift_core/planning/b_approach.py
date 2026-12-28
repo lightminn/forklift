@@ -165,26 +165,36 @@ def _seg_dist(p, a, b) -> float:
     return math.hypot(ax + t * dx - px, ay + t * dy - py)
 
 
-def _convex_overlap(pa: np.ndarray, pb: np.ndarray) -> bool:
+def _convex_overlap(pa: list, pb: list) -> bool:
     for poly in (pa, pb):
-        for i in range(len(poly)):
-            e = poly[(i + 1) % len(poly)] - poly[i]
-            n = np.array((-e[1], e[0]))
-            a, b = pa @ n, pb @ n
-            if a.max() < b.min() or b.max() < a.min():
+        ax, ay = poly[-1]
+        for bx, by in poly:
+            nx, ny = ay - by, bx - ax
+            a, b = [x * nx + y * ny for x, y in pa], [x * nx + y * ny for x, y in pb]
+            if max(a) < min(b) or max(b) < min(a):
                 return False
+            ax, ay = bx, by
     return True
 
 
 def polygon_distance(pa: np.ndarray, pb: np.ndarray) -> float:
     """The distance between two convex polygons (0 when they touch or overlap)."""
+    pa, pb = pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
     if _convex_overlap(pa, pb):
         return 0.0
-    out, pa, pb = math.inf, pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
+    out = math.inf
     for p, q in ((pa, pb), (pb, pa)):
-        for v in p:
-            for i in range(len(q)):
-                out = min(out, _seg_dist(v, q[i], q[(i + 1) % len(q)]))
+        ax, ay = q[-1]
+        for bx, by in q:
+            dx, dy = bx - ax, by - ay
+            dd = dx * dx + dy * dy
+            for px, py in p:  # ``_seg_dist``
+                t = 0.0 if dd == 0.0 else ((px - ax) * dx + (py - ay) * dy) / dd
+                t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else t
+                far = math.hypot(ax + t * dx - px, ay + t * dy - py)
+                if far < out:
+                    out = far
+            ax, ay = bx, by
     return out
 
 

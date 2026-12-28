@@ -141,8 +141,9 @@ class RealKinematics:
         out = rear_drive_command(speed_mps, curvature_inv_m, self.cfg)
         if isinstance(out, DriveRefusal):
             return out
-        d = RealDrive.of(out)  # a new target held inside the command range; the wheels follow finalize's slewed q
-        return dataclasses.replace(d, steering_rad=(self._command_q(d.steering_rad[0]),))
+        # a new target held inside the command range; the wheels follow finalize's slewed q
+        return RealDrive(out.speed_mps, out.curvature_inv_m, (self._command_q(out.steering_rad),),
+                         (out.left_wheel_rad_s, out.right_wheel_rad_s), out.speed_limited)
 
     def steering_targets(self, curvature_inv_m: float):
         q = self.cfg.steering.angle(float(curvature_inv_m))
