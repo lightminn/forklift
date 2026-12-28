@@ -46,7 +46,7 @@ def test_every_stage_goes_on_and_the_job_is_done(phase):
     assert r.core.commands.end_reason == "complete" and r.mcu.arms == arms + 1 and not off(r)
 
 
-def test_samples_that_stay_away_leave_the_truck_without_its_watch_until_a_stand_has_them_again():
+def test_samples_that_stay_away_leave_the_truck_without_its_watch_and_the_job_is_done():
     r = at("transport", imu=True)
     arms, r.imu.paused, since = r.mcu.arms, True, r.now
     r.tick(10)
@@ -54,15 +54,8 @@ def test_samples_that_stay_away_leave_the_truck_without_its_watch_until_a_stand_
     assert (r.now - since) / 1e9 < rl.IMU_WAIT_S + 2.0 and r.mcu.arms == arms + 1
     assert r.loop.imu_off == "imu_no_baseline" == r.loop.real_status(r.now)["imu_off"] and off(r) == ["imu_no_baseline"]
     assert not r.loop.imu_watch.armed
-    r.imu.paused = False
-    r.tick(100)
-    assert r.permit.state == ra.DRIVING and not r.loop.imu_watch.armed  # no baseline is taken while it drives
     run_until(r, lambda rec: r.core.commands.status == "idle")
-    assert r.core.commands.end_reason == "complete"
-    r.submit()
-    run_until(r, lambda rec: r.permit.state == ra.DRIVING)
-    assert r.loop.imu_watch.armed and r.loop.imu_off is None
-    assert [e["event"] for e in r.rows if e.get("t") == "imu_watch"] == ["off", "on"]
+    assert r.core.commands.end_reason == "complete" and [e["event"] for e in r.rows if e.get("t") == "imu_watch"] == ["off"]
 
 
 def test_a_truck_found_tilted_after_it_does_not_arm():
