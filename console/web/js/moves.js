@@ -253,6 +253,50 @@ export function frontFree(ground, at, need) {
   for (let m = 0.1; m <= need.aside + 1e-9 && best < need.again; m += 0.1) best = Math.max(best, line(m), line(-m));
   return best;
 }
+
+// ------------------------------------------------------------------ the walls round the drop
+// How near a wall of the map may stand to the operating run's last straight into a drop. The truck keeps off a wall it sees by its
+// own clearance (FRONT.near half) and by how far off the wall may be from where it is seen: 0.26 m on its way, 0.21 m creeping up
+// to one ahead. planning/plan_worker.py's last try goes by the same (tests/unit/planning/test_placement_check.py).
+export const WALLS = { beside: FRONT.near.half + 0.26, ahead: 0.06 + 0.21 };
+const LOOK = { step: 0.05, reach: 1.5 }; // for a place near by, as placement_check.suggest_move
+const WAYS = [4, 12, 0, 8, 2, 6, 10, 14, 1, 3, 5, 7, 9, 11, 13, 15].map((h) => (Math.PI * h) / 8); // to its sides first: the easiest said
+
+// the wall nearest to the drop that keeps the truck out, in m from the pallet's own side or far edge; null: none does.
+// walls: pagemap.js wallCells, step: the map's cell
+export function wallBeside(walls, step, at) {
+  const [c, s] = [Math.cos(rad(at[2])), Math.sin(rad(at[2]))];
+  let near = null;
+  for (const [x, y] of walls) {
+    const a = (x - at[0]) * c + (y - at[1]) * s - step / 2;
+    const l = Math.abs((y - at[1]) * c - (x - at[0]) * s) - step / 2;
+    if (a < -FRONT.near.out || a > BOX.deep + WALLS.ahead || l > WALLS.beside - 1e-9) continue;
+    if (a > -AT_FACE_M && a < BOX.deep && l < BOX.half) continue; // the pallet that stood there as the map was made
+    if (a < -AT_FACE_M && l < FRONT.near.half) continue; // on the way in itself: frontNotes says that
+    const gap = Math.hypot(Math.max(0, a - BOX.deep), Math.max(0, l - BOX.half));
+    if (near === null || gap < near) near = gap;
+  }
+  return near;
+}
+// told as the drop is marked: {text, to: the nearest place that goes, or null}; null: the walls leave it room. It keeps nobody
+// from the start.
+export function wallNote(walls, ground, drop, say) {
+  if (!drop || !ground || !walls.length) return null;
+  const gap = wallBeside(walls, ground.step, drop);
+  if (gap === null) return null;
+  const close = walls.filter(([x, y]) => Math.hypot(x - drop[0], y - drop[1]) < LOOK.reach + FRONT.near.out + 1);
+  let to = null;
+  for (let k = 1; to === null && k <= Math.round(LOOK.reach / LOOK.step); k += 1) {
+    for (const turn of WAYS) {
+      if (to !== null) break;
+      const a = rad(drop[2]) + turn;
+      const at = [drop[0] + k * LOOK.step * Math.cos(a), drop[1] + k * LOOK.step * Math.sin(a), drop[2]].map((v, i) => (i < 2 ? Math.round(v * 1000) / 1000 : v));
+      if (wallBeside(close, ground.step, at) === null && frontFree(ground, at, FRONT.near) >= FRONT.near.out) to = at;
+    }
+  }
+  const near = `내릴 곳이 벽까지 ${Math.round(gap * 100)} cm 라 차가 들어가지 못할 수 있습니다.`;
+  return { to, text: to === null ? `${near} 가까이에는 들어갈 자리가 없습니다. 벽에서 먼 곳을 찍으세요.` : `${near} 지도에서 ${say([to[0] - drop[0], to[1] - drop[1]])} 옮기면 됩니다.` };
+}
 // told as the drop is marked, on both ways of moving; it keeps nobody from the start. No map, no word.
 export function frontNotes(ground, drop, need) {
   if (!ground || !drop) return [];

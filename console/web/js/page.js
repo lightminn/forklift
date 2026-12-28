@@ -10,9 +10,9 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, relives, roundOffers, served, setAside, tookWords } from "./moves.js";
+import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, relives, roundOffers, served, setAside, tookWords, wallNote } from "./moves.js";
 import { parseFrame } from "./media.js";
-import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
+import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, shift, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
@@ -177,6 +177,13 @@ const operates = () => byOperating(hub.status) && !round.opens && round.refused?
 const operateMarks = () => ran.marks(marks);
 const kindNow = () => (operates() && kind.kind === "trailer" ? "wide" : kind.kind); // the operating run knows no trailer
 const placesNow = () => (operates() ? operateMarks() : marks);
+// what the map's walls say to the drop as it is marked now: worked out once for each place and map
+const byWalls = { key: null, map: null, note: null };
+function wallsNear() {
+  const key = String(marks.drop);
+  if (key !== byWalls.key || byWalls.map !== (P.site?.bitmap ?? null)) Object.assign(byWalls, { key, map: P.site?.bitmap ?? null, note: wallNote(wallCells(P.site), groundOf(P.site), marks.drop, shift) });
+  return byWalls.note;
+}
 const gapsDrawn = () => (S.screen === "move" && kindNow() !== "wide" && M.can?.length === 2 && !marks.held ? kind.rules() : []);
 function measureKind() { // it goes with the places marked: a job begun anew is on a wide floor again
   const { pallet, drop } = placesNow();
@@ -827,6 +834,7 @@ const ACT_OPERATE = {
   },
   anew: () => newPlaces(),
   unmark: () => newPlaces(),
+  drop_shift() { if (byWalls.note?.to) marks.set("drop", byWalls.note.to); },
 };
 document.addEventListener("input", (e) => {
   if (e.target.id === "mapname-in") B.name = e.target.value;
@@ -1021,13 +1029,14 @@ function draw() {
   measureKind();
   const kinds = S.screen === "move" ? kindView(kindNow(), { run: byRun, aisle: kind.value("aisle") }) : "";
   const front = S.screen === "move" && kindNow() === "wide" && (byRun ? to?.on === null : served(to)) ? frontNotes(groundOf(P.site, st?.goto?.zone), marks.drop, byRun ? FRONT.near : FRONT.round) : [];
+  const walls = operates() && kindNow() === "wide" && to?.on === null && !oper.job && !marks.held ? wallsNear() : null;
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
-    oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), kinds, offers, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
+    oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), kinds, offers, walls, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
       notes: [...limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status }), ...front] } : null };
   const seen1 = pageView(seen0);
   // nothing can be marked where no map is drawn

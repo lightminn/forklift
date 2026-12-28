@@ -274,7 +274,7 @@ function badPlace(st) {
   return [c?.reason === "truck_boxed" ? "차가 출발할 자리가 없습니다" : `${what}${what.endsWith("곳") ? "을" : "를"} 옮겨야 합니다`,
     `${PLACE[c?.reason] ?? "쓸 수 없는 자리입니다."} ${how ? `지도에서 ${how} 옮기면 됩니다.` : "지도에서 끌어 옮긴 뒤 누르세요."}`];
 }
-function shift([dx, dy]) {
+export function shift([dx, dy]) {
   const part = (v, plus, minus) => (Math.abs(v) < 0.025 ? "" : `${v > 0 ? plus : minus}으로 ${Math.round(Math.abs(v) * 100)} cm`);
   return [part(dx, "오른쪽", "왼쪽"), part(dy, "위쪽", "아래쪽")].filter(Boolean).join(", ");
 }
@@ -304,7 +304,7 @@ function endWords(st) {
 const FORKS = { label: "포크 비었음, 시작", act: "start_clear", moves: true };
 
 // v: {st: the operating run's state, or the last one kept, hub, task, marks, hasLease, live, doing, anew: new places were
-// asked for, notes: limitsOf's, kinds: placekind.js's choice}
+// asked for, notes: limitsOf's, walls: moves.js wallNote's, kinds: placekind.js's choice}
 export function operateView(v) {
   const { st, hub, task, marks, live = true } = v;
   const job = task?.job ?? null;
@@ -459,7 +459,7 @@ function choiceCard(places, elsewhere) {
   return { title, text: "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
 }
 
-function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = false, offers = null, anew }, { stopped, why }) {
+function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = false, offers = null, anew, walls = null }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
   if (why && (STUCK[why] || why === "choose_place")) {
     if (why === "choose_place") {
@@ -474,7 +474,7 @@ function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = f
   if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: offered(offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
   if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: offered(offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
   const p = placementOf(st);
-  const mid = tags + kinds + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified, imu_off: st?.imu_off }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
+  const mid = tags + kinds + notes([...(walls ? [walls.text] : []), ...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified, imu_off: st?.imu_off }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle
   if (why === "forks") {
     const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요. 팔레트가 포크에 있으면 운전하기로 내려놓고 빠져나온 뒤에 누르세요.";
@@ -493,5 +493,5 @@ function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = f
   }
   const never = String(st?.mission?.end_reason ?? "").startsWith("prepare:known:") ? notes([`${reasonText(st.mission.end_reason).text}. 그 길에 놓인 것을 치우거나 자리를 옮긴 뒤 누르세요.`]) : "";
   const no = ["confirm", "submit"].includes(task?.refused?.step) ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + never + mid, go: { label: "시작", act: "start", moves: true } };
+  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + never + mid, go: { label: "시작", act: "start", moves: true }, side: walls?.to ? [["drop_shift", "들어갈 수 있는 자리로 옮기기"]] : base.side };
 }

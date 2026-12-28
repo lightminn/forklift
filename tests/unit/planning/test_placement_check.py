@@ -500,6 +500,29 @@ def test_the_pages_room_before_a_drop_is_the_planners():
     assert not goes("pallet", *((-1.6, s * (half - 0.05 + 0.05), 3.0, 0.1) for s in (1, -1)))
 
 
+def test_the_pages_walls_beside_a_drop_are_the_last_trys():
+    """``WALLS`` against the clearance of the leg's last try with a wall grown as the operating run's planner draws one from near
+    (how far: tests/unit/live/test_link_play_permit.py)."""
+    from forklift_core.live.real_run import mission_geometry
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    repo = Path(__file__).resolve().parents[3]
+    text = (repo / "console/web/js/moves.js").read_text(encoding="utf-8")
+    half = float(re.search(r"near: \{ again: [0-9.]+, out: [0-9.]+, half: ([0-9.]+),", text).group(1))
+    grown, ahead = (float(v) for v in re.search(r"beside: FRONT\.near\.half \+ ([0-9.]+), ahead: 0\.06 \+ ([0-9.]+) \}", text).groups())
+    assert ahead <= grown
+    geometry = mission_geometry((repo / "sim/models/dls08_measured/forklift.urdf").read_bytes(), 0.295, 0.455)
+    bounds = Bounds(-6.0, 6.0, -3.0, 3.0)
+    planner = dataclasses.replace(make_transport_planner_config(), clearance_m=0.06)
+
+    def goes(wall_m):
+        wall = Rectangle(-1.0, wall_m - grown + 0.05 + grown / 2, 6.0, 0.1 + grown, 0.0)  # its marks' near side, and on past it
+        return pc.static_reason("drop", (0.0, 0.0, 0.0), geometry=geometry, bounds=bounds, planner=planner,
+                                occupancy=rasterize([wall], bounds, 0.05)) is None
+
+    assert goes(half + grown + 0.05) and not goes(half + grown - 0.10)
+
+
 def test_the_pages_room_before_a_rounds_drop_is_the_drives_over_the_map():
     """``FRONT.round`` against ``survey.goto.snap_goal`` with the round's own goals: the lens 1.0 m before the face to come for the
     pallet, the blades in it and 0.75 m straight back out to put it down (tools/hwday/pallet_go.py ``marked``, pallet_put.py)."""

@@ -678,3 +678,11 @@ test("no place near by, or something else than a wall, is said as it is", () => 
   assert.match(view({ ...OFFER, wall_m: 2.4 }).text, /둘레가 좁아/);
   assert.match(view(null).title, /길을 찾고/); // refused once or twice: as before
 });
+test("what the walls say to the drop stands on the card with a press that moves it, and the start stays", () => {
+  const v = { st: real(), hub: HUB, task: { job: null }, marks: MARKS, hasLease: false };
+  const card = operateView({ ...v, walls: { text: "내릴 곳이 벽까지 30 cm 라", to: [6, 0.8, 0] } });
+  assert.match(card.mid, /벽까지 30 cm/);
+  assert.deepEqual([card.go.act, card.side[0][0]], ["start", "drop_shift"]);
+  assert.deepEqual(operateView(v).side, []);
+  assert.deepEqual(operateView({ ...v, walls: { text: "x", to: null } }).side, []);
+});
