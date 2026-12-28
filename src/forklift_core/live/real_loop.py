@@ -2712,6 +2712,7 @@ class RealLoop:
 
     deck_seen = None  # what the camera last read of the pallet on this way in (``_deck_look_tick``); shown
     _deck_rows = "deck_track"  # the name its rows go by
+    PUT_LOOK_EVERY_NS = 2_000_000_000  # the pallet put down is looked at for the record alone: five a second loaded the truck
 
     def _deck_look_tick(self, now_ns: int, rear) -> None:
         """The camera on the pallet's deck while the forks go in (docs/plans/2026-12-26-insert-deck-tracking.md): ``deck_track`` per
@@ -2744,7 +2745,8 @@ class RealLoop:
             face = face_from_rear(tuple(float(v) for v in rear), pallet, float(g.pallet_depth_m))
             by_map = (face[0] - off, face[1], face[2])
             row = look.step(now_ns, by_map, float(g.axle_to_fork_tip_m) - off, self.odom_pose, -off,
-                            self.samples[-1].host_ns if self.samples else None)
+                            self.samples[-1].host_ns if self.samples else None,
+                            every_ns=None if phase == "insert" else self.PUT_LOOK_EVERY_NS)
             seen = self.core.insert_sight = getattr(look, "seen", None) if phase == "insert" else None
             self.core.insert_sight_n = getattr(look, "seen_n", 0)
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
@@ -7920,8 +7922,14 @@ class RealLoop:
         if len(rows) > 2 * self.CONTROL_ROWS:
             del rows[:-self.CONTROL_ROWS]
 
+    _last_tick = None  # (its time, its record): what the last tick did
+    HELD_REASONS = ("cap_zero", "hold:occupied", "hold:unknown")
+
     def _control_and_output(self, now_ns: int, t: float, rec: TickRecord) -> None:
         core, permit, cmds, ms = self.core, self.permit, self.core.commands, self.core.ms
+        last_, self._last_tick = self._last_tick, (t, rec)
+        if last_ is not None and last_[1].branch not in ("auto", "s10"):  # nothing was driven since then
+            core.note_stand(last_[0], t, held=str(last_[1].reason).startswith(self.HELD_REASONS))
         stale_out_ = self._stale_wait_head(now_ns)  # plan 2.4: before this tick's replies -- a late one undoes nothing
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
