@@ -248,6 +248,11 @@ def test_the_record_says_where_a_looks_time_went():
     assert isinstance(row["ns"], int) and row["ns"] > b_row["ns"]
     json.dumps(row, allow_nan=False)
     assert "took_ms" not in st["observe"]  # the record's alone
+    # one whose computing failed: how long that took is told too
+    worker.poll = lambda: [dataclasses.replace(res, status="error:ValueError", took_ns=(9_000_000, 7_000_000)) for res in poll()]
+    observe_c(r)
+    row = [e for e in got if e.get("t") == "recognition_observed"][-1]
+    assert row["status"] == "worker_failed" and (row["took_ms"]["compute"], row["took_ms"]["read"]) == (9.0, 7.0)
 
 
 def test_a_look_without_enough_frames_says_how_long_it_waited():

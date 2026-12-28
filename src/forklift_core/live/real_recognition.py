@@ -279,6 +279,8 @@ class Recognition:
         self.worker.submit(fz)
 
     def _apply(self, res: rw.Result, view: View) -> None:
+        if self._ctx is not None:
+            self._ctx["took_ns"] = res.took_ns  # kept of one that failed too, whose row has no result
         if res.status.startswith("error:"):
             self._end("worker_failed", reason=res.status)
             return
@@ -352,7 +354,8 @@ class Recognition:
     def _took(self, ctx, res) -> dict:
         """Where the look's time went (ms): ``wait`` from the request to the first frame, ``frames`` the frames themselves, ``hand``
         until the worker was given them, ``answer`` from there until its result was applied -- of which ``compute`` the
-        worker's own and ``read`` the frames' reads in it -- and ``all``. A stage it did not come to is not there."""
+        worker's own and ``read`` the frames' reads in it -- and ``all``. A stage it did not come to is not there.
+        The loop's times are its ticks', a frame's first its receipt less the most it can be late."""
         ms = lambda a, b: round((b - a) / 1e6, 1)  # noqa: E731
         ctx = ctx or {}
         asked, given, now, fz = ctx.get("asked_ns"), ctx.get("given_ns"), self._now_ns, None if res is None else res.frozen
@@ -361,8 +364,8 @@ class Recognition:
             out |= {"wait": ms(asked, fz.t_first_ns), "frames": ms(fz.t_first_ns, fz.t_last_ns)}
         if fz is not None and given is not None:
             out |= {"hand": ms(fz.t_last_ns, given), "answer": ms(given, now)}
-        if res is not None and res.took_ns is not None:
-            out |= {"compute": ms(0, res.took_ns[0]), "read": ms(0, res.took_ns[1])}
+        if ctx.get("took_ns") is not None:
+            out |= {"compute": ms(0, ctx["took_ns"][0]), "read": ms(0, ctx["took_ns"][1])}
         return out
 
     def _record_observed(self, status, ctx, res, view, result_warnings) -> None:
