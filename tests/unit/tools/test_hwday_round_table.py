@@ -89,3 +89,72 @@ def test_a_record_with_no_round_says_so(tmp_path, capsys):
     assert rt.main([str(tmp_path / "run" / "..")]) == 1  # the folder above finds the same record
     (tmp_path / "none").mkdir()
     assert rt.main([str(tmp_path / "none")]) == 1
+
+
+def told(tmp_path, r):
+    ticks, events = rt.load(r.save(tmp_path / "run") / "run.jsonl")
+    return [rt.tell(ticks, events, *x) for x in rt.rounds(ticks, events)]
+
+
+def test_what_it_tried_again_by_itself_is_the_same_round(tmp_path):
+    r = Record()
+    r.say("b_mission")
+    r.drive("approach", 1.0, 0.1)
+    r.say("mission_result", reason="blade_way_blocked")
+    r.say("c_relook", state="going", why="blade_way_blocked")
+    a_round(r)
+    (one,) = told(tmp_path, r)
+    assert one["reason"] == "complete" and one["total_s"] == pytest.approx(33.0, abs=0.1)
+    assert one["approach_legs"] == 3  # each drive's own
+
+
+def test_a_job_that_failed_on_the_carry_is_not_the_next_one(tmp_path):
+    r = Record()
+    r.say("b_mission")
+    r.drive("transport", 1.0, 0.1)
+    r.say("mission_result", reason="cusp_off_tolerance")
+    r.stand("transport", 30.0, "LATCHED")
+    a_round(r)
+    first, second = told(tmp_path, r)
+    assert (first["reason"], second["reason"]) == ("cusp_off_tolerance", "complete")
+    assert first["total_s"] == pytest.approx(10.0, abs=0.1)
+
+
+@pytest.mark.parametrize("goes_on", [True, False])
+def test_a_person_called_after_a_drives_end_is_told_with_its_round(tmp_path, goes_on):
+    r = Record()
+    r.say("b_mission")
+    r.drive("approach", 1.0, 0.1)
+    r.say("mission_result", reason="prepare:known:approach:invalid_start")
+    r.stand("approach", 0.1)
+    r.say("c_relook", state="person", why="invalid_start")
+    r.stand("approach", 20.0, "LATCHED")
+    if goes_on:
+        r.say("c_relook", state="observing")
+    a_round(r)
+    got = told(tmp_path, r)
+    assert [c["reason"] for c in got] == (["complete"] if goes_on else ["prepare:known:approach:invalid_start", "complete"])
+
+
+def test_a_wait_for_the_persons_press_is_told(tmp_path):
+    r = Record()
+    r.say("b_mission")
+    r.drive("approach", 0.2, 0.1)
+    r.say("operator_wait", event="start", reason="layer_latency_exceeded")
+    r.stand("approach", 4.0, "REARMING")
+    r.say("operator_wait", event="again", reason="layer_latency_exceeded")
+    r.say("operator_wait", event="end", reason="layer_latency_exceeded", length_s=4.0)
+    r.drive("approach", 0.2, 0.1)  # the same leg goes on
+    r.say("mission_result", reason="complete")
+    (one,) = told(tmp_path, r)
+    assert (one["waits"], one["wait_s"], one["legs"]) == (1, 4.0, 1)
+    assert one["end_s"] == pytest.approx(0.5, abs=0.1)
+
+
+def test_a_record_cut_as_a_drive_began_took_no_time(tmp_path):
+    r = Record()
+    r.stand("idle", 1.0, "OFF")
+    r.s += 0.1
+    r.say("b_mission")
+    (one,) = told(tmp_path, r)
+    assert (one["reason"], one["total_s"]) == ("not_ended", 0.0)
