@@ -181,7 +181,7 @@ class WholeLooks:
         x, y, yaw = (a + b for a, b in zip(self.stand[1], own))
         q = self.rng.choice(self.looks[k])
         if rear_to_face_m - 0.9 > 1.2:
-            q = {**q, **self.rng.choice(self.beyond), "look": None}
+            q = {**q, **self.rng.choice(self.beyond), "look": None, "look_for": None}
         return {"votes": q["votes"], "seconds": float(os.environ.get("FK_LOOK_S", self.t["seconds_assumed"])),
                 "asks": "blocked" if q["look_for"] == "blocked" else None, "off": (x / 1e3, y / 1e3, math.radians(yaw)),
                 "scatter": [(a / 1e3, b / 1e3, math.radians(c)) for a, b, c in zip(q["ahead_mm"], q["left_mm"], q["yaw_deg"])],
