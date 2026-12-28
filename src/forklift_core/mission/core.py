@@ -12211,7 +12211,9 @@ class MissionCore:
     # --- a drop the carry cannot get into, moved by the operator (docs/plans/2026-12-29-drop-place-moves.md) ---------------
     DROP_REFUSED_TRIES, DROP_MOVE_AGAIN_S = 2, 10.0  # answers refused at the drop before a place is looked for; then anew
     drop_offer = None  # {"gen", "at", "status", "move", "pose"}: the nearest place that works (move None: none near by)
+    DROP_REFUSED = ("invalid_goal", "straight_collision")
     _drop_moved_s = None
+    _drop_shut = (None, 0)  # (mission, the held stops' searches refused at the drop since a way into it was last found)
     _drop_more = None  # {"gen", "so_far"}: the search for that place, gone on with in the next try (``DROP_SLICE_S``)
 
     def drop_open(self) -> bool:
@@ -12226,7 +12228,7 @@ class MissionCore:
         since, own = self._drop_moved_s, self.obstacle.get("live_plans", ())
         said = [lp["status"] for lp in own if lp["phase"] == "transport" and (since is None or lp["time_s"] >= since)]
         last = said[-self.DROP_REFUSED_TRIES:]
-        if len(last) < self.DROP_REFUSED_TRIES or not all(s in ("invalid_goal", "straight_collision") for s in last):
+        if len(last) < self.DROP_REFUSED_TRIES or not all(s in self.DROP_REFUSED for s in last):
             return False
         if self._drop_more is not None and self._drop_more["gen"] == self.commands.mission_gen:
             return True
@@ -12519,6 +12521,10 @@ class MissionCore:
         once a second, and the console may move the drop."""
         phase = self.stop_need["phase"]
         self._need_close(t, "leg_again")
+        self._leg_again(t, phase)
+
+    def _leg_again(self, t: float, phase: str) -> None:
+        self._drop_shut = (None, 0)
         self.obstacle.setdefault("live_replanned", {})[phase] = False
         self.obstacle["live_retry_after_s"] = float(t) + 1.0
         self.hooks.warn(t, "stop_replan_goes_on", {"phase": phase}, key=phase)
@@ -12667,6 +12673,8 @@ class MissionCore:
             if self.stop_need is sn and (p.ctx.get("others") or sn.get("kind") != "blocked") and self._second_try(
                     sn, out_of_time(live) or bool(value.get("late")), t):
                 return
+        if live.success and value.get("short_move") is None:
+            self._drop_shut = (None, 0)  # a way into the drop: a short move is only a look from beside
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
             if not live.success:
@@ -12674,6 +12682,12 @@ class MissionCore:
                 if backoff_ is not None:
                     row["start_backoff"] = dict(backoff_)  # how far back it looked, what was in the way
                 self._blocked_close(t, str(live.status))
+                if (sn["phase"] == "transport" and self.real_transport_core() and self.obstacle is not None
+                        and live.status in self.DROP_REFUSED):  # the place itself is no longer free, seen from nearer
+                    gen, n = self._drop_shut
+                    self._drop_shut = (self.commands.mission_gen, n + 1 if gen == self.commands.mission_gen else 1)
+                    if self._drop_shut[1] >= self.DROP_REFUSED_TRIES:
+                        self._leg_again(t, "transport")
                 return
             if value.get("same_path"):
                 self._blocked_close(t, "same_path")

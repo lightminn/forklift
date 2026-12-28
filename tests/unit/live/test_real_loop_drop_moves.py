@@ -1,9 +1,12 @@
 """docs/plans/2026-12-29-drop-place-moves.md: with the pallet on the forks and no way into the drop, the console is told how
 near the wall is and the nearest place that works, and one ``place`` of the drop there goes on with the same mission."""
 
+import math
+
 import numpy as np
 import pytest
-from real_loop_rig import PALLET, Rig
+from real_loop_rig import PALLET, CuspPath, Rig
+from test_real_loop_blocked_replan import blocked_return, now, other_path
 from test_real_loop_stop_replan import no_path, run_until, transport_cusp
 from test_real_placement import DROP, PID, placed, status
 
@@ -159,3 +162,33 @@ def test_a_stop_on_the_way_with_no_way_left_to_the_drop_asks_on_and_the_place_ma
     r.live_leg, r.stop_answers = r.answer_live, []
     run_until(r, lambda rec: r.core.commands.status not in r.loop.MISSION_ACTIVE)
     assert r.core.commands.end_reason == "complete"
+
+
+@pytest.mark.parametrize("between, opens", [("short move", True), ("way", False)])
+def test_a_drop_refused_again_from_nearer_may_be_moved_after_the_second_time(between, opens):
+    """Scenario round 3, 2026-12-29: a wall seen only from nearer shut the place the drop had been moved to, and the truck went back
+    and on again for five minutes before it told. A way into the drop between two refusals starts the count again."""
+    r, _ = blocked_return(phase="transport", where=lambda x: True, live_legs={
+        "transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.0)})
+    r.core.obstacle["layer"].limit = lambda *a, **k: (0.0, "occupied") if r.core.ms.phase == "transport" else (math.inf, "ok")
+    refusal, due = r.core._blocked_refusal, r.core._blocked_due  # noqa: SLF001
+    r.core._blocked_refusal = lambda: None if refusal() == "slam_hold" else refusal()  # noqa: SLF001
+
+    def asked(*a):  # the rig's carry ends before the SLAM is let go; a real one is past that by here
+        due(*a)
+        if r.core.stop_need is not None:
+            r.core.stop_need["held"] = True
+    r.core._blocked_due = asked  # noqa: SLF001
+    whole = r.live_leg
+    run_until(r, lambda rec: r.core.obstacle.get("live_replanned", {}).get("transport"))
+    r.stop_answers = [refused, other_path, refused] + [no_path] * 40
+    r.answer_extras = [{"same_path": False}, {"same_path": False, **({"short_move": [-1, 0, 0.2]} if between == "short move" else {})}]
+    r.live_leg = lambda phase, rear, stop=False: refused(rear) if phase == "transport" and not stop else whole(phase, rear, stop)
+    said = r.core.state.setdefault("blocked_replans", [])
+    run_until(r, lambda rec: len(said) >= 3 and said[2]["status"] != "asked")
+    assert [q["status"] for q in said[:3]] == ["invalid_goal", "success", "invalid_goal"]
+    assert r.core.drop_open() is opens and r.core.commands.status == "running"
+    if opens:
+        since = now(r)
+        run_until(r, lambda rec: sum(lp["status"] == "invalid_goal" for lp in r.core.obstacle["live_plans"]) >= 2)
+        assert now(r) - since < 5.0  # the two refusals after which a place is looked for
