@@ -75,7 +75,7 @@ class BundledParams:
     exterior_min_pixels: int = 10      # per side; fewer = unobserved = not registrable
     # what returns there makes it a wider thing only where the strip's first so much returns too: past a gap it is another
     # thing beside the pallet (docs/validation/2026-12-29-made-looks.md). 0 = the whole strip alone
-    exterior_near_m: float = 0.0
+    exterior_near_m: float = 0.01
     deck_span_tol_m: float = 0.03      # the deck support may not be wider than the deck by more
     floor_height_max_m: float = 0.015  # 3.5 floor check at the candidate site: stated vs local floor
     floor_tilt_max_deg: float = 1.5
