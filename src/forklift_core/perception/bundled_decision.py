@@ -256,6 +256,11 @@ def _near_entry(a, b, cluster_m, cluster_deg) -> bool:
             and abs(math.degrees(_wrap(a.yaw - b.yaw))) <= cluster_deg + 1e-9)
 
 
+def _same_ground(a, b, cluster_m) -> bool:
+    """One place whatever the turn; not the faces of two pallets back to back."""
+    return math.hypot(a.x - b.x, a.y - b.y) <= cluster_m + 1e-12 and abs(_wrap(a.yaw - b.yaw)) < math.pi / 2
+
+
 def _group_all(entries, cluster_m, cluster_deg):
     """[(frame, Entry)] -> [[(frame, Entry)]] keeping every entry (the members), seeded like ``_cluster``."""
     groups: list[list] = []
@@ -616,7 +621,10 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
     Plan docs/plans/2026-12-06-recognition-bc-open.md 10b-3a (Codex 10b-3a impl round 1 and plan check). The votes are
     the window's confirmed faces, or without one every finite read there without an observed physical contradiction
     (``HARD_REASONS``). The members are every finite read near a vote of the chosen cluster; a blocked one is the
-    physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``). Shortfalls warn on
+    physical gate (``blocked``). Every other non-evidence-only read is a rival (``rival_status``) -- but one that stands
+    where the chosen cluster does and is only turned otherwise: two pallets do not stand in one place (``_same_ground``;
+    the truck's looks of 2026-12-22 and 23 from 1.4-1.8 m, one pallet read -3 to +5 deg, were called two). Such a read is a
+    member -- its openings count into ``blocked`` -- and, in two frames or more, part of the spread. Shortfalls warn on
     the unique link -- ``c_unconfirmed``, ``c_low_votes``, ``c_spread_wide``, ``frames_short`` -- all low confidence.
 
     ``openings_apart`` (docs/plans/2026-12-23-c-near-read.md 4): what is said of the openings alone (``OPENINGS``) takes
@@ -688,18 +696,26 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
         non_pallet = any(in_win(e) and not e.evidence_only and set(e.reasons) & set(NON_PALLET) for _, e in every)
         return CDecision("c_unresolved", None, 0, ambiguous, frames=frames, non_pallet=non_pallet)
     best = max(groups, key=len)
-    members = [(k, e) for k, e in every if any(_near_entry(e, v, cm, cdeg) for _, v in best)]
-    member_ids = {id(e) for _, e in members}
+    # the same pallet, however it was turned: what it says of the openings counts, a failed fit's evidence too (Codex P1)
+    members = [(k, e) for k, e in every
+               if any(_near_entry(e, v, cm, cdeg) or _same_ground(e, v, cm) for _, v in best)]
+    member_ids, best_ids = {id(e) for _, e in members}, {id(e) for _, e in best}
     rivals = tuple(Rival((e.x, e.y, e.yaw), k) for k, e in every
                    if (not e.evidence_only or legs and legs_alone(e)) and id(e) not in member_ids)
+    # its reads the chosen cluster did not take, the other clusters' votes among them
+    voted = {id(e) for g in groups for _, e in g}
+    turned = [(k, e) for k, e in members if id(e) not in best_ids and (not e.evidence_only or legs and legs_alone(e))
+              and (id(e) in voted or not any(_near_entry(e, v, cm, cdeg) for _, v in best))]
     rv = rival_status(rivals, win, rng, deck_depth_m, cluster_m=cm, cluster_deg=cdeg, centre_depth_m=centre_depth_m)
     if rv == "c_ambiguous":
         return CDecision("c_ambiguous", None, len(best), ambiguous, frames=frames, rivals=rivals)
     face = _median(best, win)
     flags = ["c_competitor_seen"] if rv else []
-    along = [_local(win, e.x, e.y)[0] for _, e in best]
-    lateral = [_local(win, e.x, e.y)[1] for _, e in best]
-    yaws = [math.degrees(_wrap(e.yaw - win.yaw)) for _, e in best]
+    # a turn read otherwise in two frames or more is the turn not known yet (Codex P2): wide, looked at from nearer
+    read = [*best, *(turned if len({k for k, _ in turned}) > 1 else ())]
+    along = [_local(win, e.x, e.y)[0] for _, e in read]
+    lateral = [_local(win, e.x, e.y)[1] for _, e in read]
+    yaws = [math.degrees(_wrap(e.yaw - win.yaw)) for _, e in read]
     spread = (max(lateral) - min(lateral), max(along) - min(along), max(yaws) - min(yaws))
     reasons: dict = {}
     if legs:

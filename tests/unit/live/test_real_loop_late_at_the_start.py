@@ -3,8 +3,19 @@ From the ARM to the first move's proof the mission used to end (``arm_failed``, 
 camera broken off so called the person: the start and the look are made again. What a person clears still ends it."""
 
 import pytest
+from real_loop_rig import Path_, Plan
 from test_real_loop_b_mission import ended, moving_drives, run_until
-from test_real_loop_one_press import arrived_again, camera_at_the_stand, goes_in, notes, press_rig, pressed, put
+from test_real_loop_one_press import (
+    arrived_again,
+    camera_at_the_stand,
+    goes_in,
+    looks_from_here,
+    notes,
+    off_the_line,
+    press_rig,
+    pressed,
+    put,
+)
 
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_loop as rl
@@ -211,3 +222,137 @@ def test_a_look_that_cannot_be_asked_again_in_time_calls_the_person(monkeypatch)
     r.tick(1400)
     assert notes(r)[-1] == "observing"
     run_until(r, lambda: notes(r)[-1] == "person", limit=250)
+
+
+def spoiled(r, why, times):
+    """The next ``times`` looks end with ``why`` as they are under way."""
+    rec, end, n = r.loop.recognition, r.loop.recognition._end, [times]  # noqa: SLF001
+
+    def ends(status, **kw):
+        if n[0] and status != "computing":
+            n[0] -= 1
+            return end(why)
+        return end(status, **kw)
+
+    rec._end = ends  # noqa: SLF001
+    return n
+
+
+@pytest.mark.parametrize("why", ["worker_failed", "camera_changed", "frames_short"])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_look_the_camera_or_its_reader_lost_is_made_again(why, times):
+    """One exception in the reader, a gap in the camera's frames as it computed, or no frame in time called the person."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    left = spoiled(r, why, times)
+    run_until(r, lambda: notes(r)[-1:] in (["gone_in"], ["person"]), limit=4000)
+    assert notes(r)[-1] == "gone_in" and left == [0], r.loop.relook_last
+    assert goes_in(r, 2) == "complete"
+
+
+def test_a_camera_lost_for_good_calls_the_person_and_says_why():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    left = spoiled(r, "worker_failed", 10_000)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=6000)
+    assert r.loop.relook_last["why"] == "worker_failed" and 10_000 - left[0] > 2, (r.loop.relook_last, left)
+
+
+def test_a_second_look_refused_for_a_moment_is_asked_again(monkeypatch):
+    """Nothing read, and the look once more from there refused as the stand was not shown for a tick: the person was called."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (None, "lens_too_close")  # noqa: SLF001
+    ask, refused = r.loop._real_request_, []  # noqa: SLF001
+
+    def once(kind, msg, **kw):
+        if kind == "recognize" and notes(r).count("observing") and len(refused) < 3:
+            refused.append(1)
+            return "not_still", {}
+        return ask(kind, msg, **kw)
+
+    monkeypatch.setattr(r.loop, "_real_request_", once)
+    run_until(r, lambda: notes(r).count("observing") >= 2 or notes(r)[-1:] == ["person"], limit=4000)
+    assert notes(r)[-1] == "observing" and len(refused) == 3, r.loop.relook_last
+
+
+def test_a_second_look_refused_for_good_calls_the_person_once_with_that_reason(monkeypatch):
+    """Codex: the look before it was judged again after the call, and the reason became ``relook_spent`` with nothing moved."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, off=1.0)
+    r.loop._relook_step = lambda rl: (None, "lens_too_close")  # noqa: SLF001
+    ask = r.loop._real_request_  # noqa: SLF001
+
+    def never(kind, msg, **kw):
+        return ("not_still", {}) if kind == "recognize" and "observing" in notes(r) else ask(kind, msg, **kw)
+
+    monkeypatch.setattr(r.loop, "_real_request_", never)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=6000)
+    r.tick(20)
+    assert notes(r).count("person") == 1 and r.loop.relook_last["why"] == "recognize:not_still", r.loop.relook_last
+
+
+def backed_off_to_read(r):
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    way = r.plan
+    r.plan = Plan(approach_to=-0.40)
+    r.plan.approach = Path_(0.0, -0.40, -1)
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    return way
+
+
+@pytest.mark.parametrize("why", ["worker_failed", "frames_short"])
+def test_a_read_lost_where_it_backed_off_is_no_read_without_the_pallet(why):
+    """Codex: nothing read, then the reader failed once: the person, 0.62 s after the first look."""
+    r = press_rig()
+    way = backed_off_to_read(r)
+    camera_at_the_stand(r, 9.0)
+    run_until(r, lambda: notes(r).count("observing") == 2, limit=8000)
+    left = spoiled(r, why, 1)
+    run_until(r, lambda: left == [0], limit=4000)
+    camera_at_the_stand(r, 0.02)
+    r.plan = way
+    run_until(r, lambda: "read_back" in notes(r) or notes(r)[-1:] == ["person"], limit=8000)
+    assert "read_back" in notes(r) and left == [0], r.loop.relook_last
+
+
+def test_the_reader_lost_for_good_where_it_backed_off_calls_the_person_and_says_why():
+    r = press_rig()
+    backed_off_to_read(r)
+    camera_at_the_stand(r, 9.0)
+    left = spoiled(r, "worker_failed", 10_000)
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
+    r.tick(20)
+    assert r.loop.relook_last["why"] == "worker_failed" and 10_000 - left[0] > 2 and notes(r).count("person") == 1, r.loop.relook_last
+
+
+def test_the_look_at_its_line_again_broken_off_by_a_stop_still_goes_by_the_first_one():
+    """Codex: asked anew it had another number, and the first read was not found by it any more."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05, 3.0)
+    run_until(r, lambda: looks_from_here(r), limit=8000)
+    left, n = spoiled(r, "stop_ended", 1), notes(r).count("observing")
+    kept, r.reads.ahead = r.reads.ahead, 9.0  # and the one made instead reads nothing
+    run_until(r, lambda: notes(r).count("observing") > n and r.loop.recognition.observe["status"] == "c_unresolved",
+              limit=8000)
+    r.reads.ahead = kept
+    assert left == [0] and arrived_again(r, 2) == ["approach_only_done"] * 2

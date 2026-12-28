@@ -287,6 +287,61 @@ def test_c_a_second_cluster_inside_the_window_past_the_share_is_ambiguous():
     assert _c(reads).status == "c_ambiguous"
 
 
+@pytest.mark.parametrize("yaws, votes", [
+    ((-3.1, -1.8, -0.8, 2.8, 4.5), 9), ((-3.0, -3.0, 0.5, 4.0, 4.0), 6), ((-2.0, -2.0, -2.0, 2.0, 2.0), 9)])
+def test_c_one_place_read_turned_two_ways_is_one_pallet_to_look_at_again(yaws, votes):
+    """The truck's looks of 2026-12-22 and 23 from 1.4-1.8 m: five turns of one pallet, its place the same to 10 mm, were
+    called two pallets, which is a person's to settle."""
+    reads = [_f(_e(0.80 + 0.002 * i, 0.001 * i, y)) for i, y in enumerate(yaws) for _ in range(3)]
+    got = _c(reads, {**DEC, "n_c_frames": 15})
+    assert got.status == "c_result" and got.rivals == () and got.votes == votes
+    assert {"c_low_votes"} <= set(got.flags) and "c_competitor_seen" not in got.flags and got.confidence == "low"
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_c_the_same_pallet_read_turned_still_says_its_openings_are_blocked(order):
+    """Codex P1: six clear frames at 0 deg, six blocked at +4 and three at -4; which came first must not settle it."""
+    def shut(yaw):
+        return bd.Entry(0.80, 0.0, math.radians(yaw), "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    parts = ([_f(_e(0.80))] * 6, [_f(shut(4.0))] * 6, [_f(shut(-4.0))] * 3)
+    got = _c([f for i in order for f in parts[i]], {**DEC, "n_c_frames": 15}, openings_apart=True)
+    assert got.status == "c_result" and got.blocked == 9 and bd.mostly_blocked(got.blockage)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_c_a_failed_fits_evidence_of_a_blocked_opening_counts_however_it_is_turned(order):
+    """Codex round 2 P1: six blocked at 0 deg, six clear at +4, three failed fits at +4 that saw the opening blocked."""
+    shut = bd.Entry(0.80, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 0.80, blocked=True)
+    seen = bd.Entry(0.80, 0.0, math.radians(4.0), "unconfirmed", ("material_fill",), False, 0.80, blocked=True,
+                    evidence_only=True)
+    parts = ([_f(shut)] * 6, [_f(_e(0.80, 0.0, 4.0))] * 6, [_f(seen)] * 3)
+    got = _c([f for i in order for f in parts[i]], {**DEC, "n_c_frames": 15}, openings_apart=True)
+    assert got.blocked == 9 and bd.mostly_blocked(got.blockage)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 0, 2), (2, 1, 0)])
+def test_c_a_turn_between_two_does_not_hide_the_farther_one(order):
+    """Codex round 2 P2: nine frames at 0 deg, three at 1.4 and three at 4.3."""
+    parts = ([_f(_e(0.80))] * 9, [_f(_e(0.80, 0.0, 1.4))] * 3, [_f(_e(0.80, 0.0, 4.3))] * 3)
+    got = _c([f for i in order for f in parts[i]], {**DEC, "n_c_frames": 15})
+    assert got.status == "c_result" and "c_spread_wide" in got.flags and got.spread[2] == pytest.approx(4.3)
+
+
+@pytest.mark.parametrize("n, wide", [(5, True), (3, True), (2, True), (1, False)])
+def test_c_a_turn_read_otherwise_more_than_once_is_a_wide_spread(n, wide):
+    """Codex P2: 0 deg against 8 deg, 15 mm aside: looked at again, not gone into on the majority's word."""
+    got = _c([_f(_e(0.80))] * (15 - n) + [_f(_e(0.80, 0.015, 8.0))] * n, {**DEC, "n_c_frames": 15})
+    assert got.status == "c_result" and got.rivals == () and got.votes == 15 - n
+    assert ("c_spread_wide" in got.flags) is wide and got.confidence == ("low" if wide else "high")
+
+
+@pytest.mark.parametrize("other", [_e(0.80, 0.05, 4.0), _e(0.80, 0.0, 180.0)])
+def test_c_another_place_or_a_face_the_other_way_is_still_another_pallet(other):
+    reads = [_f(_e(0.80))] * 4 + [_f(other)] * 2
+    got = _c(reads)
+    assert got.votes in (0, 4) and (got.status == "c_ambiguous" or got.rivals)
+
+
 def test_c_shortfalls_are_warnings_on_a_unique_link():
     """P2-1: a 12 mm lateral spread, a vote share under 2/3, an unconfirmed pool -- each a low-confidence c_result."""
     wide = [_f(_e(0.80, 0.0)), _f(_e(0.80, 0.012)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f()]

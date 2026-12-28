@@ -35,6 +35,16 @@ def test_the_jumps_are_the_reads_own_and_not_the_trucks_moving(operating, wrong,
     assert ("켜지 않는다" in dj.told(way)) is (row > 3)
 
 
+def test_the_whole_pallets_say_on_the_depth_changes_nothing_here():
+    follow, out = DeckFollow(TIP_X), []
+    for i in range(12):
+        x, y = TIP_X + 0.10 - 0.02 * i, 0.005 + 0.001 * i
+        read = DeckRead((x, y, 0.01) if i < 10 else None, "", ("left", "right"), 4000, 0.001, 0.455, whole=(x + 0.02, y, 0.03))
+        out.append({"t": "deck_track", "by_map": [x, y - 0.003, 0.01], **follow.took(0.2 * i, read)})
+    (way,) = dj.ways_of(lines(*out))
+    assert len(way) == 10 and all(tip == pytest.approx(TIP_X) for _, _, tip in way)  # the deck's reads alone, the tips where they are
+
+
 @pytest.mark.parametrize("side_mm, good", [
     ([24, 24, 24, 24, 0, 0, 0, 0], False),  # the first ones wrong: the middle of them all is neither (Codex)
     ([0] * 7 + [40, 40, 0, 40, 40] + [0] * 7, False),  # four of seven, not in a row (Codex)

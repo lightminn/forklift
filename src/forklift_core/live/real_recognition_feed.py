@@ -449,6 +449,7 @@ class DeckLook:
         self._odoms = collections.deque(maxlen=400)  # (ns, the wheels' pose): a read is of a frame taken before
 
         self._adapter, self._mount, self._pool, self._deck, self._dir = adapter, mount, pool, Deck.of(spec), record_dir
+        self._spec = spec
         self._begun, self._box, self.follow, self._pose, self._seen, self._n = 0, None, None, None, 0, 0
 
     @property
@@ -509,8 +510,10 @@ class DeckLook:
             scene, at = scene_from_frame(w.frames[-1], self._mount)[0], int(w.t_last_ns)
             if pose is not None:
                 scene = dataclasses.replace(scene, base_from_optical=pose)
+            # how deep, by the whole pallet's shape: 0.1-0.3 s more on the laptop, which the insert's steering would have to wait for
+            whole = None if box["steers"] else self._spec
             try:
-                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None))
+                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None, whole))
             finally:
                 self._keep(w.frames[-1], at, box["n"])
             box["out"] = read, pose, at
