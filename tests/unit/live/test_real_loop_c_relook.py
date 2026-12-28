@@ -998,17 +998,28 @@ def test_openings_seen_blocked_where_it_cannot_go_nearer_stop_it_at_once(monkeyp
     assert end["state"] == "person" and end["why"] == "opening_blocked" and end["looks"] == 0, end
 
 
-def test_the_step_back_is_judged_as_the_move_forward_is(monkeypatch):
-    """P2-6: near the face with nothing read, B's range is about the truck: a step back its own checks would refuse is not
-    planned."""
+@pytest.mark.parametrize("room", [True, False])
+def test_near_the_face_with_nothing_read_it_steps_back_where_there_is_room_behind_and_only_there(monkeypatch, room):
+    """P2-6: a step back its own checks would refuse is not planned. B's range about the truck is no such check any more: going
+    straight back only leaves it (the lead, truck 2026-12-28); the confirmed area behind is."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.60)
     r = b_done()
     says(r, FEW, ((), False, 0))
     r.loop._relook_far_read = lambda: None  # B's own read gone too: its range rectangle is left
-    end = relook_through(r, [True, False])
-    assert end["state"] == "person" and end["moves"] == 1 and end["why"] in ("hull_too_close", "outside_area"), end
+
+    def behind(_r, rl):
+        if not room and rl is not None and rl["moves"] == 1:  # the area confirmed ends 0.25 m behind the axle
+            x, y, yaw = r.core._applied_now()[0] + r.loop.odom_pose[0], r.loop.odom_pose[1], 0.0  # noqa: SLF001
+            rl["auth"]["b"] = {**rl["auth"]["b"], "area": [x + 4.75, y, 5.0, 5.0, yaw]}
+
+    end = relook_through(r, [True, False, False], on_tick=behind)
+    assert end["state"] == "person" and end["steps"][0] > 0.0, end
+    if room:
+        assert end["steps"][1:] == [-0.1] and end["why"] == "relook_spent", end
+    else:
+        assert end["moves"] == 1 and end["why"] == "outside_area", end
 
 
 # --- Codex cnr impl round 2 -------------------------------------------------------------------------------------------

@@ -1,6 +1,8 @@
 """docs/plans/2026-12-17-operator-loss-pause.md: on the real truck the operator's lost connection in AUTO opens a wait of
-at most ``grace_s`` (``auto_lease_loss="wait"``); only the same operator, with the lease back, resumes it."""
+at most ``operator_wait_s`` (``auto_lease_loss="wait"``); the same operator, with the lease back and answering, goes on by
+itself (the lead, 2026-12-28), another one's lease ends it."""
 
+import math
 from dataclasses import replace
 
 import pytest
@@ -43,7 +45,7 @@ def test_the_loss_keeps_auto_and_the_mission_and_moves_the_generation(how):
     r = waiting(how=how)
     w = r.a.operator_wait
     assert r.a.mode == "AUTO" and r.a.lease is None and r.m.status == "running"
-    assert w.client_id == "op" and w.until == pytest.approx(w.since + r.a.config.grace_s) and not w.resume
+    assert w.client_id == "op" and w.until == pytest.approx(w.since + 300.0) and not w.resume
     assert [e["reason"] for e in r.a.events if e["event"] == "control_gen"][-1] == (
         "disconnected" if how == "disconnect" else "lease_expired")
 
@@ -73,6 +75,31 @@ def test_the_lease_alone_resumes_nothing_and_the_button_only_marks_it():
     assert r.a.operator_wait is None
 
 
+def answers(r, tick):
+    return r.a._renew("op", {"session_epoch": EPOCH, "lease_id": r.lease,
+                             "echo": {"state_seq": tick["state_seq"], "token": tick["token"]}})
+
+
+@pytest.mark.parametrize("how", ["disconnect", "expired"])
+def test_the_operator_back_and_answering_goes_on_by_itself(how):
+    r = waiting(how=how)
+    r.t += 60.0  # the Wi-Fi came back after a minute
+    old = r.a.tick(r.t)
+    r.t += 0.2
+    assert back(r)["t"] == "ack"
+    assert answers(r, old) and not r.a.operator_wait.resume  # sent before the lease: the link may have died since
+    r.t += 0.1
+    assert answers(r, r.a.tick(r.t)) and r.a.operator_wait.resume and r.a.mode == "AUTO"
+
+
+def test_kept_for_a_person_the_answers_resume_nothing():
+    r = waiting()
+    r.a.operator_wait = replace(r.a.operator_wait, until=math.inf)
+    back(r)
+    r.t += 0.1
+    assert answers(r, r.a.tick(r.t)) and not r.a.operator_wait.resume
+
+
 def test_a_resume_needs_the_mission_and_the_generation_and_not_yet_the_stand():
     r = waiting()
     back(r)
@@ -83,10 +110,18 @@ def test_a_resume_needs_the_mission_and_the_generation_and_not_yet_the_stand():
     assert resume(r)["t"] == "ack" and r.a.operator_wait.resume  # the loop waits for the stand
 
 
-def test_nobody_else_takes_the_lease_during_the_wait():
+def test_another_screen_that_takes_the_lease_ends_the_wait_and_not_in_its_first_seconds():
     r = waiting()
     r.a.connect("other", r.t)
-    assert back(r, "other")["reason"] == "lease_reserved"
+    assert back(r, "other")["reason"] == "lease_reserved" and r.a.mode == "AUTO"
+    r.t += r.a.config.grace_s + 0.1
+    r.a._expire(r.t)
+    auto = {"t": "lease_request", "request_id": "auto", "session_epoch": EPOCH, "back": True}
+    assert r.a.handle("other", auto, r.t)["reason"] == "lease_reserved"  # its page back on its own, nobody at it
+    assert r.a.operator_wait is not None and r.a.lease is None
+    assert back(r, "other")["t"] == "ack"
+    assert r.a.mode == "STOPPED" and r.a.operator_wait is None and r.a.stopped_for == "operator_lost"
+    assert r.a.lease.client_id == "other"
 
 
 def test_at_the_deadline_it_stops_whoever_holds_the_lease_and_the_request_of_that_instant_is_late():

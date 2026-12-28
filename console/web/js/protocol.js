@@ -23,6 +23,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
   let targets = null;
   let realStatus = null; // the real truck's real_status (5c-1), the newest of this session
   let realStatusAt = null; // when it came, by this page's clock
+  let askedBackAt = null; // when the lost control was last asked for again
   let realStatusLease = null; // the lease this console held when that status came (5c-1b: a status from before a
   // lease was taken back does not open the real panel's buttons)
   let benchState = null; // the bench console's bench_state (plan 2026-11-27 4.1), the newest of this session
@@ -78,6 +79,12 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
         welcome = msg;
         requestToken = Number.isInteger(msg.request_token) ? msg.request_token : null;
         requestSeq = 0; // a new token, its own seq
+        // a STOP pressed while nothing went through is said first: the control taken back may set the truck going again
+        for (const p of pending.values()) {
+          if (p.msg.t !== "stop") continue;
+          p.lastSent = now();
+          send(p.msg);
+        }
         if (reclaim) {
           reclaim = false;
           // a lease request sent on the old connection may be answered from the vehicle's
@@ -85,7 +92,7 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
           for (const [id, p] of [...pending]) {
             if (p.msg.t === "lease_request") settle(id, { t: "reject", request_id: id, reason: "superseded" });
           }
-          request("lease_request"); // within the vehicle's grace period (contract 2)
+          request("lease_request", { back: true }); // within the vehicle's grace period (contract 2); nobody pressed anything
         }
         break;
       case "tick":
@@ -125,6 +132,16 @@ export function createSession({ clientId, send, now, newId, retryMs = 500, onSta
         controlGen = v.controlGen;
         if (!v.leaseHeld) leaseId = null;
         realStatusLease = leaseId;
+        // the truck stands for a lost operator (operatorwait.js): this page, or the one whose signal is waited for
+        const w = msg.operator_wait;
+        if (w && w.left_s !== null && w.client_id) {
+          w.mine = w.client_id === clientId;
+          // the link was slow, not gone: the control ran out with the connection still open, and nothing else asks for it
+          if (w.mine && !msg.lease?.holder && !leaseAsk && !(now() - askedBackAt < 1000 && askedBackAt !== null)) {
+            askedBackAt = now();
+            request("lease_request", { back: true });
+          }
+        }
         break;
       }
       case "real_final":

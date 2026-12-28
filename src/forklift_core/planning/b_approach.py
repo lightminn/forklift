@@ -505,25 +505,36 @@ def stop_shape_inside(poses, footprint, area: Rectangle, s_m: float, kappa_max_i
     return bool(_in_area(poses, footprint, area, s_m, kappa_max_inv_m).all())
 
 
+def shape_clear_leaving(poses, footprint, hull: Rectangle, s_m: float, kappa_max_inv_m: float) -> bool:
+    """``stop_shape_clear`` of a way straight back, from its first pose clear of ``hull`` on, its last among them."""
+    off = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
+    return bool(off.any()) and bool(off[int(np.argmax(off)):].all())
+
+
 def straight_free(start, to_m: float, footprint, hull: Rectangle, area: Rectangle, *, s_m: float, kappa_max_inv_m: float,
                   need_m: float, step_m: float = 0.005) -> tuple[float, str | None]:
     """(how far of ``to_m``, signed, the truck may go straight from ``start``, what ends it): at every ``step_m`` any stop
-    stays off ``hull`` and inside ``area``, and the outline ``need_m`` off ``hull``. All poses at once: it is asked inside
-    a control tick, where one after the other took 50 ms (UBAI 2026-12-24)."""
+    stays off ``hull`` and inside ``area``, and the outline ``need_m`` off ``hull``. Straight back it only leaves the
+    ``hull``, which is asked from the first pose clear of it on (``leaving``'s rule): a truck standing in what a stop there
+    could reach backs out of it, and is not kept there (truck 2026-12-28). All poses at once: it is asked inside a control
+    tick, where one after the other took 50 ms (UBAI 2026-12-24)."""
     x, y, yaw = (float(v) for v in start)
     way = np.linspace(0.0, to_m, 2 + int(math.ceil(abs(to_m) / step_m)))
     poses = np.stack((x + way * math.cos(yaw), y + way * math.sin(yaw), np.full(len(way), yaw)), axis=1)
     off = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
     inside = _in_area(poses, footprint, area, s_m, kappa_max_inv_m)
     sure = _apart_at_least(poses, footprint, hull) >= need_m  # a lower bound of the distance; the exact one where it is less
-    d = 0.0
+    d, out = 0.0, to_m > 0.0
     for i, f in enumerate(way):
-        if not off[i] or not (sure[i] or fork_clearance(poses[i], footprint, hull) >= need_m):
+        clear = off[i] and (sure[i] or fork_clearance(poses[i], footprint, hull) >= need_m)
+        if out and not clear:
             return d, "hull_too_close"
+        out = bool(clear)
         if not inside[i]:
-            return d, "outside_area"
-        d = float(f)
-    return d, None
+            return (d if out else 0.0), "outside_area"
+        if out:
+            d = float(f)
+    return (d, None) if out else (0.0, "hull_too_close")
 
 
 def b_sweep_refusal(rear, footprint, hull: Rectangle | None, area: Rectangle, *, speed_mps: float, latency_s: float,

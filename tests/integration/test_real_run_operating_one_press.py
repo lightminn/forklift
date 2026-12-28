@@ -18,7 +18,9 @@ WHOLE_S = 1200
 OFF = {"right_on": (0.0, 0.0, 0.0), "near_left": (-0.05, 0.05, 3.0), "far_right": (0.05, -0.05, -3.0),
        "left_turned_away": (0.0, 0.05, -3.0), "right_turned_away": (0.0, -0.05, 3.0),
        # a stand so little beside and turned that an insertion planned from it backs up past the trusted distance
-       "a_little_left": (0.0, 0.006, -1.0), "a_little_right": (0.0, -0.006, 1.0)}
+       "a_little_left": (0.0, 0.006, -1.0), "a_little_right": (0.0, -0.006, 1.0),
+       # as far off as the wrong read of test_real_run_operating_relook_moves.py, whose way ends at a gear change
+       "read_12_cm_off": (0.12, 0.12, 0.0)}
 
 
 def taken(mcu_model, tmp_path, off, **kw):
@@ -41,6 +43,8 @@ def taken(mcu_model, tmp_path, off, **kw):
         assert end["reason"] == "complete", end
         assert "d5_pocket" not in (r.c.status.get("bypassed") or []) and r.reads("B") == []
         assert abs(rel[1]) < 0.02 and abs(math.degrees(rel[2])) < 2.0, rel
+        if kw.get("deck"):  # the camera on the pallet: on the way in, and as the forks come out of it
+            assert r.rows("deck_track") and r.rows("put_look") and len(r.rows("put_look_end")) == 1
 
 
 @pytest.mark.parametrize("off", OFF.values(), ids=OFF.keys())
@@ -52,3 +56,8 @@ def test_one_start_on_a_computer_four_times_slower_at_the_way(mcu_model, tmp_pat
     """The truck's computer plans about four times slower than this host, and the loop may lose half a second at a time to it
     while the truck stands and waits for the way."""
     taken(mcu_model, tmp_path, OFF["left_turned_away"], slow={"plan_x": 4.0, "stall_s": 0.5, "every_s": 3.0})
+
+
+def test_one_start_with_the_camera_on_the_pallet_in_and_out(mcu_model, tmp_path):
+    """The insert steered by it (hwday_looks/insert_steer), the pallet put down looked at as the forks come out: records alone."""
+    taken(mcu_model, tmp_path, OFF["right_on"], deck=True)

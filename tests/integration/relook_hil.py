@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import rt_evidence
+import yaml
 from test_pallet_put_hil import DOWN, HELD_A, UP
 from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, OperatingConsole, _approved_inside_free,
                                      _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
@@ -78,23 +79,42 @@ class Relook:
                 return r
             time.sleep(0.2)
 
-    def observed(self, stage, timeout=30.0):
+    def observed(self, stage, timeout=30.0, of=None):
+        """The answer of the look at ``stage``; ``of``: of that very look, an earlier one's being shown until then."""
         s = self.c.wait(lambda s: ((s.get("recognition") or {}).get("observe") or {}).get("stage") == stage
+                        and of in (None, s["recognition"]["observe"]["observe_id"])
                         and s["recognition"]["observe"]["status"] not in ("observing", "computing"), timeout)
         return s["recognition"]
 
-    def b_driven(self):
-        """B recognised, registered, confirmed with the relook it shows, submitted and driven to its end."""
+    def b_driven(self, stops=None):
+        """B recognised, registered, confirmed with the relook it shows, submitted and driven to its end. ``stops``: how that
+        mission ends short of the stand; the operator then looks and presses once more, as this start by hand asks (one press
+        goes on by itself: ``one_press``), and it gets there."""
         c = self.c
         _lease(c)
         _confirm_start(c)
         _bypass(c, "d5_pocket")
         if self.picked is not None:
             self.asked("place", item="pallet", id=PID, pose=self.picked)
-        self.asked("recognize", stage="B", pallet_id=PID)
-        got = self.observed("B")
-        assert got["observe"]["status"] == "candidate", got
-        reg = self.asked("pallet_register", pallet_id=PID, candidate_id=got["candidates"][0]["candidate_id"])
+        if stops is not None:
+            got = self.b_pressed(lambda: self.rows("b_handoff"))
+            assert [r["reason"] for r in got] == [stops], got
+            time.sleep(1.0)
+            again = self.asked("rearm")
+            c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == again["control_gen"], 5)
+            return self.b_pressed(near=True)
+        return self.b_pressed()
+
+    def b_pressed(self, arrived=None, near=False):
+        """One start by hand of ``b_driven``: what it registered; ``arrived``: the ends of the missions that failed instead.
+        ``near``: from where a mission ended, nearer than B reads for sure: the page offers that read too (``distance``)."""
+        c = self.c
+        before = len(self.rows("mission_result"))
+        got = self.observed("B", of=self.asked("recognize", stage="B", pallet_id=PID)["observe_id"])
+        cand = got["candidates"][0]
+        assert got["observe"]["status"] == "candidate" or (
+            near and got["observe"]["status"] == "low_confidence" and cand["flags"] == ["distance"] and cand["registrable"]), got
+        reg = self.asked("pallet_register", pallet_id=PID, candidate_id=cand["candidate_id"])
         # the status that shows this very registration: the map's own of the pallet was in force until now
         s = c.wait(lambda s: (s.get("b_confirm") or {}).get("key") and isinstance(s.get("still_serial"), int)
                    and s["b_confirm"].get("register_serial") == reg["register_serial"], 20)
@@ -104,7 +124,7 @@ class Relook:
                    relook=True)
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, targets_revision=reg["targets_revision"],
                    register_serial=reg["register_serial"])
-        got = self.until(lambda: self.rows("b_handoff") or self.rows("mission_result"), 240)
+        got = self.until(lambda: self.rows("b_handoff") or self.rows("mission_result")[before:], 240)
         if got[0].get("reason") == "b_plan_changed":  # the way leaves the area drawn: the operator confirms the way itself
             time.sleep(0.5)
             if c.status["permit"]["state"] == "LATCHED":  # a slow host may have stopped it meanwhile (nothing moves yet)
@@ -120,8 +140,14 @@ class Relook:
             # Waited for on the console's status: reading the growing record keeps the operator's signals waiting)
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 540)
         # (a B that arrived hands over once the board has answered its DISARM, a tick or more after its result)
-        self.until(lambda: self.rows("b_handoff") or [r for r in self.rows("mission_result") if r.get("reason") not in
-                                                      ("b_plan_changed", "approach_only_done")], 30, step=2.0)
+        def failed():
+            return [r for r in self.rows("mission_result")[before:]
+                    if r.get("reason") not in ("b_plan_changed", "approach_only_done")]
+
+        self.until(lambda: self.rows("b_handoff") or failed(), 30, step=2.0)
+        if arrived is not None:
+            assert not arrived(), "it got there at the first press"
+            return failed()
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
@@ -257,7 +283,8 @@ class Relook:
 
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, duration_s=300,
-              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None, **run_kw):
+              linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
+              beam_err_s=None, imu=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``whole``: the whole transport, on a site
@@ -266,12 +293,23 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     where the operator puts the pallet on the map, (forward m, left m, turned deg) off where it stands (``Relook.one_press``).
     ``wheels``: the drive wheels' dry friction (--wheel-friction), the two turning as one: the stiffer to start, the further
     over the speed asked they go once they turn. ``pallet``: its centre (x, y, yaw) from the truck's start instead.
-    ``bounds``: the site's (x_min, x_max, y_min, y_max) instead."""
+    ``bounds``: the site's (x_min, x_max, y_min, y_max) instead. ``beam_err_s``: the bound on a scan's times (the rig's
+    0.002 s; the truck's lidar.yaml says 0.013). ``imu``: the truck's own IMU stand and watch limits, each sample shaking by
+    these standard deviations (m/s^2); None: the rig's wider limits."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))
-    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), bounds=bounds,
-                      also=_approved_inside_free(_board_lift_identity(mcu_model)) if counted else None,
+    approved = _approved_inside_free(_board_lift_identity(mcu_model)) if counted else None
+
+    def also(cfg):
+        if beam_err_s is not None:
+            lidar = yaml.safe_load((cfg / "lidar.yaml").read_text())
+            lidar["timing"]["first_beam_err_s"] = float(beam_err_s)
+            (cfg / "lidar.yaml").write_text(yaml.safe_dump(lidar, sort_keys=False))
+        if approved is not None:  # bound to the file as it is now
+            approved(cfg)
+
+    site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), bounds=bounds, also=also, as_shipped=imu is not None,
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
@@ -285,7 +323,8 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                    model_args=(*(("--steer-link", steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
                                *(("--wheel-friction", wheels, "--wheel-together", "1") if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
-                   fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1]), **run_kw) as run:
+                   fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)})),
+                   **run_kw) as run:
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:

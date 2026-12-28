@@ -117,7 +117,8 @@ def test_before_the_first_drives_proof_the_off_path_is_not_held():
     r = b_rig()
     b_submitted(r)
     run_until(r, lambda: r.loop._first_drive is not None)  # noqa: SLF001
-    r.loop._first_drive.update(proven=False)  # noqa: SLF001
+    assert r.loop._first_drive["proven"] is False  # noqa: SLF001
+    r.loop.book.on_state = lambda state, rx_ns: None  # no STATE names it in these ticks
     r.core.paths["approach"].poses[:, 1] += 0.15
     r.tick(3)
     assert r.loop._b_off_stop is None  # noqa: SLF001

@@ -13,9 +13,10 @@ from forklift_core.sensors.depth_cfg import mount_record
 REPO = Path(__file__).resolve().parents[3]
 
 
-def test_the_shipped_files_say_unmeasured():
+def test_the_shipped_files_say_what_is_measured():
+    """No camera mount is; the level reference is the stand's of 2026-12-28, which says so."""
     assert mount_record(yaml.safe_load((REPO / "config/real/depth.yaml").read_text())) is None
-    assert imu_level_ref_for(yaml.safe_load((REPO / "config/real/safety_watch.yaml").read_text())) is None
+    assert imu_level_ref_for(yaml.safe_load((REPO / "config/real/safety_watch.yaml").read_text()))[1] == "unmeasured"
 
 
 def test_a_measured_pair_reads_back():

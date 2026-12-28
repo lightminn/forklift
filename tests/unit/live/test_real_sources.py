@@ -1014,7 +1014,8 @@ def _owner_prep(tmp_path, *, approval=True, measured=False, bound=0.03, level_me
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     imu = yaml.safe_load((REPO / "config/real/imu.yaml").read_text())
-    imu["timing"].update(delay_bound_s=bound, measured=measured)
+    imu["timing"].update(delay_bound_s=bound, measured=measured, basis=None, decision_id=None, basis_doc=None,
+                         applies_to={"profile_sha256": None})
     if approval:
         imu["timing"].update(basis="engineering", decision_id="imu-delay-x", basis_doc="docs/x.md",
                              applies_to={"profile_sha256": OWNER_PROFILE})

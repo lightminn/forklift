@@ -5,6 +5,7 @@ installed since, a pose that drifted while the wait held); a failed one holds th
 the limit of the wait it belongs to. A plan answer dropped as ``moving`` (the stop detector never confirmed the
 stand) keeps the first need's limit and the floor of the scans it waited for."""
 
+from dataclasses import replace
 import math
 
 import numpy as np
@@ -265,6 +266,26 @@ def test_a_hold_cleared_past_the_limit_does_not_lower(monkeypatch):
     run_until(r, lambda rec: ended(r), limit=200)
     assert "grid_wait_timeout:withdraw" in str(r.core.commands.end_reason)
     assert not [e for e in drives(seen) if e["lift_m"] < carry - 1e-6]
+
+
+def test_the_operator_lost_before_the_lowering_takes_none_of_the_guards_time(monkeypatch):
+    """The lead, 2026-12-28: the stand for a lost operator may last minutes; the guard's ten seconds do not run in it."""
+    r, seen, grid, carry = lower_deferred_then_occupied(monkeypatch)
+    r.arbiter.config = replace(r.arbiter.config, auto_lease_loss="wait")  # as assemble_run
+    run_until(r, lambda rec: any(w["kind"] == "withdraw_plan_blocked" for w in r.loop.warnings))
+    r.channels.disconnect("c1", "op")
+    r.lease = None
+    for _ in range(round(30e9 / r.step_ns)):
+        r.tick()
+    assert r.arbiter.operator_wait is not None and r.core.commands.status == "running", r.core.commands.end_reason
+    grid["on"] = False
+    r.channels.connect("c1", "op")
+    r.say("lease_request")
+    r.tick()
+    r.lease = r.arbiter.lease.lease_id
+    monkeypatch.setattr(r.loop, "_operator_evidence_new", lambda: True)  # this rig has no scans of its own
+    run_until(r, lambda rec: ended(r))
+    assert r.core.commands.end_reason == "complete"
 
 
 def test_the_straight_checked_is_the_one_followed(monkeypatch):

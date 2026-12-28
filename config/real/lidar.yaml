@@ -13,8 +13,12 @@ height_band:
 timing:
   # a layer scan needs (last beam hi - first beam lo) <= this (design 4): one rotation (~98 ms at 10 Hz) plus the
   # error bound at both ends -- the real run's layer takes its first-beam budget from here (wired with 7r). If the
-  # bench's bound makes a rotation wider, this and the stop model's budget are raised together, documented
-  scan_period_s: 0.12
+  # bench's bound makes a rotation wider, this and the stop model's budget are raised together, documented.
+  # 0.13 holds a rotation of 104 ms with the bound below. A LiDAR just switched on turns slowly: 94 ms six minutes after
+  # the start, 89 ms ten minutes later, 85 ms warm; at 0.12 (94 ms) nearly every scan of the run of 2026-12-28 16:03 was
+  # dropped, it found no place and ended (docs/plans/2026-12-28-operating-load.md). Over 0.132 a loaded truck no longer
+  # sees free ground past its load (test_link_play_permit)
+  scan_period_s: 0.13
   # the SDK sample time's error bound (7a-3, docs/plans/2026-11-26-7a3-sdk-arrival-stamp.md): null until the bench.
   # It applies only to frames stamped at the receive thread's byte arrival (patch 0002) whose source facts equal
   # applies_to (forklift_core.sensors.lidar_cfg.frame_bound); every other frame is diagnostic only.

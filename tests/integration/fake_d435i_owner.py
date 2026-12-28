@@ -1,9 +1,9 @@
 """TEST ONLY: a D435i owner hold with the shape ``d435i_owner.hold_d435i`` returns, for the operating HIL run
 (tests/integration/test_real_run_operating_imu.py through real_operating_child.py; 5b-2b, design 3).
 
-The face streams level accelerometer samples (gravity on +z, as the shipped ``level_ref``) at 200 Hz with the host's
-monotonic clock as the device time while a consumer is attached; a ``lose`` file named in the config makes the owner
-report ``device_removed`` the way the real owner does (probe first, then the consumer). Every holder step is logged to
+The face streams level accelerometer samples (``gravity``, as the shipped ``level_ref``; ``shake``: one sample's standard
+deviation per axis) at 200 Hz with the host's monotonic clock as the device time while a consumer is attached; a ``lose``
+file named in the config makes the owner report ``device_removed`` the way the real owner does (probe first, then the consumer). Every holder step is logged to
 ``owner_log`` (one JSON line each) so the test can see the lock, the start, the close and the release.
 
 ``real_lock`` takes the real per-serial camera lock (``device_lock.DeviceLock``) for the hold, released after the close,
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import threading
 import time
 
@@ -77,6 +78,7 @@ class FakeOwner:
     def __init__(self, cfg, log):
         self.serial, self.profile = cfg["serial"], cfg["profile"]
         self.approvable, self.hz = bool(cfg.get("approvable", True)), int(cfg.get("hz", 200))
+        self.gravity, self.shake = tuple(cfg.get("gravity", (0.0, 0.0, 9.81))), tuple(cfg.get("shake", (0.0, 0.0, 0.0)))
         self.lose_file = cfg.get("lose_file")
         self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
         self._cap_armed = False
@@ -144,7 +146,7 @@ class FakeOwner:
         on_sample = self.consumer[0]
         for _ in range(200):
             dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
-            on_sample("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+            on_sample("a", dev_us, dev_us / 1000.0, "hardware_clock", self._accel())
 
     def _lose_under_lock(self):
         """The probe set while this thread holds the source's queue lock for 600 ms: the loop's reads must answer the
@@ -159,6 +161,9 @@ class FakeOwner:
         c = self.consumer
         if c is not None and c[1] is not None:
             c[1]("device_removed")
+
+    def _accel(self):
+        return tuple(random.gauss(g, s) for g, s in zip(self.gravity, self.shake, strict=True))
 
     def _run(self):
         period = 1.0 / self.hz
@@ -176,7 +181,7 @@ class FakeOwner:
                 c = self.consumer if self.lost is None else None
                 if c is not None:
                     dev_us = (time.monotonic_ns() // 1000) % (1 << 32)
-                    c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 9.81))
+                    c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", self._accel())
                     c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 0.0))
             nxt += period
             self._halt.wait(max(0.0, nxt - time.monotonic()))

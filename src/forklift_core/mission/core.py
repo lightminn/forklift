@@ -4356,7 +4356,8 @@ class MissionCore:
         if getattr(self, "real_cusp_ready", None) is not None:
             # real cusp continue: the loop's measured stand
             tracking = (self._real_stand_decide(t, rear, tracking)
-                        if self.real_cusp_ready["stop"]["reason"] == "no_progress" else self._real_cusp_decide(t, tracking))
+                        if self.real_cusp_ready["stop"]["reason"] == "no_progress" or self._heading_checked()
+                        else self._real_cusp_decide(t, tracking))
         elif self._stand_left is not None:
             tracking = self._stand_left_tick(t, rear, tracking)
         raw_tracking_ = tracking  # the tracker's own result, before any rule below rewrites it
@@ -6353,11 +6354,14 @@ class MissionCore:
             # The return holds a cusp heading miss of 0.05-0.08 rad for
             # judgement (EPAL 6 fork spacing plan, A'); on the real truck a
             # real_cusp_release_phases leg holds one up to real_cusp_release_rad
-            # for the loop's release (real cusp continue; None: off).
+            # for the loop's release (real cusp continue; None: off), and so
+            # does B's and C's way to the pallet, released by the checks of a
+            # stand just short (``_real_stand_decide``).
             cusp_heading_pending_rad=CUSP_HEADING_HOLD_RAD
             if name in CUSP_HEADING_HOLD_PHASES
             else getattr(self.options, "real_cusp_release_rad", None)
             if name in (getattr(self.options, "real_cusp_release_phases", ()) or ())
+            or (name == "approach" and self.stand_release_open(name))
             else None,
             # Optional path speed caps; absent from the settings = off.
             max_lateral_acceleration_mps2=settings.get(
@@ -10317,6 +10321,14 @@ class MissionCore:
         return bool(getattr(self.options, "real_cusp_stand_release", False) and (
             phase in self.STOP_REPLAN_PHASES or (phase == "approach" and self.mission_kind in ("B", "C"))))
 
+    def _heading_checked(self) -> bool:
+        """A gear change's heading miss (``cusp_pending``) on B's or C's way to the pallet: the next leg is checked from the
+        stand as one stood short is. The truck of 2026-12-28 was 1.5 cm and 0.0537 rad off at one: the way ended there and all of
+        it was driven again, 90 s. A phase in ``real_cusp_release_phases`` keeps its own rule."""
+        phase = self.real_cusp_ready["stop"]["phase"]
+        return (phase == "approach" and self.stand_release_open(phase)
+                and phase not in (getattr(self.options, "real_cusp_release_phases", ()) or ()))
+
     def _b_way_off(self, tracker, way) -> str | None:
         """Whether a B's next leg, driven back to its path from the stand, leaves the bounds the loop stops a B at
         (``b_off_path``): a heading bound of its own, narrower than the steering's coming back needs."""
@@ -10338,7 +10350,8 @@ class MissionCore:
         the next leg starts from where it stands, as at every gear change, once that leg passes its checks from there
         -- ``next_leg_steps`` (the steering, the other pallets and the field) over the ticks of the stand, then the
         obstacle map's newest snapshot; a pose corrected before it starts is ``_stand_left_tick``'s. Otherwise the stop's own
-        rule replans or ends it as before. In ``stand_release_open``'s stages, and never at the end of the way itself
+        rule replans or ends it as before. A heading miss (``_heading_checked``) the same, up to
+        ``real_cusp_release_rad``. In ``stand_release_open``'s stages, and never at the end of the way itself
         (B's stand, C's insert). The row goes to ``state["cusp_releases"]``."""
         from forklift_core.control import escape as esc
 
@@ -10351,6 +10364,8 @@ class MissionCore:
             self.real_cusp_ready = self._stand_check = None
             return tracking
         bound_m, bound_rad = CUSP_STALL.cusp_tolerances(tracker.config)
+        if stop["reason"] == "cusp_pending":
+            bound_rad = float(self.options.real_cusp_release_rad)
         pose = tuple(float(v) for v in rear)
         why = None
         if tracking.status == "failed" or not (tracking.position_error_m <= bound_m
@@ -13018,6 +13033,18 @@ class MissionCore:
         dyaw = math.atan2(math.sin(float(rear[2]) - float(then[2])), math.cos(float(rear[2]) - float(then[2])))
         return math.hypot(dx, dy) > self.ASYNC_DRIFT_M or abs(dyaw) > self.ASYNC_DRIFT_RAD
 
+    def limits_without(self, dt: float) -> None:
+        """The ten-second limits that run through a stand for the lost operator (the real loop, each tick of it): that
+        stand may last minutes and is no time of theirs."""
+        if self.withdraw_guard is not None:
+            self.withdraw_guard["since"] = float(self.withdraw_guard["since"]) + dt
+        if self.grid_since is not None:
+            self.grid_since += dt
+        if self.stop_need is not None:
+            self.stop_need["first_s"] += dt
+        if getattr(self.pending, "first_need_s", None) is not None:
+            self.pending.first_need_s += dt
+
     def job_hold(self, t: float, rear, truth_speed: float, paused: bool, adopt: bool = True) -> SimpleNamespace:
         """At each control tick's start in a real-time run (D8b): whether this tick stands for a plan. A finished
         plan is checked and taken (or dropped) here, once; a dropped release replan is asked again when the
@@ -13538,8 +13565,8 @@ class MissionCore:
         if ba.fork_clearance(poses[-1], fp, hull) < need:
             return "b_fork_clearance"
         shape = b.get("stop_shape")  # C's move to read (plan 2026-12-23-c-near-read 2): the stop's own shape
-        if not (not self._b_reach_refusal(plan.approach, b) if shape is None
-                else ba.stop_shape_clear(poses, fp, hull, *shape)):
+        asked = ba.shape_clear_leaving if float(b.get("relook_m") or 0.0) < 0.0 else ba.stop_shape_clear
+        if not (not self._b_reach_refusal(plan.approach, b) if shape is None else asked(poses, fp, hull, *shape)):
             return "b_fork_clearance"  # a pose the transmit sweep would stop at (Codex 10b-2 impl round 4 P2)
         if shape is not None:
             inside = ba.stop_shape_inside(poses, fp, Rectangle(*(float(v) for v in b["area"])), *shape)

@@ -206,12 +206,14 @@ class SyntheticSlam(_Gated):
 
 
 class SyntheticImu(_Gated):
-    """A still truck's accelerometer: gravity on z with 0.02 m/s^2 noise every 5 ms, host ns stamps."""
+    """A still truck's accelerometer: gravity along ``up`` (the watch's own level reference: a truck on a level floor,
+    however its camera hangs) with 0.02 m/s^2 noise every 5 ms, host ns stamps."""
 
-    def __init__(self, transport, client, *, seed: int = 0) -> None:
+    def __init__(self, transport, client, *, seed: int = 0, up=(0.0, 0.0, 1.0)) -> None:
         super().__init__(transport, client)
         self.client = client
         self._next_ns: int | None = None
+        self._up = tuple(9.81 * float(v) for v in up)
         self._rng = random.Random(seed)
 
     def _drop(self) -> None:
@@ -226,7 +228,7 @@ class SyntheticImu(_Gated):
         out = []
         while self._next_ns <= upto_ns and len(out) < int(limit):
             n = lambda: self._rng.gauss(0.0, 0.02)  # noqa: E731
-            out.append((int(self._next_ns), (n(), n(), 9.81 + n())))
+            out.append((int(self._next_ns), tuple(g + n() for g in self._up)))
             self._next_ns += IMU_PERIOD_NS
         return out
 

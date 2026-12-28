@@ -26,7 +26,8 @@ PROFILE = "ab" * 32
 
 def raw_imu(**timing):
     raw = yaml.safe_load(Path(IMU_YAML).read_text())
-    raw["timing"].update(timing)
+    raw["timing"].update({"delay_bound_s": None, "measured": False, "basis": None, "decision_id": None, "basis_doc": None,
+                          "applies_to": {"profile_sha256": None}, **timing})  # before any stand, whatever is shipped
     return raw
 
 
@@ -35,10 +36,14 @@ ENGINEERING = {"delay_bound_s": 0.03, "basis": "engineering", "decision_id": "im
 
 
 # --- the approval loader ---------------------------------------------------------------------------------------------
-def test_the_shipped_imu_yaml_carries_no_approval():
+def test_the_shipped_imu_yaml_carries_the_trucks_own_stand_and_the_watch_names_the_same_one():
     raw = yaml.safe_load(Path(IMU_YAML).read_text())
     assert {"basis", "decision_id", "basis_doc", "applies_to"} <= set(raw["timing"])
-    assert imu_timing_approval(raw) is None
+    watch = yaml.safe_load(Path(IMU_YAML).with_name("safety_watch.yaml").read_text())["imu"]
+    got = imu_timing_approval(raw)  # real_calibrate.py imu-stand on the truck, 2026-12-28
+    assert (got.basis, got.decision_id) == ("stand", watch["provenance"]["source"]) and watch["provenance"]["measured"]
+    assert watch["level_ref_for"]["serial"] and watch["level_ref_for"]["mount_record"] == "unmeasured"
+    assert imu_timing_approval(raw_imu()) is None
 
 
 def test_an_older_imu_yaml_without_the_keys_has_no_approval_and_still_loads():

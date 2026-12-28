@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -106,7 +107,7 @@ def test_a_camera_held_elsewhere_refuses_with_nothing_written(tmp_path, capsys):
 
 
 def test_invalidate_mount_takes_the_serial_from_the_mount_record(tmp_path, capsys):
-    paths = _paths(tmp_path)
+    paths = _stand_paths(tmp_path)
     assert rc.main(["invalidate-mount"], paths=paths) == 2  # nothing measured: no serial to lock
     assert "no_serial" in capsys.readouterr().err
     assert rc.main(CAMERA, paths=paths, rs=_rs()) == 0
@@ -235,6 +236,15 @@ def _stand_paths(tmp_path):
     d = paths.watch.parent
     for name in ("imu.yaml", "camera_owner.yaml", "s10a.yaml"):
         shutil.copyfile(REPO / "config/real" / name, d / name)
+    # as before any stand, whatever the truck's own left in the shipped files; line by line, as the tool writes them
+    for path, keys in ((d / "imu.yaml", {"delay_bound_s": "null", "basis": "null", "decision_id": "null", "basis_doc": "null",
+                                         "applies_to": "{profile_sha256: null}"}),
+                       (paths.watch, {"level_ref_for": "{serial: null, mount_record: null}"})):
+        text = path.read_text()
+        for key, value in keys.items():
+            text, n = re.subn(rf"(?m)^(  {key}:) .*$", rf"\1 {value}", text)
+            assert n == 1, (key, n)
+        path.write_text(text)
     return paths._replace(imu=d / "imu.yaml", camera_owner=d / "camera_owner.yaml", s10a=d / "s10a.yaml")
 
 

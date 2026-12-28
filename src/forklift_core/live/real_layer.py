@@ -242,10 +242,11 @@ def scan_motion_s(scan_period_s: float, state_delay_s: float) -> float:
 # with the measured play table the yaw bound is the strong truck's, and one band from 1.5 to 2.5 m, shrunk for 2.5 m, went
 # over free_r_cap_m whole (0.222 m at the operating timing): nothing past 1.5 m was FREE and a loaded truck (front 1.56 m)
 # never moved (mock day 31888, 2026-12-23). Split, each part is shrunk for its own outer edge under the same cap: 0.196 m
-# at 2.0 m; 1.85 m for a layer budget over 0.15 s (its corner cells at the next leg's entry lie past 1.8 m). The runs without
+# at 2.0 m. 1.88 m for the operating run's scans of up to 0.13 s (lidar.yaml): 2.0 m is over the cap there, and the loaded
+# truck's corner cells at the next leg's entry lie at 1.867 m (1.85 m did for 0.12 s, 2026-12-28). The runs without
 # that table take them too: under the budget of 0.20 s the one band left a loaded truck's front corners unknown where it
 # stood (the operating HIL's extract, 2026-12-25)
-RHO_BANDS_M = (1.5, 1.85, 2.0, 2.25, 2.5, 3.25, 4.0)
+RHO_BANDS_M = (1.5, 1.88, 2.0, 2.25, 2.5, 3.25, 4.0)
 
 
 def real_layer_configs(layer: dict, *, error_table: AgeErrorTable, budget_s: float, scan_period_s: float,

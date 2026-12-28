@@ -39,6 +39,47 @@ test("another page in control: no button that cannot work here", () => {
   assert.equal(waitView(status({ lease: { holder: "a" } }), { clientId: "a" }).goOn, true);
 });
 
+test("a lost operator: this page says it goes on by itself, another one offers no press that would end the job", () => {
+  const w = { ...WAIT, left_s: 280, client_id: "a" };
+  assert.match(waitView(status({ operator_wait: w }), { clientId: "a" }).text, /스스로 이어 갑니다/);
+  assert.equal(waitView(status({ operator_wait: w }), { clientId: "a" }).goOn, true);
+  assert.equal(waitView(status({ operator_wait: w }), { clientId: "b" }).goOn, false);
+  assert.match(waitView(status({ operator_wait: w }), { clientId: "b" }).text, /작업을 끝냅니다/);
+});
+
+test("the control ran out on a slow link with the connection open: this page asks for it again, another one does not", async () => {
+  const ask = async (clientId, more = {}) => {
+    let t = 0;
+    const sent = [];
+    const s = createSession({ clientId, send: (m) => sent.push(m), now: () => t, newId: () => `r${sent.length}` });
+    s.onMessage({ t: "welcome", session_epoch: 3 });
+    for (t = 0; t < 2500; t += 100) {
+      s.onMessage(status({ operator_wait: { ...WAIT, left_s: 280, client_id: "a", ...more } }));
+      const last = sent.at(-1);
+      if (last && t % 1000 === 500) s.onMessage({ t: "reject", request_id: last.request_id, reason: "lease_reserved" });
+      await null; // the answer reaches who asked
+      await null;
+    }
+    return sent.filter((m) => m.t === "lease_request").length;
+  };
+  assert.equal(await ask("a"), 3); // one at a time, a second apart
+  assert.equal(await ask("b"), 0);
+  assert.equal(await ask("a", { left_s: null }), 0); // kept for a person: the press asks
+});
+
+test("a STOP pressed while nothing went through is said before the control is asked back", () => {
+  const sent = [];
+  const s = createSession({ clientId: "a", send: (m) => sent.push(m), now: () => 0, newId: () => `r${sent.length}` });
+  s.onMessage({ t: "welcome", session_epoch: 3 });
+  s.request("lease_request");
+  s.onMessage({ t: "ack", request_id: sent.at(-1).request_id, lease_id: "L" });
+  s.onDisconnect();
+  s.stop("console");
+  sent.length = 0;
+  s.onMessage({ t: "welcome", session_epoch: 3 });
+  assert.deepEqual(sent.map((m) => [m.t, m.back]), [["stop", undefined], ["lease_request", true]]);
+});
+
 test("pressed already: it says what it waits for", () => {
   const v = waitView(status({ operator_wait: { ...WAIT, resume: true } }), { clientId: "a" });
   assert.equal(v.kind, "going");

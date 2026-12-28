@@ -1403,7 +1403,8 @@ def make_hil_sources(prep: RunPrep, host, transport, *, imu_seed: int = 0, slam_
                             boxes=boxes, mount=lidar_mount(prep),
                             active=lambda: "loop" in box and bool(box["loop"].permit.session_started))
     # the IMU only where the watches take one (imu: none builds no IMU watch, and the loop refuses a source without it)
-    imu = ss.SyntheticImu(transport, Client.HIL, seed=imu_seed) if prep.watches.imu_policy == "required" else None
+    imu = (ss.SyntheticImu(transport, Client.HIL, seed=imu_seed, up=prep.watches.imu.cfg.level_ref)
+           if prep.watches.imu_policy == "required" else None)
     if slam_socket is None:
         slam = ss.SyntheticSlam(transport, Client.HIL, scan, map_id=prep.map_id,
                                 odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m))

@@ -14,7 +14,7 @@ timing:
   # delay_bound_s + one accel period <= 0.05 s -- at 200 Hz at most 45 ms (fits_watch; real_run
   # IMU_APPROVAL_GAP_BUDGET_S; the observe run records it against the profile actually opened). Uneven receipt widens
   # the gap between two samples further: safety_watch.yaml imu.gap_max_s
-  delay_bound_s: null
+  delay_bound_s: 0.04
   measured: false
   provisional_delay_bound_s: 0.03  # observe-run diagnostics only: the intervals recorded until the bound is measured
   # `basis: stand`: imu-stand wrote it -- the bound a tilt watch tolerates, checked on a stand of this very capture;
@@ -22,10 +22,10 @@ timing:
   # an approval other than a measurement (design 2.3, 5b-2b): `basis: engineering` only by a lead's exception
   # decision (decision_id, basis_doc) for one owner capture (applies_to: {profile_sha256}), with delay_bound_s set and
   # measured false; null until then. The operating run's C7 also checks the opened owner's fingerprint against it
-  basis: null
-  decision_id: null
-  basis_doc: null
-  applies_to: {profile_sha256: null}
+  basis: stand
+  decision_id: real_calibrate:imu-stand:71109ee8ecff
+  basis_doc: docs/validation/2026-12-22-imu-standing-tilt.md
+  applies_to: {profile_sha256: '809719e0add06f4e6536e5d1592913f7fa3a138341996bee3d60210b7fdaccfc'}
 generation:
   # a new producer generation (never joined to the old one by the watch, design 5) on: no accel sample received for
   # receive_gap_s (the same device clock goes on); a new device clock -- the device lost, its time going back more
