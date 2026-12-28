@@ -255,10 +255,12 @@ def next_leg_steps(
     rear,
     sample_free: Callable[[tuple], bool],
     stall: StallConfig = DEFAULT_STALL,
+    back_on: bool = True,
 ):
     """Whether the leg after the one the truck stands at the end of can be driven from ``rear``: the
     tracker's own steering brings its first ``NEXT_LEG_PREFIX_M`` (or the whole leg) back to where it
-    goes from the planned cusp (``prefix_converged``), and ``sample_free`` holds along that way. A
+    goes from the planned cusp (``prefix_converged``), and ``sample_free`` holds along that way.
+    ``back_on`` False: a leg too short to come back on is driven as far off as it is, judged again at its end. A
     generator, one tracker update or one sample a step, so a control loop spreads it over the ticks of
     the stand; it returns ``(why not or None, the way's poses)``."""
     path = tracker.path_arrays()
@@ -273,7 +275,8 @@ def next_leg_steps(
             *path, config, path[0][tracker.leg_end_index], **how
         )
     way = thin(run.trajectory, stall.step_m)
-    if not prefix_converged(run, reference, lambda goal: False, stall):
+    driven = run.status == "prefix" or run.failure == "endpoint_heading"
+    if not prefix_converged(run, reference, lambda goal: False, stall) and (back_on or not driven):
         return f"steering:{run.failure or run.status}", way
     for pose in way:
         if not sample_free(tuple(float(v) for v in pose)):
