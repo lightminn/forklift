@@ -69,6 +69,21 @@ def page_away(r, seconds: float) -> None:
         time.sleep(1.0)
 
 
+def drop_pressed(r, told: list, stop) -> None:
+    """The page's card with the nearest place that works, pressed once five seconds after it came up (docs/plans/2026-12-29-drop-place-moves.md)."""
+    c = r.c
+    while not stop.wait(0.2):
+        offer = ((c.status or {}).get("live_search") or {}).get("drop")
+        if not (offer and offer.get("pose")):
+            continue
+        told.append({"wall_m": offer.get("wall_m"), "move": offer["move"], "after_s": c.status["live_search"].get("since_s")})
+        time.sleep(5.0)
+        p = c.status["placement"]["drop"]
+        got = c.ask("place", item="drop", id=p["id"], support=p.get("support"), pose=offer["pose"])
+        told[-1]["answer"] = got.get("reason") or got["t"]
+        time.sleep(5.0)
+
+
 def judged(r, s, since_ns=0) -> dict:
     """How the forks really went in and where the pallet really came to stand, from the model's own way after ``since_ns``."""
     truth, ticks = te.Truth(r.run.axis_log, r.truck["seed"]), [t for t in r.rows("tick") if t["ns"] > since_ns]
@@ -98,16 +113,19 @@ def test_a_scene(mcu_model, tmp_path, name, seed):  # noqa: F811
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
-        ends, home = [], list(r.picked)
+        ends, home, told, stop = [], list(r.picked), [], threading.Event()
+        threading.Thread(target=drop_pressed, args=(r, told, stop), daemon=True).start()
         for k in range(s.get("jobs", 1)):
             end, took, since, seen = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads())
             try:
                 end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=("cusp_off_tolerance", "blade_way_blocked"), again=k > 0)
             finally:
-                room, how = r.run.scan.world.room_left(since), judged(r, s, since)
+                moved = [t["move"] for t in told if t.get("answer") == "ack"]
+                put = (s["drop"][0] + sum(m[0] for m in moved), s["drop"][1] + sum(m[1] for m in moved), s["drop"][2])
+                room, how = r.run.scan.world.room_left(since), judged(r, {**s, "drop": put}, since)
                 at = how.pop("at", None)
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
-                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **room, **how})
+                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told} if told else {}), **room, **how})
                 print("SCENARIO", row)
                 with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept
                     f.write(row + "\n")
@@ -117,6 +135,7 @@ def test_a_scene(mcu_model, tmp_path, name, seed):  # noqa: F811
                 r.picked, back = list(r.c.status["placement"]["put_down"][-1]["pose"]), r.picked if k else home
                 s = {**s, "pallet": at, "drop": back, "pushed": None}
                 r.c.wait(lambda q: q["permit"]["start_rearms"], 30)
+        stop.set()
     assert all(q[0] == "complete" for q in ends), ends
     room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room
