@@ -430,6 +430,14 @@ class FakeImuDevice:
             raise RuntimeError("stop timed out")
 
 
+def _imu_bound_s():
+    """The delay bound the observe run judges by: the truck's own once measured (2026-12-28), else the provisional one."""
+    from forklift_core.sensors.imu_source import IMU_YAML, load_imu_source_config
+
+    cfg = load_imu_source_config(IMU_YAML)
+    return cfg.provisional_delay_bound_s if cfg.delay_bound_s is None else cfg.delay_bound_s
+
+
 def _imu_cli(model, tmp_path, monkeypatch, device, *, extra=()):
     monkeypatch.setattr(ro, "writer_marker", lambda device, bench: None)
     monkeypatch.setattr(ro, "open_raw", lambda p, baud=None, **kw: os.dup(model))
@@ -447,7 +455,7 @@ def test_the_imu_is_recorded_with_its_verdicts_generations_and_intervals(model, 
     assert dev.started and dev.stopped
     rows = [json.loads(x) for x in out.read_text().splitlines()]
     head = rows[0]["imu"]
-    assert head["measured"] is False and head["operating"] is False and head["interval_bound_s"] == 0.03
+    assert head["measured"] is False and head["operating"] is False and head["interval_bound_s"] == _imu_bound_s()
     # the whole source config and its file's hash (PR 7 7r: a replay judges the samples with the same values)
     from forklift_core.sensors.imu_source import IMU_YAML, ImuSourceConfig, load_imu_source_config
 
@@ -466,7 +474,8 @@ def test_the_imu_is_recorded_with_its_verdicts_generations_and_intervals(model, 
     imu = [r for r in rows if r["t"] == "imu"]
     ok = [r for r in imu if r["verdict"] == "ok"]
     assert len(ok) > 50
-    assert all((r["lo"], r["hi"]) == (r["host_ns"] - 30_000_000, r["host_ns"]) for r in ok)
+    bound = int(round(_imu_bound_s() * 1e9))
+    assert all((r["lo"], r["hi"]) == (r["host_ns"] - bound, r["host_ns"]) for r in ok)
     end = rows[-1]["imu"]
     assert end["counts"]["accepted"] == len(ok) and end["counts"]["gyro"] >= len(ok)
     assert all(r["kind"] == "DISARM" for r in rows if r["t"] == "written")
@@ -510,11 +519,11 @@ def test_a_profile_read_failing_after_the_start_is_recorded_and_stopped(model, t
 
 
 def test_the_profile_row_says_whether_the_opened_rate_fits_the_watch(model, tmp_path, monkeypatch, capsys):
-    """12 Hz opened: 83 ms period + 30 ms bound > the watch's 100 ms gap limit."""
+    """12 Hz opened: 83 ms period + the delay bound (30 ms or more) > the watch's 100 ms gap limit."""
     code, out = _imu_cli(model, tmp_path, monkeypatch, FakeImuDevice(accel_hz=12))
     assert code == 0, capsys.readouterr().out
     prof = [json.loads(x) for x in out.read_text().splitlines() if '"imu_profile"' in x][0]
-    assert prof["fits_watch"] == {"gap_max_s": 0.1, "accel_hz": 12, "interval_bound_s": 0.03, "ok": False}
+    assert prof["fits_watch"] == {"gap_max_s": 0.1, "accel_hz": 12, "interval_bound_s": _imu_bound_s(), "ok": False}
 
 
 def test_every_sample_handed_over_while_stopping_is_recorded(model, tmp_path, monkeypatch, capsys):
