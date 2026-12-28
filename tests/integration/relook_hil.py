@@ -302,6 +302,7 @@ def _erring(truck, pallet):
         return {}
     yaw = (truck.get("slam") or {}).get("lidar_yaw_deg", 0.0)
     return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"],
+            "wheels_err": bool((truck.get("slam") or {}).get("wheels", truck.get("slam") is not None)),
             **({"looks_seed": truck["seed"]} if truck.get("looks") else {})}
 
 

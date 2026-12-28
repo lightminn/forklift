@@ -20,8 +20,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 LOOKS = REPO / "docs/validation/assets/2026-12-29-truck-errors/looks_20261228.json"
 FAR_M = 1.75  # rear axle to the entry face: the record's looks from its first stand (1.8-1.9 m) and from the second (1.6 m)
-# run_20261228_231039_4982: an answer 0.28 s after its scan (p95 0.36); at a stand 4.4 mm along, 1.5 mm aside, 0.015 deg (medians)
-SLAM_AGE_S, SLAM_NOISE = (0.22, 0.36), (0.0044, 0.0015, math.radians(0.015))
+# run_20261228_231039_4982: an answer 0.28 s after its scan (p95 0.36), of which the rig's own way takes 0.18; at a stand 4.4 mm along, 1.5 mm aside, 0.015 deg (medians)
+SLAM_AGE_S, SLAM_NOISE = (0.02, 0.18), (0.0044, 0.0015, math.radians(0.015))
+
+
+# the same run, 72 m: how the truck turned beside what its wheels told -- 3.5 % of the turning, 0.52 deg a metre going back (0.01
+# forward), and a part that wanders, 0.30 deg every 0.25 m, 0.32 of it kept from one to the next (bench rd_yawfit, against the SLAM)
+WHEELS_TURN, WHEELS_BACK, WANDER, WANDER_M, WANDER_KEPT = 0.035, math.radians(0.52), math.radians(0.30), 0.25, 0.32
 
 
 def comp(a, b):
@@ -53,12 +58,15 @@ class Truth:
 
     WHEELBASE_M = 0.66  # the model's
 
-    def __init__(self, path) -> None:
+    def __init__(self, path, wheels_seed=None) -> None:
+        """``wheels_seed``: the truck turns beside what its wheels tell, as the real one does; None: it goes as they tell. Two of
+        one log and seed agree."""
         from forklift_core.plant.real_vehicle import load_real_vehicle
 
         self.radius = load_real_vehicle(REPO / "config/real/vehicle.yaml").wheel_radius_m
         self.path, self.off, self.buf, self.last, self.pose = path, 0, b"", None, (0.0, 0.0, 0.0)
         self.ns, self.poses, self.lock = [0], [self.pose], threading.Lock()
+        self.rng, self.wander, self.left = None if wheels_seed is None else random.Random(2000 + wheels_seed), 0.0, 0.0
 
     def read(self) -> None:
         try:
@@ -75,12 +83,21 @@ class Truth:
             if self.last is not None and v:
                 d = v * (t - self.last) * 1e-6
                 turn = d * math.tan(float(q[9] if len(q) > 9 else q[4])) / self.WHEELBASE_M
+                if self.rng is not None:
+                    turn += self._beside(d, turn)
                 x, y, yaw = self.pose
                 self.pose = (x + d * math.cos(yaw + turn / 2), y + d * math.sin(yaw + turn / 2), yaw + turn)
             self.last = t
             if int(q[7]) - self.ns[-1] >= 10_000_000:
                 self.ns.append(int(q[7]))
                 self.poses.append(self.pose)
+
+    def _beside(self, d: float, turn: float) -> float:
+        self.left -= abs(d)
+        if self.left <= 0.0:
+            self.left += WANDER_M
+            self.wander = WANDER_KEPT * self.wander + self.rng.gauss(0.0, WANDER * math.sqrt(1.0 - WANDER_KEPT ** 2))
+        return WHEELS_TURN * turn + (WHEELS_BACK * d if d < 0 else 0.0) + self.wander * abs(d) / WANDER_M
 
     def at(self, ns: int):
         """The place at ``ns``, or the newest known where the log is not that far yet."""
@@ -97,8 +114,8 @@ class Truth:
 class Slam:
     """What the SLAM says of the place at a scan's stamp (``FakeBridge.place``): (map pose, seconds the answer is held)."""
 
-    def __init__(self, axis_log, seed: int, *, lidar_yaw_deg=0.0, noise=True, late=True) -> None:
-        self.truth, self.rng = Truth(axis_log), random.Random(seed)
+    def __init__(self, axis_log, seed: int, *, lidar_yaw_deg=0.0, noise=True, late=True, wheels=True) -> None:
+        self.truth, self.rng = Truth(axis_log, seed if wheels else None), random.Random(seed)
         self.noise, self.late, self.first = noise, late, None
         self.off = told(lidar_yaw_deg, LASER_REAR_X - REAR_TO_BASE)
 

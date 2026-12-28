@@ -130,7 +130,7 @@ def install(cfg: dict) -> None:
         """The pallets' and the rear axle's places, in one frame."""
         if cfg.get("truth_seed") is not None:  # tests/integration/truck_errors.py: where the model truck really is
             if "truth_at" not in where:
-                where["truth_at"] = truck_errors.Truth(cfg["axis_log"])
+                where["truth_at"] = truck_errors.Truth(cfg["axis_log"], cfg["truth_seed"] if cfg.get("wheels_err") else None)
             return [cfg["pallet"]], where["truth_at"].at(time.monotonic_ns())
         if cfg.get("truth") is None:
             return [cfg["pallet"]], where["box"]["loop"].odom_pose
@@ -169,7 +169,7 @@ def install(cfg: dict) -> None:
             if stage == "C" and cfg.get("looks_seed") is not None and at:
                 if "looks" not in where:
                     where["looks"] = truck_errors.Looks(int(cfg["looks_seed"]))
-                look = where["looks"].draw(min(math.hypot(f[0] - where["rear_offset_m"], f[1]) for f in at))
+                look = where["looks"].draw(min(math.hypot(f[0] + where["rear_offset_m"], f[1]) for f in at))
                 at = [compose(f, look["off"]) for f in at]
                 time.sleep(max(look["seconds"] - 1.0, 0.0))  # (the frames' own second and the rest are the run's)
             entries, rows = [], []

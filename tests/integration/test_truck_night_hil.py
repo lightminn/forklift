@@ -2,7 +2,7 @@
 run, with the truck's own errors: the pallet, where it was picked on the map and where it was put down stand as they did from where
 each round began. A round that ends prints ROUND; bench/rounds.py's table is made from its record.
 
-FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF (which errors are left out: slam, noise, late, lidar, looks; "all")."""
+FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF (which errors are left out: slam, noise, late, lidar, wheels, looks; "all")."""
 
 import json
 import math
@@ -31,7 +31,7 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
     stood, picked, drop = (te.comp(te.inv(start), q) for q in (stood, picked, drop))
     off = set(os.environ.get("FK_OFF", "").split(","))
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
-                                              "late": "late" not in off}
+                                              "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": not off & {"looks", "all"}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
                    placed=(0.0, 0.0, 0.0), truck=truck) as r:
