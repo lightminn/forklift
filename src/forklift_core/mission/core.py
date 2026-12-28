@@ -4062,13 +4062,14 @@ class MissionCore:
         return self.mission_kind != "C" and self.approach_replan_open()
 
     def _elapsed_without(self, stands, since: float, now: float) -> float:
-        """``work_elapsed`` without the ``[from, to]`` stands inside that interval."""
-        out, end = self.commands.work_elapsed(since, now), float(since)
-        for a, b in sorted(stands):
-            a, b = max(a, end), min(b, now)
-            if b > a:
-                out, end = out - self.commands.work_elapsed(a, b), b
-        return out
+        """``work_elapsed`` without the ``[from, to]`` stands inside that interval: one pass over them. (One question for
+        each took the held tick from 13 to 33 ms over 6 minutes on the truck, 2026-12-28, and the slowness ended the run.)"""
+        also = [(a, b) for a, b in stands if b > since]
+        return self.commands.work_elapsed(since, now, also=also) if also else self.commands.work_elapsed(since, now)
+
+    def stands_blocked(self, t: float) -> bool:
+        """The truck stands before something in its way, without a second's gap."""
+        return self._blocked_since_s is not None and self._blocked_seen_s is not None and t - self._blocked_seen_s <= 1.0
 
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last

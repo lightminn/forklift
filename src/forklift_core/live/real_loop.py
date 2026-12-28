@@ -10078,6 +10078,8 @@ class RealLoop:
         times = self._slow_times
         if len(times) < self.SLOW_HOLDS_MAX:
             return False
+        if self.core.stands_blocked(self._t(times[-1])):
+            return False  # something in its way holds it, not the computer (the truck 2026-12-28: ended 85 s into such a stand)
         was = self._slow_at.get(times[-self.SLOW_HOLDS_MAX])
         return was is None or was[:2] == (self.core.commands.mission_id, self.core.ms.phase) \
             and self.odom_travel - was[2] < self.SLOW_PROGRESS_M \

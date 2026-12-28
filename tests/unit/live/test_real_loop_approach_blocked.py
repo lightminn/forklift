@@ -186,3 +186,29 @@ def test_the_last_straight_before_the_pallet_waits_too():
     r.extra_boxes = ()
     run_until(r, lambda: r.core.ms.phase != "approach" or r.loop.session.results, limit=6000)
     assert r.core.ms.phase == "insert", r.core.commands.end_reason
+
+
+def test_slow_starts_while_something_is_in_the_way_do_not_end_the_wait():
+    """The truck, 2026-12-28 (op3): it had stood 85 s before cells not seen when nine slow starts in 11 s, with no way made
+    between them, gave the mission to a person as ``computer_too_slow``."""
+    r, block = held_rig(why="unknown")
+    seconds(r, 3.0)
+    loop, ns = r.loop, r.now
+    was = (r.core.commands.mission_id, r.core.ms.phase, loop.odom_travel, loop._slow_lift())  # noqa: SLF001
+    for k in range(loop.SLOW_HOLDS_MAX):
+        loop._slow_times.append(ns - k), loop._slow_at.__setitem__(ns - k, was)  # noqa: SLF001
+    assert not loop._slow_stuck()  # noqa: SLF001
+    r.core._blocked_since_s = None  # noqa: SLF001 -- the same with nothing in its way
+    assert loop._slow_stuck()  # noqa: SLF001
+
+
+def test_a_long_wait_costs_the_same_at_its_end(monkeypatch):
+    """Late SLAM answers cut the stand into hundreds; each held tick asked for the working time of every one."""
+    r, block = held_rig(why="unknown")
+    seconds(r, 2.0)
+    t = r.loop._t(r.now)  # noqa: SLF001
+    r.core.blocked_stands = [[t - 700.0 + i, t - 699.5 + i] for i in range(600)]
+    asked, was = [], r.core.commands.work_elapsed
+    monkeypatch.setattr(r.core.commands, "work_elapsed", lambda *a, **kw: asked.append(1) or was(*a, **kw))
+    r.tick(5)
+    assert r.core.stands_blocked(r.loop._t(r.now)) and 0 < len(asked) < 5 * 60  # noqa: SLF001
