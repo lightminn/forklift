@@ -219,6 +219,7 @@ class Relook:
         many seconds instead (``called_for``: what for, each time). ``again``: the next job of the same run, its lease held on."""
         self.called_for = []
         c, ended = self.c, 0
+        judged = {(q["mission_id"], q["serial"]) for q in (c.status or {}).get("self_checks") or ()} if again else set()
         if again:
             ended = len(self.rows("mission_result"))
         else:
@@ -241,14 +242,15 @@ class Relook:
         self.asked("operator_start", pallet_id=PID, still_serial=s["still_serial"], b_key=s["b_confirm"]["key"], relook=True,
                    goes_on=True, **reg)
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, **reg)
-        read_at, seen = 0.0, 0
+        read_at = 0.0
         while time.monotonic() - t0 < timeout:
             assert self.run.proc.poll() is None, _explain(self.run)
             st = self.c.status
             assert st["operator_request"] is None, (st["operator_request"], st["self_checks"])
-            for told in st["self_checks"][seen:]:
-                self.really(told)
-            seen = len(st["self_checks"])
+            for told in st["self_checks"]:
+                if (told["mission_id"], told["serial"]) not in judged:  # the last job's were judged while they were so
+                    self.really(told)
+                    judged.add((told["mission_id"], told["serial"]))
             if called and (st.get("c_relook") or {}).get("state") == "person":
                 return st["c_relook"], time.monotonic() - t0
             if person_s is not None and (st.get("c_relook") or {}).get("state") == "person":
