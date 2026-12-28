@@ -13,10 +13,56 @@ real ``invalidate-mount`` on the run's depth.yaml after prep has read it and bef
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import threading
 import time
+from pathlib import Path
+
+WHEELBASE_M = 0.66  # the model's
+ROLLS_MPS = 0.005
+
+
+class AxisTurn:
+    """The model truck's own turn out of its axis log (mcu_model.c: MCU us, ..., the wheels' rad/s, host ns, a mark, the steered
+    wheel's own angle where the link is loose)."""
+
+    def __init__(self, path) -> None:
+        from forklift_core.plant.real_vehicle import load_real_vehicle
+
+        root = Path(__file__).resolve().parents[2]
+        self.radius = load_real_vehicle(root / "config/real/vehicle.yaml").wheel_radius_m
+        self.path, self.off, self.buf, self.last = path, 0, b"", None
+        self.now = (0.0, False)
+        self.rows = []  # (host ns, heading rad, rolling s), where ``keep``
+        self.keep, self.yaw, self.rolled_s = False, 0.0, 0.0
+
+    def read(self) -> tuple[float, bool]:
+        """(rad/s, whether it rolls) over the ticks written since the last call; as it was, with none."""
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.off)
+                data = f.read()
+        except FileNotFoundError:
+            return self.now
+        self.off += len(data)
+        *lines, self.buf = (self.buf + data).split(b"\n")
+        turned = spent = way = 0.0
+        for line in lines:
+            q = line.split()
+            t, v = int(q[0]), (float(q[5]) * self.radius[0] + float(q[6]) * self.radius[1]) / 2
+            if self.last is not None:
+                dt = (t - self.last) * 1e-6
+                more = v * math.tan(float(q[9] if len(q) > 9 else q[4])) / WHEELBASE_M * dt
+                turned, spent, way = turned + more, spent + dt, way + abs(v) * dt
+                self.yaw, self.rolled_s = self.yaw + more, self.rolled_s + (dt if abs(v) > ROLLS_MPS else 0.0)
+            self.last = t
+            if self.keep:
+                self.rows.append((int(q[7]), self.yaw, self.rolled_s))
+        if spent > 0.0:
+            self.now = (turned / spent, way / spent > ROLLS_MPS)
+        return self.now
 
 
 class _Log:
@@ -79,6 +125,8 @@ class FakeOwner:
         self.serial, self.profile = cfg["serial"], cfg["profile"]
         self.approvable, self.hz = bool(cfg.get("approvable", True)), int(cfg.get("hz", 200))
         self.gravity, self.shake = tuple(cfg.get("gravity", (0.0, 0.0, 9.81))), tuple(cfg.get("shake", (0.0, 0.0, 0.0)))
+        self.gyro_bias, self.turn, self.axis_log = cfg.get("gyro_bias"), None, cfg.get("axis_log")
+        self.gyro_unseen = float(cfg.get("gyro_unseen", 0.0))
         self.lose_file = cfg.get("lose_file")
         self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
         # "once" or "always" written there: one sample, or every one from then on, received ``late_ms`` after it was taken,
@@ -165,6 +213,18 @@ class FakeOwner:
         if c is not None and c[1] is not None:
             c[1]("device_removed")
 
+    def _gyro(self):
+        """0 on and on, or with ``gyro_bias`` (rad/s): that about the vertical, the noise of the truck's (0.14 deg/s), the turn
+        the model truck really makes (its axis log, written some 50 ms behind) and, rolling, ``gyro_unseen`` (rad/s) more."""
+        if self.gyro_bias is None:
+            return (0.0, 0.0, 0.0)
+        if self.turn is None:
+            self.turn = AxisTurn(self.axis_log)
+        rate, rolls = self.turn.read()
+        w = self.gyro_bias + rate + (self.gyro_unseen if rolls else 0.0)
+        g = math.sqrt(sum(v * v for v in self.gravity))
+        return tuple(w * v / g + random.gauss(0.0, 0.0025) for v in self.gravity)
+
     def _accel(self):
         return tuple(random.gauss(g, s) for g, s in zip(self.gravity, self.shake, strict=True))
 
@@ -187,7 +247,7 @@ class FakeOwner:
                     late = self._late()
                     dev_us = ((time.monotonic_ns() - self._late_ns if late != "once" else taken) // 1000) % (1 << 32)
                     c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", self._accel())
-                    c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 0.0))
+                    c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", self._gyro())
             nxt += period
             self._halt.wait(max(0.0, nxt - time.monotonic()))
 
