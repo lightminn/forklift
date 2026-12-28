@@ -566,8 +566,9 @@ def _run(name: str, payload: dict):
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
         if payload.get("begins") and permit > TABLE_MORE_M and kwargs.get("relook_m") is None:
-            # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md)
-            tries += [({**k, "permit_clearance_m": permit - TABLE_MORE_M}, n)
+            # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md); before the stop the
+            # permission's own all the same: it would stand the truck short of it (Codex)
+            tries += [({**k, "permit_clearance_m": permit - TABLE_MORE_M, "stop_clearance_m": permit}, n)
                       for k, n in [(kwargs, False), *([] if near is None else [(near, True)])][-1:]]
         deadline = kwargs.get("deadline")
 
