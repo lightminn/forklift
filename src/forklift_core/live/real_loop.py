@@ -3559,12 +3559,15 @@ class RealLoop:
         revision, session, lease, the confirmed geometry (no preview), the moves left, the odometry and
         relocalization it was given under and the STOP count. B's registration rules stay as they are."""
         a, m_ = self.link.a, self.core.commands.mission
+        seen = self.recognition.observe  # what an earlier job read is not this one's (the truck, 2026-12-28 21:06)
         self._relook = {
+            "before": None if seen is None else seen.get("observe_id"),
             "serial": int(m_.register_serial), "pallet_id": m_.pallet_id, "handled": None, "looks": 0, "moves": 0,
             "steps": [], "state": None, "way_mission": self.core.commands.mission_id,
             "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m", "goes_on")},
                      "destination_id": m_.destination_id, "targets_revision": int(m_.targets_revision),
                      "session_epoch": int(a.session_epoch), "lease_id": None if a.lease is None else a.lease.lease_id,
+                     "client_id": None if a.lease is None else a.lease.client_id,
                      "stops": int(a.stops), "odom_gen": self.odom_gen,
                      "reloc_key": list(self._rec_view(now_ns).reloc_key)}}
         self.relook_last = None
@@ -3612,8 +3615,12 @@ class RealLoop:
             return "registration_changed"
         if int(a.session_epoch) != auth["session_epoch"]:
             return "session_changed"
-        if a.lease is None or a.lease.lease_id != auth["lease_id"]:
+        if a.lease is None:
             return "lease_changed"
+        if a.lease.lease_id != auth["lease_id"]:
+            if a.lease.client_id != auth.get("client_id"):
+                return "lease_changed"
+            auth["lease_id"] = a.lease.lease_id  # the same operator's page, back from a lost connection
         if self.odom_gen != auth["odom_gen"] or not self.odom_continuous:
             return "odometry_broken"
         if list(self._rec_view(now_ns).reloc_key) != list(auth["reloc_key"]):
@@ -3682,7 +3689,7 @@ class RealLoop:
         if rl is None or rl["serial"] != serial:
             rl = self._relook = {"serial": serial, "pallet_id": h["pallet_id"], "handled": None, "looks": 0,
                                  "moves": 0, "steps": [], "state": None, "auth": None}
-        if o["observe_id"] == rl["handled"]:
+        if o["observe_id"] in (rl["handled"], rl.get("before")):
             return
         if self._relook_broken_off(rl, o, now_ns):
             return
@@ -4186,7 +4193,7 @@ class RealLoop:
             return
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0), broken=None,
                   blocked=None, faces=[])
-        rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
+        rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
     def go_ends(self, why: str) -> None:

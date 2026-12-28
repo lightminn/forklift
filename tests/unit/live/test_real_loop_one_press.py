@@ -12,6 +12,7 @@ from test_other_pallets_b import with_others
 from test_real_loop_b_mission import b_rig, ended, moving_drives, run_until
 from test_real_loop_c_mission import answered_until
 from test_real_loop_c_observe import N_C, c_grid
+from test_real_loop_operator_wait import back, cut
 from test_real_loop_recognition import PID, REAR, ask, submit_
 from test_real_loop_stop_replan import inject
 from test_real_placement import DROP, PlacedRanges
@@ -1101,3 +1102,42 @@ def test_a_stand_dropped_by_the_persons_own_new_place_calls_nobody():
     put(r)
     r.tick(60)
     assert r.loop._b_done is None and notes(r) == []  # noqa: SLF001
+
+
+def test_a_page_that_comes_back_on_the_way_is_the_same_operators_and_the_camera_is_read():
+    """The truck, 2026-12-28 21:06: the page opened again has a new lease, and at the stand the person was called unread."""
+    r = press_rig({"reloc": True})
+    r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.permit.state == "DRIVING" and r.core.ms.phase == "approach")
+    r.tick(20)
+    was = r.arbiter.lease.lease_id
+    cut(r)
+    r.tick(20)
+    back(r)
+    run_until(r, lambda: ended(r))
+    assert r.core.commands.end_reason == "approach_only_done" and r.arbiter.lease.lease_id != was
+    camera_at_the_stand(r)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+def test_another_operators_lease_is_not_the_one_that_started():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    r.arbiter.lease = dataclasses.replace(r.arbiter.lease, client_id="another", lease_id="another-1")
+    assert r.loop._relook_why(r.loop._relook, r.now) == "lease_changed"  # noqa: SLF001
+
+
+def test_what_the_last_job_read_is_not_this_ones(monkeypatch):
+    r = press_rig()
+    put(r)
+    r.loop.recognition.observe = {"observe_id": 5, "stage": "C", "status": "c_result", "relook": True, "frames": 0}
+    pressed(r)
+    monkeypatch.setattr(r.loop, "_relook_why", lambda rl, now: "relocalized")
+    run_until(r, lambda: ended(r))
+    r.tick(300)
+    assert r.loop.relook_last["state"] == "person" and r.loop.relook_last["why"] == "recognize:relocalized", r.loop.relook_last
