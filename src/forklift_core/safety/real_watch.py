@@ -492,11 +492,12 @@ class ImuWatch:
             return None
         if self._trip is not None:
             return self._trip
-        c = self.cfg
-        for hi, u, lo, _gen, serial in self.samples:
-            p_serial, p_lo, p_hi = self._prev
-            if (serial <= p_serial) if p_serial is not None else (hi <= p_hi):
-                continue  # judged already (or the baseline's own)
+        c, n = self.cfg, len(self.samples)
+        p_serial, _lo, p_hi = self._prev
+        while n and not (self.samples[n - 1][4] <= p_serial if p_serial is not None else self.samples[n - 1][0] <= p_hi):
+            n -= 1  # those before: judged already (or the baseline's own)
+        for hi, u, lo, _gen, serial in self.samples[n:]:
+            p_lo = self._prev[1]
             if hi - p_lo > c.gap_max_s * 1e9:
                 # sparse samples cannot carry a hold: the watch is lost. A move behind the gap before the ARM's answer is a
                 # move: a stand made anew would take it for its baseline (Codex 2026-12-27)

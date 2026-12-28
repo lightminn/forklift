@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
+from functools import lru_cache
 
 from .messages import StateFlag
 
@@ -15,6 +16,7 @@ class Client(str, Enum):
     BRINGUP = "bringup"  # STATE logging, commissioning and safety-scenario tools -- not an executor
 
 
+@lru_cache(maxsize=64, typed=True)  # of its arguments alone, and asked at every readiness check
 def connect_refusal(flags: StateFlag, client: Client) -> str | None:
     """Why ``client`` must not connect to a board reporting ``flags`` (None: it may). Both ways apart: the real
     executor never takes a commissioning or HIL board, the HIL executor only a HIL board."""
@@ -46,6 +48,7 @@ def estop_waived(product: str | None) -> bool:
         sum(1 for t in tokens if _WAIVER_TOKEN.fullmatch(t)) == 1
 
 
+@lru_cache(maxsize=64, typed=True)
 def drive_refusal(flags: StateFlag, client: Client, *, estop_waived: bool = False) -> str | None:
     """Why teleop and autonomy must stay closed on a connected board (None: they may open). The HIL executor on a
     HIL board ignores outputs_locked and estop_unwired (no PWM, DRVOFF held high: the wheels cannot turn); the real

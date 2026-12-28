@@ -436,12 +436,14 @@ class DelayBound:
         mcu_ns = sample.state.mcu_time_us * 1000
         off = rx - mcu_ns
         k = self.drift_max / (1.0 - self.drift_max)
-        best = None
+        best, boot_id, oldest = None, sample.state.boot_id, self.anchor_max_age_ns
         for a_off, a_rx, a_mcu, a_b, boot in self._anchors:
-            if boot != sample.state.boot_id or abs(rx - a_rx) > self.anchor_max_age_ns:
-                continue
-            b = a_b + (off - a_off) + k * abs(mcu_ns - a_mcu)
-            best = b if best is None else min(best, b)
+            b = a_b + (off - a_off)
+            if best is not None and b >= best or boot != boot_id or abs(rx - a_rx) > oldest:
+                continue  # (its drift share only adds to it)
+            b += k * abs(mcu_ns - a_mcu)
+            if best is None or b < best:
+                best = b
         if best is None:
             return None
         best = max(0.0, best)

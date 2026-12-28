@@ -165,7 +165,10 @@ def _seg_dist(p, a, b) -> float:
     return math.hypot(ax + t * dx - px, ay + t * dy - py)
 
 
-def _convex_overlap(pa: np.ndarray, pb: np.ndarray) -> bool:
+TOUCH_M2 = 1e-9  # projections (m x the edge's length) as near as this to touching are asked as they always were
+
+
+def _convex_overlap_asked(pa: np.ndarray, pb: np.ndarray) -> bool:
     for poly in (pa, pb):
         for i in range(len(poly)):
             e = poly[(i + 1) % len(poly)] - poly[i]
@@ -176,15 +179,41 @@ def _convex_overlap(pa: np.ndarray, pb: np.ndarray) -> bool:
     return True
 
 
+def _convex_overlap(pa: list, pb: list) -> bool | None:
+    """Whether they overlap; None: they touch, or all but, and the last bit of the arithmetic would say."""
+    touch = False
+    for poly in (pa, pb):
+        ax, ay = poly[-1]
+        for bx, by in poly:
+            nx, ny = ay - by, bx - ax
+            a, b = [x * nx + y * ny for x, y in pa], [x * nx + y * ny for x, y in pb]
+            apart = max(min(b) - max(a), min(a) - max(b))
+            if apart > TOUCH_M2:
+                return False
+            touch = touch or apart > -TOUCH_M2
+            ax, ay = bx, by
+    return None if touch else True
+
+
 def polygon_distance(pa: np.ndarray, pb: np.ndarray) -> float:
     """The distance between two convex polygons (0 when they touch or overlap)."""
-    if _convex_overlap(pa, pb):
+    arrays, pa, pb = (pa, pb), pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
+    over = _convex_overlap(pa, pb)
+    if over or (over is None and _convex_overlap_asked(*arrays)):
         return 0.0
-    out, pa, pb = math.inf, pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
+    out = math.inf
     for p, q in ((pa, pb), (pb, pa)):
-        for v in p:
-            for i in range(len(q)):
-                out = min(out, _seg_dist(v, q[i], q[(i + 1) % len(q)]))
+        ax, ay = q[-1]
+        for bx, by in q:
+            dx, dy = bx - ax, by - ay
+            dd = dx * dx + dy * dy
+            for px, py in p:  # ``_seg_dist``
+                t = 0.0 if dd == 0.0 else ((px - ax) * dx + (py - ay) * dy) / dd
+                t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else t
+                far = math.hypot(ax + t * dx - px, ay + t * dy - py)
+                if far < out:
+                    out = far
+            ax, ay = bx, by
     return out
 
 
