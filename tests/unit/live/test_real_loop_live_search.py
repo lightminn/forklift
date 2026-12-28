@@ -28,6 +28,20 @@ def test_after_a_failed_live_plan_the_status_says_the_search_goes_on_until_a_pat
     assert r.loop.real_status(r.now)["live_search"] is None
 
 
+def test_the_first_search_is_told_too_while_no_answer_has_come():
+    """Lead 2026-12-29: where there is no way the first answer takes 40 s, and the page says it looks for one, and how long."""
+    r = transport_cusp()
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.4, 1.5, -1, yaw_c=0.0)}
+    r.live_leg_hold_ticks = int(8.0 / 0.02)
+    run_until(r, lambda rec: getattr(r.core.pending, "site", None) == "live_leg")
+    asked = r.core.pending.t
+    assert r.loop.real_status(r.now)["live_search"] is None
+    run_until(r, lambda rec: r.loop._t(r.now) - asked >= 6.0)  # noqa: SLF001
+    assert r.loop.real_status(r.now)["live_search"] == {"phase": "transport", "failed": 0, "since_s": pytest.approx(6.0, abs=0.1)}
+    run_until(r, lambda rec: len(r.core.obstacle.get("live_plans", ())) == 1)
+    assert r.loop.real_status(r.now)["live_search"] is None
+
+
 @pytest.mark.parametrize("pending, grid_need, replanned, shown", [
     (None, None, False, True),  # to be asked again after the failure
     ("live_leg", None, True, True),  # asked now
@@ -46,5 +60,5 @@ def test_the_search_is_told_only_while_the_live_leg_is_still_to_be_had(pending, 
                   "live_replanned": {"transport": replanned}},
         pending=None if pending is None else SimpleNamespace(site=pending),
         grid_need=None if grid_need is None else SimpleNamespace(site=grid_need))
-    got = RealLoop._live_search_view(SimpleNamespace(core=core), 40.0)
+    got = RealLoop._live_search_view(SimpleNamespace(core=core, placement=None), 40.0)
     assert (got == {"phase": "transport", "failed": 1, "since_s": 30.0}) if shown else got is None

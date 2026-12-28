@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, roundOffers, served, setAside, tailM, tookWords, relives } from "../js/moves.js";
+import { createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, roundOffers, served, setAside, tailM, tookWords, wallNote, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
 import { awayM, classify, floorCells, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
@@ -1287,4 +1287,30 @@ test("the seconds until the truck can be driven only go down; the last two are t
   assert.equal(inWords(left(9)), "곧");
   assert.equal(left(null), null);
   assert.equal(left(10), 10); // another program
+});
+test("a drop too near a wall for the truck is told as it is marked, with the nearest place that goes, and keeps nobody", () => {
+  const row = (x0, x1, y) => Array.from({ length: Math.round((x1 - x0) / 0.05) }, (_, i) => [x0 + (i + 0.5) * 0.05, y]);
+  const wide = { step: 0.05, free: (x, y) => Math.abs(x) < 8 && Math.abs(y) < 5 };
+  const say = ([dx, dy]) => `${dx.toFixed(2)},${dy.toFixed(2)}`;
+  const at = [4, 0, 0], side = (gap) => row(0, 6, 0.2275 + gap + 0.025); // its surface so far from the pallet's side
+  const told = wallNote(side(0.3), wide, at, say);
+  assert.match(told.text, /벽까지 30 cm 라.*지도에서 0\.00,-0\.20 옮기면/);
+  assert.deepEqual(told.to, [4, -0.2, 0]);
+  assert.equal(wallNote(side(0.3), wide, told.to, say), null); // moved there, nothing is said
+  assert.equal(wallNote(side(0.5), wide, at, say), null);
+  const front = (gap) => row(-1, 1, 0).map(([y]) => [4 + 0.295 + gap + 0.025, y]);
+  assert.equal(wallNote(front(0.35), wide, at, say), null); // ahead it may come nearer than beside
+  assert.match(wallNote(front(0.3), wide, at, say).text, /벽까지 30 cm/); // refused on the way there in the mock (2026-12-29)
+  assert.match(wallNote(front(0.15), wide, at, say).text, /벽까지 15 cm/);
+  assert.equal(wallNote(row(4.05, 4.25, 0.2), wide, at, say), null); // the pallet itself, on the map
+  const post = [[4.125, 0.275]]; // a thin one: the place is not moved on to it (Codex 2026-12-29)
+  const round = { step: 0.05, free: (x, y) => wide.free(x, y) && !(Math.abs(x - 4.125) < 0.026 && Math.abs(y - 0.275) < 0.026) };
+  assert.ok(wallNote(post, round, at, say).to[1] < -0.1);
+  const seen = { step: 0.05, free: (x, y) => wide.free(x, y) && !(y < -0.3 && x > 3.9) }; // nor on to a floor never seen
+  assert.ok(wallNote(side(0.3), seen, at, say).to?.[1] !== -0.2);
+  const pen = [...side(0.3), ...row(0, 6, -0.55)];
+  const none = wallNote(pen, { step: 0.05, free: (x, y) => Math.abs(y) < 0.5 }, at, say);
+  assert.equal(none.to, null);
+  assert.match(none.text, /벽에서 먼 곳을 찍으세요/);
+  assert.deepEqual([wallNote([], wide, at, say), wallNote(side(0.1), null, at, say), wallNote(side(0.1), wide, null, say)], [null, null, null]);
 });

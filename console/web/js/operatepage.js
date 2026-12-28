@@ -1,8 +1,8 @@
 // The operating run on the page's pallet screen, beside operate.js: which state counts now, the last one kept, the cards that
 // come before a place can be marked, and what is drawn. The hub says what moves the pallets (move_by, set in [정비]). Pure module.
 
-import { isOperating, operateScene, operateView, placesNow, putPlaces } from "./operate.js";
-import { missionActive, onForks } from "./placement.js";
+import { dropOffer, faceOf, isOperating, operateScene, operateView, placesNow, putPlaces, sizeOf } from "./operate.js";
+import { missionActive, onForks, placementOf } from "./placement.js";
 import { NEAR, RED, SELF, STILL } from "./words.js";
 
 export const byOperating = (hub) => hub?.move_by === "operating";
@@ -77,5 +77,7 @@ export function operatePicture(st, { marks, keep, edit = [], places = null }) {
   const load = Boolean(st && onForks(st));
   // it stands where it was put: told so, or already off the vehicle's map
   const down = done || runs && !load && (stage === "home" || stage === "down");
-  return { pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places, path: runs && st.path?.length > 1 ? st.path : null };
+  const there = st && dropOffer(st)?.pose;
+  const offers = there ? { what: "drop", places: [faceOf(there, sizeOf(placementOf(st)))], label: "놓을 수 있는 자리" } : null;
+  return { offers, pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places, path: runs && st.path?.length > 1 ? st.path : null };
 }

@@ -886,22 +886,44 @@ def reconnect(trail, failed: PlanResult, tried, goal, obstacles, footprint, boun
     """``plan_hybrid_astar``'s answer for a ``config`` that differs from a failed search's in its
     ``analytic_expansion_interval`` alone, off that search's own nodes: the interval says at which nodes the goal is
     tried, not which are opened. ``trail``: that search's; ``failed``: its result; ``tried``: the intervals whose turns
-    missed already. Without ``shot_cap_m`` only (a capped shot may end a search early)."""
-    if config.shot_cap_m is not None:
-        raise ValueError("a search with shot_cap_m opens other nodes at another interval")
+    missed already. With ``shot_cap_m`` the failed search passed no shot over (it would have answered with it), so it was not
+    ended early by one; here one may be, as there: ``shot_cap_patience`` nodes later, or at the end, it is the answer."""
     checker = make_checker(obstacles, footprint, bounds, occupancy)
     goal_pose = (goal.x_m, goal.y_m, _wrap(goal.yaw_rad))
     every = config.analytic_expansion_interval
+    over, capped = None, 0  # (search cost + shot cost, node, connector, the node the first one was passed over at), how many
+
+    def counted(counts):
+        return (*counts[:3], capped, *counts[4:])
+
+    def passed_over(at):
+        """The answer of a search that stops right after its node ``at`` with a shot passed over."""
+        after = trail[at][1] if at < len(trail) else (failed.pruned_children, failed.superseded_pops, failed.cycles_queued, 0,
+                                                      failed.cycles_generated)
+        superseded = after[1] if at == failed.expanded_nodes and at - over[3] < config.shot_cap_patience else trail[at - 1][1][1]
+        return replace(_result(over[1], over[2], at, config, counted((after[0], superseded, *after[2:]))), shot_fallback=True)
+
     for begun in range(0, len(trail), DEADLINE_EVERY):  # the clock read where the search reads it
         if deadline is not None and time.monotonic() > deadline:
             determinism.timed_out("hybrid_astar")
-            return _failure("timeout", begun, trail[begun - 1][1] if begun else (0, 0, 0))
+            return passed_over(begun) if over is not None else _failure(
+                "timeout", begun, trail[begun - 1][1] if begun else (0, 0, 0))
         for i in range(begun + every - begun % every, min(begun + DEADLINE_EVERY, len(trail)) + 1, every):
+            if over is not None and i > over[3] + config.shot_cap_patience:
+                return passed_over(over[3] + config.shot_cap_patience)
             if i == 1 or any(i % n == 0 for n in tried):
                 continue
             node, counts = trail[i - 1]
-            connector, _, _, _ = _connection(node.pose, goal_pose, node.direction, checker, config, None,
-                                             leg=node.leg if config.short_cusp_arc_m > 0 else None)
+            cap_length = None if config.shot_cap_m is None else hypot(
+                node.pose[0] - goal_pose[0], node.pose[1] - goal_pose[1]) + config.shot_cap_m
+            connector, _, long, long_cost = _connection(node.pose, goal_pose, node.direction, checker, config, cap_length,
+                                                        leg=node.leg if config.short_cusp_arc_m > 0 else None)
             if connector is not None:
-                return _result(node, connector, i, config, counts)
-    return failed
+                return _result(node, connector, i, config, counted(counts))
+            if long is not None:
+                capped += 1
+                if over is None or node.cost + long_cost < over[0]:
+                    over = (node.cost + long_cost, node, long, i if over is None else over[3])
+    if over is None:
+        return failed
+    return passed_over(min(over[3] + config.shot_cap_patience, len(trail)))

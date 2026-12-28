@@ -57,6 +57,7 @@ SCENES = {
     # moved by hand after it was picked on the map, the pick left as it was
     "turned_15_not_told": scene(deg=15.0, off=(0.0, 0.0, -15.0)), "aside_20_not_told": scene(left=0.2, off=(0.0, -0.2, 0.0)),
     "pushed_after_the_look": scene(pushed=(1, 0.02, 0.02, 3.0)),
+    "foot_before_the_pocket": scene(foot=3),  # its openings blocked in the first three near looks
     "person_on_the_way": scene(people=[(0.5, 0.8, 12.0)]), "person_as_it_carries": scene(people=[(4.0, 0.8, 12.0)]),
     # two minutes: the truck goes round them, or waits and goes on by itself (2026-12-29)
     "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
@@ -129,7 +130,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
-    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), scan_ranges="nr1",
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
         stands["world"] = r.run.scan.world
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]

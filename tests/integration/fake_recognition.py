@@ -14,6 +14,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
+- ``foot_looks``: the first so many C reads near enough see something before the openings (``opening_blocked``);
 - ``thing_looks``: the first so many C reads near enough show a thing in the left pocket, 5 cm in (``blade_way``);
 
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
@@ -194,7 +195,10 @@ def install(cfg: dict) -> None:
                 look = where["looks"].draw(far, rear) if cfg.get("whole") else where["looks"].draw(far)
                 at = [compose(f, look["off"]) for f in at]
                 time.sleep(max(look["seconds"] - 1.0, 0.0))  # (the frames' own second and the rest are the run's)
-            entries, rows = [], []
+            entries, rows, foot = [], [], False
+            if stage == "C" and own is not None and own[0] - cam_x <= float(cfg.get("c_sure_m", 9.0)) \
+                    and where.get("feet", 0) < int(cfg.get("foot_looks", 0)):
+                where["feet"], foot = where.get("feet", 0) + 1, True
             for x, y, turn in at:
                 lens = x - cam_x
                 sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))
@@ -202,7 +206,7 @@ def install(cfg: dict) -> None:
                 if look is not None:
                     seen = min(len(frames), look["votes"])
                 asks = None if look is None else look.get("asks")
-                says = ["opening_blocked"] if asks == "blocked" else [] if stage == "B" or cfg.get("whole") else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
+                says = ["opening_blocked"] if asks == "blocked" or foot else [] if stage == "B" or cfg.get("whole") else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
                 rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
                 entries.append((seen, () if look is None else look.get("scatter", ()), bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
                                                blocked="opening_blocked" in says)))

@@ -112,20 +112,19 @@ def test_the_nodes_are_opened_once_for_the_first_search_and_its_denser_steps(mon
     raise AssertionError("no case went down the ladder")
 
 
-def test_a_capped_shot_ladder_is_searched_as_before(monkeypatch):
-    """``shot_cap_m`` ends a search early by the shots it passed over, so the nodes differ by the interval."""
-    opened = []
-    real = hybrid_astar.plan_hybrid_astar
-    monkeypatch.setattr(pallet_mission, "plan_hybrid_astar",
-                        lambda *a, **k: (opened.append(a[5].analytic_expansion_interval), real(*a, **k))[1])
+@pytest.mark.parametrize("most, patience, connection", [(60, 2000, "reeds_shepp"), (60, 10, "reeds_shepp"), (60, 3, "dubins"),
+                                                        (150, 40, "dubins")])
+def test_a_ladder_with_capped_shots_answers_the_same_too(most, patience, connection):
+    """docs/plans/2026-12-29-shorter-ways.md: the truck's ways are searched with a cap; a search that found nothing passed no shot
+    over, so its nodes are the denser steps' too, up to where one passed over there ends them."""
+    over = kept = 0
     for start, goal, obstacles in cases(40):
-        opened.clear()
-        cfg = config(max_expansions=40, shot_cap_m=0.0)
+        cfg = config(max_expansions=most, shot_cap_m=0.0, shot_cap_patience=patience, goal_connection=connection)
         got = pallet_mission._search(start, goal, obstacles, FOOT, ZONE, cfg, extended=False)
-        if len(got.search_attempts) >= 3:
-            assert len(opened) == len(got.search_attempts)
-            return
-    raise AssertionError("no case went down the ladder")
+        same(got, searched_again(start, goal, obstacles, cfg))
+        kept += len(got.search_attempts) >= 3
+        over += len(got.search_attempts) >= 3 and got.shot_fallback
+    assert kept and over, (kept, over)
 
 
 def test_past_its_deadline_a_step_from_the_kept_nodes_times_out():
