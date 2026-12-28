@@ -194,11 +194,10 @@ def install(cfg: dict) -> None:
                 seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
                 if look is not None:
                     seen = min(len(frames), look["votes"])
-                asks = None if look is None else look.get("asks")  # "blocked", or "place": the frames 2.4 degrees apart
+                asks = None if look is None else look.get("asks")
                 says = ["opening_blocked"] if asks == "blocked" else [] if stage == "B" or cfg.get("whole") else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
                 rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
-                wide = math.radians(1.2) if asks == "place" else 0.0  # over c_spread_deg, within c_cluster_deg
-                entries.append((seen, wide, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
+                entries.append((seen, () if look is None else look.get("scatter", ()), bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
                                                blocked="opening_blocked" in says)))
             with open(cfg["log"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": rear,
@@ -213,8 +212,16 @@ def install(cfg: dict) -> None:
                 where["things"] = where.get("things", 0) + 1
                 x, y, _ = compose(own, (0.05, NOMINAL_REAL_FORK["blades"][0][0], 0.0))
                 low = {"low": np.random.default_rng(0).uniform(-0.004, 0.004, (30, 2)) + (x, y)}
-            return feed.Reads([bd.FrameRead(tuple(e for seen, wide, e in (
-                (n, w, replace(q, yaw=q.yaw + (w if k % 2 else -w)) if w else q) for n, w, q in entries) if k < seen), ahead=cells, **low) for k in range(len(frames))])
+
+            def one(e, scatter, k):
+                """Frame ``k``'s own: three frames laid over one another gave one value."""
+                if not scatter:
+                    return e
+                x, y, turn = compose((e.x, e.y, e.yaw), scatter[min(k // 3, len(scatter) - 1)])
+                return replace(e, x=x, y=y, yaw=turn)
+
+            return feed.Reads([bd.FrameRead(tuple(one(e, w, k) for n, w, e in entries if k < n), ahead=cells, **low)
+                               for k in range(len(frames))])
 
         return read
 
