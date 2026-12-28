@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -1110,6 +1111,48 @@ def test_a_slow_read_of_the_deck_is_waited_for_and_no_other_is_begun():
         if t.name == "deck-look":
             t.join(10)
     assert look._begun > _now(4)  # noqa: SLF001
+
+
+def test_a_whole_shape_read_two_seconds_late_is_of_its_own_frame_and_holds_no_tick(tmp_path):
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t, go = _ring(), {"now": _now(4)}, threading.Event()
+    _feed(r, 5, start=0)
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool = _DeckPool([])
+    read = DeckRead((0.85, 0.0, 0.0), "", ("left", "right"), 4000, 0.001, 0.455, whole=(0.87, 0.0, 0.0))
+    pool.read = lambda *a: (pool.asked.append(a[-1]), go.wait(10), [(read, pose)])[2]
+    spec = _spec_pair()[0]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, spec)
+    began = time.monotonic()
+    for i in range(100):  # 2 s of ticks, the truck going 10 cm further in
+        assert look.step(_now(4) + i * 20_000_000, (0.87 - 0.001 * i, 0.0, 0.0), 0.95, (0.001 * i, 0.0, 0.0), -0.34) is None
+    assert time.monotonic() - began < 1.0 and len(pool.asked) == 1 and pool.asked[0][2] is spec
+    go.set()
+    next(x for x in threading.enumerate() if x.name == "deck-look").join(10)
+    row = look.step(_now(4) + 2_000_000_000, (0.77, 0.0, 0.0), 0.95, (0.10, 0.0, 0.0), -0.34)
+    assert row["tip_m"] == pytest.approx(-0.08) and row["took_ms"] >= 1990 and row["t1_ns"] <= _now(4)  # as deep as it was then
+
+
+def test_the_whole_shape_is_asked_for_once_a_second_however_often_the_deck_is_read(tmp_path):
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t, switch = _ring(), {"now": _now(4)}, tmp_path / "insert_steer"
+    switch.write_text("")
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool = _DeckPool([])
+    pool.read = lambda *a: (pool.asked.append(a[-1]), [(DeckRead((0.90, 0.0, 0.0), "", ("left", "right"), 4000, 0.001, 0.455), pose)])[1]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], steer_file=switch)
+    for i in range(4, 34):  # 2 s, each frame a new one
+        _feed(r, 1, start=i)
+        t["now"] = _now(i)
+        _step(look, _now(i), (0.97, 0.0, 0.0))
+    whole = [a[2] is not None for a in pool.asked]
+    assert len(whole) >= 7 and 2 <= sum(whole) <= 3 and whole[0]
 
 
 def test_no_deck_is_read_while_the_pool_is_not_ready():

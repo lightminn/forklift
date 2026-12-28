@@ -47,9 +47,9 @@ def ways_of(lines) -> list[list[tuple]]:
             ways.append([])
             last = way
         wheels = r.get("wheels_face") or r.get("by_map")
-        if r.get("face") and wheels:
+        if r.get("face") and wheels and r.get("by") != "whole":  # the deck's own reads, which the insert is steered by
             x, y, w = r["face"]
-            ways[-1].append(((x, y, w), tuple(wheels), x + (y * math.sin(w) - r["tip_m"]) / math.cos(w)))
+            ways[-1].append(((x, y, w), tuple(wheels), x + (y * math.sin(w) - r.get("deck_tip_m", r["tip_m"])) / math.cos(w)))
     return ways
 
 

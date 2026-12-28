@@ -438,6 +438,7 @@ class DeckLook:
     EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s, to steer by
     # for the record alone: at five a second half the truck's cycles were over 20 ms while a frame was read, 17-23 % between (2026-12-28)
     RECORD_NS = 1_000_000_000
+    WHOLE_NS = 1_000_000_000  # how far on the face is, by the whole pallet's shape: 0.1-0.2 s on the laptop beside the deck's 0.02
     FRESH_NS = 250_000_000   # the newest frame, no older
 
     def __init__(self, adapter, mount: Mount, pool, spec, record_dir=None, steer_file=None) -> None:
@@ -449,6 +450,7 @@ class DeckLook:
         self._odoms = collections.deque(maxlen=400)  # (ns, the wheels' pose): a read is of a frame taken before
 
         self._adapter, self._mount, self._pool, self._deck, self._dir = adapter, mount, pool, Deck.of(spec), record_dir
+        self._spec, self._whole_ns = spec, None  # when the whole pallet was last asked for
         self._begun, self._box, self.follow, self._pose, self._seen, self._n = 0, None, None, None, 0, 0
 
     @property
@@ -485,6 +487,8 @@ class DeckLook:
                 row = {"why": box["why"]}
         if self._box is None and now_ns - self._begun >= (self.EVERY_NS if self._steers else self.RECORD_NS) and self._pool.state == "ready":
             self._begun, self._box = now_ns, {"n": self._n}
+            if self._whole_ns is None or now_ns - self._whole_ns >= self.WHOLE_NS:
+                self._whole_ns, self._box["whole"] = now_ns, self._spec
             threading.Thread(target=self._read, args=(self._box, now_ns, tuple(face), self.follow, self._pose, self._seen), name="deck-look",
                              daemon=True).start()
         return row
@@ -510,7 +514,7 @@ class DeckLook:
             if pose is not None:
                 scene = dataclasses.replace(scene, base_from_optical=pose)
             try:
-                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None))
+                (read, pose), = self._pool.read([scene], self._deck, "deck", None, (follow.expected(at / 1e9, face), pose is None, box.get("whole")))
             finally:
                 self._keep(w.frames[-1], at, box["n"])
             box["out"] = read, pose, at

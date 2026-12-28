@@ -112,10 +112,11 @@ def _child_main(conn, nice: int, read_target: str) -> None:
             scene = (*(p for w, f, p in parts if (w, f) == (window, frame)), *scene)
         parts = []
         try:
-            if stage == "deck":  # the way in's (``real_recognition_feed.DeckLook``): ``spec`` its deck, ``through`` where it is
+            if stage == "deck":  # the way in's (``real_recognition_feed.DeckLook``): ``spec`` its deck, ``through`` where it is,
+                # whether the floor is looked for, and the whole pallet's spec or None
                 from forklift_core.perception.deck_tracking import read_scene
 
-                out = read_scene(scene, through[0], spec, refit=through[1])
+                out = read_scene(scene, through[0], spec, refit=through[1], whole=through[2])
             else:
                 out = read(scene, spec, stage=stage, b_openings_through=through, **kw)
         except BaseException as exc:  # noqa: BLE001 -- the parent reads the window again and raises it there
