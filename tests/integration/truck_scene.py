@@ -3,11 +3,14 @@ near the truck came to any of it. The room, boxes that stand all along, and peop
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import time
 
 import numpy as np
 
-from truck_errors import LASER_REAR_X, LIDAR_YAW_DEG, comp
+from truck_errors import LASER_REAR_X, LIDAR_YAW_DEG, comp, inv
 
 TAIL, TIPS, HALF = -0.17, 1.29, 0.36  # the truck's rectangle from the rear axle (test_goto_drive_hil.BODY)
 RANGE_SD_M = 0.005  # assumed, not measured: a range's own noise
@@ -31,10 +34,10 @@ def cast(origin, bearings, boxes, far: float) -> np.ndarray:
     return out
 
 
-def least_room(pose, boxes, front=TIPS) -> float:
-    """The least room, m, between the truck's rectangle at ``pose`` and the boxes; 0.0 where they touch."""
+def least_room(pose, boxes, front=TIPS, tail=TAIL, half=HALF) -> float:
+    """The least room, m, between the truck's rectangle at ``pose`` (or another's) and the boxes; 0.0 where they touch."""
     got = math.inf
-    mine = [comp(pose, (x, y, 0.0))[:2] for x in (TAIL, front) for y in (-HALF, HALF)]
+    mine = [comp(pose, (x, y, 0.0))[:2] for x in (tail, front) for y in (-half, half)]
     for x, y, a, b, w in boxes:
         its = [comp((x, y, w), (i, j, 0.0))[:2] for i in (-a, a) for j in (-b, b)]
         apart = []  # two rectangles stand apart along one of their own sides, else they touch
@@ -45,7 +48,7 @@ def least_room(pose, boxes, front=TIPS) -> float:
         if max(apart) <= 0.0:
             return 0.0
         d = math.inf
-        for corners, frame, (x0, x1, y0, y1) in ((its, pose, (TAIL, front, -HALF, HALF)), (mine, (x, y, w), (-a, a, -b, b))):
+        for corners, frame, (x0, x1, y0, y1) in ((its, pose, (tail, front, -half, half)), (mine, (x, y, w), (-a, a, -b, b))):
             for px, py in corners:
                 c, s = math.cos(frame[2]), math.sin(frame[2])
                 u, v = (px - frame[0]) * c + (py - frame[1]) * s, (py - frame[1]) * c - (px - frame[0]) * s
@@ -66,6 +69,7 @@ class World:
                                          [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
         self.people, self.there, self.stood = [tuple(p) for p in people], None, []  # stood: [box, from ns, to ns]
         self.rng, self.driven, self.last = np.random.default_rng(seed), 0.0, None
+        self.tell, self.known = None, []  # ``stands_off``'s: the file it asks, and what is on the map
 
     def _people(self, now_ns: int) -> list:
         at = self.truth.at(now_ns)
@@ -84,7 +88,13 @@ class World:
         return [] if self.there is None else [self.there[0]]
 
     def __call__(self, first_ns: int, span_ns: int, n: int, far: float) -> np.ndarray:
-        boxes = self.boxes + self._people(first_ns)
+        people = self._people(first_ns)
+        boxes = self.boxes + people
+        if self.tell is not None:
+            new = f"{self.tell}.new"
+            with open(new, "w") as f:
+                json.dump({"truck": self.truth.at(time.monotonic_ns()), "known": [*self.boxes, *self.known], "people": people}, f)
+            os.replace(new, self.tell)
         a = -math.pi + 2 * math.pi / n * np.arange(n)
         poses = [self.truth.at(first_ns + int(span_ns * q)) for q in (0.0, 0.25, 0.5, 0.75, 1.0)]
         part = np.linspace(0.0, 1.0, n)
@@ -108,33 +118,42 @@ class World:
         here = self.truth.at(z)
         return round(still, 1), next((round((ns - z) / 1e9, 1) for ns, p in t if ns > z and math.dist(p[:2], here[:2]) > 0.02), None)
 
-    def room_left(self, from_ns=0) -> dict:
-        """The least room to what stands there and to the people while they stood, over all the way driven."""
+    def room_left(self, from_ns=0, load=None) -> dict:
+        """The least room to what stands there and to the people while they stood, over all the way driven. ``load``: (from ns, to
+        ns, where its middle is from the rear axle, half depth, half width) of what the forks carried."""
         ns, poses = list(self.truth.ns), list(self.truth.poses)
         still, people = math.inf, math.inf
         last = None
         for t, p in zip(ns, poses):
-            if t < from_ns or last is not None and math.dist(p[:2], last[:2]) < 0.01 and abs(p[2] - last[2]) < 0.005:
+            if t < from_ns or last is not None and math.dist(p[:2], last[:2]) < 0.002 and abs(p[2] - last[2]) < 0.002:
                 continue
             last = p
-            still = min(still, least_room(p, self.boxes))
+            holds = load is not None and load[0] <= t <= load[1]
+
+            def room(boxes):
+                got = least_room(p, boxes)
+                return min(got, least_room(comp(p, load[2]), boxes, load[3], -load[3], load[4])) if holds else got
+
+            still = min(still, room(self.boxes))
             for box, a, z in self.stood:
                 if a <= t <= z:
-                    people = min(people, least_room(p, [box]))
+                    people = min(people, room([box]))
         waited = [self.waited(box, a, z) for box, a, z in self.stood]
         return {"stood_for_people_s": [q[0] for q in waited], "off_again_s": [q[1] for q in waited], "things_m": round(still, 3), "people_m": None if people == math.inf else round(people, 3), "people": len(self.stood)}
 
 
-def stands_off(monkeypatch, more_m: float, known, told: list, there, near_m: float = 0.45) -> None:
-    """TEST ONLY, a question asked and no rule of the truck's (lead 2026-12-29): the drive permission stands ``more_m`` sooner before
-    marks that are of nothing on the map. ``known``: what is on it, as boxes; a mark within ``near_m`` of one (its own reach of some
-    26 cm, a cell and the map's error) is that one's -- unless it is as near someone who stands there now (``there``): a person
-    before the pallet is not on the map either. The way and the stop's own arc are both asked. ``told``: [s, the speed it had, the speed now, the mark's x, y, the pose]."""
+def stands_off(more_m: float, tell: str, near_m: float = 0.45) -> None:
+    """TEST ONLY, a question asked and no rule of the truck's (lead 2026-12-29), put into the run's own process
+    (real_operating_child.py): the drive permission stands ``more_m`` sooner before marks that are of nothing on the map. ``tell``: the
+    file ``World`` writes: where the truck really is, what is on the map and the people there now, as boxes. A mark within ``near_m``
+    of a known one (its own reach of some 26 cm, a cell and the map's error) is that one's -- unless it is as near a person: they are
+    not on the map either. The way and the stop's own arc are both asked. Each time it held goes to ``tell``.held: [s, the speed it
+    had, the speed now, the mark's x, y]."""
     from forklift_core.control.drive_permission import DrivePermission
 
     own = DrivePermission.allowed_speed
 
-    def far(x, y, boxes=known):
+    def far(x, y, boxes):
         got = math.inf
         for bx, by, a, b, w in boxes:
             u, v = (x - bx) * math.cos(w) + (y - by) * math.sin(w), (y - by) * math.cos(w) - (x - bx) * math.sin(w)
@@ -144,19 +163,27 @@ def stands_off(monkeypatch, more_m: float, known, told: list, there, near_m: flo
     def allowed(self, now_s, sensors, **kw):
         speed, why = own(self, now_s, sensors, **kw)
         path, snap, arc = self.path_check, self.snapshot, self.last_estop
-        if speed <= 0.0 or path is None or arc is None:
+        if speed <= 0.0 or path is None or arc is None or "occupied" not in (path.blocked, arc.blocked):
             return speed, why
-        people, new, most = there(), None, speed
+        try:
+            with open(tell) as f:
+                now = json.load(f)
+        except FileNotFoundError:
+            return speed, why
+        back, new, most = inv(tuple(float(v) for v in kw["current_pose"])), None, speed
         for blocked, ij, left in ((path.blocked, path.blocked_cells, path.verified_m - self._driven_since_m), (arc.blocked, arc.blocked_cells, arc.verified_m)):
-            cells = [(snap.origin_x_m + (i + 0.5) * snap.resolution_m, snap.origin_y_m + (j + 0.5) * snap.resolution_m) for i, j in ij]
-            of_nothing = [q for q in cells if far(*q) > near_m or far(*q, people) <= near_m]
+            if blocked != "occupied":
+                continue
+            cells = [comp(tuple(now["truck"]), comp(back, (snap.origin_x_m + (i + 0.5) * snap.resolution_m, snap.origin_y_m + (j + 0.5) * snap.resolution_m, 0.0)))[:2]
+                     for i, j in ij]
+            of_nothing = [q for q in cells if far(*q, now["known"]) > near_m or far(*q, now["people"]) <= near_m]
             asked = self.config.stopping.speed_for(left - more_m)
-            if blocked == "occupied" and of_nothing and asked < most:
+            if of_nothing and asked < most:
                 new, most = of_nothing, asked
         if new is None:
             return speed, why
-        told.append([round(now_s, 2), round(speed, 3), round(most, 3), *(round(float(v), 2) for v in new[0]),
-                     *(round(float(v), 2) for v in kw["current_pose"])])
+        with open(f"{tell}.held", "a") as f:
+            f.write(json.dumps([round(now_s, 2), round(speed, 3), round(most, 3), *(round(float(v), 2) for v in new[0])]) + "\n")
         return most, "occupied" if most <= 0.0 else why
 
-    monkeypatch.setattr(DrivePermission, "allowed_speed", allowed)
+    DrivePermission.allowed_speed = allowed

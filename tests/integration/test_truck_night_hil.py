@@ -15,6 +15,7 @@ import yaml
 pytest.importorskip("websockets")
 
 import truck_errors as te  # noqa: E402
+from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
 from relook_hil import relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
@@ -46,7 +47,7 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS,
                    gyro=GYRO) as r:
         r.picked = list(picked)
-        end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=("cusp_off_tolerance",))
+        end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked"))
     print("ROUND", json.dumps({"which": which, "seed": seed, "off": sorted(off), "reason": end["reason"], "took_s": round(took, 1),
                                "called_for": r.called_for, "record": str(tmp_path / "run/run.jsonl")}))
     assert end["reason"] == "complete", end

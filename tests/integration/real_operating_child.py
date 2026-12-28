@@ -76,6 +76,10 @@ def _slowed(*, plan_x: float, stall_s: float, every_s: float) -> None:
 
 def main() -> int:
     cfg = json.loads(Path(sys.argv[1]).read_text())
+    if float(os.environ.get("FK_STEP_OUT_M") or 0) > 0.0:  # test_truck_scenarios_hil.py's question
+        import truck_scene
+
+        truck_scene.stands_off(float(os.environ["FK_STEP_OUT_M"]), os.environ["FK_STEP_OUT_WORLD"])
     fd = int(cfg["fd"])
     if not _the_tests_pty(fd):
         print(json.dumps({"run": False, "refused": ["child_fd_not_a_pty"]}), flush=True)

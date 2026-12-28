@@ -17,6 +17,7 @@ pytest.importorskip("websockets")
 
 import truck_errors as te  # noqa: E402
 import truck_scene as ts  # noqa: E402
+from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
 from relook_hil import DEPTH, relooking  # noqa: E402
 from test_narrow_aisle_hil import CASES  # noqa: E402
 from test_operating_aisle_hil import scene as laid  # noqa: E402
@@ -99,17 +100,28 @@ def drop_pressed(r, told: list, stop) -> None:
         time.sleep(5.0)
 
 
+POCKET_ROOM_MM = 46.25  # a 55 mm blade in the middle of its 147.5 mm pocket, to either side (config/real/bundled_pallet_measurements.yaml)
+
+
 def judged(r, s, since_ns=0) -> dict:
-    """How the forks really went in and where the pallet really came to stand, from the model's own way after ``since_ns``."""
-    truth, ticks = te.Truth(r.run.axis_log, r.truck["seed"]), [t for t in r.rows("tick") if t["ns"] > since_ns]
+    """How the forks really went in and where the pallet really came to stand, from the model's own way after ``since_ns``.
+    ``fork_room_mm``: the least room a blade had to its pocket's sides from the tips at the face to the lift; under 0 it went through a leg."""
+    truth, ticks = r.run.scan.world.truth, [t for t in r.rows("tick") if t["ns"] > since_ns]
     first = {k: next((t["ns"] for t in ticks if t.get("phase") == k), None) for k in ("lift", "lower")}
     held = [q for q in r.rows("held_heading") if q["ns"] > since_ns]  # whose heading the last of the way there went by
     by = {"gyro_s": round(sum(q["gyro_s"] for q in held), 1), "wheels_s": round(sum(q["wheels_s"] for q in held), 1)}
     if first["lift"] is None:
         return by
     pallet = s["pallet"] if not s.get("pushed") else te.comp(s["pallet"], (*s["pushed"][1:3], R(s["pushed"][3])))
-    rel = te.comp(te.inv(truth.at(first["lift"])), pallet)
-    out = {**by, "aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2)}
+    rel, off = te.comp(te.inv(truth.at(first["lift"])), pallet), 0.0
+    for ns, p in zip(truth.ns, truth.poses):
+        if since_ns < ns <= first["lift"]:
+            x, y, yaw = te.comp(te.inv(pallet), p)
+            tip = x + ts.TIPS * math.cos(yaw)
+            if tip >= -DEPTH / 2:
+                off = max(off, *(abs(y + (q - x) * math.tan(yaw)) for q in (-DEPTH / 2, min(tip, DEPTH / 2))))
+    out = {**by, "aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2), "fork_room_mm": round(POCKET_ROOM_MM - 1000 * off, 1),
+           "load": (first["lift"], first["lower"] or time.monotonic_ns(), rel, DEPTH / 2, WIDE / 2)}
     if first["lower"] is not None:
         out["at"] = te.comp(truth.at(first["lower"]), rel)
         off = te.comp(te.inv(s["drop"]), out["at"])
@@ -122,22 +134,17 @@ def judged(r, s, since_ns=0) -> dict:
 @pytest.mark.parametrize("name", list(SCENES))
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     s, off = SCENES[name], set(os.environ.get("FK_OFF", "whole").split(","))
-    sooner, held, stands = float(os.environ.get("FK_STEP_OUT_M", "0")), [], {}
+    sooner, tell = float(os.environ.get("FK_STEP_OUT_M") or 0), tmp_path / "world.json"
+    monkeypatch.setenv("FK_STEP_OUT_WORLD", str(tell))
     room_ = s.get("room", ROOM)
-    if sooner > 0.0:
-        x0, x1, y0, y1 = room_
-        ts.stands_off(monkeypatch, sooner, [
-            *(list(q) for q in s.get("boxes", ())), [(x0 + x1) / 2, y0, (x1 - x0) / 2, 0.0, 0.0], [(x0 + x1) / 2, y1, (x1 - x0) / 2, 0.0, 0.0],
-            [x0, (y0 + y1) / 2, 0.0, (y1 - y0) / 2, 0.0], [x1, (y0 + y1) / 2, 0.0, (y1 - y0) / 2, 0.0],
-            *([q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"]))], held,
-            lambda: [w.there[0] for w in stands.values() if w.there is not None])
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO) as r:
-        stands["world"] = r.run.scan.world
+        if sooner > 0.0:  # the pallet where it stands and where it goes are on the map as the walls are
+            r.run.scan.world.known, r.run.scan.world.tell = [[q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"])], str(tell)
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
@@ -146,11 +153,13 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
         for k in range(s.get("jobs", 1)):
             end, took, since, seen = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads())
             try:
-                end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=("cusp_off_tolerance", "blade_way_blocked"), again=k > 0)
+                end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked"), again=k > 0)
             finally:
                 moved = [t["move"] for t in told if t.get("answer") == "ack"]
                 put = (s["drop"][0] + sum(m[0] for m in moved), s["drop"][1] + sum(m[1] for m in moved), s["drop"][2])
-                room, how = r.run.scan.world.room_left(since), judged(r, {**s, "drop": put}, since)
+                how = judged(r, {**s, "drop": put}, since)
+                room = r.run.scan.world.room_left(since, how.pop("load", None))
+                held = [json.loads(q) for q in open(f"{tell}.held")] if os.path.exists(f"{tell}.held") else []
                 at = how.pop("at", None)
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
                                               "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told} if told else {}),
@@ -158,7 +167,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 print("SCENARIO", row)
                 with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept
                     f.write(row + "\n")
-            ends.append((end["reason"], room))
+            ends.append((end["reason"], room, how.get("fork_room_mm")))
             if k + 1 < s.get("jobs", 1):  # picked where it was told to have been put down, and brought back where it was
                 (tmp_path / "pallet_now.json").write_text(json.dumps(at))
                 r.picked, back = list(r.c.status["placement"]["put_down"][-1]["pose"]), r.picked if k else home
@@ -168,3 +177,4 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     assert all(q[0] == "complete" for q in ends), ends
     room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room
+    assert all(q[2] is None or q[2] > 0.0 for q in ends), [q[2] for q in ends]

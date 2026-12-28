@@ -62,3 +62,37 @@ def test_the_seconds_stood_for_a_person_and_those_until_it_goes_on():
         w(int(t * 1e9), 0, 8, 12.0)
     got = w.room_left()
     assert got["stood_for_people_s"] == [pytest.approx(3.0, abs=0.4)] and got["off_again_s"] == [pytest.approx(2.1, abs=0.3)]
+
+
+def test_what_the_forks_carry_touches_too_and_a_step_of_millimetres_counts():
+    w = ts.World(Path_(lambda ns: ((0.0, 0.006, 0.0)[min(ns, 2)], 0.0, 0.0)), room=(-9.0, 9.0, -9.0, 9.0), boxes=[[1.30 + 0.004 + 0.1, 0.0, 0.1, 0.5, 0.0]])
+    w.truth.at(1), w.truth.at(2)
+    assert w.room_left()["things_m"] == pytest.approx(0.008)
+    assert w.room_left(load=(0, 2, (1.1625, 0.0, 0.0), 0.1475, 0.2275))["things_m"] == 0.0  # its far side is at 1.310 m
+
+
+def test_standing_sooner_asks_only_before_what_is_on_no_map(monkeypatch, tmp_path):
+    from types import SimpleNamespace as N
+
+    from forklift_core.control import drive_permission as dp
+
+    monkeypatch.setattr(dp.DrivePermission, "allowed_speed", lambda self, *a, **k: (0.2, "ok"))
+    tell = tmp_path / "world.json"
+    ts.stands_off(0.22, str(tell))
+    stopping = dp.StoppingModel(latency_s=0.1, decel_mps2=0.5, margin_m=0.02)
+    snap = N(origin_x_m=0.0, origin_y_m=0.0, resolution_m=0.05)
+    path = N(blocked="occupied", blocked_cells=((30, 0),), verified_m=0.2)  # 1.525, 0.025 m ahead of the odometry's own place
+    me = N(path_check=path, snapshot=snap, last_estop=N(blocked=None, blocked_cells=(), verified_m=0.3), _driven_since_m=0.0, config=N(stopping=stopping))
+    ask = lambda: dp.DrivePermission.allowed_speed(me, 0.0, {}, current_pose=(0.0, 0.0, 0.0))  # noqa: E731
+    w = ts.World(Path_(lambda ns: (5.0, 0.0, 0.0)), room=(-9.0, 9.0, -9.0, 9.0), people=())
+    w.tell = str(tell)
+    assert ask() == (0.2, "ok")  # nothing told yet
+    w(0, 98_000_000, 8, 12.0)
+    assert ask() == (0.0, "occupied")  # 6.5 m on the truth's own ground: nothing is there on the map
+    w.known = [[6.6, 0.0, 0.1, 0.1, 0.0]]
+    w(0, 98_000_000, 8, 12.0)
+    assert ask() == (0.2, "ok")
+    w.there = [[6.5, 0.0, 0.2, 0.2, 0.0], 0, 10**19]  # a person before it
+    w(0, 98_000_000, 8, 12.0)
+    assert ask() == (0.0, "occupied")
+    assert len((tmp_path / "world.json.held").read_text().splitlines()) == 2
