@@ -103,6 +103,8 @@ FLOWS = {
         "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
     ("src/forklift_core/live/real_loop.py", "self.placement.register(self, msg['pallet_id'], msg['pose'])"): (
         "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"request"}))]),
+    ("src/forklift_core/live/real_placement.py", "self._drop_with_load(loop, msg)"): (  # plan 2026-12-29-drop-place-moves
+        "direct", None, [("src/forklift_core/live/real_placement.py", frozenset({"_drop_with_load"}))]),
     ("src/forklift_core/live/real_placement.py", "why"): (
         "call", "place_pallet", [("src/forklift_core/live/real_placement.py", frozenset({"place_pallet"}))]),
     # map placement D9: the pick height; the lift plan's own reasons are read in the test below
