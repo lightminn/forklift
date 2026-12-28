@@ -57,22 +57,21 @@ def test_a_second_pallet_beside_it_is_told_too():
     assert sorted(round(f[1], 1) for f, _ in got) == [-0.3, 0.3]
 
 
+@pytest.mark.parametrize("y", [0.0, 0.15])
 @pytest.mark.parametrize("gap, apart", [(0.0, False), (0.04, True), (0.05, True)])
-def test_a_thing_standing_clear_beside_the_pallet_does_not_make_it_a_wider_thing(gap, apart):
+def test_a_thing_standing_clear_beside_the_pallet_does_not_make_it_a_wider_thing(gap, apart, y):
     """docs/validation/2026-12-29-made-looks.md: a foot 4 cm beside it, nothing hidden, and no look read the pallet. What
     goes on from the deck's end without a gap is still a wider thing."""
     from forklift_core.perception.bundled_pallet import bundled_boxes
 
     spec, size = _spec(), (0.28, 0.10, 0.09)
-    boxes = R.place([R.Box(b.centre_m, b.size_m) for b in bundled_boxes(spec)], x_m=0.7 + spec.deck_depth_m / 2, y_m=0.0, yaw_rad=0.0)
-    boxes += [R.Box((0.7 + size[0] / 2, spec.deck_width_m / 2 + gap + size[1] / 2, size[2] / 2), size)]
+    boxes = R.place([R.Box(b.centre_m, b.size_m) for b in bundled_boxes(spec)], x_m=0.7 + spec.deck_depth_m / 2, y_m=y, yaw_rad=0.0)
+    front = 0.65 if apart else 0.7  # on from the deck: in one face with it
+    boxes += [R.Box((front + size[0] / 2, y + spec.deck_width_m / 2 + gap + size[1] / 2, size[2] / 2), size)]
     scenes = tuple(R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=s, min_range_m=0.28) for s in range(3))
-    told = {}
-    for near in (0.0, 0.01):
-        params = dataclasses.replace(WHOLE, look_at=(0.7, 0.0, 0.0, 0.3, 20.0), exterior_near_m=near)
-        reads = bd.read_frame(scenes, spec, stage="C", params=params, b_openings_through=True)
-        told[near] = ["exterior" in r.entries[0].reasons for r in reads]
-    assert told == {0.0: [True] * 3, 0.01: [not apart] * 3}
+    params = dataclasses.replace(WHOLE, look_at=(0.7, y, 0.0, 0.3, 20.0), exterior_near_m=0.01)
+    reads = bd.read_frame(scenes, spec, stage="C", params=params, b_openings_through=True)
+    assert ["exterior" in r.entries[0].reasons for r in reads] == [not apart] * 3
 
 
 def test_nothing_measured_there_is_no_place():

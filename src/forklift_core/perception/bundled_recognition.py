@@ -667,8 +667,10 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
         on_face = strip & (np.abs(s_obs) <= margin_s) & (h_obs >= spec.entry_height_m - margin_s)
         ext.append({"observed": int(strip.sum()), "share": _share(on_face.sum(), strip.sum())})
         if params.exterior_near_m > 0:
-            near = strip & (sign * uc < halfw + params.exterior_in_m + params.exterior_near_m)
-            ext[-1] |= {"near": int(near.sum()), "near_share": _share((on_face & near).sum(), near.sum())}
+            end = halfw + params.exterior_in_m + params.exterior_near_m
+            near = strip & (sign * uc < end)
+            # by where it returned: slantwise a ray goes through the gap and meets the thing's side past it
+            ext[-1] |= {"near": int(near.sum()), "near_share": _share((on_face & near & (sign * u_obs < end)).sum(), near.sum())}
     ev["exterior"] = ext
     # 3.5 floor check at the candidate site: stated floor (z = 0) vs the local one
     ev["floor_height_m"] = float(a * f[0] + b * f[1] + c)
