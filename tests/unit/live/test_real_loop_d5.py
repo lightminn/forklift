@@ -370,7 +370,7 @@ def test_a_continuation_past_its_decision_plus_w_is_link_stuck():
     r.submit()
     run_until(r, lambda rec: r.transport.partial_frame is not None and getattr(r, "_st", False), 8000)
     r.transport.stall = False
-    r.tick_cost_ns = 16 * 1_000_000  # the next tick (+20 ms) continues at +36 ms of the frame's decision
+    r.tick_cost_ns = 26 * 1_000_000  # the next tick (+20 ms) continues at +46 ms of the frame's decision
     rec = r.tick()
     r.tick_cost_ns = 0
     assert "link_stuck" in (rec.reason or "") and r.transport.resyncs == 1

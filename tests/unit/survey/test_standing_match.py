@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import sys
@@ -12,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from room_sim import FOOTPRINT, MOUNT, Room, run  # noqa: E402
+from room_sim import FOOTPRINT, LIDAR, MOUNT, Room, run  # noqa: E402
 from test_explore import ROOMS, factory, zone_of  # noqa: E402
 
 from forklift_core.sensors import bench_lidar  # noqa: E402
@@ -509,9 +510,10 @@ def test_a_repeat_of_the_room_is_refused_although_the_true_place_is_not_taken_it
     true one was no rival because it was just not good enough to be taken (Codex explore-handover-match r1-r3)."""
     teeth = [(-22, 22, -10.1, -10), (-22, 22, *wall)] + [(x, x + .05, *tooth) for x in np.arange(first, 22, every)]
     m = StandingMatcher(FOOTPRINT, MOUNT, StandingMatchConfig(range_max_m=14.0, count_by_wall=True))
+    lidar = dataclasses.replace(LIDAR, mount=(*LIDAR.mount[:3], MOUNT[2]))  # turned as the room's figures have it
 
     def looked(at):
-        r = np.asarray(bench_lidar.scan(at, teeth, beams=720, rmax=16.0)[1], dtype=np.float32)
+        r = np.asarray(bench_lidar.scan(at, teeth, lidar, beams=720, rmax=16.0)[1], dtype=np.float32)
         return [(r, -math.pi, 2 * math.pi / 720)] * 3
 
     m.look((0.0, 0.0, 0.0), looked((0.0, 0.0, 0.0)), 0.0)

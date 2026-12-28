@@ -148,7 +148,7 @@ class _Layer:
 def permission_core(speed, *, phase="transport", blocked=None, pocket_check=None, act=True):
     layer = _Layer(blocked)
     hooks = SimpleNamespace(safety_speed=lambda: speed, truth_rear=lambda: np.zeros(3), require=lambda ok, why: None,
-                            save_npz=lambda *a, **k: None, lift_position=lambda: 0.0)
+                            save_npz=lambda *a, **k: None, lift_position=lambda: 0.0, slam_odom_base=lambda: None)
     opts = SimpleNamespace(drive_geometry=None, command_accel_mps2=0.8, obstacle_act=act, real_vehicle=True,
                            pocket_check=pocket_check is not None, grid_planning=False, restart_confirm_scans=0)
     obstacle = {"layer": layer, "applied": (0.0, 0.0, 0.0), "ticks": {}, "min_allowed": {}, "slowed": {},

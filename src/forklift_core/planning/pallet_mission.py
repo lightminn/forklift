@@ -560,6 +560,8 @@ class SyntheticMissionGeometry:
     # than lidar_plane_m. Off (0) by default; a record leaves both out while they hold their defaults.
     lidar_keepout_m: float = field(default=0.0, metadata={"record_omit_default": True})
     lidar_plane_m: float = field(default=LIDAR_PLANE_M, metadata={"record_omit_default": True})
+    # the pallet kind's own insertion depth in place of the 0.6 rule (``target_insertion_depth_m``); None: the rule
+    kind_insert_m: float | None = field(default=None, metadata={"record_omit_default": True})
 
     inserted_offset_m: float = field(init=False)
     approach_offset_m: float = field(init=False)
@@ -569,7 +571,7 @@ class SyntheticMissionGeometry:
 
     def __post_init__(self) -> None:
         d = target_insertion_depth_m(
-            self.pallet_depth_m, self.carriage_limit_m, self.insertion_reserve_m
+            self.pallet_depth_m, self.carriage_limit_m, self.insertion_reserve_m, self.kind_insert_m
         )
         inserted = self.axle_to_fork_tip_m + self.pallet_depth_m / 2 - d
         approach = (
@@ -644,7 +646,7 @@ def _others_of(scenario, geometry) -> tuple:
     got = getattr(scenario, "others", None)
     if got is None:
         return (lambda leg: ()), (), ()
-    return got.on, tuple(got.parts), (*got.parts, op.load_part(geometry))
+    return got.on, tuple(got.parts), (*got.parts, op.load_part(geometry, got.load))
 
 
 def others_blocking(kind: str, scenario, geometry, way):

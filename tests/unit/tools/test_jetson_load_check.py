@@ -120,7 +120,7 @@ def test_the_policy_hash_is_the_preconditions_own_rule():
 @pytest.mark.parametrize("change, why", [
     ({"late": {300: 45}}, "tick"),               # a skipped 50 Hz boundary
     ({"state_lag_ms": 51.0}, "state"),          # every STATE older than 50 ms at its tick
-    ({"gate_ms": 26.0}, "gate"),                # the send gate past 25 ms after the tick's start
+    ({"gate_ms": 36.0}, "gate"),                # the send gate past 35 ms after the tick's start
     ({"n": 499}, "gate"),                       # fewer than 500 normal DRIVE candidates
     ({"verdicts": {10: "tick_slow:wait"}}, "gate"),
     ({"verdicts": {10: "write_late:alarm"}}, "gate"),
@@ -244,7 +244,7 @@ def test_the_cli_exit_codes(tmp_path, capsys):
     out = tmp_path / "c14.json"
     assert chk.main([str(p), "--lidar", str(lp), "--json", str(out)]) == 0
     assert json.loads(out.read_text(encoding="utf-8"))["verdict"] == "pass"
-    p.write_text("".join(json.dumps(r) + "\n" for r in run_rows(lp, gate_ms=26.0)), encoding="utf-8")
+    p.write_text("".join(json.dumps(r) + "\n" for r in run_rows(lp, gate_ms=36.0)), encoding="utf-8")
     assert chk.main([str(p), "--lidar", str(lp)]) == 1
     p.write_text("".join(json.dumps(r) + "\n" for r in run_rows(lp, end=False)), encoding="utf-8")
     assert chk.main([str(tmp_path), "--lidar", str(lp)]) == 2  # a run folder is read as its run.jsonl
@@ -259,7 +259,7 @@ def test_a_skip_is_told_by_the_runners_boundary_and_a_record_without_it_cannot_t
     r = judge(tmp_path, run_rows(lp, due=False), lp)
     assert r["verdict"] == "undecidable" and r["ticks"]["skipped"] is None
     assert any(w.startswith("tick:no due_ns") for w in r["why"]), r["why"]
-    r = judge(tmp_path, run_rows(lp, due=False, gate_ms=26.0), lp)  # a breach still fails without the schedule
+    r = judge(tmp_path, run_rows(lp, due=False, gate_ms=36.0), lp)  # a breach still fails without the schedule
     assert r["verdict"] == "fail", r["why"]
 
 
@@ -270,7 +270,7 @@ def test_a_skip_is_told_by_the_runners_boundary_and_a_record_without_it_cannot_t
 ])
 def test_a_record_that_is_no_evidence_is_undecidable_even_with_a_breach(tmp_path, head_kw, end_kw, why):
     lp, _raw = lidar_file(tmp_path)
-    r = judge(tmp_path, run_rows(lp, head_kw=head_kw, end_kw=end_kw, gate_ms=26.0), lp)
+    r = judge(tmp_path, run_rows(lp, head_kw=head_kw, end_kw=end_kw, gate_ms=36.0), lp)
     assert r["verdict"] == "undecidable" and any(w.startswith(why) for w in r["why"]), r["why"]
 
 

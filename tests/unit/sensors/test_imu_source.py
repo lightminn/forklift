@@ -132,16 +132,63 @@ def test_a_device_restart_stops_the_source():
     assert s.counts["stopped"] == 6
 
 
-def test_a_delay_over_the_bound_opens_a_generation_and_gives_nothing_more():
-    """Codex 7b round 1 P1-3: device 5 ms on, host 27 ms -- 22 ms over 20 + 1. The interval [receipt - bound,
-    receipt] no longer holds: nothing from here on, the rest recorded as bound_broken."""
+def held(s, host0_ms, dev0_us, hold_ms, *, then=40):
+    """This program held up for ``hold_ms``: what was taken meanwhile is all received at its end, then in time again."""
+    n = hold_ms // 5
+    for k in range(n):
+        s.push((host0_ms + hold_ms) * MS + k * 10_000, "a", dev0_us + 5_000 * k, "hardware_clock", G)
+    feed(s, host0_ms + hold_ms + 5, dev0_us + 5_000 * (n + 1), then)
+    return n
+
+
+def test_one_late_sample_is_dropped_alone_and_the_reading_goes_on():
+    """The truck, 2026-12-28 20:47, 20:50 and 20:51: 116, 115 and 124 ms once, as a mission starts, and no baseline came
+    until the program was started again."""
     s, _ = src()
-    feed(s, 100, 0, 2)
-    s.push((105 + 5 + 22) * MS, "a", 10_000, "hardware_clock", G)
-    feed(s, 137, 15_000, 5)
+    feed(s, 100, 0, 5)
+    s.push((120 + 5 + 80) * MS, "a", 25_000, "hardware_clock", G)
+    feed(s, 210, 110_000, 40)
+    out = s.samples(5000 * MS, 1000)
+    assert len(out) == 45 and {g for g, *_ in out} == {1}
+    assert s.counts["bound_broken"] == 1 and not s.bound_broken and s.stopped is None
+    d = s.delay_diag()
+    assert (d["late_n"], d["apart"], d["mismatch_ns"]) == (1, False, None) and 79 * MS < d["late_max_ns"] <= 80 * MS
+
+
+@pytest.mark.parametrize("hold_ms", [30, 90, 120, 300, 490, 1500])
+def test_a_program_held_up_drops_its_late_samples_and_goes_on(hold_ms):
+    s, _ = src()
+    feed(s, 100, 0, 20)
+    n = held(s, 200, 100_000, hold_ms)
+    out = s.samples(5000 * MS, 1000)
+    late = s.counts["bound_broken"]
+    assert len(out) >= 20 + 40 - 4 and 0 < late < n and not s.bound_broken and s.stopped is None
+    assert out[-1][2] == (200 + hold_ms + 5 * 40) * MS and s.delay_diag()["exceeded"] is not None
+
+
+@pytest.mark.parametrize("late_ms, apart", [(300, False), (495, False), (505, True), (3000, True)])
+def test_only_lateness_that_lasts_is_the_clocks_apart_and_it_ends_by_itself(late_ms, apart):
+    """Each sample 60 ms late, for ``late_ms``: longer than ``LATE_LASTS_S`` the clocks are apart. Nothing late is given; the
+    first sample in time again is, joined to nothing before it once the clocks were apart."""
+    s, _ = src()
+    feed(s, 100, 0, 20)
+    n, before = late_ms // 5 + 1, s.samples(200 * MS, 64)
+    for k in range(n):
+        feed(s, 260 + 5 * k, 100_000 + 5_000 * k, 1)
+        before += s.samples((260 + 5 * k) * MS, 64)
+    assert len(before) == 20 and s.counts["bound_broken"] == n and s.bound_broken is apart and s.stopped is None
+    assert s.delay_diag()["exceeded"] is (True if apart else s.delay_diag()["exceeded"]) and s.generation() == 1 + apart
+    feed(s, 270 + late_ms, 100_000 + 5_000 * (n + 13), 20)
+    out = s.samples(9000 * MS, 1000)
+    assert len(out) == 20 and {g for g, *_ in out} == {1 + apart} and not s.bound_broken
+
+
+def test_a_first_sample_received_late_is_left_behind_by_the_next_in_time():
+    s, _ = src()
+    s.push(200 * MS, "a", 0, "hardware_clock", G)  # taken at 100
+    feed(s, 205, 105_000, 20)
     out = s.samples(500 * MS, 64)
-    assert [g for g, *_ in out] == [1, 1] and s.generation_why == "clock_mismatch" and s.generation() == 2
-    assert s.bound_broken and s.counts["bound_broken"] == 6
+    assert [g for g, *_ in out] == [1] + [2] * 20 and s.generation_why == "late_before" and s.stopped is None
 
 
 def test_the_mismatch_threshold_is_the_bound_plus_1_ms_plus_100_ppm():
@@ -151,7 +198,7 @@ def test_the_mismatch_threshold_is_the_bound_plus_1_ms_plus_100_ppm():
         s.push(100 * MS, "a", 0, "hardware_clock", G)
         s.push(105 * MS + 21 * MS + extra_ns, "a", 5_000, "hardware_clock", G)
         s.samples(500 * MS, 64)
-        assert s.bound_broken is broken, extra_ns
+        assert s.counts["bound_broken"] == broken, extra_ns
 
 
 def test_jitter_within_the_bound_is_no_generation():
@@ -184,19 +231,18 @@ def test_a_receive_gap_seen_only_when_the_next_sample_is_read_opens_a_generation
     assert [g for g, *_ in s.samples(400 * MS, 64)] == [1, 1, 2, 2]
 
 
-def test_a_queue_overflow_stops_the_source_after_the_samples_before_the_hole():
-    """Codex 7b round 5 P1: a dropped frame's duplicate and clock evidence is gone with it (its re-sent copy could
-    pass as new) -- an overflow is a new generation and the source stops."""
+def test_a_queue_overflow_is_a_new_generation_and_the_reading_goes_on():
+    """A loop that stood for as long as the queue holds (2 s): the oldest are dropped, what is left is of a new generation, and
+    a frame sent twice around the hole is still seen by the clock's own last time."""
     s, _ = src(replace(MEASURED, queue_max=4))
-    feed(s, 100, 0, 6)
+    feed(s, 100, 0, 3)
+    assert len(s.samples(110 * MS, 64)) == 3
+    feed(s, 115, 15_000, 8)
     out = s.samples(400 * MS, 64)
-    assert out == [] and s.stopped == "overflow" and s.counts["overflow"] == 2 and s.counts["stopped"] == 4
-    s, _ = src(replace(MEASURED, queue_max=1))
-    s.push(100 * MS, "a", 0, "hardware_clock", G)
-    s.samples(100 * MS, 64)
-    s.push(105 * MS, "a", 15_000, "hardware_clock", G)
-    s.push(135 * MS, "a", 15_000, "hardware_clock", G)  # the first copy pushed out: its re-send
-    assert s.samples(200 * MS, 64) == [] and s.stopped == "overflow"
+    assert s.counts["overflow"] == 4 and s.stopped is None and s.generation_why == "overflow"
+    assert [(g, hi) for g, _, hi, _ in out] == [(s.gen, 150 * MS)]  # the ones that may be of before the hole left out
+    s.push(151 * MS, "a", 50_000, "hardware_clock", G)
+    assert s.samples(200 * MS, 64) == [] and s.counts["dup"] == 1
 
 
 def test_a_merged_boundary_records_the_loss_at_its_own_time():
@@ -272,7 +318,7 @@ def _stream():
     s.push(121 * MS, "a", 5_000, "hardware_clock", G)  # dup of the last
     s.push(122 * MS, "a", 1_000, "hardware_clock", G)  # 4 ms back: late
     s.push(123 * MS, "a", None, "hardware_clock", G)
-    feed(s, 142, 10_000, 2)  # device 5 ms on, host 27 ms: the bound broken
+    feed(s, 142, 10_000, 2)  # device 5 ms on, host 27 ms: received late
     feed(s, 150, WRAP_US - 100_000, 2)  # then a restart: given nothing either
     s.samples(1_000 * MS, 64)
     return s.drain_rows()
@@ -281,8 +327,8 @@ def _stream():
 def test_every_accel_sample_is_a_row_with_its_verdict_and_interval():
     rows = _stream()
     imu = [r for r in rows if r["t"] == "imu"]
-    assert [r["verdict"] for r in imu] == ["ok"] * 4 + ["dup", "late", "missing_dev"] + ["bound_broken"] * 4
-    assert [r["why"] for r in rows if r["t"] == "imu_gen"] == ["clock_mismatch"]
+    assert [r["verdict"] for r in imu] == ["ok"] * 4 + ["dup", "late", "missing_dev"] + ["bound_broken"] * 2 + ["stopped"] * 2
+    assert [r["why"] for r in rows if r["t"] == "imu_gen"] == ["device_restart"]
     assert all((r["lo"], r["hi"]) == (r["host_ns"] - 20 * MS, r["host_ns"]) for r in imu if r["verdict"] == "ok")
 
 
@@ -293,7 +339,7 @@ def test_a_records_raw_fields_replay_to_the_same_rows(tmp_path):
     back = [json.loads(line) for line in path.read_text().splitlines()]
     again = replay(MEASURED, back).drain_rows()
     assert [r for r in again if r["t"] == "imu"] == [r for r in rows if r["t"] == "imu"]
-    assert [r["why"] for r in again if r["t"] == "imu_gen"] == ["clock_mismatch"]
+    assert [r["why"] for r in again if r["t"] == "imu_gen"] == ["device_restart"]
 
 
 def test_an_imu_record_file_replays_its_accel_rows():
@@ -391,7 +437,7 @@ JETSON = Path(__file__).resolve().parents[3] / "docs/validation/assets/hw-day-20
 
 def test_the_jetson_record_of_2026_11_17_replays():
     """The real imu_record/1 file (120 s, every dev_us null): every accel sample is taken on its device-clock
-    timestamp under the provisional 30 ms bound, one generation; under 10 ms the bound breaks at once."""
+    timestamp under the provisional 30 ms bound, one generation; under 10 ms some come late."""
     import lzma
 
     with lzma.open(JETSON, "rt") as f:
@@ -399,7 +445,8 @@ def test_the_jetson_record_of_2026_11_17_replays():
     s = replay(CFG, rows)
     assert s.counts["accepted"] == s.counts["dev_from_ts"] == 24060 and s.gen == 1
     assert s.counts["gyro"] == 48071
-    assert replay(replace(CFG, provisional_delay_bound_s=0.01), rows).bound_broken
+    s10 = replay(replace(CFG, provisional_delay_bound_s=0.01), rows)
+    assert s10.delay_diag()["late_n"] > 0 and s10.stopped is None
 
 
 def _ok_gaps(rows, limit_ns=50 * MS):
@@ -467,7 +514,7 @@ def test_a_delay_building_up_over_several_samples_breaks_the_bound():
     for k in range(5):
         s.push((1000 + 15 * k) * MS, "a", 5_000 * k, "hardware_clock", G)
     out = s.samples(2000 * MS, 64)
-    assert len(out) == 3 and s.bound_broken  # 0, 10, 20 ms behind: the 30 ms one breaks it
+    assert len(out) == 3 and s.counts["bound_broken"] == 2  # 0, 10, 20 ms behind: from the 30 ms one on they are late
 
 
 def test_a_delay_behind_a_receive_gap_is_still_caught():
@@ -476,17 +523,16 @@ def test_a_delay_behind_a_receive_gap_is_still_caught():
     s.push(1000 * MS, "a", 0, "hardware_clock", G)
     s.push(1125 * MS, "a", 5_000, "hardware_clock", G)
     s.samples(2000 * MS, 64)
-    assert s.bound_broken and s.counts["accepted"] == 1
+    assert s.counts["bound_broken"] == 1 and s.counts["accepted"] == 1
 
 
 def test_a_device_clock_timestamp_jumping_a_whole_turn_is_no_step():
-    """P1-4: get_timestamp() 1000 ms -> 4295972.296 ms (a 32-bit turn on) in 5 ms of host time breaks the bound;
-    a turn back is a restart; a counter folded at 32 bits steps across."""
+    """P1-4: get_timestamp() 1000 ms -> 4295972.296 ms (a 32-bit turn on) in 5 ms of host time is joined to
+    nothing before it; a turn back is a restart; a counter folded at 32 bits steps across."""
     s, _ = src()
     s.push(100 * MS, "a", None, "hardware_clock", G, ts_ms=1000.0)
     s.push(105 * MS, "a", None, "hardware_clock", G, ts_ms=1000.0 + 4294967.296)
-    s.samples(200 * MS, 64)
-    assert s.bound_broken
+    assert [g for g, *_ in s.samples(200 * MS, 64)] == [1, 2] and s.generation_why == "late_before"
     s, _ = src()
     s.push(100 * MS, "a", None, "hardware_clock", G, ts_ms=4294967.296 + 1000.0)
     s.push(105 * MS, "a", None, "hardware_clock", G, ts_ms=1005.0)
@@ -559,7 +605,7 @@ def test_the_bound_verdict_does_not_depend_on_the_hosts_uptime():
             s.push(base + 100 * MS, "a", 0, "hardware_clock", G)
             s.push(base + 105 * MS + extra, "a", 5_000, "hardware_clock", G)
             s.samples(base + 500 * MS, 64)
-            assert s.bound_broken is broken, (base, extra)
+            assert s.counts["bound_broken"] == broken, (base, extra)
 
 
 def test_boundaries_next_to_each_other_are_one_so_the_callback_work_stays_bounded():
@@ -585,13 +631,13 @@ def test_a_loss_reported_again_before_any_sample_is_the_same_loss():
 
 # --- Codex 7b round 4 ------------------------------------------------------------------------------------------------
 def test_a_sample_not_counted_after_a_boundary_still_counts_for_the_bound():
-    """P1-2: (100, 0) -> (205, 85) -> (225, 140) ms receipt/device: the last two differ by 35 ms of delay -- the
-    bound is broken even though the 205 ms one is not counted after the receive gap."""
+    """P1-2: (100, 0) -> (205, 85) -> (225, 140) ms receipt/device: the last two differ by 35 ms of delay -- seen
+    even though the 205 ms one is not counted after the receive gap: the last is joined to nothing before it."""
     s, _ = src()
     for host, dev in ((100, 0), (205, 85), (225, 140)):
         s.push(host * MS, "a", dev * 1000, "hardware_clock", G)
-    s.samples(300 * MS, 64)
-    assert s.bound_broken and s.counts["accepted"] == 1
+    out = s.samples(300 * MS, 64)
+    assert len(out) == 2 and s.generation_why == "late_before" and out[1][0] == s.gen == 3
 
 
 def test_a_time_source_switching_stops_the_source_at_the_first_switch():
@@ -612,7 +658,7 @@ def test_a_whole_turn_jump_after_a_fold_is_still_caught():
     for k, ts in enumerate((4294964.796, 2.5, 4294974.796, 12.5)):
         s.push((100 + 5 * k) * MS, "a", None, "hardware_clock", G, ts_ms=ts)
     out = s.samples(200 * MS, 64)
-    assert len(out) == 2 and s.bound_broken
+    assert [g for g, *_ in out] == [1, 1, 2] and s.stopped == "device_restart"
 
 
 def test_a_receive_gap_is_decided_from_one_receipt_history():

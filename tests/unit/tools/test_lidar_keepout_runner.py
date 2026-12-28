@@ -44,7 +44,7 @@ def test_the_recorded_geometry_gains_the_keepout_only_when_it_is_set():
 
     off = record(SyntheticMissionGeometry())
     assert "lidar_keepout_m" not in off and "lidar_plane_m" not in off
-    assert set(off) == set(asdict(SyntheticMissionGeometry())) - {"lidar_keepout_m", "lidar_plane_m"}
+    assert set(off) == set(asdict(SyntheticMissionGeometry())) - {"lidar_keepout_m", "lidar_plane_m", "kind_insert_m"}
     assert record(SyntheticMissionGeometry(lidar_keepout_m=0.15))["lidar_keepout_m"] == 0.15
 
 

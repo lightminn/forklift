@@ -17,10 +17,15 @@ interval added (design 5):
   generation, and ``generation()`` counts every boundary already queued. After a receive gap only samples with
   ``lo`` not before it count (design 3.1). A wrap of the 32-bit device time is a forward step;
 - a new device clock -- ``lost()`` (the device gone), the device time going back more than ``restart_back_us`` (a
-  restart), its source changing --, a queue overflow (the dropped frames' duplicate and clock evidence is gone), or
-  any two samples of the clock whose delays (receipt minus device time) differ by more than the bound + 1 ms + 100
-  ppm of their device time apart (the bound broken): a new generation, and the source stops (``stopped``; nothing is
-  given from then on, the rest recorded). 7b never reopens the device;
+  restart), its source changing: a new generation, and the source stops (``stopped``; nothing is given from then on,
+  the rest recorded). 7b never reopens the device;
+- a queue overflow (the loop stood for ``queue_max`` samples): a new generation at the hole, the reading goes on;
+- a sample received late: its delay (receipt minus device time) over the clock's least one by more than the bound + 1
+  ms + 100 ppm of their device time apart. It alone is dropped (``bound_broken``) and the reading goes on: this program
+  held up for 0.1 s receives a few of them (truck 2026-12-28, three starts of three). Late ones and nothing else for
+  ``LATE_LASTS_S``: the clocks are apart (``bound_broken``, a new generation), nothing is given until a sample is in
+  time again. A sample earlier than one given before by more than that says the one given was late: a new generation
+  from here on;
 - dropped and counted: gyro samples (the watch reads accel), a receipt not after the last one taken
   (``not_newer``), samples with no device time, the same device time again (``dup``), a small step back
   (``late``), a sample that may predate the latest boundary (``before_boundary``). The device time is the frame
@@ -55,6 +60,7 @@ MISMATCH_SLACK_NS = 1_000_000  # the delay spread allowed between two samples: t
 DRIFT = 1e-4  # device time apart (100 ppm of device clock drift against the host's)
 MARKS_PER_CALL = 64  # boundaries applied by one generation() call
 DIAG_BIN_NS = 100_000  # the delay spread's histogram bin (0.1 ms): p99 is read from it in bounded memory
+LATE_LASTS_S = 0.5  # late samples only, for so long by their receipts: no hold-up of this program, the clocks are apart
 LOCK_POLL_S = 0.002  # a read waiting on the queue lock looks at the owner's loss probe this often (5b-2b r2 P2)
 
 
@@ -241,8 +247,7 @@ class ImuSource:
         # final, at_ns) generation boundaries -- a receive gap, an overflow hole or a loss sits where it happened, so
         # the samples before it keep the old generation (Codex 7b round 1 P1-2). ``until_ns``: the latest instant it
         # covers; ``n``: the generations it stands for (merged boundaries keep their count, round 4 P3); ``final``:
-        # the source stops there (a loss, or an overflow -- the dropped frames' duplicate and clock evidence is gone,
-        # round 5 P1); ``at_ns``: when ``why`` itself happened (the record's time, round 5 P3). Adjacent boundaries are merged, so the queue never holds more boundaries
+        # the source stops there (a loss); ``at_ns``: when ``why`` itself happened (the record's time, round 5 P3). Adjacent boundaries are merged, so the queue never holds more boundaries
         # than samples + 1 and every field stays one value (round 3-4 P2: the callback's work under the lock is
         # bounded). Receipt times and receive gaps are decided here, on the callback's side, from one monotonic
         # receipt history (round 2 P1-2, round 4 P2)
@@ -261,9 +266,9 @@ class ImuSource:
         self._seen = self._gen  # the newest generation the loop was given: an answer or a sample's tag
         self.generation_why: str | None = None
         self._boundary_ns: int | None = None  # the latest boundary's time: a new sample's lo must not precede it
-        # why the source gives nothing more: "clock_mismatch" (the bound broken, round 1 P1-3) or a change of device
-        # clock -- a loss, a restart, a new time source (round 4 P1-1: 7b never reopens the device, so whatever
-        # arrives after is of unknown provenance). Recorded; the run must be started again
+        # why the source gives nothing more: a change of device clock -- a loss, a restart, a new time source (round 4
+        # P1-1: 7b never reopens the device, so whatever arrives after is of unknown provenance). Recorded; the run must
+        # be started again
         self.stopped: str | None = None
         self.last_generation_ns: int | None = None  # the instant of the last generation() call
         self.last_read_capped = False  # the last read stopped at its budget with more due (round 1 P2)
@@ -275,6 +280,8 @@ class ImuSource:
         # P2): min of 10 * off - ext_us and max of 10 * off + ext_us, off = host_ns - 1000 * ext_us
         self._min_b: int | None = None
         self._max_a: int | None = None
+        self._late_since: int | None = None  # the receipt of the first of the late samples running now
+        self._apart = False  # they lasted: the clocks are apart, until a sample is in time again
         self._last_taken: int | None = None  # the last accepted receipt (``hi`` only increases)
         self.counts = {"accepted": 0, "gyro": 0, "missing_dev": 0, "dev_from_ts": 0, "dup": 0, "late": 0,
                        "not_newer": 0, "before_boundary": 0, "bound_broken": 0, "stopped": 0, "overflow": 0,
@@ -285,10 +292,17 @@ class ImuSource:
         # 5b-2b withdrawal input (design 2.3): each judged sample's delay spread against the earlier samples of its
         # device clock -- the quantity the mismatch judgement holds to the bound -- as a max and a bounded histogram
         self._diag_n, self._diag_max, self._diag_hist, self._diag_mismatch = 0, None, {}, None
+        self._diag_late, self._diag_late_max = 0, None  # the late samples dropped, and the latest of them
+
+    @property
+    def gone(self) -> bool:
+        """The device itself is lost: nothing comes any more, and nothing it gave is a passing lateness."""
+        return str(self.stopped or "").startswith("lost:") or self._probe is not None and self._probe() is not None
 
     @property
     def bound_broken(self) -> bool:
-        return self.stopped == "clock_mismatch"
+        """The clocks are apart now: every sample of the last ``LATE_LASTS_S`` came late. Over at the first in time."""
+        return self._apart
 
     # --- the SDK side: queue only ----------------------------------------------------------------------------------
     def on_sample(self, stream, dev_us, ts_ms, dom, xyz) -> None:
@@ -349,7 +363,7 @@ class ImuSource:
             e = self._queue.popleft()
             self._nq -= 1
             self.counts["overflow"] += 1
-            self._add_mark(("m", e[1], "overflow", e[1], 1, True, e[1]), at_head=True)
+            self._add_mark(("m", e[1], "overflow", e[1], 1, False, e[1]), at_head=True)
         if head is not None:
             self._add_mark(head, at_head=True)
 
@@ -550,7 +564,7 @@ class ImuSource:
         if self._last_taken is not None and host <= self._last_taken:
             return "not_newer"  # a receipt going back is never given (round 1 P2), whatever the device time says
         if self.stopped is not None:
-            return "bound_broken" if self.stopped == "clock_mismatch" else "stopped"
+            return "stopped"
         if dev is None:
             return "missing_dev"
         if self._clk_last is not None and src != self._clk_src:
@@ -575,13 +589,20 @@ class ImuSource:
         b, a = off10 - ext, off10 + ext
         tol10 = 10 * (self.bound_ns + MISMATCH_SLACK_NS)
         if self._min_b is not None:
-            self._note_spread(max(b - self._min_b, self._max_a - a, 0), tol10)
-        if self._min_b is not None and (b - self._min_b > tol10 or self._max_a - a > tol10):
-            # the delays of this clock's samples spread wider than the bound allows: the bound is broken (or a
-            # restart the step cannot see). Nothing is given from here on (design 3.1; round 1 P1-3)
-            self._stop("clock_mismatch", host)
-            return "bound_broken"
+            self._note_spread(max(b - self._min_b, self._max_a - a, 0))
         self._clk_last, self._clk_src, self._clk_ext, self._clk_folded = dev, src, ext, folded
+        if self._min_b is not None and b - self._min_b > tol10:
+            # received late: its interval would not hold it. The envelope stays as it was, the next is judged on it
+            self._note_late(host, b - self._min_b)
+            return "bound_broken"
+        self._late_since, self._apart = None, False
+        if self._max_a is not None and self._max_a - a > tol10:
+            # the late one was given before (the clock's first, say): what came until now is not joined to this
+            self._diag_late += 1
+            spread_ns = -(-(self._max_a - a) // 10)
+            self._diag_late_max = spread_ns if self._diag_late_max is None else max(self._diag_late_max, spread_ns)
+            self._min_b = self._max_a = None
+            self._new_generation("late_before", host)
         self._min_b = b if self._min_b is None else min(self._min_b, b)
         self._max_a = a if self._max_a is None else max(self._max_a, a)
         if self._boundary_ns is not None and host - self.bound_ns < self._boundary_ns:
@@ -590,20 +611,30 @@ class ImuSource:
             return "before_boundary"
         return "ok"
 
-    def _note_spread(self, spread10: int, tol10: int) -> None:
-        """``spread10``: the spread in the judgement's own units (10 x ns), compared there; kept rounded up in ns."""
+    def _note_late(self, host: int, spread10: int) -> None:
+        spread_ns = -(-spread10 // 10)
+        self._diag_late += 1
+        self._diag_late_max = spread_ns if self._diag_late_max is None else max(self._diag_late_max, spread_ns)
+        self._late_since = host if self._late_since is None else self._late_since
+        if not self._apart and host - self._late_since >= LATE_LASTS_S * 1e9:
+            self._apart = True
+            if self._diag_mismatch is None:
+                self._diag_mismatch = spread_ns  # withdrawal evidence (plan step 6): the bound itself does not hold
+            self._new_generation("clock_mismatch", host)
+
+    def _note_spread(self, spread10: int) -> None:
+        """``spread10``: the spread in the judgement's own units (10 x ns); kept rounded up in ns."""
         spread_ns = -(-spread10 // 10)
         self._diag_n += 1
         self._diag_max = spread_ns if self._diag_max is None else max(self._diag_max, spread_ns)
         k = spread_ns // DIAG_BIN_NS
         self._diag_hist[k] = self._diag_hist.get(k, 0) + 1
-        if spread10 > tol10 and self._diag_mismatch is None:
-            self._diag_mismatch = spread_ns  # the clock_mismatch's own sample: withdrawal evidence (plan step 6)
 
     def delay_diag(self) -> dict:
         """The withdrawal input (design 2.3, 5b-2 plan step 6): over the judged samples of this device clock, the
-        delay spread's max and p99 (bin upper edge) against half the bound, the mismatch's own spread if the bound
-        broke, and why the source stopped. ``exceeded`` None: no sample judged yet (undecidable). Under a ``stand``
+        delay spread's max and p99 (bin upper edge) against half the bound, the spread the clocks were
+        first seen apart at (late samples that lasted), the late samples dropped and the latest of them, whether the
+        clocks are apart now, and why the source stopped. ``exceeded`` None: no sample judged yet (undecidable). Under a ``stand``
         basis the half is no limit: that bound was chosen with the spread known, and only a broken bound withdraws it.
         Loop side only."""
         half = self.bound_ns // 2
@@ -619,7 +650,8 @@ class ImuSource:
                     break
         exceeded = None if not self._diag_n else bool(over or self._diag_mismatch is not None)
         return {"n": self._diag_n, "bound_ns": self.bound_ns, "half_bound_ns": half, "max_ns": self._diag_max,
-                "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "stopped": self.stopped}
+                "p99_ns": p99, "exceeded": exceeded, "mismatch_ns": self._diag_mismatch, "late_n": self._diag_late,
+                "late_max_ns": self._diag_late_max, "apart": self._apart, "stopped": self.stopped}
 
     GYRO_KEPT = 2000  # the most gyro samples held between two drains (10 s at 200 Hz; the oldest go first)
 

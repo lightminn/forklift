@@ -191,6 +191,25 @@ def test_the_laser_is_the_operating_hello_s_value(env):
     assert got == pytest.approx(list(want), abs=1e-12)
 
 
+def test_the_laser_is_the_one_the_map_was_made_with(env):
+    """The LiDAR's direction set right since the survey: the bridge goes on with the map's (``real_site.map_laser``)."""
+    import json
+
+    from forklift_core.live.real_run import bridge_laser_xyz_yaw
+    from forklift_core.live.real_site import map_laser
+
+    now = rsl.laser_list(bridge_laser_xyz_yaw(env.prep.lidar, env.prep.rear_offset_m))
+    path = Path(env.prep.site.bundle) / "manifest.json"
+    kept = json.loads(path.read_text()) if path.exists() else {}
+    for said in (None, {}, {"laser_xyz_yaw": [1.0, "x", 0.0, 0.0]}, {"laser_xyz_yaw": [0.0, 0.0, 0.0]}):  # it does not say
+        path.write_text(json.dumps({**kept, "settings": said}))
+        assert map_laser(env.prep.site.bundle) is None and rsl._laser(env.prep) == now  # noqa: SLF001
+    path.write_text(json.dumps({**kept, "settings": {"laser_xyz_yaw": [-0.13, 0.0, 1.05, 3.0]}}))
+    assert map_laser(env.prep.site.bundle) == (-0.13, 0.0, 1.05, 3.0)
+    assert rsl._laser(env.prep) == rsl.laser_list((-0.13, 0.0, 1.05, 3.0)) != now  # noqa: SLF001
+    assert map_laser(None) is None
+
+
 def test_a_tiny_laser_value_stays_in_fixed_point():
     text = rsl.laser_list((1e-7, 0.0, 0.25, -3e-9))
     assert "e" not in text.lower() and text.count(".") == 4

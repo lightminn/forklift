@@ -501,6 +501,7 @@ const REQUEST_TEXT = {
   settled: "팔레트가 내려놓을 자리 바닥에 완전히 닿았는지 확인",
   withdrawn: "포크가 팔레트에서 완전히 빠졌는지 확인",
   overhang: "팔레트가 받침 밖으로 나갑니다 · 그대로 내려도 되는지 확인",
+  way_clear: "차 뒤로 1 m 안이 비어 있는지 확인 · 누르면 포크를 이어서 뺍니다",
 };
 // A lift without its encoder that ended its lowering early (HIL 1166799): how far above the put-down surface the count
 // still has the forks while ``settled`` is asked; null with an encoder or for another question.
@@ -578,7 +579,8 @@ const WARN_TEXT = {
   kept_for_person: () => "저절로 풀리지 않아 작업을 둔 채 서 있습니다 · 살펴보고 이어가기를 누르세요",
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
-  board_let_go: () => "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
+  imu_watch_off: () => "기울기 센서 값이 오지 않아 기울기 감시 없이 갑니다 · 차가 기울어도 스스로 서지 않습니다",
+  board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
   play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",

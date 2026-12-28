@@ -285,8 +285,8 @@ def test_an_arm_begun_in_time_is_written_to_its_end():
     assert r.permit.state != ra.LATCHED and len(arms(r)) == 1 and r.transport.resyncs == 0
 
 
-def test_it_ends_for_the_reason_that_lasted():
-    """The first reason passed, then the IMU's own wait lasted: that one is told."""
+def test_a_tilt_watch_with_no_reference_that_lasts_starts_without_it():
+    """The first reason passed, then the IMU's own wait lasted: until 2026-12-28 that ended the start."""
     r = rig(imu=True)
     plain, bad = r.loop._pre_arm_refusal, [True]  # noqa: SLF001
     r.loop._pre_arm_refusal = lambda ns: "outstanding" if bad[0] else plain(ns)  # noqa: SLF001
@@ -294,8 +294,9 @@ def test_it_ends_for_the_reason_that_lasted():
     run_until(r, lambda rec: r.loop._start_retry is not None)  # noqa: SLF001
     r.imu.paused, bad[0] = True, False
     r.loop.imu_watch.baseline = lambda since: (None, "imu_no_baseline")
-    rec = run_until(r, lambda rec: rec.branch == "emergency", 2000)
-    assert "imu_no_baseline" in rec.reason
+    run_until(r, lambda rec: r.core.commands.status == "idle", 2500)
+    assert r.core.commands.end_reason == "s10_lifted"
+    assert [w["why"] for w in r.rows if w.get("t") == "warning" and w["kind"] == "imu_watch_off"] == ["imu_no_baseline"]
 
 
 def test_the_records_refusal_beside_a_passing_failure_ends():

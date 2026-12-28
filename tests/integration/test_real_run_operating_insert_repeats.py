@@ -13,11 +13,11 @@ import pytest
 
 pytest.importorskip("websockets")
 
-from relook_hil import DEPTH, pallet_centre, relooking  # noqa: E402
+from relook_hil import DEPTH, INSERT_M, pallet_centre, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 FACE_X = pallet_centre()[0] - DEPTH / 2
-REAR_AT_END = FACE_X + 0.6 * DEPTH - 1.29  # the rear axle where the tips are as deep as they go
+REAR_AT_END = FACE_X + INSERT_M - 1.29  # the rear axle where the tips are as deep as they go
 
 # (the stand aside m, turned deg, held at the start s, the way left at the end's hold m, held there s)
 # held longer than a second while still asked to roll on, the wheel watch ends the run: the long holds are at the very end

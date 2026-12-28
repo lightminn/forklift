@@ -176,7 +176,9 @@ def _run_source(rows, source_cfg, bound_s: float, watch_cfg) -> tuple:
                 watch.arm(baseline)
                 watch.settled(now)
     diag = src.delay_diag()
-    return (diag["max_ns"] or 0) / 1e9, src.stopped or why or unarmed
+    # the run drops a late sample and goes on; a stand that measures the bound has none (``late_n``)
+    late = "clock_mismatch" if diag["late_n"] else None
+    return (diag["max_ns"] or 0) / 1e9, src.stopped or late or why or unarmed
 
 
 def why_stopped(accel, level: LevelResult, *, source_cfg, watch_cfg, bound_s: float = DELAY_BOUND_S) -> str | None:

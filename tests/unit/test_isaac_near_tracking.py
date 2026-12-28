@@ -1340,3 +1340,16 @@ def test_the_d8b_reference_check_compares_the_far_recognitions_fixed_files(tmp_p
     assert s4_drive_terms.reference_problems("k", snaps["s3"], snaps["s2"]) == [
         "k: far-recognition config/recognition_track_bounds.yaml differs from the D8b run"
     ]
+
+
+@pytest.mark.parametrize("name", ["near_field_drive_terms.json", "near_field_drive_terms_riib_line_1_m.json"])
+def test_the_measurement_runs_of_before_still_answer_for_the_followers_of_now(name):
+    """A field added to the follower and off in the simulation is no difference (Codex 2026-12-29: every phase refused)."""
+    from dataclasses import fields
+
+    from forklift_core.control import TrackerConfig
+
+    want = json.loads((Path(__file__).resolve().parents[2] / "config" / name).read_text())["condition"]["tracker_configs"]
+    added = {f.name: f.default for f in fields(TrackerConfig) if any(f.name not in c for c in want.values() if isinstance(c, dict))}
+    have = {phase: {**added, **c} if isinstance(c, dict) else c for phase, c in want.items()}
+    assert added and not NT.tracker_config_problems(want, have), added

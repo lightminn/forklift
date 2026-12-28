@@ -53,7 +53,7 @@ def test_interval_times_that_are_not_integers_are_that_samples_fault():
 
 def test_a_restart_with_no_new_sample_ends_a_drive_on_the_next_read():
     """design 5's second test on the loop: the previous sample still fresh (stale would take 100 ms, five ticks),
-    the source reports a new generation and gives nothing -- watch_imu_gap at once."""
+    the source reports a new generation and gives nothing -- imu_late at once."""
     r = rig()
     src = r.imu.samples
     gen = [1]
@@ -68,7 +68,7 @@ def test_a_restart_with_no_new_sample_ends_a_drive_on_the_next_read():
     r.imu.paused = True
     gen[0] = 2
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=2)
-    assert "watch_imu_gap" in rec.reason
+    assert "imu_late" in rec.reason and r.permit.state == ra.REARMING
 
 
 @pytest.mark.parametrize("k", [1, 2])
@@ -156,7 +156,7 @@ def _moving(r, k):
 
 
 def test_a_failing_sample_read_still_asks_the_generation():
-    """P1-1: the samples raise, the generation moved -- watch_imu_gap, no moving DRIVE after it."""
+    """P1-1: the samples raise, the generation moved -- imu_late, no moving DRIVE after it."""
     state = {"gen": 1, "fail": False}
 
     def make(src):
@@ -170,7 +170,7 @@ def test_a_failing_sample_read_still_asks_the_generation():
     state["fail"], state["gen"] = True, 2
     k = len(r.transport.sent)
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=2)
-    assert "watch_imu_gap" in rec.reason and not _moving(r, k)
+    assert "imu_late" in rec.reason and r.permit.state == ra.REARMING and not _moving(r, k)
 
 
 def test_a_generation_that_cannot_be_asked_holds_every_moving_drive():
@@ -209,7 +209,7 @@ def test_two_generations_in_one_batch_through_the_read_end_the_drive():
     state["split"] = True
     k = len(r.transport.sent)
     rec = run_until(r, lambda rec: rec.branch == "emergency", limit=2)
-    assert "watch_imu_gap" in rec.reason and not _moving(r, k)
+    assert "imu_late" in rec.reason and r.permit.state == ra.REARMING and not _moving(r, k)
 
 
 def test_no_baseline_is_frozen_while_samples_wait_or_the_generation_is_unknown():

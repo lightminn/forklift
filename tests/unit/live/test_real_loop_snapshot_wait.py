@@ -150,7 +150,7 @@ def test_a_late_first_byte_behind_the_snapshot_wait_starts_from_zero():
 
     def late(now_ns):
         r.loop._transmit = transmit  # noqa: SLF001
-        cost, r.tick_cost_ns = r.tick_cost_ns, r.tick_cost_ns + 27 * MS
+        cost, r.tick_cost_ns = r.tick_cost_ns, r.tick_cost_ns + 37 * MS
         r.loop._ready = lambda ns, stage, **k: ready(ns, stage, **k) or rl.SNAPSHOT_WAIT  # noqa: SLF001
         try:
             return transmit(now_ns)
