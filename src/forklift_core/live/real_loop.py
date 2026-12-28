@@ -6595,7 +6595,6 @@ class RealLoop:
         rec.steer = self._steer_row(t)
         rec.mark("after")
         rec.parts_ms = rec.slow_parts(PARTS_TICK_S)
-        rec.marks.clear()
         if rec.parts_ms is not None:
             rec.parts_ms["cpu"] = round((time.thread_time_ns() - cpu_) / 1e6, 2)
         self.records.append(rec)
@@ -6630,6 +6629,11 @@ class RealLoop:
                     self._rate_hold = (h_[0], h_[1], True)  # out in time, the rest met: only its own seconds are left
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
                 pass
+        rec.mark("shown")
+        whole_ = rec.slow_parts(PARTS_TICK_S)
+        if whole_ is not None:  # what came after the cycle's own row: the map's places and the console's status
+            self._emit({"t": "tick_shown", "tick": rec.t, "ms": whole_["shown"]})
+        rec.marks.clear()
         return rec
 
     def _rate_hold_step(self, now_ns: int, t: float, ms) -> bool:

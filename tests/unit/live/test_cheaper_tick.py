@@ -13,7 +13,8 @@ from forklift_core.live import recovery_record as rrec
 from forklift_core.live.real_loop import TickRecord
 from forklift_core.live.real_run import tick_row
 from forklift_core.live.real_teleop import DelayBound
-from forklift_core.mcu_link import framing
+from forklift_core.mcu_link import build_policy, framing
+from forklift_core.mcu_link.messages import StateFlag
 from forklift_core.planning import b_approach as ba
 from forklift_core.safety import real_watch as rw
 
@@ -93,6 +94,7 @@ def test_a_stream_in_any_pieces_gives_the_frames_and_errors_as_before():
             n = rng.choice((1, 7, 64, 119, 512))
             assert new.feed(bytes(stream[at:at + n])) == old.feed(stream[at:at + n]) and new.errors == old.errors
             at += n
+        assert (bytes(new._buffer), new._overflow) == (bytes(old.buffer), old.overflow)  # noqa: SLF001
 
 
 # --- what is asked of the same geometry ---------------------------------------------------------------------------------
@@ -121,6 +123,26 @@ def test_the_distance_of_two_outlines_is_as_before():
         assert got == plain_distance(a, b)
         over += got == 0.0
     assert 300 < over < 2700
+
+
+def test_two_outlines_that_just_touch_are_judged_as_before():
+    zero = 0
+    for i in range(3000):
+        t = i * 1e-3
+        a = ba._corners((1.0, 2.0, t), ba.Footprint(0.5, 0.5, 0.3))  # noqa: SLF001
+        b = ba._rect_corners(ba.Rectangle(1 + math.cos(t), 2 + math.sin(t), 1.0, 0.6, t))  # noqa: SLF001
+        got = ba.polygon_distance(a, b)
+        assert got == plain_distance(a, b)
+        zero += got == 0.0
+    assert 0 < zero < 3000  # the last bit says, one way and the other
+
+
+def test_a_board_is_refused_by_the_kind_of_the_client_whoever_asked_before():
+    for refusal in (build_policy.connect_refusal, build_policy.drive_refusal):
+        refusal.cache_clear()
+        refusal(StateFlag.HIL_PLANT, "real")
+        assert refusal(StateFlag.HIL_PLANT, build_policy.Client.REAL) == refusal.__wrapped__(
+            StateFlag.HIL_PLANT, build_policy.Client.REAL) == "hil_board"
 
 
 def test_the_leg_ahead_is_as_new_after_every_step_and_no_caller_can_change_it():
@@ -213,7 +235,8 @@ def test_the_loops_own_cycle_marks_its_parts():
 
     from forklift_core.live import real_loop as rl
 
-    r = Rig()
+    r, got = Rig(), []
+    r.loop.events = got.append
     was, rl.PARTS_TICK_S = rl.PARTS_TICK_S, 0.0
     try:
         r.tick()
@@ -221,5 +244,7 @@ def test_the_loops_own_cycle_marks_its_parts():
         rl.PARTS_TICK_S = was
     parts = r.loop.records[-1].parts_ms
     assert {"receive", "head", "control", "send", "after", "cpu"} <= set(parts) and isinstance(r.loop.records, (list, deque))
+    shown = [e for e in got if e.get("t") == "tick_shown"]
+    assert len(shown) == 1 and shown[0]["tick"] == r.loop.records[-1].t and shown[0]["ms"] >= 0.0
     r.tick()
     assert r.loop.records[-1].marks == []

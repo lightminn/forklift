@@ -165,22 +165,41 @@ def _seg_dist(p, a, b) -> float:
     return math.hypot(ax + t * dx - px, ay + t * dy - py)
 
 
-def _convex_overlap(pa: list, pb: list) -> bool:
+TOUCH_M2 = 1e-9  # projections (m x the edge's length) as near as this to touching are asked as they always were
+
+
+def _convex_overlap_asked(pa: np.ndarray, pb: np.ndarray) -> bool:
+    for poly in (pa, pb):
+        for i in range(len(poly)):
+            e = poly[(i + 1) % len(poly)] - poly[i]
+            n = np.array((-e[1], e[0]))
+            a, b = pa @ n, pb @ n
+            if a.max() < b.min() or b.max() < a.min():
+                return False
+    return True
+
+
+def _convex_overlap(pa: list, pb: list) -> bool | None:
+    """Whether they overlap; None: they touch, or all but, and the last bit of the arithmetic would say."""
+    touch = False
     for poly in (pa, pb):
         ax, ay = poly[-1]
         for bx, by in poly:
             nx, ny = ay - by, bx - ax
             a, b = [x * nx + y * ny for x, y in pa], [x * nx + y * ny for x, y in pb]
-            if max(a) < min(b) or max(b) < min(a):
+            apart = max(min(b) - max(a), min(a) - max(b))
+            if apart > TOUCH_M2:
                 return False
+            touch = touch or apart > -TOUCH_M2
             ax, ay = bx, by
-    return True
+    return None if touch else True
 
 
 def polygon_distance(pa: np.ndarray, pb: np.ndarray) -> float:
     """The distance between two convex polygons (0 when they touch or overlap)."""
-    pa, pb = pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
-    if _convex_overlap(pa, pb):
+    arrays, pa, pb = (pa, pb), pa.tolist(), pb.tolist()  # plain floats: asked several times a control cycle
+    over = _convex_overlap(pa, pb)
+    if over or (over is None and _convex_overlap_asked(*arrays)):
         return 0.0
     out = math.inf
     for p, q in ((pa, pb), (pb, pa)):
