@@ -134,3 +134,9 @@ test("the next job is offered the pallet the vehicle put down, and the place it 
   k.take({ ...put(), map: { site_map: { map_id: "another" } } });
   assert.equal(k.offers(HUB), null);
 });
+test("the place that works for the load on the forks is drawn beside the drop it cannot get into", () => {
+  const st = { ...runs("transport"), live_search: { phase: "transport", failed: 3, since_s: 6, drop: { move: [0, -0.2], pose: [6.1475, 0.8, 0], wall_m: 0.3 } } };
+  const at = operatePicture(st, { marks: MARKS, keep: kept(st) });
+  assert.deepEqual(at.offers, { what: "drop", places: [[6, 0.8, 0]], label: "놓을 수 있는 자리" });
+  assert.equal(operatePicture(runs("transport"), { marks: MARKS, keep: kept(st) }).offers, null);
+});

@@ -24,7 +24,7 @@ const SAME_RAD = 0.0018; // and tenths of a degree
 export const isOperating = (st) => Boolean(st?.permit && st?.placement); // a state of the operating run's
 
 // ------------------------------------------------------------------ places
-const sizeOf = (p) => (p?.kinds ?? []).find((k) => k.id === p.default_kind) ?? { depth_m: 0.295, width_m: 0.455 };
+export const sizeOf = (p) => (p?.kinds ?? []).find((k) => k.id === p.default_kind) ?? { depth_m: 0.295, width_m: 0.455 };
 export function centreOf([x, y, deg], size) {
   const yaw = wrap(rad(deg));
   return [x + (size.depth_m / 2) * Math.cos(yaw), y + (size.depth_m / 2) * Math.sin(yaw), yaw];
@@ -124,13 +124,18 @@ const lostWait = (st) => (missionActive(st) && st.operator_wait && !st.operator_
 // The vehicle's scans fit more than one place of the map, or none: [[x, y, rad], …], the best first; null: its place is known
 export const startPlaces = (st) => (isOperating(st) && st.start_choice && !st.start_choice.said ? { id: st.start_choice.id, places: st.start_choice.candidates ?? [] } : null);
 
-// job.kind: "start" ({pallet, drop, camera, narrow: in a narrow aisle, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
+// with the load on, no way into the drop: {move, pose, wall_m} of the nearest place that works (move null: none near by)
+export const dropOffer = (st) => (missionActive(st) ? st.live_search?.drop ?? null : null);
+const stillOffered = (st, to) => same(dropOffer(st)?.pose, to); // another place by now, or none: that press is over
+
+// job.kind: "drop" ({to}: the load goes there instead), "start" ({pallet, drop, camera, narrow: in a narrow aisle, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
 export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false, now = null }) {
   const since = job?.wants ?? null;
   if (job) job.wants = null; // what alone is missing for the start now that the way is found, and since when
   if (hub.mode !== "operating" || !hub.child || again && !hub.child.listening) return job && !doing && !asked ? "mode" : null;
   if (!job || !hub.child.listening || !isOperating(st)) return null;
   if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (job.kind === "drop") return !stillOffered(st, job.to) ? null : hasLease ? "move_drop" : (st.lease?.holder ?? null) === null ? "lease" : null;
   if (missionActive(st)) return null;
   // a narrow aisle is an argument the run is started with: one that came up the other way is started anew
   // (a place to be picked first: it starts the run anew too)
@@ -166,8 +171,8 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
 // inertial sensor to look at (nothing else opens it, and a start would wait for ever; the card says it is off)
 const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?.start_bypass ?? [] : []), ...(st.imu_unqualified ? ["imu"] : [])].find((c) => !st.bypassed?.includes(c)) ?? null;
 
-const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
-export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume"], keeps: (what) => what !== "look",
+const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
+export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what) => what !== "look",
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
   ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });
 
@@ -196,6 +201,7 @@ export function operateRequest(what, { job = null, st, targets = null }) {
     case "resume": return truck("mission_resume", { mission_id: st.mission.mission_id, wait_id: st.operator_wait.id });
     case "place_pallet": return truck("place", placeFields(st, "pallet", centreOf(job.pallet, sizeOf(p)), { kind: p.default_kind, ...(job.camera === false ? { camera: false } : {}) }));
     case "place_drop": return truck("place", placeFields(st, "drop", centreOf(job.drop, sizeOf(p))));
+    case "move_drop": return truck("place", placeFields(st, "drop", job.to));
     case "bypass": return truck("check_bypass", { check: missingBypass(st, job), on: true, for_start: true });
     case "confirm": return truck("operator_start", startFields(reg, st, targets));
     case "submit": return truck("mission_submit", submitFields(reg, reg.pallet, p.drop.id, submitRevision(reg, st, targets)));
@@ -269,7 +275,7 @@ function badPlace(st) {
   return [c?.reason === "truck_boxed" ? "차가 출발할 자리가 없습니다" : `${what}${what.endsWith("곳") ? "을" : "를"} 옮겨야 합니다`,
     `${PLACE[c?.reason] ?? "쓸 수 없는 자리입니다."} ${how ? `지도에서 ${how} 옮기면 됩니다.` : "지도에서 끌어 옮긴 뒤 누르세요."}`];
 }
-function shift([dx, dy]) {
+export function shift([dx, dy]) {
   const part = (v, plus, minus) => (Math.abs(v) < 0.025 ? "" : `${v > 0 ? plus : minus}으로 ${Math.round(Math.abs(v) * 100)} cm`);
   return [part(dx, "오른쪽", "왼쪽"), part(dy, "위쪽", "아래쪽")].filter(Boolean).join(", ");
 }
@@ -299,7 +305,7 @@ function endWords(st) {
 const FORKS = { label: "포크 비었음, 시작", act: "start_clear", moves: true };
 
 // v: {st: the operating run's state, or the last one kept, hub, task, marks, hasLease, live, doing, anew: new places were
-// asked for, notes: limitsOf's, kinds: placekind.js's choice}
+// asked for, notes: limitsOf's, walls: moves.js wallNote's, kinds: placekind.js's choice}
 export function operateView(v) {
   const { st, hub, task, marks, live = true } = v;
   const job = task?.job ?? null;
@@ -377,6 +383,7 @@ function insertCameraLine(st) {
   return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}${c.steers ? ". 이 값으로 조향을 고치고 있습니다" : ""}`;
 }
 
+const DROP_WALL_M = 1.0; // farther from the map's walls something else is in the way
 const BACKS_OFF = "팔레트가 가까워 먼저 조금 물러난 뒤 들어갑니다";
 const READS_FIRST = "팔레트가 가까워 뒤로 물러나 카메라로 본 뒤 길을 다시 찾습니다";
 function runningCard(st, { stopped, live, job, task, clientId }) {
@@ -393,6 +400,12 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
   }
   if (ask) {
     return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
+  }
+  const offer = live ? dropOffer(st) : null;
+  if (offer) {
+    const near = Number.isFinite(offer.wall_m) && offer.wall_m < DROP_WALL_M ? `벽까지 ${Math.round(offer.wall_m * 100)} cm 라 놓을 수 없습니다.` : "그 둘레가 좁아 놓을 수 없습니다.";
+    if (!offer.pose) return { ...STILL, title: "내릴 곳에 들어갈 수 없습니다", text: `${near} 가까이에는 놓을 수 있는 자리가 없습니다. 둘레에 놓인 것을 치우면 스스로 이어 갑니다. ${QUIT}`, mid, side: [], stage, stopped };
+    return { ...STILL, title: "내릴 곳에 들어갈 수 없습니다", text: `${near} 지도에서 ${shift(offer.move)} 옮긴 자리는 됩니다.`, mid, go: { label: "그 자리에 놓기", act: "drop_there", moves: true }, side: [], stage, stopped };
   }
   const held = missionActive(st) && live ? standWords(st) : null;
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
@@ -447,7 +460,7 @@ function choiceCard(places, elsewhere) {
   return { title, text: "라이다로 본 모습과 맞는 곳을 찾지 못했습니다. 지도에서 차가 있는 곳을 누르고 포크 쪽으로 끌면 시작합니다.", choice: [], side: [again] };
 }
 
-function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = false, offers = null, anew }, { stopped, why }) {
+function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = false, offers = null, anew, walls = null }, { stopped, why }) {
   const base = { ...STILL, stage: null, stopped, marks: ["pallet", "drop"], side: [] };
   if (why && (STUCK[why] || why === "choose_place")) {
     if (why === "choose_place") {
@@ -462,7 +475,7 @@ function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = f
   if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: offered(offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
   if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: offered(offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
   const p = placementOf(st);
-  const mid = tags + kinds + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified, imu_off: st?.imu_off }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
+  const mid = tags + kinds + notes([...(walls ? [walls.text] : []), ...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified, imu_off: st?.imu_off }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle
   if (why === "forks") {
     const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요. 팔레트가 포크에 있으면 운전하기로 내려놓고 빠져나온 뒤에 누르세요.";
@@ -481,5 +494,5 @@ function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = f
   }
   const never = String(st?.mission?.end_reason ?? "").startsWith("prepare:known:") ? notes([`${reasonText(st.mission.end_reason).text}. 그 길에 놓인 것을 치우거나 자리를 옮긴 뒤 누르세요.`]) : "";
   const no = ["confirm", "submit"].includes(task?.refused?.step) ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + never + mid, go: { label: "시작", act: "start", moves: true } };
+  return { ...base, title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + never + mid, go: { label: "시작", act: "start", moves: true }, side: walls?.to ? [["drop_shift", "들어갈 수 있는 자리로 옮기기"]] : base.side };
 }
