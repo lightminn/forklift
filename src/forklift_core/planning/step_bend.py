@@ -25,11 +25,13 @@ def _arc(kappa, s):
     return np.where(flat, s, np.sin(turn) / k), np.where(flat, 0.0, (1.0 - np.cos(turn)) / k), turn
 
 
-def pick(face, length_m: float, depth_m: float) -> tuple | None:
-    """The two curvatures that leave the most room beside the blades: ``face`` is the pallet's (x, y, yaw into it) from
-    the rear axle, ``depth_m`` how deep the blades go. As ``fork_trial.insert_gap_m`` counts the room: what the truck's
-    axis is off at the face, and what the angle takes over the depth. None: too short a way."""
-    if not length_m >= LEAST_M:
+def pick(face, length_m: float, *, depth_m: float, room_m: float, centre_m: float, seat: tuple) -> tuple | None:
+    """The two curvatures after which the truck stands best in line to go straight in: ``face`` is the pallet's (x, y, yaw
+    into it) from the rear axle. In line, as the line-up asks: beside the blades, ``depth_m`` in, ``room_m`` is there to lose
+    to what the truck's axis is off at the face and to its angle (``fork_trial.insert_gap_m``); and the pallet, its centre
+    ``centre_m`` behind the face, comes to lie within ``seat`` (m aside, rad) on the forks (``cargo.on_the_seat``). The
+    largest of the three shares used up is made the smallest. None: too short a way, or no room at all."""
+    if not length_m >= LEAST_M or not room_m > 0.0:
         return None
     one = np.linspace(-BEND_MAX_INV_M, BEND_MAX_INV_M, _TRIES)
     a, b = (g.ravel() for g in np.meshgrid(one, one, indexing="ij"))
@@ -42,7 +44,9 @@ def pick(face, length_m: float, depth_m: float) -> tuple | None:
     cf, sf = math.cos(face[2]), math.sin(face[2])
     tan = np.tan(turn - face[2])
     off = (-sf * x + cf * y) - tan * (cf * x + sf * y)
-    cost = np.abs(off) + depth_m * np.abs(tan) + 1e-3 * (np.abs(a) + np.abs(b))  # the least bent of equals
+    used = np.maximum((np.abs(off) + depth_m * np.abs(tan)) / room_m,
+                      np.maximum(np.abs(tan) / seat[1], np.abs(off + centre_m * tan) / seat[0]))
+    cost = used + 1e-2 * (np.abs(a) + np.abs(b))  # the least bent of equals
     i = int(np.argmin(cost))
     return float(a[i]), float(b[i])
 

@@ -1134,3 +1134,42 @@ def test_a_step_whose_steered_way_meets_something_low_goes_straight(lens_back):
     r.loop._relook_way_blocked = blocked  # noqa: SLF001
     relook_through(r, [False, True])
     assert bends_shown(r) == [None] and any(w is not None for w in way_of)
+
+
+def test_a_steered_step_is_followed_within_its_own_curvature(lens_back, monkeypatch):
+    import real_loop_rig as rig_mod
+
+    class Bent(rig_mod.Path_):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.curvatures_inv_m = np.full(len(self.poses), 1e-4)
+
+    r, seen = b_done(), []
+    aside(r)
+    monkeypatch.setattr(rig_mod, "Path_", Bent)
+
+    def look(r_, rl):
+        if rl is not None and rl.get("state") == "moving" and r_.core.ms.phase == "approach":
+            cfg = r_.core.trackers["approach"].config
+            seen.append((cfg.lookahead_m, cfg.max_curvature_inv_m))
+    relook_through(r, [False, True], on_tick=look)
+    assert set(seen) == {(0.15, 0.3)}
+    assert next(e for e in asked(r) if e["state"] == "moved")["steered"] is True
+
+
+def test_the_outer_blades_farther_reach_is_asked_of_the_depth_too(lens_back):
+    r = b_done()
+    aside(r)
+    went = []
+    r.loop._relook_surface = lambda ahead, to, aside_m=0.0: went.append((to, aside_m)) or min(to, 0.2501)  # noqa: SLF001
+    relook_through(r, [False, True])
+    bent = [w for w in went if w[1] > 0]
+    assert bent and all(to > 0.2501 for to, _ in bent) and bends_shown(r) == [None]  # one of the blades goes past it: straight
+
+
+def test_with_no_blades_known_a_step_is_straight(lens_back):
+    r = b_done()
+    aside(r)
+    r.loop.recognition.s.fork_blades = None
+    relook_through(r, [False, True])
+    assert bends_shown(r) == [None]

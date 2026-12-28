@@ -14995,12 +14995,13 @@ class MissionCore:
                                    stages=("approach",) if self.mission_kind == "B" else None)
         if self.mission_kind == "B" and (inputs.get("b") or {}).get("relook_bend") is not None \
                 and np.any(np.asarray(plan.approach.curvatures_inv_m)):
-            from forklift_core.planning.step_bend import LOOKAHEAD_M as STEP_LOOKAHEAD_M
+            from forklift_core.planning import step_bend
 
             way_ = plan.approach
             self.trackers["approach"] = RearAxlePathTracker(
                 way_.poses, way_.directions, way_.curvatures_inv_m,
-                replace(self.trackers["approach"].config, lookahead_m=STEP_LOOKAHEAD_M))
+                replace(self.trackers["approach"].config, lookahead_m=step_bend.LOOKAHEAD_M,
+                        max_curvature_inv_m=step_bend.BEND_MAX_INV_M))
             self.record_tracker_configs()
         hooks.live_mission_start(t, inputs, plan, ready)
         self.commands.adopt()

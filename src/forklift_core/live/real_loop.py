@@ -3911,18 +3911,22 @@ class RealLoop:
         the pallet -- as this stand's look read it, else as registered. None, straight on: too short, in line already, one
         of two pallets, the file ``straight_step`` there, or the steered way nearer the pallet or something low than a step may
         go. What the LiDAR sees and the pallet's outline are asked of it by the planner, which goes straight instead."""
+        from forklift_core.mission.cargo import LOADED_SEAT_M, LOADED_SEAT_RAD
         from forklift_core.planning import step_bend
 
         rec_, h, file_ = self.recognition, self.recognition.handoff, self.recognition.s.straight_step
-        if h is None or rl.get("two_seen") or d < step_bend.LEAST_M or (file_ is not None and file_.exists()):
+        if h is None or rec_.s.fork_blades is None or rl.get("two_seen") or d < step_bend.LEAST_M \
+                or (file_ is not None and file_.exists()):
             return None
         fit = self._c_fit(self._c_stop_error_m())
-        if fit is None or not fit.ready or fit.depth_line_m is None:
+        if fit is None or not fit.ready or fit.depth_line_m is None or fit.m_eff_m is None:
             return None
         back, face = invert(tuple(h["end_odom_rear"])), h["b_face_odom"] if rl.get("seen") is None else rl["seen"]["face_odom"]
         fx, fy, turn = compose(back, tuple(float(v) for v in face))
         turn = math.remainder(turn, math.tau)
-        bend = step_bend.pick((fx, fy, turn), d, float(fit.depth_line_m))
+        bend = step_bend.pick((fx, fy, turn), d, depth_m=float(fit.depth_line_m),
+                              room_m=float(fit.m_eff_m) - self.LINED_UP_GAP_M, centre_m=float(rec_.s.spec.deck_depth_m) / 2,
+                              seat=(LOADED_SEAT_M, LOADED_SEAT_RAD))
         if bend is None or not any(bend):
             return None
         way, _ = step_bend.way((0.0, 0.0, 0.0), bend, d)
@@ -3932,8 +3936,9 @@ class RealLoop:
         if max(float(np.max((tx - fx) * math.cos(turn) + (ty - fy) * math.sin(turn))) for tx, ty in tips) > -RELOOK_TIP_KEEP_M:
             return None
         if rl.get("ahead") is not None:
-            left = self._relook_surface(rl["ahead"], d, aside_m=float(np.max(np.abs(y + tip * np.sin(yaw)))))
-            if left is None or left < d - 1e-6:
+            go = max(float(np.max(tx)) for tx, _ in tips) - tip  # the outer blade of a turn goes farther on than the axle
+            left = self._relook_surface(rl["ahead"], go, aside_m=float(np.max(np.abs(y + tip * np.sin(yaw)))))
+            if left is None or left < go - 1e-6:
                 return None
         return None if self._relook_way_blocked(rl, h, d, way) else [float(v) for v in bend]
 

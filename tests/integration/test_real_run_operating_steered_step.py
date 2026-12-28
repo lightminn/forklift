@@ -42,10 +42,13 @@ def stood(mcu_model, tmp_path, name, **kw):
                    placed=placed, **kw) as r:
         end, took = r.one_press(WHOLE_S)
         went, ticks = r.relook_rows(), r.rows("tick")
-        first, stand, now = None, None, None  # the clocks of the ticks where it began to go in, and to look at its first stand
+        first, stand, now, asks, at, wheels = None, None, None, [], None, []  # the clocks of the ticks where it began to go in, and to look at its first stand
         for q in r.run.rows():
             now = q["ns"] if q.get("t") == "tick" else now
             stand = now if stand is None and q.get("t") == "c_relook" else stand
+            at = q["state"] if q.get("t") == "c_relook" else at
+            if q.get("t") == "tick" and at in ("submitted", "moved") and q.get("steer"):  # on the step, and stood after it
+                (asks if at == "submitted" else wheels).append(q["steer"].get("asked_inv_m" if at == "submitted" else "wheel_inv_m"))
             first = now if first is None and q.get("t") == "tick" and q.get("phase") == "insert" else first
         lift = next((t for t in ticks if t.get("phase") == "lift"), None)
         rel = None if lift is None else compose(invert(tuple(lift["rear"])), tuple(pallet_centre()))
@@ -54,12 +57,14 @@ def stood(mcu_model, tmp_path, name, **kw):
             "to_insert_s": None if None in (first, stand) else round((first - stand) / 1e9, 1),
             "bends": [q.get("bend_inv_m") for q in went if q["state"] == "waiting"],
             "steered": [q.get("steered") for q in went if q["state"] == "moved"],
+            "most_bent": max((abs(k) for k in asks if k is not None), default=None), "left_bent": next(iter(wheels), None),
             "steps": [q.get("step_m") for q in went if q["state"] == "moved"],
             "lines": next((q["lines"] for q in reversed(went) if q.get("lines")), []),
             "sideways_mm": None if rel is None else round(rel[1] * 1000, 1),
             "turned_deg": None if rel is None else round(math.degrees(rel[2]), 2)}))
         assert end["reason"] == "complete", end
         assert abs(rel[1]) < 0.02 and abs(math.degrees(rel[2])) < 2.0, rel
+        assert all(k is None or abs(k) <= 0.3 + 1e-6 for k in asks), max(abs(k) for k in asks if k is not None)
         assert any(q.get("steered") for q in went) is not bool(kw.get("straight"))
 
 
