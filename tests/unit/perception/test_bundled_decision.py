@@ -287,6 +287,24 @@ def test_c_a_second_cluster_inside_the_window_past_the_share_is_ambiguous():
     assert _c(reads).status == "c_ambiguous"
 
 
+@pytest.mark.parametrize("yaws, votes", [
+    ((-3.1, -1.8, -0.8, 2.8, 4.5), 9), ((-3.0, -3.0, 0.5, 4.0, 4.0), 6), ((-2.0, -2.0, -2.0, 2.0, 2.0), 9)])
+def test_c_one_place_read_turned_two_ways_is_one_pallet_to_look_at_again(yaws, votes):
+    """The truck's looks of 2026-12-22 and 23 from 1.4-1.8 m: five turns of one pallet, its place the same to 10 mm, were
+    called two pallets, which is a person's to settle."""
+    reads = [_f(_e(0.80 + 0.002 * i, 0.001 * i, y)) for i, y in enumerate(yaws) for _ in range(3)]
+    got = _c(reads, {**DEC, "n_c_frames": 15})
+    assert got.status == "c_result" and got.rivals == () and got.votes == votes
+    assert {"c_low_votes"} <= set(got.flags) and "c_competitor_seen" not in got.flags and got.confidence == "low"
+
+
+@pytest.mark.parametrize("other", [_e(0.80, 0.05, 4.0), _e(0.80, 0.0, 180.0)])
+def test_c_another_place_or_a_face_the_other_way_is_still_another_pallet(other):
+    reads = [_f(_e(0.80))] * 4 + [_f(other)] * 2
+    got = _c(reads)
+    assert got.votes in (0, 4) and (got.status == "c_ambiguous" or got.rivals)
+
+
 def test_c_shortfalls_are_warnings_on_a_unique_link():
     """P2-1: a 12 mm lateral spread, a vote share under 2/3, an unconfirmed pool -- each a low-confidence c_result."""
     wide = [_f(_e(0.80, 0.0)), _f(_e(0.80, 0.012)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f(_e(0.80, 0.0)), _f()]
