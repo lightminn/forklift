@@ -89,7 +89,7 @@ class BundledParams:
     # C: what stands where the blades will pass (``blade_way``, along the path adopted) in place of the dense-returns
     # rule above, which the scattered returns at the legs' edges set off (plan 2026-12-21 2.2). B keeps that rule
     blade_way: bool = True
-    # C: so many frames of the standing look taken as one and the pallet found in it by its whole shape
+    # C: the pallet's place found in so many frames of the standing look together, by its whole shape
     # (``whole_pallet``) in place of its front edge frame by frame; 0: the front edge
     whole_frames: int = 3
     # where that look is for, (x, y, yaw, half_m, half_deg) in base_link: the worker's, never the site's file

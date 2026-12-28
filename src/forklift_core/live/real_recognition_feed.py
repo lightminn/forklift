@@ -284,8 +284,8 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     shut gate ends the window with ``ParentReadRefused`` -- the loop's own thread is not slowed by a read while a
     mission may drive. Without a pool (``read_workers=0``) the thread reads as before.
 
-    C with ``params.whole_frames``: each so many frames' scenes are one read, which puts them together itself -- in the
-    pool's child, as the read (lead 2026-12-29: nothing more in the loop's process)."""
+    C with ``params.whole_frames``: so many frames' scenes go to one call, which puts them together itself -- in the pool's
+    child (lead 2026-12-29: nothing more in the loop's process) -- and gives a read for each."""
     from forklift_core.live import read_pool as rp
     from forklift_core.perception import whole_pallet
 
@@ -325,8 +325,9 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
             # the parent reads on the CPU (the same reads, plan 2026-12-09 GPU RANSAC count 3): no CUDA context in the
             # loop's process, and a window the pool gave back is not met by a first CUDA start (Codex plan r1 P2-2)
             kw = {"params": dataclasses.replace(params, ransac_count_gpu=False)}
+        runs = False
         if stage == "C" and getattr(params, "whole_frames", 0) and params.look_at is not None:
-            frames = whole_pallet.grouped(frames, params.whole_frames)
+            frames, runs = whole_pallet.grouped(frames, params.whole_frames), True
         warn = {}
         if pool is None or pool.state != "ready":
             # frame by frame, exactly as without a pool (scene, read, scene, read, ...); frames iterated once
@@ -377,6 +378,8 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
                     raise pending
         if why is not None:
             warn["read_pool"] = why
+        if runs:
+            out = [r for some in out for r in some]
         got = Reads(out)
         got.warnings = {**warn, **floor_warnings(out)}
         return got

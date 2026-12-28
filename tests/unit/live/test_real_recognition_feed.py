@@ -1098,7 +1098,7 @@ def test_no_deck_is_read_while_the_pool_is_not_ready():
 
 @pytest.mark.parametrize("pool", ["none", "ready", "broken"])
 def test_cs_frames_are_read_three_together_by_the_pallets_whole_shape(pool):
-    """7 frames: two reads (3 and 4 frames). The frames are put together where the read runs, the pool's child too."""
+    """7 frames go as 3 and 4, put together where the read runs (the pool's child too), and come back as 7 reads."""
     import dataclasses
 
     from forklift_core.live import read_pool as rp
@@ -1120,7 +1120,7 @@ def test_cs_frames_are_read_three_together_by_the_pallets_whole_shape(pool):
 
     reads = feed.make_read(mount, None if pool == "none" else Pool())(given, spec, "C", params, True)
     assert [len(s) for s in sent] == ([3, 4] if pool == "ready" else [])
-    assert len(reads) == 2 and (reads.warnings.get("read_pool") is not None) == (pool == "broken")
+    assert len(reads) == 7 and (reads.warnings.get("read_pool") is not None) == (pool == "broken")
     for r in reads:
         (e,) = r.entries
         assert e.identity == "confirmed_shape"

@@ -73,11 +73,13 @@ def _reads(frames, mount, spec, params, through):
     def timed(*a, **kw):
         t0 = time.process_time()
         kept.append(())
-        read = whole(*a, **kw)
-        took = time.process_time() - t0
-        rows.append({"s": round(took, 3), "floor": None if read.floor is None else [read.floor.found, read.floor.height_m, read.floor.tilt_deg],
-                     "entries": [_entry(e) for e in read.entries], "fits": [_fit(c) for c in kept[-1]], "counts": dict(read.counts)})
-        return read
+        got = whole(*a, **kw)
+        reads = got if isinstance(got, tuple) else (got,)
+        took = (time.process_time() - t0) / len(reads)
+        for read in reads:
+            rows.append({"s": round(took, 3), "floor": None if read.floor is None else [read.floor.found, read.floor.height_m, read.floor.tilt_deg],
+                         "entries": [_entry(e) for e in read.entries], "fits": [_fit(c) for c in kept[-1]], "counts": dict(read.counts)})
+        return got
 
     bd.bundled_candidates, bd.read_frame, rows = watch, timed, []
     try:

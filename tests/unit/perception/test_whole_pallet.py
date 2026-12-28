@@ -64,18 +64,33 @@ def test_nothing_measured_there_is_no_place():
     assert wp.locate(scene, _spec(), (-3.0, 0.0, 0.0, 0.3, 20.0)) == []  # behind the camera
 
 
-def _read(scene, at=(0.7, 0.0, 0.0), **kw):
-    return bd.read_frame(scene, _spec(), stage="C", params=dataclasses.replace(WHOLE, look_at=(*at, 0.3, 20.0)), b_openings_through=True, **kw)
+def _read(scenes, at=(0.7, 0.0, 0.0), **kw):
+    return bd.read_frame(scenes, _spec(), stage="C", params=dataclasses.replace(WHOLE, look_at=(*at, 0.3, 20.0)), b_openings_through=True, **kw)
 
 
-def test_c_reads_a_few_frames_as_one_pallet_sure_of_it():
-    scenes = tuple(_scene(_spec(), face_x=0.7, y=0.03, yaw_deg=4.0, seed=s) for s in range(3))
-    r = _read(scenes)
-    (e,) = r.entries
-    assert e.identity == "confirmed_shape" and not e.blocked and not e.evidence_only
-    assert abs(e.x - 0.7) < 0.006 and abs(e.y - 0.03) < 0.004 and abs(math.degrees(e.yaw) - 4.0) < 0.8
-    assert e.lens_to_face_m == pytest.approx(0.7, abs=0.01)
-    assert r.floor is not None and r.low is not None and r.ahead is not None  # the blades' way is looked at as before
+def test_c_finds_one_place_in_a_few_frames_and_gives_each_its_own_read():
+    reads = _read(tuple(_scene(_spec(), face_x=0.7, y=0.03, yaw_deg=4.0, seed=s) for s in range(3)))
+    assert len(reads) == 3 and len({(r.entries[0].x, r.entries[0].y, r.entries[0].yaw) for r in reads}) == 1
+    for r in reads:
+        (e,) = r.entries
+        assert e.identity == "confirmed_shape" and not e.blocked and not e.evidence_only
+        assert abs(e.x - 0.7) < 0.006 and abs(e.y - 0.03) < 0.004 and abs(math.degrees(e.yaw) - 4.0) < 0.8
+        assert e.lens_to_face_m == pytest.approx(0.7, abs=0.01)
+        assert r.floor is not None and r.low is not None and r.ahead is not None  # the blades' way is looked at as before
+    assert len({id(r.low) for r in reads}) == 3
+
+
+def test_what_only_one_of_the_frames_saw_in_an_opening_is_that_frames_to_say():
+    """Codex 2026-12-29 P1: the median of three frames drops a thing seen in one of them, and its blocked vote with it."""
+    from forklift_core.perception.bundled_pallet import bundled_boxes
+
+    spec = _spec()
+    pallet = R.place([R.Box(b.centre_m, b.size_m) for b in bundled_boxes(spec)], x_m=0.8 + spec.deck_depth_m / 2, y_m=0.0, yaw_rad=0.0)
+    thing = R.Box((0.80, -0.095, 0.03), (0.05, 0.075, 0.06))
+    shot = [R.render([*pallet, thing] if k == 1 else pallet, camera=CAM, noise_k=NOISE_K, noise_seed=k, min_range_m=0.28) for k in range(3)]
+    reads = _read(tuple(shot), at=(0.8, 0.0, 0.0))
+    assert [r.entries[0].blocked for r in reads] == [False, True, False]
+    assert abs(reads[1].entries[0].x - 0.8) < 0.006
 
 
 @pytest.mark.parametrize("boxes", [
@@ -86,7 +101,7 @@ def test_c_reads_a_few_frames_as_one_pallet_sure_of_it():
 ], ids=["box", "small", "wall", "floor"])
 def test_what_is_no_pallet_gives_no_vote(boxes):
     scene = R.render(boxes, camera=CAM, noise_k=NOISE_K, noise_seed=0, min_range_m=0.28)
-    r = _read((scene,))
+    (r,) = _read((scene,))
     assert not [e for e in r.entries if e.identity == "confirmed_shape"]
     d = bd.c_decide([r], (0.7, 0.0, 0.0), (0.3, 20.0), DEC, centre_depth_m=0.30, openings_apart=True)
     # a closed box of the pallet's size may be come up to, as with the front edge: the forks' gate keeps out of it

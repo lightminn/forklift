@@ -231,10 +231,9 @@ def _compute(fz: Frozen, *, read) -> Result:
         raise ValueError(f"stage: 'B' or 'C', got {fz.stage!r}")
     base = base_pose(fz.odom_rear, fz.rear_offset_m)
     through = None if fz.handoff is None else fz.handoff.b_openings_through
-    params, whole = fz.params, 0
+    params = fz.params
     if fz.stage == "C" and fz.handoff is not None and getattr(params, "whole_frames", 0):
         # the look is for the place C's window is about, in the truck's own frame
-        whole = int(params.whole_frames)
         params = replace(params, look_at=(*compose(inverse(base), b_face_odom(fz)), *c_window(fz)[0]))
     reads = read(fz.frames, fz.spec, fz.stage, params, through)
     if fz.stage == "B":
@@ -262,12 +261,8 @@ def _compute(fz: Frozen, *, read) -> Result:
     h = fz.handoff
     rng = c_range(fz, fz.correction)
     reads_map = [bd.moved(bd.moved(r, base), fz.correction) for r in reads]
-    decision, wanted = fz.decision, fz.frames_wanted
-    if whole:  # each so many frames are one read: counted, and wanted, so
-        decision = {**decision, "n_c_frames": len(reads)}
-        wanted = None if wanted is None else max(len(reads), int(wanted) // whole)
-    dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, decision, rng=rng,
-                      deck_depth_m=fz.deck_depth_m, frames_wanted=wanted, centre_depth_m=centre,
+    dec = bd.c_decide(reads_map, compose(fz.correction, b_face_odom(fz)), window, fz.decision, rng=rng,
+                      deck_depth_m=fz.deck_depth_m, frames_wanted=fz.frames_wanted, centre_depth_m=centre,
                       openings_apart=fz.openings_apart)
     frames = dec.frames
     low = tuple(blade_way.moved(r.low, base).astype("f4") for r in reads if r.low is not None)
