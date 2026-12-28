@@ -669,8 +669,10 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
         if params.exterior_near_m > 0:
             end = halfw + params.exterior_in_m + params.exterior_near_m
             near = strip & (sign * uc < end)
-            # by where it returned: slantwise a ray goes through the gap and meets the thing's side past it
-            ext[-1] |= {"near": int(near.sum()), "near_share": _share((on_face & near & (sign * u_obs < end)).sum(), near.sum())}
+            # by where it returned: slantwise a ray goes through the gap and meets the thing's side past it -- and a deck a
+            # little behind the face a few mm past the near part (Codex 2026-12-29 P2-1)
+            on = on_face & near & (sign * u_obs < end + 0.006)
+            ext[-1] |= {"near": int(near.sum()), "near_share": _share(on.sum(), near.sum())}
     ev["exterior"] = ext
     # 3.5 floor check at the candidate site: stated floor (z = 0) vs the local one
     ev["floor_height_m"] = float(a * f[0] + b * f[1] + c)
