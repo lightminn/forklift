@@ -138,9 +138,11 @@ class RealGyroYaw:
             return
         if self.up is None or prev is None or self._gravity_lp is None:
             return
-        w = self.gyro.v[-1] - self.bias
-        off = np.linalg.norm(w - (w @ self.up) * self.up)
-        sin_d = np.linalg.norm(np.cross(self.up, self._gravity_lp))
+        (wx, wy, wz), (ux, uy, uz) = (self.gyro.v[-1] - self.bias).tolist(), self.up.tolist()
+        gx, gy, gz = self._gravity_lp.tolist()
+        along = wx * ux + wy * uy + wz * uz
+        off = math.hypot(wx - along * ux, wy - along * uy, wz - along * uz)
+        sin_d = math.hypot(uy * gz - uz * gy, uz * gx - ux * gz, ux * gy - uy * gx)
         self.axis_mix_rad += off * sin_d * (t_ns - prev) / 1e9
         if self._mix_crossed_ns is None and self.axis_mix_rad > self.cfg.axis_mix_limit_rad:
             self._mix_crossed_ns = int(t_ns)

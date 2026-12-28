@@ -754,6 +754,8 @@ class RealLoop:
         # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
         self.gyro_source = None
         self._gyro_on, self._gyro_ns = False, 0
+        self.held_heading = None  # (``localization.held_heading.HeldHeading``) the heading over B's hold by that gyro
+        self._gyro_rows: list = []  # its samples taken since the record's last batch
         self.imu_backlog = False  # the last IMU read reached its per-call cap (6a-2b design 10.7)
         self.imu_gen_unknown = False  # the last read could not ask the source's generation (PR 7 design 5)
         self.imu_off: str | None = None  # why the truck goes without the tilt watch, until a stand has a baseline again
@@ -2791,6 +2793,28 @@ class RealLoop:
 
     GYRO_BATCH_S = 0.2
 
+    def _gyro_take(self) -> None:
+        """The gyro's samples up to now into the held heading; those of the approach and the insert kept for the record."""
+        g = self.gyro_source
+        if getattr(g, "keep_gyro", None) is None:
+            return
+        g.keep_gyro(True)
+        got = g.drain_gyro()
+        if self.held_heading.wants:
+            for s in got:
+                self.held_heading.push_gyro(int(s[0]), s[2:5])
+        if self._gyro_on:
+            self._gyro_rows += got
+
+    def _held_step(self, held, step, rx_ns: int):
+        """The odometry's step with B's heading over its hold turned by the gyro; a row as each hold ends."""
+        tr = self._tracker()
+        on = tr is not None and tr.mode == "holding" and self.core.ms.phase == "approach" and not held.off()
+        was, step = held.on, held.after(step, rx_ns=rx_ns, on=on)
+        if was and not on:
+            self._emit({"t": "held_heading", "ns": rx_ns, "mission_id": self.core.commands.mission_id, **held.take_row(rx_ns)})
+        return step
+
     def _docking_rows(self, now_ns: int, t: float, passed) -> None:
         """docs/plans/2026-12-17-insert-follow-slam.md 3.6: what the SLAM said and the gyro measured on the approach and
         the insert, held or followed -- ``docking_slam`` per processed answer, ``imu_gyro`` in batches of raw samples.
@@ -2802,14 +2826,18 @@ class RealLoop:
             if on and not self._gyro_on:
                 self._gyro_on, self._gyro_ns = True, int(now_ns)
                 keep(True)
+                self._gyro_rows = []
             elif self._gyro_on and (not on or now_ns - self._gyro_ns >= int(self.GYRO_BATCH_S * 1e9)):
-                samples = gyro.drain_gyro()
+                if self.held_heading is None:
+                    samples = gyro.drain_gyro()
+                else:  # taken as the STATEs came
+                    samples, self._gyro_rows = self._gyro_rows, []
                 if samples:
                     self._emit({"t": "imu_gyro", "ns": int(now_ns), "phase": phase, "samples": [list(v) for v in samples]})
                 self._gyro_ns = int(now_ns)
                 if not on:
                     self._gyro_on = False
-                    keep(False)
+                    keep(self.held_heading is not None)
         last = next((it[0] for it in reversed(passed) if it[0].status == "processed"), None)
         if not on or last is None or tr is None or getattr(tr, "applied", None) is None:
             return
@@ -5013,7 +5041,15 @@ class RealLoop:
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
-        step = odometry_step(self.odometry, state, getattr(self.kin, "play", None))  # play: the wheel side (PR-1b)
+        held = self.held_heading
+        if held is not None:
+            self._gyro_take()
+            c_ = self.book.confirmed
+        step = odometry_step(self.odometry, state, getattr(self.kin, "play", None),  # play: the wheel side (PR-1b)
+                             **({} if held is None else held.timing(rx_ns=int(rx_ns), lift_m=float(lift_of(self, state)),
+                                                                    drive_zero=c_ is None or float(c_.speed_mps) == 0.0)))
+        if held is not None:
+            step = self._held_step(held, step, int(rx_ns))
         before = self.odom_pose
         self.odom_pose = tuple(float(v) for v in step.pose)
         for listener in self.state_listeners:
@@ -7213,6 +7249,8 @@ class RealLoop:
             refused = self.imu_watch.add_interval(gen, lo, hi, accel, upto)
             if self.insert_depth is not None and refused is None:  # only the samples the watch counted
                 self._insert_depth_imu(lo, hi, accel)
+            if self.held_heading is not None and refused is None and self.held_heading.wants:
+                self.held_heading.push_accel(hi, accel)
         current = getattr(self.imu_source, "generation", None)
         if current is not None and not self.imu_backlog:
             try:

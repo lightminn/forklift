@@ -114,10 +114,13 @@ class CorrectedTurn:
         mcu_ns = int(mcu_time_us) * 1000
         if self._last_mcu is not None and mcu_ns <= self._last_mcu:
             return
-        self._window.append((mcu_ns, float(rx_ns - mcu_ns)))
+        c = float(rx_ns - mcu_ns)
+        while self._window and self._window[-1][1] >= c:
+            self._window.pop()  # never the window's minimum again: the first left is it (1000 STATEs looked through before)
+        self._window.append((mcu_ns, c))
         while self._window and self._window[0][0] < mcu_ns - self.cfg.offset_window_s * 1e9:
             self._window.popleft()
-        target = min(c for _, c in self._window)
+        target = self._window[0][1]
         if self._offset is None:
             self._offset = target
         else:

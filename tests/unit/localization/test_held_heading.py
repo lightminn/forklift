@@ -1,0 +1,149 @@
+"""docs/plans/2026-12-29-gyro-held-heading.md: over the hold before the pallet the odometry turns as the gyro says, by the bias of
+the stand before it; without either it turns by the wheels as ever."""
+
+import math
+from pathlib import Path
+
+import pytest
+
+from forklift_core.localization.held_heading import HeldHeading
+from forklift_core.localization.wheel_odometry import advance_arc
+from forklift_core.plant.real_vehicle import RealOdometry, load_real_vehicle
+
+VEHICLE = Path(__file__).resolve().parents[3] / "config" / "real" / "vehicle.yaml"
+S, STATE, GYRO = 1_000_000_000, 10_000_000, 5_000_000
+BIAS, D = math.radians(0.14), math.degrees(1.0)
+
+
+class Truck:
+    """STATEs at 100 Hz and the camera's samples at 200 Hz: it stands, then rolls straight by its encoders and its steering while
+    it really turns at ``rate``."""
+
+    def __init__(self, **kw):
+        self.cfg = load_real_vehicle(VEHICLE)
+        self.odo = RealOdometry(self.cfg, max_gap_s=0.2)
+        self.held = HeldHeading(self.odo, sample_delay_s=0.0, **kw)
+        self.now, self.count, self.true, self.shake = S, 0.0, 0.0, 0.001
+
+    def go(self, seconds, *, v=0.0, rate=0.0, on=False, gyro=True, accel=True, boot=1):
+        per_m = self.cfg.counts_per_wheel_rev[0] / (2 * math.pi * self.cfg.wheel_radius_m[0])
+        for _ in range(round(seconds * S / STATE)):
+            for k in (1, 2):
+                at = self.now + k * GYRO
+                if gyro:
+                    self.held.push_gyro(at, (0.0, -(rate + BIAS) - self.shake * (-1) ** k, 0.0))
+                if accel:
+                    self.held.push_accel(at, (0.0, -9.81, 0.0))
+            self.now += STATE
+            self.count += v * 0.01 * per_m
+            self.true += rate * 0.01
+            n = round(self.count)
+            step = self.held.update(self.now // 1000, boot, n, n, 0.0, rx_ns=self.now, drive_zero=v == 0.0, on=on)
+        return step
+
+    @property
+    def yaw(self):
+        return self.odo.pose[2]
+
+
+
+
+def test_held_it_turns_as_the_gyro_says_less_the_bias_of_the_stand():
+    t = Truck()
+    t.go(5.0)
+    t.go(10.0, v=0.07, rate=math.radians(0.17), on=True)
+    t.go(0.5, on=True)
+    assert t.yaw == pytest.approx(t.true, abs=math.radians(0.05)) and t.true > math.radians(1.6)
+
+
+def test_the_place_goes_with_the_heading():
+    t = Truck()
+    t.go(5.0)
+    t.go(10.0, v=0.07, rate=math.radians(0.17), on=True)
+    x, y, _ = advance_arc(0.0, 0.0, 0.0, 0.7, t.true / 0.7)
+    assert t.odo.pose[0] == pytest.approx(x, abs=0.003) and t.odo.pose[1] == pytest.approx(y, abs=0.001)
+
+
+@pytest.mark.parametrize("lost", ["never_held", "no_gyro", "no_gravity", "no_stand"])
+def test_without_it_the_wheels_turn_it_as_ever(lost):
+    t, plain = Truck(), Truck()
+    t.go(0.5 if lost == "no_stand" else 5.0, accel=lost != "no_gravity", gyro=lost != "no_gyro")
+    plain.held = None
+    t.go(10.0, v=0.07, rate=math.radians(0.17), on=lost != "never_held", gyro=lost != "no_gyro")
+    odo = RealOdometry(plain.cfg, max_gap_s=0.2)
+    per_m = plain.cfg.counts_per_wheel_rev[0] / (2 * math.pi * plain.cfg.wheel_radius_m[0])
+    for k in range(1001):
+        n = round(0.07 * 0.01 * k * per_m)
+        odo.update(10_000 * (k + 1), 1, n, n, 0.0)
+    assert t.odo.pose == pytest.approx(odo.pose, abs=1e-9)
+
+
+def test_a_stand_too_long_ago_is_not_gone_by():
+    t = Truck(bias_age_s=8.0)
+    t.go(5.0)
+    t.go(10.0, v=0.07, rate=0.0)  # 10 s on the way there
+    before = t.yaw
+    t.go(5.0, v=0.07, rate=math.radians(0.17), on=True)
+    assert abs(t.yaw - before) < math.radians(0.05) and t.held.why == "bias_old"
+
+
+def test_a_gyro_silent_on_the_way_leaves_that_part_to_the_wheels_and_goes_on_after():
+    t = Truck()
+    t.go(5.0)
+    t.go(4.0, v=0.07, rate=math.radians(0.17), on=True)
+    t.go(2.0, v=0.07, rate=0.0, on=True, gyro=False)
+    t.go(4.0, v=0.07, rate=math.radians(0.17), on=True)
+    t.go(0.5, on=True)
+    assert t.yaw == pytest.approx(math.radians(0.17 * 8.0), abs=math.radians(0.08))
+
+
+def test_a_long_stand_in_the_hold_turns_nothing():
+    t = Truck()
+    t.go(5.0)
+    t.go(5.0, v=0.07, on=True)
+    t.go(0.3, on=True)
+    was = t.yaw
+    t.go(60.0, rate=math.radians(0.03), on=True)
+    assert t.yaw == was
+
+
+def test_what_was_turned_stays_when_the_hold_ends_and_the_next_begins_from_there():
+    t = Truck()
+    t.go(5.0)
+    t.go(5.0, v=0.07, rate=math.radians(0.17), on=True)
+    t.go(3.0)
+    held = t.yaw
+    t.go(5.0, v=0.07, rate=math.radians(0.17))  # not held: the wheels'
+    assert t.yaw == pytest.approx(held, abs=math.radians(0.03))
+    t.go(3.0)
+    t.go(5.0, v=0.07, rate=math.radians(0.17), on=True)
+    t.go(0.3, on=True)
+    assert t.yaw - held == pytest.approx(math.radians(0.17 * 5.0), abs=math.radians(0.05))
+
+
+def test_a_new_boot_and_an_error_inside_leave_the_wheels_way(monkeypatch):
+    t = Truck()
+    t.go(5.0)
+    t.go(1.0, v=0.07, on=True)
+    t.go(1.0, v=0.07, on=True, boot=2)
+    monkeypatch.setattr(t.held.turn, "pose", lambda: 1 / 0)
+    step = t.go(1.0, v=0.07, on=True, boot=2)
+    assert step.pose == t.odo.pose and abs(t.yaw) < math.radians(0.05) and t.held.why.startswith("error")
+
+
+def test_the_row_says_how_much_and_by_what():
+    t = Truck()
+    t.go(5.0)
+    t.go(10.0, v=0.07, rate=math.radians(0.17), on=True)
+    row = t.held.take_row()
+    assert row["turned_deg"] == pytest.approx(1.7, abs=0.1) and row["gyro_s"] == pytest.approx(10.0, abs=0.3)
+    assert row["wheels_s"] < 0.3 and row["bias_age_s"] == pytest.approx(10.0, abs=2.5) and row["why"] is None
+    assert t.held.take_row()["gyro_s"] == 0.0
+
+
+def test_a_gyro_that_says_one_value_on_and_on_is_not_gone_by():
+    t = Truck()
+    t.shake = 0.0
+    t.go(5.0)
+    t.go(10.0, v=0.07, rate=math.radians(0.17), on=True)
+    assert t.held.why == "no_stand" and abs(t.yaw) < math.radians(0.05) and t.held.gyro.rejected_blocks["gyro_flat"] > 0

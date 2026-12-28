@@ -13,6 +13,7 @@ real ``invalidate-mount`` on the run's depth.yaml after prep has read it and bef
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import threading
@@ -79,6 +80,8 @@ class FakeOwner:
         self.serial, self.profile = cfg["serial"], cfg["profile"]
         self.approvable, self.hz = bool(cfg.get("approvable", True)), int(cfg.get("hz", 200))
         self.gravity, self.shake = tuple(cfg.get("gravity", (0.0, 0.0, 9.81))), tuple(cfg.get("shake", (0.0, 0.0, 0.0)))
+        self.gyro_bias, self._yaw, self.where = cfg.get("gyro_bias"), None, (cfg.get("reads") or {}).setdefault("where", {})
+        self.gyro_unseen = float(cfg.get("gyro_unseen", 0.0))
         self.lose_file = cfg.get("lose_file")
         self.lose_at = cfg.get("lose_at")  # None: between samples; "cap": after a read's 64th item; "lock": queue lock held
         # "once" or "always" written there: one sample, or every one from then on, received ``late_ms`` after it was taken,
@@ -165,6 +168,19 @@ class FakeOwner:
         if c is not None and c[1] is not None:
             c[1]("device_removed")
 
+    def _gyro(self):
+        """0 on and on, or with ``gyro_bias`` (rad/s): that about the vertical, the noise of the truck's (0.14 deg/s) the turn
+        the truck makes by its wheels and, rolling, ``gyro_unseen`` (rad/s) they do not tell."""
+        if self.gyro_bias is None:
+            return (0.0, 0.0, 0.0)
+        ns, loop = time.monotonic_ns(), (self.where.get("box") or {}).get("loop")
+        held = getattr(loop, "held_heading", None)
+        yaw = 0.0 if held is None else loop.odom_pose[2] - held._added  # noqa: SLF001
+        (was_ns, was), self._yaw = self._yaw or (ns - 1, yaw), (ns, yaw)
+        w = self.gyro_bias + (yaw - was) * 1e9 / max(ns - was_ns, 1) + (self.gyro_unseen if held is not None and held.rolling else 0.0)
+        g = math.sqrt(sum(v * v for v in self.gravity))
+        return tuple(w * v / g + random.gauss(0.0, 0.0025) for v in self.gravity)
+
     def _accel(self):
         return tuple(random.gauss(g, s) for g, s in zip(self.gravity, self.shake, strict=True))
 
@@ -187,7 +203,7 @@ class FakeOwner:
                     late = self._late()
                     dev_us = ((time.monotonic_ns() - self._late_ns if late != "once" else taken) // 1000) % (1 << 32)
                     c[0]("a", dev_us, dev_us / 1000.0, "hardware_clock", self._accel())
-                    c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", (0.0, 0.0, 0.0))
+                    c[0]("g", dev_us, dev_us / 1000.0, "hardware_clock", self._gyro())
             nxt += period
             self._halt.wait(max(0.0, nxt - time.monotonic()))
 

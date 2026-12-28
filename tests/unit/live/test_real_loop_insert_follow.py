@@ -13,13 +13,15 @@ FACE_X = PALLET[0] - 0.3
 APPROACH_X, INSERT_X = FACE_X - 0.10 - TIP_M, FACE_X - TIP_M + 0.33
 
 
-def rig(bypass=True, margin=0.045, layer=False, **options):
+def rig(bypass=True, margin=0.045, layer=False, before=None, **options):
     r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, plan=Plan(APPROACH_X, INSERT_X),
             real_layer=layer, core_options={**FOLLOW, **options})
     if bypass:
         r.loop.bypass.add("d5_pocket")
     r.core.insert_side_margin_m = margin
     r.start()
+    if before is not None:
+        before(r)
     r.submit()
     return r
 
@@ -649,3 +651,60 @@ def test_an_insert_stopped_well_short_of_its_depth_is_not_in():
     r.loop._deck_look_tick = lambda *a: None  # noqa: SLF001
     r.tick(750)
     assert r.core.ms.phase == "insert" and not r.core.state.get("endpoint_off_tolerance")
+
+
+class GyroOfTruck:
+    """200 Hz up to the rig's clock: the bias, the turn the wheels make by their steering, and ``rate`` more as they roll."""
+
+    def __init__(self, r, bias=0.0025, rate=0.003):
+        self.r, self.bias, self.rate, self.next, self.was, self.unseen = r, bias, rate, None, None, 0.0
+
+    def keep_gyro(self, on):
+        pass
+
+    def drain_gyro(self):
+        loop, now, out = self.r.loop, int(self.r.loop.clock()), []
+        x, y, yaw = loop.odom_pose
+        at = (now, (x, y), yaw - loop.held_heading._added)
+        self.next, was, self.was = now if self.next is None else self.next, self.was or at, at
+        if now == was[0]:
+            self.was = was
+            return []
+        more = self.rate if at[1] != was[1] else 0.0
+        self.unseen += more * (now - was[0]) / 1e9 if loop.held_heading.on else 0.0  # what the wheels do not tell, held
+        w = self.bias + (at[2] - was[2]) * 1e9 / (now - was[0]) + more
+        while self.next <= now:
+            out.append((self.next, None, 0.0, 0.0, w + 0.001 * (-1) ** (self.next // 5_000_000)))
+            loop.held_heading.push_accel(self.next, (0.0, 0.0, 9.81))
+            self.next += 5_000_000
+        return out
+
+
+@pytest.mark.parametrize("off", [False, True])
+def test_a_held_approach_turns_by_the_gyro_and_says_so_unless_the_file_is_there(off, tmp_path):
+    from forklift_core.localization.held_heading import HeldHeading
+
+    file_ = tmp_path / "wheels_heading"
+    if off:
+        file_.touch()
+
+    def stand(r):
+        r.loop.gyro_source = GyroOfTruck(r)
+        r.loop.held_heading = HeldHeading(r.loop.odometry, sample_delay_s=0.0, off_file=file_)
+        for _ in range(100):
+            r.tick()
+
+    r = rig(bypass=False, before=stand)
+    rows = emitted(r)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" or ended(r))
+    r.tick()
+    got = [q for q in rows if q["t"] == "held_heading"]
+    if off:
+        assert got == [] and abs(r.loop.odom_pose[2]) < 1e-3
+        return
+    assert len(got) == 1 and got[0]["why"] is None, got
+    unseen = math.degrees(r.loop.gyro_source.unseen)
+    assert unseen > 1.5 and got[0]["turned_deg"] == pytest.approx(unseen, abs=0.15)
+    assert abs(math.degrees(r.loop.odom_pose[2])) < 0.3  # and the truck was steered back by as much
+    assert r.loop.odom_pose == tuple(r.loop.odometry.pose)
+    assert [q for q in rows if q["t"] == "imu_gyro"]  # the record goes on

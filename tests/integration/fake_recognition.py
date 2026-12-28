@@ -94,7 +94,7 @@ def install(cfg: dict) -> None:
     from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
     from forklift_core.perception import bundled_decision as bd
 
-    where: dict = {}
+    where: dict = cfg.setdefault("where", {})  # (the fake camera's gyro reads the loop there)
     made = real_run._real_recognition  # noqa: SLF001
 
     def keep_box(prep, owner, spec_pair, closers, clock, box, record_dir=None, **_):  # no deck to look at here
