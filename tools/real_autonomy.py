@@ -50,6 +50,7 @@ SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run s
 
 # docs/plans/2026-12-29-leg-ends.md: this file there puts the leg ends back as they were, whatever the console asks for
 LEG_ENDS_OFF = Path.home() / "hwday_looks" / "leg_ends_off"
+LONG_WAYS = Path.home() / "hwday_looks" / "long_ways"
 
 
 def _sha(path: Path) -> str:
@@ -744,6 +745,7 @@ def run_paths(args):
                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer, wheel_start=args.wheel_start,
                        leg_ends="off" if LEG_ENDS_OFF.exists() else args.leg_ends,
+                       short_ways="off" if LONG_WAYS.exists() else args.short_ways,
                        narrow_aisle=args.narrow_aisle,
                        c_relook=args.c_relook, steer_link=link, steer_link_off=off,
                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
@@ -1700,6 +1702,7 @@ def _run_hil(args, rlt, stop, model_args, injections) -> int:
                         swing_creep=getattr(args, "swing_creep", "on"),
                         cusp_presteer=getattr(args, "cusp_presteer", "off"),
                         narrow_aisle=getattr(args, "narrow_aisle", "off"),
+                        short_ways=getattr(args, "short_ways", "on"),
                         steer_link=named_table(args),
                         wheel_start=getattr(args, "wheel_start", "on"),
                         lift_timed=getattr(args, "lift_timed", rr.RunPaths.lift_timed),
@@ -2076,6 +2079,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "before them, and a motion a little over the permission's limit is slowed to it, not cut to zero "
                          "(docs/plans/2026-12-29-leg-ends.md; on by default, off, or the file ~/hwday_looks/leg_ends_off, as "
                          "before)")
+    ap.add_argument("--short-ways", choices=("on", "off"), default="on",
+                    help="--run: a way joins its goal with gear changes and no more than 4 m longer than straight, not with one "
+                         "gear however long (docs/plans/2026-12-29-shorter-ways.md; on by default, off, or the file "
+                         "~/hwday_looks/long_ways, as before)")
     ap.add_argument("--narrow-aisle", choices=("on", "off"), default="off",
                     help="--run: in an aisle hardly longer than the truck, turn on the spot where the planner finds no way, "
                          "and drive straight at a pallet only as far as it needs "

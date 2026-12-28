@@ -42,3 +42,16 @@ def test_the_narrow_aisle_keeps_its_own_search():
     aisle, wide = (rr.planning_settings(DATA, kin, narrow_aisle=n)[1] for n in (True, False))
     assert (aisle.goal_connection, aisle.shot_cap_m, aisle.spot_turns) == ("dubins", None, True)
     assert (wide.goal_connection, wide.shot_cap_m, wide.rs_min_segment_m) == ("reeds_shepp", 4.0, 0.25)
+
+
+def test_a_file_on_the_truck_puts_the_ways_back(tmp_path, monkeypatch):
+    import real_autonomy as tool
+
+    kin = rr.read_vehicle(VEHICLE, link=sl.load())[1]
+    before = rr.planning_settings(DATA, kin, short_ways=False)[1]
+    assert (before.goal_connection, before.shot_cap_m) == ("dubins", None)
+    monkeypatch.setattr(tool, "LONG_WAYS", tmp_path / "long_ways")
+    args = tool.build_parser().parse_args(["--run", "--client", "real"])
+    assert tool.run_paths(args).short_ways == "on"
+    tool.LONG_WAYS.touch()
+    assert tool.run_paths(args).short_ways == "off"

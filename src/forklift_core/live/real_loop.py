@@ -10125,7 +10125,10 @@ class RealLoop:
         phase = core.ms.phase
         own = [lp for lp in core.obstacle.get("live_plans", ()) if lp.get("phase") == phase]
         if not own or own[-1].get("status") == "success":
-            return None
+            p = core.pending  # its first search, no answer yet: up to a minute where there is no way (lead 2026-12-29)
+            if getattr(p, "site", None) != "live_leg" or t - p.t < self.PREPARE_WAIT_SHOWN_S:
+                return None
+            return {"phase": phase, "failed": 0, "since_s": float(t - p.t)}
         # only while the live leg is still to be had: asked now (a request or its grid wait) or to be asked again -- a
         # blocked replan's path installs the stage too and leaves the failed answer last (Codex PR-1027 round 1 P2)
         asking = any(getattr(n, "site", None) == "live_leg" for n in (core.pending, core.grid_need))
