@@ -327,3 +327,13 @@ def test_the_stages_own_programs_take_the_walls_as_far_as_the_console(tmp_path, 
                               str(s.getsockname()[1]), "--looks", str(tmp_path / "looks"), "--log-dir", str(tmp_path / "logs")],
                              capture_output=True, text=True, timeout=60)
     assert "ConnectionRefusedError" in got.stdout and "Traceback" not in got.stderr, got.stdout + got.stderr
+
+
+def test_a_drop_moved_in_the_trailer_has_the_walls_where_they_stood(rig):
+    call, did, codes, _ = rig
+    codes[:] = [0] * 4 + [1]
+    call("start", "--pallet", "1", "2", "20", "--drop", "6", "0.245", "0", "--drop-beside", "0.48", "0.97")
+    call("next", "--drop", "6", "0.145", "0")
+    assert did and all(" ".join(x).endswith("--beside 0.58 0.87") for x in did if x[0] == "pallet_put.py")
+    assert pr.besides([0.48, 0.97], [0, 0, 90], [0.1, 0, 90]) == [0.58, 0.87]  # to the truck's right
+    assert pr.besides(None, [0, 0, 0], [1, 0, 0]) is None and pr.besides([0.48, 0.97], [0, 0, 0], None) == [0.48, 0.97]

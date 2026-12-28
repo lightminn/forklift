@@ -183,3 +183,13 @@ def test_the_permits_fallback_does_not_call_an_erased_cell_free():
     out = run(snap, e)
     assert out.snapshot.state[i, j] == UNKNOWN and out.occupied == 0  # not a wall either
     assert not pf.map_walls(snap, (0.0, 0.0, 0.0), Footprint(1.29, 0.17, 0.36), e, (0.0, 0.0, 0.0)).any()
+
+
+def test_a_wall_two_rows_deep_loses_its_near_row_and_one_free_on_both_sides_none():
+    data = np.zeros((12, 12), np.int8)
+    data[0], data[1:3] = -1, 100  # a face in two rows, nothing known behind it
+    data[6:8, 2:10] = 100  # a board, free on both sides
+    data[10, 5] = 100  # a pole
+    got = goto.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 0.6, 0.0, 0.6), "m").thinned().data
+    assert (got[1] == 100).all() and (got[2] == 0).all() and (got[0] == -1).all()
+    assert (got[6:8, 3:9] == 100).all() and got[10, 5] == 100

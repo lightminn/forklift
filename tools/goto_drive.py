@@ -154,7 +154,17 @@ SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be m
 
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
-NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 24.0
+NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
+# where that finds an aisle's goal no way: (clearance to the walls, m; round the pallet besides, m), both on the map with its walls' near
+# rows gone (``DriveMap.thinned``), 6 cm off the pallet as marked either way. The share of what is left of the time each but the last may
+# take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
+NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
+# how near a way held in an aisle counts as driven again (m, rad): its strokes are 6-12 cm, and the usual 15 cm and 10 deg shut every one
+# of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27). Each stroke turns the truck
+# 4-5 deg: with 2.5 deg the way that goes ahead first was still left out, with 1.5 it is found
+NARROW_BAR = 0.03, math.radians(1.5)
+WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
+HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
 
@@ -175,7 +185,7 @@ def slow_for(permit, command) -> bool:
 
 # what the permit holds a way for that is there as long as the truck stands and looks from the same place: something in it,
 # cells no scan has seen, the grid's edge, too little of it verified. Only what was seen itself may walk off (``may_leave``)
-HELD_FOR = ("occupied", "unknown", "edge", "limit")
+HELD_FOR = ("occupied", "unknown", "edge", "limit", "wheel_held")  # the last: the wheels would not turn that way (real_teleop)
 # ... and what is over by itself, or by a person's hand on the console, by what the page is told (goto.js WARNING_TEXT)
 WAITS_FOR = {"no_scan": "wait_scans", "no_scan_yet": "wait_scans", "scan_stale": "wait_scans", "scan_period": "wait_scans",
              "sensor_silent": "wait_scans", "no_snapshot": "wait_scans", "layer_pending": "wait_scans", "no_scan_in_grid": "wait_scans",
@@ -208,6 +218,20 @@ def may_leave(permit) -> bool:
     """Whether what holds the way was seen there: a wall of the map, unseen cells and the edge do not walk off."""
     pm = permit or {}
     return pm.get("blocked") == "occupied" and not pm.get("map_cells")
+
+
+def seen_wall(permit, pose, walls) -> bool:
+    """Whether what the scans saw in the way is a wall of the map (``walls``: its cells, x and y) a little off its marks, with the
+    truck at ``pose`` on the map: 30 s were stood before one, four times over (2026-12-27)."""
+    pm = permit or {}
+    at, cells = pm.get("pose"), pm.get("cells_xy_m") or ([pm["first_cell_xy_m"]] if pm.get("first_cell_xy_m") else [])
+    if pose is None or not at or not cells or not len(walls):
+        return False
+    import numpy as np
+
+    c, s = math.cos(pose[2] - at[2]), math.sin(pose[2] - at[2])
+    return all(np.hypot(walls[:, 0] - pose[0] - (x - at[0]) * c + (y - at[1]) * s,
+                        walls[:, 1] - pose[1] - (x - at[0]) * s - (y - at[1]) * c).min() <= WALL_NEAR_M for x, y in cells)
 
 
 class Waiting:
@@ -465,9 +489,10 @@ def search_told(job) -> None:
         print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
 
 
-def way_search(goal: dict):
+def way_search(goal: dict, nearer=()):
     """The search a way is looked for with; a ``narrow`` goal's turns on the spot too, where the usual one finds none. Along a trailer's
-    wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else."""
+    wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else. ``nearer``: an
+    aisle's (clearance, grid) for when the one given has no way, in turn."""
     from forklift_core.planning import hybrid_astar, spot_turn
     from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M
 
@@ -484,7 +509,15 @@ def way_search(goal: dict):
             if got is not None:
                 return got
             return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
-        return spot_turn.search(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+        first = None
+        for (clear, grid), share in zip(((config.clearance_m, kw.pop("occupancy", None)), *nearer), (*NARROW_SHARES[:len(nearer)], 1.0), strict=True):
+            until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
+            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
+                                   occupancy=grid, **kw)
+            if got.success:
+                return got
+            first = first or got
+        return first
 
     return search
 
@@ -856,7 +889,7 @@ class GotoClient:
         far = far or also is not None and beyond_bound(m, believed, also, path)
 
         def about(place=believed, also=also):
-            return m.look(place, scans, path, commit=False, also=also)
+            return self.G.one_place(m.look(place, scans, path, commit=False, also=also))
 
         near = quick = None
         if got is None and everywhere and getattr(self, "found", False) and self.found_here():
@@ -1262,12 +1295,23 @@ class GotoClient:
                 print(f"PLATFORMS {why}", flush=True)
         return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m"))] for p in got]
 
-    def map_for(self, goal: dict, pose=None):
-        """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go
-        round."""
+    def nearer_for(self, goal: dict, pose):
+        """``way_search``'s, of an aisle's goal."""
         from forklift_core.survey.goto import NARROW_TURN_M
 
-        dmap = self.dmap.avoiding(goal.get("avoid") or (), NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M)
+        if goal.get("narrow", 0.0) < NARROW_TURN_M:
+            return ()
+        return [(clear, self.map_for(goal, pose, pad).grid()) for clear, pad in NARROW_LESS]
+
+    def map_for(self, goal: dict, pose=None, pad_m: float | None = None):
+        """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go round.
+        ``pad_m``: ``NARROW_LESS``'s, its walls thinned."""
+        from forklift_core.survey.goto import NARROW_TURN_M
+
+        dmap = self.dmap if pad_m is None else self.dmap.thinned()
+        if pad_m is None:
+            pad_m = NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M
+        dmap = dmap.avoiding(goal.get("avoid") or (), pad_m)
         drawn = self.platforms()
         return dmap.round_platforms(drawn, pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m) if drawn else dmap
 
@@ -1282,7 +1326,8 @@ class GotoClient:
         sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
                                                           planner, pose, tuple(xy), yaw, clearance_m=planner.clearance_m,
                                                           back_m=float(goal.get("back_m") or 0.0),
-                                                          line_m=float(goal.get("line_m") or 0.0), plan=way_search(goal), **more))
+                                                          line_m=float(goal.get("line_m") or 0.0),
+                                                          plan=way_search(goal, self.nearer_for(goal, pose)), **more))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
@@ -1458,6 +1503,12 @@ class GotoClient:
     def in_control(self, s):
         return s.get("mode") == "TELEOP" and (s.get("lease") or {}).get("holder") == self.p.client_id
 
+    def leaves(self, permit, pose, goal: dict) -> bool:
+        """``may_leave``; between an aisle's walls what is seen beside one is the wall."""
+        if not may_leave(permit) or not goal.get("narrow"):
+            return may_leave(permit)
+        return not seen_wall(permit, pose, self.dmap.wall_points())
+
     async def drive(self, goal: dict, snap: dict):
         import numpy as np
         from survey_tour import TourDriver, arm_if_asked
@@ -1465,7 +1516,7 @@ class GotoClient:
         from forklift_core.planning.geometry import Pose2D
         from forklift_core.survey.link_drive import LOOKAHEAD_M
 
-        plan_hybrid_astar, usual = way_search(goal), planner_for(self.planner, goal)
+        usual = planner_for(self.planner, goal)
 
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
@@ -1530,14 +1581,17 @@ class GotoClient:
                 end, reason = "failed", "no_belief"
                 break
             if way is not None:  # at the pose this look gives, not the one the leg believed it stopped at
-                bars.append((*(float(v) for v in pose), way))
-                rec["legs"][-1]["blocked_way"], way = list(bars[-1]), None
+                rec["legs"][-1]["blocked_way"] = [*(float(v) for v in pose), way]
+                near_by = NARROW_BAR if goal.get("narrow", 0.0) >= self.G.NARROW_TURN_M else ()
+                bars.append((*rec["legs"][-1]["blocked_way"], *near_by))
+                way = None
             # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1). No way round what
             # blocked it: forgotten and planned once more -- it may have been a person (lead 2026-12-22)
             costs = (planner,) if planner is usual else (planner, usual)
             out = None if shut_in else self.go_out  # this leg's end: out to where the map is seen, before the goal
             aim = target if out is None else out
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
+            search = way_search(goal, self.nearer_for(goal, pose))
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
@@ -1545,7 +1599,7 @@ class GotoClient:
                         continue
                     cost = usual
                 began, limit_s = time.monotonic(), (NARROW_PLAN_S if goal.get("narrow") else self.args.plan_s) * (2 if late else 1)
-                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid, s=limit_s: plan_hybrid_astar(
+                plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid, s=limit_s, search=search: search(
                     Pose2D(*pose), Pose2D(*aim), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + s, barred=left_out))
                 rec["searches"].append({"leg": len(rec["legs"]), "bars": len(left_out), "status": getattr(plan, "status", None),
@@ -1562,6 +1616,9 @@ class GotoClient:
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
                         if (again or not leaves and not in_row) and in_row < 3:
                             nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m)
+                            if nudge is None and again and not leaves and goal.get("narrow"):
+                                # a wall, no way round, no move left, the way tried twice: whoever asked plans anew at once
+                                end, reason = "failed", "way_blocked"
                             again = nudge is not None or bool(in_row)
                         no_way = pose
                     if nudge is not None:
@@ -1572,6 +1629,8 @@ class GotoClient:
                         bars = list(left_out)
                         waits_out = waits_out and not again  # stood here for its whole time already
                     break
+            if end is not None:
+                break
             if (plan is None or not plan.success) and rec["legs"] and getattr(plan, "status", None) == "invalid_start":
                 # too near something for any plan to begin where it stands (the look moved it, or a short move)
                 nudge = self.short_move(pose, (rec["legs"][-1]["gear"], 0), shorts, grid, footprint, clearance_m=usual.clearance_m)
@@ -1594,7 +1653,8 @@ class GotoClient:
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
                                 cruise_mps=self.args.cruise_mps, stall_s=stall_s, waypoints=None,
                                 lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
-                                steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf)
+                                steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf,
+                                held_cusp_m=HELD_CUSP_M if goal.get("narrow") else None)
             driver.start(time.monotonic())
             marks.setdefault("planned", time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]
@@ -1658,9 +1718,14 @@ class GotoClient:
                         "wanted_deg": round(math.degrees(self.q_sent), 2),
                         "stood_deg": round(math.degrees(sum(q) / len(q)), 2),
                         "push_deg": round(math.degrees(self.push.push), 2)})
-                early = stood.over(time.monotonic(), held_way(s.get("permit"), held) is not None and not (waits_out and may_leave(s.get("permit"))),
+                early = stood.over(time.monotonic(), held_way(s.get("permit"), held) is not None and not (
+                    waits_out and self.leaves(s.get("permit"), self.belief.pose(s), goal)),
                                    self.belief.path_m)
                 driver.stall_s = 0.0 if early else stall_s
+                if held_kind(s.get("permit"), held)[1] == "wheel_held":  # it stood its time already, armed or not
+                    driver.events.append({"event": "stalled", "t": time.time(), "permit": s["permit"]})
+                    leg_end, early = "stalled", True
+                    break
                 new, done = driver.step(time.monotonic(), ls)
                 if done is not None:
                     leg_end = done
@@ -1734,7 +1799,8 @@ class GotoClient:
             if nudge is not None:
                 way = None  # the place's bar is there already; no short move counts as a way tried
             elif way is not None:
-                leaves = may_leave(next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit"))
+                leaves = self.leaves(next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit"),
+                                     self.belief.pose(self.state()), goal)
                 held_turn = int(np.sign(round((held or {}).get("kappa") or 0.0, 2)))
             blocked_legs += way is not None and not again
             if nudge is not None and driver.best > 0.05 and freed < BLOCKED_LEGS_MAX:

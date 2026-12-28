@@ -429,8 +429,11 @@ BARRED_M, BARRED_RAD = 0.15, pi / 18  # how near a barred pose counts as going t
 
 
 def _through_bar(pose, direction, barred) -> bool:
-    return any(direction == d and hypot(pose[0] - x, pose[1] - y) <= BARRED_M and abs(_wrap(pose[2] - yaw)) <= BARRED_RAD
-               for x, y, yaw, d in barred)
+    for x, y, yaw, d, *near in barred:
+        m, rad = near or (BARRED_M, BARRED_RAD)
+        if direction == d and hypot(pose[0] - x, pose[1] - y) <= m and abs(_wrap(pose[2] - yaw)) <= rad:
+            return True
+    return False
 
 
 def _sample_arc(pose, length, direction, curvature, checker, config, barred=()):
@@ -688,7 +691,7 @@ def plan_hybrid_astar(
     trail optionally takes every expanded node in order, for ``reconnect``.
     barred optionally names ways not to take (docs/plans/2026-12-22-goto-blocked-way.md): (x_m, y_m, yaw_rad, gear), a
     pose the truck was blocked at and the gear, 1 or -1, it drove. No motion in that gear starts or comes within BARRED_M
-    and BARRED_RAD of it, the goal's own connection included. ``reconnect`` does not know them: not for a barred trail.
+    and BARRED_RAD of it (or its own two, m and rad, given after the gear), the goal's own connection included. ``reconnect`` does not know them: not for a barred trail.
 
     Invalid colliding endpoints return invalid_start/invalid_goal. Exhaustion
     returns no_path or expansion_limit; neither proves physical infeasibility.
@@ -698,8 +701,8 @@ def plan_hybrid_astar(
     start_pose = (start.x_m, start.y_m, _wrap(start.yaw_rad))
     goal_pose = (goal.x_m, goal.y_m, _wrap(goal.yaw_rad))
     barred = tuple(barred)
-    if any(len(bar) != 4 or not all(isfinite(v) for v in bar) or bar[3] not in (1, -1) for bar in barred):
-        raise ValueError("a barred way is (x_m, y_m, yaw_rad, 1 or -1)")
+    if any(len(bar) not in (4, 6) or not all(isfinite(v) for v in bar) or bar[3] not in (1, -1) for bar in barred):
+        raise ValueError("a barred way is (x_m, y_m, yaw_rad, 1 or -1), with or without how near counts (m, rad)")
     checker = make_checker(obstacles, footprint, bounds, occupancy)
     if not checker.free(start_pose, config.clearance_m):
         return _failure("invalid_start")

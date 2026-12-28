@@ -95,3 +95,16 @@ def test_a_look_that_puts_the_truck_past_the_bar_does_not_open_it(ahead):
 def test_a_bars_heading_wraps():
     got = plan(barred=((STOP.x_m, STOP.y_m, STOP.yaw_rad - 2 * math.pi, 1),))
     assert got.success and got.directions[0] == -1
+
+
+def test_a_bar_may_say_how_near_counts_itself():
+    """An aisle's turn on the spot is made of strokes of 6-12 cm: the usual 15 cm shut them all out (ws1 34262)."""
+    from forklift_core.planning.hybrid_astar import _through_bar
+
+    pose, bar = (0.10, 0.0, 0.0), (0.0, 0.0, 0.0, 1)
+    assert _through_bar(pose, 1, (bar,)) and not _through_bar(pose, 1, ((*bar, 0.03, 0.05),))
+    assert _through_bar((0.02, 0.0, 0.04), 1, ((*bar, 0.03, 0.05),)) and not _through_bar((0.02, 0.0, 0.06), 1, ((*bar, 0.03, 0.05),))
+    got = plan(barred=((STOP.x_m, STOP.y_m, STOP.yaw_rad, 1, 0.03, 0.05),))
+    assert got.success and got.directions[0] == -1
+    with pytest.raises(ValueError):
+        plan(barred=((STOP.x_m, STOP.y_m, STOP.yaw_rad, 1, 0.03),))

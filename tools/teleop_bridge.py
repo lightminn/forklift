@@ -1024,6 +1024,8 @@ class Bridge:
                 msg["limits"]["planner_curvature_inv_m"] = self.planner_curvature_inv_m
             if block is not None and isinstance(msg.get("permit"), dict):
                 msg["permit"] = {**msg["permit"], **block}
+            if getattr(self.core, "wheel_shut", 0) and isinstance(msg.get("permit"), dict):  # what the goto looks for another way by
+                msg["permit"] = {"limit_mps": 0.0, "reason": rt.WHEEL_HELD, "blocked": rt.WHEEL_HELD, "direction": self.core.wheel_shut}
             # the console's wire sends standard JSON only and drops a message with a NaN in it (console/wire.encode):
             # a sensor reading NaN anywhere would silence every state (Jetson 2026-12-07, KTH CRC errors) -- each
             # non-finite number goes as null instead

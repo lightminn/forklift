@@ -14,6 +14,7 @@ import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offe
 import { parseFrame } from "./media.js";
 import { createOperateTask, isOperating, limitsOf, operateRequest, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
+import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
 import { asDrawn, createPlatforms, LOST, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
@@ -93,6 +94,7 @@ function keptStop(id) {
 // wheels were seen turning; resume: {id, until}: [이어 가기], said again until the state shows it taken; map: the map the place is on
 const G = { lacks: null, sent: null, moved: false, nudge: false, resume: null, map: null, held: keptStop(), again: keptStop() !== null }; // held: the goal a STOP was pressed on: not watched from then on; again: pressed before this page was loaded anew, perhaps never sent
 const marks = createMarks();
+const kind = createPlaceKind(); // what stands round the two places
 const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, pickId: null, elsewhere: null, down: null, aim: null }; // the pallet screen: anew: new places are asked for, null until the round is known; which marks may change, a place asked for
 // the map screen: {dismissed: the folder of a made map not wanted, name: as typed, handedAt: the explorer was given the truck, startAt: until then the
 // truck stands before a person drives, hands: a person drives for the map}
@@ -173,6 +175,16 @@ const O = { targetsAt: -Infinity, by: null };
 const runNow = () => (linkDown() ? null : operatingNow(hub.status, session.realStatus));
 const operates = () => byOperating(hub.status) && !round.opens && round.refused?.step !== "use"; // another map is opened as ever
 const operateMarks = () => ran.marks(marks);
+const kindNow = () => (operates() && kind.kind === "trailer" ? "wide" : kind.kind); // the operating run knows no trailer
+const placesNow = () => (operates() ? operateMarks() : marks);
+const gapsDrawn = () => (S.screen === "move" && kindNow() !== "wide" && M.can?.length === 2 && !marks.held ? kind.rules() : []);
+function measureKind() { // it goes with the places marked: a job begun anew is on a wide floor again
+  const { pallet, drop } = placesNow();
+  if (S.screen !== "move" || !pallet || !drop) return pallet || drop || S.screen !== "move" ? null : kind.clear();
+  if (marks.held) return;
+  kind.marked(pallet, drop);
+  if (kind.kind !== "wide") kind.measure(P.site?.bitmap ?? null, wallCells(P.site), P.site ? groundOf(P.site).step : 0.05, { pallet, drop });
+}
 function askOperate(what, job = null) {
   const r = operateRequest(what, { job, st: runNow(), targets: session.targets });
   if (r === null) return Promise.resolve({ ok: false, why: "stale" }); // gone meanwhile: the next state says what is due
@@ -695,7 +707,13 @@ const ACT = {
     G.nudge = true;
     hands.enter(nowState());
   },
-  start() { round.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop } }); },
+  start() {
+    measureKind(); // the places as they are at the press
+    const walls = kind.fields();
+    if (walls === null) return document.querySelector("[data-gap]")?.focus(); // the number the map does not show: its line says so
+    kind.begun([marks.pallet, marks.drop]);
+    round.press("start", nowState(), { fields: { pallet: marks.pallet, drop: marks.drop, ...walls } });
+  },
   goon() {
     const r = hub.status?.round;
     const moved = (r?.why_code === "drop_unreachable" || r && dropTooHigh(r)) && marks.drop && String(marks.drop) !== String(r.drop);
@@ -722,6 +740,7 @@ const ACT = {
     tellPlatform("플랫폼 지우기", "platform_del", { id: p.id });
   },
   unmark() { marks.clear(); },
+  kind(b) { kind.choose(b.dataset.kind); },
   reopen() { round.reopen(); },
   relive() { // the round is ended first: the hub starts no program anew under a truck somebody holds
     if (!["running", "stopping"].includes(hub.status?.round?.state)) { // sent to a place: a STOP ends that
@@ -779,7 +798,8 @@ const ACT = {
 const start = (more = {}) => {
   const { pallet, drop } = operateMarks();
   const st = runNow();
-  oper.press("start", st, { pallet, drop, camera: true, ...more, ...(st ? {} : { program: isOperating }) });
+  if (pallet && drop) kind.begun([pallet, drop]);
+  oper.press("start", st, { pallet, drop, camera: true, narrow: kindNow() === "aisle", ...more, ...(st ? {} : { program: isOperating }) });
 };
 const newPlaces = () => {
   marks.clear();
@@ -805,6 +825,7 @@ const ACT_OPERATE = {
 };
 document.addEventListener("input", (e) => {
   if (e.target.id === "mapname-in") B.name = e.target.value;
+  if (e.target.dataset?.gap) kind.type(e.target.dataset.gap, e.target.value === "" ? null : Number(e.target.value) / 100);
   if (e.target.dataset?.size && Number(e.target.value) > 0) keepPlatform(platforms.size(e.target.dataset.size, Number(e.target.value) / 100));
 });
 document.addEventListener("click", (e) => {
@@ -938,7 +959,7 @@ function drawOperate() {
   if (move) move.offers = M.offers;
   ofTheMap(site, own ? has.site_map.map_id : dm?.map_id ?? null);
   S.onMap = [[has?.pose && [has.pose.x_m, has.pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], ...(move?.offers?.places ?? []).map((p) => [p, 1])].filter(([p]) => p).map(([p, weight]) => [p[0], p[1], weight]);
-  drawPageMap(map, { site, pose: site && !M.pick && has?.pose, chassis: S.chassis, move: site && move, platforms: site && flat(), held: ptr.size > 0 }, tok, S.view);
+  drawPageMap(map, { site, pose: site && !M.pick && has?.pose, chassis: S.chassis, move: site && move, platforms: site && flat(), rules: gapsDrawn(), held: ptr.size > 0 }, tok, S.view);
 }
 function drawMap() {
   const st = session.state;
@@ -972,7 +993,7 @@ function drawMap() {
   const move = S.screen === "move" && operates() ? { ...operatePicture(null, { marks, keep: ran, edit: M.can ?? [] }), offers: M.offers } : S.screen === "move" || ["running", "stopping"].includes(hub.status?.round?.state) ? movePicture(st) : S.screen === "go" || st.goto?.goal?.handed ? spotPicture(st) : M.pick ? { places: M.pick, edit: [] } : null;
   if (st.goto) ofTheMap(site, st.goto.map_id);
   S.onMap = [[pose && [pose.x_m, pose.y_m], 9], [move?.pallet, 1], [move?.drop, 1], [move?.home, 1], [move?.target ?? move?.spot?.at, 1], ...(move?.offers?.places ?? []).map((p) => [p, 1])].filter(([at]) => at).map(([at, weight]) => [at[0], at[1], weight]); // the truck before the marks
-  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null, held: ptr.size > 0 }, tok, S.view);
+  drawPageMap(map, { site, seen: st.goto ? null : S.seen, scan, pose: M.pick ? null : pose, chassis: S.chassis, move, platforms: site && st.goto ? flat() : null, rules: gapsDrawn(), held: ptr.size > 0 }, tok, S.view);
 }
 
 // ------------------------------------------------------------------ the task column
@@ -992,14 +1013,16 @@ function draw() {
   const offers = S.screen !== "move" ? null : operates() ? ran.offers(hub.status) : roundOffers(hub.status?.round);
   // nothing of the floor before a place it does not put down at (the operating run: on the floor alone)
   const [byRun, to] = [operates(), standing(marks.drop, mostHigh().put)];
-  const front = S.screen === "move" && (byRun ? to?.on === null : served(to)) ? frontNotes(groundOf(P.site, st?.goto?.zone), marks.drop, byRun ? FRONT.near : FRONT.round) : [];
+  measureKind();
+  const kinds = S.screen === "move" ? kindView(kindNow(), { run: byRun, aisle: kind.value("aisle") }) : "";
+  const front = S.screen === "move" && kindNow() === "wide" && (byRun ? to?.on === null : served(to)) ? frontNotes(groundOf(P.site, st?.goto?.zone), marks.drop, byRun ? FRONT.near : FRONT.round) : [];
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
-      raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front },
+      raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
-    oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), offers, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
+    oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), kinds, offers, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
       notes: [...limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status }), ...front] } : null };
   const seen1 = pageView(seen0);
   // nothing can be marked where no map is drawn
@@ -1038,6 +1061,10 @@ function draw() {
     const cm = Math.round((platforms.picked?.[e.dataset.size] ?? 0) * 100);
     if (e !== document.activeElement && Number(e.value) !== cm) e.value = cm;
   }
+  for (const e of document.querySelectorAll("[data-gap]")) {
+    const m = kind.value(e.dataset.gap), shows = m === null ? "" : `${Math.round(m * 100)}`;
+    if (e !== document.activeElement && e.value !== shows) e.value = shows;
+  }
   $("tape").dataset.tone = v.tone;
   if ($("tapeword").textContent !== v.word) $("tapeword").textContent = v.word;
   $("stop").toggleAttribute("data-far", Boolean(v.far));
@@ -1067,6 +1094,7 @@ function draw() {
   const lift = liftControls(st);
   if (r?.stage !== S.step?.stage || !["running", "stopping"].includes(r?.state)) S.step = { stage: r?.stage, at: now() };
   if (Number.isFinite(r?.stage_s) && r !== S.step.of) Object.assign(S.step, { of: r, at: now() - r.stage_s * 1000 }); // the hub's own clock, once a status
+  set("kind", kind.says());
   set("took", tookWords((now() - S.step.at) / 1000));
   set("gone", S.downAt === null ? "" : `${Math.floor((now() - S.downAt) / 1000)}초`);
   set("finding", S.findAt === null ? "" : `${Math.floor((now() - S.findAt) / 1000)}초째 찾고 있습니다.`);

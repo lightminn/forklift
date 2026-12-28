@@ -61,7 +61,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
     halt: end,
     observe(st, hub) {
       if (!st) return;
-      const silent = seenAt !== null && now() - seenAt > LONG_MS;
+      const silent = seenAt !== null && now() - seenAt > LONG_MS && !job?.leaving;
       seenAt = now();
       if (!job) return;
       if (job.program) {
@@ -82,17 +82,21 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
       if (!busy && done(job, st, hub)) end();
     },
     step(st, view, send) {
-      if (job && !job.program && seenAt !== null && now() - seenAt > LONG_MS) end(); // a tick may come back before the first state
+      if (job && !job.program && !job.leaving && seenAt !== null && now() - seenAt > LONG_MS) end(); // a tick may come back before the first state
       const { hub } = view;
       const what = busy || now() < nextAt || !open || !hub || hub.switching || flashing(hub) ? null : order({ ...view, job, st, asked, again, use, now: now() });
       if (what === null) return null;
       busy = true;
       const mine = job;
       if (what === "mode" || what === "use") [asked, again] = [true, false];
-      if (mine) mine.clearing = what === "clear";
+      if (mine) {
+        mine.clearing = what === "clear";
+        mine.leaving = what === "mode" || what === "use"; // the program ends for the next one: until the hub has answered (it may take a minute) its silence says nothing
+      }
       if (what === "clear") mine.clears += 1;
       Promise.resolve(send(what, what === "place" ? { pose: mine.pose } : what === "use" ? use : mine?.fields, mine)).then((r) => {
         const no = r?.t === "reject" || r?.ok === false;
+        if (mine) mine.leaving = false;
         const why = r?.reason ?? r?.why ?? null;
         const soon = ["lease_held_by_another", "switching", "stale_epoch"].includes(why); // the hub's: asked again
         const before = refused?.step === what ? refused.from : null;

@@ -42,10 +42,10 @@ WALK_SPEED_MPS = 1.0
 REVERSE_HOLD_S = 0.5
 
 
-def walk_m(config, check_speed_mps: float) -> float:
+def walk_m(config, check_speed_mps: float, walk_mps: float = WALK_SPEED_MPS) -> float:
     """The verified distance a teleop arc walks: the refresh distance and the stop from the larger of the check
-    speed and WALK_SPEED_MPS, plus a sample."""
-    return REFRESH_M + config.stopping.distance_m(max(WALK_SPEED_MPS, abs(check_speed_mps))) + config.step_m
+    speed and ``walk_mps``, plus a sample."""
+    return REFRESH_M + config.stopping.distance_m(max(walk_mps, abs(check_speed_mps))) + config.step_m
 
 
 @dataclass(frozen=True)
@@ -281,8 +281,8 @@ class BundlePermit:
     (2026-10-17), more than a live physics step. The curvatures are on the ``bundle`` grid, so an installed set is
     exactly the set a full check would install, and the ends asked are its own outer arcs."""
 
-    def __init__(self, config, refresh_m: float = REFRESH_M):
-        self.config, self.refresh_m = config, refresh_m
+    def __init__(self, config, refresh_m: float = REFRESH_M, walk_mps: float = WALK_SPEED_MPS):
+        self.config, self.refresh_m, self.walk_mps = config, refresh_m, walk_mps
         self._cache: dict = {}  # direction -> {"key", "perms": [(kappa, DrivePermission)], "since_m"}
         # what the last answer's deciding arc met when it was not "ok"/"limit" (drive_permission.block_record; the
         # autonomous survey's PR-2c diagnostic, nothing decides on it), else None
@@ -318,7 +318,7 @@ class BundlePermit:
         entry = self._cache.get(direction)
         if entry is None or entry["key"] != key or entry["since_m"] > self.refresh_m:
             t0, c0 = time.perf_counter(), time.thread_time()
-            walk = walk_m(cfg, check_speed_mps) + max(0.0, self.refresh_m - REFRESH_M)
+            walk = walk_m(cfg, check_speed_mps, self.walk_mps) + max(0.0, self.refresh_m - REFRESH_M)
             length = walk + cfg.stopping.distance_m(check_speed_mps) + cfg.step_m
             perms = []
             for kappa in curvatures:

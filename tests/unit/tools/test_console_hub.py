@@ -602,3 +602,23 @@ def test_consoles_that_stick_again_and_again_end_at_the_restart_limit(tmp_path, 
             await until(lambda: (r.hub.failed or {}).get("step") == "restart_limit", 40)
             assert r.hub.child is None and r.hub.switching is None
     run(go())
+
+
+def test_the_operating_run_is_started_for_a_narrow_aisle_only_when_the_page_asks(tmp_path):
+    async def go():
+        async with Rig(tmp_path, modes=("operating", "teleop")) as r:
+            def told():
+                return [x for x in r.hub.child.tail if "fake child up" in x][0].split("web root")[0].endswith("'--narrow-aisle', 'on'], ")
+
+            async def to(mode, **kw):
+                assert (await r.hub.switch(mode, **kw))[0]
+                return r.hub.status()["narrow_aisle"], told()
+            assert await to("operating") == (False, False)
+            assert await to("operating", narrow_aisle=True) == (True, True)
+            assert await to("operating") == (True, True)  # started anew ([다시 켜기]): as it was
+            assert (await to("teleop"))[1] is False
+            assert (await r.hub.revert())[0] and (r.hub.narrow_aisle, told()) == (True, True)
+            assert (await to("teleop"))[1] is False
+            assert await to("operating") == (False, False)  # opened by itself, from the old page: none
+            assert await to("operating", narrow_aisle="yes") == (False, False)
+    run(go())

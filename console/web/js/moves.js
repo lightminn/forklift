@@ -263,7 +263,7 @@ export function frontNotes(ground, drop, need) {
     : `내릴 곳 앞이 좁아 못 내릴 수 있습니다. 내리고 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`];
 }
 
-// v: {st, hub, task, marks, front: frontNotes', watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
+// v: {st, hub, task, marks, front: frontNotes', kinds: placekind.js's choice, watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
 export function moveView(v) {
   const { st, hub, task, marks } = v;
   const r = hub?.round;
@@ -323,5 +323,5 @@ export function moveView(v) {
   if (marks.need === "drop") return { ...STILL, title: "내릴 곳을 누르세요", text: offered(v.offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: jobs, marks: both };
   const raised = [...highNotes(v.raised), ...(v.front ?? [])].map((x) => `<p class="note">${x}</p>`).join("");
   const no = task.refused && task.refused.step === "start" ? '<p class="note">차가 시작하지 않았습니다. 까닭은 [정비]에 적혀 있습니다.</p>' : "";
-  return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
+  return { ...(stopped ? RED : STILL), title: "이대로 옮길까요?", text: "틀린 자리는 지도에서 끌어 고치세요. 끝나면 지금 자리로 돌아옵니다.", mid: no + jobs + (v.kinds ?? "") + raised + (v.placed ? "" : '<p class="note">차가 지도 어디에 있는지는 출발할 때 앞뒤로 조금 움직여 찾습니다.</p>'), go: { label: "시작", act: "start", moves: true }, marks: both };
 }

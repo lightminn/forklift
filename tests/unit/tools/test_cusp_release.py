@@ -90,3 +90,61 @@ def test_after_a_release_the_next_leg_waits_for_its_steering():
         seq, t = seq + 1, t + 0.1
         (speed, _), end = driver.step(t, state(seq, 2.0, 0.12, k=asked))
     assert speed < 0.0 and end is None
+
+
+def test_a_cusp_the_permit_lets_the_truck_no_nearer_to_is_taken_as_reached_between_walls():
+    """ws1 34215, 2026-12-27: 2 cm before a cusp the permit allowed 0.05 m/s, which turned no wheel: 30 s, then 28 stops there."""
+    def held(short_m, legs=(1.0, -1.0), blocked="occupied", **args):
+        driver = st.TourDriver(*path(*legs), waypoints=None, cusp_release_s=1.0, **args)
+        driver.start(0.0)
+        t = 0.0
+        for n, px in enumerate(np.linspace(0.0, legs[0] - short_m, 40)):
+            t += 0.1
+            driver.step(t, state(n + 1, px, v=0.2))
+        for n in range(30):
+            t += 0.1
+            driver.step(t, {**state(100 + n, legs[0] - short_m), "permit": {"blocked": blocked, "limit_mps": 0.054}})
+        return [e["event"] for e in driver.events if e["event"] == "cusp_released"]
+
+    assert held(0.05, held_cusp_m=0.10) == ["cusp_released"]
+    assert held(0.05) == held(0.05, held_cusp_m=0.10, blocked=None) == held(0.20, held_cusp_m=0.10) == []
+    assert held(0.09, (0.15, -1.0), held_cusp_m=0.10) == []  # not past the middle of a short stroke: it is not left out
+
+
+def test_a_stroke_the_truck_has_not_moved_in_is_not_taken_as_made():
+    """Codex 2026-12-27: 8 cm ahead held at 4.1, then 6 cm back: what the first lacked lies on the second, which was released too
+    with nothing driven, and that counted as progress."""
+    driver = st.TourDriver(*path(0.08, -0.06, 1.0, ds=0.02), waypoints=None, cusp_release_s=1.0, held_cusp_m=0.10)
+    driver.start(0.0)
+    t, x = 0.0, 0.0
+    for n in range(20):
+        t = t + 0.1
+        driver.step(t, state(n + 1, x, v=0.05))
+        x = min(0.041, x + 0.005)
+    held = {"permit": {"blocked": "occupied", "limit_mps": 0.019}}
+    for n in range(60):
+        t += 0.1
+        driver.step(t, {**state(100 + n, x), **held})
+    assert [e["event"] for e in driver.events].count("cusp_released") == 1
+    assert driver.tracker.leg_index == 1
+    for n in range(4):  # driven back, it goes on with the third
+        t, x = t + 0.1, x - 0.008
+        driver.step(t, state(200 + n, x, v=-0.08))
+    driver.step(t + 0.1, state(300, x))
+    assert driver.tracker.leg_index == 2
+
+
+def test_a_goal_between_walls_alone_takes_such_a_cusp(monkeypatch):
+    import goto_drive as gd
+    from test_goto_drive import _drive_client, _go
+
+    from forklift_core.planning import hybrid_astar
+
+    asked, real = [], st.TourDriver.__init__
+    monkeypatch.setattr(st.TourDriver, "__init__", lambda self, *a, **k: (asked.append(k["held_cusp_m"]), real(self, *a, **k))[1])
+    for goal in ({}, {"narrow": 0.06}):
+        c, _ = _drive_client(monkeypatch, [0.0], motor=(0.0, 1.0))
+        monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+        monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
+        _go(c, 0.5, **goal)
+    assert asked == [None, gd.HELD_CUSP_M]

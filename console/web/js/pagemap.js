@@ -69,6 +69,7 @@ export function drawPageMap(cv, m, tok, view) {
   }
   if (m.platforms) drawPlatforms(c, P, s, m.platforms, [m.move?.pallet, m.move?.drop].filter(Boolean), tok);
   for (const u of m.unseen ?? []) drawUnseen(c, P(...u.at), Math.max(15, (u.size_m / 2) * s), tok);
+  for (const [a, b, text] of m.rules ?? []) drawGap(c, P(...a), P(...b), text, tok);
   if (m.stood) drawStood(c, P(...m.stood), tok);
   if (m.move) drawMarks(c, P, s, m.move, tok, m.pose && ((at) => awayM(m.pose, m.chassis, at)));
   if (m.pose) {
@@ -282,6 +283,17 @@ export function floorCells(rgba, width, height) {
     out[j * width + i] = is(i, j, "floor") && ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => is(i + a, j + b, "erased")) ? 1 : 0;
   }
   return out;
+}
+function drawGap(c, a, b, text, tok) { // from a marked place to the wall measured there
+  c.lineCap = "round";
+  for (const [color, wide] of [[tok.panel, 6], [tok.ink, 2.5]]) {
+    Object.assign(c, { strokeStyle: color, lineWidth: wide });
+    c.beginPath();
+    c.moveTo(...a);
+    c.lineTo(...b);
+    c.stroke();
+  }
+  tag(c, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], text, tok.ink, tok, true);
 }
 function drawStood(c, [x, y], tok) { // where the truck stopped short of home; which way it faces is not told
   c.beginPath();
