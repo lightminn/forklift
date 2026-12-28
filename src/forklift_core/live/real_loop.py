@@ -3776,6 +3776,8 @@ class RealLoop:
         if o["observe_id"] in (rl["handled"], rl.get("before")):
             return
         if self._relook_broken_off(rl, o, now_ns):
+            if rl.get("shut") is not None:
+                rl["shut"]["clear"] = 0  # two on end, of one camera
             return
         rl["handled"] = o["observe_id"]
         rl.pop("broken", None)
@@ -3850,20 +3852,18 @@ class RealLoop:
 
     def _relook_clearing(self, rl: dict, o: dict, low, now_ns: int, base: dict) -> bool:
         """A look after one that saw something there: clear itself, it is taken once more, and with ``RELOOK_CLEAR`` clear on
-        end what the ones before them saw is gone; one alone may have missed it. False: the look is judged as any."""
-        from forklift_core.live.recognition_worker import c_gate
-
-        shut, h = rl.get("shut"), self.recognition.handoff
+        end what the ones before them saw is gone; one alone may have missed it. One that did not see the place at all, no depth
+        there or the pallet hidden whole, says neither: again, for what is left of ``RELOOK_SHUT_S``. False: the look is
+        judged as any."""
+        shut = rl.get("shut")
         if shut is None or shut["gen"] != self.recognition.handoff_gen:
             rl.pop("shut", None)
             return False
-        cand, _ = self._relook_candidate(o)
-        if shut["way"] is None:
-            clear = cand is not None and c_gate(cand) is None
-        else:
-            clear = bool(low) and not self._relook_low_in_way([low], h, *shut["way"]) and (cand is None or c_gate(cand) is None)
+        if self.core.commands.status in self.MISSION_ACTIVE:
+            return False
+        clear = self._relook_clear(shut, o, low)
         shut["clear"] = shut["clear"] + 1 if clear else 0
-        if not clear:
+        if clear is False or clear is None and now_ns - shut["since_ns"] >= RELOOK_SHUT_S * 1e9:
             return False
         if shut["clear"] < RELOOK_CLEAR:
             self._relook_look_past(rl, now_ns, base)
@@ -3872,6 +3872,20 @@ class RealLoop:
         rl["low"] = (gen, looks[-RELOOK_CLEAR:])
         rl.pop("shut")
         return False
+
+    def _relook_clear(self, shut: dict, o: dict, low) -> bool | None:
+        """Whether this look saw the place free where ``shut`` was seen; None: it did not see it."""
+        from forklift_core.live.recognition_worker import c_gate
+        from forklift_core.perception import blade_way as bw
+
+        cand, _ = self._relook_candidate(o)
+        if cand is not None and c_gate(cand) is not None:
+            return False
+        if shut["way"] is None:
+            return True if cand is not None and "openings_unseen" not in cand.flags else None
+        if self._relook_low_in_way([low] if low else [], self.recognition.handoff, *shut["way"]):
+            return False
+        return True if bw.looked(low) >= bw.FRAMES else None
 
     def _relook_same_stand(self, rl: dict, base: dict) -> None:
         gen, n = rl.get("stood", (None, 0))
@@ -4403,6 +4417,8 @@ class RealLoop:
             return
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
                   stood=(None, 0), broken=None, blocked=None, faces=[])
+        if rl.get("shut") is not None:
+            rl["shut"].update(since_ns=int(now_ns), clear=0)
         rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
