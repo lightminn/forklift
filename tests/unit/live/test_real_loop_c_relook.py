@@ -1109,6 +1109,18 @@ def test_a_step_from_a_stand_out_of_line_is_steered_and_says_so(lens_back):
     assert next(e for e in asked(r) if e["state"] == "moved")["steered"] is False  # the rig's planner answered a straight
 
 
+def test_the_steered_step_aims_at_the_seat_the_way_in_asks_for(lens_back, monkeypatch):
+    """Not at a narrower one the insertion no longer asks for (Codex 2026-12-29)."""
+    from forklift_core.planning import step_bend
+
+    asked_, pick = [], step_bend.pick
+    monkeypatch.setattr(step_bend, "pick", lambda *a, **k: (asked_.append(k["seat"]), pick(*a, **k))[1])
+    r = b_done()
+    aside(r)
+    relook_through(r, [False, True])
+    assert asked_ and set(asked_) == {(r.core.C_SEAT_SIDE_M, r.core.C_SEAT_RAD)}
+
+
 def test_a_step_in_line_or_with_the_file_there_is_straight(lens_back, tmp_path):
     r = b_done()
     aside(r, 0.0)

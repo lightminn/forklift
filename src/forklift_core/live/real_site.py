@@ -448,14 +448,16 @@ def _pose3(v) -> bool:
             and all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v))
 
 
-def map_laser(site) -> tuple | None:
-    """base_link <- laser (x, y, z, yaw) the site's map was made with (its manifest's settings); None: a map that does not
-    say, or no site. The SLAM goes on with it on that map whatever ``lidar.yaml`` says since: slam_toolbox lays the map's
+def map_laser(bundle) -> tuple | None:
+    """base_link <- laser (x, y, z, yaw) the map in the folder ``bundle`` was made with (its manifest's settings); None: a
+    map that does not say, or none. The SLAM goes on with it on that map whatever ``lidar.yaml`` says since: slam_toolbox lays the map's
     own scans again with the laser of the new ones at a loop closure, 2 cm out per metre and degree."""
+    if bundle is None:
+        return None
     try:
-        said = json.loads((Path(site.bundle) / "manifest.json").read_text("utf-8"))["settings"]["laser_xyz_yaw"]
+        said = json.loads((Path(bundle) / "manifest.json").read_text("utf-8"))["settings"]["laser_xyz_yaw"]
         said = tuple(float(v) for v in said)
-    except (AttributeError, OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
     return said if len(said) == 4 and all(map(math.isfinite, said)) else None
 

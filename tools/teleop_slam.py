@@ -356,6 +356,7 @@ class LiveSlam:
         self.replies = 0
         self._prev_seq = None
         self._child = None
+        self._bundle = None  # the folder of the map the bridge runs on, as its ready line says
         self._sock = None
         self._feed = None
         self.source = None
@@ -424,6 +425,7 @@ class LiveSlam:
             if not ready.get("ok"):
                 reason = str(ready.get("reason") or "")
                 return self.off("site_changed" if reason.endswith(":site_changed") else f"launch:{reason}")
+            self._bundle = ready.get("bundle")
             try:
                 self._sock = self._connect(ready["socket"])
             except OSError as exc:
@@ -544,7 +546,7 @@ class LiveSlam:
             odom_history=lambda: self.history,
             odom_base=lambda: base_from_rear(self.newest[1], self.rear_offset_m),
             odom_gen=lambda: self.gen, boot=lambda: self.boot, rear_offset_m=self.rear_offset_m, session_epoch=0,
-            base_from_laser=self.base_from_laser, map_laser=map_laser(site))
+            base_from_laser=self.base_from_laser, map_laser=map_laser(self._bundle))
         self._row({"t": "slam_hello", "start_pose": list(hello), "permit_rear": list(permit_rear),
                    "slam_rear": list(rear)})
         self._set("localizing")

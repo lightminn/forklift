@@ -1303,6 +1303,11 @@ class MissionCore:
         source_ = "known_pallet_estimate" if rel_ is not None else "nominal_inserted_offset"
         if rel_ is None:
             rel_ = (float(self.geometry.inserted_offset_m), 0.0, 0.0)
+        load_ = ((self.state.get("c_mission") or {}).get("insert_end_fit") or {}).get("load_rel")
+        if load_ is not None:
+            # it lies as far aside and turned as the forks went in: 10 mm and 0.9 degrees, 9 mm and -0.1 on the truck
+            # (2026-12-28), where the camera had it at 4 and 2.0, 14 and -0.4 once put down
+            rel_ = (float(rel_[0]), float(load_[1]), float(load_[2]))
         return compose(tuple(float(v) for v in rear), tuple(float(v) for v in rel_)), source_
 
     def _spend_lift_plan(self, t: float) -> None:
@@ -1338,11 +1343,6 @@ class MissionCore:
         (``_placed_world``): the registered destination and the return scenario stay as they were (round 4 P2-5)."""
         rear_ = tuple(float(v) for v in self.hooks.rear())
         pose_, source_ = self._pallet_at(rear_)
-        rel_ = ((self.state.get("c_mission") or {}).get("insert_end_fit") or {}).get("load_rel")
-        if rel_ is not None:
-            # it lies as far aside and turned as the forks went in: 10 mm and 0.9 degrees, 9 mm and -0.1 on the truck
-            # (2026-12-28), where the camera had it at 4 and 2.0, 14 and -0.4 once put down
-            pose_ = compose(rear_, (compose(invert(rear_), tuple(pose_))[0], float(rel_[1]), float(rel_[2])))
         applied_ = self._applied_now() or (0.0, 0.0, 0.0)
         odom_ = compose(invert(tuple(applied_)), tuple(pose_))
         self.placed_pallet = {"pose": [float(v) for v in pose_], "pose_odom": [float(v) for v in odom_],

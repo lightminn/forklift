@@ -183,19 +183,8 @@ def test_the_look_again_without_a_read_leaves_the_first_one_s_word(again, monkey
         run_until(r, lambda: r.loop.recognition.observe["observe_id"] == looks_from_here(r)[0]["next_observe_id"]
                   and r.loop.recognition.observe["status"] not in ("observing", "computing"), limit=8000)
         r.reads.ahead = kept
-    elif again == "no_frame":  # its camera noted by no observation: the first one's is gone by (Codex 2026-12-28)
-        rec_ = r.loop.recognition
-        first, o = rec_.observed_camera, None
-        go = r.loop._relook_tick  # noqa: SLF001
-
-        def tick(now_ns):
-            nonlocal o
-            o = rec_.observe
-            if o is not None and o["observe_id"] == looks_from_here(r)[0]["next_observe_id"] and o["status"] == "c_result":
-                rec_.observe, rec_.observed_camera = {**o, "status": "frames_short"}, first
-            go(now_ns)
-
-        r.loop._relook_tick = tick  # noqa: SLF001
+    elif again == "no_frame":  # (Codex 2026-12-28)
+        without_frames(r)
     else:
         go_in, seen = r.loop._go_in, []  # noqa: SLF001
 
@@ -209,6 +198,68 @@ def test_the_look_again_without_a_read_leaves_the_first_one_s_word(again, monkey
     assert arrived_again(r, 2) == ["approach_only_done"] * 2
     assert len(r.loop._relook["faces"]) == 1  # noqa: SLF001 -- the one read, once
     assert goes_in(r, 3) == "complete"
+
+
+def without_frames(r):
+    """The look again ends with no frame: its camera is noted by no observation, the first one's is gone by."""
+    rec_, go = r.loop.recognition, r.loop._relook_tick  # noqa: SLF001
+    first = rec_.observed_camera
+
+    def tick(now_ns):
+        o = rec_.observe
+        if o is not None and o["observe_id"] == looks_from_here(r)[0]["next_observe_id"] and o["status"] == "c_result":
+            rec_.observe, rec_.observed_camera = {**o, "status": "frames_short"}, first
+        go(now_ns)
+
+    r.loop._relook_tick = tick  # noqa: SLF001
+
+
+def test_with_no_frame_in_the_look_again_it_still_goes_straight_back_when_too_near():
+    """The step back is the last observation's, whosever camera it goes by: no ``observed_again`` (Codex 2026-12-29)."""
+    r = press_rig()
+    near_and_off_the_line(r)
+    run_until(r, lambda: looks_from_here(r), limit=8000)
+    without_frames(r)
+    run_until(r, lambda: notes(r).count("waiting") == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    said = r.loop.relook_last
+    assert said["state"] == "waiting" and said["step_m"] < -0.05, said
+    moved_straight(r, said["step_m"])
+
+
+@pytest.mark.parametrize("unsure", ["place", "openings"])
+def test_the_look_again_is_gone_by_though_its_place_or_its_openings_are_not_for_sure(unsure, monkeypatch):
+    """Read in line by votes enough, warned: not backed off for by the first read's word alone (Codex 2026-12-29)."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.0, 2.95)
+    run_until(r, lambda: looks_from_here(r), limit=8000)
+    camera_at_the_stand(r)
+    r.reads.yaw = 0.0
+    rec_, go = r.loop.recognition, r.loop._relook_tick  # noqa: SLF001
+    monkeypatch.setattr(r.loop, "_relook_forward", lambda rl: (None, "tip_too_close"))  # as near as it goes
+
+    def tick(now_ns):
+        o = rec_.observe
+        if o is not None and o["observe_id"] == looks_from_here(r)[0]["next_observe_id"] and o["status"] == "c_result":
+            rec_.observe = {**o, "relook": True, "look_for": unsure}
+        go(now_ns)
+
+    r.loop._relook_tick = tick  # noqa: SLF001
+    answered_until(r, lambda: (ended(r) and len(r.loop.session.results) >= 2) or notes(r)[-1:] == ["person"])
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"], r.loop.relook_last
+
+
+def test_reads_dropped_for_a_pallet_turned_since_do_not_come_back():
+    """26 votes at 0 degrees, then 5.6 by 11, then 4.8 by 11: the pallet was turned, and stays turned (Codex 2026-12-29)."""
+    r = press_rig()
+    rl, rec_ = {}, r.loop.recognition
+    for i, (deg, votes) in enumerate(((0.0, 13), (0.2, 13), (5.6, 11), (4.8, 11))):
+        cand = dataclasses.make_dataclass("C", ["candidate_id", "face_odom", "votes"])(f"T{i}", (2.0, 0.0, math.radians(deg)), votes)
+        rec_._results[cand.candidate_id] = dataclasses.make_dataclass("R", ["candidates"])((cand,))  # noqa: SLF001
+        used, _ = r.loop._go_same_angle(rl, cand, rec_._results[cand.candidate_id], (0.0, 0.0, 0.0))  # noqa: SLF001
+    assert math.degrees(used.face_odom[2]) == pytest.approx(5.2, abs=0.1)
 
 
 def test_a_press_after_the_person_was_called_starts_with_a_first_read_again():
@@ -533,6 +584,18 @@ def test_twelve_millimetres_beside_the_blades_are_room_enough(side, goes):
     assert ("gone_in" in notes(r)) is goes, r.loop.relook_last
     if goes:
         placed, was = [], r.core._place_pallet  # noqa: SLF001
+        from forklift_core.planning.geometry import Pose2D
+
+        aside, route = [], r.loop.others_on_route
+
+        def others():  # another pallet well away: what the plans are told of the load
+            r.core.targets.pallets.setdefault("P-FAR", dataclasses.replace(
+                r.core.targets.pallets[PID], pallet_id="P-FAR", pose=Pose2D(50.0, 50.0, 0.0)))
+            got = route()
+            aside.append(None if got is None else got.load)
+            return got
+
+        r.loop.others_on_route = others
 
         def place(t):
             was(t)
@@ -544,7 +607,9 @@ def test_twelve_millimetres_beside_the_blades_are_room_enough(side, goes):
         assert got["reason"] == "complete" and "insert_gap_narrow" in got["c_mission"]["warnings"], got["c_mission"]["warnings"]
         # the pallet put down is marked where it lay on the forks, not in their middle
         end = compose(invert(tuple(placed[-1]["rear"])), tuple(placed[-1]["pose"]))
-        assert end[1:] == pytest.approx(got["c_mission"]["insert_end_fit"]["load_rel"][1:], abs=1e-6) and abs(end[1]) > 0.02
+        rel = got["c_mission"]["insert_end_fit"]["load_rel"]
+        assert end[1:] == pytest.approx(rel[1:], abs=1e-6) and abs(end[1]) > 0.02
+        assert [a for a in aside if a is not None][-1] == pytest.approx(rel, abs=1e-9)
 
 
 def approaches_asked(r):

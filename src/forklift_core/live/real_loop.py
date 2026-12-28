@@ -3736,7 +3736,7 @@ class RealLoop:
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
         rl["seen"] = self._relook_seen(rl, o, now_ns)
-        if why != "read" and self._go_line_first(rl, o, now_ns, base):
+        if why != "read" and not (why is None and self._go_by_this(o, now_ns)) and self._go_line_first(rl, o, now_ns, base):
             return
         if o.get("look_for") is not None and why is None and self._relook_nearer(rl, o, now_ns, base):
             return
@@ -3791,6 +3791,8 @@ class RealLoop:
         bend = self._relook_bend(rl, float(step))
         rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"], bend=bend,
                   token=tuple(cam[1]), mount=cam[2], due=False, wait_s=0.0 if rl.get("goes_on") else RELOOK_WAIT_S)
+        if rl.get("handled") is not None:
+            rl["observe_id"] = rl["handled"]  # the last look, though it had no frame and the camera is the one's before it
         self._relook_note(rl, "waiting", step_m=float(step), wait_s=rl["wait_s"],
                           **({} if bend is None else {"bend_inv_m": [round(k, 4) for k in bend]}), **base)
 
@@ -3962,7 +3964,6 @@ class RealLoop:
         the pallet -- as this stand's look read it, else as registered. None, straight on: too short, in line already, one
         of two pallets, the file ``straight_step`` there, or the steered way nearer the pallet or something low than a step may
         go. What the LiDAR sees and the pallet's outline are asked of it by the planner, which goes straight instead."""
-        from forklift_core.mission.cargo import LOADED_SEAT_M, LOADED_SEAT_RAD
         from forklift_core.planning import step_bend
 
         rec_, h, file_ = self.recognition, self.recognition.handoff, self.recognition.s.straight_step
@@ -3977,7 +3978,7 @@ class RealLoop:
         turn = math.remainder(turn, math.tau)
         bend = step_bend.pick((fx, fy, turn), d, depth_m=float(fit.depth_line_m),
                               room_m=float(fit.m_eff_m) - self.LINED_UP_GAP_M, centre_m=float(rec_.s.spec.deck_depth_m) / 2,
-                              seat=(LOADED_SEAT_M, LOADED_SEAT_RAD))
+                              seat=(self.core.C_SEAT_SIDE_M, self.core.C_SEAT_RAD))
         if bend is None or not any(bend):
             return None
         way, _ = step_bend.way((0.0, 0.0, 0.0), bend, d)
@@ -4429,6 +4430,14 @@ class RealLoop:
             o = first["o"]  # not a frame came in the look again: the camera is the first one's
         return self._go_line(rl, o, *first["read"], now_ns, base)
 
+    def _go_by_this(self, o: dict, now_ns: int) -> bool:
+        """A look to look nearer after (``look_for``) read the pallet all the same, for a registration to take."""
+        from forklift_core.live.recognition_worker import c_gate
+
+        cand, res = self._relook_candidate(o)
+        return (o.get("look_for") is not None and cand is not None and int(cand.votes) >= GO_VOTES and c_gate(cand) is None
+                and self.recognition.c_why(cand, res, self._rec_view(now_ns)) is None)
+
     def _go_same_angle(self, rl: dict, cand, res, correction) -> tuple:
         """(the read noted, its angle the one all reads of this start have it at (``_go_face``), its result): what is judged,
         registered and gone in on. Its place is its own: that repeats to millimetres where a read's angle, of two frames
@@ -4438,6 +4447,8 @@ class RealLoop:
         if cand.candidate_id not in noted:
             noted.add(cand.candidate_id)
             rl.setdefault("faces", []).append((face, max(1, int(cand.votes))))
+            if self._go_turned(self._go_same_place(rl, face)):
+                rl["faces"] = rl["faces"][-1:]  # the pallet was turned since: what was read before says nothing of it
         turn = math.remainder(self._go_face(rl, face)[2] - face[2], math.tau)
         if abs(turn) < 1e-9 or cand.candidate_id not in rec_._results:  # noqa: SLF001
             return cand, res
@@ -4453,23 +4464,37 @@ class RealLoop:
         return same, res
 
     @staticmethod
-    def _go_face(rl: dict, face_map) -> tuple:
+    def _go_same_place(rl: dict, face_map) -> list:
+        """The reads so far that have the pallet where ``face_map`` has it, against it, by their angle: (x, y, yaw, votes)."""
+        x, y, yaw = (float(v) for v in face_map)
+        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in rl.get("faces") or ()]
+        return sorted((q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M), key=lambda q: q[2])
+
+    @staticmethod
+    def _go_middle(same: list) -> float:
+        """The angle most votes give."""
+        total, so_far, middle = sum(q[3] for q in same), 0, 0.0
+        for q in same:
+            so_far, middle = so_far + q[3], q[2]
+            if 2 * so_far >= total:
+                break
+        return middle
+
+    @classmethod
+    def _go_turned(cls, same: list) -> bool:
+        return abs(cls._go_middle(same)) > RELOOK_FALSE_RAD  # farther out than a read is
+
+    @classmethod
+    def _go_face(cls, rl: dict, face_map) -> tuple:
         """The face (map) the next way goes to: the reads of this start so far, by their votes, that have the pallet where
         ``face_map`` has it (nobody moved it between) and near the angle most votes give. One read's place repeats to a
         centimetre or two and its angle to 1-2 degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five
         ways in turn missed (truck 2026-12-28)."""
         x, y, yaw = (float(v) for v in face_map)
-        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in rl.get("faces") or ()]
-        same = sorted((q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M), key=lambda q: q[2])
+        same = cls._go_same_place(rl, face_map)
         if not same:
             return x, y, yaw
-        total, so_far = sum(q[3] for q in same), 0
-        for q in same:
-            so_far, middle = so_far + q[3], q[2]
-            if 2 * so_far >= total:
-                break
-        if abs(middle) > RELOOK_FALSE_RAD:
-            middle = 0.0  # farther out than a read is: the pallet was turned since, the reads before it say nothing of it
+        middle = 0.0 if cls._go_turned(same) else cls._go_middle(same)
         same = [q for q in same if abs(q[2] - middle) <= GO_SAME_RAD]
         total = sum(q[3] for q in same)
         dx, dy, dyaw = (sum(q[i] * q[3] for q in same) / total for i in range(3))
@@ -5187,7 +5212,9 @@ class RealLoop:
         if not out and supports is None:
             return None
         blades = None if rec is None else rec.s.fork_blades
-        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)), supports=supports)
+        load = ((core.state.get("c_mission") or {}).get("insert_end_fit") or {}).get("load_rel")
+        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)), supports=supports,
+                             load=None if load is None else tuple(float(v) for v in load))
 
     def planning_ready(self, newer_than_s=None) -> bool:
         """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
@@ -5660,10 +5687,10 @@ class RealLoop:
         rear_, face_ = self._c_rear_face(reg)
         fit_ = self._c_fits(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
-        # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
-        # is not measured; docs/plans/2026-12-23-c-load-pose.md)
+        # where the load lies on the forks, the pallet's centre from the axle: the plans past other pallets, the lowering
+        # and the place put down go by it (docs/plans/2026-12-23-c-load-pose.md)
         record = {"time_s": float(t), "fit": fit_, "load_rel": [float(v) for v in compose(
-            invert(self.odom_pose), pallet_centre(reg.candidate.face_odom, rec_.s.spec.deck_depth_m))]}
+            invert(rear_), pallet_centre(face_, rec_.s.spec.deck_depth_m))]}
         self.core.state.setdefault("c_mission", {})["insert_end_fit"] = record
         reach = self._c_reach(fit_, region, stop_m=0.0, yaw_rad=0.0)
         record["reach_m"] = reach

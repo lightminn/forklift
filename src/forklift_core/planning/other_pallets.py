@@ -260,6 +260,7 @@ class OthersOnRoute:
     parts: tuple
     budget_s: float | None = None  # for the ways round them, each search of the plan (None: ``DETOUR_S``)
     supports: SupportsOnRoute | None = None
+    load: tuple | None = None  # the carried pallet's centre from the axle (x, y, yaw), as the forks went in; None: straight
 
     def on(self, leg: str) -> tuple:
         """The pallets and the supports as ``leg``'s plan judges them."""
@@ -271,10 +272,13 @@ class OthersOnRoute:
             o for s, o in zip(self.supports.supports, self.supports.on("return"), strict=True) if "drop" not in s.role)))
 
 
-def load_part(geometry) -> tuple:
-    """The carried pallet as one more part of the truck."""
-    at, half = float(geometry.inserted_offset_m), float(geometry.pallet_depth_m) / 2
-    return (at + half, half - at, float(geometry.pallet_width_m) / 2, 0.0)
+def load_part(geometry, load=None) -> tuple:
+    """The carried pallet as one more part of the truck, as far aside and turned on the forks as ``load`` has it."""
+    at, long, wide = float(geometry.inserted_offset_m), float(geometry.pallet_depth_m) / 2, float(geometry.pallet_width_m) / 2
+    _, lat, turn = (0.0, 0.0, 0.0) if load is None else load
+    c, s = abs(math.cos(turn)), abs(math.sin(turn))
+    half = long * c + wide * s
+    return (at + half, half - at, wide * c + long * s, float(lat))
 
 
 def _shared(poly, rectangle) -> tuple:

@@ -646,7 +646,7 @@ def _others_of(scenario, geometry) -> tuple:
     got = getattr(scenario, "others", None)
     if got is None:
         return (lambda leg: ()), (), ()
-    return got.on, tuple(got.parts), (*got.parts, op.load_part(geometry))
+    return got.on, tuple(got.parts), (*got.parts, op.load_part(geometry, got.load))
 
 
 def others_blocking(kind: str, scenario, geometry, way):

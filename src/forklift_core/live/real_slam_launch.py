@@ -181,7 +181,7 @@ def _laser(prep) -> str:
 
     try:
         value = bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m)
-        value = map_laser(getattr(prep, "site", None)) or value
+        value = map_laser(getattr(getattr(prep, "site", None), "bundle", None)) or value
     except (TypeError, ValueError, AttributeError) as err:
         raise LaunchRefused("laser_invalid") from err
     return laser_list(value)

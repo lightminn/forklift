@@ -1785,7 +1785,8 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
             odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
             session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S, start_known=prep.start_known,
-            base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m), map_laser=map_laser(getattr(prep, "site", None)))
+            base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m),
+            map_laser=map_laser(getattr(getattr(prep, "site", None), "bundle", None)))
     except BaseException:
         sock.close()
         if check is not None:

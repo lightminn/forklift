@@ -203,9 +203,9 @@ def test_the_laser_is_the_one_the_map_was_made_with(env):
     kept = json.loads(path.read_text()) if path.exists() else {}
     for said in (None, {}, {"laser_xyz_yaw": [1.0, "x", 0.0, 0.0]}, {"laser_xyz_yaw": [0.0, 0.0, 0.0]}):  # it does not say
         path.write_text(json.dumps({**kept, "settings": said}))
-        assert map_laser(env.prep.site) is None and rsl._laser(env.prep) == now  # noqa: SLF001
+        assert map_laser(env.prep.site.bundle) is None and rsl._laser(env.prep) == now  # noqa: SLF001
     path.write_text(json.dumps({**kept, "settings": {"laser_xyz_yaw": [-0.13, 0.0, 1.05, 3.0]}}))
-    assert map_laser(env.prep.site) == (-0.13, 0.0, 1.05, 3.0)
+    assert map_laser(env.prep.site.bundle) == (-0.13, 0.0, 1.05, 3.0)
     assert rsl._laser(env.prep) == rsl.laser_list((-0.13, 0.0, 1.05, 3.0)) != now  # noqa: SLF001
     assert map_laser(None) is None
 
