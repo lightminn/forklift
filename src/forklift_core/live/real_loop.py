@@ -3736,6 +3736,8 @@ class RealLoop:
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
         rl["seen"] = self._relook_seen(rl, o, now_ns)
+        if why != "read" and self._go_line_first(rl, o, now_ns, base):
+            return
         if o.get("look_for") is not None and why is None and self._relook_nearer(rl, o, now_ns, base):
             return
         if why is not None:
@@ -4333,12 +4335,26 @@ class RealLoop:
             correction=tuple(view.correction), extra={"c_region": self._c_region_of(c)})))
         if said.get("why") in GO_IN_LINE:
             return False
-        lines = [*(rl.get("lines") or ()), {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}]
+        line = {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}
+        first, rl["out_of_line"] = rl.get("out_of_line"), None
+        if first is None or first["gen"] != rec_.handoff_gen:
+            # one read's angle is up to 3 degrees out (truck 2026-12-28 23:10: 2.9 off, and in line at the next read with
+            # nothing moved): backed off for only when a second one from this stand has it out of line too
+            refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
+            if refused is None:
+                self._go_face(rl, c["face_map"], int(cand.votes))
+                rl["out_of_line"] = {"gen": rec_.handoff_gen, "read": (cand, res), "asked": fields.get("observe_id")}
+                self._relook_note(rl, "observing", why="out_of_line_once", line=line, next_observe_id=fields.get("observe_id"),
+                                  **base)
+                return True
+        lines = [*(rl.get("lines") or ()), line]
         rl["lines"] = lines
         room = [-1.0 if x["gap_m"] is None else float(x["gap_m"]) for x in lines]
         if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
+        if first is not None and first["read"][0] is cand and rl.get("faces"):
+            rl["faces"].pop()  # noted already as it was read
         aim = pallet_centre(self._go_face(rl, c["face_map"], int(cand.votes)), float(rec_.s.spec.deck_depth_m))
         aim = tuple(float(v) for v in aim)
         near = None  # come up from too close, on its near read's outline: on this one's again
@@ -4356,6 +4372,12 @@ class RealLoop:
             return True
         rl.update(aim=aim, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
         return True
+
+    def _go_line_first(self, rl: dict, o: dict, now_ns: int, base: dict) -> bool:
+        """The look again (``_go_line``) read nothing to go by: the truck is out of line as the one before it had the pallet."""
+        first = rl.get("out_of_line")
+        return (first is not None and first["gen"] == self.recognition.handoff_gen and first["asked"] == o["observe_id"]
+                and rl.get("state") != "person" and self._go_line(rl, o, *first["read"], now_ns, base))
 
     @staticmethod
     def _go_face(rl: dict, face_map, votes: int) -> tuple:
@@ -4398,7 +4420,8 @@ class RealLoop:
         """Read: registered, confirmed and submitted by the loop (``_go_due``, after the cycle's console requests)."""
         cand, res = self._relook_candidate(o)
         if cand is None or int(cand.votes) < GO_VOTES:
-            self._relook_person(rl, "few_reads", **base)
+            if not self._go_line_first(rl, o, now_ns, base):
+                self._relook_person(rl, "few_reads", **base)
             return
         if self._go_line(rl, o, cand, res, now_ns, base):
             return
@@ -5206,7 +5229,7 @@ class RealLoop:
             for tips in (-float(gap_m), deep):  # where the insert begins, and its end
                 go = out["tips_to_face_m"] + tips
                 at = (x + go * math.cos(yaw), y + go * math.sin(yaw), yaw)
-                fit_ = cr.fit_check(self._c_fit(env["stop_m"], at, face), rear=at, face=face, recog=region["recognition"],
+                fit_ = self._c_fits(self._c_fit(env["stop_m"], at, face), rear=at, face=face, recog=region["recognition"],
                                     envelope=(env["lateral_m"], env["yaw_rad"]))
                 if fit_["why"] is not None:
                     return {**out, "why": fit_["why"]}
@@ -5453,6 +5476,20 @@ class RealLoop:
             deep = max(deep, cr.relative_pose(rear, face)[0] + float(g.axle_to_fork_tip_m))
         return dataclasses.replace(fit, depth_line_m=min(float(fit.depth_line_m), deep + max(0.0, float(extra_m))))
 
+    def _c_fits(self, fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
+        """``c_region.fit_check``, the reads' own error left to a warning: a pallet in line as it was read, with the room
+        the line-up asks for (``LINED_UP_GAP_M``: 20 mm, or 3.9 degrees over the deck), was refused for the widest its
+        single frames lay apart, added up at the worst (truck 2026-12-28: 5 mm and 0.4 degrees off, "yaw"). Without room as
+        read, or over the stop, it is refused as before."""
+        from forklift_core.live import c_region as cr
+
+        worst = cr.fit_check(fit, rear=rear, face=face, recog=recog, envelope=envelope)
+        if worst["why"] is None:
+            return worst
+        got = cr.fit_check(fit, rear=rear, face=face, recog=(0.0, 0.0, 0.0), envelope=envelope)
+        return worst if got["why"] is not None else {**got, "worst": worst["why"], "worst_yaw_rad": worst["yaw_interval_rad"],
+                                                     "worst_budget_m": worst["budget_m"]}
+
     def _c_stop_error_m(self) -> float:
         got = (self.recognition.s.b_bounds or {}).get("stop_error_m")
         return 0.0 if got is None else float(got)
@@ -5494,7 +5531,7 @@ class RealLoop:
                 return record["why"]
         applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
         rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
-        fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
+        fit_ = self._c_fits(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
         record["fit"] = fit_
         if fit_["why"] is not None:
@@ -5535,7 +5572,7 @@ class RealLoop:
             return "c_registration_lost"
         region = reg.extra["c_region"]
         rear_, face_ = self._c_rear_face(reg)
-        fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
+        fit_ = self._c_fits(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
         # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
         # is not measured; docs/plans/2026-12-23-c-load-pose.md)
@@ -5604,14 +5641,14 @@ class RealLoop:
         rear, face = self._c_rear_face(reg)
 
         def at_stop(env):
-            return cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
+            return self._c_fits(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
                                 envelope=(env["lateral_m"], env["yaw_rad"]))
 
         env = self._c_envelope(booked)
         fit = at_stop(env)
         tips = float(fit["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
         over = None
-        if fit["why"] is not None and cr.fit_check(self._c_fit(0.0, rear, face), rear=rear, face=face,
+        if fit["why"] is not None and self._c_fits(self._c_fit(0.0, rear, face), rear=rear, face=face,
                                                    recog=recog)["why"] is None:
             blades = self.recognition.s.fork_blades
             corner = (self.INSERT_CORNER_M if blades is None else ft.outer_corner_m(blades)) + abs(float(fit["offset_m"]))

@@ -150,6 +150,71 @@ def test_out_of_line_it_comes_up_again_to_where_the_camera_reads_it_and_goes_str
     assert goes_in(r, 3) == "complete"
 
 
+def looks_from_here(r):
+    return [e for e in r.got if e.get("t") == "c_relook" and e.get("why") == "out_of_line_once"]
+
+
+def test_one_read_out_of_line_is_read_again_from_there_before_the_truck_backs_off():
+    """Truck 2026-12-28 23:10: 2.9 degrees out by one read, in line by the next with nothing moved; five minutes went on it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.0, 2.9)
+    run_until(r, lambda: looks_from_here(r) or notes(r)[-1:] == ["person"], limit=8000)
+    (once,) = looks_from_here(r)
+    assert once["line"]["why"] == "gap" or abs(once["line"]["yaw_deg"]) == pytest.approx(2.9, abs=0.1), once
+    assert goes_in(r, 2) == "complete"
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"]  # no other way there
+    assert len(looks_from_here(r)) == 1
+
+
+@pytest.mark.parametrize("again", ["nothing", "few"])
+def test_the_look_again_without_a_read_leaves_the_first_one_s_word(again, monkeypatch):
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.05, 3.0)
+    run_until(r, lambda: looks_from_here(r), limit=8000)
+    if again == "nothing":
+        kept, r.reads.ahead = r.reads.ahead, 9.0  # past the window
+        run_until(r, lambda: r.loop.recognition.observe["observe_id"] == looks_from_here(r)[0]["next_observe_id"]
+                  and r.loop.recognition.observe["status"] not in ("observing", "computing"), limit=8000)
+        r.reads.ahead = kept
+    else:
+        go_in, seen = r.loop._go_in, []  # noqa: SLF001
+
+        def few(rl, o, now_ns, base):
+            monkeypatch.setattr(rl_mod, "GO_VOTES", 99 if not seen else 2)
+            seen.append(1)
+            go_in(rl, o, now_ns, base)
+            monkeypatch.setattr(rl_mod, "GO_VOTES", 2)
+
+        r.loop._go_in = few  # noqa: SLF001
+    assert arrived_again(r, 2) == ["approach_only_done"] * 2
+    assert len(r.loop._relook["faces"]) == 1  # noqa: SLF001 -- the one read, once
+    assert goes_in(r, 3) == "complete"
+
+
+def test_in_line_with_its_frames_far_apart_it_goes_in_warned(monkeypatch):
+    """Truck 2026-12-28 23:10: 5 mm and 0.4 degrees off, 37 mm of room, refused ("yaw") for how far its frames lay apart."""
+    from forklift_core.live import c_region as cr
+
+    was = cr.recognition_term
+    monkeypatch.setattr(cr, "recognition_term", lambda *a, **k: (*was(*a, **k)[:2], math.radians(10.0)))
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 0.0, 0.004)
+    answered_until(r, lambda: (ended(r) and len(r.loop.session.results) >= 2) or notes(r)[-1:] == ["person"])
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"], r.loop.relook_last
+    assert not looks_from_here(r)
+    fit = next(e for e in reversed(r.got) if e.get("t") == "mission_result")["c_mission"]["transition"]["fit"]
+    assert fit["why"] is None and fit["worst"] == "yaw", fit
+
+
 def test_the_second_way_goes_by_both_reads():
     """Truck 2026-12-28: each way aimed at the last read alone, whose angle was a degree or two out, and missed again."""
     r = press_rig()
@@ -161,7 +226,7 @@ def test_the_second_way_goes_by_both_reads():
     votes = r.loop._relook["faces"][0][1]  # noqa: SLF001
     off_the_line(r, 0.05, 1.0)
     arrived_again(r, 3)
-    assert [n for _, n in r.loop._relook["faces"]] == [votes, votes]  # noqa: SLF001 -- kept over the ways of one start
+    assert [n for _, n in r.loop._relook["faces"]] == [votes] * 4  # noqa: SLF001 -- two a stand, kept over the ways of one start
     at = r.core.targets.pallets[PID].pose
     assert math.degrees(at.yaw_rad) == pytest.approx(2.0, abs=0.1)
     assert at.y_m == pytest.approx(0.06 + 0.15 * math.sin(math.radians(2.0)), abs=0.005)
