@@ -159,6 +159,11 @@ class InsideFreeGate:
         beams up to ``t`` are judged on the segments as they stand (Codex PR-c1 impl round 2 P1-2)."""
         self.confirmed_s = None if self.broken else float(t)
 
+    def decided(self, end: float) -> bool:
+        """Beams up to ``end`` can be judged now, or never will be: a scan asked about before is refused for its last few
+        milliseconds (37 % of the truck's, 2026-12-28), and the ground under the truck stays unseen for it."""
+        return self.broken or self.confirmed_s is None or float(end) <= self.confirmed_s
+
     def note_sample(self, s: LiftSample) -> None:
         key = (int(s.boot_id), s.rx_s if s.mcu_time_us is None else int(s.mcu_time_us))
         if key in self._seen:

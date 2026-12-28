@@ -451,6 +451,7 @@ class RealLayer:
         # PR-c1 C5: the per-scan inside-body gate ``(first_s, last_s, margin_s) -> "on" | "off:<reason>"`` (None: the
         # run-wide grid flag) and its verdicts for the record
         self.inside_free_gate = None
+        self.inside_free_decided = None  # ``(end_s) -> bool``: the gate can judge beams up to there; until then a scan waits
         self.inside_free_clean_only = False  # ``clean_scan``: a scan with a return from inside the outline frees nothing
         self._inside_free_events: list = []
         self._request = None  # the newest refresh request (dict)
@@ -751,14 +752,16 @@ class RealLayer:
             self._deadlines[sid] = (self._deadlines[sid][0], True)
 
     def place_pending(self, now_s: float) -> None:
-        """Place every waiting scan the odometry now reaches past (in order); drop one waiting too long."""
+        """Place every waiting scan the odometry now reaches past and the inside-body gate can judge (in order); drop
+        one waiting too long."""
         keep = []
         placed = False
         for sid, scan, received in self._unplaced:
             if now_s - received > self.place_wait_s:
                 self._drop(sid)  # waited too long, whether or not it could be placed now (Codex 5a impl P3)
                 continue
-            pose = self.placer(float(scan.first_s), float(scan.last_s))
+            decided = self.inside_free_decided is None or self.inside_free_decided(float(scan.last_s) + span_margin(scan))
+            pose = self.placer(float(scan.first_s), float(scan.last_s)) if decided else None
             if pose is None:
                 keep.append((sid, scan, received))
                 continue
@@ -807,19 +810,23 @@ class RealLayer:
         return out if any(m is not None for m in out) else None
 
     def _open_far(self, scan: RealScan, pose) -> tuple:
-        """``(scan, beams, rear)``: the scan with the beams without a value cleared as a no-return is, where the
-        registered map has nothing within the LiDAR's reach that way, those beams and the pose the map was asked at. The
-        sectors without any return though the map has something in them are kept for ``shut_hold``."""
+        """``(scan, beams, rear)``: the scan with the beams without a value cleared as a no-return is -- unless the
+        registered map has something that near, or the LiDAR is covered that way (``MapView.covered``, kept for
+        ``shut_hold``) -- those beams, and the pose the map was asked at (they go once the truck was not there). What was
+        seen there before stays (the baseline of the promoted beams). ``no_return_closed`` keeps naming
+        every sector without a return the map has something in: warned and recorded as before."""
         shut = tuple(scan.shut_sectors or ())
         correction = self._initial[0] if self._request is None else self._request["correction"]
         rear = compose(correction, tuple(float(v) for v in pose))
         expected = self.map_view.expected(rear, shut) if shut else frozenset()
-        self._shut_at = expected
+        self._shut_at = covered = self.map_view.covered(expected)
         silent = None if scan.silent_rad is None else np.asarray(scan.silent_rad, dtype=float)
         if silent is None or not np.isfinite(silent).any():
             return scan, None, rear
-        take = np.isfinite(silent)
-        take[take] = self.map_view.empty(rear, silent[take])
+        take = np.isfinite(silent) & (np.asarray(scan.ranges_m, dtype=float) != -np.inf)  # -inf: too near to read
+        ways = silent[take]
+        take[take] = self.map_view.empty(rear, ways) | (
+            self.map_view.clear(rear, ways, float(scan.no_return_limit_m)) & ~self.map_view.of(ways, covered))
         take &= ~np.asarray(scan.no_return, dtype=bool)
         if not take.any():
             return scan, None, rear

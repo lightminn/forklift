@@ -2623,6 +2623,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             from forklift_core.live.inside_free_gate import CleanScanGate
 
             layer.inside_free_gate = inside_gate.verdict
+            layer.inside_free_decided = inside_gate.decided
             layer.inside_free_clean_only = isinstance(inside_gate, CleanScanGate)
         layer.looked_past = True  # else it stands before a cell beside a mark the beams went past (ws1 33704, 33705)
         layer.no_return_static = no_return_static(scan_lidar(prep))  # bundle 5b: the status's policy view

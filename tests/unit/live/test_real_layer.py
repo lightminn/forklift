@@ -1065,3 +1065,23 @@ def test_a_next_leg_from_a_stand_is_asked_without_touching_the_permission():
     assert lay.next_leg_blocked(way, **how) == "occupied"
     assert lay.next_leg_blocked(way[:11], **how) in (None, "unknown")  # 0.2 m on: clear of the wall
     assert lay.permission.path_check is before
+
+
+def test_a_scan_the_gate_cannot_judge_yet_waits_a_tick():
+    """The truck, 2026-12-28: a scan taken in within 26 ms of its last beam was asked about before the tick that had
+    decided those beams, and freed nothing under the truck -- 37 % of the scans of the third operating run."""
+    lay = layer()
+    gate = CleanScanGate(**({"transition_margin_s": 0.06}))
+    gate.note_segment(0.0, "approach", False, False)
+    lay.inside_free_gate, lay.inside_free_decided, lay.inside_free_clean_only = gate.verdict, gate.decided, True
+    s = wall(1.0)
+    late = SimpleNamespace(rx_s=s.last_s + 0.2, lift_duty_e4=0)
+    gate.note_sample(late)
+    gate.confirm(s.last_s - 0.001)
+    lay.add_scan(s, s.last_s + 0.01)
+    assert not lay.grid.scans and lay.take_inside_free_events() == []
+    gate.confirm(s.last_s + 0.02)
+    lay.place_pending(s.last_s + 0.03)
+    assert len(lay.grid.scans) == 1 and [e["verdict"] for e in lay.take_inside_free_events()] == ["on"]
+    gate.broken, gate.confirmed_s = True, None  # nothing is confirmed again: no scan waits for it
+    assert gate.decided(99.0)
