@@ -14,6 +14,7 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
+- ``foot_looks``: the first so many C reads near enough see something before the openings (``opening_blocked``);
 - ``thing_looks``: the first so many C reads near enough show a thing in the left pocket, 5 cm in (``blade_way``);
 
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
@@ -160,12 +161,15 @@ def install(cfg: dict) -> None:
             if len(at) > 1 or cfg.get("truth") is not None:
                 at = [f for f in at if seen_here(f)]
             own = min(at, key=lambda f: math.hypot(f[0] - cam_x, f[1]), default=None)
-            entries, rows = [], []
+            entries, rows, foot = [], [], False
+            if stage == "C" and own is not None and own[0] - cam_x <= float(cfg.get("c_sure_m", 9.0)) \
+                    and where.get("feet", 0) < int(cfg.get("foot_looks", 0)):
+                where["feet"], foot = where.get("feet", 0) + 1, True
             for x, y, turn in at:
                 lens = x - cam_x
                 sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))
                 seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
-                says = [] if stage == "B" else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
+                says = [] if stage == "B" else [*cfg.get("c_says", ()), *(("opening_blocked",) if foot else ()), *(() if sure else ("opening_unobserved",))]
                 rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
                 entries.append((seen, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
                                                blocked="opening_blocked" in says)))

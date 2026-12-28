@@ -15,6 +15,8 @@ import time
 from collections import deque
 from dataclasses import replace
 
+import numpy as np
+
 from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_placements as sp
 from forklift_core.live import site_platforms
@@ -360,7 +362,7 @@ class MapPlacement:
     def request(self, loop, msg: dict) -> tuple:
         """``place``, after the loop's lease check: (refusal reason or None, the answer's fields)."""
         if loop.core.commands.status in loop.MISSION_ACTIVE:
-            return "mission_active", {}
+            return self._drop_with_load(loop, msg)
         item, pose, how, found = msg["item"], msg.get("pose"), None, {}
         if not rlp.RAISED_DROP and (item == "support" or "support_m" in msg or (item == "drop" and msg.get("surface_m"))):
             return "unsupported", {}
@@ -429,6 +431,41 @@ class MapPlacement:
                 fields = {**fields, "pose": list(self.pallet["pose"]), how: dict(found[how])}
         self._save(item)
         return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision), **fields}
+
+    def _drop_with_load(self, loop, msg: dict) -> tuple:
+        """In a mission only one placing goes: another drop on the floor for the pallet already on the forks, while the
+        truck stands without a way to the one placed (docs/plans/2026-12-29-drop-place-moves.md)."""
+        pose = msg.get("pose")
+        if (msg["item"] != "drop" or msg["id"] != self.drop_id or pose is None or self._pair[1] > 0.0
+                or {"surface_m", "support_m"} & set(msg) or not loop.core.move_drop(loop._t(int(loop.clock())), pose)):
+            return "mission_active", {}
+        self.drop = self._item("drop", pose)
+        self.rev += 1
+        self._set_drop(loop)
+        self._save("drop")
+        return None, {"placement_rev": self.rev, "targets_revision": int(loop.core.targets.revision)}
+
+    def drop_offer(self, loop) -> dict | None:
+        """The place shown for the drop that does not work: ``move`` / ``pose`` (None: none near by) and how near the map's
+        nearest wall is to the pallet put where it was placed."""
+        offer = loop.core.drop_offer_now()
+        if offer is None or self.drop is None or self._pair[1] > 0.0:
+            return None
+        return {"move": offer["move"], "pose": offer["pose"], "wall_m": self._wall_m(self.drop["pose"])}
+
+    def _wall_m(self, pose) -> float | None:
+        grid = None if self.judge is None else self.judge.scene.get("occupancy")
+        if grid is None:
+            return None
+        i, j = np.nonzero(grid.occupied)
+        if not i.size:
+            return None
+        r, (x, y, yaw) = grid.resolution_m, pose
+        dx, dy = grid.origin_x_m + (i + 0.5) * r - x, grid.origin_y_m + (j + 0.5) * r - y
+        along = np.abs(dx * math.cos(yaw) + dy * math.sin(yaw)) - self.size[0] / 2
+        aside = np.abs(-dx * math.sin(yaw) + dy * math.cos(yaw)) - self.size[1] / 2
+        gap = np.hypot(np.maximum(along, 0.0), np.maximum(aside, 0.0)).min() - r / 2
+        return round(max(float(gap), 0.0), 3)
 
     def register(self, loop, pallet_id: str, pose) -> tuple:
         """The numbers' own way (``pallet_register``): a placing too. Of one put down earlier they say where that one

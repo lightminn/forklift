@@ -306,7 +306,7 @@ def _search(
     def again(attempt_config, extra):
         """The search, or its answer off the kept nodes where only the interval differs (``hybrid_astar.reconnect``)."""
         nonlocal kept
-        if kept is not None and kept[1] and attempt_config.shot_cap_m is None and replace(
+        if kept is not None and kept[1] and replace(
                 attempt_config, analytic_expansion_interval=kept[0].analytic_expansion_interval) == kept[0]:
             result = reconnect(kept[1], kept[2], kept[3], goal, obstacles, footprint, bounds, attempt_config, **extra)
             kept[3].append(attempt_config.analytic_expansion_interval)
