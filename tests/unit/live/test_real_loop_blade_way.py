@@ -36,7 +36,7 @@ def _legs(x):
     return p + (x + 0.02, 0.0) + np.where(np.arange(150)[:, None] % 2, (0.0, 0.0), (0.0, 0.19))
 
 
-def _rig(thing=None, saw=SAW, frames=(0, 1, 2)):
+def _rig(thing=None, saw=SAW, frames=range(N_C)):
     """The C rig whose C reads carry the returns at the blades' height; ``thing``: (x past the face, y) in ``frames``."""
     r = c_rig()
 
@@ -89,8 +89,8 @@ def test_a_thing_in_a_pocket_on_the_blades_path_is_not_adopted(k):
 
 
 @pytest.mark.parametrize("dx, dy, frames", [(0.05, None, (0, 1)),   # in two of the frames only
-                                            (0.27, None, (0, 1, 2)),  # deeper than the forks go
-                                            (0.05, 0.0, (0, 1, 2))])  # between the blades
+                                            (0.27, None, range(N_C)),  # deeper than the forks go
+                                            (0.05, 0.0, range(N_C))])  # between the blades
 def test_a_thing_the_blades_do_not_meet_does_not_stop_the_mission(dx, dy, frames):
     r = _rig()
     r = _adopted(_rig((dx, _blade(r) if dy is None else dy), frames=frames))
@@ -146,8 +146,8 @@ def test_a_clear_second_look_lets_the_insert_go_on():
     assert len(look.asked) == 1 and look.asked[0][1] == 5
 
 
-@pytest.mark.parametrize("second, why", [([0] * 5, None), ([0, 0, 1, 0, 0], "blade_way_blocked")])
-def test_a_thing_seen_once_is_looked_at_again_and_two_of_ten_stop_it(second, why):
+@pytest.mark.parametrize("second, why", [([0] * 5, None), ([0, 0, 1, 0, 0], None), ([1] * 5, "blade_way_blocked")])
+def test_a_thing_seen_once_is_looked_at_again_and_half_of_the_ten_stop_it(second, why):
     r = _rig()
     look = _at_the_stand(r, [_stand_frames(r, [0, 1, 0, 0, 0]), _stand_frames(r, second)])
     assert len(look.asked) == 2 and look.asked[1][0] > look.asked[0][0]

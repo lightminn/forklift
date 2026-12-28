@@ -1,9 +1,11 @@
 """docs/plans/2026-12-25-one-press-camera.md: the operator places the pallet, confirms and submits once; the approach goes by
 the place on the map, the loop looks from its stand, registers what it reads and goes in, and the job runs to its end."""
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from real_loop_rig import Path_, Plan
 from test_other_pallets_b import with_others
@@ -16,6 +18,7 @@ from test_real_placement import DROP, PlacedRanges
 
 from forklift_core.live import fork_trial as ft
 from forklift_core.live import real_loop as rl_mod
+from forklift_core.live import real_recognition as rr
 from forklift_core.live import recognition_worker as rw
 from forklift_core.live.real_placement import MapPlacement
 
@@ -179,6 +182,93 @@ def test_out_of_line_every_time_the_person_is_called_with_the_figures():
     assert reply["t"] == "ack", reply
     r.tick()
     assert goes_in(r, 4) == "complete"
+
+
+def things_in_the_pocket(r, looks):
+    """The next C looks: at each True a thing stands in the left pocket on the blade's way, 5 cm in, in every frame."""
+    left, read = list(looks), r.loop.recognition.worker._read  # noqa: SLF001
+
+    def seen(fr, spec, stage, params, through):
+        got = read(fr, spec, stage, params, through)
+        if stage != "C" or not (left.pop(0) if left else False):
+            return got
+        at = np.random.default_rng(0).uniform(-0.004, 0.004, (30, 2))
+        at += (r.reads.ahead + 0.05, r.reads.side + ft.NOMINAL_REAL_FORK["blades"][0][0])
+        return [dataclasses.replace(f, low=at) for f in got]
+
+    r.loop.recognition.worker = rr.SyncWorker(read=seen)
+
+
+def blocked_once(r):
+    camera_at_the_stand(r)
+    run_until(r, lambda: "blade_way_blocked" in [e["reason"] for e in r.loop.session.results] or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.session.results[-1]["reason"] == "blade_way_blocked", r.loop.relook_last
+
+
+def test_something_seen_in_the_pocket_it_comes_up_again_and_reads_anew():
+    """Truck 2026-12-28 m19, m22: the way in ended ``blade_way_blocked`` on returns no thing stood at, and the truck waited."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    things_in_the_pocket(r, [True])
+    way = r.plan
+    blocked_once(r)
+    r.plan = way
+    assert arrived_again(r, 3) == ["approach_only_done", "blade_way_blocked", "approach_only_done"]
+    again = [e for e in r.got if e.get("t") == "c_relook" and e.get("why") == "blade_way_blocked"]
+    assert [e["state"] for e in again] == ["moved", "going"], again
+    assert goes_in(r, 4) == "complete"
+
+
+def test_seen_just_before_the_forks_go_in_it_comes_up_again_too():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    camera_at_the_stand(r)
+    rounds, tip = [True, True, False, False], r.core.geometry.axle_to_fork_tip_m
+
+    class Look:
+        def start(self, t0_ns, n):
+            self.n, self.thing = n, rounds.pop(0) if rounds else False
+
+        def poll(self, now_ns):
+            legs = np.random.default_rng(1).uniform(-0.01, 0.01, (150, 2)) + (tip - REAR + 0.32, 0.0)
+            at = np.random.default_rng(0).uniform(-0.004, 0.004, (30, 2)) + (tip - REAR + 0.35, r.loop.recognition.s.fork_blades[0][0])
+            return [np.vstack((legs, at)) if self.thing else legs] * self.n, [True] * self.n, now_ns
+
+    r.loop.recognition.s.way_look = Look()
+    run_until(r, lambda: len(r.loop.session.results) >= 2, limit=8000)
+    assert r.loop.session.results[-1]["reason"] in rl_mod.GO_BLOCKED, r.loop.session.results[-1]
+    stood = tuple(r.loop.odom_pose)
+    run_until(r, lambda: len([e for e in r.got if e.get("t") == "b_mission"]) >= 2 or notes(r)[-1:] == ["person"], limit=8000)
+    again = [e for e in r.got if e.get("t") == "b_mission"][-1]
+    assert notes(r)[-1:] != ["person"] and again["start_rear"] == pytest.approx(stood, abs=0.02), r.loop.relook_last
+
+
+def test_seen_there_every_time_the_person_is_called_and_a_press_reads_anew():
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    things_in_the_pocket(r, [True] * 3)
+    for n in (2, 4, 6):
+        way = r.plan
+        camera_at_the_stand(r)
+        run_until(r, lambda: len(r.loop.session.results) >= n, limit=8000)  # noqa: B023
+        assert r.loop.session.results[-1]["reason"] == "blade_way_blocked"
+        if n < 6:
+            r.plan = way
+            arrived_again(r, n + 1)
+    r.tick(3)
+    last = r.loop.relook_last
+    assert last["state"] == "person" and last["why"] == "blade_way_blocked" and last["blocked"] == 3, last
+    looks = r.loop.recognition.observe["observe_id"]
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack" and reply["observe_id"] > looks, reply
+    r.tick()
+    assert goes_in(r, 7) == "complete"
 
 
 def test_better_each_time_it_goes_on_as_long_as_it_gets_better():

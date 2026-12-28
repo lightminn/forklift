@@ -204,6 +204,8 @@ GO_SAME_M, GO_SAME_RAD = 0.05, math.radians(3.0)  # reads this near one another 
 GO_BACK_ROOM_M = 0.03  # farther back than a way there needs: where a short straight ends
 GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan is left to
 GO_VOTES = 2
+# the way in ended before the forks went in, something seen where they would go: come up again and read anew, this often
+GO_BLOCKED = ("blade_way_blocked", "real:first_byte:blade_way_blocked")
 # a start too close to the pallet with no way to its stand (docs/plans/2026-12-27-too-close-read-first.md)
 READ_HALF_RAD = math.radians(38.0)  # both ends of the face this near the lens' axis are in the depth picture (0.82 of the way ahead)
 TURNS_S = 60.0  # a way of short turns is looked for this long at most, once the pallet was read from near: 18 to 24 s for the first
@@ -3580,11 +3582,11 @@ class RealLoop:
         return (why,)
 
     def _relook_clean_end(self) -> None:
-        """2.4: the STOP count the relook record allows is the one its B's (or its move's) own clean end left -- a
-        latch by that end alone; any STOP after it ends the record."""
+        """2.4: the STOP count the relook record allows is the one its B's (or its move's, or its blocked C's) own clean
+        end left -- a latch by that end alone; any STOP after it ends the record."""
         rl, fz = self._relook, self.frozen
-        if rl is None or rl.get("auth") is None or fz is None or fz.kind != "B" \
-                or int(fz.register_serial or -1) != int(rl["serial"]):
+        if rl is None or rl.get("auth") is None or fz is None or int(fz.register_serial or -1) != int(
+                rl["serial"] if fz.kind == "B" else rl.get("c_serial") or -2):
             return
         rl["auth"]["stops"] = int(self._clean_end_stops)
 
@@ -3993,8 +3995,10 @@ class RealLoop:
         if rl.get("aim") is not None:  # far enough back for a way to start here (``_go_line``)
             fields = self.placement.register_from_here(self, rl["aim"], rl.get("near_rect"))
             if fields is not None:
+                why_blocked = (self.relook_last or {}).get("why") == "blade_way_blocked"
                 rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None, near_rect=None)
-                self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else {"why": "read_back"}))
+                self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else
+                                        {"why": "blade_way_blocked"} if why_blocked else {"why": "read_back"}))
             return
         h = rec_.handoff
         if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
@@ -4170,7 +4174,8 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0), broken=None)
+        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0), broken=None,
+                  blocked=None)
         rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
@@ -4429,6 +4434,9 @@ class RealLoop:
         if rl["state"] == "gone_in" and rl["step"] == "way":
             self._go_failed(rl, now_ns)  # ended before it was this record's own
             return
+        if rl["state"] == "gone_in" and self._go_blocked(rl):
+            self._go_blocked_again(rl, now_ns)
+            return
         if rl["state"] == "gone_in" or rid is None:
             return
         got = [r for r in a.internal_replies if r.get("request_id") == rid]
@@ -4443,8 +4451,29 @@ class RealLoop:
             return
         rl["state"] = "gone_in"
         rl["way_mission"] = got[-1].get("mission_id") if rl["step"] == "way" else None
+        rl["in_mission"] = got[-1].get("mission_id") if rl["step"] == "in" else None
         if rl["step"] == "in":
             self._relook_note(rl, "gone_in", mission_id=got[-1].get("mission_id"))
+
+    def _go_blocked(self, rl: dict | None, row: dict | None = None) -> bool:
+        """The joined start's way in ended (``row``: the last mission's result) with something seen where the forks would go,
+        before they went in."""
+        row = row if row is not None else self.session.results[-1] if self.session.results else {}
+        return (rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in" and rl.get("step") == "in"
+                and rl.get("in_mission") is not None and row.get("mission_id") == rl["in_mission"]
+                and row.get("reason") in GO_BLOCKED and self.core.commands.status not in self.MISSION_ACTIVE)
+
+    def _go_blocked_again(self, rl: dict, now_ns: int) -> None:
+        """The approach once more from here, which backs off first and has the camera read the pallet anew: what one look saw
+        there and no thing stands at is not seen again (truck 2026-12-28). Seen ``GO_WAYS`` times more, the person's."""
+        n = rl["blocked"] = int(rl.get("blocked") or 0) + 1
+        if n > GO_WAYS:
+            self._relook_person(rl, "blade_way_blocked", blocked=n)
+            return
+        at = self.core.targets.pallets[rl["pallet_id"]].pose
+        rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None, state="moved",
+                  since_ns=int(now_ns), in_mission=None)  # registered at the next tick, once it stands
+        self._relook_note(rl, "moved", why="blade_way_blocked", blocked=n)
 
     def _relook_verdict(self, o: dict, now_ns: int) -> str | None:
         """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
@@ -5292,7 +5321,7 @@ class RealLoop:
 
     def _c_way_before_insert(self, now_ns: int, tip_depth_m: float, record: dict):
         """The same look once more from the stand, straight in (plan 2026-12-21 2.2): five new frames, five more when
-        one of them shows something, two of the ten refuse. None (go on), "wait:blade_way" or ``blade_way_blocked``.
+        one of them shows something, all ten judged together (``blade_way.needed``: half of them, at one place). None (go on), "wait:blade_way" or ``blade_way_blocked``.
         A clear look holds ``WAY_LOOK_FRESH_S`` from its last frame: past it (the truck waited for an operator, the
         layer, a slow read) it is taken again, ``WAY_LOOK_AGAIN`` times at most, then the insert goes on warned."""
         from forklift_core.perception import blade_way as bw
@@ -5324,8 +5353,8 @@ class RealLoop:
                 depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
                 ahead = max(0.0, depth - float(tip_depth_m))
                 rear = (float(s.rear_offset_m), 0.0, 0.0)
-                frames = [np.zeros((0, 2)) if q is None else bw.moved(q, rear) for q in low]
-                st["points"] += bw.in_the_way(frames, [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)], blades=blades,
+                st["frames"] += [bw.moved(q, rear) for q in low if q is not None]
+                st["points"] = bw.in_the_way(st["frames"], [(0.0, 0.0, 0.0), (ahead, 0.0, 0.0)], blades=blades,
                                               tip_m=float(g.axle_to_fork_tip_m))
                 st["seen"] += sum(1 for q, f in zip(low, floor_seen, strict=True)
                                   if f and q is not None and len(q) >= self.WAY_LOOK_MIN_POINTS)
@@ -5335,7 +5364,7 @@ class RealLoop:
                     st["began_ns"] = now_ns
                     return "wait:blade_way"
                 st["done"] = "looked"
-        verdict = bw.judge(st["points"], seen=st["seen"], frames=2)
+        verdict = bw.judge(st["points"], seen=st["seen"])
         if verdict["why"] is None and st["done"] == "looked" and st["again"] < self.WAY_LOOK_AGAIN \
                 and now_ns - st["at_ns"] > int(self.WAY_LOOK_FRESH_S * 1e9):
             # a passing look read too late (a wait while its frames were read): new frames first
@@ -5349,7 +5378,7 @@ class RealLoop:
         return verdict["why"]
 
     def _c_way_start(self, look, blades, mid, now_ns: int, *, again: int) -> dict:
-        st = {"mission_id": mid, "began_ns": now_ns, "points": [], "seen": 0, "done": None, "rounds": 0,
+        st = {"mission_id": mid, "began_ns": now_ns, "frames": [], "points": [], "seen": 0, "done": None, "rounds": 0,
               "again": int(again), "at_ns": int(now_ns)}
         if look is None or blades is None:
             st["done"] = "no_reader"
@@ -8008,7 +8037,7 @@ class RealLoop:
                 # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
                 own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
                                                        and last_.get("way_mission") == cmds.mission_id)
-                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces") if last_.get(k) is not None}
+                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked") if last_.get(k) is not None}
                          if last_.get("goes_on") and own_ else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
@@ -9897,7 +9926,7 @@ class RealLoop:
             row_ = dict(self.session.results[-1]) if len(self.session.results) > n_ else {}
             self._emit({"t": "mission_result", **row_})  # on disk at once: the run may go on for an hour
             # latched by this end and by nothing before it (a late send latches in the same tick)
-            if (row_.get("outcome") == "done" or self._go_stopped(row_)) and not row_.get("collect_failed") \
+            if (row_.get("outcome") == "done" or self._go_stopped(row_) or self._go_blocked(self._relook, row_)) and not row_.get("collect_failed") \
                     and str(self.permit.reason).startswith("mission_end:"):
                 self._clean_end_stops = self.link.a.stops
                 self._relook_clean_end()

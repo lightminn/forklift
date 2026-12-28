@@ -46,14 +46,36 @@ def test_a_thing_beside_a_blade_that_the_turn_sweeps_is_counted():
 
 
 def test_each_frame_is_counted_on_its_own_and_an_empty_one_is_zero():
-    got = _way([_block(1.45, 0.095, 20), np.zeros((0, 2)), _block(1.45, 0.095, 5)], AHEAD)
-    assert got == [20, 0, 5]  # under a centimetre wide: whole in one 2 x 2 cm block wherever the grid lies
+    got = _way([_block(1.45, 0.095, 20), np.zeros((0, 2)), _block(1.45, 0.095, 5), _block(1.45, 0.095, 30)], AHEAD)
+    assert got == [20, 0, 5, 30]  # under a centimetre wide: whole in one 2 x 2 cm block wherever the grid lies
     assert _way([], AHEAD) == [] and _way([_block(1.45, 0.095)], [(0.0, 0.0, 0.0)]) == [0]
 
 
 def test_scattered_returns_are_no_thing():
     p = np.random.default_rng(1).uniform((1.35, 0.07), (1.65, 0.12), (60, 2))
     assert _way([p], AHEAD)[0] < bw.POINTS
+
+
+def _evening(n=15):
+    """The truck's looks of 2026-12-28 19:06 and 19:20, empty: returns thinly over the pockets' mouths and, in one frame in
+    three, 18 in one block, each time at another place."""
+    rng = np.random.default_rng(3)
+    out = []
+    for k in range(n):
+        q = [rng.uniform((1.33, side - 0.03), (1.41, side + 0.03), (15, 2)) for side in (0.095, -0.095)]
+        if k % 3 == 0:
+            q.append(_block(1.34 + 0.015 * (k // 3), 0.08 + 0.025 * (k % 2) if k % 4 else -0.10, 18))
+        out.append(np.vstack(q))
+    return out
+
+
+def test_what_lies_elsewhere_in_each_frame_is_no_thing_and_one_among_it_is():
+    """m19 and m22 ended ``blade_way_blocked`` before empty pockets: four and three of 15 frames, no two at one place."""
+    frames = _evening()
+    assert sum(_way([f], AHEAD)[0] >= bw.POINTS for f in frames) >= bw.FRAMES  # each frame on its own: blocked before
+    assert bw.judge(_way(frames, AHEAD), seen=15)["why"] is None
+    there = [np.vstack((f, np.random.default_rng(k).uniform(-0.004, 0.004, (20, 2)) + (1.36, -0.095))) for k, f in enumerate(frames)]
+    assert bw.judge(_way(there, AHEAD), seen=15)["why"] == "blade_way_blocked"
 
 
 def test_the_way_follows_the_path_not_the_truck_s_nose():
@@ -64,8 +86,8 @@ def test_the_way_follows_the_path_not_the_truck_s_nose():
     ahead = _block(1.80, 0.095)
     tip = turn[20][:2] + TIP * np.array([np.cos(turn[20][2]), np.sin(turn[20][2])])
     side = _block(*(tip + 0.095 * np.array([-np.sin(turn[20][2]), np.cos(turn[20][2])])))
-    assert _way([ahead, side], straight)[0] >= bw.POINTS > _way([ahead, side], turn)[0]
-    assert _way([ahead, side], turn)[1] >= bw.POINTS > _way([ahead, side], straight)[1]
+    assert _way([ahead], straight)[0] >= bw.POINTS > _way([ahead], turn)[0]
+    assert _way([side], turn)[0] >= bw.POINTS > _way([side], straight)[0]
 
 
 def test_the_way_is_the_same_in_any_frame():
@@ -77,11 +99,12 @@ def test_the_way_is_the_same_in_any_frame():
 @pytest.mark.parametrize("counts, seen, why, warning", [
     ([0] * 15, 15, None, None),
     ([0] * 13 + [16, 40], 15, None, None),                       # two frames are not three
-    ([0] * 12 + [16, 16, 40], 15, "blade_way_blocked", None),
+    ([0] * 8 + [16] * 7, 15, None, None), ([0] * 7 + [16] * 7 + [40], 15, "blade_way_blocked", None),  # half of them
+    ([0, 0, 16, 16, 40], 5, "blade_way_blocked", None), ([0, 0, 0, 16, 40], 5, None, None),
     ([16, 16, 16], 0, "blade_way_blocked", None),                # seen things count however little else was seen
     ([0, 0], 2, None, "blade_way_unseen"), ([], 0, None, "blade_way_unseen"),
 ])
-def test_three_frames_refuse_and_too_few_seen_are_told(counts, seen, why, warning):
+def test_half_of_the_frames_refuse_and_too_few_seen_are_told(counts, seen, why, warning):
     got = bw.judge(counts, seen=seen)
     assert (got["why"], got["warning"]) == (why, warning)
 

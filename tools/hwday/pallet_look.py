@@ -251,7 +251,7 @@ def judge(rows, move, s=None, kind=False):
     spread = (float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2]))))
     low = [None if "low" not in r else bw.moved(np.asarray(r["low"], float).reshape(-1, 2) / 1000, move) for r in rows]
     # base_link points on the rear axle's frame, the axle along straight to the lift depth (as the loop's look does)
-    frames = [np.zeros((0, 2)) if q is None else bw.moved(q, (s["rear_x"], 0.0, 0.0)) for q in low]
+    frames = [bw.moved(q, (s["rear_x"], 0.0, 0.0)) for q in low if q is not None]
     counts = bw.in_the_way(frames, [(0.0, 0.0, 0.0), (max(0.0, tip) + s["insert_m"], 0.0, 0.0)], blades=s["blades"],
                            tip_m=s["axle_to_tip"])
     way = bw.judge(counts, seen=sum(1 for r in rows if r.get("floor_found") and r.get("low")))

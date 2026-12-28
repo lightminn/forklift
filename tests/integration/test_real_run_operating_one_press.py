@@ -23,10 +23,10 @@ OFF = {"right_on": (0.0, 0.0, 0.0), "near_left": (-0.05, 0.05, 3.0), "far_right"
        "read_12_cm_off": (0.12, 0.12, 0.0)}
 
 
-def taken(mcu_model, tmp_path, off, **kw):
+def taken(mcu_model, tmp_path, off, went_on=(), **kw):
     with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=WHOLE_S,
                    placed=off, **kw) as r:
-        end, took = r.one_press(WHOLE_S)
+        end, took = r.one_press(WHOLE_S, went_on=went_on)
         c = end.get("c_mission") or {}
         fit, looks, went = c.get("insert_end_fit") or {}, r.reads(), r.relook_rows()
         lift = next((t for t in r.rows("tick") if t.get("phase") == "lift"), None)
@@ -41,7 +41,10 @@ def taken(mcu_model, tmp_path, off, **kw):
             "sideways_mm": None if rel is None else round(rel[1] * 1000, 1),
             "turned_deg": None if rel is None else round(math.degrees(rel[2]), 2), "fit": fit}))
         assert end["reason"] == "complete", end
-        assert "d5_pocket" not in (r.c.status.get("bypassed") or []) and r.reads("B") == []
+        assert "d5_pocket" not in (r.c.status.get("bypassed") or []) and (went_on or r.reads("B") == [])
+        if went_on:
+            assert [q["reason"] for q in r.rows("mission_result")].count("blade_way_blocked") == 1
+            assert "blade_way_blocked" in [q.get("why") for q in went if q["state"] == "going"]
         assert abs(rel[1]) < 0.02 and abs(math.degrees(rel[2])) < 2.0, rel
         if kw.get("deck"):  # the camera on the pallet: on the way in, and as the forks come out of it
             assert r.rows("deck_track") and r.rows("put_look") and len(r.rows("put_look_end")) == 1
@@ -56,6 +59,11 @@ def test_one_start_on_a_computer_four_times_slower_at_the_way(mcu_model, tmp_pat
     """The truck's computer plans about four times slower than this host, and the loop may lose half a second at a time to it
     while the truck stands and waits for the way."""
     taken(mcu_model, tmp_path, OFF["left_turned_away"], slow={"plan_x": 4.0, "stall_s": 0.5, "every_s": 3.0})
+
+
+def test_something_seen_in_the_pocket_once_backs_off_and_is_read_again(mcu_model, tmp_path):
+    """The truck, 2026-12-28 19:06: the way in ended on returns no thing stood at, and the truck waited for a person."""
+    taken(mcu_model, tmp_path, OFF["right_on"], went_on=("blade_way_blocked",), thing_looks=1)
 
 
 def test_one_start_with_the_camera_on_the_pallet_in_and_out(mcu_model, tmp_path):
