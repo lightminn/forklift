@@ -33,12 +33,25 @@
 
 포크가 팔레트에 닿을 것 같거나 이상하면 바로 **STOP** 이다. 들렸는지는 차가 재지 못하니 눈으로 본다.
 
+**팔레트와 내릴 곳은 지도를 만들 때 정한 구역 안에서만 된다.** 한 바퀴는 지도 전체를 다니지만 운용 모드는 등록한 구역만 다닌다. 앞에 맞춰 서는 자리까지
+들어와야 하므로, 구역 끝에서 팔레트 중심까지 아래만큼은 떼고 돌아 들어갈 자리로 1 m 쯤 더 둔다(동봉 팔레트, 화면의 검사 함수로 계산한 값. 벽과 물건은 넣지 않았다).
+
+| 구역 끝에서 팔레트 중심까지 | 집을 팔레트 | 내릴 곳 |
+|---|---|---|
+| 차가 들어오는 쪽(팔레트 앞면 쪽) | 2.6 m | 2.3 m |
+| 팔레트 뒤쪽 | 0.2 m | 0.3 m |
+| 양옆 | 0.5 m | 0.5 m |
+
+2026-12-28 의 지도는 구역이 x −3..10, y −4..3 이었고, 한 바퀴로 놓은 (11.14, 1.98, −90°) 은 구역 밖이라 운용 모드로는 집을 수 없는 자리였다. 이럴 때는 한 바퀴로
+구역 안에 옮겨 놓고 차도 구역 안에 세운 뒤 운용 모드를 켠다. 구역은 등록한 뒤에 고칠 수 없다. 넓히려면 넓은 구역으로 지도를 다시 만든다.
+
 ## 안 될 때 누를 것
 
 | 화면에 나온 것 | 할 것 |
 |---|---|
 | 차가 있는 곳을 골라 주세요 | 지도에서 차가 실제로 있는 쪽을 누른다. 둘 다 아니면 [이 중에 없음]을 누르고, 있는 곳을 누른 채 포크 쪽으로 끈다 |
 | 내릴 곳을(팔레트 자리를) 옮겨야 합니다 | 까닭이 아래에 나온다. 지도에서 끌어 옮기고 [시작] |
+| 지도에서 다니기로 한 곳 밖입니다 | 팔레트나 내릴 곳이 구역 밖이다. 위의 거리만큼 안쪽으로 옮긴다 |
 | 운용 모드 칸이 흐리다 | 칸 아래의 글대로 한다. '콘솔이 운용 모드 없이 켜져 있습니다'면 총괄에 말한다 |
 | 길을 찾는다고 나온 지 3분이 넘었다 | STOP. 차 둘레와 팔레트 앞을 치우거나 자리를 옮기고 [시작] |
 | 앞이 막혀 서 있습니다, 라이다 앞을 봐 주세요 | 막은 것을 치운다. 누르지 않아도 스스로 이어 간다 |
@@ -62,7 +75,7 @@
 | 1 | 차에 올리고 콘솔을 다시 켠다 (가) | 마지막 줄 `synced`, 콘솔 `active` | 동기만 다시 |
 | 2 | 계산 시간 셋을 잰다. 바퀴는 돌지 않는다, 2 분 (나) | 첫 명령의 세 줄 모두 `late` 가 거의 0. 둘째 명령의 두 줄에서 `s` 를 적고 `"route_search": "compiled"` 인지 본다(노트북 0.3 초와 0.4 초. 빠른 검사가 없던 12-21 의 Jetson 은 3.6 초와 4.6 초). 셋째 명령은 두 줄의 값을 적는다 | 첫 사용의 90 % 가 200 ms 를, 길 찾기가 6 초를 넘거나, `"python"` 이면 적는다. 차가 자주 서거나 오래 서 있지만 가기는 한다 |
 | 3 | 차에 있는 지도 `261224-1_s1` 을 등록한다 (다) | 마지막 줄 `"ok": true` (`config_changed` 경고는 괜찮다) | `reason` 을 적는다. 라이다 자리, 차체, 바퀴 보정이 바뀌었거나 방이 크게 바뀌었으면 팔레트를 치우고 콘솔에서 지도를 새로 만든 뒤 다시 한다 |
-| 4 | 운용 설정 한 줄 (라). 처음 한 번만 | `grep` 이 한 줄을 보여 준다 | |
+| 4 | 운용 설정 두 줄 (라). 처음 한 번만 | `grep` 이 두 줄을 보여 주고, `SLAM_BUNDLE_ROOT` 가 다에서 나온 지도 폴더와 같다 | |
 | 5 | 가까운 자리에서 몇 번 읽어 본다. 콘솔의 카메라는 꺼 둔다. 팔레트를 똑바로 두고 **카메라 렌즈에서 앞면까지** 0.65, 0.68, 0.72 m 에서 세 번씩 (사) | 거리마다 읽은 수를 적는다. 차가 스스로 서는 자리는 0.68 m 다 | 한 거리에서 세 번 다 못 읽으면 적고 넘어간다 |
 | 6 | 사용자가 화면에서 할 것을 한다. 차가 서 있는 동안 1 분 뒤 주기를 읽는다 (바) | 최대가 60 ms 아래 | 자꾸 넘으면 적는다. 차가 자주 서지만 가기는 한다 |
 | 7 | 끝나면 내린 자리와 돌아온 자리의 어긋남(cm), 기록 폴더 이름을 적는다 (마) | | |
@@ -72,12 +85,12 @@
 ```bash
 export HW_DAY=<날짜> SSHPASS="$JETSON_SSH_PASS"
 bash tools/hwday/jetson_find.sh; IP=$(cat data/jetson_check/$HW_DAY/host.txt)
-git fetch -q && git checkout --detach c0e54a2df
+git fetch -q && git checkout --detach origin/fix/one-missed-tick
 bash tools/hwday/jetson_sync.sh
 sshpass -e ssh -o ClearAllForwardings=yes zetin@$IP 'systemctl --user restart forklift-console; sleep 15; systemctl --user is-active forklift-console'
 ```
 
-이 문서의 이번 고침은 그 커밋 뒤에 들어갔다. 체크아웃하면 노트북의 문서가 앞의 것으로 돌아가니 이것을 따로 열어 두고 본다.
+올릴 커밋은 이 브랜치의 끝이다. 총괄이 알린 번호와 `git log -1 --oneline` 이 같은지 본다.
 
 아래 나–마는 그 Jetson 에 붙은 셸에서 친다.
 
@@ -113,12 +126,13 @@ PY
 grep -m1 -o '"route_search": "[a-z]*"' "$(ls -td ~/hwday/operating/run_* | head -1)/run.jsonl"
 ```
 
-**다. 등록** (빌드가 가장 새로운 지도를 고른다. 첫 줄이 `261224-1_s1` 인지 본다. 아니면 `S=` 와 `K=` 를 직접 적는다)
+**다. 등록** (빌드가 가장 새로운 지도를 고른다. 둘째 줄이 `261224-1_s1` 로 끝나는 폴더인지 본다. 아니면 `S=` 와 `K=` 를 직접 적는다)
 
 ```bash
 cd ~/forklift; set -a; . ~/.config/forklift-teleop/env; . ~/.config/forklift-console/env; set +a
-R=$(ls -t "$SLAM_BUNDLE_ROOT"/*_s*/site_survey_b*.json | head -1); S=$(dirname "$R"); K=${R##*_b}; K=${K%.json}; echo "$S 빌드 $K, 배치 $CONSOLE_SITE_LAYOUT"
-.venv/bin/python tools/real_survey_register.py "$S" --build "$K" --site-layout "$CONSOLE_SITE_LAYOUT" --registry "$SLAM_BUNDLE_ROOT/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml | tail -1
+B="${CONSOLE_BUNDLE_ROOT:-$SLAM_BUNDLE_ROOT}"; echo "지도 폴더 $B"
+R=$(ls -t "$B"/*_s*/site_survey_b*.json | head -1); S=$(dirname "$R"); K=${R##*_b}; K=${K%.json}; echo "$S 빌드 $K, 배치 $CONSOLE_SITE_LAYOUT"
+.venv/bin/python tools/real_survey_register.py "$S" --build "$K" --site-layout "$CONSOLE_SITE_LAYOUT" --registry "$B/site_registry.yaml" --vehicle config/real/vehicle.yaml --lidar config/real/lidar.yaml | tail -1
 ```
 
 **라. 운용 설정**
@@ -126,7 +140,9 @@ R=$(ls -t "$SLAM_BUNDLE_ROOT"/*_s*/site_survey_b*.json | head -1); S=$(dirname "
 ```bash
 E=~/.config/forklift-operating/env; mkdir -p ~/.config/forklift-operating; touch $E
 grep -q '^OPERATING_EXTRA=' $E || echo "OPERATING_EXTRA='--attended lead-2026-12-22-attended'" >> $E
-grep '^OPERATING_EXTRA=' $E
+B=$(set -a; . ~/.config/forklift-teleop/env; . ~/.config/forklift-console/env; echo "${CONSOLE_BUNDLE_ROOT:-$SLAM_BUNDLE_ROOT}")
+sed -i '/^SLAM_BUNDLE_ROOT=/d' $E; echo "SLAM_BUNDLE_ROOT='$B'" >> $E
+grep -E '^(OPERATING_EXTRA|SLAM_BUNDLE_ROOT)=' $E
 ```
 
 이미 `OPERATING_EXTRA` 줄이 있는데 `--attended` 가 없으면 그 줄의 따옴표 안에 더한다. 허브가 운용을 켤 때마다 읽으므로 콘솔은 다시 켜지 않는다.

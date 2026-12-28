@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 JETSON = REPO / "deploy" / "jetson"
 
@@ -158,6 +160,48 @@ def test_the_switch_installs_the_hub_sets_its_start_mode_and_stops_the_old_units
     restart = lines.index("--user restart forklift-console")
     assert lines.index("--user daemon-reload") < min(stops) and max(stops) < restart  # the board let go first
     assert "--user enable forklift-console" in lines
+
+
+def test_install_puts_the_start_scripts_there_and_stops_or_starts_nothing(tmp_path):
+    """jetson_sync.sh's step: on 2026-12-28 the truck had the new code and still ran 12-22's operating_console_run.sh."""
+    fake, calls = _fake_systemctl(tmp_path)
+    env = _env(tmp_path, PATH=f"{fake}:{os.environ['PATH']}")
+    old = tmp_path / ".config" / "forklift-operating" / "operating_console_run.sh"
+    old.parent.mkdir(parents=True)
+    old.write_text("#!/usr/bin/env bash\necho old\n")
+    env_file = tmp_path / "cfg" / "forklift-console" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("CONSOLE_MODE=bench\n")
+    r = subprocess.run(["bash", str(JETSON / "console_mode.sh"), "install"], env=env, capture_output=True, text=True,
+                       timeout=10)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert old.read_bytes() == (JETSON / "operating_console_run.sh").read_bytes() and os.access(old, os.X_OK)
+    said = next(line for line in r.stdout.splitlines() if line.startswith("changed: "))
+    assert "operating_console_run.sh" in said.split()
+    assert env_file.read_text() == "CONSOLE_MODE=bench\n"
+    assert calls.read_text().splitlines() == ["--user daemon-reload"]
+    again = subprocess.run(["bash", str(JETSON / "console_mode.sh"), "install"], env=env, capture_output=True, text=True,
+                           timeout=10)
+    assert again.returncode == 0 and "changed:" not in again.stdout
+
+
+@pytest.mark.parametrize("hub,rc,said", [(True, 0, "installed"), (True, 1, "FAIL"), (False, 0, "")])
+def test_the_sync_installs_the_start_scripts_where_the_hub_is(tmp_path, hub, rc, said):
+    """Its own lines, run on this machine in place of the truck."""
+    text = (REPO / "tools" / "hwday" / "jetson_sync.sh").read_text()
+    step = text[text.index("# the start scripts the hub runs"):text.index("dumps=")]
+    home = tmp_path / "home"
+    (home / "forklift" / "deploy" / "jetson").mkdir(parents=True)
+    (home / "forklift" / "deploy" / "jetson" / "console_mode.sh").write_text(f"echo installed $1; exit {rc}\n")
+    if hub:
+        (home / ".config" / "forklift-console").mkdir(parents=True)
+        (home / ".config" / "forklift-console" / "console_run.sh").write_text("")
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\nfails=()\njssh() { bash -c \"$1\"; }\n" + step
+                        + "\necho n=${#fails[@]}"], env={**os.environ, "HOME": str(home)}, capture_output=True,
+                       text=True, timeout=10)
+    assert r.returncode == 0, r.stderr
+    assert said in r.stdout + r.stderr and f"n={rc}" in r.stdout
+    assert ("installed install" in r.stdout) == hub
 
 
 def test_the_switch_starts_nothing_when_an_old_unit_cannot_be_stopped(tmp_path):

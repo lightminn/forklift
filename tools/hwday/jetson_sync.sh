@@ -19,6 +19,10 @@ fails=()
 echo "compiling for the first start (up to a minute or two)"
 jssh 'cd ~/forklift && PYTHONPATH=src .venv/bin/python tools/hwday/runtime_env_check.py' \
   || echo "WARN  the searches are not compiled or slow (above): the first start and the first look take longer"
+# the start scripts the hub runs are copies under ~/.config, not ~/forklift's own (2026-12-28: 12-22's was still run);
+# taken at the console's next start. A truck without the hub installed is left as it is
+jssh 'if [ -e ~/.config/forklift-console/console_run.sh ]; then bash ~/forklift/deploy/jetson/console_mode.sh install; fi' \
+  || { echo "FAIL  the console's start scripts were not renewed" >&2; fails+=(start_scripts); }
 dumps="$HW_REPO/data/hwday/slam_graph_dump"
 if [[ -d "$dumps" ]] && find "$dumps" -mindepth 2 -maxdepth 2 -name slam_graph_dump -perm -u+x | grep -q .; then
   tar -C "$dumps" -cf - . | jssh 'mkdir -p ~/.cache/forklift/slam_graph_dump && tar -xf - -C ~/.cache/forklift/slam_graph_dump'

@@ -108,7 +108,7 @@ it also installs the hub, its start script and the three consoles' start scripts
 the two old per-console units (`forklift-teleop-console`, `forklift-bench-console`), which are no longer installed:
 
 ```bash
-~/forklift/deploy/jetson/console_mode.sh teleop    # or: bench, off, status
+~/forklift/deploy/jetson/console_mode.sh teleop    # or: bench, off, install (the scripts and the unit files, nothing started), status
 ```
 
 The hub's own settings (`~/.config/forklift-console/env`): `CONSOLE_MODE`, `CONSOLE_REPO`, `CONSOLE_PY`,
