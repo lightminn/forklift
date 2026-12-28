@@ -28,6 +28,7 @@ import json
 import math
 import struct
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,8 +169,9 @@ def install(cfg: dict) -> None:
             look = None
             if stage == "C" and cfg.get("looks_seed") is not None and at:
                 if "looks" not in where:
-                    where["looks"] = truck_errors.Looks(int(cfg["looks_seed"]))
-                look = where["looks"].draw(min(math.hypot(f[0] + where["rear_offset_m"], f[1]) for f in at))
+                    where["looks"] = (truck_errors.WholeLooks if cfg.get("whole") else truck_errors.Looks)(int(cfg["looks_seed"]))
+                far = min(math.hypot(f[0] + where["rear_offset_m"], f[1]) for f in at)
+                look = where["looks"].draw(far, rear) if cfg.get("whole") else where["looks"].draw(far)
                 at = [compose(f, look["off"]) for f in at]
                 time.sleep(max(look["seconds"] - 1.0, 0.0))  # (the frames' own second and the rest are the run's)
             entries, rows = [], []
@@ -179,9 +181,11 @@ def install(cfg: dict) -> None:
                 seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
                 if look is not None:
                     seen = min(len(frames), look["votes"])
-                says = [] if stage == "B" else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
+                asks = None if look is None else look.get("asks")  # "blocked", or "place": the frames 4 degrees apart
+                says = ["opening_blocked"] if asks == "blocked" else [] if stage == "B" or cfg.get("whole") else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
                 rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
-                entries.append((seen, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
+                wide = math.radians(2.0) if asks == "place" else 0.0
+                entries.append((seen, wide, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
                                                blocked="opening_blocked" in says)))
             with open(cfg["log"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": rear,
@@ -196,7 +200,8 @@ def install(cfg: dict) -> None:
                 where["things"] = where.get("things", 0) + 1
                 x, y, _ = compose(own, (0.05, NOMINAL_REAL_FORK["blades"][0][0], 0.0))
                 low = {"low": np.random.default_rng(0).uniform(-0.004, 0.004, (30, 2)) + (x, y)}
-            return feed.Reads([bd.FrameRead(tuple(e for seen, e in entries if k < seen), ahead=cells, **low) for k in range(len(frames))])
+            return feed.Reads([bd.FrameRead(tuple(e for seen, wide, e in (
+                (n, w, replace(q, yaw=q.yaw + (w if k % 2 else -w)) if w else q) for n, w, q in entries) if k < seen), ahead=cells, **low) for k in range(len(frames))])
 
         return read
 

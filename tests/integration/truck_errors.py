@@ -144,3 +144,26 @@ class Looks:
         q = self.rng.choice(self.far if rear_to_face_m > FAR_M else self.near)
         return {"votes": q["votes"], "seconds": q["seconds"],
                 "off": (q.get("x_mm", 0.0) / 1e3, q.get("y_mm", 0.0) / 1e3, math.radians(q.get("yaw_deg", 0.0)))}
+
+
+class WholeLooks:
+    """The reading that fits the whole pallet to 15 frames laid over one another (feat/realdata-reads, da33eab3c), as it read
+    the truck's 93 looks again: a place every time, off by one error for as long as the truck stands there and by a little of
+    each look's own. ``read_errors_whole_v2.json`` beside the other table: the middle and the spread (mm, mm, degrees) by the
+    lens's distance, two looks from one stand, and how often it asks for a look from nearer. The seconds are assumed."""
+
+    def __init__(self, seed: int, table=LOOKS.with_name("read_errors_whole_v2.json")) -> None:
+        self.rng, self.t, self.stand = random.Random(3000 + seed), json.loads(Path(table).read_text()), None
+
+    def draw(self, rear_to_face_m: float, rear=(0.0, 0.0, 0.0)) -> dict:
+        g, t = self.rng.gauss, self.t["far" if rear_to_face_m > FAR_M else "near"]
+        if self.stand is None or math.dist(rear[:2], self.stand[0][:2]) > 0.03 or abs(rear[2] - self.stand[0][2]) > 0.02:
+            self.stand = (rear, [g(m, s) for m, s in t["error"]])
+        own = [g(0.0, s / math.sqrt(2.0)) for s in t["two_looks"]]
+        x, y, yaw = (a + b for a, b in zip(self.stand[1], own))
+        p, asks = self.rng.random(), None
+        for name, share in t["asks"].items():
+            if asks is None and p < share:
+                asks = name
+            p -= share
+        return {"votes": 15, "seconds": self.t["seconds_assumed"], "asks": asks, "off": (x / 1e3, y / 1e3, math.radians(yaw))}
