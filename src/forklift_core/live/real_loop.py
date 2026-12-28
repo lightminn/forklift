@@ -2800,22 +2800,39 @@ class RealLoop:
             return
         g.keep_gyro(True)
         got = g.drain_gyro()
-        if self.held_heading.wants:
-            for s in got:
-                self.held_heading.push_gyro(int(s[0]), s[2:5])
         if self._gyro_on:
             self._gyro_rows += got
+        for s in got:
+            self.held_heading.push_gyro(int(s[0]), s[2:5])
+
+    def _held_before(self, held, state, rx_ns: int) -> dict:
+        """The gyro's samples up to this STATE, in the hold or out of it, and what the odometry's step needs. Whatever
+        fails here is the wheels' to turn: the STATE is taken as ever."""
+        try:
+            tr = self._tracker()
+            on = tr is not None and tr.mode == "holding" and self.core.ms.phase == "approach" and not held.off()
+            if held.on and not on:
+                self._emit({"t": "held_heading", "ns": rx_ns, "mission_id": self.core.commands.mission_id, **held.take_row(rx_ns)})
+            # the axis is watched by the tilt watch's samples: without it the gyro's is not known
+            held.refused = "imu_bypassed" if self._bypassed("imu") else None if self.imu_off is None else "imu_off"
+            held.begin(on)
+            self._gyro_take()
+            c_ = self.book.confirmed
+            return held.timing(rx_ns=rx_ns, lift_m=float(lift_of(self, state)),
+                               drive_zero=c_ is None or float(c_.speed_mps) == 0.0)
+        except Exception as exc:  # noqa: BLE001
+            held.failed(exc)
+            return {"rx_ns": rx_ns}
 
     def _held_step(self, held, step, rx_ns: int):
-        """The odometry's step with B's heading over its hold turned by the gyro; a row as each hold ends."""
-        tr = self._tracker()
-        on = tr is not None and tr.mode == "holding" and self.core.ms.phase == "approach" and not held.off()
-        was, step = held.on, held.after(step, rx_ns=rx_ns, on=on)
-        if was and not on:
-            self._emit({"t": "held_heading", "ns": rx_ns, "mission_id": self.core.commands.mission_id, **held.take_row(rx_ns)})
-        stand = held.stand_row(rx_ns)
-        if stand is not None:
-            self._emit({"t": "gyro_stand", "ns": rx_ns, **stand})
+        """The odometry's step with B's heading over its hold turned by the gyro."""
+        try:
+            step = held.after(step)
+            stand = held.stand_row(rx_ns)
+            if stand is not None:
+                self._emit({"t": "gyro_stand", "ns": rx_ns, **stand})
+        except Exception as exc:  # noqa: BLE001
+            held.failed(exc)
         return step
 
     def _docking_rows(self, now_ns: int, t: float, passed) -> None:
@@ -5045,12 +5062,8 @@ class RealLoop:
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
                         "battery_adc": state.battery_adc})
         held = self.held_heading
-        if held is not None:
-            self._gyro_take()
-            c_ = self.book.confirmed
         step = odometry_step(self.odometry, state, getattr(self.kin, "play", None),  # play: the wheel side (PR-1b)
-                             **({} if held is None else held.timing(rx_ns=int(rx_ns), lift_m=float(lift_of(self, state)),
-                                                                    drive_zero=c_ is None or float(c_.speed_mps) == 0.0)))
+                             **({} if held is None else self._held_before(held, state, int(rx_ns))))
         if held is not None:
             step = self._held_step(held, step, int(rx_ns))
         before = self.odom_pose

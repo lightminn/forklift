@@ -69,6 +69,7 @@ class _Interval:
     accel_marked: bool
     bad_boundary: bool
     snap: GyroSnapshot
+    tag: object = None  # the caller's word of when it was driven (``CorrectedTurn.tag``)
 
 
 class CorrectedTurn:
@@ -76,6 +77,7 @@ class CorrectedTurn:
                  initial_pose=(0.0, 0.0, 0.0)) -> None:
         self.gyro = gyro
         self.cfg = config or CorrectedTurnConfig()
+        self.tag, self.on_final = None, None  # each interval queued keeps ``tag``; ``on_final(interval, its gyro yaw or None)``
         self.curvature = None  # the steering map, bound by RealOdometry
         self._slope: float | None = None
         self._final = tuple(float(v) for v in initial_pose)
@@ -233,7 +235,7 @@ class CorrectedTurn:
         else:
             self._reset_still()
         self._queue.append(_Interval(h0, h1, int(rx_ns), int(mcu_t0_us), float(distance), float(kappa_mid), diff_yaw,
-                                     ref, accel_marked, bad, snap))
+                                     ref, accel_marked, bad, snap, self.tag))
         self.queued_total += 1
         self.finalize(int(rx_ns))
 
@@ -258,6 +260,8 @@ class CorrectedTurn:
         self.counts["steer"] += 1
         self.seconds["steer"] += (it.t1 - it.t0) / 1e9
         self.steer_reasons[why] = self.steer_reasons.get(why, 0) + 1
+        if self.on_final is not None:
+            self.on_final(it, None)
 
     def finalize(self, now_ns: int) -> None:
         """Finalize queued intervals in order: the gyro when it covers one in time, the steering otherwise."""
@@ -288,6 +292,8 @@ class CorrectedTurn:
             dt = (it.t1 - it.t0) / 1e9
             self.counts["gyro"] += 1
             self.seconds["gyro"] += dt
+            if self.on_final is not None:
+                self.on_final(it, yaw)
             marked = False
             if it.diff_yaw is not None and dt > 0 and abs(it.diff_yaw - yaw) / dt > self.cfg.slip_differential_rad_s:
                 self.slip_marks["differential"] += 1

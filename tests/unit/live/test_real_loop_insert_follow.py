@@ -708,3 +708,30 @@ def test_a_held_approach_turns_by_the_gyro_and_says_so_unless_the_file_is_there(
     assert abs(math.degrees(r.loop.odom_pose[2])) < 0.3  # and the truck was steered back by as much
     assert r.loop.odom_pose == tuple(r.loop.odometry.pose)
     assert [q for q in rows if q["t"] == "imu_gyro"]  # the record goes on
+
+
+@pytest.mark.parametrize("bad", ["drain", "sample", "off_file"])
+def test_gyro_samples_that_cannot_be_had_leave_the_held_approach_to_the_wheels(bad, tmp_path):
+    """They came out of the STATE's receipt and ended the mission."""
+    from forklift_core.localization.held_heading import HeldHeading
+
+    def stand(r):
+        r.loop.gyro_source = GyroOfTruck(r)
+        r.loop.held_heading = HeldHeading(r.loop.odometry, sample_delay_s=0.0, off_file=tmp_path / "wheels_heading")
+        for _ in range(100):
+            r.tick()
+
+    r = rig(bypass=False, before=stand)
+    rows, seen = emitted(r), []
+
+    def fails(*a, **k):
+        seen.append(1)
+        if bad == "sample":
+            return [(int(r.loop.clock()), None, "x")]
+        raise RuntimeError(bad)
+
+    setattr(*{"off_file": (r.loop.held_heading, "off")}.get(bad, (r.loop.gyro_source, "drain_gyro")), fails)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" or ended(r))
+    assert seen and r.core.ms.phase == "insert" and not ended(r)
+    assert all(q["turned_deg"] == 0.0 for q in rows if q["t"] == "held_heading")
+    assert r.loop.held_heading.why.startswith("error:")
