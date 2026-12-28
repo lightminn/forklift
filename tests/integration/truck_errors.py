@@ -1,0 +1,129 @@
+"""TEST ONLY: the truck's own errors, out of its records, on the operating HIL run (docs/plans/2026-12-29-truck-errors-hil.md).
+
+Three things are kept apart, each on or off by itself:
+
+- where the truck really is: the model's axis log integrated (``Truth``), the loose steering link in it, never what the wheels say;
+- the SLAM's answers: that place with the LiDAR's mount error (``lidar_yaw_deg``) and the answers' own noise and lateness;
+- the camera's reads: the pallet as it stands from where the truck really stands, with the read's own error (``Looks``): a read of the
+  record drawn by the seed among those from as far, its votes, its error against its round's middle and the seconds it took."""
+
+from __future__ import annotations
+
+import bisect
+import json
+import math
+import random
+import threading
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+LOOKS = REPO / "docs/validation/assets/2026-12-29-truck-errors/looks_20261228.json"
+FAR_M = 1.75  # rear axle to the entry face: the record's looks from its first stand (1.8-1.9 m) and from the second (1.6 m)
+# run_20261228_231039_4982: an answer 0.28 s after its scan (p95 0.36); at a stand 4.4 mm along, 1.5 mm aside, 0.015 deg (medians)
+SLAM_AGE_S, SLAM_NOISE = (0.22, 0.36), (0.0044, 0.0015, math.radians(0.015))
+
+
+def comp(a, b):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2]
+
+
+def inv(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return -c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2]
+
+
+LASER_REAR_X, REAR_TO_BASE = 0.21, 0.34  # config/real/lidar.yaml's mount; base_link ahead of the rear axle
+
+
+def told(lidar_yaw_deg: float, laser_x: float):
+    """Where a truck whose LiDAR is set ``lidar_yaw_deg`` more to the left than it stands says it is, from where it is: the
+    laser's own place is right, the heading is off about it."""
+    return comp(comp((laser_x, 0.0, 0.0), (0.0, 0.0, math.radians(lidar_yaw_deg))), (-laser_x, 0.0, 0.0))
+
+
+def true_from_start(lidar_yaw_deg: float, at_map):
+    """A place on the map (from the start the run was told, the rear axle's), from where the truck really begins."""
+    return comp(told(lidar_yaw_deg, LASER_REAR_X), at_map)
+
+
+class Truth:
+    """The rear axle's true place from where the model began, out of its axis log (written some 50 ms behind)."""
+
+    WHEELBASE_M = 0.66  # the model's
+
+    def __init__(self, path) -> None:
+        from forklift_core.plant.real_vehicle import load_real_vehicle
+
+        self.radius = load_real_vehicle(REPO / "config/real/vehicle.yaml").wheel_radius_m
+        self.path, self.off, self.buf, self.last, self.pose = path, 0, b"", None, (0.0, 0.0, 0.0)
+        self.ns, self.poses, self.lock = [0], [self.pose], threading.Lock()
+
+    def read(self) -> None:
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.off)
+                data = f.read()
+        except FileNotFoundError:
+            return
+        self.off += len(data)
+        *lines, self.buf = (self.buf + data).split(b"\n")
+        for k, line in enumerate(lines):
+            q = line.split()
+            t, v = int(q[0]), (float(q[5]) * self.radius[0] + float(q[6]) * self.radius[1]) / 2
+            if self.last is not None and v:
+                d = v * (t - self.last) * 1e-6
+                turn = d * math.tan(float(q[9] if len(q) > 9 else q[4])) / self.WHEELBASE_M
+                x, y, yaw = self.pose
+                self.pose = (x + d * math.cos(yaw + turn / 2), y + d * math.sin(yaw + turn / 2), yaw + turn)
+            self.last = t
+            if int(q[7]) - self.ns[-1] >= 10_000_000:
+                self.ns.append(int(q[7]))
+                self.poses.append(self.pose)
+
+    def at(self, ns: int):
+        """The place at ``ns``, or the newest known where the log is not that far yet."""
+        with self.lock:
+            self.read()
+            return self.poses[max(bisect.bisect_right(self.ns, int(ns)) - 1, 0)]
+
+    def reaches(self, ns: int) -> bool:
+        with self.lock:
+            self.read()
+            return self.ns[-1] >= int(ns)
+
+
+class Slam:
+    """What the SLAM says of the place at a scan's stamp (``FakeBridge.place``): (map pose, seconds the answer is held)."""
+
+    def __init__(self, axis_log, seed: int, *, lidar_yaw_deg=0.0, noise=True, late=True) -> None:
+        self.truth, self.rng = Truth(axis_log), random.Random(seed)
+        self.noise, self.late, self.first = noise, late, None
+        self.off = told(lidar_yaw_deg, LASER_REAR_X - REAR_TO_BASE)
+
+    def __call__(self, start, stamp_ns: int):
+        if not self.truth.reaches(stamp_ns):
+            time.sleep(0.02)
+        base = comp(self.truth.at(stamp_ns), (REAR_TO_BASE, 0.0, 0.0))
+        if self.first is None:
+            self.first = base
+        # the start was found with the same LiDAR: what is told begins there
+        place = comp(comp(comp(start, inv(self.off)), comp(inv(self.first), base)), self.off)
+        if self.noise:
+            place = comp(place, tuple(self.rng.gauss(0.0, s) for s in SLAM_NOISE))
+        return place, self.rng.uniform(*SLAM_AGE_S) if self.late else 0.0
+
+
+class Looks:
+    """A camera look's own votes, error and seconds, out of the truck's: one per look, by the seed."""
+
+    def __init__(self, seed: int, table=LOOKS) -> None:
+        self.rng = random.Random(1000 + seed)
+        rows = json.loads(Path(table).read_text())
+        self.far, self.near = ([q for q in rows if (q["rear_to_face_m"] > FAR_M) == far] for far in (True, False))
+
+    def draw(self, rear_to_face_m: float) -> dict:
+        q = self.rng.choice(self.far if rear_to_face_m > FAR_M else self.near)
+        return {"votes": q["votes"], "seconds": q["seconds"],
+                "off": (q.get("x_mm", 0.0) / 1e3, q.get("y_mm", 0.0) / 1e3, math.radians(q.get("yaw_deg", 0.0)))}

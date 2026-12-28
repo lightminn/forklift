@@ -1,0 +1,42 @@
+"""docs/plans/2026-12-29-truck-errors-hil.md: the two rounds of 2026-12-28's night (run_20261228_231039_4982) on the operating HIL
+run, with the truck's own errors: the pallet, where it was picked on the map and where it was put down stand as they did from where
+each round began. A round that ends prints ROUND; bench/rounds.py's table is made from its record.
+
+FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF (which errors are left out: slam, noise, late, lidar, looks; "all")."""
+
+import json
+import math
+import os
+
+import pytest
+
+pytest.importorskip("websockets")
+
+import truck_errors as te  # noqa: E402
+from relook_hil import relooking  # noqa: E402
+from test_real_run_hil import mcu_model  # noqa: E402,F401
+
+R = math.radians
+# rear axle at the start, the pallet as the last reads had it, as the operator had put it on the map, and where it was put down; map
+ROUNDS = {"first": ((-2.2332, -3.3202, 0.36411), (2.7355, -0.5731, R(-2.8)), (2.7174, -0.5851, R(-2.0)), (7.1471, -1.0403, R(-4.0))),
+          "second": ((-2.2233, -3.3521, 0.35766), (7.1908, -1.0692, R(-3.4)), (7.1471, -1.0403, R(-4.0)), (2.7174, -0.5851, R(-2.0)))}
+LIDAR_DEG = -1.2  # config/real/lidar.yaml said 180.0 that night, the LiDAR stood at 178.8
+SEEDS = range(int(os.environ.get("FK_SEED0", "0")), int(os.environ.get("FK_SEED0", "0")) + int(os.environ.get("FK_SEEDS", "1")))
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("which", list(ROUNDS))
+def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
+    start, stood, picked, drop = ROUNDS[which]
+    stood, picked, drop = (te.comp(te.inv(start), q) for q in (stood, picked, drop))
+    off = set(os.environ.get("FK_OFF", "").split(","))
+    slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
+                                              "late": "late" not in off}
+    truck = {"seed": seed, "slam": slam, "looks": not off & {"looks", "all"}}
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
+                   placed=(0.0, 0.0, 0.0), truck=truck) as r:
+        r.picked = list(picked)
+        end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=("cusp_off_tolerance",))
+    print("ROUND", json.dumps({"which": which, "seed": seed, "off": sorted(off), "reason": end["reason"], "took_s": round(took, 1),
+                               "called_for": r.called_for, "record": str(tmp_path / "run/run.jsonl")}))
+    assert end["reason"] == "complete", end

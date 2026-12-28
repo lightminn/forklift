@@ -413,7 +413,8 @@ class Operating:
         cfg.write_text(json.dumps({"argv": site.argv(self.slave_name, self.out, duration_s, tmp_path / "scan.sock",
                                                      slam_path or self.bridge.path, *extra_argv),
                                    "product": site.product if product is None else product, "serial": SERIAL,
-                                   "writes_log": str(self.writes_log), "fake_owner": None if fake_owner is None else {**fake_owner, "axis_log": str(self.axis_log)},
+                                   "writes_log": str(self.writes_log), "fake_owner": None if fake_owner is None else {**fake_owner, "axis_log": str(self.axis_log), **(
+                                       {"reads": {**fake_owner["reads"], "axis_log": str(self.axis_log)}} if fake_owner.get("reads") else {})},
                                    "record_close_fails": record_close_fails, "slow": slow,
                                    "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))

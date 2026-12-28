@@ -15,6 +15,7 @@ from pathlib import Path
 import rt_evidence
 import yaml
 from test_pallet_put_hil import DOWN, HELD_A, UP
+import truck_errors  # noqa: E402
 from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, OperatingConsole, _approved_inside_free,
                                      _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
                                      _motion_bytes, operating)
@@ -209,11 +210,13 @@ class Relook:
         """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
         assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
 
-    def one_press(self, timeout, *, called=False, drop=None, went_on=()):
+    def one_press(self, timeout, *, called=False, drop=None, went_on=(), person_s=None):
         """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
         (its confirmation and its submit), and nothing asked of anybody on the way: the job's result and the seconds from the
         press to it. Whatever sends the person to the pallet ends it here: a failure, or (``called``) what is waited for.
-        ``went_on``: ends the loop goes on from by itself."""
+        ``went_on``: ends the loop goes on from by itself. ``person_s``: the person is there and, called, looks again after so
+        many seconds instead (``called_for``: what for, each time)."""
+        self.called_for = []
         c = self.c
         _lease(c)
         _confirm_start(c)
@@ -241,6 +244,15 @@ class Relook:
             seen = len(st["self_checks"])
             if called and (st.get("c_relook") or {}).get("state") == "person":
                 return st["c_relook"], time.monotonic() - t0
+            if person_s is not None and (st.get("c_relook") or {}).get("state") == "person":
+                self.called_for.append(st["c_relook"].get("why"))
+                time.sleep(person_s)
+                if c.status["permit"]["state"] == "LATCHED":
+                    self.asked("rearm")
+                    c.wait(lambda s: s["permit"]["state"] == "OFF", 10)
+                self.look()
+                c.wait(lambda s: (s.get("c_relook") or {}).get("state") != "person", 30)
+                continue
             assert (st.get("c_relook") or {}).get("state") != "person", (st["c_relook"], self.relook_rows())
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
@@ -284,10 +296,19 @@ class Relook:
         return self.until(lambda: next((r for r in self.relook_rows() if r["state"] in ("read", "person")), None), timeout)
 
 
+def _erring(truck, pallet):
+    """``reads`` under ``truck``: the pallet as it stands from where the truck really is, and the looks' own errors."""
+    if truck is None:
+        return {}
+    yaw = (truck.get("slam") or {}).get("lidar_yaw_deg", 0.0)
+    return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"],
+            **({"looks_seed": truck["seed"]} if truck.get("looks") else {})}
+
+
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, straight=False, duration_s=300,
               linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
-              beam_err_s=None, imu=None, gyro=None, **run_kw):
+              beam_err_s=None, imu=None, gyro=None, truck=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``link``: the model's table (``model_arg``) instead of the one the
@@ -300,7 +321,9 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     ``bounds``: the site's (x_min, x_max, y_min, y_max) instead. ``beam_err_s``: the bound on a scan's times (the rig's
     0.002 s; the truck's lidar.yaml says 0.013). ``imu``: the truck's own IMU stand and watch limits, each sample shaking by
     these standard deviations (m/s^2); None: the rig's wider limits.
-    ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on."""
+    ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
+    ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
+    reads err as the truck's}; ``pallet`` is then its place on the map from the start the run is told."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))
@@ -318,7 +341,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
-             "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "log": str(tmp_path / "reads.jsonl")}
+             **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "log": str(tmp_path / "reads.jsonl")}
     if whole:
         _closed_record(tmp_path / "state")
         run_kw["recovery_state"] = tmp_path / "state"
@@ -331,6 +354,8 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)}),
                                    **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]})),
                    **run_kw) as run:
+        if truck is not None and truck.get("slam") is not None:
+            run.bridge.place = truck_errors.Slam(run.axis_log, truck["seed"], **truck["slam"])
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:

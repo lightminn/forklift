@@ -39,6 +39,7 @@ class FakeBridge(threading.Thread):
         self.path, self.seed_delay_s, self.seed_end, self.fault_after = str(path), seed_delay_s, seed_end, fault_after
         self.reply_delay_s = float(reply_delay_s)
         self.reply_span = self.reply_slow = None
+        self.place = None  # (start pose, stamp ns) -> (the map pose it says, s held): truck_errors.Slam
         self._rng = random.Random(1)
         self._held = {int(i): threading.Event() for i in hold_end}
         self._holding = threading.Event()
@@ -177,7 +178,10 @@ class FakeBridge(threading.Thread):
             if c["corr"] is None:
                 c["corr"] = tuple(compose(c["pose"], invert(f.scan.odom_from_base)))
             c["n"] += 1
-            s = f.scan
+            s, late = f.scan, 0.0
+            if self.place is not None:
+                said, late = self.place(c["pose"], int(f.stamp_ns))
+                c["corr"] = tuple(compose(said, invert(s.odom_from_base)))
             frame = slam_link.encode_reply(slam_link.Reply(s.scan_id, s.stamp_s, "processed", c["corr"], 1, 0.0))
             last = c["n"] == 7
 
@@ -194,6 +198,7 @@ class FakeBridge(threading.Thread):
             hold = self.reply_delay_s if self.reply_span is None else self._rng.uniform(*self.reply_span)
             if self.reply_slow is not None and c["n"] % self.reply_slow[0] == 0:
                 hold = float(self.reply_slow[1])
+            hold += late
             if hold > 0:
                 self._timers.append((now + hold, answer))
             else:

@@ -33,6 +33,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import truck_errors
 from forklift_core.perception import blade_way as bw
 
 # of several pallets, those the lens has in its picture, seen from their entry side: the bearing of the middle of the face
@@ -127,6 +128,10 @@ def install(cfg: dict) -> None:
 
     def places():
         """The pallets' and the rear axle's places, in one frame."""
+        if cfg.get("truth_seed") is not None:  # tests/integration/truck_errors.py: where the model truck really is
+            if "truth_at" not in where:
+                where["truth_at"] = truck_errors.Truth(cfg["axis_log"])
+            return [cfg["pallet"]], where["truth_at"].at(time.monotonic_ns())
         if cfg.get("truth") is None:
             return [cfg["pallet"]], where["box"]["loop"].odom_pose
         at = Path(cfg["truth"])
@@ -160,11 +165,20 @@ def install(cfg: dict) -> None:
             if len(at) > 1 or cfg.get("truth") is not None:
                 at = [f for f in at if seen_here(f)]
             own = min(at, key=lambda f: math.hypot(f[0] - cam_x, f[1]), default=None)
+            look = None
+            if stage == "C" and cfg.get("looks_seed") is not None and at:
+                if "looks" not in where:
+                    where["looks"] = truck_errors.Looks(int(cfg["looks_seed"]))
+                look = where["looks"].draw(min(math.hypot(f[0] - where["rear_offset_m"], f[1]) for f in at))
+                at = [compose(f, look["off"]) for f in at]
+                time.sleep(max(look["seconds"] - 1.0, 0.0))  # (the frames' own second and the rest are the run's)
             entries, rows = [], []
             for x, y, turn in at:
                 lens = x - cam_x
                 sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))
                 seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
+                if look is not None:
+                    seen = min(len(frames), look["votes"])
                 says = [] if stage == "B" else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
                 rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
                 entries.append((seen, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
@@ -172,7 +186,7 @@ def install(cfg: dict) -> None:
             with open(cfg["log"], "a", encoding="utf-8") as f:
                 f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": rear,
                                     "lens_to_face_m": None if own is None else own[0] - cam_x,
-                                    "seen": max((r["seen"] for r in rows), default=0), "n": len(frames),
+                                    "seen": max((r["seen"] for r in rows), default=0), "n": len(frames), "look": look,
                                     **({"pallets": rows} if len(pallets) > 1 else {})}) + "\n")
             ahead = [f[0] for f in at if len(pallets) == 1 or abs(f[1]) <= BLADES_HALF_M]
             cells = None if stage == "B" else ahead_cells(min(ahead, default=None), not cfg.get("no_depth"))
