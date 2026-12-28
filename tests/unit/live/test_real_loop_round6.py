@@ -93,7 +93,7 @@ def test_the_lift_ramp_of_a_tick_turned_into_a_wait_is_undone():
     real = r.transport.transmit
 
     def slow(host, now, gate):
-        r.tick_cost_ns = 35 * MS
+        r.tick_cost_ns = 45 * MS
         try:
             return real(host, now, gate)
         finally:
@@ -112,7 +112,7 @@ def test_a_wait_frame_refused_too_leaves_no_unwritten_seq_in_the_record():
 
     def slower(host, now, gate):
         calls["n"] += 1
-        r.tick_cost_ns = (35 if calls["n"] == 1 else 65) * MS
+        r.tick_cost_ns = (45 if calls["n"] == 1 else 65) * MS
         try:
             return real(host, now, gate)
         finally:

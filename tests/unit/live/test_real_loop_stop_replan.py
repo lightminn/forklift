@@ -412,7 +412,7 @@ def test_an_end_stall_decided_on_a_slow_tick_is_withdrawn(monkeypatch):
 
     r = straight(Rig(frames=True, operator="confirm_all", full_transport=True, core_options=ON))
     done = inject(r, monkeypatch, "end_stall", phase="return_home",
-                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04, slow_ns=31 * MS)
+                  when=lambda r_: r_.core.trackers["return_home"].remaining_to_goal_m() < 0.04, slow_ns=41 * MS)
     detect_tick(r, done)
     r.tick_cost_ns = 0
     m = r.core.hooks.cusp_monitor()
@@ -436,7 +436,7 @@ def test_an_end_stall_whose_drive_turns_into_a_wait_at_the_first_byte_is_withdra
     def auto_drive(*a, **kw):
         if done and not late:
             late.append(True)
-            r.tick_cost_ns = 31 * MS  # queued at the decision, judged at the first byte 31 ms later
+            r.tick_cost_ns = 41 * MS  # queued at the decision, judged at the first byte 41 ms later
         return orig(*a, **kw)
     monkeypatch.setattr(r.loop, "_auto_drive", auto_drive)
     detect_tick(r, done)

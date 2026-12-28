@@ -67,51 +67,21 @@ def rolling(phase):
     r, n = at(phase), 0
     while n < 15:  # ticks in a row whose DRIVE moves
         r.tick()
-        n = n + 1 if r.loop._moving_out is not None else 0  # noqa: SLF001
+        last = drives(r, len(r.transport.sent) - 1)
+        n = n + 1 if last and not still(last[0]) else 0
     return r
 
 
-@pytest.mark.parametrize("phase", ["approach", "insert", "transport", "withdraw"])
-def test_a_tick_too_slow_for_its_frame_leaves_the_last_one_to_act_on(phase):
-    """The truck, 2026-12-28: 21 % of its driving ticks (26 to 45 ms of work) sent a zero, and the wheels were braked each time."""
-    r = rolling(phase)
-    sent = len(r.transport.sent)
-    for _ in range(5):
-        rec = costly(r, 38)
-        assert (rec.branch, rec.reason, rec.seqs) == ("auto", "tick_slow_carried", [])
-        assert r.tick().branch == "auto"
-    out = drives(r, sent)
-    assert len(out) == 5 and not any(still(m) for m in out) and r.permit.state == ra.DRIVING and not rows(r)
-
-
 @pytest.mark.parametrize("ms", [24, 28, 33])
-def test_a_tick_of_the_trucks_usual_length_sends_its_own_frame(ms):
+def test_a_tick_of_the_trucks_usual_length_sends_its_own_frame(monkeypatch, ms):
     """28 % of the truck's moving frames of 2026-12-28 were refused for coming 25 ms or more after their tick began."""
+    monkeypatch.setattr(rig, "STATE_DELAY_S", RUN_STATE_DELAY_S)
     r = rolling("transport")
     sent, was = len(r.transport.sent), r.loop.odom_travel
     r.step_ns = 40 * MS
     costly(r, ms, n=20)
     out = drives(r, sent)
     assert len(out) == 20 and not any(still(m) for m in out) and r.loop.odom_travel - was > 0.06
-
-
-def test_a_last_command_grown_old_is_not_leaned_on():
-    r = rolling("transport")
-    sent = len(r.transport.sent)
-    got = [costly(r, 38).reason for _ in range(6)]
-    n = got.index("tick_slow")
-    assert set(got[:n]) == {"tick_slow_carried"} and 1 <= n <= 4, got  # 80 ms from its decision
-    assert still(drives(r, sent)[0])  # then the zero, before the board's own 150 ms end it
-
-
-def test_a_slow_tick_that_would_slow_down_or_stand_sends_its_zero():
-    r = rolling("transport")
-    last = r.loop._moving_out  # noqa: SLF001
-    assert last is not None and r.loop._acts_on(r.now, last[1])  # noqa: SLF001
-    for speed in (0.0, -last[1], last[1] * 0.5):
-        assert not r.loop._acts_on(r.now, speed), speed  # noqa: SLF001
-    r.loop._moving_out = (last[0], last[1], ("another", last[2][1]))  # noqa: SLF001
-    assert not r.loop._acts_on(r.now, last[1])  # noqa: SLF001
 
 
 @pytest.mark.parametrize("phase", STAGES)

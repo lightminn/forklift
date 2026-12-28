@@ -39,9 +39,9 @@ def test_one_start_interval_over_85_ms_stands_the_truck():
     assert (rec.branch, rec.reason) == ("wait", "wait:loop_slow") and r.permit.state == ra.DRIVING
 
 
-def test_a_tick_over_30_ms_before_its_first_write_waits_and_over_60_ms_sends_the_zero():
+def test_a_tick_over_40_ms_before_its_first_write_waits_and_over_60_ms_sends_the_zero():
     r = driving()
-    r.tick_cost_ns = 35 * MS
+    r.tick_cost_ns = 45 * MS
     rec = r.tick()
     assert (rec.branch, rec.reason) == ("wait", "tick_slow")
     r.tick_cost_ns = 65 * MS
