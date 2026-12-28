@@ -11,7 +11,7 @@ be left out alone (`FK_OFF`), and drives those two rounds again: `tests/integrat
 | The LiDAR's mounting | 1.2 degrees on the old configuration, 0 on the candidate | the wall fit of 2026-12-28 |
 | The camera | a look's votes, place and seconds drawn from the 36 looks at the truck's own distances; with `FK_OFF=whole` the new reading's error, one for a stand and a little a look | `docs/validation/assets/2026-12-29-truck-errors/` |
 | The drive wheels at a creep | dry friction 0.06 and 0.08 of duty, stopping dead under 0.2 rad/s | `docs/validation/2026-12-22-low-speed-start/README.md`, the hand survey of 2026-12-23 |
-| The person | answers a call for them after 20 s | assumed |
+| The person | is there and answers a call after 5 s | assumed |
 
 Not in it: the steering's play and lag beyond the board model's, a pallet that slips as it is put down, gaps of the link, late IMU
 samples, the Jetson's own load. The mock stays easier than the truck; each table of its results says so.
