@@ -84,14 +84,28 @@ class Relook:
                         and s["recognition"]["observe"]["status"] not in ("observing", "computing"), timeout)
         return s["recognition"]
 
-    def b_driven(self):
-        """B recognised, registered, confirmed with the relook it shows, submitted and driven to its end."""
+    def b_driven(self, stops=None):
+        """B recognised, registered, confirmed with the relook it shows, submitted and driven to its end. ``stops``: how that
+        mission ends short of the stand; the operator then looks and presses once more, as this start by hand asks (one press
+        goes on by itself: ``one_press``), and it gets there."""
         c = self.c
         _lease(c)
         _confirm_start(c)
         _bypass(c, "d5_pocket")
         if self.picked is not None:
             self.asked("place", item="pallet", id=PID, pose=self.picked)
+        if stops is not None:
+            got = self.b_pressed(lambda: self.rows("b_handoff"))
+            assert [r["reason"] for r in got] == [stops], got
+            time.sleep(1.0)
+            again = self.asked("rearm")
+            c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == again["control_gen"], 5)
+        return self.b_pressed()
+
+    def b_pressed(self, arrived=None):
+        """One start by hand of ``b_driven``: what it registered; ``arrived``: the ends of the missions that failed instead."""
+        c = self.c
+        before = len(self.rows("mission_result"))
         self.asked("recognize", stage="B", pallet_id=PID)
         got = self.observed("B")
         assert got["observe"]["status"] == "candidate", got
@@ -105,7 +119,7 @@ class Relook:
                    relook=True)
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, targets_revision=reg["targets_revision"],
                    register_serial=reg["register_serial"])
-        got = self.until(lambda: self.rows("b_handoff") or self.rows("mission_result"), 240)
+        got = self.until(lambda: self.rows("b_handoff") or self.rows("mission_result")[before:], 240)
         if got[0].get("reason") == "b_plan_changed":  # the way leaves the area drawn: the operator confirms the way itself
             time.sleep(0.5)
             if c.status["permit"]["state"] == "LATCHED":  # a slow host may have stopped it meanwhile (nothing moves yet)
@@ -121,8 +135,14 @@ class Relook:
             # Waited for on the console's status: reading the growing record keeps the operator's signals waiting)
             c.wait(lambda s: s["permit"]["state"] == "LATCHED", 540)
         # (a B that arrived hands over once the board has answered its DISARM, a tick or more after its result)
-        self.until(lambda: self.rows("b_handoff") or [r for r in self.rows("mission_result") if r.get("reason") not in
-                                                      ("b_plan_changed", "approach_only_done")], 30, step=2.0)
+        def failed():
+            return [r for r in self.rows("mission_result")[before:]
+                    if r.get("reason") not in ("b_plan_changed", "approach_only_done")]
+
+        self.until(lambda: self.rows("b_handoff") or failed(), 30, step=2.0)
+        if arrived is not None:
+            assert not arrived(), "it got there at the first press"
+            return failed()
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 

@@ -11,7 +11,10 @@ from test_real_loop_one_press import arrived_again, goes_in, pressed, put
 from test_real_loop_one_press import press_rig as press_rig_
 from test_real_loop_stop_replan import inject
 
+from forklift_core.live import real_run
+
 STAND = {"real_cusp_stand_release": True}
+M15 = -0.0127, -0.0537  # m aside, rad: with the last millimetres of the way 1.5 cm off
 
 
 def press_rig(**options):
@@ -33,6 +36,71 @@ def stood_short(r, monkeypatch, back=0.4):
 
 def released(r):
     return r.core.state.get("cusp_releases") or []
+
+
+def gear_change_off(side, turned):
+    """One press whose way backs to a gear change; at its last 1 cm the wheels slip the truck ``side`` m aside and ``turned`` rad:
+    what steers it and what checks it see the same pose. The options are the operating run's own."""
+    ours = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)
+    r = press_rig(**{k: ours[k] for k in ("real_cusp_release_rad", "real_cusp_release_phases")})
+    # 0.9 m of next leg: the steering is back on the way before it ends (the truck's was 6 m)
+    r.plan.approach = CuspPath(0.0, -0.7, float(r.plan.approach.poses[-1, 0]), -1)
+    put(r)
+    pressed(r)
+
+    def near():
+        tracker = r.core.trackers.get("approach")
+        return tracker is not None and int(tracker.leg_index) == 0 and tracker.leg_remaining_m() < 0.01
+
+    run_until(r, near, limit=8000)
+    x, y, yaw = r.odo.pose
+    r.odo.pose = (x, y + side, yaw + turned)
+    return r
+
+
+def test_the_way_to_the_pallet_goes_on_from_a_gear_change_as_far_off_as_the_trucks():
+    """The truck's run of 2026-12-28 16:27 (m15): 1.5 cm and 0.0537 rad off at the gear change, over the 0.05 rad -- the approach
+    ended and all of it was driven again, 90 s. It goes on from there once the next leg passes its checks (0.070 rad)."""
+    r = gear_change_off(*M15)
+    run_until(r, lambda: released(r) or r.loop.session.results, limit=8000)
+    row = released(r)[0]
+    assert (row["reason"], row["decision"], row["why"], row["phase"], row["leg"]) == (
+        "cusp_pending", "released", None, "approach", 0)
+    assert row["decided_position_error_m"] == pytest.approx(0.0147, abs=0.001)
+    assert abs(row["decided_yaw_error_rad"]) == pytest.approx(0.0537, abs=0.001)
+    assert arrived_again(r, 1) == ["approach_only_done"]  # one mission, no new way searched
+    w = [e for e in r.got if e.get("t") == "warning" and e.get("kind") == "cusp_off_tolerance"]
+    assert len(w) == 1 and w[0]["continued"] is True
+
+
+@pytest.mark.parametrize("what", ["obstacle", "pallet", "beside", "bounds"])
+def test_turned_that_far_the_next_leg_is_checked_as_from_any_stand(what):
+    """Codex P1: past the 0.05 rad the leg was begun with none of the checks a stand just short gets."""
+    r = gear_change_off(*M15)
+    run_until(r, lambda: getattr(r.core, "real_cusp_ready", None) is not None, limit=8000)
+    b = r.core.b_request["b"]
+    if what == "obstacle":
+        r.core.obstacle["layer"].next_leg_blocked = lambda way, **k: "occupied"
+    elif what == "pallet":
+        b.update(hull=[0.9, 0.0, 0.3, 0.42, 0.0], hull_odom=None)
+    elif what == "beside":
+        b.update(others=[{"name": "P9", "odom": (0.9, 0.0, 0.0), "depth_m": 0.3, "width_m": 0.42, "error_m": 0.0,
+                          "error_deg": 0.0}], truck_parts=((0.6, 0.2, 0.2, 0.0),))
+    else:
+        b["bounds"] = {**b["bounds"], "cross_track_max_m": 0.0, "heading_max_deg": 4.0}
+    run_until(r, lambda: released(r) or r.loop.session.results, limit=400)
+    assert (released(r)[0]["decision"], released(r)[0]["why"]) == ("refused", {
+        "obstacle": "obstacle:occupied", "pallet": "collision", "beside": "other_pallet:P9", "bounds": "b_off_path"}[what])
+    run_until(r, lambda: r.loop.session.results, limit=8000)
+    assert r.loop.session.results[0]["reason"] == "cusp_off_tolerance"
+
+
+def test_past_four_degrees_the_way_is_drawn_anew_as_before():
+    r = gear_change_off(M15[0], 0.080)
+    run_until(r, lambda: r.loop.session.results, limit=8000)
+    assert r.loop.session.results[0]["reason"] == "cusp_off_tolerance" and not released(r)
+    r.plan.approach = CuspPath(float(r.core.hooks.rear()[0]), -0.8, float(r.plan.approach.poses[-1, 0]), -1)
+    assert arrived_again(r, 2) == ["cusp_off_tolerance", "approach_only_done"]
 
 
 def test_the_way_to_the_pallet_goes_on_from_the_stand(monkeypatch):

@@ -18,7 +18,9 @@ WHOLE_S = 1200
 OFF = {"right_on": (0.0, 0.0, 0.0), "near_left": (-0.05, 0.05, 3.0), "far_right": (0.05, -0.05, -3.0),
        "left_turned_away": (0.0, 0.05, -3.0), "right_turned_away": (0.0, -0.05, 3.0),
        # a stand so little beside and turned that an insertion planned from it backs up past the trusted distance
-       "a_little_left": (0.0, 0.006, -1.0), "a_little_right": (0.0, -0.006, 1.0)}
+       "a_little_left": (0.0, 0.006, -1.0), "a_little_right": (0.0, -0.006, 1.0),
+       # as far off as the wrong read of test_real_run_operating_relook_moves.py, whose way ends at a gear change
+       "read_12_cm_off": (0.12, 0.12, 0.0)}
 
 
 def taken(mcu_model, tmp_path, off, **kw):
