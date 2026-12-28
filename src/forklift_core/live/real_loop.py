@@ -222,6 +222,9 @@ GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan i
 GO_VOTES = 2
 # the way in ended before the forks went in, something seen where they would go: come up again and read anew, this often
 GO_BLOCKED = "blade_way_blocked"
+# the insert ended with the tips still before the pallet, the camera having the blades end at a leg: lined up again, as often as
+# it takes; after two of them the approach's last straight is this much longer (docs/plans/2026-12-29-lines-up-again.md)
+GO_ASIDE, GO_ASIDES_NEAR, GO_FARTHER_M = "insert_aside", 2, 0.30
 # a start too close to the pallet with no way to its stand (docs/plans/2026-12-27-too-close-read-first.md)
 READ_HALF_RAD = math.radians(38.0)  # both ends of the face this near the lens' axis are in the depth picture (0.82 of the way ahead)
 TURNS_S = 60.0  # a way of short turns is looked for this long at most, once the pallet was read from near: 18 to 24 s for the first
@@ -1117,6 +1120,8 @@ class RealLoop:
                 continue  # a former claim's or mission's write: its answer changes nothing now
             if error is None:
                 ir["state"], ir["recovery_id"] = "durable", str(value)
+                if ir.get("out"):
+                    self._withdrawn_close(int(self.clock()), ir["mission_id"])
             else:
                 ir["state"], ir["error"] = "failed", type(error).__name__
             self._emit({"t": "recovery_record", "event": f"insert_{ir['state']}", "mission_id": ir["mission_id"],
@@ -1169,8 +1174,11 @@ class RealLoop:
         without a claim, a durable record of this mission or with the link already revoked."""
         own = getattr(self.transport, "ownership", None)
         ir = self._insert_record
-        if own is None or own is not self._record_own or ir is None or ir["state"] != "durable" \
-                or ir["mission_id"] != mission_id:
+        if own is None or own is not self._record_own or ir is None or ir["mission_id"] != mission_id:
+            return
+        if ir["state"] == "pending":
+            ir["out"] = True  # closed as soon as it is written (``_poll_writer``)
+        if ir["state"] != "durable":
             return
         tr = self.transport
         if getattr(tr, "revoked", None) is not None or getattr(tr, "lost", None) is not None:
@@ -2755,7 +2763,7 @@ class RealLoop:
         read, ``deck_track_end`` when the insert is over. Recorded and shown; the insert is steered by it only with the switch
         insert_steer (``DeckLook.seen`` -> ``MissionCore.insert_sight``). The pallet put down is looked at the same way as the forks
         come out of it (``put_look``, ``put_look_end``): records alone, ``by_map`` against ``face`` how it stands off its place."""
-        self.core.insert_sight = None
+        self.core.insert_sight = self._insert_ends = None
         look = None if self.recognition is None else getattr(self.recognition.s, "deck_look", None)
         if look is None:
             return
@@ -2786,14 +2794,58 @@ class RealLoop:
                             self.samples[-1].host_ns if self.samples else None)
             seen = self.core.insert_sight = getattr(look, "seen", None) if phase == "insert" else None
             self.core.insert_sight_n = getattr(look, "seen_n", 0)
+            self._insert_ends = self._insert_ends_as_seen(getattr(look, "newest", None), by_map, off) if phase == "insert" else None
         except Exception as exc:  # noqa: BLE001 -- a record's failure is never the insert's
             self._emit({"t": name, "ns": int(now_ns), "why": f"failed:{type(exc).__name__}"})
             return
         if row is not None:
-            self._emit({"t": name, "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
+            ends = {} if self._insert_ends is None else {"ends_gap_m": self._insert_ends["gap_m"]}
+            self._emit({"t": name, "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row, **ends})
             if row.get("face") and phase == "insert":
-                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
+                self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None, **ends}
                 self.core.insert_seen_depth_m = -float(row["tip_m"])
+
+    # docs/plans/2026-12-29-lines-up-again.md. From the stand, 24 cm out, half of the ways in that would touch are told; from here
+    # nine of ten (mock, the camera's own error on it). Nearer than TO the stop would end in the pocket's mouth
+    ASIDE_FROM_M, ASIDE_TO_M = 0.10, 0.02
+    ASIDE_GAP_M = 0.012  # the blades 34 mm off the middle of the openings (lead 2026-12-29)
+    _insert_ends = None  # where the blades come to by the camera's newest reads, going straight on (``_insert_ends_as_seen``)
+    _aside_said = None  # the mission it was said of
+
+    def _insert_ends_as_seen(self, newest, by_map, rear_offset_m: float) -> dict | None:
+        """The room left beside the blades at the insert's end, by where the camera's last reads have the truck (its side and its
+        heading off the way in, ``DeckLook.newest``) and going straight on from there. On the truck's seven ways in of 2026-12-28 it
+        told the end from 10 cm out to 3 mm (rms), from 25 cm to 4. ``tips_to_face_m`` by the map, the camera's too where it is less."""
+        from forklift_core.perception.pallet_geometry import target_insertion_depth_m
+
+        fit = None if newest is None else self._c_fit(self._c_stop_error_m())
+        if fit is None or not fit.ready or fit.m_eff_m is None:
+            return None
+        g, s = self.core.geometry_for_c(), self.recognition.s
+        side, off, read_ns = newest
+        tip = float(g.axle_to_fork_tip_m)
+        ahead = by_map[0] - (tip - rear_offset_m)
+        deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
+        face, end = (side + math.tan(off) * (tip + ahead + d) for d in (0.0, deep))
+        return {"side_m": side + math.tan(off) * tip, "yaw_deg": math.degrees(off), "tips_to_face_m": ahead, "read_ns": int(read_ns),
+                "gap_m": float(fit.m_eff_m) - max(abs(face), abs(end)), "ends_side_m": end}
+
+    def _insert_aside(self, now_ns: int) -> bool:
+        """The camera has the blades end at a leg, and the tips are still before the pallet: this way in ends here and the joined
+        start lines up again (``_go_blocked_again``). Steered by the camera, without a start that goes on by itself or with the file
+        ``goes_in_aside`` it is recorded alone; with no word of the camera nothing changes."""
+        core, seen, rl = self.core, self._insert_ends, self._relook
+        mid = core.commands.mission_id
+        if (seen is None or self._aside_said == mid or core.ms.phase != "insert" or core.commands.status not in self.MISSION_ACTIVE
+                or not self.ASIDE_TO_M <= seen["tips_to_face_m"] <= self.ASIDE_FROM_M or seen["gap_m"] >= self.ASIDE_GAP_M):
+            return False
+        file_ = getattr(self.recognition.s, "goes_in_aside", None)
+        back = (core.insert_sight is None and rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in"
+                and rl.get("step") == "in" and rl.get("in_mission") == mid and not (file_ is not None and file_.exists()))
+        self._aside_said = mid
+        self._emit({"t": GO_ASIDE, "ns": int(now_ns), "mission_id": mid, "goes_back": back, "tips_to_face_m": seen["tips_to_face_m"],
+                    "side_m": seen["side_m"], "yaw_deg": seen["yaw_deg"], "ends_side_m": seen["ends_side_m"], "ends_gap_m": seen["gap_m"]})
+        return back
 
     GYRO_BATCH_S = 0.2
 
@@ -4218,10 +4270,10 @@ class RealLoop:
         if rl.get("aim") is not None:  # far enough back for a way to start here (``_go_line``)
             fields = self.placement.register_from_here(self, rl["aim"], rl.get("near_rect"))
             if fields is not None:
-                why_blocked = (self.relook_last or {}).get("why") == "blade_way_blocked"
+                again = (self.relook_last or {}).get("why")
                 rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None, near_rect=None)
                 self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else
-                                        {"why": "blade_way_blocked"} if why_blocked else {"why": "read_back"}))
+                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE) else "read_back"}))
             return
         h = rec_.handoff
         if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
@@ -4416,7 +4468,7 @@ class RealLoop:
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
-                  stood=(None, 0), broken=None, blocked=None, faces=[])
+                  stood=(None, 0), broken=None, blocked=None, aside=None, faces=[])
         if rl.get("shut") is not None:
             rl["shut"].update(since_ns=int(now_ns), clear=0)
         rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
@@ -4779,25 +4831,28 @@ class RealLoop:
             self._relook_note(rl, "gone_in", mission_id=got[-1].get("mission_id"))
 
     def _go_blocked(self, rl: dict | None, row: dict | None = None) -> bool:
-        """The joined start's way in ended (``row``: the last mission's result) with something seen where the forks would go,
-        before they went in."""
+        """The joined start's way in ended (``row``: the last mission's result) before the forks went in: something seen where they
+        would go, or their end at a leg."""
         row = row if row is not None else self.session.results[-1] if self.session.results else {}
         return (rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in" and rl.get("step") == "in"
                 and rl.get("in_mission") is not None and row.get("mission_id") == rl["in_mission"]
-                and row.get("reason") == GO_BLOCKED and self.core.commands.status not in self.MISSION_ACTIVE)
+                and row.get("reason") in (GO_BLOCKED, GO_ASIDE) and self.core.commands.status not in self.MISSION_ACTIVE)
 
     def _go_blocked_again(self, rl: dict, now_ns: int) -> None:
         """The approach once more from here, which backs off first and has the camera read the pallet anew: what one look saw
-        there and no thing stands at is not seen again (truck 2026-12-28). Seen ``GO_WAYS`` times more, the person's."""
-        n = rl["blocked"] = int(rl.get("blocked") or 0) + 1
-        if n > GO_WAYS:
-            self._relook_person(rl, "blade_way_blocked", blocked=n)
+        there and no thing stands at is not seen again (truck 2026-12-28). Seen ``GO_WAYS`` times more, the person's; out of
+        line it is lined up again as often as it takes, from the third time on from farther off (lead 2026-12-29)."""
+        why = str(self.session.results[-1]["reason"])
+        count = "aside" if why == GO_ASIDE else "blocked"
+        n = rl[count] = int(rl.get(count) or 0) + 1
+        if why == GO_BLOCKED and n > GO_WAYS:
+            self._relook_person(rl, why, blocked=n)
             return
         at = self.core.targets.pallets[rl["pallet_id"]].pose
         rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None,
                   out_of_line=None, state="moved",
                   since_ns=int(now_ns), in_mission=None)  # registered at the next tick, once it stands
-        self._relook_note(rl, "moved", why="blade_way_blocked", blocked=n)
+        self._relook_note(rl, "moved", why=why, **{count: n})
 
     def _relook_verdict(self, o: dict, now_ns: int) -> str | None:
         """None when the ended observation is one to look at again (design 2.1); "read" when it read the pallet; else
@@ -7555,7 +7610,7 @@ class RealLoop:
         pal_ = core.targets.pallets.get(pallet_id)
         if pal_ is None or pal_.pose is None or self.recognition is None:
             return "pallet_not_registered"
-        return self.recognition.b_plan_inputs(
+        got = self.recognition.b_plan_inputs(
             pallet_id, core.geometry,
             core.targets.shapes.get(getattr(pal_, "kind", None),
                                     (core.geometry.pallet_depth_m, core.geometry.pallet_width_m)),
@@ -7563,6 +7618,11 @@ class RealLoop:
             stop_reach_m=self._b_preview_reach(),
             hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M,
             clearance_m=float(getattr(core.options.planner_config, "clearance_m", 0.0)), **({} if near is None else {"near": near}))
+        rl = self._relook
+        if (not isinstance(got, str) and rl is not None and rl.get("goes_on") and rl.get("pallet_id") == pallet_id
+                and int(rl.get("aside") or 0) >= GO_ASIDES_NEAR):
+            got["farther_m"] = GO_FARTHER_M
+        return got
 
     def _b_hull_reach(self) -> float:
         """The sweep's reach against the hull near the stand (Codex 10b-2 impl rounds 4-5 P2): at the cap plus the
@@ -8453,7 +8513,7 @@ class RealLoop:
                 # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
                 own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
                                                        and last_.get("way_mission") == cmds.mission_id)
-                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked") if last_.get(k) is not None}
+                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked", "aside") if last_.get(k) is not None}
                          if last_.get("goes_on") and own_ else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
@@ -8744,6 +8804,15 @@ class RealLoop:
                     cmds.terminate(dock_end_[0], t, dock_end_[1])
                     self._mark_stop()
                     rec.branch, rec.reason = dock_end_[1], dock_end_[1]
+                    self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                    return
+                if self._insert_aside(now_ns):
+                    # nothing of the pocket has begun: no field recovery, and the record of it closes as withdrawn
+                    core.cargo.not_entered()
+                    self._withdrawn_close(now_ns, cmds.mission_id)
+                    cmds.terminate("failed", t, GO_ASIDE)
+                    self._mark_stop()
+                    rec.branch, rec.reason = GO_ASIDE, GO_ASIDE
                     self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
                     return
                 if (core.mission_kind == "B" and ms.phase == "approach" and self.frozen is not None

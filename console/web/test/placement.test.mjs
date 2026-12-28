@@ -626,6 +626,10 @@ test("out of line: it says it comes up again, and in the end by how much", () =>
     s.c_relook = { goes_on: true, state, step: "way", why: "blade_way_blocked", moves: 0 };
     assert.match(relookLine(s), /물건이 보여 물러났다가 다시 읽는 중/);
   }
+  for (const state of ["moved", "going"]) {
+    s.c_relook = { goes_on: true, state, step: "way", why: "insert_aside", aside: 1, moves: 0 };
+    assert.match(relookLine(s), /다리에 닿을 것 같아, 물러났다가 다시 줄을 맞추는 중/);
+  }
   s.c_relook = { goes_on: true, state: "waiting", step_m: -0.13, wait_s: 0, why: "not_in_line", lines, moves: 0 };
   assert.match(relookLine(s), /반듯하게 서려고 뒤로 물러나는 중/);
   for (const goes_on of [true, false]) {

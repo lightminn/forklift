@@ -3,6 +3,8 @@ as ``withdrawn`` right after the operator's withdrawn answer is applied (``cargo
 bound to the same claim, mission and boot, registered with the closes the end path waits for. Before that answer (a
 STOP, a link loss, the end) the record stays open."""
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import recovery_record as rr
 from forklift_core.live.recovery_writer import RecoveryWriter
@@ -158,3 +160,23 @@ def test_a_stand_broken_during_a_layer_wait_drops_the_open_withdrawn_request(mon
         r.tick()
     assert r.core.cargo.pocket_entered and r.core.ms.phase == "settle"  # the stale answer was not applied
     assert r.core.operator_open() is not None and r.core.operator_open()["serial"] != first
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_an_insert_ended_before_the_face_closes_its_record_too(tmp_path, written):
+    """docs/plans/2026-12-29-lines-up-again.md: nothing went in; ended while its record was still being written, as soon as it is."""
+    paths, own = _real_claim(tmp_path, "run-1")
+    w = ManualWriter()
+    r = claimed_transport(own, writer=w)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.loop._insert_record is not None)  # noqa: SLF001
+    if written:
+        w.run_all()
+        r.tick()
+    r.loop._insert_aside = lambda now_ns: True  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status == "failed")
+    assert r.core.commands.end_reason == "insert_aside" and r.core.field_recovery is None
+    for _ in range(5):
+        w.run_all()
+        r.tick()
+    held = rr.read_record(paths)
+    assert held.status == "closed" and held.closed["how"] == "withdrawn" and not r.loop.closes_under_way()
