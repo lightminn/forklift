@@ -10108,7 +10108,9 @@ class RealLoop:
         if not asking and core.obstacle.get("live_replanned", {}).get(phase):
             return None
         failed = [lp for lp in own if lp.get("status") != "success"]
-        return {"phase": phase, "failed": len(failed), "since_s": float(t - float(failed[0]["time_s"]))}
+        drop = None if self.placement is None else self.placement.drop_offer(self)
+        return {"phase": phase, "failed": len(failed), "since_s": float(t - float(failed[0]["time_s"])),
+                **({} if drop is None else {"drop": drop})}
 
     def warn(self, t: float, kind: str, values: dict, key=None) -> None:
         """A warning (the user's 2026-12-05 rule: an accuracy or quality shortfall is shown and recorded, the run goes
