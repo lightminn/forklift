@@ -173,6 +173,28 @@ def test_the_worker_thread_returns_results_in_order():
         w.close()
 
 
+def test_the_worker_says_how_long_it_had_a_look_and_its_reads():
+    import time
+
+    def slow(*args):
+        time.sleep(0.05)
+        if fail:
+            raise RuntimeError("no camera")
+
+    reads, fail = _reads([_e(1.75)], [_e(1.75)], [_e(1.75)]), False
+    w = rw.Worker(read=lambda *args: (slow(), reads(*args))[1])
+    try:
+        for want in ("candidate", "error:RuntimeError"):  # one that failed too
+            w.submit(_frozen())
+            res = w.wait(timeout_s=5.0)
+            assert res is not None and res.status == want
+            total, read = res.took_ns
+            assert total >= read >= 50_000_000
+            fail = True
+    finally:
+        w.close()
+
+
 def test_still_tolerances_match_the_loop():
     from forklift_core.live import real_loop
 
