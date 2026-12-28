@@ -99,3 +99,10 @@ def test_a_record_from_before_still_replays():
     kept = {f.name for f in recorded_fields(TrackerConfig(**BASE))}
     assert not kept & {"short_end_m", "short_final"} and "stop_speed_mps" in kept
     assert "short_end_m" in {f.name for f in recorded_fields(TrackerConfig(**BASE, short_end_m=0.02))}
+
+
+def test_the_settings_the_mission_notes_are_those_of_before_while_it_is_off():
+    from forklift_core.mission.core import settings_record
+
+    assert not settings_record(TrackerConfig(**BASE)).keys() & {"short_end_m", "short_final"}
+    assert settings_record(TrackerConfig(**BASE, short_end_m=0.02))["short_end_m"] == 0.02

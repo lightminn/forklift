@@ -98,6 +98,7 @@ from forklift_core.perception.bottom_deck_evidence import BottomDeckTarget
 from forklift_core.perception.pocket_detector import DetectorParams, ExpectedSite
 from forklift_core.localization.scan_docking import laser_points
 from forklift_core.localization.slam_pose import compose, invert
+from forklift_core.mission.replay_codec import recorded_fields
 from forklift_core.planning import other_pallets
 from forklift_core.planning import PlanResult, Rectangle, collision_free_pose
 from forklift_core.planning.pallet_mission import SearchBudget, failed_plan_reason
@@ -108,11 +109,16 @@ ENTRY_RADIUS_M = 3.0  # --occupied-dumps: the transport's entry, the rear axle t
 __all__ = ["MissionCore"]
 
 
+def settings_record(config) -> dict:
+    """A follower's settings as a record keeps them: a field added later and still at its default is not in it."""
+    return {f.name: getattr(config, f.name) for f in recorded_fields(config)}
+
+
 def rollout_callback_spec(config, start) -> dict:
     """The request descriptor of a dry-run callback (``Trace.callback_spec``, M-a1 replay plan 3.4): the follower
     settings and the start pose it rolls a straight out with. redraw_docking's closures and
     redraw_docking_traced's dry configs describe themselves the same way."""
-    return {"kind": "bicycle_rollout", "config": asdict(config), "start": [float(v) for v in np.ravel(start)]}
+    return {"kind": "bicycle_rollout", "config": settings_record(config), "start": [float(v) for v in np.ravel(start)]}
 
 
 OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-goal stand outside the loose bounds
@@ -300,7 +306,7 @@ def record_tracker_configs_in(state: dict, trackers: dict) -> None:
     """Every tracker's full settings as built (G2 rerun plan, 2026-10-01) -- state the near-field contract
     reads back (M-a1 slice 6e: a module function for the same reason)."""
     state.setdefault("tracker_configs", {}).update(
-        {name: asdict(tracker.config) for name, tracker in trackers.items()}
+        {name: settings_record(tracker.config) for name, tracker in trackers.items()}
     )
 
 
@@ -15601,7 +15607,7 @@ class MissionCore:
             "line": [[float(v) for v in (p_.x_m, p_.y_m, p_.yaw_rad)] for p_ in (sites_["prealign"], sites_["approach"])],
             "dry_run_cruise_mps": [acceptance_.cruise_speed_mps, driven_.cruise_speed_mps],
             # The dry runs' full follower settings: the judge rolls them out again.
-            "dry_run_configs": [asdict(acceptance_), asdict(driven_)],
+            "dry_run_configs": [settings_record(acceptance_), settings_record(driven_)],
             "record": record_, "accepted": plans_ is not None,
         }
         if tracking_:
@@ -15646,7 +15652,7 @@ class MissionCore:
                 "retries": int(near.get("retries", 0)), "protected": near["protect"] is not None,
                 "approach": {"sha256": near_tracking.path_digest(*arrays_), "poses": arrays_[0].tolist(),
                              "directions": arrays_[1].tolist(), "curvatures_inv_m": arrays_[2].tolist()},
-                "tracker_config": asdict(config_), "held": json.loads(record_json(latest_.held)),
+                "tracker_config": settings_record(config_), "held": json.loads(record_json(latest_.held)),
                 "widths_m": [float(v) for v in widths_], "observation_stamp_s": float(latest_.stamp_s),
                 "camera_xy_m": [float(v) for v in near["tracker"].config.camera_xy_m],
                 "carriage_limit_m": float(near["carriage_limit_m"]), "fork_tip_x_m": float(near["fork_tip_x_m"]),
