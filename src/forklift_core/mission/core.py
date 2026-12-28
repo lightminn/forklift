@@ -10317,17 +10317,22 @@ class MissionCore:
     def stand_release_open(self, phase: str) -> bool:
         """Whether a gear change stood just short in ``phase`` may go on from there: the carry, the way home, and B's and
         C's way to the pallet (three jobs' mock, ws1 32926: a B ended at 1.3-2.0 cm four times over, then the person was
-        called). A's approach is replanned (``approach_replan_open``)."""
+        called). A's approach is replanned (``approach_replan_open``), but in a narrow aisle, where it changes gear ten times
+        and more, it goes on from there too."""
         return bool(getattr(self.options, "real_cusp_stand_release", False) and (
-            phase in self.STOP_REPLAN_PHASES or (phase == "approach" and self.mission_kind in ("B", "C"))))
+            phase in self.STOP_REPLAN_PHASES
+            or (phase == "approach" and (self.mission_kind in ("B", "C") or self._aisle_approach()))))
+
+    def _aisle_approach(self) -> bool:
+        """The narrow aisle's own rule (``--narrow-aisle``): the approach goes on from a gear change's heading miss."""
+        return "approach" in (getattr(self.options, "real_cusp_release_phases", ()) or ())
 
     def _heading_checked(self) -> bool:
-        """A gear change's heading miss (``cusp_pending``) on B's or C's way to the pallet: the next leg is checked from the
+        """A gear change's heading miss (``cusp_pending``) on the way to the pallet: the next leg is checked from the
         stand as one stood short is. The truck of 2026-12-28 was 1.5 cm and 0.0537 rad off at one: the way ended there and all of
-        it was driven again, 90 s. A phase in ``real_cusp_release_phases`` keeps its own rule."""
+        it was driven again, 90 s. The way home keeps its own rule (``_real_cusp_decide``)."""
         phase = self.real_cusp_ready["stop"]["phase"]
-        return (phase == "approach" and self.stand_release_open(phase)
-                and phase not in (getattr(self.options, "real_cusp_release_phases", ()) or ()))
+        return phase == "approach" and self.stand_release_open(phase)
 
     def _b_way_off(self, tracker, way) -> str | None:
         """Whether a B's next leg, driven back to its path from the stand, leaves the bounds the loop stops a B at
@@ -10379,7 +10384,8 @@ class MissionCore:
                 rects = self.cusp_leg_checker()
                 check = self._stand_check = {
                     "ready": ready, "from": pose, "way": None,
-                    "steps": CUSP_STALL.next_leg_steps(tracker, pose, lambda p: esc.rectangles_sweep_free(rects, [p]))}
+                    "steps": CUSP_STALL.next_leg_steps(tracker, pose, lambda p: esc.rectangles_sweep_free(rects, [p]),
+                                                       back_on=not (ms.phase == "approach" and self._aisle_approach()))}
             try:
                 for _ in range(self.STAND_STEPS):
                     if check["way"] is None:
@@ -13534,6 +13540,9 @@ class MissionCore:
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
+            if b.get("relook_bend") is not None:  # steered (docs/plans/2026-12-28-steered-step.md)
+                kwargs_["relook_bend"] = {"bend": list(b["relook_bend"]), "area": list(b["area"]), "stop": list(b["stop_shape"]),
+                                          "need_m": float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M}
         else:
             kwargs_.update(self._permit_clearance_kwargs(), **back_)
             if self.b_back_off_m() > 0.0:  # what is tried where no search has a way (plan 2026-12-27-too-close-read-first)
@@ -14990,6 +14999,16 @@ class MissionCore:
         self.trackers.clear()
         self._install_mission_plan(plan, list(trace), hooks.wall() if planning_start is None else planning_start,
                                    stages=("approach",) if self.mission_kind == "B" else None)
+        if self.mission_kind == "B" and (inputs.get("b") or {}).get("relook_bend") is not None \
+                and np.any(np.asarray(plan.approach.curvatures_inv_m)):
+            from forklift_core.planning import step_bend
+
+            way_ = plan.approach
+            self.trackers["approach"] = RearAxlePathTracker(
+                way_.poses, way_.directions, way_.curvatures_inv_m,
+                replace(self.trackers["approach"].config, lookahead_m=step_bend.LOOKAHEAD_M,
+                        max_curvature_inv_m=step_bend.BEND_MAX_INV_M))
+            self.record_tracker_configs()
         hooks.live_mission_start(t, inputs, plan, ready)
         self.commands.adopt()
         self.transition("approach", t)

@@ -936,3 +936,44 @@ def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
     none = ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
     got, move = pw._short_approach(ba, job, {k: v for k, v in job["kwargs"].items() if k not in ("permit_clearance_m", "turns_s")}, 0.06, none)
     assert got is none and move is None
+
+
+# --- docs/plans/2026-12-28-steered-step.md: the step steered, or straight where that is not clear -----------------------
+def _bent(gap=0.95, d=0.25, area=None, need_m=0.0, props=(), **kw):
+    from dataclasses import replace
+
+    start = _start_at(gap, ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+                                         straight_m=G.alignment_straight_m))
+    bend = {"bend": [0.3, -0.2], "area": area or [start.x_m, start.y_m, 6.0, 6.0, 0.0], "stop": [0.02, 0.5], "need_m": need_m}
+    got = ba.plan_approach(replace(_scenario(start), props=props), geometry=G, target_pickup=PAL, start_rear=start,
+                           c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, relook_m=d, relook_bend=bend, **kw)
+    return start, got.plan
+
+
+def test_a_steered_step_ends_as_far_on_and_a_little_to_the_side():
+    start, plan = _bent()
+    assert plan.success, plan.status
+    end = np.asarray(plan.approach.poses)[-1]
+    assert end[0] == pytest.approx(start.x_m + 0.25, abs=2e-3) and end[1] > start.y_m + 1e-3
+    assert np.any(plan.approach.curvatures_inv_m) and plan.approach.curvatures_inv_m[-1] == 0.0
+
+
+def test_a_steered_step_not_clear_is_driven_straight_and_one_neither_way_is_refused():
+    from types import SimpleNamespace
+
+    start, _ = _bent()
+    small = [start.x_m, start.y_m, 0.5, 0.5, 0.0]  # an area the truck does not fit in: the bent way's alone to ask
+    for kw in ({"area": small}, {"need_m": 5.0}):
+        _, plan = _bent(**kw)
+        assert plan.success and not np.any(plan.approach.curvatures_inv_m), kw
+    fp = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+                       straight_m=G.alignment_straight_m).unloaded_footprint
+
+    def thing(x, y):
+        return (SimpleNamespace(rectangle=ba.Rectangle(start.x_m + x, start.y_m + y, 0.10, 0.10, 0.0),
+                                asset=SimpleNamespace(uri="box", height_m=1.5)),)
+    # beside the tail: the straight leaves it behind, the bent way's tail swings toward it
+    _, plan = _bent(props=thing(-fp.rear_m, fp.half_width_m + 0.05 + 0.02))
+    assert plan.success and not np.any(plan.approach.curvatures_inv_m)
+    _, plan = _bent(props=thing(fp.front_m + 0.15, 0.0))
+    assert not plan.success

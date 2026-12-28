@@ -18,6 +18,7 @@ from forklift_core.plant import steer_link
 from test_goto_drive_hil import BODY
 from test_narrow_aisle_hil import ASIDE, CASES, DEPTH, place
 from test_real_run_hil import HIL_YAML, Runner, events, explained, mcu_model  # noqa: F401
+from test_real_run_hil_leg_end_stand import FRICTION
 from test_real_run_hil_transport import answer_until_ended, args_for, closed_record, last_end, session, transport_story
 
 WIDTH, INSERT = 0.455, 0.6  # the bundled pallet's, and how much of its depth the forks go in
@@ -100,18 +101,33 @@ def start(c, pose) -> None:
 
 
 @pytest.mark.slow
+def test_a_next_leg_the_map_has_something_on_is_drawn_anew_and_the_aisle_is_done(mcu_model, tmp_path):  # noqa: F811
+    """The wheels are held 1 cm before the approach's first gear change, and the map says once that the next leg is not free."""
+    rows = the_aisle(mcu_model, tmp_path, "block-1.98", "true", inject=("leg_end_block:0", "next_leg_block:0"))
+    assert len(events(rows, "inject_next_leg")) == 1
+    result = events(rows, "mission_result")[-1]
+    first = [x for x in result["cusp_releases"] if x["phase"] == "approach"][0]
+    assert (first["decision"], first["why"]) == ("refused", "obstacle:occupied"), result["cusp_releases"]
+    assert [x["status"] for x in result["stop_replans"] if x["phase"] == "approach"][0] == "success", result["stop_replans"]
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("aside", ASIDE)
 @pytest.mark.parametrize("name", ["block-3.50", "block-2.12", "block-1.98", "block-1.98-seen"])
 def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name, aside):  # noqa: F811
+    the_aisle(mcu_model, tmp_path, name, aside)
+
+
+def the_aisle(mcu_model, tmp_path, name, aside, inject=()):  # noqa: F811
     out, state, cfg = tmp_path / "run", tmp_path / "state", tmp_path / "aisle.yaml"
     out.mkdir()
     closed_record(state)
     d = scene(name, aside)
     cfg.write_text(yaml.safe_dump(d))
     t0 = time.monotonic()
-    run = Runner(mcu_model, out, duration_s=TIME_S, mode="default",
+    run = Runner(mcu_model, out, duration_s=TIME_S, mode="default", inject=inject,
                  extra_args=[*args_for(state), "--config", str(cfg), "--narrow-aisle", "on", "--steer-link", str(steer_link.DEFAULT_PATH)],
-                 model_args=("--steer-link", steer_link.load(steer_link.DEFAULT_PATH, use="loose").model_arg()))
+                 model_args=("--steer-link", steer_link.load(steer_link.DEFAULT_PATH, use="loose").model_arg(), *(FRICTION if inject else ())))
     with session(run) as c, explained(run):
         start(c, d["check_pallet_pose"])
         limit = time.monotonic() + TIME_S + 180
@@ -143,3 +159,4 @@ def test_the_aisle_in_the_operating_mode(mcu_model, tmp_path, name, aside):  # n
     assert end["reason"] == "mission_done" and [(e["outcome"], e["reason"]) for e in end["results"]][-1:] == [("done", "complete")], transport_story(rows)
     assert room > 0.0 and loaded > 0.0, (room, loaded)
     assert abs(off[0]) < 0.10 and abs(off[1]) < 0.10 and abs(off[2]) < math.radians(6.0), off  # the next bay holds it
+    return rows
