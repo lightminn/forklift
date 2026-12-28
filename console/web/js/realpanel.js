@@ -501,6 +501,7 @@ const REQUEST_TEXT = {
   settled: "팔레트가 내려놓을 자리 바닥에 완전히 닿았는지 확인",
   withdrawn: "포크가 팔레트에서 완전히 빠졌는지 확인",
   overhang: "팔레트가 받침 밖으로 나갑니다 · 그대로 내려도 되는지 확인",
+  way_clear: "차 뒤로 1 m 안이 비어 있는지 확인 · 누르면 포크를 이어서 뺍니다",
 };
 // A lift without its encoder that ended its lowering early (HIL 1166799): how far above the put-down surface the count
 // still has the forks while ``settled`` is asked; null with an encoder or for another question.
