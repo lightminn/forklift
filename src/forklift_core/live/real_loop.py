@@ -5123,6 +5123,8 @@ class RealLoop:
         mission_gen, path_id, loaded = self._layer_context()
         lay.context = (mission_gen, path_id)
         self._layer_pallet(lay)  # 10b-3b (Codex 3b-1 impl P3-2): before any request of this context
+        lay.note_way(rear, core.obstacle["applied"], loaded)
+        lay.backs_out, lay.open_ahead_m = core.ms.phase in core.WAY_OUT_PHASES, core.way_out_open_m()
         tracker = core.trackers.get(core.ms.phase) if getattr(core, "trackers", None) else None
         path, direction = None, 0
         if tracker is not None and hasattr(tracker, "leg_ahead"):

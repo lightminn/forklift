@@ -3425,27 +3425,36 @@ class MissionCore:
             # 8.1 follow-up D1: the real core's own accumulated hold (blocked_ticks stays the Isaac runner's)
             # and one for cells not seen empty (docs/plans/2026-12-25-confirmed-way.md 2) -- not a covered LiDAR's, which
             # is waited for
-            unseen_ = bool(acting and obstacle_hold and why == "unknown"
+            # (backing the forks out is not an ``acting`` phase, yet the measured motion's hold stands the truck there too:
+            # it stood 20 minutes with nothing told, docs/plans/2026-12-29-unseen-way-out.md)
+            out_ = ms.phase in self.WAY_OUT_PHASES
+            unseen_ = bool((acting or out_) and obstacle_hold and why == "unknown"
                            and not (self.covered_stands and self.covered_stands[-1][1] == float(t)))
-            blocked_now_ = bool(acting and obstacle_hold and why == "occupied")
+            blocked_now_ = bool((acting or out_) and obstacle_hold and why == "occupied")
+            if out_ and (blocked_now_ or unseen_):
+                self._way_out_held(t, rear, why)
             self._blocked_tick(t, rear, blocked_now_ or unseen_, why=why)
             waits_ = self.approach_blocked_on()
             blocked_now_ = blocked_now_ or unseen_ and (ms.phase in REAL_PROGRESS_WARN_PHASES or waits_)
+        watched_ = acting or self.real_transport_core() and ms.phase in self.WAY_OUT_PHASES
         progress_left = trackers[ms.phase].remaining_to_goal_m()
         watch = obstacle.setdefault("progress", {})
         # #23 C1: on the real core one baseline per installed tracker (a held reference, compared by identity, kept
         # outside the recorded dict): any install mid-phase -- the stop replan's, a live leg's, a release's -- starts
         # it again without a clear at each site. Off the real core the per-site clears stay the only restarts.
         new_tracker = self.real_transport_core() and getattr(self, "_progress_tracker", None) is not trackers[ms.phase]
-        if new_tracker or watch.get("phase") != ms.phase or not acting or progress_left < watch["best_m"] - 1.0:
+        if new_tracker or watch.get("phase") != ms.phase or not watched_ or progress_left < watch["best_m"] - 1.0:
             watch.update(phase=ms.phase, best_m=progress_left, since_s=t)
             if self.real_transport_core():
                 self._progress_tracker = trackers[ms.phase]
                 self._near_trail, self._blocked_since_s = deque(), None
         if self.real_transport_core() and not gate_only:
-            if not stopped_now or self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0:
+            # (backing out, a stand is told by the way not driven: the stop detector also asks for a still lift, a fresh
+            # SLAM and an expired command, and one tick without it would start the count again)
+            if not (self._way_out_stands(rear) if out_ else stopped_now) or self._blocked_seen_s is None \
+                    or t - self._blocked_seen_s > 1.0:
                 self._blocked_since_s = None
-            if blocked_now_:
+            if blocked_now_ and not out_:
                 self._blocked_seen_s = float(t)
                 if stopped_now and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
@@ -3454,7 +3463,8 @@ class MissionCore:
                     if not self.blocked_stands or t - self.blocked_stands[-1][1] > 0.1:
                         self.blocked_stands = [*self.blocked_stands, [float(t), float(t)]]
                     self.blocked_stands[-1][1] = float(t)
-        stalled_ = options.grid_planning and acting and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
+            self._way_out_tick(t, rear)
+        stalled_ = options.grid_planning and watched_ and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
         goes_on_ = ms.phase in REAL_GOES_ON_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
             # lead 2026-12-17: near the pallet a slow truck is warned and goes on; less than ``TRACKING_GOES_ON_M``
@@ -4146,6 +4156,79 @@ class MissionCore:
             since_ = min(since_, self._blocked_since_s)
         waited_ = float(self.commands.work_elapsed(since_, t))
         return None if waited_ < BLOCKED_SHOWN_S else {"phase": ms.phase, "since_s": waited_, "limit_s": PROGRESS_LIMIT_S}
+
+    # --- backing the forks out before ground nobody has seen (docs/plans/2026-12-29-unseen-way-out.md) ----------------
+    WAY_OUT_PHASES = ("extract", "withdraw")
+    WAY_OUT_WAIT_S = 5.0  # many whole scans: what is unseen by then stays unseen from here
+    WAY_OUT_MOVE_M = 0.10  # the one move by itself, along the way out
+    WAY_OUT_OPEN_M = 1.0  # after the person's word: more than a way out is long
+    WAY_OUT_STILL_M = 0.02
+    _way_out = None  # {"key", "step": 0 | "move" | "ask" | "open", "at", "odom", "left_m"}
+    _way_out_at = None  # where the wheels had it when the stand began
+
+    def _way_out_stands(self, rear) -> bool:
+        at = self._way_out_at
+        if at is None:
+            return False
+        odom = self._blocked_odom(rear)
+        return math.hypot(odom[0] - at[0], odom[1] - at[1]) <= self.WAY_OUT_STILL_M
+
+    def _way_out_held(self, t: float, rear, why: str) -> None:
+        """The way out is held at zero before a cell this tick, by the measured motion's hold or by the loop's last cap."""
+        self._blocked_seen_s, self._blocked_why_now = float(t), str(why)
+        if self._blocked_since_s is None:
+            self._blocked_since_s, self._way_out_at = float(t), self._blocked_odom(rear)
+        guard = self.withdraw_guard
+        if guard is not None and guard["phase"] == self.ms.phase:
+            guard["since"] = float(t)  # its check is passed and goes on: the ten seconds are not for this stand
+
+    def way_out_open_m(self) -> float:
+        """How far along the way out the layer lets cells nobody has seen pass; what is seen there still stops it."""
+        st = self._way_out
+        return 0.0 if st is None or st["key"] != (self.commands.mission_id, self.ms.phase) else float(st["left_m"])
+
+    def _way_out_tick(self, t: float, rear) -> None:
+        """The way the truck came in by passes unseen (``real_layer.on_way_in``). Held before unseen cells even so, it
+        goes ``WAY_OUT_MOVE_M`` further once by itself, to see from there; standing again, it asks the person whether
+        the way behind is clear, and waits: the mission does not end on it."""
+        ms, key = self.ms, (self.commands.mission_id, self.ms.phase)
+        if ms.phase not in self.WAY_OUT_PHASES:
+            self._way_out = None
+            return
+        st = self._way_out
+        if st is None or st["key"] != key:
+            st = self._way_out = {"key": key, "step": 0, "at": float(t), "odom": None, "left_m": 0.0}
+        if st["step"] == "move":
+            odom = self._blocked_odom(rear)
+            st["left_m"] = max(0.0, self.WAY_OUT_MOVE_M - math.hypot(odom[0] - st["odom"][0], odom[1] - st["odom"][1]))
+        since, seen = self._blocked_since_s, self._blocked_seen_s
+        held = since is not None and seen is not None and t - seen <= 0.5
+        unseen = held and self._blocked_why_now == "unknown"
+        if held and not unseen:
+            self._operator_drop(t, "way_clear")  # something stands there now: an answer from before is not about it
+        stood = (unseen and seen > st["at"]
+                 and self.commands.work_elapsed(max(since, st["at"]), seen) >= self.WAY_OUT_WAIT_S)
+        if st["step"] == 0 and stood:
+            st.update(step="move", at=float(t), odom=self._blocked_odom(rear), left_m=self.WAY_OUT_MOVE_M)
+            self.hooks.warn(t, "way_out_unseen", {"phase": ms.phase, "does": "moves", "ahead_m": self.WAY_OUT_MOVE_M},
+                            key=(*key, "moves"))
+        elif st["step"] in ("move", "open") and stood:
+            st.update(step="ask", at=float(t), left_m=0.0)
+            self.hooks.warn(t, "way_out_unseen", {"phase": ms.phase, "does": "asks"}, key=(*key, "asks"))
+        if st["step"] == "ask":
+            self._way_out_ask(t, st, unseen)
+
+    def _way_out_ask(self, t: float, st: dict, unseen: bool) -> None:
+        if not unseen:
+            if self._blocked_since_s is None:  # a second without the hold, or on its way again
+                self._operator_drop(t, "way_clear")  # it has seen the ground meanwhile: nothing to ask
+            return
+        verdict = self._operator_gate(t, "way_clear", True)
+        if verdict == "confirm":
+            st.update(step="open", at=float(t), left_m=self.WAY_OUT_OPEN_M)
+            self._operator_drop(t, "way_clear")
+        elif verdict == "reject":
+            self.operator_request_again(t)  # it stands; the question stays, for when the way has been cleared
 
     _slam_standing = False  # the real loop's word of this tick (``slam_stand``); the simulation never says it, so its
     # recorded ticks read the tracker as before
@@ -9133,6 +9216,8 @@ class MissionCore:
             if self._raised_drop_real():
                 return abs(lift_ - self._raised_plan().drop_command_m) <= self.LIFT_REACH_M
             return lift_ < 0.012
+        if kind == "way_clear":
+            return self._way_out is not None and self._way_out["step"] == "ask"
         if kind == "overhang":
             return True  # nothing moves until the answer, whatever is measured
         if kind == "withdrawn" and self._raised_drop_real():
@@ -9220,6 +9305,13 @@ class MissionCore:
                 op["request"]["overhang_m"] = float(self.state["drop_overhang"]["overhang_m"])
         op["answer"] = None
         self._operator_record(t, op["request"], "requested")
+
+    def _operator_drop(self, t: float, kind: str) -> None:
+        """An open check of ``kind`` that is over goes, answered or not needed any more."""
+        req = self._operator["request"]
+        if req is not None and req["kind"] == kind:
+            self._operator_record(t, req, "dropped:over")
+            self._operator["request"], self._operator["answer"] = None, None
 
     def operator_open(self) -> dict | None:
         """The open operator check, read only (real safety wiring 5c-1: the console's answer is matched to it):
@@ -12643,6 +12735,8 @@ class MissionCore:
         if self.real_transport_core():
             if held and why == "occupied":
                 self.note_end_refusal(t)
+            if held and self.ms.phase in self.WAY_OUT_PHASES:
+                self._way_out_held(t, rear, why)
             self._blocked_tick(t, rear, held, at_goal=True, why=why)
 
     _end_refused_t = None
@@ -15203,6 +15297,7 @@ class MissionCore:
         self.backoff_steer, self.steer_stands = None, ()
         self.covered_stands, self.covered_sectors, self.blocked_stands = (), (), ()
         self.own_stands = self.held_stands = ()
+        self._way_out = self._way_out_at = None
         self.real_cusp_ready = self._stand_check = self._stand_left = None  # a stand at a leg's end is that way's
         self.observe_failed_needed = None
         self.fresh_depth_wait = None
