@@ -123,3 +123,37 @@ class World:
                     people = min(people, least_room(p, [box]))
         waited = [self.waited(box, a, z) for box, a, z in self.stood]
         return {"stood_for_people_s": [q[0] for q in waited], "off_again_s": [q[1] for q in waited], "things_m": round(still, 3), "people_m": None if people == math.inf else round(people, 3), "people": len(self.stood)}
+
+
+def stands_off(monkeypatch, more_m: float, known, told: list, near_m: float = 0.45) -> None:
+    """TEST ONLY, a question asked and no rule of the truck's (lead 2026-12-29): the drive permission stands ``more_m`` sooner before
+    marks that are of nothing on the map. ``known``: what is on it, as boxes; a mark within ``near_m`` of one (its own reach of some
+    26 cm, a cell and the map's error) is that one's. ``told``: [s, the speed it had, the speed now, the mark's x, y, the pose]."""
+    from forklift_core.control.drive_permission import DrivePermission
+
+    own = DrivePermission.allowed_speed
+
+    def far(x, y):
+        got = math.inf
+        for bx, by, a, b, w in known:
+            u, v = (x - bx) * math.cos(w) + (y - by) * math.sin(w), (y - by) * math.cos(w) - (x - bx) * math.sin(w)
+            got = min(got, math.hypot(max(abs(u) - a, 0.0), max(abs(v) - b, 0.0)))
+        return got
+
+    def allowed(self, now_s, sensors, **kw):
+        speed, why = own(self, now_s, sensors, **kw)
+        path, snap = self.path_check, self.snapshot
+        if speed <= 0.0 or path is None or path.blocked != "occupied":
+            return speed, why
+        cells = [(snap.origin_x_m + (i + 0.5) * snap.resolution_m, snap.origin_y_m + (j + 0.5) * snap.resolution_m) for i, j in path.blocked_cells]
+        new = [q for q in cells if far(*q) > near_m]
+        if not new:
+            return speed, why
+        most = self.config.stopping.speed_for(path.verified_m - self._driven_since_m - more_m)
+        if most >= speed:
+            return speed, why
+        told.append([round(now_s, 2), round(speed, 3), round(most, 3), *(round(float(v), 2) for v in new[0]),
+                     *(round(float(v), 2) for v in kw["current_pose"])])
+        return most, "occupied" if most <= 0.0 else why
+
+    monkeypatch.setattr(DrivePermission, "allowed_speed", allowed)
