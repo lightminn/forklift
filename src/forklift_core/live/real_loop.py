@@ -2813,6 +2813,9 @@ class RealLoop:
         was, step = held.on, held.after(step, rx_ns=rx_ns, on=on)
         if was and not on:
             self._emit({"t": "held_heading", "ns": rx_ns, "mission_id": self.core.commands.mission_id, **held.take_row(rx_ns)})
+        stand = held.stand_row(rx_ns)
+        if stand is not None:
+            self._emit({"t": "gyro_stand", "ns": rx_ns, **stand})
         return step
 
     def _docking_rows(self, now_ns: int, t: float, passed) -> None:

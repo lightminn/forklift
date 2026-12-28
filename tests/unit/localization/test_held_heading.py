@@ -147,3 +147,18 @@ def test_a_gyro_that_says_one_value_on_and_on_is_not_gone_by():
     t.go(5.0)
     t.go(10.0, v=0.07, rate=math.radians(0.17), on=True)
     assert t.held.why == "no_stand" and abs(t.yaw) < math.radians(0.05) and t.held.gyro.rejected_blocks["gyro_flat"] > 0
+
+
+def test_a_long_stand_is_told_every_five_seconds_and_a_way_is_not():
+    t, rows = Truck(), []
+    for k in range(20):
+        t.go(1.0)
+        rows.append(t.held.stand_row(t.now))
+    told = [r for r in rows if r]
+    assert 3 <= len(told) <= 4 and all(abs(r["about_up_dps"] - math.degrees(BIAS)) < 0.05 for r in told), told
+    before, left = len(t.held.gyro.blocks), t.now
+    t.go(12.0, v=0.07, rate=0.0, on=True)
+    last = t.held.stand_row(t.now)  # what the stand measured after its last row, told with its own time
+    assert len(t.held.gyro.blocks) == before and (last is None or last["at_ns"] < left)
+    t.go(12.0, v=0.07, rate=0.0, on=True)
+    assert t.held.stand_row(t.now) is None
