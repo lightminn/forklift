@@ -16,7 +16,8 @@ UNSEEN = math.radians(0.17)
 
 @pytest.mark.parametrize("gyro", [(0.0025, UNSEEN), (0.0025, 0.0), None], ids=["turning", "straight", "none"])
 def test_the_held_way_is_turned_by_the_gyro(mcu_model, tmp_path, gyro):  # noqa: F811
-    with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=1200, gyro=gyro) as r:
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, c_sure_m=SURE_M, c_far_frames=3, duration_s=1200,
+                   placed=(0.03, 0.05, 1.5), gyro=gyro) as r:
         end, took = r.one_press(1200)
         rows, ticks = r.rows("held_heading"), r.rows("tick")
     print("HELD_HEADING", json.dumps({"gyro": gyro, "reason": end["reason"], "took_s": round(took, 1), "rows": rows}))
