@@ -203,6 +203,8 @@ RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "armed", "not_stopped",
             "no_feedback:rear_axle_speed", "real_rearm_refused",
             "not_ready:operator_start:unconfirmed")
+# a look that ended with nothing said of the pallet: its stand not shown, no frame in time, a gap in the frames, an exception
+LOOK_LOST = ("stop_ended", "stop_changed", "frames_short", "camera_changed", "worker_failed")
 GO_WAY_S = 120.0
 # the approach's own ends the way is drawn anew after, from where it stopped; until GO_WAY_S goes by with the truck no
 # GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet, until GO_WAYS
@@ -3806,12 +3808,14 @@ class RealLoop:
         if rl.get("c_serial"):  # read once already: the moves are B's, whose registration that read has replaced
             self._relook_person(rl, "not_read_again", **base)
             return
-        if rl["looks"] == 0 and rl["moves"] == 0:  # 2.6 1: once more from the same stand, nothing moves
-            self._relook_same_stand(rl, base)
-            return
         why = self._relook_why(rl, now_ns)
         rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
         step, why_step = (None, None) if why is not None else self._relook_step(rl)
+        # 2.6 1: once more from the same stand, nothing moves -- unless one press has it go on and it can go nearer: from
+        # its first stand the truck read next to nothing, the second look as little as the first (2026-12-28)
+        if rl["looks"] == 0 and rl["moves"] == 0 and not (rl.get("goes_on") and rl["unread"] and step is not None and step > 0):
+            self._relook_same_stand(rl, base)
+            return
         if (why is None and why_step != "blade_way_blocked" and (step is None or step < 0) and rl["unread"]
                 and rl.get("stood", (None, 0)) != (rec_.handoff_gen, RELOOK_STAND_LOOKS)):
             self._relook_same_stand(rl, base)
@@ -3826,7 +3830,9 @@ class RealLoop:
         rl["stood"] = (self.recognition.handoff_gen, n + 1 if gen == self.recognition.handoff_gen else 1)
         rl["looks"] += 1
         refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
-        if refused is not None:
+        if refused in GO_WAITS and rl.get("goes_on"):  # the stand settles first: ``_go_look`` asks
+            rl.update(broken=(int(self.clock()), f"recognize:{refused}"), handled=None, looked=False)
+        elif refused is not None:
             self._relook_person(rl, f"recognize:{refused}", **base)
         else:
             self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
@@ -4231,6 +4237,7 @@ class RealLoop:
             return False
         broken = rl.get("broken")
         if broken is not None and now_ns - broken[0] > RELOOK_HANDOFF_S * 1e9:
+            rl["handled"] = (self.recognition.observe or {}).get("observe_id")  # judged, or lost: not once more after the call
             self._relook_person(rl, broken[1])  # the stand did not come back in time
             return True
         why = self._relook_why(rl, now_ns)
@@ -4242,6 +4249,9 @@ class RealLoop:
                 return True  # the stand settles first
             if why is None:
                 rl["looked"] = True
+                first = rl.get("out_of_line")
+                if first is not None and first["gen"] == self.recognition.handoff_gen:
+                    first["asked"] = fields.get("observe_id")  # that look broken off by a stop: this one is in its place
                 if stage == "B":
                     rl.update(reading=fields.get("observe_id"), reads=rl.get("reads", 0) + 1)
                 self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"))
@@ -4265,13 +4275,17 @@ class RealLoop:
         found = [] if view.correction is None else [
             (c, res) for c, res in self._read_here(o)
             if int(c.votes) >= GO_VOTES and rw.b_gate(c, res, tuple(view.correction)) is None]
-        why = self._relook_why(rl, now_ns)
+        why, lost = self._relook_why(rl, now_ns), not found and o.get("status") in LOOK_LOST
+        if why is None and lost and not self._look_lost_for_good(rl, str(o["status"]), now_ns):
+            rl["reads"] -= 1  # the camera or its reader gave nothing to read: no read without the pallet
+            rl["looked"], rl["reading"] = False, None
+            return True
         if why is None and not found:
-            if rl["reads"] < RELOOK_STAND_LOOKS:
-                rl["looked"] = False  # once more from the same stand
+            if not lost and rl["reads"] < RELOOK_STAND_LOOKS:
+                rl["looked"], rl["broken"] = False, None  # once more from the same stand
                 return True
-            why = "not_read_back"
-        rl["reading"] = None
+            why = rl["broken"][1] if lost else "not_read_back"
+        rl["reading"], rl["broken"] = None, None
         if why is not None:
             self._relook_person(rl, why, observe_id=o["observe_id"], status=o.get("status"))
             return True
@@ -4302,18 +4316,28 @@ class RealLoop:
         return [(c, res) for cid, res in got if res is not None for c in res.candidates if c.candidate_id == cid]
 
     def _relook_broken_off(self, rl: dict, o: dict, now_ns: int) -> bool:
-        """The loop's own look ended with its stand, the board silent for a moment or a tick late, and the truck has not left
-        the place (``handoff`` is kept): asked for anew by ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
-        if (o.get("status") not in ("stop_ended", "stop_changed") or not rl.get("goes_on") or rl.get("state") is not None
+        """The loop's own look ended with its stand, the board silent for a moment or a tick late, or without the camera or
+        its reader (``LOOK_LOST``), and the truck has not left the place (``handoff`` is kept): asked for anew by
+        ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
+        if (o.get("status") not in LOOK_LOST or not rl.get("goes_on") or rl.get("state") is not None
                 or not o.get("relook_asked") or self.core.commands.status in self.MISSION_ACTIVE
                 or self._relook_why(rl, now_ns) is not None):
             return False
-        if rl.get("broken") is None:
-            rl["broken"] = (int(now_ns), str(o["status"]))
-        if now_ns - rl["broken"][0] > RELOOK_HANDOFF_S * 1e9:
+        first = rl.get("out_of_line")
+        if (first is not None and first["gen"] == self.recognition.handoff_gen and first["asked"] == o["observe_id"]
+                and o["status"] not in ("stop_ended", "stop_changed")):
+            return False  # the stand is there and the look before this one read: ``_go_line_first`` goes on by it
+        if self._look_lost_for_good(rl, str(o["status"]), now_ns):
             return False
         rl["handled"], rl["looked"] = None, False
         return True
+
+    @staticmethod
+    def _look_lost_for_good(rl: dict, why: str, now_ns: int) -> bool:
+        """Whether looks have been lost here one after the other for ``RELOOK_HANDOFF_S``."""
+        if rl.get("broken") is None:
+            rl["broken"] = (int(now_ns), why)
+        return now_ns - rl["broken"][0] > RELOOK_HANDOFF_S * 1e9
 
     def _go_again(self, now_ns: int) -> None:
         """The person called for has set the pallet right and pressed on: this look, and what the first press covered, from

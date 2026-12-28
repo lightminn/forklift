@@ -89,6 +89,42 @@ def test_a_read_as_the_way_in_is_about():
     assert f.summary()["reads"] == 1 and f.summary()["missed"] == 1 and f.summary()["deepest"] is r
 
 
+def test_how_deep_the_forks_are_is_told_by_the_whole_pallets_shape():
+    """The truck, 2026-12-28: the deck's outline had the face 11-26 mm too near over 7 ways in, and nothing past 19 cm."""
+    from dataclasses import replace
+
+    f = dt.DeckFollow(TIP_X)
+    r = f.took(0.0, _read((TIP_X - 0.10, 0.01, 0.0)))
+    assert r["tip_m"] == r["deck_tip_m"] == pytest.approx(-0.10) and r["ahead_m"] is None  # never read whole: the deck's
+    r = f.took(1.0, replace(_read((TIP_X - 0.12, 0.01, 0.0)), whole=(TIP_X - 0.10, 0.013, 0.02)))
+    assert (r["tip_m"], r["deck_tip_m"], r["ahead_m"]) == pytest.approx((-0.10, -0.12, 0.02))
+    assert r["face"] == pytest.approx([TIP_X - 0.12, 0.01, 0.0]) and r["yaw_deg"] == 0.0  # side and turn stay the deck's
+    r = f.took(1.2, _read((TIP_X - 0.14, 0.01, 0.0)))  # between two whole reads: by what the last had
+    assert (r["tip_m"], r["deck_tip_m"]) == pytest.approx((-0.12, -0.14)) and "whole" not in r
+    last = f.last
+    r = f.took(2.2, dt.DeckRead(None, "no_side_edge", (), 0, whole=(TIP_X - 0.25, 0.013, 0.0)))  # the deck under the picture
+    assert r["by"] == "whole" and r["tip_m"] == pytest.approx(-0.25) and f.summary()["deepest"] is r
+    assert f.last is last and f.summary()["reads"] == 3 and f.summary()["missed"] == 1  # the deck's own are as before
+
+
+@pytest.mark.parametrize("deck_seen", [True, False])
+def test_a_frame_is_read_by_the_whole_shape_beside_the_deck_or_without_it(monkeypatch, deck_seen):
+    from test_bundled_layered_front import _scene, _spec
+
+    spec = _spec()
+    scene = _scene(spec, face_x=0.75, y=0.03, yaw_deg=2.0, seed=0)
+    deck = dt.DeckRead((0.74, 0.03, 0.03), "", ("left", "right"), 4000, 0.001, 0.455) if deck_seen else dt.DeckRead(None, "no_side_edge")
+    monkeypatch.setattr(dt, "read_deck", lambda *a: deck)
+    got, _ = dt.read_scene(scene, (0.77, 0.0, 0.0), dt.Deck.of(spec), refit=False, whole=spec)
+    assert got.face == deck.face and got.whole[:2] == pytest.approx((0.75, 0.03), abs=0.006)
+    assert dt.read_scene(scene, (0.77, 0.0, 0.0), dt.Deck.of(spec), refit=False)[0].whole is None
+    from forklift_core.perception import whole_pallet
+
+    monkeypatch.setattr(whole_pallet, "locate", lambda *a: 1 / 0)
+    got, _ = dt.read_scene(scene, (0.77, 0.0, 0.0), dt.Deck.of(spec), refit=False, whole=spec)
+    assert got.face == deck.face and got.whole is None  # its failure is not the deck's
+
+
 def test_a_child_of_the_read_pool_reads_it_too():
     from forklift_core.live.read_pool import ReadPool
     from forklift_core.perception.scene_dataset import SceneInput
@@ -100,7 +136,7 @@ def test_a_child_of_the_read_pool_reads_it_too():
         end = time.monotonic() + 60
         while pool.state == "starting" and time.monotonic() < end:
             time.sleep(0.05)
-        (got, pose), = pool.read([scene], dt.Deck(), "deck", None, (off(face), True))
+        (got, pose), = pool.read([scene], dt.Deck(), "deck", None, (off(face), True, None))
     finally:
         pool.close()
     assert got.face == pytest.approx(face, abs=0.01)
