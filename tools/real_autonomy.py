@@ -48,6 +48,10 @@ EXIT_FAILED = 1
 SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run starts its own bridge
 
 
+# docs/plans/2026-12-29-leg-ends.md: this file there puts the leg ends back as they were, whatever the console asks for
+LEG_ENDS_OFF = Path.home() / "hwday_looks" / "leg_ends_off"
+
+
 def _sha(path: Path) -> str:
     import hashlib
 
@@ -739,6 +743,7 @@ def run_paths(args):
                        insert_depth_check=args.insert_depth_check,
                        insert_follow_slam=args.insert_follow_slam, lift_timed=args.lift_timed,
                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer, wheel_start=args.wheel_start,
+                       leg_ends="off" if LEG_ENDS_OFF.exists() else args.leg_ends,
                        narrow_aisle=args.narrow_aisle,
                        c_relook=args.c_relook, steer_link=link, steer_link_off=off,
                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
@@ -2066,6 +2071,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="--run: in transport and return_home, a new leg whose steering is more than the creep "
                          "threshold away stands and steers first, at most 10 s, then goes on with a warning "
                          "(docs/plans/2026-12-19-cusp-presteer.md; off by default)")
+    ap.add_argument("--leg-ends", choices=("on", "off"), default="on",
+                    help="--run: a gear change, a stand to look from and a step nearer the pallet are taken as reached 2 cm "
+                         "before them, and a motion a little over the permission's limit is slowed to it, not cut to zero "
+                         "(docs/plans/2026-12-29-leg-ends.md; on by default, off, or the file ~/hwday_looks/leg_ends_off, as "
+                         "before)")
     ap.add_argument("--narrow-aisle", choices=("on", "off"), default="off",
                     help="--run: in an aisle hardly longer than the truck, turn on the spot where the planner finds no way, "
                          "and drive straight at a pallet only as far as it needs "

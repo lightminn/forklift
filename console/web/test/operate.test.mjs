@@ -319,6 +319,14 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const unseen = on({ blocked_wait: { phase: "transport", since_s: 8, limit_s: null, tries: 2, why: "unknown" } });
   assert.match(`${unseen.title} ${unseen.text}`, /아직 다 보지 못해.*8초째.*조금 움직여 다시 보고.*2번째/);
   assert.match(on({ blocked_wait: { phase: "approach", since_s: 22, limit_s: 60 } }).text, /60초가 되면 일을 멈춥니다/);
+  const out = (why) => on({ blocked_wait: { phase: "extract", since_s: 8, limit_s: null, tries: 0, why } });
+  assert.match(`${out("unknown").title} ${out("unknown").text}`, /포크를 빼는 길을 다 보지 못해.*8초째.*조금 더 빼 보고/);
+  assert.match(`${out("occupied").title} ${out("occupied").text}`, /막혀.*치우면 스스로 이어서 뺍니다/);
+  const asks = on({ blocked_wait: { phase: "extract", since_s: 12, why: "unknown" }, operator_request: { kind: "way_clear", serial: 3 } });
+  assert.match(`${asks.title} ${asks.text}`, /차 뒤로 1 m 안에.*없나요\? .*\[예\]를 누르세요/);
+  assert.equal(asks.go.act, "yes");
+  const both = on({ operator_request: { kind: "way_clear", serial: 3 }, operator_wait: { reason: "moved_in_silence", left_s: null, resume: false, loaded: true } });
+  assert.equal(both.go.act, "resume"); // the question comes back once the run goes on: until then nothing takes its answer
   assert.match(on({ covered_wait: { phase: "return_home", since_s: 8, sectors: [8] } }).title, /라이다/);
   assert.match(on({ plan_wait: { phase: "return_home", since_s: 3, detour: true, limit_s: 60 } }).title, /다른 길/);
   const long = on({ plan_wait: { phase: "return_home", since_s: 75, detour: true, limit_s: null } });
@@ -331,6 +339,13 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.match(prepare(60).text, /60초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
   for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
+  // the stage's own way, asked for again and again from where it stands (the mock's aisle: five minutes, "옮기고 있습니다")
+  const own = (since_s) => on({ live_search: { phase: "return_home", failed: 4, since_s } });
+  assert.equal(own(3).title, "처음 자리로 돌아오고 있습니다");
+  assert.match(own(8).title, /갈 길을 찾고 있습니다/);
+  assert.match(own(80).title, /아직 길을 못 찾았습니다/);
+  assert.match(own(80).text, /80초째/);
+  assert.match(own(80).text, /스스로 이어 갑니다/);
 });
 
 test("a truck that came up to the pallet and lost its place there says why, and one press starts again", () => {
