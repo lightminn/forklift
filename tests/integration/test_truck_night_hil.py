@@ -23,6 +23,9 @@ ROUNDS = {"first": ((-2.2332, -3.3202, 0.36411), (2.7355, -0.5731, R(-2.8)), (2.
           "second": ((-2.2233, -3.3521, 0.35766), (7.1908, -1.0692, R(-3.4)), (7.1471, -1.0403, R(-4.0)), (2.7174, -0.5851, R(-2.0)))}
 # the LiDAR stood at 178.8 deg (config/real/lidar.yaml said 180.0 that night): what is told less what is
 LIDAR_DEG = 178.8 - yaml.safe_load((te.REPO / "config/real/lidar.yaml").read_text())["mount"]["yaw_deg"]
+# the drive wheels' dry friction as the truck's records have it: a stand left at 0.04-0.08 of duty
+# (docs/validation/2026-12-22-low-speed-start/README.md), a stop dead from 20-40 mm/s (0.15-0.3 rad/s)
+WHEELS = os.environ.get("FK_WHEELS", "0.06:0.08:0.03:0.2")
 SEEDS = range(int(os.environ.get("FK_SEED0", "0")), int(os.environ.get("FK_SEED0", "0")) + int(os.environ.get("FK_SEEDS", "1")))
 
 
@@ -36,7 +39,7 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": not off & {"looks", "all"}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
-                   placed=(0.0, 0.0, 0.0), truck=truck) as r:
+                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
         r.picked = list(picked)
         end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=("cusp_off_tolerance",))
     print("ROUND", json.dumps({"which": which, "seed": seed, "off": sorted(off), "reason": end["reason"], "took_s": round(took, 1),
