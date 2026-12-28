@@ -574,14 +574,14 @@ def _run(name: str, payload: dict):
             return bool(getattr(x, "out_of_time", False)) or str(x.plan.status).endswith(":timeout")
         late = late_(got)
         tries = [] if near is None else [(near, True)]
-        if permit > 0.0 and kwargs.get("relook_m") is None:
+        if permit > 0.0:
             tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
         if kwargs.get("relook_m") is None and (half is not None or turns > 0.0):
             asks = [{"read_half_rad": half}] if half is not None else [
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
-        if payload.get("begins") and permit > TABLE_MORE_M and kwargs.get("relook_m") is None:
+        if payload.get("begins") and permit > TABLE_MORE_M:
             # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md); before the stop the
             # permission's own all the same: it would stand the truck short of it (Codex)
             tries += [({**k, "permit_clearance_m": permit - TABLE_MORE_M, "stop_clearance_m": permit}, n)

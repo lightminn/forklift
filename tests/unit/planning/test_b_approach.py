@@ -949,6 +949,40 @@ def test_a_mission_begins_beside_a_wall_as_near_as_the_permission_lets_it(gap_m,
     assert _lens(poses) == pytest.approx(C_STOP + BACK, abs=1e-3)  # to the stand, as any way
 
 
+@pytest.mark.parametrize("d, bend", [(0.30, None), (-0.10, None), (0.30, [-0.1125, 0.0])])
+@pytest.mark.parametrize("gap_m, goes", [(0.12, True), (0.07, True), (0.04, True), (-0.03, False)])
+def test_the_move_to_look_again_goes_beside_a_wall_as_near_too(d, bend, gap_m, goes):
+    """Scenario round 2, 2026-12-29: 30 cm beside a wall each move of the second look was refused at the planner's own 10 cm, and the
+    person was called four to six times."""
+    from forklift_core.planning import plan_worker as pw
+
+    start, walls, job = _to_begin(gap_m)
+    more = {"relook_m": d, **({} if bend is None else {"relook_bend": {
+        "bend": bend, "area": [start.x_m, start.y_m, 6.0, 6.0, 0.0], "stop": [0.05, 0.02], "need_m": 0.02}})}
+    kwargs = {k: v for k, v in {**job["kwargs"], **more}.items() if k not in ("back_off_m", "back_off_least")}
+    got = pw._run("plan_approach", {**job, "kwargs": kwargs})
+    assert got["result"].success is goes, got["result"].status
+    if goes:
+        poses = np.asarray(got["result"].approach.poses)
+        assert min(ba.fork_clearance(p, G.unloaded_footprint, w) for p in poses for w in walls) >= 0.01 - 1e-6
+
+
+@pytest.mark.parametrize("d", [0.30, -0.10])
+def test_the_move_to_look_again_keeps_its_room_where_it_goes(d):
+    """Only its sides are nearer: 7 cm of marks before it (behind it, going back) stop it as before."""
+    from forklift_core.planning import plan_worker as pw
+
+    start, _, job = _to_begin(0.04)
+    fp, occ = G.unloaded_footprint, job["kwargs"]["occupancy"]
+    for off, goes in ((0.07, False), (0.16, True)):
+        x = start.x_m + d + (fp.front_m + off if d > 0 else -fp.rear_m - off)
+        grid = np.array(occ.occupied)
+        grid[int((x - occ.origin_x_m) / occ.resolution_m), int((start.y_m - occ.origin_y_m) / occ.resolution_m)] = True
+        kwargs = {**job["kwargs"], "relook_m": d, "occupancy": dataclasses.replace(occ, occupied=grid)}
+        got = pw._run("plan_approach", {**job, "kwargs": kwargs})
+        assert got["result"].success is goes, (off, got["result"].status)
+
+
 @pytest.mark.parametrize("ahead_m, begins", [(0.07, True), (0.03, False)])
 def test_what_lies_before_the_stop_keeps_its_room(ahead_m, begins):
     """Codex: with 1 cm before the stop too, the permission stood the truck 3.5 cm short of it, and nothing asked again."""
