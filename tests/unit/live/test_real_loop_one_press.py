@@ -416,9 +416,10 @@ def test_seen_first_as_the_insert_s_first_piece_is_written_it_is_the_person_s():
     assert r.core.field_recovery is not None and len([e for e in r.got if e.get("t") == "b_mission"]) == 1
 
 
-def the_camera_going_in(r, sides, from_m=1.0, deg=0.0, reads=3):
+def the_camera_going_in(r, sides, from_m=1.0, deg=0.0, reads=3, to_m=-1.0, nearer_m=0.0):
     """``DeckLook``'s side of the tick: each way in the camera has the forks' middle ``sides``' next m beside the pallet's
-    (0 after the last), known from ``from_m`` before the face on."""
+    (0 after the last), known from ``from_m`` before the face on, its last read ``to_m`` before it; ``nearer_m``: the face that
+    much nearer than the map has it."""
     class Look:
         seen, newest, on, now = None, None, False, 0.0
 
@@ -429,7 +430,8 @@ def the_camera_going_in(r, sides, from_m=1.0, deg=0.0, reads=3):
             if ahead > from_m or reads < 3:
                 self.newest = None
             else:  # the axle's own side, of the truck's line that has the tips' middle there
-                self.newest = (self.now - r.core.geometry.axle_to_fork_tip_m * math.tan(off), off, now_ns)
+                self.newest = (self.now - r.core.geometry.axle_to_fork_tip_m * math.tan(off), off,
+                               now_ns if ahead > to_m else self.newest[2], ahead - nearer_m)
             return {"face": list(face), "tip_m": ahead, "side_m": self.now, "gap_m": 0.04, "yaw_deg": deg}
 
         def end(self):
@@ -469,8 +471,10 @@ def test_the_camera_has_the_forks_end_at_a_leg_it_stops_before_the_pallet_and_li
     assert goes_in(r, 4) == "complete"
 
 
-@pytest.mark.parametrize("says", [dict(sides=[0.036], reads=2), dict(sides=[0.030]), dict(sides=[0.036], from_m=0.0)],
-                         ids=["not read thrice", "room enough", "seen when already in"])
+@pytest.mark.parametrize("says", [dict(sides=[0.036], reads=2), dict(sides=[0.030]), dict(sides=[0.036], from_m=0.0),
+                                  dict(sides=[0.036], to_m=0.29), dict(sides=[0.036], from_m=0.07, nearer_m=0.08)],
+                         ids=["not read thrice", "room enough", "seen when already in", "not read any more",
+                              "in already by the camera, 7 cm before by the map"])
 def test_with_no_word_of_the_camera_before_the_face_or_with_room_it_goes_in_as_before(says):
     r = press_rig()
     put(r)
@@ -518,6 +522,56 @@ def test_aside_time_after_time_nobody_is_called_and_from_the_third_way_on_it_lin
     assert "person" not in notes(r)
     assert [k.get("farther_m") for k in asked] == [None, None, rl_mod.GO_FARTHER_M, rl_mod.GO_FARTHER_M, rl_mod.GO_FARTHER_M]
     assert goes_in(r, 10) == "complete"
+
+
+def test_the_next_job_lines_up_from_as_near_as_ever_whatever_the_last_one_s_ways_in_were():
+    """Codex: the second pallet of the day got the longer way for the first one's two."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036] * 2)
+    for n in (2, 4):
+        aside_again(r, n)
+        arrived_again(r, n + 1)
+    assert r.loop._b_inputs_for(PID)["farther_m"] == rl_mod.GO_FARTHER_M  # noqa: SLF001
+    assert goes_in(r, 6) == "complete"
+    put(r)
+    got = r.loop._b_inputs_for(PID)  # noqa: SLF001
+    assert not isinstance(got, str) and "farther_m" not in got, got
+
+
+@pytest.mark.parametrize("fails", [0, 2])
+def test_the_way_back_waits_for_the_last_insert_s_record_to_be_closed(monkeypatch, fails):
+    """Codex: with that record still open the next start's ARM is an alarm. A write that failed is written again."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    closing = {"under": [], "asked": 0, "state": "durable"}
+    aside_again(r, 2)
+    mid = r.core.commands.mission_id
+    r.loop._insert_record = {"mission_id": mid, "state": "durable", "recovery_id": "rec-1"}  # noqa: SLF001
+
+    def close(now_ns, mission_id):
+        assert mission_id == mid
+        closing["asked"] += 1
+        closing["under"] = ["rec-1"]
+
+    monkeypatch.setattr(r.loop, "closes_under_way", lambda: closing["under"])
+    monkeypatch.setattr(r.loop, "_withdrawn_close", close)
+    for k in range(fails + 1):
+        run_until(r, lambda k=k: closing["asked"] == k + 1, limit=2000)
+        n = len(r.loop.session.results)
+        r.tick(30)
+        assert len(r.loop.session.results) == n and r.core.commands.status not in r.loop.MISSION_ACTIVE
+        closing["under"] = []
+        if k == fails:
+            r.loop._insert_record["state"] = "closed"  # noqa: SLF001
+    assert arrived_again(r, 3)[-1] == "approach_only_done" and "person" not in notes(r)
 
 
 def test_an_insert_of_the_operator_s_own_is_not_ended():

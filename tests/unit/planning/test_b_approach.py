@@ -708,6 +708,21 @@ def test_with_no_room_for_the_longer_straight_it_lines_up_as_near_as_before():
     assert np.array_equal(far.plan.approach.poses, near.plan.approach.poses)
 
 
+def test_the_longer_straight_s_search_leaves_time_for_the_usual_one(monkeypatch):
+    """Codex: both had the one deadline, and the first could use it up."""
+    given, search = [], ba._search
+
+    def slow(*a, deadline=None, **kw):
+        given.append(deadline)
+        return search(*a, deadline=deadline, **kw)
+
+    monkeypatch.setattr(ba, "_search", slow)
+    end = time.monotonic() + 8.0
+    room = Bounds(PAL.x_m - 3.2, 7.0, -4.0, 4.0)
+    _, got = _close(0.05, bounds=room, farther_m=1.0, deadline=end)
+    assert got.plan.success and min(given) <= end - 3.5 and max(given) == end
+
+
 def test_drawn_again_on_its_way_it_does_not_go_back_for_the_longer_straight():
     """A stop's replan 1.5 m before the face: past where the longer straight would begin."""
     assert np.array_equal(_plan(1.50, farther_m=0.30).plan.approach.poses, _plan(1.50).plan.approach.poses)

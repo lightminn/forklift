@@ -655,6 +655,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         far = float(geometry.alignment_straight_m) + float(farther_m)
         # on its way already (a stop's replan) it does not go back for the longer straight
         if warnings or b_straight_m(d_now, c_stop_distance_m, far)[0] >= far:
+            if isinstance(deadline, (int, float)):  # half of what is left: the usual one is asked after it
+                now = time.monotonic()
+                ask["deadline"] = now + (deadline - now) / 2
             got = plan_approach(scenario, config, **ask, _straight_m=far)
             if got.plan.success:
                 return got

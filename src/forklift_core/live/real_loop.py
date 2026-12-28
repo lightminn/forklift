@@ -203,7 +203,7 @@ RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 # one press (docs/plans/2026-12-25-one-press-camera.md): refusals that pass by themselves, asked again for up to
 # RELOOK_HANDOFF_S; how long a way drawn anew at each try is asked for; the reads an insert needs, as the round tool's
 GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "armed", "not_stopped",
-            "no_feedback:rear_axle_speed", "real_rearm_refused",
+            "no_feedback:rear_axle_speed", "real_rearm_refused", "record_closing",
             "not_ready:operator_start:unconfirmed")
 # a look that ended with nothing said of the pallet: its stand not shown, no frame in time, a gap in the frames, an exception
 LOOK_LOST = ("stop_ended", "stop_changed", "frames_short", "camera_changed", "worker_failed")
@@ -2808,6 +2808,7 @@ class RealLoop:
     # docs/plans/2026-12-29-lines-up-again.md. From the stand, 24 cm out, half of the ways in that would touch are told; from here
     # nine of ten (mock, the camera's own error on it). Nearer than TO the stop would end in the pocket's mouth
     ASIDE_FROM_M, ASIDE_TO_M = 0.10, 0.02
+    ASIDE_READ_S = 2.5  # a read is asked for each second: one missed is waited past, a camera that reads no more is not gone by
     ASIDE_GAP_M = 0.012  # the blades 34 mm off the middle of the openings (lead 2026-12-29)
     _insert_ends = None  # where the blades come to by the camera's newest reads, going straight on (``_insert_ends_as_seen``)
     _aside_said = None  # the mission it was said of
@@ -2815,16 +2816,16 @@ class RealLoop:
     def _insert_ends_as_seen(self, newest, by_map, rear_offset_m: float) -> dict | None:
         """The room left beside the blades at the insert's end, by where the camera's last reads have the truck (its side and its
         heading off the way in, ``DeckLook.newest``) and going straight on from there. On the truck's seven ways in of 2026-12-28 it
-        told the end from 10 cm out to 3 mm (rms), from 25 cm to 4. ``tips_to_face_m`` by the map, the camera's too where it is less."""
+        told the end from 10 cm out to 3 mm (rms), from 25 cm to 4. ``tips_to_face_m``: the map's or the camera's, the less."""
         from forklift_core.perception.pallet_geometry import target_insertion_depth_m
 
         fit = None if newest is None else self._c_fit(self._c_stop_error_m())
         if fit is None or not fit.ready or fit.m_eff_m is None:
             return None
         g, s = self.core.geometry_for_c(), self.recognition.s
-        side, off, read_ns = newest
+        side, off, read_ns, by_camera = newest
         tip = float(g.axle_to_fork_tip_m)
-        ahead = by_map[0] - (tip - rear_offset_m)
+        ahead = min(by_map[0] - (tip - rear_offset_m), by_camera)
         deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
         face, end = (side + math.tan(off) * (tip + ahead + d) for d in (0.0, deep))
         return {"side_m": side + math.tan(off) * tip, "yaw_deg": math.degrees(off), "tips_to_face_m": ahead, "read_ns": int(read_ns),
@@ -2837,7 +2838,8 @@ class RealLoop:
         core, seen, rl = self.core, self._insert_ends, self._relook
         mid = core.commands.mission_id
         if (seen is None or self._aside_said == mid or core.ms.phase != "insert" or core.commands.status not in self.MISSION_ACTIVE
-                or not self.ASIDE_TO_M <= seen["tips_to_face_m"] <= self.ASIDE_FROM_M or seen["gap_m"] >= self.ASIDE_GAP_M):
+                or not self.ASIDE_TO_M <= seen["tips_to_face_m"] <= self.ASIDE_FROM_M or seen["gap_m"] >= self.ASIDE_GAP_M
+                or int(now_ns) - seen["read_ns"] > self.ASIDE_READ_S * 1e9):
             return False
         file_ = getattr(self.recognition.s, "goes_in_aside", None)
         back = (core.insert_sight is None and rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in"
@@ -4740,6 +4742,8 @@ class RealLoop:
         if rl.get("request_id") is not None:
             return  # its answer is waited for (``_go_tick``)
         why = self._go_stand(rl, now_ns) or self._relook_why(rl, now_ns)
+        if why is None and rl["step"] == "way" and self._go_record_open(now_ns):
+            why = "record_closing"
         if why is None and (core.commands.status in self.MISSION_ACTIVE or any(
                 p.get("kind") in ("mission_submit", "mission_resume") and not p.get("settled") for p in a.pending)):
             why = "mission_submitted"
@@ -4780,6 +4784,18 @@ class RealLoop:
                 rl.update(request_id=rid, asked_ns=now_ns)
                 return
         self._go_refused(rl, why, now_ns)
+
+    def _go_record_open(self, now_ns: int) -> bool:
+        """The record of a way in that ended before the pallet (``_insert_aside``) is not closed yet: with it open the next start's
+        ARM is refused. A write that failed is asked for again."""
+        ir = self._insert_record
+        if ir is None or ir["state"] == "closed" or ir["mission_id"] != self._aside_said or self.core.commands.end_reason != GO_ASIDE:
+            return False
+        if ir["state"] not in ("pending", "durable"):
+            return False
+        if ir["recovery_id"] not in self.closes_under_way():
+            self._withdrawn_close(now_ns, ir["mission_id"])
+        return True
 
     def _go_stand(self, rl: dict, now_ns: int) -> str | None:
         """The stand the pallet was registered from, placed or read by the camera, ended (a slow tick is enough; a way that stopped moved the truck
@@ -7619,8 +7635,10 @@ class RealLoop:
             hull_reach_m=self._b_hull_reach(), fork_margin_m=core.B_FORK_MARGIN_M,
             clearance_m=float(getattr(core.options.planner_config, "clearance_m", 0.0)), **({} if near is None else {"near": near}))
         rl = self._relook
+        reg = self.recognition.registration
         if (not isinstance(got, str) and rl is not None and rl.get("goes_on") and rl.get("pallet_id") == pallet_id
-                and int(rl.get("aside") or 0) >= GO_ASIDES_NEAR):
+                and int(rl.get("aside") or 0) >= GO_ASIDES_NEAR and rl.get("state") != "person"
+                and reg is not None and int(reg.register_serial) == int(rl["serial"])):  # this job's own way back alone
             got["farther_m"] = GO_FARTHER_M
         return got
 
