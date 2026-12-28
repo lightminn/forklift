@@ -40,6 +40,7 @@ def inv(a):
     return -c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2]
 
 
+LIDAR_YAW_DEG = 178.8  # how it stood on the truck, by its scans of 2026-12-28
 LASER_REAR_X, REAR_TO_BASE = 0.21, 0.34  # config/real/lidar.yaml's mount; base_link ahead of the rear axle
 
 

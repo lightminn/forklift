@@ -145,7 +145,11 @@ def install(cfg: dict) -> None:
         if cfg.get("truth_seed") is not None:  # tests/integration/truck_errors.py: where the model truck really is
             if "truth_at" not in where:
                 where["truth_at"] = truck_errors.Truth(cfg["axis_log"], cfg["truth_seed"] if cfg.get("wheels_err") else None)
-            return [cfg["pallet"]], where["truth_at"].at(time.monotonic_ns())
+            pallet = cfg["pallet"]
+            if cfg.get("pushed") and where.get("looked", 0) >= cfg["pushed"][0]:
+                along, aside, deg = cfg["pushed"][1:]
+                pallet = compose(tuple(pallet), (along, aside, math.radians(deg)))
+            return [pallet], where["truth_at"].at(time.monotonic_ns())
         if cfg.get("truth") is None:
             return [cfg["pallet"]], where["box"]["loop"].odom_pose
         at = Path(cfg["truth"])
@@ -179,6 +183,7 @@ def install(cfg: dict) -> None:
             if len(at) > 1 or cfg.get("truth") is not None:
                 at = [f for f in at if seen_here(f)]
             own = min(at, key=lambda f: math.hypot(f[0] - cam_x, f[1]), default=None)
+            where["looked"] = where.get("looked", 0) + (stage == "C")
             look = None
             if stage == "C" and cfg.get("looks_seed") is not None and at:
                 if "looks" not in where:

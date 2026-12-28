@@ -1,0 +1,85 @@
+"""docs/plans/2026-12-29-truck-errors-hil.md: the assignment's cases and what a room does to them, on the operating HIL run with the
+truck's own errors (truck_errors.py) and its LiDAR in a room (truck_scene.py). Where a scene's distances come from no record they are
+chosen: the four cases, a wall 30 cm off, a pallet 10-20 cm and 10 degrees off its place on the map, one pushed 3 cm after the look, a
+person before the truck. Each run prints SCENARIO.
+
+FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF as test_truck_night_hil.py's ("whole": the whole-pallet read)."""
+
+import json
+import math
+import os
+
+import pytest
+
+pytest.importorskip("websockets")
+
+import truck_errors as te  # noqa: E402
+import truck_scene as ts  # noqa: E402
+from relook_hil import DEPTH, relooking  # noqa: E402
+from test_real_run_hil import mcu_model  # noqa: E402,F401
+from test_truck_night_hil import LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
+
+R, WIDE = math.radians, 0.455
+ROOM = (-3.0, 12.5, -5.0, 5.0)
+FAR = 3.2  # the rear axle to the entry face at the start, but for the cases too near
+
+
+def stood(face_m=FAR, left=0.0, deg=0.0):
+    return face_m + DEPTH / 2 * math.cos(R(deg)), left + DEPTH / 2 * math.sin(R(deg)), R(deg)
+
+
+def scene(face_m=FAR, left=0.0, deg=0.0, *, drop=(6.6, 0.5, 0.0), off=(0.0, 0.0, 0.0), **more) -> dict:
+    """``off``: its place on the map (m along the map's x, y, degrees) less where it stands."""
+    return {"pallet": stood(face_m, left, deg), "drop": (drop[0], drop[1], R(drop[2])), "off": (off[0], off[1], R(off[2])), **more}
+
+
+NEAR = ts.TIPS + 0.20  # the fork tips 20 cm before the face
+SCENES = {
+    "a_straight": scene(),
+    "b_left": scene(left=0.8), "b_right": scene(left=-0.8),
+    "b_left_turned_15": scene(left=0.8, deg=15.0), "b_right_turned_30": scene(left=-0.8, deg=-30.0), "b_left_turned_back_20": scene(left=0.6, deg=-20.0),
+    "c_near": scene(NEAR),
+    "d_near_box_behind": scene(NEAR, boxes=[[ts.TAIL - 0.75 - 0.25, 0.0, 0.25, 0.4, 0.0]]),
+    "drop_by_walls": scene(boxes=[[6.6, 0.5 + WIDE / 2 + 0.30 + 0.05, 0.8, 0.05, 0.0], [6.6 + DEPTH / 2 + 0.30 + 0.05, 0.5, 0.05, 0.6, 0.0]]),
+    "start_by_a_wall": scene(boxes=[[0.4, ts.HALF + 0.30 + 0.05, 1.2, 0.05, 0.0]]),
+    "off_10_turned": scene(off=(0.07, -0.07, 10.0)), "off_15_turned_back": scene(off=(-0.1, 0.11, -10.0)), "off_20": scene(off=(0.0, 0.2, 0.0)),
+    "pushed_after_the_look": scene(pushed=(1, 0.02, 0.02, 3.0)),
+    "person_on_the_way": scene(people=[(0.5, 0.8, 12.0)]), "person_as_it_carries": scene(people=[(4.0, 0.8, 12.0)]),
+}
+
+
+def judged(r, s) -> dict:
+    """How the forks really went in and where the pallet really came to stand, from the model's own way."""
+    truth, ticks = te.Truth(r.run.axis_log, r.truck["seed"]), r.rows("tick")
+    first = {k: next((t["ns"] for t in ticks if t.get("phase") == k), None) for k in ("lift", "lower")}
+    if first["lift"] is None:
+        return {}
+    pallet = s["pallet"] if not s.get("pushed") else te.comp(s["pallet"], (*s["pushed"][1:3], R(s["pushed"][3])))
+    rel = te.comp(te.inv(truth.at(first["lift"])), pallet)
+    out = {"aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2)}
+    if first["lower"] is not None:
+        off = te.comp(te.inv(s["drop"]), te.comp(truth.at(first["lower"]), rel))
+        out["put_off"] = [round(1000 * off[0]), round(1000 * off[1]), round(math.degrees(off[2]), 1)]
+    return out
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("name", list(SCENES))
+def test_a_scene(mcu_model, tmp_path, name, seed):  # noqa: F811
+    s, off = SCENES[name], set(os.environ.get("FK_OFF", "").split(","))
+    slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
+                                              "late": "late" not in off, "wheels": "wheels" not in off}
+    truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
+             "pushed": s.get("pushed"), "scene": {"room": ROOM, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=ROOM, scan_ranges="nr1",
+                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
+        r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
+        end, took = {"reason": "not_ended"}, None
+        try:
+            end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=("cusp_off_tolerance", "blade_way_blocked"))
+        finally:
+            room = r.run.scan.world.room_left()
+            print("SCENARIO", json.dumps({"scene": name, "seed": seed, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
+                                          "called_for": getattr(r, "called_for", []), "looks": len(r.reads()), **room, **judged(r, s)}))
+    assert end["reason"] == "complete", end
+    assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room

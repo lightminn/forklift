@@ -16,6 +16,7 @@ import rt_evidence
 import yaml
 from test_pallet_put_hil import DOWN, HELD_A, UP
 import truck_errors  # noqa: E402
+import truck_scene  # noqa: E402
 from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, OperatingConsole, _approved_inside_free,
                                      _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
                                      _motion_bytes, operating)
@@ -301,7 +302,7 @@ def _erring(truck, pallet):
     if truck is None:
         return {}
     yaw = (truck.get("slam") or {}).get("lidar_yaw_deg", 0.0)
-    return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"],
+    return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"], "pushed": truck.get("pushed"),
             "wheels_err": bool((truck.get("slam") or {}).get("wheels", truck.get("slam") is not None)),
             **({"looks_seed": truck["seed"], "whole": truck["looks"] == "whole"} if truck.get("looks") else {})}
 
@@ -324,7 +325,8 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     these standard deviations (m/s^2); None: the rig's wider limits.
     ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
     ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
-    reads err as the truck's}; ``pallet`` is then its place on the map from the start the run is told."""
+    reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
+    pallet, m aside, degrees) it is moved}; ``pallet`` is then its place on the map from the start the run is told."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))
@@ -358,6 +360,9 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                    **run_kw) as run:
         if truck is not None and truck.get("slam") is not None:
             run.bridge.place = truck_errors.Slam(run.axis_log, truck["seed"], **truck["slam"])
+        if truck is not None and truck.get("scene") is not None:
+            wheels = truck.get("slam") is not None and truck["slam"].get("wheels", True)
+            run.scan.world = truck_scene.World(truck_errors.Truth(run.axis_log, truck["seed"] if wheels else None), seed=truck["seed"], **truck["scene"])
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:

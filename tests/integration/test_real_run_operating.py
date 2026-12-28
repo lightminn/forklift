@@ -42,6 +42,7 @@ pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
 
 import rt_evidence  # noqa: E402
+import truck_scene  # noqa: E402
 from fake_slam_bridge import FakeBridge  # noqa: E402
 from test_real_run_hil import Console, accept_rows, accepted, mcu_model  # noqa: E402,F401
 
@@ -309,6 +310,7 @@ class ScanProducer(threading.Thread):
         self.first_empty_ns = None
         self.behind_m, self.behind_unseen, self.ahead_unseen = None, False, False
         self.span_s = 0.098  # first beam to last
+        self.world = None  # tests/integration/truck_scene.py's: what stands round the truck, instead of the empty corridor
         self.silent_deg = None  # (from, to): nothing comes back from these bearings of the truck (0 ahead, left positive)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
@@ -348,9 +350,10 @@ class ScanProducer(threading.Thread):
                 empty_ = self.mode == "empty"  # one read: the frame made and its record agree (Codex impl r3)
                 span = 0.2 if long_ else self.span_s
                 now = time.monotonic_ns()
-                first = now - int(span * 1e9) - 2_000_000
+                first = now - int(span * 1e9) - 2_000_000 - (0 if self.world is None else truck_scene.LOG_LATE_NS)
+                seen = self._ranges(empty_) if self.world is None or empty_ else list(self.world(first, int(span * 1e9), self.n, 12.0))
                 msg = SimpleNamespace(
-                    ranges=self._ranges(empty_), intensities=[], angle_min=-math.pi,
+                    ranges=seen, intensities=[], angle_min=-math.pi,
                     angle_increment=2 * math.pi / self.n, time_increment=float(np.float32(span / (self.n - 1))),
                     scan_time=float(np.float32(span)), range_min=0.1, range_max=12.0,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
