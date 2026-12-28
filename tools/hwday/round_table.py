@@ -5,7 +5,7 @@
 A folder: the newest run.jsonl in it. A round is one job of the person's, from its first drive to the pallet: what the truck tried again
 by itself, and what it went on with after a person's look, is the same round. A round with no end of its own is told with its last
 reason. A leg is a stretch driven one way in one drive: it ends where the truck really turned back or the drive ended, not where it
-stood for a moment. Reads only."""
+stood for a moment. Below the table: where the truck stood before the pallet, of the whole record. Reads only."""
 
 from __future__ import annotations
 
@@ -50,11 +50,16 @@ BEFORE: dict[str, dict] = {
         "end_s": 37.5, "holds": 3, "gyro_holds": 3, "bias_age_s": 46.5,
     },
 }
+# (what, looks, aside cm: middle, 10 %, 90 %, turned degrees: the same) of 2026-12-28 23:10 on the truck, the LiDAR's mounting 1.2 deg
+# off, and of six mock runs of that night with it so and set right (docs/plans/2026-12-28-lidar-yaw-check.md)
+STOOD = (("12-28 실차 (라이다 1.2° 틀어진 채)", 15, (2.0, -1.2, 8.0), (-0.4, -2.5, 2.6)),
+         ("모의, 라이다 1.2° 틀어진 채", 21, (1.7, -0.7, 9.0), (0.2, -2.3, 1.6)),
+         ("모의, 라이다 바로잡음", 49, (0.2, -2.9, 6.9), (-0.4, -2.9, 1.4)))
 
 
 def load(path: Path) -> tuple[list[tuple], list[dict]]:
     """The ticks (s, phase, x, y, yaw) and the events of KINDS, each with its ``_s``."""
-    ticks, events = [], []
+    ticks, events, rear = [], [], None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if not any(f'"{k}"' in line[:60] for k in KINDS):
@@ -64,10 +69,12 @@ def load(path: Path) -> tuple[list[tuple], list[dict]]:
             except ValueError:  # the last line of a run cut off
                 continue
             if q.get("t") == "tick":
+                rear = q.get("rear") or rear
                 if q.get("odom") and q.get("ns"):
                     ticks.append((q["ns"] / 1e9, q.get("phase"), *q["odom"][:3]))
             elif q.get("t") in KINDS:
                 q["_s"] = q["ns"] / 1e9 if q.get("ns") else ticks[-1][0] if ticks else 0.0
+                q["_rear"] = rear
                 events.append(q)
     return ticks, events
 
@@ -181,12 +188,39 @@ def table(columns: list[tuple[str, dict]]) -> str:
                      for row in lines)
 
 
+def stood(events) -> tuple | None:
+    """Where the truck stood before the pallet at the looks from there that read it: (looks, aside of the pallet's own axis in cm, + to
+    its left as the truck goes in, turned from it in degrees), each as (middle, 10 %, 90 %)."""
+    aside, turned = [], []
+    for q in events:
+        if q["t"] != "recognition_observed" or q.get("stage") != "C" or not q.get("clusters") or not q["_rear"]:
+            continue
+        c = q["clusters"][0]
+        if c.get("votes", 0) < 2 or not c.get("face_map"):
+            continue
+        (x, y, yaw), (rx, ry, ryaw) = c["face_map"][:3], q["_rear"][:3]
+        dx, dy = rx - x, ry - y
+        if -(dx * math.cos(yaw) + dy * math.sin(yaw)) < 2.6:  # the rear axle to the face: a far look is not a stand before it
+            aside.append(100 * (dy * math.cos(yaw) - dx * math.sin(yaw)))
+            turned.append(math.degrees(math.remainder(ryaw - yaw, math.tau)))
+    if not aside:
+        return None
+    share = lambda v: (median(v), *(sorted(v)[min(int(k * len(v)), len(v) - 1)] for k in (0.1, 0.9)))  # noqa: E731
+    return len(aside), share(aside), share(turned)
+
+
+def stood_table(rows) -> str:
+    say = lambda v, unit: f"{v[0]:+.1f}{unit} ({v[1]:+.1f} ~ {v[2]:+.1f})"  # noqa: E731
+    return "\n".join(["팔레트 앞에 선 자리: 옆(들어가는 쪽에서 보아 왼쪽이 +)과 방향의 가운데 값, 괄호는 10–90 %",
+                      *(f"  {name}: 옆 {say(a, ' cm')}, 방향 {say(t, '°')}, 읽은 보기 {n}번" for name, n, a, t in rows)])
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run", nargs="+", type=Path)
     ap.add_argument("--json", action="store_true", help="the rounds as JSON, without the ones before")
     a = ap.parse_args(argv)
-    columns = []
+    columns, stands = [], []
     for p in a.run:
         if p.is_dir():
             found = sorted(p.rglob("run.jsonl"), key=lambda f: f.stat().st_mtime)
@@ -199,10 +233,14 @@ def main(argv=None) -> int:
         if not got:
             print(f"{p}: 운용 모드로 달린 판이 없습니다", file=sys.stderr)
         columns += [(f"{p.parent.name[-15:]} {k + 1}판", c) for k, c in enumerate(got)]
+        if got and (where := stood(events)) is not None:
+            stands.append((p.parent.name[-15:], *where))
     if a.json:
         print(json.dumps([c for _, c in columns], ensure_ascii=False))
     elif columns:
         print(table([*columns, *BEFORE.items()]))
+        if stands:
+            print("\n" + stood_table([*stands, *STOOD]))
     return 0 if columns else 1
 
 
