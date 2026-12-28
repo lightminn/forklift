@@ -1017,7 +1017,9 @@ def test_the_deck_is_read_beside_the_insert_and_its_frames_are_kept(tmp_path):
     pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
     pool = _DeckPool([DeckRead(None, "no_plane"), read, read, RuntimeError("x")])
     pool.read_, pool.read = pool.read, lambda *a: [(g, pose) for g, _ in pool.read_(*a)]
-    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], record_dir=tmp_path / "d")
+    (tmp_path / "on").write_text("")
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], record_dir=tmp_path / "d",
+                         steer_file=tmp_path / "on")
     assert look.end() is None  # nothing was going on
     rows = []
     for i in range(4, 29, 5):
@@ -1036,6 +1038,28 @@ def test_the_deck_is_read_beside_the_insert_and_its_frames_are_kept(tmp_path):
     assert len(kept) == 5  # every frame looked at, also those whose read raised
     with np.load(kept[0]) as z:
         assert z["z16"].shape == (6, 8) and float(z["scale"]) == 0.001 and len(z["k"]) == 4
+
+
+@pytest.mark.parametrize("on, reads", [(True, 10), (False, 2)])
+def test_a_deck_looked_at_for_the_record_alone_is_read_once_a_second(tmp_path, on, reads):
+    """The truck, 2026-12-28: a read each 200 ms had half its cycles over 20 ms."""
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception.deck_tracking import DeckRead
+
+    r, t, switch = _ring(), {"now": _now(0)}, tmp_path / "insert_steer"
+    if on:
+        switch.write_text("")
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
+    pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
+    pool = _DeckPool([DeckRead((0.90, 0.0, 0.0), "", ("left", "right"), 4000, 0.001, 0.455)] * 20)
+    pool.read_, pool.read = pool.read, lambda *a: [(g, pose) for g, _ in pool.read_(*a)]
+    look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], steer_file=switch)
+    began = _now(4)
+    _feed(r, 5, start=0)
+    t["now"] = began
+    for k in range(10):  # 0 to 1.8 s, each 200 ms
+        _step(look, began + k * 200 * 10**6, (0.97, 0.0, 0.0))
+    assert len(pool.asked) <= reads and (look._begun - began) == (1800 if on else 1000) * 10**6  # noqa: SLF001
 
 
 @pytest.mark.parametrize("on", [True, False])

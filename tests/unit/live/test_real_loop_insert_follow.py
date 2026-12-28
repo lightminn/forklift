@@ -612,3 +612,40 @@ def test_with_d5_on_the_insert_ends_with_the_tips_in_the_middle_and_the_axle_bes
 
     r.loop._deck_look_tick = seen  # noqa: SLF001
     to_lift(r)
+
+
+def _short_of_the_end(r, left_m):
+    """The permission lets nothing move over the insert's last ``left_m``: what the slow program's stands and new ARMs came to."""
+    permission = r.core.permission
+
+    def short(*a, **k):
+        out = permission(*a, **k)
+        if r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < left_m:
+            out.requested_speed, out.obstacle_hold = 0.0, True
+        return out
+
+    r.core.permission = short
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.core.trackers["insert"].remaining_to_goal_m() < left_m)
+    r.tick(20)
+
+
+@pytest.mark.parametrize("seen, waits_s", [(None, 10.0), (0.05, 10.0), (0.50, 0.0)])
+def test_an_insert_that_comes_no_nearer_just_short_of_its_depth_is_in(seen, waits_s):
+    """The truck, 2026-12-28 21:13: 11 mm short by the map (18.4 cm of 17.7 by the camera) for four minutes, then ended."""
+    r = rig()
+    _short_of_the_end(r, 0.015)
+    r.core.insert_seen_depth_m, began = seen, r.now
+    r.loop._deck_look_tick = lambda *a: None  # noqa: SLF001 -- the depth above is what the camera said
+    to_lift(r)
+    assert waits_s - 0.5 <= (r.now - began) / 1e9 < waits_s + 3.0
+    (row,) = r.core.state["endpoint_off_tolerance"]
+    assert row["phase"] == "insert" and 0.008 < row["way_left_m"] <= 0.015
+
+
+def test_an_insert_stopped_well_short_of_its_depth_is_not_in():
+    r = rig()
+    _short_of_the_end(r, 0.06)
+    r.core.insert_seen_depth_m = 0.50
+    r.loop._deck_look_tick = lambda *a: None  # noqa: SLF001
+    r.tick(750)
+    assert r.core.ms.phase == "insert" and not r.core.state.get("endpoint_off_tolerance")

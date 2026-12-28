@@ -4,7 +4,10 @@
 # (timing.basis: engineering, 2026-12-22; its basis_doc) and is measured again before ordinary operation.
 mount:
   xyz: [0.21, 0.0, 1.05]   # rear-axle frame, metres -- by tape on the truck, 2026-12-21 (z: the laser above the floor)
-  yaw_deg: 180.0           # the A2M12 sits turned round: its 0 deg points to the rear (user, 2026-12-21)
+  # the A2M12 sits turned round: its 0 deg points to the rear (user, 2026-12-21), 1.2 deg off by hand (user, 2026-12-28).
+  # Not by ruler: the way the truck went against its heading, both from the scans alone, over four runs of 2026-12-28
+  # (1.20 +- 0.09 and 1.26 +- 0.15 deg to the left of what 180.0 says; with 178.8 the last run gives 0.07 +- 0.15)
+  yaw_deg: 178.8
   measured: true
 self_mask_deg: []          # sensor-frame angle intervals [a, b] (degrees, -180..180) the truck's own body hides
 height_band:

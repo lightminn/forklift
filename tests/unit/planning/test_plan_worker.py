@@ -1070,8 +1070,8 @@ def test_a_support_or_another_pallet_is_not_driven_into_by_the_short_move(monkey
 
     def seen(**where):
         beside = op.OtherPallet("P-2", 1.0, 0.0, 0.0, 0.3, 0.45)  # its face 0.25 m before the forks
-        return SimpleNamespace(on=lambda leg: (beside,), parts=((0.6, 0.2, 0.3, 0.0),), pallets=(), **where)
-    monkeypatch.setattr("forklift_core.planning.other_pallets.load_part", lambda g: (0.6, 0.2, 0.3, 0.0))
+        return SimpleNamespace(on=lambda leg: (beside,), parts=((0.6, 0.2, 0.3, 0.0),), pallets=(), load=None, **where)
+    monkeypatch.setattr("forklift_core.planning.other_pallets.load_part", lambda g, load=None: (0.6, 0.2, 0.3, 0.0))
     assert _short_leg(monkeypatch, others=seen())[0]["short_move"] == [-1, 0, 0.4]
 
 

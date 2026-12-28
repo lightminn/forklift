@@ -152,8 +152,8 @@ def test_an_unmeasured_lidar_mount_leaves_the_lidar_unconfigured_in_degrade(tmp_
     from forklift_core.sensors import lidar_cfg
 
     sock, real = str(tmp_path / "s.sock"), lidar_cfg.load_lidar_config
-    (mount, mask), note = tb.lidar_setup(sock, None, None, degrade=True)  # as shipped: by tape, turned round
-    assert mount == pytest.approx((0.21, 0.0, 1.05, math.pi)) and mask == [] and note is None
+    (mount, mask), note = tb.lidar_setup(sock, None, None, degrade=True)  # as shipped
+    assert mount == pytest.approx((0.21, 0.0, 1.05, math.radians(178.8))) and mask == [] and note is None
     monkeypatch.setattr(lidar_cfg, "load_lidar_config", lambda *a, **k: replace(real(*a, **k), mount_measured=False))
     got = tb.lidar_setup(sock, None, None, degrade=True)
     assert got == (None, "mount_unmeasured")

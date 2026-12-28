@@ -163,6 +163,23 @@ def test_the_rear_offset_and_the_laser_come_from_the_loaded_site_at_the_launch(r
     assert r.slam.base_from_laser == pytest.approx(base_from_laser(mount, OFFSET))
 
 
+def test_a_map_made_with_the_laser_turned_otherwise_goes_on_being_localized_on(rig, tmp_path):
+    """The mount corrected after the map was made: the bridge runs on the map's own (Codex 2026-12-29)."""
+    import json
+
+    from forklift_core.localization.slam_real_scan import base_from_laser
+
+    was, now = (0.12, -0.01, 0.25, 3.14159), (0.12, -0.01, 0.25, 3.12065)
+    then = base_from_laser(was, OFFSET)
+    (tmp_path / "bundle").mkdir()
+    (tmp_path / "bundle" / "manifest.json").write_text(json.dumps({"settings": {"laser_xyz_yaw": list(then)}}))
+    path = str(tmp_path / "slam.sock")
+    r = rig(slam_kw={"lidar_mount": now}, bridge_kw={"map_id": SITE.map_id, "laser": then},
+            child=Child({"ok": True, "socket": path, "map_id": SITE.map_id, "bundle": str(tmp_path / "bundle")}))
+    assert r.until(lambda: r.slam.status["state"] == "localized"), r.slam.status
+    assert np.allclose(compose(r.slam.published[0], r.pose), compose(PLACE, r.pose), atol=1e-6)
+
+
 def test_a_break_before_the_start_is_judged_does_not_keep_the_live_view_broken(rig):
     r = rig()
     r.inputs.put_break("hold")  # before the start: the stillness starts again, the flag is cleared once judged

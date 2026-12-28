@@ -121,6 +121,7 @@ OBSERVE_END_STAND_S = 3.0  # plan 2026-10-24-leg-end-budget-stands O1: a final-g
 NEAR_LOOSE_DEADLINE_MARGIN_S = OBSERVE_END_STAND_S + 1.0 + 1.0
 STALL_REPLANS = 2  # the stall replans per mission (transport and return; #117's R2 band reads the same count)
 REAL_PROGRESS_WARN_PHASES = ("transport", "return_home")  # #23 C2 (lead 2026-12-07): progress judgements warn here on the real core
+REAL_GOES_ON_PHASES = (*REAL_PROGRESS_WARN_PHASES, "extract", "withdraw")  # no progress warns there too: each under a metre long
 COVERED_GAP_S = 1.0  # a scan with a beam or two between two without any does not end the stand
 PROGRESS_LIMIT_S = 60.0  # work time without a metre nearer (near the pallet on the real core: TRACKING_GOES_ON_M)
 BLOCKED_SHOWN_S = 5.0  # a shorter stand before a blocked way is not told
@@ -1302,6 +1303,11 @@ class MissionCore:
         source_ = "known_pallet_estimate" if rel_ is not None else "nominal_inserted_offset"
         if rel_ is None:
             rel_ = (float(self.geometry.inserted_offset_m), 0.0, 0.0)
+        load_ = ((self.state.get("c_mission") or {}).get("insert_end_fit") or {}).get("load_rel")
+        if load_ is not None:
+            # it lies as far aside and turned as the forks went in: 10 mm and 0.9 degrees, 9 mm and -0.1 on the truck
+            # (2026-12-28), where the camera had it at 4 and 2.0, 14 and -0.4 once put down
+            rel_ = (float(rel_[0]), float(load_[1]), float(load_[2]))
         return compose(tuple(float(v) for v in rear), tuple(float(v) for v in rel_)), source_
 
     def _spend_lift_plan(self, t: float) -> None:
@@ -3443,7 +3449,7 @@ class MissionCore:
                         self.blocked_stands = [*self.blocked_stands, [float(t), float(t)]]
                     self.blocked_stands[-1][1] = float(t)
         stalled_ = options.grid_planning and acting and self.docking_elapsed(watch["since_s"], t) > PROGRESS_LIMIT_S
-        goes_on_ = ms.phase in REAL_PROGRESS_WARN_PHASES
+        goes_on_ = ms.phase in REAL_GOES_ON_PHASES
         if self.real_transport_core() and ms.phase in ("approach", "insert"):
             # lead 2026-12-17: near the pallet a slow truck is warned and goes on; less than ``TRACKING_GOES_ON_M``
             # nearer over the last minute is the end, and so is a minute at rest before a blocked way (an applied SLAM
@@ -3963,31 +3969,22 @@ class MissionCore:
 
     def tracking_time(self, t: float) -> None:
         """The follower's time limit (M-a1 slice 2): work time in the phase against ``tracking_limit``. Off the real core
-        and in the other phases its overrun ends the mission as always; on the real core in transport / return_home
-        (#23 C2) it is a ``tracking_slow`` warning at each multiple of the limit, ``phase_started`` untouched, the count
-        restarting with the tracking clock (a site that sets ``phase_started``), each warning its own key. The approach
-        and the insert there too while the truck goes on (lead 2026-12-17): less than ``TRACKING_GOES_ON_M`` nearer in
-        the whole stretch since the last multiple is the end."""
+        its overrun ends the mission as always; on the real core (#23 C2; every phase since the lead's 2026-12-28) it is a
+        ``tracking_slow`` warning at each multiple of the limit, ``phase_started`` untouched, the count restarting with the
+        tracking clock (a site that sets ``phase_started``), each warning its own key, and the ticks that drove nothing do
+        not count. A truck that gets nowhere near the pallet is the no-progress watch's."""
         ms = self.ms
         limit = self.tracking_limit(t)
-        elapsed = self.docking_elapsed(ms.phase_started, t)
-        docking_ = ms.phase in ("approach", "insert")
-        if self.real_transport_core() and (docking_ or ms.phase in REAL_PROGRESS_WARN_PHASES):
+        if self.real_transport_core():
+            elapsed = self._elapsed_without([*self.steer_stands, *self.covered_stands, *self.blocked_stands,
+                                             *self.own_stands, *self.held_stands], ms.phase_started, t)
             clock_ = (ms.phase, float(ms.phase_started))
             slow_ = getattr(self, "_tracking_slow", None)
             if slow_ is None or slow_[0] != clock_:
-                slow_ = self._tracking_slow = [clock_, 1, None]
-            if docking_ and slow_[2] is None:
-                slow_[2] = self.trackers[ms.phase].here_to_goal_m()  # from the first pose the follower read
+                slow_ = self._tracking_slow = [clock_, 1]
             if elapsed >= slow_[1] * limit:
                 last_ = ms.last_tracking
                 remaining_ = self.trackers[ms.phase].remaining_to_goal_m() if ms.phase in self.trackers else None
-                if docking_:
-                    here_ = self.trackers[ms.phase].here_to_goal_m()
-                    if here_ is None or slow_[2] - here_ < TRACKING_GOES_ON_M - 1e-9:
-                        self.hooks.dump_tracking("timeout", last_)
-                        self.hooks.require(False, f"Tracking timeout in {ms.phase}")
-                    slow_[2] = here_
                 self.hooks.warn(t, "tracking_slow", {
                     "phase": ms.phase, "elapsed_s": float(elapsed), "limit_s": float(limit), "count": int(slow_[1]),
                     "remaining_m": None if remaining_ is None else float(remaining_),
@@ -3996,6 +3993,7 @@ class MissionCore:
                     key=(*clock_, int(slow_[1])))
                 slow_[1] = int(elapsed // limit) + 1 if limit > 0 else slow_[1] + 1
             return
+        elapsed = self.docking_elapsed(ms.phase_started, t)
         if elapsed >= limit:
             self.hooks.dump_tracking("timeout", ms.last_tracking)
         self.hooks.require(elapsed < limit, f"Tracking timeout in {ms.phase}")
@@ -4012,6 +4010,20 @@ class MissionCore:
             self.steer_stands[-1][1] = float(t)
         else:
             self.steer_stands = [*self.steer_stands, [float(since), float(t)]]
+
+    own_stands = held_stands = ()  # [from, to] of the ticks the wheels were not driven: for the program's own waits (a late
+    # tick, a new ARM, an old pose or map), and before something in the way or not seen
+
+    def note_stand(self, since: float, t: float, *, held: bool) -> None:
+        """The real loop's last tick, from ``since`` to ``t``, drove nothing (lead 2026-12-28: a withdrawal of 0.55 m that
+        stood 40 of its 53 s was ended as too slow). None of it is the follower's time; the program's own waits are not
+        the no-progress watch's either."""
+        name = "held_stands" if held else "own_stands"
+        stands = getattr(self, name)
+        if stands and since - stands[-1][1] <= 1e-6:
+            stands[-1][1] = float(t)
+        else:
+            setattr(self, name, [*stands, [float(since), float(t)]])
 
     covered_stands = ()  # [from, to] of the stands before a direction the LiDAR gets nothing from though the map has a wall
     covered_sectors = ()
@@ -4042,9 +4054,10 @@ class MissionCore:
                                                       "sectors": list(self.covered_sectors)}
 
     def docking_elapsed(self, since: float, now: float) -> float:
-        """``work_elapsed`` without the approach's standing steers, the covered LiDAR's stands and the approach's own before
-        something in its way inside that interval."""
-        return self._elapsed_without([*self.steer_stands, *self.covered_stands, *self.blocked_stands], since, now)
+        """``work_elapsed`` without the approach's standing steers, the covered LiDAR's stands, the approach's own before
+        something in its way and the program's own waits inside that interval."""
+        return self._elapsed_without([*self.steer_stands, *self.covered_stands, *self.blocked_stands, *self.own_stands],
+                                     since, now)
 
     blocked_stands = ()  # [from, to] of the approach's stands before something in its way (``real_approach_blocked``)
 
@@ -4071,6 +4084,26 @@ class MissionCore:
         """The truck stands before something in its way, without a second's gap."""
         return self._blocked_since_s is not None and self._blocked_seen_s is not None and t - self._blocked_seen_s <= 1.0
 
+    INSERT_SHORT_M, INSERT_NEARER_M, INSERT_SHORT_S = 0.03, 0.005, 10.0
+
+    def _insert_stands_short(self, t: float, key, here: float | None) -> bool:
+        """The forks are in but for the last bit and have come no nearer (``INSERT_NEARER_M``) for ``INSERT_SHORT_S``, stands and all: in
+        far enough. The truck, 2026-12-28 21:13: 11 mm short for four minutes, then ended. At most ``INSERT_SHORT_M`` and half
+        of what the tips go past the pallet's middle."""
+        if here is None:
+            return False
+        near = self._insert_near
+        if near is None or near[0] != key or near[1] - here >= self.INSERT_NEARER_M:
+            near = self._insert_near = (key, float(here), float(t))
+        g = self.geometry
+        past = float(g.axle_to_fork_tip_m) - float(g.inserted_offset_m)
+        # the camera has the tips as deep as the way's end would (18.4 cm of 17.7 there, the map 11 mm short): in, no waiting
+        deep = self.insert_seen_depth_m is not None and self.insert_seen_depth_m >= float(g.pallet_depth_m) / 2.0 + past
+        return here <= min(self.INSERT_SHORT_M, past / 2.0) and (deep or float(t) - near[2] >= self.INSERT_SHORT_S)
+
+    _insert_near = None  # (the insert, the least way left, since when)
+    insert_seen_depth_m = None  # how deep the camera last read the tips in this insert (``RealLoop._deck_look_tick``)
+
     def _near_goes_on(self, t: float, here: float | None) -> bool:
         """Note where the truck is on its path and say whether it came ``TRACKING_GOES_ON_M`` nearer over the last
         ``PROGRESS_LIMIT_S`` of work time (True while that much time is not noted yet)."""
@@ -4092,7 +4125,7 @@ class MissionCore:
         ms, watch = self.ms, (self.obstacle or {}).get("progress") or {}
         if self._blocked_seen_s is None or t - self._blocked_seen_s > 1.0 or watch.get("phase") != ms.phase:
             return None
-        if ms.phase in REAL_PROGRESS_WARN_PHASES or self.approach_blocked_on():
+        if ms.phase in REAL_GOES_ON_PHASES or self.approach_blocked_on():
             stood_ = 0.0 if self._blocked_since_s is None else float(self.commands.work_elapsed(self._blocked_since_s, t))
             return None if stood_ < BLOCKED_SHOWN_S else {"phase": ms.phase, "since_s": stood_, "limit_s": None,
                                                           "tries": int(self.blocked_replans_used), "why": self._blocked_why_now}
@@ -4633,6 +4666,10 @@ class MissionCore:
                 # correction moved back drives on (Codex round 4)
                 # A C standing inside them arrives by its tracker: its retry begins there, and wheels stopped at once
                 # would leave its first DRIVE unproven
+                self._end_miss, beside_ = key_, True
+            elif (slam is not None and ms.phase == "insert" and tracking.status == "tracking"
+                    and not tracking.at_cusp and not tracking.off_path
+                    and self._insert_stands_short(t, key_, trackers["insert"].here_to_goal_m())):
                 self._end_miss, beside_ = key_, True
             c_end_ = self._end_miss == key_
         if c_end_:
@@ -9749,7 +9786,7 @@ class MissionCore:
 
     # the latest instant a DRIVE decided this tick may be written (the real loop's SLOW_TICK_S + EVIDENCE_READ_MAX_S;
     # a test pins the sum): the real truck's permission asks the evidence there (real safety wiring design 7.1 6)
-    WRITE_MARGIN_S = 0.035
+    WRITE_MARGIN_S = 0.045
 
     def _pocket_query(self, t: float, rear, kappa: float, requested_speed: float, speed_: SafetySpeed, lift: float,
                       allowed: float, why: str, layer_fn, end_kw: dict | None = None):
@@ -13674,6 +13711,10 @@ class MissionCore:
         return self._c_straight_in(self.hooks.rear(), c)
 
     _c_straight_failed = None  # the mission whose straight way in could not be planned
+    # how far aside and turned a load may lie that is reckoned as square and centred: its outline then reaches 42 mm past the
+    # nominal one at most (35 + 295 / 2 x 0.05), inside the obstacle layer's own 50 mm. 20 mm and 0.02 rad sent a truck back
+    # that had room beside both blades (2026-12-28: six of eight). It is put down that much off its place at most
+    C_SEAT_SIDE_M, C_SEAT_RAD = 0.035, 0.05
     C_STRAIGHT_IN_LEAST_M = 0.02  # less than this before the approach's end is no straight to drive
 
     def _c_straight_in(self, rear, c: dict) -> dict:
@@ -13703,7 +13744,8 @@ class MissionCore:
         ahead = straight + float(c["approach_gap_m"]) + geometry_.axle_to_fork_tip_m + float(c["deck_depth_m"]) / 2.0
         seat = float(geometry_.inserted_offset_m)
         said["load_rel"] = list(compose(invert(compose((x, y, yaw), (ahead - seat, 0.0, 0.0))), said.pop("pallet")))
-        if not getattr(self.options, "s10_stop_at_lift", False) and not on_the_seat(said["load_rel"], seat):
+        if not getattr(self.options, "s10_stop_at_lift", False) and not on_the_seat(
+                said["load_rel"], seat, side_m=self.C_SEAT_SIDE_M, turned_rad=self.C_SEAT_RAD):
             return {**said, "why": "load_off_seat"}
         return {**said, "straight_m": straight, "target": [x + ahead * math.cos(yaw), y + ahead * math.sin(yaw), yaw]}
 
@@ -15102,6 +15144,7 @@ class MissionCore:
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
         self.covered_stands, self.covered_sectors, self.blocked_stands = (), (), ()
+        self.own_stands = self.held_stands = ()
         self.real_cusp_ready = self._stand_check = self._stand_left = None  # a stand at a leg's end is that way's
         self.observe_failed_needed = None
         self.fresh_depth_wait = None

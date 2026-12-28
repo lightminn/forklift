@@ -97,13 +97,13 @@ def test_a_wait_reason_that_comes_up_at_the_first_byte_sends_the_wait_frame():
     assert r.permit.state in (ra.READY, ra.DRIVING)  # a wait, not a latch
 
 
-def test_30_ms_spent_before_the_first_byte_sends_the_wait_frame():
+def test_40_ms_spent_before_the_first_byte_sends_the_wait_frame():
     r = driving()
     real = r.transport.transmit
 
     def slow(host, now, gate):
-        # past 30 ms (a wait) but before decision + W - A (34 ms, 6a: every DRIVE, the wait frame too, is held there)
-        r.tick_cost_ns = 33 * MS
+        # past 40 ms (a wait) but before decision + W - A (44 ms, 6a: every DRIVE, the wait frame too, is held there)
+        r.tick_cost_ns = 43 * MS
         return real(host, now, gate)
 
     r.transport.transmit = slow

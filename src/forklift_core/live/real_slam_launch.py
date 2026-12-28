@@ -177,9 +177,11 @@ def laser_list(xyz_yaw) -> str:
 
 def _laser(prep) -> str:
     from forklift_core.live.real_run import bridge_laser_xyz_yaw
+    from forklift_core.live.real_site import map_laser
 
     try:
         value = bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m)
+        value = map_laser(getattr(getattr(prep, "site", None), "bundle", None)) or value
     except (TypeError, ValueError, AttributeError) as err:
         raise LaunchRefused("laser_invalid") from err
     return laser_list(value)

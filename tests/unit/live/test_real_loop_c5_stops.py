@@ -57,7 +57,7 @@ def real_gate(r):
     revolution inside one approved segment can be ``on`` and only the gate's own rules turn it off (Codex PR-c1 impl
     rounds 4-5 P2)."""
     from forklift_core.live.inside_free_gate import Approval, InsideFreeGate
-    from forklift_core.live.real_loop import LATE_TICK_S
+    from forklift_core.live.real_loop import LATE_START_S
 
     m = r.mcu
     m.count_valid = True
@@ -65,7 +65,7 @@ def real_gate(r):
             "lift_origin_count": m.LIFT_ORIGIN, "lift_epoch": m.LIFT_EPOCH, "lidar_sha256": "rig"}
     gate = InsideFreeGate(approvals={k: Approval((-1.0, 1.0), bind) for k in ("loaded", "unloaded")},
                           counts_per_m=m.COUNTS_PER_M, reading_error_m=0.001, speed_bound_mps=0.02,
-                          lidar_sha256="rig", transition_margin_s=LATE_TICK_S)
+                          lidar_sha256="rig", transition_margin_s=LATE_START_S)
     r.loop.inside_free = gate
     r.layer.inside_free_gate = gate.verdict
     return gate

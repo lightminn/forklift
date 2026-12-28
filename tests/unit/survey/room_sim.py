@@ -14,7 +14,10 @@ from forklift_core.sensors.lidar_cfg import load_lidar_config
 
 FOOTPRINT = Footprint(1.29, 0.17, 0.36)  # pallet_mission's unloaded footprint (forks included)
 LIDAR = load_lidar_config()  # the truck's own: where it stands, how it is turned and what the body hides
-MOUNT = (LIDAR.mount[0], LIDAR.mount[1], LIDAR.mount[3])  # x, y, yaw from the rear axle
+TRUCK_MOUNT = (LIDAR.mount[0], LIDAR.mount[1], LIDAR.mount[3])  # x, y, yaw from the rear axle
+# the rooms' figures -- which corner is left, how long the way -- are of one turned 180 degrees: they scatter by a metre or
+# several for every half degree either way, the ground covered (94-96 %) does not (177-183 degrees, 2026-12-29)
+MOUNT = (*TRUCK_MOUNT[:2], math.pi)
 LIDAR_X_M = MOUNT[0]
 ISAAC_MOUNT = (0.22, 0.0, 0.0)  # the Isaac runner's LiDAR, for the rooms and drift rates that are its own
 MAST_X_M = 0.85  # an assumed self-hit target (the mast) in front of the LiDAR, inside the outline
@@ -22,7 +25,7 @@ MAST_X_M = 0.85  # an assumed self-hit target (the mast) in front of the LiDAR, 
 
 
 def laser_pose(rear, mount=None):
-    """The scan's origin and heading with the rear axle at ``rear``: the truck's own mount, or ``mount`` (x, y, yaw)."""
+    """The scan's origin and heading with the rear axle at ``rear``: ``MOUNT``, or ``mount`` (x, y, yaw)."""
     mx, my, myaw = MOUNT if mount is None else mount
     c, s = math.cos(rear[2]), math.sin(rear[2])
     return rear[0] + mx * c - my * s, rear[1] + mx * s + my * c, rear[2] + myaw

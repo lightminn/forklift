@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
 import explore_scenes  # noqa: E402
-from room_sim import FOOTPRINT, ISAAC_MOUNT, MOUNT, Room, coverage, run  # noqa: E402
+from room_sim import FOOTPRINT, ISAAC_MOUNT, TRUCK_MOUNT, MOUNT, Room, coverage, run  # noqa: E402
 
 from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult  # noqa: E402
 from forklift_core.survey.explore import (  # noqa: E402
@@ -65,6 +65,14 @@ def test_rooms_complete_cover_and_return(name):
     assert math.hypot(x - start[0], y - start[1]) <= 0.3
     if name != "rectangle":  # the rectangle is seen whole from the start; the others need a drive
         assert legs >= 2
+
+
+@pytest.mark.parametrize("name", sorted(ROOMS))
+def test_the_rooms_are_covered_with_the_lidar_turned_as_the_truck_s_is(name):
+    room, start = ROOMS[name]
+    ex, path, _ = run(room, zone_of(room), start, factory(), mount=TRUCK_MOUNT)
+    assert ex.end in ("complete", "partial") and coverage(room, ex) >= 0.90 and not room.overlaps(path)
+    assert math.hypot(path[-1][0] - start[0], path[-1][1] - start[1]) <= 0.3
 
 
 @pytest.mark.parametrize("mast_deg", [0.0, 10.0])

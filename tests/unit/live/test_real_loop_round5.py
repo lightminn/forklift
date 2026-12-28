@@ -69,13 +69,13 @@ def test_an_evidence_read_slower_than_its_bound_refuses_the_write():
 
 
 def test_the_wait_target_holds_through_repeated_first_byte_refusals():
-    """Round 5 P1-4: each tick's moving candidate refused at its first byte (35 ms) -- the wait goes on at the target
+    """Round 5 P1-4: each tick's moving candidate refused at its first byte (45 ms) -- the wait goes on at the target
     it took first, on the same generation, while the measured lift sags."""
     r = driving()
     real = r.transport.transmit
 
     def slow(host, now, gate):
-        r.tick_cost_ns = 35 * MS
+        r.tick_cost_ns = 45 * MS
         try:
             return real(host, now, gate)
         finally:

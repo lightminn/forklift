@@ -108,14 +108,16 @@ def test_half_the_bound_withdraws_an_engineering_basis_only(basis, exceeded):
 
 
 @pytest.mark.parametrize("receipt_us, broken", [(35_500, False), (36_600, True)])
-def test_a_stand_basis_is_withdrawn_exactly_when_the_source_stops(receipt_us, broken):
-    """30 ms bound: the source stops past 31 ms of spread (its own slack), and so does the approval."""
+def test_a_stand_basis_drops_a_late_sample_and_stays(receipt_us, broken):
+    """30 ms bound: a sample past 31 ms of spread (the source's own slack) is dropped; alone it neither withdraws the approval
+    nor stops the source (2026-12-28)."""
     raw = raw_imu(**STAND)
     s = ImuSource(imu_source_config_from(raw), operating=True, approval=imu_timing_approval(raw), now_ns=Clock())
     s.push(100 * MS, "a", 0, "hardware_clock", G)
     s.push(100 * MS + receipt_us * 1000, "a", 5_000, "hardware_clock", G)
     s.samples(200 * MS, 64)
-    assert s.delay_diag()["exceeded"] is broken and (s.stopped == "clock_mismatch") is broken
+    d = s.delay_diag()
+    assert not d["exceeded"] and d["late_n"] == int(broken) and s.stopped is None
 
 
 def test_an_operating_source_stands_on_a_verified_engineering_approval():
@@ -283,12 +285,13 @@ def test_a_spread_over_half_the_bound_is_exceeded_while_the_source_still_stands(
 
 def test_a_clock_mismatch_is_itself_withdrawal_evidence_with_its_spread():
     s, clock, _ = operating()
-    _jittered(s, [0, 35])
-    clock.ns = 200 * MS
-    s.samples(clock.ns, 64)
+    _jittered(s, [0] + [35] * 110)  # late for longer than half a second: the clocks are apart
+    clock.ns = 800 * MS
+    while s.samples(clock.ns, 64):
+        pass
     d = s.delay_diag()
-    assert s.stopped == "clock_mismatch" and d["exceeded"] is True
-    assert d["mismatch_ns"] == pytest.approx(35 * MS, abs=0.01 * MS) and d["stopped"] == "clock_mismatch"
+    assert s.generation_why == "clock_mismatch" and d["apart"] is True and d["exceeded"] is True
+    assert d["mismatch_ns"] == pytest.approx(35 * MS, abs=0.06 * MS) and d["stopped"] is None  # less the drift allowed
 
 
 def test_no_judged_sample_leaves_the_spread_unknown():
@@ -322,7 +325,7 @@ def test_a_set_probe_is_answered_while_the_callback_holds_the_queue_lock():
 
 
 def test_a_mismatch_just_over_the_tolerance_keeps_its_spread():
-    """Codex 5b-2b round 1 P3: compared in the judgement's own units, so a stop always names its spread."""
+    """Codex 5b-2b round 1 P3: compared in the judgement's own units, so a late sample always names its spread."""
     s, clock, _ = operating()
     # the second sample 5003 us of device time later and its receipt the bound + 1 ms + 501 ns later than that: its
     # spread is the tolerance + 0.7 ns in the judgement's 10 x ns units (5003 of them the 100 ppm drift allowance)
@@ -331,7 +334,7 @@ def test_a_mismatch_just_over_the_tolerance_keeps_its_spread():
     clock.ns = 300 * MS
     s.samples(clock.ns, 64)
     d = s.delay_diag()
-    assert s.stopped == "clock_mismatch" and d["mismatch_ns"] is not None and d["exceeded"] is True
+    assert d["late_n"] == 1 and d["late_max_ns"] is not None and d["exceeded"] is True
 
 
 # --- Codex 5b-2b review round 2 --------------------------------------------------------------------------------------

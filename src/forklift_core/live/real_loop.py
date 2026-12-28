@@ -57,19 +57,29 @@ from forklift_core.safety.arbiter import DEFERRED, Feedback, OperatorWait
 from forklift_core.safety.truth_access import SafetySpeed
 
 TICK_S = 1 / 50
-DRIVE_LIFE_S = 0.10  # a decision's absolute life from its tick (the MCU's cap is 150 ms)
+# a decision's absolute life from its tick: the MCU's own cap. At 0.10 a cycle of 40 ms followed by a slow one left the board without
+# a command 58 times in one round trip of the truck (2026-12-28 20:52), each a new ARM of 2-3 s. The stop it is planned with
+# (obstacle_layer_real.yaml ``latency_s`` 0.30) and the travel of a silence (``cap_ms``) had the cap in them already
+DRIVE_LIFE_S = 0.15
 # U3b-2 (Codex round 2 P1): the truck as the eyes left it, from the used D5 confirmation to the first ARM written --
 # odometry travel and heading, and the lift beyond the port's own still tolerance
 D5_STILL_M = 0.01
 D5_STILL_RAD = math.radians(0.5)
 PARTS_TICK_S = 0.020  # a tick longer than this says in its row where its time went (``TickRecord.slow_parts``)
-SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
-LATE_TICK_S = 0.060  # over this (or the start interval) once: the driving truck stands and goes on; else the emergency branch
+# the tick's own elapsed time before its first write: over this, a wait (design 3). 30 ms until 2026-12-28, 25 with the read below:
+# 28 % of the truck's 28369 moving frames that night came later (p50 of its ticks 18 ms), at 40 ms 0.4 % do. What it bounds, the age
+# of what the frame was decided on, is asked for at ``WRITE_MARGIN_S``, which moves with it
+SLOW_TICK_S = 0.040
+OWN_LATE_S = 0.030  # over this a STATE grown old in the tick is the tick's doing, not the link's: the truck stands armed
+LATE_TICK_S = 0.060  # over this once: the driving truck stands and goes on; else the emergency branch
+# the same for the start interval: the last command still lives. At 60 ms the truck's ordinary third 20 ms slot (60.1) was one,
+# 178 stands of 0.5 s in that round trip
+LATE_START_S = 0.085
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
 # this many start intervals over SLOW_START_S in a row: the truck stands (docs/plans/2026-12-17-short-stall-hold.md). One missed
 # 20 ms start (40 ms) is none of them, however often: the truck, 2026-12-28 (op1), stood 0.5 s for every three and got nowhere
 SLOW_STARTS = 3
-SLOW_START_S = 0.050
+SLOW_START_S = 0.065
 MAX_STATES_PER_TICK = 64
 EVIDENCE_READ_MAX_S = 0.005  # the first byte's evidence read must take no longer (its ages are judged at its start)
 SAMPLES_KEPT = 128
@@ -86,14 +96,15 @@ WRITE_MARGIN_S = SLOW_TICK_S + EVIDENCE_READ_MAX_S  # 5d (7.1 6): the latest wri
 # read-to-write latency, measured on the board day); a position-holding frame's sample at most this old, at the frame's
 # making and again at its write; the axis watch's alarm thresholds over a holding span (provisional, S4)
 WRITE_ALLOWANCE_S = 0.001
-HOLD_SAMPLE_MAX_AGE_S = 0.070  # one 20 ms read period + link delay headroom 10 ms + W 35 ms + the 5 ms lookahead
+HOLD_SAMPLE_MAX_AGE_S = 0.080  # one 20 ms read period + link delay headroom 10 ms + W 45 ms + the 5 ms lookahead
 WAIT_LIFT_RISE_M = 0.005
 WAIT_STEER_MOVE_RAD = 0.02
 # with the measured table: how far the wheels may turn in one stand. A turned steering lets go as the truck waits: the wheels by
 # up to 0.042 rad in the 2751 stands of the truck's 2026-12-28, twice that here; a motor that goes on by itself passes it
 WAIT_WHEELS_TURN_RAD = 0.08
 HOLDING_KINDS = ("hold", "stop")
-LET_GO = ("tick_late", "measurement_stale", "evidence_slow")  # the send's own lateness: the board's command runs out behind it
+# the send's own lateness: the board's command runs out behind it; and the tilt watch's samples missing for a moment
+LET_GO = ("tick_late", "measurement_stale", "evidence_slow", "imu_late")
 KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence")  # did not pass in time: the mission is kept for a person
 REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 ARM_REFUSED = tuple(f"rejected: {r}" for r in (  # by the board's state; its others (a stale echo, still stopping) pass by themselves
@@ -268,7 +279,11 @@ PARENT_READ_HOLD_S = 30.0
 START_RETRY_S = PARENT_READ_HOLD_S
 SLAM_OLD = "slam:stale"  # the readiness's name for a pose reply past SLAM_MAX_AGE_S
 START_PASSING = ("not_still", "outstanding", SLAM_OLD)  # the pre-ARM refusals a standing truck passes by itself
-IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation")
+IMU_PASSING = ("imu_wait_expired", "not_still", "imu_no_baseline", "imu_not_still", "imu_backlog", "imu_generation",
+               "imu_baseline_unsteady")  # (the truck touched as it starts)
+# no baseline for the tilt watch because its samples are missing: standing so long for them (one takes 0.05 s of them),
+# the start goes on without the watch, as before there was one, told and recorded (lead 2026-12-28)
+IMU_ABSENT, IMU_WAIT_S = ("imu_no_baseline", "imu_wait_expired", "imu_backlog", "imu_generation"), 5.0
 # plan 2026-12-10-rate-guard-autonomy-observe D3 (lead 2026-12-10): a mission submitted before the MCU clock rate is
 # verified waits at its ARM for the verdict; past this the mission ends with the reason (about b / rho of baseline:
 # 10-40 s on the real link)
@@ -741,6 +756,8 @@ class RealLoop:
         self._gyro_on, self._gyro_ns = False, 0
         self.imu_backlog = False  # the last IMU read reached its per-call cap (6a-2b design 10.7)
         self.imu_gen_unknown = False  # the last read could not ask the source's generation (PR 7 design 5)
+        self.imu_off: str | None = None  # why the truck goes without the tilt watch, until a stand has a baseline again
+        self._imu_absent = None  # (mission id, since ns): standing for the samples of a baseline
         self._imu_wait_until: dict = {}  # mission id -> the baseline's wait deadline (host ns), set once
         self._watch_rx: int | None = None
         # the host monotonic clock the tick's own elapsed time is read on before the first write (design 3); the
@@ -1589,7 +1606,7 @@ class RealLoop:
         g = self.core.geometry
         fit = c["fit"]
         try:
-            target = target_insertion_depth_m(float(c["deck_depth_m"]), g.carriage_limit_m, g.insertion_reserve_m)
+            target = target_insertion_depth_m(float(c["deck_depth_m"]), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
         except (TypeError, ValueError):
             target = None
         tracker = {"lateral_m": cr.TRACKER_LATERAL_M, "yaw_rad": cr.TRACKER_YAW_RAD, "stop_m": c.get("stop_error_m")}
@@ -2108,6 +2125,7 @@ class RealLoop:
             # refusal and evidence boundaries (plan 2.5)
             "operating": self.operating,
             "imu_unqualified": self.imu_unqualified,
+            "imu_off": self.imu_off,
             # plan D4: the MCU clock-rate verdict (None without a delay bound)
             "rate": None if self.rate is None else {**self.rate.view(),
                                                      "holding_arm_s": None if self._rate_hold is None
@@ -2745,6 +2763,8 @@ class RealLoop:
                     pallet = None if pickup is None else (float(pickup.x_m), float(pickup.y_m), float(pickup.yaw_rad))
                 elif phase == "withdraw" and not self.core._raised_drop_real():  # noqa: SLF001
                     pallet = self.core.placed_pose_now()
+            if phase != "insert" or pallet is None:
+                self.core.insert_seen_depth_m = None
             if pallet is None:
                 self.deck_seen = None
                 done = look.end()
@@ -2767,6 +2787,7 @@ class RealLoop:
             self._emit({"t": name, "ns": int(now_ns), "by_map": list(by_map), "steered_by": seen, **row})
             if row.get("face") and phase == "insert":
                 self.deck_seen = {k: row[k] for k in ("tip_m", "side_m", "gap_m", "yaw_deg")} | {"steers": seen is not None}
+                self.core.insert_seen_depth_m = -float(row["tip_m"])
 
     GYRO_BATCH_S = 0.2
 
@@ -3570,12 +3591,15 @@ class RealLoop:
         revision, session, lease, the confirmed geometry (no preview), the moves left, the odometry and
         relocalization it was given under and the STOP count. B's registration rules stay as they are."""
         a, m_ = self.link.a, self.core.commands.mission
+        seen = self.recognition.observe  # what an earlier job read is not this one's (the truck, 2026-12-28 21:06)
         self._relook = {
+            "before": None if seen is None else seen.get("observe_id"),
             "serial": int(m_.register_serial), "pallet_id": m_.pallet_id, "handled": None, "looks": 0, "moves": 0,
             "steps": [], "state": None, "way_mission": self.core.commands.mission_id,
             "auth": {"b": {k: v for k, v in b_in.items() if k not in ("preview_ok", "preview_area", "relook_m", "goes_on")},
                      "destination_id": m_.destination_id, "targets_revision": int(m_.targets_revision),
                      "session_epoch": int(a.session_epoch), "lease_id": None if a.lease is None else a.lease.lease_id,
+                     "client_id": None if a.lease is None else a.lease.client_id,
                      "stops": int(a.stops), "odom_gen": self.odom_gen,
                      "reloc_key": list(self._rec_view(now_ns).reloc_key)}}
         self.relook_last = None
@@ -3623,8 +3647,12 @@ class RealLoop:
             return "registration_changed"
         if int(a.session_epoch) != auth["session_epoch"]:
             return "session_changed"
-        if a.lease is None or a.lease.lease_id != auth["lease_id"]:
+        if a.lease is None:
             return "lease_changed"
+        if a.lease.lease_id != auth["lease_id"]:
+            if a.lease.client_id != auth.get("client_id"):
+                return "lease_changed"
+            auth["lease_id"] = a.lease.lease_id  # the same operator's page, back from a lost connection
         if self.odom_gen != auth["odom_gen"] or not self.odom_continuous:
             return "odometry_broken"
         if list(self._rec_view(now_ns).reloc_key) != list(auth["reloc_key"]):
@@ -3693,7 +3721,7 @@ class RealLoop:
         if rl is None or rl["serial"] != serial:
             rl = self._relook = {"serial": serial, "pallet_id": h["pallet_id"], "handled": None, "looks": 0,
                                  "moves": 0, "steps": [], "state": None, "auth": None}
-        if o["observe_id"] == rl["handled"]:
+        if o["observe_id"] in (rl["handled"], rl.get("before")):
             return
         if self._relook_broken_off(rl, o, now_ns):
             return
@@ -3708,6 +3736,8 @@ class RealLoop:
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
         rl["seen"] = self._relook_seen(rl, o, now_ns)
+        if why != "read" and not (why is None and self._go_by_this(o, now_ns)) and self._go_line_first(rl, o, now_ns, base):
+            return
         if o.get("look_for") is not None and why is None and self._relook_nearer(rl, o, now_ns, base):
             return
         if why is not None:
@@ -3761,6 +3791,8 @@ class RealLoop:
         bend = self._relook_bend(rl, float(step))
         rl.update(state="waiting", since_ns=int(now_ns), step_m=float(step), observe_id=o["observe_id"], bend=bend,
                   token=tuple(cam[1]), mount=cam[2], due=False, wait_s=0.0 if rl.get("goes_on") else RELOOK_WAIT_S)
+        if rl.get("handled") is not None:
+            rl["observe_id"] = rl["handled"]  # the last look, though it had no frame and the camera is the one's before it
         self._relook_note(rl, "waiting", step_m=float(step), wait_s=rl["wait_s"],
                           **({} if bend is None else {"bend_inv_m": [round(k, 4) for k in bend]}), **base)
 
@@ -3932,7 +3964,6 @@ class RealLoop:
         the pallet -- as this stand's look read it, else as registered. None, straight on: too short, in line already, one
         of two pallets, the file ``straight_step`` there, or the steered way nearer the pallet or something low than a step may
         go. What the LiDAR sees and the pallet's outline are asked of it by the planner, which goes straight instead."""
-        from forklift_core.mission.cargo import LOADED_SEAT_M, LOADED_SEAT_RAD
         from forklift_core.planning import step_bend
 
         rec_, h, file_ = self.recognition, self.recognition.handoff, self.recognition.s.straight_step
@@ -3947,7 +3978,7 @@ class RealLoop:
         turn = math.remainder(turn, math.tau)
         bend = step_bend.pick((fx, fy, turn), d, depth_m=float(fit.depth_line_m),
                               room_m=float(fit.m_eff_m) - self.LINED_UP_GAP_M, centre_m=float(rec_.s.spec.deck_depth_m) / 2,
-                              seat=(LOADED_SEAT_M, LOADED_SEAT_RAD))
+                              seat=(self.core.C_SEAT_SIDE_M, self.core.C_SEAT_RAD))
         if bend is None or not any(bend):
             return None
         way, _ = step_bend.way((0.0, 0.0, 0.0), bend, d)
@@ -4242,9 +4273,9 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, aim=None, stood=(None, 0), broken=None,
-                  blocked=None, faces=[])
-        rl["auth"].update(lease_id=a.lease.lease_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
+        rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
+                  stood=(None, 0), broken=None, blocked=None, faces=[])
+        rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 
     def go_ends(self, why: str) -> None:
@@ -4345,6 +4376,7 @@ class RealLoop:
         rec_, view = self.recognition, self._rec_view(now_ns)
         if self.placement is None or view.correction is None or rec_.c_why(cand, res, view) is not None:
             return False  # the registration's to say
+        cand, res = self._go_same_angle(rl, cand, res, view.correction)
         c = rec_.c_register_inputs(cand, res, view)
         pose = tuple(float(v) for v in pallet_centre(c["face_map"], float(rec_.s.spec.deck_depth_m)))
         said = self.core.c_in_line(self._c_inputs_of(SimpleNamespace(
@@ -4352,13 +4384,25 @@ class RealLoop:
             correction=tuple(view.correction), extra={"c_region": self._c_region_of(c)})))
         if said.get("why") in GO_IN_LINE:
             return False
-        lines = [*(rl.get("lines") or ()), {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}]
+        line = {k: said.get(k) for k in ("why", "side_m", "yaw_deg", "gap_m")}
+        first, rl["out_of_line"] = rl.get("out_of_line"), None
+        if first is None or first["gen"] != rec_.handoff_gen:
+            # one read's angle is up to 3 degrees out (truck 2026-12-28 23:10: 2.9 off, and in line at the next read with
+            # nothing moved): backed off for only when a second one from this stand has it out of line too
+            refused, fields = self._real_request_("recognize", {"stage": "C", "pallet_id": rl["pallet_id"]}, relook=True)
+            if refused is None:
+                rl["out_of_line"] = {"gen": rec_.handoff_gen, "read": (cand, res), "o": o,
+                                     "asked": fields.get("observe_id")}
+                self._relook_note(rl, "observing", why="out_of_line_once", line=line, next_observe_id=fields.get("observe_id"),
+                                  **base)
+                return True
+        lines = [*(rl.get("lines") or ()), line]
         rl["lines"] = lines
         room = [-1.0 if x["gap_m"] is None else float(x["gap_m"]) for x in lines]
         if sum(x <= max(room[:i]) + GO_ROOMIER_M for i, x in enumerate(room) if i) >= GO_WAYS:
             self._relook_person(rl, "not_in_line", lines=lines)
             return True
-        aim = pallet_centre(self._go_face(rl, c["face_map"], int(cand.votes)), float(rec_.s.spec.deck_depth_m))
+        aim = pallet_centre(self._go_face(rl, c["face_map"]), float(rec_.s.spec.deck_depth_m))
         aim = tuple(float(v) for v in aim)
         near = None  # come up from too close, on its near read's outline: on this one's again
         if rec_.registration.extra.get("near") is not None:
@@ -4376,16 +4420,82 @@ class RealLoop:
         rl.update(aim=aim, state="moved", since_ns=int(now_ns))  # registered at the next tick, once it stands
         return True
 
+    def _go_line_first(self, rl: dict, o: dict, now_ns: int, base: dict) -> bool:
+        """The look again (``_go_line``) read nothing to go by: the truck is out of line as the one before it had the pallet."""
+        first, cam = rl.get("out_of_line"), self.recognition.observed_camera
+        if (first is None or first["gen"] != self.recognition.handoff_gen or first["asked"] != o["observe_id"]
+                or rl.get("state") == "person"):
+            return False
+        if cam is None or cam[0] != o["observe_id"]:
+            o = first["o"]  # not a frame came in the look again: the camera is the first one's
+        return self._go_line(rl, o, *first["read"], now_ns, base)
+
+    def _go_by_this(self, o: dict, now_ns: int) -> bool:
+        """A look to look nearer after (``look_for``) read the pallet all the same, for a registration to take."""
+        from forklift_core.live.recognition_worker import c_gate
+
+        cand, res = self._relook_candidate(o)
+        return (o.get("look_for") is not None and cand is not None and int(cand.votes) >= GO_VOTES and c_gate(cand) is None
+                and self.recognition.c_why(cand, res, self._rec_view(now_ns)) is None)
+
+    def _go_same_angle(self, rl: dict, cand, res, correction) -> tuple:
+        """(the read noted, its angle the one all reads of this start have it at (``_go_face``), its result): what is judged,
+        registered and gone in on. Its place is its own: that repeats to millimetres where a read's angle, of two frames
+        sometimes, is 1-3 degrees out (truck 2026-12-28 23:10, ten reads)."""
+        rec_, face = self.recognition, tuple(float(v) for v in compose(tuple(correction), tuple(cand.face_odom)))
+        noted = rl.setdefault("noted", set())
+        if cand.candidate_id not in noted:
+            noted.add(cand.candidate_id)
+            rl.setdefault("faces", []).append((face, max(1, int(cand.votes))))
+            if self._go_turned(self._go_same_place(rl, face)):
+                rl["faces"] = rl["faces"][-1:]  # the pallet was turned since: what was read before says nothing of it
+        turn = math.remainder(self._go_face(rl, face)[2] - face[2], math.tau)
+        if abs(turn) < 1e-9 or cand.candidate_id not in rec_._results:  # noqa: SLF001
+            return cand, res
+        x, y, yaw = (float(v) for v in cand.face_odom)
+        same = dataclasses.replace(cand, face_odom=(x, y, math.remainder(yaw + turn, math.tau)))
+        res = dataclasses.replace(res, candidates=tuple(same if c.candidate_id == cand.candidate_id else c for c in res.candidates))
+        row = rec_.table._rows.get(cand.candidate_id)  # noqa: SLF001
+        if row is not None:
+            rec_.table._rows[cand.candidate_id] = (same, *row[1:])  # noqa: SLF001
+        rec_._results[cand.candidate_id] = res  # noqa: SLF001
+        self._emit({"t": "read_angle", "candidate_id": cand.candidate_id, "votes": int(cand.votes),
+                    "read_deg": math.degrees(face[2]), "used_deg": math.degrees(face[2] + turn), "reads": len(rl["faces"])})
+        return same, res
+
     @staticmethod
-    def _go_face(rl: dict, face_map, votes: int) -> tuple:
+    def _go_same_place(rl: dict, face_map) -> list:
+        """The reads so far that have the pallet where ``face_map`` has it, against it, by their angle: (x, y, yaw, votes)."""
+        x, y, yaw = (float(v) for v in face_map)
+        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in rl.get("faces") or ()]
+        return sorted((q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M), key=lambda q: q[2])
+
+    @staticmethod
+    def _go_middle(same: list) -> float:
+        """The angle most votes give."""
+        total, so_far, middle = sum(q[3] for q in same), 0, 0.0
+        for q in same:
+            so_far, middle = so_far + q[3], q[2]
+            if 2 * so_far >= total:
+                break
+        return middle
+
+    @classmethod
+    def _go_turned(cls, same: list) -> bool:
+        return abs(cls._go_middle(same)) > RELOOK_FALSE_RAD  # farther out than a read is
+
+    @classmethod
+    def _go_face(cls, rl: dict, face_map) -> tuple:
         """The face (map) the next way goes to: the reads of this start so far, by their votes, that have the pallet where
-        this one has it (nobody moved it between). One read's place repeats to a centimetre or two and its angle to 1-2
-        degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five ways in turn missed (truck 2026-12-28)."""
-        reads = rl.setdefault("faces", [])
-        reads.append((tuple(float(v) for v in face_map), max(1, int(votes))))
-        x, y, yaw = reads[-1][0]
-        same = [(fx - x, fy - y, math.remainder(fyaw - yaw, math.tau), n) for (fx, fy, fyaw), n in reads]
-        same = [q for q in same if math.hypot(q[0], q[1]) <= GO_SAME_M and abs(q[2]) <= GO_SAME_RAD]
+        ``face_map`` has it (nobody moved it between) and near the angle most votes give. One read's place repeats to a
+        centimetre or two and its angle to 1-2 degrees only, 3-5 cm at the rear axle: aimed at the last one alone, five
+        ways in turn missed (truck 2026-12-28)."""
+        x, y, yaw = (float(v) for v in face_map)
+        same = cls._go_same_place(rl, face_map)
+        if not same:
+            return x, y, yaw
+        middle = 0.0 if cls._go_turned(same) else cls._go_middle(same)
+        same = [q for q in same if abs(q[2] - middle) <= GO_SAME_RAD]
         total = sum(q[3] for q in same)
         dx, dy, dyaw = (sum(q[i] * q[3] for q in same) / total for i in range(3))
         return x + dx, y + dy, yaw + dyaw
@@ -4417,7 +4527,8 @@ class RealLoop:
         """Read: registered, confirmed and submitted by the loop (``_go_due``, after the cycle's console requests)."""
         cand, res = self._relook_candidate(o)
         if cand is None or int(cand.votes) < GO_VOTES:
-            self._relook_person(rl, "few_reads", **base)
+            if not self._go_line_first(rl, o, now_ns, base):
+                self._relook_person(rl, "few_reads", **base)
             return
         if self._go_line(rl, o, cand, res, now_ns, base):
             return
@@ -4539,7 +4650,8 @@ class RealLoop:
             self._relook_person(rl, "blade_way_blocked", blocked=n)
             return
         at = self.core.targets.pallets[rl["pallet_id"]].pose
-        rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None, state="moved",
+        rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None,
+                  out_of_line=None, state="moved",
                   since_ns=int(now_ns), in_mission=None)  # registered at the next tick, once it stands
         self._relook_note(rl, "moved", why="blade_way_blocked", blocked=n)
 
@@ -5100,7 +5212,9 @@ class RealLoop:
         if not out and supports is None:
             return None
         blades = None if rec is None else rec.s.fork_blades
-        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)), supports=supports)
+        load = ((core.state.get("c_mission") or {}).get("insert_end_fit") or {}).get("load_rel")
+        return OthersOnRoute(tuple(out), tuple(tuple(q) for q in truck_parts(g, blades)), supports=supports,
+                             load=None if load is None else tuple(float(v) for v in load))
 
     def planning_ready(self, newer_than_s=None) -> bool:
         """The planning grid of the frozen pallet and the applied correction generation is installed, and the layer is
@@ -5201,7 +5315,10 @@ class RealLoop:
                 "judge": self._c_judge(fz, stop_err), "warnings": warnings,
                 **({"line_up": self._c_line_up(reg)} if self._relook_open() else {})}
 
-    LINED_UP_GAP_M = 0.020  # the blades' room on the narrow side, as asked by hand on the truck (2026-12-23)
+    # the blades' room on the narrow side at the insert's end. 0.020 (2026-12-23) sent the truck back five times of eight for
+    # 0-4 mm of it (2026-12-28), which had 16-31 mm in truth. 12: the camera has an insert move 1-8 mm sideways on the
+    # truck (lead). Under 25 it is warned (``insert_gap_narrow``)
+    LINED_UP_GAP_M = 0.012
 
     def _c_line_up(self, reg):
         """docs/plans/2026-12-23-c-near-read.md 5: is the truck, going straight ahead from ``rear``, in line with the pallet
@@ -5221,11 +5338,11 @@ class RealLoop:
             g = self.core.geometry_for_c()
             x, y, yaw = (float(v) for v in rear)
             env = self._c_straight_envelope()
-            deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+            deep = target_insertion_depth_m(float(rec_.s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
             for tips in (-float(gap_m), deep):  # where the insert begins, and its end
                 go = out["tips_to_face_m"] + tips
                 at = (x + go * math.cos(yaw), y + go * math.sin(yaw), yaw)
-                fit_ = cr.fit_check(self._c_fit(env["stop_m"], at, face), rear=at, face=face, recog=region["recognition"],
+                fit_ = self._c_fits(self._c_fit(env["stop_m"], at, face), rear=at, face=face, recog=region["recognition"],
                                     envelope=(env["lateral_m"], env["yaw_rad"]))
                 if fit_["why"] is not None:
                     return {**out, "why": fit_["why"]}
@@ -5325,7 +5442,7 @@ class RealLoop:
             if depth is None:
                 return "depth_unknown", [], {}
             try:
-                target = target_insertion_depth_m(float(depth), g.carriage_limit_m, g.insertion_reserve_m)
+                target = target_insertion_depth_m(float(depth), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
             except (TypeError, ValueError):
                 return "depth_unknown", [], {}
             warnings = ["depth_estimated"]  # the spec's deck, not a measured one (lead 2026-12-06)
@@ -5417,7 +5534,7 @@ class RealLoop:
                 st["done"] = got
             else:
                 low, floor_seen, st["at_ns"] = got[0], got[1], int(got[2])
-                depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+                depth = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
                 ahead = max(0.0, depth - float(tip_depth_m))
                 rear = (float(s.rear_offset_m), 0.0, 0.0)
                 st["frames"] += [bw.moved(q, rear) for q in low if q is not None]
@@ -5465,12 +5582,26 @@ class RealLoop:
         if fit is None or getattr(fit, "basis", "trial") != "nominal":
             return fit
         try:
-            deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m)
+            deep = target_insertion_depth_m(float(s.spec.deck_depth_m), g.carriage_limit_m, g.insertion_reserve_m, g.kind_insert_m)
         except (TypeError, ValueError):
             return fit
         if rear is not None and face is not None:
             deep = max(deep, cr.relative_pose(rear, face)[0] + float(g.axle_to_fork_tip_m))
         return dataclasses.replace(fit, depth_line_m=min(float(fit.depth_line_m), deep + max(0.0, float(extra_m))))
+
+    def _c_fits(self, fit, *, rear, face, recog, envelope=(0.0, 0.0)) -> dict:
+        """``c_region.fit_check``, the reads' own error left to a warning: a pallet in line as it was read, with the room
+        the line-up asks for (``LINED_UP_GAP_M``: 12 mm, or 2.3 degrees over the deck), was refused for the widest its
+        single frames lay apart, added up at the worst (truck 2026-12-28: 5 mm and 0.4 degrees off, "yaw"). Without room as
+        read, or over the stop, it is refused as before."""
+        from forklift_core.live import c_region as cr
+
+        worst = cr.fit_check(fit, rear=rear, face=face, recog=recog, envelope=envelope)
+        if worst["why"] is None:
+            return worst
+        got = cr.fit_check(fit, rear=rear, face=face, recog=(0.0, 0.0, 0.0), envelope=envelope)
+        return worst if got["why"] is not None else {**got, "worst": worst["why"], "worst_yaw_rad": worst["yaw_interval_rad"],
+                                                     "worst_budget_m": worst["budget_m"]}
 
     def _c_stop_error_m(self) -> float:
         got = (self.recognition.s.b_bounds or {}).get("stop_error_m")
@@ -5513,7 +5644,7 @@ class RealLoop:
                 return record["why"]
         applied = self.core._applied_now()  # noqa: SLF001 -- the applied map <- odom correction
         rear_, face_ = compose(applied, self.odom_pose), compose(applied, reg.candidate.face_odom)
-        fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
+        fit_ = self._c_fits(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
         record["fit"] = fit_
         if fit_["why"] is not None:
@@ -5554,12 +5685,12 @@ class RealLoop:
             return "c_registration_lost"
         region = reg.extra["c_region"]
         rear_, face_ = self._c_rear_face(reg)
-        fit_ = cr.fit_check(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
+        fit_ = self._c_fits(self._c_fit(self._c_stop_error_m(), rear_, face_), rear=rear_, face=face_,
                             recog=region["recognition"])
-        # where the load lies on the forks, the pallet's centre from the axle: for the record only (its error on the truck
-        # is not measured; docs/plans/2026-12-23-c-load-pose.md)
+        # where the load lies on the forks, the pallet's centre from the axle: the plans past other pallets, the lowering
+        # and the place put down go by it (docs/plans/2026-12-23-c-load-pose.md)
         record = {"time_s": float(t), "fit": fit_, "load_rel": [float(v) for v in compose(
-            invert(self.odom_pose), pallet_centre(reg.candidate.face_odom, rec_.s.spec.deck_depth_m))]}
+            invert(rear_), pallet_centre(face_, rec_.s.spec.deck_depth_m))]}
         self.core.state.setdefault("c_mission", {})["insert_end_fit"] = record
         reach = self._c_reach(fit_, region, stop_m=0.0, yaw_rad=0.0)
         record["reach_m"] = reach
@@ -5623,14 +5754,14 @@ class RealLoop:
         rear, face = self._c_rear_face(reg)
 
         def at_stop(env):
-            return cr.fit_check(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
+            return self._c_fits(self._c_fit(env["stop_m"], rear, face), rear=rear, face=face, recog=recog,
                                 envelope=(env["lateral_m"], env["yaw_rad"]))
 
         env = self._c_envelope(booked)
         fit = at_stop(env)
         tips = float(fit["along_m"]) + float(self.core.geometry.axle_to_fork_tip_m)
         over = None
-        if fit["why"] is not None and cr.fit_check(self._c_fit(0.0, rear, face), rear=rear, face=face,
+        if fit["why"] is not None and self._c_fits(self._c_fit(0.0, rear, face), rear=rear, face=face,
                                                    recog=recog)["why"] is None:
             blades = self.recognition.s.fork_blades
             corner = (self.INSERT_CORNER_M if blades is None else ft.outer_corner_m(blades)) + abs(float(fit["offset_m"]))
@@ -6924,10 +7055,10 @@ class RealLoop:
             core.slam["still_since"] = None if self.still_since_ns is None else self._t(self.still_since_ns)
         # the watches (design 3): the start interval, the absolute wheel cap
         if interval is not None:
-            # the start interval (design 3): three in a row over 50 ms, or one over 60 ms (Codex 4c impl P1-11), or the
+            # the start interval (design 3): three in a row over ``SLOW_START_S``, or one over ``LATE_START_S`` (Codex 4c impl P1-11), or the
             # tick before was as late itself
             self.slow_starts = self.slow_starts + 1 if interval > SLOW_START_S else 0
-            late_, self._sent_late = interval > LATE_TICK_S or self._sent_late, False
+            late_, self._sent_late = interval > LATE_START_S or self._sent_late, False
             self._lift_seen, self._lift_was = self._measured_lift(), self._lift_seen
             slow_ = self._slow_start(now_ns, t) if late_ or self.slow_starts >= SLOW_STARTS else None
             if slow_ is not None:
@@ -6947,15 +7078,23 @@ class RealLoop:
                 rec.branch, rec.reason = "emergency", f"source_fatal:{self.fatal_source}"  # 6a-2b: SourceFatal
                 self._emergency(now_ns, rec.reason)
                 return
+            if self.imu_off is not None and permit.state in (ra.READY, ra.DRIVING) and not self.imu_watch.armed \
+                    and self.still_since_ns is not None and not (self.imu_backlog or self.imu_gen_unknown):
+                base_, why_ = self.imu_watch.baseline(self.still_since_ns)  # the samples are back: watched from this stand on
+                if why_ is None:
+                    self._imu_watch_arm(now_ns, base_)
             if permit.state in (ra.OFF, ra.LATCHED):
                 self.imu_watch.disarm()
             elif permit.state in (ra.ARMING, ra.READY, ra.DRIVING, ra.STOP_PENDING):
                 # judged first: samples taken while the ARM was unanswered still meet the ARMING rule on the tick
                 # the permit turned READY (5b round 7 P2-1); then the tilt hold rules
                 trip_ = self.imu_watch.judge(now_ns)
-                if trip_ is not None:
+                why_ = None if trip_ is None else self._imu_trip_reason(trip_, now_ns)
+                if why_ == "imu_late" and permit.state == ra.ARMING and not (permit.arm_written or permit.rearming):
+                    why_ = None  # not a byte of the ARM is out: the send gate takes it back, the start is tried again (row 10)
+                if why_ is not None:
                     # design 4: a lost watch or a tilt is ①
-                    rec.branch, rec.reason = "emergency", "tick_late" if self._own_gap(trip_, now_ns) else f"watch:{trip_}"
+                    rec.branch, rec.reason = "emergency", why_
                     self._emergency(now_ns, rec.reason)
                     return
                 if permit.state != ra.ARMING:
@@ -7030,6 +7169,14 @@ class RealLoop:
         return trip in ("watch_imu_gap", "watch_imu_stale") and w.lost_from_ns is not None \
             and now_ns - w.lost_from_ns <= w.cfg.gap_max_s * 1e9 and (int(self.clock()) - now_ns) / 1e9 > LATE_TICK_S
 
+    def _imu_trip_reason(self, trip: str, now_ns: int, prefix: str = "") -> str:
+        """What a trip of the tilt watch is called. Samples that only do not come, from a camera that is still there, are no
+        tilt: the truck stands, and goes on with a baseline of its own or, past ``IMU_WAIT_S``, without the watch."""
+        if self._own_gap(trip, now_ns):
+            return "tick_late"
+        late = trip in ("watch_imu_gap", "watch_imu_stale") and not getattr(self.imu_source, "gone", False)
+        return "imu_late" if late else f"{prefix}watch:{trip}"
+
     def _pull_imu(self, upto_ns: int | None = None) -> int:
         """The source's samples taken up to ``upto_ns`` (the clock read just before, by default) into the IMU watch,
         in acquisition order (design 4: later ones stay in the source for the next read); a failing source gives
@@ -7086,6 +7233,8 @@ class RealLoop:
             base, why = None, "imu_backlog" if self.imu_backlog else "imu_generation"
         else:
             base, why = (None, "not_still") if not_still else self.imu_watch.baseline(self.still_since_ns)
+        if not not_still and self._imu_go_without(now_ns, why):
+            return "ok", None
         if why is None:
             until = self._imu_wait_until.get(mission_id)
             # judged on the clock read now, just before the baseline is frozen -- not the tick's start (round 3 P1-2)
@@ -7098,6 +7247,32 @@ class RealLoop:
             if retrying or int(now_ns) < until:
                 return "wait", why
         return "refuse", why
+
+    def _imu_go_without(self, now_ns: int, why: str | None) -> bool:
+        """Standing for a baseline whose samples do not come: past ``IMU_WAIT_S`` the truck goes without the tilt watch.
+        Once gone so, or with a source that gives nothing more, the usual short wait is enough."""
+        mid = self.core.commands.mission_id
+        if why not in IMU_ABSENT:
+            self._imu_absent = None
+            return False
+        if self._imu_absent is None or self._imu_absent[0] != mid:
+            self._imu_absent = (mid, int(now_ns))
+        short = self.imu_off is not None or getattr(self.imu_source, "stopped", None) is not None
+        if now_ns - self._imu_absent[1] < (self.imu_watch.cfg.baseline_wait_s if short else IMU_WAIT_S) * 1e9:
+            return False
+        t = self._t(now_ns)
+        if self.imu_off is None:
+            self._emit({"t": "imu_watch", "event": "off", "ns": int(now_ns), "why": why})
+        self.imu_off, self._imu_absent = why, None
+        self.imu_watch.disarm()  # what it was let go for (``watch_imu_stale``) would hold the new ARM back
+        self.warn(t, "imu_watch_off", {"why": why}, key=mid)
+        return True
+
+    def _imu_watch_arm(self, now_ns: int, base) -> None:
+        self.imu_watch.arm(base)
+        if self.imu_off is not None:
+            self._emit({"t": "imu_watch", "event": "on", "ns": int(now_ns), "why": self.imu_off})
+            self.imu_off = None
 
     def _before_arm(self) -> bool:
         """A mission the permit does not collect yet: accepted or preparing, or adopted and running with the permit
@@ -7951,8 +8126,14 @@ class RealLoop:
         if len(rows) > 2 * self.CONTROL_ROWS:
             del rows[:-self.CONTROL_ROWS]
 
+    _last_tick = None  # (its time, its record): what the last tick did
+    HELD_REASONS = ("cap_zero", "hold:occupied", "hold:unknown")
+
     def _control_and_output(self, now_ns: int, t: float, rec: TickRecord) -> None:
         core, permit, cmds, ms = self.core, self.permit, self.core.commands, self.core.ms
+        last_, self._last_tick = self._last_tick, (t, rec)
+        if last_ is not None and last_[1].branch not in ("auto", "s10"):  # nothing was driven since then
+            core.note_stand(last_[0], t, held=str(last_[1].reason).startswith(self.HELD_REASONS))
         stale_out_ = self._stale_wait_head(now_ns)  # plan 2.4: before this tick's replies -- a late one undoes nothing
         self._slam_step(now_ns, t, self.loaded())
         self._hold_extract_grant(t)
@@ -8294,7 +8475,7 @@ class RealLoop:
             elif gate_imu[0] != "wait":  # a wait leaves adopted_for unset: the ARM is asked again next tick
                 self.adopted_for = cmds.mission_id
                 if self.imu_watch is not None and why is None and gate_imu[1] is not None:
-                    self.imu_watch.arm(gate_imu[1])  # frozen before the ARM is asked (design 4)
+                    self._imu_watch_arm(now_ns, gate_imu[1])  # frozen before the ARM is asked (design 4)
                 if not (cmds.waits and cmds.waits[-1][1] is None
                         and any(cmds.waits[-1] is w for w in (self._rate_wait, self._arm_wait))):
                     cmds.begin_wait(t)
@@ -9731,7 +9912,7 @@ class RealLoop:
         if imu_:
             trip = self.imu_watch.judge(ns)
             if trip is not None:
-                return f"send:watch:{trip}"
+                return self._imu_trip_reason(trip, now_ns, "send:")
         if self.real_layer is not None:
             lw = self.real_layer.watchdog(self._t(ns))
             if lw in LAYER_ENDS:
@@ -10244,6 +10425,14 @@ class RealLoop:
             and self.odom_travel - was[2] < self.SLOW_PROGRESS_M \
             and abs(self._slow_lift() - was[3]) < self.SLOW_PROGRESS_LIFT_M
 
+    def _slow_told(self, now_ns: int, t: float) -> None:
+        """Slow again and again and no further: told, and gone on -- no person makes the computer faster (the lead, 2026-12-28; the truck
+        called four times in one insertion, and each press lasted 10-15 s)."""
+        if self._slow_stuck():
+            self.warn(t, "computer_too_slow", {"count": len(self._slow_times), "window_s": self.SLOW_HOLDS_WINDOW_S,
+                                               "phase": self.core.ms.phase}, key=float(t))
+            self._slow_times.clear()
+
     def _slow_start(self, now_ns: int, t: float) -> str | None:
         """The starts were slow SLOW_STARTS times in a row, or one was late: the reason the mission ends for, or None -- the
         driving truck stands from this tick and goes on by itself; before the ARM nothing moves and it is only told."""
@@ -10264,8 +10453,7 @@ class RealLoop:
             return None
         if not self._may_stand(ra.READY, ra.DRIVING) and not self.permit.rearming:
             return "loop_slow"
-        if self._slow_stuck():
-            return "computer_too_slow"
+        self._slow_told(now_ns, t)
         if self.link.a.operator_wait is not None or permit != ra.DRIVING:
             return None  # it stands already: goes on after the operator's own loss only, or has not begun to move
         self._slow_hold_open(now_ns, t, n, "loop_slow")
@@ -10412,8 +10600,7 @@ class RealLoop:
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
                 self._slow_hold_open(now_ns, t, len(times), "board_let_go")
-                if self._slow_stuck():
-                    self._keep_for_person(now_ns, "computer_too_slow")
+                self._slow_told(now_ns, t)
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
 
@@ -10434,6 +10621,8 @@ class RealLoop:
         why = why or self._pre_arm_refusal(now_ns)
         if why is None and self.imu_watch is not None and not self._bypassed("imu"):
             base, why = self.imu_watch.baseline(self.still_since_ns)
+            if self._imu_go_without(now_ns, why):
+                why = None
         if why is None and w["start"]:
             self._start_over(now_ns)
         elif why is None:
@@ -10444,7 +10633,7 @@ class RealLoop:
             if why is None:
                 w["asks"] += 1
                 if base is not None:
-                    self.imu_watch.arm(base)
+                    self._imu_watch_arm(now_ns, base)
         if why != w["why"]:
             w["why"] = why
             self._emit({"t": "rearm", "ns": int(now_ns), "asks": w["asks"], "waits_for": why})
@@ -10454,7 +10643,7 @@ class RealLoop:
         began, is past its age by now), and the truck may stand for it: the wait's zero goes out, the next tick opens the slow
         hold on a STATE of its own. Later than ``LATE_HOLD_S`` the board has run out of its command: ① as before."""
         spent = (ns - now_ns) / 1e9
-        return SLOW_TICK_S < spent <= LATE_HOLD_S and self._may_stand(ra.READY, ra.DRIVING) and self.host.health(now_ns).fresh \
+        return OWN_LATE_S < spent <= LATE_HOLD_S and self._may_stand(ra.READY, ra.DRIVING) and self.host.health(now_ns).fresh \
             and (spent > LATE_TICK_S or not self.host.health(ns).fresh)
 
     LAYER_HOLD_AFTER_S = 1.0  # a map late this long is no passing wait any more
@@ -10475,8 +10664,7 @@ class RealLoop:
             return None
         times = self._slow_times
         self._slow_count(now_ns)
-        if self._slow_stuck():
-            return "computer_too_slow"
+        self._slow_told(now_ns, t)
         self._slow_hold_open(now_ns, t, len(times), "layer_overdue")
         return None
 
@@ -10990,11 +11178,14 @@ class RealLoop:
                     return f"source_fatal:{self.fatal_source}", "alarm"  # 6a-2b: SourceFatal at the gate's read
                 imu_trip = self.imu_watch.judge(ns)
             if imu_trip is not None and not (late_arm_ and self._own_gap(imu_trip, now_ns)):
-                return "tick_late" if self._own_gap(imu_trip, now_ns) else f"send:watch:{imu_trip}", "alarm"
+                why_imu = self._imu_trip_reason(imu_trip, now_ns, "send:")
+                if why_imu == "imu_late" and frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None):
+                    return "arm_imu_late", "cancel" if self.permit.rearming else "retry"  # nothing sent: asked again
+                return why_imu, "alarm"
             if int(self.clock()) > ns:
                 return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
-                    and not self._bypassed("imu") and why is None:
+                    and not self._bypassed("imu") and self.imu_off is None and why is None:
                 # 6a-2b (design 10.8): only after SourceFatal, the watch's trips and every alarm before it -- the read
                 # stopped at its cap, so the newest samples were not judged, or the source's generation could not be
                 # asked (PR 7 design 5): this frame waits

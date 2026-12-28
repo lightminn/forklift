@@ -13,7 +13,7 @@ from real_loop_rig import MS
 from test_real_loop_operator_wait import STAGES, at, carrying, cut, drives, run_until, seconds, sink, still
 
 
-def slow(r, ms=55, n=3):
+def slow(r, ms=70, n=3):
     """``n`` ticks started ``ms`` after the one before; then the 20 ms ones again."""
     step, r.step_ns = r.step_ns, int(ms * MS)
     rec = r.tick(n)
@@ -21,25 +21,67 @@ def slow(r, ms=55, n=3):
     return rec
 
 
+def told(r):
+    return [w for w in r.rows if w.get("t") == "warning" and w["kind"] == "computer_too_slow"]
+
+
 def rows(r):
     return [e for e in r.rows if e.get("t") == "slow_hold"]
 
 
 @pytest.mark.parametrize("phase", STAGES)
-def test_every_second_start_missed_is_no_stand(monkeypatch, phase):
+@pytest.mark.parametrize("ms", [40, 60])
+def test_every_second_start_missed_is_no_stand(monkeypatch, phase, ms):
     """The truck, 2026-12-28 (op1): a tick's work of 21-26 ms misses one 20 ms start, so the next is 40 ms on: a
     start always comes on the run's 20 ms grid.
-    Three of those in a row stood it 0.5 s, over and over, until computer_too_slow 13 s into the first operating run."""
+    Three of those in a row stood it 0.5 s, over and over, until computer_too_slow 13 s into the first operating run; and one
+    of 60 ms did, 178 times in the round trip of 20:52."""
     monkeypatch.setattr(rig, "STATE_DELAY_S", RUN_STATE_DELAY_S)
     r = at(phase)
     sent, was = len(r.transport.sent), r.loop.odom_travel
     r.tick_cost_ns = 23 * MS
-    slow(r, ms=40, n=20)
+    if ms == 40:
+        slow(r, ms=ms, n=20)
+    else:  # one now and then, as there (87 of 12548): a scan it falls into is not placed, so not in every one
+        for _ in range(2):
+            slow(r, ms=ms, n=1)
+            r.tick(20)
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
     assert not rows(r) and not [w for w in r.rows if w.get("t") == "warning" and w["kind"] == "loop_slow"]
     assert "wait:loop_slow" not in {rec.reason for rec in r.loop.records} and len(drives(r, sent)) >= 15
     if phase not in ("lift", "lower"):  # those stand on their wheels
-        assert sum(not still(m) for m in drives(r, sent)) >= 10 and r.loop.odom_travel - was > 0.01, phase
+        # after 60 ms the scan it fell into is in no map: about 0.25 s of ``layer_overdue``
+        n, way = (10, 0.01) if ms == 40 else (5, 0.003)
+        assert sum(not still(m) for m in drives(r, sent)) >= n and r.loop.odom_travel - was > way, phase
+
+
+def costly(r, ms, n=1):
+    """``n`` ticks whose own work takes ``ms``, each on the 20 ms grid after it, then the quick ones again."""
+    cost, r.tick_cost_ns = r.tick_cost_ns, int(ms * MS)
+    rec = r.tick(n)
+    r.tick_cost_ns = cost
+    return rec
+
+
+def rolling(phase):
+    r, n = at(phase), 0
+    while n < 15:  # ticks in a row whose DRIVE moves
+        r.tick()
+        last = drives(r, len(r.transport.sent) - 1)
+        n = n + 1 if last and not still(last[0]) else 0
+    return r
+
+
+@pytest.mark.parametrize("ms", [24, 28, 33])
+def test_a_tick_of_the_trucks_usual_length_sends_its_own_frame(monkeypatch, ms):
+    """28 % of the truck's moving frames of 2026-12-28 were refused for coming 25 ms or more after their tick began."""
+    monkeypatch.setattr(rig, "STATE_DELAY_S", RUN_STATE_DELAY_S)
+    r = rolling("transport")
+    sent, was = len(r.transport.sent), r.loop.odom_travel
+    r.step_ns = 40 * MS
+    costly(r, ms, n=20)
+    out = drives(r, sent)
+    assert len(out) == 20 and not any(still(m) for m in out) and r.loop.odom_travel - was > 0.06
 
 
 @pytest.mark.parametrize("phase", STAGES)
@@ -101,7 +143,8 @@ def test_slow_again_while_standing_waits_for_newer_evidence_and_gives_no_more_ti
 
 
 @pytest.mark.parametrize("every_s, ends", [(2.0, True), (3.0, False)])
-def test_the_tenth_time_in_a_minute_is_a_computer_too_slow(every_s, ends):
+def test_the_tenth_time_in_a_minute_is_told_and_the_truck_goes_on(every_s, ends):
+    """No person makes the computer faster: it called four times in one insertion (2026-12-28), each press lasting 10-15 s."""
     r = at("transport")
     r.loop.SLOW_HOLDS_MAX = 3  # the rule itself, in a transport of the rig's length
     r.loop.SLOW_HOLDS_WINDOW_S = 5.0  # all three within the rig's short transport: a next phase is getting on
@@ -112,9 +155,10 @@ def test_the_tenth_time_in_a_minute_is_a_computer_too_slow(every_s, ends):
         if k < 2:
             seconds(r, every_s)
     assert r.core.ms.phase == "transport"
-    assert r.core.commands.status == "running" and r.loop.kept_for_person is ends
-    if ends:
-        assert r.loop.records[-1].reason == "computer_too_slow"
+    assert r.core.commands.status == "running" and not r.loop.kept_for_person
+    assert len(told(r)) == int(ends)
+    run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert rows(r)[-1]["why"] == "resumed"
 
 
 def test_a_truck_that_goes_on_between_its_stands_is_not_given_to_a_person():
@@ -125,19 +169,18 @@ def test_a_truck_that_goes_on_between_its_stands_is_not_given_to_a_person():
         slow(r)
         run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
         seconds(r, 2.0)
-        assert r.core.commands.status == "running" and not r.loop.kept_for_person, k
+        assert r.core.commands.status == "running" and not told(r), k
     assert max(e["in_window"] for e in rows(r)) >= 6  # each still counted and shown
 
 
-def test_a_truck_that_gets_nowhere_over_its_stands_is_given_to_a_person():
+def test_a_truck_that_gets_nowhere_over_its_stands_is_told():
     r = at("transport")
     r.loop.SLOW_HOLDS_MAX = 3
     for k in range(3):
-        assert not r.loop.kept_for_person, k
+        assert not told(r), k
         slow(r)
-        if k < 2:
-            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
-    assert r.loop.kept_for_person and r.loop.records[-1].reason == "computer_too_slow"
+        run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert len(told(r)) == 1 and not r.loop.kept_for_person
 
 
 @pytest.mark.parametrize("before, lifted, stuck", [(0, 0.0, True), (0, 0.045, False), (1, 0.0, True)])
@@ -180,7 +223,7 @@ def test_an_operator_lost_in_the_hold_is_the_operators_wait():
     assert r.arbiter.operator_wait is not None and r.core.commands.status == "running"
 
 
-def late_start(r, ms=70):
+def late_start(r, ms=95):
     slow(r, ms=ms, n=1)
 
 
@@ -214,7 +257,7 @@ def late_write(r, ms=65):
     next_start(r, ms)
 
 
-LATE = {"start": late_start, "start-80": lambda r: late_start(r, 80), "work": late_work, "work-55": lambda r: late_work(r, 55), "write": late_write,
+LATE = {"start": late_start, "start-120": lambda r: late_start(r, 120), "work": late_work, "work-55": lambda r: late_work(r, 55), "write": late_write,
         "write-55": lambda r: late_write(r, 55)}
 
 
@@ -223,7 +266,7 @@ def test_one_late_tick_stands_the_truck_and_the_stage_goes_on(phase, how):
     r = at(phase)
     lift, sent = r.core.ms.lift_command, len(r.transport.sent)
     LATE[how](r)
-    if how != "start-80" and not how.startswith("start"):
+    if not how.startswith("start"):
         assert [m for m in drives(r, sent)[:1] if still(m)], "the late tick itself sends the zero"
     assert r.permit.state == ra.DRIVING and r.core.commands.status == "running", r.loop.records[-1]
     if phase == "approach" and how == "start" and not rows(r):  # armed, and not begun to move: it is only told
@@ -247,7 +290,7 @@ def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
     """A loaded computer for 0.5 s is waited out in one hold; one that stays so keeps the mission for a person: on the map that comes too late
     for over 1 s, or on the hold's ten seconds."""
     r = at("transport")
-    for _ in range(int(0.5 / (0.07 if how == "start" else 0.1))):
+    for _ in range(int(0.5 / (0.095 if how == "start" else 0.1))):
         LATE[how](r)
         assert r.core.commands.status == "running", rows(r)[-1]
     assert {e["event"] for e in rows(r)} == {"start", "again"} and rows(r)[-1]["in_window"] == 1
@@ -255,7 +298,7 @@ def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
     run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 100)
     assert rows(r)[-1]["why"] == "resumed" and r.now > at_ns
     r = at("transport")
-    r.step_ns = 70 * MS
+    r.step_ns = 95 * MS
     if how != "start":
         r.step_ns = 80 * MS
         r.tick_cost_ns = 65 * MS
@@ -271,9 +314,8 @@ def test_late_ticks_apart_from_each_other_are_counted():
     for k in range(3):
         assert r.core.commands.status == "running", k
         late_start(r)
-        if k < 2:
-            run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
-    assert r.loop.kept_for_person and r.loop.records[-1].reason == "computer_too_slow"
+        run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 400)
+    assert len(told(r)) == 1 and not r.loop.kept_for_person
 
 
 def test_a_late_tick_with_the_link_gone_quiet_lets_go_and_stands():
@@ -287,9 +329,9 @@ def test_a_late_tick_with_the_link_gone_quiet_lets_go_and_stands():
     assert all(still(m) for m in drives(r, sent)[1:])
 
 
-@pytest.mark.parametrize("ms", [110, 170])
+@pytest.mark.parametrize("ms", [170, 230])
 def test_a_start_past_what_a_drive_lives_on_the_board_stands_for_a_new_arm(ms):
-    """About 90 ms after the last DRIVE the board has let go by itself (its command ran out)."""
+    """About 140 ms after the last DRIVE the board has let go by itself (its command ran out)."""
     r = at("transport")
     late_start(r, ms)
     r.tick(3)
@@ -383,7 +425,7 @@ def test_the_window_is_a_minute_to_the_nanosecond_and_the_arming_end_comes_first
         assert loop._slow_start(first + 60_001 * MS, loop._t(first + 60_001 * MS)) == "loop_slow"  # noqa: SLF001
     assert loop._slow_start(first + 60_002 * MS, loop._t(first + 60_002 * MS)) is None  # the same hold, one time  # noqa: SLF001
     loop._slow_hold = None  # noqa: SLF001
-    assert loop._slow_start(first + 60_002 * MS, loop._t(first + 60_002 * MS)) == "computer_too_slow"  # noqa: SLF001
+    assert loop._slow_start(first + 60_002 * MS, loop._t(first + 60_002 * MS)) is None and len(told(r)) == 1  # noqa: SLF001
 
 
 def test_a_permit_lost_in_the_operators_wait_leaves_nothing_of_it_to_the_next_mission(monkeypatch):

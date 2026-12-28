@@ -398,7 +398,7 @@ def test_an_axis_judgement_on_a_sample_past_the_age_bound_is_marked_invalid():
     from test_real_loop_6a_gate import driving, holding
 
     r = holding(driving())
-    r.tick_cost_ns = 75 * MS
+    r.tick_cost_ns = 85 * MS
     r.loop._axis_judge(r.host.state)  # noqa: SLF001
     r.tick_cost_ns = 0
     assert r.loop.axis_watch_times[-1][1] is False

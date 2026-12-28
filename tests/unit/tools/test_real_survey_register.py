@@ -292,7 +292,7 @@ def test_the_kinds_size_is_the_measured_one():
     width, depth = yaml.safe_load((REPO / "config/real/bundled_pallet_measurements.yaml").read_text())[
         "deck_outline_cm"]["value"]
     assert book["default"] == "bundled" and list(book["kinds"]) == ["bundled"]
-    assert book["kinds"]["bundled"] == pytest.approx({"depth_m": depth / 100, "width_m": width / 100})
+    assert book["kinds"]["bundled"] == pytest.approx({"depth_m": depth / 100, "width_m": width / 100, "insert_m": 0.275})
 
 
 def _edit_report(p, change, k=1):

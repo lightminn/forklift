@@ -63,7 +63,7 @@ def test_ten_seconds_without_a_map_keep_the_mission_for_a_person():
     assert any(x.reason == "layer_latency_exceeded" and x.branch == "emergency" for x in r.loop.records[-40:])
 
 
-def test_a_map_late_again_and_again_is_a_computer_too_slow():
+def test_a_map_late_again_and_again_is_told_and_the_truck_goes_on():
     r = late_at("transport")
     r.loop.SLOW_HOLDS_MAX = 3  # the rule itself, in a transport of the rig's length
     r.loop.SLOW_PROGRESS_M = 99.0  # as a truck that gets nowhere
@@ -73,7 +73,8 @@ def test_a_map_late_again_and_again_is_a_computer_too_slow():
         seconds(r, 2.0)
         held(r, False)
         seconds(r, 1.0)
-    assert r.loop.kept_for_person and r.permit.state == ra.REARMING
+    assert not r.loop.kept_for_person and r.permit.state == ra.DRIVING
+    assert len([w for w in r.loop.warnings if w["kind"] == "computer_too_slow"]) == 1
 
 
 @pytest.mark.parametrize("sank_at_s", [0.5, 1.6])

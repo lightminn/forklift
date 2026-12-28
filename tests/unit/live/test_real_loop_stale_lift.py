@@ -88,7 +88,7 @@ def test_any_other_wait_beside_it_holds_the_lift(monkeypatch):
     assert "wait:" in str(held(r))
     monkeypatch.undo()
     r.tick(5)
-    r.tick_cost_ns = 31 * MS
+    r.tick_cost_ns = 41 * MS
     assert held(r, 5)
 
 

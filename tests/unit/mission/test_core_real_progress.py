@@ -3,6 +3,7 @@
 other phases and the Isaac path keep the end."""
 
 import math
+from collections import deque
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +11,7 @@ import pytest
 from test_core_permission import REAR, make
 
 from forklift_core.control.path_tracking import RearAxlePathTracker, TrackerConfig
+from forklift_core.mission.core import PROGRESS_LIMIT_S
 
 
 def real(core, calls):
@@ -265,35 +267,49 @@ def test_the_tracking_warning_runs_on_the_work_clock():
     assert len(warns(calls, "tracking_slow")) == 1
 
 
-@pytest.mark.parametrize("real_core,phase", [(False, "return_home"), (True, "approach")])
-def test_elsewhere_the_tracking_time_still_ends_the_mission(real_core, phase):
-    core, calls = timing(phase, real_core=real_core)
+def test_off_the_real_core_the_tracking_time_still_ends_the_mission():
+    core, calls = timing("return_home", real_core=False)
     core.ms.phase_started = 0.0
     core.tracking_time(29.9)
-    with pytest.raises(RuntimeError, match=f"Tracking timeout in {phase}"):
+    with pytest.raises(RuntimeError, match="Tracking timeout in return_home"):
         core.tracking_time(30.0)
     assert [c[0] for c in calls if c[0] == "dump"] == ["dump"]
 
 
-@pytest.mark.parametrize("phase", ["approach", "insert"])
-def test_near_the_pallet_going_on_is_a_warning_and_standing_is_the_end(phase):
-    """Lead 2026-12-17 (mock day 29627 ended "Tracking timeout in approach" while the truck drove on at half speed)."""
+@pytest.mark.parametrize("phase", ["approach", "insert", "extract", "transport", "withdraw", "return_home"])
+@pytest.mark.parametrize("nearer", [0.0, 1.0])
+def test_on_the_real_core_no_phase_ends_by_its_time(phase, nearer):
+    """The truck 2026-12-28 21:02 ("Tracking timeout in withdraw" on forks that were out already): told, and gone on. One
+    that gets nowhere near the pallet is the no-progress watch's (``_near_goes_on``)."""
     core, calls = timing("approach")
     left = [2.0]
     core.ms.phase = phase
     core.trackers = {phase: SimpleNamespace(remaining_to_goal_m=lambda: left[0], here_to_goal_m=lambda: left[0])}
     core.ms.phase_started = 0.0
-    core.tracking_time(1.0)
-    left[0] = 1.0
-    core.tracking_time(30.0)
-    w = warns(calls, "tracking_slow")
-    assert len(w) == 1 and w[0][1][2] == (phase, 0.0, 1) and w[0][2]["remaining_m"] == 1.0
+    for t in (1.0, 30.0, 60.0, 61.0, 300.0):
+        core.tracking_time(t)
+        left[0] -= nearer / 4
+    assert [w[1][2] for w in warns(calls, "tracking_slow")] == [(phase, 0.0, k) for k in (1, 2, 3)]
     assert not [c for c in calls if c[0] == "dump"]
-    left[0] = 0.96  # 4 cm in the whole next stretch
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_the_ticks_that_drove_nothing_are_not_the_followers_time(held):
+    core, calls = timing("withdraw")
+    core.ms.phase_started = 0.0
+    core.blocked_stands = ()
+    for k in range(0, 1000, 2):  # every other tick of the first 20 s stood
+        core.note_stand(k * 0.02, (k + 1) * 0.02, held=held)
+    for k in range(1000, 2000):  # and the next 20 s whole
+        core.note_stand(k * 0.02, (k + 1) * 0.02, held=held)
+    assert len(core.held_stands if held else core.own_stands) == 501
+    core.tracking_time(40.0)
     core.tracking_time(59.9)
-    with pytest.raises(RuntimeError, match=f"Tracking timeout in {phase}"):
-        core.tracking_time(60.0)
-    assert len(warns(calls, "tracking_slow")) == 1
+    assert not warns(calls, "tracking_slow")
+    core.tracking_time(60.1)
+    assert warns(calls, "tracking_slow")[0][2]["elapsed_s"] == pytest.approx(30.1, abs=1e-6)
+    # what stood in the way of the forks is the no-progress watch's to see, the program's own waits are not
+    assert core.docking_elapsed(0.0, 60.0) == pytest.approx(60.0 if held else 30.0, abs=1e-6)
 
 
 def follower(poses_x):
@@ -311,21 +327,14 @@ def follower(poses_x):
     ([0.06, 0.06], False),  # it began there and stood
 ])
 def test_going_on_is_the_net_way_along_the_path(path, goes_on):
-    core, calls = timing("approach")
-    core.ms.phase, core.ms.phase_started = "insert", 0.0
+    core, _ = timing("approach")
+    core._near_trail = deque()
     tracker, read = follower(path)
-    core.trackers = {"insert": tracker}
-    core.tracking_time(0.02)
     for i, x in enumerate(path):
         for _ in range(60):  # the projection walks on by the motion of a tick
             read(x)
-        core.tracking_time(1.0 + i)
-    if goes_on:
-        core.tracking_time(30.0)
-        assert len(warns(calls, "tracking_slow")) == 1
-    else:
-        with pytest.raises(RuntimeError, match="Tracking timeout in insert"):
-            core.tracking_time(30.0)
+        assert core._near_goes_on(1.0 + i, tracker.here_to_goal_m())
+    assert core._near_goes_on(1.0 + PROGRESS_LIMIT_S, tracker.here_to_goal_m()) == goes_on
 
 
 def test_the_way_gone_on_a_curve_does_not_depend_on_how_far_it_had_been():

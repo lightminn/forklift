@@ -239,7 +239,7 @@ const UNSURE = { lifted: { not_checked: () => "팔레트가 들렸는지는 확�
   current_off: (c) => c.on_m === 0 ? `바닥보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm쯤 위에서 멈춘 것으로 보입니다. 팔레트가 무언가에 얹혔을 수 있으니 살펴 주세요. 놓은 것으로 보고 이어 갑니다.` : `적어 둔 플랫폼 높이보다 ${Math.abs(c.off_m * 100).toFixed(0)} cm ${c.off_m > 0 ? "위" : "아래"}에서 닿았습니다. 높이나 자리가 다를 수 있습니다.` } };
 export function uncheckedLines(st) {
   const id = st?.mission?.mission_id ?? null;
-  return [...(st?.imu_unqualified ? ["기울기 센서가 켜지지 않아, 차가 기울어도 스스로 서지 않습니다."] : []),
+  return [...(st?.imu_unqualified || st?.imu_off ? ["기울기 센서가 켜지지 않아, 차가 기울어도 스스로 서지 않습니다."] : []),
     ...(st?.self_checks ?? []).filter((c) => UNSURE[c.kind]?.[c.how] && (id === null || c.mission_id === id)).map((c) => UNSURE[c.kind][c.how](c))];
 }
 const notes = (list) => list.map((x) => `<p class="note">${x}</p>`).join("");
@@ -448,7 +448,7 @@ function markCard({ st, marks, kinds = "", notes: told = [], task, elsewhere = f
   if (!marks?.pallet) return { ...base, title: "팔레트가 있는 자리를 누르세요", text: offered(offers, marks) ? PALLET_TOO : "지도에서 포크가 들어갈 앞면을 누른 채, 포크가 들어갈 쪽으로 끕니다." };
   if (!marks.drop) return { ...base, title: "내릴 곳을 누르세요", text: offered(offers, marks) ? DROP_TOO : "팔레트를 놓을 자리를 누른 채, 차가 들어갈 쪽으로 끕니다.", mid: tags };
   const p = placementOf(st);
-  const mid = tags + kinds + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
+  const mid = tags + kinds + notes([...told, ...uncheckedLines({ imu_unqualified: st?.imu_unqualified, imu_off: st?.imu_off }), ...(isOperating(st) && why !== "place" && badNow(p) && !misplaced(st, { ...marks, camera: !p.pallet?.no_camera }) ? [badPlace(st).join(". ")] : [])]);
   // the forks may still hold something: the button says what pressing it tells the vehicle
   if (why === "forks") {
     const empty = "포크가 팔레트에서 빠져 있고 실린 것이 없으면 누르세요. 팔레트가 포크에 있으면 운전하기로 내려놓고 빠져나온 뒤에 누르세요.";

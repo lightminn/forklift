@@ -52,7 +52,7 @@ REPO = Path(__file__).resolve().parents[3]
 # 1.0 s age, ra.SLAM_MAX_AGE_S), so that wait ends a mission, not the link's 1.0 s (lead 2026-12-17, ws1 job 29826)
 RUN_REPLY_WAIT_S = 6.5
 # host_gap_max_s: STATEs that waited for a late tick are no gap of the link's; the loop stands the truck for the tick itself
-RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=100, outbox_max=16,
+RUN_HOST_CFG = HostConfig(state_max_age_s=0.05, cap_ms=150, arm_timeout_s=0.3, zero_valid_ms=150, outbox_max=16,
                           host_gap_max_s=0.15)
 TICK_NS = 20_000_000
 # the STATE delay a measurement interval may have and still place scans (design 10.10): its own value, not the host's
@@ -197,7 +197,10 @@ def _urdf_source(urdf):
 NARROW_ALIGN_M, NARROW_PAST_M, NARROW_CLEAR_M = 0.25, 0.08, 0.06
 
 
-def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016, *, narrow_aisle: bool = False):
+def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.016, *, narrow_aisle: bool = False,
+                     insert_m: float | None = None):
+    """``insert_m``: the pallet kind's own insertion depth (``kind_insert_m``); the way out grows by what it is deeper than
+    the rule, so the tips stand as far off the pallet put down."""
     from forklift_core.planning.geometry import Footprint
     from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
 
@@ -207,11 +210,39 @@ def mission_geometry(urdf, depth_m: float, width_m: float, reserve_m: float = 0.
                                    pallet_width_m=width_m, axle_to_fork_tip_m=axle_to_tip,
                                    carriage_limit_m=ig.read_carriage_limit_m(_urdf_source(urdf)),
                                    insertion_reserve_m=reserve_m)
+    if insert_m is not None:
+        rule = got.inserted_offset_m
+        got = replace(got, kind_insert_m=insert_m)
+        got = replace(got, withdrawal_m=got.withdrawal_m + max(0.0, rule - got.inserted_offset_m))
     if not narrow_aisle:
         return got
     inside = axle_to_tip + depth_m / 2 - got.inserted_offset_m
     return replace(got, alignment_straight_m=NARROW_ALIGN_M, extraction_m=depth_m + NARROW_PAST_M,
                    delivery_straight_m=depth_m + NARROW_PAST_M, withdrawal_m=inside + NARROW_PAST_M)
+
+
+PALLET_KINDS = REPO / "config/real/pallet_kinds.yaml"
+
+
+KIND_SIZE_M = 0.010  # a size this near a kind's is that kind's: the tape's reading; the next pallet's (EPAL 6) is 30 cm off
+
+
+def kind_insert_m(kind: str, path=None, *, size=None) -> float | None:
+    """How deep the forks go into this kind of pallet (``insert_m`` of pallet_kinds.yaml); None: the 0.6 rule, for a kind or
+    a file that says nothing. A kind the file does not know (a map made from the template says ``s10_pallet``) is told by its
+    ``size`` (depth, width)."""
+    import yaml
+
+    try:
+        kinds = yaml.safe_load(Path(PALLET_KINDS if path is None else path).read_text())["kinds"]
+        row = kinds.get(str(kind))
+        if row is None and size is not None and None not in size:
+            row = next((k for k in kinds.values() if abs(float(k["depth_m"]) - float(size[0])) <= KIND_SIZE_M
+                        and abs(float(k["width_m"]) - float(size[1])) <= KIND_SIZE_M), None)
+        v = None if row is None else row.get("insert_m")
+        return float(v) if v is not None and math.isfinite(float(v)) and float(v) > 0.0 else None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return None
 
 
 def chassis_reference(urdf) -> tuple:
@@ -1142,7 +1173,8 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         if hashlib.sha256(urdf_src).hexdigest() != hashes_at_start.get("chassis_urdf"):
             raise AssemblyRefused(["files_changed_while_preparing:chassis_urdf"])
     try:
-        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow)
+        geometry = mission_geometry(urdf_src, cfg.pallet_depth_m, cfg.pallet_width_m, narrow_aisle=narrow,
+                                    insert_m=kind_insert_m(cfg.pallet_kind, size=(cfg.pallet_depth_m, cfg.pallet_width_m)))
         axle_to_tip, rear_offset, carriage = chassis_reference(urdf_src)
         def bound_yaml(path, name):
             # the operating run: parsed from the very bytes whose hash the assembly's judgement binds -- a file
@@ -1727,6 +1759,7 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
     check, and no layer branch (the scan source offers its own scans)."""
     import socket as socket_
 
+    from forklift_core.live.real_site import map_laser
     from forklift_core.live.real_slam_source import RealSlamLink, RealSlamSource
     from forklift_core.localization.start_reloc import base_from_rear
 
@@ -1752,7 +1785,8 @@ def _real_slam_operating(prep: RunPrep, host, transport, box: dict, path: str,
             odom_base=lambda: base_from_rear(box["loop"].odom_pose, prep.rear_offset_m),
             odom_gen=lambda: box["loop"].odom_gen, boot=boot, rear_offset_m=prep.rear_offset_m,
             session_epoch=lambda: prep.epoch, hil_gate=None, reply_wait_s=RUN_REPLY_WAIT_S, start_known=prep.start_known,
-            base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m))
+            base_from_laser=bridge_laser_xyz_yaw(prep.lidar, prep.rear_offset_m),
+            map_laser=map_laser(getattr(getattr(prep, "site", None), "bundle", None)))
     except BaseException:
         sock.close()
         if check is not None:
@@ -1927,6 +1961,14 @@ class _ImuGuard:
         except SourceFatal as exc:  # marked as any other read's; the frame waits (round 2 P2)
             self._mark(f"imu:{exc}")
             return True
+
+    @property
+    def stopped(self) -> str | None:
+        return getattr(self._src, "stopped", None)
+
+    @property
+    def gone(self) -> bool:
+        return getattr(self._src, "gone", False) is True
 
     def _generation(self):
         try:
@@ -2309,9 +2351,9 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
     ``true`` is the synthetic HIL's run-wide form only: the operating client refuses it. The synthetic HIL run keeps its
     own run-wide rule (``layer_grid_for``) unless ``keep_file`` (``--layer-file-inside-free``) or a replay of recorded
     real scans asks for the file's (Codex PR-c1 impl round 1 P2-4: its synthetic STATEs never match a real 4b
-    binding). A segment change counts one late tick later (a tick's commands go out within ``LATE_TICK_S``)."""
+    binding). A segment change counts one late tick later (a tick's commands go out within ``LATE_START_S``)."""
     from forklift_core.live.real_layer import inside_free_gate_from
-    from forklift_core.live.real_loop import LATE_TICK_S
+    from forklift_core.live.real_loop import LATE_START_S
 
     if client is Client.REAL and (layer_cfg.get("grid") or {}).get("inside_free_observed") is True:
         raise AssemblyRefused(["inside_free_observed_true_operating"])
@@ -2319,7 +2361,7 @@ def inside_free_for_run(layer_cfg: dict, client, *, counts_per_m, lidar_sha256, 
         return None
     gate = inside_free_gate_from(layer_cfg, counts_per_m=counts_per_m, lidar_sha256=lidar_sha256)
     if gate is not None:
-        gate.transition_margin_s = float(LATE_TICK_S)
+        gate.transition_margin_s = float(LATE_START_S)
     return gate
 
 
