@@ -318,7 +318,7 @@ def _erring(truck, pallet):
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, straight=False, duration_s=300,
               linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
-              beam_err_s=None, imu=None, gyro=None, truck=None, **run_kw):
+              beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``link``: the model's table (``model_arg``) instead of the one the
@@ -332,6 +332,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     0.002 s; the truck's lidar.yaml says 0.013). ``imu``: the truck's own IMU stand and watch limits, each sample shaking by
     these standard deviations (m/s^2); None: the rig's wider limits.
     ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
+    ``narrow``: the narrow aisle's planner, as chosen on the page.
     ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
     reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
     pallet, m aside, degrees) it is moved, "pallet_file": where the test writes its place [x, y, yaw] once it was carried}; ``pallet`` is then its place on the map from the start the run is told."""
@@ -358,7 +359,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
         run_kw["recovery_state"] = tmp_path / "state"
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
-                               *(("--full-transport",) if whole else ())),
+                               *(("--full-transport",) if whole else ()), *(("--narrow-aisle", "on") if narrow else ())),
                    model_args=(*(("--steer-link", link or steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
                                *(("--wheel-friction", wheels, "--wheel-together", "1") if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),

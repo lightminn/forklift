@@ -18,6 +18,7 @@ pytest.importorskip("websockets")
 import truck_errors as te  # noqa: E402
 import truck_scene as ts  # noqa: E402
 from relook_hil import DEPTH, relooking  # noqa: E402
+from test_operating_aisle_hil import scene as laid  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 from test_truck_night_hil import LIDAR_DEG, SEEDS, WHEELS  # noqa: E402
 
@@ -33,6 +34,13 @@ def stood(face_m=FAR, left=0.0, deg=0.0):
 def scene(face_m=FAR, left=0.0, deg=0.0, *, drop=(6.6, 0.5, 0.0), off=(0.0, 0.0, 0.0), **more) -> dict:
     """``off``: its place on the map (m along the map's x, y, degrees) less where it stands."""
     return {"pallet": stood(face_m, left, deg), "drop": (drop[0], drop[1], R(drop[2])), "off": (off[0], off[1], R(off[2])), **more}
+
+
+def aisle(name: str) -> dict:
+    """The company's aisle at the truck's scale, out of one bay and into the next (docs/plans/2026-12-27-scaled-aisle-trailer.md)."""
+    d = laid(name)
+    return {"pallet": tuple(d["check_pallet_pose"]), "drop": tuple(d["destination"]["pose"]), "off": (0.0, 0.0, 0.0), "narrow": True,
+            "room": tuple(d["bounds"]), "boxes": d["hil"]["obstacles"]}
 
 
 NEAR = ts.TIPS + 0.20  # the fork tips 20 cm before the face
@@ -53,6 +61,7 @@ SCENES = {
     # two minutes: the truck goes round them, or waits and goes on by itself (2026-12-29)
     "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
+    "aisle_3.50": aisle("block-3.50"), "aisle_2.12": aisle("block-2.12"), "aisle_1.98": aisle("block-1.98"),
 }
 
 
@@ -108,8 +117,9 @@ def judged(r, s, since_ns=0) -> dict:
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     s, off = SCENES[name], set(os.environ.get("FK_OFF", "").split(","))
     sooner, held, stands = float(os.environ.get("FK_STEP_OUT_M", "0")), [], {}
+    room_ = s.get("room", ROOM)
     if sooner > 0.0:
-        x0, x1, y0, y1 = ROOM
+        x0, x1, y0, y1 = room_
         ts.stands_off(monkeypatch, sooner, [
             *(list(q) for q in s.get("boxes", ())), [(x0 + x1) / 2, y0, (x1 - x0) / 2, 0.0, 0.0], [(x0 + x1) / 2, y1, (x1 - x0) / 2, 0.0, 0.0],
             [x0, (y0 + y1) / 2, 0.0, (y1 - y0) / 2, 0.0], [x1, (y0 + y1) / 2, 0.0, (y1 - y0) / 2, 0.0],
@@ -118,8 +128,8 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
-             "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": ROOM, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
-    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=ROOM, scan_ranges="nr1",
+             "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS) as r:
         stands["world"] = r.run.scan.world
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
