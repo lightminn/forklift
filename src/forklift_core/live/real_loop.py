@@ -62,6 +62,7 @@ DRIVE_LIFE_S = 0.10  # a decision's absolute life from its tick (the MCU's cap i
 # odometry travel and heading, and the lift beyond the port's own still tolerance
 D5_STILL_M = 0.01
 D5_STILL_RAD = math.radians(0.5)
+PARTS_TICK_S = 0.020  # a tick longer than this says in its row where its time went (``TickRecord.slow_parts``)
 SLOW_TICK_S = 0.030  # the tick's own elapsed time before its first write: over this, a wait (design 3)
 LATE_TICK_S = 0.060  # over this (or the start interval) once: the driving truck stands and goes on; else the emergency branch
 LATE_HOLD_S = 0.130  # a zero-wheel frame still goes out this late in its tick, with a sample as old: it stops sooner than no frame
@@ -294,6 +295,22 @@ class TickRecord:
     notes: list = field(default_factory=list)  # 6a: what the tick skipped (wait_frame_skipped:<why>)
     stop_decided_ns: int | None = None  # 6a-2b (design 10.7): when the tick body first decided a stop or a wait
     steer: dict | None = None  # with the measured play table: this tick's steering (``_steer_row``)
+    parts_ms: dict | None = None  # of a slow tick (``slow_parts``)
+    marks: list = field(default_factory=list)  # where its time went: (the part just ended, the clock)
+
+    def mark(self, part: str) -> None:
+        self.marks.append((part, time.perf_counter_ns()))
+
+    def slow_parts(self, over_s: float) -> dict | None:
+        """Milliseconds by part of a tick longer than ``over_s``, and how much of it this thread ran (``cpu``: far less
+        than their sum, the computer was busy with something else). None: a tick in time."""
+        (_, began), (_, ended) = self.marks[0], self.marks[-1]
+        if ended - began <= over_s * 1e9:
+            return None
+        out: dict = {}
+        for (_, a), (part, b) in zip(self.marks, self.marks[1:], strict=False):
+            out[part] = round(out.get(part, 0.0) + (b - a) / 1e6, 2)
+        return out
 
 
 class RealSession:
@@ -964,8 +981,12 @@ class RealLoop:
             link.a.start_gate = self._start_gate
         if self._epoch_mode:
             src_ = evidence.slam
-            self.evidence = dataclasses.replace(evidence, slam=lambda n: dataclasses.replace(
-                src_(n), pose_reply_ns=self._fresh_ns))
+
+            def slam_(n):
+                s_ = src_(n)
+                return ra.SlamView(s_.mode, self._fresh_ns, s_.hold_travel_m, s_.hold_mission_gen, s_.hold_limit_m)
+
+            self.evidence = dataclasses.replace(evidence, slam=slam_)
 
     # --- 5c-1: the real console requests, the bypass, real_status (design 5) --------------------------------------
     def _ready(self, now_ns: int, stage: str, observed_ns: int | None = None):
@@ -6492,6 +6513,8 @@ class RealLoop:
         interval = None if self.last_start_ns is None else (now_ns - self.last_start_ns) / 1e9
         self.last_start_ns = int(now_ns)
         rec = TickRecord(t, interval)
+        cpu_ = time.thread_time_ns()
+        rec.mark("start")
         self._rolling, self._snapshot_wait = self._snapshot_wait, None  # (``_roll_on``) kept by a snapshot wait's frame
         self._rec = rec
         self._lift_before = None
@@ -6512,6 +6535,7 @@ class RealLoop:
         try:
             self._recovery_tick(now_ns, t)
             self._head(now_ns, t, interval, rec)
+            rec.mark("head")
             if rec.branch != "emergency":
                 self._control_and_output(now_ns, t, rec)
         except Exception as exc:  # noqa: BLE001 -- any failure before the output is the emergency branch
@@ -6520,6 +6544,7 @@ class RealLoop:
                 self._hold_expired("slam_rear", rec.reason)  # 10b-3b-3: the hold raised inside slam_rear()
             self._emergency(now_ns, rec.reason)
             self._settle_exception(now_ns, t, rec.reason)
+        rec.mark("control")
         if self.inside_free is not None:
             # PR-c1 C5: this tick's travel segment (phase, cargo, a pending job) on the loop's clock -- before its
             # send, whatever the control did (an emergency tick too: the next tick confirms on it)
@@ -6539,6 +6564,7 @@ class RealLoop:
                 self._transmit(now_ns)
             except Exception as exc2:  # noqa: BLE001 -- the DISARM stays queued; the permit retries it next tick
                 rec.reason = f"{rec.reason};transmit:{type(exc2).__name__}"
+        rec.mark("send")
         # the record: the frames written whole in this tick -- queued now or finished from an earlier tick (round 8 P3)
         rec.seqs = list(self._written_now)
         partial_ = getattr(self.transport, "partial_frame", None)
@@ -6584,6 +6610,10 @@ class RealLoop:
             self._lift_back["held"] = held_
         rec.phase, rec.permit = core.ms.phase, permit.state
         rec.steer = self._steer_row(t)
+        rec.mark("after")
+        rec.parts_ms = rec.slow_parts(PARTS_TICK_S)
+        if rec.parts_ms is not None:
+            rec.parts_ms["cpu"] = round((time.thread_time_ns() - cpu_) / 1e6, 2)
         self.records.append(rec)
         self.record(rec)
         n_results = len(self.session.results)
@@ -6616,6 +6646,11 @@ class RealLoop:
                     self._rate_hold = (h_[0], h_[1], True)  # out in time, the rest met: only its own seconds are left
             except Exception:  # noqa: BLE001 -- a status the console misses is not a reason to stop
                 pass
+        rec.mark("shown")
+        whole_ = rec.slow_parts(PARTS_TICK_S)
+        if whole_ is not None:  # what came after the cycle's own row: the map's places and the console's status
+            self._emit({"t": "tick_shown", "tick": rec.t, "ms": whole_["shown"]})
+        rec.marks.clear()
         return rec
 
     def _rate_hold_step(self, now_ns: int, t: float, ms) -> bool:
@@ -6737,6 +6772,7 @@ class RealLoop:
         self._apply_bypass(now_ns)  # 5c-1: the session's bypass for every judgement of this tick
         try:
             self.transport.receive(host, now_ns, limit=MAX_STATES_PER_TICK)
+            rec.mark("receive")
         except Exception as exc:  # noqa: BLE001 -- RX failing: the permit still retries its DISARM and judges its deadline
             self._odometry_head(now_ns, t)  # the STATEs taken before the failure count (a break among them locks)
             self._rate_latch(now_ns)  # a rate found out of range before the failure still comes first (impl r1 P2-3)
@@ -8526,7 +8562,9 @@ class RealLoop:
         perm_ = perm_at_ = None
         if (not paused_ and core.obstacle is not None and ms.phase in core.trackers and not plan_wait_ and not steering_
                 and (self._permission_needed(requested_speed) or self._c1_stretch())):
+            rec.mark("follow")
             perm_ = core.permission(t, rear, kappa, requested_speed, self.loaded(), None)
+            rec.mark("permission")
             perm_at_ = (ms.phase, self._layer_key())  # PR-c1 C1: the key the limit was asked under
             requested_speed, obstacle_hold = perm_.requested_speed, perm_.obstacle_hold
             obstacle_zero_ = float(getattr(perm_, "allowed", 1.0)) == 0.0

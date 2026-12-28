@@ -193,6 +193,7 @@ class RearAxlePathTracker:
         self._leg = 0
         self._segment = 0
         self._progress = 0.0
+        self._ahead: tuple | None = None  # ``leg_ahead``'s last answer, with the leg and the progress it is of
         self._failed = False
         self._failure = None
         self._arrived = False
@@ -493,6 +494,9 @@ class RearAxlePathTracker:
         For the obstacle layer's drive permission (priority-5 plan D4): a cusp
         is a stop, so the look-ahead ends there.
         """
+        at = (self._leg, self._progress)
+        if self._ahead is not None and self._ahead[0] == at:  # asked several times a control cycle
+            return self._ahead[1].copy(), self._ahead[2]
         end = self._leg_ends[self._leg]
         k = int(np.clip(np.searchsorted(self._distance, self._progress, side="right") - 1, 0, end - 1))
         along = float(np.clip((self._progress - self._distance[k]) / self._lengths[k], 0.0, 1.0))
@@ -501,7 +505,8 @@ class RearAxlePathTracker:
             np.arctan2(np.sin(self._poses[k + 1, 2] - self._poses[k, 2]), np.cos(self._poses[k + 1, 2] - self._poses[k, 2]))
         )
         poses = np.vstack((start, self._poses[k + 1 : end + 1]))
-        return poses, int(self._directions[min(k + 1, end)])
+        self._ahead = (at, poses, int(self._directions[min(k + 1, end)]))
+        return poses.copy(), self._ahead[2]
 
     def _overshoot_accepted(
         self, pose: np.ndarray, goal: np.ndarray, endpoint: int, tolerance: float

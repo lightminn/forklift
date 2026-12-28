@@ -2457,6 +2457,11 @@ def wire_timed_lift(loop, prep, sources) -> None:
         loop.battery_volts_of = lambda state: battery_volts(state.battery_adc, scale)
 
 
+# plain integers: read some five times a control cycle, where the enum's own ``&`` was half of it
+_GAP_BIT, _LIFT_BIT, _LIFT_RANGE_BIT = (int(b) for b in (FaultFlag.ENCODER_GAP, FaultFlag.LIFT_SENSOR_INVALID, FaultFlag.LIFT_OUT_OF_RANGE))
+_STEER_BITS, _CUT_BITS = int(FaultFlag.STEER_SENSOR_INVALID | FaultFlag.STEER_OUT_OF_RANGE), int(ENCODER_CUT)
+
+
 def measurement_view(host, timed_lift=None, gap_standing=False):
     """The production measurement evidence from the newest STATE (design 10.1): steering and lift valid and in range,
     the wheel counts' faults clear. ``timed_lift``: a lift without its encoder whose height is estimated counts too.
@@ -2464,16 +2469,15 @@ def measurement_view(host, timed_lift=None, gap_standing=False):
     s = host.state
     if s is None:
         return ra.MeasurementView(False, False, False, False)
-    f = FaultFlag(int(s.fault_flags) & ~(int(FaultFlag.ENCODER_GAP) if gap_standing else 0))
-    steer = not (f & (FaultFlag.STEER_SENSOR_INVALID | FaultFlag.STEER_OUT_OF_RANGE)) and math.isfinite(
-        float(s.steering_rad))
-    lift = not (f & FaultFlag.LIFT_SENSOR_INVALID) and math.isfinite(float(s.lift_m))
-    origin = lift and not (f & FaultFlag.LIFT_OUT_OF_RANGE)
+    f = int(s.fault_flags) & ~(_GAP_BIT if gap_standing else 0)
+    steer = not f & _STEER_BITS and math.isfinite(float(s.steering_rad))
+    lift = not f & _LIFT_BIT and math.isfinite(float(s.lift_m))
+    origin = lift and not f & _LIFT_RANGE_BIT
     if timed_lift is not None and timed_lift.active and timed_lift.height_m is not None:
         lift = origin = True
     elif timed_lift is not None and timed_lift.unproven:
         origin = False  # the encoder came back in a run whose C11 went without it (Codex PR 3 r1 P1)
-    return ra.MeasurementView(bool(steer), bool(lift), bool(origin), not (f & ENCODER_CUT))
+    return ra.MeasurementView(bool(steer), bool(lift), bool(origin), not f & _CUT_BITS)
 
 
 def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.monotonic_ns,
@@ -3119,7 +3123,8 @@ def tick_row(rec, now_ns: int) -> dict:
     return {"t": "tick", "ns": int(now_ns), "core_t": rec.t, "interval_s": rec.start_interval_s, "branch": rec.branch,
             "reason": rec.reason, "seqs": list(rec.seqs), "phase": rec.phase, "permit": rec.permit,
             "elapsed_s": rec.elapsed_s, "notes": list(rec.notes), "stop_decided_ns": getattr(rec, "stop_decided_ns", None),
-            **({} if getattr(rec, "steer", None) is None else {"steer": dict(rec.steer)})}
+            **({} if getattr(rec, "steer", None) is None else {"steer": dict(rec.steer)}),
+            **({} if getattr(rec, "parts_ms", None) is None else {"parts_ms": dict(rec.parts_ms)})}
 
 
 # --- the run (design 10.3) -------------------------------------------------------------------------------------------

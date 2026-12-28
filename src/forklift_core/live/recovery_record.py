@@ -147,8 +147,11 @@ def _acquire(paths: RecordPaths, timeout_s: float) -> int:
     key = str(paths.lock)
     if key in _held_set():
         raise RuntimeError(f"the state lock {key} is already held by this thread (it is not reentrant)")
-    paths.lock.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(paths.lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fd = os.open(paths.lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except FileNotFoundError:  # its folder: made at the first lock, not tried anew at every write
+        paths.lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(paths.lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     deadline = time.monotonic() + max(0.0, timeout_s)
     try:
         while True:
