@@ -212,6 +212,42 @@ def test_in_a_narrow_aisle_the_approach_goes_on_from_a_small_heading_miss_withou
     assert [w.get("continued") for w in warnings(r, "cusp_off_tolerance")] == [True]
 
 
+def aisle_cusp():
+    """The aisle's own options, whole: A's approach backs up first and misses the heading at its gear change by 0.06 rad and more."""
+    from forklift_core.live import real_run
+
+    opts = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0, narrow_aisle=True)
+    keep = ("real_cusp_release_rad", "real_cusp_release_phases", "real_cusp_stand_release")
+    return approach_cusp(backs_up_first(), options={**APPROACH_ON, **{k: opts[k] for k in keep}})
+
+
+def test_in_a_narrow_aisle_the_next_leg_is_checked_before_it_goes_on_from_a_gear_change():
+    """Lead 2026-12-28: the walls are nearer there, and it went on from 3 cm and 4 deg off without a look at the next leg."""
+    r = aisle_cusp()
+    seen = []
+    run_until(r, lambda rec: getattr(r.core, "real_cusp_ready", None) is not None)
+    free = r.core.obstacle["layer"].next_leg_blocked
+    r.core.obstacle["layer"].next_leg_blocked = lambda way, **k: seen.append(len(way)) or free(way, **k)
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete") and r.stop_asked == []
+    rows = r.loop.session.results[-1]["cusp_releases"]
+    assert [(x["phase"], x["decision"], x["why"]) for x in rows] == [("approach", "released", None)] and len(seen) == 1
+
+
+def test_in_a_narrow_aisle_a_next_leg_that_meets_a_wall_is_drawn_anew_and_the_mission_goes_on():
+    r = aisle_cusp()
+    run_until(r, lambda rec: getattr(r.core, "real_cusp_ready", None) is not None)
+    layer, free = r.core.obstacle["layer"], r.core.obstacle["layer"].next_leg_blocked
+    layer.next_leg_blocked = lambda way, **k: "occupied"
+    run_until(r, lambda rec: r.stop_asked)
+    layer.next_leg_blocked = free
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
+    out = r.loop.session.results[-1]
+    assert [(x["decision"], x["why"]) for x in out["cusp_releases"]][:1] == [("refused", "obstacle:occupied")]
+    assert [(x["phase"], x["status"]) for x in out["stop_replans"]] == [("approach", "success")]
+
+
 def test_in_a_narrow_aisle_the_first_frame_is_waited_for_past_the_last_gear_change():
     """Codex 2026-12-27: the last gear change 26-45 cm before the end lay inside the stand's 45 cm, which closed the replans there."""
     from types import SimpleNamespace as NS

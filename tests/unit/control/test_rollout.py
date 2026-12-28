@@ -276,3 +276,26 @@ def test_the_stepped_rollout_is_the_same_run_and_the_next_leg_check_uses_it():
     # a stand the tracker's steering does not bring back over the leg's first part: another plan
     assert drain(next_leg_steps(tracker, (0.9915, 0.30, 0.5), lambda p: True))[0][0].startswith("steering:")
     assert tracker.leg_index == 0  # the check drives copies only
+
+
+def test_a_next_leg_too_short_to_come_back_on_may_be_driven_as_far_off_as_it_is():
+    """``back_on`` False (a narrow aisle's legs of 0.2-0.4 m): what stands beside it is still looked for, all along it."""
+    from forklift_core.control import RearAxlePathTracker
+    from forklift_core.control.cusp_stall import next_leg_steps
+
+    def said(rear, free, back_on):
+        n = 16
+        xs = np.concatenate((np.linspace(0.0, 1.0, 51), np.linspace(1.0, 0.7, n)[1:]))
+        path = np.column_stack((xs, np.zeros(len(xs)), np.zeros(len(xs))))
+        tracker = RearAxlePathTracker(path, np.r_[np.ones(51, np.int8), -np.ones(n - 1, np.int8)], np.zeros(len(xs)), CUSP_CONFIG)
+        steps = next_leg_steps(tracker, rear, free, back_on=back_on)
+        while True:
+            try:
+                next(steps)
+            except StopIteration as done:
+                return done.value[0]
+
+    off = (0.995, 0.02, 0.069)
+    assert said(off, lambda p: True, True) == "steering:endpoint_heading"
+    assert said(off, lambda p: True, False) is None
+    assert said(off, lambda p: p[0] > 0.8, False) == "collision"
