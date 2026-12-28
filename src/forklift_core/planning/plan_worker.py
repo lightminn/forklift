@@ -533,12 +533,14 @@ def _to_begin(pm, payload: dict, answer: dict) -> dict:
     if (not payload.get("begins") or permit <= TABLE_MORE_M or _out_of_time(result)
             or str(result.status) not in [f"{leg}:{why}" for leg in ("approach", "insert") for why in ("invalid_start", *NEAR_ON)]):
         return answer
-    kwargs = {**payload["kwargs"], "permit_clearance_m": permit - TABLE_MORE_M}
+    kwargs = {**payload["kwargs"], "permit_clearance_m": permit - TABLE_MORE_M, "stop_clearance_m": permit}
     if kwargs.get("trace") is not None:
         kwargs["trace"] = []
     again = _mission(pm, {**payload, "kwargs": kwargs})
     if again["result"].success:
         return again
+    if _out_of_time(again["result"]):  # not no way: asked again, longer
+        answer = {**answer, "result": dataclasses.replace(result, out_of_time=True)}
     return {**answer, "trace": [*(answer.get("trace") or ()), *({**row, "begins": True} for row in again.get("trace") or ())]}
 
 
