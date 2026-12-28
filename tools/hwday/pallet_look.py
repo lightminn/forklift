@@ -251,10 +251,10 @@ def judge(rows, move, s=None, kind=False):
     spread = (float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2]))))
     low = [None if "low" not in r else bw.moved(np.asarray(r["low"], float).reshape(-1, 2) / 1000, move) for r in rows]
     # base_link points on the rear axle's frame, the axle along straight to the lift depth (as the loop's look does)
-    frames = [np.zeros((0, 2)) if q is None else bw.moved(q, (s["rear_x"], 0.0, 0.0)) for q in low]
+    frames = [bw.moved(q, (s["rear_x"], 0.0, 0.0)) for q in low if q is not None]
     counts = bw.in_the_way(frames, [(0.0, 0.0, 0.0), (max(0.0, tip) + s["insert_m"], 0.0, 0.0)], blades=s["blades"],
                            tip_m=s["axle_to_tip"])
-    way = bw.judge(counts, seen=sum(1 for r in rows if r.get("floor_found") and r.get("low")))
+    way = bw.judge(counts, seen=sum(1 for r in rows if r.get("floor_found") and r.get("low")), looked=bw.looked(frames))
     out.update(face=[float(x), float(y), float(w)], tip_to_face_m=tip, near_tip_to_face_m=float(near_tip), lens_to_face_m=float(x - s["lens_x"] - move[0]),
                across_m=float(y), yaw_deg=yaw, side_left_m=float(gap) if gap is not None else None,
                spread_m_m_deg=spread, way=way, insert_m=s["insert_m"])

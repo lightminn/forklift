@@ -194,7 +194,7 @@ const RELOOK_WHY = {
   lens_too_close: "이미 가까이 와 있습니다", outside_area: "움직일 수 있는 범위의 끝입니다",
   opening_blocked: "포크 구멍이 막혀 있습니다", relook_spent: "앞뒤로 움직이며 봐도 팔레트를 못 읽었습니다",
   few_reads: "서로 맞는 읽기가 모자랍니다", c_ambiguous: "팔레트가 둘로 보입니다", c_unresolved: "팔레트로 확인되지 않습니다",
-  blade_way: "포크가 지나갈 자리에 물건이 보입니다", stopped: "정지를 눌렀습니다", lease_changed: "조종 권한이 바뀌었습니다",
+  blade_way: "포크가 지나갈 자리에 물건이 보입니다", blade_way_blocked: "포크가 지나갈 자리에 물건이 보입니다", stopped: "정지를 눌렀습니다", lease_changed: "조종 권한이 바뀌었습니다",
   lease_lost: "조종 권한이 없습니다", relocalized: "차의 위치를 다시 잡았습니다", odometry_broken: "바퀴 위치가 끊겼습니다",
   drop_changed: "내려놓을 자리가 바뀌었습니다", not_read_again: "다시 봤을 때 팔레트를 못 읽었습니다",
   handoff_gone: "차가 선 자리에서 움직였습니다", handoff_not_made: "차가 다 섰는지 확인하지 못했습니다", b_plan_changed: "팔레트 앞까지 가는 길이 계속 바뀝니다",
@@ -223,6 +223,7 @@ export function relookLine(status) {
   if (rl.goes_on) {
     if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
     if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;
+    if (rl.why === "blade_way_blocked" && ["moved", "going"].includes(rl.state)) return "포크가 지나갈 자리에 물건이 보여 물러났다가 다시 읽는 중";
     if (rl.state === "read_back" || (rl.state === "going" && rl.why === "read_back")) return "팔레트를 읽었습니다 · 그 자리로 가는 길을 찾는 중";
     if (rl.state === "going") return rl.step === "way" ? (rl.why ? "가던 길에서 멈춰 길을 다시 정하는 중" : "길을 다시 정하는 중") : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
     if (rl.state === "gone_in") return "";

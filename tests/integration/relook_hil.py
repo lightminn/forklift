@@ -207,10 +207,11 @@ class Relook:
         """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
         assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
 
-    def one_press(self, timeout, *, called=False, drop=None):
+    def one_press(self, timeout, *, called=False, drop=None, went_on=()):
         """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
         (its confirmation and its submit), and nothing asked of anybody on the way: the job's result and the seconds from the
-        press to it. Whatever sends the person to the pallet ends it here: a failure, or (``called``) what is waited for."""
+        press to it. Whatever sends the person to the pallet ends it here: a failure, or (``called``) what is waited for.
+        ``went_on``: ends the loop goes on from by itself."""
         c = self.c
         _lease(c)
         _confirm_start(c)
@@ -242,7 +243,7 @@ class Relook:
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
                 read_at = time.monotonic()
-                got = [r for r in self.rows("mission_result") if r.get("reason") not in ("b_plan_changed", "approach_only_done")]
+                got = [r for r in self.rows("mission_result") if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
                 if got:
                     return got[-1], time.monotonic() - t0
             time.sleep(0.05)
@@ -282,7 +283,7 @@ class Relook:
 
 
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, duration_s=300,
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, duration_s=300,
               linked=False, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
               beam_err_s=None, imu=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
@@ -313,7 +314,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                       **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
-             "no_depth": no_depth, "deck": deck, "log": str(tmp_path / "reads.jsonl")}
+             "no_depth": no_depth, "deck": deck, "thing_looks": thing_looks, "log": str(tmp_path / "reads.jsonl")}
     if whole:
         _closed_record(tmp_path / "state")
         run_kw["recovery_state"] = tmp_path / "state"

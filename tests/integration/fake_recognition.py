@@ -13,6 +13,8 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
+- ``thing_looks``: the first so many C reads near enough show a thing in the left pocket, 5 cm in (``blade_way``);
+
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
   ``pallet_now``), not ``pallet`` and the wheels' odometry. Where several stand, each in the picture is read;
 - ``no_depth``: a C's frames carry no depth ahead; else they show the pallet's true face there (``blade_way.ahead_cells``).
@@ -88,6 +90,7 @@ def install(cfg: dict) -> None:
     """The run's feed with these readings instead of ``bundled_decision.read_frame``'s, and no read children."""
     from forklift_core.live import read_pool, real_recognition_feed as feed, real_run
     from forklift_core.live.recognition_worker import base_pose, compose, inverse
+    from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
     from forklift_core.perception import bundled_decision as bd
 
     where: dict = {}
@@ -170,7 +173,13 @@ def install(cfg: dict) -> None:
                                     **({"pallets": rows} if len(pallets) > 1 else {})}) + "\n")
             ahead = [f[0] for f in at if len(pallets) == 1 or abs(f[1]) <= BLADES_HALF_M]
             cells = None if stage == "B" else ahead_cells(min(ahead, default=None), not cfg.get("no_depth"))
-            return feed.Reads([bd.FrameRead(tuple(e for seen, e in entries if k < seen), ahead=cells) for k in range(len(frames))])
+            low = {}
+            if stage == "C" and own is not None and where.get("things", 0) < int(cfg.get("thing_looks", 0)) \
+                    and max((r["seen"] for r in rows), default=0) == len(frames):
+                where["things"] = where.get("things", 0) + 1
+                x, y, _ = compose(own, (0.05, NOMINAL_REAL_FORK["blades"][0][0], 0.0))
+                low = {"low": np.random.default_rng(0).uniform(-0.004, 0.004, (30, 2)) + (x, y)}
+            return feed.Reads([bd.FrameRead(tuple(e for seen, e in entries if k < seen), ahead=cells, **low) for k in range(len(frames))])
 
         return read
 

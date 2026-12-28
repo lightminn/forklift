@@ -622,10 +622,16 @@ test("out of line: it says it comes up again, and in the end by how much", () =>
   assert.equal(relookLine(s), "팔레트와 반듯하게 서려고 다시 다가가는 중 · 1번째 (옆 5 cm, 3° 어긋남)");
   s.c_relook = { goes_on: true, state: "going", step: "way", why: "cusp_off_tolerance", moves: 0 };
   assert.equal(relookLine(s), "가던 길에서 멈춰 길을 다시 정하는 중");
+  for (const state of ["moved", "going"]) {
+    s.c_relook = { goes_on: true, state, step: "way", why: "blade_way_blocked", moves: 0 };
+    assert.match(relookLine(s), /물건이 보여 물러났다가 다시 읽는 중/);
+  }
   s.c_relook = { goes_on: true, state: "waiting", step_m: -0.13, wait_s: 0, why: "not_in_line", lines, moves: 0 };
   assert.match(relookLine(s), /반듯하게 서려고 뒤로 물러나는 중/);
   s.c_relook = { goes_on: true, state: "person", why: "prepare:known:approach:invalid_start", moves: 0 };
   assert.match(goesOnWhy(s), /너무 가까워/);
+  s.c_relook.why = "blade_way_blocked";
+  assert.match(goesOnWhy(s), /포크가 지나갈 자리에 물건이 보입니다/);
   s.c_relook.why = "real:first_byte:rec_write:stop_changed";
   assert.match(goesOnWhy(s), /스스로 멈췄습니다/);
   s.c_relook = { goes_on: true, state: "person", why: "not_in_line", lines, moves: 0 };
