@@ -24,14 +24,17 @@ ENCODER_CUT = (FaultFlag.ENCODER_GAP | FaultFlag.ENCODER_JUMP_L | FaultFlag.ENCO
                | FaultFlag.ENCODER_STUCK_R | FaultFlag.ENCODER_POLARITY_L | FaultFlag.ENCODER_POLARITY_R)
 
 
-def odometry_step(odometry, state, play=None):
+def odometry_step(odometry, state, play=None, **timing):
     """A steering cut for its arming may report a finite angle again while its bit is still set: no steering then, as
     for the firmware's NaN (plan 2026-12-11-fw-minimal-stops 2; gate_replay reads the bit the same way).
 
     ``play`` (the real truck's ``RealPlayModel``, plan 2026-12-12-real-play-compensation section 6): every STATE feeds
     it (a missing steering or a broken step makes its contact side unknown), and while it is on with the contact side
     known the odometry turns with the wheel-side estimate -- one pose for every reader, so no comparison mixes a
-    motor-side and a wheel-side frame. Otherwise the motor q, as without it."""
+    motor-side and a wheel-side frame. Otherwise the motor q, as without it.
+
+    ``timing``: ``RealOdometry.update``'s ``rx_ns``, ``drive_zero`` and ``lift_moving``, for an odometry with a corrected
+    turn (``held_heading``)."""
     flags = int(state.fault_flags)
     q = math.nan if flags & int(FaultFlag.STEER_SENSOR_INVALID) else float(state.steering_rad)
     angle = q
@@ -42,7 +45,7 @@ def odometry_step(odometry, state, play=None):
             play.lost()
         angle = play.odometry_angle(q)
     step = odometry.update(int(state.mcu_time_us), int(state.boot_id), int(state.wheel_count_left),
-                           int(state.wheel_count_right), angle, encoder_cut=bool(flags & int(ENCODER_CUT)))
+                           int(state.wheel_count_right), angle, encoder_cut=bool(flags & int(ENCODER_CUT)), **timing)
     if hasattr(play, "undo") and step.reason == "time_not_increasing":
         play.undo()  # an old STATE (a reconnect's) moves the link's wheel no more than the bridge's permit's
     if play is not None and (step.continuity_broken or step.reason == "carried"):

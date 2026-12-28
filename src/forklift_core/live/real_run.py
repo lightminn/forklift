@@ -1520,6 +1520,7 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
         _run_closers(closers)
         raise
     sources.scans, sources.imu, sources.imu_qualified, sources.imu_reason = scan, imu, qualified, imu_reason
+    sources.wheels_heading_file = None if insert_steer_file is None else Path(insert_steer_file).with_name("wheels_heading")
     sources.recognition = None if feed_made is None else feed_made.setup
     sources.recognition_feed, sources.recognition_reason = feed_made, recognition_reason
     sources.slam_feed = scan.offer_for
@@ -2883,6 +2884,12 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
+        if loop.imu_source is not None and getattr(sources.imu, "keep_gyro", None) is not None:
+            # docs/plans/2026-12-29-gyro-held-heading.md: the up axis comes from the tilt watch's own samples
+            from forklift_core.localization.held_heading import HeldHeading
+
+            loop.held_heading = HeldHeading(odo, sample_delay_s=sources.imu.bound_ns / 2e9,
+                                            off_file=getattr(sources, "wheels_heading_file", None))
         if prep.paths.insert_depth_check == "observe":
             loop.insert_depth = insert_depth_observer(prep, layer, prep.paths.insert_depth_dir)
         if operating:
