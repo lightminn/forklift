@@ -73,6 +73,9 @@ class BundledParams:
     exterior_out_m: float = 0.06
     exterior_max: float = 0.2          # ... may return on the face plane at most this share
     exterior_min_pixels: int = 10      # per side; fewer = unobserved = not registrable
+    # what returns there makes it a wider thing only where the strip's first so much returns too: past a gap it is another
+    # thing beside the pallet (docs/validation/2026-12-29-made-looks.md). 0 = the whole strip alone
+    exterior_near_m: float = 0.0
     deck_span_tol_m: float = 0.03      # the deck support may not be wider than the deck by more
     floor_height_max_m: float = 0.015  # 3.5 floor check at the candidate site: stated vs local floor
     floor_tilt_max_deg: float = 1.5
@@ -663,6 +666,9 @@ def bundled_evidence(depth_m, rays, origin, fit: LayeredFront, spec: BundledPall
             sign * uc <= halfw + params.exterior_out_m)
         on_face = strip & (np.abs(s_obs) <= margin_s) & (h_obs >= spec.entry_height_m - margin_s)
         ext.append({"observed": int(strip.sum()), "share": _share(on_face.sum(), strip.sum())})
+        if params.exterior_near_m > 0:
+            near = strip & (sign * uc < halfw + params.exterior_in_m + params.exterior_near_m)
+            ext[-1] |= {"near": int(near.sum()), "near_share": _share((on_face & near).sum(), near.sum())}
     ev["exterior"] = ext
     # 3.5 floor check at the candidate site: stated floor (z = 0) vs the local one
     ev["floor_height_m"] = float(a * f[0] + b * f[1] + c)
@@ -727,7 +733,8 @@ def judge_evidence(stage: str, fit: LayeredFront, ev: dict | None, spec: Bundled
         out.append("opening_blocked")
     if any(e["observed"] < params.exterior_min_pixels for e in ev["exterior"]):
         out.append("exterior_unobserved")
-    elif any(e["share"] > params.exterior_max for e in ev["exterior"]):
+    elif any(e["share"] > params.exterior_max and not (e.get("near", 0) >= params.exterior_min_pixels
+                                                       and e["near_share"] <= params.exterior_max) for e in ev["exterior"]):
         out.append("exterior")
     if abs(ev["floor_height_m"]) > params.floor_height_max_m or ev["floor_tilt_deg"] > params.floor_tilt_max_deg:
         out.append("floor_mismatch")

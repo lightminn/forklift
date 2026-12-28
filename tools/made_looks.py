@@ -358,7 +358,7 @@ def answered(res, truth_odom) -> dict:
     ``person`` or ``none``, and how far off its place lies."""
     out = {"status": res.status}
     if not res.candidates:
-        return out | {"came": "person" if not res.relook else "none"}
+        return out | {"came": "none" if res.relook else "person"}
     c = res.candidates[0]
     x, y, w = c.face_odom
     cs, sn = math.cos(truth_odom[2]), math.sin(truth_odom[2])
@@ -385,7 +385,7 @@ def one(job) -> list:
         dev = json.loads(Path(device).read_text())
         i = dev["intrinsics"] | {"coeffs": [0.0] * 5}
         stack = np.load(p)[key]
-        fz = dataclasses.replace(fz, relook_window=rw.MAP_WINDOW, decision=decision | {"n_c_frames": len(stack)}, frames=tuple(
+        fz = dataclasses.replace(fz, decision=decision | {"n_c_frames": len(stack)}, frames=tuple(
             {**fz.frames[0], "z16": z, "depth_scale": dev["depth_scale_m"], "intrinsics": i, "lift_m": 0.0} for z in stack))
     head = {"run": p.stem if key else p.parents[1].name, "look": key or int(p.stem.split("_")[1])}
     got = pallet_in(fz.frames, mount, fz.spec, (1.6, 0.0, 0.0, 0.7, 30.0) if key else
@@ -395,7 +395,7 @@ def one(job) -> list:
     cam, old = got
     if key:
         fz = dataclasses.replace(fz, handoff=dataclasses.replace(fz.handoff, b_face_odom=rw.compose(base, face_of(old, fz.spec))))
-    h = fz.handoff
+    h, fz = fz.handoff, dataclasses.replace(fz, relook_window=rw.MAP_WINDOW)
     depths, rows = metres(fz.frames), []
     lens = (old[0] - cam.at[0]) * math.cos(old[2]) + (old[1] - cam.at[1]) * math.sin(old[2]) - fz.spec.deck_depth_m / 2
     for turn, aside in poses:
@@ -449,15 +449,24 @@ def table(paths, most_made: float) -> None:
     rows = [json.loads(x) for p in paths for x in Path(p).read_text().splitlines()]
     kept = [r for r in rows if r.get("made", 1.0) <= most_made and r["came"] != "not found"]
     print(f"{len(rows)} looks, {len(kept)} with at most {most_made:.0%} of the pallet drawn. A cell: {' / '.join(CAME)}\n")
+    clear, things = [r for r in kept if not r.get("thing")], [r for r in kept if r.get("thing")]
     for told in ("right", "old"):
         for near, less in ((0.0, 0.8), (0.8, 1.08), (1.08, 1.4), (1.4, 2.0)):
-            some = [r for r in kept if r["map"] == told and near <= r["lens"] < less]
+            some = [r for r in clear if r["map"] == told and near <= r["lens"] < less]
             if not some:
                 continue
             asides, turns = sorted({abs(r["aside"]) for r in some}), sorted({abs(r["turn"]) for r in some})
             print(f"map {told}, lens {near}-{less} m\n\n| turn | " + " | ".join(f"{100 * a:.0f} cm aside" for a in asides) + " |\n|" + "---|" * (1 + len(asides)))
             for t in turns:
                 print(f"| {t:.0f} | " + " | ".join(cell([r for r in some if abs(r["turn"]) == t and abs(r["aside"]) == a]) for a in asides) + " |")
+            print()
+    for near, less in ((0.0, 0.8), (0.8, 1.4), (1.4, 2.0)):
+        some = [r for r in things if near <= r["lens"] < less]
+        if some:
+            print(f"with a thing, lens {near}-{less} m\n\n| thing | hides | {' / '.join(CAME)} |\n|---|---|---|")
+            for name in dict.fromkeys(r["thing"] for r in some):
+                on = [r for r in some if r["thing"] == name]
+                print(f"| {name} | {np.mean([r['hidden'] for r in on]):.0%} | {cell(on)} |")
             print()
     v = [r for r in kept if r["came"] == "read"]
     if v:
