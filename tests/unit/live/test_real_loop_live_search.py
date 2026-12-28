@@ -46,5 +46,5 @@ def test_the_search_is_told_only_while_the_live_leg_is_still_to_be_had(pending, 
                   "live_replanned": {"transport": replanned}},
         pending=None if pending is None else SimpleNamespace(site=pending),
         grid_need=None if grid_need is None else SimpleNamespace(site=grid_need))
-    got = RealLoop._live_search_view(SimpleNamespace(core=core), 40.0)
+    got = RealLoop._live_search_view(SimpleNamespace(core=core, placement=None), 40.0)
     assert (got == {"phase": "transport", "failed": 1, "since_s": 30.0}) if shown else got is None

@@ -183,7 +183,7 @@ function drawMarks(c, P, s, m, tok, away = null) {
     c.setLineDash([4, 5]);
     c.stroke();
     c.setLineDash([]);
-    tag(c, beside(f), pallet ? "옮긴 팔레트" : "지난번 자리", pallet ? tok.pallet : tok.drop, tok, true);
+    tag(c, beside(f), m.offers.label ?? (pallet ? "옮긴 팔레트" : "지난번 자리"), pallet ? tok.pallet : tok.drop, tok, true);
   }
   if (m.spot || m.target) drawSpot(c, P, s, m, tok, away);
   if (m.pallet && m.drop && m.edit.length) {

@@ -500,6 +500,29 @@ def test_the_pages_room_before_a_drop_is_the_planners():
     assert not goes("pallet", *((-1.6, s * (half - 0.05 + 0.05), 3.0, 0.1) for s in (1, -1)))
 
 
+def test_the_pages_walls_beside_a_drop_are_the_last_trys():
+    """``WALLS`` against the clearance of the leg's last try with a wall grown as the operating run's planner draws one from near
+    (how far: tests/unit/live/test_link_play_permit.py)."""
+    from forklift_core.live.real_run import mission_geometry
+    from forklift_core.planning.pallet_mission import make_transport_planner_config
+
+    repo = Path(__file__).resolve().parents[3]
+    text = (repo / "console/web/js/moves.js").read_text(encoding="utf-8")
+    half = float(re.search(r"near: \{ again: [0-9.]+, out: [0-9.]+, half: ([0-9.]+),", text).group(1))
+    grown, ahead = (float(v) for v in re.search(r"beside: FRONT\.near\.half \+ ([0-9.]+), ahead: 0\.06 \+ ([0-9.]+) \}", text).groups())
+    assert ahead <= grown
+    geometry = mission_geometry((repo / "sim/models/dls08_measured/forklift.urdf").read_bytes(), 0.295, 0.455)
+    bounds = Bounds(-6.0, 6.0, -3.0, 3.0)
+    planner = dataclasses.replace(make_transport_planner_config(), clearance_m=0.06)
+
+    def goes(wall_m):
+        wall = Rectangle(-1.0, wall_m - grown + 0.05 + grown / 2, 6.0, 0.1 + grown, 0.0)  # its marks' near side, and on past it
+        return pc.static_reason("drop", (0.0, 0.0, 0.0), geometry=geometry, bounds=bounds, planner=planner,
+                                occupancy=rasterize([wall], bounds, 0.05)) is None
+
+    assert goes(half + grown + 0.05) and not goes(half + grown - 0.10)
+
+
 def test_the_pages_room_before_a_rounds_drop_is_the_drives_over_the_map():
     """``FRONT.round`` against ``survey.goto.snap_goal`` with the round's own goals: the lens 1.0 m before the face to come for the
     pallet, the blades in it and 0.75 m straight back out to put it down (tools/hwday/pallet_go.py ``marked``, pallet_put.py)."""
@@ -528,3 +551,101 @@ def test_the_pages_room_before_a_rounds_drop_is_the_drives_over_the_map():
         assert not as_asked(*how, need - 0.10)
     assert as_asked(1.959, 1.29, 0.0, 3.0, half + 0.05)
     assert not as_asked(1.959, 1.29, 0.0, 3.0, half - 0.05)
+
+
+# --- the place the carry refuses, once the pallet is on the forks (docs/plans/2026-12-29-drop-place-moves.md) --------------
+def _carry(wall_y=None, box=None):
+    import math as m
+
+    import numpy as np
+
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Bounds as B, Pose2D as P
+    from forklift_core.planning.grid_collision import OccupancyGrid as G
+
+    g = pm.SyntheticMissionGeometry()
+    grid = np.zeros((240, 160), dtype=bool)  # x -2..10, y -4..4
+    if wall_y is not None:
+        grid[100:, m.floor((wall_y + 4) / 0.05):] = True  # from x = 3 on: the start stands clear
+    if box is not None:
+        x0, x1, y0, y1 = (round(v / 0.05) for v in (box[0] + 2, box[1] + 2, box[2] + 4, box[3] + 4))
+        grid[x0:x1, y0:y1] = True
+    sc = pm.TransportScenario(0, P(0.0, 0.0, 0.0), pm.PalletSite(-1.0, -3.0, 0.0), pm.PalletSite(5.0, 0.0, 0.0), (),
+                              B(-2.0, 10.0, -4.0, 4.0))
+    cfg = pm.make_transport_planner_config()
+    kw = {"geometry": g, "travel_config": None, "occupancy": G(-2.0, -4.0, 0.05, grid)}
+    return {"kind": "transport", "args": (sc, P(0.0, 0.0, 0.0), cfg), "kwargs": kw, "tight_args": (sc, P(0.0, 0.0, 0.0), cfg),
+            "tight_kwargs": kw}
+
+
+def _looked(job, cuts=None):
+    """The carry's tries until the search for a place that goes along with them is through."""
+    from forklift_core.planning import plan_worker as pw
+
+    ask = {}
+    while True:
+        out = pw._run("leg", {**job, "drop_moves": ask})
+        if "drop_more" not in out:
+            return out
+        ask = {"so_far": out["drop_more"]}
+        if cuts is not None:
+            cuts.append(out["drop_more"])
+
+
+def test_a_carry_refused_at_the_drop_tells_the_nearest_place_it_reaches():
+    from forklift_core.planning import plan_worker as pw
+
+    half = _carry()["kwargs"]["geometry"].loaded_footprint.half_width_m
+    job = _carry(wall_y=half - 0.05)
+    assert "drop_move" not in pw._run("leg", job)  # not asked for: as before
+    out = _looked(job)
+    assert not out["result"].success and out["result"].status in pw.NEAR_ON
+    dx, dy = out["drop_move"]
+    assert dy < 0 and abs(dx) < 0.15 and 0.1 <= -dy <= 0.35  # away from the wall, about as far as it needs
+    sc, start, cfg = job["args"]
+    from dataclasses import replace
+    there = replace(sc, destination=replace(sc.destination, x_m=sc.destination.x_m + dx, y_m=sc.destination.y_m + dy))
+    assert pw._run("leg", {**job, "args": (there, start, cfg), "drop_moves": {}})["result"].success
+
+
+def test_a_way_that_is_shut_tells_no_place(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.planning import pallet_mission as pm, plan_worker as pw
+
+    monkeypatch.setattr(pm, "plan_transport_leg", lambda *a, **k: SimpleNamespace(success=False, status="no_path"))
+    assert not {"drop_move", "drop_more"} & set(pw._run("leg", {**_carry(), "drop_moves": {}}))  # the drop itself is free
+
+
+def test_no_place_near_by_is_told_in_time():
+    import time as clock
+
+    began = clock.monotonic()
+    assert _looked(_carry(box=(3.0, 10.0, -4.0, 4.0)))["drop_move"] is None and clock.monotonic() - began < 10.0
+
+
+def test_the_search_for_a_place_is_cut_into_the_carrys_own_tries(monkeypatch):
+    """Codex 2026-12-29: the carry itself, its drop free again by now, is asked again after a slice; what was looked at is not
+    looked at again, and it comes to the same place."""
+    from forklift_core.planning import plan_worker as pw
+
+    job = _carry(wall_y=_carry()["kwargs"]["geometry"].loaded_footprint.half_width_m - 0.05)
+    whole, cuts = _looked(job)["drop_move"], []
+    monkeypatch.setattr(pw, "DROP_SLICE_S", 0.0)  # one place in each
+    assert _looked(job, cuts)["drop_move"] == whole
+    assert len(cuts) > 3 and [c["next"] for c in cuts] == sorted({c["next"] for c in cuts})
+
+
+def test_a_place_with_the_drives_room_alone_is_told_where_there_is_none_with_more():
+    """Codex 2026-12-29: between two walls the 5 cm more shut the one place there was, and the search began anew for ever."""
+    job = _carry()
+    grid, half = job["kwargs"]["occupancy"], job["kwargs"]["geometry"].loaded_footprint.half_width_m
+    clear = job["args"][2].clearance_m
+    cells = np.zeros_like(grid.occupied)
+    wide = round(2 * (half + clear) / 0.05) + 2  # a lane with the drive's room and a cell to spare
+    first = 80 + 4 - wide // 2  # its middle 0.2 m beside the drop
+    cells[90:, :first], cells[90:, first + wide:] = True, True
+    from dataclasses import replace
+    out = _looked({**job, "kwargs": {**job["kwargs"], "occupancy": replace(grid, occupied=cells)},
+                   "tight_kwargs": {**job["kwargs"], "occupancy": replace(grid, occupied=cells)}})
+    assert not out["result"].success and out["drop_move"] is not None and 0.05 <= out["drop_move"][1] <= 0.35

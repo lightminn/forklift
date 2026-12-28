@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from test_real_loop_blocked_replan import blocked_return, first_hold, other_path, rows
-from test_real_loop_stop_replan import ENDED, no_path, run_until, transport_cusp
+from test_real_loop_stop_replan import ENDED, drives_since, no_path, run_until, transport_cusp
 
 from forklift_core.live import real_assembly as asm
 from forklift_core.mission.core import MissionCore
@@ -78,35 +78,44 @@ def test_a_held_stops_search_goes_on_twice_as_long_each_time_until_there_is_a_wa
 
 
 def test_the_grid_after_a_longer_search_is_still_waited_for_ten_seconds_only(beside, monkeypatch):
-    """Codex 2026-12-25: the search's longer time is not the grid's."""
+    """Codex 2026-12-25: the search's longer time is not the grid's; then ten seconds as the leg's own wait (2026-12-29)."""
     r = transport_cusp()
     r.stop_answers = [late] * 2
     run_until(r, lambda rec: r.core.stop_need is not None and len(r.core.stop_need["row"].get("answers", ())) == 2)
     t0 = r.loop._t(r.now)  # noqa: SLF001
     monkeypatch.setattr(MissionCore, "_grid_ok", lambda self, newer_than=None: False)
     run_until(r, lambda rec: r.core.commands.status in ENDED)
-    assert "grid_wait_timeout:stop_replan" in str(r.core.commands.end_reason)
-    assert r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.2  # noqa: SLF001
+    assert "grid_wait_timeout:live_leg" in str(r.core.commands.end_reason)
+    assert r.loop._t(r.now) - t0 <= 2 * MissionCore.GRID_WAIT_S + 1.5  # noqa: SLF001
 
 
-def test_no_way_after_a_longer_search_ends_naming_the_pallet(beside):
+def test_no_way_after_a_longer_search_names_the_pallet_and_goes_on_asking(beside):
     r = transport_cusp()
     r.stop_answers = [late, late] + [no_way] * 40
+    run_until(r, lambda rec: r.core.stop_need is not None)
+    run_until(r, lambda rec: r.core.stop_need is None)
+    r.stop_answers = []  # the way is free from here
     run_until(r, lambda rec: r.core.commands.status in ENDED)
-    assert "grid_wait_timeout:stop_replan: blocked_by_pallet:P-NEXT:" in str(r.core.commands.end_reason)
-    assert r.loop.session.results[-1]["stop_replans"][0]["blocking_pallets"] == ["P-NEXT"]
+    row = r.loop.session.results[-1]["stop_replans"][0]
+    assert (row["status"], row["blocking_pallets"]) == ("leg_again", ["P-NEXT"])
+    assert r.core.commands.end_reason == "complete"  # the leg's own search had a way
 
 
 @pytest.mark.parametrize("answer", [no_way, no_path])
-def test_no_way_at_all_keeps_the_ten_seconds(beside, answer):
+def test_no_way_at_all_keeps_the_ten_seconds_and_is_the_legs_to_find_after_them(beside, answer):
     r = transport_cusp()
     r.stop_answers = [answer] * 40
     run_until(r, lambda rec: r.core.stop_need is not None)
     t0 = r.core.stop_need["first_s"]
-    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    run_until(r, lambda rec: r.core.stop_need is None)
     # its searches' own time (some ticks each here) is left out
     assert r.loop._t(r.now) - t0 <= MissionCore.GRID_WAIT_S + 0.5  # noqa: SLF001
-    assert ("P-NEXT" in str(r.core.commands.end_reason)) is (answer is no_way)
+    r.stop_answers = []  # the way is free from here
+    k = len(r.transport.sent)
+    run_until(r, lambda rec: r.core.obstacle["live_replanned"].get("transport") and r.core.pending is None)
+    assert all(m.left_wheel_rad_s == m.right_wheel_rad_s == 0.0 for m in drives_since(r, k)[:-1])  # it stood until there was a way
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.end_reason == "complete"
 
 
 def test_without_other_pallets_a_search_short_of_time_goes_on_too(monkeypatch):
