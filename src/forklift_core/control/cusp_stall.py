@@ -261,8 +261,8 @@ def next_leg_steps(
     tracker's own steering brings its first ``NEXT_LEG_PREFIX_M`` (or the whole leg) back to where it
     goes from the planned cusp (``prefix_converged``), and ``sample_free`` holds along that way.
     ``back_on`` False: a leg too short to come back on is driven as far off as it is, judged again at its end (a gear
-    change as here, the last leg by the phase's own end rule); what stands on it still refuses it. A generator, one tracker update or one sample a step, so a control loop spreads it over the ticks of
-    the stand; it returns ``(why not or None, the way's poses)``."""
+    change as here, the last leg by the phase's own end rule); what stands on it still refuses it. A generator, one
+    tracker update or one sample a step, so a control loop spreads it over the ticks of the stand; it returns ``(why not or None, the way's poses)``."""
     path = tracker.path_arrays()
     config, leg = tracker.config, tracker.leg_index + 1
     how = {"start_leg": leg, "prefix_m": NEXT_LEG_PREFIX_M, "dt_s": NEXT_LEG_DT_S}
