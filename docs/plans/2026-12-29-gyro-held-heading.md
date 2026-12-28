@@ -41,4 +41,4 @@ SLAM 이 말한 방향과 0.72°(제곱평균), 가장 크게는 1.73° 달랐�
 ## 기록
 
 붙들기가 끝날 때마다 `held_heading`: `turned_deg`(조향이 말한 것에 더한 각), `gyro_s`·`wheels_s`(각각으로 돌린 시간),
-`bias_dps`, `bias_age_s`, `why`. 첫 주행에서 볼 것: 붙들기가 끝난 뒤 SLAM 과의 차이가 0.72° 보다 작은지.
+`bias_dps`, `bias_age_s`, `why`. 서 있는 동안에는 5초마다 `gyro_stand`: 그 자리에서 잰 치우침(`bias_dps` 세 축, `about_up_dps`)과 잰 횟수, 버린 토막의 까닭. 첫 주행에서 볼 것: 붙들기가 끝난 뒤 SLAM 과의 차이가 0.72° 보다 작은지.

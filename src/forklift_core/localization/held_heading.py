@@ -49,6 +49,7 @@ class HeldHeading:
         self.why: str | None = "no_stand"  # why the wheels turn it now
         self._apart = 0.0  # the gyro's heading less the odometry's without what was added
         self._added, self.on = 0.0, False
+        self._told, self._told_ns = 0, 0  # stand_row's
         self._xy = tuple(odometry.pose[:2])
         self._looked, self._off = -math.inf, False
         self.rolling = False  # the newest STATE: samples are of use on a stand and in a hold, not on the way between
@@ -129,6 +130,18 @@ class HeldHeading:
                 "bias_age_s": None if age is None else round(age, 1), "why": self.why,
                 "bias_dps": None if bias is None or self.gyro.up is None
                 else round(math.degrees(float(bias @ self.gyro.up)), 4), "errors": self.turn.errors}
+
+    STAND_ROW_S = 5.0
+
+    def stand_row(self, now_ns: int) -> dict | None:
+        """For the record, every 5 s of a stand: the bias as measured there (None: nothing measured since the last)."""
+        blocks = self.gyro.blocks
+        if len(blocks) == self._told or now_ns - self._told_ns < self.STAND_ROW_S * 1e9:
+            return None
+        n, self._told, self._told_ns = len(blocks) - self._told, len(blocks), int(now_ns)
+        b = blocks[-1]
+        return {"at_ns": int(b["t_ns"]), "blocks": n, "bias_dps": [round(math.degrees(v), 4) for v in b["bias"]],
+                "about_up_dps": round(math.degrees(float(self.gyro.bias @ self.gyro.up)), 4), "rejected": dict(self.gyro.rejected_blocks)}
 
     def _newest_ns(self) -> int:
         return self.gyro.gyro.t[-1] if self.gyro.gyro.t else 0
