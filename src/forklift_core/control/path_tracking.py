@@ -4,7 +4,7 @@ These calculations are hardware independent. Poses and curvature are synthetic
 or adapter-supplied values; this module provides no obstacle or contact sensing.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import atan, atan2, cos, hypot, isfinite, pi, sin, sqrt, tan
 from typing import Literal
 
@@ -88,8 +88,9 @@ class TrackerConfig:
     # truck's wheels hardly turn under the creep of the last centimetres. Only within the end's own limit across it
     # and a quarter of that of heading (else it drives on to where they are judged), and at most a quarter of the leg, so a short move
     # still moves. ``short_final``: at the path's last end too, not at its gear changes alone. None: the windows above.
-    short_end_m: float | None = None
-    short_final: bool = False
+    # Left out of a boundary record while off, so the records from before replay (as PlanResult.exit_prefix is).
+    short_end_m: float | None = field(default=None, metadata={"record_omit_default": True})
+    short_final: bool = field(default=False, metadata={"record_omit_default": True})
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:

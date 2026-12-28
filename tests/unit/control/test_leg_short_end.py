@@ -90,3 +90,12 @@ def test_turning_on_the_spot_by_short_legs_still_turns_all_the_way(legs, length)
     config = TrackerConfig(**{**BASE, "max_curvature_inv_m": 0.3616}, short_end_m=0.02)
     end = bicycle_rollout(poses, [ways[0], *ways], [bends[0], *bends], config, poses[0], dt_s=0.02, max_time_s=200.0)
     assert end.status == "arrived" and abs(end.yaw_error_rad) < math.radians(0.1), end
+
+
+def test_a_record_from_before_still_replays():
+    """Off, the two fields are no part of a boundary record; on, they are."""
+    from forklift_core.mission.replay_codec import recorded_fields
+
+    kept = {f.name for f in recorded_fields(TrackerConfig(**BASE))}
+    assert not kept & {"short_end_m", "short_final"} and "stop_speed_mps" in kept
+    assert "short_end_m" in {f.name for f in recorded_fields(TrackerConfig(**BASE, short_end_m=0.02))}
