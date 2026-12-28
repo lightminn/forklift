@@ -84,6 +84,12 @@ class TrackerConfig:
     # next leg from the stopped pose and release_cusp() or fail_pending() (EPAL 6 fork spacing plan,
     # fix A). None fails at once as before. Rollouts ignore it (rollout.py).
     cusp_heading_pending_rad: float | None = None
+    # How far before an endpoint, along the path, a leg is taken as driven (docs/plans/2026-12-29-leg-ends.md): the
+    # truck's wheels hardly turn under the creep of the last centimetres. Only within the end's own limits across it
+    # and of heading (else it drives on to where they are judged), and at most a quarter of the leg, so a short move
+    # still moves. ``short_final``: at the path's last end too, not at its gear changes alone. None: the windows above.
+    short_end_m: float | None = None
+    short_final: bool = False
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
@@ -93,7 +99,10 @@ class TrackerConfig:
                 "overshoot_",
                 "max_lateral_",
                 "max_reverse_",
+                "short_",
             )
+            if name == "short_final":
+                continue
             if name.startswith(optional) and value is None:
                 continue
             _positive(name, value)
@@ -411,11 +420,19 @@ class RearAxlePathTracker:
         """The brake window update() applies at the current leg's end."""
         cfg = self.config
         if self._leg_ends[self._leg] == len(self._poses) - 1:
-            return cfg.position_tolerance_m
+            return max(cfg.position_tolerance_m, self._short_end_m())
         tolerance = cfg.position_tolerance_m if cfg.cusp_position_tolerance_m is None else cfg.cusp_position_tolerance_m
         if cfg.cusp_brake_window_m is None:
             return tolerance
-        return min(cfg.cusp_brake_window_m, tolerance)
+        return max(min(cfg.cusp_brake_window_m, tolerance), self._short_end_m())
+
+    def _short_end_m(self) -> float:
+        """``short_end_m`` at the current leg's end: at most a quarter of the leg, 0 where it does not count."""
+        cfg, end = self.config, self._leg_ends[self._leg]
+        if cfg.short_end_m is None or (end == len(self._poses) - 1 and not cfg.short_final):
+            return 0.0
+        begin = 0 if self._leg == 0 else self._leg_ends[self._leg - 1]
+        return min(cfg.short_end_m, 0.25 * float(self._distance[end] - self._distance[begin]))
 
     def release_cusp(self, stopped: bool, within_m: float | None = None) -> bool:
         """Start the next leg from the measured pose at a cusp the tracker would not accept.
@@ -514,11 +531,15 @@ class RearAxlePathTracker:
         limit = self.config.overshoot_tolerance_m
         if limit is None:
             return False
+        along, across = self._off_end(pose, goal, endpoint)
+        return across <= tolerance and 0.0 <= along <= limit
+
+    def _off_end(self, pose: np.ndarray, goal: np.ndarray, endpoint: int) -> tuple[float, float]:
+        """How far the pose is past the end along the way driven (negative before it), and beside it."""
         offset = pose[:2] - goal[:2]
         heading = np.array([cos(goal[2]), sin(goal[2])])
-        along = float(self._directions[endpoint] * np.dot(offset, heading))
-        across = abs(float(np.dot(offset, [-heading[1], heading[0]])))
-        return across <= tolerance and 0.0 <= along <= limit
+        return (float(self._directions[endpoint] * np.dot(offset, heading)),
+                abs(float(np.dot(offset, [-heading[1], heading[0]]))))
 
     def _leg_end_geometry(self, pose: np.ndarray, goal: np.ndarray, endpoint: int, remaining: float):
         """The leg end as the floor reads it: (turn, distance to the end normal, the end's offset across it on the
@@ -631,6 +652,10 @@ class RearAxlePathTracker:
             position_error <= position_tolerance
             or self._overshoot_accepted(pose, goal, endpoint, position_tolerance)
         )
+        if not at_endpoint and remaining <= self._short_end_m() and abs(yaw_error) <= yaw_tolerance:
+            along, across = self._off_end(pose, goal, endpoint)
+            if -self._short_end_m() - 1e-9 <= along <= 0.0 and across <= position_tolerance:
+                at_endpoint, brake_window = True, self._short_end_m()
         if getattr(self, "keep_endpoint", False):
             # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): this update's own leg-end judgement,
             # for the real core's motion-hold record only (set when the caller asks; nothing reads it otherwise)

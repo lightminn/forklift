@@ -3154,7 +3154,7 @@ class MissionCore:
             self._limit_trace = None
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
             layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_,
-            measured_kw=measured_kw_, diag=diag_)
+            measured_kw=measured_kw_, diag=diag_, now_s=t)
         # 8.1 record (docs/plans/2026-12-08-real-leg-end-creep.md): on a hold, the leg end's distance, the reading's
         # width over half a second and whether the leg end's slack decided it, so a stall tells width, distance and
         # arrival apart (the motion_hold row already carries the tracker's leg-end values)
@@ -6414,7 +6414,16 @@ class MissionCore:
             else 0.03,
             stop_speed_mps=0.012,
             max_cross_track_error_m=0.35,
+            # docs/plans/2026-12-29-leg-ends.md: the real truck's gear changes, and the ends of its way to the pallet (a
+            # stand to look from, a step nearer), are taken as driven this far before them; None: as before
+            short_end_m=getattr(self.options, "real_short_end_m", None)
+            if name in self.SHORT_END_PHASES else None,
+            short_final=name == "approach" and getattr(self.options, "real_short_end_m", None) is not None
+            and self.mission_kind == "B",
         )
+
+    # the phases whose legs may end short: never the insert, the extract or the withdraw
+    SHORT_END_PHASES = ("approach", "transport", "return_home")
 
     def _install_mission_plan(self, plans, planning_trace: list, planning_start: float, stages=None) -> None:
         """A mission plan's records, its followers and the paths shown and saved -- shared by the observation's
@@ -9403,7 +9412,7 @@ class MissionCore:
     from_stand = None
 
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
-                          measured_kw: dict | None = None, diag: bool = False):
+                          measured_kw: dict | None = None, diag: bool = False, now_s: float | None = None):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
         Returns ``(allowed, why, hold, driving, unsure)``.
 
@@ -9451,7 +9460,11 @@ class MissionCore:
         basis_ = ("layer", driving[0] if len(driving) == 1 else None)  # PR-c1 C2a: what decided a zero, and which way
         hold = False
         front_ = (why, basis_, decided_) if direction is not None and why in ("occupied", "unknown") else None
-        if direction is not None and residual.get(direction, 0.0) > allowed:
+        over_ = False
+        if (direction is not None and why == "ok" and residual.get(direction, 0.0) > allowed
+                and self._little_over(now_s, residual[direction], allowed)):
+            why, over_ = "over_allowed_cap", True  # the limit itself goes out, not a zero
+        elif direction is not None and residual.get(direction, 0.0) > allowed:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
@@ -9462,12 +9475,17 @@ class MissionCore:
             # loop's outputs, not the request -- must stop within what the layer allows that way: ``_motion_covered``'s
             # two questions (outputs and command at no slack; outputs and reading together at the leg end's slack),
             # never the reading alone at the slack. A cap below the possible motion alone does not stop it
+            self._short_of = None
             covered_, w_ = self._motion_covered(ask, direction, motion, measured_kw, role_="measured")
-            if not covered_:
+            if not covered_ and w_ == "ok" and self._short_of and self._little_over(now_s, *self._short_of):
+                allowed, why, over_ = min(allowed, self._short_of[1]), "over_allowed_cap", True
+            elif not covered_:
                 allowed, why, hold = 0.0, (w_ if w_ != "ok" else "measured_over_allowed"), True
                 basis_ = ("measured", direction)
                 if trace is not None and len(trace) > n_:
                     decided_ = len(trace) - 1  # _motion_covered returns at its first uncovered question
+        if not over_:
+            self._over_since = None
         # the asked way refused too: nothing would start, so its hold and reason stay as before
         stood_ = (stood_ and not hold and allowed > 0.0 and len(speed.directions) == 2 and speed.bound_mps > 0.0
                   and MissionCore._limit_applies(self, measured_kw))
@@ -9777,12 +9795,34 @@ class MissionCore:
         if o_ > 0.0:
             a_, w_ = limit_fn(d_, o_, **arc_, **({"role_": f"{role_}_output"} if tr_ else {}))
             if a_ < o_:
+                self._short_of = (o_, float(a_))
                 return False, w_
         if v_ > 0.0:
             a_, w_ = limit_fn(d_, v_, **end_kw, **arc_, **({"role_": f"{role_}_reading"} if tr_ else {}))
             if a_ < v_:
+                self._short_of = (v_, float(a_))
                 return False, w_
         return True, "ok"
+
+    # docs/plans/2026-12-29-leg-ends.md: the phases where a motion a little over the limit is slowed to it
+    LITTLE_OVER_PHASES = ("observe", "approach", "transport", "return_home")
+    _over_since = None  # since when, without a tick between, it has been over
+    _short_of = None  # (the motion asked, the limit answered) of ``_motion_covered``'s refusal
+
+    def _little_over(self, now_s, motion_mps: float, limit_mps: float) -> bool:
+        """The real truck, nothing seen or unseen in the way (the caller's "ok": the limit is the way's own end): a motion
+        over the limit whose stop is at most ``real_over_allowed_m`` longer than the limit's, for no longer than the stop
+        model's own response. More than either is cut to zero as before."""
+        room = getattr(self.options, "real_over_allowed_m", None)
+        model = getattr(getattr(getattr((self.obstacle or {}).get("layer"), "permission", None), "config", None), "stopping", None)
+        if (room is None or model is None or now_s is None or self.ms.phase not in self.LITTLE_OVER_PHASES
+                or not limit_mps > 0.0):
+            return False
+        if model.distance_m(motion_mps) - model.distance_m(limit_mps) > float(room):
+            return False
+        if self._over_since is None:
+            self._over_since = float(now_s)
+        return float(now_s) - self._over_since <= float(model.latency_s)
 
     # the latest instant a DRIVE decided this tick may be written (the real loop's SLOW_TICK_S + EVIDENCE_READ_MAX_S;
     # a test pins the sum): the real truck's permission asks the evidence there (real safety wiring design 7.1 6)
