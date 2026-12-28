@@ -46,13 +46,14 @@ def test_the_load_part_is_the_pallet_where_the_forks_hold_it():
     assert front == pytest.approx(GEO.inserted_offset_m + 0.21)
 
 
-def test_the_load_part_lies_as_far_aside_and_turned_as_the_forks_went_in():
+def test_the_load_part_lies_as_far_aside_as_the_forks_went_in():
     """C takes a pallet up to 35 mm and 2.9 degrees off (2026-12-28): carried past or put down by another one, it is where
     it is (Codex 2026-12-29)."""
     front, rear, half, lat = op.load_part(GEO, (GEO.inserted_offset_m, 0.026, 0.0))
     assert lat == pytest.approx(0.026) and half == pytest.approx(0.175) and front + rear == pytest.approx(0.42)
-    turned = op.load_part(GEO, (GEO.inserted_offset_m, -0.01, 0.05))
-    assert turned[2] == pytest.approx(0.175 * np.cos(0.05) + 0.21 * np.sin(0.05)) and turned[3] == pytest.approx(-0.01)
+    turned = op.load_part(GEO, (GEO.inserted_offset_m, 0.010, -0.04))  # 7.5 mm from the one beside: not refused for good
+    assert turned[2] == pytest.approx(half) and op.part_gap([(0.0, 0.0, 0.0)], turned, pallet(
+        GEO.inserted_offset_m, 0.35 + 0.018).rectangle) > 0.0
     neighbour = pallet(GEO.inserted_offset_m, 0.35 + 0.022, error=0.0, deg=0.0)
     others = op.OthersOnRoute((neighbour,), EMPTY, load=(GEO.inserted_offset_m, 0.026, 0.0))
     _, _, loaded = pm._others_of(replace(WORLD, others=others), GEO)  # noqa: SLF001

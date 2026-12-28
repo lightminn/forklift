@@ -273,12 +273,11 @@ class OthersOnRoute:
 
 
 def load_part(geometry, load=None) -> tuple:
-    """The carried pallet as one more part of the truck, as far aside and turned on the forks as ``load`` has it."""
-    at, long, wide = float(geometry.inserted_offset_m), float(geometry.pallet_depth_m) / 2, float(geometry.pallet_width_m) / 2
-    _, lat, turn = (0.0, 0.0, 0.0) if load is None else load
-    c, s = abs(math.cos(turn)), abs(math.sin(turn))
-    half = long * c + wide * s
-    return (at + half, half - at, wide * c + long * s, float(lat))
+    """The carried pallet as one more part of the truck, as far aside on the forks as ``load`` has it. Its turn there, 2.9
+    degrees at most, is left out: 7 mm at a corner, less than any pallet's place is known to, and a box drawn round the
+    turned one refused a drop beside another pallet for good (Codex 2026-12-29)."""
+    at, half = float(geometry.inserted_offset_m), float(geometry.pallet_depth_m) / 2
+    return (at + half, half - at, float(geometry.pallet_width_m) / 2, 0.0 if load is None else float(load[1]))
 
 
 def _shared(poly, rectangle) -> tuple:
