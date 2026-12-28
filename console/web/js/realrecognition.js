@@ -220,6 +220,9 @@ function outOfLine(rl) {
 export function relookLine(status) {
   const rl = status?.c_relook;
   if (!rl) return "";
+  if (rl.state === "observing" && rl.shut) {
+    return `팔레트 앞에 무엇이 있어 비켜나기를 기다리며 다시 보는 중 · ${Math.floor(rl.shut_s ?? 0)}초째`;
+  }
   if (rl.goes_on) {
     if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
     if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;

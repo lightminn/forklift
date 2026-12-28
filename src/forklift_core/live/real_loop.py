@@ -185,6 +185,8 @@ START_TOL_M = 0.10  # the registered start's tolerance (provisional)
 RELOOK_MOVES = 2  # forward; and one back
 RELOOK_STEP_M = 0.10  # back, once, from a stand as near as the lens should be or the way there lets it
 RELOOK_STAND_LOOKS = 2  # where nothing is read and no nearer stand is left: looks more from there before that step
+RELOOK_SHUT_S = 30.0  # something before the openings or the blades is looked at again from the same stand this long (provisional)
+RELOOK_CLEAR = 2  # clear looks on end after which what an earlier one saw there is gone
 RELOOK_WAIT_S = 5.0
 SCAN_SPEED_OVER = 1.1  # a scan's own speed is taken this much over what was read or commanded (lead 2026-12-25)
 # the lens' place C reads from: sure at 0.52 and 0.66 m on the truck, not at 0.83 (2026-12-23); 0.70-0.75 not measured yet
@@ -3786,6 +3788,8 @@ class RealLoop:
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
         rl["seen"] = self._relook_seen(rl, o, now_ns)
+        if self._relook_clearing(rl, o, low if oid == o["observe_id"] else (), now_ns, base):
+            return
         if why != "read" and not (why is None and self._go_by_this(o, now_ns)) and self._go_line_first(rl, o, now_ns, base):
             return
         if o.get("look_for") is not None and why is None and self._relook_nearer(rl, o, now_ns, base):
@@ -3821,9 +3825,53 @@ class RealLoop:
             self._relook_same_stand(rl, base)
             return
         if why is not None or step is None:
+            if why is None and why_step == "blade_way_blocked" and self._relook_past(rl, why_step, now_ns, base):
+                return
             self._relook_person(rl, why or why_step, **base)
             return
         self._relook_wait(rl, o, step, now_ns, base)
+
+    def _relook_past(self, rl: dict, why: str, now_ns: int, base: dict) -> bool:
+        """Something seen before the openings or in the blades' way: a foot there goes away, so it is looked at again from
+        this very stand for ``RELOOK_SHUT_S`` before the person is called (docs/plans/2026-12-29-looks-past-a-foot.md)."""
+        gen, shut = self.recognition.handoff_gen, rl.get("shut")
+        if shut is None or shut["gen"] != gen:
+            shut = rl["shut"] = {"gen": gen, "since_ns": int(now_ns), "clear": 0}
+        shut.update(why=why, clear=0, way=rl.get("low_way") if why == "blade_way_blocked" else None)
+        if now_ns - shut["since_ns"] >= RELOOK_SHUT_S * 1e9:
+            return False
+        self._relook_look_past(rl, now_ns, base)
+        return True
+
+    def _relook_look_past(self, rl: dict, now_ns: int, base: dict) -> None:
+        shut, stood = rl["shut"], rl.get("stood")
+        self._relook_same_stand(rl, {**base, "shut": shut["why"], "shut_s": round((now_ns - shut["since_ns"]) / 1e9, 1)})
+        rl["stood"] = stood or (None, 0)  # none of the looks more where nothing is read
+
+    def _relook_clearing(self, rl: dict, o: dict, low, now_ns: int, base: dict) -> bool:
+        """A look after one that saw something there: clear itself, it is taken once more, and with ``RELOOK_CLEAR`` clear on
+        end what the ones before them saw is gone; one alone may have missed it. False: the look is judged as any."""
+        from forklift_core.live.recognition_worker import c_gate
+
+        shut, h = rl.get("shut"), self.recognition.handoff
+        if shut is None or shut["gen"] != self.recognition.handoff_gen:
+            rl.pop("shut", None)
+            return False
+        cand, _ = self._relook_candidate(o)
+        if shut["way"] is None:
+            clear = cand is not None and c_gate(cand) is None
+        else:
+            clear = bool(low) and not self._relook_low_in_way([low], h, *shut["way"]) and (cand is None or c_gate(cand) is None)
+        shut["clear"] = shut["clear"] + 1 if clear else 0
+        if not clear:
+            return False
+        if shut["clear"] < RELOOK_CLEAR:
+            self._relook_look_past(rl, now_ns, base)
+            return True
+        gen, looks = rl["low"]
+        rl["low"] = (gen, looks[-RELOOK_CLEAR:])
+        rl.pop("shut")
+        return False
 
     def _relook_same_stand(self, rl: dict, base: dict) -> None:
         gen, n = rl.get("stood", (None, 0))
@@ -3905,7 +3953,7 @@ class RealLoop:
 
     def _relook_nearer(self, rl: dict, o: dict, now_ns: int, base: dict) -> bool:
         """Plan 2026-12-23-c-near-read 4: the pallet was read, its place or its openings not for sure. From afar: nearer,
-        and looked at again. As near as it goes: openings seen blocked stop it (the person); a place still unsure or
+        and looked at again. As near as it goes: openings seen blocked are looked at again for a while, then the person; a place still unsure or
         openings not seen are warned, and the read is the person's to register. False: the look is judged as before."""
         from forklift_core.live.recognition_worker import c_gate
 
@@ -3918,11 +3966,13 @@ class RealLoop:
                 self._relook_wait(rl, o, step, now_ns, base)
                 return True
             if why == "blade_way_blocked":
-                self._relook_person(rl, why, **base)
+                if not self._relook_past(rl, why, now_ns, base):
+                    self._relook_person(rl, why, **base)
                 return True
         cand, _ = self._relook_candidate(o)
         if c_gate(cand) is not None:
-            self._relook_person(rl, "opening_blocked", **base)  # at once: another look from here may not see it again
+            if not self._relook_past(rl, "opening_blocked", now_ns, base):
+                self._relook_person(rl, "opening_blocked", **base)
             return True
         if rl.get("goes_on"):
             self._go_in(rl, o, now_ns, base)
@@ -3946,11 +3996,17 @@ class RealLoop:
         """Something at the blades' height where the forks would go, in the frames of any look from this stand (plan
         2026-12-21 2.2's judgement, C's before its insert): the LiDAR does not see it. ``way``: the steered step's poses
         from the axle, else ``d`` straight on."""
+        gen, looks = rl.get("low") or (None, [])
+        blocked = gen == self.recognition.handoff_gen and self._relook_low_in_way(looks, h, d, way)
+        if blocked and way is None:
+            rl["low_way"] = (d,)  # where a later look is asked whether it is gone
+        return blocked
+
+    def _relook_low_in_way(self, looks, h: dict, d: float, way=None) -> bool:
         from forklift_core.perception import blade_way as bw
 
         rec_ = self.recognition
-        gen, looks = rl.get("low") or (None, [])
-        if gen != rec_.handoff_gen or rec_.s.fork_blades is None:
+        if rec_.s.fork_blades is None:
             return False
         x, y, yaw = (float(v) for v in h["end_odom_rear"])
         path = np.array([(x, y, yaw), (x + d * math.cos(yaw), y + d * math.sin(yaw), yaw)] if way is None else

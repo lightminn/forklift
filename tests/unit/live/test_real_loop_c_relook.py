@@ -118,13 +118,28 @@ def test_a_read_held_for_not_a_pallet_is_not_looked_at_again():
     assert relook(r)["state"] == "person" and relook(r)["why"] == "c_unresolved"
 
 
-def test_openings_blocked_in_most_frames_with_no_move_to_make_stop_it():
-    """Plan 2026-12-23-c-near-read 4: looked at again from nearer; where the truck may not move, the person at once."""
+@pytest.fixture
+def shut_s(monkeypatch):
+    """Something before the pallet is looked at again for one second here, not thirty."""
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_SHUT_S", 1.0)
+    return 1.0
+
+
+def shut_for(r):
+    """How long the loop looked again at what is before the pallet, by its own rows."""
+    return max((e["shut_s"] for e in asked(r) if e.get("shut")), default=None)
+
+
+def test_openings_blocked_in_most_frames_with_no_move_to_make_stop_it(shut_s):
+    """Plan 2026-12-23-c-near-read 4: looked at again from nearer; where the truck may not move, from the same stand for a
+    while, then the person."""
     r = watched(**ON)
     blocked = bd.Entry(1.75, 0.0, 0.0, "unconfirmed", ("opening_blocked",), True, 1.75, blocked=True)
     _reads_with(r, lambda k: (blocked,))
-    run(r, 60)
-    assert [st for _, st in observed(r)] == ["c_result"]
+    run(r, 120)
+    assert {st for _, st in observed(r)} == {"c_result"} and shut_for(r) == pytest.approx(shut_s, abs=0.3)
     assert relook(r)["state"] == "person" and relook(r)["why"] == "opening_blocked"
 
 
@@ -384,8 +399,8 @@ def test_a_pallet_read_at_a_later_look_from_the_nearest_stand_or_a_step_back_cal
     assert end["state"] == "read" and end["moves"] == (2 if read_at == "back" else 1), end
 
 
-def test_openings_seen_blocked_by_a_later_look_there_call_the_person_at_once(monkeypatch):
-    """As near as the outline lets it already: the person, with no look more and no step back."""
+def test_openings_seen_blocked_by_a_later_look_there_call_the_person_after_a_while(monkeypatch, shut_s):
+    """As near as the outline lets it already: looked at again from there, then the person, with no step back."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 0.30)
@@ -399,7 +414,8 @@ def test_openings_seen_blocked_by_a_later_look_there_call_the_person_at_once(mon
             says(r, BLOCKED)
             show(r, True, sum(rl["steps"]))
     end = relook_through(r, [False, False, True], on_tick=then)
-    assert end["state"] == "person" and end["why"] == "opening_blocked" and (end["looks"], end["moves"]) == (2, 1), end
+    assert end["state"] == "person" and end["why"] == "opening_blocked" and end["moves"] == 1, end
+    assert end["looks"] > 3 and shut_for(r) == pytest.approx(shut_s, abs=0.3)
 
 
 def test_after_the_step_back_it_goes_forward_no_more():
@@ -750,7 +766,7 @@ def test_openings_not_seen_from_afar_are_looked_at_from_near_and_never_stop_it()
     assert c["registrable"] and "openings_unseen" in c["flags"] and c["confidence"] == "high", c
 
 
-def test_openings_seen_blocked_from_near_stop_it():
+def test_openings_seen_blocked_from_near_stop_it(shut_s):
     r = b_done()
     says(r, BLOCKED, BLOCKED)
     end = relook_through(r, [True, True, True])
@@ -925,7 +941,7 @@ def test_depth_gone_at_the_nearest_stand_lets_it_go_back_no_more_than_on():
     assert end["state"] == "person" and end["why"] == "ahead_unseen" and len(end["steps"]) == 1 and end["steps"][0] > 0, end
 
 
-def test_something_low_in_the_blades_way_keeps_it_standing():
+def test_something_low_in_the_blades_way_keeps_it_standing(shut_s):
     """P1-2: what the look itself saw at the blades' height on the way there, whether or not it read the pallet."""
     import numpy as np
 
@@ -987,15 +1003,46 @@ def test_the_outline_seen_moves_with_the_trucks_own_correction(monkeypatch):
     assert a == pytest.approx(b, abs=1e-9), got
 
 
-def test_openings_seen_blocked_where_it_cannot_go_nearer_stop_it_at_once(monkeypatch):
-    """P2-5: no second look from the same place may wash the first one's blockage away."""
+def test_openings_seen_blocked_where_it_cannot_go_nearer_stop_it(monkeypatch, shut_s):
+    """P2-5: no second look from the same place may wash the first one's blockage away: every other one sees nothing there."""
     from forklift_core.live import real_loop as rl_mod
 
     monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
     r = b_done()
-    says(r, BLOCKED)
+    by_look(r, lambda k: k % 2 == 0)
     end = relook_through(r, [True])
-    assert end["state"] == "person" and end["why"] == "opening_blocked" and end["looks"] == 0, end
+    assert end["state"] == "person" and end["why"] == "opening_blocked" and end["looks"] > 3, end
+
+
+def by_look(r, blocked):
+    """The openings seen blocked by the k-th look where ``blocked(k)``, else seen through."""
+    from forklift_core.live import real_recognition as rr
+
+    looks = []
+
+    def read(frames, spec, stage, params, through):
+        shut = blocked(len(looks))
+        looks.append(shut)
+        e = bd.Entry(r.reads.ahead, r.reads.side, r.reads.yaw, "unconfirmed" if shut else "confirmed_shape",
+                     ("opening_blocked",) if shut else (), True, r.reads.ahead, blocked=shut)
+        return [bd.FrameRead((e,)) for _ in frames]
+
+    r.loop.recognition.worker = rr.SyncWorker(read=read)
+    return looks
+
+
+@pytest.mark.parametrize("there", [1, 2, 8])
+def test_a_foot_before_the_openings_that_goes_away_calls_nobody(monkeypatch, there):
+    """docs/plans/2026-12-29-looks-past-a-foot.md: read by the second look on end that sees through them."""
+    from forklift_core.live import real_loop as rl_mod
+
+    monkeypatch.setattr(rl_mod, "RELOOK_LENS_M", 5.0)
+    r = b_done()
+    looks = by_look(r, lambda k: k < there)
+    end = relook_through(r, [True])
+    assert end["state"] == "read" and end["moves"] == 0, end
+    assert looks == [True] * there + [False, False]
+    assert not [e for e in asked(r) if e["state"] == "person"]
 
 
 @pytest.mark.parametrize("room", [True, False])
@@ -1023,14 +1070,16 @@ def test_near_the_face_with_nothing_read_it_steps_back_where_there_is_room_behin
 
 
 # --- Codex cnr impl round 2 -------------------------------------------------------------------------------------------
-def test_something_low_seen_by_the_first_look_only_stops_the_move_too():
-    """P1-1: the look again from the same stand lost those returns: what the first one saw is still there."""
+@pytest.mark.parametrize("sees, end_state", [(lambda k: k == 1, "read"), (lambda k: k <= 6, "read"), (lambda k: k % 2 == 1, "person")],
+                         ids=["the first only", "six", "every other one"])
+def test_something_low_seen_by_an_earlier_look_stops_the_move_until_two_on_end_do_not(sees, end_state, shut_s):
+    """P1-1: one look again from the same stand may have lost those returns; two on end have not (2026-12-29)."""
     import numpy as np
 
     r = b_done()
     st = r.loop.recognition.s
     st.fork_blades = st.fork_blades or BLADES
-    says(r, ((), False, 0), FEW)
+    says(r, FEW, SURE)
     inner = r.loop.recognition.worker._read  # noqa: SLF001
     tip, at = r.core.geometry.axle_to_fork_tip_m - st.rear_offset_m, st.fork_blades[0][0]
     box = np.array([(tip + 0.06 + 0.001 * i, at + 0.001 * j) for i in range(8) for j in range(8)])
@@ -1038,12 +1087,16 @@ def test_something_low_seen_by_the_first_look_only_stops_the_move_too():
 
     def read(frames, *a):
         looks.append(len(frames))
-        return [bd.FrameRead(f.entries, low=box if len(looks) == 1 else box[:0]) for f in inner(frames, *a)]
+        return [bd.FrameRead(f.entries, low=box if sees(len(looks)) else box[:0]) for f in inner(frames, *a)]
 
     r.loop.recognition.worker._read = read  # noqa: SLF001
     end = relook_through(r, [True, True])
-    assert len(looks) == 2 and end["looks"] == 1, (looks, end)
-    assert end["state"] == "person" and end["moves"] == 0 and end["why"] == "blade_way_blocked", end
+    assert end["state"] == end_state, (len(looks), end)
+    if end_state == "person":
+        assert end["moves"] == 0 and end["why"] == "blade_way_blocked", end
+    else:
+        first = next(e for e in asked(r) if e["state"] == "waiting")
+        assert end["moves"] == 1 and first["looks"] == sum(map(sees, range(1, 9))) + 1, (first, end)
 
 
 def test_the_relooks_move_is_held_from_its_start():
