@@ -8,6 +8,7 @@ import importlib.util
 import json
 import math
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -508,7 +509,6 @@ def _camera(monkeypatch, tmp_path, frames, *argv, refused=()):
             raise RuntimeError("busy")
         return Pipe(), {"depth_scale_m": 0.001, "intrinsics": dict.fromkeys(("fx", "fy", "ppx", "ppy"), 1.0)}, (SimpleNamespace(release=lambda: None), None)
 
-    monkeypatch.setattr(pc, "ProcessPoolExecutor", lambda n, **k: cf.ThreadPoolExecutor(1))
     monkeypatch.setattr(pc, "stream", stream)
     monkeypatch.setattr(pc, "write_all", lambda q, rec, stats: [rows.append(x[0]) for x in iter(q.get, None)])
     monkeypatch.setattr(pc, "show_all", lambda *a: None)
@@ -522,8 +522,33 @@ def _camera(monkeypatch, tmp_path, frames, *argv, refused=()):
     monkeypatch.setattr(pc.time, "sleep", lambda s: None)
     monkeypatch.setattr(pc.time, "monotonic_ns", lambda: int(clock[0] * 1e9))
     monkeypatch.setattr(sys, "argv", ["pallet_cam.py", "--out", str(out), "--rec", str(tmp_path / "r"), *argv])
-    end = pc.main
-    return end, rows, opened
+
+    class Now:  # a reading is done as it is begun: the camera's end calls off those that wait, and here it ends right after the look
+        def submit(self, f, *task):
+            job = cf.Future()
+            job.set_result(f(*task))
+            return job
+
+        def map(self, f, *over):
+            return map(f, *over)
+
+        def shutdown(self, **how):
+            pass
+
+    monkeypatch.setattr(pc, "ProcessPoolExecutor", lambda n, **k: Now())
+
+    class End:
+        __globals__ = pc.main.__globals__  # the tests change the module by it
+
+        def __call__(self):
+            before = set(threading.enumerate())
+            code = pc.main()
+            for t in set(threading.enumerate()) - before:  # the look is judged on a thread of its own, which main() leaves
+                if not t.daemon:
+                    t.join(20)
+            return code
+
+    return End(), rows, opened
 
 
 def test_the_camera_rests_while_the_truck_is_driven_over_the_map(monkeypatch, tmp_path):
