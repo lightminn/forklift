@@ -234,21 +234,25 @@ def test_stamps_strictly_increase():
 
 
 def test_a_late_reply_is_dropped_and_its_request_goes_to_the_next_scan():
-    r = Rig()
+    r = Rig(reply_wait_s=6.5)  # the run's own
     r.started()
     r.src.request_processed(0, 5, r.s(r.now) - 1.0)
     r.src.offer(r.scan(lag_ms=30))
     [sent] = [f for f in r.bridge.frames() if isinstance(f, rl.RealScan)]
-    r.now += 300 * MS  # the reply read 0.33 s after the first beam
+    r.now += 1000 * MS  # the reply read 1.03 s after the first beam: older than a pose may be
     r.bridge.reply(sent)
     assert r.step(1) == [] and r.src.counts["slam_late"] == 1
     out, _ = r.one()
     assert out[0][0].attempt == 5
 
 
-@pytest.mark.parametrize(("after_ms", "taken"), [(280, True), (299, True), (301, False)])
-def test_a_reply_up_to_three_tenths_after_the_first_beam_is_taken(after_ms, taken):
-    """The Jetson's answers beside the obstacle map: 99 % within 0.28 s of the first beam (2026-12-23)."""
+@pytest.mark.parametrize(("after_ms", "taken"), [(280, True), (301, True), (999, True), (1001, False)])
+def test_a_reply_as_old_as_a_pose_may_be_is_taken(after_ms, taken):
+    """The truck, 2026-12-28 (op3): 4239 scans answered, 2331 answers taken; the others came more than 0.30 s after the
+    first beam and were thrown away, and the truck stood for want of a newer pose."""
+    from forklift_core.live.real_autonomy import SLAM_MAX_AGE_S
+
+    assert rss.LATE_S == SLAM_MAX_AGE_S
     r = Rig()
     r.started()
     s = r.scan(lag_ms=30)
