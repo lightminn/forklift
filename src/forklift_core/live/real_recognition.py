@@ -84,6 +84,8 @@ class Setup:
     way_look: Any = None
     # the pallet's deck read while the forks go in (``real_recognition_feed.DeckLook``); None: not read
     deck_look: Any = None
+    # a file (a ``Path``) that keeps C's step forward straight while it is there (docs/plans/2026-12-28-steered-step.md)
+    straight_step: Any = None
 
 
 class SyncWorker:

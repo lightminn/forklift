@@ -13540,6 +13540,9 @@ class MissionCore:
                        lens_to_fork_tip_m=float(b["lens_to_fork_tip_m"]), trace=[], **grid_)
         if b.get("relook_m") is not None:  # C's relook move: a straight from where the truck stands (c-relook 2.4)
             kwargs_["relook_m"] = float(b["relook_m"])
+            if b.get("relook_bend") is not None:  # steered (docs/plans/2026-12-28-steered-step.md)
+                kwargs_["relook_bend"] = {"bend": list(b["relook_bend"]), "area": list(b["area"]), "stop": list(b["stop_shape"]),
+                                          "need_m": float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M}
         else:
             kwargs_.update(self._permit_clearance_kwargs(), **back_)
             if self.b_back_off_m() > 0.0:  # what is tried where no search has a way (plan 2026-12-27-too-close-read-first)
@@ -14996,6 +14999,16 @@ class MissionCore:
         self.trackers.clear()
         self._install_mission_plan(plan, list(trace), hooks.wall() if planning_start is None else planning_start,
                                    stages=("approach",) if self.mission_kind == "B" else None)
+        if self.mission_kind == "B" and (inputs.get("b") or {}).get("relook_bend") is not None \
+                and np.any(np.asarray(plan.approach.curvatures_inv_m)):
+            from forklift_core.planning import step_bend
+
+            way_ = plan.approach
+            self.trackers["approach"] = RearAxlePathTracker(
+                way_.poses, way_.directions, way_.curvatures_inv_m,
+                replace(self.trackers["approach"].config, lookahead_m=step_bend.LOOKAHEAD_M,
+                        max_curvature_inv_m=step_bend.BEND_MAX_INV_M))
+            self.record_tracker_configs()
         hooks.live_mission_start(t, inputs, plan, ready)
         self.commands.adopt()
         self.transition("approach", t)
