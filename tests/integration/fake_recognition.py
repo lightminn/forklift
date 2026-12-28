@@ -194,10 +194,10 @@ def install(cfg: dict) -> None:
                 seen = len(frames) if sure else min(len(frames), int(cfg.get("c_far_frames", 0)))
                 if look is not None:
                     seen = min(len(frames), look["votes"])
-                asks = None if look is None else look.get("asks")  # "blocked", or "place": the frames 4 degrees apart
+                asks = None if look is None else look.get("asks")  # "blocked", or "place": the frames 2.4 degrees apart
                 says = ["opening_blocked"] if asks == "blocked" else [] if stage == "B" or cfg.get("whole") else [*cfg.get("c_says", ()), *(() if sure else ("opening_unobserved",))]
                 rows.append({"lens_to_face_m": lens, "aside_m": y, "seen": seen})
-                wide = math.radians(2.0) if asks == "place" else 0.0
+                wide = math.radians(1.2) if asks == "place" else 0.0  # over c_spread_deg, within c_cluster_deg
                 entries.append((seen, wide, bd.Entry(x, y, turn, "unconfirmed" if says else "confirmed_shape", tuple(says), True, lens,
                                                blocked="opening_blocked" in says)))
             with open(cfg["log"], "a", encoding="utf-8") as f:
