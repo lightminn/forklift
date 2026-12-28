@@ -38,7 +38,7 @@ def late(r, how):
         r.tick()
 
 
-@pytest.mark.parametrize("how", [100, 300, "silent"])
+@pytest.mark.parametrize("how", [200, 300, "silent"])  # at 100 the board still has its command (150 ms)
 @pytest.mark.parametrize("at", ["arming", "unproven"])
 @pytest.mark.parametrize("leg", [1, 2])
 def test_a_moment_lost_at_the_start_starts_again(leg, at, how):

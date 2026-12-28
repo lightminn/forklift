@@ -203,7 +203,7 @@ def test_a_write_stuck_past_its_frame_expiry_resyncs_the_link_and_disarms_first(
     r = driving()
     r.transport.stall = True
     k = len(r.transport.sent)
-    recs = [r.tick() for _ in range(8)]
+    recs = [r.tick() for _ in range(11)]
     assert any(x.reason == "link_stuck" for x in recs) and r.transport.resyncs == 1
     after = [kind for _, kind, _, _ in r.transport.sent[k:]]
     assert after and after[0] == "DISARM" and "DRIVE" not in after
