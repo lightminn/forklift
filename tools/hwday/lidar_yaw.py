@@ -130,7 +130,7 @@ def main(argv=None) -> int:
     for i, g in enumerate(got["legs"], 1):
         print(f"구간 {i}: {g['m']:+.2f} m, 라이다 {g['mount_yaw_deg']:.2f}도, 돈 각도 스캔 {g['turned_deg_scan']:+.2f} / "
               f"자 {g['turned_deg_ruler']:+.2f}도, 차가 몸통보다 비껴 간 각도 {g['way_less_body_deg']:+.2f}도")
-    print(f"라이다 장착각: {got['mount_yaw_deg']:.2f}도 (지금 설정 180)")
+    print(f"라이다 장착각: {got['mount_yaw_deg']:.2f}도")
     return 0
 
 
