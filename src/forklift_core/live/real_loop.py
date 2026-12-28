@@ -6217,6 +6217,8 @@ class RealLoop:
         written last, unless that was a turn, which it then asks again."""
         s = self._stand
         if float(frame.speed_mps) != 0.0:
+            if s is not None and self._axis is not None:
+                self._axis["wheel_in"] = s["wheel_in"]  # what the stand let pass is no move while the watch lasts
             self._stand = None
         elif s is not None:
             if last is None or abs(float(frame.steering[0]) - float(last[0])) > 1e-9:

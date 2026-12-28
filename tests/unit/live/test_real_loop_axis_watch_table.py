@@ -514,6 +514,40 @@ def test_a_motor_that_settles_back_in_the_play_as_the_truck_waits_ends_nothing(m
     assert slip["q_rad"] == pytest.approx(q0 - 0.025, abs=1e-6) and slip["q0_rad"] == pytest.approx(q0, abs=1e-6)
 
 
+def test_what_a_stand_let_pass_is_no_move_as_the_truck_sets_off_again(monkeypatch):
+    """The truck, 2026-12-28 18:58:25, 0.466 let go to 0.423 in the wait (Codex): the stand's account went with the DRIVE's
+    write, and until the STATE that names it the watch was back to the wheels as the wait began, 0.0204 rad off."""
+    monkeypatch.setattr(rl, "WAIT_WHEELS_TURN_RAD", 0.02)  # the truck's then
+    w = watch(monkeypatch)
+    q, hold = 0.466, w.write("hold", 0.466)
+    w.state(hold, q)
+    for _ in range(25):
+        q -= 0.043 / 25
+        w.state(hold, q)
+        assert not w.loop._axis_turned, q  # noqa: SLF001
+    w.write("drive", q, 0.1)
+    w.state(hold, q)  # the hold still
+    assert w.loop._stand is None and not w.loop._axis_turned  # noqa: SLF001
+
+
+@pytest.mark.parametrize("way", (1, -1))
+@pytest.mark.parametrize("step", (0.002, 0.02))
+def test_a_motor_creeping_over_waits_and_standing_drives_in_turn_ends_the_run_once_the_wheels_turned(monkeypatch, way, step):
+    """The trip that ends it, not the one of the motor alone: slow or fast, by twice the play and the bound."""
+    w = watch(monkeypatch)
+    q = 0.0
+    w.state(w.write("hold", 0.0), 0.0)
+    for k in range(200):
+        seq = standing_drive(w, w.last[0], True) if k % 2 == 0 else w.write("hold", q)
+        for _ in range(2):
+            q += step * way
+            w.state(seq, q)
+            if w.loop._axis_turned:  # noqa: SLF001
+                assert w.loop._axis_trip == "steer" and 0.05 < abs(q) <= 0.26  # noqa: SLF001
+                return
+    raise AssertionError(q)
+
+
 def test_a_turned_steering_that_lets_go_as_the_truck_waits_ends_nothing_and_it_drives_on(monkeypatch):
     """The truck, 2026-12-28 18:58:25: a steering turned to 0.47 came back to 0.423 in 0.5 s of a wait, the wheels with it, and the
     run ended for a person. From 0.49 here: 0.02 rad of the wheels past the watch's own tolerance, what ended a run until then. In
