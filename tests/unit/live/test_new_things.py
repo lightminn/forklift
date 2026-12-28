@@ -1,0 +1,113 @@
+"""docs/plans/2026-12-30-farther-from-the-new.md: what is on no map is stopped before from 45 cm, a thing that stays is passed."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from forklift_core.control.drive_permission import Check, StoppingModel
+from forklift_core.live.new_things import NewThings
+from forklift_core.planning.grid_collision import OccupancyGrid
+
+R = 0.05
+STOP = StoppingModel(latency_s=0.3, decel_mps2=0.25, margin_m=0.05)
+
+
+def hall():
+    taken = np.zeros((200, 100), dtype=bool)
+    taken[180, :] = True  # a wall 9 m along x
+    return OccupancyGrid(0.0, 0.0, R, taken)
+
+
+def before(x, left, *, blocked="occupied", y=2.5, driven=0.0):
+    """The permission's state with something at (x, y), its way free for ``left`` from the truck on."""
+    way = Check(left + driven, blocked, 0.0, blocked is None, ((int(x / R), int(y / R)),) if blocked else ())
+    return SimpleNamespace(snapshot=SimpleNamespace(origin_x_m=0.0, origin_y_m=0.0, resolution_m=R), path_check=way,
+                           last_estop=Check(left, None, 0.0, True), last_answer={"branch": "path", "value": 0.1},
+                           config=SimpleNamespace(stopping=STOP), _driven_since_m=driven)
+
+
+def asked(things, t, x, left, **kw):
+    p = before(x, left, **kw)
+    return things.speed(t, p, STOP.speed_for(left), "ok")
+
+
+def test_something_new_is_stopped_before_sooner_by_so_much():
+    things = NewThings(hall())
+    for left in (0.24, 0.26):  # 22 cm sooner than the 5 of the margin
+        assert STOP.speed_for(left) > 0.0 and asked(things, 0.0, 4.0, left) == (0.0, "occupied")
+    v, why = asked(things, 0.0, 4.0, 1.0, driven=0.4)
+    assert v == pytest.approx(STOP.speed_for(1.0 - 0.22)) and why == "ok"
+
+
+@pytest.mark.parametrize("x", [9.0, 8.7])
+def test_a_wall_of_the_map_is_as_before(x):
+    assert asked(NewThings(hall()), 0.0, x, 0.2) == (STOP.speed_for(0.2), "ok")
+
+
+@pytest.mark.parametrize("blocked", [None, "unknown", "edge"])
+def test_nothing_is_asked_where_nothing_stands(blocked):
+    assert asked(NewThings(hall()), 0.0, 4.0, 0.2, blocked=blocked) == (STOP.speed_for(0.2), "ok")
+
+
+def test_a_chair_is_passed_after_ten_seconds_of_standing_and_from_then_on():
+    things = NewThings(hall())
+    assert all(asked(things, 0.1 * k, 4.0, 0.2)[0] == 0.0 for k in range(100))
+    assert asked(things, 10.0, 4.0, 0.2)[0] == STOP.speed_for(0.2)
+    assert asked(things, 11.0, 4.1, 0.1)[0] == STOP.speed_for(0.1)  # nearer to it: another of its cells
+    assert [r["what"] for r in things.rows] == ["stands", "goes_on"]
+
+
+def test_the_time_it_was_seen_from_afar_does_not_count():
+    things = NewThings(hall())
+    for k in range(200):
+        assert asked(things, 0.1 * k, 4.0, 3.0 - 0.01 * k)[0] > 0.0
+    assert asked(things, 20.0, 4.0, 0.2)[0] == 0.0
+
+
+def test_somebody_who_walks_is_not_taken_for_a_chair():
+    things = NewThings(hall())
+    for k in range(300):  # 5 cm/s across the way for 30 s, seen all the while
+        assert asked(things, 0.1 * k, 4.0, 0.2, y=1.0 + 0.1 * k * 0.1)[0] == 0.0, k
+
+
+@pytest.mark.parametrize("gap_s, again", [(0.1, False), (4.0, False), (6.0, True)])
+def test_a_gap_in_what_is_seen(gap_s, again):
+    """One scan or four seconds without it: still the same; longer: it went, the next one is new."""
+    things = NewThings(hall())
+    for k in range(80):
+        asked(things, 0.1 * k, 4.0, 0.2)
+    t = 7.9 + gap_s
+    asked(things, t, 4.0, 0.2)
+    assert (asked(things, max(t, 10.0), 4.0, 0.2)[0] == 0.0) == again
+
+
+def test_the_file_turns_it_off(tmp_path):
+    f = tmp_path / "near_the_new"
+    things = NewThings(hall(), off_file=f)
+    assert asked(things, 0.0, 4.0, 0.2)[0] == 0.0
+    f.write_text("")
+    assert asked(things, 1.0, 4.0, 0.2)[0] == STOP.speed_for(0.2)
+
+
+def test_off_the_map_and_a_map_without_a_wall():
+    assert asked(NewThings(hall()), 0.0, 40.0, 0.2)[0] == STOP.speed_for(0.2)
+    assert asked(NewThings(OccupancyGrid(0.0, 0.0, R, np.zeros((200, 100), dtype=bool))), 0.0, 4.0, 0.2)[0] == 0.0
+
+
+
+def test_the_layer_asks_it_of_the_permission_s_answer(monkeypatch):
+    from test_real_layer import ask, layer, wall
+
+    lay = layer()
+    lay.add_scan(wall(1.0), 1.0)
+    ask(lay, 1.1)
+    lay.worker.step()
+    assert lay.install_ready(1.15) == 1
+    monkeypatch.setattr(lay.permission, "allowed_speed", lambda *a, **kw: (0.1, "ok"))
+    kw = dict(current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.2)
+    assert lay.limit(1.16, **kw) == (0.1, "ok")
+    lay.new_things = NewThings(hall())
+    monkeypatch.setattr(lay.new_things, "speed", lambda now, perm, v, why: (v / 2, f"{why}, {perm is lay.permission}"))
+    lay.new_things.rows.append({"t": "new_thing"})
+    assert lay.limit(1.16, **kw) == (0.05, "ok, True")
+    assert lay.take_compute_rows()[-1] == {"t": "new_thing"} and {"t": "new_thing"} not in lay.take_compute_rows()

@@ -1529,6 +1529,7 @@ def make_real_sources(prep: RunPrep, host, transport, *, scan_sock, slam_socket:
         raise
     sources.scans, sources.imu, sources.imu_qualified, sources.imu_reason = scan, imu, qualified, imu_reason
     sources.wheels_heading_file = None if insert_steer_file is None else Path(insert_steer_file).with_name("wheels_heading")
+    sources.near_the_new_file = None if insert_steer_file is None else Path(insert_steer_file).with_name("near_the_new")
     sources.recognition = None if feed_made is None else feed_made.setup
     sources.recognition_feed, sources.recognition_reason = feed_made, recognition_reason
     sources.slam_feed = scan.offer_for
@@ -2694,6 +2695,10 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             from forklift_core.live.map_view import MapView
 
             layer.map_view = MapView(prep.occupancy, policy_, float(lc["range_max_m"]))
+        if prep.replay is None and prep.occupancy is not None:  # a person on the way: stood before from 45 cm (lead 2026-12-29)
+            from forklift_core.live.new_things import NewThings
+
+            layer.new_things = NewThings(prep.occupancy, off_file=getattr(sources, "near_the_new_file", None))
         if linked_play(kin) is not None:
             def wheel_band():
                 # the axis' response too, as in B's and C's bounds: while armed the motor went up to 0.82 deg past the known
