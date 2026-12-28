@@ -799,7 +799,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                    other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
 
 
-BENT_LESS_M = 0.02  # 10 mm was the most in 13 refused of 51 (mock, 2026-12-29)
+BENT_LESS_M = 0.02  # 10 mm was the most in 13 refused of 60 (mock, 2026-12-29)
 
 
 def _relook_bent(start, d, bend, props, pallet, geo, bounds, clearance_m, occupancy, others, truck_parts, side_m):
@@ -812,7 +812,7 @@ def _relook_bent(start, d, bend, props, pallet, geo, bounds, clearance_m, occupa
     from forklift_core.planning.hybrid_astar import PlanResult
 
     fp, stop = geo.unloaded_footprint, tuple(float(v) for v in bend["stop"])
-    for less in np.arange(0.0, BENT_LESS_M + 1e-9, 0.005) if d - BENT_LESS_M >= step_bend.LEAST_M else (0.0,):
+    for less in (v for v in np.arange(0.0, BENT_LESS_M + 1e-9, 0.005) if v == 0.0 or d - v >= step_bend.LEAST_M):
         poses, kappas = step_bend.way((start.x_m, start.y_m, start.yaw_rad), bend["bend"], d - less)
         if stop_shape_clear(poses, fp, pallet, *stop):
             break

@@ -1052,7 +1052,7 @@ def test_a_steered_step_ends_as_far_on_and_a_little_to_the_side():
 
 @pytest.mark.parametrize("over_m, steered", [(0.004, True), (0.012, True), (0.04, False)])
 def test_a_step_whose_bent_way_ends_a_little_too_near_is_steered_and_a_little_shorter(over_m, steered):
-    """Mock rounds, 2026-12-29: the step is as long as a stop on it lets the truck go straight; bent, 13 of 51 were 5-10 mm too
+    """Mock rounds, 2026-12-29: the step is as long as a stop on it lets the truck go straight; bent, 13 of 60 were 5-10 mm too
     long, were driven straight, and most of those did not come in line (45 s each)."""
     from forklift_core.planning import step_bend
 
