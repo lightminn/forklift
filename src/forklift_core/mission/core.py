@@ -13615,7 +13615,7 @@ class MissionCore:
                 payload["args"] = (replace(world_, others=replace(others_, budget_s=self.prepare_detour_s)), *rest_)
             if job == "plan_approach":
                 payload["kwargs"]["budget_s"] = self.prepare_detour_s
-        if job == "plan_approach":
+        if job in ("plan_approach", "plan_transport"):
             payload["begins"] = True  # nothing is held yet: a last try beside a wall (plan 2026-12-29-leaves-a-wall)
         self._request("prepare", job, payload, t, rear, self._applied_now(),
                       {"inputs": inputs,

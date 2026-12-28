@@ -530,6 +530,22 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
 TABLE_MORE_M = 0.05
 
 
+def _to_begin(pm, payload: dict, answer: dict) -> dict:
+    """A mission's first plan with no way where the truck stands, or in the last straight, for the marks of a wall: once more
+    with what they reach too far (``TABLE_MORE_M``; docs/plans/2026-12-29-leaves-a-wall.md)."""
+    result, permit = answer["result"], float(payload["kwargs"].get("permit_clearance_m") or 0.0)
+    if (not payload.get("begins") or permit <= TABLE_MORE_M or _out_of_time(result)
+            or str(result.status) not in [f"{leg}:{why}" for leg in ("approach", "insert") for why in ("invalid_start", *NEAR_ON)]):
+        return answer
+    kwargs = {**payload["kwargs"], "permit_clearance_m": permit - TABLE_MORE_M}
+    if kwargs.get("trace") is not None:
+        kwargs["trace"] = []
+    again = _mission(pm, {**payload, "kwargs": kwargs})
+    if again["result"].success:
+        return again
+    return {**answer, "trace": [*(answer.get("trace") or ()), *({**row, "begins": True} for row in again.get("trace") or ())]}
+
+
 def _leg_fn(pm, payload: dict):
     return {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
             "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
@@ -541,7 +557,7 @@ def _run(name: str, payload: dict):
     _test_death(name)
 
     if name == "plan_transport":
-        return _mission(pm, payload)
+        return _to_begin(pm, payload, _mission(pm, payload))
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
 
