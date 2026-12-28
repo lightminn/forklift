@@ -292,6 +292,32 @@ test("a look refused for a moment is asked for again; one refused for good, or w
   assert.deepEqual([await gone.run(), gone.task.job], [["look"], null]);
 });
 
+test("a stop in front of the pallet let go of: the start looks again and goes on, no way is registered from there", async () => {
+  const at = { mode: "STOPPED", permit: { state: "LATCHED", reason: "layer_missing", start_rearms: false }, why: { clear: false, text: "정지" }, lease: { holder: ME },
+    recognition_handoff: { serial: 4 }, c_relook: { goes_on: true, state: "person", why: "move_ended:real:layer_missing" } };
+  const st = real(at);
+  st.recognition = { ...st.recognition, registration: { ...st.recognition.registration, valid: false, why: "observed_again" } };
+  const s = truck(st);
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).go.act, "start");
+  s.press();
+  assert.deepEqual(await s.run(), ["rearm", "look"]);
+  assert.equal(s.task.job, null);
+});
+
+test("go on is said of the stand it was pressed at: moved since, it is asked for again", async () => {
+  const wait = (id, reason) => ({ id, left_s: null, reason, resume: false, loaded: false });
+  const st = (w) => real({ mode: "AUTO", lease: { holder: ME }, mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, operator_wait: w });
+  const pressed = async (next) => {
+    let left = 1;
+    const s = truck(st(wait(77, "link_lost")), { answer: () => { if (left-- <= 0) return null; s.state = st(next); return { t: "reject", reason: "stale_wait" }; } });
+    s.press("resume");
+    await s.run();
+    return [s.sent.map((r) => r.fields.wait_id), s.task.job];
+  };
+  assert.deepEqual(await pressed(wait(78, "moved_in_silence")), [[77], null]);
+  assert.deepEqual(await pressed(wait(78, "link_lost")), [[77, 78], null]); // stood all the while: the same press
+});
+
 test("on the way: the stage, a question only when the vehicle has one, and what nobody checked is told", () => {
   const on = (phase, more = {}) => real({ mission: { status: "running", mission_id: "M1", phase, end_reason: null }, ...more });
   const card = (st) => operateView({ st, hub: HUB, task: null, marks: MARKS });

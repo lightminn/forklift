@@ -46,10 +46,11 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
       end();
     },
     // fields: what the last request carries; pose: the truck's own place, of several it could be in
+    // wait: the question open then, for a press that answers it
     // program: (st) -> this state is of the program the job started; what the one before said ends nothing. comes: the
     // same, of the one its next request to the hub starts
     press(kind, st, { fields = {}, pose = null, program = null, ...more } = {}) {
-      job = { kind, fields, pose, program, ...more, gen: st?.mode === "STOPPED" ? st.control_gen : null, holder: st?.lease?.holder ?? null, own: 0, clears: 0, up: st?.mode !== "STOPPED", at: now() };
+      job = { kind, fields, pose, program, ...more, gen: st?.mode === "STOPPED" ? st.control_gen : null, holder: st?.lease?.holder ?? null, wait: st?.operator_wait?.id ?? null, own: 0, clears: 0, up: st?.mode !== "STOPPED", at: now() };
       refused = null;
       nextAt = 0;
     },

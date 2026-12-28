@@ -1482,19 +1482,30 @@ def called_at(r, when, monkeypatch, why="slam:stale", for_s=40.0):
         real, broken = r.loop._real_request_, [True]  # noqa: SLF001
         monkeypatch.setattr(r.loop, "_real_request_", lambda kind, msg, **kw: (
             ("for a test", {}) if broken and kind == refused and rl().get("step") == "in" else real(kind, msg, **kw)))
+    if when == "the way taken":  # the layer goes missing as it prepares, before the mission's own record is made (``_tick_auto``)
+        judge = r.loop._attempt_judge  # noqa: SLF001
+
+        def missing(now_ns, t):
+            judge(now_ns, t)
+            if rl().get("state") in ("going", "gone_in") and rl()["step"] == "way" and r.core.commands.status == "accepted" and r.loop.frozen is None:
+                r.loop._emergency(now_ns, "prepare:layer:missing")  # noqa: SLF001
+                r.loop._end_now(now_ns, "prepare:layer:missing")  # noqa: SLF001
+
+        monkeypatch.setattr(r.loop, "_attempt_judge", missing)
     if when == "not read":
         r.loop._relook_step = lambda rl: (None, "hull_too_close")  # noqa: SLF001
     for _ in range(20000):
         r.tick()
         if when == "moving" and rl().get("state") == "moving" and r.permit.state == "DRIVING":
             r.loop.permit.latch(r.now, "layer_missing")
-        if when == "the way taken" and rl().get("state") == "gone_in" and rl()["step"] == "way" and r.loop.frozen is None:
-            r.loop.permit.latch(r.now, "layer_missing")  # before the mission's own record is made
         if when == "moved" and rl().get("state") == "moved" and "person" not in notes(r):
             r.loop._relook_person(rl(), "handoff_not_made")  # noqa: SLF001
         if notes(r)[-1:] == ["person"]:
             break
     assert notes(r)[-1:] == ["person"], (notes(r), r.loop.relook_last)
+    why_ = {"not read": "hull_too_close", "moving": "layer_missing", "moved": "handoff_not_made", "registering": "for a test",
+            "confirming": "for a test", "the way taken": "prepare:layer:missing"}.get(when, why)
+    assert why_ in r.loop.relook_last["why"], (r.loop.relook_last["why"], [x["reason"] for x in r.loop.session.results])  # by what was meant to, there
     if refused:
         broken.clear()
 
@@ -1619,3 +1630,34 @@ def test_a_stand_that_does_not_settle_is_told(seconds, monkeypatch):
     camera_at_the_stand(r)
     assert presses_as_the_page(r)["t"] == "ack"
     answered_until(r, lambda: ended(r) and r.loop.session.results[-1]["reason"] == "complete")
+
+
+def test_a_move_not_taken_for_one_sample_of_the_stand_is_asked_again(monkeypatch):
+    """Codex: asked again for a late scan, one tick without the stand confirmed called the person at once."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    r.loop._relook_step = lambda rl: (0.10, None)  # noqa: SLF001
+    camera_at_the_stand(r, off=1.0)
+    x = float(r.core.hooks.rear()[0])
+    r.plan = Plan(approach_to=x + 0.10)
+    r.plan.approach = Path_(x, x + 0.10, 1)
+    submit, left = r.loop.link.a.internal_submit, ["not_stopped", "no_feedback:rear_axle_speed"]
+    monkeypatch.setattr(r.loop.link.a, "internal_submit", lambda *a, **kw: left.pop(0) if left else submit(*a, **kw))
+    run_until(r, lambda: notes(r)[-1:] in (["person"], ["moved"]), limit=8000)
+    assert notes(r)[-1] == "moved" and not left, r.loop.relook_last
+
+
+def test_reads_from_farther_off_begin_anew_with_a_press():
+    """Codex: two reads spent before the call left one for the press after it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    rl = r.loop._relook  # noqa: SLF001
+    rl.update(reads=2, reading=7)
+    r.loop._relook_person(rl, "not_read_back")  # noqa: SLF001
+    r.tick(50)
+    assert presses_as_the_page(r)["t"] == "ack"
+    assert not rl.get("reads") and not rl.get("reading")

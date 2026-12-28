@@ -26,8 +26,14 @@ took 515 s against 150 s. The truck stood in front of the pallet for 317 s while
 - The look a person pressed for is asked again when its frames or its stand break off, as the loop's own look was.
 - A way taken and ended before the run had made its record (the obstacle layer missing just then) calls the person; the truck stood there
   without a word, because the look before it had been dealt with.
-- The page asks for the look again when it is refused for a moment only (`not_still`, `slam_stale`, `recognition_busy`, `armed`); the
-  press used to be over with the first refusal. It ends when the stand is gone.
+- The page asks for the look again when it is refused for a moment only (`not_still`, `slam_stale`, `recognition_busy`, `armed`, the
+  control just lost); the press used to be over with the first refusal. It ends when the stand is gone.
+- A small move that the arbiter does not take for one sample (`not_stopped`) is asked again, as one refused by the check.
+- "Let go of the stop and start", pressed in front of the pallet, looks again and goes on. The page waited there for a registration that
+  the run does not make while it keeps that stand.
+- "Go on" is said of the stand it was pressed at. Refused because the truck had moved since (`stale_wait`), the page sent the number of
+  the new question by itself, and the word for the first stand drove the truck from the second. Now the person is asked again; a wait
+  that changed its number with the truck standing is still answered by the same press.
 
 ## Every press, gone through
 
@@ -35,11 +41,12 @@ What each request is judged by, on the server and on the page:
 
 | Press | Judged by | From before the press |
 |---|---|---|
-| look again and go in (`recognize`) | lease, stand, map, the approach's stand | the joined start's record: fixed here |
-| start (`operator_start`, `mission_submit`) | the list, registration and stand of now, sent anew by the page | nothing: the record is made anew |
+| look again and go in (`recognize`) | lease, stand, map, the approach's stand | the joined start's record, its reads counted: fixed here |
+| start (`operator_start`, `mission_submit`) | the list, registration and stand of now, sent anew by the page | the stand kept in front of the pallet: fixed here |
 | place / move the pallet or the drop (`place`) | the placement of now | nothing |
 | let go of a stop (`rearm`), clear a fault | the board of now | nothing |
-| go on (`mission_resume`), yes / no (`operator_answer`) | the number of the question open now, which the page reads from the state | nothing; a question closed meanwhile is refused and the page shows the next |
+| go on (`mission_resume`) | the number of the question open at the press | the other way round: fixed here |
+| yes / no (`operator_answer`) | the number of the question open now | nothing; one closed meanwhile is refused and the page shows the next |
 | where the truck stands (`relocalize_*`, `start_place`) | the generation of now | nothing |
 | forks empty (`recovery`) | the record open now | nothing |
 
@@ -69,3 +76,11 @@ No rule that ended a start is new; two that did are gone.
   confirming; the way in asked for; the way asked for or just taken), nobody there for 35 s, then one press with the pallet read,
   needing a move first, or out of line: 27 of 27 complete;
 - the way in ended before the arming, then a press.
+
+`operate.test.mjs`: the look refused for a moment, for good, and with its stand gone; a stop let go of in front of the pallet; "go on"
+with the truck moved since and with it standing.
+
+## Left as it is
+
+A start's preparation still ends on a map late just then (the person is called, one press goes on); a lease lost for a moment ends a
+small move under way; "the truck stands here" refused for a moment has to be pressed again.

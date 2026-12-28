@@ -4309,6 +4309,10 @@ class RealLoop:
         rid = f"relook-{rl['serial']}-{rl['moves'] + 1}-{secrets.token_hex(3)}"
         why = a.internal_submit(rid, rl["pallet_id"], rl["auth"]["destination_id"], int(core.targets.revision),
                                 int(rl["serial"]), float(now_mono))
+        if why in GO_WAITS and rl.get("goes_on"):
+            rl.setdefault("asked_ns", now_ns)  # not even taken, a sample of the stand missing: as one refused for a moment
+            rl["asked_why"] = why
+            return
         if why is not None:
             self._relook_person(rl, f"submit:{why}")
             return
@@ -4438,7 +4442,7 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling"):
+        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling", "reads", "reading"):
             rl.pop(was, None)  # what was asked before the person was called has no say in this press
         rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
