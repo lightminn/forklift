@@ -231,7 +231,11 @@ def _compute(fz: Frozen, *, read) -> Result:
         raise ValueError(f"stage: 'B' or 'C', got {fz.stage!r}")
     base = base_pose(fz.odom_rear, fz.rear_offset_m)
     through = None if fz.handoff is None else fz.handoff.b_openings_through
-    reads = read(fz.frames, fz.spec, fz.stage, fz.params, through)
+    params = fz.params
+    if fz.stage == "C" and fz.handoff is not None and getattr(params, "whole_frames", 0):
+        # the look is for the place C's window is about, in the truck's own frame
+        params = replace(params, look_at=(*compose(inverse(base), b_face_odom(fz)), *c_window(fz)[0]))
+    reads = read(fz.frames, fz.spec, fz.stage, params, through)
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
         in_map = [bd.moved(r, fz.correction) for r in odom]

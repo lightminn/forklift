@@ -1,5 +1,6 @@
 """Design docs/design/2026-12-04-real-recognition-bc.md 3: the still-observation candidate worker (pure parts and the
 thread). Reads are made by hand (``read`` injected), so nothing renders here."""
+import dataclasses
 import math
 
 import pytest
@@ -359,3 +360,29 @@ def test_a_same_face_tie_picks_the_same_odom_fit_under_any_correction():
         assert res.status == "c_result"
         picks.append(res.candidates[0].face_odom)
     assert picks[0] == pytest.approx(picks[1]) and picks[0][1] == pytest.approx(0.004)
+
+
+@pytest.mark.parametrize("stage, whole, at", [("C", 3, True), ("C", 0, False), ("B", 3, False)])
+def test_cs_whole_read_is_told_where_its_window_is_in_the_trucks_own_frame(stage, whole, at):
+    """``look_at``: B's face in base_link and the window's half sizes."""
+    from forklift_core.perception.bundled_recognition import BundledParams
+
+    seen = {}
+
+    def read(frames, spec, stage, params, through):
+        seen.update(params=params, frames=frames)
+        return [bd.FrameRead((_e(0.80 if stage == "C" else 1.75),))] * 15
+
+    fz = _c_fz(b_face_odom=(0.34 + 0.80, 0.05, 0.1)) if stage == "C" else _frozen()
+    fz = dataclasses.replace(fz, params=BundledParams(whole_frames=whole), frames=tuple(range(15)),
+                             decision=DEC | {"n_c_frames": 15, "n_b_frames": 15}, relook_window=(0.30, 20.0) if stage == "C" else None)
+    res = rw.compute(fz, read=read)
+    got = seen["params"].look_at
+    assert (got is not None) == at and len(seen["frames"]) == 15
+    if at:
+        assert got == pytest.approx((0.80, 0.05, 0.1, 0.30, 20.0))
+    assert fz.params.look_at is None  # the observation's own record keeps the site's values
+    assert res.status in ("c_result", "candidate")
+    if stage == "C":
+        assert res.candidates[0].votes == 15 and "c_low_votes" not in res.candidates[0].flags
+
