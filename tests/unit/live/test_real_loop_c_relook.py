@@ -11,7 +11,7 @@ import pytest
 from test_real_loop_c_observe import _reads_with, c_ready
 from test_real_loop_recognition import PID, ask, rig, status
 
-from forklift_core.live import recognition_worker as rw
+from forklift_core.live import fork_trial as ft, recognition_worker as rw
 from forklift_core.perception import blade_way as bw, bundled_decision as bd
 
 ON = {"rig_kw": {"core_options": {"real_c_relook": True}}}
@@ -1059,3 +1059,78 @@ def test_the_relooks_move_is_held_from_its_start():
 
     relook_through(r, [True, True], on_tick=moving)
     assert held and set(held) == {(True, False)}, set(held)
+
+
+# --- docs/plans/2026-12-28-steered-step.md: the step forward steered into line -----------------------------------------
+def in_the_job(r, went):
+    """``relook_through``'s ``on_tick``: the bend each move's own job was submitted with (None: straight)."""
+    def look(r_, rl):
+        if rl is not None and rl.get("state") == "moving" and r_.loop.frozen is not None and len(went) <= rl["moves"]:
+            went.append(r_.loop.frozen.b.get("relook_bend"))
+    return look
+
+
+def aside(r, side_m=0.02, deg=0.0):
+    """The pallet as registered stands ``side_m`` to the left of the truck's axis at B's stand, turned ``deg``; room for the step."""
+    rec = r.loop.recognition
+    x, y, yaw = rec.handoff["b_face_odom"]
+    rec.handoff["b_face_odom"] = [x, y + side_m, yaw + math.radians(deg)]
+    rec.s.fork_blades = BLADES
+    rec.s.fork_fit = ft.nominal_result(ft.estimated_walls_m(0.42, 0.19, 0.045), deck_width_m=0.42, blades=BLADES,
+                                      reach_m=0.2, walls_provenance="estimate", fork_provenance="nominal", row_grid=(0.19, 0.045))
+    r.loop._relook_free = lambda rl, h, to: (min(to, 0.25) if to > 0 else to, None)  # noqa: SLF001
+    from forklift_core.live import real_loop as rl_mod
+
+    rl_mod.RELOOK_LENS_M, r.lens = 0.30, rl_mod.RELOOK_LENS_M
+
+
+@pytest.fixture
+def lens_back():
+    from forklift_core.live import real_loop as rl_mod
+
+    was = rl_mod.RELOOK_LENS_M
+    yield
+    rl_mod.RELOOK_LENS_M = was
+
+
+def bends_shown(r):
+    return [e.get("bend_inv_m") for e in asked(r) if e["state"] == "waiting"]
+
+
+def test_a_step_from_a_stand_out_of_line_is_steered_and_says_so(lens_back):
+    r = b_done()
+    aside(r)
+    went = []
+    end = relook_through(r, [False, True], on_tick=in_the_job(r, went))
+    assert end["steps"][0] > 0.15, end
+    (bend,) = bends_shown(r)
+    assert bend is not None and bend[0] > 0.0 and max(abs(k) for k in bend) <= 0.3  # toward the pallet, on its left
+    assert went[0] == pytest.approx(bend, abs=1e-4)
+    assert next(e for e in asked(r) if e["state"] == "moved")["steered"] is False  # the rig's planner answered a straight
+
+
+def test_a_step_in_line_or_with_the_file_there_is_straight(lens_back, tmp_path):
+    r = b_done()
+    aside(r, 0.0)
+    went = []
+    relook_through(r, [False, True], on_tick=in_the_job(r, went))
+    assert bends_shown(r) == [None] and went == [None]
+    r = b_done()
+    aside(r)
+    r.loop.recognition.s.straight_step = tmp_path / "straight_step"
+    r.loop.recognition.s.straight_step.touch()
+    relook_through(r, [False, True])
+    assert bends_shown(r) == [None]
+
+
+def test_a_step_whose_steered_way_meets_something_low_goes_straight(lens_back):
+    r = b_done()
+    aside(r)
+    way_of = []
+
+    def blocked(rl, h, d, way=None):
+        way_of.append(way)
+        return way is not None
+    r.loop._relook_way_blocked = blocked  # noqa: SLF001
+    relook_through(r, [False, True])
+    assert bends_shown(r) == [None] and any(w is not None for w in way_of)
