@@ -12,7 +12,7 @@ tips and its own angle, taken 12 to 3 cm before the face and carried straight on
 
 ## What it does now
 
-- While the forks go in, the mean of the last three reads is carried straight on to the insert's end: the room left beside the
+- While the forks go in, the median of the last three reads is carried straight on to the insert's end: the room left beside the
   blades there (`ends_gap_m` in every `deck_track` row, and on the page's line of the insert).
 - With the tips 10 to 2 cm before the face and less than 12 mm foreseen (34 mm off the middle), the way in ends there. The
   joined start backs off, has the pallet read anew and lines up again by itself. Nothing is asked of the person.
