@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,18 @@ def test_what_a_look_took(tmp_path):
     a_round(r)
     (one,) = told(tmp_path, r)
     assert one["look_took"] == "4.0, 최대 9.0, 읽기 2.0"
+
+
+def test_where_the_truck_stood_before_the_pallet_is_told_below(tmp_path, capsys):
+    r = Record()
+    a_round(r)
+    for aside, turned, votes, back in ((0.02, 1.0, 3, 1.7), (0.02, 1.0, 3, 1.7), (0.02, 1.0, 3, 1.7), (0.5, 9.0, 1, 1.7), (0.5, 9.0, 3, 3.4)):
+        # the pallet's way in points along +y: its left is -x
+        r.say("tick", phase="approach", odom=[r.x, 0.0, 0.0], permit="DRIVING", rear=[1.0 - aside, 5.0 - back, math.radians(90 + turned)])
+        r.say("recognition_observed", stage="C", clusters=[{"votes": votes, "face_map": [1.0, 5.0, math.pi / 2]}])
+    _, events = rt.load(r.save(tmp_path / "run_a") / "run.jsonl")
+    n, aside, turned = rt.stood(events)  # neither the look of one vote nor the far one
+    assert n == 3 and aside == pytest.approx((2.0, 2.0, 2.0)) and turned == pytest.approx((1.0, 1.0, 1.0))
+    assert rt.main([str(tmp_path / "run_a")]) == 0
+    out = capsys.readouterr().out
+    assert "옆 +2.0 cm (+2.0 ~ +2.0), 방향 +1.0° (+1.0 ~ +1.0), 읽은 보기 3번" in out and "12-28 실차 (라이다 1.2°" in out
