@@ -21,6 +21,7 @@ pytest.importorskip("websockets")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rt_evidence  # noqa: E402
 from relook_hil import TRUCK_LIFT  # noqa: E402
+from forklift_core.live.site_platforms import put as put_platform  # noqa: E402
 from test_goto_drive_hil import Truth  # noqa: E402
 from test_real_run_hil import axis_rows, mcu_model  # noqa: E402,F401 -- the module's fixture
 from test_real_run_operating import (  # noqa: E402
@@ -65,11 +66,14 @@ def hold_up(truth, there: Path, stop) -> None:
         time.sleep(0.01)
 
 
-@pytest.mark.parametrize("lift", ["encoder", "truck"])
+@pytest.mark.parametrize("lift", ["encoder", "truck", "truck_drawn"])
 def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, lift):
-    timed, there, stop = lift == "truck", tmp_path / "under_the_forks", threading.Event()
+    """``truck_drawn``: the stand drawn on the map and the drop's height alone sent, as the new page does."""
+    timed, drawn, there, stop = lift != "encoder", lift == "truck_drawn", tmp_path / "under_the_forks", threading.Event()
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries,
                 **({"product": f"{PRODUCT} ol=1"} if timed else {}))
+    if drawn:
+        put_platform(site.bundle_root, site.map_id, {"id": "a", "pose": STAND, "surface_m": DROP_M, "depth_m": SUPPORT[0], "width_m": SUPPORT[1]})
     state = tmp_path / "state"
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
@@ -86,15 +90,16 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
         answered, seen = [], set()
         try:
             reg = _ready_to_submit(c)
-            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=DROP_M, support_m=list(SUPPORT))
+            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=DROP_M, **({} if drawn else {"support_m": list(SUPPORT)}))
             assert r["t"] == "ack", r
             carry(run, c, {**reg, "targets_revision": r["targets_revision"]}, 1, answered, seen)
             time.sleep(2.0)
             r = c.ask("rearm")
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)
-            (put,), (stand,) = (c.status["placement"][k] for k in ("put_down", "stands"))
-            assert put["surface_m"] == stand["surface_m"] == DROP_M, (put, stand)
+            (put,) = c.status["placement"]["put_down"]
+            assert put["surface_m"] == DROP_M, put
+            assert drawn or [s["surface_m"] for s in c.status["placement"]["stands"]] == [DROP_M], c.status["placement"]["stands"]
             assert c.ask("place", item="drop", id="D-S10", pose=PALLET, surface_m=0.0)["t"] == "ack"
             r = c.ask("pallet_register", pallet_id="P-S10", pose=put["pose"])  # its height: the stand's, not asked for
             assert r["t"] == "ack", r
