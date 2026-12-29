@@ -12,7 +12,7 @@ import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
 import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, relives, roundOffers, served, setAside, tookWords, wallNote } from "./moves.js";
 import { parseFrame } from "./media.js";
-import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, shift, startPlaces } from "./operate.js";
+import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, putMost, shift, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
@@ -124,16 +124,20 @@ function ofTheMap(site, id) { // the map shown now, and what was drawn on it: ta
   Object.assign(P, { id, kept });
   platforms.set((hub.status?.survey?.platforms?.[id] ?? []).map(asDrawn));
 }
-const mostHigh = () => ({ pick: hub.status?.survey?.lift_max_m ?? null, put: hub.status?.survey?.put_max_m ?? null });
+// what the one that moves the pallets does now: the round's tools as the hub says, the operating run itself (off yet: as those)
+const mostHigh = () => {
+  const run = operates() ? putMost(ran.shown(hub.status)) : null;
+  return { pick: operates() ? null : hub.status?.survey?.lift_max_m ?? null, put: run === null ? hub.status?.survey?.put_max_m ?? null : run || null };
+};
 const flat = () => { // over: higher than this it is only driven round
   const most = Object.values(mostHigh()).filter((v) => v !== null);
   return { list: platforms.list, picked: P.on ? platforms.picked?.id : null, over: most.length ? Math.max(...most) : null };
 };
 // how high the platform under a marked place is, and the highest such the truck serves
 const standing = (m, most) => m && { on: under(platforms.list, m, BOX)?.high ?? null, most };
+const highUnder = (m) => under(platforms.list, m, BOX)?.high ?? 0;
 const goes = (s) => Boolean(s && s.on !== null && s.most !== null && s.on <= s.most + 1e-9);
 function settleDrop() { // on a platform the truck puts down on, the place goes to its edge
-  if (operates()) return;
   const p = marks.drop && under(platforms.list, marks.drop, BOX);
   if (p && M.can?.includes("drop") && mostHigh().put !== null && p.high <= mostHigh().put + 1e-9) marks.set("drop", settle(p, marks.drop, BOX));
 }
@@ -298,7 +302,7 @@ function askNext() {
   const view = { hub: hub.live ? hub.status : null, hasLease: session.hasLease, doing };
   if (S.screen === "move" && operates()) {
     const { pallet, drop } = marks;
-    if (oper.job?.kind === "start" && pallet && drop && !marks.held) Object.assign(oper.job, { pallet: [...pallet], drop: [...drop] }); // moved while a way is looked for
+    if (oper.job?.kind === "start" && pallet && drop && !marks.held) Object.assign(oper.job, { pallet: [...pallet], drop: [...drop], high: highUnder(drop) }); // moved while a way is looked for
     if (oper.job?.kind === "start" && marks.held) return; // still being moved: nothing starts for where it was
     oper.step(runNow(), { ...view, doing: doing === "operating" ? null : doing, targets: session.targets }, (what, _, job) => askOperate(what, job));
   } else if (S.screen === "go" && going.job) going.step(st, { ...view, doing: doing === "goto" ? null : doing }, (what, f, job) => ASK_SPOT[what](f, job));
@@ -806,7 +810,7 @@ const start = (more = {}) => {
   const { pallet, drop } = operateMarks();
   const st = runNow();
   if (pallet && drop) kind.begun([pallet, drop]);
-  oper.press("start", st, { pallet, drop, camera: true, narrow: kindNow() === "aisle", ...more, ...(st ? {} : { program: isOperating }) });
+  oper.press("start", st, { pallet, drop, high: drop && highUnder(drop), camera: true, narrow: kindNow() === "aisle", ...more, ...(st ? {} : { program: isOperating }) });
 };
 const newPlaces = () => {
   marks.clear();
@@ -1037,7 +1041,7 @@ function draw() {
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
     oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), kinds, offers, walls, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
-      notes: [...limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status }), ...front] } : null };
+      notes: [...limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status, most: mostHigh().put }), ...front] } : null };
   const seen1 = pageView(seen0);
   // nothing can be marked where no map is drawn
   S.blankAt = S.screen === "move" && Array.isArray(seen1.marks) && seen1.marks.length === 2 && (operates() ? oper : round).job === null && !P.site ? S.blankAt ?? now() : null;

@@ -60,6 +60,7 @@ def stands_on(support: dict, pose, size) -> bool:
 ENTRY_CUT_M = 0.05  # a pallet let down this much further in than its support's front edge is gone for all the same
 
 
+TOUCH_M = 0.02  # two pallets stood against each other and read this far off, either side, are two still
 FORKS_STAND_S = 3.0   # the truck stands this long before the pallet on its forks is registered ...
 FORKS_WINDOW_S = 5.0  # ... at the median of its map poses over the newest of it (the SLAM answers every scan, standing too)
 
@@ -161,6 +162,7 @@ class MapPlacement:
         self._listed: set = set()  # their names the list has had (never used for another)
         self._putting: str | None = None  # the one of ``put`` the running mission put down, until the list has it
         self._seen: list | None = None  # where the camera's registration has the placed pallet, else None
+        self._read: list | None = None  # the same, of a reading alone: a tap registers as one too
         self._warn_due, self._warned = warning, None
         self.chosen, self._lift_in, self._lift_off = float(pick_surface_m), lift_inputs, lift_off
         self._max_pick = 0.0 if lift_inputs is None else lift_inputs.max_pick_m()
@@ -605,8 +607,8 @@ class MapPlacement:
             return None
         return [seen.x_m, seen.y_m, seen.yaw_rad]
 
-    def _over(self, put: dict, pose) -> bool:
-        half = (self.size[0] / 2, self.size[1] / 2)
+    def _over(self, put: dict, pose, less_m: float = 0.0) -> bool:
+        half = (self.size[0] / 2 - less_m, self.size[1] / 2 - less_m)
         return bool(obb_overlap([put["pose"][:2]], half, [put["pose"][2]], pose[:2], half, pose[2])[0])
 
     def _in_drop(self, put: dict) -> bool:
@@ -619,10 +621,11 @@ class MapPlacement:
         placed one and those put down after it. Kept in ``put`` until the pick is carried off: a tap may be taken back."""
         if self.pallet is None or self._is_pick(put):
             return None
-        if self._seen is not None and self._over(put, self._seen):
+        there = lambda p: self._read is not None and self._over(p, self._read, TOUCH_M)  # noqa: E731
+        if there(put):
             return "another_there"
-        if self.on_site is not None:
-            after = [p for p in self.put[self.put.index(put) + 1:] if not self._is_pick(p)]
+        if self.on_site is not None:  # one read over the pick is the pick, moved: not one more of the site's
+            after = [p for p in self.put[self.put.index(put) + 1:] if not self._is_pick(p) and not there(p)]
             if len(after) >= self.on_site - 1:
                 return "no_more_on_site"
         return None
@@ -632,9 +635,11 @@ class MapPlacement:
         place there. The placed pallet's registration goes on over the list's new revision. True when this pick's height
         is another than it was (D9)."""
         tb, was = loop.core.targets, int(loop.core.targets.revision)
-        if self._synced == (self.rev, was):
+        if self._synced == (self.rev, was, loop.register_serial):
             return False  # each tick between missions: nothing moved
         self._seen = self._camera_pose(loop)
+        tapped = loop.recognition is not None and loop.recognition.from_map(self.pallet_id)
+        self._read = None if tapped else self._seen
         moved = self._lift_plan(loop)
         own = tb.pallets[self.pallet_id]
         gone = {p["id"]: why for p in self.put if (why := self._gone(p)) is not None}
@@ -658,7 +663,7 @@ class MapPlacement:
                 tb.put_down(name, pose, uncertainty_m=0.0)  # only a real overlap keeps the next drop off it
         if int(tb.revision) != was:
             loop.carry_registration(self.pallet_id, was)
-        self._synced = (self.rev, int(tb.revision))
+        self._synced = (self.rev, int(tb.revision), loop.register_serial)
         return moved
 
     def _reckon(self, loop) -> None:
