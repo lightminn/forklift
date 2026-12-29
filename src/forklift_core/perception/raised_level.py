@@ -18,7 +18,9 @@ from forklift_core.perception.floor_refit import TILT_MAX_DEG
 LOWER_M = 0.004  # so far under the surface a point is not the surface's any more: an edge left standing is no floor either
 ZONE_X_M, ZONE_HALF_Y_M = (0.15, 2.2), 0.8  # ahead of the lens, to each side
 NEAR_M, NEAR_SHARE, NEAR_MOST_M = 0.012, 0.15, 0.04  # how far off the surface the forks may stand, driven there by time: and so much of the way up
-ROOM_OFF_M = 0.025  # the platform's height as drawn, off by this
+# the platform's height as drawn is off by so much at most, and by no more than the share of it: with the forks down before a 3 cm
+# board the floor's own unevenness, 5 mm, was the board and the room under it (2026-12-29; the share is from its ten frames alone)
+ROOM_OFF_M, ROOM_SHARE = 0.025, 0.3
 BIN_M, FEW, TRIALS, SAMPLE = 0.002, 0.02, 300, 8000  # FEW: of the points looked at, on a layer that is one
 SHARP = 2.0  # the surface's layer holds so many times what the layers just over it do: a pallet's upright faces fill all alike
 UNDER_M, UNDER_SHARE = 0.012, 0.03  # nothing lies under the room's floor
@@ -34,7 +36,7 @@ class Level:
 
 def _layers(under, lens, on_m, near):
     """(the two layers' counts together, surface m or None, room m or None) of the distances under the lens along one normal."""
-    lo = lens - near - 8 * BIN_M
+    lo, off = lens - near - 8 * BIN_M, min(ROOM_OFF_M, ROOM_SHARE * on_m)
     bins = math.ceil((on_m + ROOM_OFF_M + 2 * near + 16 * BIN_M) / BIN_M)
     n = np.bincount(np.clip(((under - lo) / BIN_M).astype(int), -1, bins) + 1, minlength=bins + 2)
     beyond, n = int(n[-1]), n[1:-1]
@@ -48,7 +50,7 @@ def _layers(under, lens, on_m, near):
     for b in [None, *(s0 + np.flatnonzero(real))]:
         first = lens - near if b is None else lo + b * BIN_M
         last = lens + near if b is None else first
-        r0, r1 = max(at(first + on_m - ROOM_OFF_M), (0 if b is None else b + 4)), min(at(last + on_m + ROOM_OFF_M), bins)
+        r0, r1 = max(at(first + on_m - off), (0 if b is None else b + 4)), min(at(last + on_m + off), bins)
         room, c = None, 0.0
         if r1 > r0:
             r = r0 + int(np.argmax(layer[r0:r1]))
