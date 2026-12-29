@@ -37,7 +37,7 @@ import pallet_look as pl  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
+from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m, slack_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
@@ -600,8 +600,8 @@ class Floor:
         return self.stood or self.since is not None or self.touch.rising
 
     def short_m(self):
-        """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
-        would pass a jam for the floor, and a floor taken for a jam only has the person look and run ``out``."""
+        """How far above its lowest it stands by the count; 0: there. The count's own error is not taken off here (``lower`` has the camera
+        look first)."""
         high = self.held_m + self.untold_m
         return high if high > ROOM_ABOVE_M else 0.0
 
@@ -685,6 +685,18 @@ async def freed(c, a, on_m, face, up=False):
         return None
     finally:
         floor.close()
+
+
+async def up_yet(c, a, face):
+    """How high (m) the forks are by the camera over the room's floor; None: it does not tell, and nothing waits longer than PUT_LOOK_S."""
+    async def wait():
+        await c.teleop(c.hold, live=True)
+
+    try:
+        lens = (await asyncio.wait_for(pg.ask(c, a, face, wait), PUT_LOOK_S)).get("lens_m")
+    except (TimeoutError, asyncio.TimeoutError, pg.NoLook):
+        lens = None
+    return None if lens is None else lens - pl.LENS_DOWN_M
 
 
 async def lower(c, st, a, on_m=None, face=None, high=None):
@@ -773,7 +785,7 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
         early = on_m is not None and felt and not again and floor.held_m - on_m > EARLY_M
         # ``resting``: the blades on the platform yet, brought off it before the way out, by another program too
         pg.note(a, height_m=on_m + over if over is not None else floor.held_m + floor.untold_m, resting=on_m is not None and felt and over is None,
-                down=floor.landed and floor.short_m() == 0.0 if on_m is None else over is not None or felt and not early, left_s=None)
+                down=floor.landed and floor.short_m() == 0.0 and not again if on_m is None else over is not None or felt and not early, left_s=None)
     c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
           rows=floor.rows, top_ma=floor.top_ma, press=c.press, over_m=over)
     if over is not None:
@@ -801,12 +813,35 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
     if not floor.landed and floor.blind:
         raise End(f"누르는 동안 승강 전류 기록이 끊겨 멈춤 — {look}")
-    jammed = cut is None and floor.stood and floor.short_m() > 0.0  # at the end of a piece
+    near = floor.short_m() <= slack_m(high)  # as near as the count is good for
+    jammed = floor.stood and (floor.short_m() > 0.0 if cut is None else near)  # at the end of a piece, or of one cut short
     if not floor.landed and not jammed:
         raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}" if cut is not None else
                   f"{whole:.1f} s 내렸지만 끝까지 내려온 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
-    if floor.short_m() > 0.0:
-        raise End(f"맨 아래보다 약 {floor.short_m() * 100:.0f} cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. {look}")
+    left = floor.short_m()
+    if again or near and (left > 0.0 or not floor.landed):  # the camera's word first
+        with stilled(c):
+            await c.neutral(LET_GO_S)
+            up = await up_yet(c, a, face)
+        c.put("near_the_end", left_m=left, camera_m=up, again=again, landed=floor.landed)
+        # not told: held long enough to tell, it is the rail's end; pressed on from where the camera had them (``high``), only if they went down
+        low = up <= pl.FORKS_UP_M if up is not None else floor.touch.runs and floor.held_m <= pl.FORKS_UP_M if again else cut is None
+        if low:
+            left = 0.0
+            pg.note(a, down=True)
+            say(f"  셈으로는 {floor.held_m * 100:.1f} cm 남았지만 승강 끝에서 전류가 올랐고, " + (
+                "카메라로도 내려와 있음" if up is not None else "셈의 오차 안임") + " — 다 내려온 것으로 보고 이어 갑니다")
+        elif up is None and not again:
+            raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}")
+        elif not again:
+            say(f"  카메라로는 아직 약 {up * 100:.0f} cm 위 — 한 번 더 내려 봅니다")
+            pg.note(a, down=False)
+            return await lower(c, st, a, None, face, high=up)
+        else:
+            left = up or high
+            pg.note(a, down=False, height_m=left)
+    if left > 0.0:
+        raise End(f"맨 아래보다 약 {left * 100:.0f} cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. {look}")
     say(f"끝까지 내려옴 (세어 온 높이 {floor.held_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
     return False
 
@@ -817,6 +852,21 @@ def inside(go, kept):
     go.see(go.c.q())
     go.pose = kept or (go.shape.insert - go.shape.axle_tip, 0.0, 0.0)
     go.room0 = go.shape.room(go.pose)
+
+
+@contextlib.contextmanager
+def stilled(c):
+    """The steering on its command whatever is sent, as in ``held``."""
+    teleop = c.teleop
+
+    async def still(_, *, live, **f):
+        await teleop(c.hold, live=True, **f)
+
+    c.teleop = still
+    try:
+        yield
+    finally:
+        c.teleop = teleop
 
 
 async def afloat(c, a, on_m, face=None):
