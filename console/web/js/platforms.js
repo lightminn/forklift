@@ -94,7 +94,8 @@ export function measured(got, truck, list, picked, newId) {
     const across = old && Math.abs(Math.sin(rad(old.deg - p.deg))) > Math.SQRT1_2;
     const d = cm(deep ?? (old ? (across ? old.wide : old.deep) : wide));
     const [px, py] = place(d);
-    const guess = deep === null && (!old || old.unseen?.length); // nobody said how deep
+    const far = old && ["back", "left", "front", "right"][(Math.round((p.deg - old.deg) / 90) + 8) % 4]; // the side of it that is its far one from here
+    const guess = deep === null && (!old || old.unseen?.includes(far)); // nobody said how deep
     return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d, ...(guess ? { unseen: ["back"] } : {}) };
   });
 }

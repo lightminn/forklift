@@ -203,6 +203,9 @@ test("a board with a step is two, and a far end not seen keeps the depth it was 
   assert.deepEqual(guessed(front, []), ["back"]); // that depth is a guess: marked, and kept off farther
   assert.equal(guessed(front, [{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1.2, wide: 0.7, high: 0.1 }]), undefined); // a person's
   assert.deepEqual(guessed(front, [{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1.2, wide: 0.7, high: 0.1, unseen: ["back"] }]), ["back"]);
+  const turned = (unseen) => guessed(front, [{ id: "a", x: 1.9, y: 0, deg: 90, deep: 0.7, wide: 1.2, high: 0.1, unseen }]);
+  assert.deepEqual(turned(["right"]), ["back"]); // its right is what lies farthest now
+  assert.equal(turned(["left"]), undefined); // and how far it goes there was seen before
   assert.equal(guessed(step, []), undefined);
 });
 test("the camera is offered where it can be asked, once at a time, and what it could not do is said", () => {
