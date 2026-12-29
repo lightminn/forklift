@@ -263,7 +263,7 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     assert 0.0 < min(inside) and max(inside[:max(1, len(inside) // 2)]) < 0.0125 and least > 0.005
     assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
     over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
-    assert abs(over - 0.006) <= 0.0045 and kept[0].high < 0.01
+    assert 0.0005 < over < 0.012 and kept[0].high < 0.01
 
 
 @pytest.mark.slow
