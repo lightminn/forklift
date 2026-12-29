@@ -1196,6 +1196,97 @@ def test_an_insertion_whose_last_try_ran_out_of_time_is_asked_again(monkeypatch)
     assert got.status == "approach:invalid_start" and got.out_of_time and not said
 
 
+# --- an aisle no wider than the last straight ------------------------------------------------------------------------------
+def _across(width_m, **kw):
+    """The truck along an aisle ``width_m`` wide, the bundled pallet in its side; the stop as the operating mode asks (0.957 m)."""
+    geo = SyntheticMissionGeometry(unloaded_footprint=Footprint(1.29, 0.17, 0.36), pallet_depth_m=0.295, pallet_width_m=0.4225,
+                                   axle_to_fork_tip_m=1.29, carriage_limit_m=0.346)
+    pal = PalletSite(2.6, 1.3725, math.pi / 2)
+    face = pal.y_m - 0.1475
+    start = Pose2D(0.0, face - width_m / 2, 0.0)
+    world = TransportScenario(seed=0, start_rear=start, pickup=pal, destination=PalletSite(5.0, face - 1.0, 0.0), props=(),
+                              bounds=Bounds(-1.0, 6.2, face - width_m, face + 0.6))
+    trace = []
+    return ba.plan_approach(world, geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.957,
+                            lens_to_fork_tip_m=0.374, trace=trace, **kw), trace
+
+
+@pytest.mark.parametrize("width_m, straight", [(2.40, 0.15), (2.25, 0.05)])
+def test_an_aisle_too_narrow_for_the_last_straight_takes_a_shorter_one(width_m, straight):
+    """2026-12-29: where the usual straight begins, the truck's tail had the aisle's other side within the clearance:
+    ``approach:invalid_goal`` every 31 s for 23 min, 2.45 m wide, where the stop itself and a way there were free."""
+    got, _ = _across(width_m)
+    assert got.plan.success, got.plan.status
+    assert got.straight_m == straight
+    end = got.plan.approach.poses[-1]
+    assert abs(end[0] - 2.6) < 1e-6 and abs(end[2] - math.pi / 2) < 1e-6  # the stop is where it was
+    assert end[1] == pytest.approx(1.3725 - 0.1475 - 0.957 + 0.374 - 1.29, abs=1e-6)
+
+
+def test_the_shortest_straight_is_asked_where_the_one_before_it_has_no_way(monkeypatch):
+    """Codex 2026-12-29: ``no_path`` to where one straight begins says nothing of the next; and they leave half the time."""
+    whole, asked, left = ba._search, [], []
+
+    def search(start, goal, *a, deadline=None, **kw):
+        asked.append(goal), left.append(deadline)
+        if len(asked) == 2:
+            return dataclasses.replace(whole(start, goal, *a, deadline=deadline, **kw), success=False, status="no_path")
+        return whole(start, goal, *a, deadline=deadline, **kw)
+
+    monkeypatch.setattr(ba, "_search", search)
+    until = time.monotonic() + 60.0
+    got, trace = _across(2.40, deadline=until)
+    assert got.plan.success and got.straight_m == 0.05 and len(asked) == 3
+    assert left[0] == until and until - 31.0 < left[1] < until - 29.0 and until - 31.0 < left[2] < until - 25.0
+
+
+@pytest.mark.parametrize("ends", [("no_path", "timeout"), ("timeout", "no_path"), ("timeout", "timeout")])
+def test_a_shorter_straight_whose_time_ended_is_told_beside_the_answer(monkeypatch, ends):
+    """Codex 2026-12-29: told as the answer it kept the asker from its nearer try, not told nobody asked again, longer."""
+    whole, n = ba._search, []
+
+    def search(*a, **kw):
+        n.append(1)
+        got = whole(*a, **kw)
+        return got if len(n) == 1 else dataclasses.replace(got, success=False, status=ends[len(n) - 2])
+
+    monkeypatch.setattr(ba, "_search", search)
+    got, _ = _across(2.40)
+    assert len(n) == 3 and got.short_late and got.plan.status == ("approach:no_path" if "no_path" in ends else "approach:invalid_goal")
+
+
+def test_with_no_room_for_the_stop_itself_the_answer_is_as_it_was():
+    got, trace = _across(2.10)
+    assert got.plan.status == "approach:invalid_goal" and got.straight_m == ba.B_MIN_STRAIGHT_M
+    assert [t["status"] for t in trace] == ["invalid_goal"] * 3
+
+
+def test_where_the_usual_straight_has_a_place_it_is_searched_alone():
+    got, trace = _across(2.60)
+    assert got.plan.success and got.straight_m == ba.B_MIN_STRAIGHT_M
+    assert [t["stage"] for t in trace] == ["approach_search", "approach_straight"]
+
+
+def _across_with_another(x_m, y_m, width_m):
+    from forklift_core.planning.other_pallets import OtherPallet
+
+    return _across(width_m, others=(OtherPallet("P2", x_m, y_m, 0.0, 0.295, 0.4225),), truck_parts=((1.29, 0.17, 0.36, 0.0),), back_off_m=1.2,
+                   back_off_least=None)
+
+
+def test_a_way_round_another_pallet_asks_the_usual_straight_first_too():
+    """Codex 2026-12-29: what the first way had taken stayed for the ways after it."""
+    got, trace = _across_with_another(1.6, 0.59, 2.25)
+    assert got.plan.success and got.straight_m == 0.05 and got.other_gaps["P2"] > 0.0, (got.plan.status, trace)
+
+
+def test_the_geometry_goes_with_the_straight_taken():
+    got, _ = _across(2.10)
+    assert got.geometry.alignment_straight_m == ba.B_MIN_STRAIGHT_M and got.straight_m == ba.B_MIN_STRAIGHT_M
+    took, _ = _across(2.40)
+    assert took.geometry.alignment_straight_m == took.straight_m == 0.15
+
+
 def _chair(x, y, half=0.15, res=0.05):
     from forklift_core.planning.grid_collision import OccupancyGrid
 
@@ -1212,7 +1303,9 @@ def test_what_stands_where_the_last_straight_begins_is_told_and_asked_of_a_newer
     got = _plan(3.0, occupancy=chair)
     assert got.plan.status == "approach:invalid_goal"
     shut = got.shut
-    assert shut["at"] == pytest.approx((ends["prealign"].x_m + 0.4, 0.1), abs=0.03)
+    # on the chair, in the part of it that stands in the shortest straight's way (the last one tried)
+    assert shut["back_m"] == pytest.approx(ba.BACK_OFF_STRAIGHTS_M[-1])
+    assert shut["at"] == pytest.approx((ends["prealign"].x_m + 0.4, 0.1), abs=0.15)
     assert ba.shut_by(chair, shut) == pytest.approx(shut["at"])
     assert ba.shut_by(_chair(ends["prealign"].x_m + 0.4, 2.0), shut) is None  # carried aside
     assert ba.shut_by(None, shut) is None

@@ -173,10 +173,11 @@ test("the choice: three buttons, numbers only for the round, and no trailer in t
   assert.match(run, /트레일러는 운용 모드로 아직 못 합니다/);
   assert.doesNotMatch(run, /data-gap/);
 });
-test("the operating run says the aisle's measured width only when its camera has no place to stand, with the way to the round", () => {
+test("the operating run says the aisle's measured width only when it is too narrow to come round in, with the way to the round", () => {
   const tight = kindView("aisle", { run: true, aisle: 1.978 });
   assert.match(tight, /지도에서 잰 통로 폭이 1\.98 m 입니다/);
   assert.match(tight, /data-act="moveby" data-by="round"/);
-  for (const more of [{ run: true, aisle: 2.2 }, { run: true, aisle: null }, { run: true }, { aisle: 1.98 }]) assert.doesNotMatch(kindView("aisle", more), /moveby|잰 통로 폭/);
+  assert.match(kindView("aisle", { run: true, aisle: 2.45 }), /moveby/);
+  for (const more of [{ run: true, aisle: 2.5 }, { run: true, aisle: null }, { run: true }, { aisle: 1.98 }]) assert.doesNotMatch(kindView("aisle", more), /moveby|잰 통로 폭/);
   assert.doesNotMatch(kindView("wide", { run: true, aisle: 1.98 }), /moveby|잰 통로 폭/);
 });

@@ -528,16 +528,27 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
 # the planner's marks count the truck at 0.34 m/s while the scan is taken, the permission's at the speed it had: a wall's reach
 # 5 cm less far at the operating 0.20 m/s (docs/plans/2026-12-25-scan-own-speed.md, 25.8 and 20.8 cm)
 TABLE_MORE_M = 0.05
+# in a narrow aisle the marks are the points themselves and nothing reaches too far: a truck that stands with no way at 6 cm looks for
+# one at 4, what the permission asks beside a creeping truck: 1 cm, and the 2 to 3 the steering's play can turn it aside in the stop
+# (docs/plans/2026-12-29-short-last-straight.md)
+AISLE_LESS_M = 0.02
+
+
+def begins_less(payload: dict) -> float:
+    """How much nearer than the permission's clearance the last try of all goes, m; 0: there is none (``begins``: True, or that much)."""
+    asked = payload.get("begins") or 0.0
+    return TABLE_MORE_M if asked is True else float(asked)
 
 
 def _to_begin(pm, payload: dict, answer: dict) -> dict:
     """A mission's first plan with no way where the truck stands, or in the last straight, for the marks of a wall: once more
     with what they reach too far (``TABLE_MORE_M``; docs/plans/2026-12-29-leaves-a-wall.md)."""
     result, permit = answer["result"], float(payload["kwargs"].get("permit_clearance_m") or 0.0)
-    if (not payload.get("begins") or permit <= TABLE_MORE_M or _out_of_time(result)
+    less = begins_less(payload)
+    if (not less or permit <= less or _out_of_time(result)
             or str(result.status) not in [f"{leg}:{why}" for leg in ("approach", "insert") for why in ("invalid_start", *NEAR_ON)]):
         return answer
-    kwargs = {**payload["kwargs"], "permit_clearance_m": permit - TABLE_MORE_M, "stop_clearance_m": permit}
+    kwargs = {**payload["kwargs"], "permit_clearance_m": permit - less, "stop_clearance_m": permit}
     if kwargs.get("trace") is not None:
         kwargs["trace"] = []
     again = _mission(pm, {**payload, "kwargs": kwargs})
@@ -581,7 +592,7 @@ def _run(name: str, payload: dict):
 
         def late_(x) -> bool:  # its search ended with its time, not with no way
             return bool(getattr(x, "out_of_time", False)) or str(x.plan.status).endswith(":timeout")
-        late = late_(got)
+        late, short_late = late_(got), bool(getattr(got, "short_late", False))
         tries = [] if near is None else [(near, True)]
         if permit > 0.0:
             tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
@@ -590,10 +601,11 @@ def _run(name: str, payload: dict):
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
-        if payload.get("begins") and permit > TABLE_MORE_M:
+        less = begins_less(payload)
+        if less and permit > less:
             # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md); before the stop the
             # permission's own all the same: it would stand the truck short of it (Codex)
-            tries += [({**k, "permit_clearance_m": permit - TABLE_MORE_M, "stop_clearance_m": permit}, n)
+            tries += [({**k, "permit_clearance_m": permit - less, "stop_clearance_m": permit}, n)
                       for k, n in [(kwargs, False), *([] if near is None else [(near, True)])][-1:]]
         deadline = kwargs.get("deadline")
 
@@ -611,11 +623,11 @@ def _run(name: str, payload: dict):
             if "turns_s" in ask:  # their own time, which a longer search does not lengthen (Codex)
                 deadline = None
             else:
-                late = late or late_(again)
+                late, short_late = late or late_(again), short_late or bool(getattr(again, "short_late", False))
             if again.plan.success:
                 near_from = got.plan.status if nearer else None
                 got, trace = again, ask.get("trace")
-        late = late or spent()
+        late = late or spent() or short_late
         from forklift_core.planning.path_compare import same_as_answer
 
         same = same_as_answer(getattr(got.plan, "approach", None), payload.get("same_as")) if got.plan.success else {}
