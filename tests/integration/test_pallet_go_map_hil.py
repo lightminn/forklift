@@ -338,10 +338,10 @@ def take_the_lease(job, keep):
 
 # ------------------------------------------------------------------------------------------------------------- the run
 def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, view="round", real=False, stop_at=None, then=None,  # noqa: F811
-       late=None, **eye):
+       late=None, files=(), **eye):
     """One run of ``pallet_go.py go`` to the pallet at ``face``, marked at ``mark`` (None: right). ``wheel_deg``: the
     model's front wheel stands this far left of the table every client steers by. ``then(job)``: what else happens;
-    ``late(camera)``: called as the camera follows the truck. Returns (_attempt's, the camera, the job)."""
+    ``late(camera)``: called as the camera follows the truck. ``files``: the switches in LOOKS. Returns (_attempt's, the camera, the job)."""
     def off_the_table(*args, **kw):
         from forklift_core.plant import steer_link as sl
 
@@ -350,6 +350,8 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, 
 
     looks, jobs = base / "looks", []
     looks.mkdir(parents=True)
+    for name in files:
+        (looks / name).write_text("")
     mark, feeds = face if mark is None else mark, []
 
     class Feed(hil.TruthFeed):
@@ -632,8 +634,9 @@ def again_after_the_way_out(job):
 def test_backs_out_before_it_touches_and_tries_again(run, tmp_path, deg):  # noqa: F811
     """The way in left on the watch, backed out of to the stand, looked at anew and tried again. A STOP ends it then: all its
     rounds would take 10 minutes. Beside the blades it may be too near to back out straight and gives up there (3 of 8 runs
-    of 2026-12-24): not touched either, but no second try to look at."""
-    a, cam, job = go(run, tmp_path, until="in", wheel_deg=deg, then=lambda job: press_stop(job, lambda: again_after_the_way_out(job)))
+    of 2026-12-24): not touched either, but no second try to look at. Lined up as before 2026-12-30: aimed instead it goes in on such
+    wheels at once, and there is nothing to back out of."""
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=deg, files=("always_line_up",), then=lambda job: press_stop(job, lambda: again_after_the_way_out(job)))
     if job.did()[-1:] == ["back"] and TOO_NEAR in a["page"]["out"]:
         job.failed = None  # over before the moment waited for
         judge(a, cam, job, "out", why=TOO_NEAR)
@@ -658,8 +661,9 @@ def at_the_look(job):
 
 
 def to_the_stand(job):
-    """0.15 m from where the first look was taken."""
-    return job.doing("drive") and job.truth.at(job.cam.at[0]) and math.dist(job.truth.now()[:2], job.truth.at(job.cam.at[0])[:2]) > 0.15
+    """On the way to line up or aimed, 5 cm from where the last look was taken."""
+    at = job.truth.at(job.cam.at[-1]) if job.did()[-1:] in (["drive"], ["aim"]) else None
+    return at is not None and math.dist(job.truth.now()[:2], at[:2]) > 0.05
 
 
 def forks_in(job):
@@ -698,7 +702,7 @@ def test_stop(run, tmp_path, when, why):  # noqa: F811
 @pytest.mark.slow
 def test_stop_while_it_backs_out(run, tmp_path):  # noqa: F811
     """Stopped there; it neither goes on out nor in again."""
-    a, cam, job = go(run, tmp_path, until="in", wheel_deg=-1.7, then=lambda job: press_stop(job, lambda: backing_out(job)))
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=-1.7, files=("always_line_up",), then=lambda job: press_stop(job, lambda: backing_out(job)))
     judge(a, cam, job, "out", why=STOPPED)
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED" and job.doing("back")
     assert _moved_from(a["truth_path"], job.at)[0] < 0.15 and _moved_from(a["truth_path"], job.at + 0.8)[0] < 0.01
