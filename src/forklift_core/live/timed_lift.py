@@ -15,6 +15,7 @@ from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.plant.lift_timed import (
     H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, REPORT_GAP_US, SPEED_ERROR, LiftPress, LiftTimedEstimator,
 )
+from forklift_core.plant.put_down import Touch
 
 AT_GOAL_M = 0.004  # no press for less: a tick's worth of travel either way
 RELEASE_US = 150_000  # H off this long between two presses: the board has had a frame without the bit
@@ -23,9 +24,8 @@ EXTRA_PRESSES = 4  # presses the board ended early, over the ones the time needs
 TIME_FACTOR = 2.0  # a drive asked for this much longer than its height needs at the measured speed is over
 KEEP_STATES = 1000
 NEAR_M = 0.02  # a way so short from a known height may end over the reckoned limit
-# A lowering ends when something holds the motor: the H current stays this high this long. Truck 2026-12-21 at duty 0.6:
-# 0.6 A on the way down (2.4 A for the first 0.1 s), 5.4 A on the floor. Below about duty 0.35 a held motor draws less
-# than this, and the lowering ends by its time.
+# A lowering ends when the forks stand on something (``plant/put_down.py`` Touch); the way to the very top, when the motor is held there:
+# the H current this high this long.
 HELD_MA = 3000
 HELD_US = 150_000
 # The top holds the motor the same way: 0.6 to 1.5 A on the way up, 5.2 A there (truck 2026-12-22 to -29).
@@ -92,7 +92,7 @@ class TimedLift:
         if d is not None and d["ended"]:
             moved = self.est.moved_m
             d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
-                     ended=False, cut_us=None, spent_us=0)
+                     ended=False, cut_us=None, spent_us=0, touch=Touch(REPORT_GAP_US))
             d["cap_us"] = self._cap_us(d)
         return d is not None
 
@@ -198,7 +198,7 @@ class TimedLift:
         d = {"goal": goal, "asked": max(float(asked), 0.0), "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
-             "sent": False, "spent_us": 0, "at_us": now_us, "ma": []}
+             "sent": False, "spent_us": 0, "at_us": now_us, "ma": [], "touch": Touch(REPORT_GAP_US)}
         d["cap_us"] = self._cap_us(d)
         return d
 
@@ -215,7 +215,7 @@ class TimedLift:
         if d["ended"]:
             return
         d["spent_us"] += 0 if d["held"] else max(0, now - last)
-        if d["phase"] == "press" and d["way"] < 0 and self._held(d, state, on):
+        if d["way"] < 0 and d["phase"] in ("press", "release") and (self._touched(d, state, on) or d["touch"].cut and not on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
             self.landed_m = float(self.est.height_m)
             self.short = d["goal"] > 0.0 or (not self.support_m > 0.0
@@ -241,6 +241,13 @@ class TimedLift:
                 d["ended"] = True
             elif d["presses"] >= d["max"] or d["spent_us"] >= d["cap_us"]:
                 d["ended"], self.short = True, True
+
+    def _touched(self, d: dict, state, on: bool) -> bool:
+        """The lowering forks stand on something by this STATE."""
+        sensed = not FaultFlag(int(state.fault_flags)) & FaultFlag.CURRENT_SENSE_INVALID  # else the last one, repeated
+        self.sensed = self.sensed or on and sensed
+        touch = d["touch"]
+        return touch.row(int(state.mcu_time_us), on, int(getattr(state, "current_ma", (0, 0, 0, 0))[H_CHANNEL]) if sensed else None)
 
     def _held(self, d: dict, state, on: bool, least_ma: float = HELD_MA) -> bool:
         """The motor has been held for :data:`HELD_US` by this STATE, on currents measured without a hole."""

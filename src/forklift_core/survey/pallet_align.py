@@ -360,7 +360,7 @@ class Loop:
         if how in ("play", "moved") or goal > 0.0 and how in ("over", "steer"):
             self.outs += 1
             return ("end", "play" if how == "play" else "rounds") if self.outs > self.rounds else ("look",)
-        deep = goal <= 0.0 and p[0] + self.shape.axle_tip >= self.shape.insert - SHORT_M
+        deep = goal <= 0.0 and -self.shape.tip(p) >= self.shape.insert - SHORT_M
         if how == "closing" and deep:  # it stands and touches nothing: out and in again won 2 cm for 28 s (the truck, 2026-12-29)
             return "end", "in"
         if how in ("closing", "stood"):  # stood: however deep, a blade may touch
