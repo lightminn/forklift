@@ -251,6 +251,31 @@ class Track:
         return True
 
 
+class Forks:
+    """The forks' height for the console, by a frame a second (LOOKS/fork_height.json): it has no camera while this program runs."""
+
+    def __init__(self, a):
+        from forklift_core.perception.fork_height import load_settings
+
+        self.a, self.job, self.begun, self.settings = a, None, -math.inf, load_settings()
+        self.every_s = 1.0 / rate if (rate := self.settings.reads_per_s) > 0.0 else math.inf
+
+    def frame(self, z, dev, now_s, wall, pool):
+        from forklift_core.perception.fork_height import note
+
+        try:
+            if self.job is not None and self.job[0].done():
+                (job, at), self.job = self.job, None
+                high = job.result()
+                note(self.a.out, at, None if high is None else high + self.settings.lens_down_m)
+            if self.job is None and now_s - self.begun >= self.every_s:
+                self.begun = now_s
+                self.job = pool.submit(pl.fork, (str(self.a.repo), z, dev["depth_scale_m"], lens_of(dev))), wall
+        except Exception as exc:  # noqa: BLE001 -- the recording goes on
+            print(f"포크 높이 읽기 실패: {type(exc).__name__}: {exc}", flush=True)
+            self.job = None
+
+
 def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
     """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them, the
     answer before the picture. ``jobs``: the frames' readings already begun (``reading``)."""
@@ -404,7 +429,7 @@ def main():
         print(f"저장 {rec}", flush=True)
         n = dropped = 0
         asked, some, jobs, begun, counts, job, t0, last, gaps = None, [], [], 0.0, None, None, time.monotonic(), None, []
-        track = Track(a)
+        track, forks = Track(a), Forks(a)
         saved, away, steady, rested, split_at = 0.0, 0, None, 0.0, -math.inf  # away: openings since frames last came steadily
         try:
             while time.monotonic() - t0 < a.max_s and writer.is_alive():
@@ -444,6 +469,8 @@ def main():
                 z, rgb = np.asanyarray(d.get_data()).copy(), np.asanyarray(c.get_data()).copy()
                 row = {"n": n, "wall": time.time(), "mono_ns": now, "depth_ts": d.get_timestamp(), "color_ts": c.get_timestamp(),
                        "depth_no": d.get_frame_number()}
+                if asked is None:
+                    forks.frame(z, dev, now / 1e9, row["wall"], pool)
                 tracked = asked is None and track.frame(z, dev, now / 1e9, row["wall"], pool)
                 if asked is not None or tracked or now / 1e9 - saved >= 0.9 / a.save_fps:
                     saved = now / 1e9

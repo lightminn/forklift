@@ -93,7 +93,25 @@ def setup(repo=REPO) -> dict:
             "insert_m": deck - 0.02, "deepest_m": deck - 0.005}
 
 
-_SETUP = None
+_SETUP = _FORK = None
+
+
+def _fork(d, k):
+    """The forks' height (m) by one depth frame; None: no floor in it, or put off (``LOOKS``/fork_camera_off)."""
+    from forklift_core.perception import fork_height as fh
+
+    if (LOOKS / fh.OFF_FILE).exists():
+        return None
+    global _FORK
+    s = _FORK = _FORK or fh.load_settings()
+    seen = fh.floor_under(d, tuple(k), s.up).lens_m
+    return None if seen is None else seen - s.lens_down_m
+
+
+def fork(task):
+    """One depth frame's forks' height alone (m), None: not told."""
+    _, z16, scale, k = task
+    return _fork(np.where(z16 == 0, np.nan, z16 * scale), k)
 
 
 def one(task):
@@ -119,7 +137,7 @@ def one(task):
     m = s["mount"]
     scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
                        RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
-    level = None
+    level, fork = None, _fork(d, k)
     if on_m > 0.0:
         scene, level = raised_level.raised(scene, on_m, LENS_DOWN_M)
     shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
@@ -138,7 +156,7 @@ def one(task):
     # C reads from 0.5-0.7 m, B up to 1.5 m: not asked where C places it, the legs' depth alone in doubt (half a look's time)
     more = {"far": faces or kind or faces_at("B", wide=True)[1]} if far else {}
     return {"faces": faces, "kind": kind, **more, "low": ((bw.low_points(on_floor) if read.low is None else read.low) * 1000).round().astype(int).tolist(),
-            "floor_found": bool(fl.found), "level": None if level is None else (level.lens_m, level.surface, level.room, level.room_m), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
+            "floor_found": bool(fl.found), "fork_m": fork, "level": None if level is None else (level.lens_m, level.surface, level.room, level.room_m), "counts": dict(read.counts), "height_m": float(t[2]), "rot": rot.tolist(),
             "pitch_deg": math.degrees(math.atan2(-n[2], -n[1])), "roll_deg": math.degrees(math.atan2(n[0], -n[1])),
             "valid": float((z16 > 0).mean())}
 
@@ -174,8 +192,11 @@ def deck_of(s):
 
 
 def lens_height(rows):
-    """The lens's height (m) by the frames' median floor; None: too few of them found it."""
-    high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
+    """The lens's height (m) by the frames' median floor; None: too few of them found it. As the operating run and the console have the
+    forks' height (``fork_m``; docs/plans/2026-12-30-fork-height-used.md), told as the lens over a floor it is LENS_DOWN_M over with the forks down."""
+    high = [LENS_DOWN_M + r["fork_m"] for r in rows if r.get("fork_m") is not None]
+    if len(high) < min(2, len(rows)):
+        high = [r["height_m"] for r in rows if r.get("floor_found") and "height_m" in r]
     return None if len(high) < min(2, len(rows)) else float(np.median(high))
 
 

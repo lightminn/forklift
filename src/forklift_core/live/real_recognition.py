@@ -84,6 +84,8 @@ class Setup:
     way_look: Any = None
     # the pallet's deck read while the forks go in (``real_recognition_feed.DeckLook``); None: not read
     deck_look: Any = None
+    # how high the forks stand by the camera (``fork_look.ForkLook``); None: by the lift's drive time alone
+    fork_look: Any = None
     # a file (a ``Path``) that keeps C's step forward straight while it is there (docs/plans/2026-12-28-steered-step.md)
     straight_step: Any = None
     # with this file there the forks go in also where the camera has them end near a leg (docs/plans/2026-12-29-lines-up-again.md)

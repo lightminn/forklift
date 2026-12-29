@@ -654,3 +654,68 @@ def test_a_lowering_gone_on_with_after_such_a_cut_is_driven_not_taken_for_over()
     t.press_on()
     move(t, b, 0.0)
     assert b.h == 0.0
+
+
+def onto(b, over=None):
+    """Down from 0.20 to a platform at 0.10, the first look come."""
+    t = lift(b)
+    b.h = 0.20
+    t.stands_at(0.20)
+    t.eye, t.support_m = "support", 0.10
+    frame = None
+    for i in range(4000):
+        if i % 2 == 0:
+            frame = t.step(0.0, b.state(), -1)
+        t.observe(b.tick(frame), loaded=False)
+        if t.looking:
+            return t
+    raise AssertionError("no look")
+
+
+def test_one_frame_without_the_platform_brings_the_forks_no_nearer():
+    b = Board(down=1.15)
+    t = onto(b)
+    whole = t.limit_s()
+    for _ in range(3):
+        t.looked(None, None)
+    assert t.looking and t.step(0.0, b.state(), -1) is None
+    t.looked(b.h, b.h - 0.10)
+    assert t.done(0.0, -1) and t.over_m == pytest.approx(b.h - 0.10)
+    b = Board(down=1.15)
+    t = onto(b)
+    for _ in range(4):
+        t.looked(None, None)
+    assert not t.looking and t._drive["dir"] == -1  # not to be seen from here: a piece nearer
+    t._to_the_end(t._drive)
+    assert t.limit_s() >= whole - 8.0  # given up, the time its looks took is its own yet
+
+
+def test_a_short_way_up_off_the_platform_taken_up_again_has_only_its_rest_to_go():
+    b = Board()
+    t = onto(b)
+    t.looked(0.0995, -0.0005)
+    d = t._drive
+    assert d["dir"] == 1 and d["need_m"] < 0.01
+    d["ended"] = True
+    assert t.press_on() and t._drive["need_m"] < 0.01  # half a second of the lift more took the pallet up again
+
+
+@pytest.mark.parametrize("up", [0.7, 1.0, 1.3])
+@pytest.mark.parametrize("dead_s", [0.0, 0.1, 0.2])
+def test_what_a_short_press_loses_is_learnt_from_the_camera(up, dead_s):
+    """``dead_s``: before the forks move in truth; the table says 0.1 and :data:`TAP_DEAD_S` more. The mock's lift, with none, went 19 mm
+    where 7.5 were asked and swung about the goal (2026-12-30)."""
+    b = Board(up=up, delay_s=dead_s)
+    t = lift(b)
+    t.eye, frame, looks = "raise", None, 0
+    for i in range(6000):
+        if i % 2 == 0:
+            frame = t.step(0.10, b.state(), 1)
+        t.observe(b.tick(frame), loaded=False)
+        if t.looking and i % 20 == 0:
+            t.looked(b.h, None)
+            looks += 1
+        if t.done(0.10, 1):
+            break
+    assert b.h == pytest.approx(0.10, abs=0.005) and looks <= 4
+    assert not t.looking  # over: the camera goes back to its own pace

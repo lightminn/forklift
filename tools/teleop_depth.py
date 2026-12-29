@@ -64,6 +64,7 @@ def colour_depth(z16, depth_scale: float) -> np.ndarray:
 class DepthDisplay:
     def __init__(self, store, *, epoch: int, loss_probe=None) -> None:
         self.store, self.epoch, self.loss_probe = store, int(epoch), loss_probe
+        self.forks = self.intrinsics = None  # (forklift_core.live.fork_shown.ForkShown, the owner's depth_intrinsics()): the forks' height
         self._slot: tuple | None = None  # (t1_ns, z16, frame number, device ms, depth scale): replaced whole
         self.off: str | None = None
         self.counts = {"put": 0, "stale": 0, "dropped": 0, "start_reset": 0, "start_dup": 0}
@@ -145,6 +146,7 @@ class DepthDisplay:
                     self.counts["stale"] += 1
                 else:
                     self._put(t1, z16, scale, now_ns)
+                    self._fork(t1, z16, scale, now_ns)
         if self._shown and (self._fresh_t1 is None or now_ns - self._fresh_t1 > SHOWN_STALE_S * 1e9):
             self.store.drop(NAME)
             self._shown = False
@@ -165,6 +167,17 @@ class DepthDisplay:
         self.store.put(NAME, self._seq, {"head": head, "body": jpeg, "stamp_ns": t1})
         self._shown = True
         self.counts["put"] += 1
+
+    def _fork(self, t1: int, z16, scale, now_ns: int) -> None:
+        if self.forks is None:
+            return
+        try:
+            i = self.intrinsics()
+            if i is not None:
+                self.forks.frame(z16, scale, [float(i[x]) for x in ("fx", "fy", "ppx", "ppy")], t1, now_ns)
+        except Exception as exc:  # noqa: BLE001 -- the picture goes on without it
+            self.forks = None
+            self._events.put({"t": "fork_height_off", "why": f"{type(exc).__name__}: {exc}"})
 
     def _turn_off(self, why: str) -> None:
         self.off = why
