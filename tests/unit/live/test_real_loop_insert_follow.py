@@ -710,6 +710,29 @@ def test_a_held_approach_turns_by_the_gyro_and_says_so_unless_the_file_is_there(
     assert [q for q in rows if q["t"] == "imu_gyro"]  # the record goes on
 
 
+def test_what_the_truck_turns_beside_its_wheels_in_the_insert_is_seen_by_the_gyro_and_steered_back():
+    """0.8 deg after the tips were in put a blade through a leg (mock, 2026-12-29): the wheels said nothing of it."""
+    from forklift_core.localization.held_heading import HeldHeading
+
+    def stand(r):
+        r.loop.gyro_source = GyroOfTruck(r, rate=0.0)
+        r.loop.held_heading = HeldHeading(r.loop.odometry, sample_delay_s=0.0)
+        for _ in range(100):
+            r.tick()
+
+    r = rig(bypass=False, before=stand)
+    rows, gyro = emitted(r), r.loop.gyro_source
+    run_until(r, lambda rec: r.core.ms.phase == "insert" or ended(r))
+    gyro.unseen, gyro.rate = 0.0, math.radians(0.15)
+    to_lift(r)
+    r.tick()
+    got = [q for q in rows if q["t"] == "held_heading"]
+    assert [q["phase"] for q in got] == ["approach", "insert"]
+    unseen = math.degrees(gyro.unseen)
+    assert unseen > 0.5 and got[1]["turned_deg"] == pytest.approx(unseen, abs=0.1) and got[1]["wheels_s"] == 0.0
+    assert abs(math.degrees(r.loop.odom_pose[2])) < 0.3
+
+
 @pytest.mark.parametrize("bad", ["drain", "sample", "off_file"])
 def test_gyro_samples_that_cannot_be_had_leave_the_held_approach_to_the_wheels(bad, tmp_path):
     """They came out of the STATE's receipt and ended the mission."""
