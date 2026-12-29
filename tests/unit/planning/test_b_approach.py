@@ -1235,7 +1235,7 @@ def test_where_the_usual_straight_has_a_place_it_is_searched_alone():
     assert [t["stage"] for t in trace] == ["approach_search", "approach_straight"]
 
 
-def _beside(x_m, y_m, width_m):
+def _across_with_another(x_m, y_m, width_m):
     from forklift_core.planning.other_pallets import OtherPallet
 
     return _across(width_m, others=(OtherPallet("P2", x_m, y_m, 0.0, 0.295, 0.4225),), truck_parts=((1.29, 0.17, 0.36, 0.0),), back_off_m=1.2,
@@ -1244,7 +1244,7 @@ def _beside(x_m, y_m, width_m):
 
 def test_a_way_round_another_pallet_asks_the_usual_straight_first_too():
     """Codex 2026-12-29: what the first way had taken stayed for the ways after it."""
-    got, trace = _beside(1.6, 0.59, 2.25)
+    got, trace = _across_with_another(1.6, 0.59, 2.25)
     assert got.plan.success and got.straight_m == 0.05 and got.other_gaps["P2"] > 0.0, (got.plan.status, trace)
 
 
@@ -1253,3 +1253,79 @@ def test_the_geometry_goes_with_the_straight_taken():
     assert got.geometry.alignment_straight_m == ba.B_MIN_STRAIGHT_M and got.straight_m == ba.B_MIN_STRAIGHT_M
     took, _ = _across(2.40)
     assert took.geometry.alignment_straight_m == took.straight_m == 0.15
+
+
+def _chair(x, y, half=0.15, res=0.05):
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    cells = np.zeros((160, 120), dtype=bool)
+    i, j = (np.arange(n) * res + o + res / 2 for n, o in ((160, -1.0), (120, -3.0)))
+    cells[np.ix_(np.abs(i - x) < half, np.abs(j - y) < half)] = True
+    return OccupancyGrid(-1.0, -3.0, res, cells)
+
+
+def test_what_stands_where_the_last_straight_begins_is_told_and_asked_of_a_newer_map():
+    """docs/plans/2026-12-29-goes-on-when-cleared.md"""
+    ends = site_poses(PAL, _plan(3.0).geometry)
+    chair = _chair(ends["prealign"].x_m + 0.4, 0.1)
+    got = _plan(3.0, occupancy=chair)
+    assert got.plan.status == "approach:invalid_goal"
+    shut = got.shut
+    # on the chair, in the part of it that stands in the shortest straight's way (the last one tried)
+    assert shut["back_m"] == pytest.approx(ba.BACK_OFF_STRAIGHTS_M[-1])
+    assert shut["at"] == pytest.approx((ends["prealign"].x_m + 0.4, 0.1), abs=0.15)
+    assert ba.shut_by(chair, shut) == pytest.approx(shut["at"])
+    assert ba.shut_by(_chair(ends["prealign"].x_m + 0.4, 2.0), shut) is None  # carried aside
+    assert ba.shut_by(None, shut) is None
+
+
+def test_a_way_there_is_or_one_that_is_missing_elsewhere_names_no_place():
+    assert _plan(3.0).shut is None
+    assert _plan(3.0, occupancy=_chair(PAL.x_m, 2.5)).shut is None
+
+
+def test_the_worker_tells_it_before_the_long_searches_only_where_asked_to(monkeypatch):
+    from forklift_core.planning import plan_worker
+
+    asked = []
+    plain = ba.plan_approach
+    monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: asked.append(1) or plain(*a, **k))
+    geo = ba.b_geometry(G, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP, straight_m=G.alignment_straight_m)
+    start = _start_at(3.0, geo)
+    chair = _chair(site_poses(PAL, geo)["prealign"].x_m + 0.4, 0.1)
+    job = {"args": (_scenario(start),), "kwargs": {"geometry": G, "target_pickup": PAL, "start_rear": start, "c_stop_distance_m": C_STOP,
+                                                   "lens_to_fork_tip_m": LENS_TO_TIP, "occupancy": chair}}
+    got = plan_worker._run("plan_approach", {**job, "tells": True})  # noqa: SLF001
+    assert got["more"] and got["b"]["shut"]["at"] and not got["result"].success and len(asked) == 1
+    got = plan_worker._run("plan_approach", job)  # noqa: SLF001
+    assert "more" not in got and got["b"]["shut"]["at"] and not got["result"].success
+    free = {**job, "kwargs": {**job["kwargs"], "occupancy": None}, "tells": True}
+    got = plan_worker._run("plan_approach", free)  # noqa: SLF001
+    assert got["result"].success and "more" not in got and "shut" not in got["b"]
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 35.0])
+def test_a_cell_beside_the_straight_shuts_it_just_where_the_planner_has_it_hit(yaw_deg):
+    from forklift_core.planning.grid_collision import GridFootprintChecker, OccupancyGrid
+
+    yaw, fp = math.radians(yaw_deg), G.unloaded_footprint
+    shut = {"end": [3.0, 3.0, yaw], "back_m": 0.8, "truck": [fp.front_m, fp.rear_m, fp.half_width_m], "clearance_m": 0.10}
+    hit = 0
+    for i in range(0, 120, 4):
+        for j in range(0, 120, 5):
+            cells = np.zeros((120, 120), dtype=bool)
+            cells[i, j] = True
+            grid = OccupancyGrid(0.0, 0.0, 0.05, cells)
+            check = GridFootprintChecker(grid, fp, Bounds(-9.0, 15.0, -9.0, 15.0))
+            free = all(check.free((3.0 - b * math.cos(yaw), 3.0 - b * math.sin(yaw), yaw), 0.10) for b in np.linspace(0.0, 0.8, 41))
+            assert (ba.shut_by(grid, shut) is None) == free, (i, j)
+            hit += not free
+    assert hit > 20
+
+
+def test_of_two_things_one_is_pointed_at_and_not_the_room_between():
+    one, two = _chair(2.0, 0.3, 0.06), _chair(2.0, -0.3, 0.06)
+    both = dataclasses.replace(one, occupied=one.occupied | two.occupied)
+    fp = G.unloaded_footprint
+    x, y = ba.shut_by(both, {"end": [1.5, 0.0, 0.0], "back_m": 0.8, "truck": [fp.front_m, fp.rear_m, fp.half_width_m], "clearance_m": 0.1})
+    assert both.occupied[int((x + 1.0) / 0.05), int((y + 3.0) / 0.05)]

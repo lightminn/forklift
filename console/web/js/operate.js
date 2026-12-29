@@ -176,8 +176,8 @@ const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?
 const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) || movedSince(job, st) : job.kind === "look" && !st.recognition_handoff ? true : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
 // refused for a moment only: the look is asked for again (without the control, that first)
 const SETTLES = ["not_still", "slam_stale", "recognition_busy", "armed", "no_lease", "stale_lease", "stale_control"];
-// "go on" is said of the stand the person saw: once the truck has moved since, it is asked for again (the arbiter's stale_wait)
-const movedSince = (job, st) => job.wait !== null && st.operator_wait.id !== job.wait && st.operator_wait.reason === "moved_in_silence";
+// "go on" is said of the stand the person saw: once the truck has moved since, or its wheels were tried again, it is asked for again (the arbiter's stale_wait)
+const movedSince = (job, st) => job.wait !== null && st.operator_wait.id !== job.wait && ["moved_in_silence", "wheels_stand"].includes(st.operator_wait.reason);
 export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what, job, why) => what !== "look" || job.kind === "start" || SETTLES.includes(why),
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
   ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });
@@ -370,6 +370,15 @@ function standWords(st) {
     const last = { transport: "계속 이러면 STOP 을 누르고 내려놓을 자리를 벽에서 띄워 다시 찍어 주세요." }[own.phase] ?? QUIT;
     return [Number(own.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "갈 길을 찾고 있습니다",
       `${s(own)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${last}`];
+  }
+  const shut = st.prepare_wait?.no_way;
+  if (shut) { // the job stays, and asks again: nothing to press once it is cleared
+    const n = `${Math.floor(Number(shut.since_s))}초째 기다리고 있습니다.`;
+    const again = `치우면 스스로 다시 갑니다. ${QUIT}`;
+    if (shut.at) return ["팔레트 앞이 막혀 있습니다", `차가 팔레트 앞에 설 자리에 무언가 있습니다. 지도에 표시한 것을 ${again} ${n}`];
+    if (shut.opened) return ["앞이 비었습니다", `길을 다시 찾고 있습니다. 찾으면 스스로 출발하니 차 앞에서 비켜 주세요. ${QUIT}`];
+    if (shut.status === "approach:invalid_start") return ["차 바로 옆이 막혀 있습니다", `차가 선 자리에 무언가 너무 가까이 있습니다. ${again} ${n}`];
+    return ["팔레트로 가는 길이 없습니다", `계속 다시 찾고 있습니다. 길에 놓인 것이 있으면 ${again} ${n}`];
   }
   if (st.prepare_wait) {
     const n = Number(st.prepare_wait.since_s);

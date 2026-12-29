@@ -733,7 +733,7 @@ export function runWarningRows(status) {
   if (le) rows.push({ key: "lift_estimate", cls: "note", text: le });
   const p = status.prepare_wait;
   if (p) {
-    const what = p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
+    const what = p.no_way ? "팔레트 앞으로 가는 길이 막혀 있습니다. 치우면 스스로 다시 가고, 그때까지 차는 서 있습니다" : p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
     const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 버린 계획 ${p.dropped}건` : "";
     rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
   }
@@ -753,7 +753,7 @@ export function runWarningRows(status) {
     text: `${lw.scans ? "장애물 지도 계산을 기다리는 중" : "라이다 스캔을 기다리는 중"} ${Math.round(Number(lw.since_s))} s / ${Math.round(Number(lw.limit_s))} s · 그동안 차는 서 있습니다` });
   const h = lw ? null : status.slow_hold;  // the program itself was slow: at rest until it sees anew (lead 2026-12-17)
   if (h) rows.push({ key: "slow_hold", cls: "note",
-    text: `${h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
+    text: `${h.why === "wheels_stand" ? "두 바퀴가 돌지 않아 잠깐 섰습니다" : h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
     text: `${PHASE_TEXT[b.phase] ?? b.phase} · ${b.why === "unknown" ? "앞을 아직 보지 못해" : "앞이 막혀"} 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · 치우면 이어서 갑니다` });
