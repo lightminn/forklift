@@ -1579,6 +1579,73 @@ def test_a_page_lost_while_the_camera_reads_calls_nobody_and_it_reads_again(away
     assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
 
 
+def reading_at_the_stand(r):
+    r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.loop.recognition.busy(), limit=4000)
+
+
+def test_the_page_away_as_the_camera_reads_is_told_and_asks_for_its_lease_again():
+    """Codex: a lease run out over an open connection is asked for by nobody unless the status says it is waited for."""
+    r = press_rig({"reloc": True})
+    reading_at_the_stand(r)
+    lease = r.arbiter.lease
+    r.arbiter._lose_lease(r.now / 1e9, "lease_expired", reserve=True)  # noqa: SLF001
+    r.tick(20)
+    w = r.loop.real_status(r.now)["operator_wait"]
+    assert (w["client_id"], w["look"], w["resume"]) == (lease.client_id, True, False) and 290.0 < w["left_s"] < 300.0
+    back(r)
+    r.tick(2)
+    assert r.loop.real_status(r.now)["operator_wait"] is None
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+@pytest.mark.parametrize("apart", [0, 60])
+def test_a_lease_given_up_as_the_camera_reads_and_taken_again_starts_nothing(apart):
+    """Codex: that is an operator who ended it, not a connection that broke."""
+    r = press_rig({"reloc": True})
+    reading_at_the_stand(r)
+    r.arbiter._lose_lease(r.now / 1e9, "lease_released", reserve=False)  # noqa: SLF001
+    if apart:
+        r.tick(apart)
+        assert r.loop.real_status(r.now)["operator_wait"] is None
+    back(r)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert (r.loop.relook_last["state"], r.loop.relook_last["why"]) == ("person", "lease_changed")
+
+
+def test_the_page_lost_in_the_look_again_has_it_taken_again_not_the_first_ones_word():
+    """Codex: read out of line once, the page gone as it was read again: it backed off by the first read."""
+    r = press_rig({"reloc": True})
+    r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    off_the_line(r, 0.0, 2.9)
+    run_until(r, lambda: looks_from_here(r) and r.loop.recognition.busy(), limit=8000)
+    camera_at_the_stand(r)
+    r.reads.yaw = 0.0
+    cut(r)
+    r.tick(80)
+    back(r)
+    assert goes_in(r, 2) == "complete"
+    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"]
+
+
+def test_a_stop_as_the_page_is_away_waits_no_longer():
+    r = press_rig({"reloc": True})
+    reading_at_the_stand(r)
+    cut(r)
+    r.tick(20)
+    r.arbiter.stop(r.now / 1e9, "operator")
+    r.tick(20)
+    assert r.loop.real_status(r.now)["operator_wait"] is None and r.loop.relook_last["state"] == "person"
+
+
 def test_a_page_that_comes_back_as_another_operators_leaves_the_look_to_the_person():
     r = press_rig({"reloc": True})
     r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")

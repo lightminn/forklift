@@ -3780,8 +3780,8 @@ class RealLoop:
         if a.lease is None:
             return "lease_changed"
         if a.lease.lease_id != auth["lease_id"]:
-            if a.lease.client_id != auth.get("client_id"):
-                return "lease_changed"
+            if a.lease.client_id != auth.get("client_id") or a.lease_lost == (a.lease.client_id, "lease_released"):
+                return "lease_changed"  # another's, or taken again after it was given up: neither is a connection back
             auth["lease_id"] = a.lease.lease_id  # the same operator's page, back from a lost connection
         if self.odom_gen != auth["odom_gen"] or not self.odom_continuous:
             return "odometry_broken"
@@ -3827,7 +3827,7 @@ class RealLoop:
         window about B's pallet centre; then up to two straight moves (2.3, 2.4), a C after each. Counted per B
         registration: a mission's end does not reset it. A read held for not a pallet, two pallets, the moves spent
         or a refused move go to the person."""
-        rec_ = self.recognition
+        rec_, self._page_away = self.recognition, None
         if not self._relook_open():
             return
         self._go_record_open(now_ns)  # closed whatever becomes of the way back: a STOP or a lost lease leaves it to nobody else
@@ -4500,7 +4500,7 @@ class RealLoop:
             return False
         first = rl.get("out_of_line")
         if (first is not None and first["gen"] == self.recognition.handoff_gen and first["asked"] == o["observe_id"]
-                and o["status"] not in ("stop_ended", "stop_changed")):
+                and o["status"] not in ("stop_ended", "stop_changed", "lease_changed")):
             return False  # the stand is there and the look before this one read: ``_go_line_first`` goes on by it
         if self._look_lost_for_good(rl, str(o["status"]), now_ns):
             return False
@@ -4509,17 +4509,30 @@ class RealLoop:
 
     def _look_waits_for_page(self, rl: dict | None, now_ns: int) -> bool:
         """At the look's stand and nobody at the page: nothing moves and nothing is judged for as long as a lost operator is
-        waited for on the way (``operator_wait_s``); the same operator's page back, the camera looks from here again."""
+        waited for on the way (``operator_wait_s``); the same operator's page back, the camera looks from here again. Given
+        up by the operator, or a STOP: the person, as ever."""
         a = self.link.a
-        if rl is None or a.lease is not None:
-            if rl is not None and rl.pop("no_page", None) is not None and rl.get("broken") is not None:
-                rl["broken"] = (int(now_ns), rl["broken"][1])
+        if rl is None or self._lease_valid(now_ns):
+            if rl is not None and rl.pop("no_page", None) is not None:  # nothing has its time from while nobody was there
+                rl["settling"] = None
+                if rl.get("broken") is not None:
+                    rl["broken"] = (int(now_ns), rl["broken"][1])
             return False
-        if (not rl.get("goes_on") or rl.get("state") is not None or self.recognition.handoff is None
-                or a.config.auto_lease_loss != "wait" or self.core.commands.status in self.MISSION_ACTIVE):
+        auth = rl.get("auth")
+        if (auth is None or not rl.get("goes_on") or rl.get("state") is not None or self.recognition.handoff is None
+                or a.config.auto_lease_loss != "wait" or self.core.commands.status in self.MISSION_ACTIVE
+                or int(a.stops) != int(auth["stops"])
+                or a.lease is None and (a.lease_lost or (None, None))[1] == "lease_released"):
             return False
         since = rl["no_page"] = rl.get("no_page") or int(now_ns)
-        return now_ns - since <= a.config.operator_wait_s * 1e9
+        left = a.config.operator_wait_s - (now_ns - since) / 1e9
+        if left < 0.0:
+            return False
+        self._page_away = {"id": int(since), "client_id": auth.get("client_id"), "left_s": left, "reason": "lease_lost", "losses": 1,
+                           "resume": False, "phase": self.core.ms.phase, "loaded": bool(self.loaded()), "look": True}
+        return True
+
+    _page_away: dict | None = None  # what the page is told meanwhile: it asks for its lease again by it (protocol.js)
 
     @staticmethod
     def _look_lost_for_good(rl: dict, why: str, now_ns: int) -> bool:
@@ -10779,7 +10792,7 @@ class RealLoop:
     def _operator_wait_view(self, now_ns: int) -> dict | None:
         w = self.link.a.operator_wait
         if w is None:
-            return None
+            return self._page_away
         # ``id``: one per wait, a second loss inside it included (a page's repeated press goes to its own wait only)
         return {"id": round(w.since * 1e9), "client_id": w.client_id, "left_s": None if w.until == math.inf else max(0.0, w.until - int(now_ns) / 1e9), "reason": w.reason, "losses": w.losses,
                 "resume": w.resume, "phase": self.core.ms.phase, "loaded": bool(self.loaded())}
