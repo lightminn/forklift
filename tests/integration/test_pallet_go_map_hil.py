@@ -406,7 +406,8 @@ def judge(a, cam, job, end, *, why=GIVEN_UP):
     assert ends == end or end == "either" and ends is not None, out
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
     if ends == "in":
-        assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.025), cam.pose  # truly, behind the face
+        # truly, behind the face; short of it by SHORT_M where the room beside the blades had gone: that is in, and not begun again (2026-12-29)
+        assert cam.shape.insert - 0.055 - 0.005 < -cam.shape.tip(cam.pose) < cam.shape.insert + 0.025, cam.pose
         assert cam.deepest <= 0.30, cam.deepest
         assert cam.shape.room(cam.pose) > 0.0 and not a["mcu_stops"], (cam.pose, a["mcu_stops"])
     else:
