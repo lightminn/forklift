@@ -2699,6 +2699,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             from forklift_core.live.new_things import NewThings
 
             layer.new_things = NewThings(prep.occupancy, off_file=getattr(sources, "near_the_new_file", None))
+            layer.new_things.place = lambda: box["loop"].odom_pose
         if linked_play(kin) is not None:
             def wheel_band():
                 # the axis' response too, as in B's and C's bounds: while armed the motor went up to 0.82 deg past the known

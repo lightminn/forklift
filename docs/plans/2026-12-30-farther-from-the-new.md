@@ -64,7 +64,7 @@ pallet has no way in at all, with or without.
 
 The rows above are from before the review: there the ten seconds were counted by an allowed speed of nothing, not by the truck standing.
 
-## Review (Codex, one round)
+## Review (Codex, two rounds)
 
 | Found | Done |
 |---|---|
@@ -73,3 +73,7 @@ The rows above are from before the review: there the ten seconds were counted by
 | P2: two marks by turns begin it anew for ever | each is remembered while the truck stands |
 | P2: the longer stop also judged the stop alone, so an easing of the speed became a hard stop | the permission's own answer there |
 | P3: the record's `arc_limit`, `path_limit` stay the permission's | left; `new_thing` says it |
+| second round, P1: a speed of 0.016 m/s allowed at a stand is under what standing encoders may say; that stand counted as the truck's own and ended an approach after 5 s | under 0.03 m/s it is a stand before what is there, which is waited for |
+| second round, P2: SLAM corrections of 3.2 cm to and fro at a stand began the ten seconds anew for ever | the stand is told by the wheels |
+| second round, P2: an error in the rule (no answer of the permission yet, the off file unreadable) voided the permission | its answer stays; one `error` row |
+| second round, not measured: its time on a loaded Jetson | 1.3 ms for 30 askings on the laptop; the first drive's cycle times tell |

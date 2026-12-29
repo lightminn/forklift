@@ -16,7 +16,10 @@ MORE_M = 0.22  # added to the stop's margin: a person 47-48 cm from the forks' t
 # On the truck's eight runs of 2026-12-28 no point of 15958 scans taken moving lay on the way 10 cm or more off the map's walls
 NEAR_M = 0.45
 SAME_S, SAME_M = 10.0, 0.5  # stood before for so long, its mark no farther than this from where it was first: a thing, passed
-STOOD_M = 0.03  # the truck has not moved: the map's own corrections at a stand are a few mm
+STOOD_M = 0.03  # the truck has not moved
+# a lower speed than this is a stand: standing encoders may say 0.021 m/s, and a stand over the speed allowed counts as one of the
+# truck's own making, which ends an approach after 5 s where one before something on the way does not (Codex, 2026-12-29)
+LEAST_MPS = 0.03
 GONE_S = 5.0  # nothing of the kind on the way for so long: forgotten
 
 
@@ -34,7 +37,9 @@ class NewThings:
         self._off = (-math.inf, False)
         self.held: list[dict] = []  # x, y (where it was first), since_s (the truck stands before it), told, passed
         self._last_s = -math.inf  # something of the kind was on the way
+        self.place = None  # () -> the truck's (x, y, ..) by its wheels (real_run), which the map's corrections do not move
         self._stood = (math.inf, math.inf)  # where the truck stands
+        self._error = False  # told
         self.rows: list[dict] = []  # begun and over, for the record
 
     def _is_off(self, now_s: float) -> bool:
@@ -55,7 +60,17 @@ class NewThings:
         return out
 
     def speed(self, now_s: float, permission, speed: float, why: str, pose) -> tuple[float, str]:
-        """The permission's answer, or a lower one before something new. ``pose``: the truck's, now."""
+        """The permission's answer, or a lower one before something new; what goes wrong here leaves the permission's. ``pose``:
+        the truck's, now."""
+        try:
+            return self._speed(now_s, permission, speed, why, pose if self.place is None else self.place())
+        except Exception as e:  # noqa: BLE001
+            if not self._error:
+                self._error = True
+                self.rows.append({"t": "new_thing", "what": "error", "error": f"{type(e).__name__}: {e}"[:200]})
+            return speed, why
+
+    def _speed(self, now_s: float, permission, speed: float, why: str, pose) -> tuple[float, str]:
         snap, path, arc = permission.snapshot, permission.path_check, permission.last_estop
         if snap is None or path is None or arc is None or self._is_off(now_s) or not self.asks():
             return speed, why
@@ -69,6 +84,7 @@ class NewThings:
             if not len(new):
                 continue
             to = permission.config.stopping.speed_for(left - self.more_m)
+            to = to if to >= LEAST_MPS else 0.0
             # by the permission's own stand as well: gone up to as near as before, it is still that thing
             if (to < speed or speed <= 0.0) and not self._stays(now_s, new.mean(axis=0), pose) and to < asked:
                 asked, at = to, new.mean(axis=0)

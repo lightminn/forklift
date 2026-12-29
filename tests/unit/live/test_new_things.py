@@ -40,6 +40,36 @@ def test_something_new_is_stopped_before_sooner_by_so_much():
     assert v == pytest.approx(STOP.speed_for(1.0 - 0.22)) and why == "ok"
 
 
+@pytest.mark.parametrize("left", [0.271, 0.275, 0.28])
+def test_a_speed_the_wheels_cannot_tell_from_standing_is_a_stand_before_it(left):
+    """0.016 m/s was allowed at a stand whose encoders may say 0.021: held as a motion over it, not as something on the way, which ends an
+    approach after 5 s (Codex)."""
+    assert 0.0 < STOP.speed_for(left - 0.22) < 0.03 and asked(NewThings(hall()), 0.0, 4.0, left) == (0.0, "occupied")
+
+
+def test_the_map_s_corrections_at_a_stand_do_not_begin_the_ten_seconds_anew():
+    """Codex: 3.2 cm to and fro every 9 s held it for ever."""
+    things, wheels = NewThings(hall()), (0.0, 0.0, 0.0)
+    things.place = lambda: wheels
+    for k in range(101):
+        asked(things, 0.1 * k, 4.0, 0.2, at=0.032 * ((k // 40) % 2))
+    assert asked(things, 10.1, 4.0, 0.2)[0] == STOP.speed_for(0.2)
+
+
+@pytest.mark.parametrize("bad", ["first_answer", "file"])
+def test_what_goes_wrong_here_leaves_the_permission_s_own_answer(bad):
+    class File:
+        def exists(self):
+            raise OSError("input/output error")
+
+    things, p = NewThings(hall(), off_file=File() if bad == "file" else None), before(4.0, 0.2)
+    if bad == "first_answer":
+        del p.last_estop
+    for k in range(3):
+        assert things.speed(0.1 * k, p, 0.05, "ok", (0.0, 0.0, 0.0)) == (0.05, "ok")
+    assert [r["what"] for r in things.rows] == ["error"]
+
+
 @pytest.mark.parametrize("x", [9.0, 8.7])
 def test_a_wall_of_the_map_is_as_before(x):
     assert asked(NewThings(hall()), 0.0, x, 0.2) == (STOP.speed_for(0.2), "ok")
