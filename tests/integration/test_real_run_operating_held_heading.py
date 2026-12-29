@@ -46,7 +46,7 @@ def test_the_held_way_is_turned_by_the_gyro(mcu_model, tmp_path, gyro):  # noqa:
     out = [{"off_deg": round(D(o - y - unseen * s), 3), "wheels_off_deg": round(D(o - y - unseen * s) - q["turned_deg"], 3),
             "rate_dps": round(D(w), 2)} for (o, y, s, w), q in zip(told, rows, strict=True)]
     print("HELD_HEADING", json.dumps({"gyro": gyro, "reason": end["reason"], "took_s": round(took, 1), "off": out, "rows": rows}))
-    assert end["reason"] == "complete" and rows, end
+    assert end["reason"] == "complete" and {"approach", "insert"} == {q["phase"] for q in rows}, (end, rows)
     for q, w in zip(rows, out, strict=True):
         if gyro is None:
             assert q["why"] == "no_stand" and q["turned_deg"] == 0.0, q
