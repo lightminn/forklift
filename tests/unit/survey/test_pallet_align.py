@@ -254,10 +254,13 @@ def test_a_way_in_that_closed_is_not_gone_in_by_again_from_the_same_place():
     assert loop.went_in("closing", at(-0.2), -S.insert) == ("back",) and loop.backed(True) == ("look",)
     assert loop.looked(True, aside, True) == ("drive",) and loop.drives == 1
     assert loop.drove("arrived") == ("look",) and loop.looked(True, aside, True)[0] == "in"  # lined up: as good as it gets
-    # no room to line up there: back a little, and then by the way there is
+    # no room to line up there: in from where it stands
     loop.went_in("stood", at(-0.1), -S.insert)
-    assert loop.looked(True, aside, True) == ("drive",) and loop.drove("no_path:x") == ("shift", -pa.BACK_M)
+    assert loop.looked(True, aside, True) == ("drive",) and loop.drove("no_path:x") == ("look",)
     assert loop.looked(True, aside, True)[0] == "in" and loop.no_paths == 0
+    # a thing seen before the blades: looked at once more (pallet_go.py), no driving there first
+    loop.went_in("stood", at(-0.1), -S.insert)
+    assert loop.looked(True, aside, True, True)[0] == "in" and loop.looked(True, aside, True) == ("drive",) and loop.drove("arrived") == ("look",)
     # read clearly nearer to the middle than it was: no line-up needed
     loop.went_in("closing", at(-0.2), -S.insert)
     assert loop.looked(True, at(0.142, y=0.002), True)[0] == "in"
