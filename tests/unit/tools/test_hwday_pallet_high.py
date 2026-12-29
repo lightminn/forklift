@@ -41,9 +41,11 @@ def test_how_far_back_until_no_corner_is_over_the_platform(go, turn, want):  # n
 
 class Lift:
     """The forks' true height, moved by the presses ``fast`` times as fast as the table says; the looks as the camera's. The
-    platform is ``off`` higher than drawn. ``cut``: the first press ends after that share of it, and the program with it."""
+    platform is ``off`` higher than drawn. ``cut``: the first press ends after that share of it, and the program with it.
+    ``dead``: what goes by of a tap before the forks move."""
 
-    def __init__(self, go, monkeypatch, on, *, high=0.0, fast=1.0, blind=0, unseen=False, off=0.0, cut=None):  # noqa: F811
+    def __init__(self, go, monkeypatch, on, *, high=0.0, fast=1.0, blind=0, unseen=False, off=0.0, cut=None, dead=0.06):  # noqa: F811
+        self.dead = dead
         self.high, self.on, self.fast, self.blind, self.unseen, self.cut = high, on + off, fast, blind, unseen, cut
         self.taps, self.looks, self.pressed = [], [], 0.0
         go.on_m = on
@@ -67,9 +69,9 @@ class Lift:
         if share < 1.0:
             raise pg.End("cut")
 
-    async def tap(self, c, a, way, m):
+    async def tap(self, c, a, way, m, more_s=0.0):
         self.taps.append((way, m))
-        self.moved(way, m / (T.up_mps if way == "up" else T.down_mps))
+        self.moved(way, max(0.0, m / (T.up_mps if way == "up" else T.down_mps) + more_s - self.dead))
 
     async def ask(self, c, a, expect, wait, on_m=0.0):
         self.looks.append(on_m)
@@ -90,6 +92,59 @@ def test_the_forks_come_to_the_platform_by_time_and_then_by_the_camera(go, monke
     lift = Lift(go, monkeypatch, on, high=high, fast=fast, blind=blind)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
     assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9 and len(lift.taps) <= 4
+
+
+@pytest.mark.parametrize("on", [0.03, 0.12])
+@pytest.mark.parametrize("fast", [0.85, 1.0, 1.15])
+@pytest.mark.parametrize("dead", [0.0, 0.03, 0.06, 0.09, 0.12, 0.15])
+@pytest.mark.parametrize("over", [-0.012, -0.004, 0.0002, 0.0014, 0.014])
+def test_what_goes_by_of_a_tap_before_the_forks_move_is_learnt(go, monkeypatch, on, fast, dead, over):  # noqa: F811
+    """Truck 2026-12-29: +0.2 -> 0.6 -> 1.5 -> 0.7 -> 2.4 mm by taps for 4 to 6 mm each. The most a tap may lose is made up for by
+    the third."""
+    lift = Lift(go, monkeypatch, on, high=on + over, fast=fast, dead=dead)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9 and 1 <= len(lift.taps) <= (3 if dead else 4)
+
+
+@pytest.mark.parametrize("dead", [0.06, 0.09, 0.12])
+def test_a_camera_a_millimetre_off_either_way_does_not_keep_the_forks_going_up_and_down(go, monkeypatch, dead):  # noqa: F811
+    import random
+
+    for seed in range(40):
+        lift, rng = Lift(go, monkeypatch, 0.03, high=0.0302, dead=dead), random.Random(seed)
+        go.a.tap_dead, go.a.tapped, seen = {}, None, lift.ask
+
+        async def ask(c, a, expect, wait, on_m=0.0, seen=seen, rng=rng):
+            g = await seen(c, a, expect, wait, on_m)
+            return {**g, "over_m": g["over_m"] + rng.uniform(-0.001, 0.001)} if g.get("over_m") is not None else g
+
+        monkeypatch.setattr(pg, "ask", ask)
+        asyncio.run(pg.raise_to(go.c, None, go.a, go))
+        assert abs(lift.high - 0.036) <= pg.OVER_OFF_M + 0.001 and len(lift.taps) <= 3, (seed, lift.taps)
+
+
+def test_what_one_way_loses_says_nothing_of_the_other_and_a_long_tap_nothing_at_all(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.12, high=0.12, dead=0.12)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert go.a.tap_dead["up"] == pytest.approx(0.12, abs=0.005) and "down" not in go.a.tap_dead
+    before = dict(go.a.tap_dead)
+    lift.high = 0.12 - 0.020
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert go.a.tap_dead == pytest.approx(before, abs=0.005)
+
+
+def test_forks_still_on_the_floor_before_a_low_platform_take_the_slack_off_in_the_same_press(go, monkeypatch):  # noqa: F811
+    """The room's floor alone tells the camera how far under a 3 cm board they stand."""
+    lift = Lift(go, monkeypatch, 0.03)
+    seen = lift.ask
+
+    async def ask(c, a, expect, wait, on_m=0.0):
+        g = await seen(c, a, expect, wait, on_m)
+        return {**g, "over_m": lift.high - lift.on} if on_m else g
+
+    monkeypatch.setattr(pg, "ask", ask)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert abs(lift.high - 0.036) <= pg.OVER_OFF_M and len(lift.taps) <= 2
 
 
 @pytest.mark.parametrize("off", [-0.015, 0.015])

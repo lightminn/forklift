@@ -409,6 +409,9 @@ def marked(a, shape):
 
 
 OVER_M, OVER_OFF_M, OVER_LEAST_M = 0.006, 0.004, 0.02  # the forks over the platform: 25 mm blades in a 37.5 mm hole; from there on a surface is one
+# what goes by of a tap before the forks move: four of 2026-12-29 lost 0.06 to 0.09 s; learnt from the first on, never over the most
+TAP_DEAD_S, TAP_DEAD_MOST_S, TAP_LEARN_M = 0.06, 0.15, 0.010
+ON_FLOOR_M = 0.004  # so low the forks stand on the floor yet, by the camera
 EDGE_M, LOW_M = 0.08, 0.02  # the pallet this far past the platform's edge, drawn to a few cm, before it is lowered; the least it then stands off the floor
 LIP_M = 0.08  # the platform before the pallet, at most: the blades are 0.36 m long and go 0.275 in
 TRIMS, TURNED_DEG = 6, 8.0  # a pallet may stand so far off the way it was marked
@@ -472,11 +475,11 @@ def keep_pallet(a, **what):
     os.replace(path.with_suffix(".tmp"), path)
 
 
-async def tap(c, a, way, m):
-    """The empty forks up or down by about ``m``: the lift's key held for that long. The camera tells how far it was."""
+async def tap(c, a, way, m, more_s=0.0):
+    """The empty forks up or down by about ``m``: the lift's key held for that long, and ``more_s``. The camera tells how far it was."""
     t = lift_table(a)
     volts, end = (c.state.get("battery") or {}).get("v"), None
-    left = t.start_delay_s + m / t.speed(1 if way == "up" else -1, loaded=False, volts=volts)
+    left = t.start_delay_s + more_s + m / t.speed(1 if way == "up" else -1, loaded=False, volts=volts)
     c.put("lift_tap", way=way, m=m, press_s=left)
     end = time.monotonic() + left
     try:
@@ -490,13 +493,31 @@ async def tap(c, a, way, m):
     await c.neutral(0.6)
 
 
-async def trim(c, a, over):
-    """The forks brought to OVER_M over the platform from ``over``; False: they are there."""
+def learn(c, a, over):
+    """What went by of the last tap before the forks moved, by the camera before and after it: the next one is held that much
+    longer. 2026-12-29: 0.4-0.6 cm asked for, 0-1.7 mm gone, look after look."""
+    was, a.tapped = getattr(a, "tapped", None), None
+    if was is None or was[1] > TAP_LEARN_M:  # of a longer one the lift's own speed is as much in doubt
+        return
+    way, m, before = was
+    gone = (over - before) * (1 if way == "up" else -1)
+    lost = (m - gone) / lift_table(a).speed(1 if way == "up" else -1, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
+    dead = getattr(a, "tap_dead", {})
+    a.tap_dead = {**dead, way: min(TAP_DEAD_MOST_S, max(0.0, dead.get(way, TAP_DEAD_S) + lost))}
+
+
+async def trim(c, a, over, on_floor=False):
+    """The forks brought to OVER_M over the platform from ``over``; False: they are there. ``on_floor``: they stand on the floor
+    yet, where the lift's slack is wound off first."""
+    learn(c, a, over)
     off = OVER_M - over
     if abs(off) <= OVER_OFF_M:
         return False
     say(f"  포크가 플랫폼 면에서 {over * 1000:+.0f} mm — {abs(off) * 1000:.0f} mm {'올립니다' if off > 0.0 else '내립니다'}")
-    await tap(c, a, "up" if off > 0.0 else "down", abs(off))
+    way = "up" if off > 0.0 else "down"
+    slack = lift_table(a).floor_delay_s if on_floor and way == "up" else 0.0
+    await tap(c, a, way, abs(off), getattr(a, "tap_dead", {}).get(way, TAP_DEAD_S) + slack)
+    a.tapped = None if slack else (way, abs(off), over)
     return True
 
 
@@ -1531,9 +1552,10 @@ async def raise_to(c, st, a, go):
         go.measured(g)
         c.put("raised", on_m=go.on_m, over_m=over)
         if over is not None:
-            if not await trim(c, a, over):
+            if not await trim(c, a, over, on_floor=over + go.on_m <= ON_FLOOR_M):
                 break
             continue
+        a.tapped = None  # what moves them next is no tap, or was not seen
         m = noted(a)
         begun = m.get("stage") == "raise"
         if begun and m.get("press") and lift_drove(a, *m["press"], way="up") is None:  # nothing says how high they are: from the floor anew
