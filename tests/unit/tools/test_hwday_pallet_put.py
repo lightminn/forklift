@@ -503,6 +503,33 @@ def test_seen_up_and_then_not_seen_is_still_the_persons(tmp_path, monkeypatch):
         lowered(monkeypatch, lift, 18.8, up=lambda lift: 0.02 if lift.asked_up == 1 else None)
 
 
+def test_pressed_on_a_little_way_and_not_seen_is_still_the_persons(tmp_path, monkeypatch):
+    """Codex 2026-12-30: held 4 cm up, and 1.1 cm lower the second time."""
+    lift, noted = Lift(tmp_path, high=0.10, floor=0.040), []
+
+    def up(lift):
+        noted.append(pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"])
+        if lift.asked_up == 1:
+            lift.floor = 0.029
+            return 0.040
+        return None
+
+    with pytest.raises(pp.End, match="위에서 걸린"):
+        lowered(monkeypatch, lift, 10.0, up=up)
+    assert noted == [False, False]  # broken off at the second look, a restart does not back out
+
+
+def test_pressed_on_all_the_way_and_not_seen_it_is_down_however_far_the_count_was_off(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.20, floor=0.020, mps=0.0705 * 1.3)
+
+    def up(lift):
+        lift.floor = 0.0
+        return 0.020 if lift.asked_up == 1 else None
+
+    lowered(monkeypatch, lift, 20.0, up=up)
+    assert lift.h == 0.0 and lift.asked_up == 2 and pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+
+
 def test_far_over_the_counts_error_no_camera_is_asked(tmp_path, monkeypatch):
     lift = Lift(tmp_path, high=0.12, floor=0.07)
     with pytest.raises(pp.End, match="위에서 걸린"):
