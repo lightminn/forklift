@@ -57,16 +57,20 @@ def least_room(pose, boxes, front=TIPS, tail=TAIL, half=HALF) -> float:
     return got
 
 
+def stands(*, room, boxes=(), people=(), put=()) -> list:  # noqa: ARG001
+    """What of a scene is on its map: the walls of the room and the boxes."""
+    x0, x1, y0, y1 = room
+    return [*(list(q) for q in boxes), [(x0 + x1) / 2, y0 - 0.05, (x1 - x0) / 2, 0.05, 0.0], [(x0 + x1) / 2, y1 + 0.05, (x1 - x0) / 2, 0.05, 0.0],
+            [x0 - 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0], [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
+
+
 class World:
     """``ScanProducer.world``: the ranges of a scan. ``room``: (x_min, x_max, y_min, y_max), its walls; ``boxes``: what stands there;
-    ``people``: [metres driven when one steps out, how far before the truck's end that goes ahead, seconds they stay]. All from the
+    ``put``: stands there too and is on no map; ``people``: [metres driven when one steps out, how far before the truck's end that goes ahead, seconds they stay]. All from the
     truck's start."""
 
-    def __init__(self, truth, *, room, boxes=(), people=(), seed=0) -> None:
-        x0, x1, y0, y1 = room
-        self.truth, self.boxes = truth, [*(list(q) for q in boxes), [(x0 + x1) / 2, y0 - 0.05, (x1 - x0) / 2, 0.05, 0.0],
-                                         [(x0 + x1) / 2, y1 + 0.05, (x1 - x0) / 2, 0.05, 0.0], [x0 - 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0],
-                                         [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
+    def __init__(self, truth, *, room, boxes=(), people=(), put=(), seed=0) -> None:
+        self.truth, self.boxes = truth, [*stands(room=room, boxes=boxes), *(list(q) for q in put)]
         self.people, self.there, self.stood = [tuple(p) for p in people], None, []  # stood: [box, from ns, to ns]
         self.rng, self.driven, self.last = np.random.default_rng(seed), 0.0, None
         self.tell, self.known = None, []  # ``stands_off``'s: the file it asks, and what is on the map

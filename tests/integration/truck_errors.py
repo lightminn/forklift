@@ -20,6 +20,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 LOOKS = REPO / "docs/validation/assets/2026-12-29-truck-errors/looks_20261228.json"
+DECK_MID = LOOKS.with_name("deck_mid_20261228.json")  # the middle of the deck, read aside of where the map has it
 FAR_M = 1.75  # rear axle to the entry face: the record's looks from its first stand (1.8-1.9 m) and from the second (1.6 m)
 # run_20261228_231039_4982: an answer 0.28 s after its scan (p95 0.36), of which the rig's own way takes 0.18; at a stand 4.4 mm along, 1.5 mm aside, 0.015 deg (medians)
 SLAM_AGE_S, SLAM_NOISE = (0.02, 0.18), (0.0044, 0.0015, math.radians(0.015))
@@ -28,6 +29,9 @@ SLAM_AGE_S, SLAM_NOISE = (0.02, 0.18), (0.0044, 0.0015, math.radians(0.015))
 # the same run, 72 m: how the truck turned beside what its wheels told -- 3.5 % of the turning, 0.52 deg a metre going back (0.01
 # forward), and a part that wanders, 0.30 deg every 0.25 m, 0.32 of it kept from one to the next (bench rd_yawfit, against the SLAM)
 WHEELS_TURN, WHEELS_BACK, WANDER, WANDER_M, WANDER_KEPT = 0.035, math.radians(0.52), math.radians(0.30), 0.25, 0.32
+# going straight it wanders less: 0.18 deg (rms) where the wheels turned under 0.1 deg in the 0.25 m (24 pieces), 0.27 under 0.3 deg
+# (13), 0.32 to 0.41 over it (81) -- the last run of 2026-12-28 by its gyro, which has not what the map itself is off
+STRAIGHT = ((math.radians(0.1), math.radians(0.18)), (math.radians(0.3), math.radians(0.27)))
 
 
 def comp(a, b):
@@ -59,14 +63,18 @@ class Beside:
     """How far the truck turns beside what its wheels tell, piece by piece of its way; two of one seed over one way agree."""
 
     def __init__(self, seed: int) -> None:
-        self.rng, self.wander, self.left = random.Random(2000 + seed), 0.0, 0.0
+        self.rng, self.wander, self.left, self.net = random.Random(2000 + seed), 0.0, 0.0, None
+        self.straight = () if os.environ.get("FK_WANDER") == "all" else STRAIGHT
 
     def __call__(self, d: float, turn: float) -> float:
         self.left -= abs(d)
         if self.left <= 0.0:
             self.left += WANDER_M
-            self.wander = WANDER_KEPT * self.wander + self.rng.gauss(0.0, WANDER * math.sqrt(1.0 - WANDER_KEPT ** 2))
-        return WHEELS_TURN * turn + (WHEELS_BACK * d if d < 0 else 0.0) + self.wander * abs(d) / WANDER_M
+            self.wander = WANDER_KEPT * self.wander + self.rng.gauss(0.0, math.sqrt(1.0 - WANDER_KEPT ** 2))
+            net, self.net = self.net, 0.0  # as straight as the piece before was
+            self.much = WANDER if net is None else next((sd for most, sd in self.straight if abs(net) < most), WANDER)
+        self.net += turn
+        return WHEELS_TURN * turn + (WHEELS_BACK * d if d < 0 else 0.0) + self.much * self.wander * abs(d) / WANDER_M
 
 
 class Truth:

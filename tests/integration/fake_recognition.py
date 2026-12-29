@@ -14,7 +14,8 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 - ``c_says``: what every C read says of the openings however near (``bundled_decision``'s reasons; ``opening_blocked``
   marks them blocked).
 
-- ``foot_looks``: the first so many C reads near enough see something before the openings (``opening_blocked``);
+- ``foot_looks``: the first so many C reads near enough see something before the openings (``opening_blocked``), the pallet turned by
+  ``foot_turned_deg`` in them (23 looks at a covered front said 32 to 45 deg wrong, 2026-12-29);
 - ``thing_looks``: the first so many C reads near enough show a thing in the left pocket, 5 cm in (``blade_way``);
 
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
@@ -30,6 +31,7 @@ import math
 import os
 import struct
 import time
+import types
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,11 +146,15 @@ def install(cfg: dict) -> None:
         seen = None
 
     class DeckAsTheTrucks:
-        """``feed.DeckLook`` with the deck reads' figures of the truck's seven ways in of 2026-12-28 (tips 10 to 0 cm before the face): a
-        read 1.2 mm and 0.3 deg off one from the next; all of one way in 4 mm (its difference to the whole pallet's read, which of the
-        two is true is not known) and 1 +- 0.5 deg off together (against the map: not known which is true; ``FK_DECK_BIAS_DEG`` the other
-        sign). One a second for the record (``look``), five to steer by; the answer 0.3 s after its frame. ``side``: steered by the camera's side at the tips and the map's angle;
-        ``both``: by the camera's side and angle."""
+        """``feed.DeckLook`` with the deck reads of the truck's seven ways in of 2026-12-28 (``truck_errors.DECK_MID``): the middle of
+        the deck, 14.75 cm behind the face, is read aside of where it is as one of the seven had it, centimetre by centimetre (against
+        the map), and 1.2 mm from one read to the next; its angle 1 +- 0.5 deg off together (not known which is true; the other sign
+        with ``FK_DECK_BIAS_DEG``) and 0.3 deg from one to the next. No read with the tips 20 cm in. ``FK_DECK_OFF_MM``: the camera
+        aside of the forks by so much in every way in (supposed; the records cannot tell). One a second for the record (``look``),
+        five to steer by; the answer 0.3 s after its frame. ``side``: steered by the deck's middle and the map's angle; ``both``: by
+        the camera's side at the tips and its angle."""
+
+        MID_M, BLIND_M = 0.1475, 0.20
 
         def __init__(self, how, seed):
             from forklift_core.live.real_recognition_feed import DeckLook
@@ -156,27 +162,36 @@ def install(cfg: dict) -> None:
 
             self._pa, self.how, self._newest, self.rng = pallet_align, how, DeckLook.newest.fget, np.random.default_rng((seed, 77))
             self.every_ns, self.on, self.seen, self.seen_n = (1000 if how == "look" else 200) * MS, False, None, 0
-            self.follow = SimpleNamespace(ahead=0.0)  # no reading of the whole pallet beside the deck's
+            self.follow = types.SimpleNamespace(ahead=0.0)  # no reading of the whole pallet beside the deck's
+            self.off_m = float(os.environ.get("FK_DECK_OFF_MM", "0")) / 1000
 
         def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
             odom = tuple(float(v) for v in odom)
             if not self.on:
-                self.on, self.n, self._took_ns, self.begun, self.box, self.was = True, 0, 0, -10**18, None, odom
+                self.on, self.n, self._took_ns, self.begun, self.box, self.was, self.mids = True, 0, 0, -10**18, None, odom, []
                 self._sight = self._pa.Sight(tip_x_m - rear_x_m)
-                self.bias = self.rng.normal(0.0, 0.004), math.radians(self.rng.normal(float(os.environ.get("FK_DECK_BIAS_DEG", "1.0")), 0.5))
+                ways = sorted(json.loads(truck_errors.DECK_MID.read_text())["ways"].items())
+                self.way = [tuple(q) for q in ways[int(self.rng.integers(len(ways)))][1]]
+                self.bias = math.radians(self.rng.normal(float(os.environ.get("FK_DECK_BIAS_DEG", "1.0")), 0.5))
             self._sight.rolled(self.was, odom)
             self.was, row = odom, None
             if self.box is None and now_ns - self.begun >= self.every_ns:
                 ((cx, cy, yaw), *_), rear = places()
                 half = float(cfg["depth_m"]) / 2
                 x, side, off = compose(inverse((cx - half * math.cos(yaw), cy - half * math.sin(yaw), yaw)), rear)
-                off = math.remainder(off, math.tau) + self.bias[1] + self.rng.normal(0.0, math.radians(0.3))
-                tip = side + self._sight.tip_m * math.sin(off - self.bias[1]) + self.bias[0] + self.rng.normal(0.0, 0.0012)
-                self.begun, self.box = now_ns, (now_ns, (x, tip - self._sight.tip_m * math.sin(off), off), odom)
+                off, deep = math.remainder(off, math.tau), x + self._sight.tip_m
+                self.begun = now_ns
+                if deep < self.BLIND_M:
+                    # the pallet's middle in the truck's frame, left of its middle by so much; the truck is as far to the right
+                    err = float(np.interp(100 * deep, *zip(*self.way))) / 1000 + self.off_m + self.rng.normal(0.0, 0.0012)
+                    read, ahead = off + self.bias + self.rng.normal(0.0, math.radians(0.3)), self.MID_M - x
+                    mid = side + ahead * math.sin(off) - err  # where the truck's middle line passes the deck's middle
+                    self.box = now_ns, (x, mid - ahead * math.sin(read), read), odom, mid
             elif self.box is not None and now_ns - self.box[0] >= 300 * MS:
-                at, pose, then = self.box
+                at, pose, then, mid = self.box
                 self.box, self._took_ns, self.n = None, at, self.n + 1
                 self._sight.took(self._pa.since(pose, then, odom))
+                self.mids = [*self.mids, (pose[0], mid, then)][-7:]
                 x, side, off = pose
                 tip = side + self._sight.tip_m * math.sin(off)
                 row = {"why": "", "tip_m": -x - self._sight.tip_m * math.cos(off), "side_m": -tip, "yaw_deg": -math.degrees(off),
@@ -185,9 +200,12 @@ def install(cfg: dict) -> None:
             self.seen = None
             if self.how != "look" and self._sight.pose is not None:
                 _, side, off = self._sight.pose
-                if self.how == "side":  # where the tips are by the camera, the axle behind them by the map's angle
-                    tip, off = side + self._sight.tip_m * math.sin(off), -math.remainder(float(face[2]), math.tau)
-                    side = tip - self._sight.tip_m * math.sin(off)
+                if self.how == "side":  # each read's middle of the deck, the axle behind it and on from there by the map's angle
+                    off, sides = -math.remainder(float(face[2]), math.tau), []
+                    for x, mid, then in self.mids:
+                        was = off - math.remainder(odom[2] - then[2], math.tau)
+                        sides.append(self._pa.since((x, mid - (self.MID_M - x) * math.sin(was), was), then, odom)[1])
+                    side = float(np.median(sides))
                 self.seen = side, off
             return row
 
@@ -259,6 +277,7 @@ def install(cfg: dict) -> None:
             if stage == "C" and own is not None and own[0] - cam_x <= float(cfg.get("c_sure_m", 9.0)) \
                     and where.get("feet", 0) < int(cfg.get("foot_looks", 0)):
                 where["feet"], foot = where.get("feet", 0) + 1, True
+                at = [compose(f, (0.0, 0.0, math.radians(float(cfg.get("foot_turned_deg", 0.0))))) for f in at]
             for x, y, turn in at:
                 lens = x - cam_x
                 sure = stage == "B" or lens <= float(cfg.get("c_sure_m", 9.0))

@@ -51,6 +51,9 @@ SCENES = {
     "a_straight": scene(),
     "b_left": scene(left=0.8), "b_right": scene(left=-0.8),
     "b_left_turned_15": scene(left=0.8, deg=15.0), "b_right_turned_30": scene(left=-0.8, deg=-30.0), "b_left_turned_30": scene(left=0.8, deg=30.0),
+    # as far as C takes one since #1326; in the last its front is covered in the first two near looks and read 38 deg wrong
+    "b_left_turned_40": scene(left=0.8, deg=40.0), "b_right_turned_40": scene(left=-0.8, deg=-40.0),
+    "turned_40_front_covered": scene(left=0.8, deg=40.0, foot=2, foot_deg=-38.0),
     "b_left_turned_back_20": scene(left=0.6, deg=-20.0),
     "c_near": scene(NEAR),
     "d_near_box_behind": scene(NEAR, boxes=[[ts.TAIL - 0.75 - 0.25, 0.0, 0.25, 0.4, 0.0]]),
@@ -64,8 +67,11 @@ SCENES = {
     "person_on_the_way": scene(people=[(0.5, 0.8, 12.0)]), "person_as_it_carries": scene(people=[(4.0, 0.8, 12.0)]),
     # two minutes: the truck goes round them, or waits and goes on by itself (2026-12-29)
     "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
+    # stood there after the map was made, and stays
+    "chair_on_the_way": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[2.0, 0.3, 0.2, 0.2, 0.0]]), "chair_as_it_carries": scene(put=[[5.4, 0.3, 0.2, 0.2, 0.0]]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
-    "aisle_3.50": aisle(3.5), "aisle_2.60": aisle(2.6), "aisle_2.30": aisle(2.3),
+    "aisle_3.50": aisle(3.5), "aisle_2.60": aisle(2.6), "aisle_2.50": aisle(2.5), "aisle_2.45": aisle(2.45),
+    "aisle_2.40": aisle(2.4), "aisle_2.30": aisle(2.3),
 }
 
 
@@ -140,8 +146,8 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
-             "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ())}}
-    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), scan_ranges="nr1",
+             "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ()), "put": s.get("put", ())}}
+    with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), foot_turned_deg=s.get("foot_deg", 0.0), scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
         if sooner > 0.0:  # the pallet where it stands and where it goes are on the map as the walls are
             r.run.scan.world.known, r.run.scan.world.tell = [[q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"])], str(tell)
@@ -164,6 +170,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
                                               "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told} if told else {}),
                                               **({"sooner_m": sooner, "held": len(held), "held_at": held[::max(len(held) // 12, 1)][:14]} if sooner else {}), **room, **how,
+                                              "new_things": [[q["what"], q["after_s"], *q["at"]] for q in r.rows("new_thing")],
                                               "asides": [q["goes_back"] for q in r.rows("insert_aside") if q["ns"] > since]})
                 print("SCENARIO", row)
                 with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept

@@ -316,7 +316,7 @@ def _erring(truck, pallet):
 
 
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, foot_looks=0, straight=False, duration_s=300,
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, foot_looks=0, foot_turned_deg=0.0, straight=False, duration_s=300,
               linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
               beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
@@ -350,10 +350,11 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
             approved(cfg)
 
     site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), pallet_kind="bundled", bounds=bounds, also=also, as_shipped=imu is not None,
-                      **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
+                      **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}),
+                      **({"drawn": truck_scene.stands(**truck["scene"])} if (truck or {}).get("scene") else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
-             **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "log": str(tmp_path / "reads.jsonl")}
+             **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "foot_turned_deg": foot_turned_deg, "log": str(tmp_path / "reads.jsonl")}
     if whole:
         _closed_record(tmp_path / "state")
         run_kw["recovery_state"] = tmp_path / "state"

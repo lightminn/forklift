@@ -6,7 +6,8 @@ be left out alone (`FK_OFF`), and drives those two rounds again: `tests/integrat
 
 | Error | In the mock | Where from |
 |---|---|---|
-| The wheels' heading while turning | true pose = the model's, turned 0.035 of the turn, 0.52 degrees a metre backwards, and a wandering of 0.30 degrees a 0.25 m, a third of it kept | one run, 2026-12-28 23:10 (one evening's value) |
+| The wheels' heading while turning | true pose = the model's, turned 0.035 of the turn, 0.52 degrees a metre backwards, and a wandering a 0.25 m, a third of it kept: 0.18 degrees where the wheels turned the truck less than 0.1 degrees over the 0.25 m before, 0.27 to 0.3 degrees, else 0.30 | one run, 2026-12-28 23:10: its gyro against its wheels over 118 pieces of 0.25 m (24 of them straight, 13 between, 81 turning). `FK_WANDER=all`: 0.30 everywhere, as it was first |
+| The deck read as the forks go in | its middle, 14.75 cm behind the face: one of the seven ways in of that day drawn by the seed, its difference from the map a centimetre of way, and 1.2 mm from one read to the next; its turn 1 degree to one side; none from 20 cm in on | the seven ways in read again, `deck_mid_20261228.json`. A constant offset of the camera from the forks cannot be told from the records: `FK_DECK_OFF_MM` (supposed) |
 | SLAM's answer | 0.20 to 0.36 s old, its noise by the self-match | the same run |
 | The LiDAR's mounting | 1.2 degrees on the old configuration, 0 on the candidate | the wall fit of 2026-12-28 |
 | The camera | a look's votes, place and seconds drawn from the 36 looks at the truck's own distances; with `FK_OFF=whole` the new reading's error, one for a stand and a little a look | `docs/validation/assets/2026-12-29-truck-errors/` |
@@ -44,5 +45,8 @@ before the pocket for three looks, one pallet there and back and there again, th
 chosen. Both files are `slow`: they run where they are named. By default the camera reads the whole pallet and its gyro turns with the
 truck (`FK_GYRO=0`: it says 0 on and on and the truck goes by its wheels). Each scene's row says how long the way went by each.
 
-Round 3 (2026-12-29, two seeds, by the wheels: the scenes' gyro was not joined yet): 41 jobs of 41 finished, nothing touched, nobody
-called, 146 to 319 s, the longest stand 45 s (the first way beside a wall).
+Each row tells the narrowest room between a blade and a leg (`fork_room_mm`; 46 mm in the middle), beside whether the job was finished.
+
+Round 3 (2026-12-29, two seeds, by the wheels: the scenes' gyro was not joined yet): 41 jobs of 41 ended complete, nobody called, 146 to 319 s,
+the longest stand 45 s (the first way beside a wall). In 3 of the 41 a blade went through a leg; the first count did not look for it.
+What was done about that: `2026-12-29-lines-up-again.md`, and the gyro through the insert in `2026-12-29-gyro-held-heading.md`.
