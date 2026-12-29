@@ -180,7 +180,7 @@ def test_the_camera_does_not_make_the_placed_one_a_raised_one(monkeypatch):
     monkeypatch.setattr(r.loop.placement, "_camera_pose", lambda loop: [2.0, 1.6, 0.0])
     r.loop.placement._synced = None  # noqa: SLF001
     r.loop.placement._sync_put(r.loop)  # noqa: SLF001
-    assert r.loop.placement.under[PUT["id"]] is None and now_m(r) == 0.0
+    assert r.loop.placement.under[PUT["id"]] == "gone" and now_m(r) == 0.0  # read where the two would overlap: it is that one
 
 
 def test_taking_the_one_put_down_off_the_map_asks_for_the_start_again():
