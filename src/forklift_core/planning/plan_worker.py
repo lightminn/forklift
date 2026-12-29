@@ -592,7 +592,7 @@ def _run(name: str, payload: dict):
 
         def late_(x) -> bool:  # its search ended with its time, not with no way
             return bool(getattr(x, "out_of_time", False)) or str(x.plan.status).endswith(":timeout")
-        late = late_(got)
+        late, short_late = late_(got), bool(getattr(got, "short_late", False))
         tries = [] if near is None else [(near, True)]
         if permit > 0.0:
             tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
@@ -623,11 +623,11 @@ def _run(name: str, payload: dict):
             if "turns_s" in ask:  # their own time, which a longer search does not lengthen (Codex)
                 deadline = None
             else:
-                late = late or late_(again)
+                late, short_late = late or late_(again), short_late or bool(getattr(again, "short_late", False))
             if again.plan.success:
                 near_from = got.plan.status if nearer else None
                 got, trace = again, ask.get("trace")
-        late = late or spent()
+        late = late or spent() or short_late
         from forklift_core.planning.path_compare import same_as_answer
 
         same = same_as_answer(getattr(got.plan, "approach", None), payload.get("same_as")) if got.plan.success else {}

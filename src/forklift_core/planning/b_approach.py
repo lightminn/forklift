@@ -596,6 +596,7 @@ class BApproach:
     other_gaps: dict | None = None  # name -> the truck's smallest distance to it on the path (None: none were given)
     out_of_time: bool = False  # a way round the other pallets was still being looked for when its time ended
     back_off: dict | None = None  # the straight back from a start too close to the pallet (``_backs_off``)
+    short_late: bool = False  # a shorter last straight was still being looked for when its share of the time ended
     shut: dict | None = None  # what stands in the last straight, where no way can end (``shut_by``)
 
 
@@ -697,6 +698,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                           "expansions": int(result.expanded_nodes)})
         return result
 
+    timed = []  # the shorter last straights whose share of the time ended: told beside the answer, the asker's other tries come first
+
     def done(plan):
         warn = tuple(warnings)
         if plan.success and np.any(np.asarray(plan.approach.directions) < 0):
@@ -707,7 +710,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 warn = warn + ("b_reads_first",)
         if plan.success and turns_s > 0.0:
             warn = warn + ("b_short_turns",)
-        return BApproach(plan, straight, warn, geo, d_now, back_off=dict(backed) if backed else None)
+        return BApproach(plan, straight, warn, geo, d_now, back_off=dict(backed) if backed else None, short_late=bool(timed))
 
     props = scenario_props(scenario)
     more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
@@ -800,7 +803,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 if until is not None:
                     until = now + (until.seconds if hasattr(until, "seconds") else float(until) - now) / 2
                 rest = note("approach_search", search(start, pallet, also, op.sooner(until, limit), to))
-                if rest.status != "invalid_goal" and (rest.success or approach.status == "invalid_goal"):
+                if rest.status == "timeout":
+                    timed.append(last)
+                elif rest.status != "invalid_goal" and (rest.success or approach.status == "invalid_goal"):
                     approach, straight, geo = rest, last, geo_
                 if rest.success:
                     break  # else the shorter one, too

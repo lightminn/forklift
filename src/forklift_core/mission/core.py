@@ -13725,7 +13725,9 @@ class MissionCore:
             if job == "plan_approach":
                 payload["kwargs"]["budget_s"] = self.prepare_detour_s
         if job in ("plan_approach", "plan_transport"):
-            payload["begins"] = self._begins_less()  # nothing is held yet: a last try beside a wall (plan 2026-12-29-leaves-a-wall)
+            # nothing is held yet: a last try beside a wall (plan 2026-12-29-leaves-a-wall). A small straight move to look anew keeps
+            # the usual one: 30 cm along a wall 5.5 cm off are permitted, at 4 cm and the check's own margin not planned (Codex)
+            payload["begins"] = True if (payload.get("kwargs") or {}).get("relook_m") is not None else self._begins_less()
         if job == "plan_approach" and self.real_transport_core() and (inputs.get("b") or {}).get("goes_on") \
                 and not (self.no_way is not None and self.no_way["mission_id"] == cmds.mission_id and self.no_way["more"]):
             payload["tells"] = True  # what stands where it is to stand is said at once, before the long searches

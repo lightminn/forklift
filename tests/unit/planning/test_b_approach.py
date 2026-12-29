@@ -1240,6 +1240,21 @@ def test_the_shortest_straight_is_asked_where_the_one_before_it_has_no_way(monke
     assert left[0] == until and until - 31.0 < left[1] < until - 29.0 and until - 31.0 < left[2] < until - 25.0
 
 
+@pytest.mark.parametrize("ends", [("no_path", "timeout"), ("timeout", "no_path"), ("timeout", "timeout")])
+def test_a_shorter_straight_whose_time_ended_is_told_beside_the_answer(monkeypatch, ends):
+    """Codex 2026-12-29: told as the answer it kept the asker from its nearer try, not told nobody asked again, longer."""
+    whole, n = ba._search, []
+
+    def search(*a, **kw):
+        n.append(1)
+        got = whole(*a, **kw)
+        return got if len(n) == 1 else dataclasses.replace(got, success=False, status=ends[len(n) - 2])
+
+    monkeypatch.setattr(ba, "_search", search)
+    got, _ = _across(2.40)
+    assert len(n) == 3 and got.short_late and got.plan.status == ("approach:no_path" if "no_path" in ends else "approach:invalid_goal")
+
+
 def test_with_no_room_for_the_stop_itself_the_answer_is_as_it_was():
     got, trace = _across(2.10)
     assert got.plan.status == "approach:invalid_goal" and got.straight_m == ba.B_MIN_STRAIGHT_M
