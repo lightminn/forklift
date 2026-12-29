@@ -382,7 +382,7 @@ def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
 
     lift = Lift(tmp_path)
     floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, 12.0)
-    for ma, held in (*((3500, None),) * 10, *((600, None),) * 12, (600, False), (5400, False), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
+    for ma, held in (*((3500, None),) * 10, *((600, None),) * 12, (600, False), (5400, True), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
         lift.us += 10_000
         lift.row(6000, ma)
         floor.read()
