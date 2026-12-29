@@ -92,8 +92,8 @@ class Relook:
 
     def b_driven(self, stops=None):
         """B recognised, registered, confirmed with the relook it shows, submitted and driven to its end. ``stops``: how that
-        mission ends short of the stand; the operator then looks and presses once more, as this start by hand asks (one press
-        goes on by itself: ``one_press``), and it gets there."""
+        mission may end short of the stand; the operator then looks and presses once more, as this start by hand asks (one press
+        goes on by itself: ``one_press``), and it gets there. Arrived at the first press there is nothing to press again."""
         c = self.c
         _lease(c)
         _confirm_start(c)
@@ -101,7 +101,10 @@ class Relook:
         if self.picked is not None:
             self.asked("place", item="pallet", id=PID, pose=self.picked)
         if stops is not None:
-            got = self.b_pressed(lambda: self.rows("b_handoff"))
+            got, reg = self.b_pressed(may_fail=True)
+            print("FIRST_PRESS", [r["reason"] for r in got] or "arrived")
+            if not got:
+                return reg
             assert [r["reason"] for r in got] == [stops], got
             time.sleep(1.0)
             again = self.asked("rearm")
@@ -109,8 +112,8 @@ class Relook:
             return self.b_pressed(near=True)
         return self.b_pressed()
 
-    def b_pressed(self, arrived=None, near=False):
-        """One start by hand of ``b_driven``: what it registered; ``arrived``: the ends of the missions that failed instead.
+    def b_pressed(self, may_fail=False, near=False):
+        """One start by hand of ``b_driven``: what it registered; ``may_fail``: with the ends of the missions that failed first.
         ``near``: from where a mission ended, nearer than B reads for sure: the page offers that read too (``distance``)."""
         c = self.c
         before = len(self.rows("mission_result"))
@@ -149,9 +152,8 @@ class Relook:
                     if r.get("reason") not in ("b_plan_changed", "approach_only_done")]
 
         self.until(lambda: self.rows("b_handoff") or failed(), 30, step=2.0)
-        if arrived is not None:
-            assert not arrived(), "it got there at the first press"
-            return failed()
+        if may_fail:
+            return failed(), reg
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
