@@ -596,6 +596,29 @@ class BApproach:
     other_gaps: dict | None = None  # name -> the truck's smallest distance to it on the path (None: none were given)
     out_of_time: bool = False  # a way round the other pallets was still being looked for when its time ended
     back_off: dict | None = None  # the straight back from a start too close to the pallet (``_backs_off``)
+    shut: dict | None = None  # what stands in the last straight, where no way can end (``shut_by``)
+
+
+def shut_by(grid, shut: dict) -> tuple | None:
+    """(x, y) of what the map has in B's last straight, None: nothing. ``shut``: ``end`` the straight's end (x, y, yaw), ``back_m``
+    its length, ``truck`` the outline (front, rear, half width), ``clearance_m`` (docs/plans/2026-12-29-goes-on-when-cleared.md)."""
+    if grid is None:
+        return None
+    ij = np.argwhere(np.asarray(grid.occupied))
+    x, y, yaw = (float(v) for v in shut["end"])
+    front, rear, half = (float(v) + float(shut["clearance_m"]) for v in shut["truck"])
+    c, s, cell = math.cos(yaw), math.sin(yaw), grid.resolution_m / 2
+    long, mid = (front + rear + float(shut["back_m"])) / 2, (front - rear - float(shut["back_m"])) / 2
+    dx = (ij[:, 0] + 0.5) * grid.resolution_m + grid.origin_x_m - x - mid * c  # from the middle of all the straight sweeps
+    dy = (ij[:, 1] + 0.5) * grid.resolution_m + grid.origin_y_m - y - mid * s
+    # as ``rectangle_hits_squares``, which the search goes by: what it would not hit is not told as in the way
+    ex, ey, turned = abs(c) * long + abs(s) * half + cell, abs(s) * long + abs(c) * half + cell, cell * (abs(c) + abs(s))
+    on = (np.abs(dx) <= ex) & (np.abs(dy) <= ey) & (np.abs(c * dx + s * dy) <= long + turned) & (np.abs(c * dy - s * dx) <= half + turned)
+    if not on.any():
+        return None
+    dx, dy = dx[on], dy[on]
+    k = int(np.argmin(np.hypot(dx - np.median(dx), dy - np.median(dy))))  # a cell of it, never the room between two
+    return x + mid * c + float(dx[k]), y + mid * s + float(dy[k])
 
 
 def plan_approach(scenario: TransportScenario, config=None, *, geometry: SyntheticMissionGeometry,
@@ -765,8 +788,20 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                     approach = _join_prefix(_straight_path(start, end, -1), rest, dict(off), "start_backoff")
         if trace is not None:
             trace[-1]["clearance_m"] = float(approach_config.clearance_m)
+
+        def no_way(status):
+            shut = None
+            if status in ("invalid_goal", "straight_collision"):
+                fp = geo.unloaded_footprint
+                shut = {"end": [to["approach"].x_m, to["approach"].y_m, to["approach"].yaw_rad], "clearance_m": approach_config.clearance_m,
+                        "back_m": math.dist(*((to[k].x_m, to[k].y_m) for k in ("prealign", "approach"))),
+                        "truck": [fp.front_m, fp.rear_m, fp.half_width_m]}
+                at = shut_by(occupancy, shut)
+                shut = None if at is None else {**shut, "at": list(at)}  # the map's bounds or a pallet: nothing in the map to point at
+            return replace(done(MissionPlan(False, f"approach:{status}")), shut=shut)
+
         if not approach.success:
-            return done(MissionPlan(False, f"approach:{approach.status}"))
+            return no_way(approach.status)
         tail = note("approach_straight", _straight_plan(
             to["prealign"], to["approach"], 1, props + [pallet_], geo.unloaded_footprint, bounds,
             approach_config.clearance_m, docking_occupancy if docking_occupancy is not None else occupancy))
@@ -777,7 +812,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 to["prealign"], to["approach"], 1, props, hull, bounds, approach_config.clearance_m,
                 docking_occupancy if docking_occupancy is not None else occupancy))
         if not tail.success:
-            return done(MissionPlan(False, f"approach:{tail.status}"))
+            return no_way(tail.status)
         return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
 
     if not others:

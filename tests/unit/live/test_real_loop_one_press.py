@@ -985,8 +985,9 @@ def test_a_way_refused_before_it_starts_calls_the_person_too():
 
 
 @pytest.mark.parametrize("again", [False, True])
-def test_no_way_to_the_pallet_the_person_is_told_why(monkeypatch, again):
-    """UBAI 1174103: the approach ended ``failed`` and the truck stood there with nothing said until the time ran out."""
+def test_no_way_to_the_pallet_is_told_and_waited_for(monkeypatch, again):
+    """UBAI 1174103: the approach ended ``failed`` and the truck stood there with nothing said until the time ran out. Since
+    2026-12-29 the job waits for a way (docs/plans/2026-12-29-goes-on-when-cleared.md), the why on the page."""
     r = press_rig()
     put(r)
     if again:
@@ -998,8 +999,12 @@ def test_no_way_to_the_pallet_the_person_is_told_why(monkeypatch, again):
     monkeypatch.setattr(Plan, "success", property(lambda self: self.status == "success"))
     if not again:
         pressed(r)
-    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=4000)
-    assert r.loop.relook_last["why"] == "prepare:known:approach:invalid_start"
+    said = lambda: (r.loop.real_status(r.now)["prepare_wait"] or {}).get("no_way")  # noqa: E731
+    run_until(r, said, limit=4000)
+    assert said()["status"] == "approach:invalid_start"
+    n = len(r.loop.session.results)
+    r.tick(3000)  # a minute
+    assert said()["tries"] >= 5 and "person" not in notes(r) and len(r.loop.session.results) == n
 
 
 def test_an_approach_that_stopped_on_its_way_is_drawn_again_from_there(monkeypatch):

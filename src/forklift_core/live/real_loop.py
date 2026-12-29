@@ -5557,6 +5557,10 @@ class RealLoop:
         """Transport plan PR-b 1: the installed layer result's newest scan's first beam (None: no layer or none)."""
         return None if self.real_layer is None else self.real_layer.installed_newest_s()
 
+    def _planning_map(self):
+        """The obstacle layer's planning grid of now, None: there is none."""
+        return None if self.real_layer is None else self.real_layer.planning_grid(self._planning_key())
+
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
             return True
@@ -7906,6 +7910,8 @@ class RealLoop:
         """A mission the run's end waits for (map placement D7): one under way -- not one a STOP paused with the forks
         free before its ARM, which nothing collects and which never goes on, nor one kept for a person without a limit."""
         cargo = self.core.cargo
+        if self.core.waits_for_a_way():
+            return False  # nothing begun, the forks empty: the run's time is what ends this wait (lead 2026-12-29)
         return self.mission_running() and not self.kept_for_person and not (self.core.commands.status == "paused" and cargo.relation == "free"
                                                and not cargo.pocket_entered)
 
@@ -8652,7 +8658,19 @@ class RealLoop:
                             "warnings": (["evidence_pending"] if self.recognition.evidence_pending else [])
                             + list(b_in_.get("warnings", []))
                             + [w for w in self.recognition.b_start_warnings() if w not in b_in_.get("warnings", [])]})
-        if cmds.status in ("accepted", "preparing") and not core.job_pending():
+        rl_ = self._relook
+        if rl_ is not None:  # GO_WAY_S counts what the truck does, not the time something stands before it
+            was, rl_["shut_ns"] = rl_.get("shut_ns"), int(now_ns) if core.waits_for_a_way() else None
+            if was is not None and rl_["shut_ns"] is not None:
+                past = int(now_ns) - was
+                if rl_.get("near") is not None:
+                    rl_["near"] = (rl_["near"][0], rl_["near"][1] + past)
+                if rl_.get("way_ns") is not None:
+                    rl_["way_ns"] += past
+        if (core.waits_for_a_way() and self.frozen is not None
+                and core.no_way_opened(t, self._planning_map()) and core.job_pending()):
+            core.abandon_jobs(t)  # looked for on a map with what is gone by now in it
+        if cmds.status in ("accepted", "preparing") and not core.job_pending() and core.no_way_due(t):
             if self.frozen is not None and self._planning_ready():
                 self._planning_gen = int(core.obstacle["version"]) if self.real_layer is not None else None
                 known_request(core, t, rear, self.frozen, base_scenario=self.base_scenario, wait_pose=self.wait_pose,
@@ -10363,8 +10381,14 @@ class RealLoop:
         ``planning_grid`` (the obstacle grid of the applied SLAM correction), since when, and the plans dropped by a
         newer correction. None once the mission left the preparation, in that very tick too."""
         p, cmds = self._prepare, self.core.commands
-        if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id \
-                or t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
+        if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id:
+            return None
+        nw = self.core.no_way
+        if nw is not None and nw["mission_id"] == cmds.mission_id:  # something stands there: said at once
+            return {"on": "way", "since_s": float(t - p["t0"]), "dropped": int(p["dropped"]), "no_way": {
+                "status": nw["status"], "since_s": float(t - nw["since_s"]), "tries": int(nw["tries"]), "opened": bool(nw["opened"]),
+                "at": None if nw["shut"] is None else [float(v) for v in nw["shut"]["at"]]}}
+        if t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
                 "dropped": int(p["dropped"])}

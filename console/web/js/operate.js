@@ -371,6 +371,15 @@ function standWords(st) {
     return [Number(own.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "갈 길을 찾고 있습니다",
       `${s(own)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${last}`];
   }
+  const shut = st.prepare_wait?.no_way;
+  if (shut) { // the job stays, and asks again: nothing to press once it is cleared
+    const n = `${Math.floor(Number(shut.since_s))}초째 기다리고 있습니다.`;
+    const again = `치우면 스스로 다시 갑니다. ${QUIT}`;
+    if (shut.at) return ["팔레트 앞이 막혀 있습니다", `차가 팔레트 앞에 설 자리에 무언가 있습니다. 지도에 표시한 것을 ${again} ${n}`];
+    if (shut.opened) return ["앞이 비었습니다", `길을 다시 찾고 있습니다. 찾으면 스스로 출발하니 차 앞에서 비켜 주세요. ${QUIT}`];
+    if (shut.status === "approach:invalid_start") return ["차 바로 옆이 막혀 있습니다", `차가 선 자리에 무언가 너무 가까이 있습니다. ${again} ${n}`];
+    return ["팔레트로 가는 길이 없습니다", `계속 다시 찾고 있습니다. 길에 놓인 것이 있으면 ${again} ${n}`];
+  }
   if (st.prepare_wait) {
     const n = Number(st.prepare_wait.since_s);
     return n >= SEARCH_NOT_YET_S
