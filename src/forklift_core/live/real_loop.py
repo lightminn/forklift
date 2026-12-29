@@ -210,7 +210,8 @@ GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "arm
 # a late map called the person (mock, 2026-12-29; docs/plans/2026-12-29-asked-again-after-a-refusal.md)
 GO_WAITS_FOR = tuple(f"not_ready:{k}:" for k in ("wait", "slam", "snapshot", "layer", "link"))
 # a look that ended with nothing said of the pallet: its stand not shown, no frame in time, a gap in the frames, an exception
-LOOK_LOST = ("stop_ended", "stop_changed", "frames_short", "camera_changed", "worker_failed")
+# the page away for a moment
+LOOK_LOST = ("stop_ended", "stop_changed", "frames_short", "camera_changed", "worker_failed", "lease_changed")
 GO_WAY_S = 120.0
 # the approach's own ends the way is drawn anew after, from where it stopped; until GO_WAY_S goes by with the truck no
 # GO_NEARER_M nearer. Read out of line at its stand, it comes up again to where the camera had the pallet, until GO_WAYS
@@ -3837,6 +3838,8 @@ class RealLoop:
         if rl is not None and rl.get("state") in ("going", "gone_in"):
             self._go_tick(rl, now_ns)
             return
+        if self._look_waits_for_page(rl, now_ns):
+            return
         if (rec_.busy() or self._go_way(rl, now_ns) or self._go_stranded(rl, now_ns) or self._go_look(rl, now_ns)
                 or self._go_read(rl, now_ns)):
             return
@@ -4503,6 +4506,20 @@ class RealLoop:
             return False
         rl["handled"], rl["looked"] = None, False
         return True
+
+    def _look_waits_for_page(self, rl: dict | None, now_ns: int) -> bool:
+        """At the look's stand and nobody at the page: nothing moves and nothing is judged for as long as a lost operator is
+        waited for on the way (``operator_wait_s``); the same operator's page back, the camera looks from here again."""
+        a = self.link.a
+        if rl is None or a.lease is not None:
+            if rl is not None and rl.pop("no_page", None) is not None and rl.get("broken") is not None:
+                rl["broken"] = (int(now_ns), rl["broken"][1])
+            return False
+        if (not rl.get("goes_on") or rl.get("state") is not None or self.recognition.handoff is None
+                or a.config.auto_lease_loss != "wait" or self.core.commands.status in self.MISSION_ACTIVE):
+            return False
+        since = rl["no_page"] = rl.get("no_page") or int(now_ns)
+        return now_ns - since <= a.config.operator_wait_s * 1e9
 
     @staticmethod
     def _look_lost_for_good(rl: dict, why: str, now_ns: int) -> bool:

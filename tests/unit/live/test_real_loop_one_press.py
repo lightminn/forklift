@@ -1561,6 +1561,39 @@ def test_a_page_that_comes_back_on_the_way_is_the_same_operators_and_the_camera_
     assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
 
 
+@pytest.mark.parametrize("away", [1, 400])  # a tick, 8 s: past the look's own 5 s
+def test_a_page_lost_while_the_camera_reads_calls_nobody_and_it_reads_again(away):
+    """UBAI 1189051, 2026-12-29: the look ended ``lease_changed`` and the person was called, the same page long back."""
+    r = press_rig({"reloc": True})
+    r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.loop.recognition.busy(), limit=4000)
+    cut(r)
+    r.tick(away)
+    assert r.loop.recognition.observe["status"] == "lease_changed" and "person" not in notes(r)
+    back(r)
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in", r.loop.relook_last
+
+
+def test_a_page_that_comes_back_as_another_operators_leaves_the_look_to_the_person():
+    r = press_rig({"reloc": True})
+    r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.loop.recognition.busy(), limit=4000)
+    lease = r.arbiter.lease
+    cut(r)
+    r.arbiter.lease = dataclasses.replace(lease, client_id="another", lease_id="another-1")
+    r.tick(20)
+    assert r.loop.relook_last["state"] == "person" and r.loop.relook_last["why"] == "lease_changed", r.loop.relook_last
+
+
 def test_another_operators_lease_is_not_the_one_that_started():
     r = press_rig()
     put(r)
