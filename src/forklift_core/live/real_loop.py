@@ -1039,6 +1039,8 @@ class RealLoop:
                 fresh = dataclasses.replace(ev, slam=lambda n: dataclasses.replace(
                     self.evidence.slam(n), pose_reply_ns=n))
                 why = ra.auto_ready_refusal(now_ns, stage, fresh, bypass=self._tick_bypass)
+        if stage == "drive" and self._awaits_scans() and (why is None or why == SLAM_OLD or why.startswith(("layer:", "wait:"))):
+            why = self.NEW_SCANS  # nothing is asked, adopted or armed on what was seen before the break
         if stage == "drive" and not ra.latches(why):
             # P4b-2 §2 item 9 (None without a claim): a failed record latches ahead of an ordinary wait (Codex
             # P4b-2b-2 round 1 P2-2); its own wait only when nothing else is in the way
@@ -5561,6 +5563,8 @@ class RealLoop:
     def _planning_ready(self) -> bool:
         if self.real_layer is None:
             return True
+        if self._awaits_scans():
+            return False
         if self.frozen is not None and self.frozen.kind == "C" and self.real_layer.installed_c_raw() is None:
             return False  # 10b-3b: C's grids all come from one result carrying the raw snapshot
         return self.real_layer.planning_grid(self._planning_key()) is not None
@@ -7605,29 +7609,42 @@ class RealLoop:
             self._emit({"t": "imu_watch", "event": "on", "ns": int(now_ns), "why": self.imu_off})
             self.imu_off = None
 
-    _scans_since = None  # (mission, since when): its preparation waits for the scans' map to come back
+    _scans_away = None  # {mission_id, since_s, last_s}: its preparation waits for new scans (docs/plans/2026-12-29-new-scans.md)
+    NEW_SCANS = "wait:new_scans"
 
-    def _waits_for_scans(self, now_ns: int, t: float, end: str | None, why: str | None) -> bool:
-        """The scans' stream broke, was lost or came too late as a mission is prepared: nothing is armed and nothing moves, so
-        the plan asked on the old map goes and the preparation waits for the new one (docs/plans/2026-12-29-new-scans.md).
-        A worker that died is no such break."""
-        cmds, lay = self.core.commands, self.real_layer
-        if cmds.status not in ("accepted", "preparing") or self.permit.state != ra.OFF:
-            self._scans_since = None
+    def _awaits_scans(self) -> bool:
+        a, cmds = self._scans_away, self.core.commands
+        return (a is not None and a["mission_id"] == cmds.mission_id and cmds.status in ("accepted", "preparing")
+                and self.permit.state == ra.OFF)
+
+    def _scans_back(self, now_ns: int, t: float) -> bool:
+        """What was seen after the break is in: its own map, and the pose of a scan of it."""
+        last, newest = self._scans_away["last_s"], self.real_layer.installed_newest_s()
+        if not self.real_layer.ok(t) or newest is None or newest <= last:
             return False
+        return not self._epoch_mode or self._bypassed("slam") or (
+            self._fresh_ns is not None and self._t(self._fresh_ns) > last and not self._stale_now(now_ns, t))
+
+    def _scans_tick(self, now_ns: int, t: float) -> None:
+        """The scans' stream broke, was lost or its map came too late as a mission is prepared: nothing is armed and nothing
+        moves, so what was asked on the old map goes, and the preparation waits for the new map and pose and plans on them.
+        A map process that died is no such break."""
+        cmds, lay = self.core.commands, self.real_layer
+        if not self._awaits_scans():
+            self._scans_away = None
+        if cmds.status not in ("accepted", "preparing") or self.permit.state != ra.OFF:
+            return
+        end = lay.watchdog(t)
         if end in SCANS_AWAY:
             lay.end_taken()
             self.core.abandon_jobs(t)
-            if self._scans_since is None or self._scans_since[0] != cmds.mission_id:
-                self._scans_since = (cmds.mission_id, float(t))
+            self.core.prepare_attempts = 0  # broken off for it, no input that changed
+            if self._scans_away is None:
+                self._scans_away = {"mission_id": cmds.mission_id, "since_s": float(t), "last_s": float(t)}
                 self.warn(t, "prepare_new_scans", {"why": end})
-        elif self._scans_since is None or self._scans_since[0] != cmds.mission_id:
-            return False
-        elif end in LAYER_ENDS:
-            return False
-        if lay.ok(t):
-            self._scans_since = None
-        return end in SCANS_AWAY or self._scans_since is not None and str(why or "layer:").startswith(("layer:", "wait:"))
+            self._scans_away["last_s"] = float(t)
+        elif self._scans_away is not None and self._scans_back(now_ns, t):
+            self._scans_away = None
 
     def _before_arm(self) -> bool:
         """A mission the permit does not collect yet: accepted or preparing, or adopted and running with the permit
@@ -8501,7 +8518,7 @@ class RealLoop:
         self._hold_extract_grant(t)
         # a lost scan source latches below (the watchdog): the pose it aged is not read open ahead of that
         self._steer_wanted = self._steer_told = None
-        self._stale_read = self._stale_wait_read(now_ns, t, stale_out_) or self._start_pose_old(now_ns, t) or (
+        self._stale_read = self._stale_wait_read(now_ns, t, stale_out_) or self._start_pose_old(now_ns, t) or self._awaits_scans() or (
             self.real_layer is not None and self.real_layer.source_ended)
         if core.slam is not None:
             # this tick's wheel stand (no SLAM term), before the control pose and after the stale wait's word on its read
@@ -8540,10 +8557,9 @@ class RealLoop:
                 # a fault before the ARM latches and ends the mission whether or not a plan is out yet (design 1.2,
                 # round 3 P2-4; Codex 5a impl P2-2: waiting for the planning grid included; round 3 P1: the adopted
                 # mission waiting for its new grid before the ARM too)
+                self._scans_tick(now_ns, t)
                 why_ = self._ready(now_ns, "drive")
                 lw_ = self.real_layer.watchdog(t)
-                if self._waits_for_scans(now_ns, t, lw_, why_):
-                    why_ = lw_ = None
                 if lw_ in LAYER_ENDS:
                     why_ = f"layer:{lw_}"  # the layer's own end names the cause, not "missing" (round 5 P3)
                 elif why_ == "layer:missing" and self._odom_broken:
@@ -10195,7 +10211,7 @@ class RealLoop:
         """Plan 2.4: a stale answer may wait (rather than latch) -- the real source's epochs, driving under a running
         mission, SLAM not bypassed, the tracker past its warm-up with a correction, a processed reply seen in this
         epoch, and a timer (if any) of this mission and epoch."""
-        if not self._epoch_mode or self._bypassed("slam"):
+        if not self._epoch_mode or self._bypassed("slam") or self._awaits_scans():
             return False
         cmds = self.core.commands
         if not self._stale_wait_stage() or cmds.mission_id is None or self._fresh_ns is None:
@@ -10392,8 +10408,8 @@ class RealLoop:
         p, cmds = self._prepare, self.core.commands
         if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id:
             return None
-        if self._scans_since is not None and self._scans_since[0] == cmds.mission_id:
-            return {"on": "scans", "since_s": float(t - self._scans_since[1]), "dropped": int(p["dropped"])}
+        if self._awaits_scans():
+            return {"on": "scans", "since_s": float(t - self._scans_away["since_s"]), "dropped": int(p["dropped"])}
         if t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
