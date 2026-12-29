@@ -36,5 +36,19 @@ P2: the above. P2: `newest`'s side was not asserted any more: it is. Signs, fram
 
 ## Results
 
-Pending: `w_side` and `w_both` against `w_off` and `w_on`, twelve scenes, and with the camera 5 mm aside of the forks in every way in
-(supposed: the records cannot tell it).
+Twelve scenes a set (a pallet turned 30 degrees to either side, one 20 cm aside; seeds 3-6), with the errors of the truck's records; the mock
+is easier than the truck. Every run of every set complete, nobody called, no leg touched. The room is the least a blade had to a leg on the
+way in and out again.
+
+| set | room, least / middle (mm) |
+|---|---|
+| neither | 16.1 / 31.1 |
+| back and lined up again (`goes_in_aside`) | 16.7 / 38.6 |
+| this | 28.9 / 39.5 |
+| both | 30.9 / 37.5 |
+| the gyro's heading | 8.9 / 36.7 |
+| the gyro's heading, and lined up again (as on main) | 26.2 / 36.2 |
+| all three, the camera 5 mm to one side of the forks | 31.1 / 37.4 |
+| all three, 5 mm to the other | 30.9 / 39.1 |
+
+The camera aside by 5 mm in every way in is supposed: the records cannot tell it. The switch stays off until the user says otherwise.
