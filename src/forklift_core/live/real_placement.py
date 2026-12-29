@@ -608,7 +608,7 @@ class MapPlacement:
         return [seen.x_m, seen.y_m, seen.yaw_rad]
 
     def _over(self, put: dict, pose, less_m: float = 0.0) -> bool:
-        half = (self.size[0] / 2 - less_m, self.size[1] / 2 - less_m)
+        half = (self.size[0] / 2 - less_m - 1e-6, self.size[1] / 2 - less_m - 1e-6)  # (side by side, touching: apart)
         return bool(obb_overlap([put["pose"][:2]], half, [put["pose"][2]], pose[:2], half, pose[2])[0])
 
     def _in_drop(self, put: dict) -> bool:
