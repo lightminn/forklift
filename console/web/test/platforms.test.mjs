@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
-import { asDrawn, cameraWord, createPlatforms, edgeAt, inside, measured, into, outOf, platformView, scanAsk, scanWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
+import { asDrawn, cameraWord, createPlatforms, edgeAt, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
 import { BOX } from "../js/moves.js";
 import { clearOf } from "../js/pagemap.js";
 
@@ -241,6 +241,8 @@ test("how going round ended is said", () => {
   assert.ok(no.warn && no.word.includes("못 찾음") && !no.word.includes("그려"));
   assert.match(scanWord({ ok: false, why: "그만두었습니다", drawn: true }).word, /본 만큼 그려/);
   assert.deepEqual(scanAsk({ id: "a-2", x: 1, y: 2 }, null, [], () => "new"), { id: "a", at: [1, 2] });
+  assert.equal(scanAsk({ id: "a-4", x: 1, y: 2 }, null, [], () => "new").id, "a");
+  assert.deepEqual([{ gone: true }, { pick: "place" }, { pick: null }].map(overScan), [true, true, false]);
   assert.deepEqual(scanAsk(null, [3, 4], [], () => "new"), { id: "new", at: [3, 4] });
   assert.deepEqual(scanAsk(null, [0.1, 0], [{ id: "b", x: 0, y: 0, deg: 0, deep: 1, wide: 1 }], () => "new"), { id: "b", at: [0.1, 0] });
 });

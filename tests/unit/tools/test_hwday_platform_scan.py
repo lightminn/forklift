@@ -16,18 +16,23 @@ import platform_scan as ts  # noqa: E402
 from platform_looks import look  # noqa: E402
 
 from forklift_core.perception.platform_outline import cells  # noqa: E402
+from forklift_core.survey import platform_scan as ps  # noqa: E402
 
 AT, LENS, HIGH = (2.4, 0.0, 0.0), 0.959, 0.33
 BOARD = [(0.0, 0.0, 0.8, 0.8)]
+BODY = (1.29, 0.17, 0.36)
+KEPT = []  # the boxes each drive was told
 
 
-def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0)):
+def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0), boards=BOARD, mapped=True):
     """``drives``: what comes of each drive, by its number: a kind of End, and where the truck then stands; else it arrives."""
     truck, went, told, looked = [start], [], [], []
+    KEPT.clear()
     c = SimpleNamespace(state={}, lease=None, put=lambda e, **k: told.append((e, k)), check=lambda: None)
 
-    async def drive(c, a, to):
+    async def drive(c, a, to, boxes=()):
         went.append(to)
+        KEPT.append(boxes)
         if (said := drives.get(len(went))) is not None:
             truck[0] = said[1] or truck[0]
             raise said[0]("x")
@@ -38,11 +43,11 @@ def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0)):
         looked.append(here)
         dx, dy = AT[0] - here[0], AT[1] - here[1]
         near = dx * math.cos(here[2]) + dy * math.sin(here[2]), dy * math.cos(here[2]) - dx * math.sin(here[2])
-        got, top, high = cells(look(here, BOARD, AT, lens=HIGH, lens_x=LENS), (LENS, 0.0, HIGH), surface_m=surface_m, near=near)
+        got, top, high = cells(look(here, boards, AT, lens=HIGH, lens_x=LENS), (LENS, 0.0, HIGH), surface_m=surface_m, near=near)
         return {"cells": (got * (1000, 1000, 10)).round().tolist(), "surface_m": top, "lens": [LENS, 0.0], "lens_m": high} if surface_m or top else {}
 
     async def shown(c, boxes):
-        return True
+        return mapped
 
     for k, v in {"drive": drive, "look": see, "shown": shown, "place_of": lambda c, gid=None: truck[0], "say": lambda *a, **k: None}.items():
         monkeypatch.setattr(ts, k, v)
@@ -67,3 +72,23 @@ def test_where_a_drive_broke_off_with_the_platform_in_view_it_is_looked_at(monke
 def test_another_end_of_the_drive_ends_the_scan(monkeypatch):
     with pytest.raises(pg.End):
         scanned(monkeypatch, {1: (pg.End, None)})
+
+
+def test_a_side_there_was_no_way_to_is_tried_once_more_from_elsewhere(monkeypatch):
+    long = [(0.0, 0.0, 1.7, 0.8)]
+    parts, went, _, _ = scanned(monkeypatch, {1: (pg.NoWay, None), 3: (pg.NoWay, None)}, boards=long)
+    ways = [round(math.degrees(q[2]) / 10) * 10 % 360 for q in went]
+    assert ways == [0, 270, 180, 90, 180] and not any(p.unseen for p in parts)
+    went = scanned(monkeypatch, {k: (pg.NoWay, None) for k in range(1, 40)}, boards=long)[1]  # none anywhere, the truck where it was: no more tries
+    assert len(went) <= 4
+
+
+def test_one_before_the_one_touched_is_kept_off_and_not_taken_for_it(monkeypatch):
+    two = [(-1.1, 0.0, 0.8, 0.8), (0.0, 0.0, 0.8, 0.8)]
+    parts, went, looked, _ = scanned(monkeypatch, {}, start=(-0.8, 0.0, 0.0), boards=two, mapped=False)
+    assert len(parts) == 1 and math.dist((parts[0].x, parts[0].y), AT[:2]) < 0.05 and not parts[0].unseen
+    assert all(KEPT)  # not on the map yet: told with the drive itself
+    for boxes, to in zip(KEPT, went, strict=True):
+        for b in boxes:
+            assert ps.apart(b, to, BODY) > 0.0
+

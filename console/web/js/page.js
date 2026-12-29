@@ -16,7 +16,7 @@ import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, pu
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
-import { asDrawn, cameraWord, createPlatforms, inside, LOST, measured, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
+import { asDrawn, cameraWord, createPlatforms, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
 import { displayState, poseWaiting } from "./placement.js";
 import { releasedField } from "./parts.js";
@@ -529,7 +529,8 @@ function connectMedia() {
 
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
-  M.down = M.aim = null; // a place being pressed starts nothing after it
+  M.down = M.aim = P.tap = null; // a place being pressed starts nothing after it
+  platforms.letgo();
   Object.assign(G, { resume: null, held: session.state?.goto?.goal?.goal_id ?? null }); // a watch must not come before a STOP kept back by the link
   keptStop(G.held);
   S.r = null;
@@ -928,7 +929,7 @@ map.addEventListener("pointerdown", (e) => {
     spot.letgo();
     return marks.drop_new();
   }
-  if (P.on && P.spot && e.button === 0 && S.view.fitted) return void (P.tap = to);
+  if (P.on && P.spot && e.button === 0 && S.view.fitted) return void Object.assign(P, { tap: to, tapGen: genNow() });
   if (P.on && scanning()) return; // the map is dragged: what stands there is the truck's to say
   if (P.on && e.button === 0 && S.view.fitted) return platforms.down(world(to), S.view.scale);
   if (S.screen === "map" || S.care || e.button !== 0 || !S.view.fitted) return;
@@ -966,7 +967,7 @@ for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
       G.moved = true;
     } else spot.letgo();
   }
-  if (t === "pointerup" && P.tap && P.on && P.spot) goRound(world(P.tap));
+  if (t === "pointerup" && P.tap && P.on && P.spot && P.tapGen === genNow()) goRound(world(P.tap));
   P.tap = null;
   keepPlatform(platforms.up());
   settleDrop();
@@ -1086,7 +1087,7 @@ function draw() {
   const walls = operates() && kindNow() === "wide" && to?.on === null && !oper.job && !marks.held ? wallsNear() : null;
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
-    move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
+    move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched && !scanning(), anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
@@ -1100,6 +1101,7 @@ function draw() {
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? scanning() && !operates() || (st?.goto || operates()) && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
   watchScan();
+  if (scanning() && overScan(card0)) P.on = false;
   $("tool").hidden = P.on || !drawable;
   const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : P.camera, scan: operates() || !hub.status?.round ? null : { ...hub.status.round.scan, spot: P.spot } }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;

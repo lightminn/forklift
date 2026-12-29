@@ -6,7 +6,7 @@ on the map is 1 to 3 cm and about 1 deg off from stand to stand, so a look is fi
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -19,6 +19,8 @@ STRIP_M = 0.04
 PARTS, LEAST_STRIPS = 3, 3  # rectangles at most; strips in one at least
 PART_COST = 0.35  # m of ends off their rectangle's, summed over the strips, that one more has to save
 LEAST_CELLS = 100  # 0.04 m2
+TOUCH_M = 0.10  # a finger on the map is off by
+LOOSE_CELLS, LOOSE_M, CRUMBS = 12, 0.8, 3  # a piece of the top seen by itself, so near: the platform may go on to it
 NEXT_M, HIDDEN_M = 0.10, 0.60  # the floor this near an end shows it, farther by what the platform hides behind it from the lens, at most so much
 
 
@@ -77,6 +79,46 @@ class PlatformMap:
         self.moved.append(by)
         lx, ly = _turned(lens[0], lens[1], pose[2] + by[2])
         self.eyes.append((lx + pose[0] + by[0], ly + pose[1] + by[1], 0.0 if not top or lens_high <= top else top / (lens_high - top)))
+
+    def is_there(self, parts) -> bool:
+        """Whether ``parts`` are what was touched: on it to within TOUCH_M, or the floor was seen there and they are the nearest."""
+        for p in parts:
+            u, v = _turned(self.at[0] - p.x, self.at[1] - p.y, -p.yaw)
+            if abs(u) < p.depth / 2 + TOUCH_M and abs(v) < p.width / 2 + TOUCH_M:
+                return True
+        m, r = self.n // 2, round(TOUCH_M / CELL_M)
+        near = np.s_[m - r:m + r, m - r:m + r]
+        return bool(parts) and int((self.seen[near] > 0).sum()) >= 10 and not (self.on[near] > 0.5 * self.seen[near]).any()
+
+    def _loose(self, top, one, floor):
+        """[(cell of ``one``, the middle of it)] of the pieces of ``top`` near ``one`` with no floor seen between them; far off a top is
+        seen in crumbs, those within CRUMBS cells of each other are one piece."""
+        reach, got = round(LOOSE_M / CELL_M), []
+        rim = np.argwhere(one & ~(np.roll(one, 1, 0) & np.roll(one, -1, 0) & np.roll(one, 1, 1) & np.roll(one, -1, 1)))
+        lo, hi = np.maximum(rim.min(0) - reach, 0), rim.max(0) + reach + 1
+        rest = np.zeros_like(top)
+        rest[lo[0]:hi[0], lo[1]:hi[1]] = (top & ~one)[lo[0]:hi[0], lo[1]:hi[1]]
+        wide = rest.copy()
+        for _ in range(CRUMBS):
+            w = wide.copy()
+            w[1:] |= wide[:-1]
+            w[:-1] |= wide[1:]
+            w[:, 1:] |= wide[:, :-1]
+            w[:, :-1] |= wide[:, 1:]
+            wide = w
+        while rest.any():
+            seed = np.zeros_like(top)
+            seed[tuple(np.argwhere(rest)[0])] = True
+            c = np.argwhere(_touching(wide, seed) & rest)
+            rest[c[:, 0], c[:, 1]] = False
+            if len(c) < LOOSE_CELLS:
+                continue
+            d = ((rim[:, None, :] - c[None, :, :]) ** 2).sum(-1)
+            a, b = (q[k] for q, k in zip((rim, c), np.unravel_index(int(d.argmin()), d.shape), strict=True))
+            way = np.rint(np.linspace(a, b, 2 * int(math.dist(a, b)) + 2)).astype(int)
+            if d.min() <= reach**2 and not floor[way[:, 0], way[:, 1]].any():
+                got.append((a, np.rint(c.mean(0)).astype(int)))
+        return got
 
     def _next(self, x, y, wx, wy):
         """How far past an end at (x, y), its outside along (wx, wy), the floor may begin to be seen."""
@@ -138,7 +180,18 @@ class PlatformMap:
             return []
         rim = one & ~(np.roll(one, 1, 0) & np.roll(one, -1, 0) & np.roll(one, 1, 1) & np.roll(one, -1, 1))
         fits = [self._cut(gx, gy, one, floor, w) for w in self._ways(gx[rim], gy[rim])]
-        return min(fits, key=lambda q: q[0])[1]
+        parts = min(fits, key=lambda q: q[0])[1]
+        for a, b in self._loose(top, one, floor):  # a side towards such a piece is not its end yet
+            ax, ay, bx, by = (float(g[tuple(q)]) for q in (a, b) for g in (gx, gy))
+
+            def out(p, x, y):
+                u, v = _turned(x - p.x, y - p.y, -p.yaw)
+                return max((u - p.depth / 2, "back"), (-u - p.depth / 2, "front"), (v - p.width / 2, "left"), (-v - p.width / 2, "right"))
+            k = min(range(len(parts)), key=lambda k: out(parts[k], ax, ay)[0])
+            side = out(parts[k], bx, by)[1]
+            if side not in parts[k].unseen:
+                parts[k] = replace(parts[k], unseen=(*parts[k].unseen, side))
+        return parts
 
     @staticmethod
     def _ways(x, y):

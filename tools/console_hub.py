@@ -981,14 +981,18 @@ class Hub:
         ids = site_platforms.scan_ids(one)
         was = [p for p in self.platforms_of(map_id) if p["id"] in ids]
 
-        async def keep(said, last):
+        async def keep(said, last, ended=True):  # ``ended``: by itself
             try:
-                items = was if said is None or last and not said["seen"] else site_platforms.scanned(one, said, last)
+                part = last and was and not ended and said is not None and any(r[5] for r in said["seen"])  # measured anew and broken off
+                items = was if said is None or part or last and not said["seen"] else site_platforms.scanned(one, said, last)
                 async with self._platform_lock:
                     await asyncio.to_thread(site_platforms.swap, root, map_id, ids, items)
+                return items is not was
             except (OSError, ValueError, LookupError, TypeError) as exc:  # the round goes on: only the map is not the newest
                 log(f"platform_scan: {map_id}: {exc}")
-            self.changed()
+                return None
+            finally:
+                self.changed()
         return await self.round.scan_start(msg.get("at"), keep)
 
     async def round_stop(self) -> tuple[bool, str | None]:

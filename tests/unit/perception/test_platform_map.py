@@ -84,3 +84,27 @@ def test_the_platform_is_meant_and_not_what_stands_on_it():
     p, on_it = look(s, BOARD, at), look(s, [(0.1, 0.0, 0.3, 0.42)], at, top=0.121)
     p = np.concatenate((p, on_it[on_it[:, 2] > 0.09]))
     assert cells(p, (LENS_X, 0.0, 0.33), near=turned(at[0] - s[0], at[1] - s[1], -s[2]))[1] == pytest.approx(0.03, abs=0.002)
+
+
+def test_a_piece_seen_by_itself_keeps_the_side_towards_it_open():
+    """Its end of two widths past the picture's edge, all its other edges seen: 42 cm of the truck day's board were left out."""
+    at = (4.0, 1.0, 0.0)
+    m, _ = together(BOARD, [(40.0, 1.3)], at=at)
+    assert any(p.unseen for p in m.parts())
+    m, _ = together([(0.0, 0.5, 0.5, 0.5), (0.0, -0.5, 0.5, 0.5)], [(0.0, 1.4)], at=at)
+    assert all(not {"left", "right"} & set(p.unseen) for p in m.parts())  # the floor was seen between those
+
+
+def test_whether_it_is_the_one_touched():
+    """Two boards one behind the other, the far one touched: the near one is not it."""
+    at = (4.0, 1.0, 0.0)
+    two = [(-1.1, 0.0, 0.8, 0.8), (0.0, 0.0, 0.8, 0.8)]
+    for boards, dist, there in ((two, 2.3, False), (two, 1.3, True), ([(0.0, 0.0, 0.8, 0.8)], 1.3, True)):
+        s = stand(at, 0.0, dist)
+        got = cells(look(s, boards, at), (LENS_X, 0.0, 0.33))
+        m = PlatformMap(at[:2])
+        m.add(got[0], s, (LENS_X, 0.0), *got[1:])
+        assert m.parts() and m.is_there(m.parts()) == there, dist
+    beside = PlatformMap((at[0], at[1] + 0.6))  # the floor beside it touched
+    beside.add(got[0], s, (LENS_X, 0.0), *got[1:])
+    assert beside.is_there(beside.parts()) and not beside.is_there([])

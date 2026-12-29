@@ -69,6 +69,7 @@ WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
+KEEP_OFF = ()  # boxes the drive over the map goes round besides (platform_scan.py): [x, y, rad, depth, width]
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
 ROOM_M = 0.03  # a way shorter than this shows the camera nothing new
@@ -846,7 +847,7 @@ async def goto(c, a, way=None, wait=True):
         await drop_ahead(c, a, until)
         a.then = None  # once
     try:
-        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[] if box is None else [box], **narrow(a))
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a))
     except s.Refused as no:
         if no.reason not in ("place_undecided", "place_pending"):
             raise
@@ -997,7 +998,7 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
             for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2])) if ended.get("end") in ("failed", "stopped") else None
             if for_s is None:
-                raise (End if lost or ended.get("end") != "failed" else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
+                raise (End if lost or ended.get("end") not in ("failed", "stopped") else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
                     " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else ""))
             c.put("goto_again", why=why, after_s=for_s, n=way.n)
             say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)

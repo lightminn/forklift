@@ -26,6 +26,7 @@ from forklift_core.survey.platform_scan import apart  # noqa: E402
 
 BODY = (1.29, 0.17, 0.36)
 LENS, HIGH = 0.959, 0.33
+OFF_M = 0.05  # an edge drawn off by at most
 TWO = [(0.0, 0.0, 0.9, 0.81), (0.655, 0.2, 0.41, 0.41)]  # the board of 2026-12-29
 CASES = {  # the boards in the platform's frame, where that stands on the map, the point touched from its middle, what else stands in the room
     "two_widths": (TWO, (3.4, 0.3, math.radians(11.0)), (0.1, -0.1), ()),
@@ -74,11 +75,11 @@ class Seer(threading.Thread):
                 (self.looks / "answer.tmp").replace(self.looks / "answer.json")
 
 
-def covered(boxes, x, y):
+def covered(boxes, x, y, more=0.0):
     ok = np.zeros(x.shape, bool)
     for bx, by, w, depth, width in boxes:
         u, v = (x - bx) * math.cos(w) + (y - by) * math.sin(w), (y - by) * math.cos(w) - (x - bx) * math.sin(w)
-        ok |= (np.abs(u) < depth / 2) & (np.abs(v) < width / 2)
+        ok |= (np.abs(u) < depth / 2 + more) & (np.abs(v) < width / 2 + more)
     return ok
 
 
@@ -111,11 +112,13 @@ def test_a_platform_touched_on_the_map_is_gone_round_and_measured(run, tmp_path,
     gap = min(apart(b, q, BODY) for _, q in a["truth_path"] for b in real)
     gx, gy = np.meshgrid(np.arange(at[0] - 2, at[0] + 2, 0.01), np.arange(at[1] - 2, at[1] + 2, 0.01))
     mine, true = covered([(*p["pose"], p["depth_m"], p["width_m"]) for p in got], gx, gy), covered(real, gx, gy)
+    drawn = [(*p["pose"], p["depth_m"], p["width_m"]) for p in got]
+    short, over = (int((q & ~covered(b, gx, gy, OFF_M)).sum()) for q, b in ((true, drawn), (mine, real)))  # cm2 farther out than that
     same = float((mine & true).sum() / max(1, (mine | true).sum()))
     unseen = sorted({k for p in got for k in p.get("unseen", ())})
     rows = [json.loads(q) for f in (tmp_path / "logs").glob("*_platform_scan_*.jsonl") for q in f.read_text().splitlines()]
     moves = [m["mono_ns"] / 1e9 for m in rows if m["e"] in ("scan_look", "result")]
-    evidence = {"same": round(same, 3), "gap_m": round(gap, 3), "unseen": unseen, "looks": kept["cam"].asked, "took_s": round(moves[-1] - moves[0], 1) if moves else None,
+    evidence = {"same": round(same, 3), "short_cm2": short, "over_cm2": over, "gap_m": round(gap, 3), "unseen": unseen, "looks": kept["cam"].asked, "took_s": round(moves[-1] - moves[0], 1) if moves else None,
                 "no_way": [m["key"] for m in rows if m["e"] in ("scan_no_way", "scan_not_there")], "room": _touched(a["truth_path"]),
                 "why": [q for q in a["page"]["out"].splitlines() if "중단" in q], "parts": [[round(v, 3) for v in (*p["pose"], p["depth_m"], p["width_m"])] for p in got]}
     rt_evidence._line({"platform_scan": name}, evidence)
@@ -125,6 +128,6 @@ def test_a_platform_touched_on_the_map_is_gone_round_and_measured(run, tmp_path,
     assert gap > 0.03, evidence  # nothing but this tells the truck of a platform
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
     if name == "long_and_shut_in":  # its back is seen from nowhere the truck can go: said, and guessed no farther than was seen
-        assert same > 0.6 and unseen in (["back"], []), evidence
+        assert same > 0.6 and over == 0 and (unseen == ["back"] or unseen == [] and short == 0), evidence
     else:
-        assert same > 0.88 and unseen == [], evidence
+        assert same > 0.88 and short == over == 0 and unseen == [], evidence

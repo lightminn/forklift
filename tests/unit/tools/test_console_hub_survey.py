@@ -577,14 +577,14 @@ def test_what_a_drive_round_a_platform_sees_stands_on_the_map_and_what_was_there
 
     async def go():
         async with Rig(tmp_path, surveys=cfg) as r:
-            hub, given, lines = r.hub, [], []
+            hub, given, lines, by_itself = r.hub, [], [], [True]
 
             async def scan_start(at, keep):
                 given.append(at)
                 for said in lines:
                     await keep(said, False)
                     given.append({p["id"]: p for p in hub.platforms_of(hall)})
-                await keep(lines[-1] if lines else None, True)
+                given.append(await keep(lines[-1] if lines else None, True, by_itself[0]))
                 return True, None
 
             hub._map_ids = lambda: {hall}
@@ -601,11 +601,17 @@ def test_what_a_drive_round_a_platform_sees_stands_on_the_map_and_what_was_there
             for lines[:], left in (([off], ["p1", "p9"]), ([], ["p1", "p9"]), ([off, seen], ["p1", "p1-2", "p9"])):
                 assert await hub.platform_scan(ask) == (True, None)
                 if lines:  # kept off while it goes: none of its sides seen
-                    kept = given[-len(lines)]["p1"]
+                    kept = given[-len(lines) - 1]["p1"]
                     assert kept["width_m"] == 1.2 and set(kept["unseen"]) == {"front", "back", "left", "right"}
                 assert sorted(p["id"] for p in hub.platforms_of(hall)) == left
                 one = next(p for p in hub.platforms_of(hall) if p["id"] == "p1")
                 assert one == drawn if len(left) == 2 else (one["unseen"], one["width_m"]) == (["back"], 0.8)
+                assert given[-1] is (len(left) == 3)
+            whole = {**seen, "seen": [[*q[:5], []] for q in seen["seen"]]}
+            by_itself[0], was = False, hub.platforms_of(hall)  # measured once more and broken off
+            for lines[:], drawn_now in (([off, seen], False), ([off, whole], True)):  # with a side not seen: as it was; all seen: that
+                assert await hub.platform_scan(ask) == (True, None) and given[-1] is drawn_now
+                assert (hub.platforms_of(hall) == was) is not drawn_now
 
     run(go())
 

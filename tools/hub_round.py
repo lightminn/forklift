@@ -210,6 +210,16 @@ class Round:
         done = self.kept().get("done") or []
         return "lift" in done and "down" not in done
 
+    def lifting(self) -> bool:
+        """The lift was begun and broken off: the pallet may hang on the forks though that stage is not done."""
+        r = self.kept()
+        try:
+            m = json.loads((self.cfg.looks / "on_forks.json").read_text())
+            return "lift" not in (r.get("done") or []) and any(t.get("stage") == "lift" for t in r.get("tries") or []) and bool(
+                m.get("pose")) and not m.get("down") and not m.get("out")
+        except (OSError, ValueError, AttributeError):
+            return False
+
     def lowered(self) -> bool:
         """The pallet it carried is on the ground (or a platform) already, the forks still in it: told by the lowering itself."""
         try:
@@ -311,10 +321,11 @@ class Round:
 
     async def scan_start(self, at, keep) -> tuple[bool, str | None]:
         """The truck goes round the platform touched at ``at`` and measures it (tools/hwday/platform_scan.py). ``await keep(said, last)``:
-        each of its lines, for the map; ``last``: it has ended, by itself or not, with the last one's (None: none came)."""
+        each of its lines, for the map; ``last``: it has ended, by itself or not (a third argument), with the last one's (None: none
+        came). It gives whether that is on the map now, None where it could not be written."""
         if not isinstance(at, (list, tuple)) or len(at) != 2 or place([*at, 0.0]) is None:
             return False, "round_places_missing"
-        if self.carrying():
+        if self.carrying() or self.lifting():
             return False, "round_carrying"
         was = self.scan
         if self.running:
@@ -390,8 +401,10 @@ class Round:
         if scan is None:
             self.keep_end()
         else:
-            await scan(told, True)
-            self.scan = {**self.scan, "running": False, "ok": self.code == 0, "why": "그만두었습니다" if self.code in (130, -signal.SIGTERM) else self.said.why}
+            drawn = await scan(told, True, self.code == 0)
+            why = "그만두었습니다" if self.code in (130, -signal.SIGTERM) else self.said.why
+            self.scan = {**self.scan, "running": False, "ok": self.code == 0 and drawn is not None, "drawn": bool(drawn),
+                         "why": "지도에 저장하지 못했습니다" if drawn is None else why}
             self.said, self.code, self.ended_at = was
         self.log(f"round ended: {self.code}" + (f", {self.said.stage}: {self.said.why}" if self.code else ""))
         if self.proc is proc:

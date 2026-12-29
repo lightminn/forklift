@@ -6,8 +6,9 @@ from __future__ import annotations
 import math
 
 FIRST_M = 1.2  # a side of the square kept free round the point touched before anything is seen: the truck day's board was 0.8 by 1.25
-UNSEEN_M = 0.4  # and past a side nobody has seen
+UNSEEN_M = 0.8  # and past a side nobody has seen: a board of 1.7 m seen from 2 m off goes on for 0.7
 BODY_M = 0.05  # the truck stands there, so nothing kept off reaches nearer to it
+UNSEEN_LENS_M = 1.3  # before one that may lie so much nearer: the tips are 0.33 past the lens
 LENS_M = (1.0, 1.6)  # the lens before the side it looks at: the floor beside both corners in the picture (0.82 to each side at 1 m)
 SPOT_M = 1.3  # and before the point touched
 FAR_M = 2.2  # an end this far from the lens is still seen
@@ -47,15 +48,16 @@ def kept_off(parts, truck, body):
     """The boxes of ``parts`` (platform_map.Part), each longer past a side nobody has seen."""
     got = []
     for p in parts:
-        more = UNSEEN_M if p.unseen else 0.0
-        while True:
-            f, b, r, le = (more if k in p.unseen else 0.0 for k in ("front", "back", "right", "left"))
+        def longer(more, p=p):
+            f, b, r, le = (more.get(k, 0.0) for k in ("front", "back", "right", "left"))
             dx, dy = _turned((b - f) / 2, (le - r) / 2, p.yaw)
-            box = (p.x + dx, p.y + dy, p.yaw, p.depth + f + b, p.width + r + le)
-            if more <= 0.0 or apart(box, truck, body) >= BODY_M:
-                break
-            more = max(0.0, more - 0.05)
-        got.append(box)
+            return p.x + dx, p.y + dy, p.yaw, p.depth + f + b, p.width + r + le
+
+        def shorter(more):  # where the truck itself stands there is none
+            while any(more.values()) and apart(longer(more), truck, body) < BODY_M:
+                more = {k: max(0.0, v - 0.05) for k, v in more.items()}
+            return more
+        got.append(longer(shorter({k: v for q in p.unseen for k, v in shorter({q: UNSEEN_M}).items()})))
     return got
 
 
@@ -75,23 +77,27 @@ def _stand(x, y, heading, back_m, lens_m):
     return x - (back_m + lens_m) * math.cos(heading), y - (back_m + lens_m) * math.sin(heading), math.remainder(heading, 2 * math.pi)
 
 
-def stands(parts, at, truck, lens_m, tried=()):
+def _done(kind, heading, tried):
+    return any(k == kind and abs(math.remainder(heading - w, 2 * math.pi)) < math.radians(20.0 if kind == "spot" else 44.0) for k, w in tried)
+
+
+def stands(parts, at, truck, lens_m, tried=(), first=None):
     """[(key, the truck's pose)] still worth going to, the best first; [] when all is seen or nothing is left to try. ``lens_m``: the
-    lens before the rear axle."""
+    lens before the rear axle; ``tried``: keys, (kind, the way it looks); ``first``: the way the point is looked at first."""
     if not parts:
-        to = math.atan2(at[1] - truck[1], at[0] - truck[0])
-        keys = [(f"spot{k}", to + k * math.pi / 4) for k in (0, 1, -1, 2, -2, 3, -3, 4)]
-        return [(k, _stand(at[0], at[1], w, SPOT_M, lens_m)) for k, w in keys if k not in tried]
+        to = math.atan2(at[1] - truck[1], at[0] - truck[0]) if first is None else first
+        ways = [to + k * math.pi / 4 for k in (0, 1, -1, 2, -2, 3, -3, 4)]
+        return [(("spot", w), _stand(at[0], at[1], w, SPOT_M, lens_m)) for w in ways if not _done("spot", w, tried)]
     (x, y, w, depth, width), unseen = _round(parts)
     got = []
     for k in range(4):
         along, across = (width, depth) if k % 2 else (depth, width)
-        lens = min(max(LENS_M[0], (across / 2 + 0.12) / 0.8), LENS_M[1])
+        lens = min(max(UNSEEN_LENS_M if NAMES[k] in unseen else LENS_M[0], (across / 2 + 0.12) / 0.8), LENS_M[1])
         sees = {NAMES[k], NAMES[(k + 1) % 4], NAMES[(k + 3) % 4]}
         if lens + along < FAR_M:
             sees.add(NAMES[(k + 2) % 4])
-        n, key = len(sees & unseen), f"side{round((w + k * math.pi / 2) / (math.pi / 2)) % 4}"
-        if n and key not in tried:
+        n, key = len(sees & unseen), ("side", math.remainder(w + k * math.pi / 2, 2 * math.pi))
+        if n and not _done(*key, tried):
             to = _stand(x, y, w + k * math.pi / 2, along / 2 + lens, lens_m)
             got.append((math.dist(to[:2], truck[:2]) + TURN_COST * abs(math.remainder(to[2] - truck[2], 2 * math.pi)) - AWAY_COST * n, key, to))
     return [(key, to) for _, key, to in sorted(got)]

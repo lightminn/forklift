@@ -102,12 +102,14 @@ const CAMERA_KO = { platform_not_seen: "플랫폼의 앞 모서리와 양옆이 
 export const cameraWord = (why) => CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
 
 // The truck goes round one and measures it (hub_round.py scan_start): what to ask for, by the picked one or the point touched. One
-// drawn there is measured anew; the hub names a second rectangle of it with -2, -3.
+// drawn there is measured anew; the hub names a second rectangle of it with -2 and so on.
 export function scanAsk(p, at, list, newId) {
   const on = p ?? list.find((q) => inside(q, at));
-  return { id: on ? on.id.replace(/-[23]$/, "") : newId(), at: (at ?? [p.x, p.y]).map(cm) };
+  return { id: on ? on.id.replace(/-[2-4]$/, "") : newId(), at: (at ?? [p.x, p.y]).map(cm) };
 }
 const GUESSED = "점선으로 그린 변은 차가 못 본 곳이라 추정한 자리입니다. 재 보고 끌어서 고치세요.";
+// what is asked of a person, or tells that the truck is out of reach, before the card of a platform being gone round
+export const overScan = (card) => Boolean(card.gone || card.pick === "place");
 export function scanWord({ ok, why = null, unseen = [], drawn = false }) {
   if (!ok) return { word: `${why ?? "재다가 멈췄습니다"}.${drawn ? " 그때까지 본 만큼 그려 두었습니다." : ""}`, warn: true };
   return { word: unseen.length ? `차가 돌면서 쟀습니다. ${GUESSED}` : "차가 사방을 돌면서 쟀습니다. 다르면 끌어서 고치세요.", warn: false };

@@ -27,9 +27,9 @@ def test_before_anything_is_seen_a_square_round_the_point_but_not_over_the_truck
 
 def test_more_is_kept_off_past_a_side_nobody_saw():
     (x, y, _, depth, width), = ps.kept_off([board("back")], (0.0, 0.0, 0.0), BODY)
-    assert (x, y, depth, width) == pytest.approx((3.2, 0.0, 1.3, 0.8))
+    assert (x, y, depth, width) == pytest.approx((3.4, 0.0, 1.7, 0.8))
     (x, y, _, depth, width), = ps.kept_off([board("left", yaw=math.pi / 2)], (0.0, 0.0, 0.0), BODY)
-    assert (x, y, depth, width) == pytest.approx((2.8, 0.0, 0.9, 1.2))  # its left is the map's -x, towards the truck
+    assert (x, y, depth, width) == pytest.approx((2.6, 0.0, 0.9, 1.6))  # its left is the map's -x, towards the truck
     box, = ps.kept_off([board("front", x=2.0)], (0.0, 0.0, 0.0), BODY)
     assert ps.apart(box, (0.0, 0.0, 0.0), BODY) >= ps.BODY_M - 1e-9 and box[3] > 0.9
 
@@ -40,20 +40,24 @@ def test_all_seen_nowhere_to_go():
 
 def test_the_side_not_seen_is_looked_at_from_beside_or_from_opposite():
     got = ps.stands([board("back", depth=1.6)], (3.0, 0.0), (1.0, 0.0, 0.0), LENS)
-    assert {k for k, _ in got} == {"side1", "side2", "side3"}  # not from the front again: its far end is too far
-    assert got[0][0] in ("side1", "side3") and got[-1][0] == "side2"
+    ways = [round(math.degrees(w)) % 360 for (_, w), _ in got]
+    assert sorted(ways) == [90, 180, 270] and ways[-1] == 180  # not from the front again: its far end is too far
     for _, (x, y, w) in got:
         lens = x + LENS * math.cos(w), y + LENS * math.sin(w)
         assert 1.0 <= math.dist(lens, (3.0, 0.0)) and abs(math.remainder(math.atan2(-lens[1], 3.0 - lens[0]) - w, 2 * math.pi)) < 1e-6
         assert ps.apart((3.0, 0.0, 0.0, 1.6, 0.8), (x, y, w), BODY) > 0.3
-    left = ps.stands([board("back", depth=1.6)], (3.0, 0.0), (1.0, 0.0, 0.0), LENS, tried=("side1", "side3"))
-    assert [k for k, _ in left] == ["side2"]
+    left = ps.stands([board("back", depth=1.6)], (3.0, 0.0), (1.0, 0.0, 0.0), LENS, tried=[("side", math.pi / 2), ("side", -math.pi / 2)])
+    assert [round(math.degrees(abs(w))) for (_, w), _ in left] == [180]
+    assert ps.apart((3.4, 0.0, 0.0, 2.4, 0.8), left[0][1], BODY) >= 0.05  # the way there is planned with it 0.8 m longer
 
 
 def test_the_name_of_a_stand_holds_while_the_platform_grows_or_its_yaw_is_read_a_quarter_round():
-    a = dict(ps.stands([board("back", "left", "right", "front")], (3.0, 0.0), (0.0, 0.0, 0.0), LENS))
-    b = dict(ps.stands([board("back", "left", "right", "front", yaw=math.pi / 2 + 0.02)], (3.0, 0.0), (0.0, 0.0, 0.0), LENS))
-    assert set(a) == set(b) and all(abs(math.remainder(a[k][2] - b[k][2], 2 * math.pi)) < 0.03 for k in a)
+    every = ("back", "left", "right", "front")
+    for yaw in (0.0, math.radians(45.0)):
+        a = ps.stands([board(*every, yaw=yaw)], (3.0, 0.0), (0.0, 0.0, 0.0), LENS)
+        assert len(a) == 4
+        for k, _ in a:
+            assert len(ps.stands([board(*every, yaw=yaw + math.pi / 2 + 0.02)], (3.0, 0.0), (0.0, 0.0, 0.0), LENS, tried=[k])) == 3
 
 
 def test_with_nothing_seen_yet_the_point_is_looked_at_from_where_the_truck_comes_first():
@@ -62,3 +66,16 @@ def test_with_nothing_seen_yet_the_point_is_looked_at_from_where_the_truck_comes
     x, y, w = got[0][1]
     assert math.dist((x + LENS * math.cos(w), y + LENS * math.sin(w)), (3.0, 3.0)) == pytest.approx(ps.SPOT_M)
     assert ps.stands([], (3.0, 3.0), (0.0, 0.0, 0.0), LENS, tried=[k for k, _ in got]) == []
+
+
+def test_the_eight_ways_to_look_at_the_point_are_the_same_from_wherever_the_truck_stands():
+    tried, truck, first = [], (0.0, 0.0, 0.0), math.pi / 4
+    while got := ps.stands([], (3.0, 3.0), truck, LENS, tried, first):
+        tried.append(got[0][0])
+        truck = got[0][1]
+    assert len({round(math.degrees(w)) % 360 for _, w in tried}) == len(tried) == 8
+
+
+def test_a_side_the_truck_stands_at_takes_nothing_from_the_others():
+    box, = ps.kept_off([board("front", "back", x=2.0)], (0.0, 0.0, 0.0), BODY)
+    assert box[0] + box[3] / 2 == pytest.approx(2.0 + 0.45 + ps.UNSEEN_M)

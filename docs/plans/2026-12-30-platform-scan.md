@@ -9,13 +9,19 @@ Builds on `docs/plans/2026-12-29-platform-by-camera.md` (one look from where the
 2. Until something is seen, a square of 1.2 m round that point is kept off by the drive over the map: the LiDAR passes over a low board.
 3. The truck looks from where it stands if the point is in view, else it drives to the nearest stand that sees it
    (`survey/platform_scan.py stands`). Each look's cells are put onto the map and fitted to the earlier ones (`perception/platform_map.py`).
-4. What is seen replaces the square, 0.4 m more kept off past every side not seen yet. The next stand is one that sees such a side.
+   The wheels are first seen to count, as before a round (`pallet_ready.py wheels`), and a place on the map not there for a moment is waited for.
+4. What is seen replaces the square, 0.8 m more kept off past every side not seen yet (a board of 1.7 m seen from 2 m off goes on for 0.67 m).
+   The next stand is one that sees such a side. A piece of the top seen by itself with no floor seen before it keeps the side towards it not
+   seen. Where the point touched is on none of what was seen and was not seen as floor either, that is another platform: it is kept off with
+   the square, and the truck goes on to a stand that sees the point. What is kept off is told with the drive itself when the map drive has not
+   read it from the map within 4 s.
 5. It ends when every side was seen, or no stand is left. A stand without a way, or whose drive broke off, is left out and the next is
-   tried; broken off with the platform in view, it looks from there.
+   tried; broken off with the platform in view, it looks from there. One without a way is tried once more when the truck has moved 0.3 m.
 6. The platform is kept on the map as up to three rectangles (the board of 2026-12-29 has two widths). A side never seen is kept as
    `unseen` and drawn dashed: "점선은 추정". Pulling that edge, or typing the size, makes it the person's.
 
-Stopped or failed on the way: what was seen until then is kept; when nothing was, what was drawn there before stands again.
+Stopped or failed on the way: what was seen until then is kept; when nothing was, or one drawn before was measured anew and a side is not seen
+yet, what was drawn there before stands again. A map that could not be written is said.
 
 ## Who does what
 
@@ -25,11 +31,11 @@ Stopped or failed on the way: what was seen until then is kept; when nothing was
 - `tools/hwday/pallet_cam.py`: answers with the cells it sees (`cells`), 5 cm each with the share of them that is board.
 - The page: `platforms.js`, `page.js`, `pagemap.js`.
 
-It is refused while a pallet is on the forks (the pallet hides the floor before the lens) and while a round runs.
+It is refused while a pallet is on the forks, a lift broken off half way too (the pallet hides the floor before the lens) and while a round runs.
 
 ## Limits
 
-- The height is the first look's: the lowest level surface within 0.35 m of the point touched that has 15 % of what is seen there (a pallet
+- The height is that of the look nearest to the platform, the first one's: the lowest level surface within 0.35 m of the point touched that has 15 % of what is seen there (a pallet
   on the platform is higher). On the truck's own looks at the board of 30 mm it read 29 to 35 mm from the 11 stands before it and 19 to 25 from
   three farther ones, also where its sides are out of the picture; on bare floor none, but for one point 1.3 m off at the picture's edge.
   Until 2026-12-30 the first look asked for the front and both sides, and a long board or one on its corner was seen from nowhere (HIL). A platform lower than about 2 cm is not told from the floor.
@@ -43,7 +49,7 @@ than the 0.79 m of one look from the front. 0.02 to 0.06 s a look and 0.03 to 0.
 
 ## In the mock
 
-One run each on the mock truck, three of three (2026-12-30, 0c31c5b5f). The mock is easier than the truck: the camera is drawn, one pass each.
+One run each on the mock truck, three of three (2026-12-30, 0c31c5b5f, before the changes after the review; those: below). The mock is easier than the truck: the camera is drawn, one pass each.
 
 | case | to the first look | from there to the end | looks | drawn as | overlap with the real one | nearest to it | not seen |
 |---|---|---|---|---|---|---|---|

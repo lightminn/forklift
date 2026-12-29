@@ -101,7 +101,7 @@ def remove(root, map_id: str, platform_id) -> None:
         _write(root, map_id, [p for p in kept if p["id"] != platform_id])
 
 
-SCANNED = 3  # rectangles of one platform at most (perception/platform_map.py)
+SCANNED = 4  # rectangles of one platform at most (perception/platform_map.py), and what is kept off round the point touched
 
 
 def scan_ids(platform_id: str) -> list[str]:
