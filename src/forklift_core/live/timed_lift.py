@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.plant.lift_timed import (
-    H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, REPORT_GAP_US, LiftPress, LiftTimedEstimator,
+    H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, REPORT_GAP_US, SPEED_ERROR, LiftPress, LiftTimedEstimator,
 )
 
 AT_GOAL_M = 0.004  # no press for less: a tick's worth of travel either way
@@ -22,11 +22,13 @@ PRESS_US = 3_200_000  # a press asked for this long has ended on the board (its 
 EXTRA_PRESSES = 4  # presses the board ended early, over the ones the time needs
 TIME_FACTOR = 2.0  # a drive asked for this much longer than its height needs at the measured speed is over
 KEEP_STATES = 1000
+NEAR_M = 0.02  # a way so short from a known height may end over the reckoned limit
 # A lowering ends when something holds the motor: the H current stays this high this long. Truck 2026-12-21 at duty 0.6:
 # 0.6 A on the way down (2.4 A for the first 0.1 s), 5.4 A on the floor. Below about duty 0.35 a held motor draws less
 # than this, and the lowering ends by its time.
 HELD_MA = 3000
 HELD_US = 150_000
+# The top holds the motor the same way: 0.6 to 1.5 A on the way up, 5.2 A there (truck 2026-12-22 to -29).
 SHORT_OF_FLOOR_M = 0.02  # held further above the floor than this and the count's own error: told as a short drive
 
 
@@ -170,20 +172,33 @@ class TimedLift:
 
     # ------------------------------------------------------------------ the presses
     def _goal(self, goal_m: float) -> float:
-        return min(max(float(goal_m), 0.0), self.table.raise_limit_m)
+        """The very top is a goal of its own, driven to until it holds the motor. Any other stays where the count is sure to be
+        below it, save a little way from where the forks are known to stand (off a high platform)."""
+        g, limit = max(float(goal_m), 0.0), self.table.raise_limit_m
+        if self._top(g):
+            return self.table.top_m
+        if g <= limit or self._drive is not None and self._drive["asked"] == g:
+            return g if g <= limit else self._drive["goal"]
+        near = self.est.height_m is not None and abs(g - self.est.height_m) <= NEAR_M and self.est.error_m <= AT_GOAL_M
+        return g if near and g < self.table.top_m else limit
 
-    def _start(self, goal: float, now_us: int) -> dict:
+    def _top(self, goal_m: float) -> bool:
+        return abs(float(goal_m) - self.table.top_m) < 1e-6
+
+    def _start(self, goal: float, asked: float, now_us: int) -> dict:
         h = self.est.height_m
         way = 1 if goal > h else -1
         need, speed = abs(goal - h), self.table.speed(way, loaded=self._loaded, volts=self._volts)
         if goal == 0.0:
             need = need * LOWER_FACTOR + LOWER_EXTRA_S * speed  # to the floor whatever the errors of both ways
+        elif way > 0 and self._top(goal):
+            need = need / (1.0 - SPEED_ERROR) + LOWER_EXTRA_S * speed  # there though the lift is slow, felt or not
         each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
         self.short, self.landed_m, self.sensed = False, None, False
-        d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
+        d = {"goal": goal, "asked": max(float(asked), 0.0), "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
-             "sent": False, "spent_us": 0, "at_us": now_us}
+             "sent": False, "spent_us": 0, "at_us": now_us, "ma": []}
         d["cap_us"] = self._cap_us(d)
         return d
 
@@ -205,6 +220,10 @@ class TimedLift:
             self.landed_m = float(self.est.height_m)
             self.short = d["goal"] > 0.0 or (not self.support_m > 0.0
                                              and self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M)
+        elif (d["phase"] == "press" and d["way"] > 0 and self._top(d["goal"]) and self._held(d, state, on, self._top_ma(d))
+              and self.est.height_m >= self.table.raise_limit_m - SHORT_OF_FLOOR_M):
+            d.update(phase="off", since_us=now)
+            self.est.set_height(self.table.top_m)
         elif d["phase"] == "press":
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)
@@ -223,7 +242,7 @@ class TimedLift:
             elif d["presses"] >= d["max"] or d["spent_us"] >= d["cap_us"]:
                 d["ended"], self.short = True, True
 
-    def _held(self, d: dict, state, on: bool) -> bool:
+    def _held(self, d: dict, state, on: bool, least_ma: float = HELD_MA) -> bool:
         """The motor has been held for :data:`HELD_US` by this STATE, on currents measured without a hole."""
         now, last = int(state.mcu_time_us), d["seen_us"]
         d["seen_us"] = now
@@ -231,12 +250,22 @@ class TimedLift:
             d["held_us"] = None
         sensed = not FaultFlag(int(state.fault_flags)) & FaultFlag.CURRENT_SENSE_INVALID  # else the last one, repeated
         self.sensed = self.sensed or on and sensed
-        if not on or not sensed or abs(int(getattr(state, "current_ma", (0, 0, 0, 0))[H_CHANNEL])) < HELD_MA:
+        ma = abs(int(getattr(state, "current_ma", (0, 0, 0, 0))[H_CHANNEL]))
+        if on and sensed and d["way"] > 0:
+            d["ma"].append(ma)
+        if not on or not sensed or ma < least_ma:
             d["held_us"] = None
             return False
         if d["held_us"] is None:
             d["held_us"] = now
         return now - d["held_us"] >= HELD_US
+
+    @staticmethod
+    def _top_ma(d: dict) -> float:
+        """A motor held at the top draws twice what this way up did, and :data:`HELD_MA`: what a loaded one draws was never
+        measured. Not told apart, the drive goes on for its time, and is there by then."""
+        ma = sorted(d["ma"])
+        return max(HELD_MA, 2 * ma[len(ma) // 2]) if len(ma) >= 25 else math.inf
 
     def step(self, goal_m: float, state, way: int):
         """The frame that takes the forks to ``goal_m`` now, ``(lift_mode, duty)``; None: no press (there, between two,
@@ -248,7 +277,7 @@ class TimedLift:
         if d is not None:
             d["held"] = False
         if d is None or d["goal"] != goal:
-            d = self._drive = self._start(goal, now)
+            d = self._drive = self._start(goal, goal_m, now)
             if int(state.duty_e4[H_CHANNEL]) == 0:
                 d["since_us"] = now - RELEASE_US  # nothing was running: the first press needs no gap
         if d["ended"] or d["phase"] == "off":

@@ -1953,7 +1953,7 @@ class RealLoop:
                 how, verdict = "distance", "confirm"
         else:
             return None  # another question is always the person's
-        if verdict is None and tl is not None and kind in ("lifted", "settled") and "drop_room_m" not in request \
+        if verdict is None and tl is not None and kind in ("lifted", "settled") and ("drop_room_m" not in request or tl.short) \
                 and stage not in self._self_again:
             self._self_again.add(stage)
             if (tl.press_on if kind == "settled" else tl.again)():

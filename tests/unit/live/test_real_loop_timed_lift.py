@@ -3,6 +3,7 @@ truck: the forks' true height is the fake's own, never read by the loop."""
 
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -344,3 +345,15 @@ def test_a_lift_encoder_that_reads_short_of_the_height_is_the_persons_to_see(mon
     r.core._operator["lift_memo"] = (1.0, stand)  # noqa: SLF001 -- as the raise's own judgement left it this tick
     assert r.loop._self_check({"kind": "lifted", "serial": 1, "mission_id": "M"}) == answer  # noqa: SLF001
     assert r.told[-1]["how"] == ("measured" if answer else "person")
+
+
+def test_a_raise_that_ended_short_goes_on_once_before_the_person_is_asked(monkeypatch):
+    """Codex 2026-12-29: too low over a high platform, the rest of the raise was never driven; the person was called at once."""
+    r, tried = self_checked(monkeypatch), []
+    drive = SimpleNamespace(short=True, height_m=0.17, error_m=0.02, landed_m=None, again=lambda: tried.append(1) or True)
+    monkeypatch.setattr(r.loop, "lift_drive", lambda: drive)
+    ask = {"kind": "lifted", "mission_id": "M", "phase_started": 1.0, "drop_room_m": -0.05}
+    assert r.loop._self_check({**ask, "serial": 1}) is None and tried == [1] and r.told[-1]["how"] == "again"  # noqa: SLF001
+    assert r.loop._self_check({**ask, "serial": 2}) is None and tried == [1] and r.told[-1]["how"] == "person"  # noqa: SLF001
+    drive.short = False  # driven to its end, and still low: theirs
+    assert r.loop._self_check({**ask, "serial": 3, "phase_started": 2.0}) is None and tried == [1]  # noqa: SLF001
