@@ -51,4 +51,31 @@ last straight of 5 cm after a gear change, with something 61 mm before its goal,
 
 ## In the mock
 
-(results)
+UBAI 1190034 and 1190086, 2026-12-30, the truck's errors in it (easier than the truck all the same). "Forks": the narrowest room between a
+fork and the pallet's legs going in; "walls": between the truck and anything standing; "off" and "turned": beside and against the pallet's
+middle line where the forks begin to go in.
+
+| aisle, seed | end | time s | forks mm | walls m | off mm | turned deg |
+|---|---|---|---|---|---|---|
+| 2.60, 0 | complete | 467 | 33.6 | 0.165 | 5.7 | 0.04 |
+| 2.60, 0 (again) | complete | 587 | 35.2 | 0.167 | 10.2 | 0.40 |
+| 2.60, 1 | complete | 373 | 42.5 | 0.160 | 1.9 | 0.10 |
+| 2.60, 2 | complete | 419 | 34.7 | 0.176 | 6.3 | 0.04 |
+| 2.50, 0 | complete | 1140, 311 of it the bench's | 30.7 | 0.150 | 10.5 | 0.12 |
+| 2.50, 3 | complete | 644 | 34.1 | 0.142 | 2.4 | 0.11 |
+| 2.50, 3 (again) | complete | 1239, 312 of it the bench's | 26.5 | 0.138 | 9.9 | 0.24 |
+| 2.50, 6 | complete | 665 | 42.9 | 0.142 | 10.0 | 0.28 |
+| 2.50, 6 (again) | complete | 686 | 32.2 | 0.146 | 9.3 | 0.27 |
+| 2.45, 1 (twice), 2 | the approach ended at a gear change (`cusp_off_tolerance`) | | | 0.137 | | |
+| 2.40, 0 | no way found in time (`approach:expansion_limit`), asked again until the scene's end | | | | | |
+| open floor, there and back and there, 0 and 1 | complete, six carries of six | 145 to 161 | 16.2 to 38.6 | 2.79 | 5.2 to 19.5 | up to 1.33 |
+
+Nothing was touched. The bench's 311 s: its stand-in camera read the whole of the model's log at the first look and held the run's own
+process for a second, the lease ran out in it, and its page did not ask for the lease again, as the real page does; both are mended.
+
+- Down to 2.50 m the runs finish; at 2.45 m and under they do not yet. The page's note for the operating run (`CAMERA_AISLE_M`) goes from
+  2.2 to 2.5 m by it. It is a note with a button to the other way of moving, not a refusal.
+- Every run that finished had room for the usual 0.30 m, so what a last straight of 0.15 or 0.05 m does to the offset and the angle at the
+  pallet is **not measured yet**: the one run that drove a 0.15 m straight (2.45 m, 2) ended before it read the pallet. What ends the runs at
+  2.45 m is next (docs/plans/2026-12-30-pallet-way-replanned.md, its own change).
+- 6 to 11 min for one carry at 2.50 m: the way there has many gear changes, and the truck stands to steer at each. Not touched here.
