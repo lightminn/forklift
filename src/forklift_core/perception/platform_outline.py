@@ -15,6 +15,7 @@ import numpy as np
 CELL_M = 0.02
 FAR_M, HALF_Y_M = 2.3, 1.0  # ahead of the lens, to each side
 USED_M = 0.6  # of the platform from its front edge on: farther a pixel row is centimetres, and a board of two parts has a step there
+NEAR_M, NEAR_LEAST = 0.35, 0.15  # round a point touched on the map by hand, and the share of what is seen there one level surface has
 LEAST_M, MOST_M = 0.014, 0.25  # the platform's top over the floor
 LAYER_M = 0.006
 LEVEL_DEG = 5.0  # the mount's own tilt, and the truck's
@@ -117,10 +118,10 @@ def _split(deep):
     return [(0, n, 0.0, min(a, b)), (0, best[1], b, a) if a > b else (best[1], n, a, b)]
 
 
-def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
-    """``points`` (n, 3) in the truck's frame (x ahead, z up, any origin), ``lens`` in it; ``surface_m``: as drawn, where it is.
-    None: no platform with the floor round it is seen."""
-    lens, up = np.asarray(lens, float), np.array([0.0, 0.0, 1.0])
+def _level(points, lens, surface_m, near=None):
+    """(x, y from the lens, the share of the way from the floor to the top, the top's height, the lens') of the points on the floor
+    and on the platform; the top None where no platform is among them, and None where there is no floor either."""
+    up = np.array([0.0, 0.0, 1.0])
     p = np.asarray(points, float) - lens
     p = p[(p[:, 0] > 0.0) & (p[:, 0] < FAR_M) & (np.abs(p[:, 1]) < HALF_Y_M) & (p[:, 2] < 0.0)]
     if len(p) < 2000 or (got := _plane(p, up)) is None:
@@ -130,18 +131,45 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
     if low.mean() > 0.05 and (under := _plane(p[low], a)) is not None and under[2] > 0.4:
         a, b, _ = under  # it was the platform that filled the picture
     h = p @ a - b
-    n, e = np.histogram(h, np.arange(LEAST_M, MOST_M, 0.002))
+    here = np.ones(len(p), bool) if near is None else np.hypot(p[:, 0] + lens[0] - near[0], p[:, 1] + lens[1] - near[1]) < NEAR_M
+    n, e = np.histogram(h[here], np.arange(LEAST_M, MOST_M, 0.002))
     layer = np.convolve(n, np.ones(3), "same")
+    if near is not None:  # the lowest there: a pallet standing on it is higher
+        level = np.flatnonzero(layer >= max(1.0, NEAR_LEAST * here.sum()))
+        layer = np.where(np.abs(np.arange(len(layer)) - level[0] - 2) <= 2, layer, 0.0) if len(level) else 0.0 * layer
     if surface_m is not None:
         layer = np.where(np.abs(e[:-1] + 0.001 - surface_m) < max(0.012, 0.3 * surface_m), layer, 0.0)
     i = int(layer.argmax())
-    if layer[i] < 300:
-        return None
-    top = float(np.median(h[np.abs(h - e[i] - 0.001) < 0.005]))
+    top = float(np.median(h[np.abs(h - e[i] - 0.001) < 0.005])) if layer[i] >= 300 else None
     fwd = np.array([1.0, 0.0, 0.0]) - a[0] * a
     fwd /= np.linalg.norm(fwd)
-    keep = (h > -0.02) & (h < top + 0.015)
-    x, y, on = p[keep] @ fwd, p[keep] @ np.cross(a, fwd), np.clip(h[keep] / top, 0.0, 1.0)
+    keep = (h > -0.02) & (h < top + 0.015) if top is not None else np.abs(h) < 2 * LAYER_M
+    on = np.clip(h[keep] / top, 0.0, 1.0) if top is not None else np.zeros(int(keep.sum()))
+    return p[keep] @ fwd, p[keep] @ np.cross(a, fwd), on, top, -b
+
+
+def cells(points, lens, *, surface_m: float | None = None, near=None):
+    """((n, 3) of the CELL_M cells seen from here: x, y of each in the points' frame and the share of its points that lie on the
+    platform's top, the top's height or None, how high the lens is): what platform_map.py puts together from several places. ``near``
+    (x, y): a height not known yet is that of what lies there, however little of its edges is in the picture."""
+    lens = np.asarray(lens, float)
+    if (got := _level(points, lens, surface_m, near)) is None:
+        return np.zeros((0, 3)), None, None
+    x, y, on, top, lens_high = got
+    ix, iy = np.floor(x / CELL_M).astype(int), np.floor((y + HALF_Y_M) / CELL_M).astype(int)
+    wide = round(2 * HALF_Y_M / CELL_M) + 1
+    count, high = (np.bincount(ix * wide + iy, w) for w in (None, on))
+    at = np.flatnonzero(count >= 2)
+    return np.column_stack(((at // wide + 0.5) * CELL_M + lens[0], (at % wide + 0.5) * CELL_M - HALF_Y_M + lens[1], high[at] / count[at])), top, float(lens_high)
+
+
+def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
+    """``points`` (n, 3) in the truck's frame (x ahead, z up, any origin), ``lens`` in it; ``surface_m``: as drawn, where it is.
+    None: no platform with the floor round it is seen."""
+    lens = np.asarray(lens, float)
+    if (got := _level(points, lens, surface_m)) is None or got[3] is None:
+        return None
+    x, y, on, top, lens_high = got
     x0 = x.min()
     ix, iy = ((x - x0) / CELL_M).astype(int), ((y + HALF_Y_M + 0.1) / CELL_M).astype(int)
     shape = ix.max() + 1, iy.max() + 1
@@ -193,7 +221,7 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
     seen = {"front": before & (along < front) & (along > front - 0.06), "left": beside & (across > left) & (across < left + 0.06),
             "right": beside & (across < right) & (across > right - 0.06)}
     at = lambda ahead, aside: tuple(float(q + o) for q, o in zip(turned(-yaw, ahead, aside), lens, strict=False))  # noqa: E731
-    deep, parts = _ends(along, across, on, front, right, left, top / -b), []
+    deep, parts = _ends(along, across, on, front, right, left, top / lens_high), []
     if np.isfinite(deep).sum() * 3 > len(deep):
         strip = (left - right) / len(deep)
         parts = [(*at(front + (m0 + m1) / 2, right + (c0 + c1) / 2 * strip), yaw, m1 - m0, (c1 - c0) * strip) for c0, c1, m0, m1 in _split(deep)]
@@ -201,4 +229,4 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
                    tuple(k for k, w in seen.items() if int((w & floor).sum()) >= EDGE_SEEN), float(least - HIDDEN * (left - right)), tuple(parts))
 
 
-__all__ = ["Outline", "outline"]
+__all__ = ["Outline", "cells", "outline"]

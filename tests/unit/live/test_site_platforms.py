@@ -46,3 +46,31 @@ def test_a_broken_file_is_a_warning_and_is_set_aside_by_the_next_change(tmp_path
     assert path.with_name(path.name + ".unreadable").read_text() == "{broken"
     path.write_text(json.dumps({"kind": SP.KIND, "map_id": "other", "platforms": []}))
     assert SP.read_platforms(tmp_path, "m1")[1] is not None
+
+
+def test_a_side_nobody_saw_is_kept_with_it_and_a_word_that_is_no_side_is_not_one(tmp_path):
+    SP.put(tmp_path, "m1", {**ONE, "unseen": ["back", "left"]})
+    SP.put(tmp_path, "m1", {**ONE, "id": "b", "unseen": []})
+    got, _ = SP.read_platforms(tmp_path, "m1")
+    assert got[0]["unseen"] == ["back", "left"] and "unseen" not in got[1]
+    for bad in ("back", ["top"], ["back", "back", 3]):
+        with pytest.raises(ValueError):
+            SP.put(tmp_path, "m1", {**ONE, "unseen": bad})
+
+
+def test_what_a_scan_keeps_off_and_then_what_it_saw_in_place_of_the_one_there(tmp_path):
+    said = {"off": [[1.0, 2.0, 0.0, 1.3, 0.8], [2.0, 2.0, 0.0, 0.4, 0.4]], "surface_m": 0.03,
+            "seen": [[0.8, 2.0, 0.0, 0.9, 0.8, ["back"]], [2.0, 2.0, 0.0, 0.4, 0.4, []]]}
+    SP.put(tmp_path, "m1", ONE)
+    SP.put(tmp_path, "m1", {**ONE, "id": "other"})
+    was = [p for p in SP.read_platforms(tmp_path, "m1")[0] if p["id"] == "a"]
+    keep = lambda items: SP.swap(tmp_path, "m1", SP.scan_ids("a"), items)  # noqa: E731
+    now = lambda: {p["id"]: p for p in SP.read_platforms(tmp_path, "m1")[0]}  # noqa: E731
+    keep(SP.scanned("a", {"off": [[1.0, 2.0, 0.0, 1.2, 1.2]], "surface_m": 0.05, "seen": []}, False))
+    assert now()["a"]["depth_m"] == 1.2 and set(now()["a"]["unseen"]) == set(SP.SIDES)
+    keep(SP.scanned("a", said, False))
+    assert now()["a"]["depth_m"] == 1.3 and now()["a"]["unseen"] == ["back"] and now()["a-2"]["depth_m"] == 0.4 and set(now()) == {"a", "a-2", "other"}
+    keep(SP.scanned("a", said, True))
+    assert now()["a"]["depth_m"] == 0.9 and now()["a"]["pose"][0] == 0.8 and now()["a"]["surface_m"] == 0.03
+    keep(was)
+    assert now() == {"a": SP.checked(ONE), "other": SP.checked({**ONE, "id": "other"})}

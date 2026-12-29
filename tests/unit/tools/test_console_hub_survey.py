@@ -11,6 +11,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -564,6 +565,53 @@ def test_every_drivable_map_is_listed_with_its_name_and_picture_and_any_can_be_d
                 dm = r.hub.status()["survey"]["drive_map"]
                 assert (dm["folder"], dm["build"]) == ("hall_s1", 1)
         assert hub_maps.Maps(cfg.bundle_root, hub_survey.FOLDER, drawn, None).title("hall_s1") == "12월 24일 오후"  # kept
+
+    run(go())
+
+
+def test_what_a_drive_round_a_platform_sees_stands_on_the_map_and_what_was_there_when_it_saw_nothing(tmp_path):
+    cfg, hall = config(tmp_path), "1" * 64
+    drawn = {"id": "p1", "pose": [1.0, 2.0, 0.5], "surface_m": 0.12, "depth_m": 1.8, "width_m": 0.6}
+    off = {"off": [[1.0, 2.0, 0.0, 1.2, 1.2]], "surface_m": 0.03, "seen": []}
+    seen = {**off, "seen": [[1.1, 2.0, 0.2, 0.9, 0.8, ["back"]], [1.6, 2.2, 0.2, 0.4, 0.3, []]]}
+
+    async def go():
+        async with Rig(tmp_path, surveys=cfg) as r:
+            hub, given, lines, by_itself = r.hub, [], [], [True]
+
+            async def scan_start(at, keep):
+                given.append(at)
+                for said in lines:
+                    await keep(said, False)
+                    given.append({p["id"]: p for p in hub.platforms_of(hall)})
+                given.append(await keep(lines[-1] if lines else None, True, by_itself[0]))
+                return True, None
+
+            hub._map_ids = lambda: {hall}
+            assert await hub.platform_change(hall, put=drawn) == (True, None)
+            assert await hub.platform_change(hall, put={**drawn, "id": "p9"}) == (True, None)
+            async def close():
+                pass
+
+            hub.round = SimpleNamespace(running=False, map_now=lambda: hall, scan_start=scan_start, status=dict, close=close)
+            hub.mode, hub.variant = "teleop", {"kind": "drive"}
+            ask = {"map_id": hall, "id": "p1", "at": [1.0, 2.0]}
+            assert await hub.platform_scan({**ask, "map_id": "2" * 64}) == (False, "round_other_map")
+            assert await hub.platform_scan({**ask, "id": ""}) == (False, "bad_platform:id") and not given
+            for lines[:], left in (([off], ["p1", "p9"]), ([], ["p1", "p9"]), ([off, seen], ["p1", "p1-2", "p9"])):
+                assert await hub.platform_scan(ask) == (True, None)
+                if lines:  # kept off while it goes: none of its sides seen
+                    kept = given[-len(lines) - 1]["p1"]
+                    assert kept["width_m"] == 1.2 and set(kept["unseen"]) == {"front", "back", "left", "right"}
+                assert sorted(p["id"] for p in hub.platforms_of(hall)) == left
+                one = next(p for p in hub.platforms_of(hall) if p["id"] == "p1")
+                assert one == drawn if len(left) == 2 else (one["unseen"], one["width_m"]) == (["back"], 0.8)
+                assert given[-1] is (len(left) == 3)
+            whole = {**seen, "seen": [[*q[:5], []] for q in seen["seen"]]}
+            by_itself[0], was = False, hub.platforms_of(hall)  # measured once more and broken off
+            for lines[:], drawn_now in (([off, seen], False), ([off, whole], True)):  # with a side not seen: as it was; all seen: that
+                assert await hub.platform_scan(ask) == (True, None) and given[-1] is drawn_now
+                assert (hub.platforms_of(hall) == was) is not drawn_now
 
     run(go())
 

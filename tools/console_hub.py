@@ -33,7 +33,8 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
   build, report hash, title, picture), ``GET /hub/map/<map id>.png`` is its picture, ``{"t":"drive_map",...}`` takes any of
   them and ``{"t":"map_title","folder","title"}`` names one. ``survey.platforms`` holds what was drawn on each (by map id), changed by
   ``{"t":"platform_put","map_id","platform":{id, pose, surface_m, depth_m, width_m}}`` and ``{"t":"platform_del","map_id","id"}``. ``{"t":"platform_measure"}`` answers with ``got``, the platform
-  before the standing truck as the round's camera sees it (hub_round.py ``measure``). A survey started with ``finish`` is built once its record ends.
+  before the standing truck as the round's camera sees it (hub_round.py ``measure``). ``{"t":"platform_scan","map_id","id","at":[x,y]}`` drives round the one touched
+  there and keeps what it saw as ``id`` (docs/plans/2026-12-30-platform-scan.md); ``round_stop`` ends it. A survey started with ``finish`` is built once its record ends.
 - **Flashing** (``--state-dir``; plan 7, ③a-2). ``GET /hub/firmware`` lists the images under ``--firmware-root`` with
   what would refuse a flash; ``{"t":"flash","label","sha256",...}`` stops the console and waits for the board in ROM DFU
   (BOOT0 held at power-on, which restarts the Jetson and the hub too); ``flash_retry`` / ``flash_cancel`` take the job
@@ -965,6 +966,35 @@ class Hub:
         driven: no lease."""
         return (False, why, None) if (why := self._no_round()) is not None else await self.round.measure()
 
+    async def platform_scan(self, msg: dict) -> tuple[bool, str | None]:
+        """The platform touched at ``at`` on the map driven on, gone round and measured from all sides. While it goes, what it keeps off
+        stands on the map in place of ``id`` (one drawn there already, else a new one); at the end what it saw, or, that being nothing,
+        what was there before."""
+        if (why := self._no_round()) is not None:
+            return False, why
+        map_id, one = msg.get("map_id"), msg.get("id")
+        if self.survey_cfg is None or map_id not in self._map_ids() or map_id != self.round.map_now():
+            return False, "round_other_map"
+        root = self.survey_cfg.bundle_root
+        if not isinstance(one, str) or not 0 < len(one) <= 60:
+            return False, "bad_platform:id"
+        ids = site_platforms.scan_ids(one)
+        was = [p for p in self.platforms_of(map_id) if p["id"] in ids]
+
+        async def keep(said, last, ended=True):  # ``ended``: by itself
+            try:
+                part = last and was and not ended and said is not None and any(r[5] for r in said["seen"])  # measured anew and broken off
+                items = was if said is None or part or last and not said["seen"] else site_platforms.scanned(one, said, last)
+                async with self._platform_lock:
+                    await asyncio.to_thread(site_platforms.swap, root, map_id, ids, items)
+                return items is not was
+            except (OSError, ValueError, LookupError, TypeError) as exc:  # the round goes on: only the map is not the newest
+                log(f"platform_scan: {map_id}: {exc}")
+                return None
+            finally:
+                self.changed()
+        return await self.round.scan_start(msg.get("at"), keep)
+
     async def round_stop(self) -> tuple[bool, str | None]:
         return (False, "round_not_configured") if self.round is None else await self.round.stop()
 
@@ -1603,6 +1633,8 @@ class Hub:
                     fn = self.platform_change(msg.get("map_id"), remove=str(msg.get("id")))
                 elif t == "platform_measure":
                     fn = self.platform_measure()
+                elif t == "platform_scan":
+                    fn = self.platform_scan(msg)
                 elif t == "round_start":
                     fn = self.round_start(msg)
                 elif t == "round_next":

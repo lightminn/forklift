@@ -162,14 +162,14 @@ def off_drawn(platform, heading, here, seen):
     return (x - c * fx + s_ * fy, y - s_ * fx - c * fy, turn), None
 
 
-async def platform_seen(c, a, on_m):
+async def platform_seen(c, a, on_m, **more):
     """What the camera answers about the platform before the truck, {} for whatever reason it does not: nothing waits for it longer than LOOK_S."""
     beat, t0, me = a.looks / "live.jpg", time.monotonic(), f"{os.getpid()}-{time.time()}"
     try:
         if time.time() - beat.stat().st_mtime > 5.0:
             return {}
         tmp = a.looks / "ask.json.tmp"
-        tmp.write_text(json.dumps({"id": me, "teach": None, "far": False, "platform": on_m, "n": LOOK_N}))
+        tmp.write_text(json.dumps({"id": me, "teach": None, "far": False, "platform": on_m, "n": LOOK_N, **more}))
         os.replace(tmp, a.looks / "ask.json")
         while time.monotonic() - t0 < LOOK_S:
             c.check()

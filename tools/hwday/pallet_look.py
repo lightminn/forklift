@@ -220,24 +220,52 @@ def whole(got):
     return got is not None and got.misfit < MISFIT and {"front", "left", "right"} <= set(got.edges)
 
 
-def platform(task):
-    """The low platform before the truck, from a stand's depth frames: its front edge's middle and the way into it (x, y, rad) from the
-    rear axle, what perception/platform_outline.py says of it besides; None: not seen. ``on_m``: its surface's height as drawn, None: not drawn yet."""
+def _standing(task):
+    """(the points of a stand's depth frames before the camera is turned by ``move``, the lens, the surface's height, move)."""
     repo, frames, scale, k, on_m, move = task
     global _SETUP
     if _SETUP is None:
         _SETUP = setup(Path(repo))
-    from forklift_core.perception.platform_outline import outline
-
     z = np.stack(frames)
     z = np.sort(np.where(z == 0, np.uint16(65535), z), axis=0)[len(frames) // 2]  # each pixel's middle one, those without a depth last
     v, u = np.nonzero(z != 65535)
     d, m = z[v, u] * scale, _SETUP["mount"]
-    p = np.stack([(u - k[2]) / k[0] * d, (v - k[3]) / k[1] * d, d], 1) @ m[:3, :3].T + m[:3, 3]
-    got = outline(p, m[:3, 3], surface_m=on_m)
+    return np.stack([(u - k[2]) / k[0] * d, (v - k[3]) / k[1] * d, d], 1) @ m[:3, :3].T + m[:3, 3], m[:3, 3], on_m, move
+
+
+def _outlined(p, lens, on_m):
+    from forklift_core.perception.platform_outline import outline
+
+    got = outline(p, lens, surface_m=on_m)
     if on_m is None and not whole(got):  # a pallet's own top may have been the larger one: the best at any height
-        got = min(filter(whole, (outline(p, m[:3, 3], surface_m=h) for h in HEIGHTS)), key=lambda q: q.misfit, default=None)
-    if got is None:
+        got = min(filter(whole, (outline(p, lens, surface_m=h) for h in HEIGHTS)), key=lambda q: q.misfit, default=None)
+    return got
+
+
+def platform_cells(task):
+    """What platform_scan.py puts together from several stands: the 2 cm cells of the platform's top and of the floor round it, x and y in
+    mm from the rear axle and the top's share in tenths; ``platform``'s task and the point (x, y from the rear axle) where one of a height
+    not known yet lies. None: nothing seen, or nothing there."""
+    from forklift_core.perception.platform_outline import cells
+
+    *task, near = task
+    p, lens, on_m, move = _standing(task)
+    if on_m is None and near is not None:
+        near = (near[0] - _SETUP["rear_x"], near[1])
+    at, top, high = cells(p, lens, surface_m=on_m, near=near if on_m is None else None)
+    if high is None or on_m is None and top is None:
+        return None
+    x, y, _ = moved(move, (at[:, 0], at[:, 1], 0.0))
+    lx, ly, _ = moved(move, (float(lens[0]), float(lens[1]), 0.0))
+    return {"cells": np.rint(np.column_stack(((x + _SETUP["rear_x"]) * 1000, y * 1000, at[:, 2] * 10))).astype(int).tolist(),
+            "surface_m": top, "lens": [lx + _SETUP["rear_x"], ly], "lens_m": high}
+
+
+def platform(task):
+    """The low platform before the truck, from a stand's depth frames: its front edge's middle and the way into it (x, y, rad) from the
+    rear axle, what perception/platform_outline.py says of it besides; None: not seen. ``on_m``: its surface's height as drawn, None: not drawn yet."""
+    p, lens, on_m, move = _standing(task)
+    if (got := _outlined(p, lens, on_m)) is None:
         return None
     x, y, w = moved(move, (*got.front, got.yaw))
     parts = [(*moved(move, q[:3]), *q[3:]) for q in got.parts]  # [middle x, y, rad, depth, width], where its far end is seen
