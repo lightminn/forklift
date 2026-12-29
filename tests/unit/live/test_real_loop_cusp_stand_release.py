@@ -124,18 +124,25 @@ def test_a_pallet_the_lidar_passes_over_is_checked_along_the_next_leg(monkeypatc
     assert asked and r.core.state["cusp_releases"][0]["why"] == why
 
 
-@pytest.mark.parametrize("dy, replans", [(0.001, 0), (0.009, 1)])
-def test_a_pose_corrected_before_the_next_leg_starts_is_a_replan(monkeypatch, dy, replans):
-    """Codex r2 P1: the leg was checked from where the stand was measured, so that place has to hold until it starts."""
+@pytest.mark.parametrize("dy, blocked, replans", [(0.001, None, 0), (0.009, None, 0), (0.009, "occupied", 1)])
+def test_a_pose_corrected_before_the_next_leg_starts_is_checked_from_there(monkeypatch, dy, blocked, replans):
+    """Codex r2 P1: the leg was checked from where the stand was measured, so that place has to hold until it starts, or it is
+    checked from the new one; a replan where it is not to be driven from there."""
     r, done = cusp_run(monkeypatch)
     run_until(r, lambda rec: r.core.state.get("cusp_releases"))
     assert r.core.state["cusp_releases"][0]["decision"] == "released"
+    if blocked:
+        r.core.obstacle["layer"].next_leg_blocked = lambda way, **k: blocked
     follow = r.core.follow
     r.core.follow = lambda t, rear, *a: follow(t, (rear[0], rear[1] + dy, rear[2]), *a)
     r.tick(3)
     assert len([p for p, _, _ in r.stop_asked if p == "return_home"]) + bool(r.core.stop_need) == replans \
         or run_until(r, lambda rec: len(r.stop_asked) == replans, 100)
-    assert (r.core.state["cusp_releases"][0].get("moved_m") is not None) is bool(replans)
+    row = r.core.state["cusp_releases"][0]
+    assert (row.get("moved_m") is not None) is (dy > 0.002)
+    if blocked:
+        assert row["checked_again"] == [f"obstacle:{blocked}"]
+        del r.core.obstacle["layer"].next_leg_blocked
     r.core.follow = follow
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
