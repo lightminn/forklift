@@ -10,7 +10,7 @@ from forklift_core.live import recovery_record as rr
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.live.real_loop import mission_done
 
-from real_loop_rig import Rig
+from real_loop_rig import Path_, Plan, Rig
 from test_real_loop_recovery_core import ManualWriter, _real_claim
 
 
@@ -195,7 +195,10 @@ def test_the_start_after_an_insert_ended_before_the_face_opens_no_record_of_its_
     last, seen = r.core.commands.mission_id, []
     r.loop.events = seen.append
     r.tick(100)
-    r.rearm() if hasattr(r, "rearm") else r.say("rearm")
+    here = float(r.loop.odom_pose[0])
+    r.plan = Plan(approach_to=here + 0.5, insert_to=here + 0.8)
+    r.plan.approach = Path_(here, here + 0.5)  # from where the last way in ended
+    r.say("rearm")
     run_until(r, lambda rec: r.permit.state == ra.OFF, 400)
     r.submit()
     run_until(r, lambda rec: r.permit.state == ra.DRIVING, 1500)
