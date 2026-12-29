@@ -1072,7 +1072,7 @@ def test_the_insert_is_told_where_the_truck_is_from_the_third_read_only_with_the
         switch.write_text("")
     mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=0.0)
     pose = RigidTransform("camera_optical_frame", "base_link", np.eye(3), np.zeros(3))
-    pool = _DeckPool([DeckRead((0.90, y, 0.0), "", ("left", "right"), 4000, 0.001, 0.455) for y in (0.010, 0.150, 0.012)])
+    pool = _DeckPool([DeckRead((0.90, y, 0.03), "", ("left", "right"), 4000, 0.001, 0.455) for y in (0.010, 0.150, 0.012)])
     pool.read_, pool.read = pool.read, lambda *a: [(g, pose) for g, _ in pool.read_(*a)]
     look = feed.DeckLook(feed.RingAdapter(r, clock=lambda: t["now"]), mount, pool, _spec_pair()[0], steer_file=switch)
     look.RECORD_NS = look.EVERY_NS
@@ -1084,12 +1084,16 @@ def test_the_insert_is_told_where_the_truck_is_from_the_third_read_only_with_the
             _step(look, _now(i) + late, (0.97, 0.0, 0.0))
             seen.append(look.seen)
     assert seen[:-1] == [None] * 5
-    assert seen[-1] == (pytest.approx((-0.012, 0.0)) if on else None)  # the pallet to the left: the truck to its right
+    # the pallet to the left, the truck to its right by where the deck's middle is; the heading the map's, not the camera's 0.03 rad
+    aside = -(0.012 + 0.1475 * 0.03)
+    assert seen[-1] == (pytest.approx((aside, 0.0), abs=1e-4) if on else None)
     if on:  # and on by the wheels: 10 cm and 0.02 rad
-        _step(look, _now(14) + 2, (0.87, 0.0, 0.0), odom=(0.10, 0.0, 0.02))
-        assert look.seen == pytest.approx((-0.012, 0.02))
+        _step(look, _now(14) + 2, (0.87, 0.0, -0.02), odom=(0.10, 0.0, 0.02))
+        assert look.seen == pytest.approx((aside, 0.02), abs=1e-4)
     # the last three, steered by or not, and when the newest was taken (docs/plans/2026-12-29-lines-up-again.md)
-    assert look.newest[:2] == pytest.approx((-0.012, 0.02 if on else 0.0)) and look.newest[2] <= _now(14)
+    # the axle 1.24 m before the face and turned 0.03 rad to its right by the camera; and 10 cm on that way
+    beside = -0.012 + 1.24 * 0.03 - (0.10 * 0.03 if on else 0.0)
+    assert look.newest[:2] == pytest.approx((beside, -0.03 + (0.02 if on else 0.0)), abs=1e-4) and look.newest[2] <= _now(14)
     # the face read 0.90 m before base_link, the axle 0.34 m behind that, 10 cm rolled on since
     assert look.newest[3] == pytest.approx(0.90 + 0.34 - (0.10 if on else 0.0), abs=0.003)
     took = look.newest[2]

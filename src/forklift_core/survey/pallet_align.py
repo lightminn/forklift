@@ -160,6 +160,31 @@ class Sight:
         return x, tip - self.tip_m * math.sin(yaw), yaw
 
 
+class DeckSide:
+    """The rear axle's side of the way in by the middle of the deck alone, the heading the map's. Where the camera has the deck's
+    middle does not hang on the turn it reads: 0.7 to 1.4 mm from one read to the next and 7 mm off at most against the map, where
+    a degree wrong is 7 mm at the tips and 20 at the axle (the truck's seven ways in of 2026-12-28). The middle of the last seven,
+    as ``Sight``; none before three; the wheels carry it on when none comes any more, as with the tips 20 cm in."""
+
+    def __init__(self, depth_m: float, n: int = 7):
+        self.half, self.n, self.reads = depth_m / 2.0, n, []  # (the deck's middle before the axle and left of it, the wheels then)
+
+    def took(self, face, rear_x_m: float, then) -> None:
+        """``face`` as read in base_link, the wheels at ``then`` as its frame was taken."""
+        x, y, w = face
+        self.reads = [*self.reads, (x + self.half * math.cos(w) - rear_x_m, y + self.half * math.sin(w), tuple(then))][-self.n:]
+
+    def side(self, off: float, odom) -> float | None:
+        """m to the left of the way in, the truck heading ``off`` it by the map and its wheels at ``odom``."""
+        if len(self.reads) < 3:
+            return None
+        sides = []
+        for ahead, left, then in self.reads:
+            was = _wrap(off - (odom[2] - then[2]))
+            sides.append(since((0.0, -(math.sin(was) * ahead + math.cos(was) * left), was), then, odom)[1])
+        return statistics.median(sides)
+
+
 def bend_in(shape: Shape, p, x1: float, k_most: float) -> float:
     """1/m: the bend that brings the tips, the axle at ``x1`` at the end, to the pallet's middle."""
     return bend_to_middle(p[1], p[2], x1 - p[0], shape.axle_tip, k_most)
