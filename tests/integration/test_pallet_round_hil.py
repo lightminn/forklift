@@ -313,7 +313,7 @@ def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_
 @pytest.mark.parametrize("drawn, real, fast, moved", [
     (0.12, 0.12, 1.1, None), (0.17, 0.17, 0.9, None), (0.12, 0.09, 1.0, None), (0.08, 0.10, 1.0, None),
     (0.03, 0.03, 1.0, (0.10, 0.05, -3.5)), (0.03, 0.03, 1.0, (-0.08, -0.12, 5.0))])
-def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved, sees):  # noqa: F811
+def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved, sees, cuts=None):  # noqa: F811
     """Up before it, straight in, down until the lift's current says it stands, off it and out, and the forks to the floor: also with the
     platform 3 cm lower or 2 cm higher than it is drawn. ``moved``: it stands so far (m on, m left, deg) from where it is drawn, and the
     camera sees it, as on 2026-12-29; without it the camera sees none and the drawn one is gone by."""
@@ -342,7 +342,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
         f.platform_m = real
         return f
 
-    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks if sees else None,
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks if sees else None, trouble=cuts,
                         lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{TOUCH_A}", *TOUCH, "--lift-platform", f"{real - UNDER_BLADES_M:.4f}:{there}"))
     path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_put_*.jsonl")) for q in f.read_text().splitlines()]
     rows = np.array([[float(f[7]) / 1e9, float(f[3])] for f in (x_.split() for x_ in kept_axis(tmp_path).read_text().splitlines()) if len(f) >= 10])
@@ -915,6 +915,19 @@ def test_the_boards_link_gone_in_each_stage_ends_no_round(run, tmp_path, where, 
                               "at_the_end_m": round(kept[0].high, 3)}, ensure_ascii=False), flush=True)
     judge(a, cam, ev)
     assert not cuts.left and carried[0] > 0.05 and kept[0].high < 0.01, (cuts.left, carried, kept[0].high)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sees", [False, True])
+@pytest.mark.parametrize("for_s", [0.3, 12.0])
+def test_the_boards_link_gone_while_a_pallet_is_put_on_a_platform(run, tmp_path, for_s, sees):  # noqa: F811
+    """On the way up to it, over it, on the way down onto it (twice) and out: judged as with no link gone."""
+    cuts = Cuts(tmp_path / "looks", [("carry", "lift", 1.0), ("carry", "wheels", 1.0), ("carry", "lift", 0.6), ("carry", "lift", 0.3), ("carry", "wheels", 1.5)], for_s)
+    try:
+        test_a_pallet_is_put_down_on_a_platform(run, tmp_path, 0.12, 0.12, 1.0, None, sees, cuts=cuts)
+    finally:
+        print("CUTS", json.dumps({"for_s": for_s, "sees": sees, "done": cuts.done, "left": cuts.left}), flush=True)
+    assert not cuts.left
 
 
 def test_next_goes_on_after_the_console_was_started_again(mcu_model, tmp_path):  # noqa: F811
