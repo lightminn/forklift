@@ -48,6 +48,7 @@ way in and out again.
 | both | 30.9 / 37.5 |
 | the gyro's heading | 8.9 / 36.7 |
 | the gyro's heading, and lined up again (as on main) | 26.2 / 36.2 |
+| all three | 35.7 / 38.9 |
 | all three, the camera 5 mm to one side of the forks | 31.1 / 37.4 |
 | all three, 5 mm to the other | 30.9 / 39.1 |
 
