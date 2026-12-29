@@ -114,7 +114,7 @@ async def press_down(c, a, t, sign, high, volts):
         if cut:
             blinds += 1
             if blinds > BLINDS:
-                raise s.Passing("승강 전류 기록이 자꾸 끊겨 포크가 바닥에 닿았는지 모름")
+                raise s.Passing("승강 전류 기록이 자꾸 끊겨 포크가 끝까지 내려왔는지 모름")
             say("  승강 전류 기록이 잠깐 끊김 — 남은 만큼 이어 내립니다")
         await c.neutral(0.5)
     return False
