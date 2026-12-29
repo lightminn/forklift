@@ -734,6 +734,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return done(MissionPlan(True, "approach_only", approach=back))
 
     def way(also=(), limit=None):
+        nonlocal straight
         if read_half_rad is not None:
             return reads()
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
@@ -763,6 +764,15 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 approach = rest
                 if rest.success and off["length_m"] > 0.0:
                     approach = _join_prefix(_straight_path(start, end, -1), rest, dict(off), "start_backoff")
+        elif approach.status == "invalid_goal" and _straight_m is None and not turns_s > 0.0:
+            # the usual straight begins where something stands (the other side of an aisle under 2.45 m): a shorter one to the same stop
+            for last in (x for x in BACK_OFF_STRAIGHTS_M if x < straight):
+                to_ = site_poses(target_pickup, b_geometry(
+                    geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=last))
+                rest = note("approach_search", search(start, pallet, also, limit, to_))
+                if rest.status != "invalid_goal":
+                    approach, to, straight = rest, to_, last
+                    break
         if trace is not None:
             trace[-1]["clearance_m"] = float(approach_config.clearance_m)
         if not approach.success:

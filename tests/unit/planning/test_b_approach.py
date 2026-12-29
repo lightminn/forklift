@@ -1194,3 +1194,42 @@ def test_an_insertion_whose_last_try_ran_out_of_time_is_asked_again(monkeypatch)
     monkeypatch.setattr(pw, "_mission", lambda pm, payload: {"result": said.pop(0), "trace": []})
     got = pw._run("plan_transport", _insertion(0.04)[1])["result"]
     assert got.status == "approach:invalid_start" and got.out_of_time and not said
+
+
+# --- an aisle no wider than the last straight ------------------------------------------------------------------------------
+def _across(width_m, **kw):
+    """The truck along an aisle ``width_m`` wide, the bundled pallet in its side; the stop as the operating mode asks (0.957 m)."""
+    geo = SyntheticMissionGeometry(unloaded_footprint=Footprint(1.29, 0.17, 0.36), pallet_depth_m=0.295, pallet_width_m=0.4225,
+                                   axle_to_fork_tip_m=1.29, carriage_limit_m=0.346)
+    pal = PalletSite(2.6, 1.3725, math.pi / 2)
+    face = pal.y_m - 0.1475
+    start = Pose2D(0.0, face - width_m / 2, 0.0)
+    world = TransportScenario(seed=0, start_rear=start, pickup=pal, destination=PalletSite(5.0, face - 1.0, 0.0), props=(),
+                              bounds=Bounds(-1.0, 6.2, face - width_m, face + 0.6))
+    trace = []
+    return ba.plan_approach(world, geometry=geo, target_pickup=pal, start_rear=start, c_stop_distance_m=0.957,
+                            lens_to_fork_tip_m=0.374, trace=trace, **kw), trace
+
+
+@pytest.mark.parametrize("width_m, straight", [(2.40, 0.15), (2.25, 0.05)])
+def test_an_aisle_too_narrow_for_the_last_straight_takes_a_shorter_one(width_m, straight):
+    """2026-12-29: where the usual straight begins, the truck's tail had the aisle's other side within the clearance:
+    ``approach:invalid_goal`` every 31 s for 23 min, 2.45 m wide, where the stop itself and a way there were free."""
+    got, _ = _across(width_m)
+    assert got.plan.success, got.plan.status
+    assert got.straight_m == straight
+    end = got.plan.approach.poses[-1]
+    assert abs(end[0] - 2.6) < 1e-6 and abs(end[2] - math.pi / 2) < 1e-6  # the stop is where it was
+    assert end[1] == pytest.approx(1.3725 - 0.1475 - 0.957 + 0.374 - 1.29, abs=1e-6)
+
+
+def test_with_no_room_for_the_stop_itself_the_answer_is_as_it_was():
+    got, trace = _across(2.10)
+    assert got.plan.status == "approach:invalid_goal" and got.straight_m == ba.B_MIN_STRAIGHT_M
+    assert [t["status"] for t in trace] == ["invalid_goal"] * 3
+
+
+def test_where_the_usual_straight_has_a_place_it_is_searched_alone():
+    got, trace = _across(2.60)
+    assert got.plan.success and got.straight_m == ba.B_MIN_STRAIGHT_M
+    assert [t["stage"] for t in trace] == ["approach_search", "approach_straight"]
