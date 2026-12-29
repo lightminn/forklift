@@ -51,7 +51,7 @@ last straight of 5 cm after a gear change, with something 61 mm before its goal,
 
 ## In the mock
 
-UBAI 1190034 and 1190086, 2026-12-30, the truck's errors in it (easier than the truck all the same). "Forks": the narrowest room between a
+UBAI 1190034, 1190086 and 1190479 ("mended": with the bench put right), 2026-12-30, the truck's errors in it (easier than the truck all the same). "Forks": the narrowest room between a
 fork and the pallet's legs going in; "walls": between the truck and anything standing; "off" and "turned": beside and against the pallet's
 middle line where the forks begin to go in.
 
@@ -66,12 +66,15 @@ middle line where the forks begin to go in.
 | 2.50, 3 (again) | complete | 1239, 312 of it the bench's | 26.5 | 0.138 | 9.9 | 0.24 |
 | 2.50, 6 | complete | 665 | 42.9 | 0.142 | 10.0 | 0.28 |
 | 2.50, 6 (again) | complete | 686 | 32.2 | 0.146 | 9.3 | 0.27 |
+| 2.50, 0 (mended) | complete | 677 | 42.8 | 0.150 | 1.4 | 0.02 |
+| 2.50, 3 (mended) | complete | 537 | 34.7 | 0.145 | 7.8 | 0.07 |
 | 2.45, 1 (twice), 2 | the approach ended at a gear change (`cusp_off_tolerance`) | | | 0.137 | | |
 | 2.40, 0 | no way found in time (`approach:expansion_limit`), asked again until the scene's end | | | | | |
 | open floor, there and back and there, 0 and 1 | complete, six carries of six | 145 to 161 | 16.2 to 38.6 | 2.79 | 5.2 to 19.5 | up to 1.33 |
 
 Nothing was touched. The bench's 311 s: its stand-in camera read the whole of the model's log at the first look and held the run's own
-process for a second, the lease ran out in it, and its page did not ask for the lease again, as the real page does; both are mended.
+process for a second, the lease ran out in it, and its page did not ask for the lease again, as the real page does; both are mended. With that
+the two seeds end after 537 and 677 s, their longest stand 18 s.
 
 - Down to 2.50 m the runs finish; at 2.45 m and under they do not yet. The page's note for the operating run (`CAMERA_AISLE_M`) goes from
   2.2 to 2.5 m by it. It is a note with a button to the other way of moving, not a refusal.
