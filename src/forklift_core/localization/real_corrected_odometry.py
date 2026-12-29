@@ -12,8 +12,9 @@ where the pose is an estimate of position.
   is still not covered ``finalize_timeout_s`` after its receipt; otherwise it turns with the gyro, using the bias and
   axis of the moment it was queued. ``pose()`` is the last finalized pose plus the queued tail turned with the steering.
 - **Host time.** One offset per boot maps MCU time to host time: MCU + offset - the STATE delay bound / 2. Every STATE
-  feeds the offset: the 10 s window's minimum of (receipt - MCU), followed at up to ``offset_slew`` (1 ms per s), so
-  STATEs read together keep their MCU spacing. An interval that starts where the previous one ended starts at that
+  feeds the offset: the 10 s window's minimum of (receipt - MCU), so STATEs read together keep their MCU spacing. It is
+  taken as it is: followed at 1 ms per s, a first STATE that had waited 1 s to be read (every run of 2026-12-28) kept the
+  gyro out for over ten minutes, and the host's clock was seen to gain 8 ms per s on the board's after its boot. An interval that starts where the previous one ended starts at that
   boundary's host time, fixed once.
 - **Play.** Every valid steering reading (integrated or not) feeds the detector. After the steering reverses
   (``reversal_rad`` hysteresis) it is in play until it has gone ``backlash_rad`` past the reversal point; after a break
@@ -49,7 +50,6 @@ class CorrectedTurnConfig:
     straight_min_mps: float = 0.05
     state_delay_s: float = 0.03  # the STATE's delay bound, provisional (plan 3.1)
     offset_window_s: float = 10.0
-    offset_slew: float = 1e-3  # s of offset change per s
     finalize_timeout_s: float = 0.1
     slip_differential_rad_s: float = 0.15
     wheel_accel_mark_mps2: float | None = None
@@ -123,11 +123,7 @@ class CorrectedTurn:
         while self._window and self._window[0][0] < mcu_ns - self.cfg.offset_window_s * 1e9:
             self._window.popleft()
         target = self._window[0][1]
-        if self._offset is None:
-            self._offset = target
-        else:
-            step = self.cfg.offset_slew * (mcu_ns - self._last_mcu)
-            self._offset += max(-step, min(step, target - self._offset))
+        self._offset = target
         self._last_mcu = mcu_ns
         self._obs.append((int(mcu_time_us), self.host_ns(mcu_time_us)))
 

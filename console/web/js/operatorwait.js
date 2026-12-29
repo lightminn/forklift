@@ -29,7 +29,7 @@ export function waitView(status, { clientId = null, ageS = 0 } = {}) {
     const other = status.lease?.holder && status.lease.holder !== clientId;
     if (!kept) {
       const mine = w.mine ?? (clientId === null || !w.client_id || w.client_id === clientId);
-      return { kind: "wait", title: "조종 화면의 신호가 끊겨 차가 서 있습니다", left, goOn: mine && !other,
+      return { kind: "wait", title: "조종 화면의 신호가 끊겨 차가 서 있습니다", left, goOn: mine && !other && !w.look, // at its look no mission waits for a press
         text: load + (mine ? "신호가 돌아오면 하던 작업을 스스로 이어 갑니다 · 5분이 지나면 작업을 끝냅니다"
           : "조종하던 화면의 신호가 돌아오면 스스로 이어 갑니다 · 다른 화면이 조종권을 받으면 작업을 끝냅니다") };
     }
