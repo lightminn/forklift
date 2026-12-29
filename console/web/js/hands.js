@@ -14,9 +14,10 @@ const SLOW_MS = 700; // after a refusal
 const LONG_MS = 10000; // no word from the truck for longer: a person presses again (live/hand_back.py)
 const CLEARS = 3; // a fault that stays after so many clears is a person's
 
-// What the truck does by itself now, which driving by hand would end: "round" | "survey" | "goto" | "operating" | null
+// What the truck does by itself now, which driving by hand would end: "round" | "scan" | "survey" | "goto" | "operating" | null
 export function selfDriving(st, hub, real = null) {
   if (["running", "stopping"].includes(hub?.round?.state)) return "round";
+  if (hub?.round?.scan?.running) return "scan"; // round a platform, measuring it
   if (hub?.mode === "operating" && !hub.switching && ACTIVE.includes(real?.mission?.status)) return "operating";
   if (st?.goto?.goal?.handed) return "goto";
   const x = st?.survey?.explorer;

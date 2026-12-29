@@ -22,7 +22,7 @@ export const KEYS = '<dl class="keys"><dt>키보드</dt><dd>W S 앞뒤, A D 방�
 
 const GO = { label: "이어 가기", act: "resume", moves: true };
 const DOING = { round: "팔레트를 옮기고 있습니다", operating: "팔레트를 옮기고 있습니다", goto: "지도에서 찍은 곳으로 가고 있습니다",
-  survey: "지도를 만들고 있습니다" };
+  survey: "지도를 만들고 있습니다", scan: "플랫폼 둘레를 돌며 재고 있습니다" };
 
 // On a made map, the truck's place not known yet: what is said of it, null once it is. Several places fit: the person chooses.
 export function placeNote({ screen, st, finding, hasLease, move }) {

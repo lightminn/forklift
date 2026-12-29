@@ -106,7 +106,7 @@ export const DROP_TOO = "[지난번 자리]를 누르면 집었던 곳에 다시
 // ------------------------------------------------------------------ what to ask for next
 export const onDrive = (hub) => hub?.mode === "teleop" && hub.teleop_variant?.kind === "drive";
 
-// job.kind: "start" | "next" | "place"; "place" tells where the truck is, and nothing drives by it
+// job.kind: "start" | "next" | "scan" | "place"; "scan" goes round a platform (platforms.js); "place" tells where the truck is, and nothing drives by it
 function nextOfRound({ job, st, hub, hasLease, doing, asked, again, use }) {
   const round = hub.round;
   if (use) return doing || asked ? null : "use"; // another map to drive on
@@ -117,7 +117,7 @@ function nextOfRound({ job, st, hub, hasLease, doing, asked, again, use }) {
   if (st.mode === "STOPPED") return liftStop(job, st, hasLease);
   if (job.pose) return hasLease ? "place" : other ? null : "lease";
   if (hasLease) return "release"; // the round's scripts take it themselves
-  if (job.kind === "start") return round?.can?.start ? "start" : null;
+  if (job.kind === "start" || job.kind === "scan") return round?.can?.start ? job.kind : null;
   if (round?.can?.next) return "next";
   return null;
 }
@@ -125,7 +125,7 @@ function roundGoesOn(job, st, hub) { // there is nothing more to ask for
   if (job.pose || st.lease?.holder != null) return false;
   return job.kind === "place" || job.kind === "next" && job.up && hub?.round && !hub.round.can?.next;
 }
-export const createRoundTask = ({ now }) => createTask({ now, next: nextOfRound, done: roundGoesOn, last: ["start", "next"] });
+export const createRoundTask = ({ now }) => createTask({ now, next: nextOfRound, done: roundGoesOn, last: ["start", "next", "scan"] });
 
 // ------------------------------------------------------------------ the card
 const NAME = { ready: "포크와 바퀴 확인하기", goto: "팔레트 앞으로 가기", raise: "포크 올리기", in: "포크 넣기", lift: "팔레트 들기", clear: "플랫폼에서 물러나기", carry: "내릴 곳으로 가기", down: "내려놓기", home: "처음 자리로 돌아오기" };

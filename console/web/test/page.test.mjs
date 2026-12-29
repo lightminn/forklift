@@ -1321,3 +1321,15 @@ test("a drop too near a wall for the truck is told as it is marked, with the nea
   assert.match(none.text, /벽에서 먼 곳을 찍으세요/);
   assert.deepEqual([wallNote([], wide, at, say), wallNote(side(0.1), null, at, say), wallNote(side(0.1), wide, null, say)], [null, null, null]);
 });
+
+test("a platform's round goes the way a pallet's does: a STOP lifted, the lease given back, then asked for once", async () => {
+  const s = mover({ hub: { ...DRIVE, round: round() }, state: st({ mode: "STOPPED", control_gen: 5, why: { text: "STOP 버튼 (console)" } }) });
+  s.task.enter();
+  s.task.press("scan", s.state, { fields: { id: "p1", at: [1, 2] } });
+  const refuse = (what) => { if (what !== "scan") return null; s.hub = { ...s.hub, round: { ...round(), scan: { running: true } } }; return { ok: true }; };
+  assert.deepEqual(await s.run(15, refuse), ["lease", "rearm", "release", "scan"]);
+  assert.deepEqual(s.sent.scan, { id: "p1", at: [1, 2] });
+  assert.equal(s.task.job, null);
+  assert.equal(selfDriving(s.state, s.hub), "scan");
+  assert.match(pageView({ screen: "home", hands: createHands({ clientId: ME, now: () => 0 }), st: st(), hub: s.hub, link: { down: false, ever: true }, now: 0, hasLease: false, clientId: ME }).mid, /플랫폼 둘레를/);
+});
