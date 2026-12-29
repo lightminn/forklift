@@ -965,6 +965,31 @@ class Hub:
         driven: no lease."""
         return (False, why, None) if (why := self._no_round()) is not None else await self.round.measure()
 
+    async def platform_scan(self, msg: dict) -> tuple[bool, str | None]:
+        """The platform touched at ``at`` on the map driven on, gone round and measured from all sides. While it goes, what it keeps off
+        stands on the map in place of ``id`` (one drawn there already, else a new one); at the end what it saw, or, that being nothing,
+        what was there before."""
+        if (why := self._no_round()) is not None:
+            return False, why
+        map_id, one = msg.get("map_id"), msg.get("id")
+        if self.survey_cfg is None or map_id not in self._map_ids() or map_id != self.round.map_now():
+            return False, "round_other_map"
+        root = self.survey_cfg.bundle_root
+        if not isinstance(one, str) or not 0 < len(one) <= 60:
+            return False, "bad_platform:id"
+        ids = site_platforms.scan_ids(one)
+        was = [p for p in self.platforms_of(map_id) if p["id"] in ids]
+
+        async def keep(said, last):
+            try:
+                items = was if said is None or last and not said["seen"] else site_platforms.scanned(one, said, last)
+                async with self._platform_lock:
+                    await asyncio.to_thread(site_platforms.swap, root, map_id, ids, items)
+            except (OSError, ValueError, LookupError, TypeError) as exc:  # the round goes on: only the map is not the newest
+                log(f"platform_scan: {map_id}: {exc}")
+            self.changed()
+        return await self.round.scan_start(msg.get("at"), keep)
+
     async def round_stop(self) -> tuple[bool, str | None]:
         return (False, "round_not_configured") if self.round is None else await self.round.stop()
 
@@ -1603,6 +1628,8 @@ class Hub:
                     fn = self.platform_change(msg.get("map_id"), remove=str(msg.get("id")))
                 elif t == "platform_measure":
                     fn = self.platform_measure()
+                elif t == "platform_scan":
+                    fn = self.platform_scan(msg)
                 elif t == "round_start":
                     fn = self.round_start(msg)
                 elif t == "round_next":

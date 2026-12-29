@@ -20,6 +20,7 @@ FOLDER = "platforms"
 MOST = 100
 MOST_M = 100.0  # a size beyond this is a slip of the keys, not a platform
 _SIZES = ("surface_m", "depth_m", "width_m")
+SIDES = ("front", "back", "left", "right")  # the front where its yaw comes in, as platforms.js EDGES
 
 
 def platforms_path(root, map_id: str) -> Path:
@@ -41,7 +42,11 @@ def checked(value) -> dict:
     for key in _SIZES:
         if not _number(value.get(key)) or not 0.0 < value[key] <= MOST_M:
             raise ValueError(f"a platform's {key} is not above 0 and within {MOST_M:g} m")
-    return {"id": value["id"], "pose": [float(v) for v in pose], **{key: float(value[key]) for key in _SIZES}}
+    unseen = value.get("unseen") or []  # the sides a scan (tools/hwday/platform_scan.py) could not see: they are where it guesses them
+    if not isinstance(unseen, (list, tuple)) or any(k not in SIDES for k in unseen):
+        raise ValueError("a platform's unseen is no list of its sides")
+    return {"id": value["id"], "pose": [float(v) for v in pose], **{key: float(value[key]) for key in _SIZES},
+            **({"unseen": [k for k in SIDES if k in unseen]} if unseen else {})}
 
 
 def read_platforms(root, map_id: str) -> tuple[list[dict], str | None]:
@@ -94,3 +99,27 @@ def remove(root, map_id: str, platform_id) -> None:
     kept = _kept(root, map_id)
     if any(p["id"] == platform_id for p in kept):
         _write(root, map_id, [p for p in kept if p["id"] != platform_id])
+
+
+SCANNED = 3  # rectangles of one platform at most (perception/platform_map.py)
+
+
+def scan_ids(platform_id: str) -> list[str]:
+    return [platform_id, *(f"{platform_id}-{k}" for k in range(2, SCANNED + 1))]
+
+
+def scanned(platform_id: str, said: dict, last: bool) -> list[dict]:
+    """The platforms of a line of platform_scan.py: while it goes round, all it keeps off; at the end (``last``) what it saw."""
+    seen = said["seen"]
+    rows = [(*r[:5], r[5]) for r in seen] if last else [(*b, seen[k][5] if k < len(seen) else SIDES) for k, b in enumerate(said["off"])]
+    return [checked({"id": i, "pose": r[:3], "surface_m": said["surface_m"], "depth_m": r[3], "width_m": r[4], "unseen": r[5]})
+            for i, r in zip(scan_ids(platform_id), rows, strict=False)]
+
+
+def swap(root, map_id: str, ids, platforms: list[dict]) -> None:
+    """Those of ``ids`` taken away and ``platforms`` there instead, in one writing."""
+    new = [checked(p) for p in platforms]
+    kept = [p for p in _kept(root, map_id) if p["id"] not in ids]
+    if len(kept) + len(new) > MOST:
+        raise ValueError(f"more than {MOST} platforms")
+    _write(root, map_id, [*kept, *new])

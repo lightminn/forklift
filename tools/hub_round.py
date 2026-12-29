@@ -74,6 +74,7 @@ def plain(text: str) -> str:
     return " — ".join(parts) or "멈췄습니다"
 
 
+SCANNED, LOOKS = "PLATFORM ", "플랫폼을 봅니다"  # tools/hwday/platform_scan.py: what the map is to have by now; a look begun
 PLACED = re.compile(r"팔레트 앞면은 지도 (-?\d+\.\d+) (-?\d+\.\d+) (-?\d+)°")  # tools/hwday/pallet_put.py place(): as it arrives, and once more when one run does it all
 
 
@@ -130,6 +131,7 @@ class RoundConfig:
     round_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/pallet_round.py")])
     cam_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/pallet_cam.py"), "--save-fps", "2"])
     map_id: Callable[[], str | None] = lambda: None  # of the map driven on now: a round's places are places on its map
+    scan_cmd: list = field(default_factory=lambda: [sys.executable, "-u", str(REPO / "tools/hwday/platform_scan.py")])
 
 
 def place(v) -> list | None:
@@ -165,6 +167,7 @@ class Round:
         self._placed: tuple = (None, None)  # (round.json's "at", where its pallet stands): known until the hub ends
         self.said, self.code, self.ended_at, self.tail = Said(), None, None, collections.deque(maxlen=20)
         self.stopping = self.starting = False
+        self.scan: dict | None = None  # the last platform gone round and measured, or the one it is at
         self._ended = {}  # how the last round ended, over a restart of the hub too (hub_round.json)
         self.cam_why: str | None = None
         self._tasks: set = set()
@@ -236,8 +239,9 @@ class Round:
         at = r.get("at") if isinstance(r.get("at"), (int, float)) else 0.0
         finished = stages[-1] in done
         tried = max((t.get("at", 0.0) for t in r.get("tries") or [] if isinstance(t, dict)), default=at)
-        going, stage = self.running, self.said.stage
-        more = bool(r) and not going and not finished and time.time() - max(at, tried) < OLD_S
+        scans = self.scan is not None and self.scan["running"]
+        going, stage = self.running and not scans, self.said.stage
+        more = bool(r) and not self.running and not finished and time.time() - max(at, tried) < OLD_S
         if not going and not r:
             stage = None
         if stage is None and more:  # the hub was started again since
@@ -253,11 +257,11 @@ class Round:
             "stage_at": since, "stage_s": None if since is None else round(max(0.0, time.time() - since), 1), "begun_again": self.said.begun if going else 0,
             "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
             "why": why, "why_code": None if why is None else code_of(why),
-            "can": {"start": not going and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
+            "can": {"start": not self.running and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
             "pallet": place(r.get("pallet")), "drop": place(r.get("drop")),
             "placed": self._placed[1] if r and "down" in done and self._placed[0] == r.get("at") else None,  # where it was put down: some cm off the drop
             "home": self.home(r) if r else None, "lift_cm": r.get("lift_cm"),
-            "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why}
+            "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why, "scan": self.scan}
 
     # --- the round ------------------------------------------------------------------------------------------------
     async def start(self, pallet, drop, *, home=None, lift_cm=None, aisle=None, beside=None, drop_beside=None) -> tuple[bool, str | None]:
@@ -305,33 +309,51 @@ class Round:
             tmp.write_text(json.dumps(self._ended, ensure_ascii=False))
             os.replace(tmp, self.cfg.looks / "hub_round.json")
 
-    async def _run(self, args: list) -> tuple[bool, str | None]:
+    async def scan_start(self, at, keep) -> tuple[bool, str | None]:
+        """The truck goes round the platform touched at ``at`` and measures it (tools/hwday/platform_scan.py). ``await keep(said, last)``:
+        each of its lines, for the map; ``last``: it has ended, by itself or not, with the last one's (None: none came)."""
+        if not isinstance(at, (list, tuple)) or len(at) != 2 or place([*at, 0.0]) is None:
+            return False, "round_places_missing"
+        if self.carrying():
+            return False, "round_carrying"
+        was = self.scan
+        if self.running:
+            return False, "round_running"
+        self.scan = {"running": True, "ok": None, "why": None, "looks": 0, "unseen": [], "at": [float(v) for v in at]}
+        ok, why = await self._run(["--at", *(f"{v:.3f}" for v in at)], keep)
+        if not ok:
+            self.scan = was
+        return ok, why
+
+    async def _run(self, args: list, scan=None) -> tuple[bool, str | None]:
         if self.running or self.stopping:
             return False, "round_running"
         self.starting = True  # a stop or a mode switch asked for from here on waits for it to be there, and ends it
         try:
-            return await self._begin(args)
+            return await self._begin(args, scan)
         finally:
             self.starting = False
 
-    async def _begin(self, args: list) -> tuple[bool, str | None]:
+    async def _begin(self, args: list, scan=None) -> tuple[bool, str | None]:
         c = self.cfg
         c.logs.mkdir(parents=True, exist_ok=True)
-        cmd = [*c.round_cmd, *args, "--port", str(c.port), "--looks", str(c.looks), "--runs-dir", str(c.runs), "--log-dir", str(c.logs)]
+        cmd = [*(c.round_cmd if scan is None else c.scan_cmd), *args, "--port", str(c.port), "--looks", str(c.looks), "--runs-dir", str(c.runs), "--log-dir", str(c.logs)]
         try:
             proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                                         stderr=asyncio.subprocess.STDOUT, start_new_session=True)
         except OSError as exc:
             return False, f"round_not_started:{exc}"
+        was = self.said, self.code, self.ended_at  # the round's own words, there again after a scan
         self.proc, self.said, self.code, self.ended_at = proc, Said(), None, None
         self.tail.clear()
         self.log(f"round {args[0]}: pid {proc.pid}, {' '.join(args[1:])}")
-        self._spawn(self._follow(proc, c.logs / f"{time.strftime('%Y%m%d_%H%M%S')}_round_{proc.pid}.out"))
+        self._spawn(self._follow(proc, c.logs / f"{time.strftime('%Y%m%d_%H%M%S')}_{'round' if scan is None else 'scan'}_{proc.pid}.out", scan, was))
         self._open_camera()
         self.changed()
         return True, None
 
-    async def _follow(self, proc, path: Path) -> None:
+    async def _follow(self, proc, path: Path, scan=None, was=None) -> None:
+        told = None
         with contextlib.ExitStack() as stack:
             try:
                 out = stack.enter_context(open(path, "a", encoding="utf-8", buffering=1))
@@ -342,6 +364,14 @@ class Round:
                 with contextlib.suppress(OSError, ValueError):
                     if out is not None:
                         out.write(text + "\n")
+                if scan is not None and text.startswith(SCANNED):
+                    with contextlib.suppress(ValueError):
+                        told = json.loads(text[len(SCANNED):])
+                        self.scan["unseen"] = sorted({k for r in told["seen"] for k in r[5]})
+                        await scan(told, False)
+                    continue
+                if scan is not None and LOOKS in text:
+                    self.scan["looks"] += 1
                 if text.strip():
                     self.tail.append(text.strip())
                 if self.said.line(text):
@@ -356,7 +386,12 @@ class Round:
             self.said.why = f"카메라가 안 열림: {self.cam_why}"
         self.said.wait = None
         self._cam_until = 0.0 if self.code == 0 else time.monotonic() + CAM_KEPT_S
-        self.keep_end()
+        if scan is None:
+            self.keep_end()
+        else:
+            await scan(told, True)
+            self.scan = {**self.scan, "running": False, "ok": self.code == 0, "why": "그만두었습니다" if self.code in (130, -signal.SIGTERM) else self.said.why}
+            self.said, self.code, self.ended_at = was
         self.log(f"round ended: {self.code}" + (f", {self.said.stage}: {self.said.why}" if self.code else ""))
         if self.proc is proc:
             self.proc = None

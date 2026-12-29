@@ -576,3 +576,46 @@ def test_the_walls_round_the_places_reach_the_round_as_it_takes_them(rig, monkey
     asyncio.run(go())
     args = json.loads((looks / "args").read_text())
     assert args[args.index("--beside"):][:3] == ["--beside", "0.48", "0.97"] and "--drop-beside" not in args
+
+
+SCAN = '''
+import signal, sys, time
+def say(x): print(x, flush=True)
+def leave(*_): say("[00:00:01.000] 중단: Ctrl+C 또는 종료 신호"); sys.exit(130)
+signal.signal(signal.SIGTERM, leave)
+say("ARGS " + " ".join(sys.argv[1:]))
+say('PLATFORM {"off": [[1, 2, 0, 1.2, 1.2]], "surface_m": 0.05, "seen": []}')
+say("[00:00:01.000] 플랫폼을 봅니다")
+time.sleep(0.1)
+say('PLATFORM {"off": [[1, 2, 0, 1.3, 0.8]], "surface_m": 0.03, "seen": [[1, 2, 0, 0.9, 0.8, ["back"]]]}')
+if "9.000" in sys.argv: time.sleep(60)
+say("[00:00:02.000] 다 쟀습니다"); sys.exit(0)
+'''
+
+
+def test_a_platform_is_gone_round_and_measured_and_the_last_rounds_words_stay(rig):
+    cfg, looks = rig
+    (cfg.looks.parent / "scan.py").write_text(SCAN)
+    cfg.scan_cmd = [sys.executable, str(cfg.looks.parent / "scan.py")]
+
+    async def go():
+        r, kept = hr.Round(cfg, lambda: None, lambda *_: None), []
+
+        async def keep(said, last):
+            kept.append((said and said["surface_m"], bool(said and said["seen"]), last))
+        r.said.why = "그 전의 까닭"
+        assert await r.scan_start([3.0, 4.0], keep) == (True, None)
+        assert r.running and r.status()["state"] == "idle" and r.status()["scan"]["running"] and not r.status()["can"]["start"]
+        assert await r.scan_start([3.0, 4.0], keep) == (False, "round_running")
+        await until(lambda: not r.running)
+        assert kept == [(0.05, False, False), (0.03, True, False), (0.03, True, True)]
+        assert r.status()["scan"] == {"running": False, "ok": True, "why": None, "looks": 1, "unseen": ["back"], "at": [3.0, 4.0]}
+        assert r.said.why == "그 전의 까닭" and not (looks / "hub_round.json").exists()
+        kept.clear()
+        assert await r.scan_start([9.0, 4.0], keep) == (True, None)
+        await until(lambda: len(kept) == 2)
+        assert await r.stop() == (True, None)
+        assert kept[-1] == (0.03, True, True) and r.status()["scan"]["why"] == "그만두었습니다" and not r.status()["scan"]["ok"]
+        assert await r.scan_start([float("nan"), 0.0], keep) == (False, "round_places_missing")
+        await r.close()
+    asyncio.run(go())

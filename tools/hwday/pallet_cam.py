@@ -300,8 +300,8 @@ def platform_asked(a, asked, frames, dev, pool):
     me, t0, kept, got = asked["id"], time.monotonic(), a.out / "teach.json", None
     try:
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
-        got = pool.submit(pl.platform, (str(a.repo), [z for z, _ in frames], dev["depth_scale_m"], lens_of(dev), float(asked["platform"]) or None, move)).result()
-        line = "판이 안 보임" if got is None else "판 앞 모서리: 뒷바퀴 축에서 {:.2f} m, 옆으로 {:+.2f} m".format(*got["front"])
+        got = pool.submit(pl.platform_cells if asked.get("cells") else pl.platform, (str(a.repo), [z for z, _ in frames], dev["depth_scale_m"], lens_of(dev), float(asked["platform"]) or None, move)).result()
+        line = "판이 안 보임" if got is None else "판을 봄" if asked.get("cells") else "판 앞 모서리: 뒷바퀴 축에서 {:.2f} m, 옆으로 {:+.2f} m".format(*got["front"])
     except Exception as exc:  # noqa: BLE001 -- told to who asked; the recording goes on
         line = f"판 보기 실패: {type(exc).__name__}: {exc}"
     say = {"id": me, "ok": got is not None, "platform": got, "took_s": round(time.monotonic() - t0, 2), "lines": [line]}
