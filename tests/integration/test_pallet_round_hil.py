@@ -634,10 +634,10 @@ def back_a_little(k, by_m=0.30):
             await p.teleop(0.0, 0.0, True)
             await asyncio.sleep(0.05)
         await p.request("mode_request", to="PAUSED")
-        await p.request("lease_release")
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(2.0)  # still the person's: given back, the stage sets out by itself within a second or two
         k.to, k.backed = k.truth.now(), time.monotonic()
         k.believed = (((p.state or {}).get("goto") or {}).get("localize") or {}).get("pose")
+        await p.request("lease_release")
         await p.ws.close()
     asyncio.run(go())
 
