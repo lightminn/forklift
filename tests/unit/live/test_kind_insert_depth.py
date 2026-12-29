@@ -18,6 +18,15 @@ def test_the_bundled_pallet_has_its_own_and_others_keep_the_rule(tmp_path):
         assert rr.kind_insert_m("bundled", tmp_path / "k.yaml") is None
 
 
+def test_how_many_of_a_kind_the_site_has(tmp_path):
+    """docs/plans/2026-12-29-old-put-down.md: one bundled pallet; of a kind that says nothing usable, not known."""
+    assert rr.kind_on_site("bundled") == 1 and rr.kind_on_site("s10_pallet", size=(0.295, 0.455)) == 1
+    assert rr.kind_on_site("epal6", size=(0.6, 0.8)) is None and rr.kind_on_site("bundled", tmp_path / "none.yaml") is None
+    for text in ("0", "-1", "true", "1.5", "one", ""):
+        (tmp_path / "k.yaml").write_text(f"kinds: {{bundled: {{on_site: {text}}}}}")
+        assert rr.kind_on_site("bundled", tmp_path / "k.yaml") is None
+
+
 def test_a_kind_the_file_does_not_know_is_told_by_its_size(tmp_path):
     assert rr.kind_insert_m("s10_pallet", size=(0.295, 0.455)) == 0.275  # the template's kind, the tape's size
     assert rr.kind_insert_m("s10_pallet", size=(0.29, 0.46)) == 0.275

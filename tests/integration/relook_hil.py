@@ -23,6 +23,7 @@ from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, Op
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
 from forklift_core.live.real_run import kind_insert_m
+from forklift_core.live.site_placements import write_placements
 from forklift_core.plant import steer_link
 from forklift_core.plant.lift_timed import load_lift_timed
 
@@ -339,7 +340,7 @@ def _erring(truck, pallet):
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, foot_looks=0, foot_turned_deg=0.0, straight=False, duration_s=300,
               linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
-              beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, **run_kw):
+              beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, remembered=(), **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``link``: the model's table (``model_arg``) instead of the one the
@@ -354,6 +355,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     these standard deviations (m/s^2); None: the rig's wider limits.
     ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
     ``narrow``: the narrow aisle's planner, as chosen on the page.
+    ``remembered``: where earlier runs' file says pallets were put down, (x, y, yaw) each; none of them is there.
     ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
     reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
     pallet, m aside, degrees) it is moved, "pallet_file": where the test writes its place [x, y, yaw] once it was carried}; ``pallet`` is then its place on the map from the start the run is told."""
@@ -376,6 +378,8 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
              **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "foot_turned_deg": foot_turned_deg, "log": str(tmp_path / "reads.jsonl")}
+    if remembered:
+        write_placements(site.bundle_root, site.map_id, {"put_down": [{"id": f"P-S10-{k}", "pose": list(p)} for k, p in enumerate(remembered, 2)]})
     if whole:
         _closed_record(tmp_path / "state")
         run_kw["recovery_state"] = tmp_path / "state"
