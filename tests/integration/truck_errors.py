@@ -116,6 +116,18 @@ class Truth:
                 self.ns.append(int(q[7]))
                 self.poses.append(self.pose)
 
+    def follow(self, every_s: float = 0.2) -> "Truth":
+        """Keep up with the log from now on, a little at a time: read whole at the first look 11 min into a run, it held the
+        run's own process for 1.04 s, and the lease ran out in it (UBAI 1190086, 2026-12-30)."""
+        def keep():
+            while True:
+                with self.lock:
+                    self.read()
+                time.sleep(every_s)
+
+        threading.Thread(target=keep, name="bench-truth", daemon=True).start()
+        return self
+
     def at(self, ns: int):
         """The place at ``ns``, or the newest known where the log is not that far yet."""
         with self.lock:

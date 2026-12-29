@@ -222,8 +222,6 @@ def install(cfg: dict) -> None:
     def places():
         """The pallets' and the rear axle's places, in one frame."""
         if cfg.get("truth_seed") is not None:  # tests/integration/truck_errors.py: where the model truck really is
-            if "truth_at" not in where:
-                where["truth_at"] = truck_errors.Truth(cfg["axis_log"], cfg["truth_seed"] if cfg.get("wheels_err") else None)
             pallet = cfg["pallet"]
             if cfg.get("pallet_file") and os.path.exists(cfg["pallet_file"]):
                 pallet = json.loads(Path(cfg["pallet_file"]).read_text())
@@ -239,6 +237,8 @@ def install(cfg: dict) -> None:
 
     def make_read(mount, pool=None, gate=None):
         cam_x = where["cam_x"] = float(mount.transform[0, 3])
+        if cfg.get("truth_seed") is not None and "truth_at" not in where:
+            where["truth_at"] = truck_errors.Truth(cfg["axis_log"], cfg["truth_seed"] if cfg.get("wheels_err") else None).follow()
 
         def face(pallet, rear, stage):
             """The middle of its entry face from base_link, as the stage reads it."""
