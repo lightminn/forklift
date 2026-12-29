@@ -70,7 +70,23 @@ a platform's top alone in sight was taken for the floor on the first reading; on
 nearer; a short way up taken up again went on half a second too long; giving the camera up shortened the stage's time; the
 console's files were read on the bridge's own thread; the scene's test let a touch of the stand pass. Left: a run whose lift
 encoder turns out to read keeps the 6 mm, which is the middle of the pallet's hole for it too. The fixes were not reviewed again.
-It also names `pallet_go.py`: two looks off the platform's height in a row still end the round tool's run. As before here.
+
+## The round tool goes on when the height is not reached (lead, the same day)
+
+`raise_to` ended the round where two looks after the taps were more than 8 mm off. Now:
+
+- It taps on for as long as the forks come nearer: 2 mm nearer within six taps, or it is given up and gone in with at that height. The
+  way in does not begin the taps again there. What the blades then touch is for the watches of the way in, as before.
+- The platform not seen in four looks: 15 cm straight back, once a raise, and four looks more; then in at the height by the time.
+- Only forks that do not move are a person's: the camera has them where they were after three taps, each held 0.1 s longer, or on the
+  floor after two raises, and the lift's current is a held motor's (3 A; going up it draws 1.2 to 1.7, held 4.7 to 5.5, truck 2026-12-23).
+  The page says why and has [이어 가기].
+- After a raise with nothing in the way a reading that has the forks near the floor is the platform's top, and is left out.
+
+Mock truck: eight scenes, all as they should be. Held 6 mm under the platform the round ends after three taps (4.0 A) and says so. With the platform seen only from 15 cm back, or never, the round goes to its end. The other five are the rounds from before, the lift 10 % slow to 20 % fast.
+
+Codex, once: four P1 and five P2, taken but for one: `ask()` waits 120 s and ends the round where the camera program began again within
+5 s with the question in hand. That function is being changed by another branch (#74), told there. The fixes were not reviewed again.
 
 ## Not done
 

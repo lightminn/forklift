@@ -222,9 +222,9 @@ class Forks:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
+@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.12, 1.2, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
 def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms):  # noqa: F811
-    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table: the camera brings the forks over the platform, and the pallet comes down past its edge."""
+    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count mostly has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
     case, lip = ROUNDS["0"], 0.05
     face = before(case[0])
     x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
@@ -241,12 +241,6 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     print("PLATFORM", json.dumps({"high": high, "fast": fast, "taps": [(m["way"], round(m["m"], 4)) for m in path if m["e"] == "lift_tap"],
                                   "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
                                   "highest_m": round(max(h for _, h in kept[0].at), 3), "at_the_end_m": round(kept[0].high, 3)}), flush=True)
-    if fast > 1.0 and ev["done"][-1] == "carry" and "맨 아래보다 약 1 cm 위에서 걸린 것 같음" in a["page"]["out"]:
-        # A failure left, not a pass. The lift a tenth faster than its table is on the floor with 12.5 mm yet by the count, which lower() takes for
-        # a jam. To be fixed in lower() by the session rgb-d-포크높이-추정 (lead, 2026-12-30); remove this then. It cannot be strict: the presses before
-        # end 0.02 to 0.06 s apart, and the same code comes to 8 to 13 mm (docs/plans/2026-12-30-aim-not-line-up.md).
-        assert ev["touched"] is None and kept[0].high < 0.002, (ev, kept[0].high)
-        pytest.xfail("open failure (rgb-d-포크높이-추정): on the floor, taken for 1 cm above it, a person asked")
     judge(a, cam, ev)
     # the blades in the pallet's hole as they went in, the pallet over the platform's edge while any of it is above it, and off the floor on its way
     (_, face0), (t_up, _), (t_down, _) = cam.faces[:3]
@@ -271,6 +265,47 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
     over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
     assert 0.0005 < over < 0.012 and kept[0].high < 0.01
+    left = float(a["page"]["out"].split("끝까지 내려옴 (세어 온 높이 ")[-1].split()[0])  # cm, the presses before scatter it: 1.2 to 1.5 at 20 % fast
+    assert left <= 1.3 or "다 내려온 것으로 보고 이어 갑니다" in a["page"]["out"], ev
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("why", ["held", "from_back", "never"])
+def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_move(run, tmp_path, why):  # noqa: F811
+    """``held``: something stops the lift 1.2 cm under the height, its motor held there. Else the camera sees no platform before the truck has gone a
+    little back, or not at all: the round is gone on with."""
+    case, lip, high = ROUNDS["0"], 0.05, 0.12
+    x, y, w = on(before(case[0]), (0.5 / 2 - lip, 0.0, 0.0))
+    platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
+    logs = tmp_path / "logs"
+
+    def forks(record):
+        f = Forks(record)
+        kept.append(f)
+        if why == "held":
+            return f
+
+        def told():  # far off any height asked for: nothing told
+            back = [m["m"] for g in logs.glob("*_pallet_go_*.jsonl") for m in map(json.loads, g.read_text().splitlines()) if m["e"] == "shift"][:1]
+            return f() if why == "from_back" and back and back[0] <= -0.1 else f() + 1.0
+
+        return told
+
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks,
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320", *(("--lift-top", "0.114") if why == "held" else ())))
+    path = [json.loads(q) for f in sorted(logs.glob("*_pallet_go_*.jsonl")) for q in f.read_text().splitlines()]
+    print("HEIGHT", json.dumps({"why": why, "taps": [(m["way"], round(m["m"], 4), round(m["press_s"], 2)) for m in path if m["e"] == "lift_tap"],
+                                "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
+                                "shifts": [m["m"] for m in path if m["e"] == "shift"], "stuck": [m for m in path if m["e"] == "lift_stuck"]}), flush=True)
+    if why == "held":
+        assert a["page"]["code"] != 0 and "raise" not in ev["done"] and ev["touched"] is None, ev
+        assert "포크가 안 움직임" in ev["why"][-1] and "이어 가기" in a["page"]["out"] and [m for m in path if m["e"] == "lift_stuck"][0]["current_ma"] >= 3000, ev
+        return
+    judge(a, cam, ev)
+    said = [m["over_m"] if m["e"] == "raised" else "back" if m["m"] <= -0.1 else "on" for m in path if m["e"] in ("raised", "shift")]
+    assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"] and said.count("back") == 1, (ev, said)
+    if why == "from_back":  # back first, then the height seen
+        assert said[said.index("back") + 1] is not None, said
 
 
 @pytest.mark.slow

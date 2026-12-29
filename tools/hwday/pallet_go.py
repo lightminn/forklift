@@ -440,6 +440,11 @@ OVER_GOES_M = 0.001, 0.0115  # tapped once already they go in at this too: the t
 # what goes by of a tap before the forks move: the 33 of 2026-12-29 lost 0.06 to 0.1 s, those under 0.07 s never moved them; learnt from
 # the first on, within the bounds
 TAP_DEAD_S, TAP_DEAD_BOUNDS_S, TAP_LEARN_M = 0.08, (0.05, 0.12), 0.010
+# a height not reached yet is tapped on for as long as it comes nearer. Forks the camera sees no higher or lower after STUCK presses, each longer
+# by LONGER_S, the last held for HELD_S with the motor held, do not go: the person's. Nothing else about the height ends a round. Going up the motor
+# draws 1.2 A, 1.7 at the most, a pallet on them or not; held, 4.7 to 5.5 (truck 2026-12-23, twelve runs)
+JAM_MA = 3000
+STILL_M, STUCK, LONGER_S, HELD_S, LOOK_BACK_M, MOST_LOOKS = 0.002, 3, 0.1, 0.3, 0.15, 60
 ON_FLOOR_M = 0.004  # so low the forks stand on the floor yet, by the camera
 EDGE_M, LOW_M = 0.08, 0.02  # the pallet this far past the platform's edge, drawn to a few cm, before it is lowered; the least it then stands off the floor
 LIP_M = 0.08  # the platform before the pallet, at most: the blades are 0.36 m long and go 0.275 in
@@ -510,6 +515,7 @@ async def tap(c, a, way, m, more_s=0.0):
     volts, end = (c.state.get("battery") or {}).get("v"), None
     left = t.start_delay_s + more_s + m / t.speed(1 if way == "up" else -1, loaded=False, volts=volts)
     c.put("lift_tap", way=way, m=m, press_s=left)
+    a.pressed_at = time.monotonic_ns()
     end = time.monotonic() + left
     try:
         while time.monotonic() < end:
@@ -538,9 +544,30 @@ def learn(c, a, over):
     a.tap_dead = {**dead, way: min(most, max(least, dead.get(way, TAP_DEAD_S) + lost))}
 
 
-async def trim(c, a, over, on_floor=False, again=False):
+async def lift_ma(c, a):
+    """The lift's current (mA) at the end of the press begun at ``a.pressed_at``, once it had driven for HELD_S; None: not so long, or not told."""
+    from forklift_core.plant.lift_timed import H_CHANNEL
+
+    since, until, rec = a.pressed_at, time.monotonic_ns(), newest(a)
+
+    def read():
+        rows = [] if rec is None else s.press_rows(rec, since, until, PRESS_ROWS)
+        on = [m for m in rows if m["duty_e4"][H_CHANNEL]]
+        if not on or on[-1]["host_ns"] - on[0]["host_ns"] < HELD_S * 1e9:
+            return None
+        last = [abs(m["current_ma"][H_CHANNEL]) for m in on if on[-1]["host_ns"] - m["host_ns"] <= 50_000_000 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]]
+        return min(last) if len(last) >= 3 else None
+
+    reading = asyncio.create_task(asyncio.to_thread(read))
+    while not reading.done():
+        await c.neutral(s.SEND_S)
+        await asyncio.sleep(0)
+    return reading.result()
+
+
+async def trim(c, a, over, on_floor=False, again=False, more_s=0.0):
     """The forks brought to OVER_M over the platform from ``over``; False: they are there. ``on_floor``: they stand on the floor
-    yet, where the lift's slack is wound off first. ``again``: tapped already, so what goes in will do."""
+    yet, where the lift's slack is wound off first. ``again``: tapped already, so what goes in will do. ``more_s``: held longer, the last not having moved them."""
     learn(c, a, over)
     off = OVER_M - over
     if abs(off) <= OVER_OFF_M or again and OVER_GOES_M[0] <= over <= OVER_GOES_M[1]:
@@ -548,8 +575,8 @@ async def trim(c, a, over, on_floor=False, again=False):
     say(f"  포크가 플랫폼 면에서 {over * 1000:+.0f} mm — {abs(off) * 1000:.0f} mm {'올립니다' if off > 0.0 else '내립니다'}")
     way = "up" if off > 0.0 else "down"
     slack = lift_table(a, top=True).floor_delay_s if on_floor and way == "up" else 0.0
-    await tap(c, a, way, abs(off), getattr(a, "tap_dead", {}).get(way, TAP_DEAD_S) + slack)
-    a.tapped = None if slack else (way, abs(off), over)
+    await tap(c, a, way, abs(off), getattr(a, "tap_dead", {}).get(way, TAP_DEAD_S) + slack + more_s)
+    a.tapped = None if slack or more_s else (way, abs(off), over)
     return True
 
 
@@ -1054,6 +1081,9 @@ class Go:
         self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
         self.hold_cmd = self.ready = None  # deg: the command the steering stands on; that of a steering set straight during the last look
         self.on_m, self.trims = getattr(a, "on_cm", 0.0) / 100.0, 0
+        self.left_off = None  # so high over the platform (m) the taps brought the forks no nearer: not begun again at that height
+        with contextlib.suppress(OSError, ValueError):
+            self.left_off = json.loads((a.looks / "pallet.json").read_text()).get("left_off_m")
 
     # ---------------------------------------------------------------- what is measured
     def counted(self):
@@ -1114,10 +1144,13 @@ class Go:
         if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
         self.measured(g)
-        if self.on_m and g.get("over_m") is not None and self.shape.nearer_tip(self.pose) > 0.0:
+        if self.on_m and g.get("over_m") is not None and self.shape.nearer_tip(self.pose) > 0.0 and (
+                self.left_off is None or abs(g["over_m"] - self.left_off) > 2 * STILL_M):
             if self.trims < TRIMS and await trim(c, a, g["over_m"], again=self.trims > 0):
                 self.trims += 1
                 return await self.look()
+            if self.trims >= TRIMS:
+                self.left_off = g["over_m"]
             self.trims = 0
         face = g.get("face")
         lens = None if face is None else self.shape.lens(self.pa.from_face(face, self.rear_x))
@@ -1641,6 +1674,7 @@ async def press_all(c, st, a, way, whole_s):
     while left > 0.02:
         one = round(min(PRESS_S, left), 2)
         since, c.press, shown, begun = time.monotonic_ns(), None, None, None
+        a.pressed_at = since
         note(a, left_s=left, press=[since, since + int((s.FREE_S + one + s.PRESS_LATE_S + 1.0) * 1e9)])
         try:
             await s.run_lift(c, st, way, one)
@@ -1673,8 +1707,15 @@ async def press_all(c, st, a, way, whole_s):
 
 async def raise_to(c, st, a, go):
     """The empty forks up to the platform the pallet stands on, before the way to it: by drive time first, then by the camera, which
-    measures how high over it they are. Begun again, a raise that was cut is pressed on with, not begun anew."""
+    measures how high over it they are. Begun again, a raise that was cut is pressed on with, not begun anew. A camera that does not see the
+    platform is taken a little back once; then, and where taps bring them no nearer, it goes on with the height there is: the way in is watched
+    for what the blades touch. Only forks that do not move at all are the person's (``stuck``)."""
     t = lift_table(a)
+
+    def stuck(where, ma):
+        c.put("lift_stuck", where=where, current_ma=ma)
+        raise End(f"승강을 거듭 눌러도 포크가 안 움직임: 카메라로 {where} 그대로, 승강 전류 {ma / 1000:.1f} A"
+                  " — 포크에 걸린 것이 없는지, 승강 모터가 도는지 보고 이어 가기: pallet_round.py next")
 
     async def wait():
         go.see(c.q())
@@ -1687,20 +1728,47 @@ async def raise_to(c, st, a, go):
             say(f"  {why}")
             return {}
 
-    def by_time(rise):
-        whole = t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
-        return press_all(c, st, a, "up", whole)
+    async def by_time(rise):
+        nonlocal ma
+        try:
+            await press_all(c, st, a, "up", t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v")))
+        except s.NotBegun as why:  # nor does the record say what became of it: looked at, and begun from the floor again
+            say(f"  {why} — 보고 다시 올립니다")
+        ma = await lift_ma(c, a)
 
-    over, blind, down, trims, tapped = None, 0, 0, 0, False
-    for _ in range(TRIMS + 6):
+    over, blind, down, tapped, gone_on = None, 0, 0, False, False
+    from_m, told, taps, pending, whole, ma = None, [], 0, False, 0, None  # ma: the current as the last whole raise ended
+
+    async def nearer(high, on_floor=False):
+        """One tap towards it from ``high`` over the platform; False: there, or no nearer for all the taps. Judged over the taps since
+        ``from_m``, where it last was 2 mm nearer than before: a look a mm or two off begins nothing anew."""
+        nonlocal from_m, told, taps, pending, tapped, gone_on
+        if gone_on and not pending:
+            return False
+        if pending:
+            taps, told = taps + 1, [*told, high][-3:]
+        pending = False
+        if from_m is None or abs(OVER_M - from_m) - abs(OVER_M - high) >= STILL_M:
+            from_m, told, taps = high, [], 0
+        still = bool(taps) and abs(sorted(told)[len(told) // 2] - from_m) < STILL_M
+        if taps >= STUCK and still and not OVER_GOES_M[0] <= high <= OVER_GOES_M[1] and (now := await lift_ma(c, a)) is not None and now >= JAM_MA:
+            stuck(f"플랫폼 면에서 {high * 1000:+.0f} mm", now)
+        if taps >= TRIMS:
+            gone_on = True
+            return False
+        if not await trim(c, a, high, on_floor=on_floor, again=tapped, more_s=LONGER_S * taps if abs(high - from_m) < STILL_M else 0.0):
+            return False
+        tapped = pending = True
+        return True
+
+    for _ in range(MOST_LOOKS):
         g = await seen(go.on_m)
         over = g.get("over_m")
         go.measured(g)
         c.put("raised", on_m=go.on_m, over_m=over)
         if over is not None:
-            if not await trim(c, a, over, on_floor=over + go.on_m <= ON_FLOOR_M, again=tapped):
+            if not await nearer(over, on_floor=over + go.on_m <= ON_FLOOR_M):
                 break
-            tapped = True
             continue
         a.tapped = None  # what moves them next is no tap, or was not seen
         m = noted(a)
@@ -1716,16 +1784,35 @@ async def raise_to(c, st, a, go):
             await by_time(0.0)  # what is left of it
             continue
         low = (await seen(0.0)).get("lens_m")
+        if low is not None and begun and ma is not None and ma < JAM_MA and low - pl.LENS_DOWN_M < go.on_m / 2.0 + OVER_M:
+            low = None  # raised with nothing in the way: so low it is the platform's own top, not the floor
         if begun:  # raised by time already: nothing more is pressed on a look that saw nothing
-            off = 0.0 if low is None else low - pl.LENS_DOWN_M - go.on_m
-            if off > OVER_M + 2 * OVER_OFF_M and trims < TRIMS:  # over what the reader looks for the platform in; the room's floor tells how far
-                blind, trims = 0, trims + 1
-                await trim(c, a, off)
+            off = OVER_M if low is None or low - pl.LENS_DOWN_M <= pl.FORKS_UP_M else low - pl.LENS_DOWN_M - go.on_m
+            down = down if off == OVER_M else 0
+            # farther than the reader looks for the platform in; the room's floor tells how far, to a cm
+            if abs(off - OVER_M) > (2 * OVER_OFF_M if off > OVER_M else 5 * OVER_OFF_M) and await nearer(off):
+                blind = 0
                 continue
             blind, down = blind + 1, down + (low is not None and low - pl.LENS_DOWN_M <= pl.FORKS_UP_M)
             if blind <= 3:
                 continue
             if down < 3:
+                if m.get("backed"):
+                    break
+                blind = down = 0
+                say("플랫폼이 안 보여 조금 물러나 다시 봅니다", big=True)
+                (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
+                try:
+                    if await go.shift(-LOOK_BACK_M) is False:
+                        break
+                    note(a, backed=True)
+                finally:
+                    go.counted()
+                    keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
+                continue
+            if whole >= 2:  # raised by this program, twice, and on the floor yet
+                if ma is not None and ma >= JAM_MA:
+                    stuck("바닥 높이", ma)
                 break
             note(a, stage=None, left_s=None, press=None)  # let down since, by hand
             blind = down = 0
@@ -1735,15 +1822,17 @@ async def raise_to(c, st, a, go):
         high = 0.0 if low is None else max(0.0, low - pl.LENS_DOWN_M)
         rise, blind = go.on_m + OVER_M - high, 0
         say(f"포크를 플랫폼 높이까지 {max(0.0, rise) * 100:.0f} cm 올립니다", big=True)
-        note(a, stage="raise", left_s=None, press=None)
+        note(a, stage="raise", left_s=None, press=None, backed=False)
+        whole, from_m, pending, gone_on = whole + 1, None, False, False
         await by_time(max(0.0, rise) + (t.floor_delay_s * t.up_mps if high <= pl.FORKS_UP_M else 0.0))
     if over is None:
         say("  주의: 카메라가 플랫폼 면을 못 봐 포크 높이는 올린 시간으로만 맞췄습니다", big=True)
-    elif abs(OVER_M - over) > 2 * OVER_OFF_M and (last := (await seen(go.on_m)).get("over_m")) is not None and abs(OVER_M - last) > 2 * OVER_OFF_M:
-        raise End(f"포크를 플랫폼 높이에 못 맞춤(면에서 {last * 1000:+.0f} mm)")
+    elif not OVER_GOES_M[0] <= over <= OVER_GOES_M[1]:
+        say(f"  주의: 포크가 플랫폼 면에서 {over * 1000:+.0f} mm — 더 가까워지지 않아 이 높이로 넣어 봅니다", big=True)
     else:
         say("포크가 플랫폼 면 바로 위에 있습니다", big=True)
-    keep_pallet(a, on_m=go.on_m)
+    go.left_off = over if gone_on else None
+    keep_pallet(a, on_m=go.on_m, left_off_m=go.left_off)
 
 
 def carried_height(t, on_m, lift_m):
@@ -1829,7 +1918,7 @@ async def run(c, st, a):
     go = Go(c, st, a)
     if a.kind == "raise":
         if at := kept_where(a, c, go.pa):
-            go.pose = at[0]
+            go.pose, go.loop.assumed = at
         return await raise_to(c, st, a, go)
     if a.kind == "clear":
         return await clear(c, st, a, go)
