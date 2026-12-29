@@ -2761,6 +2761,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                                        narrow_aisle=getattr(prep.paths, "narrow_aisle", "off") == "on",
                                        leg_ends=getattr(prep.paths, "leg_ends", "on") == "on"),
             stop_at_lift=not prep.paths.full_transport, full_transport_allowed=True)  # PR-c2 C6: open on both clients
+        if layer.new_things is not None:
+            layer.new_things.asks = lambda: core.ms.phase != "insert"  # five seconds before a blocked way end an insert
         core.obstacle.update(ticks={}, min_allowed={}, slowed={}, reasons={})
         tokens = itertools.count(1)
         token_prefix = secrets.token_hex(4)

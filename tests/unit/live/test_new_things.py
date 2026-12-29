@@ -26,9 +26,10 @@ def before(x, left, *, blocked="occupied", y=2.5, driven=0.0):
                            config=SimpleNamespace(stopping=STOP), _driven_since_m=driven)
 
 
-def asked(things, t, x, left, **kw):
+def asked(things, t, x, left, at=0.0, **kw):
+    """``at``: how far the truck has driven."""
     p = before(x, left, **kw)
-    return things.speed(t, p, STOP.speed_for(left), "ok")
+    return things.speed(t, p, STOP.speed_for(left), "ok", (at, 0.0, 0.0))
 
 
 def test_something_new_is_stopped_before_sooner_by_so_much():
@@ -79,8 +80,8 @@ def test_the_permission_s_own_stand_counts():
 def test_the_time_it_was_seen_from_afar_does_not_count():
     things = NewThings(hall())
     for k in range(200):
-        assert asked(things, 0.1 * k, 4.0, 3.0 - 0.01 * k)[0] > 0.0
-    assert asked(things, 20.0, 4.0, 0.2)[0] == 0.0
+        assert asked(things, 0.1 * k, 4.0, 3.0 - 0.01 * k, at=0.01 * k)[0] > 0.0
+    assert asked(things, 20.0, 4.0, 0.2, at=2.8)[0] == 0.0
 
 
 def test_somebody_who_walks_is_not_taken_for_a_chair():
@@ -98,6 +99,27 @@ def test_a_gap_in_what_is_seen(gap_s, again):
     t = 7.9 + gap_s
     asked(things, t, 4.0, 0.2)
     assert (asked(things, max(t, 10.0), 4.0, 0.2)[0] == 0.0) == again
+
+
+def test_a_stand_by_a_speed_too_low_to_turn_the_wheels_counts():
+    """28 cm left: 1.6 cm/s is allowed, which the loop holds the wheels at rest for (Codex)."""
+    things, slow = NewThings(hall()), STOP.speed_for(0.28 - 0.22)
+    assert 0.0 < slow < 0.05
+    assert all(asked(things, 0.1 * k, 4.0, 0.28)[0] == slow for k in range(100))
+    assert asked(things, 10.0, 4.0, 0.28)[0] == STOP.speed_for(0.28)
+
+
+def test_two_chairs_blocking_by_turns_do_not_hold_it_for_ever():
+    """Whichever is the first cell in the way: six seconds the one, six the other (Codex)."""
+    things = NewThings(hall())
+    went = [asked(things, 0.1 * k, 4.0, 0.2, y=2.2 if (k // 60) % 2 else 2.9)[0] > 0.0 for k in range(240)]
+    assert not any(went[:100]) and all(went[160:])
+
+
+def test_nothing_is_asked_while_the_forks_go_in():
+    """Five seconds of a stop end an insert; its way is the pallet's own, at 0.06 m/s, and stops 22 cm before a person as ever."""
+    things = NewThings(hall(), asks=lambda: False)
+    assert asked(things, 0.0, 4.0, 0.2) == (STOP.speed_for(0.2), "ok")
 
 
 def test_the_file_turns_it_off(tmp_path):
@@ -126,7 +148,8 @@ def test_the_layer_asks_it_of_the_permission_s_answer(monkeypatch):
     kw = dict(current_pose=(0.0, 0.0, 0.0), curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.2)
     assert lay.limit(1.16, **kw) == (0.1, "ok")
     lay.new_things = NewThings(hall())
-    monkeypatch.setattr(lay.new_things, "speed", lambda now, perm, v, why: (v / 2, f"{why}, {perm is lay.permission}"))
+    monkeypatch.setattr(lay.new_things, "speed", lambda now, perm, v, why, pose: (v / 2, f"{why}, {perm is lay.permission}"))
     lay.new_things.rows.append({"t": "new_thing"})
     assert lay.limit(1.16, **kw) == (0.05, "ok, True")
+    assert lay.limit(1.16, stop_arc_only=True, **kw) == (0.1, "ok")  # whether what is there can be stopped before at all
     assert lay.take_compute_rows()[-1] == {"t": "new_thing"} and {"t": "new_thing"} not in lay.take_compute_rows()

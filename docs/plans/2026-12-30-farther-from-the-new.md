@@ -9,10 +9,13 @@ must not hold the truck for ever.
 by marks more than 45 cm from anything on the registered map, the stop is planned 22 cm sooner. The forks' tips then stand 47 to 48 cm
 before a person instead of 22 to 23 (mock). Nothing is asked where the way is clear, so passing beside a person is as before.
 
-Once the truck stands there, a clock runs. What is still within 50 cm of the same place after 10 s is taken for a thing: the permission's
-own answer holds from then on (as slow, and as near, as before). Gone from the way for 5 s, it is forgotten. The time the truck stands
-there by the permission's own stop counts as well: without that the thing was forgotten in every such stand and the ten seconds began
-anew (found in the mock's record of the person who stays, eight times; the runs below are from before it was mended).
+Once the truck stands there (3 cm), a clock runs for every thing that blocks the way from where it stands. What is still within 50 cm of the
+same place after 10 s is taken for a thing: the permission's own answer holds from then on (as slow, and as near, as before). Two things
+that block it by turns are both remembered, so the clock does not begin anew with every turn. When nothing of the kind has been on the
+way for 5 s, all are forgotten.
+
+Not asked while the forks go in: five seconds before a blocked way end an insert, and its last centimetres are at 0.06 m/s to the
+pallet itself. There a person is stopped before from 22 cm, as before. Not asked either when only the stop itself is judged.
 
 Off: the file `~/hwday_looks/near_the_new` on the truck (read once a second). The record has `new_thing` rows (`stands`, `goes_on`).
 
@@ -22,9 +25,9 @@ Off: the file `~/hwday_looks/near_the_new` on the truck (read once a second). Th
 | Already there | the permission's stop, 5 cm of margin and the marks' growth: the 22 cm |
 | Values | 45 cm: the lead's. 10 s: the lead's, no measurement. 45 cm off the map: a mark's growth of some 26 cm, a cell, the map's error |
 | Back in time | the person goes, the truck goes on by itself |
-| Lasting | after 10 s as before: goes up slowly, or round it |
+| Lasting | after 10 s of standing as before: goes up slowly, or round it |
 | Lost | on the truck's eight runs of 2026-12-28 (see below): no stand. Each new thing left on the way: 10 s |
-| Tests | `test_new_things.py`: a gap of one scan and of 4 s, 6 s; seen from afar; somebody walking; a chair |
+| Tests | `test_new_things.py`: a gap of one scan and of 4 s, 6 s; seen from afar; somebody walking; a chair; gone up to it; a speed too low to turn the wheels; two by turns; the insert |
 
 Not covered: somebody standing within 45 cm of a wall of the map is stopped before as the wall is.
 
@@ -58,3 +61,15 @@ The one who stays is stood before from 46 cm for ten seconds, then gone up to as
 degrees, beside walls, the page away) stood nowhere for it, and as many ended complete with the rule as without: 11 of 12 without; 10 of 12
 with, the one more by the way back's own record fault (`fix/lines-up-again`, mended since), not by this rule. A chair in the last straight before the
 pallet has no way in at all, with or without.
+
+The rows above are from before the review: there the ten seconds were counted by an allowed speed of nothing, not by the truck standing.
+
+## Review (Codex, one round)
+
+| Found | Done |
+|---|---|
+| P1: a stop of 5 s ends an insert, and the rule could make one | not asked in the insert |
+| P1: a very low allowed speed (1.6 cm/s) keeps the wheels at rest and the clock never began | the clock runs by the truck standing |
+| P2: two marks by turns begin it anew for ever | each is remembered while the truck stands |
+| P2: the longer stop also judged the stop alone, so an easing of the speed became a hard stop | the permission's own answer there |
+| P3: the record's `arc_limit`, `path_limit` stay the permission's | left; `new_thing` says it |

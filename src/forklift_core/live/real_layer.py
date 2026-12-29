@@ -1102,7 +1102,8 @@ class RealLayer:
             got = perm.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
                                      curvature_inv_m=curvature_inv_m, direction=direction,
                                      footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
-            return got if self.new_things is None else self.new_things.speed(ev, perm, *got)
+            # not of a stop alone: whether what is there can be stopped before at all is the permission's own to say
+            return got if self.new_things is None or stop_arc_only else self.new_things.speed(ev, perm, *got, current_pose)
         finally:
             perm.config = cfg
 
