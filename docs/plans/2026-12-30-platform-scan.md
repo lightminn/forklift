@@ -43,4 +43,14 @@ than the 0.79 m of one look from the front. 0.02 to 0.06 s a look and 0.03 to 0.
 
 ## In the mock
 
-(results)
+One run each on the mock truck, three of three (2026-12-30, 0c31c5b5f). The mock is easier than the truck: the camera is drawn, one pass each.
+
+| case | to the first look | from there to the end | looks | drawn as | overlap with the real one | nearest to it | not seen |
+|---|---|---|---|---|---|---|---|
+| two boards of different widths | 10 s | 94 s | 3 | 0.89 x 0.40 and 1.30 x 0.44 m | 0.93 | 0.38 m | - |
+| behind the truck, on its corner, 0.8 x 1.2 m | 58 s | 30 s | 2 | 1.16 x 0.81 m | 0.94 | 0.46 m | - |
+| 1.7 x 0.8 m between two walls | 13 s | 256 s | 2 | 1.14 x 0.80 m | 0.67 | 0.64 m | back (guessed as far as seen) |
+
+The overlap is the shared area over the area of both. In the last one everything it could see was drawn after 34 s; 18 s went by finding no
+way to its two long sides, and 217 s on the drive to the back: past the wall each way found was held six times over 28.7 m driven, and given up.
+The person can end the scan at any time and what was seen stays. Not looked into: why the ways found there are then held.
