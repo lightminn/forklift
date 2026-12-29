@@ -69,13 +69,22 @@ the blades in, 20 to 34 s.
 `test_on_the_mock_days_wheels` (wheels standing apart, which read far more turn than the truck makes): main lines up eight times and ends without
 getting in. Here it got in every time, with 3 or fewer drives in two runs and 4 in two others, where the test asks for 3 at most.
 
-## Open: a failure that is here and not on main
+## Open: one failure that is not fixed
 
-`test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor[0.12-1.1-320]`, the lift 10 % faster than its table: failed 3 of 3 with
-this branch, passes on main. The forks are on the floor and the count still has them about 1 cm up; with what was not told of the current that is past
-12.5 mm, which `lower()` takes for a jam, and a person is asked. Nothing is touched. The limit is old, main comes close to it too. It is **not fixed**: the
-count alone cannot tell the floor from something 1 cm high under the forks. The test is marked as an expected failure, only where the forks truly are
-within 2 mm of the floor. The truck's own five lowerings to the floor (2026-12-28 and 29) all came down to 0 by the count.
+`test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor[0.12-1.1-320]`, the lift 10 % faster than its table: failed in 3 of 4
+runs with this branch, in none of 5 without it. The forks are on the floor and the count still has them more than 12.5 mm up, which `lower()` takes for a
+jam, and a person is asked. Nothing is touched.
+
+Why here (kept records, the count replayed): the lowering begins at 10.0 cm by the count on both sides, the supply voltage is not told on either, and
+no current went untold on either (0 mm). What differs is the forks' true height there: 9.23 and 9.54 cm without this branch, 9.10, 9.05 and 9.05 cm in the
+three that failed. The count where the current rises is then 11.8 and 9.8 mm against 13.2, 13.3 and 13.3 mm. The presses before it are the same ones and
+end 0.02 to 0.06 s apart, which makes these millimetres. This branch changes neither `lower()`, `Floor` nor the raise. So it is a run near the limit
+that came out on the other side; that the branch shifts it by 1 or 2 mm in some way cannot be ruled out with so few runs.
+
+The truck's own five lowerings to the floor (2026-12-28 and 29) all came down to 0 by the count. The fix goes to `lower()`, by the session
+rgb-d-포크높이-추정 (lead, 2026-12-30): a current up at the rail's end with the count within its own error is the floor, recorded and gone on with. Until then
+the test counts as a failure left. Its xfail is not strict, for the same code passes and fails it by those millimetres; it is taken only where the forks
+truly are within 2 mm of the floor and nothing was touched. Remove it with the fix.
 
 ## Not known
 
