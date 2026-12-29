@@ -19,7 +19,8 @@ start ended.
    truck still, not armed to drive. Every way tried and none, all are tried again 10 s later (the drop's own interval, #1323).
 3. What stands there is looked for in the map once a second. Two looks on end without it (as `RELOOK_CLEAR` has it) and the search
    running on the older map is broken off and asked anew. Each time it was there after all it takes twice as many looks, so a mark
-   that comes and goes cannot keep the long searches from ending, and a real clearing is still seen.
+   that comes and goes cannot keep the long searches from ending, and a real clearing is still seen;
+   once every way was tried it is two again.
 4. The page says it at once: "팔레트 앞이 막혀 있습니다 … 치우면 스스로 다시 갑니다. STOP 을 누르면 그만둡니다.", and the place is ringed on the
    map ("치울 것") until it is seen gone. STOP, a cancel and the lease's end stop it as before; the run's time ends it too (nothing has
    begun and the forks are empty), and the 120 s allowed with no ground gained do not run while it waits.
@@ -47,8 +48,9 @@ To be filled: the mock runs easier than the truck.
 
 ## Review
 
-Codex, one round (P1 1, P2 4), all taken: the other pallet (above); answers in full no longer use up the two tries kept for inputs
+Codex, two rounds (P1 1, P2 4; then P2 3), all taken: the other pallet (above); answers in full no longer use up the two tries kept for inputs
 that changed; `shut_by` goes by the search's own test (a cell it would pass no longer counts); seen gone, the page stops pointing at
-it; of two things one is pointed at, not the room between. Listed for later, all older than this change: a lease lost while
+it; of two things one is pointed at, not the room between; a search broken off for a clearing uses up no try; the count of looks goes back to
+two; the 120 s stand still while it waits and are not begun anew. Listed for later, all older than this change: a lease lost while
 preparing stops the mission, where one lost while driving is waited for 5 min; a SLAM silence of 5 s; a planning process that dies
 once ends the preparation; `operator_start_moved` after 5 mm of odometry.

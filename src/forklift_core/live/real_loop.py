@@ -8599,9 +8599,14 @@ class RealLoop:
                             + list(b_in_.get("warnings", []))
                             + [w for w in self.recognition.b_start_warnings() if w not in b_in_.get("warnings", [])]})
         rl_ = self._relook
-        if rl_ is not None and core.waits_for_a_way():  # GO_WAY_S counts what the truck does, not what stands before it
-            rl_.update({k: v if v is None else (v[0], int(now_ns)) if k == "near" else int(now_ns)
-                        for k, v in ((k, rl_.get(k)) for k in ("near", "way_ns"))})
+        if rl_ is not None:  # GO_WAY_S counts what the truck does, not the time something stands before it
+            was, rl_["shut_ns"] = rl_.get("shut_ns"), int(now_ns) if core.waits_for_a_way() else None
+            if was is not None and rl_["shut_ns"] is not None:
+                past = int(now_ns) - was
+                if rl_.get("near") is not None:
+                    rl_["near"] = (rl_["near"][0], rl_["near"][1] + past)
+                if rl_.get("way_ns") is not None:
+                    rl_["way_ns"] += past
         if (core.waits_for_a_way() and self.frozen is not None
                 and core.no_way_opened(t, self._planning_map()) and core.job_pending()):
             core.abandon_jobs(t)  # looked for on a map with what is gone by now in it

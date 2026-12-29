@@ -14150,7 +14150,8 @@ class MissionCore:
     # --- a start with no way yet (docs/plans/2026-12-29-goes-on-when-cleared.md) --------------------------------------
     NO_WAY_AGAIN_S = 10.0  # every way tried and none: all of them again this much later (the drop's own, #1323)
     NO_WAY_LOOK_S = 1.0  # what stands in the last straight is looked for in the map this often
-    NO_WAY_CLEAR = 2  # looks on end without it (``RELOOK_CLEAR``'s count); twice as many each time it was there after all
+    NO_WAY_CLEAR = 2  # looks on end without it (``RELOOK_CLEAR``'s count); twice as many each time it was there after all,
+    # until every way was tried
     no_way = None  # of the mission preparing: since when, why, what stands there and where
 
     def _stays_for_a_way(self, p, value, t: float) -> bool:
@@ -14171,6 +14172,10 @@ class MissionCore:
         if nw is None or nw["mission_id"] != self.commands.mission_id:
             nw = self.no_way = {"mission_id": self.commands.mission_id, "since_s": float(t), "tries": 0, "need": self.NO_WAY_CLEAR}
         shut, more = told.get("shut"), bool(value.get("more"))
+        if not more:
+            nw["need"] = self.NO_WAY_CLEAR
+        elif nw.get("opened"):
+            nw["need"] *= 2  # it was there after all
         nw.update(status=str(res.status), shut=shut, more=more, look_s=float(t), clear=0, opened=False,
                   again_s=float(t) + (0.0 if more else self.NO_WAY_AGAIN_S), tries=nw["tries"] + (not more))
         self.hooks.warn(t, "prepare_no_way", {"ways": [{"stage": "approach", "status": str(res.status)}], "waits": True,
@@ -14191,7 +14196,8 @@ class MissionCore:
             nw["shut"]["at"] = list(at)
         if nw["clear"] < nw["need"]:
             return False
-        nw.update(again_s=float(t), more=False, shut=None, opened=True, need=2 * nw["need"])
+        nw.update(again_s=float(t), more=False, shut=None, opened=True)
+        self.prepare_attempts = 0  # the search broken off for it is no input that changed
         return True
 
     def waits_for_a_way(self) -> bool:

@@ -113,6 +113,17 @@ def test_seen_gone_the_page_no_longer_points_at_it(monkeypatch):
     assert seen[-1]["opened"] and seen[-1]["at"] is None
 
 
+def test_really_cleared_again_and_again_each_is_seen_as_soon(monkeypatch):
+    r = chair_rig(monkeypatch, answer_s=20.0)
+    for _ in range(4):
+        seconds(r, 24.0)  # the long search over in between
+        assert r.core.no_way["need"] == 2
+        r.missed, n = True, len(r.asks)
+        run_until(r, lambda n=n: len(r.asks) > n, limit=200)
+        assert r.core.prepare_attempts <= 1
+        r.missed = False
+
+
 def test_asked_again_many_times_a_changed_input_is_still_asked_again_after(monkeypatch):
     r = chair_rig(monkeypatch, answer_s=2.0)
     seconds(r, 60.0)
@@ -137,10 +148,12 @@ def test_the_runs_time_ends_the_wait(monkeypatch):
 
 def test_the_wait_is_not_counted_as_no_ground_gained(monkeypatch):
     r = chair_rig(monkeypatch, answer_s=2.0)
-    r.loop._relook.update(near=(2.0, r.now), way_ns=r.now)  # noqa: SLF001
-    seconds(r, 200.0)
+    seconds(r, 3.0)
     rl = r.loop._relook  # noqa: SLF001
-    assert r.now - rl["near"][1] < 1e9 and r.now - rl["way_ns"] < 1e9 and rl["near"][0] == 2.0
+    rl.update(near=(2.0, r.now - int(110e9)), way_ns=r.now - int(50e9))
+    seconds(r, 60.0)
+    assert (r.now - rl["near"][1]) / 1e9 == pytest.approx(110.0, abs=0.1) and rl["near"][0] == 2.0  # neither run on nor begun anew
+    assert (r.now - rl["way_ns"]) / 1e9 == pytest.approx(50.0, abs=0.1)
 
 
 def test_every_way_tried_it_is_asked_again_ten_seconds_later(monkeypatch):
