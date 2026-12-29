@@ -23,7 +23,7 @@ def turned(axis_log, ticks, looks, row):
     log = AxisTurn(axis_log)
     log.keep = True
     log.read()
-    at = [q["ns"] for q in looks if q["mode"] == "holding" and q["phase"] == "approach" and q["ns"] <= row["ns"]]
+    at = [q["ns"] for q in looks if q["mode"] == "holding" and q["phase"] == row["phase"] and q["ns"] <= row["ns"]]
     k = len(at) - 1
     while k > 0 and at[k] - at[k - 1] < 1_000_000_000:
         k -= 1

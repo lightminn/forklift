@@ -187,3 +187,23 @@ def test_where_the_truck_stood_before_the_pallet_is_told_below(tmp_path, capsys)
     assert rt.main([str(tmp_path / "run_a")]) == 0
     out = capsys.readouterr().out
     assert "옆 +2.0 cm (+2.0 ~ +2.0), 방향 +1.0° (+1.0 ~ +1.0), 읽은 보기 3번" in out and "12-28 실차 (라이다 1.2°" in out
+
+
+@pytest.mark.parametrize("gyro", [True, False])
+def test_what_it_turned_beside_its_wheels_in_each_way_in_is_told(tmp_path, gyro):
+    """The gyro's part is in the odometry already: the SLAM's is told with it, beside the wheels alone."""
+    r = Record()
+    r.say("b_mission")
+    r.drive("approach", 1.0, 0.2)
+    r.say("held_heading", phase="approach", gyro_s=5.0, wheels_s=0.0, turned_deg=0.7, bias_age_s=9.0, why=None)
+    for k in range(60):
+        r.drive("insert", 0.006, 0.06)
+        beside = -0.30 * min(max(k - 10, 0) / 40, 1.0)
+        r.say("docking_slam", phase="insert", applied=[0.0, 0.0, 0.01], received=[0.0, 0.0, 0.01 + rt.math.radians(beside)])
+    if gyro:
+        r.say("held_heading", phase="insert", gyro_s=6.0, wheels_s=0.0, turned_deg=0.05, bias_age_s=15.0, why=None)
+    r.say("mission_result", reason="complete")
+    ticks, events = rt.load(r.save(tmp_path / "run") / "run.jsonl")
+    (one,) = rt.rounds(ticks, events)
+    c = rt.tell(ticks, events, *one)
+    assert c["in_turned"] == ("-0.25 / +0.05" if gyro else "-0.30 / -") and c["holds"] == 1
