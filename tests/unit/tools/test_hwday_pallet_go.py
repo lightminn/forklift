@@ -1090,6 +1090,65 @@ def test_a_camera_that_is_away_is_waited_for(go, monkeypatch, back):
             asyncio.run(pg.camera_on(go.c, go.a, wait))
 
 
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("lost", [0, 1, 2])
+def test_a_question_a_camera_took_and_forgot_is_asked_again(go, monkeypatch, lost, known):
+    """The camera process begun again within 5 s of taking the question: its picture never looked old and nobody asked again; the
+    round ended after two minutes (Codex, 2026-12-30)."""
+    import json
+    import os
+
+    monkeypatch.setattr(pg, "ASK_S", 3.0)
+    looks, took, told = go.a.looks, [], []
+    (looks / "live.jpg").write_text("x")
+    if known:
+        (looks / "camera.json").write_text("0")
+    go.c.check = lambda: None
+
+    async def wait():
+        os.utime(looks / "live.jpg")
+        if (looks / "ask.json").exists():
+            took.append(json.loads((looks / "ask.json").read_text())["id"])
+            (looks / "ask.json").unlink()
+            (looks / "taken.json").write_text(json.dumps({"id": took[-1]}))
+        elif took and len(told) == len(took):
+            if len(took) > lost:
+                (looks / "latest.json").write_text(json.dumps({"id": took[-1]}))
+                (looks / "answer.json").write_text(json.dumps({"id": took[-1], "ok": True, "lines": []}))
+            else:
+                (looks / "taken.json").unlink()
+                (looks / "camera.json").write_text(str(len(took)))  # begun again
+
+    got = asyncio.run(pg.ask(go.c, go.a, [1.0, 0.0, 0.0], wait, taken=lambda: told.append(1)))
+    assert got["id"] == took[-1] and len(took) == lost + 1 == len(told) and len(set(took)) == 1  # the wheels are counted from the last frames
+
+
+def test_a_slow_camera_is_asked_once(go, monkeypatch):
+    """It has the question and reads: asked again it would take a second look with the truck gone on."""
+    import json
+    import os
+
+    looks, waits, took = go.a.looks, [], []
+    (looks / "live.jpg").write_text("x")
+    (looks / "camera.json").write_text("0")
+    go.c.check = lambda: None
+
+    async def wait():
+        waits.append(1)
+        if (looks / "ask.json").exists():
+            took.append(json.loads((looks / "ask.json").read_text())["id"])
+            (looks / "ask.json").unlink()
+            os.utime(looks / "live.jpg", (1.0, 1.0))  # its picture stands while it reads
+        if len(waits) == 20:
+            os.utime(looks / "live.jpg")
+        if len(waits) == 30:
+            (looks / "latest.json").write_text(json.dumps({"id": took[0]}))
+            (looks / "answer.json").write_text(json.dumps({"id": took[0], "ok": True, "lines": []}))
+
+    asyncio.run(pg.ask(go.c, go.a, [1.0, 0.0, 0.0], wait))
+    assert len(took) == 1 and not (looks / "ask.json").exists()
+
+
 @pytest.mark.parametrize("reads, end", [([False, False, True], "far"), ([False] * 9, "not_read")])
 def test_a_far_look_that_read_nothing_goes_nearer_and_looks_again(go, reads, end):
     did = []

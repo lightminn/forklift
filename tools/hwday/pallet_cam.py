@@ -420,7 +420,9 @@ def main():
             signal.signal(sig, stop)
         pipe, dev, held = opened(a)
         (rec / "device.json").write_text(json.dumps(dev, indent=1))
-        (a.out / "ask.json").unlink(missing_ok=True)
+        for old in ("ask.json", "taken.json"):
+            (a.out / old).unlink(missing_ok=True)
+        put(a.out / "camera.json", json.dumps({"pid": os.getpid(), "begun": time.time()}))  # after it: who asked of the one before asks again
         q, stats, state = queue.Queue(maxsize=90), {}, {"new": None, "end": False}
         writer = threading.Thread(target=write_all, args=(q, rec, stats))
         writer.start()

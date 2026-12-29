@@ -402,6 +402,14 @@ def shape_of(look, pa):
 CAMERA_S, LOOK_AGAIN_S = 60.0, 60.0  # waited for: a camera whose picture stands; looks that fail or the wheels turned in, one after the other
 
 
+def camera_of(a):
+    """Which camera process it is (pallet_cam.py's camera.json), None: untold."""
+    try:
+        return (a.looks / "camera.json").read_text()
+    except OSError:
+        return None
+
+
 async def camera_on(c, a, wait=None):
     """A camera that is being opened again is waited for."""
     beat, t0, told = a.looks / "live.jpg", time.monotonic(), False
@@ -678,30 +686,28 @@ async def warned(c):
 
 async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
     """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there. ``on_m``: the height of
-    the platform the forks are raised to. ``n``: of so many frames, None: as many as the camera takes. ``taken()`` is called once, when
-    they are taken: the truck need not stand still for the reckoning."""
+    the platform the forks are raised to. ``n``: of so many frames, None: as many as the camera takes. ``taken()`` is called when
+    they are taken, again where another camera process took them anew: the truck need not stand still for the reckoning."""
     await camera_on(c, a, wait)
-    me = f"{os.getpid()}-{time.time()}"
+    me, asked_of = f"{os.getpid()}-{time.time()}", camera_of(a)
     tmp = a.looks / "ask.json.tmp"
     question = json.dumps({"id": me, "teach": None, "far": True, "expect": expect, "on_m": on_m, "n": n})
     tmp.write_text(question)
     os.replace(tmp, a.looks / "ask.json")
-    end, said, away = time.monotonic() + ASK_S, None, False
+    end, said, told = time.monotonic() + ASK_S, None, False
     while said is None:
         if time.monotonic() > end:
             raise End(f"보기의 답이 {ASK_S:.0f} s 안에 없음")
         c.check()
         await wait()
         await asyncio.sleep(SEND_S)
-        beat = a.looks / "live.jpg"
-        there = beat.exists() and time.time() - beat.stat().st_mtime <= 5.0
-        if there and away and not (a.looks / "ask.json").exists():  # the camera process is another one now: the question went with the old
+        if (now := camera_of(a)) != asked_of:  # the camera process is another one now: the question went with the old
+            asked_of, told = now, False
             tmp.write_text(question)
             os.replace(tmp, a.looks / "ask.json")
-        away = not there
-        if taken is not None and said_id(a.looks / "taken.json") == me:
-            taken, now = None, taken
-            now()
+        if not told and taken is not None and said_id(a.looks / "taken.json") == me:
+            told = True
+            taken()
         try:
             said = json.loads((a.looks / "answer.json").read_text())
         except (OSError, ValueError):
@@ -1116,7 +1122,7 @@ class Go:
             def frames_in():
                 nonlocal setting, at
                 at = c.counts()
-                if self.likely_in() and not self.set_yet():
+                if setting is None and self.likely_in() and not self.set_yet():
                     setting = asyncio.create_task(self.straight())
 
             since = time.monotonic()
