@@ -379,6 +379,8 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const prepare = (since_s) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s, dropped: 0 } });
   assert.match(prepare(12.4).text, /12초째/);
   assert.equal(prepare(59).title, "길을 찾고 있습니다");
+  const scans = on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "scans", since_s: 3, dropped: 0 } });
+  assert.match(`${scans.title} ${scans.text}`, /라이다 값을 기다립니다 .*스스로 이어 갑니다/);
   assert.equal(prepare(60).title, "아직 길을 못 찾았습니다");
   assert.match(prepare(60).text, /60초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
   for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);

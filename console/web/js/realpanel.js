@@ -579,6 +579,7 @@ const WARN_TEXT = {
   kept_for_person: () => "저절로 풀리지 않아 작업을 둔 채 서 있습니다 · 살펴보고 이어가기를 누르세요",
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
+  prepare_new_scans: () => "출발 준비 중에 라이다가 끊겼습니다 · 주변을 다시 본 뒤 이어서 준비합니다",
   imu_watch_off: () => "기울기 센서 값이 오지 않아 기울기 감시 없이 갑니다 · 차가 기울어도 스스로 서지 않습니다",
   board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
   play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
@@ -733,7 +734,7 @@ export function runWarningRows(status) {
   if (le) rows.push({ key: "lift_estimate", cls: "note", text: le });
   const p = status.prepare_wait;
   if (p) {
-    const what = p.no_way ? "팔레트 앞으로 가는 길이 막혀 있습니다. 치우면 스스로 다시 가고, 그때까지 차는 서 있습니다" : p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
+    const what = p.on === "scans" ? "라이다가 끊겼다가 다시 이어지기를 기다립니다. 그때까지 차는 서 있습니다" : p.no_way ? "팔레트 앞으로 가는 길이 막혀 있습니다. 치우면 스스로 다시 가고, 그때까지 차는 서 있습니다" : p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
     const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 버린 계획 ${p.dropped}건` : "";
     rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
   }
