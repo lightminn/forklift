@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import json
 import math
-import os
 import signal
 import time
 from pathlib import Path
@@ -28,6 +27,9 @@ from forklift_core.plant import steer_link
 from forklift_core.plant.lift_timed import load_lift_timed
 
 LINK = steer_link.DEFAULT_PATH
+# the two drive duties apart as they start, median / 90 %: the truck 0.005 / 0.021 (2026-12-28), the model without give
+# 0.055 / 0.139 (its PIs wound up against each other), with 0.3 0.015 / 0.030, with 1.0 0.008 / 0.018
+WHEEL_GIVE = "1.0"
 
 # base_link: 0.374 m behind the fork tips (tape and drives, 2026-12-23), where the run itself puts it: depth.yaml's nominal
 # 0.619 with its taped row. The bench had set the nominal to this, and the taped row then took the 4.3 cm off twice
@@ -224,7 +226,7 @@ class Relook:
         c, ended = self.c, 0
         judged = {(q["mission_id"], q["serial"]) for q in (c.status or {}).get("self_checks") or ()} if again else set()
         if again:
-            ended = len(self.rows("mission_result"))
+            ended = len(self.results())
         else:
             _lease(c)
             _confirm_start(c)
@@ -269,7 +271,7 @@ class Relook:
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
                 read_at = time.monotonic()
-                got = [r for r in self.rows("mission_result")[ended:] if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
+                got = [r for r in self.results()[ended:] if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
                 if got:
                     return got[-1], time.monotonic() - t0
             time.sleep(0.05)
@@ -277,6 +279,22 @@ class Relook:
 
     def rows(self, t):
         return _events(self.run.rows(), t)
+
+    def results(self):
+        """The ``mission_result`` rows so far, only what was written since the last look read: the whole record, 50 MB after six
+        minutes, held this process for over a second, and with it the mock LiDAR's thread -- which the run then took for a
+        break of the scans' connection (six aisles of 2026-12-29: at every such look, 5 s apart)."""
+        at, held = getattr(self, "_results", (0, []))
+        with open(self.run.out / "run.jsonl", "rb") as f:
+            f.seek(at)
+            for line in f:
+                if not line.endswith(b"\n"):
+                    break
+                at += len(line)
+                if b'"mission_result"' in line[:40]:
+                    held.append(json.loads(line))
+        self._results = (at, held)
+        return held
 
     def relook_rows(self):
         return self.rows("c_relook")
@@ -365,7 +383,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
                                *(("--full-transport",) if whole else ()), *(("--narrow-aisle", "on") if narrow else ())),
                    model_args=(*(("--steer-link", link or steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
-                               *(("--wheel-friction", wheels, "--wheel-together", "1", *(("--wheel-give", os.environ["FK_GIVE"]) if os.environ.get("FK_GIVE") else ())) if wheels else ()),
+                               *(("--wheel-friction", wheels, "--wheel-together", "1", "--wheel-give", WHEEL_GIVE) if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)}),
                                    **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]}),
