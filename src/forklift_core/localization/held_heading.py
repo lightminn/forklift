@@ -5,7 +5,8 @@ and 1.7 deg at most off the SLAM's answer when the hold ended (12 holds, 2026-12
 distance by the gyro, less the bias of the newest stand; what it says apart from the steering is added to the raw
 odometry's own heading as the truck rolls, so every reader -- the rear pose, the scans' history, the SLAM's own odometry --
 goes on with one pose. Where the gyro does not say (no stand yet, one too long ago, samples missing), nothing is added:
-the wheels turn it as ever. Each STATE's interval is added for itself, and only in the hold it was driven in: one that did
+the wheels turn it as ever. The hold lasts through the insert, and so does this: a truck that turned there beside its wheels
+went straight on by what it believed, a blade 6 mm into a leg (mock, 2026-12-29). Each STATE's interval is added for itself, and only in the hold it was driven in: one that did
 not roll adds nothing (a bias a little off would turn a waiting truck), and one that comes after its hold's end is the
 wheels' (the SLAM's answer then has that turn in it already).
 """
