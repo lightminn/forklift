@@ -50,6 +50,7 @@ from forklift_core.mission.commands import FINAL
 from forklift_core.mission.insert_follow import face_from_rear
 from forklift_core.plant.bringup import Sample
 from forklift_core.plant.mcu_host import McuLinkHost
+from forklift_core.perception.fork_height import PLACE_M
 from forklift_core.plant.put_down import on_platform
 from forklift_core.plant.real_vehicle import STEERING_BACKLASH_RAD, wheel_count_delta
 from forklift_core.plant.steer_push import SteerPush, slew_start
@@ -902,6 +903,7 @@ class RealLoop:
         self.warn_counts: dict = {}
         self.end_snapshot: dict | None = None  # #23 C3: the run's end as the core stood when a clean end was found
         self._loaded_stop = LoadedStopWatch()  # C2b: the loaded stop record (record only)
+        self._fork_driven: deque = deque(maxlen=1000)  # (ns, the way the lift was driven by then), to set a camera's frame beside
         self.timed_lift = None  # TimedLift: the lift without its encoder; None or not active: STATE's own lift_m
         self.battery_volts_of = None  # (state) -> volts for its speed, None without a battery scale
         self.battery_scale = None  # the same scale, for the console's battery
@@ -926,6 +928,7 @@ class RealLoop:
         # in); the B/C missions run since 10b-2/3 (real_recognition.C_MISSION_OPEN) and recognition_cases_approved()
         # stays False
         self.recognition = None
+        self.fork_look = None if recognition is None else getattr(recognition, "fork_look", None)  # ``_fork_look_tick``
         # the read pool's fallback in this process (real_recognition_feed.ParentReadGate; None: no pool): published
         # each tick, and the ARM held while a frame is read here (2026-12-07 Jetson, Codex GIL rounds 1-2 P2)
         self.parent_read_gate = None
@@ -1936,7 +1939,7 @@ class RealLoop:
                 how, verdict = "measured", "confirm"
             else:
                 # onto the floor only where something held the motor; the person's own steps, once begun, are theirs to end
-                felt = tl.landed_m is not None
+                felt, hangs = tl.landed_m is not None, tl.over_m is not None
                 there = None if on_m > 0.0 and self.core.lower_nudge is not None else on_platform(
                     felt=felt, driven=on_m > 0.0 and tl.sensed and not tl.short, platform_m=on_m,
                     counted_m=float(tl.landed_m if felt else tl.height_m),
@@ -1944,7 +1947,10 @@ class RealLoop:
                 # held well above the lowest, or above the support: pressed on once, and if it is held there again told and
                 # gone on from (lead 2026-12-25). Held at a support or below its height never: what is pressed there lifts the
                 # truck's front (truck 2026-12-29)
-                if there is not None and (there.sure or not there.felt or on_m > 0.0 >= there.off_m or stage in self._self_again):
+                if hangs:  # over the platform by the camera, the pallet standing there, the blades free in its holes
+                    how, verdict = "camera", "confirm"
+                    seen.update(over_m=tl.over_m, on_m=on_m)
+                elif there is not None and (there.sure or not there.felt or on_m > 0.0 >= there.off_m or stage in self._self_again):
                     how, verdict = "current" if there.sure else "current_off" if there.felt else "not_felt", "confirm"
                     seen.update(off_m=there.off_m, on_m=on_m)
         elif kind == "withdrawn":
@@ -6576,6 +6582,11 @@ class RealLoop:
         was = tl.active
         tl.observe(state, loaded=getattr(self.core.cargo, "load", "none") != "none",
                    volts=None if self.battery_volts_of is None else self.battery_volts_of(state))
+        if tl.est is not None:
+            now, driven = int(self.clock()), tl.est.driven_m
+            if self._fork_driven and driven != self._fork_driven[-1][1]:
+                self._fork_moved_ns = now
+            self._fork_driven.append((now, driven))
         if tl.active != was:
             self._emit({"t": "lift_source", "source": tl.source, "lost": tl.lost, "height_m": tl.height_m,
                         "boot": int(state.boot_id), "arm_gen": int(state.arm_gen), "mcu_us": int(state.mcu_time_us)})
@@ -6589,17 +6600,61 @@ class RealLoop:
         tl = self.lift_drive()
         if tl is None or tl.height_m is None:
             return None
-        return {"height_m": round(tl.height_m, 4), "error_m": round(tl.error_m, 4), "lost": tl.lost,
+        told = tl.told(int(self.clock()) / 1e9)
+        by_camera = {} if tl.fused is None else {"source": told.source, "camera_age_s": None if told.camera_age_s is None else round(told.camera_age_s, 1),
+                                                 "counted_m": round(tl.height_m, 4)}
+        return {"height_m": round(told.m, 4), "error_m": round(PLACE_M if told.source == "camera" else tl.error_m, 4), "lost": tl.lost, **by_camera,
                 "uncertain": tl.est.uncertain, "duty_differs": tl.est.duty_differs, "raised": self._lift_raised_fit()}
 
     def _timed_lift_floor(self) -> None:
         """The lift's count starts again from the floor; the open still spans' lift goes with it (it did not move)."""
         tl = self.timed_lift
-        off = 0.0 if tl is None else tl.floor()
+        self._timed_lift_moved(0.0 if tl is None else tl.floor())
+
+    def _timed_lift_moved(self, off: float) -> None:
+        """The height given out is ``off`` lower than it was, the forks where they were."""
         if off:
             for b in {id(b): b for b in (self._span_base, self._d5_used_span, self._handoff_span, self._c_retry_span)
                       if b is not None and b["lo"] is not None}.values():
                 b["lo"], b["hi"] = b["lo"] - off, b["hi"] - off
+
+    _fork_moved_ns = 0  # when the lift last moved by its count
+    FORKS_STAND_NS = 300_000_000  # after a lift's drive, before a frame shows where it ended
+
+    def _fork_look_tick(self, now_ns: int) -> None:
+        """How high the forks stand by the camera on them (docs/plans/2026-12-30-fork-height-used.md): shown and recorded, a row
+        ``fork_look`` a read, and where the lift goes by drive time what its drives are made good by (``TimedLift.looked``). A frame
+        without the floor, or no camera, leaves the count as it is; nothing waits longer for it than the lift's own few seconds."""
+        tl, look = self.timed_lift, self.fork_look
+        if tl is None or tl.est is None:
+            return
+        if look is None or not tl.active or not self.samples or not self._fork_driven:
+            return
+        try:
+            core = self.core
+            plan, phase = core._raised_plan(), core.ms.phase  # noqa: SLF001
+            onto = phase == "lower" and core._raised_drop_real()  # noqa: SLF001
+            on_m = 0.0 if plan is None else float(plan.drop_m) if onto else float(plan.pick_m) if phase == "raise_pick" else 0.0
+            since = self._fork_moved_ns + self.FORKS_STAND_NS
+            row = look.step(now_ns, since_ns=since if tl.looking else 0, hurry=tl.looking and now_ns >= since, driving=not self._wheels_stand(),
+                            on_m=on_m if tl.looking else 0.0)
+            if row is None:
+                return
+            at = row["at_ns"]
+            driven = next((d for t, d in reversed(self._fork_driven) if t <= at), self._fork_driven[0][1])
+            taken = tl.sees(at / 1e9, driven, row["lens_m"], look.settings.lens_down_m,
+                            () if plan is None else [float(h) for h in (plan.pick_m, plan.drop_m) if h > 0.0])
+            if tl.looking and at >= since and not row["why"].startswith("failed"):
+                over = row["over_m"]
+                high = on_m + over if over is not None else tl.told(now_ns / 1e9).m if taken else None
+                tl.looked(high, over)
+                off, tl.shifted_m = tl.shifted_m, 0.0
+                self._timed_lift_moved(off)
+            told = tl.told(now_ns / 1e9)
+            self._emit({"t": "fork_look", "ns": int(now_ns), **row, "taken": taken, "phase": phase, "height_m": told.m, "source": told.source,
+                        "counted_m": tl.height_m, "looking": tl.looking})
+        except Exception as exc:  # noqa: BLE001 -- the count goes on without the camera
+            self._emit({"t": "fork_look", "ns": int(now_ns), "why": f"failed:{type(exc).__name__}: {exc}"})
 
     def _lift_raised_fit(self) -> dict | None:
         """A raised pick by drive time (shown, never blocking): how far the forks may be off at the pick height and
@@ -6638,6 +6693,9 @@ class RealLoop:
             tl.let_go()
             return "hold", None
         tl.support_m = float(core._raised_plan().drop_m) if phase == "lower" and core._raised_drop_real() else 0.0  # noqa: SLF001
+        # a person's own steps on a platform are theirs
+        tl.eye = None if self.fork_look is None or not self.fork_look.on else "raise" if phase in ("raise_pick", "lift") else \
+            "support" if tl.support_m > 0.0 and core.lower_nudge is None else None
         press = tl.step(goal, self.samples[-1].state, way)
         return ("hold", None) if press is None else press
 
@@ -8612,6 +8670,7 @@ class RealLoop:
         self._rear_now = tuple(float(v) for v in rear)
         self._control_row(t, rear)
         self._deck_look_tick(now_ns, rear)
+        self._fork_look_tick(now_ns)
         if self.outputs_closed and core.slam is not None:
             # 5c-2 (6, 2b; round 9 P2-2, round 10 P2-4): the hold's travel over its limit while the outputs are
             # closed opens a generation, whether or not a release is deferred (the read raised nothing)

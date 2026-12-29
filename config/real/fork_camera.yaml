@@ -1,0 +1,7 @@
+# The forks' height by the camera that rides on them (docs/validation/2026-12-29-fork-height-by-camera.md): one value for the
+# operating run, the round tool and the console. Off: the file ~/hwday_looks/fork_camera_off.
+schema: fork_camera/1
+lens_down_m: 0.3373  # the lens over the room's floor with the forks at their lowest, the lower end of the lift's rail (truck 2026-12-29)
+up: [0.0089, -0.9995, -0.0304]  # the floor's normal in the camera's axes (x right, y down, z ahead): the same day's; the model's mount is 4 deg off
+reads_per_s: 1.0  # the truck standing; at the end of a lift's drive the next frame is read at once
+driving_reads_per_s: 0.2  # the wheels driving: the lift stands then, and the reads are not to stretch the drive's cycles

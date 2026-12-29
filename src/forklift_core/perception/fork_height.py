@@ -7,7 +7,8 @@ together: where the floor is not seen the count goes on from the last reading, a
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -166,4 +167,58 @@ class ForkHeight:
         return Height(self._told(driven_m), "camera" if age is not None and age <= HELD_S else "time", age)
 
 
-__all__ = ["FloorSeen", "ForkHeight", "Height", "floor_under"]
+CONFIG = Path(__file__).resolve().parents[3] / "config" / "real" / "fork_camera.yaml"
+OFF_FILE = "fork_camera_off"  # in ~/hwday_looks: the height by the lift's drive time alone, as before
+
+
+@dataclass(frozen=True)
+class Settings:
+    lens_down_m: float
+    up: tuple[float, float, float]
+    reads_per_s: float
+    driving_reads_per_s: float
+
+
+def load_settings(path: Path | str = CONFIG) -> Settings:
+    import yaml
+
+    data = dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
+    if data.pop("schema", None) != "fork_camera/1":
+        raise ValueError("fork_camera: not a fork_camera/1 file")
+    got = Settings(up=tuple(float(v) for v in data.pop("up")), **{k: float(v) for k, v in data.items()})
+    if not all(math.isfinite(v) and v >= 0.0 for v in (got.lens_down_m, got.reads_per_s, got.driving_reads_per_s)) \
+            or len(got.up) != 3 or not abs(math.hypot(*got.up) - 1.0) < 0.01:
+        raise ValueError("fork_camera: not a number")
+    return got
+
+
+@dataclass(frozen=True)
+class ForksSeen:
+    """One frame: the lens over the room's floor, and by a platform's top seen beside that floor how high over it the forks stand."""
+
+    lens_m: float | None
+    why: str = ""
+    over_m: float | None = None
+    step_m: float | None = None  # the platform's own height as seen
+
+
+def read_forks(scene, on_m: float, down_m: float, up) -> ForksSeen:
+    """``scene``: a ``SceneInput``; its pose is not used, ``up`` is. ``on_m`` > 0: the platform's height as drawn, looked for too; its top alone, or the floor alone, says
+    nothing of it (a lower one than drawn would leave the pallet in the air)."""
+    k = scene.intrinsics
+    floor = floor_under(scene.depth_m, (k.fx, k.fy, k.cx, k.cy), up)
+    over = step = None
+    if on_m > 0.0:
+        from forklift_core.perception.raised_level import raised
+
+        up = np.asarray(up, float) / np.linalg.norm(up)
+        fwd = np.array([0.0, 0.0, 1.0]) - up[2] * up
+        fwd /= np.linalg.norm(fwd)
+        tf = replace(scene.base_from_optical, rotation=np.stack((fwd, np.cross(up, fwd), up)))
+        level = raised(replace(scene, base_from_optical=tf), on_m, down_m)[1]
+        if level.surface and level.room:
+            over, step = float(level.lens_m) - down_m, float(level.room_m) - float(level.lens_m)
+    return ForksSeen(floor.lens_m, floor.why, over, step)
+
+
+__all__ = ["FloorSeen", "ForkHeight", "ForksSeen", "Height", "Settings", "floor_under", "load_settings", "read_forks"]

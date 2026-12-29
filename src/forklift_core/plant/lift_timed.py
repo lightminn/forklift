@@ -112,6 +112,7 @@ class LiftTimedEstimator:
         self.height_m: float | None = None
         self.travel_m = 0.0  # driven since the height was last set
         self.moved_m = 0.0  # all the way the forks were driven, at each moment's speed and battery, past either end too
+        self.driven_m = 0.0  # the same with its sign, up less down
         self.uncertain = False  # driven while no report was seen, or the board restarted, since then
         self.duty_differs = False  # driven at another duty than the table's since then: the speeds do not hold
         self._last: tuple | None = None  # (boot_id, mcu_time_us, direction, arm_gen)
@@ -165,6 +166,7 @@ class LiftTimedEstimator:
             self._slack_us, moved_us = self._slack_us - taken, moved_us - taken
         step = moved_us * 1e-6 * self.table.speed(way, loaded=loaded, volts=volts)
         self.moved_m += step
+        self.driven_m += way * step
         if self.height_m is not None and moved_us:
             self.height_m = min(max(self.height_m + way * step, 0.0), self.table.top_m)
             self.travel_m += step
