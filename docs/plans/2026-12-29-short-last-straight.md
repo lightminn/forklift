@@ -44,6 +44,11 @@ refused at the wall, with no other way asked for from the stop. The permission i
 26 requests that found no way from such a stop in the mock (2.45 and 2.50 m), planned again: 25 have a way in 0.5 to 1.3 s, 1 runs out
 of time as before.
 
+Codex, second review: a shorter straight whose half of the time ended is told beside the answer (`BApproach.short_late`), so that the 4 cm
+try is still made and the longer second search is asked for; a small straight move to look anew keeps the usual last try. Left as it is: a
+last straight of 5 cm after a gear change, with something 61 mm before its goal, may stand short of the goal and only warn
+(`obstacle_at_goal`, an older rule).
+
 ## In the mock
 
 (results)
