@@ -44,6 +44,7 @@ test("a lost operator: this page says it goes on by itself, another one offers n
   assert.match(waitView(status({ operator_wait: w }), { clientId: "a" }).text, /스스로 이어 갑니다/);
   assert.equal(waitView(status({ operator_wait: w }), { clientId: "a" }).goOn, true);
   assert.equal(waitView(status({ operator_wait: w }), { clientId: "b" }).goOn, false);
+  assert.equal(waitView(status({ operator_wait: { ...w, look: true } }), { clientId: "a" }).goOn, false); // at its look no mission to go on with
   assert.match(waitView(status({ operator_wait: w }), { clientId: "b" }).text, /작업을 끝냅니다/);
 });
 
