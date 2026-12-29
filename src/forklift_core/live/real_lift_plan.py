@@ -15,6 +15,7 @@ import math
 from dataclasses import dataclass, field, replace
 
 from forklift_core.mission import lift_plan as LP
+from forklift_core.plant.put_down import OVER_M
 
 END_MARGIN_M = 0.01  # an automatic target keeps this far off the stroke's end (the simulator's e, raised_job)
 READING_MATCH_M = 0.01  # a C11 row's STATE reading within this of its tape height: the reading followed the tape
@@ -70,9 +71,23 @@ def proven_height_m(c11_lift) -> float | None:
 RAISED_DROP = True
 
 
+def _at_the_top(pick_m, drop_m, offset_m, geometry, band, mass, base_carry_m, top_m, sure_m):
+    """The plan of a drop carried with the forks at the very top; None: the ordinary one does. Its pick is as ever."""
+    if top_m is None or not drop_m > 0.0 or drop_m + offset_m + LP.RISE_MIN_M <= sure_m + 1e-9:
+        return None
+    if drop_m > top_m - OVER_M + 1e-9:
+        raise LP.LiftPlanRefused("surface_too_high", {"surface": "drop", "surface_m": drop_m, "max_surface_m": top_m - OVER_M})
+    pick = LP.plan_lift(pick_m, 0.0, geometry=geometry, band=band, load_kg=mass, sag=None, base_carry_m=base_carry_m)
+    return replace(pick, drop_m=drop_m, floor=False, drop_command_m=drop_m, carry_command_m=top_m, carry_joint_m=top_m,
+                   rise_pick_m=top_m - pick_m - offset_m, rise_drop_m=top_m - drop_m - offset_m)
+
+
 def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float, entry_height_m: float,
-             base_carry_m: float, load_kg, lift_rate_mps: float) -> RealLift:
-    """The plan and its warning; the C11 proof of the carry height is ``carry_refusal`` (the operating judgement's,
+             base_carry_m: float, load_kg, lift_rate_mps: float, top_m: float | None = None,
+             sure_m: float | None = None) -> RealLift:
+    """``top_m``: the forks' very top on a truck whose lift goes by drive time, ``sure_m``: the highest it reckons to stay below that
+    (docs/plans/2026-12-29-drop-height.md): a drop that needs them higher is carried at the top, which holds the motor.
+    The plan and its warning; the C11 proof of the carry height is ``carry_refusal`` (the operating judgement's,
     where the record is read -- a HIL run's lift is the model's sensor, which does not wrap)."""
     if pick_m == 0.0 and drop_m == 0.0:
         return RealLift()
@@ -83,12 +98,13 @@ def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float
     band = LP.PocketBand(floor_m=0.0, ceiling_m=float(entry_height_m))
     mass = float(load_kg) if isinstance(load_kg, (int, float)) and math.isfinite(load_kg) else 0.0
     try:
-        plan = LP.plan_lift(pick_m, drop_m, geometry=geometry, band=band, load_kg=mass, sag=None,
-                            base_carry_m=float(base_carry_m))
+        plan = _at_the_top(pick_m, drop_m, float(entry_height_m) - float(blades[1]), geometry, band, mass, float(base_carry_m), top_m, sure_m)
+        plan = plan or LP.plan_lift(pick_m, drop_m, geometry=geometry, band=band, load_kg=mass, sag=None,
+                                    base_carry_m=float(base_carry_m))
     except LP.LiftPlanRefused as err:
         raise RealLiftRefused([f"lift_plan:{err.reason}"], getattr(err, "detail", None) or {}) from err
     top = float(travel_max_m) - END_MARGIN_M
-    if plan.carry_command_m > top + 1e-9:  # base_carry above the automatic limit (Codex 17-a plan r1 P2-4)
+    if plan.carry_command_m > top + 1e-9 and plan.carry_command_m != top_m:  # base_carry above the automatic limit (Codex 17-a plan r1 P2-4)
         raise RealLiftRefused(["lift_plan:lift_target_exceeds_stroke"], {"carry_m": plan.carry_command_m,
                                                                           "limit_m": top})
     record = {"pick_m": plan.pick_m, "drop_m": plan.drop_m, "pick_command_m": plan.pick_command_m,
@@ -117,13 +133,15 @@ class LiftInputs:
     load_kg: float | None = None
     measurements_sha256: str | None = None
     c11_lift: dict | None = None
+    top_m: float | None = None  # ``plan_for``'s, of a lift that goes by drive time
+    sure_m: float | None = None
     check_c11: bool = False  # the operating run's (a HIL run's lift is the model's sensor)
 
     def lift_for(self, pick_m: float, drop_m: float = 0.0) -> RealLift:
         """``RealLiftRefused`` on a height the lift cannot reach or, on an operating run, C11 has not proved."""
         out = plan_for(pick_m=float(pick_m), drop_m=float(drop_m), blades=self.blades, travel_max_m=self.travel_max_m,
                        entry_height_m=self.entry_height_m, base_carry_m=self.base_carry_m, load_kg=self.load_kg,
-                       lift_rate_mps=self.lift_rate_mps)
+                       lift_rate_mps=self.lift_rate_mps, top_m=self.top_m, sure_m=self.sure_m)
         if out.plan is None:
             return out
         why = carry_refusal(out.plan, self.c11_lift) if self.check_c11 else []

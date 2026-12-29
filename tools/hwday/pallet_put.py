@@ -37,7 +37,7 @@ import pallet_look as pl  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, on_platform as lowered_onto  # noqa: E402
+from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
@@ -85,11 +85,6 @@ def standing(at, sh):
     """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it."""
     w, back = math.radians(at[2]), sh.axle_tip - sh.insert
     return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
-
-
-def high_put_m(t):
-    """The highest platform a pallet is put down on."""
-    return t.raise_limit_m - OVER_M
 
 
 def on_platform(drawn, at, sh, kept=None):
@@ -249,15 +244,16 @@ async def still_ahead(c, a, go, m):
 async def onto(c, st, a, go, put):
     """Before the platform: the loaded forks up over it, then straight on until the pallet is over its place. Begun again, both go on
     from where the record says. False: nothing says how far it is, and the pallet goes to the floor right here."""
-    t, m = pg.lift_table(a), pg.noted(a)
+    t, m = pg.lift_table(a, top=True), pg.noted(a)
     if not put.get("up"):
         if not put.get("from_m"):
             put["from_m"] = a.lift_cm / 100.0
             pg.note(a, put=put, left_s=None, press=None)
-        high = min(t.raise_limit_m, (put["on_m"] + OVER_M) / SLOW)
+        high, volts = raised_for_m(t, put["on_m"]), (c.state.get("battery") or {}).get("v")
         if high > put["from_m"]:
             say(f"포크를 플랫폼({put['on_m'] * 100:.0f} cm) 위로 올립니다", big=True)
-            await pg.press_all(c, st, a, "up", t.raise_s(high - put["from_m"], loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+            await pg.press_all(c, st, a, "up", (t.top_s(put["from_m"], loaded=True, volts=volts) if high == t.top_m else
+                                                t.raise_s(high - put["from_m"], loaded=True, volts=volts)))
         put["up"] = max(high, put["from_m"])
         pg.note(a, put=put, height_m=put["up"], left_s=None, press=None)
     a.lift_cm = (pg.noted(a).get("height_m") or put["up"]) * 100.0  # lower, where a lowering was broken off
@@ -322,7 +318,7 @@ async def forks_home(c, a, high):
     import pallet_ready as pr
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
-    t, lift = pg.lift_table(a), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
+    t, lift = pg.lift_table(a, top=True), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
     say("포크가 플랫폼을 벗어남 — 바닥까지 내립니다", big=True)
     await pr.press_down(c, a, t, 1 if lift is None else int(lift.value("duty_sign")), high, (c.state.get("battery") or {}).get("v"))
     await c.neutral(0.5)
@@ -403,7 +399,7 @@ def place(a):
 async def ready(c, a):
     """down: what the lowering is sure to need, before the lease."""
     if a.kind == "down":
-        pg.lift_table(a)
+        pg.lift_table(a, top=True)
     await pg.free(c)
 
 
@@ -507,7 +503,7 @@ async def lower(c, st, a, on_m=None):
     they are. ``on_m``: onto a platform of that height by the map; wherever it is felt, and if it is not felt at all, the pallet is down."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
-    t, high = pg.lift_table(a), a.lift_cm / 100.0
+    t, high = pg.lift_table(a, top=True), a.lift_cm / 100.0
     volts, lift = (c.state.get("battery") or {}).get("v"), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
     floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
     left = whole = t.lower_s(high, loaded=True, volts=volts)
@@ -738,8 +734,8 @@ def parsed(argv=None):
         ap.error("put and home never clear a STOP: clear it on the console first")
     if a.until == "there" and a.kind != "put" or a.until == "down" and a.kind == "out":
         ap.error(f"{a.kind} does not end at {a.until}")
-    if not 2.0 <= a.lift_cm <= 22.0:
-        ap.error("--lift-cm takes 2 to 22")
+    if not 2.0 <= a.lift_cm <= (26.0 if a.kind == "down" else 22.0):  # down: from the very top too
+        ap.error("--lift-cm takes 2 to 22, down 2 to 26")
     pg.walls_checked(ap, a)
     return a
 
