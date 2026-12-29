@@ -7613,13 +7613,20 @@ class RealLoop:
             self._emit({"t": "imu_watch", "event": "on", "ns": int(now_ns), "why": self.imu_off})
             self.imu_off = None
 
-    _scans_away = None  # {mission_id, since_s, last_s}: its preparation waits for new scans (docs/plans/2026-12-29-new-scans.md)
+    _scans_away = None  # {mission_id, since_s, last_s}: the mission waits for new scans (docs/plans/2026-12-29-new-scans.md)
     NEW_SCANS = "wait:new_scans"
+    SCANS_SILENT_S = 1.0  # as the page's: no scan for so long
 
     def _awaits_scans(self) -> bool:
         a, cmds = self._scans_away, self.core.commands
-        return (a is not None and a["mission_id"] == cmds.mission_id and cmds.status in ("accepted", "preparing")
-                and self.permit.state == ra.OFF)
+        return (a is not None and a["mission_id"] == cmds.mission_id and cmds.status in ("accepted", "preparing", "running")
+                and self.permit.state in (ra.OFF, ra.REARMING))
+
+    def _scans_silent(self, t: float) -> bool:
+        if self.real_layer is None:
+            return False
+        newest = max(self.real_layer.last_beam_s.values(), default=None)
+        return newest is None or t - newest >= self.SCANS_SILENT_S
 
     def _scans_back(self, now_ns: int, t: float) -> bool:
         """What was seen after the break is in: its own map, and the pose of a scan of it."""
@@ -7629,26 +7636,57 @@ class RealLoop:
         return not self._epoch_mode or self._bypassed("slam") or (
             self._fresh_ns is not None and self._t(self._fresh_ns) > last and not self._stale_now(now_ns, t))
 
+    def _scans_broke(self, t: float, why: str) -> None:
+        """The scans' stream broke, was lost or its map came too late, and the truck stands disarmed: the mission waits for
+        the new map and pose and goes on by itself, however long. A map process that died is no such break."""
+        self.real_layer.end_taken()
+        a, mid = self._scans_away, self.core.commands.mission_id
+        if a is None or a["mission_id"] != mid:
+            a = self._scans_away = {"mission_id": mid, "since_s": float(t), "last_s": float(t)}
+            self.warn(t, "waits_for_scans", {"why": why, "phase": self.core.ms.phase}, key=float(t))
+        a["last_s"] = float(t)
+        if self._slow_hold is not None:
+            self._slow_hold["why_held"] = "new_scans"
+
+    def _stand_for_scans(self, now_ns: int, why: str) -> bool:
+        """The same as it drives (the lead, 2026-12-29): the truck disarms and stands with its mission and its load."""
+        permit = self.permit
+        if why not in SCANS_AWAY or self.real_layer is None or not self._may_rearm(now_ns) or permit.state not in (ra.READY, ra.DRIVING, ra.REARMING) \
+                and not (permit.state == ra.ARMING and (permit.rearming or permit.arm_written)):
+            return False
+        t = self._t(now_ns)
+        if permit.state != ra.REARMING:
+            if self._cause is None:
+                self._cause = (int(now_ns), why)
+            self._mark_stop()
+            self._bind_permit(now_ns)
+            permit.let_go(now_ns, why)
+            self._let_go_seen(now_ns, t)
+        if permit.state == ra.REARMING:
+            self._scans_broke(t, why)
+        return True
+
     def _scans_tick(self, now_ns: int, t: float) -> None:
-        """The scans' stream broke, was lost or its map came too late as a mission is prepared: nothing is armed and nothing
-        moves, so what was asked on the old map goes, and the preparation waits for the new map and pose and plans on them.
-        A map process that died is no such break."""
-        cmds, lay = self.core.commands, self.real_layer
+        """Every tick: a break before the ARM is taken (nothing is armed, nothing moves: what was asked on the old map goes),
+        and the wait ends once what was seen after the break is in."""
+        cmds = self.core.commands
+        if cmds.status in ("accepted", "preparing", "running") and self.permit.state == ra.OFF:
+            end = self.real_layer.watchdog(t)
+            if end in SCANS_AWAY:
+                if cmds.status != "running":
+                    self.core.abandon_jobs(t)
+                    self.core.prepare_attempts = 0  # broken off for it, no input that changed
+                self._scans_broke(t, end)
+        if self._scans_away is None:
+            return
         if not self._awaits_scans():
             self._scans_away = None
-        if cmds.status not in ("accepted", "preparing") or self.permit.state != ra.OFF:
-            return
-        end = lay.watchdog(t)
-        if end in SCANS_AWAY:
-            lay.end_taken()
-            self.core.abandon_jobs(t)
-            self.core.prepare_attempts = 0  # broken off for it, no input that changed
-            if self._scans_away is None:
-                self._scans_away = {"mission_id": cmds.mission_id, "since_s": float(t), "last_s": float(t)}
-                self.warn(t, "prepare_new_scans", {"why": end})
-            self._scans_away["last_s"] = float(t)
-        elif self._scans_away is not None and self._scans_back(now_ns, t):
-            self._scans_away = None
+        elif self._scans_back(now_ns, t):
+            self._scans_away = self._start_since = None
+            if self._slow_hold is not None:  # their time is counted from here
+                self._slow_hold["ns"] = int(now_ns)
+            if self._start_retry is not None:
+                self._start_retry["since_ns"] = int(now_ns)
 
     def _before_arm(self) -> bool:
         """A mission the permit does not collect yet: accepted or preparing, or adopted and running with the permit
@@ -8248,7 +8286,8 @@ class RealLoop:
             self.permit.let_go(now_ns, str(reason))
             self._let_go_seen(now_ns, self._t(now_ns))
             return
-        if self._keep_for_person(now_ns, str(reason).removeprefix("first_byte:").removeprefix("send:")):
+        why = str(reason).removeprefix("first_byte:").removeprefix("send:")
+        if self._stand_for_scans(now_ns, why) or self._keep_for_person(now_ns, why):
             return
         self._emit({"t": "cause", "ns": int(now_ns), "why": str(reason), "where": "emergency"})
         self._operator_row_end(self._t(now_ns), str(reason))
@@ -8559,11 +8598,11 @@ class RealLoop:
         self._feed_depth(now_ns, t)
         if self.real_layer is not None:
             self._layer_tick(t, rear)
+            self._scans_tick(now_ns, t)
             if self._before_arm():
                 # a fault before the ARM latches and ends the mission whether or not a plan is out yet (design 1.2,
                 # round 3 P2-4; Codex 5a impl P2-2: waiting for the planning grid included; round 3 P1: the adopted
                 # mission waiting for its new grid before the ARM too)
-                self._scans_tick(now_ns, t)
                 why_ = self._ready(now_ns, "drive")
                 lw_ = self.real_layer.watchdog(t)
                 if lw_ in LAYER_ENDS:
@@ -8760,7 +8799,7 @@ class RealLoop:
                 core.abandon_jobs(t)
                 if self._prepare is not None:
                     self._prepare["dropped"] += 1
-        if self.link.a.operator_wait is None:
+        if self.link.a.operator_wait is None and not self._awaits_scans() and not self._scans_silent(t):
             self._operator_wait_t = None
         else:
             if self._operator_wait_t is not None:
@@ -8816,7 +8855,7 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", slow_
             self._emergency(now_ns, slow_)
             return
-        if self._slow_hold is not None and now_ns - self._slow_hold["ns"] >= self.SLOW_HOLD_S * 1e9:
+        if self._slow_hold is not None and now_ns - self._slow_hold["ns"] >= self.SLOW_HOLD_S * 1e9 and not self._awaits_scans():
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
             return
@@ -10281,6 +10320,8 @@ class RealLoop:
         elif not self._stale_wait_stage():
             self._stale_wait_drop(now_ns, f"permit_{self.permit.state.lower()}")
         w = self._stale_wait
+        if w is not None and self._scans_silent(self._t(now_ns)):  # no scan, no answer: its time counts from the scans' return
+            w["deadline_ns"] = int(now_ns) + round(self.STALE_WAIT_S * 1e9)
         return w is not None and int(now_ns) >= w["deadline_ns"]
 
     def _stale_now(self, now_ns: int, t: float) -> bool:
@@ -11043,7 +11084,7 @@ class RealLoop:
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
                 self._slow_hold_open(now_ns, t, len(times), WHEELS_STAND if permit.events[-1].reason == WHEELS_STAND
-                                     else "board_let_go")
+                                     else "new_scans" if permit.events[-1].reason in SCANS_AWAY else "board_let_go")
                 self._slow_told(now_ns, t)
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
@@ -11143,7 +11184,7 @@ class RealLoop:
 
     def _slow_hold_view(self, now_ns: int) -> dict | None:
         h = self._slow_hold
-        return None if h is None else {"since_s": self._t(now_ns) - h["time"], "limit_s": self.SLOW_HOLD_S,
+        return None if h is None else {"since_s": self._t(now_ns) - h["time"], "limit_s": None if self._awaits_scans() else self.SLOW_HOLD_S,
                                        "rearming": self.permit.rearming, "why": h["why_held"],
                                        "in_window": h["in_window"]}
 

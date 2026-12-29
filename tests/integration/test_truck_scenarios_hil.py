@@ -71,6 +71,10 @@ SCENES = {
     # stood there after the map was made, and stays
     "chair_on_the_way": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[2.0, 0.3, 0.2, 0.2, 0.0]]), "chair_as_it_carries": scene(put=[[5.4, 0.3, 0.2, 0.2, 0.0]]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
+    # the LiDAR says nothing for so long and starts anew: (the stage, s into it, s away)
+    "lidar_away_2_as_it_carries": scene(lidar_away=("transport", 2.0, 2.0)), "lidar_away_20_as_it_carries": scene(lidar_away=("transport", 2.0, 20.0)),
+    "lidar_away_20_on_the_way": scene(lidar_away=("approach", 3.0, 20.0)), "lidar_away_20_as_it_goes_in": scene(lidar_away=("insert", 1.0, 20.0)),
+    "lidar_away_20_as_it_backs_out": scene(lidar_away=("withdraw", 0.5, 20.0)),
     "aisle_3.50": aisle(3.5), "aisle_2.60": aisle(2.6), "aisle_2.50": aisle(2.5), "aisle_2.45": aisle(2.45),
     "aisle_2.40": aisle(2.4), "aisle_2.30": aisle(2.3),
 }
@@ -90,6 +94,16 @@ def page_away(r, seconds: float) -> None:
             c.lease = got["lease_id"]
             return
         time.sleep(1.0)
+
+
+def lidar_away(r, phase: str, after_s: float, seconds: float) -> None:
+    c, end = r.c, time.monotonic() + 1200
+    while time.monotonic() < end and (((c.status or {}).get("mission") or {}).get("phase") != phase or c.status["permit"]["state"] != "DRIVING"):
+        time.sleep(0.05)
+    time.sleep(after_s)
+    r.run.scan.cut()
+    time.sleep(seconds)
+    r.run.scan.back()
 
 
 def drop_pressed(r, told: list, stop) -> None:
@@ -154,6 +168,8 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
+        if s.get("lidar_away"):
+            threading.Thread(target=lidar_away, args=(r, *s["lidar_away"]), daemon=True).start()
         ends, home, told, stop = [], list(r.picked), [], threading.Event()
         threading.Thread(target=drop_pressed, args=(r, told, stop), daemon=True).start()
         for k in range(s.get("jobs", 1)):

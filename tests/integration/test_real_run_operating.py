@@ -310,10 +310,8 @@ class ScanProducer(threading.Thread):
         ra = mr._adapter()  # noqa: SLF001 -- the record maker's import of the ROS adapter module
         self.ra, self.path, self.n, self.range_m, self.period = ra, str(path), n, float(range_m), 1.0 / hz
         self.stream = ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
-        self.start_id = "fedcba9876543210"
-        self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": self.start_id,
-                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")},
-                                        **({} if ranges is None else {"ranges": ranges})}))
+        self.ranges_said = ranges
+        self._starts("fedcba9876543210")
         self.no_return = np.inf if ranges == "nr1" else np.nan
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
@@ -325,9 +323,21 @@ class ScanProducer(threading.Thread):
         self.silent_deg = None  # (from, to): nothing comes back from these bearings of the truck (0 ahead, left positive)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
+    def _starts(self, start_id):
+        self.start_id = start_id
+        self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": start_id,
+                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")},
+                                        **({} if self.ranges_said is None else {"ranges": self.ranges_said})}))
+
     def cut(self):
         self.cut_ns = time.monotonic_ns()
         self._cut.set()
+
+    def back(self):
+        """The LiDAR's driver started anew after ``cut``: a new connection."""
+        self.stream = self.ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
+        self._starts(f"{int(self.start_id, 16) - 1:016x}")
+        self._cut.clear()
 
     def stop(self):
         self._halt.set()
