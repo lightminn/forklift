@@ -71,6 +71,9 @@ def test_a_foot_before_the_openings_for_three_looks_calls_nobody(mcu_model, tmp_
     taken(mcu_model, tmp_path, OFF["right_on"], foot_looks=3)
 
 
-def test_one_start_with_the_camera_on_the_pallet_in_and_out(mcu_model, tmp_path):
-    """The insert steered by it (hwday_looks/insert_steer), the pallet put down looked at as the forks come out: records alone."""
+@pytest.mark.parametrize("off_deg", [0.0, 1.0, -1.0])
+def test_one_start_with_the_camera_on_the_pallet_in_and_out(mcu_model, tmp_path, monkeypatch, off_deg):
+    """The insert steered by it (hwday_looks/insert_steer), the pallet put down looked at as the forks come out: records alone.
+    ``off_deg``: the deck read's angle off by so much; which way the truck's is off, or whether, is not known."""
+    monkeypatch.setenv("FK_DECK_DEG", str(off_deg))
     taken(mcu_model, tmp_path, OFF["right_on"], deck=True)

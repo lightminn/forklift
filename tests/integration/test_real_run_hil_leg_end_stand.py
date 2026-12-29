@@ -1,6 +1,6 @@
-"""A gear change stood just outside the tracker's 8 mm window, made on purpose (lead 2026-12-23: the five friction
+"""A gear change stood just outside the window the tracker ends the leg in, made on purpose (lead 2026-12-23: the five friction
 transports never stood there, so the rule of #1096 was never used on the command line). The model's drive wheels are held
-about 1 cm before the transport's gear change until the loop's stop for it is settled: the next leg starts from where the
+some millimetres before that window of the transport's gear change until the loop's stop for it is settled: the next leg starts from where the
 truck stands, without a replan, and the transport runs to ``complete``. With ``real_cusp_stand_release`` off the same run
 replans it (UBAI 1167679-1167681). Its own file: the realtime shards are dealt by file. CPU: 4 CPUs or more, as
 test_real_run_hil.py."""

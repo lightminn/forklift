@@ -1,0 +1,67 @@
+{
+ "about": "docs/validation 2026-12-29: feat/realdata-reads da33eab3c over the truck's looks of 2026-12-28; reference: another look from near in the same approach, the wheels' error between the two stands in it. No room map, no picture.",
+ "seconds_assumed": 3.0,
+ "near": {
+  "lens_m": [
+   0.6,
+   0.8
+  ],
+  "n": 14,
+  "error": [
+   [
+    0.0,
+    2.0
+   ],
+   [
+    0.0,
+    1.6
+   ],
+   [
+    0.0,
+    0.49
+   ]
+  ],
+  "two_looks": [
+   1.0,
+   1.2,
+   0.37
+  ],
+  "asks": {
+   "place": 0.189
+  }
+ },
+ "far": {
+  "lens_m": [
+   0.85,
+   1.0
+  ],
+  "n": 48,
+  "error": [
+   [
+    12.7,
+    5.6
+   ],
+   [
+    -0.4,
+    3.3
+   ],
+   [
+    0.63,
+    0.81
+   ]
+  ],
+  "two_looks": [
+   1.0,
+   0.9,
+   0.44
+  ],
+  "asks": {
+   "place": 0.571,
+   "blocked": 0.375
+  }
+ },
+ "assumed": [
+  "seconds_assumed",
+  "two_looks along (1.0 mm: not given)"
+ ]
+}

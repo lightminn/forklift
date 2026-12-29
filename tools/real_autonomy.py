@@ -1462,7 +1462,7 @@ def _write(record: dict, out: Path | None, exclusive: bool = False) -> bool:
 
 # --- the HIL run (design 10.3) ---------------------------------------------------------------------------------------
 INJECTIONS = ("scan", "scan_lost", "slam", "tx", "tx_keep", "tx_partial", "tx_release", "axis_push", "leg_end_block", "next_leg_block")
-LEG_END_BLOCK_M = 0.012  # leg_end_block: this much left to a gear change, over the tracker's 8 mm window
+LEG_END_BLOCK_M = 0.004  # leg_end_block: this much more left to a gear change than where the tracker ends the leg
 
 
 def parse_injections(items) -> list:
@@ -1484,7 +1484,7 @@ class Injector:
     DRIVE written after a DRIVE the model took (the STATE's ``last_rx_seq`` naming a DRIVE this run wrote) gets its
     first 4 bytes out, and the rest of that frame only meets EAGAIN until ``tx_release`` -- the poison and the DISARM
     after its abandonment pass. ``leg_end_block`` holds the model's wheels (SIGUSR2) once, the first time after it that
-    a transport or return leg (a narrow aisle's approach too) has ``LEG_END_BLOCK_M`` or less left to its gear change, and
+    a transport or return leg (a narrow aisle's approach too) is within ``LEG_END_BLOCK_M`` of where the tracker ends it at its gear change, and
     lets them go once the loop's stop for it is settled (the next leg, or a new path). ``next_leg_block`` has the
     obstacle map say once, at the next leg it is asked of, that something stands on it."""
 
@@ -1561,7 +1561,7 @@ class Injector:
         if tracker is None or int(tracker.leg_end_index) >= len(tracker.path_arrays()[0]) - 1:
             return  # no gear change ends this leg
         left = float(tracker.leg_remaining_m())
-        if left <= LEG_END_BLOCK_M:
+        if left <= float(tracker.leg_end_window_m()) + LEG_END_BLOCK_M:
             os.kill(self.model_pid, signal.SIGUSR2)
             self.blocked = (tracker, int(tracker.leg_index))
             self.record.put({"t": "inject_block", "ns": int(now_ns), "phase": phase, "leg": int(tracker.leg_index),
