@@ -509,7 +509,7 @@ def truth_context(face_odom, spec, axle_to_fork_tip_m: float, stand=None) -> dic
 
 def odom_breaks(rows: list) -> list:
     """Where the run's odometry lost motion, as its ``state`` rows show it, one per STATE in ``RealOdometry.update``'s
-    order: a new boot, an encoder cut flag, the steering sensor's invalid flag (the firmware sends NaN steering with
+    order: a new boot, an encoder cut flag (but the run's own ``stood``: told over a stand, nothing lost), the steering sensor's invalid flag (the firmware sends NaN steering with
     it), then a same-boot gap past ``ODOM_MAX_GAP_S`` from the last referenced sample. A steering read outside the
     steering model without the flag and a same-boot device loss are not in the rows."""
     from forklift_core.live.odom_history import ENCODER_CUT
@@ -519,7 +519,7 @@ def odom_breaks(rows: list) -> list:
     for r in rows:
         if r.get("t") != "state" or r.get("boot") is None or r.get("mcu_us") is None:
             continue
-        boot, us, faults = int(r["boot"]), int(r["mcu_us"]), int(r.get("faults") or 0)
+        boot, us, faults = int(r["boot"]), int(r["mcu_us"]), int(r.get("faults") or 0) & ~int(r.get("stood") or 0)
         cut, steer_bad = bool(faults & int(ENCODER_CUT)), bool(faults & int(FaultFlag.STEER_SENSOR_INVALID))
         if boot != boot0:
             first, boot0, last_us = boot0 is None, boot, us

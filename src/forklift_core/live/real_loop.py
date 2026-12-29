@@ -104,8 +104,9 @@ WAIT_STEER_MOVE_RAD = 0.02
 WAIT_WHEELS_TURN_RAD = 0.08
 HOLDING_KINDS = ("hold", "stop")
 # the send's own lateness: the board's command runs out behind it; and the tilt watch's samples missing for a moment
-LET_GO = ("tick_late", "measurement_stale", "evidence_slow", "imu_late")
-KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence")  # did not pass in time: the mission is kept for a person
+WHEELS_STAND = "wheels_stand"  # both wheels asked to turn and neither did (docs/plans/2026-12-30-both-wheels-stand.md)
+LET_GO = ("tick_late", "measurement_stale", "evidence_slow", "imu_late", WHEELS_STAND)
+KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence", WHEELS_STAND)  # did not pass in time: the mission is kept for a person
 REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
 ARM_REFUSED = tuple(f"rejected: {r}" for r in (  # by the board's state; its others (a stale echo, still stopping) pass by themselves
     "latched", "estop_active", "driver_not_ready", "sensor_invalid", "wrong_build", "estop_unwired"))
@@ -779,6 +780,8 @@ class RealLoop:
         self._odom_broken = False  # a continuity break among this tick's STATEs
         self._carried = None  # the longest-rolled silence the counts were carried over among them
         self._wheel_stuck = 0  # the board's ENCODER_STUCK bits in this tick's breaks
+        self._stuck_told = False  # those bits are of a stand of both wheels: the counts went on, no motion is lost
+        self._wheels_stood: dict | None = None  # the stands of both wheels at this place: their count, the way driven at it
         # PR 7 design 6.1, 2 (7c-1b-2a): raised at every odometry break, reboot and device loss, never lowered -- the
         # real SLAM source compares it with a seed's own, since a break clears the history it would otherwise read
         self.odom_gen = 0
@@ -5162,6 +5165,54 @@ class RealLoop:
         """The gap the board reports now is one the wheels stood over."""
         return self._gap_from is not None
 
+    def _both_wheels_stand(self, state, rx_ns: int) -> bool:
+        """Something is asked of the wheels and neither has turned over the board's own time for a stuck one: one wheel that
+        does not turn beside one that does is a broken part, two that stand are held up."""
+        wheels = self._confirmed_wheels() if self.permit.armed else None
+        if wheels is None or not all(wheels):
+            return False
+        now = (int(state.wheel_count_left), int(state.wheel_count_right))
+        for s in reversed(self.samples):
+            if s.state.boot_id != state.boot_id:
+                return False
+            then = (int(s.state.wheel_count_left), int(s.state.wheel_count_right))
+            if any(abs(wheel_count_delta(n, w)) * 2.0 * math.pi * r / c >= self.WHEEL_STANDS_M for n, w, r, c in
+                   zip(now, then, self.params.radius_m, self.params.counts_per_rev, strict=True)):
+                return False
+            if int(state.mcu_time_us) - int(s.state.mcu_time_us) >= self.WHEEL_STANDS_S * 1e6:
+                return not self._motor_turns(state, int(s.state.mcu_time_us))
+        return False
+
+    def _motor_turns(self, state, since_us: int) -> bool:
+        """Whether a wheel motor turns by its current though its count stands: its encoder stopped, not the wheel. One that
+        draws nothing turns nothing; without a current to go by the counts alone say it."""
+        states = [s.state for s in self.samples if s.state.boot_id == state.boot_id and int(s.state.mcu_time_us) >= since_us]
+        if any(s.fault_flags & FaultFlag.CURRENT_SENSE_INVALID for s in (*states, state)):
+            return False
+        for i in (0, 1):
+            duty = sum(abs(s.duty_e4[i]) for s in (*states, state)) / 1e4
+            amps = sum(abs(s.current_ma[i]) for s in (*states, state)) / 1e3
+            if self.MOTOR_IDLE_A_PER_DUTY * duty < amps < self.MOTOR_STOOD_A_PER_DUTY * duty:
+                return True
+        return False
+
+    WHEEL_STANDS_S = 0.2  # board_config.c enc_stuck_ms
+    # the truck's records of 2026-12-21/22: 5-20 A per duty turning, 22 at most with much friction, 35-36 stood
+    MOTOR_IDLE_A_PER_DUTY, MOTOR_STOOD_A_PER_DUTY = 2.0, 28.0  # the latter ``AssistConfig.stood_a_per_duty``
+    WHEEL_STANDS_M = 0.002  # wheel_start's own ``turned_m``: a stopped wheel rocks 0.4 mm
+
+    def _stuck_while_standing(self, state, rx_ns: int):
+        """The STATE without its ``ENCODER_STUCK`` bits where they began with both wheels standing: their counts went on
+        and nothing turned, so no motion was lost. The board tells them for a second after it let go; until they are gone
+        they are that stand's. A bit that comes with one wheel alone standing is left, a break as before."""
+        stuck, flags = int(FaultFlag.ENCODER_STUCK_L | FaultFlag.ENCODER_STUCK_R), int(state.fault_flags)
+        if not flags & stuck:
+            self._stuck_told = False
+            return state
+        if not self._stuck_told and self._both_wheels_stand(state, rx_ns):
+            self._stuck_told, self._watch_trip = True, self._watch_trip or WHEELS_STAND
+        return dataclasses.replace(state, fault_flags=FaultFlag(flags & ~stuck)) if self._stuck_told else state
+
     def _gap_while_standing(self, state, rx_ns: int):
         """The STATE without its ``ENCODER_GAP`` where that report began with the wheels standing: the board's cycle came
         late once and dropped that cycle's step while nothing turned, so no motion was lost -- neither the position nor
@@ -5232,7 +5283,7 @@ class RealLoop:
         self._last_seen = (state.boot_id, state.mcu_time_us)
         if self._stops_board(state) and self.permit.state not in (ra.OFF, ra.LATCHED):
             self._stop_fault_for = self.core.commands.mission_id  # a CLEAR in the same read does not hide it
-        raw_faults, state = int(state.fault_flags), self._gap_while_standing(state, rx_ns)
+        raw_faults, state = int(state.fault_flags), self._gap_while_standing(self._stuck_while_standing(state, rx_ns), rx_ns)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
         self.from_stand.observe(state)
@@ -5268,6 +5319,8 @@ class RealLoop:
             self._emit({"t": "state", "boot": int(state.boot_id), "mcu_us": int(state.mcu_time_us), "rx_ns": int(rx_ns),
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
                         "faults": raw_faults, "reject": int(state.reject_reason),
+                        # ... of them those told over a stand, taken as no loss of motion
+                        **({"stood": stood} if (stood := raw_faults & ~int(state.fault_flags)) else {}),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
                         # whether the wheels turned across a gap of these rows (lead 2026-12-17)
@@ -5319,9 +5372,12 @@ class RealLoop:
         if self.real_layer is not None:
             self._odom_entry(state, int(rx_ns), step)
         dead_ = self._wheel_start_state(state, int(rx_ns))
-        if self.watch is not None and self._watch_trip is None:
-            self._watch_trip = self._watch_state(state)
-        self._watch_trip = self._watch_trip or dead_
+        watched = self._watch_state(state) if self.watch is not None and self._watch_trip in (None, WHEELS_STAND) else None
+        if "watch_wheel" in (watched, dead_) and watched in (None, "watch_wheel") and self._both_wheels_stand(state, rx_ns):
+            watched, dead_ = WHEELS_STAND, None
+        if watched not in (None, WHEELS_STAND):  # an overcurrent too: that one first
+            self._watch_trip = watched
+        self._watch_trip = self._watch_trip or watched or dead_
 
     def _wheel_start_state(self, state, rx_ns: int) -> str | None:
         """The wheels' start on one STATE, against the confirmed DRIVE; ``watch_wheel`` for a wheel that never turned
@@ -7371,9 +7427,13 @@ class RealLoop:
                     self.imu_watch.settled(self._imu_read_ns)
         if self._watch_trip is not None:
             trip, self._watch_trip = self._watch_trip, None
-            rec.branch, rec.reason = "emergency", f"watch:{trip}"
-            self._emergency(now_ns, rec.reason)
-            return
+            why_ = self._wheels_stand_why(now_ns, t) if trip == WHEELS_STAND else f"watch:{trip}"
+            kept_ = why_ == WHEELS_STAND and self._keep_wheels_stand(now_ns)
+            if why_ != WHEELS_STAND or kept_ or permit.state != ra.REARMING:  # else it was let go of already: arming anew for both
+                rec.branch, rec.reason = "emergency", why_
+                if not kept_:
+                    self._emergency(now_ns, rec.reason)
+                return
         trip, self._axis_trip = self._axis_trip, None
         if trip == "steer" and not self._axis_turned:
             trip = self._axis_slipped(now_ns)
@@ -10815,6 +10875,29 @@ class RealLoop:
         """A fault or an emergency stop a person clears; the board's own want of commands is none."""
         return bool(int(s.fault_flags) & ~int(FaultFlag.COMMAND_TIMEOUT) & int(FW_STOP_FAULTS)) or s.mode in (Mode.FAULT, Mode.ESTOP)
 
+    WHEELS_STAND_TRIES = 3  # stands at one place before a person is called (the lead, 2026-12-29: to begin with)
+    WHEELS_STAND_PLACE_M = 0.02  # driven on by less than this, it is the same place
+
+    def _wheels_stand_why(self, now_ns: int, t: float) -> str:
+        """Both wheels stand under their request: counted at this place, and the reason the permit goes by. A mission that
+        may not arm anew ends as a dead wheel does."""
+        if self.permit.state not in (ra.READY, ra.DRIVING, ra.REARMING) or not self._may_rearm(now_ns):
+            return "watch:watch_wheel"
+        mid, w = self.core.commands.mission_id, self._wheels_stood
+        if w is None or w["mission_id"] != mid or abs(self.odom_travel - w["travel"]) >= self.WHEELS_STAND_PLACE_M:
+            w = self._wheels_stood = {"mission_id": mid, "n": 0, "travel": self.odom_travel}
+        w["n"] += 1
+        self._emit({"t": WHEELS_STAND, "ns": int(now_ns), "time": float(t), "n": w["n"], "phase": self.core.ms.phase,
+                    "travel_m": self.odom_travel})
+        return WHEELS_STAND
+
+    def _keep_wheels_stand(self, now_ns: int) -> bool:
+        """The last try at this place: the truck stands for a person, who may go on once it is looked at."""
+        if self._wheels_stood["n"] < self.WHEELS_STAND_TRIES or not self._keep_for_person(now_ns, WHEELS_STAND):
+            return False
+        self._wheels_stood = None
+        return True
+
     def _may_rearm(self, now_ns: int) -> bool:
         """The authority lost now is the program's or the link's own doing: the running mission stands and arms anew by itself.
         Not after a STOP, a fault of the board or a new boot. Before the first move is proven it starts again from its first
@@ -10890,7 +10973,8 @@ class RealLoop:
                 self._slow_count(now_ns)
             self.warn(t, "board_let_go", {"why": permit.events[-1].reason, "phase": self.core.ms.phase}, key=float(t))
             if self.link.a.operator_wait is None:
-                self._slow_hold_open(now_ns, t, len(times), "board_let_go")
+                self._slow_hold_open(now_ns, t, len(times), WHEELS_STAND if permit.events[-1].reason == WHEELS_STAND
+                                     else "board_let_go")
                 self._slow_told(now_ns, t)
         elif not self._may_rearm(now_ns):
             self.permit.latch(now_ns, "authorization_revoked")
@@ -10991,7 +11075,7 @@ class RealLoop:
     def _slow_hold_view(self, now_ns: int) -> dict | None:
         h = self._slow_hold
         return None if h is None else {"since_s": self._t(now_ns) - h["time"], "limit_s": self.SLOW_HOLD_S,
-                                       "rearming": self.permit.rearming,
+                                       "rearming": self.permit.rearming, "why": h["why_held"],
                                        "in_window": h["in_window"]}
 
     def _slow_hold_tick(self, now_ns: int, t: float, layer_stop) -> bool:
