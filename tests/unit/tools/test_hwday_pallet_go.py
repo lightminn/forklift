@@ -1315,9 +1315,9 @@ def test_only_what_the_align_ran_out_of_with_the_forks_out_is_begun_again(go, mo
     assert getattr(e.value, "code", 1) == code
 
 
-@pytest.mark.parametrize("hole, up, down", [((), 0.5, 0.5), ((30,), 0.5, 0.5), (range(65, 75), 0.55, 0.44), (range(15, 25), 0.55, 0.45), (range(80, 90), 0.61, 0.5), (range(25, 60), None, None)])
+@pytest.mark.parametrize("hole, up, down", [((), 0.5, 0.5), ((30,), 0.5, 0.5), (range(65, 75), 0.55, 0.44), (range(15, 25), 0.55, 0.45), (range(80, 90), 0.5, 0.5), (range(25, 60), None, None)])
 def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, hole, up, down):
-    """A hole in the record: driven all through it on the way up, whatever stands beside it (it stops short sooner than going higher), only between two states
+    """A hole in the record: driven all through it on the way up beside a driven state (it stops short sooner than going higher), only between two states
     that say so on the way down (the floor ends it)."""
     (tmp_path / "one").mkdir()
     rows = [{"t": "state", "host_ns": 10_000_000_000 + i * 10_000_000, "boot_id": 1, "state_slot": i, "mcu_time_us": i * 10_000,
@@ -1334,7 +1334,7 @@ def test_how_long_the_board_drove_the_lift_in_a_press_nobody_saw_end(tmp_path, h
     assert pg.lift_drove(a, 10_100_000_000, 11_900_000_000) is None  # and it ends before the time asked for
 
 
-@pytest.mark.parametrize("hole, about", [(range(40, 90), 0.2 + pg.GONE_S), (range(40, 60), 0.2 + pg.GONE_S + 0.1), (range(75, 90), 0.5), (range(40, 100), 0.2 + pg.GONE_S)])
+@pytest.mark.parametrize("hole, about", [(range(40, 90), 0.2 + pg.GONE_S), (range(40, 60), 0.2 + pg.GONE_S + 0.1), (range(40, 43), 0.5), (range(75, 90), 0.5), (range(40, 100), 0.2 + pg.GONE_S)])
 def test_a_press_the_link_went_in_is_as_long_as_the_board_drives_without_a_command(tmp_path, hole, about):
     """The states of 0.3 to 12 s gone with the link: the board stopped of its own, soon after the last command it had."""
     (tmp_path / "one").mkdir()

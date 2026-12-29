@@ -162,14 +162,29 @@ def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, mo
     assert call(*START) == 0 and len(did) == 9 + 4
 
 
-def test_troubles_far_apart_in_a_long_stage_are_not_one_of_five_minutes(rig, monkeypatch):
-    call, did, codes, _ = rig
-    now, was = [1000.0], pr.child
+@pytest.mark.parametrize("codes, for_s, moves, code", [
+    ([0] + [4] * 8, 80.0, 0.05, 0), ([0] + [4] * 8, 100.0, 0.001, 4),  # by what the tools keep of where it is, however long a try took
+    ([4] * 5, 200.0, 0.0, 0), ([4] * 8, 60.0, 0.0, 4)])  # the drive over the map keeps nothing: by how long it went on
+def test_a_stage_that_gets_on_between_troubles_is_not_given_up_and_one_that_stands_is(rig, monkeypatch, codes, for_s, moves, code):
+    looks, now, x = rig[3], [1000.0], [0.0]
     monkeypatch.setattr(pr.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
-    monkeypatch.setattr(pr, "child", lambda cmd, *a: now.__setitem__(0, now[0] + 200.0) or was(cmd, *a))
-    codes[:] = [4] * 5 + [0]
-    assert call(*START) == 0 and [x.split()[1] for x in short(did)][:6] == ["go"] * 6
+
+    def child(cmd):
+        now[0], x[0] = now[0] + for_s, x[0] + moves
+        (looks / "where.json").write_text(json.dumps({"pose": [x[0], 0.0, 0.0]}))
+        return codes.pop(0) if codes else 0
+
+    assert pr.main([*START, "--looks", str(looks)], child) == code
+
+
+def test_a_console_gone_in_the_middle_of_a_round_is_waited_for(rig, monkeypatch):
+    call, did, codes, _ = rig
+    answers = [True, False, True, True, True, True, True]
+    waits = []
+    monkeypatch.setattr(pr, "console_there", lambda port, *wait: waits.append(wait) or answers.pop(0))
+    codes[:] = [4, 0]
+    assert call(*START) == 0 and waits[1:3] == [(), (pr.PASSING_S,)]
 
 
 def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_only_come_out(rig):

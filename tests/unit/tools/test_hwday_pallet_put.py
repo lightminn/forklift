@@ -328,6 +328,33 @@ def lowered(monkeypatch, lift, cm=6.0, *, over=None, up=None, **f):
     asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(lift.runs), looks=lift.runs, lift_cm=cm), **f))
 
 
+def test_a_way_down_cut_goes_on_from_where_the_camera_has_the_forks(tmp_path, monkeypatch, capsys):
+    """Codex 2026-12-30: held 18 mm up as the link went, counted at 20 and pressed on, 6 mm of it "driven" on a held motor: taken as down."""
+    lift = Lift(tmp_path, high=0.05, floor=0.018)
+    lift.stop_at, lift.stop_as = 0.5, pp.s.Passing
+    with pytest.raises(pp.s.Passing):
+        lowered(monkeypatch, lift, 5.0)
+    assert pp.pg.noted(SimpleNamespace(looks=tmp_path))["broke"] and not pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+    lift.stop_at = None
+    with pytest.raises(pp.End, match="걸린"):
+        lowered(monkeypatch, lift, 2.0, up=lambda x: x.h)
+    assert not pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+    lift.floor = lift.h = 0.0
+    pp.pg.note(SimpleNamespace(looks=tmp_path), broke=True)
+    n = len(lift.presses)
+    lowered(monkeypatch, lift, 2.0, up=lambda x: x.h)
+    assert len(lift.presses) == n and pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+
+
+def test_forks_counted_too_low_are_let_down_the_rest_and_only_those_that_stay_up_are_the_persons(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.15)
+    lowered(monkeypatch, lift, 6.0, up=lambda x: x.h)
+    assert lift.h == 0.0 and pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+    lift.h, lift.mps = 0.10, 0.0  # driven, nothing moves
+    with pytest.raises(pp.End, match="안 보임"):
+        lowered(monkeypatch, lift, 10.0, up=lambda x: x.h)
+
+
 @pytest.mark.parametrize("cm", [6.0, 20.0])
 def test_the_press_ends_where_the_floor_holds_the_motor_with_the_steering_held_all_along(tmp_path, monkeypatch, cm):
     lift = Lift(tmp_path, high=cm / 100)

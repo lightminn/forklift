@@ -391,7 +391,8 @@ async def onto(c, st, a, go, put):
     left = 0.0 if put.get("there") else await still_ahead(c, a, go, m)
     if left is None:
         if put.get("begun"):  # part of it may be over the platform: not for the floor. Where the person leaves it is its place
-            pg.note(a, put={**put, "there": True}, short={**(m or {}), "face": put["at"]})
+            if pg.boot(a) is not None:  # else begun again by itself, and asked again
+                pg.note(a, put={**put, "there": True}, short={**(m or {}), "face": put["at"]})
             raise pg.unheard(a, "플랫폼 위로 얼마나 들어갔는지 모름(보드 기록이 없음) — 화면에서 팔레트를 놓을 자리까지 곧게 맞춘 뒤 이어 가기: pallet_round.py next")
         return False
     if m:
@@ -606,6 +607,9 @@ class Floor:
         return high if high > ROOM_ABOVE_M else 0.0
 
 
+STILL_UP_M = 0.02  # a whole way down that the camera has them no more than this lower for: they do not go down
+
+
 @contextlib.contextmanager
 def held(c, floor):
     """The steering kept on its command all through the lowering -- let go it springs back, and the way out would not be
@@ -674,7 +678,8 @@ async def freed(c, a, on_m, face, up=False):
     try:
         with held(c, floor):
             await c.neutral(LET_GO_S)
-            if up:
+            if up and not floated(a):
+                pg.note(a, floating=time.monotonic_ns())
                 await pg.tap(c, a, "up", FLOAT_M)
             return await hang_free(c, a, on_m, face, floor)
     except Enough:
@@ -685,6 +690,16 @@ async def freed(c, a, on_m, face, up=False):
         return None
     finally:
         floor.close()
+
+
+def floated(a):
+    """Whether the program before this one brought the blades up off the platform already, or most of the way, and was cut then: not twice."""
+    since = pg.noted(a).get("floating")
+    if since is None:
+        return False
+    drove = pg.lift_drove(a, since, since + 3_000_000_000)
+    drove = pg.drove_about(a, since, since + 3_000_000_000) if drove is None else drove
+    return (drove or 0.0) > FLOAT_M / 2.0 / pg.lift_table(a, top=True).speed(1, loaded=False, volts=None)
 
 
 up_yet = pg.forks_high
@@ -703,6 +718,17 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
     from so high, a current having been up well over the platform."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
+    seen_up = False  # by the camera, over what counts as down: the current coming up is not the end then until the camera says so
+    if pg.noted(a).get("broke"):
+        with stilled(c):
+            up = await up_yet(c, a, face) if on_m is None else None
+        pg.note(a, broke=None, **({} if up is None else {"height_m": up}))
+        if up is not None:
+            say(f"  내리다가 끊긴 뒤 카메라로 포크가 {up * 100:.1f} cm")
+            a.lift_cm, seen_up = up * 100.0, True
+            if up <= pl.FORKS_UP_M:
+                pg.note(a, down=True)
+                return False
     t, again, high = pg.lift_table(a, top=True), high is not None, a.lift_cm / 100.0 if high is None else high
     volts, lift = (c.state.get("battery") or {}).get("v"), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
     floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
@@ -766,8 +792,9 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
                     cut = await down(whole - gone)  # until it is felt
     except Enough:
         pass
-    except s.Passing:
+    except BaseException:  # the count may be off by what the press was cut in: the camera first, next time
         floor.read()
+        pg.note(a, broke=True)
         raise
     finally:
         floor.close()
@@ -813,13 +840,18 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
                f"{whole:.1f} s 내렸지만 끝까지 내려온 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄)")
         if up is None or up > pl.FORKS_UP_M:
             pg.note(a, down=False, **({} if up is None else {"height_m": up}))
-            if cut is None and not floor.blind:  # all of the way driven, with nothing that broke it off
-                raise End(f"{why} — {look}")
+            if cut is None and not floor.blind:  # all of the way driven, with nothing that broke it off: counted from too low, once
+                was, a.still_up = getattr(a, "still_up", None), up
+                if up is None or was is not None and was - up < STILL_UP_M:
+                    raise End(f"{why} — {look}")
+                say(f"  {why}, 카메라로는 약 {up * 100:.0f} cm — 거기서 이어 내립니다")
+                a.lift_cm = up * 100.0
+                return await lower(c, st, a, on_m, face)
             raise c.trouble(f"{why} — " + ("센" if up is None else "카메라로 본") + f" 높이 {(left if up is None else up) * 100:.0f} cm 에서 다시 내립니다")
         say(f"  {why}, 카메라로는 내려와 있음 — 다 내려온 것으로 보고 이어 갑니다")
         pg.note(a, down=True)
         return False
-    if again or near and (left > 0.0 or not floor.landed):  # the camera's word first
+    if again or seen_up or near and (left > 0.0 or not floor.landed):  # the camera's word first
         with stilled(c):
             await c.neutral(LET_GO_S)
             up = await up_yet(c, a, face)
@@ -873,7 +905,7 @@ async def afloat(c, a, on_m, face=None):
     """The blades off the platform they stand on, not to drag it along: a little up by time, then where the camera has them hang free. The
     console takes a press up only once the one down was let go of."""
     over = await freed(c, a, on_m, face, up=True)
-    pg.note(a, resting=False, **({} if over is None else {"height_m": on_m + over}))
+    pg.note(a, resting=False, floating=None, **({} if over is None else {"height_m": on_m + over}))
 
 
 async def withdraw(c, go):

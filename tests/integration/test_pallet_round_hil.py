@@ -865,7 +865,8 @@ class Cuts:
             return
         if now - self.asked > 0.1:
             self.asked = now
-            last = (list(stages(SimpleNamespace(looks=self.looks))) or [""])[-1]
+            # none before the round: the test's own bit of driving comes first
+            last = (list(stages(SimpleNamespace(looks=self.looks))) or [""])[-1] if (self.looks / "round.json").exists() else None
             if last != self.last:
                 self.last, self.drove = last, 0.0
         (stage, what, s), armed = self.left[0], core.arbiter.armed
