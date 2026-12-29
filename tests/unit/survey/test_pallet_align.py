@@ -151,7 +151,7 @@ def test_the_way_in_is_left_before_a_blade_is_there():
     assert not any(straight.step(at(0.13 - i * 0.01), i * 0.01) for i in range(41))
 
 
-def test_backing_out_stands_where_it_would_have_less_room_than_the_way_in_had():
+def test_backing_out_on_a_bend_stands_while_there_is_room_left():
     def back(bend):
         p, watch = at(-0.10, y=0.01), pa.WayOut(S, S.room(at(-0.10, y=0.01)))
         for i in range(300):
@@ -164,6 +164,22 @@ def test_backing_out_stands_where_it_would_have_less_room_than_the_way_in_had():
     assert stood is not None and S.room(stood) > 0.0
 
 
+# the counts (mm) of the rear wheels on the truck's way out of 2026-12-29 22:03, off the pallet put down: the right one first by 6 mm
+WHEELS_FIRST = [(0.7, 1.0), (0.9, 6.9), (4.1, 11.1), (9.9, 16.7), (17.2, 24.2), (29.6, 37.5), (41.8, 48.5), (51.9, 58.9), (64.2, 71.2),
+                (74.8, 81.1), (91.4, 97.9), (101.4, 107.8), (113.7, 119.6), (126.6, 132.5), (137.7, 145.0), (146.9, 154.2), (156.7, 163.0)]
+
+
+def test_wheels_that_begin_unevenly_do_not_stand_a_way_out_with_centimetres_left():
+    """It stood with 27 mm beside the blades: the 0.7 deg of the first centimetre reckoned on as a turn that went on, 21 mm were
+    to be left 5 cm on, 20 less than it had begun with. The person's only answer was to let it go on, and it came out."""
+    shape, p0 = pa.BUNDLED, (-1.0130, -0.0062, 0.0031)
+    watch = pa.WayOut(shape, shape.room(p0))
+    for left, right in WHEELS_FIRST:
+        p = pa.carried(p0, -left / 1000, -right / 1000, 0.53)
+        assert not watch.step(p, (left + right) / 2000), (left, shape.room(p))
+        assert shape.room(p) > 0.020
+
+
 @pytest.mark.parametrize("least", [0.012, 0.015, 0.020])
 def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(least):
     y = next(y / 10000 for y in range(450) if S.room(at(-0.10, y=y / 10000)) <= least)
@@ -174,16 +190,17 @@ def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(leas
     assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > 0.0025
 
 
-@pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020])
+@pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020, 0.030, 0.040])
 @pytest.mark.parametrize("bend", [-0.065, -0.04, 0.04, 0.065])
 def test_backing_out_on_a_bend_it_cannot_know_yet_stops_clear_of_the_blades(least, bend):
     """The most the truck turned there in the records, the counts seen every 15 mm (their usual step), 5.5 cm more after the
     call (the longest stop): the blades have not touched by then, wherever the steps fall."""
-    y = next(y / 10000 for y in range(450) if S.room(at(-0.20, y=y / 10000)) <= least)
+    deep = -0.20 if least <= 0.020 else -0.275  # the more room, the deeper the bend shows
+    y = next(y / 10000 for y in range(450) if S.room(at(deep, y=y / 10000)) <= least)
     for phase in range(0, 15, 2):
-        p = at(-0.20, y=y)
+        p = at(deep, y=y)
         watch, called = pa.WayOut(S, S.room(p)), None
-        for i in range(300):
+        for i in range(400):
             if called is None and i % 15 == phase and watch.step(p, i * 0.001):
                 called = i
             room = S.room(p)

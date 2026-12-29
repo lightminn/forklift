@@ -78,3 +78,8 @@ def test_the_precheck_judges_a_raised_pick_as_the_operating_run_does(tmp_path):
     assert rr.precheck_lift_refusal(s10a(0.13), settings, VEHICLE, None) == ["precondition:C11:lift:carry_unproven"]
     assert rr.precheck_lift_refusal(s10a(0.13), settings, VEHICLE, good) == []
     assert rr.precheck_lift_refusal(s10a(0.13, 0.13), settings, VEHICLE, good) == []
+    # a drop only the very top clears: registered with the site as well as sent from the page (docs/plans/2026-12-29-drop-height.md)
+    timed = rr.REPO / "config/real/lift_timed.yaml"
+    assert rr.precheck_lift_refusal(s10a(0.0, 0.20), settings, VEHICLE, None) == ["lift_plan:surface_too_high"]
+    assert rr.precheck_lift_refusal(s10a(0.0, 0.20), settings, VEHICLE, None, by_time=True, timed_path=timed) == []
+    assert rr.precheck_lift_refusal(s10a(0.0, 0.23), settings, VEHICLE, None, by_time=True, timed_path=timed) == ["lift_plan:surface_too_high"]
