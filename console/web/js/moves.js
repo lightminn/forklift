@@ -319,7 +319,8 @@ export function moveView(v) {
   const going = r.state === "running" || r.state === "stopping";
   const stage = AS_STAGE[r.stage] ?? r.stage;
   const list = steps(stagesOf(r, v.high), r.step === null ? -1 : r.step - 1, r.done);
-  const load = r.carrying ? "팔레트를 들고 있습니다. " : "";
+  const out = r.lowered && stage === "down"; // down already: what is left is to back out
+  const load = out ? "팔레트는 이미 내렸습니다. " : r.carrying ? "팔레트를 들고 있습니다. " : "", on = out ? "이어 가면 포크를 마저 뺍니다." : ON[stage] ?? ON.ready;
   const stopped = st?.mode === "STOPPED";
   const first = !going && ["by_hand", "put_outside"].includes(r.why_code) ? endedWords(r.why_code, r.why) : null; // to be done before it goes on
   if (!going && !hub.child?.listening && !hub.switching && hub.failed || ["mode", "use"].includes(task.refused?.step) && task.refused.why !== "lease_held_by_another") {
@@ -342,7 +343,7 @@ export function moveView(v) {
   if (stopped && !waits && (r.state === "running" || r.can?.next && !v.anew)) {
     const mine = !going && r.why_code === "ended_by_person"; // [그만하기]: its script stops the truck itself
     const w = mine ? { title: ENDED.ended_by_person[0], text: "" } : first ? { title: first[0] } : stopWords(st.why);
-    return { ...RED, title: w.title, text: first ? first[1] : `${w.text ? `${w.text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [going ? FINISH : ANEW] };
+    return { ...RED, title: w.title, text: first ? first[1] : `${w.text ? `${w.text} ` : ""}${load}${on}`, mid: notTaken + list, go: GO, side: [going ? FINISH : ANEW] };
   }
   if (waits && !going) return waits;
   const ask = { ...STILL, title: "차가 어디에 있나요?", pick: "next", mid: task.refused?.step === "place" ? '<p class="note">맞는 자리가 그새 바뀌었습니다. 다시 누르세요.</p>' : "" };
@@ -358,7 +359,7 @@ export function moveView(v) {
     const [title, text] = first ?? endedWords(r.why_code, r.why);
     if (!r.home && r.stages.find((x) => !r.done.includes(x)) === "home") return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
     if (where && !first) return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [ANEW] };
-    return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${ON[stage] ?? ON.ready}`, mid: notTaken + list, go: GO, side: [ANEW], marks: r.why_code === "drop_unreachable" || dropTooHigh(r) ? ["drop"] : null };
+    return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${on}`, mid: notTaken + list, go: GO, side: [ANEW], marks: r.why_code === "drop_unreachable" || dropTooHigh(r) ? ["drop"] : null };
   }
   if (r.state === "done" && v.watched && !v.anew) return { ...STILL, title: "다 옮겼습니다", text: "차가 처음 자리로 돌아왔습니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
   // --- marking

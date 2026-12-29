@@ -27,9 +27,9 @@ SHORT_M = 0.055  # the forks this much short of their way in are in: 22 of 27.5 
 NEAR_BAND_M = 0.05  # within this past NEAR_TIP_M it is that stand
 GAP_GO_M, GAP_NEAR_M = 0.010, 0.012  # m beside the blades a straight way in leaves: to start from the stand; to go on in
 GAP_WATCH_M = 0.008  # on the way in: under this 5 cm on, it is left
-BACK_WORSE_M = 0.020  # backing out: this much less room than the way in had, and it stands for a person. The counts alone
-# lose up to 14 mm there as the wheels take up their play (12-21, 12-22 records); 5 mm stood for that half the time
-BACK_LEAST_M = 0.003  # ... and under this much in any case: the stop's own way is already looked ahead at
+BACK_LEAST_M = 0.003  # backing out: under this much room it stands for a person; the stop's own way is already looked ahead at.
+# Less room than it began with is no reason: the counts alone lose up to 16 mm as the wheels take up their play (12-21, 12-22,
+# 12-29 records), and 20 mm less stood for that on 12-29 with 27 mm left
 BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 5 mm on the
 # way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
@@ -238,8 +238,8 @@ class WayIn:
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have ``BACK_WORSE_M`` less room than the way in had at its least, or under
-    ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm), or nothing says what that was, the blades in."""
+    are still behind the face, have less room than ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm), or, the blades in,
+    nothing says what the way in had (``least`` None)."""
 
     def __init__(self, shape: Shape, least: float | None, bend: float = 0.0):
         """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight)."""
@@ -252,7 +252,7 @@ class WayOut:
         k = _wrap(p[2] - self.yaw0) / rolled_m if known else self.k0  # per metre backed
         rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
         room = min((r for r in rooms if r is not None), default=None)
-        return room is not None and (self.least is None or room < max(self.least - BACK_WORSE_M, BACK_LEAST_M if known else BACK_FIRST_M))
+        return room is not None and (self.least is None or room < (BACK_LEAST_M if known else BACK_FIRST_M))
 
 
 @dataclass
