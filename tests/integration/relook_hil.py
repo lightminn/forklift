@@ -252,6 +252,7 @@ class Relook:
         while time.monotonic() - t0 < timeout:
             assert self.run.proc.poll() is None, _explain(self.run)
             st = self.c.status
+            self.back_again(st)
             assert st["operator_request"] is None, (st["operator_request"], st["self_checks"])
             for told in st["self_checks"]:
                 if (told["mission_id"], told["serial"]) not in judged:  # the last job's were judged while they were so
@@ -277,6 +278,18 @@ class Relook:
                     return got[-1], time.monotonic() - t0
             time.sleep(0.05)
         raise AssertionError((self.rows("mission_result"), self.relook_rows()))
+
+    def back_again(self, st) -> None:
+        """The run waits for this page, its lease run out over an open connection: taken again, as the page does by itself
+        (protocol.js). Not while a test holds the page away (``lease`` None)."""
+        w = st.get("operator_wait")
+        if w and w["left_s"] is not None and w["client_id"] == self.c.client_id and self.c.lease is not None \
+                and time.monotonic() - getattr(self, "_asked_back", 0.0) > 1.0:
+            self._asked_back = time.monotonic()
+            got = self.c.ask("lease_request")
+            print("LEASE_BACK", w.get("reason"), got.get("t"), got.get("reason"))
+            if got["t"] == "ack":
+                self.c.lease = got["lease_id"]
 
     def rows(self, t):
         return _events(self.run.rows(), t)
