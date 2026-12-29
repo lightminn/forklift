@@ -86,16 +86,17 @@ def test_the_pallets_place_is_where_the_truck_stands_not_where_it_was_sent():
 
 
 def test_the_face_is_where_the_way_in_left_it_and_what_the_drive_fell_short_is_kept(tmp_path, monkeypatch):
-    """0.998 m ahead of the axle and 2 cm aside, not 1.015: the truck, 2026-12-23. The drive ended 4 cm short."""
+    """0.998 m ahead of the axle and 2 cm aside, not 1.015: the truck, 2026-12-23. It is sent where the pallet comes to the mark all the
+    same (until 2026-12-30: 2 cm beside it). The drive ended 4 cm short."""
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     a = SimpleNamespace(looks=tmp_path)
     pp.pg.note(a, pose=[-0.998, 0.02, 0.0])
     c = Console(at=(0.0, -0.04, 0.0))
     c.counts = lambda: [70, 80]
     a = there(c, looks=tmp_path)
-    assert a.placed == pytest.approx([4.0 + 0.02, 1.0 - 0.04 - 0.017, 90.0], abs=0.002)
+    assert a.placed == pytest.approx([4.0, 1.0 - 0.04, 90.0], abs=0.002)
     m = pp.pg.noted(a)
-    assert m["short"] == dict(pose=[pytest.approx(-0.057, abs=1e-6), 0.0, 0.0], counts=[70, 80], boot=5, face=a.placed) and m["pose"] == [-0.998, 0.02, 0.0]
+    assert m["short"] == dict(pose=[pytest.approx(-0.04, abs=1e-6), 0.0, 0.0], counts=[70, 80], boot=5, face=a.placed) and m["pose"] == [-0.998, 0.02, 0.0]
 
 
 def test_a_place_only_planned_is_said_to_be(capsys):
@@ -755,3 +756,20 @@ def test_no_answer_to_a_loaded_goal_is_asked_again(monkeypatch):
     monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
     c = Slow()
     assert there(c).placed == pytest.approx(AT, abs=0.002) and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+def test_the_little_way_on_is_the_trucks_way_not_the_pallets(tmp_path, monkeypatch):
+    """Codex 2026-12-30: 20 cm on with the pallet 4 deg turned on the forks is 14 mm aside."""
+    turn = math.radians(4.0)
+    go = SimpleNamespace(a=SimpleNamespace(looks=tmp_path, placed=[1.0, 2.0, 30.0], placed_by="arrived", runs_dir="/nowhere"), pa=pp.pg, pose=(-1.0, 0.0, turn), hold_cmd=0.0)
+    go.roll = lambda *q, **f: _on(go)
+    pp.pg.note(go.a, short=dict(pose=[-0.08, 0.0, 0.0], counts=[0, 0], boot=5, face=[1.0, 2.0, 30.0]))
+    monkeypatch.setattr(pp.pg, "since", lambda a, c, pa, m: (-0.08, 0.0, 0.0))
+    monkeypatch.setattr(pp.pg, "Leg", lambda *q, **f: None)
+    asyncio.run(pp.nearer(None, go))
+    assert go.a.placed == pytest.approx(pp.straight_on([1.0, 2.0, 30.0], 0.08, turn=turn))
+
+
+async def _on(go):
+    go.pose = (go.pose[0] + 0.08 * math.cos(go.pose[2]), go.pose[1] + 0.08 * math.sin(go.pose[2]), go.pose[2])
+    return "arrived"

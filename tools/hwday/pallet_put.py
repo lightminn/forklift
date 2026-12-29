@@ -91,10 +91,10 @@ def outline(sh):
     return [math.ceil(front * 100) / 100, REAR_M, HALF_M]
 
 
-def standing(at, sh):
-    """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it."""
-    w, back = math.radians(at[2]), sh.axle_tip - sh.insert
-    return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
+def standing(at, sh, kept=None):
+    """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it: straight and in the middle, or as
+    ``kept`` (pg.on_forks) says it stands on them."""
+    return after((at[0], at[1], math.radians(at[2])), kept or (sh.insert - sh.axle_tip, 0.0, 0.0))
 
 
 def on_platform(drawn, at, sh, kept=None):
@@ -104,11 +104,12 @@ def on_platform(drawn, at, sh, kept=None):
     if got is None:
         return None
     platform, high, lip = got
-    w = math.radians(at[2])
-    back = lambda p, m: [p[0] - m * math.cos(w), p[1] - m * math.sin(w), p[2]]  # noqa: E731
-    room = DEEP_M if kept is None else min(DEEP_M, max(0.02, -kept[0] - (sh.axle_tip - BLADE_M) - BODY_M))
+    w, turn = math.radians(at[2]), 0.0 if kept is None else kept[2]
+    back = lambda p, m, w=w: [p[0] - m * math.cos(w), p[1] - m * math.sin(w), p[2]]  # noqa: E731
+    room = DEEP_M if kept is None else min(DEEP_M, max(0.02, -kept[0] - (sh.axle_tip - BLADE_M) - BODY_M - HALF_M * abs(math.sin(turn))))
     at = back(at, max(0.0, lip - room))
-    return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M), "on_m": high, "platform": list(platform)}
+    # straight on from there is the truck's way, not the pallet's, where it stands turned on the forks
+    return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M, w + turn), "on_m": high, "platform": list(platform)}
 
 
 def room_asked(put):
@@ -126,6 +127,26 @@ def outside_m(platform, face, sh):
             dx, dy = x + u * math.cos(w) - v * math.sin(w) - px, y + u * math.sin(w) + v * math.cos(w) - py
             far = max(far, abs(dx * math.cos(pw) + dy * math.sin(pw)) - depth / 2, abs(dy * math.cos(pw) - dx * math.sin(pw)) - width / 2)
     return far
+
+
+def corner_room_m(platform, at, sh):
+    """How far straight on from the pose ``at`` the truck itself, behind the blades, comes BODY_M before the platform; inf: past it."""
+    px, py, pw, depth, width, _ = platform
+    ahead, room = sh.axle_tip - BLADE_M, math.inf
+    go = [math.cos(at[2] - pw), math.sin(at[2] - pw)]  # the way on, in the platform's own frame
+    for k in range(-12, 13):
+        x, y, _w = after(at, (ahead, k / 12 * HALF_M, 0.0))
+        p = [(x - px) * math.cos(pw) + (y - py) * math.sin(pw), (y - py) * math.cos(pw) - (x - px) * math.sin(pw)]
+        into, out = -math.inf, math.inf
+        for q, v, half in zip(p, go, (depth / 2 + BODY_M, width / 2 + BODY_M), strict=True):
+            if abs(v) < 1e-9:
+                into, out = (into, out) if abs(q) < half else (math.inf, -math.inf)
+            else:
+                a, b = sorted(((-half - q) / v, (half - q) / v))
+                into, out = max(into, a), min(out, b)
+        if into < out and out > 0.0:
+            room = min(room, max(0.0, into))
+    return room
 
 
 def after(p, q):
@@ -198,16 +219,18 @@ async def goto(c, a):
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
+    kept = None if pg.noted(a).get("leaving") else pg.on_forks(a)
+    stand = kept  # how the truck is to stand to the mark: as the pallet lies on the forks, straight where there is no room for that
     must, put, moved = c.must, None, (0.0, 0.0, 0.0)  # moved: the platforms from where they are drawn to where they were seen
 
     def drop():
         """Asked at every way planned: the platforms come with the truck's place on the map."""
         nonlocal put
         drawn = ((c.state.get("goto") or {}).get("localize") or {}).get("platforms")
-        put = on_platform([[*after(moved, p), *p[3:]] for p in drawn or ()], a.at, sh, pg.on_forks(a))
+        put = on_platform([[*after(moved, p), *p[3:]] for p in drawn or ()], a.at, sh, stand or kept and (*kept[:2], 0.0))
         if put is not None and put["on_m"] > (top := high_put_m(pg.lift_table(a))):
             raise End(f"플랫폼 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
-        return standing(a.at if put is None else put["before"], sh)
+        return standing(a.at if put is None else put["before"], sh, stand)
 
     spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or drop()  # a goal this stage left waiting: its own
 
@@ -224,24 +247,29 @@ async def goto(c, a):
     mine = {"camera_on": no_camera, "marked": lambda a, _: (drop(), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
-    x, y, w = standing(a.at, sh)
+    x, y, w = standing(a.at, sh, kept)
     say(f"놓을 곳: 팔레트 앞면이 지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}°, 뒷바퀴 축은 ({x:.2f}, {y:.2f}). 길을 찾습니다", big=True)
     # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
     ahead = sh.axle_tip - sh.insert
-    px, py, pw = (None if pg.noted(a).get("leaving") else pg.on_forks(a)) or (-ahead, 0.0, 0.0)
+    px, py, pw = kept or (-ahead, 0.0, 0.0)
 
     def face_from(pose):
         x, y, turn = pose[0], pose[1], pose[2] - pw
         return [x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn), math.degrees(turn)]
 
-    here = None
-    for last in (False, True):
+    here, last = None, False
+    while True:
         a.pallet, c.must = a.at, loaded
         try:
             for k, v in mine.items():
                 setattr(pg, k, v)
             await pg.goto(c, a)
         except (NoStand, pg.NoWay) as no:
+            if stand is not None and stand[2] and getattr(no, "reason", "no_spot") == "no_spot":
+                c.put("platform_stand", why=str(no), pose=here, turned=stand[2])
+                say(f"포크 위 팔레트에 맞춰 {abs(math.degrees(stand[2])):.0f}° 돌려 설 자리가 없어 똑바로 서서 놓습니다")
+                stand = None
+                continue
             if not last or getattr(no, "reason", "no_spot") != "no_spot":
                 raise
             c.put("platform_stand", why=str(no), pose=here)
@@ -276,15 +304,17 @@ async def goto(c, a):
         if last or outside_m(put["platform"], straight_on(face, left, turn=pw), sh) <= OUTSIDE_M:
             break  # else somebody would be asked at the end of the way in
         say("여기서 곧게 들어가면 팔레트가 플랫폼 밖으로 나가서, 본 자리에 맞춰 한 번 더 섭니다")
+        last = True
     x, y, w = spot if here is None else here
     if put is not None:
-        spot = standing(put["at"], sh)  # the rest of the way is straight on, the forks up
-    off = 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh)[:2])
-    face = face_from((x, y, w))
+        spot = standing(put["at"], sh, stand)  # the rest of the way is straight on, the forks up
+    off = 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh, stand)[:2])
+    face, to = face_from((x, y, w)), face_from(spot)
     a.placed = [round(face[0], 3), round(face[1], 3), round(face[2], 1)]
     # not told where it stands: before a platform it is taken to be where it was sent, for the forks are not to come down short of it
-    short = None if here is None and put is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
-                                       + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))
+    short = None if here is None and put is None else (to[0] - face[0]) * math.cos(w) + (to[1] - face[1]) * math.sin(w)
+    if put is not None:  # turned to the platform it was seen to have, or beside: its corner comes to the edge first
+        short = min(short, corner_room_m(put["platform"], (x, y, w), sh))
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here, short_m=short)
     with contextlib.suppress(OSError):  # not written down: put down where it stands
         pg.note(a, put=put, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))
@@ -316,9 +346,7 @@ async def nearer(c, go):
     leg, x0 = pg.Leg(go, "놓을 자리까지 조금 더", -at[0], steer_at=go.hold_cmd), go.pose[0]
     say(f"놓을 자리까지 {-at[0] * 100:.0f} cm 더 갑니다")
     how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= -at[0])
-    went, (x, y, deg) = go.pose[0] - x0, a.placed
-    w = math.radians(deg)
-    a.placed = [round(x + went * math.cos(w), 3), round(y + went * math.sin(w), 3), deg]
+    a.placed = straight_on(a.placed, go.pose[0] - x0, turn=go.pose[2])
     if how == "steer":
         go.hold_cmd = await go.straight() or go.hold_cmd
 

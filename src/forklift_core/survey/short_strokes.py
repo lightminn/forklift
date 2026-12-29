@@ -34,20 +34,39 @@ def _gap(p, shape):
     return shape.side_room - np.abs(off) - np.tan(np.abs(p[:, 2])) * shape.insert
 
 
+def _past(q, corners, sides, clear_m):
+    """How far the worst corner of the poses ``q`` is past ``clear_m`` before a wall beside it; at most 0: there is room."""
+    c, s = np.cos(q[:, 2]), np.sin(q[:, 2])
+    out = np.full(len(q), -np.inf)
+    for u, v in corners:
+        y = q[:, 1] + s * u + c * v
+        out = np.maximum(out, np.maximum(y - (sides[0] - clear_m), -y - (sides[1] - clear_m)))
+    return out
+
+
+def _corners(shape, half_m, rear_m):
+    return [(shape.axle_tip, half_m), (shape.axle_tip, -half_m), (-rear_m, half_m), (-rear_m, -half_m)]
+
+
+def keeps_between(way, shape, *, sides, half_m: float = 0.36, rear_m: float = 0.17, clear_m: float = 0.04) -> bool:
+    """Whether the poses ``way`` stay off the walls beside it as ``line_up`` does, or come no nearer than the first of them is."""
+    past = _past(np.asarray(way, float), _corners(shape, half_m, rear_m), sides, clear_m)
+    return bool(np.all(past <= max(0.0, float(past[0])) + 1e-9))
+
+
 def line_up(p, k: float, shape, *, back_m: float, sides=(1.5, 1.5), half_m: float = 0.36, rear_m: float = 0.17, clear_m: float = 0.04,
             plan_s: float = 6.0):
     """(poses, directions, curvatures) as ``pallet_align.plan_to_stand``'s from the pose ``p`` of the pallet's frame, or "no_path:strokes".
     ``back_m``: from the face to what stands behind the truck; ``sides``: from the pallet's middle line to a wall, left and right."""
-    corners = [(shape.axle_tip, half_m), (shape.axle_tip, -half_m), (-rear_m, half_m), (-rear_m, -half_m)]
+    corners = _corners(shape, half_m, rear_m)
 
     def over(q):
         """How far the worst corner is past what it keeps to; at most 0: there is room."""
         c, s = np.cos(q[:, 2]), np.sin(q[:, 2])
-        out = np.full(len(q), -np.inf)
+        out = _past(q, corners, sides, clear_m)
         for u, v in corners:
-            x, y = q[:, 0] + c * u - s * v, q[:, 1] + s * u + c * v
-            for past in (x + AHEAD_M, -x - (back_m - clear_m), y - (sides[0] - clear_m), -y - (sides[1] - clear_m)):
-                out = np.maximum(out, past)
+            x = q[:, 0] + c * u - s * v
+            out = np.maximum(out, np.maximum(x + AHEAD_M, -x - (back_m - clear_m)))
         return out
 
     until, start = time.monotonic() + plan_s, np.array([p], dtype=float)

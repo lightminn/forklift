@@ -28,7 +28,8 @@ sys.path.insert(0, str(REPO / "tools" / "hwday"))
 class Camera:
     """pallet_cam.py's side of a look: LOOKS/ask.json in, latest.json and answer.json out, the picture's beat."""
 
-    def __init__(self, looks, page, start):
+    def __init__(self, looks, page, start, far=(0.04, 0.03, 3.0)):
+        """``far``: a look from afar, so much too near, to the left (m) and turned (deg)."""
         import pallet_look as pl
 
         from forklift_core.plant.real_vehicle import load_real_vehicle
@@ -39,7 +40,7 @@ class Camera:
         from forklift_core.perception import deck_tracking as dt
 
         self.dt, self.decked, self.off = dt, 0.0, []
-        self.pose, self.last, self.track = start, None, float(car.track_m)
+        self.far, self.pose, self.last, self.track = far, start, None, float(car.track_m)
         self.k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
         self.rear_x, self.asked, self.worst, self.deepest = -pl.setup(REPO)["rear_x"], [], None, 0.0
 
@@ -60,8 +61,11 @@ class Camera:
             return self.board(me["id"])
         far = self.shape.lens(self.pose) > 0.70
         x, y, w = self.pose
-        if far:  # 4 cm and 3 deg off
-            x, y, w = x - 0.04, y + 0.03, w + math.radians(3.0)
+        if far and len(self.far) == 3:
+            x, y, w = x - self.far[0], y + self.far[1], w + math.radians(self.far[2])
+        elif far:  # the face read turned, about its middle
+            a = math.radians(self.far[1])
+            x, y, w = x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a) + self.far[0], w + a
         c, s = math.cos(w), math.sin(w)
         face = [-x * c - y * s + self.rear_x, x * s - y * c, -w]
         g = {"id": me["id"], "ok": not far, "live": True, "from": time.time(), "at": time.time(), "lines": ["x"], "say": ["x"],
@@ -113,12 +117,18 @@ def lifted_10cm(record):
     assert on == pytest.approx(t.floor_delay_s + 0.10 / t.up_mps, abs=0.15)
 
 
+# m beside the pallet's line and deg, as the truck's drives over the map to its two rounds of 2026-12-29 ended by the sure look after
+ARRIVED = ((0.075, -1.0), (0.061, -4.2))
+
+
 # late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
 # files: the switches in LOOKS, the way in steered by the camera and a stand before the face to look once more
 @pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.60, 0.012, 0.8), None, ("insert_steer", "near_stand")),
                                          ((0.60, 0.010, 0.0), None, ("insert_steer",)), ((0.60, 0.005, 0.0), None, ()), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
-                                         ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ())],
-                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])
+                                         ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ()),
+                                         *(((1.0, *at), None, f) for at in ARRIVED for f in ((), ("always_line_up",)))],
+                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good",
+                              "aimed-left", "lined-up-left", "aimed-right", "lined-up-right"])
 def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late, files):  # noqa: F811
     from forklift_core.plant import steer_link as sl
 
@@ -151,7 +161,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
                 tasks.append(asyncio.create_task(page.read()))
                 await ws.send(json.dumps({"t": "hello", "api": "console/1", "client_id": "person"}))
                 await until(lambda: page.state is not None and (page.state.get("parts") or {}).get("mt"), 30, "no state")
-                cam = Camera(looks, page, (-(lens + 0.959), y, math.radians(deg)))
+                cam = Camera(looks, page, (-(lens + 0.959), y, math.radians(deg)), *([(0.015, 1.5)] if start[1:] in ARRIVED else []))
                 tasks.append(asyncio.create_task(cam.run()))
                 p = await asyncio.create_subprocess_exec(
                     sys.executable, str(REPO / "tools/hwday/pallet_go.py"), "align", "--until", "lift", "--port", str(port), "--repo", str(REPO),
@@ -185,6 +195,14 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     assert len(seen) >= 5 and min(r["tip_m"] for r in seen) < -0.14 and max(cam.off) < 0.08, (len(seen), cam.off)
     assert "카메라: 포크 끝이 앞면" in text and "넣는 동안 카메라로 본 마지막" in text and not (looks / "track.json").exists()
     assert ("카메라를 보고 조향을 고칩니다" in text) is ("insert_steer" in files), text
+    if start[1:] in ARRIVED:
+        rows = [r for r in log if r.get("e") in ("do", "followed")]
+        aims = [r for r in rows if r["e"] == "do" and (r["what"][0] == "aim" or r["what"][0] == "shift" and len(r["what"]) == 3)]
+        drives, t = sum(r["e"] == "followed" for r in rows), (next(r for r in log if r.get("e") == "result")["wall_ms"] - rows[0]["wall_ms"]) / 1e3
+        print("LOOP_EVIDENCE", json.dumps({"start": start, "files": files, "from_the_first_look_s": round(t, 1), "drives": drives, "aims": len(aims), "looks": len(cam.asked),
+                                           "least_mm": round(cam.worst * 1e3, 1), "in": [round(v, 4) for v in cam.pose]}))
+        assert (drives == 0 and aims) if not files else (drives and not aims), rows
+        return
     if files:  # nearer the middle than it began
         assert abs(cam.pose[1] + cam.shape.axle_tip * math.sin(cam.pose[2])) < 0.008, cam.pose
     assert late is None or text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text

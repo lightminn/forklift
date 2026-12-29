@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import statistics
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -48,6 +49,12 @@ UNSURE_NEARER_M = 0.10  # at the rough look's stand and still read from afar onl
 SURE_TO_M, SURE_TIMES, SURE_SIDE_M = 0.68, 2, 0.25  # a rough look, the pallet ahead: straight on to the lens this near, so often, where
 # its face stands no farther across the truck's axis. The rough read is 6-12 cm off (the truck, 2026-12-23): a drive on it was always made twice
 STRAIGHT_CLEAR_M = 0.05  # m between the truck going straight and a platform: 0.6 m at most, by the wheels alone
+AIM_LEAVE_M, AIM_UNDER_M, AIM_MORE_M = 0.030, 0.020, 0.008  # m beside the blades straight on: with the first the way to a nearer look is not
+# bent; under the second a sure look aims before it goes in, where a bend gives the third more: from one sure look to the next that room
+# changed by 1 to 10 mm (the truck, 2026-12-29). Simulation, 780 runs: only under the gate 18 touches and 278 ways in left, under this 15 and 229
+AIM_BACKS_M, AIM_LEAST_M, AIM_TIP_M, AIMS = (0.0, 0.15, 0.30), 0.10, NEAR_TIP_M + 0.02, 2  # straight back first by the least of these that does; on by
+# this much at least, to the tips so far before the face; so often before it is lined up
+CLOSER_TIMES = 3
 NO_PATHS = 2  # no plan from here: back by BACK_M and looked at anew, so often
 
 
@@ -126,6 +133,12 @@ def _on(p, d: float, k: float):
     return p[0] + d * math.cos(p[2]), p[1] + d * math.sin(p[2]), p[2] + d * k
 
 
+def on_bend(p, d: float, k: float) -> tuple[float, float, float]:
+    """``p`` rolled ``d`` on (negative: back) round an arc of ``k`` 1/m."""
+    mid = p[2] + d * k / 2.0
+    return p[0] + d * math.cos(mid), p[1] + d * math.sin(mid), _wrap(p[2] + d * k)
+
+
 def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
@@ -189,6 +202,14 @@ class DeckSide:
 def bend_in(shape: Shape, p, x1: float, k_most: float) -> float:
     """1/m: the bend that brings the tips, the axle at ``x1`` at the end, to the pallet's middle."""
     return bend_to_middle(p[1], p[2], x1 - p[0], shape.axle_tip, k_most)
+
+
+def aim(shape: Shape, p, on: float, k_most: float) -> tuple[float, float]:
+    """(1/m, m): the bend over the next ``on`` that leaves a straight way in from its end the most room, and that room. The truck is not
+    set square to the pallet: its line is brought into the pockets. Where that line meets the pallet the camera says to 1 cm, and to
+    2.4 cm from the far look, whatever turn it reads the face at (the truck's fourteen pairs of looks, 2026-12-28 and 29)."""
+    ks = [k_most * n / 20.0 for n in range(-20, 21)]
+    return max(((k, shape.way_in_gap(on_bend(p, on, k))) for k in ks), key=lambda a: (round(a[1], 4), -abs(a[0])))
 
 
 def room_in(shape: Shape, p, x1: float, k: float) -> float:
@@ -259,7 +280,7 @@ class WayOut:
 @dataclass
 class Loop:
     """What next (D3-D5), each answer one step the caller does and reports back:
-    ("look",) | ("shift", m) | ("drive",) | ("in", the tips' distance before the face to end at) | ("back",) | ("end", why).
+    ("look",) | ("shift", m[, the bend 1/m]) | ("aim", m straight back, m on, the bend of that) | ("drive",) | ("in", the tips' distance before the face to end at) | ("back",) | ("end", why).
     ``why``: in, not_read, rounds, play (the steering's play not pushed out, so often; the blades out), person (the way
     back is not to be trusted, the blades in), short, or what the drive said."""
 
@@ -268,6 +289,10 @@ class Loop:
     gap_near: float = GAP_NEAR_M
     rounds: int = ROUNDS
     near: bool = True  # False: from the stand to the end without the look at the near stand
+    bend: float = 0.0  # 1/m: bent so much at most, the blades are aimed at the pockets before the truck is lined up; 0: always lined up
+    aims: int = 0  # since it was last lined up
+    can: Callable = lambda _p, _back, _on, _k: True  # whether there is room from a pose for so much straight back, then on by a bend
+    closer: int = 0  # times it went a little nearer to be read surely, since it was last lined up
     drives: int = 0
     outs: int = 0
     missed: int = 0
@@ -307,14 +332,20 @@ class Loop:
         least = self.gap_near if at_near else self.gap_go
         self.said = (f"tips {tip * 100:.1f} cm before the face, {gap * 1000:.0f} mm beside the blades straight in "
                      f"(least {least * 1000:.0f}), {'sure' if sure else 'rough'}")
+        again = self.left and gap < self.gap + BETTER_M
+        if sure and self.bend and not blocked and (again or gap < AIM_UNDER_M):
+            better = self.aimed(p, max(self.gap_near, gap, self.gap + BETTER_M if self.left else 0.0) + AIM_MORE_M)
+            if better is not None:
+                return better
         if sure and tip <= STAND_MAX_TIP_M and gap >= least:
-            if self.left and not blocked and gap < self.gap + BETTER_M and self.drives < self.rounds:
+            if again and not blocked and self.drives < self.rounds:
                 self.drives += 1
                 return ("drive",)
             if not blocked:  # (it is looked at once more first)
                 self.gap, self.left = gap, False
             return "in", -self.shape.insert if at_near or not self.near else NEAR_TIP_M
-        if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0:
+        if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0 and self.closer < CLOSER_TIMES:
+            self.closer += 1
             return "shift", min(UNSURE_NEARER_M, tip - STAND_TIP_M)  # no drive: a plan would end where it stands
         on = self.shape.lens(p) - SURE_TO_M
         if not sure and not blocked and on > 0.05 and self.to_sure < SURE_TIMES:
@@ -322,11 +353,25 @@ class Loop:
             across = -q[1] * math.cos(q[2]) + q[0] * math.sin(q[2])  # the face's middle, from the truck's axis there
             if abs(across) <= SURE_SIDE_M and self.shape.nearer_tip(q) > STAND_TIP_M:
                 self.to_sure += 1
-                return "shift", on
+                k = aim(self.shape, p, on, self.bend)[0] if self.bend and gap < AIM_LEAVE_M else 0.0
+                k = k if k and self.can(p, 0.0, on, k) else 0.0
+                return ("shift", on, k) if k else ("shift", on)
         if self.drives >= self.rounds:
             return "end", "rounds"
         self.drives += 1
         return ("drive",)
+
+    def aimed(self, p, least: float):
+        """("aim", ...) to a straight way in with ``least`` m of room, where there is room to roll so; or None: gone on as without."""
+        for back in AIM_BACKS_M if self.aims < AIMS else ():
+            far = on_bend(p, -back, 0.0)
+            m = self.shape.tip(far) - AIM_TIP_M
+            if m >= AIM_LEAST_M:
+                k, room = aim(self.shape, far, m, self.bend)
+                if room >= least and self.can(p, back, m, k):
+                    self.aims += 1
+                    return "aim", back, m, k
+        return None
 
     def still_go(self, p, goal: float) -> bool:
         """The steering is set, the truck about to go in to ``goal``: whether the gate of that way in still holds
@@ -344,6 +389,8 @@ class Loop:
 
     def drove(self, how: str):
         left, self.left = self.left, False  # lined up, or no way to: gone in by what there is
+        if not how.startswith("no_path"):
+            self.aims = self.closer = self.no_paths = 0
         if how == "stood":  # at the pallet: off it before it is looked at anew
             return "shift", -BACK_M
         if left and how.startswith("no_path"):  # lining up was only to do better: in again from here, no farther off (Codex)
@@ -402,13 +449,13 @@ def clear_of(p, others, footprint: Footprint, margin_m: float) -> list:
     return out
 
 
-def straight_room(p, m: float, others, footprint: Footprint) -> float:
-    """How far of ``m`` (forward, or back when negative) the truck at ``p`` can go straight before it is within
+def straight_room(p, m: float, others, footprint: Footprint, k: float = 0.0) -> float:
+    """How far of ``m`` (forward, or back when negative) the truck at ``p`` can go straight, or bent by ``k`` 1/m, before it is within
     STRAIGHT_CLEAR_M of one of ``others``; never negative."""
     check, way, d = FootprintCollisionChecker(clear_of(p, others, footprint, STRAIGHT_CLEAR_M), footprint, Bounds(-1e3, 1e3, -1e3, 1e3)), math.copysign(1.0, m), 0.0
     while d < abs(m):
         on = min(abs(m), d + 0.02)
-        if not check.free((p[0] + way * on * math.cos(p[2]), p[1] + way * on * math.sin(p[2]), p[2]), STRAIGHT_CLEAR_M):
+        if not check.free(on_bend(p, way * on, k), STRAIGHT_CLEAR_M):
             return d
         d = on
     return d
