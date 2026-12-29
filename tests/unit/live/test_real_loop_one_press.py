@@ -1632,8 +1632,8 @@ def test_the_page_lost_in_the_look_again_has_it_taken_again_not_the_first_ones_w
     cut(r)
     r.tick(80)
     back(r)
-    assert goes_in(r, 2) == "complete"
-    assert [e["reason"] for e in r.loop.session.results] == ["approach_only_done", "complete"]
+    run_until(r, lambda: (r.loop.relook_last or {}).get("state") in ("gone_in", "person"), limit=4000)
+    assert r.loop.relook_last["state"] == "gone_in" and len(r.loop.session.results) == 1, r.loop.relook_last  # no other way there
 
 
 def test_a_stop_as_the_page_is_away_waits_no_longer():
