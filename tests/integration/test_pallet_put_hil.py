@@ -33,7 +33,7 @@ HELD_A = 4.0  # over timed_lift.HELD_MA
 # to 5.2 A in 0.26 s on the floor, and on a platform 1.2 to 1.9 A over the first 0.25 s, before that climb
 TOUCH = ("--lift-touch", "0.6:260:250")
 TOUCH_A = 5.2
-PRESS_MOST_A = 3.5  # where the climb is noticed at 1.2 A for 50 ms and the motor let go 80 ms later, with some to spare
+PRESS_MOST_A, ON_IT_MOST_A = 4.0, 2.5  # the truck's record by put_down.py's Touch, let go 70 ms after: 3.5 to 3.7 A at the rail's end, 1.6 to 1.7 on a platform
 
 
 def pressed(rows):

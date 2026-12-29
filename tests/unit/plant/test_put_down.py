@@ -1,7 +1,7 @@
 import pytest
 
 from forklift_core.plant.lift_timed import load_lift_timed
-from forklift_core.plant.put_down import FLOAT_M, ROOM_ABOVE_M, START_US, TOUCH_MA, TOUCH_US, UNDER_BLADES_M, Touch, on_platform, put_limit_m, raised_for_m, slack_m
+from forklift_core.plant.put_down import FLOAT_M, ROOM_ABOVE_M, START_US, TOUCH_MA, UNDER_BLADES_M, Touch, on_platform, put_limit_m, raised_for_m, slack_m
 
 
 @pytest.mark.parametrize("felt, driven, counted, sure", [
@@ -40,7 +40,7 @@ def _way(at, rise=16_000.0, most=5_400, free=600, start=3_700):
 
 
 @pytest.mark.parametrize("rise", [4_000.0, 16_000.0])  # on a platform's edge, at the rail's end
-@pytest.mark.parametrize("at", [0.3, 0.9, 1.5])
+@pytest.mark.parametrize("at", [0.15, 0.3, 0.9, 1.5])
 def test_what_the_forks_stand_on_is_told_before_the_motor_pushes(rise, at):
     told = _rows(_way(at, rise))
     assert at < told <= at + (TOUCH_MA - 600) / rise + 0.06 and _way(at, rise)(told) < 2_000
@@ -50,4 +50,9 @@ def test_the_start_the_way_down_and_what_is_not_measured_are_none():
     assert _rows(_way(9.0)) is None and _rows(_way(9.0, free=910)) is None
     assert _rows(lambda t: 5_000 if 0.5 < t < 0.53 else 600) is None  # up for a moment
     assert _rows(lambda t: None) is None and _rows(_way(0.5), lowering=lambda t: False) is None
-    assert _rows(lambda t: 5_000) == pytest.approx((START_US + TOUCH_US) / 1e6)  # begun standing on it
+    assert _rows(lambda t: 3_000 if t < 0.17 else 600) is None  # a start longer than any seen
+
+
+@pytest.mark.parametrize("least", [2_100, 1_300])  # truck 2026-12-29 22:14, and less
+def test_a_press_begun_on_it_is_let_go_as_its_start_should_be_over(least):
+    assert _rows(lambda t: max(least, 4_000 - 20_000 * t, 16_000 * (t - 0.1))) == pytest.approx(START_US / 1e6)

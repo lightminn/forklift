@@ -623,9 +623,16 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
         say(f"플랫폼에 놓음 (포크는 면에서 {over * 1000:.0f} mm 떠 있음, 전류 최대 {floor.top_ma / 1000:.1f} A)", big=True)
         return True
     if on_m is not None and felt and not again and floor.held_m - on_m > EARLY_M:
-        say(f"  플랫폼보다 {(floor.held_m - on_m) * 100:.0f} cm 위에서 전류가 잠깐 오름 — 한 번 더 내려 봅니다")
-        await c.neutral(LET_GO_S)
-        return await lower(c, st, a, on_m, face, high=floor.held_m)
+        with stilled(c):  # the count may be as far off itself: the camera first, and pressed again only where it does not tell
+            await c.neutral(LET_GO_S)
+            over = await hang_free(c, a, on_m, face, PUT_LOOKS)
+        if over is None:
+            say(f"  셈으로는 플랫폼보다 {(floor.held_m - on_m) * 100:.0f} cm 위에서 전류가 오름 — 한 번 더 내려 봅니다")
+            return await lower(c, st, a, on_m, face, high=floor.held_m)
+        pg.note(a, height_m=on_m + over, down=True)
+        c.put("on_platform", felt=True, off_m=None, over_m=over)
+        say(f"플랫폼에 놓음 (포크는 면에서 {over * 1000:.0f} mm 떠 있음, 전류 최대 {floor.top_ma / 1000:.1f} A)", big=True)
+        return True
     there = None if on_m is None else lowered_onto(felt=felt, driven=cut is None and not floor.blind,
                                                   counted_m=floor.held_m + floor.untold_m, platform_m=on_m, from_m=high)
     if there is not None:
@@ -656,9 +663,9 @@ def inside(go, kept):
     go.room0 = go.shape.room(go.pose)
 
 
-async def afloat(c, a, on_m=None, face=None):
-    """The blades off the platform they stand on, not to drag it along: a little up by time, then where the camera has them hang free. The
-    console takes a press up only once the one down was let go of; the steering stays on its command meanwhile, as in ``held``."""
+@contextlib.contextmanager
+def stilled(c):
+    """The steering on its command whatever is sent, as in ``held``: let go it springs back, and the way out would not be straight."""
     teleop = c.teleop
 
     async def still(_, *, live, **f):
@@ -666,12 +673,19 @@ async def afloat(c, a, on_m=None, face=None):
 
     c.teleop = still
     try:
+        yield
+    finally:
+        c.teleop = teleop
+
+
+async def afloat(c, a, on_m=None, face=None):
+    """The blades off the platform they stand on, not to drag it along: a little up by time, then where the camera has them hang free. The
+    console takes a press up only once the one down was let go of."""
+    with stilled(c):
         await c.neutral(LET_GO_S)
         await pg.tap(c, a, "up", FLOAT_M)
         if on_m is not None:
             await hang_free(c, a, on_m, face, PUT_LOOKS)
-    finally:
-        c.teleop = teleop
 
 
 async def withdraw(c, go):

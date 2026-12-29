@@ -44,7 +44,8 @@ from test_pallet_go_map_hil import (
     seen_from,
     struck,
 )
-from test_pallet_put_hil import DOWN, HELD_A, PRESS_MOST_A, TOUCH, TOUCH_A, UP, on_the_hub, pressed
+from forklift_core.plant.put_down import UNDER_BLADES_M
+from test_pallet_put_hil import DOWN, HELD_A, ON_IT_MOST_A, PRESS_MOST_A, TOUCH, TOUCH_A, UP, on_the_hub, pressed
 
 BEND = 0.0203  # 1/m: 9.3 deg in 8 m
 JUMP = 3.3  # deg: the motor's angle in 0.15 s while it drove (record speed_inv of 2026-12-22, MCU 6843.05 s: -15.9 to -19.2)
@@ -288,7 +289,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  
             time.sleep(0.01)
 
     a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface,
-                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{TOUCH_A}", *TOUCH, "--lift-platform", f"{real}:{there}"))
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{TOUCH_A}", *TOUCH, "--lift-platform", f"{real - UNDER_BLADES_M:.4f}:{there}"))
     path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_put_*.jsonl")) for q in f.read_text().splitlines()]
     rows = np.array([[float(f[7]) / 1e9, float(f[3])] for f in (x_.split() for x_ in kept_axis(tmp_path).read_text().splitlines()) if len(f) >= 10])
     down = next(m["mono_ns"] / 1e9 for m in path if m["e"] == "lower")
@@ -300,13 +301,15 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  
     # the drive there alone: the one home is written by the same program
     spots = [m["snap"].get("reason") for m in path if m["e"] == "snap" and m["mono_ns"] / 1e9 < down]
     states = [json.loads(q) for q in next((tmp_path / "a" / "runs").glob("*/teleop.jsonl")).read_bytes().split(b"\n") if b'"t": "state"' in q and q.endswith(b"}")]
-    press = pressed([m for m in states if m["duty_e4"][3] and m["host_ns"] / 1e9 > down])  # onto the platform, and to the floor after it
+    lift = [m for m in states if m["duty_e4"][3] and m["host_ns"] / 1e9 > down]
+    press = {"on_it": pressed([m for m in lift if m["host_ns"] / 1e9 <= felt]), "to_the_end": pressed([m for m in lift if m["host_ns"] / 1e9 > felt + 1.0])}
     print("PUT_ON", json.dumps({"drawn": drawn, "press": press, "real": real, "fast": fast, "in_least_mm": round((min(going_in) - real) * 1000, 1),
                                 "out_mm": [round((min(out) - real) * 1000, 1), round((max(out) - real) * 1000, 1)], "end_mm": round(rows[-1, 1] * 1000, 1),
                                 "put_off": ev["put_off"], "moved": spots,
                                 "said": [m for m in path if m["e"] in ("on_platform", "over_platform")]}), flush=True)
     judge(a, cam, ev)
-    assert press["top_a"] <= PRESS_MOST_A, press
+    # what presses on a platform lifts the truck's front: the truck's own record ends at 1.6 to 1.7 A by the rule; at the rail's end 3.5 to 3.7
+    assert press["on_it"]["top_a"] <= ON_IT_MOST_A and press["to_the_end"]["top_a"] <= PRESS_MOST_A, press
     assert ev["done"] == ["goto", "in", "lift", "carry", "down", "home"], ev
     assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
     assert real + 0.0005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end

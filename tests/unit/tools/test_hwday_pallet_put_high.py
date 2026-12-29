@@ -411,3 +411,21 @@ def test_felt_before_the_camera_was_asked_it_is_lifted_free_by_the_camera(tmp_pa
     monkeypatch.setattr(pp, "over_it", over_it)
     asyncio.run(pp.afloat(lift, SimpleNamespace(repo=str(REPO), lift_cm=10.0), 0.03))
     assert 0.001 <= lift.h - 0.045 <= 0.0115 and lift.teleop == Lift.teleop.__get__(lift)
+
+
+@pytest.mark.parametrize("sees", [True, False])
+def test_felt_far_over_it_by_a_count_that_is_wrong_the_camera_is_asked_before_any_other_press(tmp_path, monkeypatch, sees):
+    """Lead 2026-12-29: the count was 5 cm off that day, and a press begun on the platform is let go only 0.2 s later."""
+    lift = Lift(tmp_path, high=0.10, floor=0.026)  # said to be 15 cm up
+    tapped(monkeypatch, lift)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
+    first = []
+
+    def over(lift, on_m):
+        first.append(len(lift.presses))
+        return lift.h - on_m if sees and lift.h - on_m < 0.017 else None
+
+    lowered(monkeypatch, lift, 15.0, on_m=0.03, over=over)
+    on_it = [r for r in map(json.loads, lift.path.read_text().splitlines()) if r["duty_e4"][3] and r["current_ma"][3] == 5400]
+    assert (0.031 <= lift.h <= 0.0415) if sees else lift.h == 0.026
+    assert first and len(on_it) <= (6 if sees else 30)

@@ -17,14 +17,17 @@ UNDER_BLADES_M = 0.004  # estimated: the camera had the forks 24 to 26 mm up as 
 # Lowering, the motor draws 0.5 to 0.7 A at duty 0.6, a pallet on the forks or not (0.91 A at the most, 850 rows), once its start is
 # over; at the rail's end or on something it goes up from there without end, to 5.4 A in 0.4 s (truck 2026-12-29, twelve lowerings). Waited for 3 A
 # as until then, the blades were pressed on a platform's edge until the truck's front came off the floor.
-TOUCH_MA, TOUCH_US, START_US = 1200, 40_000, 200_000
+TOUCH_MA, TOUCH_US = 1200, 40_000
+# the start: 3 to 4 A, under 0.9 A within 0.14 s in the ten presses that began free; in the two that began on the board it never came down
+RUNS_MA, START_US = 900, 200_000
 
 
 class Touch:
-    """Rows of one motor, in order: ``held`` once the lowering's current has been up for ``TOUCH_US``, its start left out."""
+    """Rows of one motor, in order: ``held`` once the lowering's current, down from its start, has been up for ``TOUCH_US``, or has not come
+    down in ``START_US`` at all: pressed on what they stood on already."""
 
     def __init__(self, gap_us: int):
-        self.gap_us, self.on_us, self.up_us, self.last_us = gap_us, None, None, None
+        self.gap_us, self.on_us, self.up_us, self.last_us, self.runs, self.held, self.told = gap_us, None, None, None, False, False, True
 
     def row(self, now_us: int, lowering: bool, ma: float | None) -> bool:
         """``ma`` None: the current was not measured."""
@@ -33,15 +36,19 @@ class Touch:
         self.last_us = now_us
         if not lowering:
             self.on_us = self.up_us = None
+        if self.on_us is None:
+            self.runs, self.held, self.told = False, False, True
+        if not lowering:
             return False
         self.on_us = now_us if self.on_us is None else self.on_us
-        up = ma is not None and abs(ma) >= TOUCH_MA and now_us - self.on_us >= START_US
+        self.runs = self.runs or ma is not None and abs(ma) < RUNS_MA and now_us > self.on_us
+        self.told = self.told and ma is not None
+        late = self.told and not self.runs and now_us - self.on_us >= START_US
+        started = self.runs or now_us - self.on_us >= START_US
+        up = ma is not None and abs(ma) >= TOUCH_MA and started
         self.up_us = None if not up else now_us if self.up_us is None else self.up_us
+        self.held = up and (late or now_us - self.up_us >= TOUCH_US)
         return self.held
-
-    @property
-    def held(self) -> bool:
-        return self.up_us is not None and self.last_us - self.up_us >= TOUCH_US
 
 
 def put_limit_m(table) -> float:
