@@ -20,7 +20,8 @@ pytest.importorskip("websockets")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rt_evidence  # noqa: E402
-from relook_hil import TRUCK_LIFT  # noqa: E402
+from relook_hil import FLOOR_MS, TRUCK_LIFT  # noqa: E402
+from test_pallet_put_hil import DOWN, HELD_A, UP  # noqa: E402
 from forklift_core.live.site_platforms import put as put_platform  # noqa: E402
 from test_goto_drive_hil import Truth  # noqa: E402
 from test_real_run_hil import axis_rows, mcu_model  # noqa: E402,F401 -- the module's fixture
@@ -74,6 +75,12 @@ HIGH_M, TOP_M = 0.20, 0.252  # over what the count alone is sure to clear; confi
 @pytest.mark.parametrize("lift", ["encoder", "truck", "truck_drawn", "truck_drawn_deep", "truck_high"])
 def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, lift):
     """``truck_drawn``: the stand drawn on the map and the drop's height alone sent, as the new page does."""
+    onto_the_stand_and_back(mcu_model, tmp_path, lift)
+
+
+def onto_the_stand_and_back(mcu_model, tmp_path, lift, *, speed=1.0, camera=None):
+    """``speed``: the lift so much faster than its table; ``camera``: "on" or "off", the forks' height by the camera on them (fake_fork_camera.py).
+    What the forks did, in m over the floor: {the pallet's way up, its way down: {stage: (least, most)}}."""
     timed, drawn, there, stop = lift != "encoder", lift in FACE_IN_M, tmp_path / "under_the_forks", threading.Event()
     at = STAND if not drawn else [STAND[0] - DRAWN_SIZE[0] / 2 + FACE_IN_M[lift] + BUNDLED[0] / 2, 0.0, 0.0]
     drop_m = HIGH_M if lift == "truck_high" else DROP_M  # ``truck_high``: the forks stand at their very top on the way there
@@ -88,7 +95,9 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
                    recovery_state=state,
                    # (no play: the axis log then has the wheel's angle, which Truth reads)
-                   model_args=(*TRUCK_LIFT, "--lift-platform", f"{drop_m}:{there}", "--lift-top", str(TOP_M), "--steer-play", "0:0:0") if timed
+                   fork_camera=None if camera is None else {"pallet": PALLET, "pallet_size": BUNDLED, "stand": STAND, "size": DRAWN_SIZE, "stand_m": drop_m,
+                                                            "off": camera == "off"},
+                   model_args=(*TRUCK_LIFT[:-1], f"{UP * speed:.6f}:{DOWN * speed:.6f}:0:{HELD_A}:{FLOOR_MS}", "--lift-platform", f"{drop_m}:{there}", "--lift-top", str(TOP_M), "--steer-play", "0:0:0") if timed
                    else (*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         if timed:
             truth = Truth(run.axis_log, 0.66)
@@ -138,6 +147,8 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
     up, down = true_heights(run.rows(), axis_rows(run.axis_log))[:2]  # (one mission alone: ``down`` empty)
     span = {k: {p: (round(min(v), 4), round(max(v), 4)) for p, v in h.items()} for k, h in (("up", up), ("down", down))}
     print(span)
+    if camera is not None:
+        return span, up, down
     assert min(up["transport"]) > (TOP_M - 0.002 if lift == "truck_high" else drop_m + 0.05) and min(up["lower"]) > drop_m - 0.01, span
     if timed:  # off the stand, the pallet not lifted
         assert all(0.005 < h - drop_m < 0.0125 for h in up["withdraw"]), span

@@ -110,3 +110,12 @@ def test_the_highest_drop_is_the_round_tools_and_the_highest_pick_stays():
     now, was = rlp.LiftInputs(**made, top_m=t.top_m, sure_m=t.raise_limit_m), rlp.LiftInputs(**made)
     assert put_limit_m(t) == pytest.approx(0.222) and now.max_drop_m() == pytest.approx(math.floor(put_limit_m(t) * 1000) / 1000)
     assert was.max_drop_m() == pytest.approx(0.162) and now.max_pick_m() == was.max_pick_m()
+
+
+def test_a_lift_by_drive_time_aims_between_the_pallets_boards():
+    """Right at the platform's height the blades lie on the pallet's lower boards: the count's or the camera's few mm less, and they
+    are pushed into them."""
+    p = rlp.plan_for(pick_m=0.10, drop_m=0.0, blades=BLADES, travel_max_m=0.25, entry_height_m=0.065, base_carry_m=0.20, load_kg=1.0,
+                     lift_rate_mps=0.02, top_m=0.25, sure_m=0.217).plan
+    assert p.pick_command_m == pytest.approx(0.106) and 0.0 < p.pick_command_m - p.pick_m < p.contact_offset_m
+    assert (p.drop_command_m, p.carry_command_m) == (0.0, plan(0.10).plan.carry_command_m)
