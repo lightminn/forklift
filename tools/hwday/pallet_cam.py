@@ -467,6 +467,7 @@ def main():
                     if not platform:
                         jobs.append(reading(a, asked, z, dev, pool))  # as it comes: the last one's is waited for alone
                     if len(some) == int(asked.get("n") or LOOK_N):  # relook.py asks 15 (plan 3.2)
+                        put(a.out / "taken.json", json.dumps({"id": asked["id"]}))  # what follows is reckoned: the steering may be set meanwhile
                         job = threading.Thread(target=platform_asked, args=(a, asked, some, dev, pool)) if platform else \
                             threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool, jobs))
                         job.start()

@@ -954,7 +954,7 @@ def near(tmp_path, monkeypatch, at, *, seen=None, fails=False, snap=(0.0, 0.0, 0
     c, looks = Console(localize={"status": "accepted", "pose": list(at)}, snap=snap), []
     c.counts, c.m_per_count, c.track = lambda: [5, 5], None, None
 
-    async def ask(c, a, expect, wait, on_m=0.0):
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         looks.append(expect)
         if fails:
             raise pg.NoLook("x")
@@ -1027,7 +1027,7 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
     """Not looked twice from one place (8 to 16 s on the truck)."""
     asked = []
 
-    async def ask(c, a, expect, wait, on_m=0.0):
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         asked.append(expect)
         return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
 
@@ -1047,7 +1047,7 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
 def test_a_look_that_failed_or_the_wheels_turned_in_is_taken_again_for_a_while(go, monkeypatch, what, bad):
     asked = []
 
-    async def ask(c, a, expect, wait, on_m=0.0):
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         asked.append(expect)
         await asyncio.sleep(0.01)
         if len(asked) <= bad:
@@ -1821,3 +1821,83 @@ def test_a_low_thing_the_bend_would_reach_and_straight_on_not(go, y_mm, clear):
     go.pose = p
     go.seen = {"stops": [], "ahead_mm": [[[1440 + a, y_mm - b] for a in range(0, 12, 3) for b in range(0, 15, 3)]] * 4}
     assert go.can_aim(p, 0.0, on, k) is clear and go.can_aim(p, 0.0, on, 0.0)
+
+
+@pytest.mark.parametrize(("at", "aside", "file", "frames", "sets"), [
+    (0.13, 0.0, False, None, True), (0.40, 0.0, False, None, True), (1.0, 0.0, False, pg.FAR_FRAMES, False),
+    (0.13, 0.05, False, None, False), (0.13, 0.0, True, None, False), (1.0, 0.0, True, None, False)])
+def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypatch, at, aside, file, frames, sets):
+    """``at`` m the tips before the face; not where another way than in follows, not with the file that has it as before."""
+    did, sent = [], []
+
+    async def teleop(*_, **__):
+        sent.append("setting" in did and "set" not in did)
+
+    async def straight():
+        did.append("setting")
+        await asyncio.sleep(0.05)
+        go.counts[:] = [n + 10 for n in go.counts]  # 1 mm: the wheels turned as it was set
+        did.append("set")
+        return 1.7
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        did.append(n)
+        await wait()
+        taken()
+        for _ in range(4):
+            await asyncio.sleep(0.005)
+            await wait()
+        did.append("answer")
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    go.straight, go.pose = straight, (-(at + go.shape.axle_tip), aside, 0.0)
+    if file:
+        go.a.looks.joinpath(pg.LOOKS_FIRST).write_text("")
+    del go.look
+    assert asyncio.run(go.look())
+    assert did == ([None, "setting", "answer", "set"] if sets else [frames, "answer"])
+    assert not any(sent) and go.ready == (1.7 if sets else None)
+    assert go.pose[0] == pytest.approx(-1.599 if sets else -1.6)
+
+
+def test_a_steering_set_during_the_look_is_not_set_again_for_the_way_in_and_only_for_that(go, monkeypatch):
+    asked = []
+
+    async def straight():
+        asked.append(1)
+        return None
+
+    go.straight, go.ready = straight, 1.7
+    monkeypatch.setattr(go, "moved", lambda: True, raising=False)
+    del go.go_in
+    assert asyncio.run(go.go_in(0.13)) == "moved" and not asked and go.ready is None
+    assert asyncio.run(go.go_in(0.13)) == "play" and asked == [1]
+
+
+def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
+    left = []
+
+    async def straight():
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            left.append("cancelled")
+            raise
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        taken()
+        await asyncio.sleep(0.01)
+        raise pg.End("조종권이 끊김")
+
+    async def run():
+        with pytest.raises(pg.End, match="조종권"):
+            await go.look()
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(pg, "ask", ask)
+    go.straight = straight
+    del go.look
+    asyncio.run(run())
+    assert left == ["cancelled"] and go.ready is None

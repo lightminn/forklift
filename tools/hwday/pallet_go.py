@@ -41,6 +41,8 @@ Q_MAX_DEG = 30.0  # the motor's most, as goto_drive.py's
 K_MOST = 0.5  # 1/m, the plan's curvature at most
 BACK_BLIND_M, BACK_ROLL_M, CLEAR_M = 0.35, 0.10, 0.60  # going back from the face or farther before it than the last: driven so far without a count
 SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
+FAR_FRAMES = 6  # of a look from farther off than that
+LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames and the steering waits for its answer
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
@@ -647,13 +649,14 @@ async def warned(c):
     await c.neutral(0.1)
 
 
-async def ask(c, a, expect, wait, on_m=0.0):
+async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
     """The camera's look (latest.json) with the face expected at ``expect``; ``wait()`` runs until it is there. ``on_m``: the height of
-    the platform the forks are raised to."""
+    the platform the forks are raised to. ``n``: of so many frames, None: as many as the camera takes. ``taken()`` is called once, when
+    they are taken: the truck need not stand still for the reckoning."""
     await camera_on(c, a, wait)
     me = f"{os.getpid()}-{time.time()}"
     tmp = a.looks / "ask.json.tmp"
-    question = json.dumps({"id": me, "teach": None, "far": True, "expect": expect, "on_m": on_m})
+    question = json.dumps({"id": me, "teach": None, "far": True, "expect": expect, "on_m": on_m, "n": n})
     tmp.write_text(question)
     os.replace(tmp, a.looks / "ask.json")
     end, said, away = time.monotonic() + ASK_S, None, False
@@ -669,6 +672,9 @@ async def ask(c, a, expect, wait, on_m=0.0):
             tmp.write_text(question)
             os.replace(tmp, a.looks / "ask.json")
         away = not there
+        if taken is not None and said_id(a.looks / "taken.json") == me:
+            taken, now = None, taken
+            now()
         try:
             said = json.loads((a.looks / "answer.json").read_text())
         except (OSError, ValueError):
@@ -678,6 +684,14 @@ async def ask(c, a, expect, wait, on_m=0.0):
     if g.get("id") != me:  # not a pallet unread: the reading itself failed, nothing is moved for it
         raise NoLook("보기가 실패함: " + " / ".join(said.get("lines") or ["결과 파일이 이 보기의 것이 아님"]))
     return g
+
+
+def said_id(path):
+    """Which look the file is of; None: of none."""
+    try:
+        return json.loads(path.read_text()).get("id")
+    except (OSError, ValueError):
+        return None
 
 
 def latest(a):
@@ -1038,7 +1052,7 @@ class Go:
         self.looked_at = c.counts()  # where the last look was taken
         self.amps = ir.Amps(Path(a.runs_dir))
         self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
-        self.hold_cmd = None  # deg: the command the steering stands on
+        self.hold_cmd = self.ready = None  # deg: the command the steering stands on; that of a steering set straight during the last look
         self.on_m, self.trims = getattr(a, "on_cm", 0.0) / 100.0, 0
 
     # ---------------------------------------------------------------- what is measured
@@ -1061,19 +1075,35 @@ class Go:
         taken, self.taken = self.taken, None
         g = latest(a) if taken is not None and list(taken[1]) == list(before) else {}
         if taken is None or g.get("id") != taken[0] or time.time() - g.get("at", 0.0) > TAKEN_S:
+            setting = None
+
             async def wait():
-                self.see(c.q())
-                await c.teleop(c.hold, live=True)
+                if setting is None or setting.done():  # else it holds the steering itself
+                    self.see(c.q())
+                    await c.teleop(c.hold, live=True)
+
+            def frames_in():
+                nonlocal setting
+                if self.likely_in():
+                    setting = asyncio.create_task(self.straight())
 
             since = time.monotonic()
             while True:  # one look that failed, or in which the truck still rolled, is that look's alone
                 self.looked_at = before = c.counts()
+                setting, self.ready = None, None
                 try:
-                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait, self.on_m), "보는 동안 바퀴가 돌았음"
+                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait, self.on_m, self.frames(), frames_in), "보는 동안 바퀴가 돌았음"
+                    if setting is not None:
+                        self.ready = await setting
                     if not self.moved():
                         break
                 except NoLook as exc:
                     why = str(exc)
+                    if setting is not None:
+                        await setting
+                finally:
+                    if setting is not None:  # done, but where the look or the lease broke off
+                        setting.cancel()
                 if time.monotonic() - since > LOOK_AGAIN_S:
                     raise End(f"{why} ({LOOK_AGAIN_S:.0f} s 동안 다시 봐도)")
                 c.put("look_again", why=why)
@@ -1092,13 +1122,25 @@ class Go:
         self.sure = lens is not None and lens <= SURE_LENS_M
         face = face or (g.get("rough") or {}).get("face")
         if face is not None:
-            self.pose = self.pa.from_face(face, self.rear_x)
+            self.pose, self.last = self.pa.from_face(face, self.rear_x), before
+            self.counted()  # what the wheels turned as the steering was set
         self.seen = g
         c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"),
               forks_up=g.get("forks_up"))
         if g.get("forks_up"):  # told, not held: the person may stop it
             say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
         return face is not None
+
+    def frames(self):
+        """How many frames a look takes; None: the camera's own number. From afar it is only aimed by, and looked at once more: on the
+        truck's 89 recorded looks of 2026-12-29 two frames less read the same 15, half of them within 0.2 deg and 1 mm, and spare the readers a turn."""
+        far = self.shape.lens(self.pose) > SURE_LENS_M and not self.on_m
+        return FAR_FRAMES if far and not (self.a.looks / LOOKS_FIRST).exists() else None
+
+    def likely_in(self):
+        """Whether a way straight in follows this look, by where the wheels say it stands: the steering is set for it while the look is reckoned."""
+        return self.shape.lens(self.pose) <= SURE_LENS_M and self.shape.nearer_tip(self.pose) > 0.0 \
+            and self.shape.way_in_gap(self.pose) >= self.loop.gap_go and not (self.a.looks / LOOKS_FIRST).exists()
 
     def measured(self, g):
         """The platform's height as the camera measured it with its top and the room's floor in one picture, in place of the drawn one:
@@ -1180,7 +1222,8 @@ class Go:
             eyes.end()
 
     async def gone_in(self, goal):
-        cmd = await self.straight()
+        ready, self.ready = self.ready, None  # set while the look was reckoned, and nothing done since
+        cmd = ready or await self.straight()
         if cmd is None:
             return "play"
         if self.moved() or not self.loop.still_go(self.pose, goal):
@@ -1368,16 +1411,18 @@ class Go:
     # ---------------------------------------------------------------- the whole
     async def run(self):
         c, loop, do, goal, blocked, begun = self.c, self.loop, ("look",), 0.0, 0, False
-        steers, stands, lines = ((self.a.looks / f).exists() for f in ("insert_steer", "near_stand", "always_line_up"))
-        if steers or stands or lines:
+        steers, stands, lines, first = ((self.a.looks / f).exists() for f in ("insert_steer", "near_stand", "always_line_up", LOOKS_FIRST))
+        if steers or stands or lines or first:
             say("켜진 것: " + ", ".join(w for w, on in (("넣는 동안 카메라로 조향 고치기", steers), ("앞면 앞에서 한 번 더 서서 보기", stands),
-                                                      ("겨누지 않고 늘 줄 맞추기", lines)) if on))
+                                                      ("겨누지 않고 늘 줄 맞추기", lines), ("다 읽은 뒤에 조향하기", first)) if on))
         loop.bend, loop.can = 0.0 if lines else self.pa.PLAN_K * self.k, self.can_aim
         # the near look is taken as it rolls (tools/pallet_align_sim.py, 660 runs: 88 -> 77 s, 14 -> 10 touches); with no read or too little room it stands there
         loop.near = stands or self.a.until == "near"
         if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
             self.hold_cmd, self.watch.least, do, begun = math.degrees(c.q()), self.shape.room(self.pose), ("back",), True
         while do[0] != "end":
+            if do[0] != "in":
+                self.ready = None
             c.put("do", what=list(do), pose=self.pose, said=loop.said, drives=loop.drives, outs=loop.outs)
             if do[0] == "look":
                 say("서서 봅니다", big=True)

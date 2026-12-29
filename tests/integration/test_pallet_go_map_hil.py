@@ -207,8 +207,8 @@ class Eye(Camera):
                     on_m = real
                     g["step_m"] = real
                 g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.12 else None})
-            (self.looks / "latest.json").write_text(json.dumps(g))
-        (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]}))
+            self.tell("latest.json", g)
+        self.tell("answer.json", {"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]})
 
     def board(self, name, seen=None):
         """Its front's middle from the rear axle, 3 mm and 0.3 deg off as the truck's own six stands of 2026-12-29 read it again."""
@@ -226,8 +226,7 @@ class Eye(Camera):
             if self.late is not None:
                 self.late(self)
             (self.looks / "live.jpg").write_text("x")
-            if (self.looks / "ask.json").exists():
-                self.answer()
+            self.looking()
 
 
 # -------------------------------------------------------------------------------------------- what happens on the way
