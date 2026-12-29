@@ -105,6 +105,8 @@ def one_obs(job) -> dict:
     q = rec.load(path)
     params, decision = rules(whole)
     fz, mount, then = dataclasses.replace(q["frozen"], params=params, decision=decision), mount_of(q["mount"]), q["result"]
+    if fz.relook_window is not None and fz.relook_window[0] >= rw.MAP_WINDOW[0]:
+        fz = dataclasses.replace(fz, relook_window=rw.MAP_WINDOW)
     if shift is not None:  # the place looked for, wrong by so much
         h = fz.handoff
         fz = dataclasses.replace(fz, handoff=dataclasses.replace(h, b_face_odom=rw.compose(tuple(h.b_face_odom), shift)))
