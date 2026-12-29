@@ -12,6 +12,8 @@ from test_real_loop_b_mission import b_rig as b_rig_
 from test_real_loop_b_mission import b_submitted, ended, run_until
 from test_real_loop_stop_replan import ON
 
+from forklift_core.planning.plan_worker import AISLE_LESS_M
+
 B_ON = {**ON, "real_b_stop_replan": True}
 
 
@@ -274,12 +276,12 @@ def test_pallets_on_the_map_alone_give_the_b_replan_its_detour_share(monkeypatch
 @pytest.mark.parametrize("narrow", [False, True])
 def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was(narrow):
     """The mock's aisle of 2.50 m, 2026-12-29: the first plan was found by the last try of a mission that begins, the marks 5 cm
-    nearer; every plan from the stop on that way was refused in 0.1 s, never having asked for it, and the truck stood. Not in a
-    narrow aisle's own mode: its permission goes by the points, and refuses what is planned nearer to them (Codex)."""
+    nearer; every plan from the stop on that way was refused in 0.1 s, never having asked for it, and the truck stood. In a narrow
+    aisle's own mode the marks are where the wall is: 2 cm nearer, not 5."""
     r = b_rig()
     if narrow:
         r.core.options.planner_config = replace(r.core.options.planner_config, spot_turns=True)
     pushed_off(r)
     run_until(r, lambda: bool(r.stop_asked) or ended(r))
     name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
-    assert r.stop_asked and payload.get("begins", False) is not narrow
+    assert r.stop_asked and payload["begins"] == (AISLE_LESS_M if narrow else True)
