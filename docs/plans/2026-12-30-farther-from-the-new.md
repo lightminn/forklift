@@ -51,18 +51,15 @@ The operating mode's scenes with the errors of the truck's records, seed 0, the 
 
 | scene | nearest to the person, off / on (m) | s, off / on |
 |---|---|---|
-| a person on the way, leaves after 12 s | 0.22 / 0.46 | 160 / 155 |
-| a person on the way, stays 120 s | 0.22 / 0.21 | 263 / 266 |
-| a person beside the way of the carry, 12 s | 0.62 / 0.70 | 156 / 159 |
-| the same, stays 120 s | 0.41 / 0.37 | 280 / 287 |
-| a chair not on the map by the way of the carry | 0.37 / 0.31 from it | 171 / 168 |
+| a person on the way, leaves after 12 s | 0.22 / 0.43 | 157 / 154 |
+| a person on the way, stays 120 s | 0.22 / 0.22 | 260 / 266 |
+| a person beside the way of the carry, 12 s | 0.62 / 0.71 | 157 / 163 |
+| the same, stays 120 s | 0.49 / 0.47 | 288 / 293 |
+| a chair not on the map by the way of the carry | 0.32 / 0.32 from it | 169 / 166 |
 
-The one who stays is stood before from 46 cm for ten seconds, then gone up to as near as before. The other scenes (straight, turned 30
-degrees, beside walls, the page away) stood nowhere for it, and as many ended complete with the rule as without: 11 of 12 without; 10 of 12
-with, the one more by the way back's own record fault (`fix/lines-up-again`, mended since), not by this rule. A chair in the last straight before the
-pallet has no way in at all, with or without.
-
-The rows above are from before the review: there the ten seconds were counted by an allowed speed of nothing, not by the truck standing.
+The one who stays is stood before from farther for ten seconds, then gone up to as near as before. Off again 0.5 to 2.4 s after the person
+left, with and without. 14 jobs of 15 ended complete either way, nobody called in them; the one that did not is the chair standing where the
+last straight to the pallet begins, which has no way in, with or without. (Without the rule on the code of before the second review.)
 
 ## Review (Codex, two rounds)
 
