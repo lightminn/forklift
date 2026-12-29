@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 520" font-family="Noto Sans CJK KR, Noto Sans KR, sans-serif">
+<rect width="860" height="520" fill="#fff"/>
+<rect x="360.0" y="68.0" width="236.0" height="364.0" fill="#dfe7f2" stroke="#5b708c" stroke-width="2" rx="6"/>
+<rect x="368.8" y="80.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="368.8" y="232.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="368.8" y="384.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="464.8" y="80.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="464.8" y="232.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="464.8" y="384.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="560.8" y="80.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="560.8" y="232.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="560.8" y="384.8" width="26.4" height="34.4" fill="#8fa3bd" />
+<rect x="278.0" y="62.0" width="14.0" height="376.0" fill="#3b4654" rx="3"/>
+<rect x="232.0" y="160.0" width="40.0" height="180.0" fill="#c9ced6" rx="5"/>
+<rect x="292.0" y="152.0" width="288.0" height="44.0" fill="#7d8896" rx="5" fill-opacity="0.75"/>
+<rect x="292.0" y="304.0" width="288.0" height="44.0" fill="#7d8896" rx="5" fill-opacity="0.75"/>
+<line x1="376.0" y1="152.0" x2="376.0" y2="115.2" stroke="#d1242f" stroke-width="4"/>
+<line x1="370.0" y1="152.0" x2="382.0" y2="152.0" stroke="#d1242f" stroke-width="3"/>
+<line x1="370.0" y1="115.2" x2="382.0" y2="115.2" stroke="#d1242f" stroke-width="3"/>
+<text x="340.0" y="141.6" font-size="22" font-weight="700" fill="#d1242f" text-anchor="middle">마</text>
+<line x1="569.6" y1="152.0" x2="569.6" y2="115.2" stroke="#d1242f" stroke-width="4"/>
+<line x1="563.6" y1="152.0" x2="575.6" y2="152.0" stroke="#d1242f" stroke-width="3"/>
+<line x1="563.6" y1="115.2" x2="575.6" y2="115.2" stroke="#d1242f" stroke-width="3"/>
+<text x="618.0" y="141.6" font-size="22" font-weight="700" fill="#d1242f" text-anchor="middle">사</text>
+<line x1="376.0" y1="348.0" x2="376.0" y2="384.8" stroke="#d1242f" stroke-width="4"/>
+<line x1="370.0" y1="348.0" x2="382.0" y2="348.0" stroke="#d1242f" stroke-width="3"/>
+<line x1="370.0" y1="384.8" x2="382.0" y2="384.8" stroke="#d1242f" stroke-width="3"/>
+<text x="340.0" y="374.4" font-size="22" font-weight="700" fill="#d1242f" text-anchor="middle">바</text>
+<line x1="569.6" y1="348.0" x2="569.6" y2="384.8" stroke="#d1242f" stroke-width="4"/>
+<line x1="563.6" y1="348.0" x2="575.6" y2="348.0" stroke="#d1242f" stroke-width="3"/>
+<line x1="563.6" y1="384.8" x2="575.6" y2="384.8" stroke="#d1242f" stroke-width="3"/>
+<text x="618.0" y="374.4" font-size="22" font-weight="700" fill="#d1242f" text-anchor="middle">아</text>
+<text x="252.0" y="255.0" font-size="16" font-weight="400" fill="#1d2733" text-anchor="middle">차</text>
+<text x="478.0" y="54.0" font-size="15" font-weight="400" fill="#1d2733" text-anchor="middle">팔레트 (위에서 본 그림)</text>
+<text x="278.0" y="50.0" font-size="14" font-weight="400" fill="#1d2733" text-anchor="middle">왼쪽</text>
+<text x="278.0" y="460.0" font-size="14" font-weight="400" fill="#1d2733" text-anchor="middle">오른쪽</text>
+<text x="328.0" y="255.0" font-size="14" font-weight="400" fill="#1d2733" text-anchor="middle">앞면에서</text>
+<text x="632.0" y="255.0" font-size="14" font-weight="400" fill="#1d2733" text-anchor="middle">뒤에서</text>
+<text x="430.0" y="500.0" font-size="15" font-weight="400" fill="#1d2733" text-anchor="middle">빨간 선: 포크 바깥 옆면에서 바깥쪽 다리 안쪽 면까지, 바닥에서 포크 높이로.</text>
+</svg>
