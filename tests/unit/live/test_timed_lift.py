@@ -619,3 +619,24 @@ def test_off_a_high_platform_the_forks_still_go_up_the_little_way():
     assert not t.done(at + 0.01, 1)
     move(t, b, at + 0.01)
     assert b.h == pytest.approx(at + 0.01, abs=0.002) and b.stood_s <= 0.25
+
+
+@pytest.mark.parametrize("before_s", [0.01, 0.02, 0.03])
+def test_a_press_cut_as_the_forks_touched_is_not_made_again(before_s):
+    """Codex 2026-12-29: cut 20 ms before the touch was told, the lowering onto a platform was pressed on from there."""
+    b = on_current(Board(height=0.10), lambda b: 1600 / 1000 if b.way < 0 and b.h <= 0.05 else 0.6)
+    t = TimedLift(TABLE)
+    t.observe(b.state(), loaded=False)
+    t.stands_at(0.10)
+    n = cut = 0
+    for _ in range(2000):
+        frame = t.step(0.03, b.state(), -1)
+        if b.way < 0 and b.h <= 0.05:
+            n += 1
+        if n and n >= round(before_s * 100) and not cut:
+            cut, frame = 1, None
+        s = b.tick(frame)
+        t.observe(s, loaded=False)
+        if t.done(0.03, -1):
+            break
+    assert t.done(0.03, -1) and t.landed_m is not None and b.presses == 1

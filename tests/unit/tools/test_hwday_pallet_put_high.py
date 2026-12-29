@@ -409,8 +409,9 @@ def test_felt_before_the_camera_was_asked_it_is_lifted_free_by_the_camera(tmp_pa
         return lift.h - 0.045
 
     monkeypatch.setattr(pp, "over_it", over_it)
-    asyncio.run(pp.afloat(lift, SimpleNamespace(repo=str(REPO), lift_cm=10.0), 0.03))
+    asyncio.run(pp.afloat(lift, SimpleNamespace(repo=str(REPO), lift_cm=10.0, runs_dir=str(tmp_path), looks=tmp_path), 0.03))
     assert 0.001 <= lift.h - 0.045 <= 0.0115 and lift.teleop == Lift.teleop.__get__(lift)
+    assert pp.pg.noted(SimpleNamespace(looks=tmp_path))["resting"] is False
 
 
 @pytest.mark.parametrize("sees", [True, False])
@@ -429,3 +430,81 @@ def test_felt_far_over_it_by_a_count_that_is_wrong_the_camera_is_asked_before_an
     on_it = [r for r in map(json.loads, lift.path.read_text().splitlines()) if r["duty_e4"][3] and r["current_ma"][3] == 5400]
     assert (0.031 <= lift.h <= 0.0415) if sees else lift.h == 0.026
     assert first and len(on_it) <= (6 if sees else 30)
+
+
+def _asked(monkeypatch, tmp_path, answers):
+    """``over_it`` itself on the camera's answers (over_m, step_m), one a look."""
+    a, asked = SimpleNamespace(looks=tmp_path, on_seen=None), []
+
+    async def ask(c, a, face, wait, on_m):
+        asked.append(on_m)
+        got = answers[len(asked) - 1]
+        if got is None:
+            raise pp.pg.NoLook("x")
+        return {"over_m": got[0], "step_m": got[1]}
+
+    monkeypatch.setattr(pp.pg, "ask", ask)
+    c = SimpleNamespace(put=lambda *a, **k: None)
+    return [asyncio.run(pp.over_it(c, a, 0.12, None)) for _ in answers], asked
+
+
+def test_the_floor_alone_says_nothing_of_a_platform_not_seen_yet(tmp_path, monkeypatch):
+    """Codex: drawn 12 cm, 9 in truth, the floor alone had the forks 6 mm over it: 36 mm, the pallet hanging."""
+    got, asked = _asked(monkeypatch, tmp_path, [(0.006, None), None, (0.030, 0.090), (0.008, None)])
+    assert got == [None, None, 0.030, 0.008] and asked == [0.12, 0.12, 0.12, 0.090]  # by the height seen from then on
+
+
+@pytest.mark.parametrize("real", [0.09, 0.10])
+def test_a_platform_lower_than_it_is_drawn_is_gone_down_to(tmp_path, monkeypatch, real):
+    lift = Lift(tmp_path, high=0.176, floor=real - 0.004)
+    tapped(monkeypatch, lift)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
+    seen = []
+
+    async def ask(c, a, face, wait, on_m):
+        over = lift.h - real
+        both = over < 0.030
+        seen.append(both)
+        return {"over_m": over if both else lift.h - on_m if abs(lift.h - on_m) < 0.03 else None, "step_m": real if both else None}
+
+    over_it = pp.over_it
+    monkeypatch.setattr(pp.pg, "ask", ask)
+    lowered(monkeypatch, lift, 17.6, on_m=0.12)
+    monkeypatch.setattr(pp, "over_it", over_it)
+    lift.h, lift.presses = 0.176, []
+    asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(tmp_path), looks=tmp_path, lift_cm=17.6), on_m=0.12))
+    assert real - 0.0041 <= lift.h <= real + 0.0115 and any(seen)
+
+
+def test_a_current_up_for_one_row_well_before_the_press_ends_is_no_touch(tmp_path, monkeypatch):
+    """Codex: 1.3 A in one row 0.2 s before the first press ended had the pallet down, 1 cm in the air."""
+    lift = Lift(tmp_path, high=0.10, floor=0.026)
+    tapped(monkeypatch, lift)
+    row = lift.row
+    lift.row = lambda duty, ma: row(duty, 1300 if duty and lift.us == 610_000 else ma)
+    lowered(monkeypatch, lift, 10.0, on_m=0.03)
+    assert lift.h == pytest.approx(0.026)  # the camera telling nothing: down until it was felt
+
+
+@pytest.mark.parametrize("resting", [True, False])
+def test_a_program_begun_again_brings_the_blades_off_the_platform_before_it_backs_out(high, resting):
+    pp.pg.note(high.a, down=True, resting=resting, height_m=0.116, put={**high.put, "there": True})
+    high.a.kind = "out"
+    high.run()
+    assert ("tap" in names(high)) is resting and "lower" not in high.did and names(high).index("back") > (names(high).index("tap") if resting else -1)
+
+
+def test_a_record_that_stops_while_nothing_is_pressed_ends_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp, "LATE_S", 0.05)
+    lift = Lift(tmp_path, high=0.10, floor=0.026)
+    tapped(monkeypatch, lift)
+
+    async def over_it(c, a, on_m, face):
+        await asyncio.sleep(0.12)  # a look, the board's rows late meanwhile
+        c.check()
+        return lift.h - on_m if lift.h - on_m < 0.017 else None
+
+    monkeypatch.setattr(pp.s, "run_lift", lift.run_lift)
+    monkeypatch.setattr(pp, "over_it", over_it)
+    asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(tmp_path), looks=tmp_path, lift_cm=10.0), on_m=0.03))
+    assert pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]

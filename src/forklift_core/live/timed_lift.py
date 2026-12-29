@@ -215,7 +215,7 @@ class TimedLift:
         if d["ended"]:
             return
         d["spent_us"] += 0 if d["held"] else max(0, now - last)
-        if d["phase"] == "press" and d["way"] < 0 and self._touched(d, state, on):
+        if d["way"] < 0 and d["phase"] in ("press", "release") and (self._touched(d, state, on) or d["touch"].cut and not on):
             d.update(phase="off", since_us=now)  # the operator's look at the forks, not this, says it is the floor
             self.landed_m = float(self.est.height_m)
             self.short = d["goal"] > 0.0 or (not self.support_m > 0.0

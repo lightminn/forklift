@@ -19,7 +19,7 @@ UNDER_BLADES_M = 0.004  # estimated: the camera had the forks 24 to 26 mm up as 
 # as until then, the blades were pressed on a platform's edge until the truck's front came off the floor.
 TOUCH_MA, TOUCH_US = 1200, 40_000
 # the start: 3 to 4 A, under 0.9 A within 0.14 s in the ten presses that began free; in the two that began on the board it never came down
-RUNS_MA, START_US = 900, 200_000
+RUNS_MA, START_US, CUT_US = 900, 200_000, 30_000  # CUT_US: up so shortly before the press ended; one that came down again was no touch
 
 
 class Touch:
@@ -28,6 +28,7 @@ class Touch:
 
     def __init__(self, gap_us: int):
         self.gap_us, self.on_us, self.up_us, self.last_us, self.runs, self.held, self.told = gap_us, None, None, None, False, False, True
+        self.high_us, self.cut = None, False  # ``cut``: the last press ended with the current just up, ``held`` or not
 
     def row(self, now_us: int, lowering: bool, ma: float | None) -> bool:
         """``ma`` None: the current was not measured."""
@@ -35,18 +36,22 @@ class Touch:
             self.on_us = self.up_us = None
         self.last_us = now_us
         if not lowering:
-            self.on_us = self.up_us = None
+            if self.on_us is not None:
+                self.cut = self.high_us is not None and now_us - self.high_us <= CUT_US
+            self.on_us = self.up_us = self.high_us = None
         if self.on_us is None:
             self.runs, self.held, self.told = False, False, True
         if not lowering:
             return False
-        self.on_us = now_us if self.on_us is None else self.on_us
+        if self.on_us is None:
+            self.on_us, self.cut = now_us, False
         self.runs = self.runs or ma is not None and abs(ma) < RUNS_MA and now_us > self.on_us
         self.told = self.told and ma is not None
         late = self.told and not self.runs and now_us - self.on_us >= START_US
         started = self.runs or now_us - self.on_us >= START_US
         up = ma is not None and abs(ma) >= TOUCH_MA and started
         self.up_us = None if not up else now_us if self.up_us is None else self.up_us
+        self.high_us = now_us if up else self.high_us
         self.held = up and (late or now_us - self.up_us >= TOUCH_US)
         return self.held
 
