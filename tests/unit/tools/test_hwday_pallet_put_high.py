@@ -149,7 +149,7 @@ def test_the_pallet_goes_the_way_the_truck_goes():
 
 def test_a_platform_the_forks_do_not_reach_is_said_before_it_drives():
     c = Console()
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.20)]}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.23)]}
     with pytest.raises(pp.End, match="너무 가까워 못 놓음"):
         there(c)
     assert "goto_set" not in [k for k, _ in c.asked]
@@ -214,6 +214,15 @@ def test_up_in_down_off_it_out_and_the_forks_to_the_floor(high):
     _, h, pose = high.did[-1]
     assert h == 0.12 and high.go.shape.tip(pose) > pp.DEEP_M + 0.05  # clear of the platform before they go down
     assert pp.pg.noted(high.a)["out"]
+
+
+@pytest.mark.parametrize("on", [0.16, 0.20, 0.222])
+def test_onto_a_high_one_the_forks_go_to_the_very_top(high, on):
+    """What the count alone is not sure to clear: driven until they stand at the top, 15 % slow too (docs/plans/2026-12-29-drop-height.md)."""
+    pp.pg.note(high.a, put={**high.put, "on_m": on})
+    high.run()
+    assert sum(s for _, s in high.pressed) == pytest.approx((T.top_m - 0.06) / 0.85 / T.up_mps + 0.5, abs=0.06)
+    assert high.lowered == [(on, pytest.approx(T.top_m * 100.0))]
 
 
 @pytest.mark.parametrize("share", [0.3, 0.8])

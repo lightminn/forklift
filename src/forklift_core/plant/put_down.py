@@ -11,6 +11,17 @@ FLOAT_M = 0.010  # up again off the platform before the way out, not to drag it 
 OVER_M, SLOW = 0.03, 0.85  # the count's own error: this much, and the lift as slow as this share of its table
 
 
+def put_limit_m(table) -> float:
+    """The highest platform a pallet is put down on: ``OVER_M`` under the forks at the very top, which holds the motor there."""
+    return table.top_m - OVER_M
+
+
+def raised_for_m(table, platform_m: float) -> float:
+    """How high the forks go to put one down there: over it by the count's own error, or all the way to the top."""
+    high = (platform_m + OVER_M) / SLOW
+    return high if high <= table.raise_limit_m else table.top_m
+
+
 def slack_m(high_m: float) -> float:
     """What the drive time alone may be off by after a way of ``high_m``."""
     return OVER_M + (1.0 / SLOW - 1.0) * high_m

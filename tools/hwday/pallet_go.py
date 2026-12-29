@@ -391,12 +391,13 @@ async def camera_on(c, a, wait=None):
         await asyncio.sleep(SEND_S)
 
 
-def lift_table(a):
+def lift_table(a, top=False):
+    """``top``: the forks may be at the very top now (put there onto a high platform); else no higher than the count is sure to stay below it."""
     from forklift_core.plant.lift_timed import load_lift_timed
 
     t = load_lift_timed(Path(a.repo) / "config" / "real" / "lift_timed.yaml")
-    if t is None or a.lift_cm / 100.0 > t.raise_limit_m:
-        raise End("승강 속도를 아직 안 쟀음(lift_timed.yaml)" if t is None else f"{a.lift_cm:.0f} cm 는 승강 끝({t.raise_limit_m * 100:.0f} cm)을 넘음")
+    if t is None or a.lift_cm / 100.0 > (most := t.top_m + 1e-6 if top else t.raise_limit_m):
+        raise End("승강 속도를 아직 안 쟀음(lift_timed.yaml)" if t is None else f"{a.lift_cm:.0f} cm 는 승강 끝({most * 100:.0f} cm)을 넘음")
     return t
 
 
