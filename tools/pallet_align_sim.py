@@ -103,6 +103,7 @@ class Case:
     far_read: float = 0.83  # a look at 1.3-1.75 m reads (5 of 6 windows)
     mid_read: float = 0.3  # and between 0.7 and 1.3 m
     fast: float = pa.FAST_MPS  # m/s of the drive to line up
+    look_s: float = gl.LOOK_S + 5.0  # 12-21: about 5 s to judge a look on the Jetson; 2.1 to 3.0 s a look in all on 2026-12-29
     short: dict | None = None  # lined up by short strokes: short_strokes.line_up's room
     eye: str = ""  # the deck read on the way in (perception/deck_tracking.py): watch: the gap watch by it; steer: the way in into the
     # pockets steered by it; both; read: read only; "": as the truck does today
@@ -195,6 +196,11 @@ def _grid():
         for e, flow in (("both", ""), ("flow_once", "once")):
             out += [replace(held, name=f"wrong_{n}_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **kw)
                     for m in (3, 5, 7) for f in ("", "jump", "jump2", "jump3", "jump4", "first2", "first3")]
+    # the round made faster (2026-12-29): the near stand gone with the steering held, and the drive to line up at other speeds
+    for n, kw in (("", {}), *((f"off{o:+g}", dict(offset_deg=o)) for o in (-1.5, -1.0, -0.5, 0.5, 1.0, 1.5)), ("enc0.6", dict(enc_gain=0.6)),
+                  ("enc_walk0.7", dict(enc_walk_deg=0.7)), ("bias2x", dict(bias_m=0.010, bias_deg=0.6)), ("wide", dict(side0=0.30, yaw0_deg=15.0))):
+        for way, ekw in (("stand", dict(eye="read")), ("held", dict(eye="read", flow="once"))):
+            out += [replace(held, name=f"fast_{n}_{way}_{f:g}", fast=f, **kw, **ekw) for f in (0.18, 0.25, 0.30)]
     poor = dict(enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8)
     out += [replace(held, name=f"wrong_poor_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **poor)
             for e, flow in (("both", ""), ("flow_once", "once")) for m in (3, 7) for f in ("", "jump2", "jump3")]
@@ -396,7 +402,7 @@ class Run:
     def look(self) -> bool:
         """The belief set from the camera; False: the pallet is not read from here."""
         c = self.c
-        self.t += gl.LOOK_S + 5.0  # 12-21: about 5 s to judge a look on the Jetson
+        self.t += c.look_s
         p = self.truck
         lens = -(p.x + AXLE_LENS * math.cos(p.yaw))
         cy = p.y + AXLE_LENS * math.sin(p.yaw)

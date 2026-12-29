@@ -28,7 +28,19 @@ from test_pallet_go_map_hil import rolled_a_little
 
 CHILD = [sys.executable, str(REPO / "tests" / "integration" / "hub_teleop_lift_child.py")]
 UP, DOWN = 0.06258 * 0.15 / 0.6, 0.07051 * 0.06 / 0.6  # m/s at the model's duties 0.15 and 0.06
-HELD_A = 4.0  # over timed_lift.HELD_MA, under the model board's 5 A
+HELD_A = 4.0  # over timed_lift.HELD_MA
+# the current once something holds the forks, as the truck's record of 2026-12-29 has it (nine touch-downs): 0.6 A running, from 1 A
+# to 5.2 A in 0.26 s on the floor, and on a platform 1.2 to 1.9 A over the first 0.25 s, before that climb
+TOUCH = ("--lift-touch", "0.6:260:250")
+TOUCH_A = 5.2
+PRESS_MOST_A, ON_IT_MOST_A = 4.0, 2.5  # the truck's record by put_down.py's Touch, let go 70 ms after: 3.5 to 3.7 A at the rail's end, 1.6 to 1.7 on a platform
+
+
+def pressed(rows):
+    """Of a lowering's STATE rows (H driven): how hard the forks were pressed down onto what held them (the top current, A), and
+    for how long over 1 A -- the truck's front came up under it (user, 2026-12-29)."""
+    high = [abs(r["current_ma"][3]) / 1000.0 for r in rows if abs(r["current_ma"][3]) > 1000]
+    return {"top_a": round(max(high, default=0.0), 1), "over_1a_s": round(len(high) * 0.01, 2)}
 
 
 def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None, late=None, model_args=""):
@@ -105,7 +117,7 @@ def on_the_hub(model, tmp_path, held_a, *args, tool="pallet_put.py", first=None,
 
 def test_the_forks_go_down_to_the_floor_and_straight_out(mcu_model, tmp_path):  # noqa: F811
     code, text, gone, lift = on_the_hub(mcu_model, tmp_path, HELD_A, "down", "--lift-cm", "6")
-    assert code == 0 and "바닥에 닿음" in text, text
+    assert code == 0 and "끝까지 내려옴" in text, text
     assert gone == pytest.approx(-(0.275 + 0.45), abs=0.06)
     took = (lift[-1]["mcu_time_us"] - lift[0]["mcu_time_us"]) / 1e6
     assert 0.6 < took < 1.6  # ended by the floor, not by the time's margins (1.69 s)
@@ -115,14 +127,22 @@ def test_the_forks_go_down_to_the_floor_and_straight_out(mcu_model, tmp_path):  
 @pytest.mark.parametrize("late", ["down,0.02,0.06,4", "down,0.2,2.0,2"], ids=["four-times", "for-2s"])
 def test_a_lowering_cut_short_goes_on_to_the_floor(mcu_model, tmp_path, late):  # noqa: F811
     code, text, gone, lift = on_the_hub(mcu_model, tmp_path, HELD_A, "down", "--lift-cm", "6", late=late)
-    assert code == 0 and "바닥에 닿음" in text and text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text
+    assert code == 0 and "끝까지 내려옴" in text and text.count("남은 만큼 이어 누릅니다") >= int(late.split(",")[3]), text
     assert gone == pytest.approx(-(0.275 + 0.45), abs=0.06)
     assert len({r["duty_e4"][3] > 0 for r in lift}) == 1
 
 
+def test_the_forks_let_down_on_the_floor_are_not_pressed_on(mcu_model, tmp_path):  # noqa: F811
+    """The truck, four times on 2026-12-29: 5.2 A, 0.3 s of it over 3 A."""
+    code, text, gone, lift = on_the_hub(mcu_model, tmp_path, TOUCH_A, "down", "--lift-cm", "6", model_args=" ".join(TOUCH))
+    print("PRESSED", json.dumps(pressed(lift)), flush=True)
+    assert code == 0 and "끝까지 내려옴" in text and gone == pytest.approx(-(0.275 + 0.45), abs=0.06), text
+    assert pressed(lift)["top_a"] <= PRESS_MOST_A
+
+
 def test_a_floor_never_felt_leaves_the_truck_where_it_is_until_a_person_says_out(mcu_model, tmp_path):  # noqa: F811
     code, text, gone, _ = on_the_hub(mcu_model, tmp_path / "a", 0.0, "down")
-    assert code == 1 and "바닥에 닿은 전류가 안 보임" in text and "pallet_put.py out" in text and abs(gone) < 0.02, text
+    assert code == 1 and "끝까지 내려온 전류가 안 보임" in text and "pallet_put.py out" in text and abs(gone) < 0.02, text
     code, text, gone, lift = on_the_hub(mcu_model, tmp_path / "b", 0.0, "out")
     assert code == 0 and gone == pytest.approx(-(0.275 + 0.45), abs=0.06) and not lift, text
 

@@ -251,6 +251,8 @@ def test_a_way_in_that_closed_is_not_gone_in_by_again_from_the_same_place():
     7 mm and backed out, eight times over, and never once lined up."""
     aside, loop = at(0.142, y=0.008), pa.Loop(S)
     assert loop.looked(True, aside, True)[0] == "in"
+    assert pa.Loop().went_in("closing", at(-0.25), -S.insert) == ("end", "in")  # as deep as it goes and nothing touched (the truck, 2026-12-29: 28 s for 2 cm)
+    assert pa.Loop().went_in("stood", at(-0.25), -S.insert) == ("back",)  # a blade may touch
     assert loop.went_in("closing", at(-0.2), -S.insert) == ("back",) and loop.backed(True) == ("look",)
     assert loop.looked(True, aside, True) == ("drive",) and loop.drives == 1
     assert loop.drove("arrived") == ("look",) and loop.looked(True, aside, True)[0] == "in"  # lined up: as good as it gets

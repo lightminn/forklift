@@ -199,6 +199,10 @@ class Eye(Camera):
                 g.update({"face": face} if how == "near" else {"rough": {"face": face}})
             if self.forks is not None:
                 high, on_m = self.forks(), me.get("on_m") or 0.0
+                real = getattr(self.forks, "platform_m", None)  # its top seen with the floor beside it once the forks are near over it
+                if on_m and real is not None and abs(high - real) < 0.012 + 0.15 * on_m:
+                    on_m = real
+                    g["step_m"] = real
                 g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.12 else None})
             (self.looks / "latest.json").write_text(json.dumps(g))
         (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]}))
@@ -402,7 +406,8 @@ def judge(a, cam, job, end, *, why=GIVEN_UP):
     assert ends == end or end == "either" and ends is not None, out
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
     if ends == "in":
-        assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.025), cam.pose  # truly, behind the face
+        # truly, behind the face; short of it by SHORT_M where the room beside the blades had gone: that is in, and not begun again (2026-12-29)
+        assert cam.shape.insert - 0.055 - 0.005 < -cam.shape.tip(cam.pose) < cam.shape.insert + 0.025, cam.pose
         assert cam.deepest <= 0.30, cam.deepest
         assert cam.shape.room(cam.pose) > 0.0 and not a["mcu_stops"], (cam.pose, a["mcu_stops"])
     else:
