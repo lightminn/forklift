@@ -72,7 +72,8 @@ export const asDrawn = ({ id, pose, depth_m, width_m, surface_m }) => ({ id, x: 
 
 // What the camera has before the truck (tools/hwday/pallet_look.py platform: metres and rad from the rear axle), as platforms on the
 // map, the truck standing at ``truck`` [x, y, rad]: one or two, a board with a step at its far end being two. One drawn there already,
-// ``picked`` before the others, is measured anew instead of a second one put on it.
+// ``picked`` before the others, is measured anew instead of a second one put on it. A picked one more than PICKED_M away is another platform.
+const PICKED_M = 0.6;
 export function measured(got, truck, list, picked, newId) {
   const t = { x: truck[0], y: truck[1], deg: (truck[2] * 180) / Math.PI };
   const seen = got.parts?.length ? got.parts : [[got.front[0], got.front[1], got.front[2], null, got.width_m]];
@@ -86,7 +87,7 @@ export function measured(got, truck, list, picked, newId) {
     };
     const at = place(deep ?? wide);
     const over = (q) => inside(q, at) || inside({ ...p, x: at[0], y: at[1], deep: deep ?? wide }, [q.x, q.y]);
-    const k = left.findIndex((q) => over(q) || q.id === picked);
+    const k = left.findIndex((q) => over(q) || q.id === picked && Math.hypot(q.x - at[0], q.y - at[1]) < PICKED_M);
     const old = k < 0 ? null : left.splice(k, 1)[0];
     const across = old && Math.abs(Math.sin(rad(old.deg - p.deg))) > Math.SQRT1_2;
     const d = cm(deep ?? (old ? (across ? old.wide : old.deep) : wide));

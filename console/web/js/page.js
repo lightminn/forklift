@@ -126,7 +126,7 @@ async function measurePlatform() { // the one before the truck, where the camera
   const at = truckAt();
   P.camera = {};
   if (!P.on || P.id !== map) return;
-  const still = at && Math.hypot(at[0] - was[0], at[1] - was[1]) < 0.02 && Math.abs(Math.sin(at[2] - was[2])) < 0.02;
+  const still = at && Math.hypot(at[0] - was[0], at[1] - was[1]) < 0.02 && Math.cos(at[2] - was[2]) > 0.9998;
   if (!r.ok || !still) return void (P.camera = { word: cameraWord(r.ok ? at ? "moved" : "no_place" : r.why), warn: true });
   const got = measured(r.got, at, platforms.list, platforms.picked?.id, newPlatformId);
   got.forEach((p) => { platforms.add(p); tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); });

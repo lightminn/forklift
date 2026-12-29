@@ -409,6 +409,7 @@ def test_a_platform_is_measured_with_a_camera_opened_for_it_that_stays_a_while(r
         assert asked["platform"] == 0.0 and asked["n"] == hr.MEASURE_N and (looks / "cam_runs").read_text() == "x"  # one camera for both
         (looks / "deaf").write_text("")
         assert await r.measure() == (False, "camera_no_answer", None)
+        assert not (looks / "ask.json").exists()  # not left for the round that comes to wait for
         (looks / "deaf").unlink()
         (looks / "how").write_text("in hang")  # a round takes the same camera over
         await r.start(A, B)

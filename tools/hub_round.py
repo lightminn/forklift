@@ -457,6 +457,9 @@ class Round:
             return False, f"camera_no_answer:{exc}", None
         finally:
             self._measuring = False
+            with contextlib.suppress(OSError, ValueError):  # asked again while the camera was still at it: not for the next one to wait for
+                if json.loads(ask.read_text()).get("id") == me:
+                    ask.unlink()
 
     async def _camera(self) -> None:
         while self.running or time.monotonic() < self._cam_until:  # a round begun while the last one's camera was closing

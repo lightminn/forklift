@@ -143,6 +143,8 @@ def off_drawn(platform, heading, here, seen):
         return None, "corner_on"
     along, across = (width, depth) if q % 2 else (depth, width)
     edges, aside = seen["edges"], 0.0
+    if seen.get("misfit", 0.0) >= pl.MISFIT:  # not one rectangle: a box against its front moved that 21 cm, both sides and the width as drawn
+        return None, "misfit"
     if "front" not in edges or not {"left", "right"} & set(edges):
         return None, "edges"
     if {"left", "right"} <= set(edges):
@@ -181,6 +183,10 @@ async def platform_seen(c, a, on_m):
     return {}
 
 
+class NoStand(End):
+    """The map has no such place to stand at; the truck has not moved."""
+
+
 async def no_camera(*_):
     """``pg.camera_on`` where nothing is looked at."""
 
@@ -210,7 +216,7 @@ async def goto(c, a):
             spot = (c.state["goto"].get("snap") or {}).get("pose") or spot  # the console forgets it as the goal ends
         if kind == "goto_set":
             if f.get("confirm"):
-                raise End(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
+                raise NoStand(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), **room_asked(put)}
         return await must(kind, **f)
 
@@ -227,17 +233,24 @@ async def goto(c, a):
         x, y, turn = pose[0], pose[1], pose[2] - pw
         return [x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn), math.degrees(turn)]
 
+    here = None
     for last in (False, True):
         a.pallet, c.must = a.at, loaded
         try:
             for k, v in mine.items():
                 setattr(pg, k, v)
             await pg.goto(c, a)
+        except (NoStand, pg.NoWay) as no:
+            if not last or getattr(no, "reason", "no_spot") != "no_spot":
+                raise
+            c.put("platform_stand", why=str(no), pose=here)
+            say("본 자리에 맞춰 다시 설 곳이 없어 선 자리에서 이어 갑니다")
+            break
         finally:
             c.must = must
             for k, v in was.items():
                 setattr(pg, k, v)
-        g = c.state["goto"]
+        g = dict(c.state["goto"])
         # where the goto client believes the truck stands: an arrival may be 0.15 m and 8 deg off the spot
         st = g.get("status") or {}
         here = st.get("pose") if st.get("goal_id") == g["ended"]["goal_id"] else None
