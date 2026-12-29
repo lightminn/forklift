@@ -5,7 +5,7 @@
 // A place is moves.js's: [x, y, deg], the middle of the front face on the map and the way the forks go in. The vehicle's
 // is the pallet's centre, in radians.
 
-import { DROP_TOO, offered, PALLET_TOO, steps } from "./moves.js";
+import { DROP_TOO, highNotes, offered, PALLET_TOO, steps } from "./moves.js";
 import { waitView } from "./operatorwait.js";
 import { SEARCH_NOT_YET_S, SEARCH_USUAL, missionActive, onForks, placeFields, placementOf, registeredNow, startRearms } from "./placement.js";
 import { under } from "./platforms.js";
@@ -52,8 +52,12 @@ function misplaced(st, job) {
   const p = placementOf(st);
   const size = sizeOf(p);
   if (!same(p.pallet?.pose, centreOf(job.pallet, size)) || Boolean(p.pallet.no_camera) !== (job.camera === false)) return "place_pallet";
-  return same(p.drop?.pose, centreOf(job.drop, size)) ? null : "place_drop";
+  return same(p.drop?.pose, centreOf(job.drop, size)) && !otherHeight(p, job) ? null : "place_drop";
 }
+// job.high: of the platform the drop is marked on, 0 on the floor. The vehicle puts down at the height it was told last.
+const otherHeight = (p, { high = null }) => high !== null && Boolean(p.drop_height) && Math.abs(p.drop_height.chosen_m - high) > 0.0005;
+// how high the running vehicle puts down; null: it does not say, 0: on the floor alone
+export const putMost = (st) => placementOf(st)?.drop_height?.max_m ?? null;
 
 const otherMap = (st, hub) => {
   const [here, there] = [st?.map?.site_map?.map_id, hub?.survey?.drive_map?.map_id];
@@ -62,13 +66,13 @@ const otherMap = (st, hub) => {
 
 // ------------------------------------------------------------------ what does not go, before the start
 // What the operating run cannot do with these places, told as they are marked; [] when nothing is known against it. It
-// keeps nobody from the start. platforms: platforms.js's list.
-export function limitsOf({ pallet = null, drop = null, platforms = [], hub = null }) {
+// keeps nobody from the start. platforms: platforms.js's list. most: the highest it puts down on.
+export function limitsOf({ pallet = null, drop = null, platforms = [], hub = null, most = null }) {
   const out = [];
   const size = { depth_m: 0.295, width_m: 0.455 };
   const box = { deep: size.depth_m, half: size.width_m / 2 };
   if (pallet && under(platforms, pallet, box)) out.push("팔레트를 플랫폼 위에 찍었습니다. 운용 모드는 아직 바닥에 있는 팔레트만 집습니다.");
-  if (drop && under(platforms, drop, box)) out.push("내릴 곳을 플랫폼 위에 찍었습니다. 운용 모드는 아직 바닥에만 내려놓습니다.");
+  if (drop) out.push(...highNotes({ drop: { on: under(platforms, drop, box)?.high ?? null, most: most || null } }));
   if (pallet && drop && overlap(centreOf(pallet, size), centreOf(drop, size), size)) out.push("팔레트와 내릴 곳이 겹칩니다. 내릴 곳을 옮기세요.");
   const reg = hub?.survey?.registered;
   const map = hub?.survey?.drive_map?.map_id;
@@ -128,7 +132,7 @@ export const startPlaces = (st) => (isOperating(st) && st.start_choice && !st.st
 export const dropOffer = (st) => (missionActive(st) ? st.live_search?.drop ?? null : null);
 const stillOffered = (st, to) => same(dropOffer(st)?.pose, to); // another place by now, or none: that press is over
 
-// job.kind: "drop" ({to}: the load goes there instead), "start" ({pallet, drop, camera, narrow: in a narrow aisle, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
+// job.kind: "drop" ({to}: the load goes there instead), "start" ({pallet, drop, high: of the platform under the drop, camera, narrow: in a narrow aisle, forksClear, here, pick, pickId: the place picked of startPlaces}), "look" (the pallet put right: look again and go in) or "resume"
 export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = null, asked = false, again = false, now = null }) {
   const since = job?.wants ?? null;
   if (job) job.wants = null; // what alone is missing for the start now that the way is found, and since when
@@ -206,7 +210,7 @@ export function operateRequest(what, { job = null, st, targets = null }) {
       return truck("relocalize_declare", { generation: st.relocalize_generation });
     case "resume": return truck("mission_resume", { mission_id: st.mission.mission_id, wait_id: st.operator_wait.id });
     case "place_pallet": return truck("place", placeFields(st, "pallet", centreOf(job.pallet, sizeOf(p)), { kind: p.default_kind, ...(job.camera === false ? { camera: false } : {}) }));
-    case "place_drop": return truck("place", placeFields(st, "drop", centreOf(job.drop, sizeOf(p))));
+    case "place_drop": return truck("place", { ...placeFields(st, "drop", centreOf(job.drop, sizeOf(p))), ...(otherHeight(p, job) ? { surface_m: job.high } : {}) });
     case "move_drop": return truck("place", placeFields(st, "drop", job.to));
     case "bypass": return truck("check_bypass", { check: missingBypass(st, job), on: true, for_start: true });
     case "confirm": return truck("operator_start", startFields(reg, st, targets));
@@ -247,6 +251,8 @@ const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌
   overhang: "팔레트가 받침 밖으로 나갑니다. 그대로 내려도 되나요?",
   way_clear: "차 뒤로 1 m 안에 사람이나 물건이 없나요?" };
 const ASKS_MORE = { way_clear: "포크를 빼다가 라이다로 보이지 않는 바닥 앞에 섰습니다. 비어 있으면 [예]를 누르세요. 이어서 천천히 빼고, 무엇이 보이면 바로 섭니다." };
+// the raise ended short: the pallet would go in over the platform with this little under it
+const tooLow = (ask) => (Number.isFinite(ask.drop_room_m) ? `포크가 덜 올라왔습니다. 이대로 가면 팔레트 밑면과 플랫폼 사이가 ${(ask.drop_room_m * 100).toFixed(1)} cm 입니다. 팔레트가 플랫폼에 걸릴 것 같으면 [아니오]를 누르세요.` : null);
 // what the run went on without anybody or anything having told it
 const UNSURE = { lifted: { not_checked: () => "팔레트가 들렸는지는 확인하지 않았습니다." }, settled: {
   not_felt: () => "플랫폼에 닿은 것을 느끼지 못했습니다. 끝까지 내렸으니 놓은 것으로 보고 이어 갑니다.",
@@ -417,7 +423,7 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
   }
   if (ask) {
-    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
+    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: tooLow(ask) ?? ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
   }
   const offer = live ? dropOffer(st) : null;
   if (offer) {
@@ -454,10 +460,19 @@ function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, {
   if (st.standing === false) return { ...base, text: "차가 다 멈추기를 기다립니다." };
   const long = now !== null && now - task.job.at > LONG_MS;
   if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };
-  if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
+  const put = misplaced(st, { camera: true, ...task.job });
+  if (put && task.refused?.step === put) {
+    const which = put === "place_drop" ? "내릴 곳" : "팔레트 자리";
+    return { ...base, title: `차가 ${which}${put === "place_drop" ? "을" : "를"} 받지 않았습니다`, text: `${refusedText(task.refused.why)}. 지도에서 옮기면 이어서 출발합니다.`, marks: ["pallet", "drop"] };
+  }
+  if (put) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
   const s = placementOf(st).check?.for_s ?? 0;
   const refused = task.refused;
   const wants = task.job.wants;
+  // the camera reads a pallet on the floor alone: no waiting for it, and a person says whether it goes without
+  if (task.job.camera !== false && !seen(st) && placementOf(st).pick_height?.now_m > 0) {
+    return { ...base, title: "플랫폼 위의 팔레트입니다", text: "운용 모드의 카메라는 아직 바닥에 있는 팔레트만 읽습니다. 카메라 없이 전에 내려놓은 자리로 들어가거나, 팔레트를 바닥에 내려 다시 찍으세요.", side: [["blind", "카메라 없이 가기"]], marks: ["pallet", "drop"] };
+  }
   if (!wants && ["confirm", "submit"].includes(refused?.step) && (long || now - refused.from > REFUSED_MS)) return { ...base, title: "차가 아직 출발하지 않았습니다", text: `${refusedText(refused.why)}. 풀리면 스스로 출발합니다. 그대로면 STOP 을 누른 뒤 [시작]을 다시 누르세요.` };
   if (wants && now - wants.at > UNREGISTERED_MS) {
     const [title, text] = WANTS[wants.what];
