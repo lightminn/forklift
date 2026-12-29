@@ -3,7 +3,10 @@ is replanned from the measured pose to the same stand on the first request's inp
 inside the confirmed area alone; with the option off, an answer that moves the end or leaves the area, or before the
 first DRIVE's proof it ends ``b_off_path`` as before."""
 
+from dataclasses import replace
+
 import numpy as np
+import pytest
 from real_loop_rig import Path_
 from test_real_loop_b_mission import b_rig as b_rig_
 from test_real_loop_b_mission import b_submitted, ended, run_until
@@ -268,11 +271,15 @@ def test_pallets_on_the_map_alone_give_the_b_replan_its_detour_share(monkeypatch
     assert payload["kwargs"]["budget_s"] == r.core.STOP_DETOUR_S and "deadline" in payload["kwargs"]
 
 
-def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was():
+@pytest.mark.parametrize("narrow", [False, True])
+def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was(narrow):
     """The mock's aisle of 2.50 m, 2026-12-29: the first plan was found by the last try of a mission that begins, the marks 5 cm
-    nearer; every plan from the stop on that way was refused in 0.1 s, never having asked for it, and the truck stood."""
+    nearer; every plan from the stop on that way was refused in 0.1 s, never having asked for it, and the truck stood. Not in a
+    narrow aisle's own mode: its permission goes by the points, and refuses what is planned nearer to them (Codex)."""
     r = b_rig()
+    if narrow:
+        r.core.options.planner_config = replace(r.core.options.planner_config, spot_turns=True)
     pushed_off(r)
     run_until(r, lambda: bool(r.stop_asked) or ended(r))
     name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
-    assert r.stop_asked and payload["begins"] is True
+    assert r.stop_asked and payload.get("begins", False) is not narrow

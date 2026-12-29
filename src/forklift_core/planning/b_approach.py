@@ -795,10 +795,15 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             for last in (x for x in BACK_OFF_STRAIGHTS_M if x < straight):
                 geo_ = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=last)
                 to = site_poses(target_pickup, geo_)  # none has room: what stands in the shortest is what is told
-                rest = note("approach_search", search(start, pallet, also, limit, to))
-                if rest.status != "invalid_goal":
+                # half of the asker's time that is left at most: its other tries come after these (a way's ``limit`` is a share already)
+                now, until = time.monotonic(), deadline
+                if until is not None:
+                    until = now + (until.seconds if hasattr(until, "seconds") else float(until) - now) / 2
+                rest = note("approach_search", search(start, pallet, also, op.sooner(until, limit), to))
+                if rest.status != "invalid_goal" and (rest.success or approach.status == "invalid_goal"):
                     approach, straight, geo = rest, last, geo_
-                    break
+                if rest.success:
+                    break  # else the shorter one, too
         if trace is not None:
             trace[-1]["clearance_m"] = float(approach_config.clearance_m)
 

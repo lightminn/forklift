@@ -1223,6 +1223,23 @@ def test_an_aisle_too_narrow_for_the_last_straight_takes_a_shorter_one(width_m, 
     assert end[1] == pytest.approx(1.3725 - 0.1475 - 0.957 + 0.374 - 1.29, abs=1e-6)
 
 
+def test_the_shortest_straight_is_asked_where_the_one_before_it_has_no_way(monkeypatch):
+    """Codex 2026-12-29: ``no_path`` to where one straight begins says nothing of the next; and they leave half the time."""
+    whole, asked, left = ba._search, [], []
+
+    def search(start, goal, *a, deadline=None, **kw):
+        asked.append(goal), left.append(deadline)
+        if len(asked) == 2:
+            return dataclasses.replace(whole(start, goal, *a, deadline=deadline, **kw), success=False, status="no_path")
+        return whole(start, goal, *a, deadline=deadline, **kw)
+
+    monkeypatch.setattr(ba, "_search", search)
+    until = time.monotonic() + 60.0
+    got, trace = _across(2.40, deadline=until)
+    assert got.plan.success and got.straight_m == 0.05 and len(asked) == 3
+    assert left[0] == until and until - 31.0 < left[1] < until - 29.0 and until - 31.0 < left[2] < until - 25.0
+
+
 def test_with_no_room_for_the_stop_itself_the_answer_is_as_it_was():
     got, trace = _across(2.10)
     assert got.plan.status == "approach:invalid_goal" and got.straight_m == ba.B_MIN_STRAIGHT_M
