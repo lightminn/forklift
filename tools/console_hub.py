@@ -33,7 +33,8 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
   build, report hash, title, picture), ``GET /hub/map/<map id>.png`` is its picture, ``{"t":"drive_map",...}`` takes any of
   them and ``{"t":"map_title","folder","title"}`` names one. ``survey.platforms`` holds what was drawn on each (by map id), changed by
   ``{"t":"platform_put","map_id","platform":{id, pose, surface_m, depth_m, width_m}}`` and ``{"t":"platform_del","map_id","id"}``. ``{"t":"platform_measure"}`` answers with ``got``, the platform
-  before the standing truck as the round's camera sees it (hub_round.py ``measure``). A survey started with ``finish`` is built once its record ends.
+  before the standing truck as the round's camera sees it (hub_round.py ``measure``). ``{"t":"platform_scan","map_id","id","at":[x,y]}`` drives round the one touched
+  there and keeps what it saw as ``id`` (docs/plans/2026-12-30-platform-scan.md); ``round_stop`` ends it. A survey started with ``finish`` is built once its record ends.
 - **Flashing** (``--state-dir``; plan 7, ③a-2). ``GET /hub/firmware`` lists the images under ``--firmware-root`` with
   what would refuse a flash; ``{"t":"flash","label","sha256",...}`` stops the console and waits for the board in ROM DFU
   (BOOT0 held at power-on, which restarts the Jetson and the hub too); ``flash_retry`` / ``flash_cancel`` take the job
