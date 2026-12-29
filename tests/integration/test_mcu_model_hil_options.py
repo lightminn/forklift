@@ -511,6 +511,9 @@ def test_the_wheels_turn_as_one_only_under_friction(mcu_model):
     for args in (("--wheel-together", "1"), ("--wheel-friction", "0.06:0.09", "--wheel-together", "2")):
         r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
         assert r.returncode == 2 and "--wheel-together" in r.stderr
+    for args in (("--wheel-friction", "0.06:0.09", "--wheel-give", "0.5"), ("--wheel-friction", "0.06:0.09", "--wheel-together", "1", "--wheel-give", "0")):
+        r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
+        assert r.returncode == 2 and "--wheel-give" in r.stderr
 
 
 def _board(name):

@@ -480,7 +480,7 @@ def keep_pallet(a, **what):
 
 async def tap(c, a, way, m, more_s=0.0):
     """The empty forks up or down by about ``m``: the lift's key held for that long, and ``more_s``. The camera tells how far it was."""
-    t = lift_table(a)
+    t = lift_table(a, top=True)
     volts, end = (c.state.get("battery") or {}).get("v"), None
     left = t.start_delay_s + more_s + m / t.speed(1 if way == "up" else -1, loaded=False, volts=volts)
     c.put("lift_tap", way=way, m=m, press_s=left)
@@ -506,7 +506,7 @@ def learn(c, a, over):
     gone = (over - before) * (1 if way == "up" else -1)
     if m > TAP_LEARN_M and gone > m / 3.0:  # of a long one the lift's own speed is as much in doubt, unless it hardly moved them
         return
-    lost = (m - gone) / lift_table(a).speed(1 if way == "up" else -1, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
+    lost = (m - gone) / lift_table(a, top=True).speed(1 if way == "up" else -1, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
     dead = getattr(a, "tap_dead", {})
     least, most = TAP_DEAD_BOUNDS_S
     a.tap_dead = {**dead, way: min(most, max(least, dead.get(way, TAP_DEAD_S) + lost))}
@@ -521,7 +521,7 @@ async def trim(c, a, over, on_floor=False, again=False):
         return False
     say(f"  포크가 플랫폼 면에서 {over * 1000:+.0f} mm — {abs(off) * 1000:.0f} mm {'올립니다' if off > 0.0 else '내립니다'}")
     way = "up" if off > 0.0 else "down"
-    slack = lift_table(a).floor_delay_s if on_floor and way == "up" else 0.0
+    slack = lift_table(a, top=True).floor_delay_s if on_floor and way == "up" else 0.0
     await tap(c, a, way, abs(off), getattr(a, "tap_dead", {}).get(way, TAP_DEAD_S) + slack)
     a.tapped = None if slack else (way, abs(off), over)
     return True

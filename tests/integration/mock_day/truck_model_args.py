@@ -41,7 +41,7 @@ def product() -> str:
 
 def main() -> None:
     args = ["--steer-link", steer_link.load(use="loose").model_arg(), "--wheel-friction", WHEEL_FRICTION,
-            "--wheel-together", "1", "--estop-waived", "1", "--battery-adc", BATTERY_ADC,
+            "--wheel-together", "1", "--wheel-give", "1.0", "--estop-waived", "1", "--battery-adc", BATTERY_ADC,
             "--catch-up-ms", CATCH_UP_MS, *lift_args()]
     print(" ".join(f"--model-arg={a}" for a in args))
 

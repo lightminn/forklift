@@ -4,6 +4,7 @@ near the truck came to any of it. The room, boxes that stand all along, and peop
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 
@@ -98,6 +99,14 @@ class World:
         self.truth, self.boxes = truth, [*stands(room=room, boxes=boxes), *(list(q) for q in put)]
         self.people, self.there, self.stood = [tuple(p) for p in people], None, []  # stood: [box, from ns, to ns]
         self.rng, self.driven, self.last = np.random.default_rng(seed), 0.0, None
+        self.put, self.gone = [list(q) for q in put], []  # gone: what of ``put`` was taken away: [box, when]
+
+    def taken_away(self, ahead: float, stays: float) -> None:
+        """What was put there is taken away by someone who then stands ``ahead`` before the truck's tips for ``stays`` seconds."""
+        now, at = time.monotonic_ns(), self.truth.at(time.monotonic_ns())
+        self.there = [[*comp(at, (TIPS + ahead + PERSON[0], 0.0, 0.0))[:2], *PERSON, at[2]], now, now + int(stays * 1e9)]
+        self.stood.append(self.there)
+        self.boxes, self.gone, self.put = [q for q in self.boxes if q not in self.put], [[q, now] for q in self.put], []
 
     def _people(self, now_ns: int) -> list:
         at = self.truth.at(now_ns)
@@ -157,7 +166,7 @@ class World:
                 got = least_room(p, boxes)
                 return min(got, least_room(comp(p, load[2]), boxes, load[3], -load[3], load[4])) if holds else got
 
-            still = min(still, room(self.boxes))
+            still = min(still, room([*self.boxes, *(q for q, z in self.gone if t <= z)]))
             for box, a, z in self.stood:
                 if a <= t <= z:
                     people = min(people, room([box]))

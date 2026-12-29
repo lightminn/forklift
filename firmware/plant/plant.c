@@ -53,6 +53,7 @@ void plant_init(plant *p, const drive_config *c)
     }
 #endif
     p->wheel_load = p->wheel_together = false;
+    p->wheel_give = 0.0;
     p->wheel_run[0] = p->wheel_run[1] = p->wheel_extra[0] = p->wheel_extra[1] = 0.0;
     p->load_at = p->load_len = p->wheel_travel = p->wheel_amps[0] = p->wheel_amps[1] = 0.0;
     p->wall_duty = p->wall_at = p->wheel_roll = 0.0;
@@ -158,6 +159,10 @@ void plant_step(plant *p, const drive_outputs *out, double dt)
     for (int i = 0; i < 2; i++) {
         double roll = (p->link_n[0] > 0 && p->link_wheelbase_m > 0.0 && !own) ? mean * (i == 0 ? 1.0 - split : 1.0 + split)
                                                                                 : p->wheel_rad_s[i];
+        if (one && p->wheel_give > 0.0 && p->wheel_rad_s[0] != 0.0) {
+            double apart = applied(out, i) * (double)p->wheel_wiring[i] - applied(out, 1 - i) * (double)p->wheel_wiring[1 - i];
+            roll += p->wheel_give * p->wheel_full_rad_s * apart / 2.0;
+        }
         p->wheel_counts[i] += roll * dt * p->counts_per_rev[i] / TWO_PI;
     }
     double steer_duty = applied(out, DRIVE_CH_M);
