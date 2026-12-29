@@ -2514,6 +2514,7 @@ def test_a_way_over_the_map_is_as_fast_as_what_is_carried_lets_it(monkeypatch, t
     c, _ = _drive_client(monkeypatch, [0.0])
     c.args.cruise_mps, made, was = None, [], survey_tour.TourDriver
     c.footprint = c.G.Footprint(1.29, 0.17, 0.36)
+    monkeypatch.setattr(gd, "planner_for", lambda planner, _goal: planner)
     monkeypatch.setattr(survey_tour, "TourDriver", lambda *a, **k: made.append(k["cruise_mps"]) or was(*a, **k))
     rec = _go(c, 0.5, **goal)
     assert rec["end"] == "arrived" and made and set(made) == {mps} and rec["cruise_mps"] == mps
