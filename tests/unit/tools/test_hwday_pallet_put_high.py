@@ -570,6 +570,14 @@ def test_another_thing_is_not_taken_for_the_platform(by, edges, width, off, why)
     assert pp.off_drawn(drawn, head, here, as_seen(here, real, head, edges=edges, width=width)) == (None, why)
 
 
+def test_a_box_against_the_platform_does_not_move_it():
+    """Its front would be read 21 cm nearer, with both sides and the width as drawn (Codex): only how badly it fits tells."""
+    here, drawn = (2.0, 1.0, 0.0), platform([4.0, 1.0, 0.0], 0.05, 0.03)
+    seen = as_seen(here, [drawn[0] - 0.21, *drawn[1:]], 0.0)
+    assert pp.off_drawn(drawn, 0.0, here, {**seen, "misfit": 0.221}) == (None, "misfit")
+    assert pp.off_drawn(drawn, 0.0, here, {**seen, "misfit": 0.066})[1] is None  # the worst of the truck's own looks
+
+
 class Eyes(Console):
     """A console with the camera's program beside it: ``real`` is where the platform stands, None: it does not answer."""
 
@@ -632,3 +640,23 @@ def test_it_stands_once_more_only_where_the_pallet_would_hang_over(tmp_path, mon
         assert len(goals) == drives == c.looked and put["platform"][0] == pytest.approx(drawn[0] - aside, abs=1e-6)
         assert goals[-1]["goal"][0] == pytest.approx(4.0 - (aside if drives == 2 else 0.0), abs=1e-3)
         assert look["moved"][0] == pytest.approx(0.0 if drives == 2 else -aside, abs=1e-6)
+
+
+@pytest.mark.parametrize("snap", ["asks", "no_spot"])
+def test_no_room_to_stand_once_more_goes_on_from_where_it_stands(tmp_path, monkeypatch, capsys, snap):
+    drawn = platform(AT, 0.05, 0.12, width=0.55)
+
+    class Full(Eyes):
+        async def must(self, kind, **f):
+            if kind == "goto_set" and self.looked:
+                self.snap_by = (0.4, 0.1, 0.0) if snap == "asks" else None
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and self.looked and snap == "no_spot":
+                self.state["goto"]["snap"]["reason"] = "no_spot"
+            return r
+
+    c = Full(tmp_path, [drawn[0] - 0.20, *drawn[1:]])
+    a, put, look = before(c, [drawn], tmp_path, monkeypatch)
+    assert look["why"] is None and put["platform"][0] == pytest.approx(drawn[0] - 0.20, abs=1e-6) and c.looked == 1
+    assert a.placed[0] == pytest.approx(AT[0], abs=0.002) and pp.pg.noted(a)["short"] is not None
+    assert "선 자리에서 이어 갑니다" in capsys.readouterr().out and c.must.__func__ is Full.must

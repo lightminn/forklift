@@ -185,7 +185,9 @@ test("one drawn there is measured anew, the picked one first, and one elsewhere 
   const ids = (list, picked) => measured(board, [0, 0, 0], list, picked, () => "new").map((p) => p.id);
   assert.deepEqual(ids([far, there], null), ["a"]);
   assert.deepEqual(ids([far], null), ["new"]);
-  assert.deepEqual(ids([there, far], "b"), ["b"]); // drawn far off, and picked: that one is meant
+  assert.deepEqual(ids([far, { ...there, wide: 0.1, deep: 0.1, x: 2.37, y: 0.55 }], "a"), ["a"]); // drawn beside it, and picked: that one is meant
+  assert.deepEqual(ids([there, far], "b"), ["a"]);
+  assert.deepEqual(ids([far], "b"), ["new"]); // the one measured before this one is still picked: it stays on the map
 });
 test("a board with a step is two, and a far end not seen keeps the depth it was drawn with", () => {
   const step = { front: [1.5, 0, 0], width_m: 0.8, surface_m: 0.03, parts: [[1.9, 0, 0, 0.8, 0.8], [2.4, 0.2, 0, 0.2, 0.4]] };
