@@ -49,14 +49,16 @@ than the 0.79 m of one look from the front. 0.02 to 0.06 s a look and 0.03 to 0.
 
 ## In the mock
 
-One run each on the mock truck, three of three (2026-12-30, 0c31c5b5f, before the changes after the review; those: below). The mock is easier than the truck: the camera is drawn, one pass each.
+One run each on the mock truck, three of three (UBAI 1190370, 2026-12-30, b0fd317be). The mock is easier than the truck: the camera is drawn, one pass each.
+"Whole time": from the touch on the map to the drawing kept. "Short", "over": the area missing and the area drawn too much, but for 5 cm along the edges.
 
-| case | to the first look | from there to the end | looks | drawn as | overlap with the real one | nearest to it | not seen |
+| case | whole time | looks | drawn as | overlap with the real one | short, over | nearest to it | not seen |
 |---|---|---|---|---|---|---|---|
-| two boards of different widths | 10 s | 94 s | 3 | 0.89 x 0.40 and 1.30 x 0.44 m | 0.93 | 0.38 m | - |
-| behind the truck, on its corner, 0.8 x 1.2 m | 58 s | 30 s | 2 | 1.16 x 0.81 m | 0.94 | 0.46 m | - |
-| 1.7 x 0.8 m between two walls | 13 s | 256 s | 2 | 1.14 x 0.80 m | 0.67 | 0.64 m | back (guessed as far as seen) |
+| two boards of different widths | 100 s | 3 | 0.89 x 0.40 and 1.30 x 0.44 m | 0.93 | 0, 0 | 0.39 m | - |
+| behind the truck, on its corner, 0.8 x 1.2 m | 103 s | 3 | 1.17 x 0.81 m | 0.95 | 0, 0 | 0.46 m | - |
+| 1.7 x 0.8 m between two walls | 40 s | 2 | 1.24 x 0.80 m | 0.73 | 0.32 m2, 0 | 0.64 m | back (guessed as far as seen) |
 
-The overlap is the shared area over the area of both. In the last one everything it could see was drawn after 34 s; 18 s went by finding no
-way to its two long sides, and 217 s on the drive to the back: past the wall each way found was held six times over 28.7 m driven, and given up.
-The person can end the scan at any time and what was seen stays. Not looked into: why the ways found there are then held.
+The overlap is the shared area over the area of both. In the last one it finds no way to the two long sides nor to the back and ends with what it saw.
+Before (1190200) that took 276 s: the map drive had moved the back's stand 2.6 m to where the platform is not in view, and 217 s went by on the
+way there. A stand moved to where it does not serve is now left out (`moved_away`).
+The person can end the scan at any time and what was seen stays.
