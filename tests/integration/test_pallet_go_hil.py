@@ -80,7 +80,7 @@ class Camera:
 
     def looking(self):
         """A look in the truck's own time (2026-12-29: 2.1 to 2.7 s one of 8 frames): so many frames at 15 a second, said to be taken,
-        and then reckoned three at a time; the answer is of where it stood at the frames."""
+        and then reckoned three at a time (a platform 0.33 s); the answer is of where it stood at the frames."""
         now = time.monotonic()
         if self.told:
             if now >= self.due:
@@ -90,10 +90,10 @@ class Camera:
                 self.told = []
         elif (self.looks / "ask.json").exists():
             me = json.loads((self.looks / "ask.json").read_text())
-            n = 0 if me.get("platform") is not None else me.get("n") or 8
+            n, board = me.get("n") or 8, me.get("platform") is not None
             self.since = self.since or now
             if now - self.since >= n / 15.0:
-                self.since, self.due = None, now + math.ceil(n / 3) * 0.6
+                self.since, self.due = None, now + (0.33 if board else math.ceil(n / 3) * 0.6)
                 self.answer()
                 (self.looks / "taken.json").write_text(json.dumps({"id": me["id"]}))
 

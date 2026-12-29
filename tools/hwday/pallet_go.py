@@ -1073,37 +1073,39 @@ class Go:
         """(read, sure) with the pose set from the camera, the truck standing and its steering held meanwhile."""
         c, a, before = self.c, self.a, self.c.counts()
         taken, self.taken = self.taken, None
+        setting = n = at = None
         g = latest(a) if taken is not None and list(taken[1]) == list(before) else {}
         if taken is None or g.get("id") != taken[0] or time.time() - g.get("at", 0.0) > TAKEN_S:
-            setting = None
-
             async def wait():
+                if setting is not None and setting.done():
+                    setting.result()  # what ended it ends the look now, not with the camera's answer
                 if setting is None or setting.done():  # else it holds the steering itself
                     self.see(c.q())
                     await c.teleop(c.hold, live=True)
 
             def frames_in():
-                nonlocal setting
-                if self.likely_in():
+                nonlocal setting, at
+                at = c.counts()
+                if self.likely_in() and not self.set_yet():
                     setting = asyncio.create_task(self.straight())
 
             since = time.monotonic()
             while True:  # one look that failed, or in which the truck still rolled, is that look's alone
                 self.looked_at = before = c.counts()
-                setting, self.ready = None, None
+                setting, at, n = None, None, self.frames()
                 try:
-                    g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait, self.on_m, self.frames(), frames_in), "보는 동안 바퀴가 돌았음"
+                    try:
+                        g, why = await ask(c, a, self.pa.to_face(self.pose, self.rear_x), wait, self.on_m, n, frames_in), "보는 동안 바퀴가 돌았음"
+                    except NoLook as exc:
+                        g, why = None, str(exc)
                     if setting is not None:
                         self.ready = await setting
-                    if not self.moved():
+                    if g is not None and not self.moved():
                         break
-                except NoLook as exc:
-                    why = str(exc)
-                    if setting is not None:
-                        await setting
                 finally:
                     if setting is not None:  # done, but where the look or the lease broke off
                         setting.cancel()
+                        await asyncio.gather(setting, return_exceptions=True)
                 if time.monotonic() - since > LOOK_AGAIN_S:
                     raise End(f"{why} ({LOOK_AGAIN_S:.0f} s 동안 다시 봐도)")
                 c.put("look_again", why=why)
@@ -1122,14 +1124,31 @@ class Go:
         self.sure = lens is not None and lens <= SURE_LENS_M
         face = face or (g.get("rough") or {}).get("face")
         if face is not None:
-            self.pose, self.last = self.pa.from_face(face, self.rear_x), before
-            self.counted()  # what the wheels turned as the steering was set
+            self.pose = self.pa.from_face(face, self.rear_x)
+            self.last = at or before
+            self.counted()  # what the wheels turned since the frames, as the steering was set
         self.seen = g
         c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"),
               forks_up=g.get("forks_up"))
         if g.get("forks_up"):  # told, not held: the person may stop it
             say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
+        if n is not None and self.sure and self.likely_in():  # nearer than the wheels said: gone in on a look of all frames only
+            return await self.look()
         return face is not None
+
+    def set_yet(self):
+        """Whether the steering set straight during a look still stands so, the play pushed out."""
+        if self.ready is None:
+            return False
+        q = math.degrees(self.c.q())
+        return self.from_left(q) and abs(q - self.straight_deg()) <= ir.STEER_ROLL
+
+    def straight_deg(self):
+        return math.degrees(self.sl.inverse(self.link.down, 0.0))
+
+    def from_left(self, q):
+        """Whether the wheel stands on the table's way down at the motor's ``q`` deg."""
+        return abs(self.steer.wheel - self.link.branch(1, math.radians(q))) < math.radians(0.1)
 
     def frames(self):
         """How many frames a look takes; None: the camera's own number. From afar it is only aimed by, and looked at once more: on the
@@ -1194,12 +1213,12 @@ class Go:
 
     async def straight(self):
         """The motor to the table's straight angle, from the left with the play pushed out; None: it never was."""
-        pa, at = self.pa, math.degrees(self.sl.inverse(self.link.down, 0.0))
+        pa, at = self.pa, self.straight_deg()
         past, leg = pa.PAST_DEG, Leg(self, "조향", 0.0)
         for _ in range(pa.PAST_TRIES):
             _, left = await leg.aimed(at + past)
             cmd, q = await leg.aimed(at)
-            down = abs(self.steer.wheel - self.link.branch(1, math.radians(q))) < math.radians(0.1)
+            down = self.from_left(q)
             self.c.put("straight", at_deg=at, left_deg=left, cmd_deg=cmd, held_deg=q, down=down)
             if down and left - q >= pa.CAME_BACK_DEG and abs(q - at) <= ir.STEER_ROLL:
                 return cmd
@@ -1222,8 +1241,8 @@ class Go:
             eyes.end()
 
     async def gone_in(self, goal):
-        ready, self.ready = self.ready, None  # set while the look was reckoned, and nothing done since
-        cmd = ready or await self.straight()
+        ready, self.ready = self.ready if self.set_yet() else None, None  # set while the look was reckoned
+        cmd = await self.straight() if ready is None else ready
         if cmd is None:
             return "play"
         if self.moved() or not self.loop.still_go(self.pose, goal):

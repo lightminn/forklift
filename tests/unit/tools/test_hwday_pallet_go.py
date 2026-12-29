@@ -1828,7 +1828,7 @@ def test_a_low_thing_the_bend_would_reach_and_straight_on_not(go, y_mm, clear):
     (0.13, 0.05, False, None, False), (0.13, 0.0, True, None, False), (1.0, 0.0, True, None, False)])
 def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypatch, at, aside, file, frames, sets):
     """``at`` m the tips before the face; not where another way than in follows, not with the file that has it as before."""
-    did, sent = [], []
+    did, sent, read = [], [], -(at + go.shape.axle_tip)
 
     async def teleop(*_, **__):
         sent.append("setting" in did and "set" not in did)
@@ -1848,7 +1848,7 @@ def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypa
             await asyncio.sleep(0.005)
             await wait()
         did.append("answer")
-        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((read, 0.0, 0.0), go.rear_x))}
 
     monkeypatch.setattr(pg, "ask", ask)
     go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
@@ -1859,7 +1859,7 @@ def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypa
     assert asyncio.run(go.look())
     assert did == ([None, "setting", "answer", "set"] if sets else [frames, "answer"])
     assert not any(sent) and go.ready == (1.7 if sets else None)
-    assert go.pose[0] == pytest.approx(-1.599 if sets else -1.6)
+    assert go.pose[0] == pytest.approx(read + (0.001 if sets else 0.0))
 
 
 def test_a_steering_set_during_the_look_is_not_set_again_for_the_way_in_and_only_for_that(go, monkeypatch):
@@ -1869,11 +1869,14 @@ def test_a_steering_set_during_the_look_is_not_set_again_for_the_way_in_and_only
         asked.append(1)
         return None
 
-    go.straight, go.ready = straight, 1.7
+    go.straight, go.ready = straight, 0.0  # 0 deg of the motor is a steering set too
     monkeypatch.setattr(go, "moved", lambda: True, raising=False)
+    monkeypatch.setattr(go, "set_yet", lambda: stands, raising=False)
     del go.go_in
+    stands = True
     assert asyncio.run(go.go_in(0.13)) == "moved" and not asked and go.ready is None
-    assert asyncio.run(go.go_in(0.13)) == "play" and asked == [1]
+    stands, go.ready = False, 1.7  # the play came back meanwhile
+    assert asyncio.run(go.go_in(0.13)) == "play" and asked == [1] and go.ready is None
 
 
 def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
@@ -1901,3 +1904,95 @@ def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
     del go.look
     asyncio.run(run())
     assert left == ["cancelled"] and go.ready is None
+
+
+def test_whether_the_steering_set_still_stands_is_told_by_its_play_too(go):
+    go.c.q = lambda: math.radians(go.straight_deg())
+    go.steer.wheel = go.link.branch(1, math.radians(go.straight_deg()))
+    assert not go.set_yet()  # none was set
+    go.ready = go.straight_deg()
+    assert go.set_yet()
+    go.steer.wheel -= math.radians(0.87)  # the motor back where it was, the wheel on the other side of its play
+    assert not go.set_yet()
+
+
+def _asks(go, monkeypatch, faces, before=0, after=0):
+    """A camera that reads the pallet at ``faces`` one after the other; the wheels turn ``before`` its frames and ``after``, in counts."""
+    asked = []
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        asked.append(n)
+        await wait()
+        go.counts[:] = [k + before for k in go.counts]
+        taken()
+        go.counts[:] = [k + after for k in go.counts]
+        await asyncio.sleep(0.02)
+        await wait()
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face(faces[min(len(asked), len(faces)) - 1], go.rear_x))}
+
+    async def teleop(*_, **__):
+        pass
+
+    monkeypatch.setattr(pg, "ask", ask)
+    go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    del go.look
+    return asked
+
+
+def test_what_the_wheels_turned_before_the_frames_is_in_them_already(go, monkeypatch):
+    at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    _asks(go, monkeypatch, [at], before=30, after=10)
+
+    async def straight():
+        return 1.7
+
+    go.straight, go.pose = straight, at
+    assert asyncio.run(go.look())
+    assert go.pose[0] == pytest.approx(at[0] + 0.001)  # the 10 after them alone
+
+
+def test_nearer_than_the_wheels_said_it_looks_with_all_frames_before_it_goes_in(go, monkeypatch):
+    """Three of six frames that see an opening shut are no majority, five of eight are."""
+    near = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    asked, sets = _asks(go, monkeypatch, [near]), []
+
+    async def straight():
+        sets.append(1)
+        return 1.7
+
+    go.straight, go.pose = straight, (-(0.60 + go.shape.axle_tip), 0.0, 0.0)
+    assert asyncio.run(go.look())
+    assert asked == [pg.FAR_FRAMES, None] and sets == [1] and go.sure
+
+
+def test_a_steering_that_fails_ends_the_look_with_its_own_reason(go, monkeypatch):
+    """Not its last command sent on until the camera answers."""
+    sent = []
+
+    async def straight():
+        raise pg.s.Passing("상태가 잠깐 늦음")
+
+    async def teleop(*_, **__):
+        sent.append(1)
+
+    at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    _asks(go, monkeypatch, [at])
+    go.straight, go.pose, go.c.teleop = straight, at, teleop
+    with pytest.raises(pg.s.Passing, match="늦음"):
+        asyncio.run(go.look())
+    assert sent == [1]  # the one before the frames were in
+
+
+def test_a_steering_that_rolls_the_truck_has_it_looked_again_once_and_not_steered_again(go, monkeypatch):
+    at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    asked, sets = _asks(go, monkeypatch, [at]), []
+
+    async def straight():
+        sets.append(1)
+        return 1.7
+
+    monkeypatch.setattr(go, "moved", lambda: len(asked) == 1, raising=False)
+    monkeypatch.setattr(go, "set_yet", lambda: go.ready is not None, raising=False)
+    go.straight, go.pose = straight, at
+    assert asyncio.run(go.look())
+    assert asked == [None, None] and sets == [1] and go.ready == 1.7

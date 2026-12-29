@@ -18,10 +18,16 @@ Goal (user, through the lead): a round of the pallet under 100 s. Third of three
 - A look from farther than 0.80 m, after which the truck is only aimed and looks once more, takes 6 frames for 8: one turn of the
   reading processes less, about 0.8 s on the truck. On the 89 looks of three recordings of 2026-12-29 (15 read the pallet) six
   frames read the same 15; against all eight the angle was 0.2 deg off in the middle and 1.1 deg at most, the place 2 mm at most.
-  Nearer looks keep all frames: their angle is what goes in.
+  Nearer looks keep all frames: their angle is what goes in. A look of six frames that finds the pallet nearer than the wheels
+  said is taken once more with all: three of six that see an opening shut are no majority, five of eight are.
 - `~/hwday_looks/looks_then_steers` puts both back.
 
-No stopping rule is added. A look that fails is taken again with the steering already set; a lost lease ends both as before.
+No stopping rule is added. A look that fails is taken again with the steering already set; a lost lease ends both as before. A steering
+set is not set again for the next look or the way in while the motor and its play stand as they were left.
+
+The camera's reads on the way in begin with it now, not 1.5 s before. Three of them (0.4 s and one reading) are due before the tips are
+13 cm off the face. On the truck the ways in from afar began at 26 to 35 cm; aimed, they begin at about 15 cm, where these reads are
+not asked for. One begun at 18 to 22 cm may stand there once more to look.
 
 ## Results (the mock is easier than the truck)
 
