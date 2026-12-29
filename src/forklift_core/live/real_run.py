@@ -2846,10 +2846,15 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                 else:
                     raise ValueError(f"scan source event {kind!r}")
 
+        from forklift_core.live.scan_silence import ScanSilences
+
+        silences = ScanSilences(getattr(scans, "sock", None), lambda row: box["loop"]._emit(row))  # noqa: SLF001
+
         def scan_feed(now_ns):
             scan_events(now_ns)
             loop_ = box["loop"]
             got = list(scans.scans(now_ns))
+            silences.tick(now_ns, getattr(scans, "last_rx_ns", None))
             if loop_.standstill is not None:
                 for sc in got:  # PR-c2 C-hw: the raw scans, before the layer (the standstill record's ring)
                     loop_.standstill.offer(sc)
