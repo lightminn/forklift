@@ -13,7 +13,7 @@ from collections import OrderedDict
 
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.plant.lift_timed import (
-    H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, REPORT_GAP_US, LiftPress, LiftTimedEstimator,
+    H_CHANNEL, LOWER_EXTRA_S, LOWER_FACTOR, REPORT_GAP_US, SPEED_ERROR, LiftPress, LiftTimedEstimator,
 )
 
 AT_GOAL_M = 0.004  # no press for less: a tick's worth of travel either way
@@ -27,6 +27,7 @@ KEEP_STATES = 1000
 # than this, and the lowering ends by its time.
 HELD_MA = 3000
 HELD_US = 150_000
+# The top holds the motor the same way: 0.6 to 1.5 A on the way up, 5.2 A there (truck 2026-12-22 to -29).
 SHORT_OF_FLOOR_M = 0.02  # held further above the floor than this and the count's own error: told as a short drive
 
 
@@ -170,7 +171,11 @@ class TimedLift:
 
     # ------------------------------------------------------------------ the presses
     def _goal(self, goal_m: float) -> float:
-        return min(max(float(goal_m), 0.0), self.table.raise_limit_m)
+        """The very top is a goal of its own, driven to until it holds the motor; any other stays short of it."""
+        return self.table.top_m if self._top(goal_m) else min(max(float(goal_m), 0.0), self.table.raise_limit_m)
+
+    def _top(self, goal_m: float) -> bool:
+        return abs(float(goal_m) - self.table.top_m) < 1e-6
 
     def _start(self, goal: float, now_us: int) -> dict:
         h = self.est.height_m
@@ -178,6 +183,8 @@ class TimedLift:
         need, speed = abs(goal - h), self.table.speed(way, loaded=self._loaded, volts=self._volts)
         if goal == 0.0:
             need = need * LOWER_FACTOR + LOWER_EXTRA_S * speed  # to the floor whatever the errors of both ways
+        elif way > 0 and self._top(goal):
+            need = need / (1.0 - SPEED_ERROR) + LOWER_EXTRA_S * speed  # there though the lift is slow, felt or not
         each = max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
         self.short, self.landed_m, self.sensed = False, None, False
         d = {"goal": goal, "way": way, "need_m": need, "from_m": self.est.moved_m, "phase": "release",
@@ -205,6 +212,10 @@ class TimedLift:
             self.landed_m = float(self.est.height_m)
             self.short = d["goal"] > 0.0 or (not self.support_m > 0.0
                                              and self.est.height_m > self.est.error_m + SHORT_OF_FLOOR_M)
+        elif (d["phase"] == "press" and d["way"] > 0 and self._top(d["goal"]) and self._held(d, state, on)
+              and self.est.height_m >= self.table.raise_limit_m - SHORT_OF_FLOOR_M):
+            d.update(phase="off", since_us=now)
+            self.est.set_height(self.table.top_m)
         elif d["phase"] == "press":
             if self.est.moved_m - d["from_m"] >= d["need_m"]:
                 d.update(phase="off", since_us=now)

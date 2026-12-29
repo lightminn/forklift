@@ -115,19 +115,20 @@ HUB_FIRMWARE = "/hub/firmware"
 BOOT0_PROMPT = "BOOT0 를 누른 채 전원을 껐다 켜세요 (Jetson 도 다시 켜집니다). 켜진 뒤 BOOT0 를 떼세요"
 
 
-def lift_max_m(less=0.02) -> float | None:
-    """The highest platform a pallet is picked up from (pallet_go.py goto's own rule), or, with 0.03 (pallet_put.OVER_M), put down
-    on; None: the lift was not measured."""
+def lift_max_m(puts=False) -> float | None:
+    """The highest platform a pallet is picked up from (pallet_go.py goto's own rule), or, ``puts``, put down on; None: the
+    lift was not measured."""
     from forklift_core.plant.lift_timed import load_lift_timed
+    from forklift_core.plant.put_down import put_limit_m
 
     try:
         t = load_lift_timed(REPO / "config" / "real" / "lift_timed.yaml")
     except (OSError, ValueError):
         return None
-    return None if t is None else round(t.raise_limit_m - less, 3)
+    return None if t is None else round(put_limit_m(t) if puts else t.raise_limit_m - 0.02, 3)
 
 
-LIFT_MAX_M, PUT_MAX_M = lift_max_m(), lift_max_m(0.03)
+LIFT_MAX_M, PUT_MAX_M = lift_max_m(), lift_max_m(puts=True)
 
 
 @dataclass

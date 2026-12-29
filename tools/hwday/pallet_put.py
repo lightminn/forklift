@@ -37,7 +37,7 @@ import pallet_look as pl  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, on_platform as lowered_onto  # noqa: E402
+from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
@@ -85,11 +85,6 @@ def standing(at, sh):
     """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it."""
     w, back = math.radians(at[2]), sh.axle_tip - sh.insert
     return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
-
-
-def high_put_m(t):
-    """The highest platform a pallet is put down on."""
-    return t.raise_limit_m - OVER_M
 
 
 def on_platform(drawn, at, sh, kept=None):
@@ -254,10 +249,11 @@ async def onto(c, st, a, go, put):
         if not put.get("from_m"):
             put["from_m"] = a.lift_cm / 100.0
             pg.note(a, put=put, left_s=None, press=None)
-        high = min(t.raise_limit_m, (put["on_m"] + OVER_M) / SLOW)
+        high, volts = raised_for_m(t, put["on_m"]), (c.state.get("battery") or {}).get("v")
         if high > put["from_m"]:
             say(f"포크를 플랫폼({put['on_m'] * 100:.0f} cm) 위로 올립니다", big=True)
-            await pg.press_all(c, st, a, "up", t.raise_s(high - put["from_m"], loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+            await pg.press_all(c, st, a, "up", (t.top_s(put["from_m"], loaded=True, volts=volts) if high == t.top_m else
+                                                t.raise_s(high - put["from_m"], loaded=True, volts=volts)))
         put["up"] = max(high, put["from_m"])
         pg.note(a, put=put, height_m=put["up"], left_s=None, press=None)
     a.lift_cm = (pg.noted(a).get("height_m") or put["up"]) * 100.0  # lower, where a lowering was broken off

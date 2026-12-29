@@ -545,3 +545,56 @@ def test_the_floor_told_forgets_the_landing():
     move(t, b, 0.0)
     t.floor()
     assert t.landed_m is None
+
+
+# ---------------------------------------------------------------- to the very top (docs/plans/2026-12-29-drop-height.md)
+class Topped(Board):
+    """Its forks stand at ``top`` m; the motor then draws what a held one does, ``held_ma``, else 1200."""
+
+    def __init__(self, *, top=0.28, held_ma=5200, **kw):
+        super().__init__(**kw)
+        self.top, self.held_ma, self.stood_s = top, held_ma, 0.0
+
+    def state(self):
+        s = super().state()
+        s.current_ma = (0, 0, 0, 0 if not self.duty else self.held_ma if self.duty > 0 and self.h >= self.top else 1200)
+        return s
+
+    def tick(self, frame, dt=0.01):
+        super().tick(frame, dt)
+        self.h = min(self.h, self.top)
+        self.stood_s += dt if self.duty > 0 and self.h >= self.top else 0.0
+        return self.state()
+
+
+@pytest.mark.parametrize("up", [0.85, 1.0, 1.15])
+def test_the_way_to_the_top_ends_where_it_holds_the_motor_whatever_the_speed(up):
+    b = Topped(up=up)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.h == 0.28 and b.stood_s <= 0.25 and not t.short
+    assert t.height_m == TABLE.top_m and t.error_m == 0.0  # known, not reckoned
+    move(t, b, 0.0)
+    assert b.h == 0.0 and not t.short
+
+
+@pytest.mark.parametrize("up", [0.85, 1.0, 1.15])
+def test_a_top_that_is_not_felt_is_reached_all_the_same(up):
+    b = Topped(up=up, held_ma=600)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.h == pytest.approx(0.28, abs=0.002) and not t.short and b.stood_s < 6.0
+
+
+def test_a_current_up_well_below_the_top_is_not_the_top():
+    b = Topped(top=0.10)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.presses > 2 and b.stood_s > 1.0  # pressed for its time, as any other raise
+
+
+def test_any_other_goal_still_stays_below_the_top():
+    b = Topped(up=1.15)
+    t = lift(b)
+    move(t, b, 0.27)
+    assert b.stood_s <= 0.02  # as fast as the table allows for, it ends there: never pressed on

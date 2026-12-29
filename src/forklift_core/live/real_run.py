@@ -2292,6 +2292,8 @@ def real_preconditions(prep, host, transport) -> list:
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
         prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time)
+        if facts.lift_by_time and prep.lift_timed is not None:
+            prep.lift_inputs = replace(prep.lift_inputs, top_m=prep.lift_timed.top_m, sure_m=prep.lift_timed.raise_limit_m)
     if prep.lift is not None and prep.lift.plan is not None and not facts.lift_by_time:
         # 17-a (lead 2026-12-08): the raised carry height covered by a C11 row whose reading followed the tape
         from forklift_core.live import real_lift_plan as rlp
