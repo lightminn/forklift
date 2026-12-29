@@ -350,7 +350,7 @@ def _bays_client():
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
                  "corrected_m", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
-    c.live_path, c.found_here = 0.0, lambda: False  # as if not followed (``found`` has it)
+    c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 
     async def off_loop(fn):
@@ -390,8 +390,8 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     # the other place no longer holds the scans: a wall there the truck does not see
     was = m.look
 
-    def one_left(believed, scans, driven, commit=True, also=None):
-        res = was(believed, scans, driven, commit=commit, also=also)
+    def one_left(believed, scans, driven, commit=True, also=None, wide=True):
+        res = was(believed, scans, driven, commit=commit, also=also, wide=wide)
         return res if believed[1] < 2.0 else type(res)("refused", "far", believed, (0, 0, 0))
 
     m.look = one_left
@@ -822,13 +822,13 @@ def test_one_that_arrives_where_it_was_followed_to_is_not_searched_for_about_the
         (c.home / "hwday_looks").mkdir()
         (c.home / "hwday_looks" / "long_stands").touch()
     asked, was = [], c.matcher.look
-    monkeypatch.setattr(c.matcher, "look", lambda *a, **k: asked.append(k.get("also")) or was(*a, **k))
+    monkeypatch.setattr(c.matcher, "look", lambda *a, **k: asked.append(k.get("also") is not None and k["wide"]) or was(*a, **k))
     c.live_path = c.belief.path_m + 1.4 - since_m
     c.stood_at = ((c.belief.corr[0] - out_m, *c.belief.corr[1:]), 0)
     st, looks = go((0.6, 0.0, 0.0), (0.58, 0.0, 0.0), 1.4, everywhere=False)
     assert st == "accepted" and (looks[0].get("quick") == "ok") is quick and "map" not in looks[0]
     assert c.belief.pose(c.state())[:2] == pytest.approx((0.6, 0.0), abs=0.02)
-    assert len(asked) == 1 and (asked[0] is None) is quick
+    assert len(asked) == 1 and asked[0] is not quick
 
 
 def test_a_truck_carried_since_is_found_by_the_whole_map(found):
@@ -1022,6 +1022,21 @@ def test_a_belief_a_centimetre_off_the_encoders_is_held_to_their_bound_too():
     c, look, true = _repeated_client("waves", (0.845, 0.0, 0.0), (0.854, 0.0, 0.0), 4.0)
     assert look((0.0, 0.0, 0.0), whole=False) == "refused"
     assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+
+
+@pytest.mark.parametrize("room,wheels,belief,path", [
+    ("waves", (0.845, 0.0, 0.0), (0.854, 0.0, 0.0), 4.0), ("waves", (0.80, 0.0, 0.0), (0.90, 0.0, 0.0), 4.0)])
+def test_the_quick_look_on_arriving_does_not_take_the_next_repeat_either(room, wheels, belief, path):
+    """Codex 2026-12-30 P1: the match of 0.4 m ago lets the quick look be asked, and it asked about the belief alone."""
+    import types
+
+    c, look, true = _repeated_client(room, wheels, belief, path)
+    c.found, c.live_path = True, path - 0.4
+    c.found_here = types.MethodType(gd.GotoClient.found_here, c)
+    assert c.found_here() and look((0.0, 0.0, 0.0), whole=False) == "refused"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["quick"] == rec["reason"] == "ambiguous"
+    assert not c.found_here(carried=True)  # 4 m since it stood: one that may have been carried off is looked for on the whole map
 
 
 def test_a_belief_beside_the_encoders_is_searched_about_along_and_turned_at_once():
@@ -2482,7 +2497,7 @@ def test_a_truck_that_stands_already_does_not_begin_to_stand_anew_for_a_look(mon
     assert min(s[0] for s in again) > max(stamps)
 
 
-@pytest.mark.parametrize("why", ["rolled", "not_seen"])
+@pytest.mark.parametrize("why", ["rolled", "not_seen", "crept", "link_stood", "lidar_away"])
 def test_scans_from_before_the_stand_are_none_of_it(monkeypatch, why):
     import asyncio
 
@@ -2494,6 +2509,20 @@ def test_scans_from_before_the_stand_are_none_of_it(monkeypatch, why):
             c.state()
         c.clock.v = 0.0
         c.step()
+    elif why == "crept":  # 12 mm between two states looked at (Codex 2026-12-30)
+        c.clock.v = 0.12
+        c.step()
+        c.clock.v = 0.0
+        c.step()
+    elif why == "link_stood":  # asked for, and the same state each time
+        for _ in range(8):
+            c.clock.t += 0.1
+            c.state()
+    elif why == "lidar_away":  # it stood, and the scans are old
+        for _ in range(20):
+            c.step()
+            c.p.scans.pop()
+            c.state()
     else:
         for _ in range(8):  # nobody looked at the states for that long: what it did meanwhile is not known
             c.step()

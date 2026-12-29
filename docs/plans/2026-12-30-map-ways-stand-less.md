@@ -16,16 +16,27 @@ The same scans matched about the followed place alone take 0.1 to 0.4 s.
 ## The change
 
 - A stand counts from when it began, not from when a look asks for it. The look takes the newest scans of the stand that no
-  look before it took; scans from before the stand never count.
+  look before it took; scans from before the stand never count. Wheels turned by 3 mm begin another stand, as does half a
+  second with no new state; scans more than a second older than the newest state are not taken (the LiDAR was away): new
+  ones are waited for, up to 3 s as before.
 - The quick match about the followed place, which a goal's first look has used since 2026-12-25, is also the first one asked
   on arriving. All its conditions stay (found by the whole map before, no rival, no doubt, the match within the encoders'
-  bound). What it refuses is searched for as before, with the same scans.
-- "Rolled 1 m without a match" counts from the last match, on the way or standing, not from the last standing one alone.
+  bound). What it refuses is searched for as before, with the same scans. It now also looks from the bound about the encoders'
+  place, at 10 starts where the long search takes 85.
+- "Rolled 1 m without a match" counts from the last match, on the way or standing, not from the last standing one alone. A look
+  because the truck may have been moved by somebody is as before.
 
 `~/hwday_looks/long_stands` puts all three back, read at every look.
 
-No stopping rule is added or tightened. A room that repeats itself still gets the wide search: the quick match answers
-"ambiguous" there (tests/unit/tools/test_goto_drive.py).
+No stopping rule is added or tightened.
+
+## A room that repeats itself (Codex, one round, 2026-12-30)
+
+As first written the quick match asked about the followed place alone. In a room repeating every 0.70 m, the truth 0.545 m from
+the encoders' place and 0.554 m from the followed one (the bound 0.55 m), it took the next repeat as the only place: the truck
+would have arrived 0.55 m off. Hence the ten starts about the encoders' place. In 64 constructed cases of two repeating rooms
+(the encoders 0.53 to 1.0 m, the followed place 1 or 10 cm beside them) it took none that the long search refuses, in a third
+of its time.
 
 ## What the encoders' search would have said on the truck
 
