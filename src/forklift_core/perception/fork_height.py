@@ -203,8 +203,9 @@ class ForksSeen:
 
 
 def read_forks(scene, on_m: float, down_m: float, up) -> ForksSeen:
-    """``scene``: a ``SceneInput``; its pose is not used, ``up`` is. ``on_m`` > 0: the platform's height as drawn, looked for too; its top alone, or the floor alone, says
-    nothing of it (a lower one than drawn would leave the pallet in the air)."""
+    """``scene``: a ``SceneInput``; its pose is not used, ``up`` is. ``on_m`` > 0: the platform's height as drawn, looked for too; its top
+    alone, or the floor alone, says nothing of it (a lower one than drawn would leave the pallet in the air), nor do two layers that have the
+    forks elsewhere than the floor itself has them (the forks at 25 cm over a floor, taken for 2 cm over a 10 cm platform: truck 2026-12-29)."""
     k = scene.intrinsics
     floor = floor_under(scene.depth_m, (k.fx, k.fy, k.cx, k.cy), up)
     over = step = None
@@ -218,7 +219,22 @@ def read_forks(scene, on_m: float, down_m: float, up) -> ForksSeen:
         level = raised(replace(scene, base_from_optical=tf), on_m, down_m)[1]
         if level.surface and level.room:
             over, step = float(level.lens_m) - down_m, float(level.room_m) - float(level.lens_m)
+            if floor.lens_m is not None and min(abs(floor.lens_m - down_m - m) for m in (over, over + step)) > JUMP_M:
+                over = step = None
     return ForksSeen(floor.lens_m, floor.why, over, step)
 
 
-__all__ = ["FloorSeen", "ForkHeight", "ForksSeen", "Height", "Settings", "floor_under", "load_settings", "read_forks"]
+NOTE_FILE = "fork_height.json"  # in ~/hwday_looks, by whoever has the camera: {"at": wall clock s of the frame, "lens_m"}
+
+
+def note(folder: Path, at_s: float, lens_m: float | None) -> None:
+    """For the console, which has no camera then."""
+    import json
+    import os
+
+    part = Path(folder) / (NOTE_FILE + ".part")
+    part.write_text(json.dumps({"at": at_s, "lens_m": lens_m}))
+    os.replace(part, Path(folder) / NOTE_FILE)
+
+
+__all__ = ["FloorSeen", "ForkHeight", "ForksSeen", "Height", "Settings", "floor_under", "load_settings", "note", "read_forks"]

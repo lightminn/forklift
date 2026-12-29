@@ -609,9 +609,13 @@ class Bridge:
         if gate is not None:
             gate.lost("disconnect")  # the hand-over stand window starts again on the next connection
 
+    fork_shown = None  # forklift_core.live.fork_shown.ForkShown, a lift without its encoder
+
     def _on_state(self, state: McuState, received_ns: int) -> None:
         """Only the STATEs the host accepted reach the safety speed (Codex impl P2-7)."""
         self._last_rx_ns = received_ns  # kept here: the host forgets its receipt time on a disconnect
+        if self.fork_shown is not None:
+            self.fork_shown.state(state, received_ns)
         sample = Sample(received_ns, state)
         self.core.note_state(state)  # the watch's view of every accepted STATE (plan 2026-12-11-fw-minimal-stops 2)
         # DEGRADE (plan 2.6's order): the MT reading and the steering's state settle first, and the scan permit's
@@ -952,6 +956,8 @@ class Bridge:
                     msg["site_map"] = site
             # the arm generation the board itself has armed for and drives by (None: not yet): what a script waits for
             msg["board_ready"] = self.core.bound_gen if self.core.phase == rt.READY else None
+            if self.fork_shown is not None:  # the forks' height by the camera on them, and what it rests on
+                msg["fork"] = self.fork_shown.view(now_ns, driving=reading is not None and reading.speed.valid and abs(reading.speed.signed_mps) > 0.01)
             # battery plan 3: the board's averaged PC5 reading, in volts by the unmeasured scale (display only)
             msg["battery"] = battery_view(None if st is None else st.battery_adc, getattr(self, "battery_scale", None))
             if self.live_slam is not None:
@@ -1877,7 +1883,7 @@ def start_camera(bridge, store, record, *, opener=None):
                 store, epoch=bridge.epoch, hold_factory=teleop_camera.hold_from_files,
                 model_of=lambda owner: teleop_camera.model_from_files(owner, vehicle_yaml=VEHICLE_YAML,
                                                                      lift=bridge.vehicle.lift),
-                depth_of=_depth_binder(store, bridge.epoch))
+                depth_of=_depth_binder(store, bridge.epoch, bridge.fork_shown))
     def off(why) -> None:
         print(f"teleop_bridge: the camera picture is off ({why})", file=sys.stderr, flush=True)
         bridge.start_notes.append(f"카메라 없음({why}) — 조종은 그대로")
@@ -1936,7 +1942,20 @@ def start_camera(bridge, store, record, *, opener=None):
     return camera, camera.hold.close
 
 
-def _depth_binder(store, epoch):
+def _fork_shown(vehicle):
+    """Shown only: without it the page has no height, and the drive is the same."""
+    try:
+        from forklift_core.live.fork_shown import ForkShown
+        from forklift_core.plant.lift_timed import load_lift_timed
+
+        lift = getattr(vehicle, "lift", None)
+        return ForkShown(load_lift_timed(LIFT_TIMED_YAML), 1 if lift is None else int(lift.value("duty_sign") or 1))
+    except Exception as exc:  # noqa: BLE001
+        print(f"teleop_bridge: no fork height ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
+        return None
+
+
+def _depth_binder(store, epoch, forks=None):
     """Teleop console (d): the depth display made here, before the camera's opening thread, so that thread only binds
     it to the owner within the open's deadline (Codex depth r1 P2); a display that could not be made is that thread's
     depth reason, never the colour picture's."""
@@ -1958,6 +1977,7 @@ def _depth_binder(store, epoch):
         # numbers start over -- Codex #27 r1 P2-6)
         d = spare.pop() if spare else teleop_depth.DepthDisplay(store, epoch=epoch)
         d.loss_probe = owner.loss_probe
+        d.forks, d.intrinsics = forks, lambda: owner.depth_intrinsics
         return d
     return depth_of
 
@@ -2607,6 +2627,7 @@ def _main(argv, stop_asked: dict) -> int:
                         record.put_row({"t": "slam_error", "error": f"{type(exc).__name__}: {exc}"[:500]})
             if record is not None:
                 record.put_row({"t": "slam_pose", **bridge.slam_pose})
+        bridge.fork_shown = _fork_shown(bridge.vehicle)
         if args.camera == "auto" and synthetic is None:
             camera, camera_close = start_camera(bridge, store, record)
         # #27 (Codex r2 P2-6): colour still silent after the open's reset -- no colour picture declared, no video
