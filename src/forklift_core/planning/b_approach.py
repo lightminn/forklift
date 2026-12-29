@@ -596,6 +596,7 @@ class BApproach:
     other_gaps: dict | None = None  # name -> the truck's smallest distance to it on the path (None: none were given)
     out_of_time: bool = False  # a way round the other pallets was still being looked for when its time ended
     back_off: dict | None = None  # the straight back from a start too close to the pallet (``_backs_off``)
+    short_late: bool = False  # a shorter last straight was still being looked for when its share of the time ended
     shut: dict | None = None  # what stands in the last straight, where no way can end (``shut_by``)
 
 
@@ -697,6 +698,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                           "expansions": int(result.expanded_nodes)})
         return result
 
+    timed = []  # the shorter last straights whose share of the time ended: told beside the answer, the asker's other tries come first
+
     def done(plan):
         warn = tuple(warnings)
         if plan.success and np.any(np.asarray(plan.approach.directions) < 0):
@@ -707,7 +710,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 warn = warn + ("b_reads_first",)
         if plan.success and turns_s > 0.0:
             warn = warn + ("b_short_turns",)
-        return BApproach(plan, straight, warn, geo, d_now, back_off=dict(backed) if backed else None)
+        return BApproach(plan, straight, warn, geo, d_now, back_off=dict(backed) if backed else None, short_late=bool(timed))
 
     props = scenario_props(scenario)
     more = getattr(scenario, "others", None)  # the map's, beside what B saw (the same names once)
@@ -756,7 +759,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
         return done(MissionPlan(True, "approach_only", approach=back))
 
+    usual = straight, geo
+
     def way(also=(), limit=None):
+        nonlocal straight, geo
+        straight, geo = usual  # what a way before this one took is that way's
         if read_half_rad is not None:
             return reads()
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
@@ -786,6 +793,22 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 approach = rest
                 if rest.success and off["length_m"] > 0.0:
                     approach = _join_prefix(_straight_path(start, end, -1), rest, dict(off), "start_backoff")
+        elif approach.status == "invalid_goal" and _straight_m is None and not turns_s > 0.0:
+            # the usual straight begins where something stands (the other side of an aisle under 2.45 m): a shorter one to the same stop
+            for last in (x for x in BACK_OFF_STRAIGHTS_M if x < straight):
+                geo_ = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=last)
+                to = site_poses(target_pickup, geo_)  # none has room: what stands in the shortest is what is told
+                # half of the asker's time that is left at most: its other tries come after these (a way's ``limit`` is a share already)
+                now, until = time.monotonic(), deadline
+                if until is not None:
+                    until = now + (until.seconds if hasattr(until, "seconds") else float(until) - now) / 2
+                rest = note("approach_search", search(start, pallet, also, op.sooner(until, limit), to))
+                if rest.status == "timeout":
+                    timed.append(last)
+                elif rest.status != "invalid_goal" and (rest.success or approach.status == "invalid_goal"):
+                    approach, straight, geo = rest, last, geo_
+                if rest.success:
+                    break  # else the shorter one, too
         if trace is not None:
             trace[-1]["clearance_m"] = float(approach_config.clearance_m)
 
@@ -834,9 +857,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return {"blocking": gone}
         return {"close": True} if op.near(poses, truck_parts, others) else {}
 
-    if op.touched(clear):  # every way ends on this straight, but one that backs off first and takes a shorter one
+    if op.touched(clear):  # every way ends on this straight, but one that backs off first or has no room for it, and takes a shorter one
         got = way() if back_off_m > 0.0 else None
-        if got is None or got.back_off is None or not got.plan.success or "blocking" in (met := judge(got)):
+        if got is None or (got.back_off is None and got.straight_m == usual[0]) or not got.plan.success or "blocking" in (met := judge(got)):
             return refused("approach:straight_collision", clear)
         return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
                        other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
