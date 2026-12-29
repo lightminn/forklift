@@ -28,7 +28,7 @@ import { createSendGapMeter, pageReport } from "./sendgap.js";
 import { driveSiteMap, fetchSiteBitmap, SiteMapFetcher, siteMapToDraw, viewGenMatches } from "./sitemap.js";
 import { createSpot, createSpotTask, goalOf, leftWords, watched } from "./spot.js";
 import { createSurveyTask, madeOf, newName, newTitle, START_MS, stoodOf, titleOf, unseenOf } from "./surveys.js";
-import { batteryWords, createCountdown, forkWords, inWords, onTheWay, readyIn, STILL, waitWords } from "./words.js";
+import { batteryWords, createCountdown, forkHeight, forkWords, inWords, onTheWay, readyIn, STILL, waitWords } from "./words.js";
 
 const $ = (id) => document.getElementById(id);
 const now = () => performance.now();
@@ -1182,7 +1182,7 @@ function draw() {
   const began = hub.status?.survey?.build?.started;
   set("built", Number.isFinite(began) && Date.now() / 1000 >= began ? `${mins(Date.now() - began * 1000)} 지났습니다.` : "");
   set("forknote", v.driving ? forkWords(st) : "");
-  set("lift", Number.isFinite(st?.lift_m) ? `${Math.round(st.lift_m * 100)} cm` : "");
+  set("lift", forkHeight(st));
   document.querySelectorAll('[data-live="ready"]').forEach((e) => { e.style.width = `${Math.round((S.wait?.part ?? 0) * 100)}%`; });
   document.querySelectorAll("[data-fork]").forEach((b) => b.classList.toggle("off", Boolean(v.driving) && !(b.dataset.fork === "1" ? lift.up : lift.down) && held.fork === null));
 }

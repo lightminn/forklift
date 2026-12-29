@@ -699,7 +699,7 @@ const THIS_MISSION = new Set([...LATEST_ONLY, "obstacle_replans_spent"]);  // it
 export function liftEstimateText(e) {
   if (!e || !Number.isFinite(e.height_m)) return "";
   const cm = (v) => (Number(v) * 100).toFixed(1);
-  const parts = [`높이 추정 약 ${cm(e.height_m)} cm(구동 시간) · 오차 ±${cm(e.error_m)} cm`];
+  const parts = [`높이 추정 약 ${cm(e.height_m)} cm(${e.source === "camera" ? "카메라" : "구동 시간"}) · 오차 ±${cm(e.error_m)} cm`];
   if (e.lost) parts.push("엔코더가 끊겨 마지막으로 잰 높이에서 이어 셉니다");
   if (e.uncertain) parts.push("보드 상태를 잠깐 못 받아 더 어긋났을 수 있습니다");
   if (e.duty_differs) parts.push("속도를 잴 때와 다른 힘으로 돌렸습니다");

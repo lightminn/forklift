@@ -106,6 +106,13 @@ export function driveWords(st, { mine = false } = {}) {
   return "지금 몰 수 있습니다. [운전하기]를 누르세요.";
 }
 
+// the lift's encoder, else the camera on the forks, else the lift's drive time since the camera last told
+export function forkHeight(st) {
+  const f = st?.fork ?? st?.lift_estimate;
+  if (Number.isFinite(st?.lift_m)) return `${Math.round(st.lift_m * 100)} cm`;
+  return Number.isFinite(f?.height_m) ? `약 ${Math.round(f.height_m * 100)} cm${f.source === "camera" ? "" : " (시간으로 셈)"}` : "";
+}
+
 // Why the fork buttons do nothing now; "" when they work.
 export function forkWords(st) {
   const j = st?.parts?.lift_jog;

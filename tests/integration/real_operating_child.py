@@ -160,6 +160,11 @@ def main() -> int:
             import fake_recognition
 
             fake_recognition.install(cfg["fake_owner"]["reads"])
+    if cfg.get("fork_camera") is not None:
+        sys.path.insert(0, str(REPO / "tests" / "integration"))
+        import fake_fork_camera
+
+        fake_fork_camera.install(cfg["fork_camera"])
     try:
         return tool.run_real(args, transport_factory=factory, owner_factory=owner_factory)
     finally:
