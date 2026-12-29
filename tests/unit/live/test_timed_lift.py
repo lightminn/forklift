@@ -545,3 +545,77 @@ def test_the_floor_told_forgets_the_landing():
     move(t, b, 0.0)
     t.floor()
     assert t.landed_m is None
+
+
+# ---------------------------------------------------------------- to the very top (docs/plans/2026-12-29-drop-height.md)
+class Topped(Board):
+    """Its forks stand at ``top`` m; the motor then draws what a held one does, ``held_ma``, else 1200."""
+
+    def __init__(self, *, top=0.28, held_ma=5200, way_ma=1200, **kw):
+        super().__init__(**kw)
+        self.top, self.held_ma, self.way_ma, self.stood_s = top, held_ma, way_ma, 0.0
+
+    def state(self):
+        s = super().state()
+        s.current_ma = (0, 0, 0, 0 if not self.duty else self.held_ma if self.duty > 0 and self.h >= self.top else self.way_ma)
+        return s
+
+    def tick(self, frame, dt=0.01):
+        super().tick(frame, dt)
+        self.h = min(self.h, self.top)
+        self.stood_s += dt if self.duty > 0 and self.h >= self.top else 0.0
+        return self.state()
+
+
+@pytest.mark.parametrize("up", [0.85, 1.0, 1.15])
+def test_the_way_to_the_top_ends_where_it_holds_the_motor_whatever_the_speed(up):
+    b = Topped(up=up)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.h == 0.28 and b.stood_s <= 0.25 and not t.short
+    assert t.height_m == TABLE.top_m and t.error_m == 0.0  # known, not reckoned
+    move(t, b, 0.0)
+    assert b.h == 0.0 and not t.short
+
+
+@pytest.mark.parametrize("up", [0.85, 1.0, 1.15])
+def test_a_top_that_is_not_felt_is_reached_all_the_same(up):
+    b = Topped(up=up, held_ma=600)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.h == pytest.approx(0.28, abs=0.002) and not t.short and b.stood_s < 6.0
+
+
+def test_a_current_up_well_below_the_top_is_not_the_top():
+    b = Topped(top=0.10)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.presses > 2 and b.stood_s > 1.0  # pressed for its time, as any other raise
+
+
+def test_any_other_goal_still_stays_below_the_top():
+    b = Topped(up=1.15)
+    t = lift(b)
+    move(t, b, 0.27)
+    assert b.stood_s <= 0.02  # as fast as the table allows for, it ends there: never pressed on
+
+
+@pytest.mark.parametrize("up", [0.85, 1.0])
+def test_a_load_that_draws_as_much_all_the_way_is_not_taken_for_the_top(up):
+    """Codex: 3 A on the way up of a loaded lift would have ended it 4 to 8 cm below the height it was then said to have."""
+    b = Topped(up=up, way_ma=3300, held_ma=5600)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.h == pytest.approx(0.28, abs=0.002) and t.height_m == TABLE.top_m and not t.short
+
+
+def test_off_a_high_platform_the_forks_still_go_up_the_little_way():
+    """Codex: a goal over the reckoned limit was cut below where they stood, and the blades were pulled out along the platform."""
+    b = Topped()
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    at = b.h = TABLE.top_m - 0.03
+    t.stands_at(at)
+    assert not t.done(at + 0.01, 1)
+    move(t, b, at + 0.01)
+    assert b.h == pytest.approx(at + 0.01, abs=0.002) and b.stood_s <= 0.25

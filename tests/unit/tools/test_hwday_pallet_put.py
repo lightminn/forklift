@@ -321,6 +321,14 @@ def test_the_press_ends_where_the_floor_holds_the_motor_with_the_steering_held_a
     assert lift.teleop == teleop and lift.check == check
 
 
+def test_from_the_very_top_onto_a_high_platform(tmp_path, monkeypatch):
+    """Codex: forks put at the top for a platform 0.16 m high or more were refused their way down."""
+    lift = Lift(tmp_path, high=0.252, floor=0.20)
+    lowered(monkeypatch, lift, 25.2, on_m=0.20)
+    assert lift.h == 0.20 and lift.us / 1e6 == pytest.approx(0.052 / 0.0705 + 0.16, abs=0.04)
+    assert pp.parsed(["down", "--lift-cm", "25.2"]).lift_cm == 25.2
+
+
 @pytest.mark.parametrize("kw,why", [
     (dict(held_ma=600), "바닥에 닿은 전류가 안 보임"),  # the forks never seen to stand
     (dict(faults=["CURRENT_SENSE_INVALID"]), "바닥에 닿은 전류가 안 보임"),
@@ -698,7 +706,7 @@ def test_what_makes_no_sense_is_refused(argv):
 
 
 def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
-    a, c = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=22.0), SimpleNamespace(state={"mode": "PAUSED", "lease": {"holder": None}})
+    a, c = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=25.5), SimpleNamespace(state={"mode": "PAUSED", "lease": {"holder": None}})
     with pytest.raises(pp.End, match="승강 끝"):
         asyncio.run(pp.ready(c, a))
     a.kind = "out"  # no lowering in it
