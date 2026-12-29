@@ -1,0 +1,273 @@
+"""A low platform on the map from looks at it from several places: what each look saw of its top and of the floor round it, put
+together, and the rectangles that make it up, each with the sides nobody has seen yet.
+
+One look (platform_outline.cells) says of 2 cm cells whether the camera saw the platform's top or the floor there. The truck's place
+on the map is 1 to 3 cm and about 1 deg off from stand to stand, so a look is first moved onto what the others saw. No scipy."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+CELL_M = 0.02
+HALF_M = 2.5  # of the map about the point the person touched
+MOVED = (0.03, 0.03, math.radians(1.2))  # what a stand is off by, 1 sigma
+MOVE_COST = 20.0  # cells that have to agree better for a move of 1 sigma: 3 cm across an edge of 0.8 m are 60, two looks from
+# opposite ends share no edge along their way and leave the truck's own place as it is
+STRIP_M = 0.04
+PARTS, LEAST_STRIPS = 3, 3  # rectangles at most; strips in one at least
+PART_COST = 0.35  # m of ends off their rectangle's, summed over the strips, that one more has to save
+LEAST_CELLS = 100  # 0.04 m2
+TOUCH_M = 0.10  # a finger on the map is off by
+LOOSE_OUT_M = 0.06  # its middle past the rectangles
+LOOSE_CELLS, LOOSE_M, CRUMBS = 12, 0.8, 3  # a piece of the top seen by itself, so near: the platform may go on to it
+NEXT_M, HIDDEN_M = 0.10, 0.60  # the floor this near an end shows it, farther by what the platform hides behind it from the lens, at most so much
+
+
+@dataclass(frozen=True)
+class Part:
+    x: float  # its middle on the map
+    y: float
+    yaw: float
+    depth: float  # along the yaw
+    width: float
+    unseen: tuple  # of ("front", "back", "right", "left"), the front where its yaw comes in (platforms.js EDGES): a side nobody saw the floor beside
+
+
+def _turned(x, y, w):
+    c, s = math.cos(w), math.sin(w)
+    return x * c - y * s, x * s + y * c
+
+
+def _touching(m, seed):
+    """The cells of ``m`` one can reach from ``seed`` (cells) through neighbours."""
+    f = seed & m
+    while True:
+        g = f.copy()
+        g[1:] |= f[:-1]
+        g[:-1] |= f[1:]
+        g[:, 1:] |= f[:, :-1]
+        g[:, :-1] |= f[:, 1:]
+        g &= m
+        if (g == f).all():
+            return f
+        f = g
+
+
+class PlatformMap:
+    def __init__(self, at):
+        self.at, self.n = (float(at[0]), float(at[1])), round(2 * HALF_M / CELL_M)
+        self.on, self.seen = np.zeros((self.n, self.n)), np.zeros((self.n, self.n))
+        self.moved = []  # what each look was moved by: m, m, rad about the truck
+        self.eyes = []  # (x, y) of the lens on the map, and how much of its distance to an end is hidden behind it
+
+    def _index(self, x, y):
+        i = np.floor((x - self.at[0] + HALF_M) / CELL_M).astype(int)
+        j = np.floor((y - self.at[1] + HALF_M) / CELL_M).astype(int)
+        return i, j, (i >= 0) & (j >= 0) & (i < self.n) & (j < self.n)
+
+    def add(self, cells, pose, lens, top, lens_high):
+        """What platform_outline.cells gave, from the truck, its ``lens`` (x, y) in it; ``pose``: the truck's on the map, (x, y, rad)."""
+        cells = np.asarray(cells, float).reshape(-1, 3)
+        if not len(cells):
+            return
+        by = self._onto(cells, pose) if self.on.any() and (cells[:, 2] > 0.5).any() else (0.0, 0.0, 0.0)
+        x, y = _turned(cells[:, 0], cells[:, 1], pose[2] + by[2])
+        i, j, ok = self._index(x + pose[0] + by[0], y + pose[1] + by[1])
+        np.add.at(self.on, (i[ok], j[ok]), cells[ok, 2])
+        np.add.at(self.seen, (i[ok], j[ok]), 1.0)
+        self.moved.append(by)
+        lx, ly = _turned(lens[0], lens[1], pose[2] + by[2])
+        self.eyes.append((lx + pose[0] + by[0], ly + pose[1] + by[1], 0.0 if not top or lens_high <= top else top / (lens_high - top)))
+
+    def is_there(self, parts) -> bool:
+        """Whether ``parts`` are what was touched: on it to within TOUCH_M, or the floor was seen there and they are the nearest."""
+        for p in parts:
+            u, v = _turned(self.at[0] - p.x, self.at[1] - p.y, -p.yaw)
+            if abs(u) < p.depth / 2 + TOUCH_M and abs(v) < p.width / 2 + TOUCH_M:
+                return True
+        m, r = self.n // 2, round(TOUCH_M / CELL_M)
+        near = np.s_[m - r:m + r, m - r:m + r]
+        return bool(parts) and int((self.seen[near] > 0).sum()) >= 10 and not (self.on[near] > 0.5 * self.seen[near]).any()
+
+    def _loose(self, top, one, floor):
+        """[(cell of ``one``, the middle of it)] of the pieces of ``top`` near ``one`` with no floor seen between them; far off a top is
+        seen in crumbs, those within CRUMBS cells of each other are one piece."""
+        reach, got = round(LOOSE_M / CELL_M), []
+        rim = np.argwhere(one & ~(np.roll(one, 1, 0) & np.roll(one, -1, 0) & np.roll(one, 1, 1) & np.roll(one, -1, 1)))
+        lo, hi = np.maximum(rim.min(0) - reach, 0), rim.max(0) + reach + 1
+        rest = np.zeros_like(top)
+        rest[lo[0]:hi[0], lo[1]:hi[1]] = (top & ~one)[lo[0]:hi[0], lo[1]:hi[1]]
+        wide = rest.copy()
+        for _ in range(CRUMBS):
+            w = wide.copy()
+            w[1:] |= wide[:-1]
+            w[:-1] |= wide[1:]
+            w[:, 1:] |= wide[:, :-1]
+            w[:, :-1] |= wide[:, 1:]
+            wide = w
+        while rest.any():
+            seed = np.zeros_like(top)
+            seed[tuple(np.argwhere(rest)[0])] = True
+            c = np.argwhere(_touching(wide, seed) & rest)
+            rest[c[:, 0], c[:, 1]] = False
+            if len(c) < LOOSE_CELLS:
+                continue
+            d = ((rim[:, None, :] - c[None, :, :]) ** 2).sum(-1)
+            a, b = (q[k] for q, k in zip((rim, c), np.unravel_index(int(d.argmin()), d.shape), strict=True))
+            way = np.rint(np.linspace(a, b, 2 * int(math.dist(a, b)) + 2)).astype(int)
+            if d.min() <= reach**2 and not floor[way[:, 0], way[:, 1]].any():
+                got.append((a, np.rint(c.mean(0)).astype(int)))
+        return got
+
+    def _next(self, x, y, wx, wy):
+        """How far past an end at (x, y), its outside along (wx, wy), the floor may begin to be seen."""
+        far = 0.0
+        for ex, ey, part in self.eyes:
+            d = math.hypot(x - ex, y - ey)
+            if (x - ex) * wx + (y - ey) * wy > 0.5 * d:
+                far = max(far, part * d)
+        return NEXT_M + min(far, HIDDEN_M)
+
+    def _onto(self, cells, pose):
+        """The move by which the look agrees best with what is there, a stand's own scatter counted against it."""
+        had = self.seen > 0
+        share = np.where(had, self.on / np.maximum(self.seen, 1.0), 0.0)
+
+        def off(v):
+            x, y = _turned(cells[:, 0], cells[:, 1], pose[2] + v[2])
+            i, j, ok = self._index(x + pose[0] + v[0], y + pose[1] + v[1])
+            both = had[i[ok], j[ok]]
+            wrong = np.abs(share[i[ok], j[ok]] - cells[ok, 2])[both].sum() if both.any() else 0.0
+            return wrong + MOVE_COST * sum((q / s) ** 2 for q, s in zip(v, MOVED, strict=True))
+
+        v = np.zeros(3)
+        least, step = off(v), np.array([0.03, 0.03, math.radians(1.0)])
+        while step[0] > 2e-3:
+            better = False
+            for k in range(3):
+                for sign in (1.0, -1.0):
+                    new = v.copy()
+                    new[k] += sign * step[k]
+                    if (c := off(new)) < least - 1e-9:
+                        v, least, better = new, c, True
+            if not better:
+                step /= 2
+        return tuple(float(q) for q in v)
+
+    def parts(self, near=None) -> list[Part]:
+        """The rectangles of the platform nearest ``near`` (the point touched), [] where none is seen."""
+        share = self.on / np.maximum(self.seen, 1.0)
+        top, floor = (self.seen > 0) & (share > 0.5), (self.seen > 0) & (share <= 0.5)
+        between = np.zeros_like(top)  # two rows of the camera
+        between[1:-1] = top[:-2] & top[2:]
+        between[:, 1:-1] |= top[:, :-2] & top[:, 2:]
+        top = top | between & ~floor
+        near = self.at if near is None else near
+        mid = (np.arange(self.n) + 0.5) * CELL_M - HALF_M
+        gx, gy = np.meshgrid(mid + self.at[0], mid + self.at[1], indexing="ij")
+        far, one = np.hypot(gx - near[0], gy - near[1]), None
+        left = top.copy()
+        while left.any():
+            seed = np.zeros_like(top)
+            seed[np.unravel_index(int(np.where(left, far, np.inf).argmin()), top.shape)] = True
+            f = _touching(top, seed)
+            left &= ~f
+            if f.sum() >= LEAST_CELLS:
+                one = f
+                break
+        if one is None:
+            return []
+        rim = one & ~(np.roll(one, 1, 0) & np.roll(one, -1, 0) & np.roll(one, 1, 1) & np.roll(one, -1, 1))
+        fits = [self._cut(gx, gy, one, floor, w) for w in self._ways(gx[rim], gy[rim])]
+        parts = min(fits, key=lambda q: q[0])[1]
+        for a, b in self._loose(top, one, floor):  # a side towards such a piece is not its end yet
+            ax, ay, bx, by = (float(g[tuple(q)]) for q in (a, b) for g in (gx, gy))
+
+            def out(p, x, y):
+                u, v = _turned(x - p.x, y - p.y, -p.yaw)
+                return max((u - p.depth / 2, "back"), (-u - p.depth / 2, "front"), (v - p.width / 2, "left"), (-v - p.width / 2, "right"))
+            if min(out(p, bx, by)[0] for p in parts) < LOOSE_OUT_M:  # a crumb of an edge that is drawn there already
+                continue
+            k = min(range(len(parts)), key=lambda k: out(parts[k], ax, ay)[0])
+            side = out(parts[k], bx, by)[1]
+            if side not in parts[k].unseen:
+                parts[k] = replace(parts[k], unseen=(*parts[k].unseen, side))
+        return parts
+
+    @staticmethod
+    def _ways(x, y):
+        """The two headings its sides run along: there the rim lies in the fewest lines."""
+        def lines(w):
+            u, v = _turned(x - x.mean(), y - y.mean(), -w)
+            return sum(float((np.histogram(q, np.arange(-3.0, 3.0, 0.025))[0] ** 2).sum()) for q in (u, v))
+        w = max((math.radians(q) for q in np.arange(0.0, 90.0, 1.0)), key=lines)
+        w = max((w + math.radians(q) for q in np.arange(-1.0, 1.01, 0.25)), key=lines)
+        return w, w + math.pi / 2
+
+    def _cut(self, gx, gy, one, floor, w):
+        """(what it costs, the rectangles) with the strips along ``w``."""
+        x0, y0 = float(gx[one].mean()), float(gy[one].mean())
+        u, v = _turned(gx - x0, gy - y0, -w)
+        across = v[one]
+        lo, hi = np.percentile(across, 0.5) - CELL_M / 2, np.percentile(across, 99.5) + CELL_M / 2
+        n = max(LEAST_STRIPS, round((hi - lo) / STRIP_M))
+        strip = (hi - lo) / n
+        which = np.floor((v - lo) / strip).astype(int)
+        cw, sw = math.cos(w), math.sin(w)
+
+        def next_(a, b, way, side=0):  # at (a, b) of the strips' frame, outwards along them or, ``side``, across
+            x, y = _turned(a, b, w)
+            return self._next(x0 + x, y0 + y, *((-sw * way, cw * way) if side else (cw * way, sw * way)))
+        ends, known = np.zeros((n, 2)), np.zeros((n, 2), bool)
+        for k in range(n):
+            mine = which == k
+            q = np.sort(u[mine & one])
+            if not len(q):
+                ends[k] = np.nan
+                continue
+            a, b = q[min(1, len(q) - 1)] - CELL_M / 2, q[-min(2, len(q))] + CELL_M / 2
+            beyond = u[mine & floor]
+            mid = lo + (k + 0.5) * strip
+            ends[k] = a, b
+            known[k] = ((beyond < a) & (beyond > a - next_(a, mid, -1))).sum() >= 2, ((beyond > b) & (beyond < b + next_(b, mid, 1))).sum() >= 2
+        there = np.isfinite(ends[:, 0])
+        for q in (0, 1):
+            ends[:, q] = np.interp(np.arange(n), np.flatnonzero(there), ends[there, q])
+
+        def part(i, j):
+            got, cost = [], 0.0
+            for q in (0, 1):
+                e, ok = ends[i:j, q], known[i:j, q]
+                if ok.sum() * 3 >= j - i:  # the ends seen say where it ends; the others are where the picture did
+                    m = float(np.median(e[ok]))
+                    cost += float(np.abs(e[ok] - m).sum())
+                else:
+                    m = float(e.min() if q == 0 else e.max())
+                got.append((m, ok.sum() * 2 >= j - i))
+            return cost, got
+
+        best = {(0, 0): (0.0, [])}
+        table = {(i, j): part(i, j) for i in range(n) for j in range(i + LEAST_STRIPS, n + 1)}
+        for m in range(1, PARTS + 1):
+            for j in range(1, n + 1):
+                can = [(best[m - 1, i][0] + table[i, j][0] + PART_COST, [*best[m - 1, i][1], (i, j)])
+                       for i in range(j) if (m - 1, i) in best and (i, j) in table]
+                if can:
+                    best[m, j] = min(can, key=lambda q: q[0])
+        cost, cuts = min((best[m, n] for m in range(1, PARTS + 1) if (m, n) in best), key=lambda q: q[0])
+        parts = []
+        for i, j in cuts:
+            (a, a_seen), (b, b_seen) = table[i, j][1]
+            along = (u > a) & (u < b) & (floor | one)  # the floor there, or another part of it
+            lo_, hi_ = lo + i * strip, lo + j * strip
+            beside = {"right": along & (v < lo_ - CELL_M) & (v > lo_ - next_((a + b) / 2, lo_, -1, 1)), "left": along & (v > hi_ + CELL_M) & (v < hi_ + next_((a + b) / 2, hi_, 1, 1))}
+            seen = {"front": a_seen, "back": b_seen,
+                    **{k: len(np.unique(np.floor(u[q] / STRIP_M))) * STRIP_M >= 0.5 * (b - a) for k, q in beside.items()}}
+            px, py = _turned((a + b) / 2, lo + (i + j) / 2 * strip, w)
+            parts.append(Part(*(float(q) for q in (x0 + px, y0 + py, math.remainder(w, 2 * math.pi), b - a, (j - i) * strip)), tuple(k for k in seen if not seen[k])))
+        return cost, parts
+
+
+__all__ = ["Part", "PlatformMap"]

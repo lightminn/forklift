@@ -618,9 +618,10 @@ def test_a_look_asked_for_while_the_camera_was_away_goes_before_the_lost_one(mon
     assert pc and go() == 0 and told == ["new"]
 
 
-@pytest.mark.parametrize("fails", (False, True))
-def test_a_platform_asked_for_is_looked_at_and_no_pallet_read(monkeypatch, tmp_path, fails):
-    ask, frame = lambda o: (o / "ask.json").write_text(json.dumps({"id": "p", "teach": None, "far": False, "platform": 0.03, "n": 5})), lambda o: None
+@pytest.mark.parametrize("fails,cells", ((False, False), (True, False), (False, True)))
+def test_a_platform_asked_for_is_looked_at_and_no_pallet_read(monkeypatch, tmp_path, fails, cells):
+    asked = {"id": "p", "teach": None, "far": False, "platform": 0.03, "n": 5, **({"cells": True} if cells else {})}
+    ask, frame = lambda o: (o / "ask.json").write_text(json.dumps(asked)), lambda o: None
     go, rows, _ = _camera(monkeypatch, tmp_path, [ask] + [frame] * 9)
     pc, given = go.__globals__["pl"], []
 
@@ -630,7 +631,8 @@ def test_a_platform_asked_for_is_looked_at_and_no_pallet_read(monkeypatch, tmp_p
             raise ValueError("torn")
         return {"front": [1.8, 0.0, 0.1], "edges": ["front", "left"], "width_m": 0.8}
 
-    monkeypatch.setattr(pc, "platform", platform)
+    monkeypatch.setattr(pc, "platform_cells" if cells else "platform", platform)
+    monkeypatch.setattr(pc, "platform" if cells else "platform_cells", lambda task: 1 / 0)
     monkeypatch.setattr(pc, "one", lambda task: 1 / 0)
     assert go() == 0
     for th in __import__("threading").enumerate():

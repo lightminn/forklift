@@ -353,7 +353,17 @@ function drawPlatforms(c, P, s, { list, picked, over = null }, marks, tok) {
     c.restore();
     shape(c, P, f, box);
     Object.assign(c, { strokeStyle: p.id === picked ? tok.ink : tok.wall, lineWidth: p.id === picked ? 3.5 : 2.5 });
-    c.stroke();
+    if (p.unseen?.length) { // guessed, not seen: dashed
+      const side = { back: [[a, b], [a, -b]], right: [[a, -b], [-a, -b]], front: [[-a, -b], [-a, b]], left: [[-a, b], [a, b]] };
+      for (const [e, ends] of Object.entries(side)) {
+        c.setLineDash(p.unseen.includes(e) ? [6, 7] : []);
+        c.beginPath();
+        c.moveTo(...P(...outOf(p, ends[0])));
+        c.lineTo(...P(...outOf(p, ends[1])));
+        c.stroke();
+      }
+      c.setLineDash([]);
+    } else c.stroke();
     if (p.id === picked) {
       const hold = (q, r2) => {
         c.beginPath();
@@ -378,7 +388,7 @@ function drawPlatforms(c, P, s, { list, picked, over = null }, marks, tok) {
     const ends = box.map((q) => P(...outOf(p, q)));
     const [xs, ys] = [0, 1].map((i) => ends.map((q) => q[i]));
     const place = clearOf([[x0, y0], [x0, Math.max(...ys) + 20], [Math.max(...xs) + 56, y0], [Math.min(...xs) - 56, y0], [x0, Math.min(...ys) - 20]], marks, P, s);
-    tag(c, place, `높이 ${Math.round(p.high * 100)} cm`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
+    tag(c, place, `높이 ${Math.round(p.high * 100)} cm${p.unseen?.length ? " · 점선은 추정" : ""}`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
   }
 }
 

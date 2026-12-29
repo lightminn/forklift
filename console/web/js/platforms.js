@@ -3,6 +3,7 @@
 // it the finger in map metres and draws.
 //
 // {id, x, y, deg, deep, wide, high}: the middle on the map, deep along deg, wide across it, high above the floor; metres.
+// unseen: the edges the truck could not see as it went round to measure it: where it guesses them, until a person sets them.
 
 const rad = (deg) => (deg * Math.PI) / 180;
 const cm = (v) => Math.round(v * 100) / 100;
@@ -67,8 +68,9 @@ export function wallAngle(cells, [x, y], within = NEAR_M) {
 }
 
 // as the hub keeps one (live/site_platforms.py), and back
-export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high });
-export const asDrawn = ({ id, pose, depth_m, width_m, surface_m }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m });
+export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high, ...(p.unseen?.length ? { unseen: [...p.unseen] } : {}) });
+export const asDrawn = ({ id, pose, depth_m, width_m, surface_m, unseen }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m, ...(unseen?.length ? { unseen } : {}) });
+const setBy = (p, ...edges) => { if (p.unseen) p.unseen = p.unseen.filter((e) => !edges.includes(e)); };
 
 // What the camera has before the truck (tools/hwday/pallet_look.py platform: metres and rad from the rear axle), as platforms on the
 // map, the truck standing at ``truck`` [x, y, rad]: one or two, a board with a step at its far end being two. One drawn there already,
@@ -98,6 +100,20 @@ export function measured(got, truck, list, picked, newId) {
 const CAMERA_KO = { platform_not_seen: "플랫폼의 앞 모서리와 양옆이 한 번에 안 보입니다. 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.", round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
   round_not_drive_mode: "지도 위 이동 화면에서만 잴 수 있습니다.", moved: "재는 동안 차가 움직였습니다. 서 있을 때 다시 누르세요.", no_place: "차가 지도의 어디에 있는지 모릅니다. 먼저 차 위치를 잡으세요." };
 export const cameraWord = (why) => CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
+
+// The truck goes round one and measures it (hub_round.py scan_start): what to ask for, by the picked one or the point touched. One
+// drawn there is measured anew; the hub names a second rectangle of it with -2 and so on.
+export function scanAsk(p, at, list, newId) {
+  const on = p ?? list.find((q) => inside(q, at));
+  return { id: on ? on.id.replace(/-[2-4]$/, "") : newId(), at: (at ?? [p.x, p.y]).map(cm) };
+}
+const GUESSED = "점선으로 그린 변은 차가 못 본 곳이라 추정한 자리입니다. 재 보고 끌어서 고치세요.";
+// what is asked of a person, or tells that the truck is out of reach, before the card of a platform being gone round
+export const overScan = (card) => Boolean(card.gone || card.pick === "place");
+export function scanWord({ ok, why = null, unseen = [], drawn = false }) {
+  if (!ok) return { word: `${why ?? "재다가 멈췄습니다"}.${drawn ? " 그때까지 본 만큼 그려 두었습니다." : ""}`, warn: true };
+  return { word: unseen.length ? `차가 돌면서 쟀습니다. ${GUESSED}` : "차가 사방을 돌면서 쟀습니다. 다르면 끌어서 고치세요.", warn: false };
+}
 
 // what one hand changed, put onto what is kept by now (another page may have changed the rest); null: removed meanwhile
 export function putOnto(was, p, kept) {
@@ -142,7 +158,10 @@ export function createPlatforms({ walls = () => [], newId }) {
     size(what, v) { // typed, metres
       const p = of(picked);
       was = p && { ...p };
-      if (p && ["deep", "wide", "high"].includes(what) && Number.isFinite(v) && v > 0) p[what] = Math.min(MOST, Math.max(0.01, cm(v)));
+      if (p && ["deep", "wide", "high"].includes(what) && Number.isFinite(v) && v > 0) {
+        p[what] = Math.min(MOST, Math.max(0.01, cm(v)));
+        setBy(p, ...({ deep: ["front", "back"], wide: ["left", "right"] }[what] ?? []));
+      }
       return p;
     },
     down(at, scale) {
@@ -193,6 +212,7 @@ export function createPlatforms({ walls = () => [], newId }) {
         if (ea) (ea > 0 ? hi : lo)[0] = ea * Math.max(LEAST - p.deep / 2, ea * flush(p, a, b, true));
         else (eb > 0 ? hi : lo)[1] = eb * Math.max(LEAST - p.wide / 2, eb * flush(p, a, b, false));
         fit(p, lo, hi);
+        setBy(p, drag.how);
       }
     },
     up() { // the platform changed, to keep; null when nothing was
@@ -228,17 +248,22 @@ function goodFor(high, max, put) {
   return `<p class="warn">플랫폼이 높습니다. ${can} 됩니다. 이 플랫폼은 피해 다니기만 합니다.</p>`;
 }
 // max, put: the highest surface a pallet is picked up from and put down on (metres), null where none is
-export function platformView(p, { max = null, put = null, count = 0, failed = false, camera = null }) {
+export function platformView(p, { max = null, put = null, count = 0, failed = false, camera = null, scan = null }) {
+  // scan: {running, looks, spot} of the truck going round one, null where it cannot be sent; spot: the point is asked for
+  if (scan?.running) {
+    return { tone: "auto", word: "스스로 움직이는 중입니다", title: "플랫폼 둘레를 돌며 재고 있습니다", text: `${scan.looks ? `지금까지 ${scan.looks}곳에서 봤습니다. ` : ""}사방을 다 보면 끝납니다. 본 만큼 지도에 그립니다.`, side: [["platstop", "그만하기"]] };
+  }
+  if (scan?.spot) return { title: "잴 플랫폼을 누르세요", text: "지도에서 플랫폼의 가운데쯤을 한 번 누르면 차가 둘레를 돌며 잽니다.", side: [["platnospot", "그만두기"]] };
   // camera: {busy, word, warn} of the press that measures, null where the camera is another's (the operating run's)
   const word = camera?.busy ? '<p class="note">카메라로 재는 중입니다. 카메라를 켜면 십여 초 걸립니다.</p>' : camera?.word ? `<p class="${camera.warn ? "warn" : "note"}">${camera.word}</p>` : "";
   const lost = (failed ? LOST : "") + word;
-  const see = camera && !camera.busy ? [["platsee", "카메라로 재어 넣기"]] : [];
+  const see = camera && !camera.busy ? [["platsee", "카메라로 재어 넣기"], ...(scan ? [["platround", "차가 돌면서 재기"]] : [])] : [];
   if (!p) {
     return { title: "플랫폼을 그리세요", text: "지도에서 플랫폼이 놓인 자리를 모서리에서 맞은편 모서리까지 끕니다.",
       mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" }, side: see };
   }
   const flat = Math.abs(Math.cos(rad(p.deg))) >= Math.SQRT1_2 - 1e-9; // 가로 is the side that lies across the picture
   return { title: "플랫폼", text: "차는 이 자리를 피해 다닙니다. 크기를 재서 적으면 더 정확합니다.",
-    mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${goodFor(p.high, max, put)}`,
+    mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${goodFor(p.high, max, put)}${p.unseen?.length && !word.includes(GUESSED) ? `<p class="note">${GUESSED}</p>` : ""}`,
     go: { label: "다 그렸습니다", act: "platdone" }, side: [...see, ["platdel", "이 플랫폼 지우기"]] };
 }

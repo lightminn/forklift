@@ -16,7 +16,7 @@ import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, pu
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
-import { asDrawn, cameraWord, createPlatforms, LOST, measured, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
+import { asDrawn, cameraWord, createPlatforms, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
 import { displayState, poseWaiting } from "./placement.js";
 import { releasedField } from "./parts.js";
@@ -100,8 +100,8 @@ const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, pi
 // truck stands before a person drives, hands: a person drives for the map}
 const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, stood: null, hands: false, pic: null };
 // the map's platforms: on: they are drawn now; site, id: the map under them; kept: the hub's list as last taken over; sent: changes it has not answered yet; failed: not kept
-// camera: {busy, word, warn} of the last press that measured one
-const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false, camera: {} };
+// camera: {busy, word, warn} of the last press that measured one; spot: a point is asked for, to go round the platform there; tap: the press that tells it; scanned: one was gone round as this page looked on
+const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false, camera: {}, spot: false, tap: null, scanned: false };
 let platformNo = 0;
 const newPlatformId = () => `p${Date.now().toString(36)}${(platformNo += 1).toString(36)}`; // two may be made at once
 const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: newPlatformId });
@@ -132,6 +132,19 @@ async function measurePlatform() { // the one before the truck, where the camera
   got.forEach((p) => { platforms.add(p); tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); });
   platforms.pick(got[0].id);
   P.camera = { word: r.got.parts?.length ? "카메라로 잰 자리입니다. 다르면 끌어서 고치세요." : "앞 모서리와 너비는 카메라로 쟀습니다. 뒤쪽 끝은 안 보여 깊이는 짐작한 값이니 재서 적으세요.", warn: !r.got.parts?.length };
+}
+const scanning = () => Boolean(hub.status?.round?.scan?.running);
+const roundBusy = () => ["running", "stopping"].includes(hub.status?.round?.state) || scanning();
+function goRound(at) { // the truck goes round the platform there and measures it
+  Object.assign(P, { spot: false, tap: null, camera: {} });
+  round.press("scan", nowState(), { fields: { map_id: P.id, ...scanAsk(at ? null : platforms.picked, at, platforms.list, newPlatformId) } });
+}
+function watchScan() { // it began: its card and its platform are shown; it ended: what came of it
+  const s = hub.status?.round?.scan;
+  if (s?.running && S.screen === "move" && !operates()) Object.assign(P, { on: true, spot: false, scanned: true });
+  if (!s || s.running || !P.scanned) return;
+  Object.assign(P, { scanned: false, camera: scanWord(s) });
+  platforms.pick(platforms.list.find((p) => inside(p, s.at))?.id ?? null);
 }
 function ofTheMap(site, id) { // the map shown now, and what was drawn on it: taken over when the hub's list changes, not under a hand
   P.site = site;
@@ -237,6 +250,10 @@ const ASK_MOVE = {
   release: () => req("lease_release"),
   start: (f) => said("시작", hub.send("round_start", { round: f })),
   next: (f) => said("이어 가기", hub.send("round_next", { round: f })),
+  scan: (f) => said("플랫폼 재기", hub.send("platform_scan", { platform: f })).then((r) => {
+    if (!r.ok) P.camera = { word: r.why === "round_carrying" ? "팔레트를 든 채로는 돌면서 재지 않습니다. 내려놓고 누르세요." : cameraWord(r.why), warn: true };
+    return r;
+  }),
 };
 const ASK_MAP = {
   ...ASK,
@@ -512,7 +529,8 @@ function connectMedia() {
 
 // ------------------------------------------------------------------ STOP and letting go
 function pressStop(source) {
-  M.down = M.aim = null; // a place being pressed starts nothing after it
+  M.down = M.aim = P.tap = null; // a place being pressed starts nothing after it
+  platforms.letgo();
   Object.assign(G, { resume: null, held: session.state?.goto?.goal?.goal_id ?? null }); // a watch must not come before a STOP kept back by the link
   keptStop(G.held);
   S.r = null;
@@ -758,8 +776,14 @@ const ACT = {
     Object.assign(M, { anew: true, watched: false });
   },
   oldround() { M.anew = false; },
-  plat() { Object.assign(P, { on: true, failed: false, camera: P.camera.busy ? P.camera : {} }); },
+  plat() { Object.assign(P, { on: true, failed: false, spot: false, tap: null, camera: P.camera.busy ? P.camera : {} }); },
   platsee() { measurePlatform(); },
+  platround() { // the picked one, or the next one touched
+    if (platforms.picked) goRound(null);
+    else P.spot = true;
+  },
+  platnospot() { P.spot = false; },
+  platstop() { said("그만하기", hub.send("round_stop")); },
   platdone() {
     P.on = false;
     platforms.pick(null);
@@ -775,7 +799,7 @@ const ACT = {
   kind(b) { kind.choose(b.dataset.kind); },
   reopen() { round.reopen(); },
   relive() { // the round is ended first: the hub starts no program anew under a truck somebody holds
-    if (!["running", "stopping"].includes(hub.status?.round?.state)) { // sent to a place: a STOP ends that
+    if (!roundBusy()) { // sent to a place: a STOP ends that
       pressStop("console");
       S.r = { pid: hub.status?.child?.pid ?? null, at: now(), ended: true };
       return;
@@ -793,12 +817,12 @@ const ACT = {
   },
   takeover() {
     const st = nowState(); // a round goes on by itself once a STOP is lifted: it is ended with it
-    const round = ["running", "stopping"].includes(hub.status?.round?.state) ? hub.send("round_stop") : null;
+    const round = roundBusy() ? hub.send("round_stop") : null;
     hands.enter(st, { stopSent: Promise.all([session.stop("console").then(report), round]) });
   },
   resume() { hands.enter(nowState()); },
   moveby(b) {
-    const busy = holdsJob(runNow()) || oper.job !== null || ["running", "stopping"].includes(hub.status?.round?.state);
+    const busy = holdsJob(runNow()) || oper.job !== null || roundBusy();
     if (busy) O.by = "move_by_busy";
     else said("옮기는 방법", hub.send("move_by", { by: b.dataset.by })).then((r) => { O.by = r.ok ? null : r.why; });
   },
@@ -899,11 +923,14 @@ map.addEventListener("pointerdown", (e) => {
   const to = at(e);
   ptr.set(e.pointerId, to);
   M.down = M.aim = null;
+  P.tap = null;
   if (ptr.size > 1) {
     platforms.letgo();
     spot.letgo();
     return marks.drop_new();
   }
+  if (P.on && P.spot && e.button === 0 && S.view.fitted) return void Object.assign(P, { tap: to, tapGen: genNow() });
+  if (P.on && scanning()) return; // the map is dragged: what stands there is the truck's to say
   if (P.on && e.button === 0 && S.view.fitted) return platforms.down(world(to), S.view.scale);
   if (S.screen === "map" || S.care || e.button !== 0 || !S.view.fitted) return;
   if (M.pick) Object.assign(M, { down: to, gen: genNow(), downId: M.pickId, on: S.screen });
@@ -918,7 +945,8 @@ map.addEventListener("pointermove", (e) => {
   const byHand = M.down && M.pickId !== null && M.pick?.length < 2; // no two places to tell apart: the truck may be set down where it is
   if (byHand) M.aim = far ? placeFromGesture(S.view, map.clientWidth, map.clientHeight, { x: M.down[0], y: M.down[1] }, { x: to[0], y: to[1] }) : null;
   else if (far) M.down = null; // the map is dragged
-  if (byHand || M.down) { /* not the map: a press on a place holds it still, or another place comes under it */ }
+  if (P.tap && Math.hypot(to[0] - P.tap[0], to[1] - P.tap[1]) > 10) P.tap = null;
+  if (byHand || M.down || P.tap) { /* not the map: a press on a place holds it still, or another place comes under it */ }
   else if (platforms.held && ptr.size === 1) platforms.move(world(to));
   else if (marks.held && ptr.size === 1) marks.move(world(to), S.view.scale);
   else if (spot.aims && ptr.size === 1) { /* it turns under the finger: below */ }
@@ -939,6 +967,8 @@ for (const t of ["pointerup", "pointercancel"]) map.addEventListener(t, (e) => {
       G.moved = true;
     } else spot.letgo();
   }
+  if (t === "pointerup" && P.tap && P.on && P.spot && P.tapGen === genNow()) goRound(world(P.tap));
+  P.tap = null;
   keepPlatform(platforms.up());
   settleDrop();
   if (t === "pointerup" && M.down && M.pick && S.screen === M.on && !S.care && M.gen === genNow() && M.downId === M.pickId) { // where the truck is: on the release of a press that stayed, no STOP come under it
@@ -1057,7 +1087,7 @@ function draw() {
   const walls = operates() && kindNow() === "wide" && to?.on === null && !oper.job && !marks.held ? wallsNear() : null;
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
-    move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched, anew: M.anew,
+    move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched && !scanning(), anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
       raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
@@ -1068,10 +1098,12 @@ function draw() {
   S.blankAt = S.screen === "move" && Array.isArray(seen1.marks) && seen1.marks.length === 2 && (operates() ? oper : round).job === null && !P.site ? S.blankAt ?? now() : null;
   const card0 = S.blankAt !== null && now() - S.blankAt > 4000 ? BLANK : seen1;
   // drawn on where the pallets are marked and on a map just made; not while the truck is at work, nor over what must be read
-  const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? (st?.goto || operates()) && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
+  const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? scanning() && !operates() || (st?.goto || operates()) && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
+  watchScan();
+  if (scanning() && overScan(card0)) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : P.camera }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : P.camera, scan: operates() || !hub.status?.round ? null : { ...hub.status.round.scan, spot: P.spot } }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });
