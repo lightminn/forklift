@@ -108,6 +108,16 @@ def test_a_stop_is_not_over_the_cap_for_what_no_count_says_it_went(run):
     assert set(c.sent) == {0.0}  # but nothing more is driven
 
 
+def test_a_stand_is_said_by_states_come_since_not_by_one_read_again(run, monkeypatch):
+    """The link silent for 0.55 s as it stops: the same counts read over and over are no standing wheels."""
+    c, drive = run
+    t0, was = time.monotonic(), type(c)
+    held = property(lambda self: t0 if time.monotonic() - t0 < 0.55 else time.monotonic(), lambda self, _: None)
+    monkeypatch.setattr(was, "state_at", held)
+    asyncio.run(drive.halt(0.0, 0.0))
+    assert 0.55 <= time.monotonic() - t0 < 0.75
+
+
 def test_a_stop_over_the_cap_by_its_counts_is_a_failure(run):
     c, drive = run
     drive.cmd, drive.v, c.m = 0.05, 0.05, [1.01, 1.01]

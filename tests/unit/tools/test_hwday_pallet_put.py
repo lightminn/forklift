@@ -517,7 +517,7 @@ def rig(tmp_path, monkeypatch):
         if r.low:
             raise pp.End(r.low)
 
-    async def roll(self, leg, cmd, way, arrived, watch=None):
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
         did.append(("roll", cmd, way, round(leg.mean_cap, 2)))
         r.go, r.watch, x = self, watch or r.watch, self.pose[0]
         r.began = r.began or self.pose
@@ -544,7 +544,7 @@ def rig(tmp_path, monkeypatch):
 
 def test_down_and_straight_out_until_a_turn_is_clear_of_it(rig):
     rig.run()
-    assert [x if isinstance(x, str) else x[0] for x in rig.did] == ["straight", "lower", "roll", "roll"]
+    assert [x if isinstance(x, str) else x[0] for x in rig.did] == ["straight", "lower", "roll"]  # out of it and on in one
     assert rig.go.shape.tip(rig.go.pose) == pytest.approx(pp.CLEAR_TIP_M, abs=0.01)
     assert json.loads((rig.tmp / "moved.json").read_text())["kind"] == "put"
     sh = rig.go.shape
@@ -588,6 +588,15 @@ def test_the_way_out_begins_where_the_pick_left_the_forks(rig, y, deg):
     assert 0.0059 <= left <= 0.0071
 
 
+def test_out_of_the_pallet_in_an_aisle_it_stands_before_what_is_opposite(rig, monkeypatch):
+    """1.70 m from the face to it: 28 cm of tips before the face, as where there is room, would be 4 cm into it."""
+    monkeypatch.setattr(pp, "CLEAR_TIP_M", pp.AISLE_TIP_M)
+    monkeypatch.setattr(pp.pg, "FLOOR", (1.70, 1.5))
+    rig.a.aisle = 1.70
+    rig.run()
+    assert -rig.go.pose[0] + pp.REAR_M <= 1.70 - 0.05 and rig.go.shape.tip(rig.go.pose) >= pp.OUT_TIP_M
+
+
 def test_an_old_pick_says_nothing_and_a_stop_on_the_way_out_keeps_where_it_stood(rig):
     pose = (0.27 - pp.shape(rig.a).axle_tip, 0.012, 0.0)
     pp.pg.on_forks(rig.a, pose)
@@ -607,11 +616,12 @@ def test_a_way_out_broken_off_past_the_face_is_gone_on_with_as_a_way_out_not_low
     pp.pg.on_forks(rig.a, (0.27 - pp.shape(rig.a).axle_tip, 0.0, 0.0))
     was, n = pp.pg.Go.roll, []
 
-    async def roll(self, *a, **k):
+    async def roll(self, leg, cmd, way, arrived, *a, **k):
         n.append(1)
-        if len(n) == 2:
+        if len(n) == 1:  # stopped on the way, 3 cm out of it
+            await was(self, leg, cmd, way, lambda p, on: self.shape.tip(p) >= 0.03, *a, **k)
             raise pp.End("STOP")
-        return await was(self, *a, **k)
+        return await was(self, leg, cmd, way, arrived, *a, **k)
 
     pp.pg.Go.roll = roll
     with pytest.raises(pp.End, match="STOP"):
@@ -623,7 +633,7 @@ def test_a_way_out_broken_off_past_the_face_is_gone_on_with_as_a_way_out_not_low
     assert pp.pg.noted(rig.a)["out"] and rig.go.shape.tip(rig.go.pose) >= pp.CLEAR_TIP_M - 0.001
 
 
-@pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll", "roll"])])
+@pytest.mark.parametrize("kind,until,did", [("down", "down", ["straight", "lower"]), ("put", "there", []), ("out", "out", ["straight", "roll"])])
 def test_it_ends_where_it_is_told(rig, kind, until, did):
     rig.a.kind, rig.a.until, rig.a.at = kind, until, AT if kind == "put" else None
     rig.run()
@@ -666,7 +676,7 @@ def test_a_way_out_the_program_was_killed_on_goes_on_from_where_the_wheels_say(r
 def test_a_way_out_says_on_the_way_how_far_it_is(rig, monkeypatch):
     seen = []
 
-    async def roll(self, leg, cmd, way, arrived, watch=None):
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
         self.pose = (self.pose[0] - 0.4, 0.0, 0.0)
         await asyncio.sleep(0.7)
         seen.append((pp.pg.noted(rig.a)["pose"][0], self.pose[0]))
@@ -687,16 +697,14 @@ def test_a_way_out_that_never_got_clear_is_begun_again(rig, monkeypatch):
 
     async def roll(self, *a, **k):
         n.append(1)
-        if len(n) == 1:
-            return await was(self, *a, **k)
         return "steer"
 
     monkeypatch.setattr(pp.pg.Go, "roll", roll)
     monkeypatch.setattr(pp.pg.Leg, "aimed", aimed)
-    with pytest.raises(pp.d.Again, match="돌 자리까지"):
+    with pytest.raises(pp.End):
         rig.run()
     m = pp.pg.noted(rig.a)
-    assert len(n) == 2 + pp.pg.JUMPS and m["down"] and not m.get("out")
+    assert len(n) == 1 + pp.pg.JUMPS and m["down"] and not m.get("out")
 
 
 def test_a_gap_that_closes_on_the_way_out_is_the_persons(rig):

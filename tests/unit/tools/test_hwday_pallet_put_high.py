@@ -211,7 +211,7 @@ def names(r):
 def test_up_in_down_off_it_out_and_the_forks_to_the_floor(high):
     high.run()
     got = names(high)
-    assert got == ["straight", *["up"] * got.count("up"), "in", "lower", "let_go", "tap", "back", "back", "home"]
+    assert got == ["straight", *["up"] * got.count("up"), "in", "lower", "let_go", "tap", "back", "home"]
     up = min(T.raise_limit_m, (0.12 + pp.OVER_M) / pp.SLOW)
     assert sum(s for _, s in high.pressed) == pytest.approx((up - 0.06) / T.up_mps, abs=0.03)
     assert high.lowered == [(0.12, pytest.approx(up * 100.0))]
@@ -243,7 +243,7 @@ def test_a_stop_as_the_forks_go_up_is_gone_on_with(high, share):
 def test_a_way_in_broken_off_is_driven_to_its_end_by_the_wheels(high, monkeypatch):
     c, whole = high.c, pp.pg.Go.roll
 
-    async def half(self, leg, cmd, way, arrived, watch=None):
+    async def half(self, leg, cmd, way, arrived, **_):
         self.pose = (self.pose[0] + 0.2, *self.pose[1:])
         c.counts = lambda: [3000, 3000]
         raise pp.End("STOP")
@@ -291,7 +291,7 @@ def test_a_boot_id_not_told_leaves_it_to_the_counts(high, monkeypatch):
 def test_a_way_in_the_steering_keeps_ending_is_begun_again_not_taken_for_there(high, monkeypatch):
     whole = pp.pg.Go.roll
 
-    async def little(self, leg, cmd, way, arrived, watch=None):
+    async def little(self, leg, cmd, way, arrived, **_):
         self.pose = (self.pose[0] + 0.05, *self.pose[1:])
         return "steer"
 
@@ -321,7 +321,7 @@ def test_far_outside_is_asked_once_before_the_lowering(high):
     assert "lower" not in high.did
     high.a.lift_cm = 17.6  # the round's: as the record says
     high.run()
-    assert names(high)[-6:] == ["lower", "let_go", "tap", "back", "back", "home"] and high.lowered[0][0] == 0.12
+    assert names(high)[-5:] == ["lower", "let_go", "tap", "back", "home"] and high.lowered[0][0] == 0.12
 
 
 def test_nothing_telling_how_far_it_is_puts_it_on_the_floor_there(high, monkeypatch, capsys):
