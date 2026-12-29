@@ -216,6 +216,10 @@ def test_one_that_stops_says_why_and_goes_on_after_the_hub_was_started_again_too
         st = r.status()
         assert (st["state"], st["stage"], st["step"], st["carrying"], st["why_code"]) == ("stopped", "carry", 5, True, "pallet_unread")
         assert st["can"] == {"start": True, "next": True, "stop": False} and r.cam is not None  # looked at, then gone on with
+        for noted, lowered in (('{"height_m": 0.04, "down": false}', False), ('{"height_m": 0.0, "down": true}', True), ("[]", False)):
+            (looks / "on_forks.json").write_text(noted)
+            assert r.status()["lowered"] is lowered
+        (looks / "on_forks.json").unlink()
         await r.close()
         again = hr.Round(cfg, lambda: None, lambda x: None)
         st = again.status()
