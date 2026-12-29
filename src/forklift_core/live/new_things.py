@@ -53,7 +53,7 @@ class NewThings:
     def speed(self, now_s: float, permission, speed: float, why: str) -> tuple[float, str]:
         """The permission's answer, or a lower one before something new."""
         snap, path, arc = permission.snapshot, permission.path_check, permission.last_estop
-        if speed <= 0.0 or snap is None or path is None or arc is None or self._is_off(now_s):
+        if snap is None or path is None or arc is None or self._is_off(now_s):
             return speed, why
         asked, at = speed, None
         for check, left in ((path, path.verified_m - permission._driven_since_m), (arc, arc.verified_m)):  # noqa: SLF001
@@ -65,7 +65,8 @@ class NewThings:
             if not len(new):
                 continue
             to = permission.config.stopping.speed_for(left - self.more_m)
-            if to < asked and not self._stays(now_s, new.mean(axis=0), to <= 0.0):
+            stays = (to < asked or speed <= 0.0) and self._stays(now_s, new.mean(axis=0), to <= 0.0)  # its own stand counts as well
+            if to < asked and not stays:
                 asked, at = to, new.mean(axis=0)
         if at is None:
             return speed, why

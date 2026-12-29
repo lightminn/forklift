@@ -57,6 +57,25 @@ def test_a_chair_is_passed_after_ten_seconds_of_standing_and_from_then_on():
     assert [r["what"] for r in things.rows] == ["stands", "goes_on"]
 
 
+@pytest.mark.parametrize("stood_s", [2.0, 30.0])
+def test_a_chair_gone_up_to_as_near_as_before_is_still_that_chair(stood_s):
+    """Stood before by the permission's own stop meanwhile: in the mock it was forgotten after 5 s and the ten began anew, eight times."""
+    things = NewThings(hall())
+    for k in range(101):
+        asked(things, 0.1 * k, 4.0, 0.2)
+    for k in range(int(10 * stood_s)):
+        assert asked(things, 10.1 + 0.1 * k, 4.0, 0.04)[0] == 0.0
+    assert asked(things, 10.1 + stood_s, 4.0, 0.2)[0] == STOP.speed_for(0.2)
+    assert [r["what"] for r in things.rows] == ["stands", "goes_on"]
+
+
+def test_the_permission_s_own_stand_counts():
+    things = NewThings(hall())
+    for k in range(101):  # put down right before the truck
+        assert asked(things, 0.1 * k, 4.0, 0.04)[0] == 0.0
+    assert asked(things, 10.1, 4.0, 0.2)[0] == STOP.speed_for(0.2)
+
+
 def test_the_time_it_was_seen_from_afar_does_not_count():
     things = NewThings(hall())
     for k in range(200):

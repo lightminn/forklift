@@ -10,7 +10,9 @@ by marks more than 45 cm from anything on the registered map, the stop is planne
 before a person instead of 22 to 23 (mock). Nothing is asked where the way is clear, so passing beside a person is as before.
 
 Once the truck stands there, a clock runs. What is still within 50 cm of the same place after 10 s is taken for a thing: the permission's
-own answer holds from then on (as slow, and as near, as before). Gone from the way for 5 s, it is forgotten.
+own answer holds from then on (as slow, and as near, as before). Gone from the way for 5 s, it is forgotten. The time the truck stands
+there by the permission's own stop counts as well: without that the thing was forgotten in every such stand and the ten seconds began
+anew (found in the mock's record of the person who stays, eight times; the runs below are from before it was mended).
 
 Off: the file `~/hwday_looks/near_the_new` on the truck (read once a second). The record has `new_thing` rows (`stands`, `goes_on`).
 
@@ -39,3 +41,20 @@ truck then drove, within its stopping distance and 45 cm more, by their distance
 | widened by 30 cm on each side | 1 scan |
 | the check: a point put 30 cm before the truck | found in 2632 of 2637 |
 
+
+## Mock, with and without
+
+The operating mode's scenes with the errors of the truck's records, seed 0, the same code but for the rule. The mock is easier than the truck.
+
+| scene | nearest to the person, off / on (m) | s, off / on |
+|---|---|---|
+| a person on the way, leaves after 12 s | 0.22 / 0.46 | 160 / 155 |
+| a person on the way, stays 120 s | 0.22 / 0.21 | 263 / 266 |
+| a person beside the way of the carry, 12 s | 0.62 / 0.70 | 156 / 159 |
+| the same, stays 120 s | 0.41 / 0.37 | 280 / 287 |
+| a chair not on the map by the way of the carry | 0.37 / 0.31 from it | 171 / 168 |
+
+The one who stays is stood before from 46 cm for ten seconds, then gone up to as near as before. The other scenes (straight, turned 30
+degrees, beside walls, the page away) stood nowhere for it, and as many ended complete with the rule as without: 11 of 12 without; 10 of 12
+with, the one more by the way back's own record fault (`fix/lines-up-again`, mended since), not by this rule. A chair in the last straight before the
+pallet has no way in at all, with or without.
