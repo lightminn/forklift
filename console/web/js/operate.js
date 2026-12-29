@@ -371,6 +371,9 @@ function standWords(st) {
     return [Number(own.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "갈 길을 찾고 있습니다",
       `${s(own)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${last}`];
   }
+  if (st.prepare_wait?.on === "scans") {
+    return ["라이다 값을 기다립니다", `주변을 보던 것이 잠깐 끊겼습니다. ${Math.floor(Number(st.prepare_wait.since_s))}초째이고, 주변이 다시 보이면 스스로 이어 갑니다. 오래 가면 라이다 전원과 선을 봐 주세요. ${QUIT}`];
+  }
   if (st.prepare_wait) {
     const n = Number(st.prepare_wait.since_s);
     return n >= SEARCH_NOT_YET_S

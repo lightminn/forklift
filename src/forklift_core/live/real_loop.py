@@ -504,6 +504,7 @@ OPERATING_NOT_BYPASSABLE = ("layer_timing",)
 # the layer watchdog's ends: the latch at once (a wait is "layer_overdue"); scan_generation_changed: the operating
 # run's scan evidence boundary (U3a)
 LAYER_ENDS = ("layer_latency_exceeded", "layer_first_map_missing", "layer_worker_dead", "scan_source_lost", "scan_generation_changed")
+SCANS_AWAY = ("layer_latency_exceeded", "scan_source_lost", "scan_generation_changed")  # they may come back by themselves
 
 
 def _evidence(reply) -> tuple:
@@ -7604,6 +7605,30 @@ class RealLoop:
             self._emit({"t": "imu_watch", "event": "on", "ns": int(now_ns), "why": self.imu_off})
             self.imu_off = None
 
+    _scans_since = None  # (mission, since when): its preparation waits for the scans' map to come back
+
+    def _waits_for_scans(self, now_ns: int, t: float, end: str | None, why: str | None) -> bool:
+        """The scans' stream broke, was lost or came too late as a mission is prepared: nothing is armed and nothing moves, so
+        the plan asked on the old map goes and the preparation waits for the new one (docs/plans/2026-12-29-new-scans.md).
+        A worker that died is no such break."""
+        cmds, lay = self.core.commands, self.real_layer
+        if cmds.status not in ("accepted", "preparing") or self.permit.state != ra.OFF:
+            self._scans_since = None
+            return False
+        if end in SCANS_AWAY:
+            lay.end_taken()
+            self.core.abandon_jobs(t)
+            if self._scans_since is None or self._scans_since[0] != cmds.mission_id:
+                self._scans_since = (cmds.mission_id, float(t))
+                self.warn(t, "prepare_new_scans", {"why": end})
+        elif self._scans_since is None or self._scans_since[0] != cmds.mission_id:
+            return False
+        elif end in LAYER_ENDS:
+            return False
+        if lay.ok(t):
+            self._scans_since = None
+        return end in SCANS_AWAY or self._scans_since is not None and str(why or "layer:").startswith(("layer:", "wait:"))
+
     def _before_arm(self) -> bool:
         """A mission the permit does not collect yet: accepted or preparing, or adopted and running with the permit
         still off before its ARM (``AutoPermit`` collects from ``adopted()`` on)."""
@@ -8517,6 +8542,8 @@ class RealLoop:
                 # mission waiting for its new grid before the ARM too)
                 why_ = self._ready(now_ns, "drive")
                 lw_ = self.real_layer.watchdog(t)
+                if self._waits_for_scans(now_ns, t, lw_, why_):
+                    why_ = lw_ = None
                 if lw_ in LAYER_ENDS:
                     why_ = f"layer:{lw_}"  # the layer's own end names the cause, not "missing" (round 5 P3)
                 elif why_ == "layer:missing" and self._odom_broken:
@@ -10363,8 +10390,11 @@ class RealLoop:
         ``planning_grid`` (the obstacle grid of the applied SLAM correction), since when, and the plans dropped by a
         newer correction. None once the mission left the preparation, in that very tick too."""
         p, cmds = self._prepare, self.core.commands
-        if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id \
-                or t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
+        if p is None or cmds.status not in ("accepted", "preparing") or p["mission_id"] != cmds.mission_id:
+            return None
+        if self._scans_since is not None and self._scans_since[0] == cmds.mission_id:
+            return {"on": "scans", "since_s": float(t - self._scans_since[1]), "dropped": int(p["dropped"])}
+        if t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
                 "dropped": int(p["dropped"])}
