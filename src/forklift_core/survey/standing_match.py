@@ -284,11 +284,12 @@ class StandingMatcher:
                 "path_since_match_m": None if odometry_broken else round(path, 2)}
 
     def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True,
-             also: tuple | None = None) -> LookMatch:
+             also: tuple | None = None, wide: bool = True) -> LookMatch:
         """One standing look at ``believed_rear`` after ``driven_m`` of odometry path in all; ``commit`` False leaves
         the matcher as it was until :meth:`commit`. ``also``: another place the truck may be at (a rear axle, the same
-        bound about it): a match there that is not this look's own is a rival like one about ``believed_rear``."""
-        res = self._look(believed_rear, scans, driven_m, also)
+        bound about it): a match there that is not this look's own is a rival like one about ``believed_rear``. ``wide``
+        False looks about it from its bound alone, as about ``believed_rear`` itself (10 starts for 85)."""
+        res = self._look(believed_rear, scans, driven_m, also, wide)
         if commit:
             self.commit(res)
         return res
@@ -331,7 +332,7 @@ class StandingMatcher:
         """The share of a look's points on the reference's surfaces with the truck's rear axle at ``pose``."""
         return self._share_by_wall(live, pose, *self._fitted())
 
-    def _look(self, believed_rear: tuple, scans, driven_m: float, also: tuple | None = None) -> LookMatch:
+    def _look(self, believed_rear: tuple, scans, driven_m: float, also: tuple | None = None, wide: bool = True) -> LookMatch:
         live, along = self._points(scans)
         first = self._first(live) if len(live) else np.zeros(0, dtype=int)
         live, along = live[first], along[first]
@@ -404,7 +405,8 @@ class StandingMatcher:
             ring = [(0.0, 0.0), *((f * lim_m * math.cos(k * math.pi / 4), f * lim_m * math.sin(k * math.pi / 4))
                                   for f in (0.5, 1.0) for k in range(8))]
             starts += [(q[0] + dx, q[1] + dy, q[2] + f * lim_rad)
-                       for q in places[1:] for dx, dy in ring for f in (0.0, -0.5, 0.5, -1.0, 1.0)]
+                       for q in places[1:] for dx, dy in ring for f in (0.0, -0.5, 0.5, -1.0, 1.0)] if wide else \
+                [(q[0] + dx, q[1] + dy, q[2] + dth) for q in places[1:] for dx, dy, dth in edges]
             for start in starts:
                 o = solve(start)
                 # with ``also`` even a place good enough to be taken has to fit about as well (the truck's room,
