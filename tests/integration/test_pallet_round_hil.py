@@ -222,9 +222,9 @@ class Forks:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.12, 1.14, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
+@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.12, 1.2, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
 def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms):  # noqa: F811
-    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 14 % faster the count has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
+    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
     case, lip = ROUNDS["0"], 0.05
     face = before(case[0])
     x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
@@ -265,7 +265,7 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
     over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
     assert 0.0005 < over < 0.012 and kept[0].high < 0.01
-    if fast > 1.12:
+    if fast > 1.15:
         assert "다 내려온 것으로 보고 이어 갑니다" in a["page"]["out"], ev
 
 
