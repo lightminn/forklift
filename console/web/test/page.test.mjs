@@ -9,9 +9,18 @@ import { driveLine } from "../js/profile.js";
 import { createScanMap, driftOf, scanEnds } from "../js/scanmap.js";
 import { createSurveyTask, newName, titleOf } from "../js/surveys.js";
 import { createSpot, createSpotTask, goalOf, leftWords, spotView, watched } from "../js/spot.js";
-import { batteryWords, createCountdown, driveWords, forkWords, inWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
+import { batteryWords, createCountdown, driveWords, forkHeight, forkWords, inWords, onTheWay, readyIn, stopWords, waitWords } from "../js/words.js";
 
 const ME = "me";
+
+test("the forks' height is the camera's, by the drive time where it is said so, and the encoder's where there is one", () => {
+  assert.equal(forkHeight(st()), "");
+  assert.equal(forkHeight(st({ lift_m: null, fork: null })), "");
+  assert.equal(forkHeight(st({ fork: { height_m: 0.104, source: "camera", camera_age_s: 0.4 } })), "약 10 cm");
+  assert.equal(forkHeight(st({ fork: { height_m: 0.104, source: "time", camera_age_s: 9 } })), "약 10 cm (시간으로 셈)");
+  assert.equal(forkHeight(st({ lift_estimate: { height_m: 0.02, source: "camera" } })), "약 2 cm"); // the operating run's own
+  assert.equal(forkHeight(st({ lift_m: 0.2, fork: { height_m: 0.1, source: "camera" } })), "20 cm");
+});
 const HUB = { t: "hub_status", mode: "teleop", child: { mode: "teleop", listening: true }, switching: null, failed: null, last_exit: null };
 const st = (over = {}) => ({ t: "state", mode: "PAUSED", armed: false, lease: { holder: null }, stopped_confirmed: true, teleop_allowed: true, why: null, ...over });
 

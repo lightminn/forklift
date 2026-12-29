@@ -7,7 +7,8 @@ together: where the floor is not seen the count goes on from the last reading, a
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -97,6 +98,7 @@ def _layers(s, lo, hi, bin_m=0.004):
 HELD_S = 1.5  # a reading so old is the camera's word yet, the drive time since counted on
 PLACE_M = 0.010  # from place to place the floor alone changes a reading by so much, the forks still (truck 2026-12-29: -13 to +8 mm)
 COAST_S = 0.7  # after the lift's drive the forks may move on so long
+COUNT_SHARE = 0.2  # the count is no further off than this of the way driven (it was 15 % at most)
 JUMP_M, JUMP_SHARE = 0.020, 0.25  # what a reading may differ from the height told: the place, and so much of the way driven since
 AGREE, AGREE_M, AGREE_S = 4, 0.006, 3.0  # so many readings alike against it, none older, are right: it is wrong
 
@@ -120,12 +122,13 @@ class ForkHeight:
         self.down_m, self.top_m, self.platforms = float(down_m), float(top_m), tuple(platforms_m)
         self.off = 0.0  # the height told less the way driven
         self.at = self.driven_at = self.camera_at = None  # of the last reading taken: s, the way driven, the height it gave
+        self.known_at = None  # the way driven when the height was last known otherwise
         self.moved_s = None  # when the way driven last changed
         self.against: list[tuple[float, float]] = []
 
     def stands_at(self, height_m: float, driven_m: float) -> None:
         """The height known otherwise: the rail's end that held the motor, the start of a run."""
-        self.off, self.against = float(height_m) - float(driven_m), []
+        self.off, self.against, self.known_at = float(height_m) - float(driven_m), [], float(driven_m)
 
     def _told(self, driven_m: float) -> float:
         """The height by the way driven since; what was driven on against an end was no way."""
@@ -145,9 +148,11 @@ class ForkHeight:
         before = None if self.driven_at is None else self.driven_at + self.off  # before the way since is taken to an end
         told, high = self._told(driven_m), lens_m - self.down_m
         room = JUMP_M + JUMP_SHARE * since
+        last = self.known_at if self.driven_at is None else self.driven_at
+        likely = PLACE_M + COUNT_SHARE * (0.0 if last is None else abs(driven_m - last))
+        if abs(high - told) > likely and any(abs(high + p - told) < abs(high - told) / 2 for p in self.platforms):
+            return False  # the first reading too: the platform's top alone in sight has the forks lower by its height
         if self.at is not None and abs(high - told) > room:
-            if any(abs(high + p - told) <= room for p in self.platforms):
-                return False
             self.against = [(t, h) for t, h in self.against if at_s - t <= AGREE_S and abs(h - high) < AGREE_M][-AGREE:] + [(at_s, high)]
             if len(self.against) < AGREE:
                 return False
@@ -166,4 +171,74 @@ class ForkHeight:
         return Height(self._told(driven_m), "camera" if age is not None and age <= HELD_S else "time", age)
 
 
-__all__ = ["FloorSeen", "ForkHeight", "Height", "floor_under"]
+CONFIG = Path(__file__).resolve().parents[3] / "config" / "real" / "fork_camera.yaml"
+OFF_FILE = "fork_camera_off"  # in ~/hwday_looks: the height by the lift's drive time alone, as before
+
+
+@dataclass(frozen=True)
+class Settings:
+    lens_down_m: float
+    up: tuple[float, float, float]
+    reads_per_s: float
+    driving_reads_per_s: float
+
+
+def load_settings(path: Path | str = CONFIG) -> Settings:
+    import yaml
+
+    data = dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
+    if data.pop("schema", None) != "fork_camera/1":
+        raise ValueError("fork_camera: not a fork_camera/1 file")
+    got = Settings(up=tuple(float(v) for v in data.pop("up")), **{k: float(v) for k, v in data.items()})
+    if not all(math.isfinite(v) and v >= 0.0 for v in (got.lens_down_m, got.reads_per_s, got.driving_reads_per_s)) \
+            or len(got.up) != 3 or not abs(math.hypot(*got.up) - 1.0) < 0.01:
+        raise ValueError("fork_camera: not a number")
+    return got
+
+
+@dataclass(frozen=True)
+class ForksSeen:
+    """One frame: the lens over the room's floor, and by a platform's top seen beside that floor how high over it the forks stand."""
+
+    lens_m: float | None
+    why: str = ""
+    over_m: float | None = None
+    step_m: float | None = None  # the platform's own height as seen
+
+
+def read_forks(scene, on_m: float, down_m: float, up) -> ForksSeen:
+    """``scene``: a ``SceneInput``; its pose is not used, ``up`` is. ``on_m`` > 0: the platform's height as drawn, looked for too; its top
+    alone, or the floor alone, says nothing of it (a lower one than drawn would leave the pallet in the air), nor do two layers that have the
+    forks elsewhere than the floor itself has them (the forks at 25 cm over a floor, taken for 2 cm over a 10 cm platform: truck 2026-12-29)."""
+    k = scene.intrinsics
+    floor = floor_under(scene.depth_m, (k.fx, k.fy, k.cx, k.cy), up)
+    over = step = None
+    if on_m > 0.0:
+        from forklift_core.perception.raised_level import raised
+
+        up = np.asarray(up, float) / np.linalg.norm(up)
+        fwd = np.array([0.0, 0.0, 1.0]) - up[2] * up
+        fwd /= np.linalg.norm(fwd)
+        tf = replace(scene.base_from_optical, rotation=np.stack((fwd, np.cross(up, fwd), up)))
+        level = raised(replace(scene, base_from_optical=tf), on_m, down_m)[1]
+        if level.surface and level.room:
+            over, step = float(level.lens_m) - down_m, float(level.room_m) - float(level.lens_m)
+            if floor.lens_m is not None and min(abs(floor.lens_m - down_m - m) for m in (over, over + step)) > JUMP_M:
+                over = step = None
+    return ForksSeen(floor.lens_m, floor.why, over, step)
+
+
+NOTE_FILE = "fork_height.json"  # in ~/hwday_looks, by whoever has the camera: {"at": wall clock s of the frame, "lens_m"}
+
+
+def note(folder: Path, at_s: float, lens_m: float | None) -> None:
+    """For the console, which has no camera then."""
+    import json
+    import os
+
+    part = Path(folder) / (NOTE_FILE + ".part")
+    part.write_text(json.dumps({"at": at_s, "lens_m": lens_m}))
+    os.replace(part, Path(folder) / NOTE_FILE)
+
+
+__all__ = ["FloorSeen", "ForkHeight", "ForksSeen", "Height", "Settings", "floor_under", "load_settings", "note", "read_forks"]

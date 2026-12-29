@@ -416,7 +416,7 @@ class Operating:
 
     def __init__(self, model, tmp_path: Path, site: Site, *, duration_s=120, model_args=(),
                  product=None, extra_argv=(), fake_owner=None, slam_path=None, record_close_fails=False,
-                 recovery_state=None, scan_ranges=None, slow=None):
+                 recovery_state=None, scan_ranges=None, slow=None, fork_camera=None):
         self.tmp, self.site = tmp_path, site
         self.out = tmp_path / "run"
         self.logs = rt_evidence.memory_folder(tmp_path)  # in memory while it runs; close() brings them to tmp_path
@@ -440,6 +440,7 @@ class Operating:
                                    "writes_log": str(self.writes_log), "fake_owner": None if fake_owner is None else {**fake_owner, "axis_log": str(self.axis_log), **(
                                        {"reads": {**fake_owner["reads"], "axis_log": str(self.axis_log)}} if fake_owner.get("reads") else {})},
                                    "record_close_fails": record_close_fails, "slow": slow,
+                                   "fork_camera": None if fork_camera is None else {**fork_camera, "axis_log": str(self.axis_log)},
                                    "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))
         self.proc = subprocess.Popen([sys.executable, str(REPO / "tests/integration/real_operating_child.py"),
