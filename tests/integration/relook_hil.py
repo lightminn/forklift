@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 import signal
 import time
 from pathlib import Path
@@ -364,7 +365,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
                                *(("--full-transport",) if whole else ()), *(("--narrow-aisle", "on") if narrow else ())),
                    model_args=(*(("--steer-link", link or steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
-                               *(("--wheel-friction", wheels, "--wheel-together", "1") if wheels else ()),
+                               *(("--wheel-friction", wheels, "--wheel-together", "1", *(("--wheel-give", os.environ["FK_GIVE"]) if os.environ.get("FK_GIVE") else ())) if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)}),
                                    **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]}),
