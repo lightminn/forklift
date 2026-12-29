@@ -195,11 +195,12 @@ def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(leas
 def test_backing_out_on_a_bend_it_cannot_know_yet_stops_clear_of_the_blades(least, bend):
     """The most the truck turned there in the records, the counts seen every 15 mm (their usual step), 5.5 cm more after the
     call (the longest stop): the blades have not touched by then, wherever the steps fall."""
-    y = next(y / 10000 for y in range(450) if S.room(at(-0.20, y=y / 10000)) <= least)
+    deep = -0.20 if least <= 0.020 else -0.275  # the more room, the deeper the bend shows
+    y = next(y / 10000 for y in range(450) if S.room(at(deep, y=y / 10000)) <= least)
     for phase in range(0, 15, 2):
-        p = at(-0.20, y=y)
+        p = at(deep, y=y)
         watch, called = pa.WayOut(S, S.room(p)), None
-        for i in range(300):
+        for i in range(400):
             if called is None and i % 15 == phase and watch.step(p, i * 0.001):
                 called = i
             room = S.room(p)

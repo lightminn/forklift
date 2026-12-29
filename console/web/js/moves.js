@@ -320,7 +320,7 @@ export function moveView(v) {
   const stage = AS_STAGE[r.stage] ?? r.stage;
   const list = steps(stagesOf(r, v.high), r.step === null ? -1 : r.step - 1, r.done);
   const out = r.lowered && stage === "down"; // down already: what is left is to back out
-  const load = out ? "팔레트는 내려놓았습니다. " : r.carrying ? "팔레트를 들고 있습니다. " : "", on = out ? "이어 가면 포크를 마저 뺍니다." : ON[stage] ?? ON.ready;
+  const load = out ? "팔레트는 이미 내렸습니다. " : r.carrying ? "팔레트를 들고 있습니다. " : "", on = out ? "이어 가면 포크를 마저 뺍니다." : ON[stage] ?? ON.ready;
   const stopped = st?.mode === "STOPPED";
   const first = !going && ["by_hand", "put_outside"].includes(r.why_code) ? endedWords(r.why_code, r.why) : null; // to be done before it goes on
   if (!going && !hub.child?.listening && !hub.switching && hub.failed || ["mode", "use"].includes(task.refused?.step) && task.refused.why !== "lease_held_by_another") {

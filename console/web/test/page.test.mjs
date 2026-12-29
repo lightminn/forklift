@@ -577,7 +577,7 @@ test("each end of a round says what happened and what to do, with one press", ()
 
 test("with the pallet down already, what is left is to back out", () => {
   const at = (over) => mover({ hub: { ...DRIVE, round: ENDED("no_room", { stage: "down", done: STAGES.slice(0, 5), carrying: true, ...over }) } }).view().text;
-  assert.match(at({ lowered: true }), /팔레트는 내려놓았습니다\. 이어 가면 포크를 마저 뺍니다\.$/);
+  assert.match(at({ lowered: true }), /팔레트는 이미 내렸습니다\. 이어 가면 포크를 마저 뺍니다\.$/);
   assert.match(at({ lowered: false }), /팔레트를 들고 있습니다\. 이어 가면 마저 내려놓습니다\.$/);
   assert.match(at({}), /이어 가면 마저 내려놓습니다\.$/); // a hub of before
 });
