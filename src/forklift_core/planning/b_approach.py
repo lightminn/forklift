@@ -733,8 +733,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
         return done(MissionPlan(True, "approach_only", approach=back))
 
+    usual = straight, geo
+
     def way(also=(), limit=None):
-        nonlocal straight
+        nonlocal straight, geo
+        straight, geo = usual  # what a way before this one took is that way's
         if read_half_rad is not None:
             return reads()
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
@@ -767,11 +770,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         elif approach.status == "invalid_goal" and _straight_m is None and not turns_s > 0.0:
             # the usual straight begins where something stands (the other side of an aisle under 2.45 m): a shorter one to the same stop
             for last in (x for x in BACK_OFF_STRAIGHTS_M if x < straight):
-                to_ = site_poses(target_pickup, b_geometry(
-                    geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=last))
-                rest = note("approach_search", search(start, pallet, also, limit, to_))
+                geo_ = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=last)
+                to = site_poses(target_pickup, geo_)  # none has room: what stands in the shortest is what is told
+                rest = note("approach_search", search(start, pallet, also, limit, to))
                 if rest.status != "invalid_goal":
-                    approach, to, straight = rest, to_, last
+                    approach, straight, geo = rest, last, geo_
                     break
         if trace is not None:
             trace[-1]["clearance_m"] = float(approach_config.clearance_m)
@@ -809,9 +812,9 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return {"blocking": gone}
         return {"close": True} if op.near(poses, truck_parts, others) else {}
 
-    if op.touched(clear):  # every way ends on this straight, but one that backs off first and takes a shorter one
+    if op.touched(clear):  # every way ends on this straight, but one that backs off first or has no room for it, and takes a shorter one
         got = way() if back_off_m > 0.0 else None
-        if got is None or got.back_off is None or not got.plan.success or "blocking" in (met := judge(got)):
+        if got is None or (got.back_off is None and got.straight_m == usual[0]) or not got.plan.success or "blocking" in (met := judge(got)):
             return refused("approach:straight_collision", clear)
         return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
                        other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))

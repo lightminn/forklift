@@ -1233,3 +1233,23 @@ def test_where_the_usual_straight_has_a_place_it_is_searched_alone():
     got, trace = _across(2.60)
     assert got.plan.success and got.straight_m == ba.B_MIN_STRAIGHT_M
     assert [t["stage"] for t in trace] == ["approach_search", "approach_straight"]
+
+
+def _beside(x_m, y_m, width_m):
+    from forklift_core.planning.other_pallets import OtherPallet
+
+    return _across(width_m, others=(OtherPallet("P2", x_m, y_m, 0.0, 0.295, 0.4225),), truck_parts=((1.29, 0.17, 0.36, 0.0),), back_off_m=1.2,
+                   back_off_least=None)
+
+
+def test_a_way_round_another_pallet_asks_the_usual_straight_first_too():
+    """Codex 2026-12-29: what the first way had taken stayed for the ways after it."""
+    got, trace = _beside(1.6, 0.59, 2.25)
+    assert got.plan.success and got.straight_m == 0.05 and got.other_gaps["P2"] > 0.0, (got.plan.status, trace)
+
+
+def test_the_geometry_goes_with_the_straight_taken():
+    got, _ = _across(2.10)
+    assert got.geometry.alignment_straight_m == ba.B_MIN_STRAIGHT_M and got.straight_m == ba.B_MIN_STRAIGHT_M
+    took, _ = _across(2.40)
+    assert took.geometry.alignment_straight_m == took.straight_m == 0.15
