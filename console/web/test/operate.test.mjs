@@ -275,6 +275,49 @@ test("the pallet not read: put right, one press looks again and goes in", async 
   assert.match(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).title, /보고 있습니다/);
 });
 
+test("a look refused for a moment is asked for again; one refused for good, or whose stand is gone, ends", async () => {
+  const at = { recognition_handoff: { serial: 4 }, c_relook: { goes_on: true, state: "person", why: "submit:not_ready:slam:stale" }, lease: { holder: ME } };
+  for (const why of ["not_still", "slam_stale", "recognition_busy"]) {
+    let left = 3;
+    const s = truck(real(at), { answer: (what) => (what === "look" && left-- > 0 ? { t: "reject", reason: why } : null) });
+    s.press("look");
+    assert.deepEqual(await s.run(), ["look", "look", "look", "look"]);
+    assert.equal(s.task.job, null);
+  }
+  const no = truck(real(at), { answer: () => ({ t: "reject", reason: "parent_moved" }) });
+  no.press("look");
+  assert.deepEqual([await no.run(), no.task.job], [["look"], null]);
+  const gone = truck(real(at), { answer: () => { gone.state = { ...gone.state, recognition_handoff: null }; return { t: "reject", reason: "not_still" }; } });
+  gone.press("look");
+  assert.deepEqual([await gone.run(), gone.task.job], [["look"], null]);
+});
+
+test("a stop in front of the pallet let go of: the start looks again and goes on, no way is registered from there", async () => {
+  const at = { mode: "STOPPED", permit: { state: "LATCHED", reason: "layer_missing", start_rearms: false }, why: { clear: false, text: "정지" }, lease: { holder: ME },
+    recognition_handoff: { serial: 4 }, c_relook: { goes_on: true, state: "person", why: "move_ended:real:layer_missing" } };
+  const st = real(at);
+  st.recognition = { ...st.recognition, registration: { ...st.recognition.registration, valid: false, why: "observed_again" } };
+  const s = truck(st);
+  assert.equal(operateView({ st: s.state, hub: HUB, task: s.task, marks: MARKS }).go.act, "start");
+  s.press();
+  assert.deepEqual(await s.run(), ["rearm", "look"]);
+  assert.equal(s.task.job, null);
+});
+
+test("go on is said of the stand it was pressed at: moved since, it is asked for again", async () => {
+  const wait = (id, reason) => ({ id, left_s: null, reason, resume: false, loaded: false });
+  const st = (w) => real({ mode: "AUTO", lease: { holder: ME }, mission: { status: "running", mission_id: "M1", phase: "transport", end_reason: null }, operator_wait: w });
+  const pressed = async (next) => {
+    let left = 1;
+    const s = truck(st(wait(77, "link_lost")), { answer: () => { if (left-- <= 0) return null; s.state = st(next); return { t: "reject", reason: "stale_wait" }; } });
+    s.press("resume");
+    await s.run();
+    return [s.sent.map((r) => r.fields.wait_id), s.task.job];
+  };
+  assert.deepEqual(await pressed(wait(78, "moved_in_silence")), [[77], null]);
+  assert.deepEqual(await pressed(wait(78, "link_lost")), [[77, 78], null]); // stood all the while: the same press
+});
+
 test("on the way: the stage, a question only when the vehicle has one, and what nobody checked is told", () => {
   const on = (phase, more = {}) => real({ mission: { status: "running", mission_id: "M1", phase, end_reason: null }, ...more });
   const card = (st) => operateView({ st, hub: HUB, task: null, marks: MARKS });
@@ -571,6 +614,7 @@ test("the card says what the camera reads while the forks go in, and nothing whe
   assert.match(going({ insert_camera: { tip_m: -0.12, side_m: 0.006, gap_m: 0.039, yaw_deg: 0.4 } }).text, /팔레트 안 12 cm.*왼쪽으로 6 mm/);
   assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0 } }).text, /팔레트 앞 4 cm.*오른쪽으로 3 mm/);
   assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0, steers: true } }).text, /조향을 고치고 있습니다/);
+  assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0, ends_gap_m: 0.0312 } }).text, /이대로 끝까지 가면 포크 옆에 31 mm 남습니다/);
   assert.equal(going({ insert_camera: null }).text, "");
   assert.equal(going({}).text, "");
 });

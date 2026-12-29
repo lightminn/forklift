@@ -416,6 +416,201 @@ def test_seen_first_as_the_insert_s_first_piece_is_written_it_is_the_person_s():
     assert r.core.field_recovery is not None and len([e for e in r.got if e.get("t") == "b_mission"]) == 1
 
 
+def the_camera_going_in(r, sides, from_m=1.0, deg=0.0, reads=3, to_m=-1.0, nearer_m=0.0):
+    """``DeckLook``'s side of the tick: each way in the camera has the forks' middle ``sides``' next m beside the pallet's
+    (0 after the last), known from ``from_m`` before the face on, its last read ``to_m`` before it; ``nearer_m``: the face that
+    much nearer than the map has it."""
+    class Look:
+        seen, newest, on, now = None, None, False, 0.0
+
+        def step(self, now_ns, face, tip_x_m, odom, rear_x_m, odom_ns):
+            if not self.on:
+                self.on, self.now = True, sides.pop(0) if sides else 0.0
+            ahead, off = face[0] - tip_x_m, math.radians(deg)
+            if ahead > from_m or reads < 3:
+                self.newest = None
+            else:  # the axle's own side, of the truck's line that has the tips' middle there
+                self.newest = (self.now - r.core.geometry.axle_to_fork_tip_m * math.tan(off), off,
+                               now_ns if ahead > to_m else self.newest[2],
+                               ahead - nearer_m + r.core.geometry.axle_to_fork_tip_m)
+            return {"face": list(face), "tip_m": ahead, "side_m": self.now, "gap_m": 0.04, "yaw_deg": deg}
+
+        def end(self):
+            self.on, self.newest = False, None
+
+    r.loop.recognition.s.deck_look = Look()
+
+
+def aside_again(r, n):
+    """To the end of the ``n``th job's way in, the camera having it aside; the next approach's way goes back to its stand."""
+    way, stood = r.plan, float(r.plan.approach.poses[-1][0])
+    camera_at_the_stand(r)
+    run_until(r, lambda: len(r.loop.session.results) >= n or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.session.results[-1]["reason"] == rl_mod.GO_ASIDE, (r.loop.session.results[-1], r.loop.relook_last)
+    r.plan = way
+    r.plan.approach = Path_(float(r.loop._rear_now[0]), stood, -1)  # noqa: SLF001
+
+
+def test_the_camera_has_the_forks_end_at_a_leg_it_stops_before_the_pallet_and_lines_up_again():
+    """docs/plans/2026-12-29-lines-up-again.md: six mock ways in had been 9-22 mm farther aside at the face than believed, and
+    touched a leg; the camera had it 10 cm before."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2  # the truck's
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    aside_again(r, 2)
+    seen = [e for e in r.got if e.get("t") == "insert_aside"]
+    assert len(seen) == 1 and 0.0 < seen[0]["tips_to_face_m"] <= r.loop.ASIDE_FROM_M and seen[0]["goes_back"] is True, seen
+    assert seen[0]["ends_gap_m"] < r.loop.ASIDE_GAP_M
+    assert r.core.field_recovery is None and not r.core.cargo.pocket_entered
+    assert r.permit.reason == "mission_end:insert_aside"
+    assert arrived_again(r, 3) == ["approach_only_done", "insert_aside", "approach_only_done"]
+    again = [e for e in r.got if e.get("t") == "c_relook" and e.get("why") == "insert_aside"]
+    assert [e["state"] for e in again] == ["moved", "going"], again
+    assert goes_in(r, 4) == "complete"
+
+
+@pytest.mark.parametrize("says", [dict(sides=[0.036], reads=2), dict(sides=[0.030]), dict(sides=[0.036], from_m=0.0),
+                                  dict(sides=[0.036], to_m=0.29), dict(sides=[0.036], from_m=0.07, nearer_m=0.08)],
+                         ids=["not read thrice", "room enough", "seen when already in", "not read any more",
+                              "in already by the camera, 7 cm before by the map"])
+def test_with_no_word_of_the_camera_before_the_face_or_with_room_it_goes_in_as_before(says):
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, **says)
+    assert goes_in(r, 2) == "complete"
+    assert all(e["goes_back"] is False for e in r.got if e.get("t") == "insert_aside")
+
+
+def test_what_the_way_s_angle_makes_of_it_at_the_end_counts():
+    """15 mm aside now, 4 degrees off: 15 + 275 mm of way in at tan 4 is past the room."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.015], deg=4.0)
+    aside_again(r, 2)
+
+
+def test_with_its_file_there_it_goes_in_all_the_same_and_says_so(tmp_path):
+    r = press_rig()
+    r.loop.recognition.s.goes_in_aside = tmp_path / "goes_in_aside"
+    r.loop.recognition.s.goes_in_aside.touch()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    assert goes_in(r, 2) == "complete"
+    seen = [e for e in r.got if e.get("t") == "insert_aside"]
+    assert len(seen) == 1 and seen[0]["goes_back"] is False
+
+
+def test_aside_time_after_time_nobody_is_called_and_from_the_third_way_on_it_lines_up_from_farther_off():
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    asked = approaches_asked(r)
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036] * 4)
+    for n in (2, 4, 6, 8):
+        aside_again(r, n)
+        arrived_again(r, n + 1)
+    assert "person" not in notes(r)
+    assert [k.get("farther_m") for k in asked] == [None, None, rl_mod.GO_FARTHER_M, rl_mod.GO_FARTHER_M, rl_mod.GO_FARTHER_M]
+    assert goes_in(r, 10) == "complete"
+
+
+def test_the_next_job_lines_up_from_as_near_as_ever_whatever_the_last_one_s_ways_in_were():
+    """Codex: the second pallet of the day got the longer way for the first one's two."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036] * 2)
+    for n in (2, 4):
+        aside_again(r, n)
+        arrived_again(r, n + 1)
+    assert r.loop._b_inputs_for(PID)["farther_m"] == rl_mod.GO_FARTHER_M  # noqa: SLF001
+    assert goes_in(r, 6) == "complete"
+    put(r)
+    got = r.loop._b_inputs_for(PID)  # noqa: SLF001
+    assert not isinstance(got, str) and "farther_m" not in got, got
+
+
+@pytest.mark.parametrize("fails", [0, 2])
+def test_the_way_back_waits_for_the_last_insert_s_record_to_be_closed(monkeypatch, fails):
+    """Codex: with that record still open the next start's ARM is an alarm. A write that failed is written again."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    closing = {"under": [], "asked": 0, "state": "durable"}
+    aside_again(r, 2)
+    mid = r.core.commands.mission_id
+    r.loop._insert_record = {"mission_id": mid, "state": "durable", "recovery_id": "rec-1"}  # noqa: SLF001
+
+    def close(now_ns, mission_id):
+        assert mission_id == mid
+        closing["asked"] += 1
+        closing["under"] = ["rec-1"]
+
+    monkeypatch.setattr(r.loop, "closes_under_way", lambda: closing["under"])
+    monkeypatch.setattr(r.loop, "_withdrawn_close", close)
+    for k in range(fails + 1):
+        run_until(r, lambda k=k: closing["asked"] == k + 1, limit=2000)
+        n = len(r.loop.session.results)
+        r.tick(30)
+        assert len(r.loop.session.results) == n and r.core.commands.status not in r.loop.MISSION_ACTIVE
+        closing["under"] = []
+        if k == fails:
+            r.loop._insert_record["state"] = "closed"  # noqa: SLF001
+    assert arrived_again(r, 3)[-1] == "approach_only_done" and "person" not in notes(r)
+
+
+def test_the_last_insert_s_record_is_closed_though_a_stop_ended_the_way_back(monkeypatch):
+    """Codex: the close failed once, a STOP came before the next try, and the record stayed open: every later ARM was refused."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    aside_again(r, 2)
+    mid, asked = r.core.commands.mission_id, []
+    r.loop._insert_record = {"mission_id": mid, "state": "durable", "recovery_id": "rec-1"}  # noqa: SLF001
+    monkeypatch.setattr(r.loop, "_withdrawn_close", lambda now_ns, m: asked.append(now_ns))  # each write fails at once
+    r.tick(5)
+    r.say("stop")
+    r.tick(300)
+    assert notes(r)[-1:] == ["person"] and 5 <= len(asked) <= 7, (notes(r)[-3:], len(asked))
+    r.loop._insert_record["state"] = "closed"  # noqa: SLF001
+    n = len(asked)
+    r.tick(200)
+    assert len(asked) == n
+
+
+def test_an_insert_of_the_operator_s_own_is_not_ended():
+    """No start that goes on by itself: nobody would line it up again."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    the_camera_going_in(r, [0.036])
+    camera_at_the_stand(r)
+    run_until(r, lambda: r.core.ms.phase == "insert", limit=8000)
+    r.loop._relook["goes_on"] = False  # noqa: SLF001
+    run_until(r, lambda: r.core.ms.phase == "lift", limit=8000)
+    assert [e["goes_back"] for e in r.got if e.get("t") == "insert_aside"] == [False]
+
+
 def test_seen_there_every_time_the_person_is_called_and_a_press_reads_anew():
     r = press_rig()
     put(r)
@@ -1379,3 +1574,285 @@ def test_what_the_last_job_read_is_not_this_ones(monkeypatch):
     run_until(r, lambda: ended(r))
     r.tick(300)
     assert r.loop.relook_last["state"] == "person" and r.loop.relook_last["why"] == "recognize:relocalized", r.loop.relook_last
+
+
+# --- the map a little late at the way in, and a press after it (docs/plans/2026-12-29-asked-again-after-a-refusal.md) ---
+def late_map_at_the_way_in(r, monkeypatch, seconds, why="slam:stale"):
+    """The camera has read the pallet and the way in is asked for; from the first asking on ``why`` holds for ``seconds``."""
+    from forklift_core.live import real_loop as rl_
+
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    ready, since = rl_.ra.auto_ready_refusal, []
+
+    def refusal(now_ns, stage, ev, **kw):
+        got = ready(now_ns, stage, ev, **kw)
+        rl = r.loop._relook  # noqa: SLF001
+        if stage != "submit" or rl is None or rl.get("state") != "going" or rl.get("step") != "in":
+            return got
+        since.append(now_ns) if not since else None
+        return why if now_ns - since[0] < seconds * 1e9 else got
+
+    monkeypatch.setattr(rl_.ra, "auto_ready_refusal", refusal)
+    run_until(r, lambda: notes(r)[-1:] in (["gone_in"], ["person"]), limit=8000)
+    return since
+
+
+@pytest.mark.parametrize("why", ["slam:stale", "slam:mode_holding", "snapshot:scan_stale"])
+@pytest.mark.parametrize("seconds", [0.05, 1.0, 25.0])
+def test_a_map_late_for_a_while_at_the_way_in_is_waited_for(monkeypatch, seconds, why):
+    """Mock, 2026-12-29: 0.2 s of it called the person, and the presses after it were refused for 300 s."""
+    r = press_rig()
+    assert late_map_at_the_way_in(r, monkeypatch, seconds, why)
+    assert notes(r)[-1] == "gone_in", r.loop.relook_last
+
+
+def test_a_map_that_stays_late_calls_the_person_with_its_reason(monkeypatch):
+    r = press_rig()
+    late_map_at_the_way_in(r, monkeypatch, 40.0)
+    assert notes(r)[-1] == "person" and r.loop.relook_last["why"] == "not_ready:slam:stale"
+
+
+@pytest.mark.parametrize("seen", ["off", "aside"])
+def test_pressed_again_after_the_way_in_was_refused_a_look_that_needs_a_move_comes_up_anew(monkeypatch, seen):
+    """What the camera read is registered already, and a move of the approach's own registration would be refused at each press."""
+    r = press_rig()
+    late_map_at_the_way_in(r, monkeypatch, 40.0)
+    r.tick(int(35 / 0.02))  # long after the refused start was asked for
+    n = len(r.loop.session.results)
+    if seen == "off":
+        camera_at_the_stand(r, off=1.0)  # not read where it was
+    else:
+        off_the_line(r, 0.06)
+    r.loop._relook_step = lambda rl: (0.10, None)  # noqa: SLF001
+    reply, _ = ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)
+    assert reply["t"] == "ack", reply
+    k = len(notes(r))
+    r.plan = Plan(approach_to=float(r.core.hooks.rear()[0]) + 0.001)
+    run_until(r, lambda: len(r.loop.session.results) > n or "person" in notes(r)[k:], limit=8000)
+    assert "person" not in notes(r)[k:], r.loop.relook_last
+    assert goes_in(r, n + 2) == "complete"
+
+
+# --- whatever the loop was at when it called the person, the press after it gets the truck on (lead 2026-12-29) ---
+def presses_as_the_page(r):
+    """operate.js: a stop of the loop's own is let go of, then "look and go in" in front of the pallet, "start" elsewhere. What
+    the truck answered."""
+    if r.loop.link.a.mode == "STOPPED":
+        ask(r, "rearm")
+        r.tick(20)
+    if r.loop.real_status(r.now)["recognition_handoff"] is not None:
+        return ask(r, "recognize", stage="C", pallet_id=PID, goes_on=True)[0]
+    st = r.loop.real_status(r.now)
+    reply, _ = ask(r, "operator_start", pallet_id=PID, targets_revision=st["targets_revision"], register_serial=st["register_serial"],
+                   still_serial=st["still_serial"], b_key=(st["b_confirm"] or {}).get("key"), relook=True, goes_on=True)
+    return reply if reply["t"] != "ack" else submit_(r, st["targets_revision"], register_serial=st["register_serial"])
+
+
+def called_at(r, when, monkeypatch, why="slam:stale", for_s=40.0):
+    """The person called with the joined start at ``when``, by what does it there: a map late for ``for_s`` at a submit, a refusal
+    of what is asked, a mission that ended."""
+    from forklift_core.live import real_loop as rl_
+
+    def rl():
+        return r.loop._relook or {}  # noqa: SLF001
+
+    submits = {"the way asked": ("going", "way"), "the move asked": ("submitted", None), "the way in asked": ("going", "in")}
+    if when in submits:
+        state, step = submits[when]
+        ready, since = rl_.ra.auto_ready_refusal, []
+
+        def refusal(now_ns, stage, ev, **kw):
+            got = ready(now_ns, stage, ev, **kw)
+            if stage != "submit" or rl().get("state") != state or step not in (None, rl().get("step")):
+                return got
+            since.append(now_ns) if not since else None
+            return why if now_ns - since[0] < for_s * 1e9 else got
+
+        monkeypatch.setattr(rl_.ra, "auto_ready_refusal", refusal)
+    refused = {"registering": "pallet_register", "confirming": "operator_start"}.get(when)
+    if refused:
+        real, broken = r.loop._real_request_, [True]  # noqa: SLF001
+        monkeypatch.setattr(r.loop, "_real_request_", lambda kind, msg, **kw: (
+            ("for a test", {}) if broken and kind == refused and rl().get("step") == "in" else real(kind, msg, **kw)))
+    if when == "the way taken":  # the layer goes missing as it prepares, before the mission's own record is made (``_tick_auto``)
+        judge = r.loop._attempt_judge  # noqa: SLF001
+
+        def missing(now_ns, t):
+            judge(now_ns, t)
+            if rl().get("state") in ("going", "gone_in") and rl()["step"] == "way" and r.core.commands.status == "accepted" and r.loop.frozen is None:
+                r.loop._emergency(now_ns, "prepare:layer:missing")  # noqa: SLF001
+                r.loop._end_now(now_ns, "prepare:layer:missing")  # noqa: SLF001
+
+        monkeypatch.setattr(r.loop, "_attempt_judge", missing)
+    if when == "not read":
+        r.loop._relook_step = lambda rl: (None, "hull_too_close")  # noqa: SLF001
+    for _ in range(20000):
+        r.tick()
+        if when == "moving" and rl().get("state") == "moving" and r.permit.state == "DRIVING":
+            r.loop.permit.latch(r.now, "layer_missing")
+        if when == "moved" and rl().get("state") == "moved" and "person" not in notes(r):
+            r.loop._relook_person(rl(), "handoff_not_made")  # noqa: SLF001
+        if notes(r)[-1:] == ["person"]:
+            break
+    assert notes(r)[-1:] == ["person"], (notes(r), r.loop.relook_last)
+    why_ = {"not read": "hull_too_close", "moving": "layer_missing", "moved": "handoff_not_made", "registering": "for a test",
+            "confirming": "for a test", "the way taken": "prepare:layer:missing"}.get(when, why)
+    assert why_ in r.loop.relook_last["why"], (r.loop.relook_last["why"], [x["reason"] for x in r.loop.session.results])  # by what was meant to, there
+    if refused:
+        broken.clear()
+
+
+WHEN = ["not read", "the move asked", "moving", "moved", "registering", "confirming", "the way in asked", "the way asked", "the way taken"]
+
+
+@pytest.mark.parametrize("then", ["read", "a move first", "out of line"])
+@pytest.mark.parametrize("when", WHEN)
+def test_the_press_after_the_person_was_called_goes_on_whatever_was_going_on(when, then, monkeypatch):
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2  # the truck's
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    r.loop._relook_step, stand = lambda rl: (0.10, None), float(r.core.hooks.rear()[0])  # noqa: SLF001
+
+    def the_way_on():
+        x = float(r.core.hooks.rear()[0])
+        to = max(x + 0.02, stand + 0.10)  # no nearer the pallet than one move takes it
+        r.plan = Plan(approach_to=to)
+        r.plan.approach = Path_(x, to, 1)
+
+    if when in ("the way asked", "the way taken"):
+        off_the_line(r, 0.10)
+    else:
+        camera_at_the_stand(r, off=1.0 if when in ("not read", "the move asked", "moving", "moved") else 0.0)
+    if when in ("the move asked", "moving", "moved", "the way asked", "the way taken"):
+        the_way_on()
+    called_at(r, when, monkeypatch)
+    r.loop._relook_step = lambda rl: (0.10, None)  # noqa: SLF001
+    r.tick(int(35 / 0.02))  # nobody comes for a while: no clock of what went on before is left running
+    n, said, k = len(r.loop.session.results), [r.loop.relook_last["why"]], 0
+    for _ in range(2):
+        camera_at_the_stand(r, off=1.0 if then == "a move first" else 0.0, side=0.10 if then == "out of line" else 0.0)
+        if then != "read" or r.loop.real_status(r.now)["recognition_handoff"] is None:
+            the_way_on()
+        k = len(notes(r))
+        reply = presses_as_the_page(r)
+        said.append(reply["t"] if reply["t"] == "ack" else reply["reason"])
+        if reply["t"] != "ack":
+            r.tick(100)
+            continue
+        run_until(r, lambda: len(r.loop.session.results) > n or "person" in notes(r)[k:] or "gone_in" in notes(r)[k:], limit=6000)
+        said.append((notes(r)[k:], (r.loop.relook_last or {}).get("why")))
+        break  # one press that was taken is enough
+    assert "ack" in said and "person" not in notes(r)[k:], said
+    camera_at_the_stand(r)
+    r.reads.yaw = 0.0
+    answered_until(r, lambda: (ended(r) and r.loop.session.results[-1]["reason"] == "complete") or notes(r)[k:][-1:] == ["person"])
+    assert r.loop.session.results[-1]["reason"] == "complete", (
+        said, notes(r)[k:], (r.loop.relook_last or {}).get("why"), [x["reason"] for x in r.loop.session.results], r.plan is not None,
+        r.loop.real_status(r.now)["b_confirm"])
+
+
+def test_a_look_pressed_for_that_its_stand_breaks_off_is_looked_again(monkeypatch):
+    """The loop's own look was asked anew after a moment without frames; the person's ended with it."""
+    r = press_rig()
+    late_map_at_the_way_in(r, monkeypatch, 40.0)
+    n = len(r.loop.session.results)
+    r.tick(50)
+    assert presses_as_the_page(r)["t"] == "ack"
+    k = len(notes(r))
+    r.loop.recognition.observe["status"] = "frames_short"
+    r.loop.recognition._collector = None  # noqa: SLF001
+    run_until(r, lambda: len(r.loop.session.results) > n or notes(r)[k:][-1:] in (["person"], ["gone_in"]), limit=8000)
+    assert notes(r)[-1] == "gone_in", (notes(r)[k:], r.loop.relook_last)
+
+
+@pytest.mark.parametrize("then", ["read", "out of line"])
+def test_the_way_in_ended_before_it_began_a_press_starts_anew(then):
+    """The start was taken and the obstacle layer went missing before the arming: the job is over, and the page has its start."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2  # the truck's
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: notes(r)[-1:] == ["gone_in"])
+    r.loop.permit.latch(r.now, "layer_missing")
+    n = len(r.loop.session.results)
+    r.tick(int(35 / 0.02))
+    x, k, said = float(r.core.hooks.rear()[0]), len(notes(r)), []
+    camera_at_the_stand(r, side=0.10 if then == "out of line" else 0.0)
+    if then == "out of line" or r.loop.real_status(r.now)["recognition_handoff"] is None:
+        r.plan = Plan(approach_to=x + 0.02)
+        r.plan.approach = Path_(x, x + 0.02, 1)
+    for _ in range(2):
+        reply = presses_as_the_page(r)
+        said.append(reply["t"] if reply["t"] == "ack" else reply["reason"])
+        if reply["t"] == "ack":
+            break
+        r.tick(100)
+    assert "ack" in said, (said, r.loop.session.results[-1])
+    run_until(r, lambda: len(r.loop.session.results) > n + 1 or notes(r)[k:][-1:] in (["person"], ["gone_in"]), limit=8000)
+    camera_at_the_stand(r)
+    answered_until(r, lambda: (ended(r) and r.loop.session.results[-1]["reason"] == "complete") or notes(r)[k:][-1:] == ["person"])
+    assert r.loop.session.results[-1]["reason"] == "complete", (said, notes(r)[k:], r.loop.relook_last, r.loop.session.results[-2:])
+
+
+@pytest.mark.parametrize("seconds", [3.0, 60.0])
+def test_a_stand_that_does_not_settle_is_told(seconds, monkeypatch):
+    """The first look could not be asked for: waited for, and after 30 s the person is told, never a truck standing without a word."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    real, since = r.loop._real_request_, []  # noqa: SLF001
+
+    def request(kind, msg, **kw):
+        since.append(r.now) if kind == "recognize" and not since else None
+        return ("not_still", {}) if kind == "recognize" and r.now - since[0] < seconds * 1e9 else real(kind, msg, **kw)
+
+    monkeypatch.setattr(r.loop, "_real_request_", request)
+    run_until(r, lambda: ended(r))
+    camera_at_the_stand(r)
+    run_until(r, lambda: notes(r)[-1:] in (["person"], ["gone_in"]))
+    if seconds < 30.0:
+        assert notes(r)[-1] == "gone_in", r.loop.relook_last
+        return
+    assert r.loop.relook_last["why"] == "recognize:not_still" and r.now - since[0] < 32e9, r.loop.relook_last
+    r.tick(int(35 / 0.02))
+    camera_at_the_stand(r)
+    assert presses_as_the_page(r)["t"] == "ack"
+    answered_until(r, lambda: ended(r) and r.loop.session.results[-1]["reason"] == "complete")
+
+
+def test_a_move_not_taken_for_one_sample_of_the_stand_is_asked_again(monkeypatch):
+    """Codex: asked again for a late scan, one tick without the stand confirmed called the person at once."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    r.loop._relook_step = lambda rl: (0.10, None)  # noqa: SLF001
+    camera_at_the_stand(r, off=1.0)
+    x = float(r.core.hooks.rear()[0])
+    r.plan = Plan(approach_to=x + 0.10)
+    r.plan.approach = Path_(x, x + 0.10, 1)
+    submit, left = r.loop.link.a.internal_submit, ["not_stopped", "no_feedback:rear_axle_speed"]
+    monkeypatch.setattr(r.loop.link.a, "internal_submit", lambda *a, **kw: left.pop(0) if left else submit(*a, **kw))
+    run_until(r, lambda: notes(r)[-1:] in (["person"], ["moved"]), limit=8000)
+    assert notes(r)[-1] == "moved" and not left, r.loop.relook_last
+
+
+def test_reads_from_farther_off_begin_anew_with_a_press():
+    """Codex: two reads spent before the call left one for the press after it."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    run_until(r, lambda: ended(r))
+    rl = r.loop._relook  # noqa: SLF001
+    rl.update(reads=2, reading=7)
+    r.loop._relook_person(rl, "not_read_back")  # noqa: SLF001
+    r.tick(50)
+    assert presses_as_the_page(r)["t"] == "ack"
+    assert not rl.get("reads") and not rl.get("reading")

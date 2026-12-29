@@ -134,7 +134,7 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   if (job) job.wants = null; // what alone is missing for the start now that the way is found, and since when
   if (hub.mode !== "operating" || !hub.child || again && !hub.child.listening) return job && !doing && !asked ? "mode" : null;
   if (!job || !hub.child.listening || !isOperating(st)) return null;
-  if (job.kind === "resume") return !lostWait(st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
+  if (job.kind === "resume") return !lostWait(st) || movedSince(job, st) ? null : hasLease ? "resume" : (st.lease?.holder ?? null) === null ? "lease" : null;
   if (job.kind === "drop") return !stillOffered(st, job.to) ? null : hasLease ? "move_drop" : (st.lease?.holder ?? null) === null ? "lease" : null;
   if (missionActive(st)) return null;
   // a narrow aisle is an argument the run is started with: one that came up the other way is started anew
@@ -155,6 +155,8 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
   }
   const put = misplaced(st, job);
   if (put) return put;
+  // in front of the pallet, what the camera saw last being no more: no way is registered from here, it looks again and goes on
+  if (st.recognition_handoff && st.c_relook?.goes_on && st.c_relook.state === "person" && job.camera !== false && !seen(st, targets)) return "look";
   const reg = registeredNow(st, targets);
   // the camera's way is not there yet: the vehicle registers it as soon as it stands and has one
   const wants = job.camera !== false && !seen(st, targets) || submitRevision(reg, st, targets) === null ? "registration"
@@ -171,8 +173,12 @@ export function nextOfOperate({ job, st, hub, hasLease, targets = null, doing = 
 // inertial sensor to look at (nothing else opens it, and a start would wait for ever; the card says it is off)
 const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?.start_bypass ?? [] : []), ...(st.imu_unqualified ? ["imu"] : [])].find((c) => !st.bypassed?.includes(c)) ?? null;
 
-const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
-export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what) => what !== "look",
+const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) || movedSince(job, st) : job.kind === "look" && !st.recognition_handoff ? true : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
+// refused for a moment only: the look is asked for again (without the control, that first)
+const SETTLES = ["not_still", "slam_stale", "recognition_busy", "armed", "no_lease", "stale_lease", "stale_control"];
+// "go on" is said of the stand the person saw: once the truck has moved since, it is asked for again (the arbiter's stale_wait)
+const movedSince = (job, st) => job.wait !== null && st.operator_wait.id !== job.wait && st.operator_wait.reason === "moved_in_silence";
+export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what, job, why) => what !== "look" || job.kind === "start" || SETTLES.includes(why),
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
   ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });
 
@@ -380,7 +386,7 @@ function insertCameraLine(st) {
   if (!Number.isFinite(c?.tip_m) || !Number.isFinite(c?.side_m)) return "";
   const cm = Math.round(Math.abs(c.tip_m) * 100);
   const mm = Math.round(Math.abs(c.side_m) * 1000);
-  return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}${c.steers ? ". 이 값으로 조향을 고치고 있습니다" : ""}`;
+  return `카메라로 보니 포크 끝이 ${c.tip_m > 0 ? `팔레트 앞 ${cm} cm` : `팔레트 안 ${cm} cm`}, 팔레트는 포크 가운데에서 ${mm === 0 ? "벗어나지 않았습니다" : `${c.side_m > 0 ? "왼쪽" : "오른쪽"}으로 ${mm} mm 입니다`}${Number.isFinite(c.ends_gap_m) ? `. 이대로 끝까지 가면 포크 옆에 ${Math.round(Math.max(0, c.ends_gap_m) * 1000)} mm 남습니다` : ""}${c.steers ? ". 이 값으로 조향을 고치고 있습니다" : ""}`;
 }
 
 const DROP_WALL_M = 1.0; // farther from the map's walls something else is in the way

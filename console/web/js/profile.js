@@ -255,6 +255,7 @@ export const REJECT = {
   stale_targets: "대상 목록이 바뀌었습니다 · 다시 고르세요",
   state_forbids_teleop: "지금 상태에서는 수동 조종을 할 수 없습니다",
   stopped_locked: "정지됨 상태입니다 · 재무장을 먼저 하세요",
+  record_closing: "앞 넣기의 기록을 아직 닫지 못했습니다", // the truck lines up again after it is
   real_rearm_refused: "실차 재무장 조건이 아직 맞지 않습니다", // which one: REARM_REFUSED
   "not_ready:": "실차 준비 조건이 맞지 않습니다", // the real truck's submit refusal, its reason after (5c-1b r1 P3)
   // the real truck's console requests (5c-1, real safety wiring design 5)
