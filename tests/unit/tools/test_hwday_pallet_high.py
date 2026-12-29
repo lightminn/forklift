@@ -303,7 +303,94 @@ def test_taps_that_move_nothing_with_no_motor_held_end_no_round(go, monkeypatch,
     lift = Lift(go, monkeypatch, 0.12, jam=0.112)
     lift.held_ma = ma
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
-    assert "이 높이로 넣어 봅니다" in capsys.readouterr().out and len(lift.taps) <= pg.TRIMS + 1
+    assert "이 높이로 넣어 봅니다" in capsys.readouterr().out and len(lift.taps) == pg.TRIMS
+    again = pg.Go(go.c, None, go.a)  # the way in, a program of its own: not all tapped for once more at its looks
+    assert go.left_off == again.left_off == pytest.approx(-0.008)
+    asyncio.run(pg.Go.look(again))
+    assert len(lift.taps) == pg.TRIMS
+    lift.jam = None
+    lift.high = 0.105
+    asyncio.run(pg.Go.look(again))
+    assert abs(lift.high - 0.126) < 0.0056
+
+
+def test_a_look_two_mm_off_does_not_hide_forks_that_are_held(go, monkeypatch):  # noqa: F811
+    lift, says = Lift(go, monkeypatch, 0.12, high=0.112, jam=0.112), iter([-0.007, -0.007, -0.007, -0.0091, -0.007, -0.007, -0.007])
+    seen = lift.ask
+
+    async def ask(c, a, expect, wait, on_m=0.0):
+        return {**await seen(c, a, expect, wait, on_m), "over_m": next(says)}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    with pytest.raises(pg.End, match="안 움직임"):
+        asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert len(lift.taps) <= 5
+
+
+def test_a_millimetre_and_a_half_nearer_each_time_is_nearer(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.12, high=0.104)
+
+    async def tap(c, a, way, m, more_s=0.0):
+        lift.taps.append(way)
+        lift.high += 0.0015
+
+    monkeypatch.setattr(pg, "tap", tap)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert lift.high - 0.12 >= 0.001 and len(lift.taps) == 12
+
+
+def test_a_first_raise_held_and_a_second_that_goes_is_no_end(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.08, jam=0.0057)
+    press = lift.run_lift
+
+    async def run_lift(*a):
+        if lift.pressed:
+            lift.jam = None
+        await press(*a)
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert 0.001 <= lift.high - 0.08 <= 0.0115
+
+
+def test_the_platforms_top_alone_in_sight_raises_them_no_second_time(go, monkeypatch):  # noqa: F811
+    """Codex 2026-12-30: 138 mm up over a platform of 120, its top taken for the floor: 108 mm more, to the lift's upper end."""
+    lift = Lift(go, monkeypatch, 0.12, fast=1.1)
+
+    async def ask(c, a, expect, wait, on_m=0.0):
+        return {"over_m": None} if on_m else {"lens_m": pg.pl.LENS_DOWN_M + lift.high - (0.12 if lift.high > 0.12 else 0.0)}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert lift.high < 0.145 and not lift.taps and lift.shifts == [-pg.LOOK_BACK_M]
+
+
+def test_a_raise_gone_on_with_goes_back_no_second_time(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.13, back=9.0)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert lift.shifts == [-pg.LOOK_BACK_M]
+
+
+def test_a_press_never_begun_and_never_told_is_begun_again(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.10)
+    press, n = lift.run_lift, []
+
+    async def run_lift(c, st, way, seconds):
+        n.append(way)
+        if len(n) == 1:
+            raise pg.s.NotBegun("x")
+        await press(c, st, way, seconds)
+
+    async def told(*a, **k):
+        return None, "x"
+
+    monkeypatch.setattr(pg.s, "run_lift", run_lift)
+    monkeypatch.setattr(pg, "press_told", told)
+    monkeypatch.setattr(pg, "lift_drove", lambda *a, **k: None)
+    go.c.press = None
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert 0.001 <= lift.high - 0.10 <= 0.0115
 
 
 def test_the_forks_far_off_come_nearer_for_as_many_taps_as_it_takes(go, monkeypatch):  # noqa: F811

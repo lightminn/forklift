@@ -1067,6 +1067,9 @@ class Go:
         self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
         self.hold_cmd = None  # deg: the command the steering stands on
         self.on_m, self.trims = getattr(a, "on_cm", 0.0) / 100.0, 0
+        self.left_off = None  # so high over the platform (m) the taps brought the forks no nearer: not begun again at that height
+        with contextlib.suppress(OSError, ValueError):
+            self.left_off = json.loads((a.looks / "pallet.json").read_text()).get("left_off_m")
 
     # ---------------------------------------------------------------- what is measured
     def counted(self):
@@ -1109,10 +1112,13 @@ class Go:
         if self.moved():
             raise End("보는 동안 바퀴가 돌았음")
         self.measured(g)
-        if self.on_m and g.get("over_m") is not None and self.shape.nearer_tip(self.pose) > 0.0:
+        if self.on_m and g.get("over_m") is not None and self.shape.nearer_tip(self.pose) > 0.0 and (
+                self.left_off is None or abs(g["over_m"] - self.left_off) > 2 * STILL_M):
             if self.trims < TRIMS and await trim(c, a, g["over_m"], again=self.trims > 0):
                 self.trims += 1
                 return await self.look()
+            if self.trims >= TRIMS:
+                self.left_off = g["over_m"]
             self.trims = 0
         face = g.get("face")
         lens = None if face is None else self.shape.lens(self.pa.from_face(face, self.rear_x))
@@ -1644,8 +1650,8 @@ async def raise_to(c, st, a, go):
 
     def stuck(where, ma):
         c.put("lift_stuck", where=where, current_ma=ma)
-        raise End(f"승강을 거듭 눌러도 포크가 안 움직임: 카메라로 {where} 그대로" + (f", 승강 전류 {ma / 1000:.1f} A" if ma is not None else "")
-                  + " — 포크에 걸린 것이 없는지, 승강 모터가 도는지 보고 이어 가기: pallet_round.py next")
+        raise End(f"승강을 거듭 눌러도 포크가 안 움직임: 카메라로 {where} 그대로, 승강 전류 {ma / 1000:.1f} A"
+                  " — 포크에 걸린 것이 없는지, 승강 모터가 도는지 보고 이어 가기: pallet_round.py next")
 
     async def wait():
         go.see(c.q())
@@ -1658,26 +1664,37 @@ async def raise_to(c, st, a, go):
             say(f"  {why}")
             return {}
 
-    def by_time(rise):
-        whole = t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
-        return press_all(c, st, a, "up", whole)
+    async def by_time(rise):
+        nonlocal ma
+        try:
+            await press_all(c, st, a, "up", t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v")))
+        except s.NotBegun as why:  # nor does the record say what became of it: looked at, and begun from the floor again
+            say(f"  {why} — 보고 다시 올립니다")
+        ma = await lift_ma(c, a)
 
-    over, blind, down, tapped = None, 0, 0, False
-    was, best, idle, still, whole, backed = None, math.inf, 0, 0, 0, False
+    over, blind, down, tapped, gone_on = None, 0, 0, False, False
+    from_m, told, taps, pending, whole, ma = None, [], 0, False, 0, None  # ma: the current as the last whole raise ended
 
     async def nearer(high, on_floor=False):
-        """One tap towards it from ``high`` over the platform; False: there, or no nearer for all the taps."""
-        nonlocal was, best, idle, still, tapped
-        if was is not None:  # what the last one did
-            still = still + 1 if abs(high - was) < STILL_M else 0
-            idle = 0 if abs(OVER_M - high) < best - STILL_M else idle + 1
-        best, was = min(best, abs(OVER_M - high)), high
-        there = OVER_GOES_M[0] <= high <= OVER_GOES_M[1]
-        if still >= STUCK and not there and (ma := await lift_ma(c, a)) is not None and ma >= JAM_MA:
-            stuck(f"플랫폼 면에서 {high * 1000:+.0f} mm", ma)
-        if idle >= TRIMS or not await trim(c, a, high, on_floor=on_floor, again=tapped, more_s=LONGER_S * still):
+        """One tap towards it from ``high`` over the platform; False: there, or no nearer for all the taps. Judged over the taps since
+        ``from_m``, where it last was 2 mm nearer than before: a look a mm or two off begins nothing anew."""
+        nonlocal from_m, told, taps, pending, tapped, gone_on
+        if gone_on and not pending:
             return False
-        tapped = True
+        if pending:
+            taps, told = taps + 1, [*told, high][-3:]
+        pending = False
+        if from_m is None or abs(OVER_M - from_m) - abs(OVER_M - high) >= STILL_M:
+            from_m, told, taps = high, [], 0
+        still = bool(taps) and abs(sorted(told)[len(told) // 2] - from_m) < STILL_M
+        if taps >= STUCK and still and not OVER_GOES_M[0] <= high <= OVER_GOES_M[1] and (now := await lift_ma(c, a)) is not None and now >= JAM_MA:
+            stuck(f"플랫폼 면에서 {high * 1000:+.0f} mm", now)
+        if taps >= TRIMS:
+            gone_on = True
+            return False
+        if not await trim(c, a, high, on_floor=on_floor, again=tapped, more_s=LONGER_S * taps if abs(high - from_m) < STILL_M else 0.0):
+            return False
+        tapped = pending = True
         return True
 
     for _ in range(MOST_LOOKS):
@@ -1703,8 +1720,11 @@ async def raise_to(c, st, a, go):
             await by_time(0.0)  # what is left of it
             continue
         low = (await seen(0.0)).get("lens_m")
+        if low is not None and begun and ma is not None and ma < JAM_MA and low - pl.LENS_DOWN_M < go.on_m / 2.0 + OVER_M:
+            low = None  # raised with nothing in the way: so low it is the platform's own top, not the floor
         if begun:  # raised by time already: nothing more is pressed on a look that saw nothing
             off = OVER_M if low is None or low - pl.LENS_DOWN_M <= pl.FORKS_UP_M else low - pl.LENS_DOWN_M - go.on_m
+            down = down if off == OVER_M else 0
             # farther than the reader looks for the platform in; the room's floor tells how far, to a cm
             if abs(off - OVER_M) > (2 * OVER_OFF_M if off > OVER_M else 5 * OVER_OFF_M) and await nearer(off):
                 blind = 0
@@ -1713,20 +1733,23 @@ async def raise_to(c, st, a, go):
             if blind <= 3:
                 continue
             if down < 3:
-                if backed:
+                if m.get("backed"):
                     break
-                backed, blind, down = True, 0, 0
+                blind = down = 0
                 say("플랫폼이 안 보여 조금 물러나 다시 봅니다", big=True)
                 (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
                 try:
                     if await go.shift(-LOOK_BACK_M) is False:
                         break
+                    note(a, backed=True)
                 finally:
                     go.counted()
                     keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
                 continue
             if whole >= 2:  # raised by this program, twice, and on the floor yet
-                stuck("바닥 높이", await lift_ma(c, a))
+                if ma is not None and ma >= JAM_MA:
+                    stuck("바닥 높이", ma)
+                break
             note(a, stage=None, left_s=None, press=None)  # let down since, by hand
             blind = down = 0
         elif low is None and blind < 2:  # looked at again before they are taken to be down
@@ -1735,8 +1758,8 @@ async def raise_to(c, st, a, go):
         high = 0.0 if low is None else max(0.0, low - pl.LENS_DOWN_M)
         rise, blind = go.on_m + OVER_M - high, 0
         say(f"포크를 플랫폼 높이까지 {max(0.0, rise) * 100:.0f} cm 올립니다", big=True)
-        note(a, stage="raise", left_s=None, press=None)
-        whole, was = whole + (rise > pl.FORKS_UP_M), None
+        note(a, stage="raise", left_s=None, press=None, backed=False)
+        whole, from_m, pending, gone_on = whole + 1, None, False, False
         await by_time(max(0.0, rise) + (t.floor_delay_s * t.up_mps if high <= pl.FORKS_UP_M else 0.0))
     if over is None:
         say("  주의: 카메라가 플랫폼 면을 못 봐 포크 높이는 올린 시간으로만 맞췄습니다", big=True)
@@ -1744,7 +1767,8 @@ async def raise_to(c, st, a, go):
         say(f"  주의: 포크가 플랫폼 면에서 {over * 1000:+.0f} mm — 더 가까워지지 않아 이 높이로 넣어 봅니다", big=True)
     else:
         say("포크가 플랫폼 면 바로 위에 있습니다", big=True)
-    keep_pallet(a, on_m=go.on_m)
+    go.left_off = over if gone_on else None
+    keep_pallet(a, on_m=go.on_m, left_off_m=go.left_off)
 
 
 def carried_height(t, on_m, lift_m):
@@ -1830,7 +1854,7 @@ async def run(c, st, a):
     go = Go(c, st, a)
     if a.kind == "raise":
         if at := kept_where(a, c, go.pa):
-            go.pose = at[0]
+            go.pose, go.loop.assumed = at
         return await raise_to(c, st, a, go)
     if a.kind == "clear":
         return await clear(c, st, a, go)

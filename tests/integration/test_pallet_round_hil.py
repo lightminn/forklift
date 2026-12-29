@@ -286,8 +286,8 @@ def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_
             return f
 
         def told():  # far off any height asked for: nothing told
-            back = any('"e": "shift"' in g.read_text() for g in logs.glob("*_pallet_go_*.jsonl"))
-            return f() if why == "from_back" and back else f() + 1.0
+            back = [m["m"] for g in logs.glob("*_pallet_go_*.jsonl") for m in map(json.loads, g.read_text().splitlines()) if m["e"] == "shift"][:1]
+            return f() if why == "from_back" and back and back[0] <= -0.1 else f() + 1.0
 
         return told
 
@@ -302,7 +302,10 @@ def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_
         assert "포크가 안 움직임" in ev["why"][-1] and "이어 가기" in a["page"]["out"] and [m for m in path if m["e"] == "lift_stuck"][0]["current_ma"] >= 3000, ev
         return
     judge(a, cam, ev)
-    assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"] and any(m["e"] == "shift" for m in path), ev
+    said = [m["over_m"] if m["e"] == "raised" else "back" if m["m"] <= -0.1 else "on" for m in path if m["e"] in ("raised", "shift")]
+    assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"] and said.count("back") == 1, (ev, said)
+    if why == "from_back":  # back first, then the height seen
+        assert said[said.index("back") + 1] is not None, said
 
 
 @pytest.mark.slow
