@@ -323,9 +323,9 @@ def judge(rows, move, s=None, kind=False):
     # what lies low before the tips up to the face: for the bend by which the round tool may go on (pallet_go.py)
     ahead = []
     for q in frames:
-        x, y = q[:, 0] - s["axle_to_tip"], q[:, 1]
-        own = np.any([(x < bw.OWN_M) & (np.abs(y - at) < wb / 2 + bw.OWN_M) for at, wb in s["blades"]], axis=0)
-        ahead.append(q[(x > -bw.BLADE_M) & (x < tip - AHEAD_M) & (np.abs(y) < AHEAD_SIDE_M) & ~own])
+        on, off = q[:, 0] - s["axle_to_tip"], q[:, 1]
+        own = np.any([(on < bw.OWN_M) & (np.abs(off - at) < wb / 2 + bw.OWN_M) for at, wb in s["blades"]], axis=0)
+        ahead.append(q[(on > -bw.BLADE_M) & (on < tip - AHEAD_M) & (np.abs(off) < AHEAD_SIDE_M) & ~own])
     out.update(ahead_mm=[(q[:, :2] * 1000).round().astype(int).tolist() for q in ahead],
                face=[float(x), float(y), float(w)], tip_to_face_m=tip, near_tip_to_face_m=float(near_tip), lens_to_face_m=float(x - s["lens_x"] - move[0]),
                across_m=float(y), yaw_deg=yaw, side_left_m=float(gap) if gap is not None else None,
