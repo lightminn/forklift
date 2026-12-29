@@ -641,7 +641,13 @@ def raised_lift(cfg, urdf, vehicle_path, settings, load_kg=None, measurements=BU
         raise AssemblyRefused(err.reasons) from err
 
 
-def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift, *, by_time=False) -> list:
+def to_the_top(inputs, table):
+    """``LiftInputs`` of a lift that goes by drive time: a high drop is carried with the forks at the very top."""
+    return inputs if inputs is None else replace(inputs, top_m=None if table is None else table.top_m,
+                                                 sure_m=None if table is None else table.raise_limit_m)
+
+
+def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift, *, by_time=False, timed_path=None) -> list:
     """17-a (Codex impl r1 P2-4): the real ``--precheck``'s view of a raised pick -- the plan from the S10-A surfaces
     and its C11 carry proof (``by_time``: none asked of a lift without its encoder), as the operating judgement makes
     them; [] for a floor job."""
@@ -655,7 +661,10 @@ def precheck_lift_refusal(s10a_path, settings_path, vehicle_path, c11_lift, *, b
         data = yaml.safe_load(Path(settings_path).read_bytes().decode("utf-8"))
         settings = {"lift_target_m": float(data["lift_target_m"]), "lift_rate_mps": data.get("lift_rate_mps")}
         urdf = chassis_model_path(vehicle_path).parent / "forklift.urdf"
-        lift = raised_lift(cfg, urdf, vehicle_path, settings)
+        table = lift_timed_table(timed_path)[0] if by_time and timed_path is not None else None
+        raised = (ra.surface_value(cfg.pallet_surface_m), ra.surface_value(cfg.destination_surface_m)) != (0.0, 0.0)
+        lift = raised_lift(cfg, urdf, vehicle_path, settings,
+                           inputs=to_the_top(lift_inputs(urdf, vehicle_path, settings), table) if raised and table else None)
     except AssemblyRefused as err:
         return list(err.reasons)
     except Exception as err:  # noqa: BLE001 -- what the operating run would refuse at its preparation
@@ -1268,6 +1277,9 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
         lift_in = lift_inputs(urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw)
     except Exception as err:  # noqa: BLE001 -- another pick height cannot be chosen (D9); a floor job goes on as it is
         lift_why = f"{type(err).__name__}:{err}"
+    lift_timed_, lift_timed_why, lift_timed_sha = lift_timed_table(paths.lift_timed)
+    if operating_:  # taken as going by drive time until the board has told (``real_preconditions`` judges a high drop again)
+        lift_in = to_the_top(lift_in, lift_timed_)
     lift = raised_lift(cfg, urdf_src, paths.vehicle, settings, vehicle_raw=vehicle_raw, inputs=lift_in)  # 17-a
     kernel_mode = kernels.recorded(kernels.prefer_fast())  # numba with the JIT off is not C14's load (item 19)
     kernel_warm_s = kernels.warm_up()
@@ -1279,7 +1291,7 @@ def prepare_run(paths: RunPaths, *, clock=time.monotonic_ns, stop: threading.Eve
     hashes = {name: _sha_or_none(p) for name, p in _hashed_files(paths)}
     odo = layer_cfg.get("odometry_age") if isinstance(layer_cfg, dict) else None
     hashes["odometry_age"] = _sha_or_none(REPO / odo) if odo else None
-    lift_timed_, lift_timed_why, hashes["lift_timed"] = lift_timed_table(paths.lift_timed)
+    hashes["lift_timed"] = lift_timed_sha
     hashes["chassis_params"] = _sha_or_none(chassis_p if chassis_p is not None else chassis_model_path(paths.vehicle))
     hashes["chassis_urdf"] = _sha_or_none(urdf)
     moved = [name for name, sha in hashes.items() if name in hashes_at_start and hashes_at_start.get(name) != sha]
@@ -2291,9 +2303,16 @@ def real_preconditions(prep, host, transport) -> list:
         out, attended = rp.attended_split(facts, out, p.attended, p.stop_check, now=time.time())
     c11_lift = ((facts.record or {}).get("items") or {}).get("lift")
     if prep.lift_inputs is not None:
-        prep.lift_inputs = replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time)
-        if facts.lift_by_time and prep.lift_timed is not None:
-            prep.lift_inputs = replace(prep.lift_inputs, top_m=prep.lift_timed.top_m, sure_m=prep.lift_timed.raise_limit_m)
+        by_time = prep.lift_timed if facts.lift_by_time else None
+        prep.lift_inputs = to_the_top(replace(prep.lift_inputs, c11_lift=c11_lift, check_c11=not facts.lift_by_time), by_time)
+        plan = None if prep.lift is None else prep.lift.plan
+        if by_time is None and plan is not None and prep.lift_timed is not None and plan.carry_command_m == prep.lift_timed.top_m:
+            from forklift_core.live import real_lift_plan as rlp  # the encoder reads: carried as high as that lift may go
+
+            try:
+                prep.lift = prep.lift_inputs.lift_for(plan.pick_m, plan.drop_m)
+            except rlp.RealLiftRefused as err:
+                out += err.reasons
     if prep.lift is not None and prep.lift.plan is not None and not facts.lift_by_time:
         # 17-a (lead 2026-12-08): the raised carry height covered by a C11 row whose reading followed the tape
         from forklift_core.live import real_lift_plan as rlp

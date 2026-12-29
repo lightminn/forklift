@@ -69,7 +69,7 @@ def command(stage, r, on_forks):
     if stage == "out" or on_forks.get("down"):
         return [put, "out"]
     left = on_forks.get("height_m")  # of a lowering that was broken off
-    return [put, "down", "--lift-cm", high if left is None else f"{max(2.0, min(22.0, left * 100)):.1f}", *(["--until", "down"] if r.get("pause") else [])]
+    return [put, "down", "--lift-cm", high if left is None else f"{max(2.0, min(26.0, left * 100)):.1f}", *(["--until", "down"] if r.get("pause") else [])]
 
 
 def stages(r):

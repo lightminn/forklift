@@ -551,13 +551,13 @@ def test_the_floor_told_forgets_the_landing():
 class Topped(Board):
     """Its forks stand at ``top`` m; the motor then draws what a held one does, ``held_ma``, else 1200."""
 
-    def __init__(self, *, top=0.28, held_ma=5200, **kw):
+    def __init__(self, *, top=0.28, held_ma=5200, way_ma=1200, **kw):
         super().__init__(**kw)
-        self.top, self.held_ma, self.stood_s = top, held_ma, 0.0
+        self.top, self.held_ma, self.way_ma, self.stood_s = top, held_ma, way_ma, 0.0
 
     def state(self):
         s = super().state()
-        s.current_ma = (0, 0, 0, 0 if not self.duty else self.held_ma if self.duty > 0 and self.h >= self.top else 1200)
+        s.current_ma = (0, 0, 0, 0 if not self.duty else self.held_ma if self.duty > 0 and self.h >= self.top else self.way_ma)
         return s
 
     def tick(self, frame, dt=0.01):
@@ -598,3 +598,24 @@ def test_any_other_goal_still_stays_below_the_top():
     t = lift(b)
     move(t, b, 0.27)
     assert b.stood_s <= 0.02  # as fast as the table allows for, it ends there: never pressed on
+
+
+@pytest.mark.parametrize("up", [0.85, 1.0])
+def test_a_load_that_draws_as_much_all_the_way_is_not_taken_for_the_top(up):
+    """Codex: 3 A on the way up of a loaded lift would have ended it 4 to 8 cm below the height it was then said to have."""
+    b = Topped(up=up, way_ma=3300, held_ma=5600)
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    assert b.h == pytest.approx(0.28, abs=0.002) and t.height_m == TABLE.top_m and not t.short
+
+
+def test_off_a_high_platform_the_forks_still_go_up_the_little_way():
+    """Codex: a goal over the reckoned limit was cut below where they stood, and the blades were pulled out along the platform."""
+    b = Topped()
+    t = lift(b)
+    move(t, b, TABLE.top_m)
+    at = b.h = TABLE.top_m - 0.03
+    t.stands_at(at)
+    assert not t.done(at + 0.01, 1)
+    move(t, b, at + 0.01)
+    assert b.h == pytest.approx(at + 0.01, abs=0.002) and b.stood_s <= 0.25
