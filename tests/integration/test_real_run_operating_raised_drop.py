@@ -66,20 +66,25 @@ def hold_up(truth, there: Path, stop) -> None:
         time.sleep(0.01)
 
 
-@pytest.mark.parametrize("lift", ["encoder", "truck", "truck_drawn"])
+HIGH_M, TOP_M = 0.20, 0.252  # over what the count alone is sure to clear; config/real/lift_timed.yaml top_m
+
+
+@pytest.mark.parametrize("lift", ["encoder", "truck", "truck_drawn", "truck_high"])
 def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, lift):
     """``truck_drawn``: the stand drawn on the map and the drop's height alone sent, as the new page does."""
-    timed, drawn, there, stop = lift != "encoder", lift == "truck_drawn", tmp_path / "under_the_forks", threading.Event()
+    timed, drawn, there, stop = lift != "encoder", lift in ("truck_drawn", "truck_high"), tmp_path / "under_the_forks", threading.Event()
+    drop_m = HIGH_M if lift == "truck_high" else DROP_M  # ``truck_high``: the forks stand at their very top on the way there
+    back = lift != "truck_high"  # picked off one so high the pallet would be raised 4 cm: the operating run does not
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries,
                 **({"product": f"{PRODUCT} ol=1"} if timed else {}))
     if drawn:
-        put_platform(site.bundle_root, site.map_id, {"id": "a", "pose": STAND, "surface_m": DROP_M, "depth_m": SUPPORT[0], "width_m": SUPPORT[1]})
+        put_platform(site.bundle_root, site.map_id, {"id": "a", "pose": STAND, "surface_m": drop_m, "depth_m": SUPPORT[0], "width_m": SUPPORT[1]})
     state = tmp_path / "state"
     _closed_record(state)
     with operating(mcu_model, tmp_path, site, duration_s=2 * FULL_S, extra_argv=("--full-transport",),
                    recovery_state=state,
                    # (no play: the axis log then has the wheel's angle, which Truth reads)
-                   model_args=(*TRUCK_LIFT, "--lift-platform", f"{DROP_M}:{there}", "--steer-play", "0:0:0") if timed
+                   model_args=(*TRUCK_LIFT, "--lift-platform", f"{drop_m}:{there}", "--lift-top", str(TOP_M), "--steer-play", "0:0:0") if timed
                    else (*LIFT_COUNTED, *LIFT_STALL_PROOF)) as run:
         if timed:
             truth = Truth(run.axis_log, 0.66)
@@ -90,7 +95,7 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
         answered, seen = [], set()
         try:
             reg = _ready_to_submit(c)
-            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=DROP_M, **({} if drawn else {"support_m": list(SUPPORT)}))
+            r = c.ask("place", item="drop", id="D-S10", pose=STAND, surface_m=drop_m, **({} if drawn else {"support_m": list(SUPPORT)}))
             assert r["t"] == "ack", r
             carry(run, c, {**reg, "targets_revision": r["targets_revision"]}, 1, answered, seen)
             time.sleep(2.0)
@@ -98,12 +103,13 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
             assert r["t"] == "ack", r
             c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == r["control_gen"], 5)
             (put,) = c.status["placement"]["put_down"]
-            assert put["surface_m"] == DROP_M, put
-            assert drawn or [s["surface_m"] for s in c.status["placement"]["stands"]] == [DROP_M], c.status["placement"]["stands"]
-            assert c.ask("place", item="drop", id="D-S10", pose=PALLET, surface_m=0.0)["t"] == "ack"
-            r = c.ask("pallet_register", pallet_id="P-S10", pose=put["pose"])  # its height: the stand's, not asked for
-            assert r["t"] == "ack", r
-            carry(run, c, r, 1, answered, seen)  # the same pallet: one is down
+            assert put["surface_m"] == drop_m, put
+            assert drawn or [s["surface_m"] for s in c.status["placement"]["stands"]] == [drop_m], c.status["placement"]["stands"]
+            if back:
+                assert c.ask("place", item="drop", id="D-S10", pose=PALLET, surface_m=0.0)["t"] == "ack"
+                r = c.ask("pallet_register", pallet_id="P-S10", pose=put["pose"])  # its height: the stand's, not asked for
+                assert r["t"] == "ack", r
+                carry(run, c, r, 1, answered, seen)  # the same pallet: one is down
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
             run.model.terminate()  # its axis log flushed and closed: the close's kill would cut the last line (ws1 30118)
@@ -118,22 +124,25 @@ def test_a_pallet_goes_onto_a_stand_and_back_to_the_floor(mcu_model, tmp_path, l
                 run.bridge.closing()
                 run.finish(signal.SIGINT, timeout=60)
             said = (_events(run.rows(), "end") or [{"reason": "no end row"}])[-1]
-            whole = [r["reason"] for r in said.get("results") or []] == ["complete", "complete"]
+            whole = [r["reason"] for r in said.get("results") or []] == ["complete"] * (1 + back)
             rt_evidence.run_end("operating_raised_drop", {**said, "reason": "mission_done"} if whole else said,
                                 run.rows(), run.out)
     end = _events(run.rows(), "end")[-1]
-    assert [e["reason"] for e in end["results"]] == ["complete", "complete"], end["results"]
-    assert not answered and [k for k, _ in self_answers(run.rows())] == ["lifted", "settled", "withdrawn"] * 2, answered
+    assert [e["reason"] for e in end["results"]] == ["complete"] * (1 + back), end["results"]
+    assert not answered and [k for k, _ in self_answers(run.rows())] == ["lifted", "settled", "withdrawn"] * (1 + back), answered
     assert code == 0, end
-    up, down = true_heights(run.rows(), axis_rows(run.axis_log))[:2]
+    up, down = true_heights(run.rows(), axis_rows(run.axis_log))[:2]  # (one mission alone: ``down`` empty)
     span = {k: {p: (round(min(v), 4), round(max(v), 4)) for p, v in h.items()} for k, h in (("up", up), ("down", down))}
     print(span)
-    assert min(up["transport"]) > DROP_M + 0.05 and min(up["lower"]) > DROP_M - 0.01, span
+    assert min(up["transport"]) > (TOP_M - 0.002 if lift == "truck_high" else drop_m + 0.05) and min(up["lower"]) > drop_m - 0.01, span
     if timed:  # off the stand, the pallet not lifted
-        assert all(0.005 < h - DROP_M < 0.0125 for h in up["withdraw"]), span
+        assert all(0.005 < h - drop_m < 0.0125 for h in up["withdraw"]), span
     else:
-        assert all(abs(h - DROP_M) < 0.01 for h in up["withdraw"]), span  # held there until the forks are out
-    assert abs(up["settle"][0] - DROP_M) < 0.0125 and up["settle"][-1] < 0.012, span
-    assert max(up["return_home"]) < 0.012 and max(down["return_home"]) < 0.012, span
-    assert all(abs(h - DROP_M) < 0.01 for h in down["insert"]) and min(down["transport"]) > DROP_M + 0.05, span
+        assert all(abs(h - drop_m) < 0.01 for h in up["withdraw"]), span  # held there until the forks are out
+    assert abs(up["settle"][0] - drop_m) < 0.0125 and up["settle"][-1] < 0.012, span
+    assert max(up["return_home"]) < 0.012, span
+    if not back:
+        return
+    assert max(down["return_home"]) < 0.012, span
+    assert all(abs(h - drop_m) < 0.01 for h in down["insert"]) and min(down["transport"]) > drop_m + 0.05, span
     assert max(down["withdraw"]) < 0.012, span
