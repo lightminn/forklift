@@ -763,11 +763,38 @@ def test_the_boards_own_stop_is_judged_by_the_state_that_names_it(then, ends, co
     with pytest.raises(ends) as e:
         c.check()
     assert getattr(e.value, "code", 1) == code
+
+
+@pytest.mark.parametrize("kinds", [("loop_slow",), ("mcu_stopping", "loop_slow"), ("mcu_stopping", "arm_failed"), ("watch_stop",),
+                                   ("clock_rate",), ("device_busy",)])
+@pytest.mark.parametrize(("then", "ends"), [
+    ({"armed": False, "control_gen": 8, "stop_latch": "loop_slow"}, s.Passing),  # the bridge's own, lets go of itself
+    ({"mode": "STOPPED", "armed": False, "control_gen": 8}, s.End),  # a person's
+    (None, s.Passing)])
+def test_a_stop_of_the_bridge_is_judged_by_the_state_whatever_its_event(kinds, then, ends):
+    """A gap of the link right after the arming told two events at once: the round ended for a person (mock, 2026-12-30)."""
     c = armed()
-    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in ("mcu_stopping", "loop_slow")]
-    with pytest.raises(s.End, match="loop_slow|mcu_stopping") as e:  # any other of them ends it as before
+    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in kinds]
+    c.check()
+    if then is None:
+        for e in c.events:
+            e["at"] -= s.EVENT_FIRST_S + 0.01
+    else:
+        c.state.update(then)
+    with pytest.raises(s.End) as e:
         c.check()
-    assert getattr(e.value, "code", 1) == 1
+    assert type(e.value) is ends
+    if then is None:
+        assert all(k in str(e.value) for k in kinds)
+
+
+@pytest.mark.parametrize("kinds", [("duty_over_cap",), ("mcu_stopping", "steering_stuck")])
+def test_a_warning_without_a_stop_ends_the_press_as_before(kinds):
+    c = armed()
+    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in kinds]
+    with pytest.raises(s.End) as e:
+        c.check()
+    assert type(e.value) is s.End and all(k in str(e.value) for k in kinds)
 
 
 @pytest.mark.parametrize(("over", "ends"), [
