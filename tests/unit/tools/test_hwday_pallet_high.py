@@ -180,7 +180,7 @@ def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it
     lift, rolls, off = Lift(go, monkeypatch, on, high=on + pg.OVER_M, fast=fast), [], 0.40
     counts = [0]
 
-    async def roll(leg, cmd, way, arrived, watch=None):
+    async def roll(leg, cmd, way, arrived, watch=None, speed=None):
         rolls.append(way)
         x0 = go.pose[0]
         while not arrived(go.pose, 0.0):

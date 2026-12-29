@@ -108,11 +108,11 @@ def lifted_10cm(record):
 
 
 # late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
-# files: the switches in LOOKS, the way in steered by the camera and gone on past the near stand
-@pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.50, 0.012, 0.8), None, ("insert_steer",)),
-                                         ((0.60, 0.010, 0.0), None, ("insert_steer", "insert_once")), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
+# files: the switches in LOOKS, the way in steered by the camera and a stand before the face to look once more
+@pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.50, 0.012, 0.8), None, ("insert_steer", "near_stand")),
+                                         ((0.60, 0.010, 0.0), None, ("insert_steer",)), ((0.60, 0.005, 0.0), None, ()), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
                                          ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ())],
-                         ids=["left", "steered", "no-near-stand", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])
+                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])
 def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late, files):  # noqa: F811
     from forklift_core.plant import steer_link as sl
 
@@ -172,7 +172,8 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     assert cam.deepest <= 0.30
     lifted_10cm(runs / "teleop.jsonl")
     assert cam.worst > 0.0 and cam.asked[0][0] > lens - 0.1
-    assert (cam.asked[-1][0] < 0.52) is ("insert_once" not in files), cam.asked
+    if lens == 0.60 or "near_stand" in files:
+        assert (cam.asked[-1][0] < 0.52) is ("near_stand" in files), cam.asked
     log = [json.loads(x) for f in (tmp_path / "logs").rglob("*.jsonl") for x in f.read_text().splitlines()]
     seen = [r for r in log if r.get("e") == "tracked"]
     assert len(seen) >= 5 and min(r["tip_m"] for r in seen) < -0.14 and max(cam.off) < 0.08, (len(seen), cam.off)

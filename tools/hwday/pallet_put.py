@@ -52,6 +52,7 @@ NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way
 BEFORE_M = 0.45  # the pallet this far before the platform's edge while the forks go up: nearer, the way planned moves the spot away itself (0.40: 9 of 36)
 LINE_M = 0.4  # the spot there moved back on its own line by up to this much before it is moved aside (straight on from it: aside stays aside)
 DEEP_M, BLADE_M, BODY_M = 0.07, 0.36, 0.015  # the face at most this far past the platform's edge, and the truck itself, behind the blades, so far off it
+SLOW_M = 0.10  # the last of the way in over it is driven slowly
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
 LET_GO_S = 0.5
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
@@ -276,7 +277,8 @@ async def onto(c, st, a, go, put):
         leg, x0 = pg.Leg(go, "플랫폼 위로", left, steer_at=go.hold_cmd), go.pose[0]
         leg.carrying, was = True, go.pose  # the pallet goes along
         try:
-            how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= left)  # noqa: B023 -- asked during this leg only
+            how = await go.roll(leg, go.hold_cmd, 1, lambda p, on: p[0] + on - x0 >= left,  # noqa: B023 -- asked during this leg only
+                                speed=lambda p: pg.easing(left - (p[0] - x0) - SLOW_M))  # noqa: B023
         finally:
             left -= go.pose[0] - x0
             a.placed = along(a.placed, was, go.pose)
@@ -381,7 +383,7 @@ async def back_more(c, go, m):
     leg.patient = True
     pg.note(go.a, backed=int(pg.noted(go.a).get("backed") or 0) + 1)
     try:
-        await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m)
+        await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m, speed=lambda p: pg.FREE_MPS)
     finally:
         left_behind(go)
 
@@ -616,13 +618,15 @@ async def withdraw(c, go):
 
     telling = asyncio.create_task(told())
     try:
-        if not await go.back_out(watched=True):  # it was all the way in, wherever a restart finds it
-            raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         x1 = -(CLEAR_TIP_M + sh.axle_tip)
-        x1 = go.pose[0] + go.room(min(0.0, x1 - go.pose[0]))  # the forks are out: a platform behind ends it sooner
+        x1 = min(-(go.pa.STAND_TIP_M + sh.axle_tip), go.pose[0] + go.room(min(0.0, x1 - go.pose[0])))  # a platform behind ends it sooner
+        if not await go.back_out(watched=True, to=x1):  # it was all the way in, wherever a restart finds it
+            raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         for _ in range(pg.JUMPS + 1):
+            if go.pose[0] <= x1 + 0.02:
+                break
             leg = pg.Leg(go, "돌 자리까지", max(0.0, go.pose[0] - x1), steer_at=go.hold_cmd)
-            how = await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1)
+            how = await go.roll(leg, go.hold_cmd, -1, lambda p, on: p[0] - on <= x1, speed=lambda p: pg.FREE_MPS)
             if how != "steer":
                 break
             await pg.Leg(go, "조향", 0.0).aimed(go.hold_cmd)

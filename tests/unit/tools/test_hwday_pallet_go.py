@@ -46,7 +46,7 @@ def go(tmp_path, monkeypatch):
     return g
 
 
-@pytest.mark.parametrize("until,legs", [("far", 0), ("stand", 0), ("near", 1), ("in", 2), ("lift", 2)])
+@pytest.mark.parametrize("until,legs", [("far", 0), ("stand", 0), ("near", 1), ("in", 1), ("lift", 1)])
 def test_it_ends_where_it_is_told(go, until, legs):
     go.a.until = until
     assert asyncio.run(go.run()) == {"lift": "in"}.get(until, until) and len(go.did) == legs
@@ -525,7 +525,18 @@ def test_the_stops_own_way_goes_by_how_long_the_command_takes_down(leg, monkeypa
     monkeypatch.setattr(leg.c, "speed", lambda: v, raising=False)
     monkeypatch.setattr(leg.c, "made_at", lambda: pg.time.monotonic(), raising=False)
     leg.v = 0.10
+    monkeypatch.setattr(pg.d, "ACC", 0.10)
+    monkeypatch.setattr(pg, "LAG_S", 0.0)  # the mock's wheels are not behind
     assert gone - 0.006 < leg.ahead() < gone + 0.002
+
+
+@pytest.mark.parametrize("v, gone", [(0.10, 0.027), (0.23, 0.11)])
+def test_the_stops_own_way_is_the_trucks(leg, monkeypatch, v, gone):
+    """The truck's stops with 0.30 m/s2, 2026-12-29 (17 of them; the slow one a single sample)."""
+    monkeypatch.setattr(leg.c, "speed", lambda: v, raising=False)
+    monkeypatch.setattr(leg.c, "made_at", lambda: pg.time.monotonic(), raising=False)
+    leg.v = v
+    assert leg.ahead() == pytest.approx(gone, abs=0.01)
 
 
 @pytest.fixture
@@ -1109,7 +1120,7 @@ def test_a_stop_in_the_raise_keeps_what_is_still_to_press(go, monkeypatch):
 
 def test_forks_as_deep_as_they_were_to_go_are_in_however_the_leg_ended(go, monkeypatch):
     """The truck's own false failure: the leg's way used up at 29 cm, the forks in."""
-    async def roll(self, leg, cmd, way, arrived, watch=None):
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
         self.pose = (go.shape.insert - 0.01 - go.shape.axle_tip, 0.0, 0.0)
         return "over"
 
@@ -1434,7 +1445,7 @@ def test_wheels_that_stand_near_the_end_of_the_way_in_are_not_a_way_used_up(go, 
 def test_a_blade_still_in_the_pallet_is_no_way_out_done(go, monkeypatch):
     yaw, did = math.radians(5.0), []
 
-    async def roll(self, leg, cmd, way, arrived, watch=None):
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
         did.append(leg.name)
         self.pose = (-0.004 - go.shape.axle_tip * math.cos(yaw), 0.0, yaw)
         return "steer"
@@ -1493,7 +1504,7 @@ def test_a_way_out_begun_deep_keeps_its_watch_to_the_end(go, monkeypatch):
     """The steering left its angle with 2.8 cm still in: the rest is watched as before."""
     seen, tips = [], iter((-0.028, 0.28))
 
-    async def roll(self, leg, cmd, way, arrived, watch=None):
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
         seen.append(watch)
         self.pose = (-next(tips) - go.shape.axle_tip, 0.0, 0.0)
         return "steer"
@@ -1587,7 +1598,7 @@ def test_a_platform_shortens_the_way_and_right_beside_it_is_looked_from_where_it
     async def aimed(self, want, **_):
         return want, 0.0
 
-    async def roll(leg, cmd, way, done, watch=None):
+    async def roll(leg, cmd, way, done, watch=None, speed=None):
         legs.append(way * next(m for m in np.arange(0.0, 1.0, 0.01) if done(go.pose, m)))
         return "arrived"
 
@@ -1675,17 +1686,20 @@ def test_a_read_is_of_where_the_truck_was_when_its_frame_was_taken(go):
     assert eyes.seen() == pytest.approx((x + 0.10, 0.004, 0.01), abs=1e-6)
 
 
-@pytest.mark.parametrize("y, on", [(0.004, True), (0.060, False), (None, False)])
-def test_past_the_near_stand_only_with_room_by_the_camera(go, monkeypatch, y, on):
-    """``None``: nothing read, it stands there and looks as before."""
-    async def roll(self, leg, cmd, way, arrived, watch=None):
-        eyes_of(self)
+@pytest.mark.parametrize("files, y, on", [(f, *c) for f in ((), ("insert_steer",)) for c in ((0.004, True), (0.060, False), (None, False))] + [(("near_stand",), 0.004, False)])
+def test_past_the_near_stand_only_with_room_by_the_camera(go, monkeypatch, files, y, on):
+    """``None``: nothing read, it stands there and looks as before. With the steering held it goes on by what was read."""
+    begun = []
+
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
+        eyes_of(self, "insert_steer" in files)
         for _ in range(0 if y is None else 3):
             deck_read(self, self.eyes, (self.pose[0], y, 0.0))
         self.eyes.step()
         while not arrived(self.pose, 0.0):
-            self.pose = (self.pose[0] + 0.005, 0.0, 0.0)
+            self.pose = (self.pose[0] + 0.005, *self.pose[1:])
             self.eyes.step()
+        begun.append(self.pose[1])
         return "arrived"
 
     async def straight():
@@ -1698,13 +1712,15 @@ def test_past_the_near_stand_only_with_room_by_the_camera(go, monkeypatch, y, on
         go.pose = (go.pose[0], 0.0, 0.0)
         return True
 
-    for f in ("insert_steer", "insert_once"):
+    for f in files:
         (go.a.looks / f).write_text("")
     go.last, go.look, go.c.q = go.c.counts(), look, lambda: 0.0
+    go.c.travel = lambda: [0.0, 0.0]
     monkeypatch.setattr(pg.Go, "roll", roll)
     monkeypatch.setattr(go, "straight", straight)
     del go.go_in
     assert asyncio.run(go.run()) == "in" and go.looks_n == (1 if on else 2)
+    assert begun[-1] == pytest.approx(y if on and not files else 0.0, abs=1e-6)
 
 
 def test_the_end_of_a_way_in_says_what_a_ruler_at_the_face_reads(go, capsys):

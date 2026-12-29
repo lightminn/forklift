@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import drive_run as d  # noqa: E402
 
-OWN = {k: getattr(d, k) for k in ("plan", "run", "V", "CMD_MAX", "OVERSPEED", "BLIND_ROLL_M")}  # drive_run.py's, before insert_run.py sets a leg's
+OWN = {k: getattr(d, k) for k in ("plan", "run", "V", "CMD_MAX", "OVERSPEED", "ACC", "BLIND_ROLL_M")}  # drive_run.py's, before insert_run.py sets a leg's
 
 import own_cores  # noqa: E402
 import pallet_go as pg  # noqa: E402

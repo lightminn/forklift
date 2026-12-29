@@ -28,6 +28,7 @@ import pallet_look as pl  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
 d.V, d.CMD_MAX, d.OVERSPEED = 0.10, 0.22, 0.25
+d.ACC = 0.30  # the drive over the map's. The wheels break loose at 0.09 m/s asked for: 0.6 s at drive_run.py's 0.10, with no less current (139 starts, 2026-12-29)
 d.BLIND_ROLL_M = 0.05
 SHORT = 0.13                    # m: near ends this far before the face (nearer, the camera loses the floor)
 COAST = 0.028                   # m asked of roll() on top: it brakes 7 cm early, the truck stood 3.5-5.5 cm on (7 legs 12-21)
