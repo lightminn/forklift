@@ -131,12 +131,13 @@ def test_a_gap_in_what_is_seen(gap_s, again):
     assert (asked(things, max(t, 10.0), 4.0, 0.2)[0] == 0.0) == again
 
 
-def test_a_stand_by_a_speed_too_low_to_turn_the_wheels_counts():
-    """28 cm left: 1.6 cm/s is allowed, which the loop holds the wheels at rest for (Codex)."""
-    things, slow = NewThings(hall()), STOP.speed_for(0.28 - 0.22)
-    assert 0.0 < slow < 0.05
-    assert all(asked(things, 0.1 * k, 4.0, 0.28)[0] == slow for k in range(100))
-    assert asked(things, 10.0, 4.0, 0.28)[0] == STOP.speed_for(0.28)
+@pytest.mark.parametrize("left", [0.28, 0.285])
+def test_a_stand_at_whatever_speed_is_allowed_counts(left):
+    """The wheels stay at rest below some speed (Codex): the ten seconds are the truck's stand's, not those of an allowed 0."""
+    things, slow = NewThings(hall()), STOP.speed_for(left - 0.22)
+    slow = slow if slow >= 0.03 else 0.0  # 0 and 3.9 cm/s
+    assert all(asked(things, 0.1 * k, 4.0, left)[0] == slow for k in range(100))
+    assert asked(things, 10.0, 4.0, left)[0] == STOP.speed_for(left)
 
 
 def test_two_chairs_blocking_by_turns_do_not_hold_it_for_ever():
