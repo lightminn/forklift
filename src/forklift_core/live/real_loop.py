@@ -7217,6 +7217,8 @@ class RealLoop:
         if self._rate_hold is not None and self._arm_hold_reason(now_ns) in ("clock_rate_unverified",
                                                                              "handover_unconfirmed"):
             r["since_ns"] = int(now_ns)  # the clock rate's (or the hand-over's) hold keeps the ARM, on its own limit
+        if self._awaits_scans() or self._scans_silent(t):
+            r["since_ns"] = int(now_ns)
         armed = self.permit.state in (ra.READY, ra.DRIVING)
         gone = cmds.status != "running" or cmds.mission_id != r["mission_id"]
         late = self.permit.state == ra.OFF and now_ns - r["since_ns"] > START_RETRY_S * 1e9
@@ -7684,9 +7686,7 @@ class RealLoop:
         elif self._scans_back(now_ns, t):
             self._scans_away = self._start_since = None
             if self._slow_hold is not None:  # their time is counted from here
-                self._slow_hold["ns"] = int(now_ns)
-            if self._start_retry is not None:
-                self._start_retry["since_ns"] = int(now_ns)
+                self._slow_hold.update(ns=int(now_ns), why_held="new_pose")
 
     def _before_arm(self) -> bool:
         """A mission the permit does not collect yet: accepted or preparing, or adopted and running with the permit
@@ -8287,6 +8287,9 @@ class RealLoop:
             self._let_go_seen(now_ns, self._t(now_ns))
             return
         why = str(reason).removeprefix("first_byte:").removeprefix("send:")
+        if why == "snapshot:scan_stale" and self.real_layer is not None:
+            end = self.real_layer.watchdog(self._t(int(self.clock())))  # the map's own limit passed since the tick's decision
+            why = end if end in SCANS_AWAY else why
         if self._stand_for_scans(now_ns, why) or self._keep_for_person(now_ns, why):
             return
         self._emit({"t": "cause", "ns": int(now_ns), "why": str(reason), "where": "emergency"})
@@ -8799,7 +8802,8 @@ class RealLoop:
                 core.abandon_jobs(t)
                 if self._prepare is not None:
                     self._prepare["dropped"] += 1
-        if self.link.a.operator_wait is None and not self._awaits_scans() and not self._scans_silent(t):
+        if self.link.a.operator_wait is None and not self._awaits_scans() and not self._scans_silent(t) \
+                and getattr(self.real_layer, "overdue_since", None) is None:
             self._operator_wait_t = None
         else:
             if self._operator_wait_t is not None:
@@ -11103,6 +11107,8 @@ class RealLoop:
             why = OPERATOR_LOST
         if why is None and self.real_layer is not None:
             why = self.real_layer.watchdog(self._t(now_ns))  # a late map takes the ARM back at its first byte
+        if why is None and self._stale_read:
+            why = "wait:slam_stale"  # this tick's pose was read closed: it takes the ARM back the same way
         why = why or self._pre_arm_refusal(now_ns)
         if why is None and self.imu_watch is not None and not self._bypassed("imu"):
             base, why = self.imu_watch.baseline(self.still_since_ns)
@@ -11186,7 +11192,8 @@ class RealLoop:
         h = self._slow_hold
         return None if h is None else {"since_s": self._t(now_ns) - h["time"], "limit_s": None if self._awaits_scans() else self.SLOW_HOLD_S,
                                        "rearming": self.permit.rearming,
-                                       "why": "new_scans" if self._scans_silent(self._t(now_ns)) else h["why_held"],
+                                       "why": "new_scans" if self._scans_silent(self._t(now_ns)) else
+                                       "new_pose" if self._awaits_scans() else h["why_held"],
                                        "in_window": h["in_window"]}
 
     def _slow_hold_tick(self, now_ns: int, t: float, layer_stop) -> bool:

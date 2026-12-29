@@ -226,3 +226,53 @@ def test_a_dead_worker_still_ends_a_preparation():
     r.layer.worker.alive = False
     r.tick(3)
     assert r.core.commands.status not in ("accepted", "preparing") and "layer_worker_dead" in r.core.commands.end_reason
+
+
+@pytest.mark.parametrize("first", ["map", "pose"])
+def test_driving_nothing_is_armed_until_both_are_in_and_the_page_says_what_it_waits_for(first):
+    r = driving()
+    mid, arms = r.core.commands.mission_id, r.mcu.arms
+    silent(r)
+    broken(r, "changed")
+    r.tick(60)
+    broke_s, travel = r.loop._t(r.now), r.loop.odom_travel  # noqa: SLF001
+    assert r.loop.real_status(r.now)["slow_hold"]["why"] == "new_scans"
+    r.scan_on, r._next_scan_ns = first == "map", r.now  # noqa: SLF001
+    r.slam.auto, r.slam._next = first == "pose", r.now  # noqa: SLF001
+    r.tick(600)  # past the hold's own ten seconds
+    assert r.mcu.arms == arms and r.core.commands.status == "running", r.core.commands.end_reason
+    assert r.loop.real_status(r.now)["slow_hold"]["why"] == ("new_pose" if first == "map" else "new_scans")
+    silent(r, on=False)
+    goes_on(r, mid, broke_s, travel)
+    assert r.mcu.arms == arms + 1
+
+
+def test_a_map_whose_limit_passes_between_the_decision_and_the_write_is_waited_for():
+    r = driving()
+    mid, travel = r.core.commands.mission_id, r.loop.odom_travel
+    r.layer.watchdog = lambda t: "layer_latency_exceeded"  # as read at the write, the tick having been decided before it
+    r.loop._emergency(r.now, "send:snapshot:scan_stale")  # noqa: SLF001
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running", r.core.commands.end_reason
+    del r.layer.watchdog
+    goes_on(r, mid, r.loop._t(r.now), travel)  # noqa: SLF001
+
+
+def test_the_starts_own_limit_does_not_run_while_the_scans_are_away():
+    from forklift_core.live import real_loop as rl
+
+    r = driving()
+    r.permit.state = ra.OFF  # as before its ARM
+    r.loop._start_failed(r.now, r.loop._t(r.now), "not_still")  # noqa: SLF001
+    r.loop._start_retry["since_ns"] = r.now - round((rl.START_RETRY_S - 1.0) * 1e9)  # noqa: SLF001
+    r.loop._scans_away = {"mission_id": r.core.commands.mission_id, "since_s": 0.0, "last_s": 0.0}  # noqa: SLF001
+    for s in (0, 5, 10):
+        assert r.loop._start_retry_tick(r.now + s * 10**9, r.loop._t(r.now) + s) is None  # noqa: SLF001
+
+
+def test_a_late_map_is_no_time_of_the_withdraws_wait():
+    r = driving()
+    seen = []
+    r.core.limits_without = seen.append
+    r.layer.worker.held = True
+    r.tick(40)
+    assert r.layer.overdue_since is not None and sum(seen) > 0.2, (r.layer.overdue_since, seen[:3])

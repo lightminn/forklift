@@ -1131,11 +1131,11 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         assert code == 0, _explain(run)
 
 
-def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, tmp_path):
+def test_a_scan_cut_while_driving_stands_the_truck_and_no_motion_byte_follows(mcu_model, tmp_path):
     """Plan 6.1 case 5 (Codex impl round 1 P2-test-1): a moving DRIVE accepted by the board first; then the scans stop
-    -- the host latches on the scan's own evidence (a scan boundary or the scan stale), its DISARM is written and a
-    DISARMED STATE of the same boot naming its seq comes back, all before the test's signal; from the latch on, no
-    ARM or DRIVE byte."""
+    -- the host lets go on the scan's own evidence (a scan boundary), its DISARM is written and a DISARMED STATE of the
+    same boot naming its seq comes back, all before the test's signal; from there on, no ARM or DRIVE byte. The mission
+    stands for the scans' return (2026-12-29; until then it was latched and over)."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
         assert run.wait_console() is not None, _explain(run)
@@ -1147,8 +1147,9 @@ def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, 
                          targets_revision=reg["targets_revision"])["t"] == "ack"
             moving_accepted = _moving_accepted(run)
             run.scan.cut()
-            c.wait(lambda s: s["permit"]["state"] == "LATCHED", 30)
-            time.sleep(1.5)  # the latch's DISARM goes out and is answered
+            c.wait(lambda s: s["permit"]["state"] == "REARMING", 30)
+            time.sleep(1.5)  # its DISARM goes out and is answered
+            assert c.status["mission"]["status"] == "running", c.status["mission"]
             signal_ns = time.monotonic_ns()
         finally:
             with contextlib.suppress(Exception):
@@ -1157,7 +1158,7 @@ def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, 
             code = run.finish(signal.SIGINT, timeout=60)
         rows = run.rows()
         perm = _events(rows, "permit")
-        latch = next((p for p in perm if p.get("event") == "latched" and p["ns"] >= run.scan.cut_ns), None)
+        latch = next((p for p in perm if p.get("event") == "let_go" and p["ns"] >= run.scan.cut_ns), None)
         # the verification table's transition: the scan source's boundary after the cut, and the latch it causes
         # (impl round 2 P2-4) -- not any scan-named stop
         assert latch is not None and latch.get("reason") == "scan_generation_changed", [

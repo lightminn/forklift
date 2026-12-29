@@ -102,6 +102,7 @@ def lidar_away(r, phase: str, after_s: float, seconds: float) -> None:
         time.sleep(0.05)
     time.sleep(after_s)
     r.run.scan.cut()
+    r.cut = {"asked": phase, "in": c.status["mission"]["phase"], "s": seconds}
     time.sleep(seconds)
     r.run.scan.back()
 
@@ -184,6 +185,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 at = how.pop("at", None)
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
                                               "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told[before:]} if told[before:] else {}),
+                                              **({"cut": {**r.cut, "waits": sum(q["kind"] == "waits_for_scans" for q in r.rows("warning"))}} if hasattr(r, "cut") else {}),
                                               **room, **how,
                                               "new_things": [[q["what"], q["after_s"], *q["at"]] for q in r.rows("new_thing")],
                                               "asides": [q["goes_back"] for q in r.rows("insert_aside") if q["ns"] > since]})
@@ -197,6 +199,8 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 s = {**s, "pallet": at, "drop": back, "pushed": None}
                 r.c.wait(lambda q: q["permit"]["start_rearms"], 30)
         stop.set()
+    if s.get("lidar_away"):
+        assert r.cut["in"] == r.cut["asked"], r.cut  # it was away in the stage this scene is for
     assert all(q[0] == "complete" for q in ends), ends
     room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room

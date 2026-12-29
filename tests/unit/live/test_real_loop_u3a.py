@@ -54,7 +54,7 @@ def _driving(operating=True):
     return r
 
 
-def test_a_boundary_latches_and_throws_the_evidence_away():
+def test_a_boundary_stands_the_truck_and_throws_the_evidence_away():
     r = _driving()
     lay = r.layer
     assert lay.installed_key() is not None and lay.grid.scans
@@ -65,8 +65,8 @@ def test_a_boundary_latches_and_throws_the_evidence_away():
     assert r.loop._fresh_ns is None  # noqa: SLF001 -- a reply taken before never vouches for the new generation
     rec = r.tick()
     assert (rec.branch, rec.reason) == ("emergency", "scan_generation_changed")
-    r.tick(10)
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED) and r.loop.scan_boundaries == 1
+    assert r.permit.state == ra.REARMING and r.loop.scan_boundaries == 1  # its mission waits (2026-12-29; it was latched)
+    assert r.core.commands.status == "running"
 
 
 def test_the_boundary_is_judged_before_this_ticks_install():
@@ -98,6 +98,7 @@ def test_the_boundary_is_not_judged_early_off_the_operating_run():
 def test_a_relocalization_attempt_in_progress_is_refused_even_while_latched():
     """Codex U3 split round 3 P2: already latched, an attempt open, the boundary closes it (no late completion)."""
     r = _driving()
+    r.say("stop")
     r.loop.scan_boundary(r.now, "lidar")
     r.tick(10)
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
@@ -110,14 +111,17 @@ def test_a_relocalization_attempt_in_progress_is_refused_even_while_latched():
 
 def test_after_a_boundary_readiness_needs_the_new_generations_own_install():
     """Nothing of the old evidence answers: right after the boundary the layer has no result; only the scans after
-    it (the rig keeps sending them) make a new install, and the latch still waits for the operator's rearm."""
+    it (the rig keeps sending them) make a new install, and only then is the ARM asked again (2026-12-29)."""
     r = _driving()
     r.loop.scan_boundary(r.now, "lidar")
     assert r.loop._ready(r.now, "drive") == "layer:missing"  # noqa: SLF001 -- not ready on the old evidence
-    installs = r.layer.counts["installs"]
-    r.tick(20)
+    installs, arms = r.layer.counts["installs"], r.mcu.arms
+    r.tick()
+    while r.mcu.arms == arms:
+        assert r.permit.state != ra.DRIVING
+        r.tick()
     assert r.layer.counts["installs"] > installs  # the new generation's own result
-    assert r.permit.state == ra.LATCHED  # no resume of its own
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING)
 
 
 def test_the_end_is_one_of_the_layer_ends():

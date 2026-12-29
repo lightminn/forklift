@@ -753,7 +753,9 @@ export function runWarningRows(status) {
   if (lw) rows.push({ key: "layer_wait", cls: "note",
     text: `${lw.scans ? "장애물 지도 계산을 기다리는 중" : "라이다 스캔을 기다리는 중"} ${Math.round(Number(lw.since_s))} s / ${Math.round(Number(lw.limit_s))} s · 그동안 차는 서 있습니다` });
   const h = lw ? null : status.slow_hold;  // the program itself was slow: at rest until it sees anew (lead 2026-12-17)
-  if (h?.why === "new_scans") rows.push({ key: "slow_hold", cls: "note",
+  if (h?.why === "new_pose") rows.push({ key: "slow_hold", cls: "note",
+    text: `라이다는 돌아왔고 차의 위치를 다시 찾고 있습니다 ${Math.round(Number(h.since_s))} s · 나오면 스스로 다시 갑니다` });
+  else if (h?.why === "new_scans") rows.push({ key: "slow_hold", cls: "note",
     text: `라이다가 끊겨 기다립니다 ${Math.round(Number(h.since_s))} s · 돌아오면 스스로 다시 갑니다. 오래 가면 라이다 전원과 선을 봐 주세요` });
   else if (h) rows.push({ key: "slow_hold", cls: "note",
     text: `${h.why === "wheels_stand" ? "두 바퀴가 돌지 않아 잠깐 섰습니다" : h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });

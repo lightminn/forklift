@@ -351,6 +351,7 @@ function standWords(st) {
   const s = (w) => `${Math.floor(Number(w.since_s))}초째 서 있습니다.`;
   const b = st.blocked_wait;
   const away = st.slow_hold?.why === "new_scans" ? st.slow_hold : st.prepare_wait?.on === "scans" ? st.prepare_wait : null;
+  if (st.slow_hold?.why === "new_pose") return ["차의 위치를 다시 찾고 있습니다", `${s(st.slow_hold)} 라이다는 돌아왔습니다. 주변과 위치가 새로 나오면 스스로 다시 갑니다. ${QUIT}`];
   if (away) return ["라이다가 끊겨 기다립니다", `${s(away)} 돌아오면 스스로 다시 갑니다. 오래 가면 라이다 전원과 선을 봐 주세요. ${QUIT}`];
   if (st.covered_wait) return ["라이다 앞을 봐 주세요", `벽이 있어야 할 쪽에서 돌아오는 빛이 없습니다. ${s(st.covered_wait)} 가린 것을 치우면 스스로 이어 갑니다.`];
   if (b) {

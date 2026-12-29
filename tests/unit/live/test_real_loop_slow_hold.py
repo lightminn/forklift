@@ -298,6 +298,7 @@ def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
     run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 100)
     assert rows(r)[-1]["why"] == "resumed" and r.now > at_ns
     r = at("transport")
+    r.layer.overdue_end_s = 10.0  # the operating run's
     r.step_ns = 95 * MS
     if how != "start":
         r.step_ns = 80 * MS
