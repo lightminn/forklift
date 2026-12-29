@@ -76,6 +76,10 @@ def _slowed(*, plan_x: float, stall_s: float, every_s: float) -> None:
 
 def main() -> int:
     cfg = json.loads(Path(sys.argv[1]).read_text())
+    if os.environ.get("FK_LINED_MM"):  # the room beside the blades the insert is begun with
+        from forklift_core.live.real_loop import RealLoop
+
+        RealLoop.LINED_UP_GAP_M = float(os.environ["FK_LINED_MM"]) / 1000
     fd = int(cfg["fd"])
     if not _the_tests_pty(fd):
         print(json.dumps({"run": False, "refused": ["child_fd_not_a_pty"]}), flush=True)

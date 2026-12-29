@@ -42,6 +42,7 @@ pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
 
 import rt_evidence  # noqa: E402
+import truck_scene  # noqa: E402
 from fake_slam_bridge import FakeBridge  # noqa: E402
 from test_real_run_hil import Console, accept_rows, accepted, mcu_model  # noqa: E402,F401
 
@@ -91,13 +92,24 @@ def _measured(node):
     return node
 
 
-def _bundle(root):
+def _bundle(root, drawn=None):
+    """``drawn``: boxes [x, y, half length, half width, yaw] on the map; None: a small map with nothing on it."""
     folder = root / "site_bundle"
     folder.mkdir()
     (folder / "map.posegraph").write_bytes(b"graph")
     (folder / "map.data").write_bytes(b"data")
-    np.savez(folder / "grid.npz", data=np.zeros((50, 70), np.int8), origin=np.asarray((-1.0, -2.5, 0.0)),
-             resolution_m=0.1)
+    grid = dict(data=np.zeros((50, 70), np.int8), origin=np.asarray((-1.0, -2.5, 0.0)), resolution_m=0.1)
+    if drawn:
+        r = [math.hypot(q[2], q[3]) for q in drawn]
+        x0, y0 = (min(q[k] - a for q, a in zip(drawn, r)) for k in (0, 1))
+        nx, ny = (int((max(q[k] + a for q, a in zip(drawn, r)) - o) / 0.05) + 1 for k, o in ((0, x0), (1, y0)))
+        x, y = np.meshgrid(x0 + 0.05 * (np.arange(nx) + 0.5), y0 + 0.05 * (np.arange(ny) + 0.5))
+        data = np.zeros((ny, nx), np.int8)
+        for bx, by, a, b, w in drawn:
+            u, v = (x - bx) * math.cos(w) + (y - by) * math.sin(w), (y - by) * math.cos(w) - (x - bx) * math.sin(w)
+            data[(np.abs(u) <= a + 0.025) & (np.abs(v) <= b + 0.025)] = 100
+        grid = dict(data=data, origin=np.asarray((x0, y0, 0.0)), resolution_m=0.05)
+    np.savez(folder / "grid.npz", **grid)
     hashes = {name: sm.file_sha256(folder / name) for name in sm.BUNDLE_FILES}
     map_id = sm.map_id_of(hashes)
     (folder / "manifest.json").write_text(json.dumps({"format": sm.FORMAT, "map_id": map_id, "files": hashes}))
@@ -122,7 +134,7 @@ class Site:
     to it, the S10 precondition record bound to the board this test gives."""
 
     def __init__(self, root: Path, *, record_over=None, layer_over=None, cfg_over=None, placed=True, bounds=None,
-                 pallet=None, pallet_size=(0.6, 0.4), pallet_kind=None, product=PRODUCT):
+                 pallet=None, pallet_size=(0.6, 0.4), pallet_kind=None, product=PRODUCT, drawn=None):
         self.root, self.product = root, product
         cfg = self.cfg = root / "cfg"
         cfg.mkdir(parents=True)
@@ -150,7 +162,7 @@ class Site:
         # the survey: its report hashes this lidar.yaml (made first) and the chassis
         bundles = root / "bundles"
         bundles.mkdir()
-        folder, self.map_id = _bundle(bundles)
+        folder, self.map_id = _bundle(bundles, drawn)
         s10a = yaml.safe_load((REAL / "s10a.yaml").read_text())
         self.pallet = list(PALLET if pallet is None else pallet)
         s10a.update(map_id=self.map_id, check_pallet_pose=self.pallet, start_rear=[0.0, 0.0, 0.0])
@@ -309,6 +321,7 @@ class ScanProducer(threading.Thread):
         self.first_empty_ns = None
         self.behind_m, self.behind_unseen, self.ahead_unseen = None, False, False
         self.span_s = 0.098  # first beam to last
+        self.world = None  # tests/integration/truck_scene.py's: what stands round the truck, instead of the empty corridor
         self.silent_deg = None  # (from, to): nothing comes back from these bearings of the truck (0 ahead, left positive)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
@@ -348,9 +361,10 @@ class ScanProducer(threading.Thread):
                 empty_ = self.mode == "empty"  # one read: the frame made and its record agree (Codex impl r3)
                 span = 0.2 if long_ else self.span_s
                 now = time.monotonic_ns()
-                first = now - int(span * 1e9) - 2_000_000
+                first = now - int(span * 1e9) - 2_000_000 - (0 if self.world is None else truck_scene.LOG_LATE_NS)
+                seen = self._ranges(empty_) if self.world is None or empty_ else list(self.world(first, int(span * 1e9), self.n, 12.0))
                 msg = SimpleNamespace(
-                    ranges=self._ranges(empty_), intensities=[], angle_min=-math.pi,
+                    ranges=seen, intensities=[], angle_min=-math.pi,
                     angle_increment=2 * math.pi / self.n, time_increment=float(np.float32(span / (self.n - 1))),
                     scan_time=float(np.float32(span)), range_min=0.1, range_max=12.0,
                     header=SimpleNamespace(stamp=SimpleNamespace(sec=first // 10**9, nanosec=first % 10**9),
@@ -413,7 +427,8 @@ class Operating:
         cfg.write_text(json.dumps({"argv": site.argv(self.slave_name, self.out, duration_s, tmp_path / "scan.sock",
                                                      slam_path or self.bridge.path, *extra_argv),
                                    "product": site.product if product is None else product, "serial": SERIAL,
-                                   "writes_log": str(self.writes_log), "fake_owner": None if fake_owner is None else {**fake_owner, "axis_log": str(self.axis_log)},
+                                   "writes_log": str(self.writes_log), "fake_owner": None if fake_owner is None else {**fake_owner, "axis_log": str(self.axis_log), **(
+                                       {"reads": {**fake_owner["reads"], "axis_log": str(self.axis_log)}} if fake_owner.get("reads") else {})},
                                    "record_close_fails": record_close_fails, "slow": slow,
                                    "recovery_state": None if recovery_state is None else str(recovery_state),
                                    "fd": slave}))

@@ -1,0 +1,77 @@
+{
+ "about": "docs/plans/2026-12-29-truck-errors-hil.md: errors of the truck's three operating runs of 2026-12-28 with rounds or legs driven; numbers only, no room map, no picture",
+ "runs": {
+  "20:52": {
+   "driving_tick_ms": {
+    "median": 40.0,
+    "p99": 59.5,
+    "max": 79.7,
+    "over_60": 178,
+    "n": 26566
+   },
+   "state_gap_ms": {
+    "median": 20.5,
+    "p99": 45.2,
+    "p999": 60.6,
+    "max": 164.1,
+    "over_50": 489,
+    "n": 51450
+   }
+  },
+  "21:19": {
+   "driving_tick_ms": {
+    "median": 40.0,
+    "p99": 60.0,
+    "max": 65.3,
+    "over_60": 87,
+    "n": 12548
+   },
+   "state_gap_ms": {
+    "median": 20.0,
+    "p99": 40.6,
+    "p999": 60.1,
+    "max": 156.0,
+    "over_50": 249,
+    "n": 76224
+   }
+  },
+  "23:10": {
+   "driving_tick_ms": {
+    "median": 20.0,
+    "p99": 40.4,
+    "max": 61.2,
+    "over_60": 5,
+    "n": 35485
+   },
+   "state_gap_ms": {
+    "median": 20.0,
+    "p99": 40.6,
+    "p999": 59.3,
+    "max": 124.4,
+    "over_50": 101,
+    "n": 76991
+   },
+   "imu_delay_ms": {
+    "p99_mid": 39.4,
+    "max": 41.0,
+    "windows_with_a_late_one": 172,
+    "windows": 190
+   }
+  }
+ },
+ "stops_after_a_lost_permit": {
+  "n": 16,
+  "from_mps": [
+   0.031,
+   0.125
+  ],
+  "way_mm": [
+   0,
+   9
+  ],
+  "seconds": [
+   0.1,
+   0.24
+  ]
+ }
+}
