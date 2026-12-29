@@ -124,6 +124,22 @@ def test_the_lift_moves_only_on_the_wheel_stand_then_reaches_the_pick_and_insert
     assert ("insert_clearance_unmeasured" in [k for k, _ in base.warned])
 
 
+def test_a_lift_by_drive_time_is_there_once_its_drive_is_over_not_only_counted_there(monkeypatch):
+    """The camera's look comes after the count has it there; taken then, it would move the height under an insert begun."""
+    plan = conveyor()
+    core, ms, base, moved, _ = make("raise_pick", plan)
+    drive = SimpleNamespace(over=False, done=lambda goal, way: drive.over and (goal, way) == (plan.pick_command_m, 1), limit_s=lambda: 60.0)
+    monkeypatch.setattr(core, "_lift_drive", lambda: drive)
+    base.stood, t = True, 10.0
+    while t < 25.0:
+        t += 0.02
+        assert tick(core, ms, base, t) is True
+    assert not moved and base.lift == pytest.approx(plan.pick_command_m)
+    drive.over = True
+    tick(core, ms, base, t + 0.02)
+    assert moved == ["insert"]
+
+
 def test_a_lost_wheel_stand_holds_the_measured_height():
     core, ms, base, moved, _ = make("raise_pick", conveyor())
     base.stood, t = True, 10.0

@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from forklift_core.live.timed_lift import OVER_M as HANG_M
 from forklift_core.mission import lift_plan as LP
 from forklift_core.plant.put_down import OVER_M
 
@@ -103,6 +104,8 @@ def plan_for(*, pick_m: float, drop_m: float, blades: tuple, travel_max_m: float
                                     base_carry_m=float(base_carry_m))
     except LP.LiftPlanRefused as err:
         raise RealLiftRefused([f"lift_plan:{err.reason}"], getattr(err, "detail", None) or {}) from err
+    if top_m is not None and plan.pick_m > 0.0:  # by drive time: between the pallet's lower boards and its deck, not right on those
+        plan = replace(plan, pick_command_m=plan.pick_command_m + HANG_M)
     top = float(travel_max_m) - END_MARGIN_M
     if plan.carry_command_m > top + 1e-9 and plan.carry_command_m != top_m:  # base_carry above the automatic limit (Codex 17-a plan r1 P2-4)
         raise RealLiftRefused(["lift_plan:lift_target_exceeds_stroke"], {"carry_m": plan.carry_command_m,

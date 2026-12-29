@@ -1332,7 +1332,9 @@ class MissionCore:
         if self._raised_drop_real():
             # the drive there is over: the drop height is the goal again; by drive time the blades stand on the support,
             # and go up off it before they come out -- unless the person's last step was that way up
-            up_ = 0.0 if self.lower_nudge is not None and self.lower_nudge["way"] > 0 else FLOAT_M
+            # -- or the camera has them hang free already, so far over it
+            over_ = getattr(self._lift_drive(), "over_m", None)
+            up_ = over_ if over_ is not None else 0.0 if self.lower_nudge is not None and self.lower_nudge["way"] > 0 else FLOAT_M
             self.lower_nudge = (None if self._lift_drive() is None else
                                 {"goal_m": float(self._raised_plan().drop_command_m) + up_, "way": 1})
             warn_ = getattr(self.hooks, "warn", None)
@@ -1712,6 +1714,9 @@ class MissionCore:
         self._stand_window_edges(t, plan_, st_, was_open_, measured_)
         if real_:
             arrived_ = self._real_lift_at(plan_.pick_command_m)
+            drive_ = self._lift_drive()
+            if arrived_ and drive_ is not None:  # by drive time: over, the camera's look at it too, not only counted there
+                arrived_ = bool(drive_.done(plan_.pick_command_m, 1))
         else:
             arrived_ = self._lift_arrived(t, measured_, plan_.pick_m, plan_.pick_command_m)
         if arrived_ and st_["open"] and real_ and getattr(hooks, "raise_insert_wait", None) is not None:
@@ -9282,7 +9287,8 @@ class MissionCore:
                     if plan_ is None or not plan_.drop_m > 0.0:
                         drive_.floor()  # the operator saw the pallet down and the forks with it
                     else:
-                        drive_.stands_at(plan_.drop_command_m)  # ... on the support, whose height is known
+                        # ... on the support, whose height is known, or as far over it as the camera has them
+                        drive_.stands_at(plan_.drop_command_m + (getattr(drive_, "over_m", None) or 0.0))
         return op["answer"] or "wait"
 
     def _operator_issue(self, t: float, key: tuple) -> None:

@@ -34,6 +34,7 @@ import numpy as np
 
 from forklift_core.live.pick_guide import OBLIQUE_DEG, PICK_OBSERVE_M, observe_guide, observe_stand
 from forklift_core.perception import bundled_decision as bd
+from forklift_core.perception.fork_height import OFF_FILE
 
 
 class FeedRefused(Exception):
@@ -866,6 +867,9 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
             setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
         if pool is not None:
             setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir, steer_file=steer_file)
+        from forklift_core.live.fork_look import ForkLook
+
+        setup.fork_look = ForkLook(adapter, mount, deck_pool, off_file=None if steer_file is None else steer_file.with_name(OFF_FILE))
         setup.straight_step = None if steer_file is None else steer_file.with_name("straight_step")
         setup.goes_in_aside = None if steer_file is None else steer_file.with_name("goes_in_aside")
         feed = Feed(setup, adapter)
