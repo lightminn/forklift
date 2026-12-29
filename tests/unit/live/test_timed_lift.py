@@ -654,3 +654,24 @@ def test_a_lowering_gone_on_with_after_such_a_cut_is_driven_not_taken_for_over()
     t.press_on()
     move(t, b, 0.0)
     assert b.h == 0.0
+
+
+@pytest.mark.parametrize("up", [0.7, 1.0, 1.3])
+@pytest.mark.parametrize("dead_s", [0.0, 0.1, 0.2])
+def test_what_a_short_press_loses_is_learnt_from_the_camera(up, dead_s):
+    """``dead_s``: before the forks move in truth; the table says 0.1 and :data:`TAP_DEAD_S` more. The mock's lift, with none, went 19 mm
+    where 7.5 were asked and swung about the goal (2026-12-30)."""
+    b = Board(up=up, delay_s=dead_s)
+    t = lift(b)
+    t.eye, frame, looks = "raise", None, 0
+    for i in range(6000):
+        if i % 2 == 0:
+            frame = t.step(0.10, b.state(), 1)
+        t.observe(b.tick(frame), loaded=False)
+        if t.looking and i % 20 == 0:
+            t.looked(b.h, None)
+            looks += 1
+        if t.done(0.10, 1):
+            break
+    assert b.h == pytest.approx(0.10, abs=0.005) and looks <= 4
+    assert not t.looking  # over: the camera goes back to its own pace

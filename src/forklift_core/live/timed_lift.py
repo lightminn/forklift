@@ -40,7 +40,8 @@ MADE_GOOD = 3  # short drives after a raise
 OVER_M, HANGS_M = 0.006, (0.001, 0.0115)  # over a platform's top: 25 mm blades in a 37.5 mm hole (tools/hwday/pallet_go.py)
 ON_M, ON_SHARE = 0.004, 0.1  # the way down to it by time ends so much higher, and by so much of the way: the count's error
 PIECE_M, PIECES, TRIMS, UNSEEN = 0.010, 7, 6, 2  # nearer where top and floor are not both in sight yet; so many looks without an answer
-TAP_DEAD_S = 0.08  # of a short press goes by before the forks move (33 of the truck's, 2026-12-29)
+# of a short press goes by before the forks move (33 of the truck's, 2026-12-29); then what the camera said of the last one that way
+TAP_DEAD_S, TAP_DEAD_BOUNDS_S = 0.08, (-0.06, 0.15)
 SHORT_OF_FLOOR_M = 0.02  # held further above the floor than this and the count's own error: told as a short drive
 
 
@@ -65,6 +66,7 @@ class TimedLift:
         self.eye: str | None = None  # how this stage's drive is looked at: "raise", "support" (onto ``support_m``), or not
         self.fused: ForkHeight | None = None  # the camera's readings and the count, once a camera told (``sees``)
         self.over_m: float | None = None  # the forks hang so far over the platform the pallet was put down on, by the camera
+        self.tap_dead: dict = {}  # way -> TAP_DEAD_S as learnt
         self.shifted_m = 0.0  # the height given out was moved by so much by the camera; the loop takes it
 
     @property
@@ -116,7 +118,7 @@ class TimedLift:
     @property
     def looking(self) -> bool:
         """A drive has gone its time and waits for the camera."""
-        return self._drive is not None and self._drive["phase"] == "look"
+        return self._drive is not None and self._drive["phase"] == "look" and not self._drive["ended"]
 
     def sees(self, at_s: float, driven_m: float, lens_m: float | None, down_m: float, platforms_m=()) -> bool:
         """One frame's reading, ``driven_m`` the count's (``est.driven_m``) as it was taken. True: taken."""
@@ -138,6 +140,12 @@ class TimedLift:
         d = self._drive
         if not self.looking:
             return
+        at = height_m if d["eye"] == "raise" else None if over_m is None else self.support_m + over_m
+        if at is not None and d["tap"] is not None:
+            way, asked, was = d["tap"]
+            lost = (asked - (at - was) * way) / d["speed"]
+            self.tap_dead[way] = min(TAP_DEAD_BOUNDS_S[1], max(TAP_DEAD_BOUNDS_S[0], self.tap_dead.get(way, TAP_DEAD_S) + lost))
+        d["at_m"] = at
         if d["eye"] == "raise":
             if height_m is None:
                 return
@@ -178,6 +186,7 @@ class TimedLift:
 
     def _unseen(self, d: dict) -> None:
         """The camera did not tell in :data:`LOOK_US`."""
+        d["at_m"] = None
         if d["eye"] == "raise":
             d["ended"] = True
         else:
@@ -187,9 +196,10 @@ class TimedLift:
     def _go(self, d: dict, way: int, need_m: float) -> None:
         """One more drive of the same: the time a press takes to move them on top, which the count does not know of."""
         speed = self.table.speed(way, loaded=self._loaded, volts=self._volts)
-        dead = TAP_DEAD_S * speed
+        dead = self.tap_dead.get(way, TAP_DEAD_S) * speed
+        d["tap"] = None if d["at_m"] is None else (way, need_m, d["at_m"])
         self.shifted_m += self._moved_to(max(0.0, self.est.height_m - way * dead))
-        need, each = need_m + dead, max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
+        need, each = max(0.0, need_m + dead), max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
         d.update(dir=way, speed=speed, need_m=need, from_m=self.est.moved_m, phase="release", ran=False, presses=0, ended=False, cut_us=None,
                  spent_us=0, max=math.ceil(need / speed / each) + EXTRA_PRESSES, touch=Touch(REPORT_GAP_US))
         d["cap_us"] = self._cap_us(d)
@@ -311,7 +321,7 @@ class TimedLift:
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
              "sent": False, "spent_us": 0, "at_us": now_us, "ma": [], "touch": Touch(REPORT_GAP_US),
-             "dir": way, "eye": eye, "made": 0, "pieces": 0, "unseen": 0}
+             "dir": way, "eye": eye, "made": 0, "pieces": 0, "unseen": 0, "tap": None, "at_m": None}
         if eye == "support" and need == 0.0:
             d["phase"] = "look"  # there already
         d["cap_us"] = self._cap_us(d)

@@ -6666,7 +6666,9 @@ class RealLoop:
             return None
         at, (bottom, top) = rec["pick_command_m"], rec["blades_m"]
         room = min(at + bottom - rec["pick_m"], rec["pick_m"] + rec["pocket_ceiling_m"] - (at + top))
-        return {"error_m": round(SPEED_ERROR * at, 4), "room_m": round(room, 4)}
+        tl = self.lift_drive()
+        by_camera = tl is not None and tl.fused is not None and tl.told(int(self.clock()) / 1e9).source == "camera"
+        return {"error_m": round(PLACE_M if by_camera else SPEED_ERROR * at, 4), "room_m": round(room, 4)}
 
     def _timed_lift_frame(self, t: float):
         """This tick's press without a lift encoder: None while the lift is measured or stands where it should, else

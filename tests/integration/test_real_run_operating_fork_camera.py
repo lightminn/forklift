@@ -27,4 +27,4 @@ def test_onto_a_stand_and_back_with_the_forks_height_by_the_camera(mcu_model, tm
     if camera == "off":
         return  # whole, as before: how near is the count's
     assert min(up["lower"]) > DROP_M - 0.002 and all(0.0 < h - DROP_M < 0.0125 for h in up["withdraw"]), span
-    assert all(abs(h - DROP_M - 0.006) < 0.008 for h in down["insert"]), span
+    assert all(0.0 < h - DROP_M < 0.0125 for h in down["insert"]), span  # between the pallet's lower boards and its deck
