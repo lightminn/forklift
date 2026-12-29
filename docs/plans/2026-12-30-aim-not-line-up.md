@@ -20,16 +20,28 @@
 | a sure look, under the 10 mm (12 near the face) that begin a way in, or under 20 mm where a bend gives 8 mm more | the drive to line up, or in | on to 15 cm before the face on a bend, straight back by 15 or 30 cm first where that is too near for it |
 | twice aimed and still not enough, or no bend does | | the drive to line up, as before |
 
-The bend is held to 0.84 of what the steering reaches, as the plans are. The way is checked against the drawn platforms along the bend. A thing seen on the
-forks' way is gone round by a plan as before. `~/hwday_looks/always_line_up` brings the old behaviour back. The operating run is not touched.
+The bend is held to 0.84 of what the steering reaches, as the plans are. A bend is taken only where the truck has the room: before the drawn platforms,
+the ground's end behind, an aisle's or a trailer's walls beside it, and what the last look saw low before the forks (the look keeps those points now,
+`ahead_mm`). Where it has not, the truck does what it did without aiming: in, if the straight way in is enough, else the drive to line up. Nothing ends for want of a bend.
+
+Two old ends went with it: a blocked look counts anew after a clear one, and ways not found count since the last one driven. Seven cm nearer and back again
+without a sure read is done three times, then the drive to line up (it went on without an end in a 1.89 m aisle). `~/hwday_looks/always_line_up` brings the old behaviour back. The operating run is not touched.
 
 The pallet then lies on the forks as much turned as the truck went in; the put down takes that from the last look already.
 
 ## In the simulation (`tools/pallet_align_sim.py`, `truck_*`)
 
-The looks' scatter and the arrivals as in the records above, thirteen conditions of the steering link and the wheels. It knows no forces.
+The looks' scatter and the arrivals as in the records above, thirteen conditions of the steering link, the wheels and the camera's angle, 200 runs each. It
+knows no forces, and holds the steering at the angle it reached, as the truck does.
 
-(results)
+| | in | touched | given to a person | ways in left | drives to line up | median s | p90 s | gap p10 |
+|---|---|---|---|---|---|---|---|---|
+| lined up | 2494 of 2600 | 60 | 36 | 904 | 1.36 | 40 | 86 | 9.8 mm |
+| aimed | 2504 of 2600 | 51 | 34 | 959 | 0.33 | 23 | 59 | 9.9 mm |
+
+By condition the aimed way is as good or better in twelve. The camera reading the angle 1.5° too far to the left is the thirteenth: 152 against 163 of 200 in, and
+473 against 494 of 600 in a second lot (touched 52 against 44). At 1.0° the two are even, and on the truck the angle's lasting error is not known better than 1°.
+Lining up first once a way in had been left did not help there (470 of 600).
 
 ## On the mock truck
 
