@@ -581,7 +581,8 @@ def _read_at(r, monkeypatch, pose):
     r.tick(1)
 
 
-@pytest.mark.parametrize("read, over", [((2.4, 1.0, 0.0), True), ((2.0, 1.75, 0.0), True), ((2.65, 1.0, 0.0), False)])
+@pytest.mark.parametrize("read, over", [((2.4, 1.0, 0.0), True), ((2.0, 1.75, 0.0), True), ((2.65, 1.0, 0.0), False),
+                                        ((2.58, 1.0, 0.0), False)])  # stood against it, read 2 cm off
 def test_no_pallet_stands_where_the_camera_reads_another(monkeypatch, read, over):
     """The truck, 2026-12-29: the pallet of the day before was remembered 25 cm from where it stood, more than half its depth, and
     the insert ended twice for it: ``blocked_by_pallet:P-S10-2:insert:straight_collision``. (0.6 x 0.8 here.)"""
@@ -599,6 +600,32 @@ def test_no_pallet_stands_where_the_camera_reads_another(monkeypatch, read, over
     assert r.loop._register_region["register_serial"] == serial  # the registration goes on
     told = [w for w in r.loop.warnings if w["kind"] == "put_down_gone"]
     assert [(w["id"], w["why"]) for w in told] == [("P-S10-2", "another_there")]
+
+
+def test_a_tap_over_one_put_down_is_not_a_reading(monkeypatch):
+    """A tap is 10-20 cm off: with two of them side by side it may lie over the wrong one (Codex)."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
+    pl = r.loop.placement
+    r.tick(2)
+    monkeypatch.setattr(r.loop, "registration_stage", lambda pid: "B")  # as a place of the map is registered
+    monkeypatch.setattr(r.loop, "recognition", SimpleNamespace(from_map=lambda pid=None: True))
+    pl.pallet = pl._item("pallet", [2.4, 1.0, 0.0])
+    monkeypatch.setattr(pl, "_camera_pose", lambda loop: [2.4, 1.0, 0.0])
+    assert pl._sync_put(r.loop) is not None and pl.under["P-S10-2"] is None
+    r.loop.recognition.from_map = lambda pid=None: False
+    r.loop._register_serial += 1  # read on the very same place: no new revision of the list
+    pl._sync_put(r.loop)
+    assert pl.under["P-S10-2"] == "gone"
+
+
+def test_the_pick_read_beside_where_it_was_put_is_not_one_more_of_the_sites(monkeypatch):
+    """Of two, the newer moved by 40 cm: its old place is gone, the other stands there still (Codex)."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 3.0, 0.0]}, {"id": "P-S10-3", "pose": [2.0, 1.0, 0.0]}]}, on_site=2)
+    pl = r.loop.placement
+    r.tick(2)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.4, 1.0, 0.0]})[0] is None
+    _read_at(r, monkeypatch, (2.4, 1.0, 0.0))
+    assert pl.under == {"P-S10-2": None, "P-S10-3": "gone"}
 
 
 @pytest.mark.parametrize("on_site, left", [(None, ["P-S10-2", "P-S10-3"]), (3, ["P-S10-2", "P-S10-3"]), (2, ["P-S10-3"]), (1, [])])
