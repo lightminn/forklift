@@ -149,8 +149,10 @@ def taken_away(r, after_s, ahead, stays, got):
     got.append({"said_after_s": round(w["since_s"], 1), "status": w["no_way"]["status"], "at": w["no_way"]["at"]})
     time.sleep(after_s)
     r.run.scan.world.taken_away(ahead, stays)
-    since = time.monotonic()
-    r.c.wait(lambda q: q["mission"]["status"] == "running", 600)
+    since, truth = time.monotonic(), r.run.scan.world.truth
+    from_ = truth.poses[-1][:2]
+    while math.dist(truth.poses[-1][:2], from_) < 0.05:  # really on its way, however long it draws one
+        time.sleep(0.1)
     got[0]["runs_after_s"] = round(time.monotonic() - since, 1)
 
 
