@@ -19,7 +19,7 @@ STRIP_M = 0.04
 PARTS, LEAST_STRIPS = 3, 3  # rectangles at most; strips in one at least
 PART_COST = 0.35  # m of ends off their rectangle's, summed over the strips, that one more has to save
 LEAST_CELLS = 100  # 0.04 m2
-NEXT_M = 0.10  # the floor this near an end shows it: between them the platform's own edge hides some
+NEXT_M, HIDDEN_M = 0.10, 0.60  # the floor this near an end shows it, farther by what the platform hides behind it from the lens, at most so much
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,7 @@ class Part:
     yaw: float
     depth: float  # along the yaw
     width: float
-    unseen: tuple  # of ("back", "front", "right", "left"), looking along the yaw from its back: a side nobody saw the floor beside
+    unseen: tuple  # of ("front", "back", "right", "left"), the front where its yaw comes in (platforms.js EDGES): a side nobody saw the floor beside
 
 
 def _turned(x, y, w):
@@ -57,14 +57,15 @@ class PlatformMap:
         self.at, self.n = (float(at[0]), float(at[1])), round(2 * HALF_M / CELL_M)
         self.on, self.seen = np.zeros((self.n, self.n)), np.zeros((self.n, self.n))
         self.moved = []  # what each look was moved by: m, m, rad about the truck
+        self.eyes = []  # (x, y) of the lens on the map, and how much of its distance to an end is hidden behind it
 
     def _index(self, x, y):
         i = np.floor((x - self.at[0] + HALF_M) / CELL_M).astype(int)
         j = np.floor((y - self.at[1] + HALF_M) / CELL_M).astype(int)
         return i, j, (i >= 0) & (j >= 0) & (i < self.n) & (j < self.n)
 
-    def add(self, cells, pose):
-        """``cells``: platform_outline.cells' from the truck; ``pose``: the truck's on the map, (x, y, rad)."""
+    def add(self, cells, pose, lens, top, lens_high):
+        """What platform_outline.cells gave, from the truck, its ``lens`` (x, y) in it; ``pose``: the truck's on the map, (x, y, rad)."""
         cells = np.asarray(cells, float).reshape(-1, 3)
         if not len(cells):
             return
@@ -74,6 +75,17 @@ class PlatformMap:
         np.add.at(self.on, (i[ok], j[ok]), cells[ok, 2])
         np.add.at(self.seen, (i[ok], j[ok]), 1.0)
         self.moved.append(by)
+        lx, ly = _turned(lens[0], lens[1], pose[2] + by[2])
+        self.eyes.append((lx + pose[0] + by[0], ly + pose[1] + by[1], 0.0 if not top or lens_high <= top else top / (lens_high - top)))
+
+    def _next(self, x, y, wx, wy):
+        """How far past an end at (x, y), its outside along (wx, wy), the floor may begin to be seen."""
+        far = 0.0
+        for ex, ey, part in self.eyes:
+            d = math.hypot(x - ex, y - ey)
+            if (x - ex) * wx + (y - ey) * wy > 0.5 * d:
+                far = max(far, part * d)
+        return NEXT_M + min(far, HIDDEN_M)
 
     def _onto(self, cells, pose):
         """The move by which the look agrees best with what is there, a stand's own scatter counted against it."""
@@ -147,6 +159,11 @@ class PlatformMap:
         n = max(LEAST_STRIPS, round((hi - lo) / STRIP_M))
         strip = (hi - lo) / n
         which = np.floor((v - lo) / strip).astype(int)
+        cw, sw = math.cos(w), math.sin(w)
+
+        def next_(a, b, way, side=0):  # at (a, b) of the strips' frame, outwards along them or, ``side``, across
+            x, y = _turned(a, b, w)
+            return self._next(x0 + x, y0 + y, *((-sw * way, cw * way) if side else (cw * way, sw * way)))
         ends, known = np.zeros((n, 2)), np.zeros((n, 2), bool)
         for k in range(n):
             mine = which == k
@@ -156,7 +173,9 @@ class PlatformMap:
                 continue
             a, b = q[min(1, len(q) - 1)] - CELL_M / 2, q[-min(2, len(q))] + CELL_M / 2
             beyond = u[mine & floor]
-            ends[k], known[k] = (a, b), (((beyond < a) & (beyond > a - NEXT_M)).sum() >= 2, ((beyond > b) & (beyond < b + NEXT_M)).sum() >= 2)
+            mid = lo + (k + 0.5) * strip
+            ends[k] = a, b
+            known[k] = ((beyond < a) & (beyond > a - next_(a, mid, -1))).sum() >= 2, ((beyond > b) & (beyond < b + next_(b, mid, 1))).sum() >= 2
         there = np.isfinite(ends[:, 0])
         for q in (0, 1):
             ends[:, q] = np.interp(np.arange(n), np.flatnonzero(there), ends[there, q])
@@ -187,8 +206,8 @@ class PlatformMap:
             (a, a_seen), (b, b_seen) = table[i, j][1]
             along = (u > a) & (u < b) & (floor | one)  # the floor there, or another part of it
             lo_, hi_ = lo + i * strip, lo + j * strip
-            beside = {"right": along & (v < lo_ - CELL_M) & (v > lo_ - NEXT_M), "left": along & (v > hi_ + CELL_M) & (v < hi_ + NEXT_M)}
-            seen = {"back": a_seen, "front": b_seen,
+            beside = {"right": along & (v < lo_ - CELL_M) & (v > lo_ - next_((a + b) / 2, lo_, -1, 1)), "left": along & (v > hi_ + CELL_M) & (v < hi_ + next_((a + b) / 2, hi_, 1, 1))}
+            seen = {"front": a_seen, "back": b_seen,
                     **{k: len(np.unique(np.floor(u[q] / STRIP_M))) * STRIP_M >= 0.5 * (b - a) for k, q in beside.items()}}
             px, py = _turned((a + b) / 2, lo + (i + j) / 2 * strip, w)
             parts.append(Part(*(float(q) for q in (x0 + px, y0 + py, math.remainder(w, 2 * math.pi), b - a, (j - i) * strip)), tuple(k for k in seen if not seen[k])))

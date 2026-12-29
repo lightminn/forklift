@@ -45,8 +45,8 @@ def together(boards, ways, off=0.0, at=(4.0, 1.0, math.radians(11.0)), **f):
     m, r = PlatformMap((at[0] + 0.1, at[1] - 0.1)), np.random.default_rng(3)
     for k, (deg, dist) in enumerate(ways):
         s = stand(at, deg, dist)
-        got, _ = cells(look(s, boards, at, seed=k, **f), (LENS_X, 0.0, f.get("lens", 0.33)))
-        m.add(got, tuple(q + off * r.normal() * e for q, e in zip(s, (0.02, 0.02, math.radians(0.8)), strict=True)))
+        got = cells(look(s, boards, at, seed=k, **f), (LENS_X, 0.0, f.get("lens", 0.33)))
+        m.add(got[0], tuple(q + off * r.normal() * e for q, e in zip(s, (0.02, 0.02, math.radians(0.8)), strict=True)), (LENS_X, 0.0), *got[1:])
     return m, at
 
 

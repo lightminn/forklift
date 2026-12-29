@@ -145,16 +145,16 @@ def _level(points, lens, surface_m):
 
 def cells(points, lens, *, surface_m: float | None = None):
     """((n, 3) of the CELL_M cells seen from here: x, y of each in the points' frame and the share of its points that lie on the
-    platform's top, the top's height or None): what platform_map.py puts together from several places."""
+    platform's top, the top's height or None, how high the lens is): what platform_map.py puts together from several places."""
     lens = np.asarray(lens, float)
     if (got := _level(points, lens, surface_m)) is None:
-        return np.zeros((0, 3)), None
-    x, y, on, top, _ = got
+        return np.zeros((0, 3)), None, None
+    x, y, on, top, lens_high = got
     ix, iy = np.floor(x / CELL_M).astype(int), np.floor((y + HALF_Y_M) / CELL_M).astype(int)
     wide = round(2 * HALF_Y_M / CELL_M) + 1
     count, high = (np.bincount(ix * wide + iy, w) for w in (None, on))
     at = np.flatnonzero(count >= 2)
-    return np.column_stack(((at // wide + 0.5) * CELL_M + lens[0], (at % wide + 0.5) * CELL_M - HALF_Y_M + lens[1], high[at] / count[at])), top
+    return np.column_stack(((at // wide + 0.5) * CELL_M + lens[0], (at % wide + 0.5) * CELL_M - HALF_Y_M + lens[1], high[at] / count[at])), top, float(lens_high)
 
 
 def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
