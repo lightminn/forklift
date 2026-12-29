@@ -29,6 +29,7 @@ LINE = "PLATFORM "  # before the JSON of what is kept off by now and what was se
 NEW_M = 0.05  # kept off as high until its height is seen
 SHOWN_S = 4.0  # for what is kept off to come to the drive over the map
 IN_VIEW = 0.45, 2.3, math.radians(30)  # the point touched from the lens: worth a look from where the truck stands
+LOOKS_FROM = 0.45, 2.0, math.radians(35)  # and from where a drive ended that did not arrive
 AGAIN = 2  # looks from one stand, where the camera did not answer
 
 
@@ -60,11 +61,31 @@ async def shown(c, boxes):
     return False
 
 
-async def look(c, a, surface_m):
+class Once(pg.Way):
+    """A stand not reached is left for the next one, not driven to again; a place lost on the map is waited for as ever."""
+
+    def rest(self, left_m=math.inf):
+        return super().rest(left_m) if math.isinf(left_m) else None
+
+
+def from_lens(at, here, lens):
+    """(m, rad) of the point ``at`` on the map from the lens, the truck at ``here``."""
+    x, y = at[0] - here[0] - lens * math.cos(here[2]), at[1] - here[1] - lens * math.sin(here[2])
+    return math.hypot(x, y), math.remainder(math.atan2(y, x) - here[2], 2 * math.pi)
+
+
+def in_view(at, here, lens, by):
+    far, aside = from_lens(at, here, lens)
+    return by[0] < far < by[1] and abs(aside) < by[2]
+
+
+async def look(c, a, surface_m, here):
     """The camera's cells from here, {} where it saw no platform or gave no answer."""
     for _ in range(AGAIN):
         await pg.camera_on(c, a)
-        if got := await pp.platform_seen(c, a, surface_m or 0.0, cells=True):
+        dx, dy = a.at[0] - here[0], a.at[1] - here[1]
+        near = [dx * math.cos(here[2]) + dy * math.sin(here[2]), dy * math.cos(here[2]) - dx * math.sin(here[2])]
+        if got := await pp.platform_seen(c, a, surface_m or 0.0, cells=True, near=near):
             return got
     return {}
 
@@ -78,7 +99,7 @@ async def drive(c, a, to):
     try:
         for k, v in mine.items():
             setattr(pg, k, v)
-        await pg.goto(c, a, wait=False)
+        await pg.goto(c, a, Once(), wait=False)
     finally:
         for k, v in was.items():
             setattr(pg, k, v)
@@ -99,13 +120,11 @@ async def scan(c, a):
         raise End("차가 지도의 어디에 있는지 모름 — 먼저 차 위치를 잡으세요")
     boxes = [ps.first_box(a.at, here, body)]
     told(boxes, parts, surface)
-    far = math.dist(a.at, (here[0] + lens * math.cos(here[2]), here[1] + lens * math.sin(here[2])))
-    aside = math.atan2(a.at[1] - here[1] - lens * math.sin(here[2]), a.at[0] - here[0] - lens * math.cos(here[2])) - here[2]
-    see = IN_VIEW[0] < far < IN_VIEW[1] and abs(math.remainder(aside, 2 * math.pi)) < IN_VIEW[2]
+    see = in_view(a.at, here, lens, IN_VIEW)
     while True:
         if see:
             say("플랫폼을 봅니다" if not looks else f"플랫폼을 봅니다 ({looks + 1} 번째 자리)", big=True)
-            got = await look(c, a, surface)
+            got = await look(c, a, surface, here)
             looks += 1
             if got:
                 pm.add(np.array(got["cells"], float).reshape(-1, 3) * (0.001, 0.001, 0.1), here, got["lens"], got["surface_m"], got["lens_m"])
@@ -127,8 +146,13 @@ async def scan(c, a):
             say(f"  그쪽은 갈 수 없음({why}) — 다른 자리를 봅니다")
             c.put("scan_no_way", key=key, to=to, why=str(why))
             see = False
-            if c.lease is not None:
-                await pg.give_back(c)
+        except pg.NotThere as why:
+            here = place_of(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id")) or here
+            see = in_view(a.at, here, lens, LOOKS_FROM)
+            say(f"  {why} — " + ("선 자리에서 봅니다" if see else "다른 자리를 봅니다"))
+            c.put("scan_not_there", key=key, to=to, why=str(why), pose=here)
+        if c.lease is not None:
+            await pg.give_back(c)
     a.parts = parts
     if not parts:
         raise End("찍은 곳에서 플랫폼을 못 찾음 — 판 가운데쯤을 다시 찍거나 손으로 그리세요")

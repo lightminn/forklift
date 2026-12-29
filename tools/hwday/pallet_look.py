@@ -243,16 +243,16 @@ def _outlined(p, lens, on_m):
 
 def platform_cells(task):
     """What platform_scan.py puts together from several stands: the 2 cm cells of the platform's top and of the floor round it, x and y in
-    mm from the rear axle and the top's share in tenths; ``platform``'s task. None: nothing seen of a height not known yet either."""
+    mm from the rear axle and the top's share in tenths; ``platform``'s task and the point (x, y from the rear axle) where one of a height
+    not known yet lies. None: nothing seen, or nothing there."""
     from forklift_core.perception.platform_outline import cells
 
+    *task, near = task
     p, lens, on_m, move = _standing(task)
-    if on_m is None:
-        if (got := _outlined(p, lens, None)) is None:
-            return None
-        on_m = got.surface_m
-    at, top, high = cells(p, lens, surface_m=on_m)
-    if high is None:
+    if on_m is None and near is not None:
+        near = (near[0] - _SETUP["rear_x"], near[1])
+    at, top, high = cells(p, lens, surface_m=on_m, near=near if on_m is None else None)
+    if high is None or on_m is None and top is None:
         return None
     x, y, _ = moved(move, (at[:, 0], at[:, 1], 0.0))
     lx, ly, _ = moved(move, (float(lens[0]), float(lens[1]), 0.0))

@@ -64,3 +64,23 @@ def test_the_one_near_the_point_touched():
     m, _ = together([(0.0, 0.5, 0.5, 0.5), (0.0, -0.5, 0.5, 0.5)], [(0.0, 1.4)], at=at)
     p, = m.parts((4.0, 1.4))
     assert abs(p.y - 1.5) < 0.03
+
+
+@pytest.mark.parametrize("boards, way, dist, off", [([(0.0, 0.0, 1.7, 0.8)], 0.0, 1.85, 0.0), ([(0.0, 0.0, 0.8, 1.2)], 40.0, 1.5, 0.0),
+                                                    ([(0.0, 0.0, 0.8, 1.2)], 40.0, 1.5, 0.45)])
+def test_a_height_not_known_yet_is_read_where_the_map_was_touched(boards, way, dist, off):
+    """Long, or on its corner: its front with both sides is in no picture (the HIL of 2026-12-30)."""
+    at = (4.0, 1.0, 0.0)
+    s = stand(at, way, dist)
+    p = look(s, boards, at)
+    near = turned(at[0] + off - s[0], at[1] - s[1], -s[2])
+    assert cells(p, (LENS_X, 0.0, 0.33), near=near)[1] == pytest.approx(0.03, abs=0.002)
+    side = turned(at[0] - s[0], at[1] + 1.1 - s[1], -s[2])
+    assert cells(p, (LENS_X, 0.0, 0.33), near=side)[1] is None  # bare floor there
+
+
+def test_the_platform_is_meant_and_not_what_stands_on_it():
+    at, s = (4.0, 1.0, 0.0), stand((4.0, 1.0, 0.0), 0.0, 1.4)
+    p, on_it = look(s, BOARD, at), look(s, [(0.1, 0.0, 0.3, 0.42)], at, top=0.121)
+    p = np.concatenate((p, on_it[on_it[:, 2] > 0.09]))
+    assert cells(p, (LENS_X, 0.0, 0.33), near=turned(at[0] - s[0], at[1] - s[1], -s[2]))[1] == pytest.approx(0.03, abs=0.002)

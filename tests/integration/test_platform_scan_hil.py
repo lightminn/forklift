@@ -20,10 +20,8 @@ from test_goto_drive_hil import REPO, STIFF, _attempt, _touched, mcu_model, run 
 from test_pallet_go_map_hil import on, rolled_a_little
 
 sys.path.insert(0, str(REPO / "tools" / "hwday"))
-import pallet_look as pl  # noqa: E402
-
 from forklift_core.live import site_platforms as sp  # noqa: E402
-from forklift_core.perception.platform_outline import cells, outline  # noqa: E402
+from forklift_core.perception.platform_outline import cells  # noqa: E402
 from forklift_core.survey.platform_scan import apart  # noqa: E402
 
 BODY = (1.29, 0.17, 0.36)
@@ -68,10 +66,8 @@ class Seer(threading.Thread):
                 got, lens = None, (LENS, 0.0, HIGH)
                 p = look((x, y, w), self.boards, self.at_, lens=HIGH, seed=len(self.asked), lens_x=LENS)
                 surface = me["platform"] or None
-                if surface is None and pl.whole(seen := outline(p, lens)):
-                    surface = seen.surface_m
-                if surface is not None:
-                    c, top, high = cells(p, lens, surface_m=surface)
+                c, top, high = cells(p, lens, surface_m=surface, near=None if surface else me["near"])
+                if surface or top:
                     got = {"cells": np.rint(c * (1000, 1000, 10)).astype(int).tolist(), "surface_m": top, "lens": [LENS, 0.0], "lens_m": high}
                 self.asked.append(((round(x, 2), round(y, 2), round(math.degrees(w))), got is not None))
                 (self.looks / "answer.tmp").write_text(json.dumps({"id": me["id"], "platform": got}))
@@ -120,7 +116,7 @@ def test_a_platform_touched_on_the_map_is_gone_round_and_measured(run, tmp_path,
     rows = [json.loads(q) for f in (tmp_path / "logs").glob("*_platform_scan_*.jsonl") for q in f.read_text().splitlines()]
     moves = [m["mono_ns"] / 1e9 for m in rows if m["e"] in ("scan_look", "result")]
     evidence = {"same": round(same, 3), "gap_m": round(gap, 3), "unseen": unseen, "looks": kept["cam"].asked, "took_s": round(moves[-1] - moves[0], 1) if moves else None,
-                "no_way": [m["key"] for m in rows if m["e"] == "scan_no_way"], "room": _touched(a["truth_path"]),
+                "no_way": [m["key"] for m in rows if m["e"] in ("scan_no_way", "scan_not_there")], "room": _touched(a["truth_path"]),
                 "why": [q for q in a["page"]["out"].splitlines() if "중단" in q], "parts": [[round(v, 3) for v in (*p["pose"], p["depth_m"], p["width_m"])] for p in got]}
     rt_evidence._line({"platform_scan": name}, evidence)
     print(a["page"]["out"])
