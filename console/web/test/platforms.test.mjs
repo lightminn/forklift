@@ -229,14 +229,15 @@ test("the truck is sent round a platform with one press, and only stopped while 
   assert.deepEqual(acts(p, {}), ["platdone", "platsee", "platround", "platdel"]);
   assert.deepEqual(acts(null, { spot: true }), ["platnospot"]);
   assert.deepEqual(acts(p, { running: true, looks: 2 }), ["platstop"]);
-  assert.match(platformView(p, { camera: {}, scan: { running: true, looks: 2 } }).text, /2 번째/);
+  assert.match(platformView(p, { camera: {}, scan: { running: true, looks: 2 } }).text, /2곳에서/);
   assert.deepEqual(acts(p, null), ["platdone", "platsee", "platdel"]);
 });
 test("how going round ended is said", () => {
   assert.match(scanWord({ ok: true, unseen: [] }).word, /사방을/);
   assert.match(scanWord({ ok: true, unseen: ["back"] }).word, /점선/);
   const no = scanWord({ ok: false, why: "찍은 곳에서 플랫폼을 못 찾음", unseen: [] });
-  assert.ok(no.warn && no.word.includes("못 찾음"));
+  assert.ok(no.warn && no.word.includes("못 찾음") && !no.word.includes("그려"));
+  assert.match(scanWord({ ok: false, why: "그만두었습니다", drawn: true }).word, /본 만큼 그려/);
   assert.deepEqual(scanAsk({ id: "a-2", x: 1, y: 2 }, null, [], () => "new"), { id: "a", at: [1, 2] });
   assert.deepEqual(scanAsk(null, [3, 4], [], () => "new"), { id: "new", at: [3, 4] });
   assert.deepEqual(scanAsk(null, [0.1, 0], [{ id: "b", x: 0, y: 0, deg: 0, deep: 1, wide: 1 }], () => "new"), { id: "b", at: [0.1, 0] });

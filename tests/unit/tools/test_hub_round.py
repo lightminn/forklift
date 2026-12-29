@@ -609,7 +609,7 @@ def test_a_platform_is_gone_round_and_measured_and_the_last_rounds_words_stay(ri
         assert await r.scan_start([3.0, 4.0], keep) == (False, "round_running")
         await until(lambda: not r.running)
         assert kept == [(0.05, False, False), (0.03, True, False), (0.03, True, True)]
-        assert r.status()["scan"] == {"running": False, "ok": True, "why": None, "looks": 1, "unseen": ["back"], "at": [3.0, 4.0]}
+        assert r.status()["scan"] == {"running": False, "ok": True, "why": None, "looks": 1, "unseen": ["back"], "drawn": True, "at": [3.0, 4.0]}
         assert r.said.why == "그 전의 까닭" and not (looks / "hub_round.json").exists()
         kept.clear()
         assert await r.scan_start([9.0, 4.0], keep) == (True, None)

@@ -107,8 +107,8 @@ export function scanAsk(p, at, list, newId) {
   return { id: on ? on.id.replace(/-[23]$/, "") : newId(), at: (at ?? [p.x, p.y]).map(cm) };
 }
 const GUESSED = "점선으로 그린 변은 차가 못 본 곳이라 추정한 자리입니다. 재 보고 끌어서 고치세요.";
-export function scanWord({ ok, why = null, unseen = [] }) {
-  if (!ok) return { word: `${why ?? "재다가 멈췄습니다"}. 그때까지 본 것이 있으면 그 자리로 그려 두었습니다.`, warn: true };
+export function scanWord({ ok, why = null, unseen = [], drawn = false }) {
+  if (!ok) return { word: `${why ?? "재다가 멈췄습니다"}.${drawn ? " 그때까지 본 만큼 그려 두었습니다." : ""}`, warn: true };
   return { word: unseen.length ? `차가 돌면서 쟀습니다. ${GUESSED}` : "차가 사방을 돌면서 쟀습니다. 다르면 끌어서 고치세요.", warn: false };
 }
 
@@ -248,7 +248,7 @@ function goodFor(high, max, put) {
 export function platformView(p, { max = null, put = null, count = 0, failed = false, camera = null, scan = null }) {
   // scan: {running, looks, spot} of the truck going round one, null where it cannot be sent; spot: the point is asked for
   if (scan?.running) {
-    return { tone: "auto", word: "스스로 움직이는 중입니다", title: "플랫폼 둘레를 돌며 재고 있습니다", text: `${scan.looks ? `${scan.looks} 번째 자리에서 봤습니다. ` : ""}사방을 다 보면 끝납니다. 본 만큼 지도에 그립니다.`, side: [["platstop", "그만하기"]] };
+    return { tone: "auto", word: "스스로 움직이는 중입니다", title: "플랫폼 둘레를 돌며 재고 있습니다", text: `${scan.looks ? `지금까지 ${scan.looks}곳에서 봤습니다. ` : ""}사방을 다 보면 끝납니다. 본 만큼 지도에 그립니다.`, side: [["platstop", "그만하기"]] };
   }
   if (scan?.spot) return { title: "잴 플랫폼을 누르세요", text: "지도에서 플랫폼의 가운데쯤을 한 번 누르면 차가 둘레를 돌며 잽니다.", side: [["platnospot", "그만두기"]] };
   // camera: {busy, word, warn} of the press that measures, null where the camera is another's (the operating run's)

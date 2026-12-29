@@ -319,7 +319,7 @@ class Round:
         was = self.scan
         if self.running:
             return False, "round_running"
-        self.scan = {"running": True, "ok": None, "why": None, "looks": 0, "unseen": [], "at": [float(v) for v in at]}
+        self.scan = {"running": True, "ok": None, "why": None, "looks": 0, "unseen": [], "drawn": False, "at": [float(v) for v in at]}
         ok, why = await self._run(["--at", *(f"{v:.3f}" for v in at)], keep)
         if not ok:
             self.scan = was
@@ -368,6 +368,7 @@ class Round:
                     with contextlib.suppress(ValueError):
                         told = json.loads(text[len(SCANNED):])
                         self.scan["unseen"] = sorted({k for r in told["seen"] for k in r[5]})
+                        self.scan["drawn"] = bool(told["seen"])
                         await scan(told, False)
                     continue
                 if scan is not None and LOOKS in text:
