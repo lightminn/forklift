@@ -133,7 +133,7 @@ def the_aisle(mcu_model, tmp_path, name, aside, inject=()):  # noqa: F811
     t0 = time.monotonic()
     run = Runner(mcu_model, out, duration_s=TIME_S, mode="default", inject=inject,
                  extra_args=[*args_for(state), "--config", str(cfg), "--narrow-aisle", "on", "--steer-link", str(steer_link.DEFAULT_PATH)],
-                 model_args=("--steer-link", steer_link.load(steer_link.DEFAULT_PATH, use="loose").model_arg(), *(FRICTION if inject else ())))
+                 model_args=("--steer-link", steer_link.load(steer_link.DEFAULT_PATH, use="loose").model_arg(), *((*FRICTION, "--wheel-together", "1") if inject else ())))  # one body on the floor: no wheel stands while the other rolls
     with session(run) as c, explained(run):
         start(c, d["check_pallet_pose"])
         limit = time.monotonic() + TIME_S + 180

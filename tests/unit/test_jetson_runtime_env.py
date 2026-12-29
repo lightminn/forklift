@@ -40,7 +40,16 @@ PROGRAMS = (
     "tools/capture_d435i_noise.py", "tools/hwday/colour_delay.py", "tools/hwday/gpu_smoke.py",
     "tools/hwday/gpu_wheels_check.py", "tools/hwday/judge.py", "tools/hwday/scan_permit_check.py",
     "tools/hwday/slam_start.py", "tools/hwday/tick_intervals.py", "tools/lidar_timing_bench.py",
+    "tools/hwday/ahead.py", "tools/hwday/deck_jumps.py", "tools/hwday/deck_time.py", "tools/hwday/goto_live_view.py",
+    "tools/hwday/goto_search_time.py", "tools/hwday/goto_start_replay.py", "tools/hwday/layer_cost.py",
+    "tools/hwday/lift_ratio.py", "tools/hwday/own_cores.py", "tools/hwday/pallet_cam.py", "tools/hwday/pallet_go.py",
+    "tools/hwday/pallet_put.py", "tools/hwday/pallet_ready.py", "tools/hwday/pallet_round.py", "tools/hwday/round_table.py",
+    "tools/hwday/slam_delay_bench.py", "tools/hwday/steer_creep.py", "tools/hwday/teleop_cycle_summary.py",
+    "tools/hwday/turn_radius.py", "tools/bringup.py", "tools/jetson_load_check.py", "tools/steer_rate_from_records.py",
 )
+
+# tools/hwday's that read a day's records on a development computer
+AT_THE_DESK = {"tools/hwday/inside_free_4b.py", "tools/hwday/lidar_yaw.py", "tools/hwday/steer_loop.py"}
 
 # (file, package the Jetson was not given): what happens there. A new line belongs here only with what the truck then
 # does, and how long it takes if it waits meanwhile
@@ -153,6 +162,13 @@ def test_every_program_the_days_scripts_run_there_is_checked_here():
             if not line.lstrip().startswith("#") and 'cd "$HW_REPO"' not in line:  # that one is the laptop's own
                 named |= set(re.findall(r'(?:venv/bin/python|"\$(?:A_)?PY")(?: -u)? (tools/[a-z0-9_/]+\.py)', line))
     assert len(named) > 10 and named <= set(PROGRAMS), sorted(named - set(PROGRAMS))
+
+
+def test_every_program_of_the_truck_day_is_checked_here(reached):
+    """All of tools/hwday, however it is started: the page and the rounds start some, a person types the others (2026-12-29: 22
+    of them were followed by nothing here)."""
+    all_ = {str(p.relative_to(REPO)) for p in (REPO / "tools/hwday").glob("*.py")}
+    assert all_ - {str(p.relative_to(REPO)) for p in reached[0]} == AT_THE_DESK
 
 
 def test_a_package_the_jetson_lacks_is_written_down_with_what_happens(reached):

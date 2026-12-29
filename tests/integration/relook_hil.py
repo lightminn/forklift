@@ -15,6 +15,8 @@ from pathlib import Path
 import rt_evidence
 import yaml
 from test_pallet_put_hil import DOWN, HELD_A, UP
+import truck_errors  # noqa: E402
+import truck_scene  # noqa: E402
 from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, OperatingConsole, _approved_inside_free,
                                      _board_lift_identity, _bypass, _closed_record, _confirm_start, _events, _explain, _lease,
                                      _motion_bytes, operating)
@@ -90,8 +92,8 @@ class Relook:
 
     def b_driven(self, stops=None):
         """B recognised, registered, confirmed with the relook it shows, submitted and driven to its end. ``stops``: how that
-        mission ends short of the stand; the operator then looks and presses once more, as this start by hand asks (one press
-        goes on by itself: ``one_press``), and it gets there."""
+        mission may end short of the stand; the operator then looks and presses once more, as this start by hand asks (one press
+        goes on by itself: ``one_press``), and it gets there. Arrived at the first press there is nothing to press again."""
         c = self.c
         _lease(c)
         _confirm_start(c)
@@ -99,7 +101,10 @@ class Relook:
         if self.picked is not None:
             self.asked("place", item="pallet", id=PID, pose=self.picked)
         if stops is not None:
-            got = self.b_pressed(lambda: self.rows("b_handoff"))
+            got, reg = self.b_pressed(may_fail=True)
+            print("FIRST_PRESS", [r["reason"] for r in got] or "arrived")
+            if not got:
+                return reg
             assert [r["reason"] for r in got] == [stops], got
             time.sleep(1.0)
             again = self.asked("rearm")
@@ -107,8 +112,8 @@ class Relook:
             return self.b_pressed(near=True)
         return self.b_pressed()
 
-    def b_pressed(self, arrived=None, near=False):
-        """One start by hand of ``b_driven``: what it registered; ``arrived``: the ends of the missions that failed instead.
+    def b_pressed(self, may_fail=False, near=False):
+        """One start by hand of ``b_driven``: what it registered; ``may_fail``: with the ends of the missions that failed first.
         ``near``: from where a mission ended, nearer than B reads for sure: the page offers that read too (``distance``)."""
         c = self.c
         before = len(self.rows("mission_result"))
@@ -147,9 +152,8 @@ class Relook:
                     if r.get("reason") not in ("b_plan_changed", "approach_only_done")]
 
         self.until(lambda: self.rows("b_handoff") or failed(), 30, step=2.0)
-        if arrived is not None:
-            assert not arrived(), "it got there at the first press"
-            return failed()
+        if may_fail:
+            return failed(), reg
         assert self.rows("b_handoff"), self.rows("mission_result")
         return reg
 
@@ -209,14 +213,20 @@ class Relook:
         """What the vehicle answered itself is so on the model: the forks' true height, never the run's own count."""
         assert told["how"] == "again" or rt_evidence.looked_at(self.run.axis_log, told) == "confirm", told
 
-    def one_press(self, timeout, *, called=False, drop=None, went_on=()):
+    def one_press(self, timeout, *, called=False, drop=None, went_on=(), person_s=None, again=False):
         """docs/plans/2026-12-25-one-press-camera.md: the pallet put on the map where the operator thinks it stands, one start
         (its confirmation and its submit), and nothing asked of anybody on the way: the job's result and the seconds from the
         press to it. Whatever sends the person to the pallet ends it here: a failure, or (``called``) what is waited for.
-        ``went_on``: ends the loop goes on from by itself."""
-        c = self.c
-        _lease(c)
-        _confirm_start(c)
+        ``went_on``: ends the loop goes on from by itself. ``person_s``: the person is there and, called, looks again after so
+        many seconds instead (``called_for``: what for, each time). ``again``: the next job of the same run, its lease held on."""
+        self.called_for = []
+        c, ended = self.c, 0
+        judged = {(q["mission_id"], q["serial"]) for q in (c.status or {}).get("self_checks") or ()} if again else set()
+        if again:
+            ended = len(self.rows("mission_result"))
+        else:
+            _lease(c)
+            _confirm_start(c)
         if drop is not None:  # where it is put down, instead of the site's own
             self.asked("place", item="drop", id=DEST, pose=drop, surface_m=0.0)
         put = self.asked("place", item="pallet", id=PID, pose=self.picked)
@@ -228,24 +238,37 @@ class Relook:
         assert s["b_confirm"].get("goes_on") is True and not s["placement"]["start_bypass"], (s["b_confirm"], s["placement"])
         reg = {"targets_revision": s["targets_revision"], "register_serial": s["register_serial"]}
         t0 = time.monotonic()
+        if s["permit"].get("start_rearms"):  # the last job's own end holds the truck: the page's press lets it go first
+            gen = self.asked("rearm")["control_gen"]
+            s = c.wait(lambda s: s["permit"]["state"] == "OFF" and s["control_gen"] == gen and isinstance(s.get("still_serial"), int), 10)
         self.asked("operator_start", pallet_id=PID, still_serial=s["still_serial"], b_key=s["b_confirm"]["key"], relook=True,
                    goes_on=True, **reg)
         self.asked("mission_submit", pallet_id=PID, destination_id=DEST, **reg)
-        read_at, seen = 0.0, 0
+        read_at = 0.0
         while time.monotonic() - t0 < timeout:
             assert self.run.proc.poll() is None, _explain(self.run)
             st = self.c.status
             assert st["operator_request"] is None, (st["operator_request"], st["self_checks"])
-            for told in st["self_checks"][seen:]:
-                self.really(told)
-            seen = len(st["self_checks"])
+            for told in st["self_checks"]:
+                if (told["mission_id"], told["serial"]) not in judged:  # the last job's were judged while they were so
+                    self.really(told)
+                    judged.add((told["mission_id"], told["serial"]))
             if called and (st.get("c_relook") or {}).get("state") == "person":
                 return st["c_relook"], time.monotonic() - t0
+            if person_s is not None and (st.get("c_relook") or {}).get("state") == "person":
+                self.called_for.append(st["c_relook"].get("why"))
+                time.sleep(person_s)
+                if c.status["permit"]["state"] == "LATCHED":
+                    self.asked("rearm")
+                    c.wait(lambda s: s["permit"]["state"] == "OFF", 10)
+                self.asked("recognize", stage="C", pallet_id=PID, goes_on=True)  # the page's
+                c.wait(lambda s: (s.get("c_relook") or {}).get("state") != "person", 60)
+                continue
             assert (st.get("c_relook") or {}).get("state") != "person", (st["c_relook"], self.relook_rows())
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
                 read_at = time.monotonic()
-                got = [r for r in self.rows("mission_result") if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
+                got = [r for r in self.rows("mission_result")[ended:] if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
                 if got:
                     return got[-1], time.monotonic() - t0
             time.sleep(0.05)
@@ -284,10 +307,20 @@ class Relook:
         return self.until(lambda: next((r for r in self.relook_rows() if r["state"] in ("read", "person")), None), timeout)
 
 
+def _erring(truck, pallet):
+    """``reads`` under ``truck``: the pallet as it stands from where the truck really is, and the looks' own errors."""
+    if truck is None:
+        return {}
+    yaw = (truck.get("slam") or {}).get("lidar_yaw_deg", 0.0)
+    return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"], "pushed": truck.get("pushed"), "pallet_file": truck.get("pallet_file"),
+            "wheels_err": bool((truck.get("slam") or {}).get("wheels", truck.get("slam") is not None)),
+            **({"looks_seed": truck["seed"], "whole": truck["looks"] == "whole"} if truck.get("looks") else {})}
+
+
 @contextlib.contextmanager
-def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, foot_looks=0, straight=False, duration_s=300,
+def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, foot_looks=0, foot_turned_deg=0.0, straight=False, duration_s=300,
               linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
-              beam_err_s=None, imu=None, gyro=None, **run_kw):
+              beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``link``: the model's table (``model_arg``) instead of the one the
@@ -300,7 +333,11 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     ``bounds``: the site's (x_min, x_max, y_min, y_max) instead. ``beam_err_s``: the bound on a scan's times (the rig's
     0.002 s; the truck's lidar.yaml says 0.013). ``imu``: the truck's own IMU stand and watch limits, each sample shaking by
     these standard deviations (m/s^2); None: the rig's wider limits.
-    ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on."""
+    ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
+    ``narrow``: the narrow aisle's planner, as chosen on the page.
+    ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
+    reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
+    pallet, m aside, degrees) it is moved, "pallet_file": where the test writes its place [x, y, yaw] once it was carried}; ``pallet`` is then its place on the map from the start the run is told."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"
     pallet, square = (pallet_centre(yaw_deg), pallet_centre()) if pallet is None else (list(pallet), list(pallet))
@@ -315,22 +352,29 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
             approved(cfg)
 
     site = owner_site(tmp_path / "site", pallet=square, pallet_size=(DEPTH, WIDTH), pallet_kind="bundled", bounds=bounds, also=also, as_shipped=imu is not None,
-                      **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}))
+                      **({"product": f"{PRODUCT} ol=1"} if lift == "truck" else {}),
+                      **({"drawn": truck_scene.stands(**truck["scene"])} if (truck or {}).get("scene") else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
-             "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "log": str(tmp_path / "reads.jsonl")}
+             **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "foot_turned_deg": foot_turned_deg, "log": str(tmp_path / "reads.jsonl")}
     if whole:
         _closed_record(tmp_path / "state")
         run_kw["recovery_state"] = tmp_path / "state"
     with operating(mcu_model, tmp_path, site, duration_s=duration_s,
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
-                               *(("--full-transport",) if whole else ())),
+                               *(("--full-transport",) if whole else ()), *(("--narrow-aisle", "on") if narrow else ())),
                    model_args=(*(("--steer-link", link or steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
                                *(("--wheel-friction", wheels, "--wheel-together", "1") if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)}),
-                                   **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]})),
+                                   **({} if gyro is None else {"gyro_bias": gyro[0], "gyro_unseen": gyro[1]}),
+                                   **({"gyro_seed": truck["seed"]} if gyro is not None and _erring(truck, pallet).get("wheels_err") else {})),
                    **run_kw) as run:
+        if truck is not None and truck.get("slam") is not None:
+            run.bridge.place = truck_errors.Slam(run.axis_log, truck["seed"], **truck["slam"])
+        if truck is not None and truck.get("scene") is not None:
+            wheels = truck.get("slam") is not None and truck["slam"].get("wheels", True)
+            run.scan.world = truck_scene.World(truck_errors.Truth(run.axis_log, truck["seed"] if wheels else None), seed=truck["seed"], **truck["scene"])
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:

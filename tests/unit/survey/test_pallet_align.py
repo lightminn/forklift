@@ -399,3 +399,40 @@ def test_a_wrong_read_does_not_put_the_tips_where_two_good_ones_do_not():
         sight.took((-1.4, y, yaw))
     _, y, yaw = sight.pose
     assert abs(y + tip * math.sin(yaw)) < 0.001
+
+
+def deck_read(p, wrong_deg=0.0, aside=0.0, rear=-0.34):
+    """The face as the camera has it with the axle at ``p``: the middle of the deck ``aside`` of where it is, the turn wrong about it."""
+    x, y, w = pa.to_face(p, rear)
+    mid = x + S.depth / 2 * math.cos(w), y + S.depth / 2 * math.sin(w) + aside
+    w += math.radians(wrong_deg)
+    return mid[0] - S.depth / 2 * math.cos(w), mid[1] - S.depth / 2 * math.sin(w), w
+
+
+@pytest.mark.parametrize("wrong_deg", [0.0, 1.5, -1.5])
+@pytest.mark.parametrize("off_deg", [0.0, 1.0])
+def test_the_decks_middle_says_the_side_whatever_turn_the_camera_has(wrong_deg, off_deg):
+    """1.5 degrees wrong is 30 mm at the axle and 10 at the tips a quarter of a metre out; by the deck's middle, under 1."""
+    sight, p, off = pa.DeckSide(S.depth), at(0.25, 0.012, off_deg), math.radians(off_deg)
+    for _ in range(3):
+        assert sight.side(off, (0.0, 0.0, 0.0)) is None  # not before three
+        sight.took(deck_read(p, wrong_deg), -0.34, (0.0, 0.0, 0.0))
+    assert sight.side(off, (0.0, 0.0, 0.0)) == pytest.approx(0.012, abs=0.001)
+
+
+def test_the_decks_side_goes_on_by_the_wheels_when_no_read_comes_any_more():
+    """The deck is not read with the tips 20 cm in: the last 7 cm go by the wheels, along the map's heading."""
+    sight, p, off = pa.DeckSide(S.depth), at(-0.18, 0.004, 1.0), math.radians(1.0)
+    turned = 0.7  # the wheels' frame lies as it likes
+    for _ in range(4):
+        sight.took(deck_read(p, 1.0), -0.34, (2.0, 1.0, turned))
+    d, more = 0.07, math.radians(0.5)
+    now = 2.0 + d * math.cos(turned), 1.0 + d * math.sin(turned), turned + more
+    assert sight.side(off + more, now) == pytest.approx(0.004 + d * math.sin(off), abs=0.0005)
+
+
+def test_one_wrong_read_leaves_the_decks_side_with_the_others():
+    sight, p = pa.DeckSide(S.depth), at(0.10, -0.006)
+    for aside in (0.0, 0.0, 0.05, 0.0):
+        sight.took(deck_read(p, 0.0, aside), -0.34, (0.0, 0.0, 0.0))
+    assert sight.side(0.0, (0.0, 0.0, 0.0)) == pytest.approx(-0.006, abs=1e-6)
