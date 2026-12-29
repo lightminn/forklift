@@ -1442,6 +1442,14 @@ def test_wheels_that_stand_near_the_end_of_the_way_in_are_not_a_way_used_up(go, 
     assert asyncio.run(go.roll(leg, 0.0, 1, lambda p, on: False)) == "stood"
 
 
+def test_wheels_that_stand_are_said_to_also_where_the_room_had_gone(go, monkeypatch):
+    """Where the forks are deep enough one that closed is in; one that stood may touch, and goes back out."""
+    leg = rolling(go, monkeypatch, 0.13, 1, 0.385, 9.0)
+    leg.mean_cap = 0.42
+    watch = SimpleNamespace(step=lambda *a, **k: False, closed=lambda: True)
+    assert asyncio.run(go.roll(leg, 0.0, 1, lambda p, on: False, watch)) == "stood"
+
+
 def test_a_blade_still_in_the_pallet_is_no_way_out_done(go, monkeypatch):
     yaw, did = math.radians(5.0), []
 

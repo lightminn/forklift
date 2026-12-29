@@ -488,7 +488,7 @@ class Drive:
             await self.tick(0.0, cmd)
         if self.stand is None:
             at, since, t0 = self.c.travel(), time.monotonic(), time.monotonic()
-            while time.monotonic() - since < 0.4:  # both wheels' counts stand
+            while time.monotonic() - since < 0.4 or self.c.state_at < since + 0.2:  # both wheels' counts stand, in states come since
                 await self.tick(0.0, cmd)
                 now = self.c.travel()
                 if max(abs(x - o) for x, o in zip(now, at, strict=True)) > 0.001:

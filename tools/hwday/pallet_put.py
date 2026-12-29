@@ -42,6 +42,7 @@ from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, To
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 AISLE_TIP_M = 0.20  # --aisle: the same there, the next drive turns on the spot
+OUT_TIP_M = 0.05  # --aisle: out of the pallet at the least
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
@@ -717,7 +718,8 @@ async def withdraw(c, go):
     telling = asyncio.create_task(told())
     try:
         x1 = -(CLEAR_TIP_M + sh.axle_tip)
-        x1 = min(-(go.pa.STAND_TIP_M + sh.axle_tip), go.pose[0] + go.room(min(0.0, x1 - go.pose[0])))  # a platform behind ends it sooner
+        least = OUT_TIP_M if getattr(go.a, "aisle", None) else go.pa.STAND_TIP_M  # an aisle's other side is a wall
+        x1 = min(-(least + sh.axle_tip), go.pose[0] + go.room(min(0.0, x1 - go.pose[0])))  # a platform behind ends it sooner
         if not await go.back_out(watched=True, to=x1):  # it was all the way in, wherever a restart finds it
             raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         for _ in range(pg.JUMPS + 1):

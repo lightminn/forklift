@@ -44,6 +44,7 @@ FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that
 LEG_S = 120.0
 FAST_CMD_MAX, FAST_OVERSPEED = 0.30, 0.33  # m/s: insert_run.py's two for its 0.10, on the drive to line up at pallet_align.FAST_MPS
 FREE_MPS = 0.20  # with nothing near enough to touch: the shifts, over the floor or a platform, and the blades out of the pallet (the map's drive goes faster)
+d.ACC = 0.30  # not insert_run.py's own legs, whose COAST was measured at 0.10. The wheels break loose at 0.09 m/s asked for: 0.6 s at 0.10, with no less current (139 starts, 2026-12-29)
 LAG_S = 0.12  # the wheels behind the speed asked for: 0.23 m/s stopped in 11 cm, 8 by the ramp alone (17 stops, 2026-12-29)
 FOLLOW_ACC = 0.20  # m/s2, what the drive to line up is planned to slow down by
 HALT_S = 0.0  # stood on once both wheels' counts have for 0.4 s; it was 0.8
@@ -1133,7 +1134,7 @@ class Go:
         except (d.Over, d.Off, Stood) as why:
             how = leg.give_up(why)
             await leg.halt(cmd, HALT_S)
-        if leg.closing and way < 0 or leg.watch is not None and way > 0 and leg.watch.closed():
+        if how != "stood" and (leg.closing and way < 0 or leg.watch is not None and way > 0 and leg.watch.closed()):  # stood: a blade may touch
             how = "closing"  # on the stop's own way
         c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top, broke=leg.broke,
               least_mm=None if self.watch.least is None else self.watch.least * 1000)

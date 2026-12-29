@@ -109,7 +109,7 @@ def lifted_10cm(record):
 
 # late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
 # files: the switches in LOOKS, the way in steered by the camera and a stand before the face to look once more
-@pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.50, 0.012, 0.8), None, ("insert_steer", "near_stand")),
+@pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.60, 0.012, 0.8), None, ("insert_steer", "near_stand")),
                                          ((0.60, 0.010, 0.0), None, ("insert_steer",)), ((0.60, 0.005, 0.0), None, ()), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
                                          ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ())],
                          ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good"])

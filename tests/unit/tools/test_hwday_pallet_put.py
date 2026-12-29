@@ -588,6 +588,15 @@ def test_the_way_out_begins_where_the_pick_left_the_forks(rig, y, deg):
     assert 0.0059 <= left <= 0.0071
 
 
+def test_out_of_the_pallet_in_an_aisle_it_stands_before_what_is_opposite(rig, monkeypatch):
+    """1.70 m from the face to it: 28 cm of tips before the face, as where there is room, would be 4 cm into it."""
+    monkeypatch.setattr(pp, "CLEAR_TIP_M", pp.AISLE_TIP_M)
+    monkeypatch.setattr(pp.pg, "FLOOR", (1.70, 1.5))
+    rig.a.aisle = 1.70
+    rig.run()
+    assert -rig.go.pose[0] + pp.REAR_M <= 1.70 - 0.05 and rig.go.shape.tip(rig.go.pose) >= pp.OUT_TIP_M
+
+
 def test_an_old_pick_says_nothing_and_a_stop_on_the_way_out_keeps_where_it_stood(rig):
     pose = (0.27 - pp.shape(rig.a).axle_tip, 0.012, 0.0)
     pp.pg.on_forks(rig.a, pose)
