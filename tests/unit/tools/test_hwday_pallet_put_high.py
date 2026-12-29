@@ -1,6 +1,7 @@
 """tools/hwday/pallet_put.py onto a platform drawn on the map: where the truck stands before it, the forks up and straight in, down until
 the platform is felt, and off it again; each part begun again where it broke off."""
 import asyncio
+import json
 import math
 import re
 from types import SimpleNamespace
@@ -170,22 +171,26 @@ def high(rig, monkeypatch):  # noqa: F811
         if share < 1.0:
             raise pp.End("STOP")
 
-    async def lower(c, st, a, on_m=None):
+    async def lower(c, st, a, on_m=None, face=None):
         r.did.append("lower")
         r.lowered.append((on_m, a.lift_cm))
         pp.pg.note(a, down=True, height_m=on_m, left_s=None)
 
-    async def tap(c, a, way, m):
+    async def tap(c, a, way, m, more_s=0.0):
         r.did.append(("tap", way, m))
 
     async def home(c, a, high_m):
         r.did.append(("home", high_m, r.go.pose))
+
+    async def over_it(c, a, on_m, face):
+        """The camera does not tell."""
 
     monkeypatch.setattr(pp.s, "run_lift", run_lift)
     monkeypatch.setattr(pp.pg, "lift_drove", lambda a, since, until, way="up", last=0: r.pressed[-1][1])
     monkeypatch.setattr(pp, "lower", lower)
     monkeypatch.setattr(pp.pg, "tap", tap)
     monkeypatch.setattr(pp, "forks_home", home)
+    monkeypatch.setattr(pp, "over_it", over_it)
     face, at = [2.0, 1.0, 90.0], [2.0, 1.5, 90.0]
     async def quiet(*_, **__):
         pass
@@ -337,10 +342,72 @@ def test_wherever_the_platform_is_felt_the_pallet_is_down(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("dip_s", [0.03, 0.10])
 def test_a_current_up_for_a_moment_is_not_the_platform(tmp_path, monkeypatch, dip_s):
-    """3 A passed 4 cm over the platform just as the press is cut: the rest is pressed, and the platform felt."""
+    """3 A passed 3 cm over the platform just as the press is cut: gone on with, and the platform felt."""
     lift = Lift(tmp_path, high=0.176, floor=0.12)
-    row, at = lift.row, 0.016 / lift.mps
+    row, at = lift.row, 0.024 / lift.mps
     lift.row = lambda duty, ma: row(duty, 5000 if duty and at <= lift.us / 1e6 < at + dip_s else ma)
     lift.cut, lift.cuts = at + dip_s, 1
     lowered(monkeypatch, lift, 17.6, on_m=0.12)
-    assert lift.h == pytest.approx(0.12) and len(lift.presses) == 2
+    assert lift.h == pytest.approx(0.12) and len(lift.presses) >= 2
+
+
+def camera(off=0.0, near=0.017, blind=0):
+    """What the camera says over a platform, seen from ``near`` over it down (truck 2026-12-29: under 17 mm for a 3 cm board)."""
+    n = [0]
+
+    def over(lift, on_m):
+        n[0] += 1
+        h = lift.h - on_m
+        return None if n[0] <= blind or h > near else h + off
+    return over
+
+
+def tapped(monkeypatch, lift):
+    async def tap(c, a, way, m, more_s=0.0):
+        lift.taps.append((way, round(m, 4)))
+        gone = max(0.0, m + (more_s - 0.08) * 0.0705)
+        lift.h = max(lift.floor, lift.h - gone) if way == "down" else lift.h + gone
+
+    lift.taps, lift.dead_s = [], 0.08
+    monkeypatch.setattr(pp.pg, "tap", tap)
+
+
+@pytest.mark.parametrize("on, high", [(0.03, 0.10), (0.03, 0.106), (0.12, 0.176), (0.20, 0.252)])
+@pytest.mark.parametrize("mps", [0.062, 0.0705, 0.078])
+@pytest.mark.parametrize("blind", [0, 1])
+def test_by_the_camera_the_blades_never_press_on_the_platform(tmp_path, monkeypatch, capsys, on, high, mps, blind):
+    """Truck 2026-12-29: pressed down on it with 5.4 A, the truck's front came up."""
+    lift = Lift(tmp_path, high=high, floor=on - 0.004, mps=mps)
+    tapped(monkeypatch, lift)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
+    lowered(monkeypatch, lift, high * 100, on_m=on, over=camera(near=0.012 + 0.15 * on + 0.001, blind=blind))
+    assert pp.pg.OVER_GOES_M[0] <= lift.h - on <= pp.pg.OVER_GOES_M[1]  # the pallet stands, the blades between it and the platform
+    assert "플랫폼에 놓음" in capsys.readouterr().out and lift.looks <= 6
+    m = pp.pg.noted(SimpleNamespace(looks=tmp_path))
+    assert m["down"] and m["height_m"] == pytest.approx(lift.h, abs=0.001)
+
+
+@pytest.mark.parametrize("on, high", [(0.03, 0.10), (0.12, 0.176)])
+def test_the_camera_telling_nothing_it_is_felt_and_not_pressed_on(tmp_path, monkeypatch, on, high):
+    lift = Lift(tmp_path, high=high, floor=on - 0.004)
+    tapped(monkeypatch, lift)
+    lowered(monkeypatch, lift, high * 100, on_m=on)
+    held = [json.loads(x) for x in lift.path.read_text().splitlines()]
+    up = [r for r in held if r["duty_e4"][3] and r["current_ma"][3] == 5400]
+    assert lift.h == pytest.approx(on - 0.004) and 0 < len(up) <= 20  # rows of 10 ms: a piece begun on it is not told from its start before 0.2 s
+
+
+def test_felt_before_the_camera_was_asked_it_is_lifted_free_by_the_camera(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.10, floor=0.045)  # drawn 1.5 cm too low
+    tapped(monkeypatch, lift)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
+    lowered(monkeypatch, lift, 10.0, on_m=0.03)
+    assert lift.h == 0.045 and len(lift.presses) <= 2
+    lift.floor = 0.0
+
+    async def over_it(c, a, on_m, face):
+        return lift.h - 0.045
+
+    monkeypatch.setattr(pp, "over_it", over_it)
+    asyncio.run(pp.afloat(lift, SimpleNamespace(repo=str(REPO), lift_cm=10.0), 0.03))
+    assert 0.001 <= lift.h - 0.045 <= 0.0115 and lift.teleop == Lift.teleop.__get__(lift)

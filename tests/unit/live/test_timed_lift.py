@@ -335,7 +335,7 @@ def test_a_current_not_measured_holds_nothing(lost):
     t.stands_at(0.2)
     for i in range(100):
         s = b.tick(t.step(0.0, b.state(), -1), dt=0.12 if lost == "gap" and i % 10 == 0 else 0.01)
-        if lost == "sense" and i % 10 == 0:
+        if lost == "sense" and i % 4 == 0:
             s.fault_flags |= FaultFlag.CURRENT_SENSE_INVALID
         t.observe(s, loaded=False)
     assert not t.done(0.0, -1) and b.h < 0.18
@@ -557,7 +557,7 @@ class Topped(Board):
 
     def state(self):
         s = super().state()
-        s.current_ma = (0, 0, 0, 0 if not self.duty else self.held_ma if self.duty > 0 and self.h >= self.top else self.way_ma)
+        s.current_ma = (0, 0, 0, 0 if not self.duty else self.held_ma if self.duty > 0 and self.h >= self.top else self.way_ma if self.duty > 0 else 600)
         return s
 
     def tick(self, frame, dt=0.01):
