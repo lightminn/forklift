@@ -23,17 +23,25 @@ LEAST_MPS = 0.03
 GONE_S = 5.0  # nothing of the kind on the way for so long: forgotten
 
 
+def _within(taken: np.ndarray, cells: float) -> np.ndarray:
+    """The cells no farther than ``cells`` from a taken one (the Jetson has no scipy)."""
+    n = int(cells + 1e-6)
+    nx, ny = taken.shape
+    out = np.zeros((nx + 2 * n, ny + 2 * n), dtype=bool)
+    for i in range(-n, n + 1):
+        for j in range(-n, n + 1):
+            if math.hypot(i, j) <= cells + 1e-6:
+                out[n + i:n + i + nx, n + j:n + j + ny] |= taken
+    return out[n:n + nx, n:n + ny]
+
+
 class NewThings:
     """``occupancy``: the registered map's. ``off_file``: with that file there nothing here asks (looked at once a second).
     ``asks``: whether it does now (not while the forks go in, which a stop of five seconds ends)."""
 
     def __init__(self, occupancy, off_file=None, more_m: float = MORE_M, asks=lambda: True) -> None:
-        from scipy.ndimage import distance_transform_edt
-
         self._map, self._file, self.more_m, self.asks = occupancy, off_file, float(more_m), asks
-        taken = np.asarray(occupancy.occupied, dtype=bool)
-        self._far = (distance_transform_edt(~taken) * occupancy.resolution_m if taken.any()
-                     else np.full(taken.shape, np.inf))
+        self._known = _within(np.asarray(occupancy.occupied, dtype=bool), NEAR_M / occupancy.resolution_m)
         self._off = (-math.inf, False)
         self.held: list[dict] = []  # x, y (where it was first), since_s (the truck stands before it), told, passed
         self._last_s = -math.inf  # something of the kind was on the way
@@ -54,9 +62,9 @@ class NewThings:
         m = self._map
         i = np.floor((xy[:, 0] - m.origin_x_m) / m.resolution_m).astype(int)
         j = np.floor((xy[:, 1] - m.origin_y_m) / m.resolution_m).astype(int)
-        there = (i >= 0) & (j >= 0) & (i < self._far.shape[0]) & (j < self._far.shape[1])
+        there = (i >= 0) & (j >= 0) & (i < self._known.shape[0]) & (j < self._known.shape[1])
         out = np.zeros(len(xy), dtype=bool)
-        out[there] = self._far[i[there], j[there]] > NEAR_M
+        out[there] = ~self._known[i[there], j[there]]
         return out
 
     def speed(self, now_s: float, permission, speed: float, why: str, pose) -> tuple[float, str]:

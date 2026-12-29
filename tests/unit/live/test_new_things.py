@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from forklift_core.control.drive_permission import Check, StoppingModel
+from forklift_core.live import new_things
 from forklift_core.live.new_things import NewThings
 from forklift_core.planning.grid_collision import OccupancyGrid
 
@@ -184,3 +185,13 @@ def test_the_layer_asks_it_of_the_permission_s_answer(monkeypatch):
     assert lay.limit(1.16, **kw) == (0.05, "ok, True")
     assert lay.limit(1.16, stop_arc_only=True, **kw) == (0.1, "ok")  # whether what is there can be stopped before at all
     assert lay.take_compute_rows()[-1] == {"t": "new_thing"} and {"t": "new_thing"} not in lay.take_compute_rows()
+
+
+@pytest.mark.parametrize("cells", [1.0, 9.0, 4.5])
+def test_the_cells_near_the_maps_own_are_the_distances_without_scipy(cells):
+    from scipy.ndimage import distance_transform_edt
+
+    taken = np.random.default_rng(3).random((70, 45)) < 0.004
+    taken[0, 0] = taken[69, 44] = True
+    assert np.array_equal(new_things._within(taken, cells), distance_transform_edt(~taken) <= cells + 1e-6)  # noqa: SLF001
+    assert not new_things._within(np.zeros((5, 5), dtype=bool), cells).any()  # noqa: SLF001
