@@ -308,10 +308,11 @@ class Loop:
         self.said = (f"tips {tip * 100:.1f} cm before the face, {gap * 1000:.0f} mm beside the blades straight in "
                      f"(least {least * 1000:.0f}), {'sure' if sure else 'rough'}")
         if sure and tip <= STAND_MAX_TIP_M and gap >= least:
-            if self.left and gap < self.gap + BETTER_M and self.drives < self.rounds:
+            if self.left and not blocked and gap < self.gap + BETTER_M and self.drives < self.rounds:
                 self.drives += 1
                 return ("drive",)
-            self.gap, self.left = gap, False
+            if not blocked:  # (it is looked at once more first)
+                self.gap, self.left = gap, False
             return "in", -self.shape.insert if at_near or not self.near else NEAR_TIP_M
         if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0:
             return "shift", min(UNSURE_NEARER_M, tip - STAND_TIP_M)  # no drive: a plan would end where it stands
@@ -343,8 +344,10 @@ class Loop:
 
     def drove(self, how: str):
         left, self.left = self.left, False  # lined up, or no way to: gone in by what there is
-        if how == "stood" or left and how.startswith("no_path"):  # at the pallet: off it before it is looked at anew
+        if how == "stood":  # at the pallet: off it before it is looked at anew
             return "shift", -BACK_M
+        if left and how.startswith("no_path"):  # lining up was only to do better: in again from here, no farther off (Codex)
+            return ("look",)
         if not how.startswith("no_path"):
             return ("look",)
         self.no_paths += 1
