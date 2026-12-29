@@ -98,6 +98,7 @@ def _layers(s, lo, hi, bin_m=0.004):
 HELD_S = 1.5  # a reading so old is the camera's word yet, the drive time since counted on
 PLACE_M = 0.010  # from place to place the floor alone changes a reading by so much, the forks still (truck 2026-12-29: -13 to +8 mm)
 COAST_S = 0.7  # after the lift's drive the forks may move on so long
+COUNT_SHARE = 0.2  # the count is no further off than this of the way driven (it was 15 % at most)
 JUMP_M, JUMP_SHARE = 0.020, 0.25  # what a reading may differ from the height told: the place, and so much of the way driven since
 AGREE, AGREE_M, AGREE_S = 4, 0.006, 3.0  # so many readings alike against it, none older, are right: it is wrong
 
@@ -121,12 +122,13 @@ class ForkHeight:
         self.down_m, self.top_m, self.platforms = float(down_m), float(top_m), tuple(platforms_m)
         self.off = 0.0  # the height told less the way driven
         self.at = self.driven_at = self.camera_at = None  # of the last reading taken: s, the way driven, the height it gave
+        self.known_at = None  # the way driven when the height was last known otherwise
         self.moved_s = None  # when the way driven last changed
         self.against: list[tuple[float, float]] = []
 
     def stands_at(self, height_m: float, driven_m: float) -> None:
         """The height known otherwise: the rail's end that held the motor, the start of a run."""
-        self.off, self.against = float(height_m) - float(driven_m), []
+        self.off, self.against, self.known_at = float(height_m) - float(driven_m), [], float(driven_m)
 
     def _told(self, driven_m: float) -> float:
         """The height by the way driven since; what was driven on against an end was no way."""
@@ -146,9 +148,11 @@ class ForkHeight:
         before = None if self.driven_at is None else self.driven_at + self.off  # before the way since is taken to an end
         told, high = self._told(driven_m), lens_m - self.down_m
         room = JUMP_M + JUMP_SHARE * since
+        last = self.known_at if self.driven_at is None else self.driven_at
+        likely = PLACE_M + COUNT_SHARE * (0.0 if last is None else abs(driven_m - last))
+        if abs(high - told) > likely and any(abs(high + p - told) < abs(high - told) / 2 for p in self.platforms):
+            return False  # the first reading too: the platform's top alone in sight has the forks lower by its height
         if self.at is not None and abs(high - told) > room:
-            if any(abs(high + p - told) <= room for p in self.platforms):
-                return False
             self.against = [(t, h) for t, h in self.against if at_s - t <= AGREE_S and abs(h - high) < AGREE_M][-AGREE:] + [(at_s, high)]
             if len(self.against) < AGREE:
                 return False

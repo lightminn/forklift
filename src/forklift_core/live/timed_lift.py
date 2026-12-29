@@ -40,6 +40,7 @@ MADE_GOOD = 3  # short drives after a raise
 OVER_M, HANGS_M = 0.006, (0.001, 0.0115)  # over a platform's top: 25 mm blades in a 37.5 mm hole (tools/hwday/pallet_go.py)
 ON_M, ON_SHARE = 0.004, 0.1  # the way down to it by time ends so much higher, and by so much of the way: the count's error
 PIECE_M, PIECES, TRIMS, UNSEEN = 0.010, 7, 6, 2  # nearer where top and floor are not both in sight yet; so many looks without an answer
+BLANKS = 4  # frames of a stand without them, before it goes nearer: one alone may be a passing thing
 # of a short press goes by before the forks move (33 of the truck's, 2026-12-29); then what the camera said of the last one that way
 TAP_DEAD_S, TAP_DEAD_BOUNDS_S = 0.08, (-0.06, 0.15)
 SHORT_OF_FLOOR_M = 0.02  # held further above the floor than this and the count's own error: told as a short drive
@@ -160,7 +161,9 @@ class TimedLift:
                 d["made"] += 1
                 self._go(d, 1 if off > 0.0 else -1, abs(off))
         elif over_m is None:
-            self._nearer(d)
+            d["blanks"] += 1
+            if d["blanks"] >= BLANKS:
+                self._nearer(d)
         else:
             self.shifted_m += self._moved_to(max(0.0, self.support_m + over_m))
             if HANGS_M[0] <= over_m <= HANGS_M[1] or d["made"] >= TRIMS:
@@ -201,7 +204,7 @@ class TimedLift:
         self.shifted_m += self._moved_to(max(0.0, self.est.height_m - way * dead))
         need, each = max(0.0, need_m + dead), max(0.5, PRESS_US * 1e-6 - 0.2 - self.table.start_delay_s)
         d.update(dir=way, speed=speed, need_m=need, from_m=self.est.moved_m, phase="release", ran=False, presses=0, ended=False, cut_us=None,
-                 spent_us=0, max=math.ceil(need / speed / each) + EXTRA_PRESSES, touch=Touch(REPORT_GAP_US))
+                 spent_us=0, max=math.ceil(need / speed / each) + EXTRA_PRESSES, touch=Touch(REPORT_GAP_US), blanks=0)
         d["cap_us"] = self._cap_us(d)
 
     def again(self) -> bool:
@@ -218,7 +221,7 @@ class TimedLift:
         """A lowering that is over, with nothing to say the forks stand on the floor: what is left of it, and the time
         over the height again (:data:`LOWER_EXTRA_S`)."""
         on, d = self.again(), self._drive
-        if d is not None and d["way"] < 0:
+        if d is not None and d["dir"] < 0:  # one that brings them up a little off the platform has only its rest to go
             self.landed_m = None
             d["need_m"] = max(0.0, d["need_m"]) + LOWER_EXTRA_S * d["speed"]
             d["cap_us"] = self._cap_us(d)
@@ -321,7 +324,8 @@ class TimedLift:
              "since_us": now_us, "ran": False, "presses": 0, "max": math.ceil(need / speed / each) + EXTRA_PRESSES,
              "ended": False, "held_us": None, "seen_us": None, "speed": speed, "held": False, "cut_us": None,
              "sent": False, "spent_us": 0, "at_us": now_us, "ma": [], "touch": Touch(REPORT_GAP_US),
-             "dir": way, "eye": eye, "made": 0, "pieces": 0, "unseen": 0, "tap": None, "at_m": None}
+             "dir": way, "eye": eye, "made": 0, "pieces": 0, "unseen": 0, "blanks": 0, "tap": None, "at_m": None,
+             "looks": 0 if eye is None else 1 + MADE_GOOD if eye == "raise" else 1 + PIECES + TRIMS}
         if eye == "support" and need == 0.0:
             d["phase"] = "look"  # there already
         d["cap_us"] = self._cap_us(d)
@@ -450,5 +454,4 @@ class TimedLift:
         d = self._drive
         if d is None:
             return 0.0
-        looks = 0 if d["eye"] is None else 1 + MADE_GOOD if d["eye"] == "raise" else 1 + PIECES + TRIMS
-        return (d["cap_us"] + PRESS_US + looks * (LOOK_US + 1_000_000)) * 1e-6
+        return (d["cap_us"] + PRESS_US + d["looks"] * (LOOK_US + 1_000_000)) * 1e-6  # the looks it began with, also once given up

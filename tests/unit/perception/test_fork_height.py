@@ -150,3 +150,16 @@ def test_readings_against_it_that_lie_far_apart_in_time_are_not_put_together():
 
 def test_with_no_count_at_all_nothing_is_said():
     assert fh.ForkHeight(DOWN, 0.252).now(0.0, None) == fh.Height(None, "none")
+
+
+@pytest.mark.parametrize("p", [0.03, 0.10, 0.16])
+def test_a_platforms_top_alone_is_no_floor_from_the_first_reading_on(p):
+    """Six mm over it and nothing else in sight, the lens stands as over a floor with the forks at 6 mm."""
+    for before in ((), (0.0,)):  # nothing read yet, or the floor before the way up
+        h = fh.ForkHeight(0.3373, 0.25, (p,))
+        h.stands_at(0.0, 0.0)
+        for k, high in enumerate(before):
+            assert h.seen(k, 0.0, 0.3373 + high)
+        assert not any(h.seen(5.0 + k, p + 0.006, 0.3373 + 0.006) for k in range(8))
+        assert h.now(13.0, p + 0.006).m == pytest.approx(p + 0.006)
+        assert h.seen(14.0, p + 0.006, 0.3373 + 0.93 * (p + 0.006))  # the floor itself, the lift 7 % slow

@@ -1714,6 +1714,9 @@ class MissionCore:
         self._stand_window_edges(t, plan_, st_, was_open_, measured_)
         if real_:
             arrived_ = self._real_lift_at(plan_.pick_command_m)
+            drive_ = self._lift_drive()
+            if arrived_ and drive_ is not None:  # by drive time: over, the camera's look at it too, not only counted there
+                arrived_ = bool(drive_.done(plan_.pick_command_m, 1))
         else:
             arrived_ = self._lift_arrived(t, measured_, plan_.pick_m, plan_.pick_command_m)
         if arrived_ and st_["open"] and real_ and getattr(hooks, "raise_insert_wait", None) is not None:

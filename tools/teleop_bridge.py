@@ -1949,7 +1949,7 @@ def _fork_shown(vehicle):
         from forklift_core.plant.lift_timed import load_lift_timed
 
         lift = getattr(vehicle, "lift", None)
-        return ForkShown(load_lift_timed(LIFT_TIMED_YAML), 1 if lift is None else int(lift.value("duty_sign") or 1))
+        return ForkShown(load_lift_timed(LIFT_TIMED_YAML), 1 if lift is None else int(lift.value("duty_sign") or 1)).start()
     except Exception as exc:  # noqa: BLE001
         print(f"teleop_bridge: no fork height ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
         return None

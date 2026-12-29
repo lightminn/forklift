@@ -26,5 +26,6 @@ def test_onto_a_stand_and_back_with_the_forks_height_by_the_camera(mcu_model, tm
     assert max(up["return_home"]) < 0.012 and max(down["return_home"]) < 0.012 and max(down["withdraw"]) < 0.012, span
     if camera == "off":
         return  # whole, as before: how near is the count's
-    assert min(up["lower"]) > DROP_M - 0.002 and all(0.0 < h - DROP_M < 0.0125 for h in up["withdraw"]), span
+    # never on the stand: the model's stops there, so any touch reads as its height
+    assert min(up["lower"]) > DROP_M + 0.0005 and all(0.0 < h - DROP_M < 0.0125 for h in up["withdraw"]), span
     assert all(0.0 < h - DROP_M < 0.0125 for h in down["insert"]), span  # between the pallet's lower boards and its deck

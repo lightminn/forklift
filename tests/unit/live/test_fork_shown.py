@@ -45,6 +45,8 @@ class Bench:
             self.shown.state(SimpleNamespace(duty_e4=(0, 0, 0, duty), boot_id=1, mcu_time_us=self.us, arm_gen=1), self.ns)
             if i % 20 == 19:
                 self.shown.frame(picture(self.high, not sees), 0.001, K, self.ns, self.ns)
+            if i % 50 == 0:
+                self.shown.files(self.ns)
             view = self.shown.view(self.ns, driving=driving)
         return view
 
@@ -92,12 +94,14 @@ def test_the_rounds_camera_program_tells_it_while_it_has_the_camera(tmp_path):
     for i in range(3):
         pc_forks.frame(picture(0.10), dev, 10.0 + 1.1 * i, time.time(), Now())
     assert json.loads((tmp_path / fh.NOTE_FILE).read_text())["lens_m"] == pytest.approx(0.4373, abs=0.003)
-    b.ns += S
+    b.shown.files(b.ns)
     got = b.shown.view(b.ns)
     assert got["source"] == "camera" and got["height_m"] == pytest.approx(0.10, abs=0.003)
-    (tmp_path / fh.NOTE_FILE).write_text("{")  # a torn file is one reading missing
-    b.ns += S
-    assert b.shown.view(b.ns)["height_m"] == pytest.approx(0.10, abs=0.003)
+    for torn in ("{", "[]", json.dumps({"at": time.time(), "lens_m": "x"}), '{"at": 1e999, "lens_m": NaN}'):  # one reading missing
+        (tmp_path / fh.NOTE_FILE).write_text(torn)
+        b.ns += S
+        b.shown.files(b.ns)
+        assert b.shown.view(b.ns)["height_m"] == pytest.approx(0.10, abs=0.003)
 
 
 def test_put_off_nothing_is_read_or_shown(tmp_path):
