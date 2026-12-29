@@ -62,6 +62,9 @@
   the truck 2026-12-21 at duty 0.6: 5.4 A), and which they leave FLOOR_MS after a raise began (the slack wound off there; 0 by
   default, 320 on the truck). --lift-wired-reverse 1: the motor wired the other way, as lift_timed.yaml's
   reverse: a raising duty lowers them.
+  --lift-touch FREE_A:RISE_MS[:SOFT_MS] (with --lift-open): the H current is FREE_A while the forks run and climbs from 1 A
+  to HELD_A in RISE_MS once something holds them, as long as they are pressed (the truck 2026-12-29: 0.6 A, 1 to 5.2 A in
+  0.26 s on the floor); on --lift-platform it first climbs from 1.2 to 1.9 A over SOFT_MS (0.25 s there), kept over a pause.
   --lift-top M (with --lift-open): the forks stand at their upper end M above the floor, where a raising reads HELD_A too.
   --lift-platform HIGH:FILE (with --lift-open): while FILE is there, forks let down from above stand HIGH m up, as on the floor.
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
@@ -191,6 +194,8 @@ typedef struct {
     bool top_there;
     double open_slack_ms, open_wound_ms; /* --lift-open: raised so long from the floor before they leave it; so far */
     double stop_m;         /* --lift-top: the forks' upper end above the floor; 0: none */
+    double touch_free_a, touch_rise_ms, touch_soft_ms, held_ms, soft_ms; /* --lift-touch; how long held so far, and on the platform */
+    bool on_top;           /* held by the platform, not the floor */
     double open_held_a;    /* --lift-open: the H current of a lowering that stands on the floor */
     bool open_reverse, open_held; /* --lift-wired-reverse; standing on the floor under a lowering duty now */
     bool steer_play;       /* --steer-play: the axis log's 10th field is the plant's wheel */
@@ -278,8 +283,14 @@ static void hal_read(void *ctx, drive_inputs *in)
         double raw = a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* make_config's IPROPI gain, resistor and ADC */
         in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
     }
-    if (B.open_held && B.open_held_a > 0.0) {
-        double raw = B.open_held_a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* as above */
+    bool runs = B.touch_rise_ms > 0.0 && !B.applied.drvoff[DRIVE_CH_H] && B.applied.duty[DRIVE_CH_H] != 0.0f;
+    if ((B.open_held && B.open_held_a > 0.0) || runs) {
+        double a = B.open_held_a;
+        if (B.touch_rise_ms > 0.0) {
+            a = !B.open_held ? B.touch_free_a : B.on_top && B.soft_ms < B.touch_soft_ms ? 1.2 + 0.7 * B.soft_ms / B.touch_soft_ms
+                : 1.0 + (B.open_held_a - 1.0) * fmin(1.0, B.held_ms / B.touch_rise_ms);
+        }
+        double raw = a / 4750.0 * 1000.0 / 3.3 * 65535.0; /* as above */
         in->adc_raw[DRIVE_CH_H] = (uint16_t)fmin(65535.0, raw);
     }
     long t = elapsed_ms();
@@ -473,6 +484,15 @@ static void step_plant(double dt)
         }
         B.open_held = (duty < 0.0 && B.p.lift_m <= floor_m)
                       || (duty > 0.0 && B.stop_m > 0.0 && B.p.lift_m >= B.open_floor + B.stop_m);
+        B.on_top = B.open_held && duty < 0.0 && floor_m > B.open_floor;
+        if (B.on_top && B.soft_ms < B.touch_soft_ms) {
+            B.soft_ms += dt * 1000.0;
+        } else {
+            B.held_ms = B.open_held ? B.held_ms + dt * 1000.0 : 0.0;
+        }
+        if (floor_m <= B.open_floor || B.p.lift_m > floor_m + 1e-9) {
+            B.soft_ms = 0.0; /* off it again */
+        }
     }
     if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
         /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
@@ -1226,6 +1246,12 @@ int main(int argc, char **argv)
         B.open_held_a = held;
         B.open_slack_ms = slack;
         B.open_reverse = arg_str(argc, argv, "--lift-wired-reverse") != NULL;
+    }
+    const char *touch = arg_str(argc, argv, "--lift-touch");
+    if (touch && (sscanf(touch, "%lf:%lf:%lf", &B.touch_free_a, &B.touch_rise_ms, &B.touch_soft_ms) < 2 || !(B.touch_free_a >= 0.0) ||
+                  !(B.touch_rise_ms > 0.0) || !(B.touch_soft_ms >= 0.0))) {
+        fprintf(stderr, "--lift-touch FREE_A:RISE_MS[:SOFT_MS]: A >= 0, ms > 0, ms >= 0\n");
+        return 2;
     }
     const char *stop = arg_str(argc, argv, "--lift-top");
     if (stop) {
