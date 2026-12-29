@@ -117,10 +117,10 @@ def _split(deep):
     return [(0, n, 0.0, min(a, b)), (0, best[1], b, a) if a > b else (best[1], n, a, b)]
 
 
-def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
-    """``points`` (n, 3) in the truck's frame (x ahead, z up, any origin), ``lens`` in it; ``surface_m``: as drawn, where it is.
-    None: no platform with the floor round it is seen."""
-    lens, up = np.asarray(lens, float), np.array([0.0, 0.0, 1.0])
+def _level(points, lens, surface_m):
+    """(x, y from the lens, the share of the way from the floor to the top, the top's height, the lens') of the points on the floor
+    and on the platform; the top None where no platform is among them, and None where there is no floor either."""
+    up = np.array([0.0, 0.0, 1.0])
     p = np.asarray(points, float) - lens
     p = p[(p[:, 0] > 0.0) & (p[:, 0] < FAR_M) & (np.abs(p[:, 1]) < HALF_Y_M) & (p[:, 2] < 0.0)]
     if len(p) < 2000 or (got := _plane(p, up)) is None:
@@ -135,13 +135,35 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
     if surface_m is not None:
         layer = np.where(np.abs(e[:-1] + 0.001 - surface_m) < max(0.012, 0.3 * surface_m), layer, 0.0)
     i = int(layer.argmax())
-    if layer[i] < 300:
-        return None
-    top = float(np.median(h[np.abs(h - e[i] - 0.001) < 0.005]))
+    top = float(np.median(h[np.abs(h - e[i] - 0.001) < 0.005])) if layer[i] >= 300 else None
     fwd = np.array([1.0, 0.0, 0.0]) - a[0] * a
     fwd /= np.linalg.norm(fwd)
-    keep = (h > -0.02) & (h < top + 0.015)
-    x, y, on = p[keep] @ fwd, p[keep] @ np.cross(a, fwd), np.clip(h[keep] / top, 0.0, 1.0)
+    keep = (h > -0.02) & (h < top + 0.015) if top is not None else np.abs(h) < 2 * LAYER_M
+    on = np.clip(h[keep] / top, 0.0, 1.0) if top is not None else np.zeros(int(keep.sum()))
+    return p[keep] @ fwd, p[keep] @ np.cross(a, fwd), on, top, -b
+
+
+def cells(points, lens, *, surface_m: float | None = None):
+    """((n, 3) of the CELL_M cells seen from here: x, y of each in the points' frame and the share of its points that lie on the
+    platform's top, the top's height or None): what platform_map.py puts together from several places."""
+    lens = np.asarray(lens, float)
+    if (got := _level(points, lens, surface_m)) is None:
+        return np.zeros((0, 3)), None
+    x, y, on, top, _ = got
+    ix, iy = np.floor(x / CELL_M).astype(int), np.floor((y + HALF_Y_M) / CELL_M).astype(int)
+    wide = round(2 * HALF_Y_M / CELL_M) + 1
+    count, high = (np.bincount(ix * wide + iy, w) for w in (None, on))
+    at = np.flatnonzero(count >= 2)
+    return np.column_stack(((at // wide + 0.5) * CELL_M + lens[0], (at % wide + 0.5) * CELL_M - HALF_Y_M + lens[1], high[at] / count[at])), top
+
+
+def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
+    """``points`` (n, 3) in the truck's frame (x ahead, z up, any origin), ``lens`` in it; ``surface_m``: as drawn, where it is.
+    None: no platform with the floor round it is seen."""
+    lens = np.asarray(lens, float)
+    if (got := _level(points, lens, surface_m)) is None or got[3] is None:
+        return None
+    x, y, on, top, lens_high = got
     x0 = x.min()
     ix, iy = ((x - x0) / CELL_M).astype(int), ((y + HALF_Y_M + 0.1) / CELL_M).astype(int)
     shape = ix.max() + 1, iy.max() + 1
@@ -193,7 +215,7 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
     seen = {"front": before & (along < front) & (along > front - 0.06), "left": beside & (across > left) & (across < left + 0.06),
             "right": beside & (across < right) & (across > right - 0.06)}
     at = lambda ahead, aside: tuple(float(q + o) for q, o in zip(turned(-yaw, ahead, aside), lens, strict=False))  # noqa: E731
-    deep, parts = _ends(along, across, on, front, right, left, top / -b), []
+    deep, parts = _ends(along, across, on, front, right, left, top / lens_high), []
     if np.isfinite(deep).sum() * 3 > len(deep):
         strip = (left - right) / len(deep)
         parts = [(*at(front + (m0 + m1) / 2, right + (c0 + c1) / 2 * strip), yaw, m1 - m0, (c1 - c0) * strip) for c0, c1, m0, m1 in _split(deep)]
@@ -201,4 +223,4 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
                    tuple(k for k, w in seen.items() if int((w & floor).sum()) >= EDGE_SEEN), float(least - HIDDEN * (left - right)), tuple(parts))
 
 
-__all__ = ["Outline", "outline"]
+__all__ = ["Outline", "cells", "outline"]
