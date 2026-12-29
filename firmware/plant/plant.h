@@ -55,6 +55,10 @@ typedef struct {
        travel (rad). A wheel standing starts only over PLANT_WHEEL_STATIC x that; the motor's current is read by the ADC */
     bool wheel_load;
     bool wheel_together; /* the floor holds them to each other: they turn and stand as one, by the mean of their duties and frictions */
+    /* ... with some give (dry friction, host model only, 0 = none): the wheel pushed the harder counts on past the other,
+       by this much of the two free wheels' difference, while they turn -- without it the board's two PIs, asked for a
+       bend's two speeds the model's bend is not exactly, wind up against each other without end */
+    double wheel_give;
     double wheel_run[2], wheel_extra[2], load_at, load_len, wheel_travel, wheel_amps[2], amps_to_raw;
     double wheel_stands_rad_s; /* slower than this under less than its break, a wheel with friction stands */
     /* a block one of the forks met (host model only, under wheel_load): from wall_at on (rad of the wheels' mean signed

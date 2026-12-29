@@ -70,6 +70,9 @@ SCENES = {
     "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
     # stood there after the map was made, and stays
     "chair_on_the_way": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[2.0, 0.3, 0.2, 0.2, 0.0]]), "chair_as_it_carries": scene(put=[[5.4, 0.3, 0.2, 0.2, 0.0]]),
+    # taken away so long after the page said so, by someone who then stands before the truck for 12 s (lead 2026-12-29)
+    "chair_taken_away": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[4.2, 0.1, 0.2, 0.2, 0.0]], cleared=(20.0, 0.8, 12.0)),
+    "chair_taken_away_late": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[4.2, 0.1, 0.2, 0.2, 0.0]], cleared=(200.0, 0.8, 12.0)),
     # the only pallet, moved by hand since an earlier run put it down: 25 cm from there (the truck, 2026-12-29); and one on the way
     "remembered_25_beside": scene(remembered=[(0.1, -0.23, 0.0)]), "remembered_on_the_way": scene(remembered=[(-1.2, 0.1, 0.0)]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
@@ -78,7 +81,7 @@ SCENES = {
     "lidar_away_20_on_the_way": scene(lidar_away=("approach", 3.0, 20.0)), "lidar_away_20_as_it_goes_in": scene(lidar_away=("insert", 1.0, 20.0)),
     "lidar_away_20_as_it_backs_out": scene(lidar_away=("withdraw", 0.5, 20.0)),
     "aisle_3.50": aisle(3.5), "aisle_2.60": aisle(2.6), "aisle_2.50": aisle(2.5), "aisle_2.45": aisle(2.45),
-    "aisle_2.40": aisle(2.4), "aisle_2.30": aisle(2.3),
+    "aisle_2.40": aisle(2.4), "aisle_2.35": aisle(2.35), "aisle_2.30": aisle(2.3),
 }
 
 
@@ -156,6 +159,20 @@ def judged(r, s, since_ns=0) -> dict:
     return out
 
 
+def taken_away(r, after_s, ahead, stays, got):
+    """What stands in the way is taken away ``after_s`` after the page says it does; ``got``: what the page said, and when."""
+    s = r.c.wait(lambda q: (q.get("prepare_wait") or {}).get("no_way"), 600)
+    w = s["prepare_wait"]
+    got.append({"said_after_s": round(w["since_s"], 1), "status": w["no_way"]["status"], "at": w["no_way"]["at"]})
+    time.sleep(after_s)
+    r.run.scan.world.taken_away(ahead, stays)
+    since, truth = time.monotonic(), r.run.scan.world.truth
+    from_ = truth.poses[-1][:2]
+    while math.dist(truth.poses[-1][:2], from_) < 0.05:  # really on its way, however long it draws one
+        time.sleep(0.1)
+    got[0]["runs_after_s"] = round(time.monotonic() - since, 1)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("name", list(SCENES))
@@ -171,6 +188,9 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
+        cleared = []
+        if s.get("cleared"):
+            threading.Thread(target=taken_away, args=(r, *s["cleared"], cleared), daemon=True).start()
         if s.get("lidar_away"):
             threading.Thread(target=lidar_away, args=(r, *s["lidar_away"]), daemon=True).start()
         ends, home, told, stop = [], list(r.picked), [], threading.Event()
@@ -186,7 +206,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 room = r.run.scan.world.room_left(since, how.pop("load", None))
                 at = how.pop("at", None)
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
-                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told[before:]} if told[before:] else {}),
+                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told[before:]} if told[before:] else {}), **({"cleared": cleared} if cleared else {}),
                                               **({"cut": {**r.cut, "waits": sum(q["kind"] == "waits_for_scans" for q in r.rows("warning"))}} if hasattr(r, "cut") else {}),
                                               **room, **how,
                                               "new_things": [[q["what"], q["after_s"], *q["at"]] for q in r.rows("new_thing")],
@@ -204,6 +224,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     if s.get("lidar_away"):
         assert r.cut["in"] == r.cut["asked"], r.cut  # it was away in the stage this scene is for
     assert all(q[0] == "complete" for q in ends), ends
+    assert not s.get("cleared") or cleared and "runs_after_s" in cleared[0], ("nothing stood in the way", cleared)
     room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room
     assert all(q[2] is not None and q[2] > 0.0 and q[3] > HALF_IN_MM for q in ends), [q[2:4] for q in ends]

@@ -34,6 +34,7 @@ BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet 
 # way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
+BETTER_M = 0.005  # after a way in that was left: this much more room by the look, or it is lined up first
 ROUNDS = 8  # drives to the stand at most, and ways in left
 V_MPS, ACCEL_MPS2 = 0.10, 0.30  # every leg's speed (insert_run.py's)
 FAST_MPS, SLOW_TIP_M = 0.18, 0.30  # the drive to line up, but V_MPS again with the tips this near to the face
@@ -274,6 +275,8 @@ class Loop:
     no_paths: int = 0
     to_sure: int = 0  # times it went on to where the near reader reads it
     read: bool = False
+    gap: float = 0.0  # the room the last way in was begun with
+    left: bool = False  # ... and it was left: from as good a place it would only be left again
     assumed: bool = False  # the pose is only where the truck should stand: never on by it before a look has read
     said: str = ""  # the numbers behind the last answer
 
@@ -305,6 +308,10 @@ class Loop:
         self.said = (f"tips {tip * 100:.1f} cm before the face, {gap * 1000:.0f} mm beside the blades straight in "
                      f"(least {least * 1000:.0f}), {'sure' if sure else 'rough'}")
         if sure and tip <= STAND_MAX_TIP_M and gap >= least:
+            if self.left and gap < self.gap + BETTER_M and self.drives < self.rounds:
+                self.drives += 1
+                return ("drive",)
+            self.gap, self.left = gap, False
             return "in", -self.shape.insert if at_near or not self.near else NEAR_TIP_M
         if not sure and 0.03 < tip - STAND_TIP_M <= FAR_MORE_M + 0.05 and gap > 0.0:
             return "shift", min(UNSURE_NEARER_M, tip - STAND_TIP_M)  # no drive: a plan would end where it stands
@@ -335,7 +342,8 @@ class Loop:
         return ("drive",)  # round it
 
     def drove(self, how: str):
-        if how == "stood":  # at the pallet: off it before it is looked at anew
+        left, self.left = self.left, False  # lined up, or no way to: gone in by what there is
+        if how == "stood" or left and how.startswith("no_path"):  # at the pallet: off it before it is looked at anew
             return "shift", -BACK_M
         if not how.startswith("no_path"):
             return ("look",)
@@ -350,7 +358,7 @@ class Loop:
             self.outs += 1
             return ("end", "play" if how == "play" else "rounds") if self.outs > self.rounds else ("look",)
         if how in ("closing", "stood"):  # stood: however deep, a blade may touch
-            self.outs += 1
+            self.outs, self.left = self.outs + 1, True
             return ("back",)
         if goal > 0.0:
             return ("look",)

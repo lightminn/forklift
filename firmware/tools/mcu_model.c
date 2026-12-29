@@ -112,6 +112,7 @@
    the ADC then reads the two motors' currents.
    --wheel-together 1 (with --wheel-load or --wheel-friction): the two wheels turn and stand as one, as on the floor (the truck's own starts,
    16 legs of 2026-12-21 and 22: at most 4 mm between them).
+   --wheel-give G (with --wheel-friction and --wheel-together 1): the floor holds them with some give (plant.h wheel_give).
    --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
    (0 < D < 1), none to go back; it is gone 0.4 rad back.
    --catch-up-ms N (0, the default: none): cycles a busy host kept the model from are run when it wakes, each at its own
@@ -1052,6 +1053,15 @@ int main(int argc, char **argv)
         return 2;
     }
     B.p.wheel_together = together != NULL;
+    const char *give = arg_str(argc, argv, "--wheel-give");
+    if (give) {
+        char *end = NULL;
+        B.p.wheel_give = strtod(give, &end);
+        if (end == give || *end != '\0' || !(B.p.wheel_give > 0.0 && B.p.wheel_give <= 1.0) || !together || !wheel_friction) {
+            fprintf(stderr, "--wheel-give G: 0 < G <= 1, with --wheel-friction and --wheel-together 1\n");
+            return 2;
+        }
+    }
     const char *wall = arg_str(argc, argv, "--wheel-wall");
     if (wall) {
         char *end = NULL;
