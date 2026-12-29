@@ -79,5 +79,5 @@ export function operatePicture(st, { marks, keep, edit = [], places = null }) {
   const down = done || runs && !load && (stage === "home" || stage === "down");
   const there = st && dropOffer(st)?.pose;
   const offers = there ? { what: "drop", places: [faceOf(there, sizeOf(placementOf(st)))], label: "놓을 수 있는 자리" } : null;
-  return { offers, pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places, path: runs && st.path?.length > 1 ? st.path : null };
+  return { offers, shut: st?.prepare_wait?.no_way?.at ?? null, pallet: at.pallet ?? (down ? at.drop : null), drop: at.drop, home: null, load, down, edit, places, path: runs && st.path?.length > 1 ? st.path : null };
 }

@@ -573,6 +573,9 @@ def _run(name: str, payload: dict):
             turns = min(turns, left / 4 / len(ba.BACK_OFF_STRAIGHTS_M))
         trace = kwargs.get("trace")
         got = ba.plan_approach(*payload["args"], **kwargs)
+        shut = {} if getattr(got, "shut", None) is None else {"shut": dict(got.shut)}
+        if payload.get("tells") and shut:  # told at once; asked for again without ``tells``, for all that is tried below
+            return {"result": got.plan, "trace": trace, "more": True, "b": {"straight_m": got.straight_m, **shut}}
         near = None if getattr(got.plan, "success", True) else near_kwargs(kwargs)
         near_from = None
 
@@ -625,6 +628,7 @@ def _run(name: str, payload: dict):
                 # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
                 **({"late": True} if late and not got.plan.success else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
+                      **({} if got.plan.success else shut),
                       # plan 2026-12-17: only with other pallets seen, so an answer without them is as before
                       **({} if getattr(got, "back_off", None) is None else {"back_off": dict(got.back_off)}),
                       **({} if got.other_gaps is None else {"other_gaps": dict(got.other_gaps)}),

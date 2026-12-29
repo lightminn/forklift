@@ -134,6 +134,11 @@ test("the next job is offered the pallet the vehicle put down, and the place it 
   k.take({ ...put(), map: { site_map: { map_id: "another" } } });
   assert.equal(k.offers(HUB), null);
 });
+test("what stands before the pallet is marked while the job waits for it to be taken away", () => {
+  const st = { ...runs("idle"), prepare_wait: { on: "way", since_s: 2, no_way: { at: [4.2, 1.1], since_s: 1 } } };
+  assert.deepEqual(operatePicture(st, { marks: MARKS, keep: kept(st) }).shut, [4.2, 1.1]);
+  assert.equal(operatePicture(runs("transport"), { marks: MARKS, keep: kept(st) }).shut, null);
+});
 test("the place that works for the load on the forks is drawn beside the drop it cannot get into", () => {
   const st = { ...runs("transport"), live_search: { phase: "transport", failed: 3, since_s: 6, drop: { move: [0, -0.2], pose: [6.1475, 0.8, 0], wall_m: 0.3 } } };
   const at = operatePicture(st, { marks: MARKS, keep: kept(st) });
