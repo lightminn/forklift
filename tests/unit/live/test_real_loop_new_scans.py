@@ -163,6 +163,7 @@ def test_the_silences_of_the_trucks_own_record_are_gone_on_from():
     """2026-12-28 14:46: the scans silent nine times, for 0.42 to 3.48 s, at the start as in the drive."""
     r = Rig(frames=True, real_requests=True, reloc=True, real_layer=True, operating=True)
     r.start()
+    r.layer.overdue_end_s = 10.0  # the operating run's
     r.console_out.clear()
     start_and_submit(r)
     for s in (0.58, 1.88, 1.32):  # before it drives
