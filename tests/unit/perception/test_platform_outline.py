@@ -95,3 +95,32 @@ def test_the_cameras_answer_is_from_the_rear_axle(taught):
     assert math.dist((x, y), (s["lens_x"] + s["rear_x"] + 0.8, -0.04 + taught)) < 0.01 and abs(w + 0.12) < math.radians(0.6)
     assert abs(got["width_m"] - 0.83) < 0.01 and "front" in got["edges"]
     assert pl.platform((str(REPO), [np.zeros((H, W), np.uint16)] * 5, *ask[2:])) is None
+
+
+def test_with_nothing_drawn_only_one_seen_whole_is_told(monkeypatch):
+    """The page's button. On the truck's looks of 2026-12-29 a pallet standing by (0.45 m wide, 88 mm high) was the larger layer in three."""
+    sys.path.insert(0, str(REPO / "tools" / "hwday"))
+    import pallet_look as pl
+
+    from forklift_core.perception import platform_outline as po
+
+    def ask(**f):
+        z = np.round(picture(yaw=0.0, **f)[0] * 1000).astype(np.uint16)
+        return pl.platform((str(REPO), [z] * 3, 0.001, (F, F, CX, CY), None, (0.0, 0.0, 0.0)))
+
+    got = ask(lens=0.59)
+    (x, _, _, depth, width), = got["parts"]
+    assert set(got["edges"]) == {"front", "left", "right"} and abs(depth - 0.9) < 0.04 and width == pytest.approx(got["width_m"])
+    assert x == pytest.approx(got["front"][0] + depth / 2, abs=0.01)
+    assert ask(front=(0.9, 0.6)) is None  # one side is out of the picture: where its middle is nobody knows
+
+    whole, asked = ("front", "left", "right"), []
+
+    def reads(points, lens, *, surface_m=None):
+        asked.append(surface_m)
+        if surface_m is None:
+            return po.Outline((1.8, 0.0), 0.0, 0.45, 0.088, whole, 0.115)
+        return po.Outline((1.8, 0.0), 0.0, 0.8, 0.03, whole, 0.05) if surface_m < 0.03 else None
+
+    monkeypatch.setattr(po, "outline", reads)
+    assert ask()["surface_m"] == 0.03 and asked == [None, *pl.HEIGHTS]

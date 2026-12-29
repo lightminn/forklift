@@ -201,7 +201,7 @@ test("a board with a step is two, and a far end not seen keeps the depth it was 
 test("the camera is offered where it can be asked, once at a time, and what it could not do is said", () => {
   const acts = (camera) => (platformView(null, { camera }).side ?? []).map(([a]) => a);
   assert.deepEqual([acts(null), acts({}), acts({ busy: true })], [[], ["platsee"], []]);
-  assert.match(platformView(null, { camera: { word: cameraWord("platform_not_seen"), warn: true } }).mid, /warn.*안 보입니다/);
+  assert.match(platformView(null, { camera: { word: cameraWord("platform_not_seen"), warn: true } }).mid, /warn.*마주 서서/);
   assert.match(cameraWord("camera_not_open:x"), /카메라가 답하지/);
   assert.match(cameraWord("closed"), /재지 못했/);
 });

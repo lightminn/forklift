@@ -43,6 +43,9 @@ in the picture too the forks go up first (the lens at 0.59 m on the truck day). 
   press; 8 frames; the answer from the rear axle.
 - The page puts it on the map from where the truck stands (`platforms.js measured`) and keeps it with `platform_put`, as a drawn one. A drawn
   one under it is measured anew, no second one is made. A board with a step at its far end becomes two.
+- With nothing drawn to compare with, only one whose front and both sides are in the picture is taken, and that fits (misfit under 0.09). On the
+  truck's 24 looks: the nine before the board gave the board, the others nothing; without this rule a pallet standing by (0.45 m wide,
+  88 mm high) was taken for a platform in three.
 - Far end not seen: the depth it was drawn with, else as deep as wide, and the card says that it is to be measured.
 - Not seen, camera not opened, truck moved meanwhile, truck's place unknown: said on the card with what to do; pressed again.
 - A switch of the hub's mode lets the round's camera go first. Until now one kept after a broken round (10 min) was still open when the

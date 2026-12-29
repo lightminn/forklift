@@ -94,7 +94,7 @@ export function measured(got, truck, list, picked, newId) {
     return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d };
   });
 }
-const CAMERA_KO = { platform_not_seen: "카메라에 플랫폼이 안 보입니다. 플랫폼 앞 1 m 안팎에 곧게 서서 다시 누르세요.", round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
+const CAMERA_KO = { platform_not_seen: "플랫폼의 앞 모서리와 양옆이 한 번에 안 보입니다. 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.", round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
   round_not_drive_mode: "지도 위 이동 화면에서만 잴 수 있습니다.", moved: "재는 동안 차가 움직였습니다. 서 있을 때 다시 누르세요.", no_place: "차가 지도의 어디에 있는지 모릅니다. 먼저 차 위치를 잡으세요." };
 export const cameraWord = (why) => CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
 
