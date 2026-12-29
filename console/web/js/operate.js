@@ -350,6 +350,9 @@ const DETOUR_NOT_YET_S = 60; // on the way another way is found in ten to thirty
 function standWords(st) {
   const s = (w) => `${Math.floor(Number(w.since_s))}초째 서 있습니다.`;
   const b = st.blocked_wait;
+  const away = st.slow_hold?.why === "new_scans" ? st.slow_hold : st.prepare_wait?.on === "scans" ? st.prepare_wait : null;
+  if (st.slow_hold?.why === "new_pose") return ["차의 위치를 다시 찾고 있습니다", `${s(st.slow_hold)} 라이다는 돌아왔습니다. 주변과 위치가 새로 나오면 스스로 다시 갑니다. ${QUIT}`];
+  if (away) return ["라이다가 끊겨 기다립니다", `${s(away)} 돌아오면 스스로 다시 갑니다. 오래 가면 라이다 전원과 선을 봐 주세요. ${QUIT}`];
   if (st.covered_wait) return ["라이다 앞을 봐 주세요", `벽이 있어야 할 쪽에서 돌아오는 빛이 없습니다. ${s(st.covered_wait)} 가린 것을 치우면 스스로 이어 갑니다.`];
   if (b) {
     const unseen = b.why === "unknown"; // nothing stands there: nobody has seen it empty
@@ -370,9 +373,6 @@ function standWords(st) {
     const last = { transport: "계속 이러면 STOP 을 누르고 내려놓을 자리를 벽에서 띄워 다시 찍어 주세요." }[own.phase] ?? QUIT;
     return [Number(own.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "갈 길을 찾고 있습니다",
       `${s(own)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${last}`];
-  }
-  if (st.prepare_wait?.on === "scans") {
-    return ["라이다 값을 기다립니다", `주변을 보던 것이 잠깐 끊겼습니다. ${Math.floor(Number(st.prepare_wait.since_s))}초째이고, 주변이 다시 보이면 스스로 이어 갑니다. 오래 가면 라이다 전원과 선을 봐 주세요. ${QUIT}`];
   }
   const shut = st.prepare_wait?.no_way;
   if (shut) { // the job stays, and asks again: nothing to press once it is cleared

@@ -310,10 +310,8 @@ class ScanProducer(threading.Thread):
         ra = mr._adapter()  # noqa: SLF001 -- the record maker's import of the ROS adapter module
         self.ra, self.path, self.n, self.range_m, self.period = ra, str(path), n, float(range_m), 1.0 / hz
         self.stream = ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
-        self.start_id = "fedcba9876543210"
-        self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": self.start_id,
-                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")},
-                                        **({} if ranges is None else {"ranges": ranges})}))
+        self.ranges_said = ranges
+        self._starts("fedcba9876543210")
         self.no_return = np.inf if ranges == "nr1" else np.nan
         self._halt, self._cut = threading.Event(), threading.Event()
         self.sent, self.cut_ns = 0, None
@@ -325,9 +323,21 @@ class ScanProducer(threading.Thread):
         self.silent_deg = None  # (from, to): nothing comes back from these bearings of the truck (0 ahead, left positive)
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
+    def _starts(self, start_id):
+        self.start_id = start_id
+        self.stream.on_info(json.dumps({"format": "sdk_mono_v2", "run": RUN, "start": start_id,
+                                        **{k: SDK_FACTS[k] for k in ("ans_type", "sample_period_us", "baudrate")},
+                                        **({} if self.ranges_said is None else {"ranges": self.ranges_said})}))
+
     def cut(self):
         self.cut_ns = time.monotonic_ns()
         self._cut.set()
+
+    def back(self):
+        """The LiDAR's driver started anew after ``cut``: a new connection."""
+        self.stream = self.ra.SdkStream(RUN, {k: v for k, v in mr.FACTS.items() if k in ("image_id", "usb", "host")})
+        self._starts(f"{int(self.start_id, 16) - 1:016x}")
+        self._cut.clear()
 
     def stop(self):
         self._halt.set()
@@ -1121,11 +1131,11 @@ def test_empty_scans_while_driving_stop_the_truck_by_the_layers_deadline(mcu_mod
         assert code == 0, _explain(run)
 
 
-def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, tmp_path):
+def test_a_scan_cut_while_driving_stands_the_truck_and_no_motion_byte_follows(mcu_model, tmp_path):
     """Plan 6.1 case 5 (Codex impl round 1 P2-test-1): a moving DRIVE accepted by the board first; then the scans stop
-    -- the host latches on the scan's own evidence (a scan boundary or the scan stale), its DISARM is written and a
-    DISARMED STATE of the same boot naming its seq comes back, all before the test's signal; from the latch on, no
-    ARM or DRIVE byte."""
+    -- the host lets go on the scan's own evidence (a scan boundary), its DISARM is written and a DISARMED STATE of the
+    same boot naming its seq comes back, all before the test's signal; from there on, no ARM or DRIVE byte. The mission
+    stands for the scans' return (2026-12-29; until then it was latched and over)."""
     site = Site(tmp_path / "site")
     with operating(mcu_model, tmp_path, site, duration_s=150) as run:
         assert run.wait_console() is not None, _explain(run)
@@ -1137,8 +1147,9 @@ def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, 
                          targets_revision=reg["targets_revision"])["t"] == "ack"
             moving_accepted = _moving_accepted(run)
             run.scan.cut()
-            c.wait(lambda s: s["permit"]["state"] == "LATCHED", 30)
-            time.sleep(1.5)  # the latch's DISARM goes out and is answered
+            c.wait(lambda s: s["permit"]["state"] == "REARMING", 30)
+            time.sleep(1.5)  # its DISARM goes out and is answered
+            assert c.status["mission"]["status"] == "running", c.status["mission"]
             signal_ns = time.monotonic_ns()
         finally:
             with contextlib.suppress(Exception):
@@ -1147,7 +1158,7 @@ def test_a_scan_cut_while_driving_latches_and_no_motion_byte_follows(mcu_model, 
             code = run.finish(signal.SIGINT, timeout=60)
         rows = run.rows()
         perm = _events(rows, "permit")
-        latch = next((p for p in perm if p.get("event") == "latched" and p["ns"] >= run.scan.cut_ns), None)
+        latch = next((p for p in perm if p.get("event") == "let_go" and p["ns"] >= run.scan.cut_ns), None)
         # the verification table's transition: the scan source's boundary after the cut, and the latch it causes
         # (impl round 2 P2-4) -- not any scan-named stop
         assert latch is not None and latch.get("reason") == "scan_generation_changed", [

@@ -49,14 +49,19 @@ def test_a_link_quiet_for_a_moment_too():
     assert rows(r)[-1]["why"] == "resumed"
 
 
-def test_a_link_that_stays_quiet_keeps_it_for_a_person():
-    """Without the board's STATEs no scan is placed on the map: the map's own second, before the stand's ten."""
+@pytest.mark.parametrize("quiet_s", [1.0, 15.0])
+def test_a_link_that_stays_quiet_is_waited_for_and_gone_on_from(quiet_s):
+    """Without the board's STATEs no scan is placed on the map: the map's own second, before the stand's ten. A person was
+    called there until 2026-12-29."""
     r = at("transport")
     r.transport.silent = True
     seconds(r, 0.7)
     assert r.core.commands.status == "running" and r.permit.state == ra.REARMING and kept(r) is None
-    seconds(r, 1.0)
-    assert kept(r)["reason"] == "layer_latency_exceeded" and r.core.commands.status == "running" and not rearms(r)
+    seconds(r, quiet_s)
+    assert kept(r) is None and r.core.commands.status == "running" and not rearms(r) and rows(r)[-1]["event"] != "end"
+    r.transport.silent = False
+    run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 600)
+    assert rows(r)[-1]["why"] == "resumed" and len(rearms(r)) == 1 and kept(r) is None
 
 
 def test_nothing_that_lets_it_arm_keeps_it_for_a_person_after_ten_seconds():
@@ -269,13 +274,33 @@ def go_on(r):
 
 
 @pytest.mark.parametrize("phase", STAGES)
-def test_a_map_that_stays_late_keeps_the_mission_until_the_person_goes_on(phase):
+def test_scans_that_stay_away_are_waited_for_in_every_stage(phase):
+    """The lead, 2026-12-29: it stands and goes on by itself, however long; a person's press was waited for until then."""
+    r = at(phase)
+    lift, sent, fresh = r.core.ms.lift_command, len(r.transport.sent), r.loop._fresh_ns  # noqa: SLF001
+    r.scan_on = r.slam.auto = False
+    r.loop.scan_boundary(r.now, "lidar")
+    seconds(r, 40.0)
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running" and not rearms(r) and kept(r) is None
+    r.scan_on = r.slam.auto = True
+    r._next_scan_ns = r.slam._next = r.now  # noqa: SLF001
+    run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 600)
+    assert r.permit.state == ra.DRIVING and r.core.commands.status == "running" and r.loop._fresh_ns > fresh  # noqa: SLF001
+    assert r.core.ms.phase == phase and len(rearms(r)) == 1 and abs(r.core.ms.lift_command - lift) < 0.02
+    assert all(still(m) for m in drives(r, sent + 25)[:-1])
+    if phase in ("insert", "transport"):
+        run_until(r, lambda rec: r.core.commands.status == "idle")
+        assert r.core.commands.end_reason == "complete"
+
+
+@pytest.mark.parametrize("phase", STAGES)
+def test_a_program_that_stays_slow_keeps_the_mission_until_the_person_goes_on(phase):
     r = at(phase)
     lift = r.core.ms.lift_command
-    r.loop._emergency(r.now, "layer_latency_exceeded")  # noqa: SLF001
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
     assert r.permit.state == ra.REARMING
     seconds(r, 40.0)
-    assert kept(r)["reason"] == "layer_latency_exceeded" and r.core.commands.status == "running" and not rearms(r)
+    assert kept(r)["reason"] == "computer_too_slow" and r.core.commands.status == "running" and not rearms(r)
     sent = len(r.transport.sent)
     go_on(r)
     assert r.core.ms.phase == phase and len(rearms(r)) == 1 and abs(r.core.ms.lift_command - lift) < 0.02
@@ -302,7 +327,7 @@ def test_the_page_lost_while_it_is_kept_changes_nothing():
     from test_real_loop_operator_wait import back, cut
 
     r = at("transport")
-    r.loop._emergency(r.now, "layer_latency_exceeded")  # noqa: SLF001
+    r.loop._emergency(r.now, "computer_too_slow")  # noqa: SLF001
     seconds(r, 1.0)
     cut(r)
     seconds(r, 15.0)
