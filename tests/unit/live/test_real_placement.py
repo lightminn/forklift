@@ -558,7 +558,7 @@ def test_of_two_put_down_side_by_side_only_the_one_the_camera_took_is_the_pick(m
     """Codex PR-6 round 2 P1-1: tapped on one, the other registered: the tapped one stays an obstacle."""
     from forklift_core.live.real_assembly import register_pallet
 
-    side = min(full_rig().loop.placement.size) / 2 + 0.1
+    side = full_rig().loop.placement.size[1] + 0.05  # as near as two can stand side by side
     r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]},
                                      {"id": "P-S10-3", "pose": [2.0, 1.0 + side, 0.0]}]})
     pl, book = r.loop.placement, r.core.targets
@@ -570,6 +570,58 @@ def test_of_two_put_down_side_by_side_only_the_one_the_camera_took_is_the_pick(m
     r.tick(1)
     assert pl.under["P-S10-3"] == "pallet" and pl.under["P-S10-2"] != "pallet"
     assert book.pallets["P-S10-3"].pose is None and book.pallets["P-S10-2"].pose is not None
+
+
+def _read_at(r, monkeypatch, pose):
+    """The camera has the placed pallet at ``pose``."""
+    from forklift_core.live.real_assembly import register_pallet
+
+    monkeypatch.setattr(r.loop, "registration_stage", lambda pid: "B")
+    register_pallet(r.core, PID, pose)
+    r.tick(1)
+
+
+@pytest.mark.parametrize("read, over", [((2.4, 1.0, 0.0), True), ((2.0, 1.75, 0.0), True), ((2.65, 1.0, 0.0), False)])
+def test_no_pallet_stands_where_the_camera_reads_another(monkeypatch, read, over):
+    """The truck, 2026-12-29: the pallet of the day before was remembered 25 cm from where it stood, more than half its depth, and
+    the insert ended twice for it: ``blocked_by_pallet:P-S10-2:insert:straight_collision``. (0.6 x 0.8 here.)"""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}]})
+    pl, book = r.loop.placement, r.core.targets
+    r.tick(2)
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [2.0, 3.0, 0.0]})[0] is None
+    assert book.pallets["P-S10-2"].pose is not None
+    serial = r.loop._register_region["register_serial"]
+    _read_at(r, monkeypatch, read)
+    if not over:
+        assert book.pallets["P-S10-2"].pose is not None and pl.under["P-S10-2"] is None
+        return
+    assert book.pallets["P-S10-2"].pose is None and pl.under["P-S10-2"] == "gone"
+    assert r.loop._register_region["register_serial"] == serial  # the registration goes on
+    told = [w for w in r.loop.warnings if w["kind"] == "put_down_gone"]
+    assert [(w["id"], w["why"]) for w in told] == [("P-S10-2", "another_there")]
+
+
+@pytest.mark.parametrize("on_site, left", [(None, ["P-S10-2", "P-S10-3"]), (3, ["P-S10-2", "P-S10-3"]), (2, ["P-S10-3"]), (1, [])])
+def test_there_are_no_more_pallets_than_the_site_has(monkeypatch, on_site, left):
+    """The site's only pallet is the one placed or read now, wherever it was remembered; of more, the newest are there."""
+    r = full_rig(saved={"put_down": [{"id": "P-S10-2", "pose": [2.0, 1.0, 0.0]}, {"id": "P-S10-3", "pose": [2.0, 2.5, 0.0]}]},
+                 on_site=on_site)
+    pl, book = r.loop.placement, r.core.targets
+    r.tick(2)
+    there = lambda: [k for k in ("P-S10-2", "P-S10-3") if k in book.pallets and book.pallets[k].pose is not None]  # noqa: E731
+    assert there() == ["P-S10-2", "P-S10-3"]  # none placed: all of them as they were left
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": [3.5, 0.0, 0.0]})[0] is None
+    assert there() == left
+    assert pl.request(r.loop, {"item": "pallet", "id": PID, "pose": None})[0] is None
+    assert there() == ["P-S10-2", "P-S10-3"]  # a tap taken back
+
+
+def test_what_was_not_there_any_more_leaves_the_file_with_the_pick(tmp_path):
+    r = full_rig(saved={"put_down": [{"id": "P-S10-7", "pose": [2.0, 4.0, 0.0]}]}, writer=PlacementWriter(tmp_path, "map-1"), on_site=1)
+    carry(r, 1)
+    pl = r.loop.placement
+    assert len(pl.put) == 1 and pl.put[0]["id"] != "P-S10-7" and pl.close()
+    assert [p["id"] for p in read_placements(tmp_path, "map-1")[0]["put_down"]] == [pl.put[0]["id"]]
 
 
 def test_what_was_put_down_is_there_on_the_next_run():

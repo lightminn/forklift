@@ -70,6 +70,8 @@ SCENES = {
     "person_who_stays": scene(people=[(0.5, 0.8, 120.0)]), "person_who_stays_as_it_carries": scene(people=[(4.0, 0.8, 120.0)]),
     # stood there after the map was made, and stays
     "chair_on_the_way": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[2.0, 0.3, 0.2, 0.2, 0.0]]), "chair_as_it_carries": scene(put=[[5.4, 0.3, 0.2, 0.2, 0.0]]),
+    # the only pallet, moved by hand since an earlier run put it down: 25 cm from there (the truck, 2026-12-29); and one on the way
+    "remembered_25_beside": scene(remembered=[(0.1, -0.23, 0.0)]), "remembered_on_the_way": scene(remembered=[(-1.2, 0.1, 0.0)]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
     # the LiDAR says nothing for so long and starts anew: (the stage, s into it, s away)
     "lidar_away_2_as_it_carries": scene(lidar_away=("transport", 2.0, 2.0)), "lidar_away_20_as_it_carries": scene(lidar_away=("transport", 2.0, 20.0)),
@@ -165,7 +167,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True,
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ()), "put": s.get("put", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), foot_turned_deg=s.get("foot_deg", 0.0), scan_ranges="nr1",
-                   placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
+                   remembered=[te.comp(s["pallet"], q) for q in s.get("remembered", ())], placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()

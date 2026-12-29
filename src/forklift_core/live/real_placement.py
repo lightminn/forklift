@@ -138,10 +138,12 @@ class MapPlacement:
 
     def __init__(self, *, pallet_id: str, drop_id: str, kind: str, size: tuple, pick_surface_m: float,
                  drop_surface_m: float, drop_pose, site_pose=None, writer=None, saved=None, warning: str | None = None,
-                 judge=None, fork_spacing_m: float | None = None, lift_inputs=None, lift_off: str | None = None):
+                 judge=None, fork_spacing_m: float | None = None, lift_inputs=None, lift_off: str | None = None,
+                 on_site: int | None = None):
         self.fork_spacing_m = FORK_SPACING_M if fork_spacing_m is None else float(fork_spacing_m)
         self.pallet_id, self.drop_id, self.kind = str(pallet_id), str(drop_id), str(kind)
         self.size = (float(size[0]), float(size[1]))
+        self.on_site = on_site  # how many pallets there are at all (pallet_kinds.yaml); None: not said
         self.supports = [{"id": f"{item}_support", "item": item, "label": surface_label(float(h)), "surface_m": float(h)}
                          for item, h in (("pallet", pick_surface_m), ("drop", drop_surface_m))]
         self.rev = 0
@@ -154,6 +156,7 @@ class MapPlacement:
         # under a name of its own (the run's own pallet name is the next pick's)
         self.put: list = [dict(p) for p in self._kept.get(sp.PUT, [])]
         self.under: dict = {}
+        self._told_gone, self._tell_gone = set(), []  # told once each, by the next tick
         self._synced = None  # (rev, the list's revision) it was last brought in line with
         self._listed: set = set()  # their names the list has had (never used for another)
         self._putting: str | None = None  # the one of ``put`` the running mission put down, until the list has it
@@ -602,11 +605,27 @@ class MapPlacement:
             return None
         return [seen.x_m, seen.y_m, seen.yaw_rad]
 
+    def _over(self, put: dict, pose) -> bool:
+        half = (self.size[0] / 2, self.size[1] / 2)
+        return bool(obb_overlap([put["pose"][:2]], half, [put["pose"][2]], pose[:2], half, pose[2])[0])
+
     def _in_drop(self, put: dict) -> bool:
         """The drop lies over it. With the next pallet placed that says it is not there any more (the page says so)."""
-        half = (self.size[0] / 2, self.size[1] / 2)
-        return self.drop is not None and not self._is_pick(put) and bool(obb_overlap(
-            [put["pose"][:2]], half, [put["pose"][2]], self.drop["pose"][:2], half, self.drop["pose"][2])[0])
+        return self.drop is not None and not self._is_pick(put) and self._over(put, self.drop["pose"])
+
+    def _gone(self, put: dict) -> str | None:
+        """Why one remembered cannot stand there still (docs/plans/2026-12-29-old-put-down.md): the camera reads the placed
+        pallet where the two would overlap (a tap is 10-20 cm off: it says nothing of that); or the site has no more than the
+        placed one and those put down after it. Kept in ``put`` until the pick is carried off: a tap may be taken back."""
+        if self.pallet is None or self._is_pick(put):
+            return None
+        if self._seen is not None and self._over(put, self._seen):
+            return "another_there"
+        if self.on_site is not None:
+            after = [p for p in self.put[self.put.index(put) + 1:] if not self._is_pick(p)]
+            if len(after) >= self.on_site - 1:
+                return "no_more_on_site"
+        return None
 
     def _sync_put(self, loop) -> bool:
         """The list's entries of the pallets put down: one that is the pick itself, or lies where the next goes, has no
@@ -618,8 +637,11 @@ class MapPlacement:
         self._seen = self._camera_pose(loop)
         moved = self._lift_plan(loop)
         own = tb.pallets[self.pallet_id]
-        self.under = {p["id"]: "pallet" if self._is_pick(p) else "drop" if self.pallet is not None and self._in_drop(p)
-                      else None for p in self.put}
+        gone = {p["id"]: why for p in self.put if (why := self._gone(p)) is not None}
+        self.under = {p["id"]: "pallet" if self._is_pick(p) else "gone" if p["id"] in gone
+                      else "drop" if self.pallet is not None and self._in_drop(p) else None for p in self.put}
+        self._tell_gone += [{"id": k, "why": why} for k, why in gone.items() if k not in self._told_gone]
+        self._told_gone |= set(gone)
         want = {}
         for p in self.put:
             here = (own.state == "delivered" and own.pose is not None
@@ -768,7 +790,8 @@ class MapPlacement:
         """Where the pallet stood is empty now, whatever the mission's end; ``pose``: where it stands since. Both go into
         the file at once (a signal on the way home ends the run without another tick, Codex PR-6 round 1 P2-6)."""
         self._keep_stands(put_down=pose is not None)
-        self.put = [p for p in self.put if not self._is_pick(p)]  # carried off from where it had been put
+        # carried off from where it had been put; one that cannot have been there goes with it
+        self.put = [p for p in self.put if not self._is_pick(p) and self._gone(p) is None]
         if pose is not None:
             used = {p["id"] for p in self.put} | self._listed
             self._putting = next(n for n in (f"{self.pallet_id}-{k}" for k in itertools.count(2)) if n not in used)
@@ -797,6 +820,9 @@ class MapPlacement:
         drawn = self.platforms()[1]
         if drawn is not None:  # driven without them, and told
             loop.warn(t, "platforms_unreadable", {"detail": drawn}, key="platforms")
+        gone, self._tell_gone = self._tell_gone, []
+        for w in gone:
+            loop.warn(t, "put_down_gone", w, key=w["id"])
         told, self._lift_told = self._lift_told, None
         for w in told or ():
             loop.warn(t, w["kind"], {k: v for k, v in w.items() if k != "kind"}, key=("lift", self.rev))
@@ -880,7 +906,7 @@ class MapPlacement:
                 "stands": [dict(p) for p in self.stands] if rlp.RAISED_DROP else [],
                 "pallet": None if self.pallet is None else dict(self.pallet),
                 "drop": None if self.drop is None else dict(self.drop),
-                # D8: what was put down before; ``under``: the placed item that lies over it
+                # D8: what was put down before; ``under``: the placed item that lies over it, or ``gone`` (``_gone``)
                 "put_down": [{**p, "under": self.under.get(p["id"])} for p in self.put],
                 # what a start without the camera needs on first (plan D5): the page turns it on, then confirms
                 "start_bypass": list(start_bypass),
@@ -895,7 +921,7 @@ class MapPlacement:
 
 
 def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=None, fork_spacing_m=None,
-                   lift_inputs=None, lift_off=None) -> MapPlacement:
+                   lift_inputs=None, lift_off=None, on_site=None) -> MapPlacement:
     """The run's placement from its S10-A settings and, with a bundle root, the file the last run on this map left."""
     from forklift_core.live import real_autonomy as ra
 
@@ -909,7 +935,7 @@ def make_placement(cfg, *, bundle_root=None, map_id: str | None = None, judge=No
                              drop_surface_m=ra.surface_value(cfg.destination_surface_m) or 0.0,
                              drop_pose=cfg.destination, site_pose=cfg.check_pallet_pose, writer=writer, saved=saved,
                              warning=warning, judge=judge, fork_spacing_m=fork_spacing_m, lift_inputs=lift_inputs,
-                             lift_off=lift_off)
+                             lift_off=lift_off, on_site=on_site)
     if bundle_root is not None and map_id:
         placement.platforms = DrawnPlatforms(bundle_root, map_id)
     return placement
