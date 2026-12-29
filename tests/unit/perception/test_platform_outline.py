@@ -1,5 +1,7 @@
 """perception/platform_outline.py on drawn depth: a camera over the floor, a board before it, what the truck's camera adds."""
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -7,10 +9,11 @@ import pytest
 from forklift_core.perception.platform_outline import outline
 
 F, CX, CY, W, H = 388.8, 318.7, 238.6, 640, 480
+REPO = Path(__file__).resolve().parents[3]
 
 
-def seen(front=(0.9, 0.05), yaw=0.1, width=0.83, depth=0.9, top=0.03, lens=0.44, pitch=2.0, noise=True, load=False, seed=0, step=None):
-    """Points in the truck's frame as the nominal (level) mount puts them, the camera really ``pitch`` deg down."""
+def picture(front=(0.9, 0.05), yaw=0.1, width=0.83, depth=0.9, top=0.03, lens=0.44, pitch=2.0, noise=True, load=False, seed=0, step=None):
+    """(depth in m, 0 where there is none; each pixel's ray), the camera really ``pitch`` deg down."""
     v, u = np.mgrid[:H, :W]
     ray = np.stack((np.ones((H, W)), -(u - CX) / F, -(v - CY) / F), -1)
     c, s = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
@@ -30,7 +33,13 @@ def seen(front=(0.9, 0.05), yaw=0.1, width=0.83, depth=0.9, top=0.03, lens=0.44,
     r = np.random.default_rng(seed)
     if noise:
         d = np.round((d + r.normal(0, 0.0015, d.shape) * d**2) * 1000) / 1000
-    good = (d > 0.3) & (d < 2.6)
+    return np.where((d > 0.3) & (d < 2.6), d, 0.0), ray
+
+
+def seen(lens=0.44, **f):
+    """Points in the truck's frame as the nominal (level) mount puts them."""
+    d, ray = picture(lens=lens, **f)
+    good = d > 0.0
     return ray[good] * d[good][:, None] + np.array([0.96, 0.0, lens])
 
 
@@ -69,3 +78,20 @@ def test_an_edge_out_of_the_picture_is_not_one():
     assert "front" in got.edges and "right" in got.edges and "left" not in got.edges
     got = outline(seen(front=(0.3, 0.0), yaw=0.0), (0.96, 0.0, 0.44))  # the truck right at it
     assert got is None or "front" not in got.edges
+
+
+@pytest.mark.parametrize("taught", (0.0, 0.02))
+def test_the_cameras_answer_is_from_the_rear_axle(taught):
+    """tools/hwday/pallet_look.py's, which the round tool puts a pallet down by; one frame without a depth here and there is made up for."""
+    sys.path.insert(0, str(REPO / "tools" / "hwday"))
+    import pallet_look as pl
+
+    frames = [np.round(picture(front=(0.8, -0.04), yaw=-0.12, seed=k)[0] * 1000).astype(np.uint16) for k in range(5)]
+    frames[2][100:300] = 0
+    s = pl.setup(REPO)
+    ask = (str(REPO), frames, 0.001, (F, F, CX, CY), 0.03, (0.0, taught, 0.0))
+    got = pl.platform(ask)
+    x, y, w = got["front"]
+    assert math.dist((x, y), (s["lens_x"] + s["rear_x"] + 0.8, -0.04 + taught)) < 0.01 and abs(w + 0.12) < math.radians(0.6)
+    assert abs(got["width_m"] - 0.83) < 0.01 and "front" in got["edges"]
+    assert pl.platform((str(REPO), [np.zeros((H, W), np.uint16)] * 5, *ask[2:])) is None

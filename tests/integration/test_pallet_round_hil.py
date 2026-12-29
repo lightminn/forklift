@@ -267,20 +267,27 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("drawn, real, fast", [(0.12, 0.12, 1.1), (0.17, 0.17, 0.9), (0.12, 0.09, 1.0), (0.08, 0.10, 1.0)])
-def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  # noqa: F811
+@pytest.mark.parametrize("drawn, real, fast, moved", [
+    (0.12, 0.12, 1.1, None), (0.17, 0.17, 0.9, None), (0.12, 0.09, 1.0, None), (0.08, 0.10, 1.0, None),
+    (0.03, 0.03, 1.0, (0.10, 0.05, -3.5)), (0.03, 0.03, 1.0, (-0.08, -0.12, 5.0))])
+def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved):  # noqa: F811
     """Up before it, straight in, down until the lift's current says it stands, off it and out, and the forks to the floor: also with the
-    platform 3 cm lower or 2 cm higher than it is drawn."""
+    platform 3 cm lower or 2 cm higher than it is drawn. ``moved``: it stands so far (m on, m left, deg) from where it is drawn, and the
+    camera sees it, as on 2026-12-29; without it the camera sees none and the drawn one is gone by."""
     lip, case, there = 0.05, ROUNDS["0-near"], tmp_path / "under_the_forks"
     drop = DROPS[case[4]]
     x, y, w = on((drop[0], drop[1], math.radians(drop[2])), (0.5 / 2 - lip, 0.0, 0.0))
     platform = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": drawn}
+    if moved is not None:
+        x, y, w = on((x, y, w), (moved[0], moved[1], math.radians(moved[2])))
 
     def over(q, ahead):
         u, v, _ = seen_from((x, y, w), on(q, (ahead, 0.0, 0.0)))
         return abs(u) <= 0.25 and abs(v) <= 0.35
 
     def surface(kit):
+        if moved is not None:
+            kit.cam.platform = [x, y, w, 0.5, 0.7, real]
         while kit.p.poll() is None:
             here = over(kit.truth.now(), kit.cam.shape.axle_tip)
             if here != there.exists():
@@ -304,13 +311,15 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast):  
     print("PUT_ON", json.dumps({"drawn": drawn, "press": press, "real": real, "fast": fast, "in_least_mm": round((min(going_in) - real) * 1000, 1),
                                 "out_mm": [round((min(out) - real) * 1000, 1), round((max(out) - real) * 1000, 1)], "end_mm": round(rows[-1, 1] * 1000, 1),
                                 "put_off": ev["put_off"], "moved": spots,
-                                "said": [m for m in path if m["e"] in ("on_platform", "over_platform")]}), flush=True)
+                                "on_it": seen_from((x, y, w), cam.faces[-1][1]),
+                                "said": [m for m in path if m["e"] in ("on_platform", "over_platform", "platform_look")]}), flush=True)
     judge(a, cam, ev)
     assert press["top_a"] <= PRESS_MOST_A, press
     assert ev["done"] == ["goto", "in", "lift", "carry", "down", "home"], ev
     assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
     assert real + 0.005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
-    assert math.hypot(*ev["put_off"][:2]) < 0.08
+    u, v, turn = seen_from((x, y, w), cam.faces[-1][1])  # the face on it as it really stands: 5 cm past its edge, or 7 cm
+    assert -0.25 + 0.02 < u < -0.25 + 0.10 and abs(v) < 0.08 and abs(math.degrees(turn)) < 6.0, (u, v, turn)
     assert spots == ["as_clicked"]
 
 

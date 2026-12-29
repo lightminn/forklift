@@ -226,7 +226,7 @@ def platform(task):
     if got is None:
         return None
     x, y, w = moved(move, (*got.front, got.yaw))
-    return {"front": [x - _SETUP["rear_x"], y, w], "width_m": got.width_m, "surface_m": got.surface_m, "edges": list(got.edges), "misfit": got.misfit}
+    return {"front": [x + _SETUP["rear_x"], y, w], "width_m": got.width_m, "surface_m": got.surface_m, "edges": list(got.edges), "misfit": got.misfit}
 
 
 def judge(rows, move, s=None, kind=False):

@@ -146,6 +146,7 @@ class Eye(Camera):
         self.near, self.far, self.refuse, self.fail, self.near_refused = near, far, refuse, fail, near_refused
         self.noise, self.rng = noise, np.random.default_rng(seed)
         self.at = []  # when each look was asked (monotonic s)
+        self.platform = None  # [x, y, rad, depth, width, surface] as it really stands, gone in over the side before its own x
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
 
     def place(self, face):
@@ -184,6 +185,8 @@ class Eye(Camera):
     def answer(self):
         me = json.loads((self.looks / "ask.json").read_text())
         (self.looks / "ask.json").unlink()
+        if me.get("platform") is not None:
+            return self.board(me["id"])
         k, how = len(self.asked), None if self.faces[-1][1] is None else self.range(self.pose)
         if how == "near" and self.near_refused > 0:
             self.near_refused, how = self.near_refused - 1, None
@@ -202,6 +205,16 @@ class Eye(Camera):
                 g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.12 else None})
             (self.looks / "latest.json").write_text(json.dumps(g))
         (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]}))
+
+    def board(self, name, seen=None):
+        """Its front's middle from the rear axle, 3 mm and 0.3 deg off as the truck's own six stands of 2026-12-29 read it again."""
+        if self.platform is not None:
+            x, y, w, depth, width, high = self.platform
+            fx, fy, turn = seen_from(self.truth.now(), (x - depth / 2 * math.cos(w), y - depth / 2 * math.sin(w), w))
+            dx, dy, dw = self.rng.normal(0.0, 1.0, 3)
+            seen = {"front": [fx + 0.003 * dx, fy + 0.003 * dy, turn + math.radians(0.3) * dw], "width_m": width, "surface_m": high,
+                    "edges": ["front", "left", "right"], "misfit": 0.05}
+        super().board(name, seen)
 
     def loop(self):
         while not self.ends.wait(0.02):
