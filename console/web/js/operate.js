@@ -176,8 +176,8 @@ const missingBypass = (st, job) => [...(job?.camera === false ? placementOf(st)?
 const operateDone = (job, st, hub) => !isOperating(st) ? false : job.kind === "resume" ? !lostWait(st) || movedSince(job, st) : job.kind === "look" && !st.recognition_handoff ? true : job.kind === "drop" ? !stillOffered(st, job.to) : missionActive(st) || Boolean(hub?.mode === "operating" && stuck(job, st, hub));
 // refused for a moment only: the look is asked for again (without the control, that first)
 const SETTLES = ["not_still", "slam_stale", "recognition_busy", "armed", "no_lease", "stale_lease", "stale_control"];
-// "go on" is said of the stand the person saw: once the truck has moved since, it is asked for again (the arbiter's stale_wait)
-const movedSince = (job, st) => job.wait !== null && st.operator_wait.id !== job.wait && st.operator_wait.reason === "moved_in_silence";
+// "go on" is said of the stand the person saw: once the truck has moved since, or its wheels were tried again, it is asked for again (the arbiter's stale_wait)
+const movedSince = (job, st) => job.wait !== null && st.operator_wait.id !== job.wait && ["moved_in_silence", "wheels_stand"].includes(st.operator_wait.reason);
 export const createOperateTask = ({ now }) => createTask({ now, next: nextOfOperate, done: operateDone, last: ["submit", "look", "resume", "move_drop"], keeps: (what, job, why) => what !== "look" || job.kind === "start" || SETTLES.includes(why),
   // the control is kept for the screen that broke off: this one asks no more, or it would drive on once that time is over
   ends: (what, why) => what === "declare" || why === "start_place_not_written" || what === "lease" && why === "lease_reserved" });
