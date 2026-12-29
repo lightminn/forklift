@@ -70,6 +70,35 @@ export function wallAngle(cells, [x, y], within = NEAR_M) {
 export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high });
 export const asDrawn = ({ id, pose, depth_m, width_m, surface_m }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m });
 
+// What the camera has before the truck (tools/hwday/pallet_look.py platform: metres and rad from the rear axle), as platforms on the
+// map, the truck standing at ``truck`` [x, y, rad]: one or two, a board with a step at its far end being two. One drawn there already,
+// ``picked`` before the others, is measured anew instead of a second one put on it. A picked one more than PICKED_M away is another platform.
+const PICKED_M = 0.6;
+export function measured(got, truck, list, picked, newId) {
+  const t = { x: truck[0], y: truck[1], deg: (truck[2] * 180) / Math.PI };
+  const seen = got.parts?.length ? got.parts : [[got.front[0], got.front[1], got.front[2], null, got.width_m]];
+  const left = [...list].sort((a, b) => (b.id === picked) - (a.id === picked));
+  return seen.map(([x, y, w, deep, wide]) => {
+    const deg = t.deg + (w * 180) / Math.PI;
+    const p = { x: 0, y: 0, deg: Math.round((((deg + 540) % 360) - 180) * 10) / 10, deep, wide: cm(wide), high: cm(Math.max(0.01, got.surface_m)) };
+    const place = (d) => { // its middle; where the far end is not seen the measured point is the front edge's
+      const at = deep === null ? [x + (d / 2) * Math.cos(w), y + (d / 2) * Math.sin(w)] : [x, y];
+      return outOf(t, at).map(cm);
+    };
+    const at = place(deep ?? wide);
+    const over = (q) => inside(q, at) || inside({ ...p, x: at[0], y: at[1], deep: deep ?? wide }, [q.x, q.y]);
+    const k = left.findIndex((q) => over(q) || q.id === picked && Math.hypot(q.x - at[0], q.y - at[1]) < PICKED_M);
+    const old = k < 0 ? null : left.splice(k, 1)[0];
+    const across = old && Math.abs(Math.sin(rad(old.deg - p.deg))) > Math.SQRT1_2;
+    const d = cm(deep ?? (old ? (across ? old.wide : old.deep) : wide));
+    const [px, py] = place(d);
+    return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d };
+  });
+}
+const CAMERA_KO = { platform_not_seen: "플랫폼의 앞 모서리와 양옆이 한 번에 안 보입니다. 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.", round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
+  round_not_drive_mode: "지도 위 이동 화면에서만 잴 수 있습니다.", moved: "재는 동안 차가 움직였습니다. 서 있을 때 다시 누르세요.", no_place: "차가 지도의 어디에 있는지 모릅니다. 먼저 차 위치를 잡으세요." };
+export const cameraWord = (why) => CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
+
 // what one hand changed, put onto what is kept by now (another page may have changed the rest); null: removed meanwhile
 export function putOnto(was, p, kept) {
   if (!was) return p;
@@ -174,6 +203,7 @@ export function createPlatforms({ walls = () => [], newId }) {
       if (how === "draw" && (p.deep < LEAST || p.wide < LEAST)) { this.remove(p.id); return null; }
       return was && JSON.stringify(was) === JSON.stringify(p) ? null : p; // only looked at: another page's change of it stands
     },
+    add(p) { list = [...list.filter((q) => q.id !== p.id), { ...p }]; },
     put(p) { list = list.map((q) => (q.id === p.id ? { ...p } : q)); },
     letgo() { // a second finger: the map is meant, the platform is where it was
       if (drag?.how === "draw") this.remove(drag.id);
@@ -198,14 +228,17 @@ function goodFor(high, max, put) {
   return `<p class="warn">플랫폼이 높습니다. ${can} 됩니다. 이 플랫폼은 피해 다니기만 합니다.</p>`;
 }
 // max, put: the highest surface a pallet is picked up from and put down on (metres), null where none is
-export function platformView(p, { max = null, put = null, count = 0, failed = false }) {
-  const lost = failed ? LOST : "";
+export function platformView(p, { max = null, put = null, count = 0, failed = false, camera = null }) {
+  // camera: {busy, word, warn} of the press that measures, null where the camera is another's (the operating run's)
+  const word = camera?.busy ? '<p class="note">카메라로 재는 중입니다. 카메라를 켜면 십여 초 걸립니다.</p>' : camera?.word ? `<p class="${camera.warn ? "warn" : "note"}">${camera.word}</p>` : "";
+  const lost = (failed ? LOST : "") + word;
+  const see = camera && !camera.busy ? [["platsee", "카메라로 재어 넣기"]] : [];
   if (!p) {
     return { title: "플랫폼을 그리세요", text: "지도에서 플랫폼이 놓인 자리를 모서리에서 맞은편 모서리까지 끕니다.",
-      mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" } };
+      mid: lost + (count ? '<p class="note">그려 둔 것을 누르면 고칠 수 있습니다.</p>' : ""), go: { label: "다 그렸습니다", act: "platdone" }, side: see };
   }
   const flat = Math.abs(Math.cos(rad(p.deg))) >= Math.SQRT1_2 - 1e-9; // 가로 is the side that lies across the picture
   return { title: "플랫폼", text: "차는 이 자리를 피해 다닙니다. 크기를 재서 적으면 더 정확합니다.",
     mid: `${lost}<div class="sizes">${field(flat ? "deep" : "wide", "가로")}${field(flat ? "wide" : "deep", "세로")}${field("high", "높이")}</div>${goodFor(p.high, max, put)}`,
-    go: { label: "다 그렸습니다", act: "platdone" }, side: [["platdel", "이 플랫폼 지우기"]] };
+    go: { label: "다 그렸습니다", act: "platdone" }, side: [...see, ["platdel", "이 플랫폼 지우기"]] };
 }

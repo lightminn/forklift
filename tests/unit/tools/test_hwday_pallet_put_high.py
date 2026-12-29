@@ -565,3 +565,132 @@ def test_a_camera_that_does_not_answer_is_not_waited_for_piece_after_piece(tmp_p
     a = SimpleNamespace(repo=str(REPO), runs_dir=str(tmp_path), looks=tmp_path, lift_cm=10.0)
     assert asyncio.run(pp.lower(lift, None, a, on_m=0.03)) is False
     assert len(asked) == pp.UNANSWERED and lift.h == pytest.approx(0.026)
+
+
+# ---------------------------------------------------------------- the platform looked at before the forks go up
+def as_seen(here, platform_, heading, *, edges=("front", "left", "right"), width=None, aside=0.0):
+    """pallet_look.platform's answer from the truck at ``here`` about ``platform_`` as it really is, gone into along ``heading``."""
+    x, y, w, depth, across = platform_[:5]
+    q = round((heading - w) / (math.pi / 2))
+    w, along, across = w + q * math.pi / 2, *((across, depth) if q % 2 else (depth, across))
+    fx, fy = x - along / 2 * math.cos(w) - aside * math.sin(w), y - along / 2 * math.sin(w) + aside * math.cos(w)
+    c, s, dx, dy = math.cos(here[2]), math.sin(here[2]), fx - here[0], fy - here[1]
+    return {"front": [dx * c + dy * s, dy * c - dx * s, w - here[2]], "width_m": width or across, "surface_m": 0.03, "edges": list(edges)}
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0, 180.0, -90.0])
+def test_the_drawn_platform_is_taken_to_where_it_was_seen(turn):
+    here, head = (2.0, 1.0, math.radians(-23.0)), math.radians(-20.0)
+    drawn = platform([4.0, 0.3, -20.0], 0.05, 0.03, turn=turn)
+    by = (0.05, 0.20, math.radians(-3.5))  # about the map's origin, 4 m away
+    real = [*pp.after(by, drawn), *drawn[3:]]
+    got, why = pp.off_drawn(drawn, head, here, as_seen(here, real, head))
+    assert why is None and pp.after(got, drawn) == pytest.approx(real[:3], abs=1e-9)
+    # one side out of the picture: the front's middle seen is not its own
+    across = drawn[3] if turn % 180 else drawn[4]
+    for edges, aside in ((("front", "left"), 0.05), (("front", "right"), -0.05)):
+        got, why = pp.off_drawn(drawn, head, here, as_seen(here, real, head, edges=edges, width=across - 0.10, aside=aside))
+        assert why is None and pp.after(got, drawn) == pytest.approx(real[:3], abs=1e-9)
+
+
+@pytest.mark.parametrize("by, edges, width, off, why", [
+    ((0.35, 0.0, 0.0), ("front", "left", "right"), None, 0.0, "far"), ((0.0, 0.0, 17.0), ("front", "left", "right"), None, 0.0, "far"),
+    ((0.0, 0.0, 0.0), ("left", "right"), None, 0.0, "edges"), ((0.0, 0.0, 0.0), ("front",), None, 0.0, "edges"),
+    ((0.0, 0.0, 0.0), ("front", "left", "right"), 0.46, 0.0, "width"), ((0.0, 0.0, 0.0), ("front", "left", "right"), None, 30.0, "corner_on")])
+def test_another_thing_is_not_taken_for_the_platform(by, edges, width, off, why):
+    here, head = (2.0, 1.0, 0.0), math.radians(off)
+    drawn = platform([4.0, 1.0, 0.0], 0.05, 0.03)
+    real = [*pp.after((by[0], by[1], math.radians(by[2])), drawn), *drawn[3:]]
+    assert pp.off_drawn(drawn, head, here, as_seen(here, real, head, edges=edges, width=width)) == (None, why)
+
+
+def test_a_box_against_the_platform_does_not_move_it():
+    """Its front would be read 21 cm nearer, with both sides and the width as drawn (Codex): only how badly it fits tells."""
+    here, drawn = (2.0, 1.0, 0.0), platform([4.0, 1.0, 0.0], 0.05, 0.03)
+    seen = as_seen(here, [drawn[0] - 0.21, *drawn[1:]], 0.0)
+    assert pp.off_drawn(drawn, 0.0, here, {**seen, "misfit": 0.221}) == (None, "misfit")
+    assert pp.off_drawn(drawn, 0.0, here, {**seen, "misfit": 0.066})[1] is None  # the worst of the truck's own looks
+
+
+class Eyes(Console):
+    """A console with the camera's program beside it: ``real`` is where the platform stands, None: it does not answer."""
+
+    def __init__(self, looks, real, **f):
+        super().__init__(**f)
+        self.looks, self.real, self.kept, self.looked, self.other = looks, real, [], 0, False
+        self.put = lambda e, **k: self.kept.append((e, k))
+        (looks / "live.jpg").write_text("x")
+
+    def check(self):
+        q = self.looks / "ask.json"
+        if self.real is not None and q.exists():
+            asked, here = json.loads(q.read_text()), self.state["goto"]["status"]["pose"]
+            q.unlink()
+            self.looked += 1
+            got = None if self.real == "none" else as_seen(here, self.real, here[2])
+            (self.looks / "answer.json").write_text(json.dumps({"id": asked["id"], "ok": got is not None, "platform": got}))
+
+
+def before(c, drawn, tmp_path, monkeypatch):
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c.state["goto"]["localize"] = {"platforms": drawn}
+    a = there(c, looks=tmp_path)
+    return a, pp.pg.noted(a)["put"], dict(c.kept)["platform_look"]
+
+
+def test_it_is_put_down_where_the_camera_has_the_platform(tmp_path, monkeypatch, capsys):
+    drawn = platform(AT, 0.05, 0.12)
+    by = (0.02, 0.09, math.radians(3.5))
+    at = pp.after((0.0, 0.0, 0.0), (AT[0], AT[1], math.radians(AT[2])))
+    c = Eyes(tmp_path, [*pp.after((drawn[0] + by[0] - drawn[0] * math.cos(by[2]) + drawn[1] * math.sin(by[2]),
+                                   drawn[1] + by[1] - drawn[0] * math.sin(by[2]) - drawn[1] * math.cos(by[2]), by[2]), drawn), *drawn[3:]])
+    a, put, look = before(c, [drawn], tmp_path, monkeypatch)
+    assert put["platform"][:3] == pytest.approx(c.real[:3], abs=1e-6) and look["why"] is None and c.looked == 1
+    assert math.dist(put["at"][:2], at[:2]) == pytest.approx(0.09, abs=0.03) and put["at"][2] == pytest.approx(AT[2] + 3.5)
+    # as far on as the edge is really there, seen along the truck's own way in
+    assert -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(put["at"][1] - (1.0 - math.dist(pp.on_platform([drawn], AT, SH)["before"][:2], AT[:2])), abs=0.03)
+    assert "카메라로 본 플랫폼은 그린 자리에서" in capsys.readouterr().out
+    assert len([1 for k, _ in c.asked if k == "goto_set"]) == 1
+
+
+@pytest.mark.parametrize("real", ["none", None, "gone", "elsewhere"])
+def test_without_a_look_it_goes_on_to_the_drawn_place(tmp_path, monkeypatch, real):
+    monkeypatch.setattr(pp, "LOOK_S", 0.3)
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, platform([4.0, 1.5, 90.0], 0.05, 0.12) if real == "elsewhere" else None if real == "gone" else real)
+    if real == "gone":
+        (tmp_path / "live.jpg").unlink()
+    a, put, look = before(c, [drawn], tmp_path, monkeypatch)
+    assert put["platform"] == pytest.approx(drawn) and put["at"] == pytest.approx(pp.on_platform([drawn], AT, SH)["at"])
+    assert look["moved"] is None and look["why"] == ("far" if real == "elsewhere" else "not_seen") and not (tmp_path / "ask.json").exists()
+
+
+def test_it_stands_once_more_only_where_the_pallet_would_hang_over(tmp_path, monkeypatch):
+    drawn = platform(AT, 0.05, 0.12, width=0.55)
+    for aside, drives in ((0.05, 1), (0.20, 2)):
+        c = Eyes(tmp_path, [drawn[0] - aside, *drawn[1:]])
+        a, put, look = before(c, [drawn], tmp_path, monkeypatch)
+        goals = [f for k, f in c.asked if k == "goto_set"]
+        assert len(goals) == drives == c.looked and put["platform"][0] == pytest.approx(drawn[0] - aside, abs=1e-6)
+        assert goals[-1]["goal"][0] == pytest.approx(4.0 - (aside if drives == 2 else 0.0), abs=1e-3)
+        assert look["moved"][0] == pytest.approx(0.0 if drives == 2 else -aside, abs=1e-6)
+
+
+@pytest.mark.parametrize("snap", ["asks", "no_spot"])
+def test_no_room_to_stand_once_more_goes_on_from_where_it_stands(tmp_path, monkeypatch, capsys, snap):
+    drawn = platform(AT, 0.05, 0.12, width=0.55)
+
+    class Full(Eyes):
+        async def must(self, kind, **f):
+            if kind == "goto_set" and self.looked:
+                self.snap_by = (0.4, 0.1, 0.0) if snap == "asks" else None
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and self.looked and snap == "no_spot":
+                self.state["goto"]["snap"]["reason"] = "no_spot"
+            return r
+
+    c = Full(tmp_path, [drawn[0] - 0.20, *drawn[1:]])
+    a, put, look = before(c, [drawn], tmp_path, monkeypatch)
+    assert look["why"] is None and put["platform"][0] == pytest.approx(drawn[0] - 0.20, abs=1e-6) and c.looked == 1
+    assert a.placed[0] == pytest.approx(AT[0], abs=0.002) and pp.pg.noted(a)["short"] is not None
+    assert "선 자리에서 이어 갑니다" in capsys.readouterr().out and c.must.__func__ is Full.must

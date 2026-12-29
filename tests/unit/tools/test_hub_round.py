@@ -150,7 +150,14 @@ if (out / "cam_dies").exists():
     (out / "cam_dies").unlink(); print("장치가 없음", flush=True); sys.exit(1)
 def leave(*_): (out / "cam_left").write_text("x"); sys.exit(0)
 signal.signal(signal.SIGTERM, leave)
-while True: (out / "live.jpg").write_text("x"); time.sleep(0.05)
+import json
+sees = lambda: json.loads((out / "sees.json").read_text()) if (out / "sees.json").exists() else None
+(out / "ask.json").unlink(missing_ok=True)
+while True:
+    (out / "live.jpg").write_text("x"); time.sleep(0.05)
+    if (out / "ask.json").exists() and not (out / "deaf").exists():
+        q = json.loads((out / "ask.json").read_text()); (out / "ask.json").unlink()
+        (out / "answer.tmp").write_text(json.dumps({"id": q["id"], "platform": sees(), "asked": q})); (out / "answer.tmp").replace(out / "answer.json")
 '''
 
 
@@ -385,6 +392,51 @@ def test_a_camera_that_runs_already_is_left_alone_and_one_that_dies_is_opened_ag
     asyncio.run(go())
 
 
+BOARD = {"front": [1.9, 0.05, 0.02], "width_m": 0.8, "surface_m": 0.03, "edges": ["front", "left", "right"], "misfit": 0.05, "parts": [[2.37, 0.06, 0.02, 0.94, 0.8]]}
+
+
+def test_a_platform_is_measured_with_a_camera_opened_for_it_that_stays_a_while(rig, monkeypatch):
+    cfg, looks = rig
+    monkeypatch.setattr(hr, "MEASURE_S", 3.0)
+
+    async def go():
+        r = hr.Round(cfg, lambda: None, lambda x: None)
+        assert await r.measure() == (False, "platform_not_seen", None)
+        (looks / "sees.json").write_text(json.dumps(BOARD))
+        two = await asyncio.gather(r.measure(), r.measure())
+        assert two == [(True, None, BOARD), (False, "measuring", None)]
+        asked = json.loads((looks / "answer.json").read_text())["asked"]
+        assert asked["platform"] == 0.0 and asked["n"] == hr.MEASURE_N and (looks / "cam_runs").read_text() == "x"  # one camera for both
+        (looks / "deaf").write_text("")
+        assert await r.measure() == (False, "camera_no_answer", None)
+        assert not (looks / "ask.json").exists()  # not left for the round that comes to wait for
+        (looks / "deaf").unlink()
+        (looks / "how").write_text("in hang")  # a round takes the same camera over
+        await r.start(A, B)
+        assert await r.measure() == (False, "round_running", None) and (looks / "cam_runs").read_text() == "x"
+        await r.stop()
+        assert r.cam is not None
+        await r.camera_off()  # a switch to the operating run, which opens it itself
+        assert r.cam is None and (looks / "cam_left").exists() and not (looks / "live.jpg").exists()
+        assert (await r.measure())[0]  # and once more
+        await r.close()
+
+    asyncio.run(go())
+
+
+def test_a_camera_that_does_not_open_is_said(rig, monkeypatch):
+    cfg, looks = rig
+    monkeypatch.setattr(hr, "MEASURE_S", 1.0)
+    cfg.cam_cmd = [sys.executable, "-c", "print('장치가 없음'); raise SystemExit(1)"]
+
+    async def go():
+        r = hr.Round(cfg, lambda: None, lambda x: None)
+        assert await r.measure() == (False, "camera_not_open:장치가 없음", None)
+        await r.close()
+
+    asyncio.run(go())
+
+
 def test_the_next_pallet_is_taken_right_after_the_last_with_a_camera_of_its_own(rig):
     cfg, looks = rig
     (looks / "how").write_text("home hang")
@@ -413,6 +465,7 @@ def test_the_hub_takes_a_round_only_on_the_drive_map_and_ends_it_before_a_switch
         hub = ch.Hub({"teleop": ["true"], "bench": ["true"]}, device=str(tmp_path / "none"), child_port=1, web_root=None, origins=frozenset(), rounds=cfg, start_limit_s=0.1,
                      restart_delay_s=60.0)
         assert await hub.round_start({"pallet": A, "drop": B}) == (False, "round_not_drive_mode")
+        assert await hub.platform_measure() == (False, "round_not_drive_mode", None)
         hub.mode, hub.variant = "teleop", {"kind": "drive"}
         assert await hub.round_start({"pallet": A, "drop": B}) == (True, None)
         await until(lambda: hub.status()["round"]["stage"] == "in")

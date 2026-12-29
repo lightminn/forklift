@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
-import { asDrawn, createPlatforms, edgeAt, inside, into, outOf, platformView, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
+import { asDrawn, cameraWord, createPlatforms, edgeAt, inside, measured, into, outOf, platformView, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
 import { BOX } from "../js/moves.js";
 import { clearOf } from "../js/pagemap.js";
 
@@ -170,4 +170,40 @@ test("the height is written where no marked place covers it", () => {
   assert.deepEqual(clearOf(at, [], P, 80), [0, 0]);
   assert.deepEqual(clearOf(at, [[-0.2, 0, 0]], P, 80), [0, 100]);
   assert.deepEqual(clearOf(at, [[5, 5, 0]], P, 80), [0, 0]);
+});
+test("what the camera measured goes onto the map from where the truck stands", () => {
+  const id = () => "new";
+  const board = { front: [1.9, 0, 0], width_m: 0.8, surface_m: 0.031, parts: [[2.37, 0, 0, 0.94, 0.8]] };
+  const [p, more] = measured(board, [1, 2, Math.PI / 2], [], null, id);
+  assert.deepEqual([p, more], [{ id: "new", x: 1, y: 4.37, deg: 90, deep: 0.94, wide: 0.8, high: 0.03 }, undefined]);
+  assert.equal(measured(board, [0, 0, Math.PI], [], null, id)[0].deg, -180);
+});
+test("one drawn there is measured anew, the picked one first, and one elsewhere is left", () => {
+  const board = { front: [1.9, 0, 0], width_m: 0.8, surface_m: 0.03, parts: [[2.37, 0, 0, 0.94, 0.8]] };
+  const there = { id: "a", x: 2.3, y: 0.1, deg: 4, deep: 0.8, wide: 0.7, high: 0.05 };
+  const far = { id: "b", x: 6, y: 0, deg: 0, deep: 1, wide: 1, high: 0.1 };
+  const ids = (list, picked) => measured(board, [0, 0, 0], list, picked, () => "new").map((p) => p.id);
+  assert.deepEqual(ids([far, there], null), ["a"]);
+  assert.deepEqual(ids([far], null), ["new"]);
+  assert.deepEqual(ids([far, { ...there, wide: 0.1, deep: 0.1, x: 2.37, y: 0.55 }], "a"), ["a"]); // drawn beside it, and picked: that one is meant
+  assert.deepEqual(ids([there, far], "b"), ["a"]);
+  assert.deepEqual(ids([far], "b"), ["new"]); // the one measured before this one is still picked: it stays on the map
+});
+test("a board with a step is two, and a far end not seen keeps the depth it was drawn with", () => {
+  const step = { front: [1.5, 0, 0], width_m: 0.8, surface_m: 0.03, parts: [[1.9, 0, 0, 0.8, 0.8], [2.4, 0.2, 0, 0.2, 0.4]] };
+  let n = 0;
+  const id = () => `n${(n += 1)}`;
+  assert.deepEqual(measured(step, [0, 0, 0], [{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1, wide: 1, high: 0.1 }], null, id).map((p) => [p.id, p.x, p.deep, p.wide]), [["a", 1.9, 0.8, 0.8], ["n1", 2.4, 0.2, 0.4]]);
+  const front = { front: [1.5, 0, 0], width_m: 0.8, surface_m: 0.03, parts: [] };
+  const deep = (list) => measured(front, [0, 0, 0], list, null, id).map((p) => [p.x, p.deep])[0];
+  assert.deepEqual(deep([]), [1.9, 0.8]); // as deep as it is wide, until it is measured
+  assert.deepEqual(deep([{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1.2, wide: 0.7, high: 0.1 }]), [2.1, 1.2]);
+  assert.deepEqual(deep([{ id: "a", x: 1.9, y: 0, deg: 90, deep: 0.7, wide: 1.2, high: 0.1 }]), [2.1, 1.2]); // drawn from its other side
+});
+test("the camera is offered where it can be asked, once at a time, and what it could not do is said", () => {
+  const acts = (camera) => (platformView(null, { camera }).side ?? []).map(([a]) => a);
+  assert.deepEqual([acts(null), acts({}), acts({ busy: true })], [[], ["platsee"], []]);
+  assert.match(platformView(null, { camera: { word: cameraWord("platform_not_seen"), warn: true } }).mid, /warn.*마주 서서/);
+  assert.match(cameraWord("camera_not_open:x"), /카메라가 답하지/);
+  assert.match(cameraWord("closed"), /재지 못했/);
 });

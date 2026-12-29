@@ -295,6 +295,23 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
             print(f"그림 못 그림: {type(exc).__name__}: {exc}", flush=True)
 
 
+PLATFORM_S = 10.0  # one that takes longer is given up: the next question waits for it
+
+
+def platform_asked(a, asked, frames, dev, pool):
+    """pallet_put.py's question before a platform, and the hub's for the map (hub_round.py, 0: not drawn yet): where it is, in answer.json."""
+    me, t0, kept, got = asked["id"], time.monotonic(), a.out / "teach.json", None
+    try:
+        move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
+        got = pool.submit(pl.platform, (str(a.repo), [z for z, _ in frames], dev["depth_scale_m"], lens_of(dev), float(asked["platform"]) or None, move)).result(PLATFORM_S)
+        line = "판이 안 보임" if got is None else "판 앞 모서리: 뒷바퀴 축에서 {:.2f} m, 옆으로 {:+.2f} m".format(*got["front"])
+    except Exception as exc:  # noqa: BLE001 -- told to who asked; the recording goes on
+        line = f"판 보기 실패: {type(exc).__name__}: {exc}"
+    say = {"id": me, "ok": got is not None, "platform": got, "took_s": round(time.monotonic() - t0, 2), "lines": [line]}
+    put(a.out / "answer.json", json.dumps(say, ensure_ascii=False))
+    print(line, flush=True)
+
+
 def stream(a, rs=None):
     """(pipeline, device): opened and set as the captures are, again if the camera's option writes fail."""
     from tools import capture_d435i_noise as cap
@@ -445,9 +462,12 @@ def main():
                     if away and not some:
                         begun, counts = time.time(), pl.wheel_counts()  # the look begins with this frame, not with those lost
                     some.append((z, rgb))
-                    jobs.append(reading(a, asked, z, dev, pool))  # as it comes: the last one's is waited for alone
+                    platform = asked.get("platform") is not None
+                    if not platform:
+                        jobs.append(reading(a, asked, z, dev, pool))  # as it comes: the last one's is waited for alone
                     if len(some) == int(asked.get("n") or LOOK_N):  # relook.py asks 15 (plan 3.2)
-                        job = threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool, jobs))
+                        job = threading.Thread(target=platform_asked, args=(a, asked, some, dev, pool)) if platform else \
+                            threading.Thread(target=judge_asked, args=(a, asked, some, begun, counts, dev, pool, jobs))
                         job.start()
                         asked = None
         except KeyboardInterrupt:

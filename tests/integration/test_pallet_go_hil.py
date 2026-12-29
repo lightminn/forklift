@@ -56,6 +56,8 @@ class Camera:
     def answer(self):
         me = json.loads((self.looks / "ask.json").read_text())
         (self.looks / "ask.json").unlink()
+        if me.get("platform") is not None:
+            return self.board(me["id"])
         far = self.shape.lens(self.pose) > 0.70
         x, y, w = self.pose
         if far:  # 4 cm and 3 deg off
@@ -67,6 +69,10 @@ class Camera:
         self.asked.append((round(self.shape.lens(self.pose), 2), me["far"]))
         (self.looks / "latest.json").write_text(json.dumps(g))
         (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": g["ok"], "lines": g["lines"]}))
+
+    def board(self, name, seen=None):
+        """The question before a platform; None here: it is not seen."""
+        (self.looks / "answer.json").write_text(json.dumps({"id": name, "ok": seen is not None, "platform": seen, "lines": ["x"]}))
 
     def deck(self):
         """``Track``'s side: the deck read while the way in asks for it."""
