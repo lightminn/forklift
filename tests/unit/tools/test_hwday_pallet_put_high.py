@@ -694,3 +694,29 @@ def test_no_room_to_stand_once_more_goes_on_from_where_it_stands(tmp_path, monke
     assert look["why"] is None and put["platform"][0] == pytest.approx(drawn[0] - 0.20, abs=1e-6) and c.looked == 1
     assert a.placed[0] == pytest.approx(AT[0], abs=0.002) and pp.pg.noted(a)["short"] is not None
     assert "선 자리에서 이어 갑니다" in capsys.readouterr().out and c.must.__func__ is Full.must
+
+
+@pytest.mark.parametrize("high", [None, 0.12])
+@pytest.mark.parametrize("kept", [(-1.0, 0.03, math.radians(4.0)), (-1.015, -0.02, math.radians(-3.0)), (-1.015, 0.0, 0.0)])
+def test_the_truck_stands_so_that_a_pallet_turned_on_the_forks_goes_down_as_marked(tmp_path, monkeypatch, kept, high):
+    """Aimed at from near, the forks go in 3 to 5 deg off (mock 2026-12-30): what the last look had is made up for as it is put down."""
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=list(kept))
+    c = Console()
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, high)] if high else []}
+    there(c, looks=tmp_path)
+    f = next(f for k, f in c.asked if k == "goto_set")
+    put, w = pp.pg.noted(SimpleNamespace(looks=tmp_path))["put"], math.radians(AT[2])
+    assert f["yaw"] == pytest.approx(w + kept[2])
+    on = math.dist(put["before"][:2], put["at"][:2]) if high else 0.0  # straight on from there, along the truck's own heading
+    truck = (f["goal"][0] + on * math.cos(f["yaw"]), f["goal"][1] + on * math.sin(f["yaw"]), f["yaw"])
+    turn = truck[2] - kept[2]
+    face = [truck[0] - kept[0] * math.cos(turn) + kept[1] * math.sin(turn), truck[1] - kept[0] * math.sin(turn) - kept[1] * math.cos(turn)]
+    assert face == pytest.approx((put["at"] if high else AT)[:2], abs=1e-6) and turn == pytest.approx(w)
+
+
+def test_a_truck_turned_to_the_platform_keeps_its_corner_off_it():
+    ahead = SH.axle_tip - SH.insert
+    drawn = [platform(AT, 0.16, 0.12)]
+    deep = [0.16 - math.dist(pp.on_platform(drawn, AT, SH, (-ahead, 0.0, math.radians(deg)))["at"][:2], AT[:2]) for deg in (0.0, 4.0, -4.0)]
+    assert deep[0] - deep[1] == pytest.approx(pp.HALF_M * math.sin(math.radians(4.0)), abs=0.002) and deep[1] == pytest.approx(deep[2])
