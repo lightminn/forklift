@@ -380,6 +380,53 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
     assert spots == ["as_clicked"]
 
 
+BOARD = (2.36, 0.12, math.radians(11.0))  # the middle of its front edge on 2026-12-29: 0.80 m wide, 0.94 m deep, 3 cm high
+DROPS |= {"on_the_board": (2.41, 0.13, 11.0), "by_the_board": (2.48, -0.80, -2.5)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("unseen", [["back"], []], ids=["far_end_unseen", "all_seen"])
+@pytest.mark.parametrize("way", ["onto", "off"])
+def test_the_truck_days_board_measured_from_its_front_alone_is_put_on_and_picked_off(run, tmp_path, way, unseen):  # noqa: F811
+    """The two rounds of 2026-12-29, from the floor beside the board onto it and back. Its far end not seen it is drawn as deep as it is wide, and
+    ways over the map keep 0.8 m more off behind it: that takes neither the way before it nor the place on it. ``all_seen``: beside it, for the ways."""
+    lip, there, high = 0.05, tmp_path / "under_the_forks", 0.03
+    face = {"onto": (2.41, -0.84, math.radians(-4.4)), "off": on(BOARD, (lip, 0.0, 0.0))}[way]
+    x, y, w = on(face, (-BACK_M, 0.0, 0.0))
+    case = ((x, y, math.degrees(w)), (0.0, 0.0, 0.0), BEND, None, {"onto": "on_the_board", "off": "by_the_board"}[way])
+    deep = 0.80 if unseen else 0.94
+    x, y, w = on(BOARD, (deep / 2, 0.0, 0.0))
+    platform = {"id": "p1", "pose": [x, y, w], "depth_m": deep, "width_m": 0.80, "surface_m": high, **({"unseen": unseen} if unseen else {})}
+    real = on(BOARD, (0.47, 0.0, 0.0))
+
+    def surface(kit):
+        if way == "onto":
+            kit.cam.platform = [*real, 0.94, 0.80, high]
+        while kit.p.poll() is None:
+            u, v, _ = seen_from(real, on(kit.truth.now(), (kit.cam.shape.axle_tip, 0.0, 0.0)))
+            here = abs(u) <= 0.47 and abs(v) <= 0.40
+            if here != there.exists():
+                there.touch() if here else there.unlink()
+            time.sleep(0.01)
+
+    def forks(record):
+        f = Forks(record)
+        f.platform_m = high
+        return f
+
+    lift = {"onto": ("--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{TOUCH_A}", *TOUCH, "--lift-platform", f"{high - UNDER_BLADES_M:.4f}:{there}"),
+            "off": ("--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320")}[way]
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks, lift=("--lift-wired-reverse", "1", *lift))
+    rows = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*.jsonl")) for q in f.read_text().splitlines()]
+    snaps = [(m["snap"].get("reason"), m["snap"].get("moved_m"), m["snap"].get("length_m")) for m in rows if m["e"] == "snap"]
+    path = np.array([q[:2] for _, q in a["truth_path"]])
+    print("BOARD", json.dumps({"way": way, "unseen": unseen, "snaps": snaps, "driven_m": round(float(np.hypot(*np.diff(path, axis=0).T).sum()), 2),
+                               "tries": ev["tries"], "s": round(sum(t[1] for t in ev["tries"]), 1), "put_off": ev["put_off"]}), flush=True)
+    judge(a, cam, ev)
+    assert ev["done"] == (["goto", "in", "lift", "carry", "down", "home"] if way == "onto" else ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"]), ev
+    assert all(moved <= 0.25 for _, moved, _ in snaps), snaps  # the drop beside the board went 0.20 m aside on the day too
+
+
 def kept_axis(base):
     return next(iter(base.rglob("axis.log")))
 
