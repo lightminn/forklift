@@ -14157,7 +14157,7 @@ class MissionCore:
     def _stays_for_a_way(self, p, value, t: float) -> bool:
         """The one press's approach has no way: the mission stays in its preparation, what stands there said, and is asked
         again until there is one, a stop, a cancel or the run's end. True: nothing ends."""
-        b = p.ctx["inputs"].get("b") or {} if p.ctx.get("kind") == "B" else {}
+        b = (p.ctx.get("inputs") or {}).get("b") or {} if p.ctx.get("kind") == "B" else {}
         if not self.real_transport_core() or not b.get("goes_on") or b.get("relook_m") is not None:
             return False
         res, told = value["result"], value.get("b") or {}

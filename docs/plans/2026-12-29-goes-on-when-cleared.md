@@ -44,7 +44,16 @@ person. No rule of that kind is added (lead's order); the scene `chair_taken_awa
 
 ## Results
 
-To be filled: the mock runs easier than the truck.
+In the mock, with the errors of the truck's records (easier than the truck): a chair stands where the truck is to stand before the pallet;
+somebody takes it away and then stands 0.8 m before the fork tips for 12 s.
+
+| taken away | said after | off after the chair is gone / after the person is | runs complete | s |
+|---|---|---|---|---|
+| 20 s after the page said it, three runs | 0.2-0.3 s | 48-74 s / 37-62 s | 3 of 3 | 312-342 |
+| 200 s after | 0.3 s | 51 s / 40 s | 1 of 1 | 538 |
+
+It did not set off while the person stood there. Most of the time to setting off is the search for the way. Before this the mission ended there
+and a person was to press again.
 
 ## Review
 
