@@ -315,6 +315,7 @@ test("go on is said of the stand it was pressed at: moved since, it is asked for
     return [s.sent.map((r) => r.fields.wait_id), s.task.job];
   };
   assert.deepEqual(await pressed(wait(78, "moved_in_silence")), [[77], null]);
+  assert.deepEqual(await pressed(wait(78, "wheels_stand")), [[77], null]); // tried again since: the person looks at the wheels
   assert.deepEqual(await pressed(wait(78, "link_lost")), [[77, 78], null]); // stood all the while: the same press
 });
 

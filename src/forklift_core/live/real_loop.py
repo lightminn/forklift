@@ -5175,10 +5175,25 @@ class RealLoop:
                    zip(now, then, self.params.radius_m, self.params.counts_per_rev, strict=True)):
                 return False
             if int(state.mcu_time_us) - int(s.state.mcu_time_us) >= self.WHEEL_STANDS_S * 1e6:
+                return not self._motor_turns(state, int(s.state.mcu_time_us))
+        return False
+
+    def _motor_turns(self, state, since_us: int) -> bool:
+        """Whether a wheel motor turns by its current though its count stands: its encoder stopped, not the wheel. One that
+        draws nothing turns nothing; without a current to go by the counts alone say it."""
+        states = [s.state for s in self.samples if s.state.boot_id == state.boot_id and int(s.state.mcu_time_us) >= since_us]
+        if any(s.fault_flags & FaultFlag.CURRENT_SENSE_INVALID for s in (*states, state)):
+            return False
+        for i in (0, 1):
+            duty = sum(abs(s.duty_e4[i]) for s in (*states, state)) / 1e4
+            amps = sum(abs(s.current_ma[i]) for s in (*states, state)) / 1e3
+            if self.MOTOR_IDLE_A_PER_DUTY * duty < amps < self.MOTOR_STOOD_A_PER_DUTY * duty:
                 return True
         return False
 
     WHEEL_STANDS_S = 0.2  # board_config.c enc_stuck_ms
+    # the truck's records of 2026-12-21/22: 5-20 A per duty turning, 22 at most with much friction, 35-36 stood
+    MOTOR_IDLE_A_PER_DUTY, MOTOR_STOOD_A_PER_DUTY = 2.0, 28.0  # the latter ``AssistConfig.stood_a_per_duty``
     WHEEL_STANDS_M = 0.002  # wheel_start's own ``turned_m``: a stopped wheel rocks 0.4 mm
 
     def _stuck_while_standing(self, state, rx_ns: int):
@@ -5263,7 +5278,7 @@ class RealLoop:
         self._last_seen = (state.boot_id, state.mcu_time_us)
         if self._stops_board(state) and self.permit.state not in (ra.OFF, ra.LATCHED):
             self._stop_fault_for = self.core.commands.mission_id  # a CLEAR in the same read does not hide it
-        raw_faults, state = int(state.fault_flags), self._stuck_while_standing(self._gap_while_standing(state, rx_ns), rx_ns)
+        raw_faults, state = int(state.fault_flags), self._gap_while_standing(self._stuck_while_standing(state, rx_ns), rx_ns)
         sample_ = Sample(int(rx_ns), state)
         self.samples.append(sample_)
         self.from_stand.observe(state)
@@ -5299,6 +5314,8 @@ class RealLoop:
             self._emit({"t": "state", "boot": int(state.boot_id), "mcu_us": int(state.mcu_time_us), "rx_ns": int(rx_ns),
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
                         "faults": raw_faults, "reject": int(state.reject_reason),
+                        # ... of them those told over a stand, taken as no loss of motion
+                        **({"stood": stood} if (stood := raw_faults & ~int(state.fault_flags)) else {}),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
                         # whether the wheels turned across a gap of these rows (lead 2026-12-17)
@@ -7405,10 +7422,13 @@ class RealLoop:
                     self.imu_watch.settled(self._imu_read_ns)
         if self._watch_trip is not None:
             trip, self._watch_trip = self._watch_trip, None
-            rec.branch, rec.reason = "emergency", self._wheels_stand_why(now_ns, t) if trip == WHEELS_STAND else f"watch:{trip}"
-            if rec.reason != WHEELS_STAND or not self._keep_wheels_stand(now_ns):
-                self._emergency(now_ns, rec.reason)
-            return
+            why_ = self._wheels_stand_why(now_ns, t) if trip == WHEELS_STAND else f"watch:{trip}"
+            kept_ = why_ == WHEELS_STAND and self._keep_wheels_stand(now_ns)
+            if why_ != WHEELS_STAND or kept_ or permit.state != ra.REARMING:  # else it was let go of already: arming anew for both
+                rec.branch, rec.reason = "emergency", why_
+                if not kept_:
+                    self._emergency(now_ns, rec.reason)
+                return
         trip, self._axis_trip = self._axis_trip, None
         if trip == "steer" and not self._axis_turned:
             trip = self._axis_slipped(now_ns)
@@ -10856,7 +10876,7 @@ class RealLoop:
     def _wheels_stand_why(self, now_ns: int, t: float) -> str:
         """Both wheels stand under their request: counted at this place, and the reason the permit goes by. A mission that
         may not arm anew ends as a dead wheel does."""
-        if self.permit.state not in (ra.READY, ra.DRIVING) or not self._may_rearm(now_ns):
+        if self.permit.state not in (ra.READY, ra.DRIVING, ra.REARMING) or not self._may_rearm(now_ns):
             return "watch:watch_wheel"
         mid, w = self.core.commands.mission_id, self._wheels_stood
         if w is None or w["mission_id"] != mid or abs(self.odom_travel - w["travel"]) >= self.WHEELS_STAND_PLACE_M:
