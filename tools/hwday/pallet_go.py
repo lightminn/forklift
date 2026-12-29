@@ -69,6 +69,7 @@ WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
+SERVES = None  # whether a place the map drive moved the goal to, (x, y, rad) of the rear axle on it, is worth going to
 KEEP_OFF = ()  # boxes the drive over the map goes round besides (platform_scan.py): [x, y, rad, depth, width]
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
@@ -874,6 +875,8 @@ async def goto(c, a, way=None, wait=True):
         await rest(c, for_s)
         return await goto(c, a, way, wait)
 
+    if SERVES is not None and not SERVES(snap["pose"]):
+        raise NoWay("moved_away")
     def in_reach(p):
         return within(p, shape, SPOT)
     p = seen_from_face(snap["pose"])

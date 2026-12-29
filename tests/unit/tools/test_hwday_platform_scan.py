@@ -92,3 +92,20 @@ def test_one_before_the_one_touched_is_kept_off_and_not_taken_for_it(monkeypatch
         for b in boxes:
             assert ps.apart(b, to, BODY) > 0.0
 
+
+
+@pytest.mark.parametrize("moved, goes", [((0.0, 0.3, 0.0), True), ((-1.76, 1.92, 0.0), False), ((0.0, 0.0, 0.0), True)])
+def test_a_stand_moved_to_where_the_platform_is_not_seen_is_not_driven_to(monkeypatch, tmp_path, moved, goes):
+    """HIL 2026-12-30: the stand behind a platform between walls was moved by 2.6 m, and 217 s went on the drive there."""
+    from test_hwday_pallet_go import Console
+
+    c = Console(snap=moved)
+    a = SimpleNamespace(repo=str(REPO), setup=pl.setup(REPO), looks=tmp_path, kind="scan", until="scan", aisle=None, beside=None)
+    (tmp_path / "live.jpg").write_text("x")
+    if goes:
+        asyncio.run(ts.drive(c, a, (7.26, 0.2, math.pi), [(4.4, 0.2, 0.0, 2.0, 0.8)]))
+    else:
+        with pytest.raises(pg.NoWay):
+            asyncio.run(ts.drive(c, a, (7.26, 0.2, math.pi), [(4.4, 0.2, 0.0, 2.0, 0.8)]))
+    assert ({"handoff": "goto"} in [f for _, f in c.asked]) is goes
+    assert next(f for k, f in c.asked if k == "goto_set")["avoid"] == [[4.4, 0.2, 0.0, 2.0, 0.8]] and pg.SERVES is None and pg.KEEP_OFF == ()

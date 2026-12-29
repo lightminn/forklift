@@ -31,6 +31,7 @@ NEW_M = 0.05  # kept off as high until its height is seen
 SHOWN_S = 4.0  # for what is kept off to come to the drive over the map
 IN_VIEW = 0.45, 2.3, math.radians(30)  # the point touched from the lens: worth a look from where the truck stands
 LOOKS_FROM = 0.45, 2.0, math.radians(35)  # and from where a drive ended that did not arrive
+SERVES_RAD = math.radians(60)  # a stand moved for want of room still sees that side, looking this much another way at most
 PLACE_S = 120.0  # for the truck's place on the map
 ELSEWHERE_M = 0.3  # from another place there may be a way
 AGAIN = 2  # looks from one stand, where the camera did not answer
@@ -94,10 +95,19 @@ async def look(c, a, surface_m, here):
     return {}
 
 
+def serves(to, lens):
+    """Whether a place shows what the stand ``to`` is meant to: that lies about ps.SPOT_M before its lens."""
+    from forklift_core.survey.platform_scan import SPOT_M
+
+    far = lens + SPOT_M
+    at = to[0] + far * math.cos(to[2]), to[1] + far * math.sin(to[2])
+    return lambda got: in_view(at, got, lens, LOOKS_FROM) and abs(math.remainder(got[2] - to[2], 2 * math.pi)) <= SERVES_RAD
+
+
 async def drive(c, a, to, boxes=()):
     """pallet_go.goto to a stand, empty; NoWay where there is none from here. ``boxes``: gone round though not on the map."""
     a.pallet = [to[0], to[1], math.degrees(to[2])]
-    mine = {"camera_on": pp.no_camera, "marked": lambda a, _: (to, None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "KEEP_OFF": tuple(map(list, boxes)),
+    mine = {"camera_on": pp.no_camera, "marked": lambda a, _: (to, None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "SERVES": serves(to, pp.shape(a).axle_lens), "KEEP_OFF": tuple(map(list, boxes)),
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     try:
