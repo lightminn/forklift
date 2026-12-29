@@ -348,8 +348,9 @@ def _bays_client():
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
-                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
+                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+    c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 
     async def off_loop(fn):
@@ -389,8 +390,8 @@ def test_a_look_that_holds_at_two_alike_places_says_so_until_one_is_left():
     # the other place no longer holds the scans: a wall there the truck does not see
     was = m.look
 
-    def one_left(believed, scans, driven, commit=True, also=None):
-        res = was(believed, scans, driven, commit=commit, also=also)
+    def one_left(believed, scans, driven, commit=True, also=None, wide=True):
+        res = was(believed, scans, driven, commit=commit, also=also, wide=wide)
         return res if believed[1] < 2.0 else type(res)("refused", "far", believed, (0, 0, 0))
 
     m.look = one_left
@@ -565,6 +566,7 @@ def test_a_shown_place_goes_along_from_the_press_not_from_when_the_client_took_i
     place = {"place_id": "p1", "pose": [1.0, 2.0, 0.0], "choose": False, "denies": False}
     c.report, c.snapped, c.rivals, c.placed, c.place_id = {"goto": {}}, {}, [], (None, None), None
     c.p = SimpleNamespace(state={**_state(0.0, 0.0, 0.0), "goto": {"place": place}})
+    c.still = lambda s: None
     gd.GotoClient.state(c)
     c.p.state = now = {**_state(0.5, 0.0, 0.0, driven=0.5), "goto": {"place": place}}
     assert gd.GotoClient.state(c) is now
@@ -783,7 +785,7 @@ def found(monkeypatch, tmp_path):
     c.rivals, c.live, c.in_control, c.stands = [], None, lambda s: True, []
     rm = _two_bays()
 
-    def go(truth, wheels, driven):
+    def go(truth, wheels, driven, everywhere=True):
         s = _state(*wheels, driven=driven)
 
         async def stand():
@@ -795,7 +797,7 @@ def found(monkeypatch, tmp_path):
         c.report["goto"]["looks"].clear()
         for name in ("look", "look_again", "found_here", "live_stood"):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
-        st = asyncio.run(c.look_again("goal", everywhere=True))
+        st = asyncio.run(c.look_again("goal", everywhere=everywhere))
         return st, c.report["goto"]["looks"]
 
     c.home = tmp_path
@@ -809,6 +811,24 @@ def test_a_goal_sets_out_from_the_place_found_before_when_the_scans_fit_there(fo
     assert st == "accepted" and len(looks) == 1 and "map" not in looks[0] and looks[0]["quick"] == "ok"
     assert c.belief.pose(c.state())[:2] == pytest.approx((0.6, 0.0), abs=0.02) and c.last_fix["status"] == "accepted"
     assert c.found is True  # so on for the next
+
+
+@pytest.mark.parametrize("since_m, out_m, off, quick", [(0.4, 0.05, False, True), (0.4, 0.05, True, False), (1.2, 0.05, False, False), (0.4, 0.20, False, False)])
+def test_one_that_arrives_where_it_was_followed_to_is_not_searched_for_about_the_encoders_too(found, monkeypatch, since_m, out_m, off, quick):
+    """The truck, 2026-12-29: 1.3 to 3.2 s of standing at the end of every way over the map, 85 starts about the encoders' place.
+    Matched on the way up to ``since_m`` ago, the encoders ``out_m`` off the matches."""
+    c, go = found
+    if off:
+        (c.home / "hwday_looks").mkdir()
+        (c.home / "hwday_looks" / "long_stands").touch()
+    asked, was = [], c.matcher.look
+    monkeypatch.setattr(c.matcher, "look", lambda *a, **k: asked.append(k.get("also") is not None and k["wide"]) or was(*a, **k))
+    c.live_path = c.belief.path_m + 1.4 - since_m
+    c.stood_at = ((c.belief.corr[0] - out_m, *c.belief.corr[1:]), 0)
+    st, looks = go((0.6, 0.0, 0.0), (0.58, 0.0, 0.0), 1.4, everywhere=False)
+    assert st == "accepted" and (looks[0].get("quick") == "ok") is quick and "map" not in looks[0]
+    assert c.belief.pose(c.state())[:2] == pytest.approx((0.6, 0.0), abs=0.02)
+    assert len(asked) == 1 and asked[0] is not quick
 
 
 def test_a_truck_carried_since_is_found_by_the_whole_map(found):
@@ -1002,6 +1022,21 @@ def test_a_belief_a_centimetre_off_the_encoders_is_held_to_their_bound_too():
     c, look, true = _repeated_client("waves", (0.845, 0.0, 0.0), (0.854, 0.0, 0.0), 4.0)
     assert look((0.0, 0.0, 0.0), whole=False) == "refused"
     assert c.report["goto"]["looks"][-1]["reason"] == "ambiguous"
+
+
+@pytest.mark.parametrize("room,wheels,belief,path", [
+    ("waves", (0.845, 0.0, 0.0), (0.854, 0.0, 0.0), 4.0), ("waves", (0.80, 0.0, 0.0), (0.90, 0.0, 0.0), 4.0)])
+def test_the_quick_look_on_arriving_does_not_take_the_next_repeat_either(room, wheels, belief, path):
+    """Codex 2026-12-30 P1: the match of 0.4 m ago lets the quick look be asked, and it asked about the belief alone."""
+    import types
+
+    c, look, true = _repeated_client(room, wheels, belief, path)
+    c.found, c.live_path = True, path - 0.4
+    c.found_here = types.MethodType(gd.GotoClient.found_here, c)
+    assert c.found_here() and look((0.0, 0.0, 0.0), whole=False) == "refused"
+    rec = c.report["goto"]["looks"][-1]
+    assert rec["quick"] == rec["reason"] == "ambiguous"
+    assert not c.found_here(carried=True)  # 4 m since it stood: one that may have been carried off is looked for on the whole map
 
 
 def test_a_belief_beside_the_encoders_is_searched_about_along_and_turned_at_once():
@@ -2412,3 +2447,85 @@ def test_only_between_walls_the_way_is_looked_for_as_wide_as_the_permission_take
     assert gd.outline_for(G, truck, {"outline": loaded}) == G.grown(truck, loaded) == gd.outline_for(G, truck, {"outline": loaded, "narrow": G.NARROW_TURN_M})
     beside = gd.outline_for(G, truck, {"outline": loaded, "narrow": 0.005})
     assert beside.half_width_m == pytest.approx(0.345) and beside.front_m == 1.42 and beside.rear_m == 0.17
+
+
+def _standing_client(monkeypatch, stood_s, now=100.0):
+    """The client before a truck that stands since ``stood_s``, ten states and scans a second: ``c.move()`` rolls it on a little."""
+    import types
+    from types import SimpleNamespace
+
+    clock = SimpleNamespace(t=now - stood_s, n=0, x=0.0, v=0.0)
+    monkeypatch.setattr(gd, "time", SimpleNamespace(monotonic=lambda: clock.t, time=lambda: clock.t))
+    c = SimpleNamespace(placed=(None, None), blind=False)
+    c.p = SimpleNamespace(state=None, scans=[], closed_code=None, lease_id=None, standing=lambda s: s["v"] == 0.0)
+
+    def step(dt=0.1):
+        clock.t, clock.n, clock.x = clock.t + dt, clock.n + 1, clock.x + clock.v * dt
+        c.p.state = {**_state(clock.x, 0.0, 0.0, driven=clock.x), "state_seq": clock.n, "v": clock.v, "rear_axle_speed_mps": clock.v}
+        c.p.state["odom_wheel"]["stamp_s"] = clock.t
+        c.p.scans.append((clock.t, {"scan_id": clock.n, "stamp_s": clock.t - 0.02}, clock.v))
+
+    async def sleep(_s):
+        step()
+
+    monkeypatch.setattr(gd, "asyncio", SimpleNamespace(sleep=sleep))
+    c.read_scan = lambda head, body: (head["stamp_s"], body)
+    for name in ("state", "still", "standing", "stand_scans", "hold_zero"):
+        setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+    c.clock, c.step = clock, step
+    step()
+    c.state()
+    while clock.t < now - 1e-6:
+        step()
+        c.state()
+    return c
+
+
+@pytest.mark.parametrize("stood_s, off, takes_s", [(3.0, False, 0.0), (0.0, False, 0.6), (3.0, True, 0.7)])
+def test_a_truck_that_stands_already_does_not_begin_to_stand_anew_for_a_look(monkeypatch, stood_s, off, takes_s):
+    """The truck, 2026-12-29: 0.7 s before every goal, standing since long."""
+    import asyncio
+
+    c = _standing_client(monkeypatch, stood_s)
+    monkeypatch.setattr(gd, "long_stands", lambda: off)
+    began = c.clock.t
+    scans, at = asyncio.run(c.stand_scans())
+    assert c.clock.t - began == pytest.approx(takes_s, abs=0.11) and at is c.p.state
+    stamps = [s[0] for s in scans]
+    assert len(stamps) == 3 and stamps == sorted(stamps) and stamps[-1] > c.clock.t - 0.2  # the newest, in their order
+    again, _ = asyncio.run(c.stand_scans())  # one more from the same stand: with others
+    assert min(s[0] for s in again) > max(stamps)
+
+
+@pytest.mark.parametrize("why", ["rolled", "not_seen", "crept", "link_stood", "lidar_away"])
+def test_scans_from_before_the_stand_are_none_of_it(monkeypatch, why):
+    import asyncio
+
+    c = _standing_client(monkeypatch, 3.0)
+    if why == "rolled":
+        c.clock.v = 0.2
+        for _ in range(5):
+            c.step()
+            c.state()
+        c.clock.v = 0.0
+        c.step()
+    elif why == "crept":  # 12 mm between two states looked at (Codex 2026-12-30)
+        c.clock.v = 0.12
+        c.step()
+        c.clock.v = 0.0
+        c.step()
+    elif why == "link_stood":  # asked for, and the same state each time
+        for _ in range(8):
+            c.clock.t += 0.1
+            c.state()
+    elif why == "lidar_away":  # it stood, and the scans are old
+        for _ in range(20):
+            c.step()
+            c.p.scans.pop()
+            c.state()
+    else:
+        for _ in range(8):  # nobody looked at the states for that long: what it did meanwhile is not known
+            c.step()
+    began = c.clock.t
+    scans, _ = asyncio.run(c.stand_scans())
+    assert min(s[0] for s in scans) >= began - 0.03 and all(s[1] == 0.0 for s in scans)
