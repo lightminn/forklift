@@ -173,15 +173,17 @@ def test_by_drive_time_the_forks_go_down_until_the_support_holds_them_and_a_litt
     assert max(heights(seen, "return_home")) < 0.012 and not math.isnan(r.loop.lift_view()["height_m"])
 
 
-@pytest.mark.parametrize("amps, high, how", [(0.6, DROP_M, "not_felt"), (5.4, 0.0, "current_off")])
-def test_on_a_support_it_goes_on_with_a_word_when_it_was_not_felt_or_felt_elsewhere(monkeypatch, amps, high, how):
-    """As tools/hwday/pallet_put.py does (#1196): the pallet is down wherever the forks stopped."""
+@pytest.mark.parametrize("amps, high, drop, how", [(0.6, DROP_M, DROP_M, ["not_felt"]), (5.4, 0.0, 0.16, ["current_off"]),
+                                                   (5.4, 0.14, 0.03, ["again", "current_off"])])
+def test_on_a_support_it_goes_on_with_a_word_when_it_was_not_felt_or_felt_elsewhere(monkeypatch, amps, high, drop, how):
+    """As tools/hwday/pallet_put.py does (#1196): the pallet is down wherever the forks stopped. Felt under the support's height it is not
+    pressed on (truck 2026-12-29: the front came up); far over it once, or the pallet might hang."""
     r = self_checked(monkeypatch, floor_amps=amps)
-    onto(r, drop=0.16 if how == "current_off" else DROP_M)
+    onto(r, drop=drop)
     run(r, supported(high))
     assert r.core.commands.status == "done", r.core.commands.end_reason
     hows = [e["how"] for e in r.told if e["kind"] == "settled"]
-    assert hows == ([how] if how == "not_felt" else ["again", how]), r.told  # held elsewhere: pressed on once first
+    assert hows == how, r.told
 
 
 def test_currents_that_were_never_measured_do_not_say_the_pallet_is_down(monkeypatch):
