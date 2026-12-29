@@ -430,9 +430,10 @@ class DeckLook:
     """The pallet's deck read a few times a second while the forks go in (``perception.deck_tracking``, plan
     2026-12-26-insert-deck-tracking): the loop's tick says where the pallet is by its own reckoning and takes what the last frame
     said. Taking the frame, the read (on a pool of its own) and the frame kept under ``record_dir`` are a thread's of its own.
-    A read that fails is one missing. ``seen``: the rear axle's side of the way in (m, left positive) and heading off it by the
-    last seven reads (``pallet_align.Sight``), for the insert to be steered by -- only with the file ``steer_file`` there as
-    the way in begins (looked for on the thread); None: nothing is driven by the camera."""
+    A read that fails is one missing. ``seen``: the rear axle's side of the way in (m, left positive) by the middle of the deck in
+    the last seven reads and its heading off it by the map (``pallet_align.DeckSide``: the camera's own turn is up to a degree
+    off), for the insert to be steered by -- only with the file ``steer_file`` there as the way in begins (looked for on the
+    thread); None: nothing is driven by the camera."""
 
     STALL_S = 5.0            # a read this long is none any more, and there are no more
     EVERY_NS = 200_000_000   # a read each 2 cm at 0.10 m/s, to steer by
@@ -445,6 +446,7 @@ class DeckLook:
         from forklift_core.survey import pallet_align
 
         self._pa, self._steer_file, self._steers, self._sight = pallet_align, steer_file, False, pallet_align.Sight(0.0)
+        self._side, self._off = pallet_align.DeckSide(float(spec.deck_depth_m)), 0.0  # the heading: the map's, of the last step
         self.seen_n = 0  # the reads ``seen`` has had: what is judged by it is judged again on a new one alone
         self._odoms = collections.deque(maxlen=400)  # (ns, the wheels' pose): a read is of a frame taken before
 
@@ -455,7 +457,8 @@ class DeckLook:
 
     @property
     def seen(self) -> tuple[float, float] | None:
-        return None if not self._steers or self._sight.pose is None else self._sight.pose[1:]
+        side = self._side.side(self._off, self._odoms[-1][1]) if self._steers and self._odoms else None
+        return None if side is None else (side, self._off)
 
     @property
     def newest(self) -> tuple[float, float, int, float] | None:
@@ -477,11 +480,12 @@ class DeckLook:
         if self.follow is None:
             self.follow, self._pose, self._seen = DeckFollow(tip_x_m, deck=self._deck), None, 0
             self._n += 1
-            self._steers, self._sight = False, self._pa.Sight(tip_x_m - rear_x_m)
+            self._steers, self._sight, self._side = False, self._pa.Sight(tip_x_m - rear_x_m), self._pa.DeckSide(self._deck.depth_m)
             self._odoms.clear()
         if self._odoms:
             self._sight.rolled(self._odoms[-1][1], odom)
         self._odoms.append((now_ns if odom_ns is None else odom_ns, odom))
+        self._off = -math.remainder(float(face[2]), math.tau)
         row, box = None, self._box
         if box is not None and "out" in box:
             self._box = None
@@ -494,6 +498,7 @@ class DeckLook:
                     self._took_ns = at_ns
                     then = next((o for t, o in reversed(self._odoms) if t <= at_ns), self._odoms[0][1])
                     self.seen_n += 1
+                    self._side.took(read.face, rear_x_m, then)
                     self._sight.took(self._pa.since(self._pa.from_face(read.face, rear_x_m), then, odom))
                 row = {**self.follow.took(at_ns / 1e9, read), "t1_ns": at_ns, "took_ms": round((now_ns - at_ns) / 1e6)}
             elif box["n"] == self._n and box.get("why"):
