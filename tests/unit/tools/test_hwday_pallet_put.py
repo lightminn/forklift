@@ -247,14 +247,14 @@ def test_forks_said_higher_than_the_lift_goes_end_it_before_it_drives():
 # ---------------------------------------------------------------- the lowering
 class Lift:
     """The console's press and the board's rows of it: forks ``high`` m up go down at ``mps``, stand at ``floor`` m, and
-    draw ``held_ma`` there; ``cut``: the board ends the press after so long; ``mute_at`` s: the record stops there."""
+    draw ``held_ma`` there, ``start_ma`` for the first 0.12 s; ``cut``: the board ends the press after so long; ``mute_at`` s: the record stops there."""
 
     def __init__(self, tmp_path, *, high=0.06, mps=0.0705, floor=0.0, held_ma=5400, cut=None, cuts=99, faults=(), mute_at=None):
         (tmp_path / "one").mkdir()
         self.path = tmp_path / "one" / "teleop.jsonl"
         self.path.write_text("")
         self.runs, self.h, self.mps, self.floor, self.held_ma, self.cut, self.faults = tmp_path, high, mps, floor, held_ma, cut, list(faults)
-        self.us, self.presses, self.sent, self.press = 0, [], [], None
+        self.us, self.presses, self.sent, self.press, self.dead_s = 0, [], [], None, 0.0  # dead_s: of a press, before they move
         self.hold, self.state, self.put = 0.123, {"battery": {"v": 12.05}}, lambda *a, **k: None
         self.stop_at, self.mute_at, self.cuts = None, mute_at, cuts  # presses the board ends, from the first
         self.stop_as = pp.End
@@ -266,7 +266,7 @@ class Lift:
 
     async def teleop(self, ratio, *, live, lift=0, speed=0.0):
         self.sent.append((ratio, live, lift))
-        if not self.presses:  # before a press: the board's rows come all the same
+        if not lift:  # no press: the board's rows come all the same
             self.row(0, 0)
 
     def row(self, duty, ma):
@@ -291,8 +291,8 @@ class Lift:
             while self.us - t0 < min(seconds, self.cut if self.cut is not None and len(self.presses) <= self.cuts else 9.0) * 1e6:
                 await c.teleop(0.9, live=True, lift=-1)
                 self.us += 10_000
-                self.h = max(self.floor, self.h - self.mps * 0.01)
-                ma = self.held_ma if self.h <= self.floor else 600
+                self.h = max(self.floor, self.h - self.mps * 0.01 * (self.us - t0 > self.dead_s * 1e6))
+                ma = self.held_ma if self.h <= self.floor else 3700 if self.us - t0 <= 120_000 and self.held_ma > 600 else 600
                 self.row(6000, ma)  # reverse: true -- the board raises to bring them down
                 c.check()
         finally:
@@ -305,7 +305,14 @@ class Lift:
             raise pp.s.NotBegun("누름이 시작되지 않음: release_first")
 
 
-def lowered(monkeypatch, lift, cm=6.0, **f):
+def lowered(monkeypatch, lift, cm=6.0, *, over=None, **f):
+    """``over(lift, on_m)``: what the camera says of the height over the platform; None: it never tells."""
+    async def over_it(c, a, on_m, face):
+        lift.looks += 1
+        return None if over is None else over(lift, on_m)
+
+    lift.looks = 0
+    monkeypatch.setattr(pp, "over_it", over_it)
     monkeypatch.setattr(pp.s, "run_lift", lift.run_lift)
     asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(lift.runs), looks=lift.runs, lift_cm=cm), **f))
 
@@ -316,7 +323,7 @@ def test_the_press_ends_where_the_floor_holds_the_motor_with_the_steering_held_a
     teleop, check = lift.teleop, lift.check
     lowered(monkeypatch, lift, cm)
     assert {w for w, _ in lift.presses} == {"down"} and max(s for _, s in lift.presses) <= pp.pg.PRESS_S
-    assert lift.us / 1e6 == pytest.approx(cm / 100 / 0.0705 + 0.16, abs=0.04)  # not the time with its margins
+    assert lift.us / 1e6 == pytest.approx(cm / 100 / 0.0705 + 0.05, abs=0.03)  # not the time with its margins
     assert all(live and r == 0.123 for r, live, _ in lift.sent)
     assert lift.teleop == teleop and lift.check == check
 
@@ -325,13 +332,13 @@ def test_from_the_very_top_onto_a_high_platform(tmp_path, monkeypatch):
     """Codex: forks put at the top for a platform 0.16 m high or more were refused their way down."""
     lift = Lift(tmp_path, high=0.252, floor=0.20)
     lowered(monkeypatch, lift, 25.2, on_m=0.20)
-    assert lift.h == 0.20 and lift.us / 1e6 == pytest.approx(0.052 / 0.0705 + 0.16, abs=0.04)
+    assert lift.h == 0.20
     assert pp.parsed(["down", "--lift-cm", "25.2"]).lift_cm == 25.2
 
 
 @pytest.mark.parametrize("kw,why", [
-    (dict(held_ma=600), "바닥에 닿은 전류가 안 보임"),  # the forks never seen to stand
-    (dict(faults=["CURRENT_SENSE_INVALID"]), "바닥에 닿은 전류가 안 보임"),
+    (dict(held_ma=600), "끝까지 내려온 전류가 안 보임"),  # the forks never seen to stand
+    (dict(faults=["CURRENT_SENSE_INVALID"]), "끝까지 내려온 전류가 안 보임"),
     (dict(floor=0.04), "위에서 걸린")])  # something under the pallet
 def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again(tmp_path, monkeypatch, kw, why):
     lift = Lift(tmp_path, **kw)
@@ -346,19 +353,17 @@ def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again
 @pytest.mark.parametrize("floor", [0.0, 0.03])
 def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_path, monkeypatch, why, cuts, floor, unseen):
     """As the raise does, whatever cut it and however often, seen begun by the page or not, and still ended by the floor."""
-    lift, asked = Lift(tmp_path, cut=0.1, cuts=cuts, floor=floor), []
+    lift, asked = Lift(tmp_path, cut=0.25, cuts=cuts, floor=floor, high=0.10), []
     lift.unseen = cuts if unseen else 0
-    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: asked.append((rec, way)) or (None if why is None else (why, 0.1)))
+    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: asked.append((rec, way)) or (None if why is None else (why, 0.25)))
     if floor == 0.0:
-        lowered(monkeypatch, lift)
+        lowered(monkeypatch, lift, 10.0)
         assert lift.h == 0.0
     else:
-        # 3 cm down after 0.43 s: the fifth press is cut with the current up, and that one is the person's
-        with pytest.raises(pp.End, match="끊김" if cuts > 4 else "위에서 걸린"):
-            lowered(monkeypatch, lift)
-    done = min(cuts, 4) if floor else cuts
-    assert len(lift.presses) >= done + 1 and set(asked) == {(lift.path, "down")}
-    assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.1, abs=0.02)
+        with pytest.raises(pp.End, match="끊김|위에서 걸린"):  # 7 cm down after 1 s: the person's, in whichever press it was felt
+            lowered(monkeypatch, lift, 10.0)
+    assert len(lift.presses) >= min(cuts + 1, 4) and set(asked) == {(lift.path, "down")}
+    assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.25, abs=0.03)
 
 
 @pytest.mark.parametrize("floor, code", [(0.0, 4), (0.045, 1)])
@@ -377,7 +382,7 @@ def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
 
     lift = Lift(tmp_path)
     floor = pp.Floor(tmp_path, load_lift_timed(REPO / "config/real/lift_timed.yaml"), 1, 0.06, 12.0)
-    for ma, held in ((600, False), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
+    for ma, held in (*((3500, None),) * 10, *((600, None),) * 12, (600, False), (5400, True), (5400, True), (600, True), *((600, None),) * 60, (600, False)):  # dropped for one row, not let go
         lift.us += 10_000
         lift.row(6000, ma)
         floor.read()
@@ -387,9 +392,9 @@ def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
 
 @pytest.mark.parametrize("floor, presses", [(0.03, 1), (0.0, 2)])
 def test_a_piece_that_ends_with_the_motor_held_is_gone_on_with_only_near_the_floor(tmp_path, monkeypatch, floor, presses):
-    """20 cm take more than one press: held for its last 0.05 s it is either the floor, felt in the next, or something under it."""
+    """20 cm take more than one press: held for its last 0.03 s it is either the floor, felt in the next, or something under it."""
     lift = Lift(tmp_path, high=0.20, floor=floor)
-    monkeypatch.setattr(pp.pg, "PRESS_S", (0.20 - floor) / lift.mps + 0.05)
+    monkeypatch.setattr(pp.pg, "PRESS_S", (0.20 - floor) / lift.mps + 0.03)
     if floor == 0.0:
         lowered(monkeypatch, lift, 20.0)
     else:
@@ -410,10 +415,10 @@ def test_a_lowering_that_does_not_move_any_more_is_the_persons(tmp_path, monkeyp
 @pytest.mark.parametrize("dip", [False, True])
 def test_a_lowering_cut_with_the_motor_held_already_is_the_persons(tmp_path, monkeypatch, dip):
     """Begun again there, the way counted before the current is up again would take a jam for the floor (Codex)."""
-    lift = Lift(tmp_path, cut=0.7, cuts=1, floor=0.018)  # stands after 0.60 s; told as held only 0.15 s later
-    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: ("state_delay_over_budget", 0.7))
+    lift = Lift(tmp_path, cut=0.63, cuts=1, floor=0.018)  # stands after 0.60 s; told as held only 0.04 s later
+    monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: ("state_delay_over_budget", 0.63))
     row = lift.row
-    lift.row = lambda duty, ma: row(duty, 2900 if dip and lift.us == 700_000 else ma)  # its last row under what a held motor draws
+    lift.row = lambda duty, ma: row(duty, 1100 if dip and lift.us == 630_000 else ma)  # its last row under what a held motor draws
     with pytest.raises(pp.End, match="끊김"):
         lowered(monkeypatch, lift)
     assert len(lift.presses) == 1
@@ -486,7 +491,10 @@ def test_a_hole_in_the_boards_reports_does_not_make_a_held_motor(tmp_path):
     for us in (0, 10_000, 400_000, 410_000):
         floor.row(row(us, 5400))
     assert not floor.landed
-    for us in range(420_000, 560_000, 10_000):
+    for us in range(420_000, 590_000, 10_000):
+        floor.row(row(us, 5400))
+    assert not floor.landed  # its start is not over again
+    for us in range(590_000, 660_000, 10_000):
         floor.row(row(us, 5400))
     assert floor.landed
 

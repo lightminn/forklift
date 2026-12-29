@@ -181,8 +181,11 @@ def lens_height(rows):
 
 def over(rows):
     """How high (m) the forks stand over the platform they were raised to, by the frames' median; None: too few saw it. The
-    room's floor under it has to be seen too: the forks still down take that for the platform."""
+    room's floor under it has to be seen too: the forks still down take that for the platform. Where enough of them saw its top as well,
+    those alone: the others have it as high as it was drawn."""
     high = [r["level"][0] for r in rows if r.get("level") and r["level"][2]]
+    if step(rows) is not None:
+        high = [r["level"][0] for r in rows if r.get("level") and r["level"][1] and r["level"][2]]
     return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M
 
 

@@ -37,14 +37,13 @@ import pallet_look as pl  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
+from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 AISLE_TIP_M = 0.20  # --aisle: the same there, the next drive turns on the spot
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
-STOOD_US = 300_000  # a press cut this soon after the current was as high as a held motor's: it may have stood, and is not gone on with
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
@@ -54,6 +53,11 @@ LINE_M = 0.4  # the spot there moved back on its own line by up to this much bef
 DEEP_M, BLADE_M, BODY_M = 0.07, 0.36, 0.015  # the face at most this far past the platform's edge, and the truck itself, behind the blades, so far off it
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
 LET_GO_S = 0.5
+# onto a platform: by time to so far over where the blades hang free in the holes, then by the camera, which sees its top and the floor
+# both; so many looks, each no longer. Not in sight yet, a piece nearer, so often (drawn 3 cm too high it took three, 2026-12-30); not
+# answering so often, or never in sight, by the time and the lift's current alone
+STILL_OVER_M, STILL_OVER, PUT_LOOKS, PUT_LOOK_S, PIECE_M, PIECES, UNANSWERED = 0.004, 0.1, 7, 12.0, 0.010, 7, 2  # and so much of the way: the count's error
+EARLY_M = 0.02  # felt so far over the platform by the count: a current up for a moment, not it
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
@@ -409,7 +413,7 @@ class Enough(Exception):
 
 class Floor:
     """The lowering as the board's own STATE rows in the console's record tell it (the console's press has no floor stop):
-    ``landed`` once the H current stayed as high as a held motor's, timed_lift.py's rule, and the height counted to then."""
+    ``landed`` once the H current is up (put_down.py's Touch), and the height counted to then."""
 
     def __init__(self, runs, table, duty_sign, height_m, volts):
         from forklift_core.live import timed_lift as tl
@@ -422,9 +426,10 @@ class Floor:
         self.tl, self.lt, self.volts, self.rest, self.rows, self.top_ma = tl, lt, volts, b"", 0, 0
         self.est = lt.LiftTimedEstimator(table, duty_sign=duty_sign)
         self.est.set_height(height_m)
-        self.landed, self.blind, self.last, self.since, self.at = False, False, None, None, 0.0
+        self.landed, self.blind, self.last, self.since, self.at, self.touch = False, False, None, None, 0.0, Touch(lt.REPORT_GAP_US)
         self.untold_m = 0.0  # counted down while the current was not told: it may have been held all that way
-        self.stood, self.high_us = False, None  # a press ended soon after the current was up; when it last was
+        self.stood = False  # a press ended as the current was going up: it may have stood, and is not gone on with
+        self.pressing = False  # asked for now: only then a record that stops says nothing of what the forks do
         self.held_m = height_m  # the count where the current went up: the motor turns no more from there, the count does
 
     def close(self):
@@ -448,24 +453,24 @@ class Floor:
         if "CURRENT_SENSE_INVALID" in m["fault_flags"]:
             self.untold_m += max(0.0, was - self.est.height_m)
         ma, self.rows, self.at = abs(m["current_ma"][h]), self.rows + 1, m["host_ns"] / 1e9  # as insert_run.Amps: this machine's clock
-        on = m["duty_e4"][h] != 0 and "CURRENT_SENSE_INVALID" not in m["fault_flags"]
+        told = "CURRENT_SENSE_INVALID" not in m["fault_flags"]
+        down = m["duty_e4"][h] * self.est.duty_sign < 0
+        on = down and told
         self.top_ma = max(self.top_ma, ma if on else 0)
-        whole = self.last is not None and self.last[0] == now[0] and 0 <= now[1] - self.last[1] <= self.lt.REPORT_GAP_US
-        if on and ma >= self.tl.HELD_MA:
-            self.high_us = now[1]
-        elif not on and self.high_us is not None:
-            self.stood, self.high_us = self.stood or now[1] - self.high_us < STOOD_US, None
-        if self.since is not None and not on:
+        was_up = self.touch.up_us
+        self.landed = self.touch.row(now[1], down, ma if told else None)
+        up = self.touch.up_us
+        self.stood = self.stood or self.touch.cut
+        if was_up is not None and not on:
             self.est.set_height(self.held_m)  # the press ended on a held motor: the forks did not go down since the current rose
-        self.since = None if not on or ma < self.tl.HELD_MA else self.since if whole and self.since is not None else now[1]
-        if self.since is None or self.since == now[1]:
+        self.since = up
+        if up is None or up == now[1]:
             self.held_m = self.est.height_m
         self.last = now
-        self.landed = self.since is not None and now[1] - self.since >= self.tl.HELD_US
 
     def standing(self):
         """Whether the press ended, or was ending as the record was last read, with the current just up."""
-        return self.stood or self.since is not None or self.high_us is not None and self.last[1] - self.high_us < STOOD_US
+        return self.stood or self.since is not None or self.touch.rising
 
     def short_m(self):
         """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
@@ -486,7 +491,7 @@ def held(c, floor):
     def watched():
         check()
         floor.read()
-        floor.blind = floor.rows > 0 and time.monotonic() - floor.at > LATE_S
+        floor.blind = floor.pressing and floor.rows > 0 and time.monotonic() - floor.at > LATE_S
         if floor.landed or floor.blind:
             raise Enough
 
@@ -497,51 +502,137 @@ def held(c, floor):
         c.teleop, c.check = teleop, check
 
 
-async def lower(c, st, a, on_m=None):
-    """Down by drive time until the floor holds the motor; a press cut short is gone on with, as in the raise, unless the current
-    had risen before: it may stand on something, not told which. That and every other end is the person's: the forks are left as
-    they are. ``on_m``: onto a platform of that height by the map; wherever it is felt, and if it is not felt at all, the pallet is down."""
+async def over_it(c, a, on_m, face):
+    """How high (m) the forks stand over the platform by the camera; None: not told, and nothing waits longer for it than PUT_LOOK_S. Told
+    once its top and the floor beside it were seen in one picture: before that the floor alone has it as high as it was drawn, and a lower
+    one leaves the pallet in the air (Codex 2026-12-29). ``a.on_seen``: its height as seen."""
+    async def wait():
+        await c.teleop(c.hold, live=True)
+
+    on = getattr(a, "on_seen", None) or on_m
+    try:
+        g = await asyncio.wait_for(pg.ask(c, a, face, wait, on), PUT_LOOK_S)
+    except (TimeoutError, asyncio.TimeoutError, pg.NoLook) as why:
+        g, a.unanswered = {}, getattr(a, "unanswered", 0) + 1
+        c.put("put_look_none", why=str(why) or "late")
+    a.on_seen = g.get("step_m") or getattr(a, "on_seen", None)
+    c.put("put_look", on_m=on, over_m=g.get("over_m"), step_m=g.get("step_m"))
+    return g.get("over_m") if a.on_seen else None
+
+
+async def hang_free(c, a, on_m, face, floor):
+    """The forks brought to where the blades hang free in the holes of the pallet standing on the platform, up or down, by the camera:
+    how high over it (m), None where it does not tell. ``floor`` watches the current of the taps (``held``)."""
+    over = None
+    for _ in range(PUT_LOOKS):
+        got = await over_it(c, a, on_m, face)
+        if got is None:
+            return over if over is not None and pg.OVER_GOES_M[0] <= over <= pg.OVER_GOES_M[1] else None
+        over, floor.pressing = got, True
+        try:
+            if not await pg.trim(c, a, over, again=True):
+                return over
+        finally:
+            floor.pressing = False
+    return None
+
+
+async def freed(c, a, on_m, face, up=False):
+    """``hang_free`` after the lowering is over, the steering held and the current watched yet: None where the camera does not tell or
+    they stood on it again (then a little up once more, by time). ``up``: a little up first."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
-    t, high = pg.lift_table(a, top=True), a.lift_cm / 100.0
-    volts, lift = (c.state.get("battery") or {}).get("v"), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
-    floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
-    left = whole = t.lower_s(high, loaded=True, volts=volts)
-    c.put("lower", height_m=high, press_s=whole, volts=volts)
-    cut, end = None, time.monotonic() + FIRST_ROW_S
+    lift = load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
+    floor = Floor(Path(a.runs_dir), pg.lift_table(a, top=True), 1 if lift is None else int(lift.value("duty_sign")), on_m, None)
     try:
         with held(c, floor):
-            while not floor.rows:  # no current told: the floor would not be felt
+            await c.neutral(LET_GO_S)
+            if up:
+                await pg.tap(c, a, "up", FLOAT_M)
+            return await hang_free(c, a, on_m, face, floor)
+    except Enough:
+        floor.landed = False
+        with held(c, floor):
+            await c.neutral(LET_GO_S)
+            await pg.tap(c, a, "up", FLOAT_M)
+        return None
+    finally:
+        floor.close()
+
+
+async def lower(c, st, a, on_m=None, face=None, high=None):
+    """Down by drive time to the end of the lift's rail, where its motor is held; a press cut short is gone on with, as in the raise,
+    unless the current had risen before: it may stand on something, not told which. That and every other end is the person's: the forks
+    are left as they are.
+
+    ``on_m``: onto a platform of that height by the map. Not to the end: down until the blades hang free in the holes, the pallet standing,
+    as they were to go into it -- by time to a little over that, then by the camera (``face``: where it is to look for the pallet) with
+    short taps. Felt before that, it stands: nothing is pressed on, for that lifts the truck's front (2026-12-29). The camera not telling,
+    down until it is felt; and if it is not felt at all, the pallet is down. True: the blades hang free by the camera. ``high``: gone on with
+    from so high, a current having been up well over the platform."""
+    from forklift_core.plant.real_vehicle import load_real_vehicle
+
+    t, again, high = pg.lift_table(a, top=True), high is not None, a.lift_cm / 100.0 if high is None else high
+    volts, lift = (c.state.get("battery") or {}).get("v"), load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
+    floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
+    whole = t.lower_s(high, loaded=True, volts=volts)
+    c.put("lower", height_m=high, press_s=whole, volts=volts, on_m=on_m)
+    cut, over, gone, a.on_seen, a.unanswered = None, None, 0.0, None, 0
+    end = moved = time.monotonic() + FIRST_ROW_S
+
+    async def down(left):
+        """``left`` s of driving down; the seconds of a press after which none more is made, else None."""
+        nonlocal moved, gone
+        moved = time.monotonic()
+        while left > 0.02:
+            one, since, shown = round(min(pg.PRESS_S, left), 2), time.monotonic_ns(), None
+            c.press, floor.pressing = None, True
+            try:
+                await s.run_lift(c, st, "down", one)
+            except s.NotBegun as why:
+                shown = str(why)
+                await c.neutral(0.5)
+            finally:
+                floor.pressing = False
+            if shown is not None or c.press[2] < one - 0.1:
+                drove, why = await pg.press_told(c, a, since, shown or c.cut, "down")
+                floor.read()  # to the press's end
+                c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut, stood=floor.stood)
+                one = drove if drove is not None else 0.0 if c.press is None else c.press[2]
+                if floor.stood or one <= 0.0 and time.monotonic() - moved > pg.STILL_S:
+                    return one
+                say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 내려감) — 남은 만큼 이어 누릅니다")
+            else:
+                floor.read()
+                if floor.stood and (on_m is not None or floor.short_m() > 0.0):  # held at the piece's end, and not at the rail's
+                    return None
+            if one > 0.0:
+                moved = time.monotonic()
+            left, gone = left - one, gone + max(0.0, one)
+        return None
+
+    try:
+        with held(c, floor):
+            while not floor.rows:  # no current told: the end would not be felt
                 c.check()
                 if time.monotonic() > end:
-                    raise End("승강 전류 기록이 안 들어와 바닥에 닿는 것을 알 수 없음(콘솔 기록이 꺼졌는지, --runs-dir 이 맞는지) — 내리지 않았습니다")
+                    raise End("승강 전류 기록이 안 들어와 끝까지 내려온 것을 알 수 없음(콘솔 기록이 꺼졌는지, --runs-dir 이 맞는지) — 내리지 않았습니다")
                 await c.teleop(c.hold, live=True)
                 await asyncio.sleep(d.SEND_S)
-            moved = time.monotonic()
-            while left > 0.02:
-                one, since, shown = round(min(pg.PRESS_S, left), 2), time.monotonic_ns(), None
-                c.press = None
-                try:
-                    await s.run_lift(c, st, "down", one)
-                except s.NotBegun as why:
-                    shown = str(why)
-                    await c.neutral(0.5)
-                if shown is not None or c.press[2] < one - 0.1:
-                    drove, why = await pg.press_told(c, a, since, shown or c.cut, "down")
-                    floor.read()  # to the press's end
-                    c.put("press_cut", why=why, drove_s=drove, shown=shown or c.cut, stood=floor.stood)
-                    one = drove if drove is not None else 0.0 if c.press is None else c.press[2]
-                    if floor.stood and on_m is None or one <= 0.0 and time.monotonic() - moved > pg.STILL_S:
-                        cut = one
+            if on_m is None:
+                cut = await down(whole)
+            else:
+                speed = t.speed(-1, loaded=True, volts=volts)
+                cut = await down(pg.TAP_DEAD_S + max(0.0, (high - on_m - pg.OVER_M) * (1.0 - STILL_OVER) - STILL_OVER_M) / speed)
+                for k in range(PIECES + 1):  # nearer by a piece where the camera does not see both yet
+                    if cut is not None or floor.stood:
                         break
-                    say(f"  승강이 잠깐 끊김({why}, {one:.2f} s 내려감) — 남은 만큼 이어 누릅니다")
-                else:
-                    floor.read()
-                    if on_m is None and floor.stood and floor.short_m() > 0.0:  # held at the piece's end, and not by the floor
+                    over = await hang_free(c, a, on_m, face, floor)
+                    if over is not None or k == PIECES or a.unanswered >= UNANSWERED:
                         break
-                if one > 0.0:
-                    moved = time.monotonic()
-                left -= one
+                    cut = await down(pg.TAP_DEAD_S + PIECE_M / speed)
+                if over is None and cut is None and not floor.stood:
+                    cut = await down(whole - gone)  # until it is felt
     except Enough:
         pass
     except s.Passing as why:
@@ -551,29 +642,46 @@ async def lower(c, st, a, on_m=None):
         raise
     finally:
         floor.close()
-        pg.note(a, height_m=floor.held_m + floor.untold_m, down=floor.landed and floor.short_m() == 0.0 or on_m is not None and floor.landed, left_s=None)
+        felt = floor.landed or on_m is not None and floor.stood
+        early = on_m is not None and felt and not again and floor.held_m - on_m > EARLY_M
+        # ``resting``: the blades on the platform yet, brought off it before the way out, by another program too
+        pg.note(a, height_m=on_m + over if over is not None else floor.held_m + floor.untold_m, resting=on_m is not None and felt and over is None,
+                down=floor.landed and floor.short_m() == 0.0 if on_m is None else over is not None or felt and not early, left_s=None)
     c.put("lowered", landed=floor.landed, blind=floor.blind, height_m=floor.est.height_m, error_m=floor.est.error_m, uncertain=floor.est.uncertain,
-          rows=floor.rows, top_ma=floor.top_ma, press=c.press)
-    there = None if on_m is None else lowered_onto(felt=floor.landed, driven=cut is None and not floor.blind,  # a current up
-                                                  # for less than that is pressed on: it rises again
+          rows=floor.rows, top_ma=floor.top_ma, press=c.press, over_m=over)
+    if over is not None:
+        c.put("on_platform", felt=felt, off_m=None, over_m=over)
+        say(f"플랫폼에 놓음 (포크는 면에서 {over * 1000:.0f} mm 떠 있음, 전류 최대 {floor.top_ma / 1000:.1f} A)", big=True)
+        return True
+    if early:  # the count may be as far off itself: the camera first, and pressed again only where it does not tell
+        over = await freed(c, a, on_m, face)
+        if over is None:
+            say(f"  셈으로는 플랫폼보다 {(floor.held_m - on_m) * 100:.0f} cm 위에서 전류가 오름 — 한 번 더 내려 봅니다")
+            return await lower(c, st, a, on_m, face, high=floor.held_m)
+        pg.note(a, height_m=on_m + over, down=True, resting=False)
+        c.put("on_platform", felt=True, off_m=None, over_m=over)
+        say(f"플랫폼에 놓음 (포크는 면에서 {over * 1000:.0f} mm 떠 있음, 전류 최대 {floor.top_ma / 1000:.1f} A)", big=True)
+        return True
+    there = None if on_m is None else lowered_onto(felt=felt, driven=cut is None and not floor.blind,
                                                   counted_m=floor.held_m + floor.untold_m, platform_m=on_m, from_m=high)
     if there is not None:
         felt, off = there.felt, there.off_m
-        c.put("on_platform", felt=felt, off_m=off)
-        pg.note(a, down=True)
+        c.put("on_platform", felt=felt, off_m=off, over_m=None)
+        pg.note(a, down=True, resting=True)
         say("플랫폼에 닿음" if there.sure else f"  주의: 플랫폼 높이({on_m * 100:.0f} cm)보다 {abs(off) * 100:.0f} cm {'위' if off > 0.0 else '아래'}에서 닿음 — "
             "적은 높이나 자리가 다를 수 있습니다. 놓은 것으로 보고 이어 갑니다" if felt else "  주의: 끝까지 내렸는데 닿은 것을 못 느낌 — 놓은 것으로 보고 이어 갑니다", big=True)
-        return
+        return False
     look = f"포크와 팔레트를 보고, 다 내려와 있으면 {OUT_AGAIN} 으로 빼고, 아직 떠 있으면 {DOWN_AGAIN} <지금 높이> 로 다시 내리세요"
     if not floor.landed and floor.blind:
         raise End(f"누르는 동안 승강 전류 기록이 끊겨 멈춤 — {look}")
     jammed = cut is None and floor.stood and floor.short_m() > 0.0  # at the end of a piece
     if not floor.landed and not jammed:
         raise End(f"내리기가 {cut:.2f} s 만에 끊김 — {look}" if cut is not None else
-                  f"{whole:.1f} s 내렸지만 바닥에 닿은 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
+                  f"{whole:.1f} s 내렸지만 끝까지 내려온 전류가 안 보임(최대 {floor.top_ma / 1000:.1f} A, 기록 {floor.rows} 줄) — {look}")
     if floor.short_m() > 0.0:
-        raise End(f"바닥보다 약 {floor.short_m() * 100:.0f} cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. {look}")
-    say(f"바닥에 닿음 (세어 온 높이 {floor.held_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
+        raise End(f"맨 아래보다 약 {floor.short_m() * 100:.0f} cm 위에서 걸린 것 같음 — 밑에 무엇이 있는지, 팔레트가 바로 놓였는지 보세요. {look}")
+    say(f"끝까지 내려옴 (세어 온 높이 {floor.held_m * 100:.1f} cm, 전류 {floor.top_ma / 1000:.1f} A)", big=True)
+    return False
 
 
 def inside(go, kept):
@@ -584,20 +692,11 @@ def inside(go, kept):
     go.room0 = go.shape.room(go.pose)
 
 
-async def afloat(c, a):
-    """The blades a little off the platform, not to drag it along. The console takes a press up only once the one down was let go
-    of; the steering stays on its command meanwhile, as in ``held``."""
-    teleop = c.teleop
-
-    async def still(_, *, live, **f):
-        await teleop(c.hold, live=True, **f)
-
-    c.teleop = still
-    try:
-        await c.neutral(LET_GO_S)
-        await pg.tap(c, a, "up", FLOAT_M)
-    finally:
-        c.teleop = teleop
+async def afloat(c, a, on_m, face=None):
+    """The blades off the platform they stand on, not to drag it along: a little up by time, then where the camera has them hang free. The
+    console takes a press up only once the one down was let go of."""
+    over = await freed(c, a, on_m, face, up=True)
+    pg.note(a, resting=False, **({} if over is None else {"height_m": on_m + over}))
 
 
 async def withdraw(c, go):
@@ -687,9 +786,13 @@ async def run(c, st, a):
                 pg.note(a, put=None)
             if put is None:
                 await nearer(c, go)
-            await lower(c, st, a, None if put is None else put["on_m"])
-            if put:
-                await afloat(c, a)
+            face = go.pa.to_face(go.pose, go.rear_x)
+            free = await lower(c, st, a, None if put is None else put["on_m"], face)
+            if put and not free:
+                await afloat(c, a, put["on_m"], face)
+        elif put and m.get("resting"):  # the program before this one ended before the blades were off the platform
+            await afloat(c, a, put["on_m"], go.pa.to_face(go.pose, go.rear_x))
+        if a.kind != "out":
             inside(go, kept)  # till now the pallet went along on the forks; on the floor (out) what the turning wheel shifted counts
         go.on_m = put["on_m"] if put else 0.0
         if a.until == "out":
