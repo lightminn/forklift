@@ -720,3 +720,46 @@ def test_a_truck_turned_to_the_platform_keeps_its_corner_off_it():
     drawn = [platform(AT, 0.16, 0.12)]
     deep = [0.16 - math.dist(pp.on_platform(drawn, AT, SH, (-ahead, 0.0, math.radians(deg)))["at"][:2], AT[:2]) for deg in (0.0, 4.0, -4.0)]
     assert deep[0] - deep[1] == pytest.approx(pp.HALF_M * math.sin(math.radians(4.0)), abs=0.002) and deep[1] == pytest.approx(deep[2])
+
+
+@pytest.mark.parametrize("deg", [-5.0, 0.0, 5.0])
+@pytest.mark.parametrize("off", [(0.0, 0.0, 0.0), (0.0, 0.05, math.radians(4.0))])
+def test_the_truck_stops_with_its_corner_off_a_platform_seen_turned(tmp_path, monkeypatch, deg, off):
+    """Codex 2026-12-30: the truck stands by the drawn platform, 4 deg turned to it with the pallet, and the camera has it 5 deg turned the other
+    way: the corner would be 1 cm in it."""
+    kept, at = (-1.015, -0.080, math.radians(4.0)), [0.04, 0.0, 0.0]
+    drawn = [0.30, 0.0, 0.0, 0.60, 0.80, 0.12]
+    w = math.radians(deg)
+    real = [0.30 * math.cos(w), 0.30 * math.sin(w), w, *drawn[3:]]
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=list(kept))
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    c = Eyes(tmp_path, real, at=off)
+    c.state["goto"]["localize"] = {"platforms": [drawn]}
+    a = there(c, looks=tmp_path, at=at)
+    here, left = dict(c.kept)["place"]["pose"], -pp.pg.noted(a)["short"]["pose"][0]
+    end = pp.after(here, (left, 0.0, 0.0))
+    front = [pp.after(end, (SH.axle_tip - pp.BLADE_M, y, 0.0)) for y in np.linspace(-pp.HALF_M, pp.HALF_M, 73)]
+    off_m = min(-(p[0] * math.cos(w) + p[1] * math.sin(w)) for p in front if abs(p[1] * math.cos(w) - p[0] * math.sin(w)) < 0.40)
+    assert pp.BODY_M - 0.002 < off_m < 0.06
+    assert pp.outside_m(real, pp.straight_on(a.placed, left, turn=kept[2]), SH) <= pp.OUTSIDE_M
+
+
+@pytest.mark.parametrize("why", ["no_spot", "asks"])
+def test_where_a_turned_truck_has_no_room_it_stands_straight_as_before(tmp_path, monkeypatch, why):
+    """Codex 2026-12-30: a way 1.20 m wide takes the loaded truck straight, asked before the pick, and not 4 deg turned."""
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
+    kept = (-1.015, 0.01, math.radians(4.0))
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=list(kept))
+
+    class Narrow(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and not f.get("confirm") and abs(f["yaw"] - math.radians(AT[2])) > 0.01:
+                self.state["goto"]["snap"].update(dict(pose=None, reason="no_spot") if why == "no_spot" else dict(confirm=True))
+            return r
+
+    c = Narrow()
+    a = there(c, looks=tmp_path)
+    goals = [f for k, f in c.asked if k == "goto_set"]
+    assert [round(math.degrees(f["yaw"])) for f in goals] == [94, 90] and goals[1]["goal"] == pytest.approx(pp.standing(AT, SH)[:2])
+    assert a.placed[2] == pytest.approx(86.0) and pp.pg.on_forks(a) == pytest.approx(kept)  # where it truly comes to lie
