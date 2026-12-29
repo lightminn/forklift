@@ -483,3 +483,87 @@ def test_one_wrong_read_leaves_the_decks_side_with_the_others():
     for aside in (0.0, 0.0, 0.05, 0.0):
         sight.took(deck_read(p, 0.0, aside), -0.34, (0.0, 0.0, 0.0))
     assert sight.side(0.0, (0.0, 0.0, 0.0)) == pytest.approx(-0.006, abs=1e-6)
+
+
+def rolled(p, do):
+    """``p`` after the ways of a ("shift", on[, bend]) or an ("aim", back, on, bend)."""
+    if do[0] == "shift":
+        return pa.on_bend(p, do[1], do[2] if len(do) > 2 else 0.0)
+    return pa.on_bend(pa.on_bend(p, -do[1], 0.0), do[2], do[3])
+
+
+# as the truck stood before its two drives to line up of 2026-12-29 that took 18 s each: rough, and sure 0.3 m on
+@pytest.mark.parametrize("p", [(-1.953, 0.130, -0.040), (-2.002, 0.097, -0.093)])
+def test_a_rough_look_goes_on_bent_so_that_the_blades_point_into_the_pockets(p):
+    loop = pa.Loop(S, bend=0.25)
+    do = loop.looked(True, p, False)
+    assert do[0] == "shift" and do[1] == pytest.approx(S.lens(p) - pa.SURE_TO_M) and S.way_in_gap(p) < 0.005
+    assert loop.looked(True, rolled(p, do), True)[0] == "in" and S.way_in_gap(rolled(p, do)) > 2 * pa.GAP_GO_M
+    assert pa.Loop(S).looked(True, p, False) == ("shift", do[1])  # with no bend to go by: straight on, as before
+
+
+@pytest.mark.parametrize("p, back", [((-1.642, 0.069, -0.017), False), ((-1.626, 0.037, -0.074), False), ((-1.424, 0.060, -0.02), True)])
+def test_a_sure_look_aims_the_blades_before_it_lines_the_truck_up(p, back):
+    loop = pa.Loop(S, bend=0.25)
+    do = loop.looked(True, p, True)
+    assert do[0] == "aim" and (do[1] > 0.0) is back, do
+    end = rolled(p, do)
+    assert S.tip(end) >= pa.NEAR_TIP_M and loop.drives == 0
+    assert loop.looked(True, end, True) == ("in", -S.insert)
+    assert pa.Loop(S).looked(True, p, True) == ("drive",)
+
+
+def test_aimed_twice_and_still_beside_it_is_lined_up():
+    loop, p = pa.Loop(S, bend=0.25), (-1.642, 0.069, -0.017)
+    assert [loop.looked(True, p, True)[0] for _ in range(3)] == ["aim", "aim", "drive"]
+    assert loop.drove("arrived") == ("look",) and loop.looked(True, p, True)[0] == "aim"  # after a drive anew
+
+
+@pytest.mark.parametrize("p, blocked", [(at(0.35, y=0.30), False), (at(0.35, y=0.30, deg=-20.0), False), ((-1.642, 0.069, -0.017), True)])
+def test_what_no_bend_brings_in_or_a_thing_stands_before_is_lined_up_or_gone_round(p, blocked):
+    assert pa.Loop(S, bend=0.25).looked(True, p, True, blocked=blocked) == ("drive",)
+
+
+def test_with_room_enough_it_does_not_bend():
+    p = at(0.66, y=0.005)
+    assert pa.Loop(S, bend=0.25).looked(True, p, False) == ("shift", pytest.approx(S.lens(p) - pa.SURE_TO_M))
+
+
+def test_a_bent_way_on_ends_before_a_platform_the_straight_one_passes():
+    side = Rectangle(0.0, 0.47, 0.30, 0.10, 0.0)  # left of the truck's nose, 6 cm beside its straight way
+    p = (-1.6, 0.0, 0.0)
+    assert pa.straight_room(p, 0.30, [side], FP) == pytest.approx(0.30)
+    assert pa.straight_room(p, 0.30, [side], FP, 0.25) < 0.25
+
+
+def test_where_there_is_no_room_to_aim_it_goes_on_as_without():
+    enough, narrow, far = at(0.15, y=0.030), (-1.642, 0.069, -0.017), (-1.953, 0.130, -0.040)  # 15 mm; 0 mm; seen roughly
+    for p, sure, then in ((enough, True, ("in", -S.insert)), (narrow, True, ("drive",)), (far, False, ("shift", pytest.approx(S.lens(far) - pa.SURE_TO_M)))):
+        loop = pa.Loop(S, bend=0.25, can=lambda *_a: False)
+        assert loop.looked(True, p, sure) == then and loop.aims == 0
+    asked = []
+    loop = pa.Loop(S, bend=0.25, can=lambda _p, back, _on, _k: asked.append(back) or back > 0.0)
+    do = loop.looked(True, narrow, True)
+    assert do[0] == "aim" and do[1] == asked[-1] > 0.0 and asked[0] == 0.0  # the next that has room
+
+
+def test_a_way_in_left_is_aimed_better_or_lined_up():
+    loop, p = pa.Loop(S, bend=0.25), at(0.35, y=0.024)
+    assert loop.looked(True, p, True)[0] == "in" and loop.went_in("closing", at(-0.05, y=0.024), -S.insert) == ("back",)
+    do = loop.looked(True, p, True)
+    assert do[0] == "aim" and S.way_in_gap(rolled(p, do)) > S.way_in_gap(p) + pa.BETTER_M
+
+
+def test_a_little_nearer_and_back_again_is_not_for_ever():
+    """Codex: read roughly at 35 cm, not at 28, back by the 7 cm there were behind it, and so on."""
+    loop, rough, did = pa.Loop(S), at(0.35), []
+    while len(did) < 40 and "drive" not in did:
+        did += [loop.looked(True, rough, False)[0], *(loop.looked(False, at(0.28), False)[0] for _ in range(2))]
+    assert did.count("drive") and len(did) <= 12
+
+
+def test_ways_not_found_are_counted_since_the_last_one_driven():
+    loop = pa.Loop(S)
+    for _ in range(3):
+        assert loop.drove("no_path:x")[0] == loop.drove("no_path:x")[0] == "shift" and loop.drove("arrived") == ("look",)
+    assert [loop.drove("no_path:x")[0] for _ in range(3)] == ["shift", "shift", "end"]

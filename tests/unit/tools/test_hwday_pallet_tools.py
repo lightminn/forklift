@@ -85,6 +85,18 @@ def test_a_thing_on_the_blades_way_stops_the_look(look2):
     assert "포크가 지나갈 자리에 물건이 보임" in g["say"][0]
 
 
+def test_what_lies_low_beside_the_way_is_told_for_a_bend(look2):
+    """Beside the left blade's way, 6 cm off it: straight on goes clear, and where it lies is kept for pallet_go.py's bend."""
+    s, rows = look2
+    plain = pl.judge(rows, (0.0, 0.0, 0.0), s)
+    at, wide = s["blades"][0]
+    x, y = s["tip_x"] + 0.04, at + math.copysign(wide / 2 + 0.06, at)
+    g = pl.judge([{**r, "low": r["low"] + [[round(x * 1000), round(y * 1000)]] * 20} for r in rows], (0.0, 0.0, 0.0), s)
+    assert g["ok"] and g["face"] == plain["face"]
+    assert all([round((x + s["rear_x"]) * 1000), round(y * 1000)] in f for f in g["ahead_mm"])
+    assert not any([round((x + s["rear_x"]) * 1000), round(y * 1000)] in f for f in plain["ahead_mm"])
+
+
 def test_the_insert_depth_comes_from_the_spec():
     s = pl.setup(REPO)
     deck = float(s["spec"].deck_depth_m)

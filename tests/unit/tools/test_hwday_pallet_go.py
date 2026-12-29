@@ -1755,3 +1755,69 @@ def test_a_frame_put_in_place_twice_counts_once(go):
     eyes.over.set()
     eyes.files.join(2.0)
     assert [g["wall"] for g in eyes.came] == [5.0, 6.0]
+
+
+@pytest.mark.parametrize("files, p, behind, ways", [
+    ((), (-1.626, 0.037, -0.074), None, [("on", 0.19)]),  # the truck's sure look of 2026-12-29 that a drive of 18 s followed
+    (("always_line_up",), (-1.626, 0.037, -0.074), None, ["drive"]),
+    ((), (-1.424, 0.060, -0.02), None, [("back", 0.15), ("on", 0.13)]),  # too near for a bend to do: straight back first
+    ((), (-1.424, 0.060, -0.02), 0.10, ["drive"])])  # a platform right behind: as before, planned
+def test_the_blades_are_aimed_at_the_pockets_and_the_truck_is_not_lined_up(go, monkeypatch, files, p, behind, ways):
+    did, angles, looks = [], [], []
+
+    async def aimed(self, want, **_):
+        angles.append(want)
+        return want, 0.0
+
+    async def roll(leg, cmd, way, done, watch=None, speed=None):
+        k, on = 0.0 if cmd == 0.0 else go.steer_k, 0.0
+        while not done(go.pose, 0.0):
+            go.pose, on = go.pa.on_bend(go.pose, way * 0.005, k), on + 0.005
+        did.append(("on" if way > 0 else "back", pytest.approx(on, abs=0.02)))
+        return "arrived"
+
+    async def align():
+        did.append("drive")
+        go.pose = (-(0.28 + go.shape.axle_tip), 0.0, 0.0)
+        return "arrived"
+
+    async def look():
+        looks.append(go.pose)
+        return True
+
+    motor_for = go.steer.motor_for
+
+    def bent(k):
+        go.steer_k = k
+        return motor_for(k)
+
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    monkeypatch.setattr(go.steer, "motor_for", bent)
+    for f in files:
+        (go.a.looks / f).write_text("")
+    if behind is not None:
+        go.c.state = _drawn(-go.footprint.rear_m - behind)
+    go.roll, go.align, go.look, go.pose = roll, align, look, p
+    assert asyncio.run(go.run()) == "in"
+    assert did == ways and len(looks) == 2 and go.shape.way_in_gap(looks[-1]) > 0.02
+    assert len(go.did) == 1  # and in, with no more in between
+
+
+def test_a_bend_is_rolled_only_where_there_is_room_for_it(go):
+    p, back, on, k = (-1.44, 0.064, math.radians(-3.1)), 0.15, 0.15, -0.10
+    go.pose = p
+    assert go.can_aim(p, 0.0, on, k) and go.can_aim(p, back, on, k)
+    go.c.state = _drawn(-go.footprint.rear_m - 0.15)
+    assert not go.can_aim(p, back, on, k) and go.can_aim(p, 0.0, on, k)
+    go.c.state = {}
+    go.tight, go.bounds = "BESIDE", type(go.bounds)(go.bounds.x_min_m, go.bounds.x_max_m, -0.97, 0.38)  # a trailer's wall (Codex): its tail
+    assert not go.can_aim(p, back, on, k) and go.can_aim((-1.44, 0.0, 0.0), 0.0, on, k)
+
+
+@pytest.mark.parametrize("y_mm, clear", [(-140, False), (-240, True), (0, True)])
+def test_a_low_thing_the_bend_would_reach_and_straight_on_not(go, y_mm, clear):
+    """Codex: 15 cm before the tips, 14 cm to the right, straight on clear of the right blade."""
+    p, on, k = (-1.64, 0.030, 0.0), 0.20, -0.101
+    go.pose = p
+    go.seen = {"stops": [], "ahead_mm": [[[1440 + a, y_mm - b] for a in range(0, 12, 3) for b in range(0, 15, 3)]] * 4}
+    assert go.can_aim(p, 0.0, on, k) is clear and go.can_aim(p, 0.0, on, 0.0)
