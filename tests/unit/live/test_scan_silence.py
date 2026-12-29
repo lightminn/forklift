@@ -1,7 +1,11 @@
 """One row for each time the scans stayed away, with what the scan service's adapters counted (live/scan_silence.py)."""
 
 import json
+import os
 import socket
+import time
+
+import pytest
 
 from forklift_core.live.scan_silence import ScanSilences
 
@@ -24,6 +28,8 @@ def watched(tmp_path, gaps_ms):
         for _ in range(150 if gap is None else gap // 20):
             now += 20 * MS
             s.tick(now, rx)
+            if s._reader is not None:  # noqa: SLF001
+                s._reader.join(1.0)  # noqa: SLF001 -- the ticks here take no time
         rx = now
     sock.close()
     return rows
@@ -51,4 +57,27 @@ def test_no_adapter_beside_it_or_a_broken_file_is_a_row_all_the_same(tmp_path):
     s = ScanSilences(None, rows.append)
     for now, rx in ((0, 0), (900 * MS, 900 * MS), (2500 * MS, 2400 * MS)):
         s.tick(now, rx)
+    s._reader.join(1.0)  # noqa: SLF001
+    s.tick(2520 * MS, 2400 * MS)
     assert rows[0]["adapters"] == {} and rows[0]["gap_s"] == 0.9
+
+
+@pytest.mark.parametrize("held", ['{"senders": 1}', "[" * 100000, "[1]", "null"])
+def test_whatever_a_status_file_holds_is_no_end_of_the_run(tmp_path, held):
+    (tmp_path / "status_scan.sock.json").write_text(held)
+    assert len(watched(tmp_path, [100, 600])) == 1
+
+
+def test_a_read_that_never_ends_holds_no_tick():
+    rows, s = [], ScanSilences(None, None)
+    s.emit = rows.append
+    s._reads = lambda row: time.sleep(0.5)  # noqa: SLF001
+    began = time.monotonic()
+    for k in range(200):
+        s.tick(k * 20 * MS, (k // 30) * 600 * MS)  # a silence every 0.6 s
+    assert time.monotonic() - began < 0.3 and s._reader is not None and rows == []  # noqa: SLF001
+
+
+def test_a_pipe_in_the_file_s_place_is_passed_over(tmp_path):
+    os.mkfifo(tmp_path / "status_scan.sock.json")
+    assert watched(tmp_path, [100, 600])[0]["adapters"] == {}
