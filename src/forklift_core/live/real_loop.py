@@ -1052,6 +1052,12 @@ class RealLoop:
             self._cause = (int(now_ns), why)
         return why
 
+    def _inserting(self) -> bool:
+        """The running mission's own ``insert``: until it is adopted, the phase is still the one the last mission ended in."""
+        core = self.core
+        return core.ms.phase == "insert" and core.commands.status in self.MISSION_ACTIVE \
+            and core.commands.adopted_id == core.commands.mission_id
+
     def _recovery_tick(self, now_ns: int, t: float) -> None:
         """P4b-2 (design §2 items 8, 9, 11), at the tick head; nothing without a claim. A new claim whose record was
         open (or missing or broken: open unconfirmed) restores the core's field recovery. The mission entering
@@ -1075,7 +1081,7 @@ class RealLoop:
         if self.recovery_writer is None:
             self.recovery_writer = RecoveryWriter()
         cmds, ir = core.commands, self._insert_record
-        if (core.ms.phase == "insert" and cmds.status in self.MISSION_ACTIVE and core.field_recovery is None
+        if (self._inserting() and core.field_recovery is None
                 and (ir is None or ir["mission_id"] != cmds.mission_id)):  # a restored recovery holds the wheels
             mission = cmds.mission
             state = self.host.state
@@ -1311,7 +1317,7 @@ class RealLoop:
         if getattr(self.transport, "ownership", None) is None:
             return None
         core = self.core
-        if core.ms.phase != "insert" or core.commands.status not in self.MISSION_ACTIVE:
+        if not self._inserting():
             return None
         ir = self._insert_record
         if ir is not None and ir["mission_id"] == core.commands.mission_id:
@@ -2846,7 +2852,7 @@ class RealLoop:
         ``goes_in_aside`` it is recorded alone; with no word of the camera nothing changes."""
         core, seen, rl = self.core, self._insert_ends, self._relook
         mid = core.commands.mission_id
-        if (seen is None or self._aside_said == mid or core.ms.phase != "insert" or core.commands.status not in self.MISSION_ACTIVE
+        if (seen is None or self._aside_said == mid or not self._inserting()
                 or not self.ASIDE_TO_M <= seen["tips_to_face_m"] <= self.ASIDE_FROM_M or seen["gap_m"] >= self.ASIDE_GAP_M
                 or int(now_ns) - seen["read_ns"] > self.ASIDE_READ_S * 1e9):
             return False
