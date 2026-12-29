@@ -2,9 +2,9 @@
 
 import numpy as np
 import pytest
+from test_floor_refit import K, _mount, _scene
 
 from forklift_core.perception import fork_height as fh
-from test_floor_refit import K, _mount, _scene
 
 DOWN, PITCH = 0.334, 1.8
 KK = (K.fx, K.fy, K.cx, K.cy)
@@ -44,17 +44,49 @@ def test_the_same_frame_gives_the_same_height():
     assert fh.floor_under(d, KK, UP) == fh.floor_under(d, KK, UP)
 
 
+def _lift(h, t, count, true, to, *, fast=1.0, place=0.0, seen=True, step=0.02):
+    """The forks driven from ``count`` until the count is ``to``, the lift ``fast`` times as fast as counted; readings on the way."""
+    while abs(to - count) > 1e-9:
+        d = max(-step, min(step, to - count))
+        t, count, true = t + 0.3, count + d, true + d * fast
+        h.seen(t, count, DOWN + true + place if seen else None)
+    return t, count, true
+
+
+@pytest.mark.parametrize("fast", [0.85, 1.0, 1.15])
+@pytest.mark.parametrize("place", [-0.009, 0.0, 0.008])
+def test_a_lift_is_told_by_what_the_camera_saw_it_do(fast, place):
+    h = fh.ForkHeight(DOWN)
+    h.seen(0.0, 0.0, DOWN + place)
+    t, count, true = _lift(h, 0.0, 0.0, 0.0, 0.20, fast=fast, place=place)
+    got = h.now(t, count)
+    assert got.m == pytest.approx(true, abs=1e-6) and got.source == "camera"
+    t, count, true = _lift(h, t + 5.0, count, true, 0.05, fast=fast, place=place)
+    assert h.now(t, count).m == pytest.approx(true, abs=1e-6)
+
+
+def test_the_floor_of_another_place_does_not_move_forks_that_stand():
+    h = fh.ForkHeight(DOWN)
+    h.seen(0.0, 0.0, DOWN)
+    t, count, true = _lift(h, 0.0, 0.0, 0.0, 0.10)
+    for i, off in enumerate([0.003, -0.006, 0.009, -0.009, 0.0]):
+        assert h.seen(t + 5.0 * (i + 1), count, DOWN + true + off)
+        assert h.now(t + 5.0 * (i + 1), count).m == pytest.approx(0.10, abs=1e-6)
+    assert h.seen(t + 60.0, count, DOWN + 0.10 - 0.016)  # further off than a place makes it: followed that far
+    assert h.now(t + 60.0, count).m == pytest.approx(0.10 - 0.006, abs=1e-6)
+
+
 def test_the_count_goes_on_from_the_last_reading_while_the_floor_is_hidden():
     h = fh.ForkHeight(DOWN)
     assert h.now(0.0, 0.0) == fh.Height(0.0, "time", None)
-    assert h.seen(1.0, 0.10, DOWN + 0.112)  # the lift ran a little faster than counted
-    now = h.now(1.2, 0.10)
-    assert now.m == pytest.approx(0.112) and now.source == "camera"
-    for t in range(2, 60):  # hidden for a minute, going up 5 cm meanwhile: never without a height, never held up
-        assert not h.seen(t, 0.10 + min(0.05, 0.01 * (t - 2)), None)
-        assert h.now(t, 0.10 + min(0.05, 0.01 * (t - 2))).source == "time"
-    assert h.now(60.0, 0.15).m == pytest.approx(0.162)
-    assert h.seen(60.0, 0.15, DOWN + 0.158) and h.now(60.0, 0.15) == fh.Height(pytest.approx(0.158), "camera", 0.0)
+    h.seen(0.0, 0.0, DOWN)
+    t, count, true = _lift(h, 0.0, 0.0, 0.0, 0.10, fast=1.1)
+    held = h.now(t, count).m
+    t, count, true = _lift(h, t, count, true, 0.15, fast=1.1, seen=False)  # never without a height, never held up
+    got = h.now(t + 60.0, count)
+    assert got.source == "time" and got.m == pytest.approx(held + 0.05)
+    assert h.seen(t + 61.0, count, DOWN + true) and h.now(t + 61.0, count).source == "camera"
+    assert h.now(t + 61.0, count).m == pytest.approx(true, abs=0.0051)
 
 
 @pytest.mark.parametrize("wrong", [1, 2, 3])
@@ -64,10 +96,10 @@ def test_a_few_wrong_readings_do_not_move_it(wrong):
     for i in range(wrong):
         assert not h.seen(0.1 * (i + 1), 0.10, DOWN + 0.02)
     assert h.now(0.4, 0.10).m == pytest.approx(0.10)
-    assert h.seen(0.5, 0.10, DOWN + 0.101)
+    assert h.seen(0.5, 0.10, DOWN + 0.101) and h.now(0.5, 0.10).m == pytest.approx(0.10)
 
 
-def test_readings_that_go_on_alike_against_the_count_are_right():
+def test_readings_that_go_on_alike_against_the_height_told_are_right():
     h = fh.ForkHeight(DOWN)
     h.seen(0.0, 0.10, DOWN + 0.10)
     took = [h.seen(0.1 * i, 0.10, DOWN + 0.02 + 0.001 * (i % 2)) for i in range(1, 6)]
@@ -77,7 +109,7 @@ def test_readings_that_go_on_alike_against_the_count_are_right():
 def test_over_a_platform_of_known_height_the_forks_keep_theirs_over_the_floor():
     h = fh.ForkHeight(DOWN, surfaces_m=(0.0, 0.12))
     h.seen(0.0, 0.15, DOWN + 0.15)
-    assert h.seen(0.2, 0.15, DOWN + 0.031) and h.now(0.2, 0.15).m == pytest.approx(0.151)
+    assert h.seen(5.0, 0.15, DOWN + 0.031) and h.now(5.0, 0.15).m == pytest.approx(0.15)
 
 
 def test_with_no_count_at_all_nothing_is_said():

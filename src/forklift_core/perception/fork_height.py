@@ -12,11 +12,12 @@ from dataclasses import dataclass
 import numpy as np
 
 LENS_RANGE_M = (0.30, 0.66)  # over the floor: the forks down to the top of the lift, and room for the tilt
-AHEAD_M, HALF_Y_M = (0.30, 2.0), 0.8  # of the lens
+AHEAD_M, HALF_Y_M = (0.30, 2.2), 0.8  # of the lens
+GRAZE = 0.21  # tan 12 deg: a floor seen flatter than this lies 2 cm too low in patches (truck 2026-12-29)
 TILT_MAX_DEG = 5.0  # off the normal handed over
 STEP_PX, TRIALS, MOST, SCORED = 3, 80, 6000, 1200  # SCORED: of the points the planes tried are judged by
 OFF_M, OFF_PER_M = 0.004, 0.004  # a point is the plane's so near it, the more the farther
-UNDER_M, UNDER_SHARE = 0.015, 0.03  # nothing lies under the floor
+UNDER_M, UNDER_SHARE = 0.006, 0.03  # nothing lies under the floor
 MIN_POINTS, MIN_SHARE = 300, 0.25  # of what lies as low as a floor may
 
 
@@ -46,7 +47,8 @@ def floor_under(depth_m, k, up, *, lens_range_m=LENS_RANGE_M, tilt_max_deg=TILT_
     far = p @ ahead
     slack = np.tan(math.radians(tilt_max_deg)) * np.abs(far)
     under = -(p @ up)
-    q = p[(far > AHEAD_M[0]) & (far < AHEAD_M[1]) & (np.abs(p @ np.cross(up, ahead)) < HALF_Y_M) & (under > lo - slack) & (under < hi + slack + 0.1)]
+    q = p[(far > AHEAD_M[0]) & (far < AHEAD_M[1]) & (np.abs(p @ np.cross(up, ahead)) < HALF_Y_M) & (under > lo - slack) & (under < hi + slack + 0.1)
+          & (under > GRAZE * far)]
     if len(q) < MIN_POINTS:
         return FloorSeen(None, "too_few_points")
     rng = np.random.default_rng(0)
@@ -92,9 +94,11 @@ def _layers(s, lo, hi, bin_m=0.004):
     return [lo + (int(i) + 0.5) * bin_m for i in np.argsort(np.convolve(n, np.ones(3), mode="same"))[-3:]]
 
 
-HELD_S = 0.6  # a reading so old is the camera's word yet, the drive time since counted on
-JUMP_M, JUMP_SHARE = 0.015, 0.25  # what a reading may differ from the count: the floor's unevenness, and so much of the way driven since
-AGREE, AGREE_M = 4, 0.006  # so many readings alike against the count are right, the count wrong
+HELD_S = 1.5  # a reading so old is the camera's word yet, the drive time since counted on
+PLACE_M = 0.010  # from place to place the floor alone changes a reading by so much, the forks still (truck 2026-12-29: -13 to +8 mm)
+COAST_S = 0.7  # after the lift's drive the forks may move on so long
+JUMP_M, JUMP_SHARE = 0.020, 0.25  # what a reading may differ from the height told: the place, and so much of the way driven since
+AGREE, AGREE_M = 4, 0.006  # so many readings alike against it are right, it is wrong
 
 
 @dataclass(frozen=True)
@@ -105,28 +109,37 @@ class Height:
 
 
 class ForkHeight:
-    """The camera's readings and the drive time's count as one height. ``down_m``: the lens over the floor with the forks down.
-    The caller tells the count at each moment (``timed_m``, any origin) and each frame's reading with the count at the frame."""
+    """The camera's readings and the drive time's count as one height. While the lift is driven the truck stands and the readings'
+    change is good to a millimetre: the height goes by it. Else it stays as it was and only follows a reading further off than one
+    place's floor is from another's. ``down_m``: the lens over the floor with the forks down. The caller tells the count (``timed_m``)
+    at each moment and at each frame."""
 
     def __init__(self, down_m: float, surfaces_m=(0.0,)):
         self.down_m, self.surfaces = float(down_m), tuple(surfaces_m)
-        self.off = 0.0  # the camera's height less the count
-        self.at = self.count_at = None  # of the last reading taken: s, the count
+        self.off = 0.0  # the height told less the count
+        self.at = self.count_at = self.camera_at = None  # of the last reading taken: s, the count, the height it gave
+        self.moved_s = None  # when the count last changed
         self.against: list[float] = []
 
     def seen(self, at_s: float, timed_m: float, lens_m: float | None) -> bool:
         """A frame's reading (None: no floor in it). True: taken. ``surfaces_m``: what else than the floor may lie level under the
-        lens; the one that fits the count best is meant."""
+        lens; the one that fits the height told best is meant."""
         if lens_m is None:
             return False
-        high = [lens_m - self.down_m + s for s in self.surfaces]
-        off = min((h - timed_m for h in high), key=lambda o: abs(o - self.off))
+        told = timed_m + self.off
+        high = min((lens_m - self.down_m + s for s in self.surfaces), key=lambda h: abs(h - told))
         since = 0.0 if self.count_at is None else abs(timed_m - self.count_at)
-        if self.at is not None and abs(off - self.off) > JUMP_M + JUMP_SHARE * since:
-            self.against = [o for o in self.against if abs(o - off) < AGREE_M][-AGREE:] + [off]
+        if self.at is not None and abs(high - told) > JUMP_M + JUMP_SHARE * since:
+            self.against = [o for o in self.against if abs(o - high) < AGREE_M][-AGREE:] + [high]
             if len(self.against) < AGREE:
                 return False
-        self.off, self.at, self.count_at, self.against = off, float(at_s), float(timed_m), []
+            told = high
+        elif since > 0.0005:
+            self.moved_s = float(at_s)
+        if self.camera_at is not None and self.moved_s is not None and at_s - self.moved_s <= COAST_S and not self.against:
+            told = self.count_at + self.off + high - self.camera_at
+        told = min(high + PLACE_M, max(high - PLACE_M, told))
+        self.off, self.at, self.count_at, self.camera_at, self.against = told - timed_m, float(at_s), float(timed_m), high, []
         return True
 
     def now(self, at_s: float, timed_m: float | None) -> Height:
