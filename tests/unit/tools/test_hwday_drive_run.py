@@ -814,7 +814,7 @@ def test_a_wheel_encoder_in_doubt_may_be_begun_again():
 @pytest.mark.parametrize("mps, over, ends", [(0.29, {}, None), (0.31, {}, d.Again), (0.60, {}, d.Again), (-0.31, {}, d.Again),
                                              (0.31, {"mode": "STOPPED", "armed": False, "control_gen": 8}, s.End)])
 def test_a_leg_rolled_too_fast_ends_and_may_be_begun_again(mps, over, ends):
-    """A wheel that stood and broke loose ran at 0.33 m/s for a moment (mock 2026-12-30): the truck stops, no person is needed for it.
+    """Wheels that dragged and came free ran at 0.33 m/s for a moment (mock 2026-12-30): the truck stops, no person is needed for it.
     Somebody's STOP meanwhile is still theirs."""
     c = d.Client(None, None)
     c.gen, c.arm_gen, c.watching, c.lease = 7, 3, True, "l"
