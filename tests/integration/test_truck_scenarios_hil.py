@@ -72,7 +72,7 @@ SCENES = {
     "chair_on_the_way": scene(6.0, drop=(9.0, 0.5, 0.0), put=[[2.0, 0.3, 0.2, 0.2, 0.0]]), "chair_as_it_carries": scene(put=[[5.4, 0.3, 0.2, 0.2, 0.0]]),
     "page_away_as_it_carries": scene(page_away_s=40.0), "there_and_back_and_there": scene(jobs=3),
     "aisle_3.50": aisle(3.5), "aisle_2.60": aisle(2.6), "aisle_2.50": aisle(2.5), "aisle_2.45": aisle(2.45),
-    "aisle_2.40": aisle(2.4), "aisle_2.30": aisle(2.3),
+    "aisle_2.40": aisle(2.4), "aisle_2.35": aisle(2.35), "aisle_2.30": aisle(2.3),
 }
 
 
