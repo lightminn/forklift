@@ -246,6 +246,34 @@ def test_a_way_in_that_closed_on_its_stop_is_not_an_arrival():
     assert watch.closed()
 
 
+def test_a_way_in_that_closed_is_not_gone_in_by_again_from_the_same_place():
+    """The mock with the truck's wheels, 2026-12-29: 5 cm aside with 34 mm straight in by the look, it bent as it went, was left at
+    7 mm and backed out, eight times over, and never once lined up."""
+    aside, loop = at(0.142, y=0.008), pa.Loop(S)
+    assert loop.looked(True, aside, True)[0] == "in"
+    assert loop.went_in("closing", at(-0.2), -S.insert) == ("back",) and loop.backed(True) == ("look",)
+    assert loop.looked(True, aside, True) == ("drive",) and loop.drives == 1
+    assert loop.drove("arrived") == ("look",) and loop.looked(True, aside, True)[0] == "in"  # lined up: as good as it gets
+    # no room to line up there: in from where it stands
+    loop.went_in("stood", at(-0.1), -S.insert)
+    assert loop.looked(True, aside, True) == ("drive",) and loop.drove("no_path:x") == ("look",)
+    assert loop.looked(True, aside, True)[0] == "in" and loop.no_paths == 0
+    # a thing seen before the blades: looked at once more (pallet_go.py), no driving there first
+    loop.went_in("stood", at(-0.1), -S.insert)
+    assert loop.looked(True, aside, True, True)[0] == "in" and loop.looked(True, aside, True) == ("drive",) and loop.drove("arrived") == ("look",)
+    # read clearly nearer to the middle than it was: no line-up needed
+    loop.went_in("closing", at(-0.2), -S.insert)
+    assert loop.looked(True, at(0.142, y=0.002), True)[0] == "in"
+    # and once the drives are used up it still goes in
+    loop.drives = loop.rounds
+    loop.went_in("closing", at(-0.2), -S.insert)
+    assert loop.looked(True, aside, True)[0] == "in"
+    # the steering that jumped says nothing of the place
+    loop.drives = 0
+    loop.went_in("steer", at(-0.2), -S.insert)
+    assert loop.looked(True, aside, True)[0] == "in"
+
+
 def test_backing_out_with_nothing_to_compare_with_is_the_persons():
     assert pa.WayOut(S, None).step(at(-0.10), 0.0)  # the blades in
     assert not pa.WayOut(S, None).step(at(0.10), 0.0)  # not in: nothing to touch

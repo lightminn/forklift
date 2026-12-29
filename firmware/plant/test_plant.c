@@ -287,6 +287,43 @@ static void wheels_together_under_dry_friction(void)
     }
 }
 
+/* With some give the wheel pushed the harder counts on past the other, and none of it while they stand: two controllers
+   asked for speeds the bend is not exactly then settle a little apart instead of winding up against each other. */
+static void wheels_together_with_some_give(void)
+{
+    for (int give = 0; give < 2; give++) {
+        drive_config c = config();
+        c.duty_sign[0] = c.duty_sign[1] = 1;
+        plant p;
+        plant_init(&p, &c);
+        p.wheel_break[0] = p.wheel_break[1] = 0.06;
+        p.wheel_drag = 0.03;
+        p.wheel_stands_rad_s = 0.15;
+        p.wheel_together = true;
+        p.wheel_give = give ? 0.5 : 0.0;
+        drive_outputs out;
+        memset(&out, 0, sizeof out);
+        out.duty[0] = 0.04f; /* apart, and together under what they stand at */
+        out.duty[1] = 0.06f;
+        for (int k = 0; k < 500; k++) {
+            plant_step(&p, &out, 1e-3);
+        }
+        CHECK(p.wheel_counts[0] == 0.0 && p.wheel_counts[1] == 0.0);
+        double i[2] = {0.0, 0.0}, before[2] = {0.0, 0.0}, want[2] = {0.62, 0.58}, apart = 0.0; /* rad/s: 3 % off straight on */
+        for (int k = 0; k < 60000; k++) {
+            for (int w = 0; w < 2; w++) {
+                double rolled = p.wheel_counts[w] / p.counts_per_rev[w] * 2.0 * 3.14159265358979;
+                i[w] += 0.2 * (want[w] - (rolled - before[w]) / 1e-3) * 1e-3;
+                before[w] = rolled;
+                out.duty[w] = (float)(0.05 + i[w]);
+            }
+            plant_step(&p, &out, 1e-3);
+            apart = fabs(i[0] - i[1]);
+        }
+        CHECK(give ? apart < 0.05 : apart > 0.3);
+    }
+}
+
 /* A block a fork met holds only the way on, and is gone once the wheels are well back from it. */
 static void a_wall_holds_the_way_on_only(void)
 {
@@ -511,6 +548,7 @@ int main(void)
     a_wall_holds_the_way_on_only();
     wheels_together_start_together();
     wheels_together_under_dry_friction();
+    wheels_together_with_some_give();
     steer_play_dead_band();
     steer_link_branches_and_rolling();
     drv_spi_registers();
