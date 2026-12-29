@@ -61,6 +61,19 @@ The one who stays is stood before from farther for ten seconds, then gone up to 
 left, with and without. 14 jobs of 15 ended complete either way, nobody called in them; the one that did not is the chair standing where the
 last straight to the pallet begins, which has no way in, with or without. (Without the rule on the code of before the second review.)
 
+Again on the code of after it, with that chair moved to where it can be gone round: six scenes of six complete, nobody called.
+
+| scene | nearest to the person or chair (m) | s | the longest stand before a person, off again after (s) |
+|---|---|---|---|
+| a person on the way, leaves after 12 s | 0.46 | 155 | 6.4, 0.5 |
+| a person on the way, stays 120 s | 0.23, gone up to after ten seconds as before | 265 | 107.6, 0.5 |
+| a person beside the way of the carry, 12 s | 0.71 | 161 | 8.3, 2.5 |
+| the same, stays 120 s | 0.45 | 279 | 55.3, 3.4 |
+| a chair on the way | 0.36 | 266 | - |
+| a chair by the way of the carry | 0.31 | 184 | - |
+
+The widening of the known marks was scipy's; the Jetson has none, so the rule would have failed there. It is numpy's now, the same cells.
+
 ## Review (Codex, two rounds)
 
 | Found | Done |
