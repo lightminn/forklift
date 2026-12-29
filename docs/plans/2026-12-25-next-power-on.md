@@ -122,6 +122,8 @@
 - 줄마다 됨 / 안 됨, 멈춘 횟수, 가장 오래 서 있던 시간과 그때 화면의 글
 - 7 번과 9 번은 내린 자리의 어긋남(앞뒤·옆 cm, 각도)
 - 차에 올린 커밋
+- 라이다가 조용했던 때: 운용 기록 폴더에서 `grep scan_silence run.jsonl`. 0.35초 넘게 비면 한 줄씩 나온다. 그 줄의 `gap_max_ms_5s` 가
+  `scan.sock` 과 `scan_sdk.sock` 둘 다 크면 라이다나 그 컨테이너가 멈춘 것이고, `scan_sdk.sock` 만 크면 드라이버가 스캔을 버린 것이다
 - 운용 모드로 달렸으면 `python tools/hwday/steer_creep.py <run.jsonl>` 의 출력(조향을 기다리며 기어간 비율, 움직이는 동안 SLAM 보정의 크기)
 
 ## 4-1 을 하는 까닭
