@@ -268,6 +268,42 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("why", ["held", "from_back", "never"])
+def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_move(run, tmp_path, why):  # noqa: F811
+    """``held``: something stops the lift 1.2 cm under the height, its motor held there. Else the camera sees no platform before the truck has gone a
+    little back, or not at all: the round is gone on with."""
+    case, lip, high = ROUNDS["0"], 0.05, 0.12
+    x, y, w = on(before(case[0]), (0.5 / 2 - lip, 0.0, 0.0))
+    platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
+    logs = tmp_path / "logs"
+
+    def forks(record):
+        f = Forks(record)
+        kept.append(f)
+        if why == "held":
+            return f
+
+        def told():  # far off any height asked for: nothing told
+            back = any('"e": "shift"' in g.read_text() for g in logs.glob("*_pallet_go_*.jsonl"))
+            return f() if why == "from_back" and back else f() + 1.0
+
+        return told
+
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks,
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320", *(("--lift-top", "0.114") if why == "held" else ())))
+    path = [json.loads(q) for f in sorted(logs.glob("*_pallet_go_*.jsonl")) for q in f.read_text().splitlines()]
+    print("HEIGHT", json.dumps({"why": why, "taps": [(m["way"], round(m["m"], 4), round(m["press_s"], 2)) for m in path if m["e"] == "lift_tap"],
+                                "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
+                                "shifts": [m["m"] for m in path if m["e"] == "shift"], "stuck": [m for m in path if m["e"] == "lift_stuck"]}), flush=True)
+    if why == "held":
+        assert a["page"]["code"] != 0 and "raise" not in ev["done"] and ev["touched"] is None, ev
+        assert "포크가 안 움직임" in ev["why"][-1] and "이어 가기" in a["page"]["out"] and [m for m in path if m["e"] == "lift_stuck"][0]["current_ma"] >= 3000, ev
+        return
+    judge(a, cam, ev)
+    assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"] and any(m["e"] == "shift" for m in path), ev
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("sees", [False, True])
 @pytest.mark.parametrize("drawn, real, fast, moved", [
     (0.12, 0.12, 1.1, None), (0.17, 0.17, 0.9, None), (0.12, 0.09, 1.0, None), (0.08, 0.10, 1.0, None),

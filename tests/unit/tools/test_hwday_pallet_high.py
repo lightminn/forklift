@@ -43,10 +43,11 @@ def test_how_far_back_until_no_corner_is_over_the_platform(go, turn, want):  # n
 class Lift:
     """The forks' true height, moved by the presses ``fast`` times as fast as the table says; the looks as the camera's. The
     platform is ``off`` higher than drawn. ``cut``: the first press ends after that share of it, and the program with it.
-    ``dead``: what goes by of a tap before the forks move."""
+    ``dead``: what goes by of a tap before the forks move. ``jam``: they go no higher than that, the motor held there at 5 A;
+    ``back``: so far (m) behind where it stood the camera begins to see the platform."""
 
-    def __init__(self, go, monkeypatch, on, *, high=0.0, fast=1.0, blind=0, unseen=False, off=0.0, cut=None, dead=0.08):  # noqa: F811
-        self.dead = dead
+    def __init__(self, go, monkeypatch, on, *, high=0.0, fast=1.0, blind=0, unseen=False, off=0.0, cut=None, dead=0.08, jam=None, back=0.0):  # noqa: F811
+        self.dead, self.jam, self.back, self.shifts = dead, jam, back, []
         self.high, self.on, self.fast, self.blind, self.unseen, self.cut = high, on + off, fast, blind, unseen, cut
         self.taps, self.looks, self.pressed = [], [], 0.0
         go.on_m = on
@@ -55,12 +56,26 @@ class Lift:
         monkeypatch.setattr(pg, "tap", self.tap)
         monkeypatch.setattr(pg, "ask", self.ask)
         monkeypatch.setattr(pg.s, "run_lift", self.run_lift)
+        monkeypatch.setattr(pg, "lift_ma", self.lift_ma)
+        monkeypatch.setattr(go, "shift", self.shift)
+        monkeypatch.setattr(pg, "boot", lambda a: 1)
+        go.a.kind = "raise"
         self.go = go
+
+    async def shift(self, m, k=0.0):
+        self.shifts.append(m)
+        return True
+
+    async def lift_ma(self, c, a):
+        return 1200 if self.jam is None or self.high < self.jam else self.held_ma
+
+    held_ma = 5000
 
     def moved(self, way, s):
         if way == "up" and self.high <= 0.0:
             s -= T.floor_delay_s
         self.high = min(T.top_m, max(0.0, self.high + (s * T.up_mps if way == "up" else -s * T.down_mps) * self.fast))
+        self.high = self.high if self.jam is None else min(self.jam, self.high)
 
     async def run_lift(self, c, st, way, seconds):
         share, self.cut = self.cut or 1.0, None
@@ -82,7 +97,7 @@ class Lift:
         if not on_m:  # the floor's own reader finds it within 12 cm of where the camera hangs with the forks down
             return {"lens_m": pg.pl.LENS_DOWN_M + self.high if self.high < 0.12 else None}
         over = self.high - self.on
-        seen = abs(over) < min(0.04, 0.012 + 0.15 * on_m) and abs(self.on - on_m) <= 0.025 and not self.unseen
+        seen = abs(over) < min(0.04, 0.012 + 0.15 * on_m) and abs(self.on - on_m) <= 0.025 and not self.unseen and -sum(self.shifts) >= self.back
         return {"over_m": over if seen else None, "step_m": self.on if seen else None}
 
 
@@ -256,6 +271,66 @@ def test_forks_let_down_by_hand_since_go_up_again(go, monkeypatch):  # noqa: F81
     lift.high = 0.0
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
     assert abs(lift.high - 0.106) <= pg.OVER_OFF_M
+
+
+@pytest.mark.parametrize("on", [0.04, 0.12, 0.15])
+@pytest.mark.parametrize("under", [0.010, 0.025, 0.06])
+def test_forks_that_do_not_go_up_any_more_are_the_persons(go, monkeypatch, on, under):  # noqa: F811
+    lift = Lift(go, monkeypatch, on, jam=max(0.0, on - under))
+    with pytest.raises(pg.End, match="안 움직임.*5.0 A.*이어 가기"):
+        asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    lift.jam = None  # what held them is gone: gone on with
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert pg.OVER_GOES_M[0] <= lift.high - on <= pg.OVER_GOES_M[1]
+
+
+def test_forks_held_for_a_press_or_two_go_on(go, monkeypatch):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.12, jam=0.112)
+    tap = lift.tap
+
+    async def freed(c, a, way, m, more_s=0.0):
+        if len(lift.taps) == 2:
+            lift.jam = None
+        await tap(c, a, way, m, more_s)
+
+    monkeypatch.setattr(pg, "tap", freed)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert 0.001 <= lift.high - 0.12 <= 0.0115
+
+
+@pytest.mark.parametrize("ma", [None, 1300])
+def test_taps_that_move_nothing_with_no_motor_held_end_no_round(go, monkeypatch, ma, capsys):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.12, jam=0.112)
+    lift.held_ma = ma
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert "이 높이로 넣어 봅니다" in capsys.readouterr().out and len(lift.taps) <= pg.TRIMS + 1
+
+
+def test_the_forks_far_off_come_nearer_for_as_many_taps_as_it_takes(go, monkeypatch):  # noqa: F811
+    """A lift a third as fast in short presses as its table says: more than twice off, and on."""
+    lift = Lift(go, monkeypatch, 0.18, high=0.145, fast=0.3)
+    pg.note(go.a, stage="raise", left_s=0.0, press=None)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert 0.001 <= lift.high - 0.18 <= 0.0115 and lift.pressed == 0.0 and len(lift.taps) > 3
+
+
+@pytest.mark.parametrize("back, sees", [(0.10, True), (9.0, False)])
+def test_a_platform_not_seen_is_looked_at_once_more_from_a_little_back(go, monkeypatch, back, sees, capsys):  # noqa: F811
+    lift = Lift(go, monkeypatch, 0.13, fast=0.9, back=back)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert lift.shifts == [-pg.LOOK_BACK_M] and ("시간으로만" in capsys.readouterr().out) is not sees
+    assert (0.001 <= lift.high - 0.13 <= 0.0115) is sees and json.loads((go.a.looks / "where.json").read_text())["pose"]
+
+
+@pytest.mark.parametrize("held_s, ma, told, want", [(0.4, 5000, True, 5000), (0.2, 5000, True, None), (0.4, 5000, False, None), (0.4, 1300, True, 1300)])
+def test_the_current_at_a_presses_end_is_the_records(go, held_s, ma, told, want):  # noqa: F811
+    d, t0 = go.a.looks / "run1", pg.time.monotonic_ns() - 2_000_000_000
+    d.mkdir()
+    rows = [{"t": "state", "host_ns": t0 + n * 10_000_000, "mcu_time_us": n * 10_000, "boot_id": 1, "state_slot": n, "duty_e4": [0, 0, 0, -6000 if 5 <= n < 5 + held_s * 100 + 1 else 0],
+             "current_ma": [0, 0, 0, ma if n >= 5 else 0], "fault_flags": [] if told else ["CURRENT_SENSE_INVALID"]} for n in range(100)]
+    (d / "teleop.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    go.a.pressed_at = t0
+    assert asyncio.run(pg.lift_ma(go.c, go.a)) == want
 
 
 def test_the_drive_to_it_says_on_which_platform_it_stands_and_a_too_high_one_is_not_driven_to(tmp_path):
