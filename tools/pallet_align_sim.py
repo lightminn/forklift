@@ -119,6 +119,10 @@ class Case:
     # jump2, jump3, jump4: so many in a row, all off the same way; first2, first3: the way in's first ones
     eye_n: int = 7  # the reads the middle is taken of
     eye_x_m: float = 0.010  # the distance, 1 sigma: 24 to 27 mm short of the standing looks' at 0.61 m, taken as known
+    near_m: float = 0.003  # a sure look's scatter, 1 sigma
+    near_deg: float = 0.3
+    free: float = V  # m/s of the ways on to look again
+    aim: bool = False  # those ways bent so that the blades point into the pockets (pa.Loop.bend)
     read_side: float = 0.60  # m across the truck's axis: the map pick's window; pallet_look.judge's today is 0.30
 
 
@@ -201,6 +205,14 @@ def _grid():
                   ("enc_walk0.7", dict(enc_walk_deg=0.7)), ("bias2x", dict(bias_m=0.010, bias_deg=0.6)), ("wide", dict(side0=0.30, yaw0_deg=15.0))):
         for way, ekw in (("stand", dict(eye="read")), ("held", dict(eye="read", flow="once"))):
             out += [replace(held, name=f"fast_{n}_{way}_{f:g}", fast=f, **kw, **ekw) for f in (0.18, 0.25, 0.30)]
+    # the truck's own looks of 2026-12-28 and 29: from one to the next where its line meets the pallet moved by 5 mm (sure) and 16 mm (far), the
+    # face's angle by 1 and 1.5 deg; the drive over the map ended 1.0 m off, up to 9 cm and 5 deg beside the pallet's line
+    seen = dict(near_m=0.003, near_deg=0.7, far_m=0.016, far_deg=1.5, mid_read=0.95, look_s=2.5, free=0.20, eye="read", flow="once",
+                lens0=1.0, side0=0.08, yaw0_deg=4.0, bias_deg=0.5, rounds=8)
+    for n, kw in (("", {}), *((f"off{o:+g}", dict(offset_deg=o)) for o in (-1.5, -1.0, -0.5, 0.5, 1.0, 1.5)), ("enc0.6", dict(enc_gain=0.6)),
+                  ("enc_walk0.7", dict(enc_walk_deg=0.7)), ("bias2x", dict(bias_m=0.010, bias_deg=1.0)), ("wide", dict(side0=0.20, yaw0_deg=10.0)),
+                  ("straight", dict(side0=0.03, yaw0_deg=1.5)), ("deg2x", dict(near_deg=1.4, far_deg=3.0))):
+        out += [replace(held, name=f"truck_{n}_{w}", aim=w == "aim", **{**seen, **kw}) for w in ("line", "aim")]
     poor = dict(enc_gain=0.6, eye_m=(0.004, 0.002), eye_deg=(1.0, 0.4), eye_late_s=0.8)
     out += [replace(held, name=f"wrong_poor_{e}_of{m}{f and '_' + f}", eye="both", flow=flow, eye_n=m, eye_fault=f, **poor)
             for e, flow in (("both", ""), ("flow_once", "once")) for m in (3, 7) for f in ("", "jump2", "jump3")]
@@ -411,7 +423,7 @@ class Run:
         ok = self.rng.random() < p_read and READ_M[0] <= lens <= READ_M[1] and abs(p.yaw) <= READ_YAW and abs(side) <= min(c.read_side, READ_VIEW * lens)
         if ok:
             near = self.sure = lens <= NEAR_LENS_M
-            sy, sx, sw = (0.003, 0.003, 0.3) if near else (c.far_m, c.far_m, c.far_deg)
+            sy, sx, sw = (c.near_m, c.near_m, c.near_deg) if near else (c.far_m, c.far_m, c.far_deg)
             # the look measures the pallet from the lens: its yaw error turns the truck about the face's centre
             w = self.bias[1] + math.radians(self.rng.normal(0, sw))
             r, a = math.hypot(p.x, p.y), math.atan2(p.y, p.x)
@@ -592,21 +604,23 @@ class Run:
         self.stop(True)
         return True
 
-    def shift(self, m: float):
-        """Straight on (+) or back (-) to be read from elsewhere."""
-        gone, v = self.driven, math.copysign(V, m)
-        self.steer(0.0)
+    def shift(self, m: float, k: float = 0.0):
+        """Straight on (+) or back (-) to be read from elsewhere, or bent by ``k`` 1/m."""
+        gone, v = self.driven, math.copysign(self.c.free, m)
+        self.steer(self.truck.motor_for(k) if k else 0.0)
+        q = self.truck.q  # held where it stands, as the tool holds it (drive_run.Leg.aimed)
         while self.driven - gone + self.truck.v ** 2 / (2 * BRAKE) < abs(m) and self.truck.believed[0] > self.bounds.x_min_m + 0.25 and not self.touched():
-            self.tick(v, 0.0, True)
+            self.tick(v, q, True)
         self.stop(True)
 
     def go(self) -> dict:
-        self.again = None
+        self.again, self.aimed = None, 0
         end = self.before() if self.c.way_in == "learned" and self.c.before else None
         if end:
             return {"end": end, "drives": 0, "looks": 0, "blind": 0, "outs": 0, "t_s": 0.0, "driven_m": 0.0, "back_m": 0.0, "tips_in_m": 0.0,
                     "worst_gap_mm": None, "plans": [], "start": [], "log": [], "again_deg": self.again}
-        loop = pa.Loop(SHAPE, gap_near=self.c.gap_stop, rounds=self.c.rounds, near=self.c.near and not self.c.flow)  # the stand's way in goes to the end
+        loop = pa.Loop(SHAPE, gap_near=self.c.gap_stop, rounds=self.c.rounds, near=self.c.near and not self.c.flow,
+                       bend=pa.PLAN_K * self.k if self.c.aim else 0.0)  # the stand's way in goes to the end
         do, blind, plans, goal = ("look",), 0, [], 0.0
         while do[0] != "end" and not self.touched():
             p = self.truck.believed
@@ -625,7 +639,13 @@ class Run:
                     loop.drives += 1
                     do = ("drive",)  # no stand to be sure: the camera tells it as it rolls
             elif do[0] == "shift":
-                self.shift(do[1])
+                self.shift(*do[1:])
+                do = ("look",)
+            elif do[0] == "aim":
+                self.aimed += 1
+                if do[1]:
+                    self.shift(-do[1])
+                self.shift(*do[2:])
                 do = ("look",)
             elif do[0] == "drive":
                 plans.append(self.align())
@@ -639,7 +659,7 @@ class Run:
                 do = loop.backed(self.back_out())
         end, drives, outs = "touch" if self.touched() else do[1], loop.drives, loop.outs
         depth = self.truck.x + AXLE_TIP * math.cos(self.truck.yaw)
-        return {"end": end, "drives": drives, "looks": len(self.log), "blind": blind, "outs": outs, "t_s": round(self.t, 1),
+        return {"end": end, "drives": drives, "looks": len(self.log), "aims": self.aimed, "blind": blind, "outs": outs, "t_s": round(self.t, 1),
                 "driven_m": round(self.driven, 2), "back_m": round(self.back, 2), "tips_in_m": round(depth, 3),
                 "worst_gap_mm": None if self.worst is None else round(self.worst * 1e3, 1), "plans": plans,
                 "start": [round(v, 3) for v in self.start], "log": self.log, "again_deg": self.again, "wrong": self.wrong}

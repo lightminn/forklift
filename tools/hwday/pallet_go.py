@@ -26,6 +26,8 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import drive_run as d  # noqa: E402
@@ -1219,28 +1221,57 @@ class Go:
             pushed_out(self.a, over=True)
         return out
 
-    def room(self, m):
-        """``m`` straight on (back when negative), or as much of it as the platforms drawn on the map and the ground behind leave."""
-        room = self.pa.straight_room(self.pose, m, self.platforms(), self.footprint)
+    def room(self, m, k=0.0):
+        """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map and the ground behind leave."""
+        room = self.pa.straight_room(self.pose, m, self.platforms(), self.footprint, k)
         if m < 0.0:
             room = min(room, max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25))
         if room < abs(m) - 1e-6:
             say(f"  {'뒤' if m < 0.0 else '앞'}에 자리가 모자라 {abs(m):.2f} m 대신 {room:.2f} m 만 갈 수 있습니다")
         return math.copysign(room, m)
 
-    async def shift(self, m):
-        """Straight on by ``m``, or by what there is room for; False with next to none."""
+    def can_aim(self, p, back, on, k):
+        """Whether the truck at ``p`` has the room for ``back`` straight back and then ``on`` bent by ``k``: before the platforms drawn, the
+        ground's end behind, an aisle's or a trailer's walls beside it, and what the last look saw low before the forks."""
+        from forklift_core.perception import blade_way as bw
+
+        pa, others, far = self.pa, self.platforms(), self.pa.on_bend(p, -back, 0.0)
+        if (pa.straight_room(p, -back, others, self.footprint) < back - 1e-6 or far[0] < self.bounds.x_min_m + 0.25 and back
+                or pa.straight_room(far, on, others, self.footprint, k) < on - 1e-6):
+            return False
+        way = [pa.on_bend(far, min(on, 0.02 * n), k) for n in range(math.ceil(on / 0.02) + 1)]
+        if self.tight is not None:
+            from forklift_core.survey import short_strokes as ss
+
+            if not ss.keeps_between([p, far, *way], self.shape, sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight)):
+                return False
+        frames = [np.asarray(f, float).reshape(-1, 2) / 1000 for f in self.seen.get("ahead_mm") or ()]
+        c, s_ = math.cos(p[2]), math.sin(p[2])
+        there = [((x - p[0]) * c + (y - p[1]) * s_, (y - p[1]) * c - (x - p[0]) * s_, w - p[2]) for x, y, w in way]  # as the look saw it
+        return bw.judge(bw.in_the_way(frames, there, blades=self.a.setup["blades"], tip_m=self.shape.axle_tip), seen=len(frames),
+                        looked=bw.looked(frames))["why"] is None
+
+    async def shift(self, m, k=0.0):
+        """Straight on by ``m``, or bent by ``k`` 1/m, or by what there is room for; False with next to none."""
         x0, asked = self.pose[0], m
-        m = self.room(m)
-        self.c.put("shift", asked=asked, m=m)
+        m = self.room(m, k)
+        self.c.put("shift", asked=asked, m=m, bend=k)
         if abs(m) < min(abs(asked), ROOM_M):
             return False
-        leg = Leg(self, f"다시 보려고 {m:+.2f} m", abs(m))
-        cmd, q = await leg.aimed(0.0)
+        leg = Leg(self, f"{'구멍을 겨누며' if k else '다시 보려고'} {m:+.2f} m", abs(m))
+        cmd, q = await leg.aimed(math.degrees(self.steer.motor_for(k)) if k else 0.0)
         leg.steer_at = q
         if await self.roll(leg, cmd, 1 if m > 0.0 else -1, lambda p, on: abs(p[0] - x0) + on >= abs(m), speed=lambda p: FREE_MPS) == "stood":
             await self.shift(-self.pa.BACK_M)
         return True
+
+    async def aim(self, back, on, k):
+        """Straight ``back`` first, then ``on`` bent by ``k``; what next. The truck is not lined up for it, its line only brought into the pockets."""
+        x0 = self.pose[0]
+        if back and await self.shift(-back) is False:
+            return self.loop.shut(on)
+        on -= max(0.0, back - (x0 - self.pose[0]))  # less room behind than asked: the tips end where they were to
+        return self.loop.shut(on) if on < ROOM_M or await self.shift(on, k) is False else ("look",)
 
     async def follow(self, plan):
         from forklift_core.plant.steer_push import SteerPush
@@ -1329,9 +1360,11 @@ class Go:
     # ---------------------------------------------------------------- the whole
     async def run(self):
         c, loop, do, goal, blocked, begun = self.c, self.loop, ("look",), 0.0, 0, False
-        steers, stands = ((self.a.looks / f).exists() for f in ("insert_steer", "near_stand"))
-        if steers or stands:
-            say("켜진 것: " + ", ".join(w for w, on in (("넣는 동안 카메라로 조향 고치기", steers), ("앞면 앞에서 한 번 더 서서 보기", stands)) if on))
+        steers, stands, lines = ((self.a.looks / f).exists() for f in ("insert_steer", "near_stand", "always_line_up"))
+        if steers or stands or lines:
+            say("켜진 것: " + ", ".join(w for w, on in (("넣는 동안 카메라로 조향 고치기", steers), ("앞면 앞에서 한 번 더 서서 보기", stands),
+                                                      ("겨누지 않고 늘 줄 맞추기", lines)) if on))
+        loop.bend, loop.can = 0.0 if lines else self.pa.PLAN_K * self.k, self.can_aim
         # the near look is taken as it rolls (tools/pallet_align_sim.py, 660 runs: 88 -> 77 s, 14 -> 10 touches); with no read or too little room it stands there
         loop.near = stands or self.a.until == "near"
         if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
@@ -1344,6 +1377,7 @@ class Go:
                 do = loop.looked(read, self.pose, self.sure, "blade_way" in (self.seen.get("stops") or ()))
                 say(f"  {loop.said} → {' '.join(str(x) for x in do)}")
                 hard = [x for x in self.seen.get("stops") or () if x not in ("gap", "not_read")]
+                blocked = blocked if hard or not read else 0
                 if self.a.until == "far" and read:
                     do = ("end", "far")
                 elif do[0] == "in" and hard:  # the operating C's own refusals: a blocked opening, a thing on the blades' way
@@ -1352,7 +1386,10 @@ class Go:
                 elif do[0] == "in" and (self.a.until == "stand" or self.a.until == "near" and do[1] < 0.0):
                     do = ("end", self.a.until)
             elif do[0] == "shift":
-                do = loop.shut(do[1]) if await self.shift(do[1]) is False else ("look",)
+                do = loop.shut(do[1]) if await self.shift(*do[1:]) is False else ("look",)
+            elif do[0] == "aim":
+                say("구멍을 겨눠 다가갑니다", big=True)
+                do = await self.aim(*do[1:])
             elif do[0] == "drive":
                 say(f"맞추러 갑니다 ({loop.drives}/{loop.rounds})", big=True)
                 how = await self.align()
