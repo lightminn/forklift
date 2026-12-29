@@ -99,7 +99,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
         cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
         threading.Thread(target=cam.loop, daemon=True).start()
-        asyncio.run(rolled_a_little(port))
+        if trouble is None or "--ready" not in calls[0]:  # else the round's own first stage does, with the link gone in it
+            asyncio.run(rolled_a_little(port))
         kept["began"] = truth.now()
         where = ["--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"), "--log-dir",
                  str(base / "logs")]
@@ -865,7 +866,7 @@ class Cuts:
             return
         if now - self.asked > 0.1:
             self.asked = now
-            # none before the round: the test's own bit of driving comes first
+            # none before the round: a bit of driving of the test's own may come first
             last = (list(stages(SimpleNamespace(looks=self.looks))) or [""])[-1] if (self.looks / "round.json").exists() else None
             if last != self.last:
                 self.last, self.drove = last, 0.0
