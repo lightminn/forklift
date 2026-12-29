@@ -2529,3 +2529,20 @@ def test_scans_from_before_the_stand_are_none_of_it(monkeypatch, why):
     began = c.clock.t
     scans, _ = asyncio.run(c.stand_scans())
     assert min(s[0] for s in scans) >= began - 0.03 and all(s[1] == 0.0 for s in scans)
+
+
+@pytest.mark.parametrize("goal, off, mps", [({}, False, 0.30), ({"outline": [1.5, 0.17, 0.36]}, False, 0.25), ({}, True, 0.20)])
+def test_a_way_over_the_map_is_as_fast_as_what_is_carried_lets_it(monkeypatch, tmp_path, goal, off, mps):
+    import survey_tour
+
+    monkeypatch.setattr(gd.Path, "home", lambda: tmp_path)
+    assert gd.cruise_mps({**goal, "narrow": 0.06}) == 0.20  # between walls near it: as before
+    if off:
+        (tmp_path / "hwday_looks").mkdir()
+        (tmp_path / "hwday_looks" / "slow_map").touch()
+    c, _ = _drive_client(monkeypatch, [0.0])
+    c.args.cruise_mps, made, was = None, [], survey_tour.TourDriver
+    c.footprint = c.G.Footprint(1.29, 0.17, 0.36)
+    monkeypatch.setattr(survey_tour, "TourDriver", lambda *a, **k: made.append(k["cruise_mps"]) or was(*a, **k))
+    rec = _go(c, 0.5, **goal)
+    assert rec["end"] == "arrived" and made and set(made) == {mps} and rec["cruise_mps"] == mps
