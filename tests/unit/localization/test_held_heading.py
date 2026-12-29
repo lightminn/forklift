@@ -99,6 +99,19 @@ def test_a_gyro_silent_on_the_way_leaves_that_part_to_the_wheels_and_goes_on_aft
     assert t.yaw == pytest.approx(math.radians(0.17 * 8.0), abs=math.radians(0.08))
 
 
+def test_where_the_wheels_turned_it_with_nothing_against_the_gyro_the_row_says_so():
+    """The mock's rows of 2026-12-29 said nothing: ``why`` was empty and all of the hold was the wheels'."""
+    t = Truck()
+    t.go(5.0)
+    t.held.take_row()
+    t.go(4.0, v=0.07, on=True)
+    assert t.held.take_row()["why"] is None
+    t.go(4.0, v=0.07, on=True, gyro=False)
+    t.go(0.5, gyro=True, on=True)
+    row = t.held.take_row()
+    assert row["why"] == "not_covered" and row["wheels_s"] > row["gyro_s"]
+
+
 def test_a_long_stand_in_the_hold_turns_nothing():
     t = Truck()
     t.go(5.0)

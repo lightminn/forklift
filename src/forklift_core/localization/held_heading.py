@@ -162,7 +162,9 @@ class HeldHeading:
         self._row = self._cleared()
         bias = self.gyro.bias
         return {"turned_deg": round(math.degrees(was["turned_rad"]), 3), "gyro_s": round(was["gyro_s"], 2),
-                "wheels_s": round(was["wheels_s"], 2), "bias_age_s": None if age is None else round(age, 1), "why": self.why,
+                "wheels_s": round(was["wheels_s"], 2), "bias_age_s": None if age is None else round(age, 1),
+                # with nothing against the gyro and the wheels all the same: no sample of it covered the STATEs in time
+                "why": self.why or ("not_covered" if was["wheels_s"] > was["gyro_s"] else None),
                 "bias_dps": None if bias is None or self.gyro.up is None
                 else round(math.degrees(float(bias @ self.gyro.up)), 4), "errors": self.turn.errors}
 

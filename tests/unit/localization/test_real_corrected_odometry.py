@@ -116,7 +116,9 @@ def test_when_gyro_and_steering_agree_no_turn_is_added():
 
 def test_batched_states_keep_their_mcu_spacing():
     tr = Truck(corrected=True)
-    tr.run(2.0, rx_batch=5)  # five STATEs read together share a receipt time
+    tr.run(0.05, rx_batch=5)  # the very first ones: each newer one shows the offset later than need be
+    tr.turn.steer_reasons.pop("boundary", None)
+    tr.run(1.95, rx_batch=5)  # five STATEs read together share a receipt time
     tr.run(3.0, speed=0.3, q=0.25, rx_batch=5)
     tr.run(0.3, rx_batch=5)
     assert tr.turn.steer_reasons.get("boundary", 0) == 0
@@ -211,6 +213,34 @@ def test_adjacent_intervals_share_their_host_boundary():
     done = sorted(set(spans))
     assert len(done) > 90 and tr.turn.errors == 0
     assert all(done[i][1] == done[i + 1][0] for i in range(len(done) - 1))
+
+
+@pytest.mark.parametrize("waited_s", [0.03, 0.3, 1.0])
+def test_the_first_states_having_waited_to_be_read_does_not_keep_the_gyro_out(waited_s):
+    """The truck, 2026-12-28, 13 of 13 runs: the first STATE the program read was 0.93 to 1.05 s old. At 1 ms per s the offset was
+    still 0.34 to 0.42 s late ten minutes on, no sample ever covered an interval in time, and the wheels turned the truck."""
+    tr = Truck(corrected=True)
+    n = int(round(waited_s / 0.01))
+    tr.run(n * 0.01, rx_batch=n)  # read at once, the oldest first
+    tr.run(2.0)
+    k = tr.cfg.steering.curvature(0.2)
+    tr.run(3.0, speed=0.3, q=0.2, yaw_rate=0.5 * k * 0.3)
+    tr.run(0.3)
+    assert tr.turn.steer_reasons.get("timeout", 0) == 0
+    assert tr.odo.corrected_pose[2] == pytest.approx(tr.yaw, abs=0.003)
+
+
+def test_the_offset_goes_down_at_once_and_up_slowly():
+    """A STATE is never read before it was sent: one read sooner after its MCU time than any shows the offset too late; one read
+    later shows nothing."""
+    turn = CorrectedTurn(RealGyroYaw())
+    late = [0.300, 0.290, 0.002, 0.002]
+    for k, d in enumerate(late):
+        turn.observe(10_000 * (k + 1), int(10_000_000 * (k + 1) + d * NS))
+    assert turn._offset == pytest.approx(0.002 * NS)  # noqa: SLF001
+    for k in range(4, 1504):  # 15 s all 20 ms later: the window's own 10 s, then 1 ms per s
+        turn.observe(10_000 * (k + 1), int(10_000_000 * (k + 1) + 0.022 * NS))
+    assert turn._offset == pytest.approx(0.007 * NS, abs=1e5)  # noqa: SLF001
 
 
 def test_an_interval_past_its_deadline_turns_with_the_steering_even_if_covered_later():
