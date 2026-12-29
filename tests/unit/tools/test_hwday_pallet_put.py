@@ -3,6 +3,7 @@ counts as done, and that every other end leaves the forks alone (the whole on th
 tests/integration/test_pallet_put_hil.py)."""
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import math
@@ -279,6 +280,8 @@ class Lift:
             f.write(json.dumps({"t": "state", "host_ns": time.monotonic_ns(), "boot_id": 1, "mcu_time_us": self.us, "arm_gen": 3, "state_slot": self.slot,
                                 "duty_e4": [0, 0, 0, duty], "current_ma": [0, 0, 0, ma], "fault_flags": self.faults}) + "\n")
 
+    trouble = staticmethod(pp.s.Passing)
+
     async def neutral(self, _s):
         await asyncio.sleep(0.02)
         self.us += 10_000
@@ -374,15 +377,23 @@ def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_pat
     assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.25, abs=0.03)
 
 
-@pytest.mark.parametrize("floor, code", [(0.0, 4), (0.045, 1)])
-def test_a_lowering_a_passing_trouble_ended_is_begun_again_unless_the_motor_was_held(tmp_path, monkeypatch, floor, code):
+@pytest.mark.parametrize("floor", [0.0, 0.0405])
+def test_a_lowering_a_passing_trouble_ended_is_begun_again_the_motor_held_or_not(tmp_path, monkeypatch, floor):
     lift = Lift(tmp_path, floor=floor)
     lift.stop_at, lift.stop_as = 0.3, pp.s.Passing
     with pytest.raises(pp.End) as e:
         lowered(monkeypatch, lift)
-    assert getattr(e.value, "code", 1) == code and len(lift.presses) == 1
-    noted = json.loads((tmp_path / "on_forks.json").read_text())["height_m"]
-    assert code == 1 or noted == pytest.approx(lift.h, abs=0.004)  # from here on it is lowered
+    assert e.value.code == 4 and len(lift.presses) == 1
+    noted = json.loads((tmp_path / "on_forks.json").read_text())
+    assert noted["height_m"] == pytest.approx(lift.h, abs=0.004) and not noted["down"]  # from here on it is lowered
+    lift.stop_at = None
+    if floor:  # what holds them is still there: that is a person's, as if nothing had come between
+        with pytest.raises(pp.End, match="위에서 걸린") as e:
+            lowered(monkeypatch, lift, noted["height_m"] * 100, up=lambda lift: lift.h)
+        assert getattr(e.value, "code", 1) == 1
+    else:
+        lowered(monkeypatch, lift, noted["height_m"] * 100)
+        assert lift.h == 0.0 and json.loads((tmp_path / "on_forks.json").read_text())["down"]
 
 
 def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
@@ -412,41 +423,43 @@ def test_a_piece_that_ends_with_the_motor_held_is_gone_on_with_only_near_the_flo
     assert len(lift.presses) == presses
 
 
-def test_a_lowering_that_does_not_move_any_more_is_the_persons(tmp_path, monkeypatch):
+def test_a_lowering_not_driven_for_long_is_begun_again_by_the_round(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.pg, "STILL_S", 0.2)
     lift = Lift(tmp_path, cut=0.0)
     lift.unseen = 999
-    with pytest.raises(pp.End, match="끊김"):
+    with pytest.raises(pp.s.Passing, match="끊김"):
         lowered(monkeypatch, lift)
-    assert len(lift.presses) > 2 and lift.h == 0.06
+    assert len(lift.presses) > 2 and lift.h == 0.06 and json.loads((tmp_path / "on_forks.json").read_text())["height_m"] == pytest.approx(0.06, abs=1e-3)
 
 
 @pytest.mark.parametrize("dip", [False, True])
-def test_a_lowering_cut_with_the_motor_held_already_is_the_persons(tmp_path, monkeypatch, dip):
-    """Begun again there, the way counted before the current is up again would take a jam for the floor (Codex)."""
+def test_a_lowering_cut_with_the_motor_held_already_is_begun_again_from_there(tmp_path, monkeypatch, dip):
     lift = Lift(tmp_path, cut=0.63, cuts=1, floor=0.018)  # stands after 0.60 s; told as held only 0.04 s later
     monkeypatch.setattr(pp.s, "press_cut", lambda rec, since, way: ("state_delay_over_budget", 0.63))
     row = lift.row
     lift.row = lambda duty, ma: row(duty, 1100 if dip and lift.us == 630_000 else ma)  # its last row under what a held motor draws
-    with pytest.raises(pp.End, match="끊김"):
+    with pytest.raises(pp.s.Passing, match="끊김"):
         lowered(monkeypatch, lift)
-    assert len(lift.presses) == 1
+    assert len(lift.presses) == 1 and json.loads((tmp_path / "on_forks.json").read_text())["height_m"] == pytest.approx(0.018, abs=0.004)
 
 
 def test_nothing_is_pressed_while_the_lifts_current_is_not_told(tmp_path, monkeypatch):
     monkeypatch.setattr(pp, "FIRST_ROW_S", 0.1)
     lift = Lift(tmp_path, mute_at=0.0)
-    with pytest.raises(pp.End, match="내리지 않았습니다"):
+    with pytest.raises(pp.s.Passing, match="내리지 않았습니다"):
         lowered(monkeypatch, lift)
     assert not lift.presses
 
 
-def test_a_record_that_stops_ends_the_press_and_the_next_is_not_begun(tmp_path, monkeypatch):
+@pytest.mark.parametrize("up", [None, 0.12, 0.004])
+def test_a_record_that_stops_ends_the_press_and_the_way_down_goes_on_from_the_height_there_is(tmp_path, monkeypatch, up):
     monkeypatch.setattr(pp, "LATE_S", 0.1)
     lift = Lift(tmp_path, high=0.20, mute_at=0.5)
-    with pytest.raises(pp.End, match="기록이 끊겨"):
-        lowered(monkeypatch, lift, 20.0)
+    with contextlib.nullcontext() if up == 0.004 else pytest.raises(pp.s.Passing, match="기록이 끊김"):
+        lowered(monkeypatch, lift, 20.0, up=lambda lift: up)
     assert len(lift.presses) == 1 and lift.us < 1.5e6
+    noted = json.loads((tmp_path / "on_forks.json").read_text())
+    assert noted["down"] is (up == 0.004) and (up != 0.12 or noted["height_m"] == 0.12) and (up is not None or 0.0 < noted["height_m"] < 0.2)
 
 
 def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):

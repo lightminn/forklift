@@ -39,6 +39,7 @@ LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 OVER_MAP = ("goto", "carry", "home")  # need wheels that have counted since the console began
 AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 PASSING_S, PASSING_CODE = 300.0, 4  # steer_lift_run.Passing: begun again for so long since the first of them in a stage
+WENT_S = 90.0  # one that ran for so long went on again, over what an arming waits at most (80 s): a trouble after it is a new one
 BESIDE_M = (0.38, 3.0)  # pallet_go.py's
 SAID = {"ready": "포크를 바닥까지 내리고 바퀴 확인", "wheels": "바퀴 확인", "goto": "팔레트 앞까지 이동", "raise": "포크를 플랫폼 높이로 올리기", "clear": "플랫폼에서 물러나 내리기", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
         "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기", "home": "출발 자리로 복귀"}
@@ -261,13 +262,13 @@ def go_on(path, r, a, run=child):
                     count()
                     warned = True
                 cmd.append("--counted")
-            t0 = time.time()
+            t0, begun = time.time(), time.monotonic()
             code = run(cmd)
             rolled = code != PASSING_CODE and (rolled or code == 0 and stage in ("ready", "wheels"))
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
             keep(path, r)
             if code == PASSING_CODE:
-                troubled = troubled or time.monotonic()
+                troubled = time.monotonic() if troubled is None or time.monotonic() - begun > WENT_S else troubled
                 if (gone := time.monotonic() - troubled) + 1.0 >= PASSING_S:
                     print(f"--- {stage}: {PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끝납니다", flush=True)
                     break

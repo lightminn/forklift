@@ -162,6 +162,16 @@ def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, mo
     assert call(*START) == 0 and len(did) == 9 + 4
 
 
+def test_troubles_far_apart_in_a_long_stage_are_not_one_of_five_minutes(rig, monkeypatch):
+    call, did, codes, _ = rig
+    now, was = [1000.0], pr.child
+    monkeypatch.setattr(pr.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(pr, "child", lambda cmd, *a: now.__setitem__(0, now[0] + 200.0) or was(cmd, *a))
+    codes[:] = [4] * 5 + [0]
+    assert call(*START) == 0 and [x.split()[1] for x in short(did)][:6] == ["go"] * 6
+
+
 def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_only_come_out(rig):
     call, did, codes, at = rig
     codes[:] = [0, 0, 0, 0, 1]
@@ -259,7 +269,7 @@ def test_the_buttons_round_readies_itself_and_checks_the_wheels_again_when_gone_
     codes[:] = [0] + [3] * 99
     assert call(*WITH_HOME, "--ready") == 3 and len(did) == 1 + 6
     codes[:] = [0] + [4, 0] * 400  # wheels in order in between: still the same trouble, five minutes of it
-    clock = iter(range(0, 100000, 10))
+    clock = iter(range(0, 100000, 7))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(pr.time, "monotonic", lambda: float(next(clock)))
         assert call(*WITH_HOME, "--ready") == 4 and 20 < len(did) < 90

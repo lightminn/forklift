@@ -50,11 +50,17 @@ class Passing(End):
 
 
 class Refused(End):
-    """The console said no to a request (``reason``, ``detail``)."""
+    """The console said no to a request (``reason``, ``detail``). ``passes``: for a reason that is over with the trouble, not a person's."""
 
-    def __init__(self, kind, r):
+    def __init__(self, kind, r, passes=False):
         super().__init__(f"{kind} 거부: {r.get('reason')} {r.get('detail') or ''}")
         self.reason, self.detail = r.get("reason"), r.get("detail")
+        if passes:
+            self.code = Passing.code
+
+
+# refusals of a moment: the board's states late, the truck not seen to stand yet, the lease or the generation of before a pause
+MOMENTS = ("no_feedback", "not_stopped", "no_lease", "lease_reserved", "goto_handoff", "goto_not_ready", "stale_", "busy")
 
 
 def say(text, big=False):
@@ -157,7 +163,7 @@ class Client:
     async def must(self, kind, **fields):
         r = await self.request(kind, **fields)
         if r["t"] != "ack":
-            raise Refused(kind, r)
+            raise Refused(kind, r, str(r.get("reason")).startswith(MOMENTS) and isinstance(self.trouble(""), Passing))
         return r
 
     # ---------------------------------------------------------------------------------------------- the watch
@@ -237,9 +243,8 @@ class Client:
             r = await self.request("mode_request", to="TELEOP")
             if r["t"] == "ack":
                 break
-            late, why = time.monotonic() > end, f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}"
-            if r.get("reason") not in ("not_stopped",) or late:
-                raise self.trouble(why) if late else End(why)
+            if not str(r.get("reason")).startswith(("not_stopped", "no_feedback")) or time.monotonic() > end:
+                raise self.trouble(f"TELEOP 거부: {r.get('reason')} {r.get('detail') or ''}")
             await asyncio.sleep(0.3)
 
     def trouble(self, why):
@@ -375,7 +380,7 @@ async def own_stop(c, label):
     await c.arm()
 
 
-class NotBegun(End):
+class NotBegun(Passing):
     """A press the console never showed active: the lift did not move, and it may be pressed again after a release."""
 
 
@@ -386,7 +391,7 @@ async def run_lift(c, st, way, seconds):
     while not view().get("available"):
         why = view().get("why")
         if time.monotonic() - t0 > FREE_S:
-            raise End(f"승강 {name} 을 누를 수 없음: {why}")
+            raise c.trouble(f"승강 {name} 을 누를 수 없음: {why}")
         if why != told and time.monotonic() - t0 > 1.0:
             told = why
             say(f"  승강을 아직 누를 수 없음({why}) — 풀리면 바로 이어 갑니다")
