@@ -302,8 +302,8 @@ function askNext() {
   const view = { hub: hub.live ? hub.status : null, hasLease: session.hasLease, doing };
   if (S.screen === "move" && operates()) {
     const { pallet, drop } = marks;
-    if (oper.job?.kind === "start" && pallet && drop && !marks.held) Object.assign(oper.job, { pallet: [...pallet], drop: [...drop], high: highUnder(drop) }); // moved while a way is looked for
-    if (oper.job?.kind === "start" && marks.held) return; // still being moved: nothing starts for where it was
+    if (oper.job?.kind === "start" && pallet && drop && !marks.held && !P.on) Object.assign(oper.job, { pallet: [...pallet], drop: [...drop], high: highUnder(drop) }); // moved while a way is looked for
+    if (oper.job?.kind === "start" && (marks.held || P.on)) return; // still being moved, or a platform still being drawn: nothing starts for where it was
     oper.step(runNow(), { ...view, doing: doing === "operating" ? null : doing, targets: session.targets }, (what, _, job) => askOperate(what, job));
   } else if (S.screen === "go" && going.job) going.step(st, { ...view, doing: doing === "goto" ? null : doing }, (what, f, job) => ASK_SPOT[what](f, job));
   else if (S.screen === "move" || S.screen === "go" && !G.nudge || S.screen === "home" && round.job?.kind === "place") round.step(st, view, (what, f) => ASK_MOVE[what](f));
@@ -743,6 +743,7 @@ const ACT = {
   platdone() {
     P.on = false;
     platforms.pick(null);
+    settleDrop();
   },
   platdel() {
     const p = platforms.picked;

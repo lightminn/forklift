@@ -251,6 +251,8 @@ const ASKS = { lifted: "팔레트가 포크 위에 올라 바닥에서 떨어졌
   overhang: "팔레트가 받침 밖으로 나갑니다. 그대로 내려도 되나요?",
   way_clear: "차 뒤로 1 m 안에 사람이나 물건이 없나요?" };
 const ASKS_MORE = { way_clear: "포크를 빼다가 라이다로 보이지 않는 바닥 앞에 섰습니다. 비어 있으면 [예]를 누르세요. 이어서 천천히 빼고, 무엇이 보이면 바로 섭니다." };
+// the raise ended short: the pallet would go in over the platform with this little under it
+const tooLow = (ask) => (Number.isFinite(ask.drop_room_m) ? `포크가 덜 올라왔습니다. 이대로 가면 팔레트 밑면과 플랫폼 사이가 ${(ask.drop_room_m * 100).toFixed(1)} cm 입니다. 팔레트가 플랫폼에 걸릴 것 같으면 [아니오]를 누르세요.` : null);
 // what the run went on without anybody or anything having told it
 const UNSURE = { lifted: { not_checked: () => "팔레트가 들렸는지는 확인하지 않았습니다." }, settled: {
   not_felt: () => "플랫폼에 닿은 것을 느끼지 못했습니다. 끝까지 내렸으니 놓은 것으로 보고 이어 갑니다.",
@@ -421,7 +423,7 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
     return { ...STILL, title, text: `${text.replaceAll(" · ", ". ")}.`, mid, go: { label: "이어 가기", act: "resume", moves: true }, side: [], stage, stopped };
   }
   if (ask) {
-    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
+    return { ...STILL, title: ASKS[ask.kind] ?? "차를 보고 답해 주세요", text: tooLow(ask) ?? ASKS_MORE[ask.kind] ?? "차가 스스로 알 수 없어 기다리고 있습니다.", mid, go: { label: "예", act: "yes", moves: true }, side: [["no", "아니오"]], stage, stopped };
   }
   const offer = live ? dropOffer(st) : null;
   if (offer) {
@@ -458,10 +460,12 @@ function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, {
   if (st.standing === false) return { ...base, text: "차가 다 멈추기를 기다립니다." };
   const long = now !== null && now - task.job.at > LONG_MS;
   if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };
-  if (task.refused?.step === "place_drop" && misplaced(st, { camera: true, ...task.job }) === "place_drop") {
-    return { ...base, title: "차가 내릴 곳을 받지 않았습니다", text: `${refusedText(task.refused.why)}. 지도에서 내릴 곳을 옮기면 이어서 출발합니다.`, marks: ["pallet", "drop"] };
+  const put = misplaced(st, { camera: true, ...task.job });
+  if (put && task.refused?.step === put) {
+    const which = put === "place_drop" ? "내릴 곳" : "팔레트 자리";
+    return { ...base, title: `차가 ${which}${put === "place_drop" ? "을" : "를"} 받지 않았습니다`, text: `${refusedText(task.refused.why)}. 지도에서 옮기면 이어서 출발합니다.`, marks: ["pallet", "drop"] };
   }
-  if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
+  if (put) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
   const s = placementOf(st).check?.for_s ?? 0;
   const refused = task.refused;
   const wants = task.job.wants;

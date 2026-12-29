@@ -785,3 +785,8 @@ test("a pallet remembered on a platform is not waited for: the camera reads none
   assert.match(card.title, /플랫폼 위의 팔레트/);
   assert.deepEqual(card.side, [["blind", "카메라 없이 가기"]]);
 });
+
+test("a raise that ended short says how little is left over the platform", () => {
+  const st = real({ mode: "AUTO", lease: { holder: ME }, mission: { status: "running", mission_id: "m1", phase: "lift", end_reason: null }, operator_request: { kind: "lifted", serial: 8, drop_room_m: 0.012 } });
+  assert.match(operateView({ st, hub: HUB, live: true, marks: MARKS, hasLease: true, clientId: ME, now: 10000, task: { job: null, refused: null } }).text, /덜 올라왔습니다.*1\.2 cm/);
+});

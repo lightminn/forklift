@@ -25,4 +25,8 @@
 ## 시험
 
 - 화면: `console/web/test/operate.test.mjs`
-- 모의: `test_real_run_operating_raised_drop.py` 의 `truck_drawn`. 그린 플랫폼 10 cm, 높이만 보냄, 시간으로 올리는 승강
+- 모의: `test_real_run_operating_raised_drop.py` 의 `truck_drawn`, `truck_drawn_deep`. 그린 플랫폼 10 cm, 높이만 보냄, 시간으로 올리는
+  승강, 동봉 팔레트. 화면이 맞추는 자리(앞 모서리에서 4 cm, 가장 깊은 7 cm 안쪽)에 놓고 다시 집어 돌아온다. 둘 다 완주(UBAI 1189763)
+
+깊이 60 cm 인 시험용 팔레트는 이 자리에서 출발하지 못한다. 33 cm 들어가 차체가 플랫폼 위에 걸리기 때문이다. 화면은 27.5 cm 들어가는 동봉
+팔레트만 다룬다.
