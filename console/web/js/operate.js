@@ -458,10 +458,12 @@ function waitingCard({ st, hub, task, hasLease, clientId = null, now = null }, {
   if (st.standing === false) return { ...base, text: "차가 다 멈추기를 기다립니다." };
   const long = now !== null && now - task.job.at > LONG_MS;
   if (Number.isInteger(st.relocalize_generation)) return { ...base, title: "차의 자리를 찾고 있습니다", text: long ? "아직 찾지 못했습니다. 라이다가 가려지지 않았는지 보세요. 찾으면 스스로 이어 갑니다." : "차를 그대로 세워 두세요." };
-  if (task.refused?.step === "place_drop" && misplaced(st, { camera: true, ...task.job }) === "place_drop") {
-    return { ...base, title: "차가 내릴 곳을 받지 않았습니다", text: `${refusedText(task.refused.why)}. 지도에서 내릴 곳을 옮기면 이어서 출발합니다.`, marks: ["pallet", "drop"] };
+  const put = misplaced(st, { camera: true, ...task.job });
+  if (put && task.refused?.step === put) {
+    const which = put === "place_drop" ? "내릴 곳" : "팔레트 자리";
+    return { ...base, title: `차가 ${which}${put === "place_drop" ? "을" : "를"} 받지 않았습니다`, text: `${refusedText(task.refused.why)}. 지도에서 옮기면 이어서 출발합니다.`, marks: ["pallet", "drop"] };
   }
-  if (misplaced(st, { camera: true, ...task.job })) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
+  if (put) return { ...base, text: "찍은 자리를 차에 보내고 있습니다." };
   const s = placementOf(st).check?.for_s ?? 0;
   const refused = task.refused;
   const wants = task.job.wants;
