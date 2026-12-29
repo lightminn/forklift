@@ -25,6 +25,7 @@ CAM_AGAIN_S = 5.0
 PICTURE = "/hub/round.jpg"  # what the round's camera sees, for the page
 PICTURE_S = 1.5  # one that has not changed for so long is not shown: four are drawn a second
 CAM_KEPT_S = 600.0  # our camera runs on so long for a round that stands unfinished (about 2.5 MB/s at 2 frames a second)
+MEASURE_S, MEASURE_KEPT_S, MEASURE_N = 25.0, 60.0, 8  # a platform's answer, a camera opened for it included; it stays for a second press; frames
 STOP_S = 20.0  # the script's own way out (disarm, the lease back) before it is killed
 OLD_S = 7200.0  # a round left unfinished is offered so long after the hub was started again
 
@@ -169,6 +170,8 @@ class Round:
         self._tasks: set = set()
         self._cam_task: asyncio.Task | None = None
         self._cam_until = 0.0
+        self._cam_for = 0.0  # a platform is measured: the camera is opened without a round until then
+        self._measuring = False
         self._drawn: tuple[bytes | None, float, float] = (None, -math.inf, -math.inf)  # the last picture read, when it was new, when read
         self._key, self._kept = None, {}
         self._map: str | None = None  # the last one read: one failed reading neither hides a round nor begins one without its map
@@ -324,8 +327,7 @@ class Round:
         self.tail.clear()
         self.log(f"round {args[0]}: pid {proc.pid}, {' '.join(args[1:])}")
         self._spawn(self._follow(proc, c.logs / f"{time.strftime('%Y%m%d_%H%M%S')}_round_{proc.pid}.out"))
-        if self._cam_task is None or self._cam_task.done():
-            self._cam_task = asyncio.get_running_loop().create_task(self._camera())
+        self._open_camera()
         self.changed()
         return True, None
 
@@ -385,13 +387,17 @@ class Round:
             self.changed()
         return True, None
 
-    async def close(self) -> None:
-        if self.running:
-            await self.stop()
-        self._cam_until = 0.0
+    async def camera_off(self) -> None:
+        """Ours let go, for what is started next: the operating run opens the camera itself."""
+        self._cam_until = self._cam_for = 0.0
         if self._cam_task is not None:  # not cancelled: that would cut its own closing short and leave the camera's processes
             with contextlib.suppress(Exception):
                 await self._cam_task
+
+    async def close(self) -> None:
+        if self.running:
+            await self.stop()
+        await self.camera_off()
         for t in list(self._tasks):
             with contextlib.suppress(Exception):
                 await t
@@ -417,6 +423,41 @@ class Round:
         self._drawn = got, at, now
         return (got, now - at) if got and now - at < PICTURE_S else None
 
+    def _open_camera(self) -> None:
+        if self._cam_task is None or self._cam_task.done():
+            self._cam_task = asyncio.get_running_loop().create_task(self._camera())
+
+    async def measure(self) -> tuple[bool, str | None, dict | None]:
+        """The platform before the truck as the camera sees it (pallet_look.py ``platform``), from the rear axle. Nothing moves; the
+        camera is opened for it where none runs."""
+        if self.running or self.stopping:
+            return False, "round_running", None
+        if self._measuring:
+            return False, "measuring", None
+        self._measuring, end, me = True, time.monotonic() + MEASURE_S, f"hub-{os.getpid()}-{time.time()}"
+        ask, asked = self.cfg.looks / "ask.json", False
+        try:
+            self._cam_for = self._cam_until = max(self._cam_until, end + MEASURE_KEPT_S)
+            self._open_camera()
+            while time.monotonic() < end:
+                if self.running:
+                    return False, "round_running", None
+                with contextlib.suppress(OSError, ValueError):
+                    if (said := json.loads((self.cfg.looks / "answer.json").read_text())).get("id") == me:
+                        got = said.get("platform")
+                        return (True, None, got) if got else (False, "platform_not_seen", None)
+                if self._seen() and (not asked or not ask.exists() and time.monotonic() - asked > 8.0):  # a camera opened later throws an older question away
+                    tmp = ask.with_name("ask.json.tmp")
+                    tmp.write_text(json.dumps({"id": me, "teach": None, "far": False, "platform": 0.0, "n": MEASURE_N}))
+                    os.replace(tmp, ask)
+                    asked = time.monotonic()
+                await asyncio.sleep(0.05)
+            return False, "camera_no_answer" if self.cam_why is None else f"camera_not_open:{self.cam_why}", None
+        except OSError as exc:
+            return False, f"camera_no_answer:{exc}", None
+        finally:
+            self._measuring = False
+
     async def _camera(self) -> None:
         while self.running or time.monotonic() < self._cam_until:  # a round begun while the last one's camera was closing
             await self._one_camera()
@@ -431,7 +472,7 @@ class Round:
                     self._clear(self.cam)
                     self.cam_why, self.cam = (out[-1] if out else f"exit {self.cam.returncode}"), None
                     await asyncio.sleep(CAM_AGAIN_S)
-                elif self.cam is None and self.running and not self._seen():
+                elif self.cam is None and (self.running or time.monotonic() < self._cam_for) and not self._seen():
                     out.clear()
                     self.cam = await asyncio.create_subprocess_exec(
                         *self.cfg.cam_cmd, "--out", str(self.cfg.looks), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,

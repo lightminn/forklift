@@ -16,7 +16,7 @@ import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, pu
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
-import { asDrawn, createPlatforms, LOST, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
+import { asDrawn, cameraWord, createPlatforms, LOST, measured, platformView, putOnto, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
 import { displayState, poseWaiting } from "./placement.js";
 import { releasedField } from "./parts.js";
@@ -100,8 +100,11 @@ const M = { watched: false, anew: null, can: null, pick: null, pickFor: null, pi
 // truck stands before a person drives, hands: a person drives for the map}
 const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null, startAt: null, stood: null, hands: false, pic: null };
 // the map's platforms: on: they are drawn now; site, id: the map under them; kept: the hub's list as last taken over; sent: changes it has not answered yet; failed: not kept
-const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false };
-const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: () => `p${Date.now().toString(36)}` });
+// camera: {busy, word, warn} of the last press that measured one
+const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false, camera: {} };
+let platformNo = 0;
+const newPlatformId = () => `p${Date.now().toString(36)}${(platformNo += 1).toString(36)}`; // two may be made at once
+const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: newPlatformId });
 const tellPlatform = (what, kind, platform) => {
   Object.assign(P, { sent: P.sent + 1, failed: false }); // said until the next change
   said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1 }, r.ok ? {} : { failed: true, kept: null })); // not kept: the hub's list again
@@ -114,6 +117,22 @@ const keepPlatform = (p) => {
   platforms.put(q);
   tellPlatform("플랫폼", "platform_put", { platform: toKeep(q) });
 };
+async function measurePlatform() { // the one before the truck, where the camera has it: the truck stands, nothing moves
+  const [map, was] = [P.id, truckAt()];
+  if (P.camera.busy) return;
+  if (!was) return void (P.camera = { word: cameraWord("no_place"), warn: true });
+  P.camera = { busy: true };
+  const r = await said("카메라로 재기", hub.send("platform_measure"));
+  const at = truckAt();
+  P.camera = {};
+  if (!P.on || P.id !== map) return;
+  const still = at && Math.hypot(at[0] - was[0], at[1] - was[1]) < 0.02 && Math.abs(Math.sin(at[2] - was[2])) < 0.02;
+  if (!r.ok || !still) return void (P.camera = { word: cameraWord(r.ok ? at ? "moved" : "no_place" : r.why), warn: true });
+  const got = measured(r.got, at, platforms.list, platforms.picked?.id, newPlatformId);
+  got.forEach((p) => { platforms.add(p); tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); });
+  platforms.pick(got[0].id);
+  P.camera = { word: r.got.parts?.length ? "카메라로 잰 자리입니다. 다르면 끌어서 고치세요." : "앞 모서리와 너비는 카메라로 쟀습니다. 뒤쪽 끝은 안 보여 깊이는 짐작한 값이니 재서 적으세요.", warn: !r.got.parts?.length };
+}
 function ofTheMap(site, id) { // the map shown now, and what was drawn on it: taken over when the hub's list changes, not under a hand
   P.site = site;
   const kept = JSON.stringify([id, hub.status?.survey?.platforms?.[id] ?? []]);
@@ -739,7 +758,8 @@ const ACT = {
     Object.assign(M, { anew: true, watched: false });
   },
   oldround() { M.anew = false; },
-  plat() { Object.assign(P, { on: true, failed: false }); },
+  plat() { Object.assign(P, { on: true, failed: false, camera: P.camera.busy ? P.camera : {} }); },
+  platsee() { measurePlatform(); },
   platdone() {
     P.on = false;
     platforms.pick(null);
@@ -1051,7 +1071,7 @@ function draw() {
   const drawable = P.site && P.id && !S.care && !card0.gone && (S.screen === "move" ? (st?.goto || operates()) && Array.isArray(card0.marks) && card0.marks.length === 2 : card0.made?.drivable);
   if (!drawable) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : P.camera }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });

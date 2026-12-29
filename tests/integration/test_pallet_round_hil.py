@@ -319,7 +319,8 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
     assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
     assert real + 0.005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
     u, v, turn = seen_from((x, y, w), cam.faces[-1][1])  # the face on it as it really stands: 5 cm past its edge, or 7 cm
-    assert -0.25 + 0.02 < u < -0.25 + 0.10 and abs(v) < 0.08 and abs(math.degrees(turn)) < 6.0, (u, v, turn)
+    # aside of its middle the truck does not line up anew while the pallet (42 cm wide) is all on it: 14 cm to each side
+    assert -0.25 + 0.02 < u < -0.25 + 0.10 and abs(v) < (0.08 if moved is None else 0.14) and abs(math.degrees(turn)) < 6.0, (u, v, turn)
     assert spots == ["as_clicked"]
 
 

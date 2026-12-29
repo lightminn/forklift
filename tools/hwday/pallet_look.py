@@ -210,7 +210,7 @@ def moved(m, f):
 
 def platform(task):
     """The low platform before the truck, from a stand's depth frames: its front edge's middle and the way into it (x, y, rad) from the
-    rear axle, what perception/platform_outline.py says of it besides; None: not seen. ``on_m``: its surface's height as drawn."""
+    rear axle, what perception/platform_outline.py says of it besides; None: not seen. ``on_m``: its surface's height as drawn, None: not drawn yet."""
     repo, frames, scale, k, on_m, move = task
     global _SETUP
     if _SETUP is None:
@@ -226,7 +226,9 @@ def platform(task):
     if got is None:
         return None
     x, y, w = moved(move, (*got.front, got.yaw))
-    return {"front": [x + _SETUP["rear_x"], y, w], "width_m": got.width_m, "surface_m": got.surface_m, "edges": list(got.edges), "misfit": got.misfit}
+    parts = [(*moved(move, q[:3]), *q[3:]) for q in got.parts]  # [middle x, y, rad, depth, width], where its far end is seen
+    return {"front": [x + _SETUP["rear_x"], y, w], "width_m": got.width_m, "surface_m": got.surface_m, "edges": list(got.edges), "misfit": got.misfit,
+            "parts": [[q[0] + _SETUP["rear_x"], *q[1:]] for q in parts]}
 
 
 def judge(rows, move, s=None, kind=False):

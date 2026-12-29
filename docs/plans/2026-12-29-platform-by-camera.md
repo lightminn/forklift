@@ -19,7 +19,7 @@ height do not matter. On the truck's own pictures (truck standing, front edge 0.
 The scatter on the map is mostly the truck's own place, which the map's match gives anew at each look (5 cm between two looks of one
 stand). Putting down goes by the edge seen from where the truck stands, so that part drops out.
 
-## Putting down (this change)
+## Putting down
 
 Before a platform the truck stands with the forks at the carrying height. There `pallet_put.py goto` asks `pallet_cam.py` once
 (`ask.json` with `platform`: 5 frames, their middle depth), moves the drawn platform and the marked place together to where the edge
@@ -28,10 +28,24 @@ is, and goes on as before: `short`, the way in, the overhang.
 - One side out of the picture: the other side and the drawn width.
 - Not seen, no camera, no answer in 8 s, corner-on, or more than 30 cm, 15° or 15 cm of width off the drawn one: the drawn place, as
   until now. Nothing stops and nobody is asked. Record: `platform_look` with `why` and `took_s`.
+- On along the way in it is put right by how far the forks go. Aside and in heading the truck does not line up anew while the pallet is all
+  on the platform: in the mock, 12 cm and 5° off the drawing, it ended 13 cm from the middle, 1 cm inside the edge.
 - Only where the pallet would hang over the edge by more than 5 cm, for which a person would have been asked, it stands once more at the place seen.
 
 Time: 5 frames are 0.33 s and the reading 0.1 s on the laptop; on the Jetson not measured (`took_s`). It adds to each put on a platform.
 
-## The button (next)
+## The button
 
-The same reading from a stand, `parts` for its far end, put on the map by the hub's `platform_put`.
+On the platform screen (지도 위 이동, not the operating run): "카메라로 재어 넣기". The truck stands about 1 m before the platform; to have its far end
+in the picture too the forks go up first (the lens at 0.59 m on the truck day). Nothing is driven and no lease is asked for.
+
+- Page -> hub `platform_measure` -> `hub_round.Round.measure`: the round's camera, opened where none runs and kept a minute for a second
+  press; 8 frames; the answer from the rear axle.
+- The page puts it on the map from where the truck stands (`platforms.js measured`) and keeps it with `platform_put`, as a drawn one. A drawn
+  one under it is measured anew, no second one is made. A board with a step at its far end becomes two.
+- Far end not seen: the depth it was drawn with, else as deep as wide, and the card says that it is to be measured.
+- Not seen, camera not opened, truck moved meanwhile, truck's place unknown: said on the card with what to do; pressed again.
+- A switch of the hub's mode lets the round's camera go first. Until now one kept after a broken round (10 min) was still open when the
+  operating run wanted it.
+
+Not yet seen on the truck: the page's button, and the camera's start time there.

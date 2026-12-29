@@ -32,7 +32,8 @@ settings, ``CONSOLE_HUB_PORT`` (the loopback port it serves on, 8770) and ``CONS
 - **Maps** (``--survey-root``; hub_maps.py). The state's ``survey.maps`` lists every map there is to drive on (folder,
   build, report hash, title, picture), ``GET /hub/map/<map id>.png`` is its picture, ``{"t":"drive_map",...}`` takes any of
   them and ``{"t":"map_title","folder","title"}`` names one. ``survey.platforms`` holds what was drawn on each (by map id), changed by
-  ``{"t":"platform_put","map_id","platform":{id, pose, surface_m, depth_m, width_m}}`` and ``{"t":"platform_del","map_id","id"}``. A survey started with ``finish`` is built once its record ends.
+  ``{"t":"platform_put","map_id","platform":{id, pose, surface_m, depth_m, width_m}}`` and ``{"t":"platform_del","map_id","id"}``. ``{"t":"platform_measure"}`` answers with ``got``, the platform
+  before the standing truck as the round's camera sees it (hub_round.py ``measure``). A survey started with ``finish`` is built once its record ends.
 - **Flashing** (``--state-dir``; plan 7, ③a-2). ``GET /hub/firmware`` lists the images under ``--firmware-root`` with
   what would refuse a flash; ``{"t":"flash","label","sha256",...}`` stops the console and waits for the board in ROM DFU
   (BOOT0 held at power-on, which restarts the Jetson and the hub too); ``flash_retry`` / ``flash_cancel`` take the job
@@ -767,6 +768,8 @@ class Hub:
                     self.child = None
                 self.lease_holder = None
                 self.lease_ids.clear()  # the stopped child's lease ended with it
+            if self.round is not None:
+                await self.round.camera_off()
             if self._closing:  # the service stopped meanwhile: nothing new starts (Codex r1 P2-1)
                 self.switching = None
                 self.changed()
@@ -956,6 +959,11 @@ class Hub:
         if (why := self._no_round()) is not None:
             return False, why
         return await self.round.next(msg.get("drop"), msg.get("home"))
+
+    async def platform_measure(self) -> tuple[bool, str | None, dict | None]:
+        """The platform before the truck, measured by the round's camera, for the page to put on the map. The truck stands and nothing is
+        driven: no lease."""
+        return (False, why, None) if (why := self._no_round()) is not None else await self.round.measure()
 
     async def round_stop(self) -> tuple[bool, str | None]:
         return (False, "round_not_configured") if self.round is None else await self.round.stop()
@@ -1593,6 +1601,8 @@ class Hub:
                     fn = self.platform_change(msg.get("map_id"), put=msg.get("platform"))
                 elif t == "platform_del":
                     fn = self.platform_change(msg.get("map_id"), remove=str(msg.get("id")))
+                elif t == "platform_measure":
+                    fn = self.platform_measure()
                 elif t == "round_start":
                     fn = self.round_start(msg)
                 elif t == "round_next":
@@ -1619,8 +1629,8 @@ class Hub:
             self._api.discard(ws)
 
     async def _answer(self, ws, req, fn) -> None:
-        ok, why = await fn
-        await self._send_quiet(ws, json.dumps({"t": "hub_reply", "request_id": req, "ok": ok, "why": why}))
+        ok, why, *got = await fn
+        await self._send_quiet(ws, json.dumps({"t": "hub_reply", "request_id": req, "ok": ok, "why": why, **({"got": got[0]} if got else {})}))
 
 
 def parse_runner(text: str) -> tuple[str, list[str]]:
