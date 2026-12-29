@@ -65,7 +65,7 @@ def test_the_floors_own_unevenness_is_no_low_platform_over_its_room(uneven, seen
 
 
 def test_a_low_platform_drawn_a_little_off_is_still_measured_with_the_forks_at_it():
-    for drawn in (-0.008, 0.0, 0.008):
+    for drawn in (-0.008, 0.0, 0.008, 0.015, 0.02):
         _, scene = _on_platform(0.03, lip=0.10, half=0.4)
         _, level = rl.raised(scene, 0.03 + drawn, LENS)
         assert level.surface and level.room and level.room_m - level.lens_m == pytest.approx(0.03, abs=0.004)
