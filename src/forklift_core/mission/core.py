@@ -13663,6 +13663,9 @@ class MissionCore:
                 payload["kwargs"]["budget_s"] = self.prepare_detour_s
         if job in ("plan_approach", "plan_transport"):
             payload["begins"] = True  # nothing is held yet: a last try beside a wall (plan 2026-12-29-leaves-a-wall)
+        if job == "plan_approach" and self.real_transport_core() and (inputs.get("b") or {}).get("goes_on") \
+                and not (self.no_way is not None and self.no_way["mission_id"] == cmds.mission_id and self.no_way["more"]):
+            payload["tells"] = True  # what stands where it is to stand is said at once, before the long searches
         self._request("prepare", job, payload, t, rear, self._applied_now(),
                       {"inputs": inputs,
                        "targets_revision": self.targets.revision if targets_revision is None else targets_revision,
@@ -14144,6 +14147,56 @@ class MissionCore:
                                    {k: v for k, v in inputs["c"].items() if k != "adoption"})
         return True
 
+    # --- a start with no way yet (docs/plans/2026-12-29-goes-on-when-cleared.md) --------------------------------------
+    NO_WAY_AGAIN_S = 10.0  # every way tried and none: all of them again this much later (the drop's own, #1323)
+    NO_WAY_LOOK_S = 1.0  # what stands in the last straight is looked for in the map this often
+    NO_WAY_CLEAR = 2  # looks on end without it (``RELOOK_CLEAR``'s count)
+    no_way = None  # of the mission preparing: since when, why, what stands there and where
+
+    def _stays_for_a_way(self, p, value, t: float) -> bool:
+        """The one press's approach has no way: the mission stays in its preparation, what stands there said, and is asked
+        again until there is one, a stop, a cancel or the run's end. True: nothing ends."""
+        b = p.ctx["inputs"].get("b") or {} if p.ctx.get("kind") == "B" else {}
+        if not self.real_transport_core() or not b.get("goes_on") or b.get("relook_m") is not None:
+            return False
+        res, told = value["result"], value.get("b") or {}
+        if res.success:
+            self.no_way = None
+            return False
+        nw, names = self.no_way, list(told.get("blocking_pallets") or ())
+        if nw is None or nw["mission_id"] != self.commands.mission_id:
+            nw = self.no_way = {"mission_id": self.commands.mission_id, "since_s": float(t), "tries": 0, "whole": False}
+        shut, more = told.get("shut"), bool(value.get("more"))
+        nw.update(status=str(res.status), pallets=names, shut=shut, more=more, look_s=float(t), clear=0,
+                  again_s=float(t) + (0.0 if more else self.NO_WAY_AGAIN_S), tries=nw["tries"] + (not more),
+                  whole=nw["whole"] and more)  # ``whole``: shut again right after it looked open, so this time all is tried
+        self.hooks.warn(t, "prepare_no_way", {"ways": [{"stage": "approach", "status": str(res.status)}], "waits": True,
+                                              **({} if shut is None else {"at": list(shut["at"])}),
+                                              **({"pallets": names} if names else {})})
+        return True
+
+    def no_way_opened(self, t: float, grid) -> bool:
+        """What stood in the last straight is gone from the map of now: the search on the older one is for nothing."""
+        nw = self.no_way
+        if nw is None or nw["mission_id"] != self.commands.mission_id or nw["shut"] is None or nw["whole"] \
+                or grid is None or t - nw["look_s"] < self.NO_WAY_LOOK_S:
+            return False
+        from forklift_core.planning.b_approach import shut_by
+
+        nw["look_s"], at = float(t), shut_by(grid, nw["shut"])
+        nw["clear"] = nw["clear"] + 1 if at is None else 0
+        if at is not None:
+            nw["shut"]["at"] = list(at)
+        if nw["clear"] < self.NO_WAY_CLEAR:
+            return False
+        nw.update(again_s=float(t), more=False, whole=True, clear=0)
+        return True
+
+    def no_way_due(self, t: float) -> bool:
+        """Whether the preparation is to be asked (again) now."""
+        nw = self.no_way
+        return nw is None or nw["mission_id"] != self.commands.mission_id or t >= nw["again_s"]
+
     def _prepare_answer(self, p, why: str | None, ok: bool, value, t: float) -> None:
         """A preparation's answer: dropped and asked again once when what it rests on changed (not counted as a
         plan drop), failed when it planned nothing, else adopted."""
@@ -14167,6 +14220,8 @@ class MissionCore:
             cmds.terminate("failed", t, f"prepare:error:{str(value).splitlines()[0] if value else ''}")
         elif p.ctx.get("known") and self._search_longer(p, value, t):
             return  # before C's rules: they are for a way that is not there (Codex 2026-12-25 P2)
+        elif p.ctx.get("known") and self._stays_for_a_way(p, value, t):
+            return
         elif p.ctx.get("kind") == "C" and self._c_replan(p, value, t):
             return  # 10b-3b: asked again on the C rules (moved back, measured terms, shorter straight)
         elif p.ctx.get("known") and not value["result"].success:
