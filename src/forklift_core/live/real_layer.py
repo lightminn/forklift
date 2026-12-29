@@ -426,6 +426,7 @@ class RealLayer:
         # the measured steering play (docs/plans/2026-12-22-operating-link-play.md 2b): the curvatures the wheels may
         # hold now, ``() -> (low, high)``; the stop arc is widened by how far they reach from the one asked. None: not
         self.wheel_band = None
+        self.new_things = None  # ``new_things.NewThings`` (real_run): what is on no map is stood before from farther off
         self.on_points = False  # a narrow aisle's (real_run: --narrow-aisle): what is seen is marked where its points are
         self.sensors = _checked_sensors(sensors)  # name -> (laser_in_rear (x, y, yaw), may_clear, provenance)
         self.unloaded, self.loaded, self.body = unloaded, loaded, body
@@ -1098,9 +1099,11 @@ class RealLayer:
                                   evidence_max_age_s=cfg.evidence_max_age_s + older, end_stopping=cfg.stopping,
                                   stopping=replace(cfg.stopping, latency_s=cfg.stopping.latency_s + older))
         try:
-            return perm.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
-                                      curvature_inv_m=curvature_inv_m, direction=direction,
-                                      footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
+            got = perm.allowed_speed(ev, self.last_scan_s, current_pose=current_pose,
+                                     curvature_inv_m=curvature_inv_m, direction=direction,
+                                     footprint=footprint, own_footprint=own, speed_cap_mps=cap_mps, **kw)
+            # not of a stop alone: whether what is there can be stopped before at all is the permission's own to say
+            return got if self.new_things is None or stop_arc_only else self.new_things.speed(ev, perm, *got, current_pose)
         finally:
             perm.config = cfg
 
@@ -1150,8 +1153,11 @@ class RealLayer:
         return reason
 
     def take_compute_rows(self) -> list:
-        """Each finished computation's time and its newest scan's delay to this tick (the budget judges that one)."""
+        """Each finished computation's time and its newest scan's delay to this tick (the budget judges that one); and
+        each stand before something new."""
         out, self._compute_rows = self._compute_rows, []
+        if self.new_things is not None:
+            out, self.new_things.rows = out + self.new_things.rows, []
         return out
 
     @property
