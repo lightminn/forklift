@@ -26,6 +26,8 @@ ME = "hwday-steer-lift"
 EXPECTED_FAULTS = {"LIFT_SENSOR_INVALID"}
 END_EVENTS = {"steering_stuck", "watch_stop", "loop_slow", "clock_rate", "mcu_stopping", "arm_failed", "duty_over_cap",
               "device_busy"}
+# told beside a stop of the bridge or the board, which the state names: STOPPED is a person's, the others let go of themselves
+STOP_EVENTS = END_EVENTS - {"steering_stuck", "duty_over_cap"}
 MAX_DEG = 23.0
 SEND_S = 0.05
 STATE_OLD_S = 0.7
@@ -187,13 +189,13 @@ class Client:
         if new:
             raise Passing(f"결함: {', '.join(sorted(new))} · {why}")
         bad = [e for e in self.events if e.get("kind") in END_EVENTS]
-        if bad and all(e["kind"] == "mcu_stopping" for e in bad):
-            # the board stops by itself: the state says for what, and may come after the event -- a fault for a person ends
-            # the run above, a late command is begun again from
-            if time.monotonic() - bad[0]["at"] > EVENT_FIRST_S:
-                raise Passing("보드가 스스로 멈춤")
-        elif bad:
-            raise End(f"차가 알린 사건: {bad[0].get('kind')} {bad[0].get('reason')}")
+        told = " · ".join(dict.fromkeys(f"{e['kind']} {e.get('reason')}" for e in bad))
+        if any(e["kind"] not in STOP_EVENTS for e in bad):
+            raise End(f"차가 알린 사건: {told}")
+        # the state says what it stopped for, and may come after the event: a person's ends the run above, a late command
+        # is begun again from
+        if bad and time.monotonic() - bad[0]["at"] > EVENT_FIRST_S:
+            raise Passing(f"차가 스스로 멈춤: {told}")
         if self.steer and ((s.get("parts") or {}).get("steering", "ok") != "ok" or not s.get("steering_rad")):
             raise Passing("조향 각도를 읽지 못함")
 
