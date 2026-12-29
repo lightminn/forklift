@@ -52,4 +52,4 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
         end, took = r.one_press(1700, drop=list(drop), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked", "insert_aside"))
     print("ROUND", json.dumps({"which": which, "seed": seed, "off": sorted(off), "reason": end["reason"], "took_s": round(took, 1),
                                "called_for": r.called_for, "record": str(tmp_path / "run/run.jsonl")}))
-    assert end["reason"] == "complete", end
+    assert end["reason"] == "complete" and not r.called_for, (end, r.called_for)

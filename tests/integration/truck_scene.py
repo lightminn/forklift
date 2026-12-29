@@ -3,10 +3,7 @@ near the truck came to any of it. The room, boxes that stand all along, and peop
 
 from __future__ import annotations
 
-import json
 import math
-import os
-import time
 
 import numpy as np
 
@@ -64,19 +61,32 @@ def stands(*, room, boxes=(), people=(), put=()) -> list:  # noqa: ARG001
             [x0 - 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0], [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
 
 
-FORKS_HALF = 0.17  # the blades' outer edges from the truck's middle line, rounded up
+BLADES, BLADE_M = (0.0675, 0.1225), 0.346  # a blade's inner and outer edge from the truck's middle line (fork_trial.NOMINAL_REAL_FORK), its length
+LEGS = 0.02125, 0.16875, 0.21125  # the middle leg's side, an outer one's inner and outer side, from the pallet's middle line
+LEGS_DEEP = 0.1335  # the legs' faces from the pallet's middle, 14 mm behind the deck's edge (config/real/bundled_pallet_measurements.yaml)
 
 
-def aside_in(pallet, poses, depth: float, wide: float) -> float:
-    """The farthest the forks' middle line lay from the pallet's while they were in it, over the way ``poses``: every time they went in,
-    one backed out of again too. A pallet passed beside on the way to its front is not gone into."""
-    off = 0.0
+def in_pockets(pallet, poses) -> tuple:
+    """(the least room, m, a blade had to the legs over the way ``poses``, None where none came between them; how far, m, the tips' middle
+    was past the deck's edge at the last of them). Each blade as the rectangle it is; the three legs of a side as one wall, for a blade
+    aside between two of them meets the next. Under 0: into a leg by so much."""
+    room, back, deep = math.inf, inv(pallet), None
     for p in poses:
-        x, y, yaw = comp(inv(pallet), p)
-        tip, side = x + TIPS * math.cos(yaw), y + TIPS * math.sin(yaw)
-        if tip >= -depth / 2 and abs(side) <= wide / 2 + FORKS_HALF and math.cos(yaw) > 0.5:
-            off = max(off, *(abs(y + (q - x) * math.tan(yaw)) for q in (-depth / 2, min(tip, depth / 2))))
-    return off
+        x, y, yaw = comp(back, p)
+        deep = x + TIPS * math.cos(yaw) + 0.1475
+        for near, far in (BLADES, [-q for q in BLADES]):
+            its = [comp((x, y, yaw), (i, j, 0.0))[:2] for i, j in ((TIPS - BLADE_M, near), (TIPS, near), (TIPS, far), (TIPS - BLADE_M, far))]
+            ys = [q[1] for q in its if abs(q[0]) <= LEGS_DEEP]
+            for (x0, y0), (x1, y1) in zip(its, its[1:] + its[:1]):  # where its sides pass the legs' faces
+                ys += [y0 + (e - x0) / (x1 - x0) * (y1 - y0) for e in (-LEGS_DEEP, LEGS_DEEP) if min(x0, x1) < e < max(x0, x1)]
+            if not ys:
+                continue
+            lo, hi = min(ys), max(ys)
+            if lo + hi < 0.0:
+                lo, hi = -hi, -lo
+            if lo < LEGS[2]:  # else beside the pallet
+                room = min(room, lo - LEGS[0], LEGS[1] - hi)
+    return None if room == math.inf else room, deep
 
 
 class World:
@@ -88,7 +98,6 @@ class World:
         self.truth, self.boxes = truth, [*stands(room=room, boxes=boxes), *(list(q) for q in put)]
         self.people, self.there, self.stood = [tuple(p) for p in people], None, []  # stood: [box, from ns, to ns]
         self.rng, self.driven, self.last = np.random.default_rng(seed), 0.0, None
-        self.tell, self.known = None, []  # ``stands_off``'s: the file it asks, and what is on the map
 
     def _people(self, now_ns: int) -> list:
         at = self.truth.at(now_ns)
@@ -109,11 +118,6 @@ class World:
     def __call__(self, first_ns: int, span_ns: int, n: int, far: float) -> np.ndarray:
         people = self._people(first_ns)
         boxes = self.boxes + people
-        if self.tell is not None:
-            new = f"{self.tell}.new"
-            with open(new, "w") as f:
-                json.dump({"truck": self.truth.at(time.monotonic_ns()), "known": [*self.boxes, *self.known], "people": people}, f)
-            os.replace(new, self.tell)
         a = -math.pi + 2 * math.pi / n * np.arange(n)
         poses = [self.truth.at(first_ns + int(span_ns * q)) for q in (0.0, 0.25, 0.5, 0.75, 1.0)]
         part = np.linspace(0.0, 1.0, n)
@@ -159,50 +163,3 @@ class World:
                     people = min(people, room([box]))
         waited = [self.waited(box, a, z) for box, a, z in self.stood]
         return {"stood_for_people_s": [q[0] for q in waited], "off_again_s": [q[1] for q in waited], "things_m": round(still, 3), "people_m": None if people == math.inf else round(people, 3), "people": len(self.stood)}
-
-
-def stands_off(more_m: float, tell: str, near_m: float = 0.45) -> None:
-    """TEST ONLY, a question asked and no rule of the truck's (lead 2026-12-29), put into the run's own process
-    (real_operating_child.py): the drive permission stands ``more_m`` sooner before marks that are of nothing on the map. ``tell``: the
-    file ``World`` writes: where the truck really is, what is on the map and the people there now, as boxes. A mark within ``near_m``
-    of a known one (its own reach of some 26 cm, a cell and the map's error) is that one's -- unless it is as near a person: they are
-    not on the map either. The way and the stop's own arc are both asked. Each time it held goes to ``tell``.held: [s, the speed it
-    had, the speed now, the mark's x, y]."""
-    from forklift_core.control.drive_permission import DrivePermission
-
-    own = DrivePermission.allowed_speed
-
-    def far(x, y, boxes):
-        got = math.inf
-        for bx, by, a, b, w in boxes:
-            u, v = (x - bx) * math.cos(w) + (y - by) * math.sin(w), (y - by) * math.cos(w) - (x - bx) * math.sin(w)
-            got = min(got, math.hypot(max(abs(u) - a, 0.0), max(abs(v) - b, 0.0)))
-        return got
-
-    def allowed(self, now_s, sensors, **kw):
-        speed, why = own(self, now_s, sensors, **kw)
-        path, snap, arc = self.path_check, self.snapshot, self.last_estop
-        if speed <= 0.0 or path is None or arc is None or "occupied" not in (path.blocked, arc.blocked):
-            return speed, why
-        try:
-            with open(tell) as f:
-                now = json.load(f)
-        except FileNotFoundError:
-            return speed, why
-        back, new, most = inv(tuple(float(v) for v in kw["current_pose"])), None, speed
-        for blocked, ij, left in ((path.blocked, path.blocked_cells, path.verified_m - self._driven_since_m), (arc.blocked, arc.blocked_cells, arc.verified_m)):
-            if blocked != "occupied":
-                continue
-            cells = [comp(tuple(now["truck"]), comp(back, (snap.origin_x_m + (i + 0.5) * snap.resolution_m, snap.origin_y_m + (j + 0.5) * snap.resolution_m, 0.0)))[:2]
-                     for i, j in ij]
-            of_nothing = [q for q in cells if far(*q, now["known"]) > near_m or far(*q, now["people"]) <= near_m]
-            asked = self.config.stopping.speed_for(left - more_m)
-            if of_nothing and asked < most:
-                new, most = of_nothing, asked
-        if new is None:
-            return speed, why
-        with open(f"{tell}.held", "a") as f:
-            f.write(json.dumps([round(now_s, 2), round(speed, 3), round(most, 3), *(round(float(v), 2) for v in new[0])]) + "\n")
-        return most, "occupied" if most <= 0.0 else why
-
-    DrivePermission.allowed_speed = allowed

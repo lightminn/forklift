@@ -71,37 +71,22 @@ def test_what_the_forks_carry_touches_too_and_a_step_of_millimetres_counts():
     assert w.room_left(load=(0, 2, (1.1625, 0.0, 0.0), 0.1475, 0.2275))["things_m"] == 0.0  # its far side is at 1.310 m
 
 
-def test_standing_sooner_asks_only_before_what_is_on_no_map(monkeypatch, tmp_path):
-    from types import SimpleNamespace as N
-
-    from forklift_core.control import drive_permission as dp
-
-    monkeypatch.setattr(dp.DrivePermission, "allowed_speed", lambda self, *a, **k: (0.2, "ok"))
-    tell = tmp_path / "world.json"
-    ts.stands_off(0.22, str(tell))
-    stopping = dp.StoppingModel(latency_s=0.1, decel_mps2=0.5, margin_m=0.02)
-    snap = N(origin_x_m=0.0, origin_y_m=0.0, resolution_m=0.05)
-    path = N(blocked="occupied", blocked_cells=((30, 0),), verified_m=0.2)  # 1.525, 0.025 m ahead of the odometry's own place
-    me = N(path_check=path, snapshot=snap, last_estop=N(blocked=None, blocked_cells=(), verified_m=0.3), _driven_since_m=0.0, config=N(stopping=stopping))
-    ask = lambda: dp.DrivePermission.allowed_speed(me, 0.0, {}, current_pose=(0.0, 0.0, 0.0))  # noqa: E731
-    w = ts.World(Path_(lambda ns: (5.0, 0.0, 0.0)), room=(-9.0, 9.0, -9.0, 9.0), people=())
-    w.tell = str(tell)
-    assert ask() == (0.2, "ok")  # nothing told yet
-    w(0, 98_000_000, 8, 12.0)
-    assert ask() == (0.0, "occupied")  # 6.5 m on the truth's own ground: nothing is there on the map
-    w.known = [[6.6, 0.0, 0.1, 0.1, 0.0]]
-    w(0, 98_000_000, 8, 12.0)
-    assert ask() == (0.2, "ok")
-    w.there = [[6.5, 0.0, 0.2, 0.2, 0.0], 0, 10**19]  # a person before it
-    w(0, 98_000_000, 8, 12.0)
-    assert ask() == (0.0, "occupied")
-    assert len((tmp_path / "world.json.held").read_text().splitlines()) == 2
+def _in(y=0.0, deep=0.275, deg=0.0, steps=12):
+    """The rear axle's places on a straight way in, the tips from 10 cm before the deck's edge to ``deep`` past it, ``y`` aside there."""
+    a = math.radians(deg)
+    ends = [(3.0 - 0.1475 + d, y + (d - deep) * math.tan(a)) for d in np.linspace(-0.10, deep, steps)]
+    return [(x - ts.TIPS * math.cos(a), w - ts.TIPS * math.sin(a), a) for x, w in ends]
 
 
-def test_the_forks_room_is_taken_where_they_went_in_and_not_where_the_truck_passed_beside():
-    pallet, tips = (3.0, 0.0, 0.0), ts.TIPS
-    into = lambda y: [(3.0 - tips - 0.30 + 0.05 * k, y, 0.0) for k in range(10)]  # noqa: E731
-    beside = [(3.0 - tips + 0.1 * k, 2.0, 0.0) for k in range(8)] + [(3.0, 1.5, math.radians(-120.0))]
-    assert ts.aside_in(pallet, beside + into(0.005), 0.30, 0.455) == pytest.approx(0.005)
-    assert ts.aside_in(pallet, into(0.060) + into(0.060)[::-1] + into(0.005), 0.30, 0.455) == pytest.approx(0.060)  # backed out of
-    assert ts.aside_in(pallet, into(0.30), 0.30, 0.455) == pytest.approx(0.30)  # a blade through the outer leg
+def test_the_forks_room_is_that_of_the_two_blades_to_the_legs():
+    pallet, room = (3.0, 0.0, 0.0), lambda way: ts.in_pockets(pallet, way)[0]
+    assert room(_in()) == pytest.approx(0.04625, abs=1e-6)
+    assert room(_in(y=0.005)) == pytest.approx(0.04125, abs=1e-6) == room(_in(y=-0.005))
+    assert room(_in(y=0.060)) < 0.0 and room(_in(y=0.060) + _in(y=0.005)) < 0.0  # one backed out of counts too
+    assert room(_in(deg=2.0)) == pytest.approx(0.04625 - 0.0075 * math.tan(math.radians(2.0)) - 0.2615 * math.tan(math.radians(2.0)), abs=0.004)
+    assert room(_in(y=0.050, deep=0.005)) is None  # 5 mm in: the legs stand 14 mm behind the deck's edge
+    assert room(_in(y=0.0, deep=0.012, deg=10.0)) is not None  # turned, one blade's corner is in before the tips' middle
+    assert room([(3.0 - ts.TIPS + 0.1 * k, 2.0, 0.0) for k in range(8)] + [(3.0, 1.5, math.radians(-120.0))]) is None  # passed beside
+    assert ts.in_pockets(pallet, _in(deep=-0.010))[1] == pytest.approx(-0.010, abs=1e-6)  # never in
+    turned = lambda way: [ts.comp((1.0, 2.0, 0.7), p) for p in way]  # noqa: E731
+    assert ts.in_pockets(ts.comp((1.0, 2.0, 0.7), pallet), turned(_in(y=0.01)))[0] == pytest.approx(0.03625, abs=1e-6)

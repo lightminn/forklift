@@ -43,7 +43,8 @@ def aisle(width_m: float) -> dict:
     its camera reads the pallet and needs 2.2 m; the page sends a narrower one to the round tool (2026-12-27-scaled-aisle-trailer.md)."""
     d = laid(CASES.setdefault(f"block-{width_m:.2f}", (0.521, "block", 0.0, 86, width_m)) and f"block-{width_m:.2f}")
     return {"pallet": tuple(d["check_pallet_pose"]), "drop": tuple(d["destination"]["pose"]), "off": (0.0, 0.0, 0.0), "narrow": True,
-            "room": tuple(d["bounds"]), "boxes": d["hil"]["obstacles"]}
+            "room": tuple(q + e for q, e in zip(d["bounds"], (-0.05, 0.05, -0.05, 0.05))),  # its bounds are 5 cm within its walls
+             "boxes": d["hil"]["obstacles"]}
 
 
 NEAR = ts.TIPS + 0.20  # the fork tips 20 cm before the face
@@ -106,12 +107,17 @@ def drop_pressed(r, told: list, stop) -> None:
         time.sleep(5.0)
 
 
-POCKET_ROOM_MM = 46.25  # a 55 mm blade in the middle of its 147.5 mm pocket, to either side (config/real/bundled_pallet_measurements.yaml)
+HALF_IN_MM = 147.5  # the tips past the load's middle: less would not lift it
+
+
+def mm(q) -> float | None:
+    return None if q is None else round(1000 * q, 1)
 
 
 def judged(r, s, since_ns=0) -> dict:
     """How the forks really went in and where the pallet really came to stand, from the model's own way after ``since_ns``.
-    ``fork_room_mm``: the least room a blade had to its pocket's sides from the tips at the face to the lift; under 0 it went through a leg."""
+    ``fork_room_mm``: the least room a blade had to the pallet's legs on the way in, every time it went in, and out again after it was put
+    down; under 0 it went into one. ``in_mm``: how far the tips were in at the lift."""
     truth, ticks = r.run.scan.world.truth, [t for t in r.rows("tick") if t["ns"] > since_ns]
     first = {k: next((t["ns"] for t in ticks if t.get("phase") == k), None) for k in ("lift", "lower")}
     held = [q for q in r.rows("held_heading") if q["ns"] > since_ns]  # whose heading the last of the way there went by
@@ -120,12 +126,15 @@ def judged(r, s, since_ns=0) -> dict:
         return by
     pallet = s["pallet"] if not s.get("pushed") else te.comp(s["pallet"], (*s["pushed"][1:3], R(s["pushed"][3])))
     rel = te.comp(te.inv(truth.at(first["lift"])), pallet)
-    off = ts.aside_in(pallet, [p for ns, p in zip(truth.ns, truth.poses) if since_ns < ns <= first["lift"]], DEPTH, WIDE)
-    out = {**by, "aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2), "fork_room_mm": round(POCKET_ROOM_MM - 1000 * off, 1),
+    way = [(ns, p) for ns, p in zip(truth.ns, truth.poses) if ns > since_ns]
+    room, deep = ts.in_pockets(pallet, [p for ns, p in way if ns <= first["lift"]])
+    out = {**by, "aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2), "fork_room_mm": mm(room), "in_mm": mm(deep),
            "load": (first["lift"], first["lower"] or time.monotonic_ns(), rel, DEPTH / 2, WIDE / 2)}
     if first["lower"] is not None:
         out["at"] = te.comp(truth.at(first["lower"]), rel)
         off = te.comp(te.inv(s["drop"]), out["at"])
+        out_room = ts.in_pockets(out["at"], [p for ns, p in way if ns >= first["lower"]])[0]
+        out["fork_room_mm"], out["out_room_mm"] = min((mm(q) for q in (room, out_room) if q is not None), default=None), mm(out_room)
         out["put_off"] = [round(1000 * off[0]), round(1000 * off[1]), round(math.degrees(off[2]), 1)]
     return out
 
@@ -135,8 +144,6 @@ def judged(r, s, since_ns=0) -> dict:
 @pytest.mark.parametrize("name", list(SCENES))
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     s, off = SCENES[name], set(os.environ.get("FK_OFF", "whole").split(","))
-    sooner, tell = float(os.environ.get("FK_STEP_OUT_M") or 0), tmp_path / "world.json"
-    monkeypatch.setenv("FK_STEP_OUT_WORLD", str(tell))
     room_ = s.get("room", ROOM)
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
@@ -144,33 +151,30 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ()), "put": s.get("put", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), foot_turned_deg=s.get("foot_deg", 0.0), scan_ranges="nr1",
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
-        if sooner > 0.0:  # the pallet where it stands and where it goes are on the map as the walls are
-            r.run.scan.world.known, r.run.scan.world.tell = [[q[0], q[1], DEPTH / 2, WIDE / 2, q[2]] for q in (s["pallet"], s["drop"])], str(tell)
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
         ends, home, told, stop = [], list(r.picked), [], threading.Event()
         threading.Thread(target=drop_pressed, args=(r, told, stop), daemon=True).start()
         for k in range(s.get("jobs", 1)):
-            end, took, since, seen = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads())
+            end, took, since, seen, before = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads()), len(told)
             try:
                 end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked", "insert_aside"), again=k > 0)
             finally:
-                moved = [t["move"] for t in told if t.get("answer") == "ack"]
+                moved = [t["move"] for t in told[before:] if t.get("answer") == "ack"]
                 put = (s["drop"][0] + sum(m[0] for m in moved), s["drop"][1] + sum(m[1] for m in moved), s["drop"][2])
                 how = judged(r, {**s, "drop": put}, since)
                 room = r.run.scan.world.room_left(since, how.pop("load", None))
-                held = [json.loads(q) for q in open(f"{tell}.held")] if os.path.exists(f"{tell}.held") else []
                 at = how.pop("at", None)
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
-                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told} if told else {}),
-                                              **({"sooner_m": sooner, "held": len(held), "held_at": held[::max(len(held) // 12, 1)][:14]} if sooner else {}), **room, **how,
+                                              "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told[before:]} if told[before:] else {}),
+                                              **room, **how,
                                               "new_things": [[q["what"], q["after_s"], *q["at"]] for q in r.rows("new_thing")],
                                               "asides": [q["goes_back"] for q in r.rows("insert_aside") if q["ns"] > since]})
                 print("SCENARIO", row)
                 with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept
                     f.write(row + "\n")
-            ends.append((end["reason"], room, how.get("fork_room_mm")))
+            ends.append((end["reason"], room, how.get("fork_room_mm"), how.get("in_mm"), getattr(r, "called_for", [])))
             if k + 1 < s.get("jobs", 1):  # picked where it was told to have been put down, and brought back where it was
                 (tmp_path / "pallet_now.json").write_text(json.dumps(at))
                 r.picked, back = list(r.c.status["placement"]["put_down"][-1]["pose"]), r.picked if k else home
@@ -180,4 +184,5 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     assert all(q[0] == "complete" for q in ends), ends
     room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room
-    assert all(q[2] is None or q[2] > 0.0 for q in ends), [q[2] for q in ends]
+    assert all(q[2] is not None and q[2] > 0.0 and q[3] > HALF_IN_MM for q in ends), [q[2:4] for q in ends]
+    assert not any(q[4] for q in ends), ("a person was called", [q[4] for q in ends])  # it went on after, and the row says how that ended
