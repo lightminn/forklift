@@ -33,7 +33,7 @@ stands on its own way in, and keeps its front corner off the edge where it stand
 3 to 4 degrees turned (main: 1 or less).
 
 Where the truck has no room to stand turned like that, it stands straight as before and the pallet goes down turned; the round does not end for it.
-Before a platform that the camera sees turned to the drawn one, the last piece ends where the first corner of the truck is 1 cm short of the edge
+Before a platform that the camera sees turned to the drawn one, the last piece ends where the first corner of the truck is 1.5 cm short of the edge
 (both Codex, 2026-12-30).
 
 ## In the simulation (`tools/pallet_align_sim.py`, `truck_*`)
