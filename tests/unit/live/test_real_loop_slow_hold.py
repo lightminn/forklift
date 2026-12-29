@@ -287,8 +287,8 @@ def test_one_late_tick_stands_the_truck_and_the_stage_goes_on(phase, how):
 
 @pytest.mark.parametrize("how", ["start", "work", "write"])
 def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
-    """A loaded computer for 0.5 s is waited out in one hold; one that stays so keeps the mission for a person: on the map that comes too late
-    for over 1 s, or on the hold's ten seconds."""
+    """A loaded computer for 0.5 s is waited out in one hold; one that stays so keeps the mission for a person on the hold's ten seconds. Where
+    the scans stop with it (the rig gives none at these steps) the truck stands disarmed and goes on by itself with them (2026-12-29)."""
     r = at("transport")
     for _ in range(int(0.5 / (0.095 if how == "start" else 0.1))):
         LATE[how](r)
@@ -298,11 +298,21 @@ def test_ticks_that_stay_late_stand_it_ten_seconds_at_most(how):
     run_until(r, lambda rec: rows(r)[-1]["event"] == "end", 100)
     assert rows(r)[-1]["why"] == "resumed" and r.now > at_ns
     r = at("transport")
+    r.layer.overdue_end_s = 10.0  # the operating run's
     r.step_ns = 95 * MS
     if how != "start":
         r.step_ns = 80 * MS
         r.tick_cost_ns = 65 * MS
     began = r.now
+    if how != "start":
+        run_until(r, lambda rec: r.loop._awaits_scans(), 200)  # noqa: SLF001
+        assert 1.0e9 < r.now - began < 11.5e9
+        r.tick(400)
+        assert r.permit.state == ra.REARMING and r.core.commands.status == "running" and not r.loop.kept_for_person
+        r.step_ns, r.tick_cost_ns = 20 * MS, 0
+        run_until(r, lambda rec: r.core.commands.status == "idle")
+        assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
+        return
     run_until(r, lambda rec: r.loop.kept_for_person, 200)
     assert 1.0e9 < r.now - began < 10.4e9 and r.arbiter.operator_wait.reason in ("loop_slow", "layer_latency_exceeded", "layer:missing")
     assert r.permit.state == ra.REARMING and r.core.commands.status == "running"

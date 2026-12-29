@@ -13346,8 +13346,10 @@ class MissionCore:
         return math.hypot(dx, dy) > self.ASYNC_DRIFT_M or abs(dyaw) > self.ASYNC_DRIFT_RAD
 
     def limits_without(self, dt: float) -> None:
-        """The ten-second limits that run through a stand for the lost operator (the real loop, each tick of it): that
-        stand may last minutes and is no time of theirs."""
+        """The ten-second limits that run through a stand for the lost operator or for scans that stay away (the real loop,
+        each tick of it): that stand may last minutes and is no time of theirs."""
+        if self.slam is not None and self.slam.get("pending_release") is not None:
+            self.slam["release_wait_from"] += dt
         if self.withdraw_guard is not None:
             self.withdraw_guard["since"] = float(self.withdraw_guard["since"]) + dt
         if self.grid_since is not None:

@@ -7,7 +7,7 @@ import pytest
 
 from forklift_core.live import real_autonomy as ra
 from test_real_loop_operator_wait import at, run_until, seconds
-from test_real_loop_rearm import STAGES, go_on, kept, rearms
+from test_real_loop_rearm import STAGES, kept, rearms
 
 PUSHED = 51_200  # about 0.1 m: an eighth of a wheel turn (409,600 counts)
 
@@ -39,13 +39,12 @@ def test_a_third_of_a_second_goes_on_by_itself(phase):
 
 
 @pytest.mark.parametrize("phase, s", [("transport", 1.5), ("insert", 5.0), ("transport", 5.0), ("lower", 5.0)])
-def test_a_longer_one_goes_on_after_the_press(phase, s):
+def test_a_longer_one_goes_on_by_itself(phase, s):
+    """Until 2026-12-29 the map late over the rig's one second asked for a press."""
     r = at(phase)
     silent(r, s)
-    seconds(r, 2.0)
-    assert r.core.commands.status == "running" and r.permit.state == ra.REARMING, r.permit.reason
-    assert kept(r)["left_s"] is None and told(r, "silence_carried")[-1]["gap_s"] > s - 0.1
-    go_on(r)
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and r.loop._slow_hold is None, 400)  # noqa: SLF001
+    assert told(r, "silence_carried")[-1]["gap_s"] > s - 0.1 and kept(r) is None and len(rearms(r)) == 1
     run_until(r, lambda rec: r.core.commands.status == "idle")
     assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
 
