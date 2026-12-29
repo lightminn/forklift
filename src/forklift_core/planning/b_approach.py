@@ -605,15 +605,20 @@ def shut_by(grid, shut: dict) -> tuple | None:
     if grid is None:
         return None
     ij = np.argwhere(np.asarray(grid.occupied))
-    if not len(ij):
-        return None
     x, y, yaw = (float(v) for v in shut["end"])
-    front, rear, half = (float(v) + float(shut["clearance_m"]) + grid.half_diagonal_m for v in shut["truck"])
-    dx = (ij[:, 0] + 0.5) * grid.resolution_m + grid.origin_x_m - x
-    dy = (ij[:, 1] + 0.5) * grid.resolution_m + grid.origin_y_m - y
-    ahead, left = math.cos(yaw) * dx + math.sin(yaw) * dy, math.cos(yaw) * dy - math.sin(yaw) * dx
-    on = (ahead <= front) & (ahead >= -rear - float(shut["back_m"])) & (np.abs(left) <= half)
-    return (x + float(np.median(dx[on])), y + float(np.median(dy[on]))) if on.any() else None
+    front, rear, half = (float(v) + float(shut["clearance_m"]) for v in shut["truck"])
+    c, s, cell = math.cos(yaw), math.sin(yaw), grid.resolution_m / 2
+    long, mid = (front + rear + float(shut["back_m"])) / 2, (front - rear - float(shut["back_m"])) / 2
+    dx = (ij[:, 0] + 0.5) * grid.resolution_m + grid.origin_x_m - x - mid * c  # from the middle of all the straight sweeps
+    dy = (ij[:, 1] + 0.5) * grid.resolution_m + grid.origin_y_m - y - mid * s
+    # as ``rectangle_hits_squares``, which the search goes by: what it would not hit is not told as in the way
+    ex, ey, turned = abs(c) * long + abs(s) * half + cell, abs(s) * long + abs(c) * half + cell, cell * (abs(c) + abs(s))
+    on = (np.abs(dx) <= ex) & (np.abs(dy) <= ey) & (np.abs(c * dx + s * dy) <= long + turned) & (np.abs(c * dy - s * dx) <= half + turned)
+    if not on.any():
+        return None
+    dx, dy = dx[on], dy[on]
+    k = int(np.argmin(np.hypot(dx - np.median(dx), dy - np.median(dy))))  # a cell of it, never the room between two
+    return x + mid * c + float(dx[k]), y + mid * s + float(dy[k])
 
 
 def plan_approach(scenario: TransportScenario, config=None, *, geometry: SyntheticMissionGeometry,

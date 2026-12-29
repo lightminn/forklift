@@ -7850,6 +7850,8 @@ class RealLoop:
         """A mission the run's end waits for (map placement D7): one under way -- not one a STOP paused with the forks
         free before its ARM, which nothing collects and which never goes on, nor one kept for a person without a limit."""
         cargo = self.core.cargo
+        if self.core.waits_for_a_way():
+            return False  # nothing begun, the forks empty: the run's time is what ends this wait (lead 2026-12-29)
         return self.mission_running() and not self.kept_for_person and not (self.core.commands.status == "paused" and cargo.relation == "free"
                                                and not cargo.pocket_entered)
 
@@ -8596,7 +8598,11 @@ class RealLoop:
                             "warnings": (["evidence_pending"] if self.recognition.evidence_pending else [])
                             + list(b_in_.get("warnings", []))
                             + [w for w in self.recognition.b_start_warnings() if w not in b_in_.get("warnings", [])]})
-        if (cmds.status in ("accepted", "preparing") and core.no_way is not None and self.frozen is not None
+        rl_ = self._relook
+        if rl_ is not None and core.waits_for_a_way():  # GO_WAY_S counts what the truck does, not what stands before it
+            rl_.update({k: v if v is None else (v[0], int(now_ns)) if k == "near" else int(now_ns)
+                        for k, v in ((k, rl_.get(k)) for k in ("near", "way_ns"))})
+        if (core.waits_for_a_way() and self.frozen is not None
                 and core.no_way_opened(t, self._planning_map()) and core.job_pending()):
             core.abandon_jobs(t)  # looked for on a map with what is gone by now in it
         if cmds.status in ("accepted", "preparing") and not core.job_pending() and core.no_way_due(t):
@@ -10315,7 +10321,7 @@ class RealLoop:
         nw = self.core.no_way
         if nw is not None and nw["mission_id"] == cmds.mission_id:  # something stands there: said at once
             return {"on": "way", "since_s": float(t - p["t0"]), "dropped": int(p["dropped"]), "no_way": {
-                "status": nw["status"], "since_s": float(t - nw["since_s"]), "tries": int(nw["tries"]), "pallets": list(nw["pallets"]),
+                "status": nw["status"], "since_s": float(t - nw["since_s"]), "tries": int(nw["tries"]), "opened": bool(nw["opened"]),
                 "at": None if nw["shut"] is None else [float(v) for v in nw["shut"]["at"]]}}
         if t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None

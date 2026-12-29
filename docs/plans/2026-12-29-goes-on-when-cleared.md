@@ -18,16 +18,19 @@ start ended.
 2. The one press's approach does not end for want of a way (`MissionCore._stays_for_a_way`): the mission stays in its preparation, the
    truck still, not armed to drive. Every way tried and none, all are tried again 10 s later (the drop's own interval, #1323).
 3. What stands there is looked for in the map once a second. Two looks on end without it (as `RELOOK_CLEAR` has it) and the search
-   running on the older map is broken off and asked anew. Broken off once: shut again right after, the next one is let try everything,
-   so a mark that comes and goes cannot keep the long searches from ending.
+   running on the older map is broken off and asked anew. Each time it was there after all it takes twice as many looks, so a mark
+   that comes and goes cannot keep the long searches from ending, and a real clearing is still seen.
 4. The page says it at once: "팔레트 앞이 막혀 있습니다 … 치우면 스스로 다시 갑니다. STOP 을 누르면 그만둡니다.", and the place is ringed on the
-   map ("치울 것"). STOP, a cancel, the lease's end and the run's end stop it as before.
+   map ("치울 것") until it is seen gone. STOP, a cancel and the lease's end stop it as before; the run's time ends it too (nothing has
+   begun and the forks are empty), and the 120 s allowed with no ground gained do not run while it waits.
 
 Nothing new decides when the truck may start: a way found, it is checked and driven under the permission of always, which holds before a
 person. No rule of that kind is added (lead's order); the scene `chair_taken_away` has the one who cleared it stand before the truck.
 
 ## Not changed
 
+- Another pallet in the way ends the mission as before, named: the LiDAR passes over a pallet, so its being taken away would never be
+  seen and the wait would be for ever (Codex P1).
 - A start by hand without the one press, and the narrow aisle's fixed mode: they end as before.
 - C, right before the pallet: nothing found from there ends in a move back and another look, or the person. Someone reaching in there
   may have pushed the pallet, so the look is needed anyway.
@@ -35,9 +38,17 @@ person. No rule of that kind is added (lead's order); the scene `chair_taken_awa
 
 ## Tests
 
-`test_real_loop_no_way_yet.py` (cleared after 3 s, 40 s and 300 s; missed by one look, by several; no place named; STOP),
+`test_real_loop_no_way_yet.py` (cleared after 3 s and 150 s; marks that come and go; the run's end; another pallet; no place named; STOP),
 `test_b_approach.py` (the place, the worker's early answer), `operate.test.mjs`, `operatepage.test.mjs`; the mock's `chair_taken_away`.
 
 ## Results
 
 To be filled: the mock runs easier than the truck.
+
+## Review
+
+Codex, one round (P1 1, P2 4), all taken: the other pallet (above); answers in full no longer use up the two tries kept for inputs
+that changed; `shut_by` goes by the search's own test (a cell it would pass no longer counts); seen gone, the page stops pointing at
+it; of two things one is pointed at, not the room between. Listed for later, all older than this change: a lease lost while
+preparing stops the mission, where one lost while driving is waited for 5 min; a SLAM silence of 5 s; a planning process that dies
+once ends the preparation; `operator_start_moved` after 5 mm of odometry.

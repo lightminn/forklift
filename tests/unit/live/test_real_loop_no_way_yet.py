@@ -11,7 +11,7 @@ from test_real_loop_one_press import arrived_again, notes, press_rig, pressed, p
 SHUT = {"end": [2.0, 0.0, 0.0], "back_m": 0.8, "truck": [1.29, 0.17, 0.36], "clearance_m": 0.1, "at": [1.5, 0.1]}
 
 
-def chair_rig(monkeypatch, answer_s=0.0, status="approach:invalid_goal", shut=SHUT):
+def chair_rig(monkeypatch, answer_s=0.0, status="approach:invalid_goal", shut=SHUT, pallets=()):
     """The worker's answers while the chair stands (``r.chair``): what is in the way at once (``tells``), and ``answer_s`` later that
     nothing tried had a way; with it gone, the way."""
     monkeypatch.setattr(Plan, "success", property(lambda self: self.status == "success"))
@@ -37,7 +37,8 @@ def chair_rig(monkeypatch, answer_s=0.0, status="approach:invalid_goal", shut=SH
                 if chair and not (tells and shut is not None) and r.loop._t(r.now) - at < answer_s:  # noqa: SLF001
                     r.jobs.answers[job] = None  # the rig answers what has no answer yet
                 elif chair:
-                    b = {"straight_m": 0.8, **({} if shut is None else {"shut": {**shut}})}
+                    b = {"straight_m": 0.8, **({} if shut is None else {"shut": {**shut}}),
+                         **({"blocking_pallets": list(pallets)} if pallets else {})}
                     r.jobs.answers[job] = (True, {"result": none, "trace": [], "b": b, **({"more": True} if tells and shut else {})})
             got = tick()
         return got
@@ -70,7 +71,7 @@ def test_what_stands_there_is_said_while_the_long_search_goes_on(monkeypatch):
     assert r.core.commands.status == "preparing"
 
 
-@pytest.mark.parametrize("stood_s", [3.0, 40.0, 300.0])
+@pytest.mark.parametrize("stood_s", [3.0, 150.0])
 def test_taken_away_it_goes_by_itself(monkeypatch, stood_s):
     r = chair_rig(monkeypatch, answer_s=136.0)
     seconds(r, stood_s)
@@ -81,7 +82,7 @@ def test_taken_away_it_goes_by_itself(monkeypatch, stood_s):
     assert arrived_again(r, 1) == ["approach_only_done"]
 
 
-def test_one_that_seems_gone_for_a_look_does_not_break_off_the_search(monkeypatch):
+def test_marks_that_come_and_go_do_not_keep_the_long_search_from_ending(monkeypatch):
     r = chair_rig(monkeypatch, answer_s=30.0)
     seconds(r, 5.0)
     n = len(r.asks)
@@ -90,13 +91,56 @@ def test_one_that_seems_gone_for_a_look_does_not_break_off_the_search(monkeypatc
     r.missed = False
     seconds(r, 10.0)
     assert len(r.asks) == n
-    # and for longer: broken off once, and the one after it is let try all
-    r.missed = True
-    run_until(r, lambda: len(r.asks) > n, limit=300)
-    seconds(r, 20.0)
-    assert [tells for _, tells, *_ in r.asks[n:]] == [True, False]
-    r.chair = r.missed = False
+    for _ in range(12):  # gone from the map for three seconds in eight
+        r.missed = True
+        seconds(r, 3.0)
+        r.missed = False
+        seconds(r, 5.0)
+    assert wait(r)["no_way"]["tries"] >= 2  # each time it was wrong it is looked at twice as long
+    r.chair = False
     assert arrived_again(r, 1) == ["approach_only_done"]
+
+
+def test_seen_gone_the_page_no_longer_points_at_it(monkeypatch):
+    r = chair_rig(monkeypatch, answer_s=1000.0)
+    seconds(r, 5.0)
+    assert wait(r)["no_way"]["at"] and not wait(r)["no_way"]["opened"]
+    seen, tick = [], r.tick
+    r.missed = True
+    monkeypatch.setattr(r, "tick", lambda n=1: [tick() for _ in range(n)] and seen.append((wait(r) or {}).get("no_way")))
+    n = len(r.asks)
+    run_until(r, lambda: len(r.asks) > n, limit=300)
+    assert seen[-1]["opened"] and seen[-1]["at"] is None
+
+
+def test_asked_again_many_times_a_changed_input_is_still_asked_again_after(monkeypatch):
+    r = chair_rig(monkeypatch, answer_s=2.0)
+    seconds(r, 60.0)
+    assert r.core.prepare_attempts <= 1
+
+
+def test_another_pallet_in_the_way_ends_it_as_before(monkeypatch):
+    """The LiDAR passes over a pallet: its being taken away would never be seen."""
+    r = chair_rig(monkeypatch, answer_s=2.0, status="approach:straight_collision", shut=None, pallets=("P2",))
+    run_until(r, lambda: notes(r)[-1:] == ["person"], limit=1000)
+    assert r.loop.relook_last["why"] == "prepare:known:blocked_by_pallet:P2:approach:straight_collision"
+
+
+def test_the_runs_time_ends_the_wait(monkeypatch):
+    r = chair_rig(monkeypatch, answer_s=2.0)
+    seconds(r, 5.0)
+    assert r.core.commands.status == "preparing" and not r.loop.mission_to_finish()
+    r.chair = False
+    run_until(r, lambda: r.core.commands.status == "running", limit=400)
+    assert r.loop.mission_to_finish()
+
+
+def test_the_wait_is_not_counted_as_no_ground_gained(monkeypatch):
+    r = chair_rig(monkeypatch, answer_s=2.0)
+    r.loop._relook.update(near=(2.0, r.now), way_ns=r.now)  # noqa: SLF001
+    seconds(r, 200.0)
+    rl = r.loop._relook  # noqa: SLF001
+    assert r.now - rl["near"][1] < 1e9 and r.now - rl["way_ns"] < 1e9 and rl["near"][0] == 2.0
 
 
 def test_every_way_tried_it_is_asked_again_ten_seconds_later(monkeypatch):

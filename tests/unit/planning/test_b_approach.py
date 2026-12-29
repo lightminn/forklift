@@ -1241,3 +1241,30 @@ def test_the_worker_tells_it_before_the_long_searches_only_where_asked_to(monkey
     free = {**job, "kwargs": {**job["kwargs"], "occupancy": None}, "tells": True}
     got = plan_worker._run("plan_approach", free)  # noqa: SLF001
     assert got["result"].success and "more" not in got and "shut" not in got["b"]
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 35.0])
+def test_a_cell_beside_the_straight_shuts_it_just_where_the_planner_has_it_hit(yaw_deg):
+    from forklift_core.planning.grid_collision import GridFootprintChecker, OccupancyGrid
+
+    yaw, fp = math.radians(yaw_deg), G.unloaded_footprint
+    shut = {"end": [3.0, 3.0, yaw], "back_m": 0.8, "truck": [fp.front_m, fp.rear_m, fp.half_width_m], "clearance_m": 0.10}
+    hit = 0
+    for i in range(0, 120, 4):
+        for j in range(0, 120, 5):
+            cells = np.zeros((120, 120), dtype=bool)
+            cells[i, j] = True
+            grid = OccupancyGrid(0.0, 0.0, 0.05, cells)
+            check = GridFootprintChecker(grid, fp, Bounds(-9.0, 15.0, -9.0, 15.0))
+            free = all(check.free((3.0 - b * math.cos(yaw), 3.0 - b * math.sin(yaw), yaw), 0.10) for b in np.linspace(0.0, 0.8, 41))
+            assert (ba.shut_by(grid, shut) is None) == free, (i, j)
+            hit += not free
+    assert hit > 20
+
+
+def test_of_two_things_one_is_pointed_at_and_not_the_room_between():
+    one, two = _chair(2.0, 0.3, 0.06), _chair(2.0, -0.3, 0.06)
+    both = dataclasses.replace(one, occupied=one.occupied | two.occupied)
+    fp = G.unloaded_footprint
+    x, y = ba.shut_by(both, {"end": [1.5, 0.0, 0.0], "back_m": 0.8, "truck": [fp.front_m, fp.rear_m, fp.half_width_m], "clearance_m": 0.1})
+    assert both.occupied[int((x + 1.0) / 0.05), int((y + 3.0) / 0.05)]
