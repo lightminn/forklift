@@ -18,6 +18,19 @@ and then the program ended the way itself:
 
 No bound and no collision check is changed.
 
+After a review (Codex): the check begins anew only where the pose moved over 5 mm, so one that swings by 3 mm is driven from; the
+obstacle map's refusal is asked again, not taken at its first word; the stand is no stall of the next leg. Two ends of it:
+
+| | the pose never rests | a pallet stands on the next leg |
+|---|---|---|
+| what it is for | a leg started from a place it was not checked from | the LiDAR passes over a low pallet: nothing later stops the truck |
+| already there | a replan at once at the first 2 mm | the leg was not checked anew, and with no replan left it started |
+| value | 5 s, the time a stop off its way stands before its replan | the plan's own keep-off |
+| passes | driven from there | asked again only by the replan |
+| stays | a stop replan; none left, the leg starts as before | a stop replan; none left, `cusp_off_tolerance` |
+| costs | none in the truck's record (one correction in that second) | none in the record |
+| tests | `..._swings_about_a_little...`, `..._never_rests...` | `..._never_driven_into...` |
+
 ## The truck's records of 2026-12-28
 
 In about 100 ways to a pallet over 3 h, with free room around: two begun anew after a gear change off, at 16:27 (0.0537 rad, over the

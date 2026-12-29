@@ -10479,12 +10479,15 @@ class MissionCore:
 
     STAND_LEFT_MOVED = 0.002  # m, rad: the pose was corrected between the release and the first command (a stand
     # keeps corrections under 3 cm and 0.5 deg back, ``SLAM_STAND_CORRECTION``: one that comes is no jitter)
+    STAND_AGAIN_S = 5.0  # as long as a stop off its way stands before its replan (``CUSP_STAND_S``)
 
     def _stand_left_tick(self, t: float, rear, tracking):
         """After a stand's release, until the next leg's first command: that leg was checked from where the truck then
         stood. With the pose corrected since by more than ``STAND_LEFT_MOVED`` it stands and the leg is checked again from the new
         one, by the same bounds and checks (the truck of 2026-12-28 was corrected by 8.9 mm in that second and all of its way was driven
-        again). Refused, it is a stop replan (Codex r2 P1); with none left the leg starts as at every gear change."""
+        again). The obstacle map's refusal, and a pose that keeps moving, are asked again for ``STAND_AGAIN_S``. Refused, it is a stop
+        replan (Codex r2 P1); with none left the leg starts as at every gear change, but not into a pallet it was just found to
+        meet, which the LiDAR passes over."""
         left, ms = self._stand_left, self.ms
         tracker = self.trackers.get(ms.phase)
         if (id(tracker) != left["tracker"] or int(tracker.leg_index) != left["leg"]
@@ -10494,10 +10497,16 @@ class MissionCore:
         at = left.get("at") or left["row"]["rear"]
         moved = max(math.hypot(float(rear[0]) - at[0], float(rear[1]) - at[1]),
                     abs(math.remainder(float(rear[2]) - at[2], 2.0 * math.pi)))
-        if moved <= self.STAND_LEFT_MOVED:
+        if moved <= (self.STAND_MOVED if "at" in left else self.STAND_LEFT_MOVED):
+            left.pop("since", None)
             return tracking
+        since = left.setdefault("since", float(t))
+        mon = self.hooks.cusp_monitor() if hasattr(self.hooks, "cusp_monitor") else None
+        if hasattr(mon, "note_stand"):
+            mon.note_stand()  # kept standing here: no stall of the leg it has not begun
         left["row"]["moved_m"] = max(moved, left["row"].get("moved_m", 0.0))
         pose = tuple(float(v) for v in rear)
+        checked_from = pose  # the leg's check may have begun up to ``STAND_MOVED`` away
         bound_m, bound_rad = CUSP_STALL.cusp_tolerances(tracker.config)
         if left["stop"]["reason"] == "cusp_pending":
             bound_rad = float(self.options.real_cusp_release_rad)
@@ -10507,16 +10516,22 @@ class MissionCore:
             going, why = False, "errors"
         else:
             going, why = self._leg_checked(left, tracker, pose, begun=True)
+            checked_from = left.pop("from", pose) if not going else pose
+            if t - since < self.STAND_AGAIN_S:
+                if str(why).startswith("obstacle:"):
+                    going, left["refused"] = True, why
+            elif going:
+                going, why = False, left.get("refused", "pose_moves")
         tracker.restart_speed_slew()  # it kept its own command through this stand
         if going:
             return replace(tracking, status="braking", speed_mps=0.0)
         left["row"].setdefault("checked_again", []).append(why)
         if why is None:
-            left["at"] = pose
+            left["at"] = checked_from
             return replace(tracking, status="braking", speed_mps=0.0)
         self._stand_left = self._stand_check = None
         if not self.stop_replan(t, "no_progress", left["stop"]):
-            if ms.phase != "approach":
+            if ms.phase != "approach" and not why.startswith("other_pallet:"):
                 return tracking
             # B and C ask no replan of their own: the way ends here as the stop's own rule ends it
             self.commands.terminate("failed", t, "cusp_off_tolerance")
@@ -10569,8 +10584,7 @@ class MissionCore:
         check = getattr(self, "_stand_check", None)
         if check is None or check["ready"] is not whose or max(
                 math.hypot(pose[0] - check["from"][0], pose[1] - check["from"][1]),
-                abs(math.remainder(pose[2] - check["from"][2], 2.0 * math.pi))) > (
-                    self.STAND_LEFT_MOVED if begun else self.STAND_MOVED):
+                abs(math.remainder(pose[2] - check["from"][2], 2.0 * math.pi))) > self.STAND_MOVED:
             rects = self.cusp_leg_checker()
             check = self._stand_check = {
                 "ready": whose, "from": pose, "way": None,
@@ -10610,6 +10624,8 @@ class MissionCore:
                 speed_mps=tracker.config.cruise_speed_mps)
             why = None if blocked is None else f"obstacle:{blocked}"
         self._stand_check = None
+        if begun:
+            whose["from"] = check["from"]
         return False, why
 
     def _real_stand_decide(self, t: float, rear, tracking):
