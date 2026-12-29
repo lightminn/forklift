@@ -1921,6 +1921,40 @@ def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypa
     assert go.pose[0] == pytest.approx(read + (0.001 if sets else 0.0))
 
 
+@pytest.mark.parametrize("first, sets", [("rough", 0), ("sure", 2), (None, 1)])
+def test_a_place_read_roughly_sets_no_steering_ahead(go, monkeypatch, first, sets):
+    """Read from afar it is 5 cm and 3 deg off: 56 of 67 looks after such a one led to a bend, a shift or a drive, and the steering
+    had been set straight in vain; after a sure one 144 of 161 led in (mock, 2026-12-30)."""
+    made, near = [], list(go.pa.to_face((-(0.30 + go.shape.axle_tip), 0.0, 0.0), go.rear_x))
+
+    async def straight():
+        made.append(1)
+        return 1.7
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        taken()
+        await wait()
+        rough = first == "rough" and not asked
+        asked.append(1)
+        return {"id": "new", "at": pg.time.time(), "face": None if rough else near, "rough": {"face": near} if rough else None}
+
+    async def teleop(*_, **__):
+        pass
+
+    asked = []
+    monkeypatch.setattr(pg, "ask", ask)
+    monkeypatch.setattr(go, "set_yet", lambda: False, raising=False)
+    go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    go.straight, go.pose = straight, (-(0.30 + go.shape.axle_tip), 0.0, 0.0)
+    del go.look
+    if first == "rough":
+        go.pose = (-(1.0 + go.shape.axle_tip), 0.0, 0.0)  # a look from afar
+    assert asyncio.run(go.look())
+    if first is not None:
+        assert asyncio.run(go.look())
+    assert len(made) == sets and go.sure
+
+
 def test_a_steering_set_during_the_look_is_not_set_again_for_the_way_in_and_only_for_that(go, monkeypatch):
     asked = []
 

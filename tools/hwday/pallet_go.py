@@ -1087,6 +1087,7 @@ class Go:
         self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
         self.hold_cmd = self.ready = None  # deg: the command the steering stands on; that of a steering set straight during the last look
         self.on_m, self.trims = getattr(a, "on_cm", 0.0) / 100.0, 0
+        self.rough = False  # whether the pallet's place is of a look from afar: some cm and degrees off
         self.left_off = None  # so high over the platform (m) the taps brought the forks no nearer: not begun again at that height
         with contextlib.suppress(OSError, ValueError):
             self.left_off = json.loads((a.looks / "pallet.json").read_text()).get("left_off_m")
@@ -1164,6 +1165,7 @@ class Go:
         face = face or (g.get("rough") or {}).get("face")
         if face is not None:
             self.pose = self.pa.from_face(face, self.rear_x)
+            self.rough = not self.sure
             self.last = at or before
             self.counted()  # what the wheels turned since the frames, as the steering was set
         self.seen = g
@@ -1196,8 +1198,8 @@ class Go:
         return FAR_FRAMES if far and not (self.a.looks / LOOKS_FIRST).exists() else None
 
     def likely_in(self):
-        """Whether a way straight in follows this look, by where the wheels say it stands: the steering is set for it while the look is reckoned."""
-        return self.shape.lens(self.pose) <= SURE_LENS_M and self.shape.nearer_tip(self.pose) > 0.0 \
+        """Whether a way straight in follows this look, by the last sure one and the wheels: the steering is set for it while the look is reckoned."""
+        return not self.rough and self.shape.lens(self.pose) <= SURE_LENS_M and self.shape.nearer_tip(self.pose) > 0.0 \
             and self.shape.way_in_gap(self.pose) >= self.loop.gap_go and not (self.a.looks / LOOKS_FIRST).exists()
 
     def measured(self, g):
