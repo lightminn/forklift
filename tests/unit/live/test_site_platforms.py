@@ -67,10 +67,10 @@ def test_what_a_scan_keeps_off_and_then_what_it_saw_in_place_of_the_one_there(tm
     keep = lambda items: SP.swap(tmp_path, "m1", SP.scan_ids("a"), items)  # noqa: E731
     now = lambda: {p["id"]: p for p in SP.read_platforms(tmp_path, "m1")[0]}  # noqa: E731
     keep(SP.scanned("a", {"off": [[1.0, 2.0, 0.0, 1.2, 1.2]], "surface_m": 0.05, "seen": []}, False))
-    assert now()["a"]["depth_m"] == 1.2 and set(now()["a"]["unseen"]) == set(SP.SIDES)
+    assert now()["a"]["depth_m"] == 1.2 and set(now()["a"]["unseen"]) == set(SP.SIDES) and now()["a"]["kept_off"] is True  # what may be past is in its size
     keep(SP.scanned("a", said, False))
     assert now()["a"]["depth_m"] == 1.3 and now()["a"]["unseen"] == ["back"] and now()["a-2"]["depth_m"] == 0.4 and set(now()) == {"a", "a-2", "other"}
     keep(SP.scanned("a", said, True))
-    assert now()["a"]["depth_m"] == 0.9 and now()["a"]["pose"][0] == 0.8 and now()["a"]["surface_m"] == 0.03
+    assert now()["a"]["depth_m"] == 0.9 and now()["a"]["pose"][0] == 0.8 and now()["a"]["surface_m"] == 0.03 and "kept_off" not in now()["a"]
     keep(was)
     assert now() == {"a": SP.checked(ONE), "other": SP.checked({**ONE, "id": "other"})}

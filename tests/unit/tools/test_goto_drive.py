@@ -1298,6 +1298,28 @@ def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypa
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
 
 
+@pytest.mark.parametrize("more, truck_x, blocked_to", [
+    ({}, 1.0, 5.0), ({"unseen": ["back"]}, 1.0, 5.8), ({"unseen": ["left"]}, 1.0, 5.0),
+    ({"unseen": ["back"], "kept_off": True}, 1.0, 5.0),  # while a scan goes on its size holds it already
+    ({"unseen": ["back"]}, 5.75, 5.4)])  # only up to where the truck itself stands (its rear 5.58), or it could not leave
+def test_no_way_leads_over_what_may_go_on_past_a_side_nobody_saw(tmp_path, more, truck_x, blocked_to):
+    """A board of 1.7 m shut in from behind was measured 1.02 m long (HIL 2026-12-30), and ways led over the rest."""
+    from types import SimpleNamespace as N
+
+    from forklift_core.live import site_platforms as sp
+    from forklift_core.planning.geometry import Footprint
+    from forklift_core.survey import goto as G
+
+    fp = Footprint(0.3, 0.17, 0.36)
+    c = N(dmap=G.DriveMap(np.zeros((100, 160), int), (0.0, 0.0, 0.0), 0.05, (0.0, 8.0, 0.0, 5.0), "m1"), G=G, footprint=fp, platforms_why=None,
+          planner=N(clearance_m=0.06), args=N(drive_map=tmp_path / "drive_map.json"), report={"goto": {"warnings": []}})
+    c.platforms = lambda: gd.GotoClient.platforms(c)
+    sp.put(tmp_path, "m1", {"id": "a", "pose": [4.5, 2.5, 0.0], "surface_m": 0.03, "depth_m": 1.0, "width_m": 0.8, **more})
+    row = gd.GotoClient.map_for(c, {}, (truck_x, 2.5, 0.0)).grid().occupied[:, 50]
+    assert row[4 * 20 + 2] and abs((np.flatnonzero(row).max() + 1) * 0.05 - blocked_to) <= 0.11  # the pad and the cells
+    assert c.platforms()[0][:6] == [4.5, 2.5, 0.0, 1.0, 0.8, 0.03]  # its own size, to stand on and to show
+
+
 def test_a_platform_drawn_on_the_way_counts_from_the_next_plan_on(monkeypatch, tmp_path):
     """The file is read for every plan: drawn while the first leg drives, it is in the way of the second. One that does not
     read is said once, and the truck drives on."""

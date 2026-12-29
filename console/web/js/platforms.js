@@ -94,7 +94,8 @@ export function measured(got, truck, list, picked, newId) {
     const across = old && Math.abs(Math.sin(rad(old.deg - p.deg))) > Math.SQRT1_2;
     const d = cm(deep ?? (old ? (across ? old.wide : old.deep) : wide));
     const [px, py] = place(d);
-    return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d };
+    const guess = deep === null && (!old || old.unseen?.length); // nobody said how deep
+    return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d, ...(guess ? { unseen: ["back"] } : {}) };
   });
 }
 const CAMERA_KO = { platform_not_seen: "플랫폼의 앞 모서리와 양옆이 한 번에 안 보입니다. 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.", round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
@@ -107,7 +108,7 @@ export function scanAsk(p, at, list, newId) {
   const on = p ?? list.find((q) => inside(q, at));
   return { id: on ? on.id.replace(/-[2-4]$/, "") : newId(), at: (at ?? [p.x, p.y]).map(cm) };
 }
-const GUESSED = "점선으로 그린 변은 차가 못 본 곳이라 추정한 자리입니다. 재 보고 끌어서 고치세요.";
+const GUESSED = "점선으로 그린 변은 차가 못 본 곳이라 추정한 자리입니다. 실제로는 더 길 수 있어, 지도에서 이동할 때 그 너머 80 cm 까지 비켜 갑니다. 재 보고 끌어서 고치면 그 자리까지만 비켜 갑니다.";
 // what is asked of a person, or tells that the truck is out of reach, before the card of a platform being gone round
 export const overScan = (card) => Boolean(card.gone || card.pick === "place");
 export function scanWord({ ok, why = null, unseen = [], drawn = false }) {

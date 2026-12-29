@@ -199,6 +199,11 @@ test("a board with a step is two, and a far end not seen keeps the depth it was 
   assert.deepEqual(deep([]), [1.9, 0.8]); // as deep as it is wide, until it is measured
   assert.deepEqual(deep([{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1.2, wide: 0.7, high: 0.1 }]), [2.1, 1.2]);
   assert.deepEqual(deep([{ id: "a", x: 1.9, y: 0, deg: 90, deep: 0.7, wide: 1.2, high: 0.1 }]), [2.1, 1.2]); // drawn from its other side
+  const guessed = (got, list) => measured(got, [0, 0, 0], list, null, id)[0].unseen;
+  assert.deepEqual(guessed(front, []), ["back"]); // that depth is a guess: marked, and kept off farther
+  assert.equal(guessed(front, [{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1.2, wide: 0.7, high: 0.1 }]), undefined); // a person's
+  assert.deepEqual(guessed(front, [{ id: "a", x: 1.9, y: 0, deg: 0, deep: 1.2, wide: 0.7, high: 0.1, unseen: ["back"] }]), ["back"]);
+  assert.equal(guessed(step, []), undefined);
 });
 test("the camera is offered where it can be asked, once at a time, and what it could not do is said", () => {
   const acts = (camera) => (platformView(null, { camera }).side ?? []).map(([a]) => a);

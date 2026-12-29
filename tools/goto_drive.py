@@ -1308,7 +1308,7 @@ class GotoClient:
                   "in_zone": bool(pose is not None and self.in_zone(pose)),
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
         fields["look"], fields["taken"] = self.last_look(), self.place_id
-        fields["platforms"] = self.platforms()  # for the pallet tools, which plan their last metres themselves
+        fields["platforms"] = [p[:6] for p in self.platforms()]  # for the pallet tools, which plan their last metres themselves
         if st == "accepted" and self.rivals:
             fields["candidates"] = [list(pose), *([float(v) for v in b.pose(s) or b.last] for b in self.rivals)]
             self.drawn = [*zip(fields["candidates"], [self.belief, *self.rivals], strict=True), *self.drawn][:64]
@@ -1317,7 +1317,7 @@ class GotoClient:
         return await self.send("goto_localize", timeout=timeout, **fields)
 
     def platforms(self) -> list:
-        """The platforms drawn on this map ([x, y, yaw, depth, width, surface], the map frame), as the file is now: one drawn
+        """The platforms drawn on this map ([x, y, yaw, depth, width, surface, the sides nobody saw], the map frame), as the file is now: one drawn
         or moved on the way counts from the next plan on. A file that does not read is said once, and driven without."""
         from forklift_core.live.site_platforms import read_platforms
 
@@ -1327,7 +1327,8 @@ class GotoClient:
             if why is not None:
                 self.report["goto"]["warnings"].append({"warning": "platforms_unreadable", "why": why, "t": time.time()})
                 print(f"PLATFORMS {why}", flush=True)
-        return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m"))] for p in got]
+        return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m")),
+                 () if p.get("kept_off") else tuple(p.get("unseen", ()))] for p in got]
 
     def nearer_for(self, goal: dict, pose):
         """``way_search``'s, of an aisle's goal."""
@@ -1339,15 +1340,24 @@ class GotoClient:
 
     def map_for(self, goal: dict, pose=None, pad_m: float | None = None):
         """The map this goal is planned on from ``pose``: the survey's, with the goal's own boxes and the platforms to go round.
-        ``pad_m``: ``NARROW_LESS``'s, its walls thinned."""
+        ``pad_m``: ``NARROW_LESS``'s, its walls thinned. Past a side nobody saw a platform may go on (platform_scan.UNSEEN_M): no
+        way leads there, but where the truck itself stands."""
+        from types import SimpleNamespace
+
         from forklift_core.survey.goto import NARROW_TURN_M
+        from forklift_core.survey.platform_scan import kept_off
 
         dmap = self.dmap if pad_m is None else self.dmap.thinned()
         if pad_m is None:
             pad_m = NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M
         dmap = dmap.avoiding(goal.get("avoid") or (), pad_m)
         drawn = self.platforms()
-        return dmap.round_platforms(drawn, pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m) if drawn else dmap
+        if not drawn:
+            return dmap
+        f = outline_for(self.G, self.footprint, goal)
+        parts = [SimpleNamespace(x=p[0], y=p[1], yaw=p[2], depth=p[3], width=p[4], unseen=p[6]) for p in drawn]
+        return dmap.round_platforms(kept_off(parts, pose or (1e6, 1e6, 0.0), (f.front_m, f.rear_m, f.half_width_m)), pose, f,
+                                    planner_for(self.planner, goal).clearance_m)
 
     async def snap_for(self, goal: dict):
         pose = self.belief.pose(self.state())

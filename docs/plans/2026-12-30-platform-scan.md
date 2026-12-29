@@ -18,7 +18,9 @@ Builds on `docs/plans/2026-12-29-platform-by-camera.md` (one look from where the
 5. It ends when every side was seen, or no stand is left. A stand without a way, or whose drive broke off, is left out and the next is
    tried; broken off with the platform in view, it looks from there. One without a way is tried once more when the truck has moved 0.3 m.
 6. The platform is kept on the map as up to three rectangles (the board of 2026-12-29 has two widths). A side never seen is kept as
-   `unseen` and drawn dashed: "점선은 추정". Pulling that edge, or typing the size, makes it the person's.
+   `unseen` and drawn dashed: "점선 쪽은 더 길 수 있음". A way over the map keeps
+   0.8 m more off past it, as the scan does (less where the truck itself stands): the long board above was measured from 1.02 to 1.24 m of its 1.7 m.
+   So is the far edge one look from the front did not reach, whose depth is a guess. Pulling that edge, or typing the size, makes it the person's.
 
 Stopped or failed on the way: what was seen until then is kept; when nothing was, or one drawn before was measured anew and a side is not seen
 yet, what was drawn there before stands again. A map that could not be written is said.
