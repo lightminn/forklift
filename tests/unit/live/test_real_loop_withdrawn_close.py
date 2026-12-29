@@ -3,12 +3,14 @@ as ``withdrawn`` right after the operator's withdrawn answer is applied (``cargo
 bound to the same claim, mission and boot, registered with the closes the end path waits for. Before that answer (a
 STOP, a link loss, the end) the record stays open."""
 
+import pytest
+
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import recovery_record as rr
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.live.real_loop import mission_done
 
-from real_loop_rig import Rig
+from real_loop_rig import Path_, Plan, Rig
 from test_real_loop_recovery_core import ManualWriter, _real_claim
 
 
@@ -158,3 +160,47 @@ def test_a_stand_broken_during_a_layer_wait_drops_the_open_withdrawn_request(mon
         r.tick()
     assert r.core.cargo.pocket_entered and r.core.ms.phase == "settle"  # the stale answer was not applied
     assert r.core.operator_open() is not None and r.core.operator_open()["serial"] != first
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_an_insert_ended_before_the_face_closes_its_record_too(tmp_path, written):
+    """docs/plans/2026-12-29-lines-up-again.md: nothing went in; ended while its record was still being written, as soon as it is."""
+    paths, own = _real_claim(tmp_path, "run-1")
+    w = ManualWriter()
+    r = claimed_transport(own, writer=w)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.loop._insert_record is not None)  # noqa: SLF001
+    if written:
+        w.run_all()
+        r.tick()
+    r.loop._insert_aside = lambda now_ns: True  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status == "failed")
+    assert r.core.commands.end_reason == "insert_aside" and r.core.field_recovery is None
+    for _ in range(5):
+        w.run_all()
+        r.tick()
+    held = rr.read_record(paths)
+    assert held.status == "closed" and held.closed["how"] == "withdrawn" and not r.loop.closes_under_way()
+
+
+def test_the_start_after_an_insert_ended_before_the_face_opens_no_record_of_its_own_and_drives(tmp_path):
+    """The scenes of 2026-12-29: the next mission runs a few ticks in the last one's ``insert`` before it is adopted; a record
+    opened for it then refused its own first ARM, and every way back ended with a person called."""
+    paths, own = _real_claim(tmp_path, "run-1")
+    r = claimed_transport(own)
+    run_until(r, lambda rec: r.core.ms.phase == "insert" and r.permit.state == ra.DRIVING)
+    r.loop._insert_aside = lambda now_ns: True  # noqa: SLF001
+    run_until(r, lambda rec: r.core.commands.status == "failed")
+    del r.loop._insert_aside
+    run_until(r, lambda rec: r.loop.insert_record_settled() is True and r.permit.state == ra.LATCHED)
+    last, seen = r.core.commands.mission_id, []
+    r.loop.events = seen.append
+    r.tick(100)
+    here = float(r.loop.odom_pose[0])
+    r.plan = Plan(approach_to=here + 0.5, insert_to=here + 0.8)
+    r.plan.approach = Path_(here, here + 0.5)  # from where the last way in ended
+    r.say("rearm")
+    run_until(r, lambda rec: r.permit.state == ra.OFF, 400)
+    r.submit()
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING, 1500)
+    assert r.core.commands.mission_id != last and r.core.ms.phase == "approach"
+    assert not [e for e in seen if e.get("t") == "recovery_record"] and rr.read_record(paths).status == "closed"

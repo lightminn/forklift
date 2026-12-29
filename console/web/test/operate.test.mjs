@@ -614,6 +614,7 @@ test("the card says what the camera reads while the forks go in, and nothing whe
   assert.match(going({ insert_camera: { tip_m: -0.12, side_m: 0.006, gap_m: 0.039, yaw_deg: 0.4 } }).text, /팔레트 안 12 cm.*왼쪽으로 6 mm/);
   assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0 } }).text, /팔레트 앞 4 cm.*오른쪽으로 3 mm/);
   assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0, steers: true } }).text, /조향을 고치고 있습니다/);
+  assert.match(going({ insert_camera: { tip_m: 0.04, side_m: -0.003, gap_m: 0.04, yaw_deg: 0, ends_gap_m: 0.0312 } }).text, /이대로 끝까지 가면 포크 옆에 31 mm 남습니다/);
   assert.equal(going({ insert_camera: null }).text, "");
   assert.equal(going({}).text, "");
 });

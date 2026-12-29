@@ -32,6 +32,7 @@ DYNAMIC = {
     "blade_way_blocked (2026-12-21 stage 2)",
     ("src/forklift_core/mission/core.py", "str(why_c)"): "the same verdict as text (10b-3b-2)",
     ("src/forklift_core/live/real_loop.py", "fd_end_"): "_first_drive_end: stop_ended or first_drive_unproven (10b-2)",
+    ("src/forklift_core/live/real_loop.py", "GO_ASIDE"): "insert_aside (2026-12-29 lines up again)",
     ("src/forklift_core/live/real_loop.py", "dock_end_[1]"): "docking_end: insert_side_margin or insert_slam_jump, :before or "
     ":inside (2026-12-17 insert follow)",
     ("src/forklift_core/live/real_loop.py", "kind_"): "_cusp_stand's stop with no replan left: cusp_off_tolerance, "

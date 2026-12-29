@@ -103,6 +103,10 @@ class CargoState:
         self.insert_end, self.placed, self.trace_valid = None, None, self.assume_trace_valid
         self.pocket_entered = True
 
+    def not_entered(self) -> None:
+        """The insert ended with the tips still before the pallet's face: nothing went in, there is nothing to take out."""
+        self.pocket_entered, self.relation, self.load = False, "free", "none"
+
     def on_insert_end(self, rear) -> None:
         self.insert_end = tuple(float(v) for v in rear)
         self.depth0 = self.depth(rear)  # fixed while the pallet rides the forks

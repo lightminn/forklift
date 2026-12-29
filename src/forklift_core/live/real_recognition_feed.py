@@ -451,10 +451,23 @@ class DeckLook:
         self._adapter, self._mount, self._pool, self._deck, self._dir = adapter, mount, pool, Deck.of(spec), record_dir
         self._spec = spec
         self._begun, self._box, self.follow, self._pose, self._seen, self._n = 0, None, None, None, 0, 0
+        self._took_ns = 0  # when the newest frame the deck was read in was taken
 
     @property
     def seen(self) -> tuple[float, float] | None:
         return None if not self._steers or self._sight.pose is None else self._sight.pose[1:]
+
+    @property
+    def newest(self) -> tuple[float, float, int, float] | None:
+        """The rear axle's side of the way in and heading off it by the last three reads, steered by or not, when the newest
+        was taken, and how far the axle is before the pallet's face along the way in. Three: the older of seven, brought on by the
+        wheels, have not what the truck turned since."""
+        near = self._pa.Sight(self._sight.tip_m)
+        near.reads = self._sight.reads[-3:]
+        if near.pose is None:
+            return None
+        x, side, yaw = near.pose
+        return side, yaw, int(self._took_ns), min(self.follow.ahead or 0.0, 0.0) - x
 
     def step(self, now_ns: int, face, tip_x_m: float, odom, rear_x_m: float, odom_ns: int | None = None) -> dict | None:
         """``face``: the pallet's face (x, y, way in) in base_link by the loop; ``odom``: the wheels' pose, of the state that came
@@ -478,6 +491,7 @@ class DeckLook:
                     self._pose = pose
                 self._seen, self._steers = at_ns, box["steers"]
                 if read.face is not None:
+                    self._took_ns = at_ns
                     then = next((o for t, o in reversed(self._odoms) if t <= at_ns), self._odoms[0][1])
                     self.seen_n += 1
                     self._sight.took(self._pa.since(self._pa.from_face(read.face, rear_x_m), then, odom))
@@ -848,6 +862,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         if pool is not None:
             setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir, steer_file=steer_file)
         setup.straight_step = None if steer_file is None else steer_file.with_name("straight_step")
+        setup.goes_in_aside = None if steer_file is None else steer_file.with_name("goes_in_aside")
         feed = Feed(setup, adapter)
         feed.mount_nominal = bool(getattr(mount, "nominal", False))
         feed.read_pool = pool

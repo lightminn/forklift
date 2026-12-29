@@ -86,6 +86,8 @@ class Setup:
     deck_look: Any = None
     # a file (a ``Path``) that keeps C's step forward straight while it is there (docs/plans/2026-12-28-steered-step.md)
     straight_step: Any = None
+    # with this file there the forks go in also where the camera has them end near a leg (docs/plans/2026-12-29-lines-up-again.md)
+    goes_in_aside: Any = None
 
 
 class SyncWorker:

@@ -13854,6 +13854,8 @@ class MissionCore:
                                           "need_m": float(b["bounds"]["stop_error_m"]) + self.B_FORK_MARGIN_M}
         else:
             kwargs_.update(back_)
+            if b.get("farther_m"):  # lined up from farther off (docs/plans/2026-12-29-lines-up-again.md)
+                kwargs_["farther_m"] = float(b["farther_m"])
             if self.b_back_off_m() > 0.0:  # what is tried where no search has a way (plan 2026-12-27-too-close-read-first)
                 kwargs_.update({k: b[k] for k in ("read_half_rad", "turns_s") if b.get(k)})
         if b.get("others"):  # the pallets seen beside the target (plan 2026-12-17); none: the request as before

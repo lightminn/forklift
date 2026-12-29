@@ -654,7 +654,7 @@ CLOSE_HULL = ba.range_rectangle((PAL.x_m, PAL.y_m, PAL.yaw_rad), 0.12, 15.0, G.p
 REACH = 0.31
 
 
-def _close(gap_m, lateral=0.0, *, props=(), bounds=None, back_off_m=1.20, heading=0.0, pallet=PAL):
+def _close(gap_m, lateral=0.0, *, props=(), bounds=None, back_off_m=1.20, heading=0.0, pallet=PAL, **kw):
     """The way to the stand from a truck whose tips are ``gap_m`` before the pallet's face."""
     start = Pose2D(pallet.x_m - G.pallet_depth_m / 2 - gap_m - G.axle_to_fork_tip_m, pallet.y_m + lateral, heading)
     sc = TransportScenario(seed=0, start_rear=start, pickup=pallet, destination=PalletSite(0.5, 3.0, math.pi),
@@ -662,7 +662,7 @@ def _close(gap_m, lateral=0.0, *, props=(), bounds=None, back_off_m=1.20, headin
     stand_back_m = 0.25
     return start, ba.plan_approach(sc, geometry=G, target_pickup=pallet, start_rear=start, c_stop_distance_m=C_STOP + stand_back_m,
                                    lens_to_fork_tip_m=LENS_TO_TIP, pickup_obstacle=ba.search_hull(CLOSE_HULL, REACH, 0.10),
-                                   back_off_m=back_off_m)
+                                   back_off_m=back_off_m, **kw)
 
 
 @pytest.mark.parametrize("lateral", [0.0, 0.45])
@@ -682,6 +682,50 @@ def test_the_way_from_far_enough_is_as_before():
     _, off = _close(1.2, 0.3, back_off_m=0.0)
     assert on.back_off is None and "b_backs_off" not in on.warnings
     assert np.array_equal(on.plan.approach.poses, off.plan.approach.poses)
+
+
+def _last_straight(path):
+    """The length of the way's end that lies on the pallet's axis, forward."""
+    poses, dirs = np.asarray(path.poses), np.asarray(path.directions)
+    off = (dirs <= 0) | (np.abs(poses[:, 1] - PAL.y_m) > 0.002) | (np.abs(poses[:, 2] - PAL.yaw_rad) > 0.002)
+    return float(poses[-1, 0] - poses[int(np.flatnonzero(off)[-1]) + 1 if off.any() else 0, 0])
+
+
+def test_lined_up_from_farther_off_the_last_straight_is_that_much_longer():
+    """docs/plans/2026-12-29-lines-up-again.md: a start right before the pallet, that has not lined up twice."""
+    _, near = _close(0.05, 0.05)
+    _, far = _close(0.05, 0.05, farther_m=0.30)
+    assert far.plan.success and far.straight_m == pytest.approx(G.alignment_straight_m + 0.30)
+    assert _last_straight(far.plan.approach) > _last_straight(near.plan.approach) + 0.30
+    assert np.allclose(far.plan.approach.poses[-1], near.plan.approach.poses[-1])
+
+
+def test_with_no_room_for_the_longer_straight_it_lines_up_as_near_as_before():
+    room = Bounds(PAL.x_m - 3.2, 7.0, -4.0, 4.0)
+    _, near = _close(0.05, bounds=room)
+    _, far = _close(0.05, bounds=room, farther_m=1.0)
+    assert near.plan.success and far.plan.success and far.straight_m == near.straight_m
+    assert np.array_equal(far.plan.approach.poses, near.plan.approach.poses)
+
+
+def test_the_longer_straight_s_search_leaves_time_for_the_usual_one(monkeypatch):
+    """Codex: both had the one deadline, and the first could use it up."""
+    given, search = [], ba._search
+
+    def slow(*a, deadline=None, **kw):
+        given.append(deadline)
+        return search(*a, deadline=deadline, **kw)
+
+    monkeypatch.setattr(ba, "_search", slow)
+    end = time.monotonic() + 8.0
+    room = Bounds(PAL.x_m - 3.2, 7.0, -4.0, 4.0)
+    _, got = _close(0.05, bounds=room, farther_m=1.0, deadline=end)
+    assert got.plan.success and min(given) <= end - 3.5 and max(given) == end
+
+
+def test_drawn_again_on_its_way_it_does_not_go_back_for_the_longer_straight():
+    """A stop's replan 1.5 m before the face: past where the longer straight would begin."""
+    assert np.array_equal(_plan(1.50, farther_m=0.30).plan.approach.poses, _plan(1.50).plan.approach.poses)
 
 
 def test_without_the_option_a_start_too_close_is_refused_as_before():

@@ -605,7 +605,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   budget_s: float | None = None, relook_m: float | None = None, relook_bend: dict | None = None,
                   permit_clearance_m: float = 0.0, stop_clearance_m: float = 0.0, back_off_m: float = 0.0,
                   back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
-                  turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0]) -> BApproach:
+                  turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0], farther_m: float = 0.0,
+                  _straight_m: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -635,15 +636,31 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     reads the pallet there, and the way is asked anew from it.
 
     ``turns_s`` > 0: a way of short turns (``spot_turn``) instead of the search's, looked for this long, on to a short last
-    straight of ``turns_straight_m`` (``b_short_turns``). For after the search had none."""
+    straight of ``turns_straight_m`` (``b_short_turns``). For after the search had none.
+
+    ``farther_m`` > 0 (docs/plans/2026-12-29-lines-up-again.md): the last straight this much longer than the usual, for a start
+    right before the pallet or one with the room for it before it; where that has no way, the way there would be without."""
     from forklift_core.planning import other_pallets as op
 
+    ask = {k: v for k, v in locals().items() if k not in ("op", "scenario", "config", "farther_m", "_straight_m")}
     config = config if config is not None else make_transport_planner_config()
     start = Pose2D(float(start_rear.x_m), float(start_rear.y_m), float(start_rear.yaw_rad))
     probe = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
                        straight_m=geometry.alignment_straight_m)
     d_now = lens_face_distance(probe, start, target_pickup, lens_to_fork_tip_m)
     straight, warnings = b_straight_m(d_now, c_stop_distance_m, geometry.alignment_straight_m)
+    if _straight_m is not None:
+        straight, warnings = float(_straight_m), ()
+    elif farther_m > 0.0 and relook_m is None and read_half_rad is None and not turns_s > 0.0:
+        far = float(geometry.alignment_straight_m) + float(farther_m)
+        # on its way already (a stop's replan) it does not go back for the longer straight
+        if warnings or b_straight_m(d_now, c_stop_distance_m, far)[0] >= far:
+            if isinstance(deadline, (int, float)):  # half of what is left: the usual one is asked after it
+                now = time.monotonic()
+                ask["deadline"] = now + (deadline - now) / 2
+            got = plan_approach(scenario, config, **ask, _straight_m=far)
+            if got.plan.success:
+                return got
     if turns_s > 0.0:
         straight = min(straight, float(turns_straight_m))
     geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m,
@@ -732,6 +749,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                 short = BACK_OFF_STRAIGHTS_M[-1]
                 while asks[-1][1] + short + BACK_OFF_STEP_M <= off["clip_most_m"]:
                     asks.append((short, asks[-1][1] + short + BACK_OFF_STEP_M))
+                if _straight_m is not None:
+                    asks = asks[:1]  # the longer straight or none: the usual ones are asked after it
                 for last, clip in asks:
                     pallet_ = clipped(pallet, clip)
                     to = site_poses(target_pickup, b_geometry(
