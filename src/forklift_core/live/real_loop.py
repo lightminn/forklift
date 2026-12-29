@@ -205,6 +205,9 @@ RELOOK_ENDS = ("done", "failed", "cancelled", "recovery_required")
 GO_WAITS = ("not_still", "slam_stale", "recognition_busy", "still_changed", "armed", "not_stopped",
             "no_feedback:rear_axle_speed", "real_rearm_refused", "record_closing",
             "not_ready:operator_start:unconfirmed")
+# and what the readiness says of a map, a scan, the layer or the board's word not in yet: the same check, asked again. 0.2 s of
+# a late map called the person (mock, 2026-12-29; docs/plans/2026-12-29-asked-again-after-a-refusal.md)
+GO_WAITS_FOR = tuple(f"not_ready:{k}:" for k in ("wait", "slam", "snapshot", "layer", "link"))
 # a look that ended with nothing said of the pallet: its stand not shown, no frame in time, a gap in the frames, an exception
 LOOK_LOST = ("stop_ended", "stop_changed", "frames_short", "camera_changed", "worker_failed")
 GO_WAY_S = 120.0
@@ -3876,7 +3879,8 @@ class RealLoop:
         if self.core.commands.status in self.MISSION_ACTIVE:
             return
         if rl.get("c_serial"):  # read once already: the moves are B's, whose registration that read has replaced
-            self._relook_person(rl, "not_read_again", **base)
+            if not self._go_anew(rl, "not_read_again", now_ns, base):
+                self._relook_person(rl, "not_read_again", **base)
             return
         why = self._relook_why(rl, now_ns)
         rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
@@ -3963,7 +3967,23 @@ class RealLoop:
         else:
             self._relook_note(rl, "observing", next_observe_id=fields.get("observe_id"), **base)
 
+    def _go_anew(self, rl: dict, why: str, now_ns: int, base: dict) -> bool:
+        """The way in was refused after the pallet had been registered as read, and the look after it needs a move: none of B's
+        can be asked for any more, so the joined start comes up again from here with a registration of its own."""
+        if not rl.get("goes_on") or rl.get("state") == "person" or self.placement is None:
+            return False
+        at = self.core.targets.pallets[rl["pallet_id"]].pose
+        rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, state="moved", since_ns=int(now_ns))
+        self._relook_note(rl, "moved", why=why, **base)
+        return True
+
     def _relook_wait(self, rl: dict, o: dict, step: float, now_ns: int, base: dict) -> None:
+        if rl.get("c_serial"):  # a move of the approach's own registration, which the read has replaced, would be refused
+            if not self._go_anew(rl, "not_read_again", now_ns, base):
+                self._relook_person(rl, "not_read_again", **base)
+            return
+        for was in ("asked_ns", "asked_why"):
+            rl.pop(was, None)  # another move's
         cam = self.recognition.observed_camera
         if cam is None or cam[0] != o["observe_id"]:
             self._relook_person(rl, "camera_unknown", **base)
@@ -4250,7 +4270,7 @@ class RealLoop:
             if got[-1].get("t") != "ack":
                 why = str(got[-1].get("reason"))
                 rl.setdefault("asked_ns", int(rl["since_ns"]))
-                if why.startswith("not_ready:wait:") and int(now_ns) - rl["asked_ns"] <= int(RELOOK_HANDOFF_S * 1e9):
+                if why.startswith(GO_WAITS_FOR) and int(now_ns) - rl["asked_ns"] <= int(RELOOK_HANDOFF_S * 1e9):
                     rl.update(state="waiting", asked_why=why)  # a late map or tick passes by itself: asked again
                     return
                 self._relook_person(rl, f"submit:{why}")
@@ -4353,6 +4373,10 @@ class RealLoop:
         rid = f"relook-{rl['serial']}-{rl['moves'] + 1}-{secrets.token_hex(3)}"
         why = a.internal_submit(rid, rl["pallet_id"], rl["auth"]["destination_id"], int(core.targets.revision),
                                 int(rl["serial"]), float(now_mono))
+        if why in GO_WAITS and rl.get("goes_on"):
+            rl.setdefault("asked_ns", now_ns)  # not even taken, a sample of the stand missing: as one refused for a moment
+            rl["asked_why"] = why
+            return
         if why is not None:
             self._relook_person(rl, f"submit:{why}")
             return
@@ -4379,10 +4403,13 @@ class RealLoop:
             # backed off to read it: from there the far read has it, whose openings are not looked into
             stage = "B" if h.get("reads_first") else "C"
             why, fields = self._real_request_("recognize", {"stage": stage, "pallet_id": rl["pallet_id"]}, relook=True)
-            if why in GO_WAITS:
-                return True  # the stand settles first
+            if why in GO_WAITS:  # the stand settles first; one that does not is told, never waited for without a word
+                since = rl["settling"] = rl.get("settling") or int(now_ns)
+                if now_ns - since > RELOOK_HANDOFF_S * 1e9:
+                    self._relook_person(rl, f"recognize:{why}")
+                return True
             if why is None:
-                rl["looked"] = True
+                rl["looked"], rl["settling"] = True, None
                 first = rl.get("out_of_line")
                 if first is not None and first["gen"] == self.recognition.handoff_gen:
                     first["asked"] = fields.get("observe_id")  # that look broken off by a stop: this one is in its place
@@ -4454,7 +4481,7 @@ class RealLoop:
         its reader (``LOOK_LOST``), and the truck has not left the place (``handoff`` is kept): asked for anew by
         ``_go_look`` once it stands again, for ``RELOOK_HANDOFF_S``."""
         if (o.get("status") not in LOOK_LOST or not rl.get("goes_on") or rl.get("state") is not None
-                or not o.get("relook_asked") or self.core.commands.status in self.MISSION_ACTIVE
+                or not (o.get("relook_asked") or o["observe_id"] == rl.get("pressed")) or self.core.commands.status in self.MISSION_ACTIVE
                 or self._relook_why(rl, now_ns) is not None):
             return False
         first = rl.get("out_of_line")
@@ -4479,6 +4506,9 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
+        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling", "reads", "reading"):
+            rl.pop(was, None)  # what was asked before the person was called has no say in this press
+        rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
                   stood=(None, 0), broken=None, blocked=None, aside=None, faces=[])
         if rl.get("shut") is not None:
@@ -4537,8 +4567,8 @@ class RealLoop:
     def _go_failure(self, rl: dict, now_ns: int) -> str | None:
         """Why the approach of the joined start failed, while nobody was told."""
         last = self.session.results[-1] if self.session.results else {}
-        begun = rl.get("state") is None or (rl["state"] == "gone_in" and rl["step"] == "way")  # its own, or its record's yet
-        if (not rl.get("goes_on") or not begun or rl["handled"] is not None or rl.get("looked")
+        early = rl.get("state") == "gone_in" and rl["step"] == "way"  # before its own record was made: this one's looks are over
+        if (not rl.get("goes_on") or not (early or rl.get("state") is None and rl["handled"] is None and not rl.get("looked"))
                 or last.get("mission_id") is None or last["mission_id"] != rl.get("way_mission") or last["outcome"] == "done"
                 or self.core.commands.status in self.MISSION_ACTIVE or last["reason"] in GO_PERSONS
                 # a latch of the loop's own counts as a stop too (UBAI 1174181: ``rec_write:stop_changed``)
@@ -4825,7 +4855,7 @@ class RealLoop:
         return None
 
     def _go_refused(self, rl: dict, why: str, now_ns: int) -> None:
-        passing = why in GO_WAITS or why.startswith("not_ready:wait:")
+        passing = why in GO_WAITS or why.startswith(GO_WAITS_FOR)
         if passing and int(now_ns) - int(rl["since_ns"]) <= int(RELOOK_HANDOFF_S * 1e9):
             return
         self._relook_person(rl, why, step=rl["step"])
@@ -4848,6 +4878,7 @@ class RealLoop:
                 self._relook_person(rl, "submit:unanswered")
             return
         rl["request_id"] = None
+        rl.pop("asked_ns", None)  # this submit's: a move asked for later has its own 30 s
         if got[-1].get("t") != "ack":
             self._go_refused(rl, str(got[-1].get("reason")), now_ns)
             return
