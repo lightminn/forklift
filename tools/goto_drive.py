@@ -98,6 +98,9 @@ def stood_still(w0, w1) -> bool:
             and math.hypot(w1[0] - w0[0], w1[1] - w0[1]) <= 0.02 and abs(math.remainder(w1[2] - w0[2], math.tau)) <= 0.01)
 
 
+STAND_SEEN_S = 0.5  # a stand no new state told of for this long is begun anew
+STAND_M, STAND_RAD = 0.003, 0.002  # wheels turned further than this from one state to the next: another stand's scans
+SCAN_OLD_S = 1.0  # a stand's scan older than this beside the newest state: the LiDAR was away since, new ones are waited for
 STAND_COUNTS_S = 0.3  # no speed told yet: the wheels' counts the same for this long is a truck that stands
 HOLD_DISARMED_S = 300.0  # as the tour driver's rearm_wait_s
 WHEELS_WAIT_S = 45.0  # of it, while the board is heard and says itself that a wheel is not read: no link to wait for
@@ -339,6 +342,23 @@ def beyond_bound(m, a, b, driven_m: float) -> bool:
     c, d = m.cfg, max(0.0, float(driven_m) - m.driven_at_accept)
     return (math.dist(a[:2], b[:2]) > min(c.bound_max_m, c.bound_m + c.bound_per_m * d)
             or abs(math.remainder(a[2] - b[2], 2 * math.pi)) > min(c.bound_max_rad, c.bound_rad + c.bound_rad_per_m * d))
+
+
+def long_stands() -> bool:
+    """The switch back to the longer stands before and after a way over the map (docs/plans/2026-12-30-map-ways-stand-less.md),
+    to set the two beside each other on the truck: read as each look begins."""
+    return (Path.home() / "hwday_looks" / "long_stands").exists()
+
+
+CRUISE_MPS, LOADED_MPS, SLOW_MPS = 0.30, 0.25, 0.20  # over the map: empty, with a pallet (lead 2026-12-30), between walls near it
+
+
+def cruise_mps(goal: dict) -> float:
+    """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
+    each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
+    if goal.get("narrow") or (Path.home() / "hwday_looks" / "slow_map").exists():
+        return SLOW_MPS
+    return LOADED_MPS if goal.get("outline") else CRUISE_MPS
 
 
 class Belief:
@@ -592,7 +612,22 @@ class GotoClient:
         place = (s.get("goto") or {}).get("place")
         if place and place["place_id"] != self.placed[0]:
             self.placed = (place["place_id"], s)
+        self.still(s)
         return s
+
+    def still(self, s) -> None:
+        """Since when the truck stands, in ``self.stand``: when, the first state's stamp and its wheels, and the states seen since."""
+        w, now, was = wheel_of(s), time.monotonic(), getattr(self, "stand", None)
+        stamp = (s.get("odom_wheel") or {}).get("stamp_s")
+        if w is None or stamp is None or not self.standing(s):
+            self.stand = None
+        elif (was is None or now - was["seen"] > STAND_SEEN_S or was["wheel"][3] != w[3] or math.dist(was["wheel"][:2], w[:2]) > STAND_M
+              or abs(math.remainder(w[2] - was["wheel"][2], math.tau)) > STAND_RAD):
+            self.stand = {"since": now, "seen": now, "stamp": float(stamp), "wheel": w, "seq": s.get("state_seq"), "seqs": {s.get("state_seq")}}
+        elif s.get("state_seq") != was.get("seq"):
+            was["seen"], was["seq"] = now, s.get("state_seq")
+            if len(was["seqs"]) < 3:
+                was["seqs"].add(s.get("state_seq"))
 
     def standing(self, s=None):
         """Until a wheel has turned once in this session the vehicle tells no speed at all (its counts may as well be a
@@ -662,48 +697,38 @@ class GotoClient:
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
         p, limit = self.p, limit or getattr(self, "look_scans", 3)
         self.blind = False
-        since, seqs, stamp, w0, upto = None, set(), None, None, None
+        if long_stands():
+            self.stand = None
         stand_by, s = StandBy(10.0), None
         while stand_by.left(s) and p.closed_code is None:
             await self.hold_zero()
             s = self.state()
-            w = wheel_of(s)
-            if self.standing(s) and w is not None:
-                if since is None:
-                    since, seqs, w0 = time.monotonic(), set(), w
-                    stamp = (s.get("odom_wheel") or {}).get("stamp_s")
-                seqs.add(s.get("state_seq"))
-                upto = (s.get("odom_wheel") or {}).get("stamp_s")
-                if time.monotonic() - since >= LOOK_STAND_S and len(seqs) >= 3 and stamp is not None:
-                    break
-            else:
-                since = None
+            stood = self.stand
+            if stood is not None and time.monotonic() - stood["since"] >= LOOK_STAND_S and len(stood["seqs"]) >= 3:
+                break
             await asyncio.sleep(0.05)
         else:
             return [], None
-        if since is None or stamp is None:
-            return [], None
-        out, seen = [], set()
-        end = time.monotonic() + wait_s
+        w0, out, end = stood["wheel"], [], time.monotonic() + wait_s
         while time.monotonic() < end and len(out) < limit and p.closed_code is None:
             await self.hold_zero()
             now_s = self.state()
             if not self.standing(now_s):
                 return [], None
             # the window closes at the newest state that still stands: a scan stamped after it may be a moving one
-            # (Codex BC r1 P2-12)
-            upto = (now_s.get("odom_wheel") or {}).get("stamp_s", upto)
+            # (Codex BC r1 P2-12). It opens with the stand, however long that is already, but for what a look before took
+            upto = (now_s.get("odom_wheel") or {}).get("stamp_s")
+            news = {}
             for _mono, head, body in list(p.scans):
-                key = (head.get("scan_id"), head.get("stamp_s"))
-                if key in seen or head.get("stamp_s") is None or float(head["stamp_s"]) < float(stamp) \
-                        or upto is None or float(head["stamp_s"]) > float(upto):
-                    continue
-                seen.add(key)
+                at = head.get("stamp_s")
+                if at is not None and upto is not None and max(stood["stamp"], float(upto) - SCAN_OLD_S) <= float(at) <= float(upto) \
+                        and float(at) > getattr(self, "looked_to", -math.inf):
+                    news[head.get("scan_id"), at] = head, body
+            out = []
+            for (_id, at), (head, body) in sorted(news.items(), key=lambda kv: -float(kv[0][1])):
                 got = self.read_scan(head, body)
-                if got is None:
-                    continue
-                out.append((*got, (0.0, 0.0, 0.0)))
-                self._last_stamps = (float(stamp), float(head["stamp_s"]))
+                if got is not None:
+                    out.append((float(at), (*got, (0.0, 0.0, 0.0))))
                 if len(out) >= limit:
                     break
             await asyncio.sleep(0.05)
@@ -713,7 +738,9 @@ class GotoClient:
         w1 = wheel_of(self.state())
         if not stood_still(w0, w1):
             return [], None
-        return out, self.state()
+        self.looked_to = out[0][0]
+        self._last_stamps = (stood["stamp"], out[0][0])
+        return [scan for _at, scan in reversed(out)], self.state()
 
     def ensure_matcher(self):
         if self.matcher is None:
@@ -824,18 +851,23 @@ class GotoClient:
         for b in self.rivals:
             b.pose(s)  # its last place kept, should the encoders restart
 
-    def found_here(self) -> bool:
+    def found_here(self, carried=False) -> bool:
         """Whether a goal may set out from the place followed since the whole map was asked, when the stand's scans fit
-        there (lead 2026-12-25: 2-4 s of standing before every goal): rolled less than what has the truck looked for
-        again by itself (ROLLED_M), nothing speaking against it, and the matches on the way no further off the encoders
-        than those are after no path -- further, the next repeat of a room may have been followed (``look``)."""
+        there (lead 2026-12-25: 2-4 s of standing before every goal), and whether one has arrived at it: rolled less than what
+        has the truck looked for again by itself (ROLLED_M) since the last match, standing or on the way, nothing speaking
+        against it, and the matches on the way no further off the encoders than those are after no path -- further, the
+        next repeat of a room may have been followed (``look``). On the truck's thirteen legs with such matches (2026-12-28
+        and 29, 1 to 15 m) they were 0.5 to 6 cm off after up to 3.4 m, and the wider search about the encoders' place found
+        nothing in its 1.3 to 5.9 s. ``carried``: a look because the truck may have been carried off: since the last
+        standing match alone."""
         if not self.found or as_before():
             return False
         m, stood, w = self.matcher, self.stood_at, wheel_of(self.state())
         here = self.belief.pose(self.state())
+        since = max(m.driven_at_accept, self.kept_path) if carried or long_stands() else self._accepted_path()
         if (not self.localized or self.doubt is not None or self.refused_row or self.rivals or self.disputed
                 or self.shown is not None or here is None or stood is None or stood[1] != w[3]
-                or self.belief.path_m - max(m.driven_at_accept, self.kept_path) >= ROLLED_M):
+                or self.belief.path_m - since >= ROLLED_M):
             return False
         return not beyond_bound(m, here, compose(stood[0], w[:3]), m.driven_at_accept)
 
@@ -845,7 +877,7 @@ class GotoClient:
         planned, and after others moved the truck: the belief's place can fit well enough with the truck carried to one
         like it (Codex loc r1 P1-1). So too a belief gone far from the encoders' (``live_fix.FAR``): a look at the
         belief alone would say yes to matches that pulled it aside. But for a place found before and followed since
-        (``found_here``) the belief is tried first, and the map is left alone when the scans fit there. Returns
+        (``found_here``) the belief is tried first, on arriving too, and that is all when the scans fit there. Returns
         the match's status ("accepted" / "refused" / "no_scans")."""
         scans, at = await self.stand_scans()
         self.looks_n = getattr(self, "looks_n", 0) + 1
@@ -888,12 +920,14 @@ class GotoClient:
         also = None if wheels is None or believed is None else wheels
         far = far or also is not None and beyond_bound(m, believed, also, path)
 
-        def about(place=believed, also=also):
-            return self.G.one_place(m.look(place, scans, path, commit=False, also=also))
+        def about(place=believed, also=also, wide=True):
+            return self.G.one_place(m.look(place, scans, path, commit=False, also=also, wide=wide))
 
         near = quick = None
-        if got is None and everywhere and getattr(self, "found", False) and self.found_here():
-            quick = await self.off_loop(lambda: about(also=None))
+        if got is None and (everywhere or not long_stands()) and getattr(self, "found", False) and self.found_here(where == "moved"):
+            # about the encoders' place too, a few millimetres off or not: the true one may be past the bound about the belief
+            # alone, 1 cm inside the encoders' (Codex 2026-12-30 P1, tests: the next repeat 0.7 m off was the only place)
+            quick = await self.off_loop(lambda: about(also=None) if long_stands() else about(wide=False))
             if quick is not None:
                 rec["quick"] = quick.reason
                 if quick.status != "accepted" or self.ruled_out(quick.rear) or beyond_bound(m, quick.rear, wheels, path):
@@ -1522,7 +1556,8 @@ class GotoClient:
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
         rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [],
-               "outline": goal.get("outline"), "legs": [], "end": None}
+               "outline": goal.get("outline"), "legs": [], "end": None,
+               "cruise_mps": cruise_mps(goal) if self.args.cruise_mps is None else self.args.cruise_mps}
         self.narrow_to, self.go_out, shut_in = target if goal.get("narrow") else None, None, False
         footprint = outline_for(self.G, self.footprint, goal)  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
@@ -1651,7 +1686,7 @@ class GotoClient:
                                 np.asarray(plan.curvatures_inv_m), forward_mps=float(limits.get("forward_mps", 0.5)),
                                 cusp_release_s=CUSP_RELEASE_S,
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
-                                cruise_mps=self.args.cruise_mps, stall_s=stall_s, waypoints=None,
+                                cruise_mps=rec["cruise_mps"], stall_s=stall_s, waypoints=None,
                                 lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
                                 steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf,
                                 held_cusp_m=HELD_CUSP_M if goal.get("narrow") else None)
@@ -1903,7 +1938,7 @@ def main(argv=None) -> int:
                     help="the motor command limit (PR-A: the mechanism's ends; beyond 15 deg the table is an estimate)")
     ap.add_argument("--footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36), metavar=("FRONT", "REAR", "HALF"))
     ap.add_argument("--clearance-m", type=float, default=0.10)
-    ap.add_argument("--cruise-mps", type=float, default=0.20)
+    ap.add_argument("--cruise-mps", type=float, help="m/s at most over the map (default: cruise_mps(), by what is carried)")
     ap.add_argument("--look-config", type=Path, default=REPO / "config" / "real" / "goto_look.yaml")
     ap.add_argument("--look-m", type=float, default=2.5)
     ap.add_argument("--look-deg", type=float, default=35.0)
