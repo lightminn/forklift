@@ -54,11 +54,12 @@ stand and back. Only the picture is made up. Heights are the model's own, in mm.
 
 | lift against its table | camera | carried at (200 asked) | on the stand (100) | into the pallet on the stand (106 asked, 100 to 112.5 free) |
 |---|---|---|---|---|
-| as measured | on | 198 | stops 3.0 over it | 107.7 |
-| as measured | off | 198 | driven onto it, then up | 107.6 |
-| 12 % faster | on | 200 | stops 6.4 over it | 107.5 |
-| 12 % faster | off | 223 | driven onto it, then up | 120.5 |
-| 12 % slower | on | 199 | stops 3.9 over it | 108.0 |
+| as measured | on | 199 | stops 2.3 over it | 107.6 |
+| as measured | off | 198 | driven onto it, then up | 107.7 |
+| 12 % faster | on | 200 | stops 7.4 over it | 104.5 |
+| 12 % faster | off | 222 | driven onto it, then up | 120.6 |
+| 12 % slower | on | 199 | stops 5.1 over it | 108.1 |
+| 12 % slower | off | 174 | driven onto it, then up | 95.0 |
 
 With the camera the lift stage took 0.5 to 1.6 s longer where it had something to make good, and the way down 0.3 s less.
 

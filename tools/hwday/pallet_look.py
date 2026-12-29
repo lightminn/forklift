@@ -93,7 +93,7 @@ def setup(repo=REPO) -> dict:
             "insert_m": deck - 0.02, "deepest_m": deck - 0.005}
 
 
-_SETUP = None
+_SETUP = _FORK = None
 
 
 def _fork(d, k):
@@ -102,17 +102,15 @@ def _fork(d, k):
 
     if (LOOKS / fh.OFF_FILE).exists():
         return None
-    s = _SETUP.setdefault("fork_camera", fh.load_settings())
+    global _FORK
+    s = _FORK = _FORK or fh.load_settings()
     seen = fh.floor_under(d, tuple(k), s.up).lens_m
     return None if seen is None else seen - s.lens_down_m
 
 
 def fork(task):
     """One depth frame's forks' height alone (m), None: not told."""
-    global _SETUP
-    repo, z16, scale, k = task
-    if _SETUP is None:
-        _SETUP = setup(Path(repo))
+    _, z16, scale, k = task
     return _fork(np.where(z16 == 0, np.nan, z16 * scale), k)
 
 
