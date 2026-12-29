@@ -20,6 +20,7 @@ PARTS, LEAST_STRIPS = 3, 3  # rectangles at most; strips in one at least
 PART_COST = 0.35  # m of ends off their rectangle's, summed over the strips, that one more has to save
 LEAST_CELLS = 100  # 0.04 m2
 TOUCH_M = 0.10  # a finger on the map is off by
+LOOSE_OUT_M = 0.06  # its middle past the rectangles
 LOOSE_CELLS, LOOSE_M, CRUMBS = 12, 0.8, 3  # a piece of the top seen by itself, so near: the platform may go on to it
 NEXT_M, HIDDEN_M = 0.10, 0.60  # the floor this near an end shows it, farther by what the platform hides behind it from the lens, at most so much
 
@@ -187,6 +188,8 @@ class PlatformMap:
             def out(p, x, y):
                 u, v = _turned(x - p.x, y - p.y, -p.yaw)
                 return max((u - p.depth / 2, "back"), (-u - p.depth / 2, "front"), (v - p.width / 2, "left"), (-v - p.width / 2, "right"))
+            if min(out(p, bx, by)[0] for p in parts) < LOOSE_OUT_M:  # a crumb of an edge that is drawn there already
+                continue
             k = min(range(len(parts)), key=lambda k: out(parts[k], ax, ay)[0])
             side = out(parts[k], bx, by)[1]
             if side not in parts[k].unseen:

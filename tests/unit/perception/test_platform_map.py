@@ -108,3 +108,16 @@ def test_whether_it_is_the_one_touched():
     beside = PlatformMap((at[0], at[1] + 0.6))  # the floor beside it touched
     beside.add(got[0], s, (LENS_X, 0.0), *got[1:])
     assert beside.is_there(beside.parts()) and not beside.is_there([])
+
+
+@pytest.mark.parametrize("seed", [1, 3, 4, 7])
+def test_crumbs_of_an_edge_seen_do_not_open_that_side_again(seed):
+    """On its corner behind the truck (the HIL of 2026-12-30): a dozen cells along an edge drawn already kept its side open."""
+    at, lens = (-2.4, -0.6, math.radians(-30.0)), 0.959
+    r, m = np.random.default_rng(seed), PlatformMap((-2.35, -0.513))
+    for i, s in enumerate(((-0.024, -0.040, -2.920), (0.161, -0.560, -3.112), (-1.142, 1.640, -2.079))):
+        was = s[0] + r.normal(0, 0.01), s[1] + r.normal(0, 0.01), s[2] + r.normal(0, 0.005)
+        got = cells(look(was, [(0.0, 0.0, 0.8, 1.2)], at, seed=i, lens_x=lens), (lens, 0.0, 0.33), surface_m=0.03)
+        m.add(got[0], s, (lens, 0.0), *got[1:])
+    p, = m.parts()
+    assert p.unseen == ()
