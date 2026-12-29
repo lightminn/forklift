@@ -64,8 +64,8 @@ The same HIL tests on main (8e6538195) and here:
 | touched, of 60 rounds | 0 | 0 |
 
 The code as merged, which also has the faster ways over the map (UBAI 1191021): first look until in 32 / 41 / 117 s, 12 drives and 1 way backed out of
-in 28; a whole round 127 s in the middle of 55; put down 0.4 / 2.9 deg turned and 1.6 / 5.5 cm beside; 0 touched. One round ended for a person as a
-wheel broke loose and ran over the script's 0.33 m/s; that end is now begun again (its own pull request).
+in 28; a whole round 127 s in the middle of 55; put down 0.4 / 2.9 deg turned and 1.6 / 5.5 cm beside; 0 touched. One round ended for a person as
+dragging wheels came free and ran over the script's 0.33 m/s; that end is now begun again (its own pull request).
 
 A pallet marked turned by 30 deg is still lined up with first, about as long as before. One round was slower by more than 5 s: the steering that jumps with
 the blades in, 20 to 34 s.
