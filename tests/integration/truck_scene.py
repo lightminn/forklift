@@ -64,6 +64,21 @@ def stands(*, room, boxes=(), people=(), put=()) -> list:  # noqa: ARG001
             [x0 - 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0], [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
 
 
+FORKS_HALF = 0.17  # the blades' outer edges from the truck's middle line, rounded up
+
+
+def aside_in(pallet, poses, depth: float, wide: float) -> float:
+    """The farthest the forks' middle line lay from the pallet's while they were in it, over the way ``poses``: every time they went in,
+    one backed out of again too. A pallet passed beside on the way to its front is not gone into."""
+    off = 0.0
+    for p in poses:
+        x, y, yaw = comp(inv(pallet), p)
+        tip, side = x + TIPS * math.cos(yaw), y + TIPS * math.sin(yaw)
+        if tip >= -depth / 2 and abs(side) <= wide / 2 + FORKS_HALF and math.cos(yaw) > 0.5:
+            off = max(off, *(abs(y + (q - x) * math.tan(yaw)) for q in (-depth / 2, min(tip, depth / 2))))
+    return off
+
+
 class World:
     """``ScanProducer.world``: the ranges of a scan. ``room``: (x_min, x_max, y_min, y_max), its walls; ``boxes``: what stands there;
     ``put``: stands there too and is on no map; ``people``: [metres driven when one steps out, how far before the truck's end that goes ahead, seconds they stay]. All from the

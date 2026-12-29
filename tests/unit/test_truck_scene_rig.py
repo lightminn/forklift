@@ -96,3 +96,12 @@ def test_standing_sooner_asks_only_before_what_is_on_no_map(monkeypatch, tmp_pat
     w(0, 98_000_000, 8, 12.0)
     assert ask() == (0.0, "occupied")
     assert len((tmp_path / "world.json.held").read_text().splitlines()) == 2
+
+
+def test_the_forks_room_is_taken_where_they_went_in_and_not_where_the_truck_passed_beside():
+    pallet, tips = (3.0, 0.0, 0.0), ts.TIPS
+    into = lambda y: [(3.0 - tips - 0.30 + 0.05 * k, y, 0.0) for k in range(10)]  # noqa: E731
+    beside = [(3.0 - tips + 0.1 * k, 2.0, 0.0) for k in range(8)] + [(3.0, 1.5, math.radians(-120.0))]
+    assert ts.aside_in(pallet, beside + into(0.005), 0.30, 0.455) == pytest.approx(0.005)
+    assert ts.aside_in(pallet, into(0.060) + into(0.060)[::-1] + into(0.005), 0.30, 0.455) == pytest.approx(0.060)  # backed out of
+    assert ts.aside_in(pallet, into(0.30), 0.30, 0.455) == pytest.approx(0.30)  # a blade through the outer leg

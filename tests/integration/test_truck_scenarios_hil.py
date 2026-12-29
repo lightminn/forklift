@@ -119,13 +119,8 @@ def judged(r, s, since_ns=0) -> dict:
     if first["lift"] is None:
         return by
     pallet = s["pallet"] if not s.get("pushed") else te.comp(s["pallet"], (*s["pushed"][1:3], R(s["pushed"][3])))
-    rel, off = te.comp(te.inv(truth.at(first["lift"])), pallet), 0.0
-    for ns, p in zip(truth.ns, truth.poses):
-        if since_ns < ns <= first["lift"]:
-            x, y, yaw = te.comp(te.inv(pallet), p)
-            tip = x + ts.TIPS * math.cos(yaw)
-            if tip >= -DEPTH / 2:
-                off = max(off, *(abs(y + (q - x) * math.tan(yaw)) for q in (-DEPTH / 2, min(tip, DEPTH / 2))))
+    rel = te.comp(te.inv(truth.at(first["lift"])), pallet)
+    off = ts.aside_in(pallet, [p for ns, p in zip(truth.ns, truth.poses) if since_ns < ns <= first["lift"]], DEPTH, WIDE)
     out = {**by, "aside_mm": round(1000 * rel[1], 1), "turned_deg": round(math.degrees(rel[2]), 2), "fork_room_mm": round(POCKET_ROOM_MM - 1000 * off, 1),
            "load": (first["lift"], first["lower"] or time.monotonic_ns(), rel, DEPTH / 2, WIDE / 2)}
     if first["lower"] is not None:
