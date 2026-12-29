@@ -19,6 +19,22 @@ No rule is added; one refusal is taken away.
 Planning alone (0.35 kappa, the measured chassis): 2.44, 2.40 and 2.35 m have a way with 0.15 m; from 2.32 m down the search mostly
 finds none, and under 2.18 m the stop itself has no room.
 
+## From a stop on the way
+
+A mission's first plan has one more try where nothing else has a way: the marks of a wall 5 cm nearer, the permission's own room kept
+(`_to_begin`, docs/plans/2026-12-29-leaves-a-wall.md). A plan from a stop did not have it. In aisles of 2.45 and 2.50 m the way the
+truck was on had been found by that try, so from its first stop on every plan was `no_path` or `invalid_start` in 0.1 to 0.3 s, and
+it stood. The stop's plan of the operating run's approach now has it too (`begins`).
+
+The requests kept from the mock, planned again both ways:
+
+| run | from a stop, as it was | with the last try |
+|---|---|---|
+| 2.45 m, 2 | 45 of 45 no way | 45 of 45 a way, 1.1 s (the first 3.3 s) |
+| 2.45 m, 1 | 14 of 14 no way, then 26 out of time | 14 of 14 a way, 1.2 to 3.0 s; the 26 still out of time |
+
+The 26 came after the 14: the truck stood at the same place all along, and would have gone on from the first.
+
 ## In the mock
 
 (results)
