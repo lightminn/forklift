@@ -41,10 +41,10 @@ export function placesNow(st) {
   return { pallet: p?.pallet ? faceOf(p.pallet.pose, size) : null, drop: p?.drop ? faceOf(p.drop.pose, size) : null };
 }
 
-// Where the pallets it put down stand, the newest first (placement.put_down); one the next drop was laid over is gone.
+// Where the pallets it put down stand, the newest first (placement.put_down); one the next drop was laid over is gone, and so is one that cannot stand there any more (``gone``).
 export function putPlaces(st) {
   const p = placementOf(st);
-  return (p?.put_down ?? []).filter((q) => q.under !== "drop").map((q) => faceOf(q.pose, sizeOf(p))).reverse();
+  return (p?.put_down ?? []).filter((q) => q.under !== "drop" && q.under !== "gone").map((q) => faceOf(q.pose, sizeOf(p))).reverse();
 }
 
 // Which of the two the vehicle does not have as marked; null: both are there.

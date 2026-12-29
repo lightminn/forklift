@@ -1481,6 +1481,11 @@ class RealLoop:
         o = None if self.recognition is None else self.recognition.origin.get(pallet_id)
         return "A" if o is None or o.register_serial != reg["register_serial"] else o.stage
 
+    @property
+    def register_serial(self) -> int:
+        """Of the last registration: one on the very same place moves no revision of the list."""
+        return self._register_serial
+
     def registration_revision(self) -> int | None:
         return None if self._register_region is None else int(self._register_region["targets_revision"])
 
