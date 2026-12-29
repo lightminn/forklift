@@ -24,10 +24,15 @@ after the face by its wheels and, in the two ways in recorded with it, its gyro.
 
 ## When the reads stop: `docking_end`
 
-Reads with the forks outside the pocket's margin end the insert at the fifth, or at the third if none comes for a second. It stays: a
-median of seven has to have four wrong reads for it, the forks would have to stand 4.5 cm beside the middle, and the truck stands from the
-first of them, so nothing it would do by itself could bring them in again. One or two and then none: it goes on. Tested both ways
-(`test_the_camera_outside_and_then_silent`).
+Reads with the forks outside the pocket's margin end the insert at the fifth, or at the third if none comes for a second and they are
+still outside by the last ones and the map's heading of now (Codex: a heading that came back was not asked). It asks the median of the
+last seven, so with seven had four of them have to be wrong; with the first three wrong it begins too. One or two and then none: it goes
+on. Tested each way (`test_the_camera_outside_and_then_silent`). Only an insert that follows the SLAM is judged by it; the operating
+mode's holds the SLAM's correction.
+
+## Review (Codex, one round)
+
+P2: the above. P2: `newest`'s side was not asserted any more: it is. Signs, frames and the switch off: nothing found.
 
 ## Results
 

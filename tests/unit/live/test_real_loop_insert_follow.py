@@ -555,9 +555,10 @@ def test_the_camera_outside_the_margin_ends_the_insert_on_new_reads_alone(reads)
         assert r.core.commands.end_reason == "insert_side_margin:inside"
 
 
-@pytest.mark.parametrize("came, ends", [(2, False), (3, True), (4, True)])
-def test_the_camera_outside_and_then_silent(came, ends):
-    """Three answers of it and no more reads: nothing has said the forks are inside again, the insert ends (Codex)."""
+@pytest.mark.parametrize("came, back, ends", [(2, False, False), (3, False, True), (4, False, True), (3, True, False), (4, True, False)])
+def test_the_camera_outside_and_then_silent(came, back, ends):
+    """Three answers of it and no more reads: nothing has said the forks are inside again, the insert ends (Codex). ``back``: the
+    heading, the map's own, comes back and they are inside by the last reads: it goes on (Codex)."""
     r = rig()
     insert_begun(r)
     look, n = r.loop._deck_look_tick, [0]  # noqa: SLF001
@@ -567,6 +568,8 @@ def test_the_camera_outside_and_then_silent(came, ends):
         if r.core.ms.phase == "insert":
             n[0] += 1
             r.core.insert_sight, r.core.insert_sight_n = (0.05, 0.0), min(n[0] // 5, came - 1)  # the first is number 0
+            if back and n[0] > 5 * came:
+                r.core.insert_sight = (0.0, 0.0)
 
     r.loop._deck_look_tick = seen  # noqa: SLF001
     r.tick(120)

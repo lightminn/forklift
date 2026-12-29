@@ -4420,8 +4420,8 @@ class MissionCore:
             count = count + 1 if side > margin else 0
             self._side_seen, self._side_at = (scan, count), float(t)
         elif count and self.insert_sight is not None and ms.phase == "insert" and float(t) - self._side_at > 1.0:
-            if count < SIDE_ANSWERS:
-                count = 0  # the camera said so and then nothing more: no stand for a read that does not come
+            if count < SIDE_ANSWERS or side <= margin:
+                count = 0  # the camera said so and then nothing more, or by the map's heading they are inside again: no stand for a read
                 self._side_seen = (scan, count)
             answers = SIDE_ANSWERS  # said so often, and nothing since that they are inside again
         if count < answers:

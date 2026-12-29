@@ -1091,7 +1091,9 @@ def test_the_insert_is_told_where_the_truck_is_from_the_third_read_only_with_the
         _step(look, _now(14) + 2, (0.87, 0.0, -0.02), odom=(0.10, 0.0, 0.02))
         assert look.seen == pytest.approx((aside, 0.02), abs=1e-4)
     # the last three, steered by or not, and when the newest was taken (docs/plans/2026-12-29-lines-up-again.md)
-    assert look.newest[1] == pytest.approx(-0.03 + (0.02 if on else 0.0)) and look.newest[2] <= _now(14)
+    # the axle 1.24 m before the face and turned 0.03 rad to its right by the camera; and 10 cm on that way
+    beside = -0.012 + 1.24 * 0.03 - (0.10 * 0.03 if on else 0.0)
+    assert look.newest[:2] == pytest.approx((beside, -0.03 + (0.02 if on else 0.0)), abs=1e-4) and look.newest[2] <= _now(14)
     # the face read 0.90 m before base_link, the axle 0.34 m behind that, 10 cm rolled on since
     assert look.newest[3] == pytest.approx(0.90 + 0.34 - (0.10 if on else 0.0), abs=0.003)
     took = look.newest[2]
