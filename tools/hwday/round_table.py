@@ -20,24 +20,24 @@ from statistics import median
 
 DRIVEN = ("approach", "insert", "extract", "transport", "withdraw", "return_home")
 STILL_MPS, BACK_M, END_M, STOP_M = 0.003, 0.02, 0.05, 0.002  # the last 2 mm are the stop's own creeping
-KINDS = ("tick", "mission_result", "b_mission", "c_relook", "held_heading", "operator_wait", "recognition_observed")
+KINDS = ("tick", "mission_result", "b_mission", "c_relook", "held_heading", "operator_wait", "recognition_observed", "docking_slam")
 ROWS = (("reason", "끝"), ("total_s", "전체 (초)"), ("to_insert_s", "넣기 시작까지 (초)"), ("still_s", "서 있은 시간 (초)"),
         ("longest_still_s", "가장 오래 선 시간 (초)"), ("looks", "보기 수"), ("look_s", "보기 (초)"), ("look_took", "보기 한 번 (초)"), ("refused", "줄이 안 맞아 거절"),
         ("person", "사람을 부른 수"), ("waits", "조종 신호·누르기 기다림 수"), ("wait_s", "그 기다림 (초)"),
         ("legs", "구간 수, 모두"), ("approach_legs", "구간 수, 팔레트까지"), ("end_s", "구간 끝 5 cm (초)"),
         ("holds", "붙들기 수"), ("gyro_holds", "그 가운데 자이로"), ("bias_age_s", "치우침의 나이, 가장 긴 것 (초)"),
-        ("wheels_why", "바퀴로 간 까닭"))
+        ("wheels_why", "바퀴로 간 까닭"), ("in_turned", "넣는 동안 바퀴와 다르게 돈 것, SLAM / 자이로 (°)"))
 # by this file: run_20261228_231039_4982 on the truck, and the middle of twelve mock rounds of the same night with the truck's errors
 BEFORE: dict[str, dict] = {
     "12-28 실차 1판": {
         "reason": "complete", "total_s": 618.5, "to_insert_s": 431.4, "still_s": 310.6, "longest_still_s": 84.9,
         "looks": 12, "look_s": 113.5, "refused": 4, "person": 1, "waits": 0, "wait_s": 0, "legs": 22,
-        "approach_legs": 17, "end_s": 99.4,
+        "approach_legs": 17, "end_s": 99.4, "in_turned": "-0.30 / -0.03",
     },
     "12-28 실차 2판": {
         "reason": "complete", "total_s": 917.8, "to_insert_s": 705.7, "still_s": 497.8, "longest_still_s": 38.9,
         "looks": 25, "look_s": 342.6, "refused": 8, "person": 3, "waits": 2, "wait_s": 3.9, "legs": 36,
-        "approach_legs": 27, "end_s": 167.5,
+        "approach_legs": 27, "end_s": 167.5, "in_turned": "-0.27 / -0.04",
     },
     "모의 1판": {
         "reason": "6/6", "total_s": 240.8, "to_insert_s": 95.3, "still_s": 45.4, "longest_still_s": 6.8, "looks": 2,
@@ -151,6 +151,28 @@ def look_took(looks: list[dict]) -> str | None:
     return f"{s(median(t['all'] for t in took))}, 최대 {s(max(t['all'] for t in took))}" + (f", 읽기 {s(median(read))}" if read else "")
 
 
+def insert_turned(slams: list[dict], holds: list[dict]) -> str | None:
+    """Of each way in, how far the truck turned beside its wheels by the SLAM's answers and by the gyro. 2026-12-28: the SLAM 0.12 to 0.52
+    deg, all to one side, where the gyro had 0.04 and 0.11 -- the LiDAR's 1.2 deg perhaps, and then near 0 with that set right."""
+    ways, out = [], []
+    for q in slams:
+        if q.get("phase") != "insert" or not q.get("received") or not q.get("applied"):
+            continue
+        if not ways or q["_s"] - ways[-1][-1]["_s"] > 5.0:
+            ways.append([])
+        ways[-1].append(q)
+    for w in ways:
+        n = max(len(w) // 10, 3)
+        if len(w) < 2 * n:
+            continue
+        off = [math.degrees(math.remainder(q["received"][2] - q["applied"][2], math.tau)) for q in w]
+        told = next((q for q in holds if q.get("phase") == "insert" and w[0]["_s"] < q["_s"] < w[-1]["_s"] + 5.0), None)
+        # what the gyro turned is in the odometry already, and the SLAM's answer is beside that
+        gyro = float(told["turned_deg"]) if told is not None and told.get("gyro_s") else None
+        out.append(f"{median(off[-n:]) - median(off[:n]) + (gyro or 0.0):+.2f} / " + ("-" if gyro is None else f"{gyro:+.2f}"))
+    return ", ".join(out) or None
+
+
 def tell(ticks, events, start: float, end: float, reason: str) -> dict:
     at = [t for t in ticks if start < t[0] <= end]
     of = lambda kind: [q for q in events if q["t"] == kind and start <= q["_s"] <= end]  # noqa: E731
@@ -164,7 +186,7 @@ def tell(ticks, events, start: float, end: float, reason: str) -> dict:
             run = 0.0
     looks = of("c_relook")
     look_s = sum(b["_s"] - a["_s"] for a, b in zip(looks, looks[1:]) if a.get("state") == "observing")
-    driven, holds = legs(at, [q["_s"] for q in of("b_mission")]), of("held_heading")
+    driven, holds = legs(at, [q["_s"] for q in of("b_mission")]), [q for q in of("held_heading") if q.get("phase") != "insert"]
     waits = [q for q in of("operator_wait") if q.get("event") != "again"]
     ages = [q["bias_age_s"] for q in holds if q.get("bias_age_s") is not None]
     why = Counter(str(q.get("why")) for q in holds if not q.get("gyro_s") or q.get("wheels_s"))
@@ -176,7 +198,8 @@ def tell(ticks, events, start: float, end: float, reason: str) -> dict:
             "wait_s": sum(float(q.get("length_s") or 0.0) for q in waits), "legs": len(driven),
             "approach_legs": sum(p == "approach" for p, _ in driven), "end_s": sum(s for _, s in driven),
             "holds": len(holds) or None, "gyro_holds": sum(q.get("gyro_s", 0) > 0 for q in holds) if holds else None,
-            "bias_age_s": max(ages, default=None), "wheels_why": ", ".join(f"{k} {n}" for k, n in why.items()) or None}
+            "bias_age_s": max(ages, default=None), "wheels_why": ", ".join(f"{k} {n}" for k, n in why.items()) or None,
+            "in_turned": insert_turned(of("docking_slam"), of("held_heading"))}
 
 
 def table(columns: list[tuple[str, dict]]) -> str:

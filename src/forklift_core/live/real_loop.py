@@ -765,7 +765,7 @@ class RealLoop:
         # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
         self.gyro_source = None
         self._gyro_on, self._gyro_ns = False, 0
-        self.held_heading = None  # (``localization.held_heading.HeldHeading``) the heading over B's hold by that gyro
+        self.held_heading = None  # (``localization.held_heading.HeldHeading``) the heading over B's hold and the insert by that gyro
         self._gyro_rows: list = []  # its samples taken since the record's last batch
         self.imu_backlog = False  # the last IMU read reached its per-call cap (6a-2b design 10.7)
         self.imu_gen_unknown = False  # the last read could not ask the source's generation (PR 7 design 5)
@@ -2878,14 +2878,19 @@ class RealLoop:
         for s in got:
             self.held_heading.push_gyro(int(s[0]), s[2:5])
 
+    _held_phase = None  # of the last STATE: the approach's hold and the insert's are told apart
+
     def _held_before(self, held, state, rx_ns: int) -> dict:
         """The gyro's samples up to this STATE, in the hold or out of it, and what the odometry's step needs. Whatever
         fails here is the wheels' to turn: the STATE is taken as ever."""
         try:
             tr = self._tracker()
-            on = tr is not None and tr.mode == "holding" and self.core.ms.phase == "approach" and not held.off()
-            if held.on and not on:
-                self._emit({"t": "held_heading", "ns": rx_ns, "mission_id": self.core.commands.mission_id, **held.take_row(rx_ns)})
+            phase = self.core.ms.phase
+            on = tr is not None and tr.mode == "holding" and phase in ("approach", "insert") and not held.off()
+            if held.on and (not on or phase != self._held_phase):
+                self._emit({"t": "held_heading", "ns": rx_ns, "mission_id": self.core.commands.mission_id, "phase": self._held_phase,
+                            **held.take_row(rx_ns)})
+            self._held_phase = phase
             # the axis is watched by the tilt watch's samples: without it the gyro's is not known
             held.refused = "imu_bypassed" if self._bypassed("imu") else None if self.imu_off is None else "imu_off"
             held.begin(on)
