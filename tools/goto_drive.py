@@ -348,6 +348,17 @@ def long_stands() -> bool:
     return (Path.home() / "hwday_looks" / "long_stands").exists()
 
 
+CRUISE_MPS, LOADED_MPS, SLOW_MPS = 0.30, 0.25, 0.20  # over the map: empty, with a pallet (lead 2026-12-30), between walls near it
+
+
+def cruise_mps(goal: dict) -> float:
+    """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
+    each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
+    if goal.get("narrow") or (Path.home() / "hwday_looks" / "slow_map").exists():
+        return SLOW_MPS
+    return LOADED_MPS if goal.get("outline") else CRUISE_MPS
+
+
 class Belief:
     """map <- rear: the last accepted match's pose carried by the rear encoders (plan D1/D2). ``path_m`` sums the
     encoders' path across their restarts (the matcher's budget); a restart since the match leaves no belief."""
@@ -1538,7 +1549,8 @@ class GotoClient:
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
         rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [],
-               "outline": goal.get("outline"), "legs": [], "end": None}
+               "outline": goal.get("outline"), "legs": [], "end": None,
+               "cruise_mps": cruise_mps(goal) if self.args.cruise_mps is None else self.args.cruise_mps}
         self.narrow_to, self.go_out, shut_in = target if goal.get("narrow") else None, None, False
         footprint = outline_for(self.G, self.footprint, goal)  # for the first plan and every one after it
         self.report["goto"]["goals"].append(rec)
@@ -1667,7 +1679,7 @@ class GotoClient:
                                 np.asarray(plan.curvatures_inv_m), forward_mps=float(limits.get("forward_mps", 0.5)),
                                 cusp_release_s=CUSP_RELEASE_S,
                                 reverse_mps=float(limits.get("reverse_mps", 0.25)), kappa=self.track_k,
-                                cruise_mps=self.args.cruise_mps, stall_s=stall_s, waypoints=None,
+                                cruise_mps=rec["cruise_mps"], stall_s=stall_s, waypoints=None,
                                 lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
                                 steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf,
                                 held_cusp_m=HELD_CUSP_M if goal.get("narrow") else None)
@@ -1919,7 +1931,7 @@ def main(argv=None) -> int:
                     help="the motor command limit (PR-A: the mechanism's ends; beyond 15 deg the table is an estimate)")
     ap.add_argument("--footprint", type=float, nargs=3, default=(1.29, 0.17, 0.36), metavar=("FRONT", "REAR", "HALF"))
     ap.add_argument("--clearance-m", type=float, default=0.10)
-    ap.add_argument("--cruise-mps", type=float, default=0.20)
+    ap.add_argument("--cruise-mps", type=float, help="m/s at most over the map (default: cruise_mps(), by what is carried)")
     ap.add_argument("--look-config", type=Path, default=REPO / "config" / "real" / "goto_look.yaml")
     ap.add_argument("--look-m", type=float, default=2.5)
     ap.add_argument("--look-deg", type=float, default=35.0)
