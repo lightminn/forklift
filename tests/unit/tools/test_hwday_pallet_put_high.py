@@ -533,6 +533,40 @@ def test_standing_on_it_again_after_the_tap_up_they_go_up_once_more(tmp_path, mo
     assert [w for w, _ in lift.taps] == ["up", "up"] and lift.h > 0.026 and pp.pg.noted(a)["resting"] is False
 
 
+@pytest.mark.parametrize("mps", [0.062, 0.0705, 0.078])
+@pytest.mark.parametrize("drawn, real", [(0.12, 0.09), (0.12, 0.08), (0.05, 0.03)])
+def test_a_platform_drawn_too_high_is_come_down_to_until_the_camera_has_it(tmp_path, monkeypatch, mps, drawn, real):
+    """HIL 2026-12-30: given up two pieces down, 25 to 35 mm over it and just out of sight, it ended by the current at 1.3 A."""
+    high = pp.raised_for_m(T, drawn)
+    lift = Lift(tmp_path, high=high, floor=real - 0.004, mps=mps)
+    tapped(monkeypatch, lift)
+
+    async def ask(c, a, face, wait, on_m):
+        both = abs(lift.h - real) < 0.012 + 0.15 * on_m
+        return {"over_m": lift.h - (real if both else on_m), "step_m": real if both else None}
+
+    monkeypatch.setattr(pp.pg, "ask", ask)
+    monkeypatch.setattr(pp.s, "run_lift", lift.run_lift)
+    a = SimpleNamespace(repo=str(REPO), runs_dir=str(tmp_path), looks=tmp_path, lift_cm=high * 100)
+    assert asyncio.run(pp.lower(lift, None, a, on_m=drawn)) is True
+    assert 0.001 <= lift.h - real <= 0.0115 and not any(r["current_ma"][3] == 5400 for r in map(json.loads, lift.path.read_text().splitlines()))
+
+
+def test_a_camera_that_does_not_answer_is_not_waited_for_piece_after_piece(tmp_path, monkeypatch):
+    lift, asked = Lift(tmp_path, high=0.10, floor=0.026), []
+    tapped(monkeypatch, lift)
+
+    async def ask(*_):
+        asked.append(1)
+        raise pp.pg.NoLook("x")
+
+    monkeypatch.setattr(pp.pg, "ask", ask)
+    monkeypatch.setattr(pp.s, "run_lift", lift.run_lift)
+    a = SimpleNamespace(repo=str(REPO), runs_dir=str(tmp_path), looks=tmp_path, lift_cm=10.0)
+    assert asyncio.run(pp.lower(lift, None, a, on_m=0.03)) is False
+    assert len(asked) == pp.UNANSWERED and lift.h == pytest.approx(0.026)
+
+
 # ---------------------------------------------------------------- the platform looked at before the forks go up
 def as_seen(here, platform_, heading, *, edges=("front", "left", "right"), width=None, aside=0.0):
     """pallet_look.platform's answer from the truck at ``here`` about ``platform_`` as it really is, gone into along ``heading``."""

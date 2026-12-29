@@ -56,8 +56,9 @@ SLOW_M = 0.10  # the last of the way in over it is driven slowly
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
 LET_GO_S = 0.5
 # onto a platform: by time to so far over where the blades hang free in the holes, then by the camera, which sees its top and the floor
-# both; so many looks, each no longer; not told, by the time and the lift's current alone, a little at a time first
-STILL_OVER_M, STILL_OVER, PUT_LOOKS, PUT_LOOK_S, PIECE_M = 0.004, 0.1, 7, 12.0, 0.010  # and so much of the way: the count's error
+# both; so many looks, each no longer. Not in sight yet, a piece nearer, so often (drawn 3 cm too high it took three, 2026-12-30); not
+# answering so often, or never in sight, by the time and the lift's current alone
+STILL_OVER_M, STILL_OVER, PUT_LOOKS, PUT_LOOK_S, PIECE_M, PIECES, UNANSWERED = 0.004, 0.1, 7, 12.0, 0.010, 7, 2  # and so much of the way: the count's error
 EARLY_M = 0.02  # felt so far over the platform by the count: a current up for a moment, not it
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 # the platform looked at from where the forks go up: the one drawn on 2026-12-29 was 10 cm short of the real one and 4 deg off it
@@ -611,7 +612,7 @@ async def over_it(c, a, on_m, face):
     try:
         g = await asyncio.wait_for(pg.ask(c, a, face, wait, on), PUT_LOOK_S)
     except (TimeoutError, asyncio.TimeoutError, pg.NoLook) as why:
-        g = {}
+        g, a.unanswered = {}, getattr(a, "unanswered", 0) + 1
         c.put("put_look_none", why=str(why) or "late")
     a.on_seen = g.get("step_m") or getattr(a, "on_seen", None)
     c.put("put_look", on_m=on, over_m=g.get("over_m"), step_m=g.get("step_m"))
@@ -675,7 +676,7 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
     floor = Floor(Path(a.runs_dir), t, 1 if lift is None else int(lift.value("duty_sign")), high, volts)
     whole = t.lower_s(high, loaded=True, volts=volts)
     c.put("lower", height_m=high, press_s=whole, volts=volts, on_m=on_m)
-    cut, over, gone, a.on_seen = None, None, 0.0, None
+    cut, over, gone, a.on_seen, a.unanswered = None, None, 0.0, None, 0
     end = moved = time.monotonic() + FIRST_ROW_S
 
     async def down(left):
@@ -722,11 +723,11 @@ async def lower(c, st, a, on_m=None, face=None, high=None):
             else:
                 speed = t.speed(-1, loaded=True, volts=volts)
                 cut = await down(pg.TAP_DEAD_S + max(0.0, (high - on_m - pg.OVER_M) * (1.0 - STILL_OVER) - STILL_OVER_M) / speed)
-                for k in range(3):  # nearer by a piece where the camera does not see both yet
+                for k in range(PIECES + 1):  # nearer by a piece where the camera does not see both yet
                     if cut is not None or floor.stood:
                         break
                     over = await hang_free(c, a, on_m, face, floor)
-                    if over is not None or k == 2:
+                    if over is not None or k == PIECES or a.unanswered >= UNANSWERED:
                         break
                     cut = await down(pg.TAP_DEAD_S + PIECE_M / speed)
                 if over is None and cut is None and not floor.stood:
