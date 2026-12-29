@@ -46,4 +46,21 @@ belief by 2 cm at most.
 
 ## Results (the mock is easier than the truck)
 
-(to fill)
+The same HIL tests on main (8e6538195) and here, 101 ways over the map that arrived in both:
+
+| | main | here |
+|---|---|---|
+| told of the goal until its place is known, median | 0.68 s | 0.18 s |
+| a whole way empty (72, 3.7 m median), median / p90 | 22.6 / 32.8 s | 21.0 / 32.1 s |
+| a whole way loaded (29, 5.4 m), median / p90 | 29.7 / 40.6 s | 29.4 / 40.5 s |
+| believed place off the goal on arriving, empty, median / p90 / max | 2.5 / 6.8 / 13.2 cm | 2.4 / 3.7 / 13.8 cm |
+| the same loaded | 2.4 / 2.8 / 3.1 cm | 2.2 / 3.0 / 3.6 cm |
+
+The gain is small here because the mock's computer searches for a rival in 0.2 to 0.3 s; the truck took 1.3 to 3.2 s for it, and up to 4.5 s for the
+whole map before three of twelve goals. On the truck about 3 s for each way are expected, not measured.
+
+The table is of the first form of the change; the ten starts about the encoders' place came after it (0.05 s each look). With them, and with the speed of
+the next PR, the whole list passed: 201 passed, 6 expected shortfalls.
+
+One test was measured at the wrong moment: a loaded truck backed by a person was read 2 s after the person gave the lease back, and by then it now drives
+again by itself (10 to 12 cm "off"). It is read while the person still holds it.
