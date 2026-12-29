@@ -302,6 +302,7 @@ class Arbiter:
         self.teleop: dict | None = None  # the operator's latest accepted command with its absolute deadline (B10)
         self.teleop_seq = -1  # the last accepted seq within this arm generation
         self.last_teleop_reject: str | None = None
+        self.lease_lost: tuple | None = None  # (whose the last lease was that went, why): given up is not lost
         self.operator_wait: OperatorWait | None = None  # auto_lease_loss "wait": the lost operator is waited for
         self.operator_may_wait = lambda lease: False  # the real loop's: may the loss of this lease be waited for
         self.stopped_for: str | None = None  # the last stop's reason
@@ -370,7 +371,7 @@ class Arbiter:
         """Expiry, a lost connection or a release: the lease goes and the control generation moves. The mode
         decides the rest -- AUTO keeps working (user decision, design 2), TELEOP stops on a safety preempt."""
         lost, holder = self.lease, self.lease.client_id
-        self.lease = None
+        self.lease, self.lease_lost = None, (holder, reason)
         self.lease_handoff = None
         self.reserved = (holder, now_mono + self.config.grace_s) if reserve else None
         self.handoff = None
