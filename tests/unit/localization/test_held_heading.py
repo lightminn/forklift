@@ -105,11 +105,22 @@ def test_where_the_wheels_turned_it_with_nothing_against_the_gyro_the_row_says_s
     t.go(5.0)
     t.held.take_row()
     t.go(4.0, v=0.07, on=True)
-    assert t.held.take_row()["why"] is None
+    assert t.held.take_row()["by_wheels"] == {}
     t.go(4.0, v=0.07, on=True, gyro=False)
     t.go(0.5, gyro=True, on=True)
     row = t.held.take_row()
-    assert row["why"] == "not_covered" and row["wheels_s"] > row["gyro_s"]
+    assert row["by_wheels"] == {"not_covered": pytest.approx(row["wheels_s"], abs=0.02)} and row["wheels_s"] > row["gyro_s"]
+
+
+def test_a_stand_too_old_is_told_though_a_new_one_came_before_the_row():
+    t = Truck(bias_age_s=6.0)
+    t.go(5.0)
+    t.go(8.0, v=0.07)
+    t.held.take_row()
+    t.go(4.0, v=0.07, on=True)
+    t.go(3.0, on=True)
+    row = t.held.take_row()
+    assert row["why"] is None and row["by_wheels"] == {"bias_old": pytest.approx(row["wheels_s"], abs=0.02)} and row["wheels_s"] > 3.0
 
 
 def test_a_long_stand_in_the_hold_turns_nothing():

@@ -230,17 +230,42 @@ def test_the_first_states_having_waited_to_be_read_does_not_keep_the_gyro_out(wa
     assert tr.odo.corrected_pose[2] == pytest.approx(tr.yaw, abs=0.003)
 
 
-def test_the_offset_goes_down_at_once_and_up_slowly():
+def test_the_board_s_clock_is_the_soonest_read_state_of_the_last_ten_seconds():
     """A STATE is never read before it was sent: one read sooner after its MCU time than any shows the offset too late; one read
-    later shows nothing."""
+    later shows nothing until the sooner ones are 10 s old."""
     turn = CorrectedTurn(RealGyroYaw())
     late = [0.300, 0.290, 0.002, 0.002]
     for k, d in enumerate(late):
         turn.observe(10_000 * (k + 1), int(10_000_000 * (k + 1) + d * NS))
     assert turn._offset == pytest.approx(0.002 * NS)  # noqa: SLF001
-    for k in range(4, 1504):  # 15 s all 20 ms later: the window's own 10 s, then 1 ms per s
+    for k in range(4, 1504):
         turn.observe(10_000 * (k + 1), int(10_000_000 * (k + 1) + 0.022 * NS))
-    assert turn._offset == pytest.approx(0.007 * NS, abs=1e5)  # noqa: SLF001
+        assert turn._offset == pytest.approx((0.002 if k < 1004 else 0.022) * NS, abs=1e3)  # noqa: SLF001
+
+
+@pytest.mark.parametrize("step_s", [-0.5, -0.05, -0.008, 0.008, 0.05, 0.5])
+def test_the_clock_put_right_on_the_way_turns_the_truck_once(step_s):
+    """Whichever way it goes and however far: the host times never go back, and no turn is lost or counted twice beyond the
+    wheels' own over the step."""
+    tr = Truck(corrected=True)
+    tr.run(2.0)
+    k = tr.cfg.steering.curvature(0.2)
+    rate = 0.8 * k * 0.3  # the wheels say a quarter more
+    tr.run(2.0, speed=0.3, q=0.2, yaw_rate=rate)
+    # the board's clock against this computer's, by ``step_s`` at once (the window emptied: as if its 10 s had gone by)
+    seen, real = [], tr.turn.observe
+
+    def observe(mcu_us, rx_ns):
+        real(mcu_us, rx_ns)
+        tr.turn._offset += step_s * NS * max(0.0, 1.0 - max(0.0, tr.t - 4.2) / 1e-9)  # noqa: SLF001 -- wrong until 4.2 s
+        tr.turn._obs[-1] = (tr.turn._obs[-1][0], tr.turn.host_ns(mcu_us))  # noqa: SLF001
+        seen.append(tr.turn._last_host_ns)  # noqa: SLF001
+    tr.turn.observe = observe
+    tr.run(4.0, speed=0.3, q=0.2, yaw_rate=rate)
+    tr.run(0.5)
+    told = [s for s in seen if s is not None]
+    assert told == sorted(told) and tr.turn.errors == 0
+    assert tr.odo.corrected_pose[2] == pytest.approx(tr.yaw, abs=0.25 * rate * (0.2 + abs(step_s) + 0.3) + 0.003)
 
 
 def test_an_interval_past_its_deadline_turns_with_the_steering_even_if_covered_later():
