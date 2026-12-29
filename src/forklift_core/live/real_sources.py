@@ -74,6 +74,10 @@ class RealScanSource:
         # ("clock") is the same break, not a second boundary
         self.last_delivered_s: float | None = None
 
+    @property
+    def last_rx_ns(self) -> int | None:
+        return self._last_rx
+
     # --- the loop's calls ---------------------------------------------------------------------------------------------
     def _run(self, now_ns: int) -> None:
         """One read per tick; an error raised inside it (SLAM told a generation and refusing, Codex U3a round 3 P2) is
