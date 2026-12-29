@@ -579,6 +579,7 @@ const WARN_TEXT = {
   kept_for_person: () => "저절로 풀리지 않아 작업을 둔 채 서 있습니다 · 살펴보고 이어가기를 누르세요",
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
+  waits_for_scans: () => "라이다가 끊겼습니다 · 돌아오면 주변과 위치를 새로 보고 스스로 다시 갑니다",
   imu_watch_off: () => "기울기 센서 값이 오지 않아 기울기 감시 없이 갑니다 · 차가 기울어도 스스로 서지 않습니다",
   board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
   play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
@@ -586,6 +587,8 @@ const WARN_TEXT = {
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
   withdraw_plan_blocked: (w) => `내려놓은 뒤 포크를 뺄 길이나 내려놓을 자리가 막혔습니다${byPallet(w)} · 다시 확인합니다`,
   withdraw_blocked: (w) => `포크 빼기 경로가 막혔습니다${byPallet(w)} · 포크가 물린 채라 현장 복구 절차로 마칩니다`,
+  put_down_gone: (w) => (w.why === "no_more_on_site" ? "팔레트는 이것 하나라서" : "카메라가 읽은 팔레트와 자리가 겹쳐서")
+    + " 전에 내려놓은 것으로 기억하던 자리는 비었다고 보고 갑니다",
   put_down_moved: (w) => `내려놓은 팔레트의 지도 자리가 위치 보정으로 ${Math.round(Number(w.moved_m) * 100)} cm·${Number(w.moved_deg).toFixed(1)}° 옮겨졌습니다 · 다음 작업 전에 지도에서 확인하세요`,
   loaded_stop_over_model: () => "적재 정지 거리가 모델보다 깁니다 (기록됨)",
   // 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md): a raised pick is tried with what is not yet proven named
@@ -733,7 +736,7 @@ export function runWarningRows(status) {
   if (le) rows.push({ key: "lift_estimate", cls: "note", text: le });
   const p = status.prepare_wait;
   if (p) {
-    const what = p.no_way ? "팔레트 앞으로 가는 길이 막혀 있습니다. 치우면 스스로 다시 가고, 그때까지 차는 서 있습니다" : p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
+    const what = p.on === "scans" ? "라이다가 끊겼다가 다시 이어지기를 기다립니다. 그때까지 차는 서 있습니다" : p.no_way ? "팔레트 앞으로 가는 길이 막혀 있습니다. 치우면 스스로 다시 가고, 그때까지 차는 서 있습니다" : p.on === "planning_grid" ? "현재 위치 보정으로 만든 장애물 지도를 기다립니다" : "경로 계산 중입니다. 끝나면 출발하고, 그때까지 차는 서 있습니다";
     const dropped = p.dropped > 0 ? ` · 위치 보정이 바뀌어 버린 계획 ${p.dropped}건` : "";
     rows.push({ key: "prepare_wait", cls: "note", text: `출발 준비 중 ${Math.round(Number(p.since_s))} s · ${what}${dropped}` });
   }
@@ -752,7 +755,11 @@ export function runWarningRows(status) {
   if (lw) rows.push({ key: "layer_wait", cls: "note",
     text: `${lw.scans ? "장애물 지도 계산을 기다리는 중" : "라이다 스캔을 기다리는 중"} ${Math.round(Number(lw.since_s))} s / ${Math.round(Number(lw.limit_s))} s · 그동안 차는 서 있습니다` });
   const h = lw ? null : status.slow_hold;  // the program itself was slow: at rest until it sees anew (lead 2026-12-17)
-  if (h) rows.push({ key: "slow_hold", cls: "note",
+  if (h?.why === "new_pose") rows.push({ key: "slow_hold", cls: "note",
+    text: `라이다는 돌아왔고 차의 위치를 다시 찾고 있습니다 ${Math.round(Number(h.since_s))} s · 나오면 스스로 다시 갑니다` });
+  else if (h?.why === "new_scans") rows.push({ key: "slow_hold", cls: "note",
+    text: `라이다가 끊겨 기다립니다 ${Math.round(Number(h.since_s))} s · 돌아오면 스스로 다시 갑니다. 오래 가면 라이다 전원과 선을 봐 주세요` });
+  else if (h) rows.push({ key: "slow_hold", cls: "note",
     text: `${h.why === "wheels_stand" ? "두 바퀴가 돌지 않아 잠깐 섰습니다" : h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",

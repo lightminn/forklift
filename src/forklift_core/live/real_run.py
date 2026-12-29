@@ -227,20 +227,40 @@ PALLET_KINDS = REPO / "config/real/pallet_kinds.yaml"
 KIND_SIZE_M = 0.010  # a size this near a kind's is that kind's: the tape's reading; the next pallet's (EPAL 6) is 30 cm off
 
 
+def _kind_row(kind: str, path=None, *, size=None) -> dict | None:
+    """The row of pallet_kinds.yaml of this kind. One the file does not know (a map made from the template says ``s10_pallet``)
+    is told by its ``size`` (depth, width)."""
+    import yaml
+
+    kinds = yaml.safe_load(Path(PALLET_KINDS if path is None else path).read_text())["kinds"]
+    row = kinds.get(str(kind))
+    if row is None and size is not None and None not in size:
+        row = next((k for k in kinds.values() if abs(float(k["depth_m"]) - float(size[0])) <= KIND_SIZE_M
+                    and abs(float(k["width_m"]) - float(size[1])) <= KIND_SIZE_M), None)
+    return row
+
+
 def kind_insert_m(kind: str, path=None, *, size=None) -> float | None:
     """How deep the forks go into this kind of pallet (``insert_m`` of pallet_kinds.yaml); None: the 0.6 rule, for a kind or
-    a file that says nothing. A kind the file does not know (a map made from the template says ``s10_pallet``) is told by its
-    ``size`` (depth, width)."""
+    a file that says nothing."""
     import yaml
 
     try:
-        kinds = yaml.safe_load(Path(PALLET_KINDS if path is None else path).read_text())["kinds"]
-        row = kinds.get(str(kind))
-        if row is None and size is not None and None not in size:
-            row = next((k for k in kinds.values() if abs(float(k["depth_m"]) - float(size[0])) <= KIND_SIZE_M
-                        and abs(float(k["width_m"]) - float(size[1])) <= KIND_SIZE_M), None)
+        row = _kind_row(kind, path, size=size)
         v = None if row is None else row.get("insert_m")
         return float(v) if v is not None and math.isfinite(float(v)) and float(v) > 0.0 else None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
+        return None
+
+
+def kind_on_site(kind: str, path=None, *, size=None) -> int | None:
+    """How many of this kind there are at all (``on_site`` of pallet_kinds.yaml); None where nothing usable is said."""
+    import yaml
+
+    try:
+        row = _kind_row(kind, path, size=size)
+        v = None if row is None else row.get("on_site")
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else None
     except (OSError, KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError):
         return None
 
@@ -2846,10 +2866,15 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
                 else:
                     raise ValueError(f"scan source event {kind!r}")
 
+        from forklift_core.live.scan_silence import ScanSilences
+
+        silences = ScanSilences(getattr(scans, "sock", None), lambda row: box["loop"]._emit(row))  # noqa: SLF001
+
         def scan_feed(now_ns):
             scan_events(now_ns)
             loop_ = box["loop"]
             got = list(scans.scans(now_ns))
+            silences.tick(now_ns, getattr(scans, "last_rx_ns", None))
             if loop_.standstill is not None:
                 for sc in got:  # PR-c2 C-hw: the raw scans, before the layer (the standstill record's ring)
                     loop_.standstill.offer(sc)
@@ -2926,7 +2951,8 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
         loop.placement = make_placement(cfg, bundle_root=prep.paths.bundle_root if operating else None,
                                         map_id=prep.map_id, judge=placement_judge(prep) if operating else None,
                                         fork_spacing_m=getattr(vehicle, "fork_spacing_m", None),
-                                        lift_inputs=prep.lift_inputs, lift_off=prep.lift_inputs_error)
+                                        lift_inputs=prep.lift_inputs, lift_off=prep.lift_inputs_error,
+                                        on_site=kind_on_site(cfg.pallet_kind, size=(cfg.pallet_depth_m, cfg.pallet_width_m)))
         if operating:
             loop.placement.restore(loop)
         # the newest ticks' records only (HIL pytest-62: every tick's record kept, the generation-2 collections grew

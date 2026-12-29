@@ -67,7 +67,7 @@ class HeldHeading:
 
     @staticmethod
     def _cleared() -> dict:
-        return {"turned_rad": 0.0, "gyro_s": 0.0, "wheels_s": 0.0}
+        return {"turned_rad": 0.0, "gyro_s": 0.0, "wheels_s": 0.0, "by_wheels": {}}
 
     # ---- samples (host receipt, the camera's own axes) ----
     def push_gyro(self, rx_ns: int, w_xyz) -> None:
@@ -140,7 +140,11 @@ class HeldHeading:
         if it.tag is None or it.tag != self._hold or not self.on or it.distance == 0.0:
             return
         by_gyro = yaw is not None and self.why is None and math.isfinite(yaw)
-        self._row["gyro_s" if by_gyro else "wheels_s"] += (it.t1 - it.t0) / 1e9
+        s = (it.t1 - it.t0) / 1e9
+        self._row["gyro_s" if by_gyro else "wheels_s"] += s
+        if not by_gyro:  # nothing against the gyro and yet the wheels: no sample of it covered the interval in time
+            why = self.why or "not_covered"
+            self._row["by_wheels"][why] = self._row["by_wheels"].get(why, 0.0) + s
         if by_gyro:
             self._more += yaw - it.distance * it.kappa
 
@@ -162,7 +166,8 @@ class HeldHeading:
         self._row = self._cleared()
         bias = self.gyro.bias
         return {"turned_deg": round(math.degrees(was["turned_rad"]), 3), "gyro_s": round(was["gyro_s"], 2),
-                "wheels_s": round(was["wheels_s"], 2), "bias_age_s": None if age is None else round(age, 1), "why": self.why,
+                "wheels_s": round(was["wheels_s"], 2), "bias_age_s": None if age is None else round(age, 1),
+                "why": self.why, "by_wheels": {k: round(s, 2) for k, s in was["by_wheels"].items()},
                 "bias_dps": None if bias is None or self.gyro.up is None
                 else round(math.degrees(float(bias @ self.gyro.up)), 4), "errors": self.turn.errors}
 

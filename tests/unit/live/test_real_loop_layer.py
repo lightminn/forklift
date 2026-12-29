@@ -356,14 +356,14 @@ def test_an_empty_tick_does_not_mend_a_continuing_break():
     r.mcu.faults = FaultFlag(0)
 
 
-def test_an_explicit_source_loss_is_the_end_at_once():
-    """Codex 5a impl round 3 P2-3 / design 3: the source saying it is disconnected latches without the watchdog's
-    wait."""
+def test_an_explicit_source_loss_disarms_at_once_and_the_mission_waits():
+    """Codex 5a impl round 3 P2-3 / design 3: the source saying it is disconnected disarms without the watchdog's
+    wait; the mission stands for its return (2026-12-29; until then it was over)."""
     r = _driving_rig()
     r.layer.source_lost("lidar")
     rec = r.tick()
     assert (rec.branch, rec.reason) == ("emergency", "scan_source_lost")
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert r.permit.state == ra.REARMING and r.core.commands.status == "running"
 
 
 def test_slam_lost_while_the_arm_is_answered_latches():
@@ -384,10 +384,9 @@ def test_slam_lost_while_the_arm_is_answered_latches():
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
 
 
-def test_the_layers_ends_and_the_layer_off_between_the_adoption_and_the_arm_end_the_mission():
+def test_a_dead_map_process_and_the_layer_off_between_the_adoption_and_the_arm_end_the_mission():
     """Codex 5a impl round 4 P2-1: read before the latch turns the permit off OFF."""
-    for inject in (lambda r: r.layer.source_lost("lidar"),
-                   lambda r: setattr(r.layer, "_exceeded", "layer_latency_exceeded"),
+    for inject in (lambda r: setattr(r.layer, "watchdog", lambda t: "layer_worker_dead"),
                    lambda r: setattr(r.core.options, "obstacle_act", False)):
         r, _hold = _adopted_waiting_rig()
         inject(r)
@@ -437,12 +436,15 @@ def test_the_layer_turned_off_between_the_decision_and_the_write_stops_the_frame
     assert r.permit.state in (ra.DISARMING, ra.LATCHED)
 
 
-def test_a_source_loss_before_the_arm_names_its_cause():
-    """Codex 5a impl round 5 P3: the mission's end carries scan_source_lost, not layer:missing."""
+@pytest.mark.parametrize("inject, why", [(lambda r: r.layer.source_lost("lidar"), "scan_source_lost"),
+                                         (lambda r: setattr(r.layer, "_exceeded", "layer_latency_exceeded"), "layer_latency_exceeded")])
+def test_a_source_loss_or_a_late_map_before_the_arm_is_waited_for_and_names_its_cause(inject, why):
+    """The adopted mission waits with nothing armed (2026-12-29; until then it was latched and over)."""
     r, _hold = _adopted_waiting_rig()
-    r.layer.source_lost("lidar")
-    rec = r.tick()
-    assert rec.reason == "prepare:layer:scan_source_lost"
+    inject(r)
+    r.tick(3)
+    assert r.permit.state == ra.OFF and r.core.commands.status == "running" and r.mcu.arms == 0
+    assert [w["why"] for w in r.loop.warnings if w["kind"] == "waits_for_scans"] == [why]
 
 
 def test_any_latch_before_the_arm_ends_the_mission():
