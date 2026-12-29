@@ -11185,7 +11185,8 @@ class RealLoop:
     def _slow_hold_view(self, now_ns: int) -> dict | None:
         h = self._slow_hold
         return None if h is None else {"since_s": self._t(now_ns) - h["time"], "limit_s": None if self._awaits_scans() else self.SLOW_HOLD_S,
-                                       "rearming": self.permit.rearming, "why": h["why_held"],
+                                       "rearming": self.permit.rearming,
+                                       "why": "new_scans" if self._scans_silent(self._t(now_ns)) else h["why_held"],
                                        "in_window": h["in_window"]}
 
     def _slow_hold_tick(self, now_ns: int, t: float, layer_stop) -> bool:

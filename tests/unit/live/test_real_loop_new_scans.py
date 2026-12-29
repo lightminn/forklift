@@ -159,6 +159,30 @@ def test_driving_one_break_after_another_is_gone_on_from_each_time():
         goes_on(r, mid, broke_s, travel)
 
 
+def test_the_silences_of_the_trucks_own_record_are_gone_on_from():
+    """2026-12-28 14:46: the scans silent nine times, for 0.42 to 3.48 s, at the start as in the drive."""
+    r = Rig(frames=True, real_requests=True, reloc=True, real_layer=True, operating=True)
+    r.start()
+    r.console_out.clear()
+    start_and_submit(r)
+    for s in (0.58, 1.88, 1.32):  # before it drives
+        silent(r)
+        r.tick(round(50 * s))
+        silent(r, on=False)
+        r.tick(10)
+    run_until(r, lambda rec: r.permit.state == ra.DRIVING and speed(r) != 0.0, 1500)
+    mid = r.core.commands.mission_id
+    for s in (3.48, 0.74, 0.56, 0.42, 1.9, 1.9):
+        travel, broke_s = r.loop.odom_travel, r.loop._t(r.now)  # noqa: SLF001
+        silent(r)
+        r.tick(round(50 * s))
+        if s > 3.0:
+            assert r.loop.real_status(r.now)["slow_hold"]["why"] == "new_scans"
+        silent(r, on=False)
+        goes_on(r, mid, broke_s, travel)
+    assert not [w for w in r.loop.warnings if w["kind"] == "waits_for_scans"]  # none of them long enough to disarm
+
+
 def test_a_stop_while_it_waits_ends_the_mission():
     r = driving()
     silent(r)
