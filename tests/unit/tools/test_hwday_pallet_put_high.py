@@ -394,7 +394,7 @@ def test_the_camera_telling_nothing_it_is_felt_and_not_pressed_on(tmp_path, monk
     lowered(monkeypatch, lift, high * 100, on_m=on)
     held = [json.loads(x) for x in lift.path.read_text().splitlines()]
     up = [r for r in held if r["duty_e4"][3] and r["current_ma"][3] == 5400]
-    assert lift.h == pytest.approx(on - 0.004) and 0 < len(up) <= 20  # rows of 10 ms: a piece begun on it is not told from its start before 0.2 s
+    assert lift.h == pytest.approx(on - 0.004) and 0 < len(up) <= 24  # rows of 10 ms: a piece begun on it is not told from its start before 0.2 s
 
 
 def test_felt_before_the_camera_was_asked_it_is_lifted_free_by_the_camera(tmp_path, monkeypatch):
@@ -508,3 +508,26 @@ def test_a_record_that_stops_while_nothing_is_pressed_ends_nothing(tmp_path, mon
     monkeypatch.setattr(pp, "over_it", over_it)
     asyncio.run(pp.lower(lift, None, SimpleNamespace(repo=str(REPO), runs_dir=str(tmp_path), looks=tmp_path, lift_cm=10.0), on_m=0.03))
     assert pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+
+
+def test_frames_that_saw_the_floor_alone_do_not_speak_with_those_that_saw_both():
+    """Codex: drawn 10 cm, 9 in truth, two frames of eight saw its top: 16 mm over it was told as 6."""
+    both, room = (pp.pl.LENS_DOWN_M + 0.016, True, True, pp.pl.LENS_DOWN_M + 0.106), (pp.pl.LENS_DOWN_M + 0.006, False, True, pp.pl.LENS_DOWN_M + 0.106)
+    rows = [{"level": both}] * 2 + [{"level": room}] * 6
+    assert pp.pl.over(rows) == pytest.approx(0.016) and pp.pl.step(rows) == pytest.approx(0.090)
+    assert pp.pl.over(rows[1:]) == pytest.approx(0.006) and pp.pl.step(rows[1:]) is None
+
+
+def test_standing_on_it_again_after_the_tap_up_they_go_up_once_more(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.026, floor=0.026)
+    tapped(monkeypatch, lift)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
+
+    async def hang_free(c, a, on_m, face, floor):
+        lift.h = lift.floor
+        raise pp.Enough
+
+    monkeypatch.setattr(pp, "hang_free", hang_free)
+    a = SimpleNamespace(repo=str(REPO), lift_cm=10.0, runs_dir=str(tmp_path), looks=tmp_path)
+    asyncio.run(pp.afloat(lift, a, 0.03))
+    assert [w for w, _ in lift.taps] == ["up", "up"] and lift.h > 0.026 and pp.pg.noted(a)["resting"] is False

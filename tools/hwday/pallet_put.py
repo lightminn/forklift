@@ -37,7 +37,7 @@ import pallet_look as pl  # noqa: E402
 import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
-from forklift_core.plant.put_down import CUT_US, FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
+from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
@@ -469,7 +469,7 @@ class Floor:
 
     def standing(self):
         """Whether the press ended, or was ending as the record was last read, with the current just up."""
-        return self.stood or self.since is not None or self.touch.high_us is not None and self.last[1] - self.touch.high_us <= CUT_US
+        return self.stood or self.since is not None or self.touch.rising
 
     def short_m(self):
         """How far above the floor it stands by the count; 0: the floor. The count's own error is not taken off: from high up that
@@ -538,7 +538,7 @@ async def hang_free(c, a, on_m, face, floor):
 
 async def freed(c, a, on_m, face, up=False):
     """``hang_free`` after the lowering is over, the steering held and the current watched yet: None where the camera does not tell or
-    they stand on it again. ``up``: a little up first, by time."""
+    they stood on it again (then a little up once more, by time). ``up``: a little up first."""
     from forklift_core.plant.real_vehicle import load_real_vehicle
 
     lift = load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml").lift
@@ -550,6 +550,10 @@ async def freed(c, a, on_m, face, up=False):
                 await pg.tap(c, a, "up", FLOAT_M)
             return await hang_free(c, a, on_m, face, floor)
     except Enough:
+        floor.landed = False
+        with held(c, floor):
+            await c.neutral(LET_GO_S)
+            await pg.tap(c, a, "up", FLOAT_M)
         return None
     finally:
         floor.close()

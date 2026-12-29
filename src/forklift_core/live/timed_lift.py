@@ -92,7 +92,7 @@ class TimedLift:
         if d is not None and d["ended"]:
             moved = self.est.moved_m
             d.update(need_m=d["need_m"] - (moved - d["from_m"]), from_m=moved, phase="release", ran=False, presses=0,
-                     ended=False, cut_us=None, spent_us=0)
+                     ended=False, cut_us=None, spent_us=0, touch=Touch(REPORT_GAP_US))
             d["cap_us"] = self._cap_us(d)
         return d is not None
 

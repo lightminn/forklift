@@ -56,3 +56,14 @@ def test_the_start_the_way_down_and_what_is_not_measured_are_none():
 @pytest.mark.parametrize("least", [2_100, 1_300])  # truck 2026-12-29 22:14, and less
 def test_a_press_begun_on_it_is_let_go_as_its_start_should_be_over(least):
     assert _rows(lambda t: max(least, 4_000 - 20_000 * t, 16_000 * (t - 0.1))) == pytest.approx(START_US / 1e6)
+
+
+@pytest.mark.parametrize("last, cut", [([600, 600, 1300], False), ([1300, 600, 600], False), ([600, 1300, 1500], True), ([1300, 1500, 600], True)])
+def test_a_press_that_ends_as_the_current_goes_up_is_told_apart_from_one_row_of_it(last, cut):
+    touch = Touch(100_000)
+    rows = [3_700] * 10 + [600] * 30 + last
+    for i, ma in enumerate(rows):
+        touch.row(i * 10_000, True, ma)
+    assert not touch.held and touch.row(len(rows) * 10_000, False, 0) is False and touch.cut is cut
+    touch.row((len(rows) + 1) * 10_000, True, 3_700)
+    assert not touch.cut  # of the last press alone

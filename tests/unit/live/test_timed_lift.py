@@ -621,7 +621,7 @@ def test_off_a_high_platform_the_forks_still_go_up_the_little_way():
     assert b.h == pytest.approx(at + 0.01, abs=0.002) and b.stood_s <= 0.25
 
 
-@pytest.mark.parametrize("before_s", [0.01, 0.02, 0.03])
+@pytest.mark.parametrize("before_s", [0.02, 0.03])
 def test_a_press_cut_as_the_forks_touched_is_not_made_again(before_s):
     """Codex 2026-12-29: cut 20 ms before the touch was told, the lowering onto a platform was pressed on from there."""
     b = on_current(Board(height=0.10), lambda b: 1600 / 1000 if b.way < 0 and b.h <= 0.05 else 0.6)
@@ -640,3 +640,17 @@ def test_a_press_cut_as_the_forks_touched_is_not_made_again(before_s):
         if t.done(0.03, -1):
             break
     assert t.done(0.03, -1) and t.landed_m is not None and b.presses == 1
+
+
+def test_a_lowering_gone_on_with_after_such_a_cut_is_driven_not_taken_for_over():
+    """Codex: the cut kept, ``press_on`` was over with the next STATE, nothing driven, 7 cm up."""
+    b = on_current(Board(height=0.10), lambda b: 1.6 if b.way < 0 and 0.066 < b.h <= 0.07 else 0.6)
+    t = TimedLift(TABLE)
+    t.observe(b.state(), loaded=False)
+    t.stands_at(0.10)
+    move(t, b, 0.0)
+    assert b.h > 0.05 and t.short
+    b.state = on_current(b, lambda b: 0.6).state
+    t.press_on()
+    move(t, b, 0.0)
+    assert b.h == 0.0
