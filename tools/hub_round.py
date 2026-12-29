@@ -204,6 +204,13 @@ class Round:
         done = self.kept().get("done") or []
         return "lift" in done and "down" not in done
 
+    def lowered(self) -> bool:
+        """The pallet it carried is on the ground (or a platform) already, the forks still in it: told by the lowering itself."""
+        try:
+            return self.carrying() and json.loads((self.cfg.looks / "on_forks.json").read_text()).get("down") is True
+        except (OSError, ValueError, AttributeError):
+            return False
+
     def home(self, r: dict) -> list | None:
         """[x, y, deg] it comes back to: given, or where the truck stood at the first drive over the map."""
         if (h := place(r.get("home"))) is not None:
@@ -238,7 +245,7 @@ class Round:
         return {
             "state": "stopping" if self.stopping and going else "running" if going else "stopped" if more else "done" if finished and r else "idle",
             "stage": None if finished and not going else stage, "step": stages.index(shown) + 1 if shown in stages and (going or more) else None, "steps": len(stages),
-            "stages": stages, "done": done, "carrying": self.carrying(),
+            "stages": stages, "done": done, "carrying": self.carrying(), "lowered": self.lowered(),
             "doing": doing.get("code"), "doing_n": doing.get("n"), "doing_of": doing.get("of"),
             "stage_at": since, "stage_s": None if since is None else round(max(0.0, time.time() - since), 1), "begun_again": self.said.begun if going else 0,
             "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
