@@ -4,6 +4,7 @@ from where the truck stands, as the carry and the way home do (``test_real_loop_
 
 import math
 
+import numpy as np
 import pytest
 from real_loop_rig import CuspPath
 from test_real_loop_b_mission import run_until
@@ -149,21 +150,6 @@ def test_a_next_leg_past_bs_own_bounds_ends_the_way_as_before(monkeypatch):
     assert (released(r)[0]["decision"], released(r)[0]["why"]) == ("refused", "b_off_path")
 
 
-def test_a_pose_corrected_before_the_next_leg_starts_ends_the_way(monkeypatch):
-    """Codex P1: the leg was checked from the stand as it was; a B has no replan of its own from the new one."""
-    r = press_rig()
-    stood_short(r, monkeypatch)
-    run_until(r, lambda: released(r), limit=8000)
-    row = released(r)[0]
-    assert row["decision"] == "released"
-    follow = r.core.follow
-    r.core.follow = lambda t, rear, *a: follow(t, (rear[0], rear[1] + 0.009, rear[2]), *a)
-    run_until(r, lambda: r.loop.session.results, limit=200)
-    r.core.follow = follow
-    assert r.loop.session.results[0]["reason"] == "cusp_off_tolerance" and row["moved_m"] > 0.002
-    assert arrived_again(r, 2) == ["cusp_off_tolerance", "approach_only_done"]  # and goes on by a new way
-
-
 def test_the_last_leg_end_before_the_pallet_is_never_let_go(monkeypatch):
     r = press_rig()
     put(r)
@@ -242,3 +228,71 @@ def test_the_pallet_put_down_is_looked_at_as_the_forks_come_out_and_nothing_wait
     assert len(rows) == len(out) and rows[-1]["yaw_deg"] == 2.5 and rows[-1]["by_map"][2] == pytest.approx(out[-1][1])
     assert [e["reads"] for e in r.got if e.get("t") == "put_look_end"] == [1]
     assert {x for phase, x in sights if phase == "withdraw"} == {None} and r.loop.real_status(r.now)["insert_camera"] is None
+
+
+# --- the gear changes of a turn in a narrow aisle ----------------------------------------------------------------------
+class TurnPath(CuspPath):
+    """0 -> -0.7 -> -0.1 -> -0.7 -> ``to`` on the x axis: three gear changes."""
+
+    def __init__(self, to):
+        super().__init__(0.0, -0.7, to, -1)
+        parts, directions = [np.array([0.0])], [np.array([-1])]
+        for a, b in ((0.0, -0.7), (-0.7, -0.1), (-0.1, -0.7), (-0.7, to)):
+            n = round(abs(b - a) / 0.02)
+            parts.append(np.linspace(a, b, n + 1)[1:])
+            directions.append(np.full(n, 1 if b > a else -1))
+        xs = np.concatenate(parts)
+        self.poses = np.column_stack((xs, np.zeros(len(xs)), np.zeros(len(xs))))
+        self.directions, self.curvatures_inv_m = np.concatenate(directions), np.zeros(len(xs))
+        self.length_m = float(np.abs(np.diff(xs)).sum())
+
+
+def test_let_go_at_one_gear_change_the_way_to_the_next_one_is_not_stopped_by_the_first_ones_miss():
+    """Aisle 2.50 m in the mock (seed 0): 0.0515 rad off at a gear change, let go; on the same tick the next leg was stopped for that
+    miss as if it were its own, refused 0.6 s later, and all of the way, 37 legs and 245 s, was driven again."""
+    ours = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0)
+    r = press_rig(**{k: ours[k] for k in ("real_cusp_release_rad", "real_cusp_release_phases")})
+    r.plan.approach = TurnPath(float(r.plan.approach.poses[-1, 0]))
+    put(r)
+    pressed(r)
+
+    def near():
+        tracker = r.core.trackers.get("approach")
+        return tracker is not None and int(tracker.leg_index) == 0 and tracker.leg_remaining_m() < 0.01
+
+    run_until(r, near, limit=8000)
+    x, y, yaw = r.odo.pose
+    r.odo.pose = (x, y + M15[0], yaw + M15[1])
+    run_until(r, lambda: released(r), limit=400)
+    rows = r.core.state["cusp_releases"]
+    assert arrived_again(r, 1) == ["approach_only_done"]
+    assert [(q["leg"], q["decision"]) for q in rows] == [(0, "released")]
+
+
+def corrected(r, monkeypatch, aside, blocked=False):
+    """The pose corrected by ``aside`` once the next leg is let go, before its first command."""
+    stood_short(r, monkeypatch)
+    run_until(r, lambda: released(r), limit=8000)
+    assert released(r)[0]["decision"] == "released"
+    if blocked:
+        r.core.obstacle["layer"].next_leg_blocked = lambda way, **k: "occupied"
+    x, y, yaw = r.odo.pose
+    r.odo.pose = (x, y + aside, yaw)
+    return released(r)[0]
+
+
+@pytest.mark.parametrize("aside", [0.003, 0.009, 0.018])
+def test_a_pose_corrected_before_the_next_leg_starts_is_checked_from_there_and_goes_on(monkeypatch, aside):
+    """The truck's run of 2026-12-28 23:10 (m1): 8.9 mm of correction in the second between the two ended the way."""
+    r = press_rig()
+    row = corrected(r, monkeypatch, aside)
+    assert arrived_again(r, 1) == ["approach_only_done"]
+    assert row["moved_m"] == pytest.approx(aside, abs=0.002) and row["checked_again"] == [None]
+
+
+@pytest.mark.parametrize("aside, blocked, why", [(0.009, True, "obstacle:occupied"), (0.045, False, "errors")])
+def test_a_next_leg_not_to_be_driven_from_the_corrected_pose_ends_the_way_as_before(monkeypatch, aside, blocked, why):
+    r = press_rig()
+    row = corrected(r, monkeypatch, aside, blocked)
+    run_until(r, lambda: r.loop.session.results, limit=400)
+    assert r.loop.session.results[0]["reason"] == "cusp_off_tolerance" and row["checked_again"] == [why]

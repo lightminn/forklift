@@ -124,22 +124,84 @@ def test_a_pallet_the_lidar_passes_over_is_checked_along_the_next_leg(monkeypatc
     assert asked and r.core.state["cusp_releases"][0]["why"] == why
 
 
-@pytest.mark.parametrize("dy, replans", [(0.001, 0), (0.009, 1)])
-def test_a_pose_corrected_before_the_next_leg_starts_is_a_replan(monkeypatch, dy, replans):
-    """Codex r2 P1: the leg was checked from where the stand was measured, so that place has to hold until it starts."""
+@pytest.mark.parametrize("dy, blocked, replans", [(0.001, None, 0), (0.009, None, 0), (0.009, "occupied", 1)])
+def test_a_pose_corrected_before_the_next_leg_starts_is_checked_from_there(monkeypatch, dy, blocked, replans):
+    """Codex r2 P1: the leg was checked from where the stand was measured, so that place has to hold until it starts, or it is
+    checked from the new one; a replan where it is not to be driven from there."""
     r, done = cusp_run(monkeypatch)
     run_until(r, lambda rec: r.core.state.get("cusp_releases"))
     assert r.core.state["cusp_releases"][0]["decision"] == "released"
+    if blocked:
+        r.core.obstacle["layer"].next_leg_blocked = lambda way, **k: blocked
     follow = r.core.follow
     r.core.follow = lambda t, rear, *a: follow(t, (rear[0], rear[1] + dy, rear[2]), *a)
+    if dy > 0.002 and not blocked:  # stays there, and is driven from there
+        run_until(r, lambda rec: r.core.state["cusp_releases"][0].get("checked_again") == [None], 200)
+        run_until(r, lambda rec: r.core.state["command_speed"] != 0.0, 100)
     r.tick(3)
     assert len([p for p, _, _ in r.stop_asked if p == "return_home"]) + bool(r.core.stop_need) == replans \
-        or run_until(r, lambda rec: len(r.stop_asked) == replans, 100)
-    assert (r.core.state["cusp_releases"][0].get("moved_m") is not None) is bool(replans)
+        or run_until(r, lambda rec: len(r.stop_asked) == replans, 400)
+    row = r.core.state["cusp_releases"][0]
+    assert (row.get("moved_m") is not None) is (dy > 0.002)
+    if blocked:
+        assert row["checked_again"] == [f"obstacle:{blocked}"]
+        del r.core.obstacle["layer"].next_leg_blocked
     r.core.follow = follow
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     assert len([p for p, _, _ in r.stop_asked if p == "return_home"]) == replans
+
+
+def let_go_and_moved(r, by):
+    """Let go at the gear change, the pose then read ``by(tick)`` m aside; the release's row."""
+    run_until(r, lambda rec: r.core.state.get("cusp_releases"))
+    follow, n = r.core.follow, iter(range(10**9))
+    r.core.follow = lambda t, rear, *a: follow(t, (rear[0], rear[1] + by(next(n)), rear[2]), *a)
+    return r.core.state["cusp_releases"][0]
+
+
+def test_a_pose_that_swings_about_a_little_is_driven_from(monkeypatch):
+    """Codex: read 3 mm and 6 mm aside in turn, the check began anew at each and the truck stood for good."""
+    r, done = cusp_run(monkeypatch)
+    row = let_go_and_moved(r, lambda n: 0.003 if n % 2 else 0.006)
+    run_until(r, lambda rec: r.core.state["command_speed"] != 0.0, 300)
+    assert row["checked_again"] == [None] and not r.stop_asked
+
+
+def test_a_pose_that_never_rests_is_a_replan_in_time(monkeypatch):
+    r, done = cusp_run(monkeypatch)
+    row = let_go_and_moved(r, lambda n: 0.004 if n % 2 else 0.016)
+    began = r.now
+    run_until(r, lambda rec: any(p == "return_home" for p, _, _ in r.stop_asked), 600)
+    assert row["checked_again"] == ["pose_moves"] and 4.0e9 < r.now - began < 7.0e9
+
+
+def test_what_stood_on_the_next_leg_for_a_moment_is_asked_again(monkeypatch):
+    """Codex: one tick without a snapshot, or somebody going past, was a way driven anew."""
+    r, done = cusp_run(monkeypatch)
+    row = let_go_and_moved(r, lambda n: 0.009)
+    layer, clear = r.core.obstacle["layer"], r.now + int(2.0e9)
+    real = layer.next_leg_blocked
+    layer.next_leg_blocked = lambda way, **k: "occupied" if r.now < clear else real(way, **k)
+    run_until(r, lambda rec: r.core.state["command_speed"] != 0.0, 400)
+    assert r.now >= clear and row["checked_again"] == [None] and not r.stop_asked
+
+
+def test_a_pallet_found_on_the_next_leg_is_never_driven_into_with_the_replans_used_up(monkeypatch):
+    """Codex P1: the LiDAR passes over it, and nothing after this check would have stopped the truck."""
+    r, done = cusp_run(monkeypatch)
+    row = let_go_and_moved(r, lambda n: 0.009)
+    r.core.stop_replan = lambda *a, **k: False
+
+    def on_it(way):
+        yield
+        return "P9"
+
+    r.core._others_on = on_it  # noqa: SLF001
+    x = r.odo.pose[0]
+    run_until(r, lambda rec: r.core.commands.status in ENDED, 600)
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "cusp_off_tolerance")
+    assert row["checked_again"] == ["other_pallet:P9"] and r.odo.pose[0] == pytest.approx(x, abs=0.002)
 
 
 def test_a_miss_beyond_the_cusps_acceptance_is_a_replan(monkeypatch):
