@@ -241,12 +241,6 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
     print("PLATFORM", json.dumps({"high": high, "fast": fast, "taps": [(m["way"], round(m["m"], 4)) for m in path if m["e"] == "lift_tap"],
                                   "over_mm": [None if m["over_m"] is None else round(m["over_m"] * 1000, 1) for m in path if m["e"] == "raised"],
                                   "highest_m": round(max(h for _, h in kept[0].at), 3), "at_the_end_m": round(kept[0].high, 3)}), flush=True)
-    if fast > 1.0 and ev["done"][-1] == "carry" and "맨 아래보다 약 1 cm 위에서 걸린 것 같음" in a["page"]["out"]:
-        # A failure left, not a pass. The lift a tenth faster than its table is on the floor with 12.5 mm yet by the count, which lower() takes for
-        # a jam. To be fixed in lower() by the session rgb-d-포크높이-추정 (lead, 2026-12-30); remove this then. It cannot be strict: the presses before
-        # end 0.02 to 0.06 s apart, and the same code comes to 8 to 13 mm (docs/plans/2026-12-30-aim-not-line-up.md).
-        assert ev["touched"] is None and kept[0].high < 0.002, (ev, kept[0].high)
-        pytest.xfail("open failure (rgb-d-포크높이-추정): on the floor, taken for 1 cm above it, a person asked")
     judge(a, cam, ev)
     # the blades in the pallet's hole as they went in, the pallet over the platform's edge while any of it is above it, and off the floor on its way
     (_, face0), (t_up, _), (t_down, _) = cam.faces[:3]
