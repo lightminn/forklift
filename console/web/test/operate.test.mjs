@@ -315,6 +315,7 @@ test("go on is said of the stand it was pressed at: moved since, it is asked for
     return [s.sent.map((r) => r.fields.wait_id), s.task.job];
   };
   assert.deepEqual(await pressed(wait(78, "moved_in_silence")), [[77], null]);
+  assert.deepEqual(await pressed(wait(78, "wheels_stand")), [[77], null]); // tried again since: the person looks at the wheels
   assert.deepEqual(await pressed(wait(78, "link_lost")), [[77, 78], null]); // stood all the while: the same press
 });
 
@@ -381,6 +382,10 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.equal(prepare(60).title, "아직 길을 못 찾았습니다");
   assert.match(prepare(60).text, /60초째 .*STOP 을 누르면 그만둡니다.*다른 자리/);
   for (const c of [prepare(12.4), long]) assert.match(c.text, /STOP 을 누르면 그만둡니다/);
+  const shut = (no_way) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "way", since_s: 9, no_way: { since_s: 7.6, opened: false, at: null, ...no_way } } });
+  assert.equal(shut({ at: [4.2, 1.1] }).title, "팔레트 앞이 막혀 있습니다");
+  assert.match(shut({ opened: true }).text, /스스로 출발하니/);
+  for (const c of [shut({ at: [4.2, 1.1] }), shut({ status: "approach:invalid_start" }), shut({})]) assert.match(c.text, /치우면 스스로 다시 갑니다. STOP 을 누르면 그만둡니다. 7초째/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
   // the stage's own way, asked for again and again from where it stands (the mock's aisle: five minutes, "옮기고 있습니다")
   const own = (since_s) => on({ live_search: { phase: "return_home", failed: 4, since_s } });

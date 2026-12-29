@@ -185,6 +185,14 @@ function drawMarks(c, P, s, m, tok, away = null) {
     c.setLineDash([]);
     tag(c, beside(f), m.offers.label ?? (pallet ? "옮긴 팔레트" : "지난번 자리"), pallet ? tok.pallet : tok.drop, tok, true);
   }
+  if (m.shut) { // what is to be taken away before the pallet
+    const [x, y] = P(...m.shut);
+    c.beginPath();
+    c.arc(x, y, Math.max(12, 0.25 * s), 0, 7);
+    Object.assign(c, { strokeStyle: tok.alarm, lineWidth: 4 });
+    c.stroke();
+    tag(c, [x, y - Math.max(12, 0.25 * s) - 16], "치울 것", tok.alarm, tok, true);
+  }
   if (m.spot || m.target) drawSpot(c, P, s, m, tok, away);
   if (m.pallet && m.drop && m.edit.length) {
     c.beginPath();

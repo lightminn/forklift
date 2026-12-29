@@ -49,9 +49,9 @@ class StickyMcu(FreshMcu):
                        fault_flags=st.fault_flags | bits)
 
 
-def rig(*wheels, wheel_start=True, speed_cap=None):
+def rig(*wheels, wheel_start=True, speed_cap=None, **kw):
     watch = SafetyWatch(load_watch_config(ROOT / "config/real/safety_watch.yaml"), wheel_radius_m=VEH.wheel_radius_m)
-    r = Rig(frames=True, operator="confirm_all", watch=watch)
+    r = Rig(frames=True, operator="confirm_all", watch=watch, **kw)
     mcu = StickyMcu().stick(*wheels)
     r.mcu = r.transport.mcu = mcu
     if speed_cap is not None:
@@ -108,11 +108,17 @@ def test_the_mission_drives_to_the_lift_on_sticking_wheels(breaks, cap):
     assert len(turning) > 100 and all(v == out for v, out in turning)  # by the wheels' own phase, not the row's mark
 
 
-def test_without_it_the_wheel_watch_ends_a_normal_start():
-    r = rig(StickyWheel(0.10), StickyWheel(0.10), wheel_start=False, speed_cap=0.06)
-    rec = run(r, lifting(r))
-    assert (rec.branch, rec.reason) == ("emergency", "watch:watch_wheel")
-    assert not [x for x in r.rows if x.get("wheel_start") or x["t"].startswith("wheel_")]
+def test_without_it_a_normal_start_never_gets_away():
+    """The wheel watch's end of the mission until 2026-12-30; now both wheels standing arm anew, and then call a person."""
+    r = rig(StickyWheel(0.10), StickyWheel(0.10), wheel_start=False, speed_cap=0.06, full_transport=True, reloc=True, real_layer=True)
+    for _ in range(6000):
+        r.tick()
+        if r.arbiter.operator_wait is not None or r.core.ms.phase == "lift" or r.core.commands.status == "idle":
+            break
+    assert r.core.ms.phase != "lift" and r.core.commands.status == "running"
+    assert r.arbiter.operator_wait.reason == "wheels_stand"
+    assert [x["n"] for x in r.rows if x["t"] == "wheels_stand"] == [1, 2, 3]
+    assert not [x for x in r.rows if x.get("wheel_start") or x["t"] == "wheel_start"]
 
 
 @pytest.mark.parametrize("dead", [dict(encoder=False), dict(motor=False)])
