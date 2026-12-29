@@ -575,6 +575,13 @@ test("each end of a round says what happened and what to do, with one press", ()
   assert.deepEqual(mover({ hub: { ...DRIVE, round: ENDED("drop_unreachable") } }).view().marks, ["drop"]);
 });
 
+test("with the pallet down already, what is left is to back out", () => {
+  const at = (over) => mover({ hub: { ...DRIVE, round: ENDED("no_room", { stage: "down", done: STAGES.slice(0, 5), carrying: true, ...over }) } }).view().text;
+  assert.match(at({ lowered: true }), /팔레트는 이미 내렸습니다\. 이어 가면 포크를 마저 뺍니다\.$/);
+  assert.match(at({ lowered: false }), /팔레트를 들고 있습니다\. 이어 가면 마저 내려놓습니다\.$/);
+  assert.match(at({}), /이어 가면 마저 내려놓습니다\.$/); // a hub of before
+});
+
 test("where the truck stands is asked when the map fits it in several places, and the round goes on", async () => {
   const at = [[0, 0, 0], [5, 0, 3.14]];
   const s = mover({ hub: { ...DRIVE, round: { ...RUNS, wait_code: "place_unknown", wait: "x" } }, state: st({ goto: { localize: { candidates: at } } }) });

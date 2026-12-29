@@ -78,3 +78,35 @@ def test_an_unproven_carry_comes_with_what_to_do_about_it():
     assert h["reason"] == "precondition:C11:lift:carry_unproven"
     assert "24.5" in h["text"] and "state_lift_m" in h["text"] and "surface_m: 0" in h["text"]
     assert rlp.refusal_hints([]) == [] and rlp.refusal_hints(["lift_plan:surface_too_high"]) == []
+
+
+# ---------------------------------------------------------------- docs/plans/2026-12-29-drop-height.md
+def by_time(pick, drop, *, top=0.252):
+    return rlp.plan_for(pick_m=pick, drop_m=drop, blades=BLADES, travel_max_m=0.25, entry_height_m=0.065, base_carry_m=0.20,
+                        load_kg=1.0, lift_rate_mps=0.02, top_m=top, sure_m=top / 1.15)
+
+
+def test_a_drop_the_reckoned_height_is_not_sure_to_clear_is_carried_at_the_very_top():
+    assert by_time(0.0, 0.10).plan == plan(0.0, 0.10).plan  # as before
+    for drop in (0.15, 0.162, 0.20, 0.222):
+        p = by_time(0.0, drop)
+        assert p.plan.carry_command_m == 0.252 and p.plan.drop_command_m == pytest.approx(drop) and not p.plan.floor
+        # the pallet's underside over the platform
+        assert p.plan.carry_command_m - p.plan.contact_offset_m - drop >= 0.0174
+        assert p.record["carry_command_m"] == 0.252
+    with pytest.raises(rlp.RealLiftRefused) as e:
+        by_time(0.0, 0.223)
+    assert e.value.reasons == ["lift_plan:surface_too_high"]
+
+
+def test_the_highest_drop_is_the_round_tools_and_the_highest_pick_stays():
+    import math
+
+    from forklift_core.plant.lift_timed import load_lift_timed
+    from forklift_core.plant.put_down import put_limit_m
+
+    t = load_lift_timed()
+    made = dict(blades=BLADES, blades_xy=(), travel_max_m=0.25, entry_height_m=0.065, base_carry_m=0.20)
+    now, was = rlp.LiftInputs(**made, top_m=t.top_m, sure_m=t.raise_limit_m), rlp.LiftInputs(**made)
+    assert put_limit_m(t) == pytest.approx(0.222) and now.max_drop_m() == pytest.approx(math.floor(put_limit_m(t) * 1000) / 1000)
+    assert was.max_drop_m() == pytest.approx(0.162) and now.max_pick_m() == was.max_pick_m()

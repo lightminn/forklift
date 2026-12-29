@@ -321,6 +321,14 @@ def test_the_press_ends_where_the_floor_holds_the_motor_with_the_steering_held_a
     assert lift.teleop == teleop and lift.check == check
 
 
+def test_from_the_very_top_onto_a_high_platform(tmp_path, monkeypatch):
+    """Codex: forks put at the top for a platform 0.16 m high or more were refused their way down."""
+    lift = Lift(tmp_path, high=0.252, floor=0.20)
+    lowered(monkeypatch, lift, 25.2, on_m=0.20)
+    assert lift.h == 0.20 and lift.us / 1e6 == pytest.approx(0.052 / 0.0705 + 0.16, abs=0.04)
+    assert pp.parsed(["down", "--lift-cm", "25.2"]).lift_cm == 25.2
+
+
 @pytest.mark.parametrize("kw,why", [
     (dict(held_ma=600), "바닥에 닿은 전류가 안 보임"),  # the forks never seen to stand
     (dict(faults=["CURRENT_SENSE_INVALID"]), "바닥에 닿은 전류가 안 보임"),
@@ -533,7 +541,8 @@ def test_down_and_straight_out_until_a_turn_is_clear_of_it(rig):
     assert json.loads((rig.tmp / "moved.json").read_text())["kind"] == "put"
     sh = rig.go.shape
     inside = lambda y: (sh.insert - sh.axle_tip, y, 0.0)  # noqa: E731
-    assert not rig.watch.step(inside(0.018), 0.0) and rig.watch.step(inside(0.022), 0.0)  # drifting aside in the pocket ends it
+    # drifting aside in the pocket ends it where 6 mm are left, not where there are 20 less than at first (the truck, 2026-12-29)
+    assert not rig.watch.step(inside(0.038), 0.0) and rig.watch.step(inside(0.040), 0.0)
 
 
 @pytest.mark.parametrize("ends", ["arrived", "steer", "stood", "over"])
@@ -559,7 +568,8 @@ def test_the_little_way_it_fell_short_is_driven_once_before_the_lowering(rig, mo
 
 @pytest.mark.parametrize("y, deg", [(0.012, 0.0), (0.030, 0.0), (-0.010, 0.8)])
 def test_the_way_out_begins_where_the_pick_left_the_forks(rig, y, deg):
-    """Codex 2026-12-22: 30 mm aside at the pick, a drift of 18 mm more would have been let into the pallet."""
+    """Codex 2026-12-22: 30 mm aside at the pick, a drift of 18 mm more would have been let into the pallet. Wherever it began, it
+    goes on until 6 mm are left."""
     pick = (0.27 - pp.shape(rig.a).axle_tip, y, math.radians(deg))
     pp.pg.on_forks(rig.a, pick)
     rig.run()
@@ -567,7 +577,7 @@ def test_the_way_out_begins_where_the_pick_left_the_forks(rig, y, deg):
     sh, on = rig.go.shape, math.copysign(0.001, y)
     drift = next(i * 0.001 for i in range(60) if rig.watch.step((pick[0], y + i * on, pick[2]), 0.0))
     left = sh.room((pick[0], y + (drift - 0.001) / 0.001 * on, pick[2]))
-    assert left >= 0.0059 and sh.room(pick) - left <= 0.0205
+    assert 0.0059 <= left <= 0.0071
 
 
 def test_an_old_pick_says_nothing_and_a_stop_on_the_way_out_keeps_where_it_stood(rig):
@@ -696,7 +706,7 @@ def test_what_makes_no_sense_is_refused(argv):
 
 
 def test_forks_said_higher_than_the_lift_goes_end_a_down_before_it_arms():
-    a, c = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=22.0), SimpleNamespace(state={"mode": "PAUSED", "lease": {"holder": None}})
+    a, c = SimpleNamespace(repo=str(REPO), kind="down", lift_cm=25.5), SimpleNamespace(state={"mode": "PAUSED", "lease": {"holder": None}})
     with pytest.raises(pp.End, match="승강 끝"):
         asyncio.run(pp.ready(c, a))
     a.kind = "out"  # no lowering in it

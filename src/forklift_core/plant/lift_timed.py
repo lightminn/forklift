@@ -91,6 +91,11 @@ class LiftTimedTable:
         """The drive time of one press that raises the forks ``rise_m``, not from the floor (``floor_delay_s``)."""
         return self.start_delay_s + max(0.0, rise_m) / self.speed(1, loaded=loaded, volts=volts)
 
+    def top_s(self, height_m: float, *, loaded: bool, volts: float | None) -> float:
+        """The drive time that has the forks at the very top from ``height_m``, :data:`SPEED_ERROR` slow too: the motor is held
+        there for what is over (1.0 s at 5.6 A on the truck, 2026-12-22, no fault)."""
+        return self.raise_s((self.top_m - height_m) / (1.0 - SPEED_ERROR), loaded=loaded, volts=volts) + LOWER_EXTRA_S
+
     def lower_s(self, height_m: float, *, loaded: bool, volts: float | None) -> float:
         """The drive time of one press that puts forks estimated at ``height_m`` on the floor, errors included."""
         down = max(0.0, height_m) / self.speed(-1, loaded=loaded, volts=volts)

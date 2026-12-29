@@ -62,6 +62,7 @@
   the truck 2026-12-21 at duty 0.6: 5.4 A), and which they leave FLOOR_MS after a raise began (the slack wound off there; 0 by
   default, 320 on the truck). --lift-wired-reverse 1: the motor wired the other way, as lift_timed.yaml's
   reverse: a raising duty lowers them.
+  --lift-top M (with --lift-open): the forks stand at their upper end M above the floor, where a raising reads HELD_A too.
   --lift-platform HIGH:FILE (with --lift-open): while FILE is there, forks let down from above stand HIGH m up, as on the floor.
   --encoder-read-fail W:MS:N (bench image): wheel W's stable reads fail for N ticks from MS on -- the core sees
   the board's read report with that wheel not fresh and the last good value (bench console plan 4.5 A1c decision 4).
@@ -112,6 +113,7 @@
    the ADC then reads the two motors' currents.
    --wheel-together 1 (with --wheel-load or --wheel-friction): the two wheels turn and stand as one, as on the floor (the truck's own starts,
    16 legs of 2026-12-21 and 22: at most 4 mm between them).
+   --wheel-give G (with --wheel-friction and --wheel-together 1): the floor holds them with some give (plant.h wheel_give).
    --wheel-wall D (with --wheel-load): on SIGUSR2 a fork meets a block: D more duty to go on the way the wheels turn then
    (0 < D < 1), none to go back; it is gone 0.4 rad back.
    --catch-up-ms N (0, the default: none): cycles a busy host kept the model from are run when it wakes, each at its own
@@ -188,6 +190,7 @@ typedef struct {
     unsigned top_n;
     bool top_there;
     double open_slack_ms, open_wound_ms; /* --lift-open: raised so long from the floor before they leave it; so far */
+    double stop_m;         /* --lift-top: the forks' upper end above the floor; 0: none */
     double open_held_a;    /* --lift-open: the H current of a lowering that stands on the floor */
     bool open_reverse, open_held; /* --lift-wired-reverse; standing on the floor under a lowering duty now */
     bool steer_play;       /* --steer-play: the axis log's 10th field is the plant's wheel */
@@ -465,7 +468,11 @@ static void step_plant(double dt)
             floor_m += B.top_m;
         }
         B.p.lift_m = fmax(floor_m, B.p.lift_m);
-        B.open_held = duty < 0.0 && B.p.lift_m <= floor_m;
+        if (B.stop_m > 0.0) {
+            B.p.lift_m = fmin(B.open_floor + B.stop_m, B.p.lift_m);
+        }
+        B.open_held = (duty < 0.0 && B.p.lift_m <= floor_m)
+                      || (duty > 0.0 && B.stop_m > 0.0 && B.p.lift_m >= B.open_floor + B.stop_m);
     }
     if (B.soft_on && B.p.lift_m < lift0 && B.p.lift_m < B.soft_floor_m) {
         /* going down into the plastic: only exp(-x/SOFT) of this step's travel */
@@ -1052,6 +1059,15 @@ int main(int argc, char **argv)
         return 2;
     }
     B.p.wheel_together = together != NULL;
+    const char *give = arg_str(argc, argv, "--wheel-give");
+    if (give) {
+        char *end = NULL;
+        B.p.wheel_give = strtod(give, &end);
+        if (end == give || *end != '\0' || !(B.p.wheel_give > 0.0 && B.p.wheel_give <= 1.0) || !together || !wheel_friction) {
+            fprintf(stderr, "--wheel-give G: 0 < G <= 1, with --wheel-friction and --wheel-together 1\n");
+            return 2;
+        }
+    }
     const char *wall = arg_str(argc, argv, "--wheel-wall");
     if (wall) {
         char *end = NULL;
@@ -1210,6 +1226,15 @@ int main(int argc, char **argv)
         B.open_held_a = held;
         B.open_slack_ms = slack;
         B.open_reverse = arg_str(argc, argv, "--lift-wired-reverse") != NULL;
+    }
+    const char *stop = arg_str(argc, argv, "--lift-top");
+    if (stop) {
+        char *end = NULL;
+        B.stop_m = strtod(stop, &end);
+        if (end == stop || *end != '\0' || !(B.stop_m > 0.0)) {
+            fprintf(stderr, "--lift-top M: metres > 0\n");
+            return 2;
+        }
     }
     const char *top = arg_str(argc, argv, "--lift-platform");
     if (top) {

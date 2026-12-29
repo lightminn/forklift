@@ -151,7 +151,7 @@ def test_the_way_in_is_left_before_a_blade_is_there():
     assert not any(straight.step(at(0.13 - i * 0.01), i * 0.01) for i in range(41))
 
 
-def test_backing_out_stands_where_it_would_have_less_room_than_the_way_in_had():
+def test_backing_out_on_a_bend_stands_while_there_is_room_left():
     def back(bend):
         p, watch = at(-0.10, y=0.01), pa.WayOut(S, S.room(at(-0.10, y=0.01)))
         for i in range(300):
@@ -164,6 +164,22 @@ def test_backing_out_stands_where_it_would_have_less_room_than_the_way_in_had():
     assert stood is not None and S.room(stood) > 0.0
 
 
+# the counts (mm) of the rear wheels on the truck's way out of 2026-12-29 22:03, off the pallet put down: the right one first by 6 mm
+WHEELS_FIRST = [(0.7, 1.0), (0.9, 6.9), (4.1, 11.1), (9.9, 16.7), (17.2, 24.2), (29.6, 37.5), (41.8, 48.5), (51.9, 58.9), (64.2, 71.2),
+                (74.8, 81.1), (91.4, 97.9), (101.4, 107.8), (113.7, 119.6), (126.6, 132.5), (137.7, 145.0), (146.9, 154.2), (156.7, 163.0)]
+
+
+def test_wheels_that_begin_unevenly_do_not_stand_a_way_out_with_centimetres_left():
+    """It stood with 27 mm beside the blades: the 0.7 deg of the first centimetre reckoned on as a turn that went on, 21 mm were
+    to be left 5 cm on, 20 less than it had begun with. The person's only answer was to let it go on, and it came out."""
+    shape, p0 = pa.BUNDLED, (-1.0130, -0.0062, 0.0031)
+    watch = pa.WayOut(shape, shape.room(p0))
+    for left, right in WHEELS_FIRST:
+        p = pa.carried(p0, -left / 1000, -right / 1000, 0.53)
+        assert not watch.step(p, (left + right) / 2000), (left, shape.room(p))
+        assert shape.room(p) > 0.020
+
+
 @pytest.mark.parametrize("least", [0.012, 0.015, 0.020])
 def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(least):
     y = next(y / 10000 for y in range(450) if S.room(at(-0.10, y=y / 10000)) <= least)
@@ -174,16 +190,17 @@ def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(leas
     assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > 0.0025
 
 
-@pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020])
+@pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020, 0.030, 0.040])
 @pytest.mark.parametrize("bend", [-0.065, -0.04, 0.04, 0.065])
 def test_backing_out_on_a_bend_it_cannot_know_yet_stops_clear_of_the_blades(least, bend):
     """The most the truck turned there in the records, the counts seen every 15 mm (their usual step), 5.5 cm more after the
     call (the longest stop): the blades have not touched by then, wherever the steps fall."""
-    y = next(y / 10000 for y in range(450) if S.room(at(-0.20, y=y / 10000)) <= least)
+    deep = -0.20 if least <= 0.020 else -0.275  # the more room, the deeper the bend shows
+    y = next(y / 10000 for y in range(450) if S.room(at(deep, y=y / 10000)) <= least)
     for phase in range(0, 15, 2):
-        p = at(-0.20, y=y)
+        p = at(deep, y=y)
         watch, called = pa.WayOut(S, S.room(p)), None
-        for i in range(300):
+        for i in range(400):
             if called is None and i % 15 == phase and watch.step(p, i * 0.001):
                 called = i
             room = S.room(p)
@@ -227,6 +244,34 @@ def test_a_way_in_that_closed_on_its_stop_is_not_an_arrival():
     assert not watch.closed()
     watch.step(at(-0.12, y=S.side_room), 0.17)  # the blade at the side of its opening
     assert watch.closed()
+
+
+def test_a_way_in_that_closed_is_not_gone_in_by_again_from_the_same_place():
+    """The mock with the truck's wheels, 2026-12-29: 5 cm aside with 34 mm straight in by the look, it bent as it went, was left at
+    7 mm and backed out, eight times over, and never once lined up."""
+    aside, loop = at(0.142, y=0.008), pa.Loop(S)
+    assert loop.looked(True, aside, True)[0] == "in"
+    assert loop.went_in("closing", at(-0.2), -S.insert) == ("back",) and loop.backed(True) == ("look",)
+    assert loop.looked(True, aside, True) == ("drive",) and loop.drives == 1
+    assert loop.drove("arrived") == ("look",) and loop.looked(True, aside, True)[0] == "in"  # lined up: as good as it gets
+    # no room to line up there: in from where it stands
+    loop.went_in("stood", at(-0.1), -S.insert)
+    assert loop.looked(True, aside, True) == ("drive",) and loop.drove("no_path:x") == ("look",)
+    assert loop.looked(True, aside, True)[0] == "in" and loop.no_paths == 0
+    # a thing seen before the blades: looked at once more (pallet_go.py), no driving there first
+    loop.went_in("stood", at(-0.1), -S.insert)
+    assert loop.looked(True, aside, True, True)[0] == "in" and loop.looked(True, aside, True) == ("drive",) and loop.drove("arrived") == ("look",)
+    # read clearly nearer to the middle than it was: no line-up needed
+    loop.went_in("closing", at(-0.2), -S.insert)
+    assert loop.looked(True, at(0.142, y=0.002), True)[0] == "in"
+    # and once the drives are used up it still goes in
+    loop.drives = loop.rounds
+    loop.went_in("closing", at(-0.2), -S.insert)
+    assert loop.looked(True, aside, True)[0] == "in"
+    # the steering that jumped says nothing of the place
+    loop.drives = 0
+    loop.went_in("steer", at(-0.2), -S.insert)
+    assert loop.looked(True, aside, True)[0] == "in"
 
 
 def test_backing_out_with_nothing_to_compare_with_is_the_persons():
