@@ -1,0 +1,139 @@
+"""How high the forks stand, from one depth frame: the camera rides on them, so the lens over the room's floor less what it is with
+the forks down is their height. Works with a pallet on the forks too, whose deck lies over the floor in the picture: the floor
+ahead of it shows.
+
+Nothing is remembered here but ``ForkHeight``, which puts the camera's readings and the height counted from the lift's drive time
+together: where the floor is not seen the count goes on from the last reading, and what each value rests on is said with it."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+LENS_RANGE_M = (0.30, 0.66)  # over the floor: the forks down to the top of the lift, and room for the tilt
+AHEAD_M, HALF_Y_M = (0.30, 2.0), 0.8  # of the lens
+TILT_MAX_DEG = 5.0  # off the normal handed over
+STEP_PX, TRIALS, MOST, SCORED = 3, 80, 6000, 1200  # SCORED: of the points the planes tried are judged by
+OFF_M, OFF_PER_M = 0.004, 0.004  # a point is the plane's so near it, the more the farther
+UNDER_M, UNDER_SHARE = 0.015, 0.03  # nothing lies under the floor
+MIN_POINTS, MIN_SHARE = 300, 0.25  # of what lies as low as a floor may
+
+
+@dataclass(frozen=True)
+class FloorSeen:
+    """The room's floor in one frame. ``lens_m`` None: not found, ``why``."""
+
+    lens_m: float | None
+    why: str = ""
+    up: tuple[float, float, float] | None = None  # its normal in the camera's axes
+    share: float = 0.0  # of the points as low as a floor may lie
+    spread_m: float = 0.0
+
+
+def floor_under(depth_m, k, up, *, lens_range_m=LENS_RANGE_M, tilt_max_deg=TILT_MAX_DEG) -> FloorSeen:
+    """``depth_m`` along the optical axis (nan or 0: none), ``k`` (fx, fy, cx, cy), ``up``: the floor's normal in the camera's axes as
+    far as it is known, within ``tilt_max_deg``. Deterministic."""
+    fx, fy, cx, cy = k
+    d = np.asarray(depth_m, float)[::STEP_PX, ::STEP_PX]
+    v, u = np.nonzero(np.isfinite(d) & (d > 0))
+    z = d[v, u]
+    p = np.column_stack(((u * STEP_PX - cx) / fx * z, (v * STEP_PX - cy) / fy * z, z))
+    up = np.asarray(up, float) / np.linalg.norm(up)
+    ahead = np.array([0.0, 0.0, 1.0]) - up[2] * up
+    ahead /= np.linalg.norm(ahead)
+    lo, hi = lens_range_m
+    far = p @ ahead
+    slack = np.tan(math.radians(tilt_max_deg)) * np.abs(far)
+    under = -(p @ up)
+    q = p[(far > AHEAD_M[0]) & (far < AHEAD_M[1]) & (np.abs(p @ np.cross(up, ahead)) < HALF_Y_M) & (under > lo - slack) & (under < hi + slack + 0.1)]
+    if len(q) < MIN_POINTS:
+        return FloorSeen(None, "too_few_points")
+    rng = np.random.default_rng(0)
+    q = q[rng.choice(len(q), min(len(q), MOST), replace=False)]
+    near = OFF_M + OFF_PER_M * np.linalg.norm(q, axis=1)
+    tri = q[rng.integers(0, len(q), (TRIALS, 3))]
+    n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    size = np.linalg.norm(n, axis=1)
+    n = n[size > 1e-6] / size[size > 1e-6, None]
+    n *= np.where(n @ up > 0, 1.0, -1.0)[:, None]
+    n = np.vstack((up, n[n @ up > math.cos(math.radians(tilt_max_deg))]))
+    few, tol = q[:SCORED], near[:SCORED]  # in no order of their own: ``rng.choice``
+    best = 0, None, None
+    for a in n:
+        s = -(few @ a)
+        hs = np.array(_layers(s, lo, hi))
+        off = s[None, :] - hs[:, None]
+        counts = (np.abs(off) < tol).sum(1)
+        counts[(off > UNDER_M + tol).mean(1) >= UNDER_SHARE] = 0
+        i = int(np.argmax(counts))
+        if counts[i] > best[0]:
+            best = int(counts[i]), a, float(hs[i])
+    if best[1] is None or best[0] < MIN_SHARE * len(few):
+        return FloorSeen(None, "no_floor")
+    a, h = best[1:]
+    for _ in range(4):
+        on = np.abs(-(q @ a) - h) < near
+        w = 1.0 / near[on] ** 2
+        mid = (q[on] * w[:, None]).sum(0) / w.sum()
+        e = (q[on] - mid) * np.sqrt(w)[:, None]
+        b = np.linalg.eigh(e.T @ e)[1][:, 0]
+        a = b if b @ up > 0 else -b
+        h = -float(a @ mid)
+    on = np.abs(-(q @ a) - h) < near
+    if not lo <= h <= hi or a @ up < math.cos(math.radians(tilt_max_deg)):
+        return FloorSeen(None, "no_floor")
+    return FloorSeen(h, "", tuple(float(x) for x in a), float(on.mean()), float((-(q[on] @ a) - h).std()))
+
+
+def _layers(s, lo, hi, bin_m=0.004):
+    """The three fullest layers of the heights ``s``."""
+    n = np.bincount(np.clip(((s - lo) / bin_m).astype(int), -1, int((hi - lo) / bin_m)) + 1, minlength=int((hi - lo) / bin_m) + 2)[1:-1]
+    return [lo + (int(i) + 0.5) * bin_m for i in np.argsort(np.convolve(n, np.ones(3), mode="same"))[-3:]]
+
+
+HELD_S = 0.6  # a reading so old is the camera's word yet, the drive time since counted on
+JUMP_M, JUMP_SHARE = 0.015, 0.25  # what a reading may differ from the count: the floor's unevenness, and so much of the way driven since
+AGREE, AGREE_M = 4, 0.006  # so many readings alike against the count are right, the count wrong
+
+
+@dataclass(frozen=True)
+class Height:
+    m: float | None  # of the forks over the room's floor
+    source: str  # "camera", "time", or "none"
+    camera_age_s: float | None = None  # since the last reading taken
+
+
+class ForkHeight:
+    """The camera's readings and the drive time's count as one height. ``down_m``: the lens over the floor with the forks down.
+    The caller tells the count at each moment (``timed_m``, any origin) and each frame's reading with the count at the frame."""
+
+    def __init__(self, down_m: float, surfaces_m=(0.0,)):
+        self.down_m, self.surfaces = float(down_m), tuple(surfaces_m)
+        self.off = 0.0  # the camera's height less the count
+        self.at = self.count_at = None  # of the last reading taken: s, the count
+        self.against: list[float] = []
+
+    def seen(self, at_s: float, timed_m: float, lens_m: float | None) -> bool:
+        """A frame's reading (None: no floor in it). True: taken. ``surfaces_m``: what else than the floor may lie level under the
+        lens; the one that fits the count best is meant."""
+        if lens_m is None:
+            return False
+        high = [lens_m - self.down_m + s for s in self.surfaces]
+        off = min((h - timed_m for h in high), key=lambda o: abs(o - self.off))
+        since = 0.0 if self.count_at is None else abs(timed_m - self.count_at)
+        if self.at is not None and abs(off - self.off) > JUMP_M + JUMP_SHARE * since:
+            self.against = [o for o in self.against if abs(o - off) < AGREE_M][-AGREE:] + [off]
+            if len(self.against) < AGREE:
+                return False
+        self.off, self.at, self.count_at, self.against = off, float(at_s), float(timed_m), []
+        return True
+
+    def now(self, at_s: float, timed_m: float | None) -> Height:
+        if timed_m is None:
+            return Height(None, "none")
+        age = None if self.at is None else max(0.0, at_s - self.at)
+        return Height(max(0.0, timed_m + self.off), "camera" if age is not None and age <= HELD_S else "time", age)
+
+
+__all__ = ["FloorSeen", "ForkHeight", "Height", "floor_under"]
