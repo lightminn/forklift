@@ -35,6 +35,15 @@ The requests kept from the mock, planned again both ways:
 
 The 26 came after the 14: the truck stood at the same place all along, and would have gone on from the first.
 
+In a narrow aisle's own mode (`spot_turns`) the marks are the LiDAR's points themselves, so nothing in them reaches 5 cm too far. There
+the last try looks at 4 cm in place of the 6 (`AISLE_LESS_M`), at a mission's beginning as well as from a stop. 4 cm is what the
+permission asks beside a creeping truck: its envelope of 1 cm, and the 2 to 3 cm by which the steering's play can turn the truck
+aside while it stops (`arc_extra_m`, 22 to 31 mm in the records). The usual 5 cm nearer had left 1 cm: ways the permission then
+refused at the wall, with no other way asked for from the stop. The permission itself is unchanged, and still holds every tick.
+
+26 requests that found no way from such a stop in the mock (2.45 and 2.50 m), planned again: 25 have a way in 0.5 to 1.3 s, 1 runs out
+of time as before.
+
 ## In the mock
 
 (results)
