@@ -811,6 +811,24 @@ def test_a_wheel_encoder_in_doubt_may_be_begun_again():
         assert e.value.code == code
 
 
+@pytest.mark.parametrize("mps, over, ends", [(0.29, {}, None), (0.31, {}, d.Again), (0.60, {}, d.Again), (-0.31, {}, d.Again),
+                                             (0.31, {"mode": "STOPPED", "armed": False, "control_gen": 8}, s.End)])
+def test_a_leg_rolled_too_fast_ends_and_may_be_begun_again(mps, over, ends):
+    """A wheel that stood and broke loose ran at 0.33 m/s for a moment (mock 2026-12-30): the truck stops, no person is needed for it.
+    Somebody's STOP meanwhile is still theirs."""
+    c = d.Client(None, None)
+    c.gen, c.arm_gen, c.watching, c.lease = 7, 3, True, "l"
+    counts = [round(mps * 0.3 / 1e-4)] * 2
+    c.state = armed().state | {"parts": {"steering": "ok", "mt": {"wheels": [{"count": n, "state": "ok", "reason": None} for n in counts]}}} | over
+    c.state_at, c.base, c.m_per_count, c.track = time.monotonic(), [0, 0], [1e-4, 1e-4], 0.53
+    c.track_s = [(c.state_at - 0.3, 0.0)]
+    if ends is None:
+        return c.check()
+    with pytest.raises(s.End) as e:
+        c.check()
+    assert type(e.value) is ends and ("한도" in str(e.value)) == (ends is d.Again)
+
+
 @pytest.mark.parametrize("over, code", [({}, 4), ({"mode": "STOPPED"}, 1), ({"mode": "PAUSED", "lease": {"holder": "tablet"}}, 1)])
 @pytest.mark.parametrize("no", ["refused", "unanswered", "late"])
 def test_an_arming_that_failed_is_a_persons_when_somebody_stopped_it_or_took_the_lease_meanwhile(monkeypatch, no, over, code):

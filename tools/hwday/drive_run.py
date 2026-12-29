@@ -114,7 +114,7 @@ class Client(s.Client):
                 raise s.Passing(f"바퀴 엔코더를 믿을 수 없음: {why}")
             v = self.speed()
             if abs(v) > OVERSPEED:
-                raise End(f"속도 {v:+.2f} m/s 가 한도 {OVERSPEED} 를 넘음")
+                raise Again(f"속도 {v:+.2f} m/s 가 한도 {OVERSPEED} 를 넘음")  # it stops there all the same
         why = (self.state.get("why") or {}).get("text") or ""
         if self.watching and "장애물" in why and not self.warned:
             self.warned = True
