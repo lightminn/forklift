@@ -1,5 +1,6 @@
 """tools/hwday/pallet_go.py: a pallet on a platform drawn on the map: the forks up to it by the camera, and off it again."""
 import asyncio
+import contextlib
 import json
 import math
 
@@ -91,7 +92,7 @@ class Lift:
 def test_the_forks_come_to_the_platform_by_time_and_then_by_the_camera(go, monkeypatch, on, fast, high, blind):  # noqa: F811
     lift = Lift(go, monkeypatch, on, high=high, fast=fast, blind=blind)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
-    assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9 and len(lift.taps) <= 4
+    assert pg.OVER_GOES_M[0] - 1e-9 <= lift.high - on <= pg.OVER_GOES_M[1] + 1e-9 and len(lift.taps) <= 2
 
 
 @pytest.mark.parametrize("on", [0.03, 0.12])
@@ -103,7 +104,21 @@ def test_what_goes_by_of_a_tap_before_the_forks_move_is_learnt(go, monkeypatch, 
     the third."""
     lift = Lift(go, monkeypatch, on, high=on + over, fast=fast, dead=dead)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
-    assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9 and 1 <= len(lift.taps) <= 3
+    least, most = pg.OVER_GOES_M
+    assert least - 1e-9 <= lift.high - on <= most + 1e-9 and 1 <= len(lift.taps) <= 2
+
+
+@pytest.mark.parametrize("over, taps", [(0.0020, 0), (0.0015, 1), (0.0101, 1), (0.0104, 1), (0.0118, 2), (0.0005, 2)])
+def test_a_height_they_go_in_at_is_tapped_for_once_and_then_gone_in_with(go, monkeypatch, over, taps):  # noqa: F811
+    """Truck 2026-12-29 22:15: +10.0 to +10.4 mm, eleven taps down of 0.06 s that moved nothing. Here none of them ever does."""
+    lift = Lift(go, monkeypatch, 0.03, high=0.03 + over, dead=9.0)
+    if taps < 2:
+        asyncio.run(pg.raise_to(go.c, None, go.a, go))
+        assert len(lift.taps) == taps
+    else:  # neither do the blades go in there: tapped on, as before
+        with contextlib.suppress(pg.End):
+            asyncio.run(pg.raise_to(go.c, None, go.a, go))
+        assert len(lift.taps) > 2
 
 
 @pytest.mark.parametrize("dead", [0.06, 0.09, 0.12])
@@ -120,7 +135,7 @@ def test_a_camera_a_millimetre_off_either_way_does_not_keep_the_forks_going_up_a
 
         monkeypatch.setattr(pg, "ask", ask)
         asyncio.run(pg.raise_to(go.c, None, go.a, go))
-        assert abs(lift.high - 0.036) <= pg.OVER_OFF_M + 0.001 and len(lift.taps) <= 3, (seed, lift.taps)
+        assert 0.0 < lift.high - 0.03 < 0.0125 and len(lift.taps) <= 2, (seed, lift.taps)
 
 
 def test_what_one_way_loses_says_nothing_of_the_other_and_a_long_tap_nothing_at_all(go, monkeypatch):  # noqa: F811

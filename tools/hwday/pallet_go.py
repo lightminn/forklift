@@ -409,6 +409,7 @@ def marked(a, shape):
 
 
 OVER_M, OVER_OFF_M, OVER_LEAST_M = 0.006, 0.004, 0.02  # the forks over the platform: 25 mm blades in a 37.5 mm hole; from there on a surface is one
+OVER_GOES_M = 0.001, 0.0115  # tapped once already they go in at this too: the truck did at 2 and at 10 mm (2026-12-29), 40 s of taps after
 # what goes by of a tap before the forks move: the 33 of 2026-12-29 lost 0.06 to 0.1 s, those under 0.07 s never moved them; learnt from
 # the first on, within the bounds
 TAP_DEAD_S, TAP_DEAD_BOUNDS_S, TAP_LEARN_M = 0.08, (0.05, 0.12), 0.010
@@ -510,12 +511,12 @@ def learn(c, a, over):
     a.tap_dead = {**dead, way: min(most, max(least, dead.get(way, TAP_DEAD_S) + lost))}
 
 
-async def trim(c, a, over, on_floor=False):
+async def trim(c, a, over, on_floor=False, again=False):
     """The forks brought to OVER_M over the platform from ``over``; False: they are there. ``on_floor``: they stand on the floor
-    yet, where the lift's slack is wound off first."""
+    yet, where the lift's slack is wound off first. ``again``: tapped already, so what goes in will do."""
     learn(c, a, over)
     off = OVER_M - over
-    if abs(off) <= OVER_OFF_M:
+    if abs(off) <= OVER_OFF_M or again and OVER_GOES_M[0] <= over <= OVER_GOES_M[1]:
         return False
     say(f"  포크가 플랫폼 면에서 {over * 1000:+.0f} mm — {abs(off) * 1000:.0f} mm {'올립니다' if off > 0.0 else '내립니다'}")
     way = "up" if off > 0.0 else "down"
@@ -1055,7 +1056,7 @@ class Go:
             raise End("보는 동안 바퀴가 돌았음")
         self.measured(g)
         if self.on_m and g.get("over_m") is not None and self.shape.nearer_tip(self.pose) > 0.0:
-            if self.trims < TRIMS and await trim(c, a, g["over_m"]):
+            if self.trims < TRIMS and await trim(c, a, g["over_m"], again=self.trims > 0):
                 self.trims += 1
                 return await self.look()
             self.trims = 0
@@ -1549,15 +1550,16 @@ async def raise_to(c, st, a, go):
         whole = t.raise_s(rise, loaded=False, volts=(c.state.get("battery") or {}).get("v"))
         return press_all(c, st, a, "up", whole)
 
-    over, blind, down, trims = None, 0, 0, 0
+    over, blind, down, trims, tapped = None, 0, 0, 0, False
     for _ in range(TRIMS + 6):
         g = await seen(go.on_m)
         over = g.get("over_m")
         go.measured(g)
         c.put("raised", on_m=go.on_m, over_m=over)
         if over is not None:
-            if not await trim(c, a, over, on_floor=over + go.on_m <= ON_FLOOR_M):
+            if not await trim(c, a, over, on_floor=over + go.on_m <= ON_FLOOR_M, again=tapped):
                 break
+            tapped = True
             continue
         a.tapped = None  # what moves them next is no tap, or was not seen
         m = noted(a)
@@ -1596,7 +1598,7 @@ async def raise_to(c, st, a, go):
         await by_time(max(0.0, rise) + (t.floor_delay_s * t.up_mps if high <= pl.FORKS_UP_M else 0.0))
     if over is None:
         say("  주의: 카메라가 플랫폼 면을 못 봐 포크 높이는 올린 시간으로만 맞췄습니다", big=True)
-    elif abs(OVER_M - over) > OVER_OFF_M and (last := (await seen(go.on_m)).get("over_m")) is not None and abs(OVER_M - last) > 2 * OVER_OFF_M:
+    elif abs(OVER_M - over) > 2 * OVER_OFF_M and (last := (await seen(go.on_m)).get("over_m")) is not None and abs(OVER_M - last) > 2 * OVER_OFF_M:
         raise End(f"포크를 플랫폼 높이에 못 맞춤(면에서 {last * 1000:+.0f} mm)")
     else:
         say("포크가 플랫폼 면 바로 위에 있습니다", big=True)
