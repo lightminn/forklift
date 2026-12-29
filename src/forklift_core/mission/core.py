@@ -12645,6 +12645,10 @@ class MissionCore:
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
             payload["kwargs"].pop("read_half_rad", None)  # the way it is on goes to the stand
+            if self.real_transport_core():
+                # it stands, as a mission that is to begin does: the same last try at what the permission itself takes.
+                # Without it an aisle's stop had no way out in 0.1 s that the preparation had found (2026-12-29)
+                payload["begins"] = True
             if payload["kwargs"].get("others") or getattr(payload["args"][0], "others", None) is not None:
                 # the ways round them (seen beside the target or on the map) get the transport's share (Codex impl r1
                 # P2-3, r2 P2-2)

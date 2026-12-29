@@ -266,3 +266,13 @@ def test_pallets_on_the_map_alone_give_the_b_replan_its_detour_share(monkeypatch
     run_until(r, lambda: bool(r.stop_asked) or ended(r))
     name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
     assert payload["kwargs"]["budget_s"] == r.core.STOP_DETOUR_S and "deadline" in payload["kwargs"]
+
+
+def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was():
+    """The mock's aisle of 2.50 m, 2026-12-29: the first plan was found by the last try of a mission that begins, the marks 5 cm
+    nearer; every plan from the stop on that way was refused in 0.1 s, never having asked for it, and the truck stood."""
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
+    assert r.stop_asked and payload["begins"] is True
