@@ -305,8 +305,15 @@ class Lift:
             raise pp.s.NotBegun("누름이 시작되지 않음: release_first")
 
 
-def lowered(monkeypatch, lift, cm=6.0, *, over=None, **f):
-    """``over(lift, on_m)``: what the camera says of the height over the platform; None: it never tells."""
+def lowered(monkeypatch, lift, cm=6.0, *, over=None, up=None, **f):
+    """``over(lift, on_m)``, ``up(lift)``: what the camera says of the height over the platform, over the floor; None: it never tells."""
+    async def up_yet(c, a, face):
+        lift.asked_up += 1
+        return None if up is None else up(lift)
+
+    lift.asked_up = 0
+    monkeypatch.setattr(pp, "up_yet", up_yet)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
     async def over_it(c, a, on_m, face):
         lift.looks += 1
         return None if over is None else over(lift, on_m)
@@ -339,7 +346,7 @@ def test_from_the_very_top_onto_a_high_platform(tmp_path, monkeypatch):
 @pytest.mark.parametrize("kw,why", [
     (dict(held_ma=600), "끝까지 내려온 전류가 안 보임"),  # the forks never seen to stand
     (dict(faults=["CURRENT_SENSE_INVALID"]), "끝까지 내려온 전류가 안 보임"),
-    (dict(floor=0.04), "위에서 걸린")])  # something under the pallet
+    (dict(floor=0.05), "위에서 걸린")])  # something under the pallet
 def test_a_lowering_not_seen_to_the_floor_is_the_persons_and_never_pressed_again(tmp_path, monkeypatch, kw, why):
     lift = Lift(tmp_path, **kw)
     with pytest.raises(pp.End, match=why) as e:
@@ -361,7 +368,7 @@ def test_a_lowering_that_was_cut_short_goes_on_with_the_rest_of_its_time(tmp_pat
         assert lift.h == 0.0
     else:
         with pytest.raises(pp.End, match="끊김|위에서 걸린"):  # 7 cm down after 1 s: the person's, in whichever press it was felt
-            lowered(monkeypatch, lift, 10.0)
+            lowered(monkeypatch, lift, 10.0, up=lambda lift: lift.h)
     assert len(lift.presses) >= min(cuts + 1, 4) and set(asked) == {(lift.path, "down")}
     assert lift.presses[1][1] == pytest.approx(lift.presses[0][1] - 0.25, abs=0.03)
 
@@ -390,16 +397,17 @@ def test_a_current_just_up_as_the_record_ends_is_a_motor_held(tmp_path):
     floor.close()
 
 
-@pytest.mark.parametrize("floor, presses", [(0.03, 1), (0.0, 2)])
+@pytest.mark.parametrize("floor, presses", [(0.03, 2), (0.0, 2)])
 def test_a_piece_that_ends_with_the_motor_held_is_gone_on_with_only_near_the_floor(tmp_path, monkeypatch, floor, presses):
-    """20 cm take more than one press: held for its last 0.03 s it is either the floor, felt in the next, or something under it."""
+    """20 cm take more than one press: held for its last 0.03 s it is either the floor, felt in the next, or something under it: the camera seeing them up,
+    pressed on once more."""
     lift = Lift(tmp_path, high=0.20, floor=floor)
     monkeypatch.setattr(pp.pg, "PRESS_S", (0.20 - floor) / lift.mps + 0.03)
     if floor == 0.0:
         lowered(monkeypatch, lift, 20.0)
     else:
         with pytest.raises(pp.End, match="위에서 걸린"):
-            lowered(monkeypatch, lift, 20.0)
+            lowered(monkeypatch, lift, 20.0, up=lambda lift: lift.h)
     assert len(lift.presses) == presses
 
 
@@ -448,16 +456,58 @@ def test_a_stop_during_the_lowering_ends_it_there(tmp_path, monkeypatch):
     assert len(lift.presses) == 1 and lift.h > 0.03
 
 
-@pytest.mark.parametrize("cm, floor, stuck", [(6.0, 0.0, False), (6.0, 0.030, True), (6.0, 0.015, True), (20.0, 0.030, True), (20.0, 0.0, False), (18.8, 0.020, True)])
+@pytest.mark.parametrize("cm, floor, stuck", [(6.0, 0.0, False), (6.0, 0.030, True), (6.0, 0.018, True), (20.0, 0.030, True), (20.0, 0.0, False), (18.8, 0.020, True)])
 def test_forks_held_with_the_pallet_still_up_are_not_backed_out(tmp_path, monkeypatch, cm, floor, stuck):
     """Codex 2026-12-22: the count runs on for the 0.15 s it takes to tell a held motor, by then 1 cm under where it stands.
-    From 18.8 cm onto 2 cm the motor is held for the last 0.12 s of the first press."""
+    From 18.8 cm onto 2 cm the motor is held for the last 0.12 s of the first press. By the camera since 2026-12-30: the count may be so far off."""
     lift = Lift(tmp_path, high=cm / 100, floor=floor)
     if stuck:
         with pytest.raises(pp.End, match="위에서 걸린"):
-            lowered(monkeypatch, lift, cm)
+            lowered(monkeypatch, lift, cm, up=lambda lift: lift.h)
     else:
         lowered(monkeypatch, lift, cm)
+
+
+@pytest.mark.parametrize("camera", [None, 0.004, -0.009, 0.013])
+@pytest.mark.parametrize("cm, mps", [(12.0, 0.0705 * 1.14), (20.0, 0.0705 * 1.2), (20.0, 0.0705 * 1.3)])
+def test_a_lift_faster_than_its_table_is_down_with_a_little_left_in_the_count(tmp_path, monkeypatch, cm, mps, camera):
+    """The lead 2026-12-30: 10 % faster, the forks at the rail's end had 1 cm left in the count and the round ended there."""
+    lift, rows = Lift(tmp_path, high=cm / 100, mps=mps), []
+    lift.put = lambda kind, **kw: rows.append((kind, kw))
+    lowered(monkeypatch, lift, cm, up=None if camera is None else lambda lift: camera)
+    assert lift.asked_up == 1 and pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+    near = dict(rows)["near_the_end"]
+    assert near["left_m"] > pp.ROOM_ABOVE_M and near["camera_m"] == camera
+
+
+def test_the_camera_seeing_them_up_has_them_lowered_once_more_and_then_a_person_look(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.188, floor=0.020)
+    with pytest.raises(pp.End, match="약 2 cm 위에서 걸린"):
+        lowered(monkeypatch, lift, 18.8, up=lambda lift: lift.h)
+    assert lift.asked_up == 2 and not pp.pg.noted(SimpleNamespace(looks=tmp_path))["down"]
+    n = len(lift.presses)
+
+    def gone_after(lift):  # what they stood on gave way
+        up, lift.floor = lift.h, 0.0
+        return up
+
+    (tmp_path / "b").mkdir()
+    lift = Lift(tmp_path / "b", high=0.188, floor=0.020)
+    lowered(monkeypatch, lift, 18.8, up=gone_after)
+    assert lift.h == 0.0 and len(lift.presses) <= n
+
+
+def test_seen_up_and_then_not_seen_is_still_the_persons(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.188, floor=0.020)
+    with pytest.raises(pp.End, match="위에서 걸린"):
+        lowered(monkeypatch, lift, 18.8, up=lambda lift: 0.02 if lift.asked_up == 1 else None)
+
+
+def test_far_over_the_counts_error_no_camera_is_asked(tmp_path, monkeypatch):
+    lift = Lift(tmp_path, high=0.12, floor=0.07)
+    with pytest.raises(pp.End, match="위에서 걸린"):
+        lowered(monkeypatch, lift, 12.0, up=lambda lift: 0.0)
+    assert lift.asked_up == 0
 
 
 def test_a_way_down_the_current_was_not_told_in_is_no_floor(tmp_path):
