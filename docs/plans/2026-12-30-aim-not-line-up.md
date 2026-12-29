@@ -46,9 +46,24 @@ By condition the aimed way is as good or better in twelve. The camera reading th
 473 against 494 of 600 in a second lot (touched 52 against 44). At 1.0° the two are even, and on the truck the angle's lasting error is not known better than 1°.
 Lining up first once a way in had been left did not help there (470 of 600).
 
-## On the mock truck
+## On the mock truck (easier than the truck)
 
-(results)
+The same HIL tests on main (8e6538195) and here:
+
+| | main | aimed |
+|---|---|---|
+| from the first look until in, 30 ways in of the rounds, median / mean / max | 44 / 47 / 124 s | 32 / 41 / 119 s |
+| drives to line up / ways in backed out of, in those 30 | 25 / 1 | 12 / 2 |
+| a whole round, 49 that ended in both, median | 152 s | 141 s |
+| the pallet put down, turned from its mark, median / max | 0.4 / 3.2 deg | 0.5 / 2.8 deg |
+| the same, beside its mark, median / max | 1.1 / 6.5 cm | 1.4 / 5.5 cm |
+| touched, of 60 rounds | 0 | 0 |
+
+A pallet marked turned by 30 deg is still lined up with first, about as long as before. One round was slower by more than 5 s: the steering that jumps with
+the blades in, 20 to 34 s.
+
+`test_on_the_mock_days_wheels` (wheels standing apart, which read far more turn than the truck makes): main lines up eight times and ends without
+getting in. Here it got in every time, with 3 or fewer drives in two runs and 4 in two others, where the test asks for 3 at most.
 
 ## Not known
 
