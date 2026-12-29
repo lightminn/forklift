@@ -98,55 +98,72 @@ HELD_S = 1.5  # a reading so old is the camera's word yet, the drive time since 
 PLACE_M = 0.010  # from place to place the floor alone changes a reading by so much, the forks still (truck 2026-12-29: -13 to +8 mm)
 COAST_S = 0.7  # after the lift's drive the forks may move on so long
 JUMP_M, JUMP_SHARE = 0.020, 0.25  # what a reading may differ from the height told: the place, and so much of the way driven since
-AGREE, AGREE_M = 4, 0.006  # so many readings alike against it are right, it is wrong
+AGREE, AGREE_M, AGREE_S = 4, 0.006, 3.0  # so many readings alike against it, none older, are right: it is wrong
 
 
 @dataclass(frozen=True)
 class Height:
-    m: float | None  # of the forks over the room's floor
+    m: float | None  # of the forks over their lowest, the end of the lift's rail
     source: str  # "camera", "time", or "none"
     camera_age_s: float | None = None  # since the last reading taken
 
 
 class ForkHeight:
-    """The camera's readings and the drive time's count as one height. While the lift is driven the truck stands and the readings'
-    change is good to a millimetre: the height goes by it. Else it stays as it was and only follows a reading further off than one
-    place's floor is from another's. ``down_m``: the lens over the floor with the forks down. The caller tells the count (``timed_m``)
-    at each moment and at each frame."""
+    """The camera's readings and the lift's drive time as one height. While the lift is driven the truck stands and the readings' change is
+    good to a millimetre: the height goes by it. Else it stays as it was and only follows a reading further off than one place's floor is
+    from another's. ``down_m``: the lens over the floor with the forks at their lowest; ``top_m``: the lift's top.
 
-    def __init__(self, down_m: float, surfaces_m=(0.0,)):
-        self.down_m, self.surfaces = float(down_m), tuple(surfaces_m)
-        self.off = 0.0  # the height told less the count
-        self.at = self.count_at = self.camera_at = None  # of the last reading taken: s, the count, the height it gave
-        self.moved_s = None  # when the count last changed
-        self.against: list[float] = []
+    ``driven_m``, at each moment and at each frame: the way the lift was driven by its time, up less down, on past either end -- a count
+    that stops at 0 hides what the forks still do (Codex 2026-12-29: 6 cm for 2 s)."""
 
-    def seen(self, at_s: float, timed_m: float, lens_m: float | None) -> bool:
-        """A frame's reading (None: no floor in it). True: taken. ``surfaces_m``: what else than the floor may lie level under the
-        lens; the one that fits the height told best is meant."""
+    def __init__(self, down_m: float, top_m: float, platforms_m=()):
+        self.down_m, self.top_m, self.platforms = float(down_m), float(top_m), tuple(platforms_m)
+        self.off = 0.0  # the height told less the way driven
+        self.at = self.driven_at = self.camera_at = None  # of the last reading taken: s, the way driven, the height it gave
+        self.moved_s = None  # when the way driven last changed
+        self.against: list[tuple[float, float]] = []
+
+    def stands_at(self, height_m: float, driven_m: float) -> None:
+        """The height known otherwise: the rail's end that held the motor, the start of a run."""
+        self.off, self.against = float(height_m) - float(driven_m), []
+
+    def _told(self, driven_m: float) -> float:
+        """The height by the way driven since; what was driven on against an end was no way."""
+        told = min(self.top_m, max(0.0, driven_m + self.off))
+        self.off = told - driven_m
+        return told
+
+    def seen(self, at_s: float, driven_m: float, lens_m: float | None) -> bool:
+        """A frame's reading (None: no floor in it). True: taken. One that has the forks lower by the height of a platform there is (
+        ``platforms_m``) has its top for the floor, and says nothing."""
         if lens_m is None:
             return False
-        told = timed_m + self.off
-        high = min((lens_m - self.down_m + s for s in self.surfaces), key=lambda h: abs(h - told))
-        since = 0.0 if self.count_at is None else abs(timed_m - self.count_at)
-        if self.at is not None and abs(high - told) > JUMP_M + JUMP_SHARE * since:
-            self.against = [o for o in self.against if abs(o - high) < AGREE_M][-AGREE:] + [high]
+        since = 0.0 if self.driven_at is None else abs(driven_m - self.driven_at)
+        if since > 0.0005:
+            self.moved_s = float(at_s)
+        lifting = self.camera_at is not None and self.moved_s is not None and at_s - self.moved_s <= COAST_S
+        before = None if self.driven_at is None else self.driven_at + self.off  # before the way since is taken to an end
+        told, high = self._told(driven_m), lens_m - self.down_m
+        room = JUMP_M + JUMP_SHARE * since
+        if self.at is not None and abs(high - told) > room:
+            if any(abs(high + p - told) <= room for p in self.platforms):
+                return False
+            self.against = [(t, h) for t, h in self.against if at_s - t <= AGREE_S and abs(h - high) < AGREE_M][-AGREE:] + [(at_s, high)]
             if len(self.against) < AGREE:
                 return False
             told = high
-        elif since > 0.0005:
-            self.moved_s = float(at_s)
-        if self.camera_at is not None and self.moved_s is not None and at_s - self.moved_s <= COAST_S and not self.against:
-            told = self.count_at + self.off + high - self.camera_at
+        elif lifting:
+            told = before + high - self.camera_at
         told = min(high + PLACE_M, max(high - PLACE_M, told))
-        self.off, self.at, self.count_at, self.camera_at, self.against = told - timed_m, float(at_s), float(timed_m), high, []
+        self.off, self.at, self.driven_at, self.camera_at, self.against = told - driven_m, float(at_s), float(driven_m), high, []
+        self._told(driven_m)
         return True
 
-    def now(self, at_s: float, timed_m: float | None) -> Height:
-        if timed_m is None:
+    def now(self, at_s: float, driven_m: float | None) -> Height:
+        if driven_m is None:
             return Height(None, "none")
         age = None if self.at is None else max(0.0, at_s - self.at)
-        return Height(max(0.0, timed_m + self.off), "camera" if age is not None and age <= HELD_S else "time", age)
+        return Height(self._told(driven_m), "camera" if age is not None and age <= HELD_S else "time", age)
 
 
 __all__ = ["FloorSeen", "ForkHeight", "Height", "floor_under"]
