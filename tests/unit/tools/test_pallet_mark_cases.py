@@ -61,7 +61,7 @@ def test_the_truck_drawn_is_the_one_pallet_go_plans_with(tmp_path, monkeypatch):
         repo=str(REPO),
         setup=pg.pl.setup(REPO),
         wheelbase_m=0.66,
-        runs_dir=str(tmp_path),
+        runs_dir=str(tmp_path), looks=tmp_path,
     )
     fp = pg.Go(c, None, a).footprint
     _close(TABLE["truck_m"], [fp.front_m, fp.rear_m, fp.half_width_m])
