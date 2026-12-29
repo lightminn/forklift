@@ -54,13 +54,17 @@ def test_a_map_late_for_less_than_a_second_opens_no_hold():
     assert holds(r) == [] and r.core.commands.status == "running"
 
 
-def test_ten_seconds_without_a_map_keep_the_mission_for_a_person():
+def test_ten_seconds_without_a_map_disarm_the_truck_and_it_goes_on_with_the_next_one():
     r = late_at("transport")
     seconds(r, 10.0)
     assert r.core.commands.status == "running"
     seconds(r, 0.6)  # the first 0.1-0.4 s were not late yet
-    assert r.core.commands.status == "running" and r.loop.kept_for_person
+    assert r.core.commands.status == "running" and r.permit.rearming and not r.loop.kept_for_person
     assert any(x.reason == "layer_latency_exceeded" and x.branch == "emergency" for x in r.loop.records[-40:])
+    seconds(r, 25.0)
+    held(r, False)
+    run_until(r, lambda rec: r.core.commands.status == "idle")
+    assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
 
 
 def test_a_map_late_again_and_again_is_told_and_the_truck_goes_on():
