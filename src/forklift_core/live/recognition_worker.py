@@ -238,7 +238,8 @@ def _compute(fz: Frozen, *, read) -> Result:
     params = fz.params
     if fz.stage == "C" and fz.handoff is not None and getattr(params, "whole_frames", 0):
         # the look is for the place C's window is about, in the truck's own frame
-        params = replace(params, look_at=(*compose(inverse(base), b_face_odom(fz)), *c_window(fz)[0]))
+        half_m, half_deg = c_window(fz)[0]
+        params = replace(params, look_at=(*compose(inverse(base), b_face_odom(fz)), half_m, min(half_deg, SEARCH_DEG)))
     reads = read(fz.frames, fz.spec, fz.stage, params, through)
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
@@ -271,9 +272,10 @@ def _compute(fz: Frozen, *, read) -> Result:
     frames = dec.frames
     low = tuple(blade_way.moved(r.low, base).astype("f4") for r in reads if r.low is not None)
     if dec.status != "c_result":
-        # nothing read, none of it held for not a pallet: moving may read it (design 2.1); two pallets never
+        # nothing read, none of it held for not a pallet: moving may read it (design 2.1). Two places told: looked at again
+        # too -- a foot before the one pallet had it so (docs/validation/2026-12-29-made-looks.md)
         return Result(fz, dec.status, (), (), frames=frames, low=low,
-                      relook=dec.status == "c_unresolved" and not dec.non_pallet, two_seen=dec.ambiguous > 0,
+                      relook=not dec.non_pallet, two_seen=dec.ambiguous > 0 or dec.status == "c_ambiguous",
                       ahead=tuple(r.ahead for r in reads))
     face_odom = compose(inverse(fz.correction), dec.face)
     why = bd.range_check_c(dec.face, rng, deck_depth_m=fz.deck_depth_m)
@@ -318,7 +320,10 @@ def b_gate(cand: Candidate, res: Result, correction) -> str | None:
 
 RELOOK_WINDOW = (0.15, 15.0)  # m, deg about B's pallet centre: B's own error 12 cm / 15 deg inside it (plan 3.2)
 # about a pallet a person put on the map and no camera has seen yet (docs/plans/2026-12-25-one-press-camera.md)
-MAP_WINDOW = (0.30, 20.0)
+# -- as far turned as B takes a picked one (``pick_half_deg``): the search finds it at 40 deg, and 20 threw the right place away
+# (docs/validation/2026-12-29-made-looks.md)
+MAP_WINDOW = (0.30, 45.0)
+SEARCH_DEG = 20.0  # the whole shape's search begins so far either way and goes on from there
 
 
 def c_window(fz: Frozen) -> tuple:
@@ -342,12 +347,12 @@ def c_range(fz: Frozen, correction) -> bd.Range:
     """The placement range C is judged against under ``correction``: the taped one, fixed in the map -- or, for a pallet
     picked by hand (plan 2026-12-17), the taped range's widths around B's registered pallet, which moves with the
     correction as the faces do (Codex round 1 P2-4), never the wide search."""
-    wide = tuple(fz.relook_window or ()) == MAP_WINDOW
+    wide = fz.relook_window is not None and fz.relook_window[0] >= MAP_WINDOW[0]  # a record's too, whose turn was 20
     if not fz.range_map.picked and not wide:
         return fz.range_map
     half = (float(fz.decision["range_half_m"]), float(fz.decision["range_half_deg"]))
     if wide:  # nobody has seen it yet: as far around the place on the map as the look itself takes it
-        half = tuple(max(a, b) for a, b in zip(half, MAP_WINDOW, strict=True))
+        half = tuple(max(a, float(b)) for a, b in zip(half, fz.relook_window, strict=True))
     return bd.Range(*bd.pallet_centre(compose(correction, b_face_odom(fz)), fz.deck_depth_m), *half, picked=True)
 
 
