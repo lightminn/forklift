@@ -426,6 +426,10 @@ test("what cannot be done is told as the places are marked", () => {
   assert.deepEqual(limitsOf({ ...MARKS, platforms: [], hub: HUB }), []);
   assert.match(limitsOf({ ...MARKS, platforms: on, hub: HUB }).join(), /바닥에 있는 팔레트만/);
   assert.match(limitsOf({ pallet: MARKS.drop, drop: MARKS.pallet, platforms: on, hub: HUB }).join(), /바닥에만 내려놓/);
+  const drop = (most) => limitsOf({ pallet: MARKS.drop, drop: MARKS.pallet, platforms: on, hub: HUB, most }).join();
+  assert.equal(drop(0.162), "");
+  assert.match(drop(0), /바닥에만 내려놓/);
+  assert.match(drop(0.09), /높습니다. 9 cm 까지/);
   assert.match(limitsOf({ pallet: [4, 3, 90], drop: [4.1, 3.1, 40], hub: HUB }).join(), /겹칩니다/);
   assert.deepEqual(limitsOf({ pallet: [4, 3, 0], drop: [4, 3.5, 0], hub: HUB }), []);
   const reg = (registered) => limitsOf({ ...MARKS, hub: { survey: { drive_map: { map_id: "m1" }, registered } } }).join();
@@ -751,4 +755,38 @@ test("what the walls say to the drop stands on the card with a press that moves 
   assert.deepEqual([card.go.act, card.side[0][0]], ["start", "drop_shift"]);
   assert.deepEqual(operateView(v).side, []);
   assert.deepEqual(operateView({ ...v, walls: { text: "x", to: null } }).side, []);
+});
+
+// ------------------------------------------------------------------ onto a platform
+const high = (chosen_m, max_m = 0.162) => ({ drop_height: { chosen_m, max_m, off: null } });
+test("the platform's height goes with the drop, and the floor's after it", () => {
+  const job = { kind: "start", ...MARKS, camera: true };
+  const asks = (chosen, h) => { const st = real({ lease: { holder: ME } }, high(chosen)); const what = nextOfOperate({ job: { ...job, high: h }, st, hub: HUB, hasLease: true }); return what === "place_drop" ? operateRequest(what, { job: { ...job, high: h }, st }).fields.surface_m : what; };
+  assert.equal(asks(0, 0.12), 0.12);
+  assert.equal(asks(0.12, 0), 0);
+  assert.equal(asks(0.1, 0.12), 0.12);
+  assert.equal(asks(0.12, 0.12), "confirm");
+  assert.equal(asks(0, 0), "confirm");
+  const old = real({ lease: { holder: ME } }); // a vehicle without heights: as before
+  assert.equal(nextOfOperate({ job: { ...job, high: 0.12 }, st: old, hub: HUB, hasLease: true }), "confirm");
+  assert.equal("surface_m" in operateRequest("place_drop", { job: { ...job, high: 0 }, st: old }).fields, false);
+});
+
+test("a drop the vehicle does not take is told, with the places to move", () => {
+  const card = operateView({ st: real({ lease: { holder: ME } }, high(0)), hub: HUB, marks: MARKS, hasLease: true, clientId: ME, now: 10000, task: { job: { kind: "start", ...MARKS, high: 0.3, camera: true, at: 9000, wants: null }, refused: { step: "place_drop", why: "lift_plan:surface_too_high", from: 9500 } } });
+  assert.match(card.title, /받지 않았습니다/);
+  assert.match(card.text, /승강이 닿지 않는 높이/);
+  assert.deepEqual(card.marks, ["pallet", "drop"]);
+});
+
+test("a pallet remembered on a platform is not waited for: the camera reads none there", () => {
+  const st = real({ lease: { holder: ME }, recognition: { approved: true, registration: null } }, { pick_height: { chosen_m: 0, now_m: 0.12, max_m: 0.19 } });
+  const card = operateView({ st, hub: HUB, marks: MARKS, hasLease: true, clientId: ME, now: 10000, task: { job: { kind: "start", ...MARKS, camera: true, at: 9000, wants: null }, refused: null } });
+  assert.match(card.title, /플랫폼 위의 팔레트/);
+  assert.deepEqual(card.side, [["blind", "카메라 없이 가기"]]);
+});
+
+test("a raise that ended short says how little is left over the platform", () => {
+  const st = real({ mode: "AUTO", lease: { holder: ME }, mission: { status: "running", mission_id: "m1", phase: "lift", end_reason: null }, operator_request: { kind: "lifted", serial: 8, drop_room_m: 0.012 } });
+  assert.match(operateView({ st, hub: HUB, live: true, marks: MARKS, hasLease: true, clientId: ME, now: 10000, task: { job: null, refused: null } }).text, /덜 올라왔습니다.*1\.2 cm/);
 });
