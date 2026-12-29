@@ -86,16 +86,17 @@ def test_the_pallets_place_is_where_the_truck_stands_not_where_it_was_sent():
 
 
 def test_the_face_is_where_the_way_in_left_it_and_what_the_drive_fell_short_is_kept(tmp_path, monkeypatch):
-    """0.998 m ahead of the axle and 2 cm aside, not 1.015: the truck, 2026-12-23. The drive ended 4 cm short."""
+    """0.998 m ahead of the axle and 2 cm aside, not 1.015: the truck, 2026-12-23. It is sent where the pallet comes to the mark all the
+    same (until 2026-12-30: 2 cm beside it). The drive ended 4 cm short."""
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     a = SimpleNamespace(looks=tmp_path)
     pp.pg.note(a, pose=[-0.998, 0.02, 0.0])
     c = Console(at=(0.0, -0.04, 0.0))
     c.counts = lambda: [70, 80]
     a = there(c, looks=tmp_path)
-    assert a.placed == pytest.approx([4.0 + 0.02, 1.0 - 0.04 - 0.017, 90.0], abs=0.002)
+    assert a.placed == pytest.approx([4.0, 1.0 - 0.04, 90.0], abs=0.002)
     m = pp.pg.noted(a)
-    assert m["short"] == dict(pose=[pytest.approx(-0.057, abs=1e-6), 0.0, 0.0], counts=[70, 80], boot=5, face=a.placed) and m["pose"] == [-0.998, 0.02, 0.0]
+    assert m["short"] == dict(pose=[pytest.approx(-0.04, abs=1e-6), 0.0, 0.0], counts=[70, 80], boot=5, face=a.placed) and m["pose"] == [-0.998, 0.02, 0.0]
 
 
 def test_a_place_only_planned_is_said_to_be(capsys):

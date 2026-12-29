@@ -91,10 +91,10 @@ def outline(sh):
     return [math.ceil(front * 100) / 100, REAR_M, HALF_M]
 
 
-def standing(at, sh):
-    """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it."""
-    w, back = math.radians(at[2]), sh.axle_tip - sh.insert
-    return (at[0] - back * math.cos(w), at[1] - back * math.sin(w), w)
+def standing(at, sh, kept=None):
+    """The rear axle's map pose with the pallet's face at ``at`` (x, y, deg) and the blades in it: straight and in the middle, or as
+    ``kept`` (pg.on_forks) says it stands on them."""
+    return after((at[0], at[1], math.radians(at[2])), kept or (sh.insert - sh.axle_tip, 0.0, 0.0))
 
 
 def on_platform(drawn, at, sh, kept=None):
@@ -104,11 +104,12 @@ def on_platform(drawn, at, sh, kept=None):
     if got is None:
         return None
     platform, high, lip = got
-    w = math.radians(at[2])
-    back = lambda p, m: [p[0] - m * math.cos(w), p[1] - m * math.sin(w), p[2]]  # noqa: E731
-    room = DEEP_M if kept is None else min(DEEP_M, max(0.02, -kept[0] - (sh.axle_tip - BLADE_M) - BODY_M))
+    w, turn = math.radians(at[2]), 0.0 if kept is None else kept[2]
+    back = lambda p, m, w=w: [p[0] - m * math.cos(w), p[1] - m * math.sin(w), p[2]]  # noqa: E731
+    room = DEEP_M if kept is None else min(DEEP_M, max(0.02, -kept[0] - (sh.axle_tip - BLADE_M) - BODY_M - HALF_M * abs(math.sin(turn))))
     at = back(at, max(0.0, lip - room))
-    return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M), "on_m": high, "platform": list(platform)}
+    # straight on from there is the truck's way, not the pallet's, where it stands turned on the forks
+    return {"at": at, "before": back(at, pg.way_off(platform, at, sh) + BEFORE_M, w + turn), "on_m": high, "platform": list(platform)}
 
 
 def room_asked(put):
@@ -198,16 +199,17 @@ async def goto(c, a):
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
+    kept = None if pg.noted(a).get("leaving") else pg.on_forks(a)
     must, put, moved = c.must, None, (0.0, 0.0, 0.0)  # moved: the platforms from where they are drawn to where they were seen
 
     def drop():
         """Asked at every way planned: the platforms come with the truck's place on the map."""
         nonlocal put
         drawn = ((c.state.get("goto") or {}).get("localize") or {}).get("platforms")
-        put = on_platform([[*after(moved, p), *p[3:]] for p in drawn or ()], a.at, sh, pg.on_forks(a))
+        put = on_platform([[*after(moved, p), *p[3:]] for p in drawn or ()], a.at, sh, kept)
         if put is not None and put["on_m"] > (top := high_put_m(pg.lift_table(a))):
             raise End(f"플랫폼 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
-        return standing(a.at if put is None else put["before"], sh)
+        return standing(a.at if put is None else put["before"], sh, kept)
 
     spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or drop()  # a goal this stage left waiting: its own
 
@@ -224,11 +226,11 @@ async def goto(c, a):
     mine = {"camera_on": no_camera, "marked": lambda a, _: (drop(), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
-    x, y, w = standing(a.at, sh)
+    x, y, w = standing(a.at, sh, kept)
     say(f"놓을 곳: 팔레트 앞면이 지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}°, 뒷바퀴 축은 ({x:.2f}, {y:.2f}). 길을 찾습니다", big=True)
     # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
     ahead = sh.axle_tip - sh.insert
-    px, py, pw = (None if pg.noted(a).get("leaving") else pg.on_forks(a)) or (-ahead, 0.0, 0.0)
+    px, py, pw = kept or (-ahead, 0.0, 0.0)
 
     def face_from(pose):
         x, y, turn = pose[0], pose[1], pose[2] - pw
@@ -278,13 +280,12 @@ async def goto(c, a):
         say("여기서 곧게 들어가면 팔레트가 플랫폼 밖으로 나가서, 본 자리에 맞춰 한 번 더 섭니다")
     x, y, w = spot if here is None else here
     if put is not None:
-        spot = standing(put["at"], sh)  # the rest of the way is straight on, the forks up
-    off = 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh)[:2])
-    face = face_from((x, y, w))
+        spot = standing(put["at"], sh, kept)  # the rest of the way is straight on, the forks up
+    off = 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh, kept)[:2])
+    face, to = face_from((x, y, w)), face_from(spot)
     a.placed = [round(face[0], 3), round(face[1], 3), round(face[2], 1)]
     # not told where it stands: before a platform it is taken to be where it was sent, for the forks are not to come down short of it
-    short = None if here is None and put is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
-                                       + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))
+    short = None if here is None and put is None else (to[0] - face[0]) * math.cos(w) + (to[1] - face[1]) * math.sin(w)
     c.put("place", face=a.placed, by=a.placed_by, spot=spot, pose=here, short_m=short)
     with contextlib.suppress(OSError):  # not written down: put down where it stands
         pg.note(a, put=put, short=None if short is None else dict(pose=[-short, 0.0, 0.0], counts=list(c.counts()), boot=pg.boot(a), face=a.placed))

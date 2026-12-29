@@ -27,7 +27,10 @@ the ground's end behind, an aisle's or a trailer's walls beside it, and what the
 Two old ends went with it: a blocked look counts anew after a clear one, and ways not found count since the last one driven. Seven cm nearer and back again
 without a sure read is done three times, then the drive to line up (it went on without an end in a 1.89 m aisle). `~/hwday_looks/always_line_up` brings the old behaviour back. The operating run is not touched.
 
-The pallet then lies on the forks as much turned as the truck went in; the put down takes that from the last look already.
+The pallet then lies on the forks as much turned as the truck went in. The put down makes up for it: `pallet_put.standing` places the truck by
+how the last look had the pallet on the forks (`pg.on_forks`), so the pallet comes to the mark and not the truck. Before a platform the truck
+stands on its own way in, and keeps its front corner off the edge where it stands turned to it. The first HIL list, without that, put the pallets
+3 to 4 degrees turned (main: 1 or less).
 
 ## In the simulation (`tools/pallet_align_sim.py`, `truck_*`)
 

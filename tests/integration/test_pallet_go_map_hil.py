@@ -796,7 +796,7 @@ def pushed_on_the_way(job):
 
 
 def pushed_after_the_first_look(job):
-    job.until(lambda: job.doing("drive"))
+    job.until(lambda: job.doing("drive") or job.doing("aim"))
     job.cam.place(off(FACE, 0.05, -0.10, -5.0))
 
 
@@ -829,7 +829,7 @@ def cut_for_minutes(job):
 
 
 def cut_at_the_align(job):
-    job.until(lambda: job.doing("drive"))
+    job.until(lambda: job.doing("drive") or job.doing("aim"))
     job.feed.cut, job.at = True, time.monotonic()
 
 
