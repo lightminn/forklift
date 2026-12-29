@@ -59,7 +59,8 @@
 ## 10-2, 10-3 에서 총괄이 볼 것
 
 더 서거나 재는 일은 없다. 서서 본 프레임은 평소에도 모두 남아, 첫 보기가 비스듬한 자리의 기록이 된다. 지금 있는 기록은
-[어떤 자리의 기록이 있나](../validation/2026-12-29-whole-pallet-reads.md) 8 절에 있다.
+[어떤 자리의 기록이 있나](../validation/2026-12-29-whole-pallet-reads.md) 8 절에 있다. 만든 화면으로 미리 본 것은
+[여기](../validation/2026-12-29-made-looks.md)에 있다.
 
 운용 기록 폴더의 `run.jsonl` 에서 `recognition_observed` 줄을 차례로 본다.
 

@@ -1090,8 +1090,8 @@ def test_the_insert_is_told_where_the_truck_is_from_the_third_read_only_with_the
         assert look.seen == pytest.approx((-0.012, 0.02))
     # the last three, steered by or not, and when the newest was taken (docs/plans/2026-12-29-lines-up-again.md)
     assert look.newest[:2] == pytest.approx((-0.012, 0.02 if on else 0.0)) and look.newest[2] <= _now(14)
-    # the face read 0.90 m before the axle, 10 cm rolled on since
-    assert look.newest[3] == pytest.approx(0.90 - (0.10 if on else 0.0), abs=0.003)
+    # the face read 0.90 m before base_link, the axle 0.34 m behind that, 10 cm rolled on since
+    assert look.newest[3] == pytest.approx(0.90 + 0.34 - (0.10 if on else 0.0), abs=0.003)
     took = look.newest[2]
     pool.read_ = lambda *a: [(DeckRead(None, "few_points", (), 0, None, None), None)]
     _feed(r, 5, start=15)

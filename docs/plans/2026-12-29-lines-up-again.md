@@ -42,4 +42,27 @@ tips and its own angle, taken 12 to 3 cm before the face and carried straight on
 
 ## Results
 
-Pending: the same nine scenes with the return on and off, and with 12, 16 and 20 mm asked at the line-up.
+Mock with the errors of the truck's records of 2026-12-21 to 28. It is easier than the truck. The return on (with the fixes of
+both reviews) against off (the file `goes_in_aside`), the same seeds; the same seed is not the same run twice.
+
+| | seeds 0-2, 9 scenes | | seeds 3-6, 12 scenes | |
+|---|---|---|---|---|
+| | off | on | off | on |
+| finished | 9 | 9 | 12 | 12 |
+| a blade through a leg | 0 | 1 (6.0 mm) | 0 | 0 |
+| less than 5 mm of room | 2 (0.3, 3.4) | 1 (that one) | 0 | 0 |
+| least room, mm | 0.3 | -6.0 | 20.2 | 8.8 |
+| the person called | 0 | 0 | 0 | 0 |
+| ways in ended before the face | - | 2 | - | 1 |
+
+Seeds 3-6 are `b_left_turned_30`, `b_right_turned_30` and `off_20` alone.
+
+- The two that had 0.3 and 3.4 mm of room without it went back once each and ended with 35.6 and 24.6 mm, 62 and 68 s later.
+- The one way back of the seeds 3-6 was not needed: without it that seed ended with 29.7 mm. It cost 63 s.
+- **Not caught:** the truck of `off_20`, seed 0, turned 1.25 degrees beside its wheels after the tips were in, and a blade went 6 mm
+  through a leg. The return looks before the face only. Whether the truck turns so there is asked of its records: in its seven ways in
+  of 2026-12-28 the wheels and, where there was one, the gyro had it turn less than 0.13 degrees after the face.
+- 12 mm stays (lead, 2026-12-29): with 16 and 20 mm asked at the line-up, 2 of 9 runs touched each, against 0 of 9 with 12.
+
+What to see on the truck: the `insert_aside` rows (when it went back and by how much), `ends_gap_m` in the `deck_track` rows against where
+the insert ended.

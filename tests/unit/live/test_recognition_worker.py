@@ -384,6 +384,24 @@ def test_a_same_face_tie_picks_the_same_odom_fit_under_any_correction():
     assert picks[0] == pytest.approx(picks[1]) and picks[0][1] == pytest.approx(0.004)
 
 
+@pytest.mark.parametrize("turn, taken", [(15.0, True), (30.0, True), (-40.0, True), (50.0, False)])
+def test_a_pallet_standing_turned_from_its_place_on_the_map_is_taken(turn, taken):
+    """docs/validation/2026-12-29-made-looks.md: read right at 25 and 30 deg, and thrown away as out of the window."""
+    fz = _c_fz(b_face_odom=(0.34 + 0.80, 0.05, 0.0))
+    x, y, w = bd.pallet_centre((0.80, 0.05, 0.0), fz.deck_depth_m)
+    a = math.radians(turn)  # turned about its middle
+    face = _e(x - math.cos(a) * fz.deck_depth_m / 2, y - math.sin(a) * fz.deck_depth_m / 2, a)
+    fz = dataclasses.replace(fz, relook_window=rw.MAP_WINDOW, frames=tuple(range(3)))
+    res = rw.compute(fz, read=lambda *a: [bd.FrameRead((face,))] * 3)
+    assert (res.status == "c_result") is taken
+
+
+def test_a_records_window_about_the_map_keeps_the_turn_it_was_looked_at_with():
+    fz = dataclasses.replace(_c_fz(), relook_window=(0.30, 20.0))
+    assert rw.c_range(fz, (0.0, 0.0, 0.0)).half_m == 0.30 and rw.c_range(fz, (0.0, 0.0, 0.0)).half_deg == 20.0
+    assert rw.c_range(dataclasses.replace(fz, relook_window=rw.MAP_WINDOW), (0.0, 0.0, 0.0)).half_deg == 45.0
+
+
 @pytest.mark.parametrize("stage, whole, at", [("C", 3, True), ("C", 0, False), ("B", 3, False)])
 def test_cs_whole_read_is_told_where_its_window_is_in_the_trucks_own_frame(stage, whole, at):
     """``look_at``: B's face in base_link and the window's half sizes."""
@@ -397,7 +415,7 @@ def test_cs_whole_read_is_told_where_its_window_is_in_the_trucks_own_frame(stage
 
     fz = _c_fz(b_face_odom=(0.34 + 0.80, 0.05, 0.1)) if stage == "C" else _frozen()
     fz = dataclasses.replace(fz, params=BundledParams(whole_frames=whole), frames=tuple(range(15)),
-                             decision=DEC | {"n_c_frames": 15, "n_b_frames": 15}, relook_window=(0.30, 20.0) if stage == "C" else None)
+                             decision=DEC | {"n_c_frames": 15, "n_b_frames": 15}, relook_window=rw.MAP_WINDOW if stage == "C" else None)
     res = rw.compute(fz, read=read)
     got = seen["params"].look_at
     assert (got is not None) == at and len(seen["frames"]) == 15

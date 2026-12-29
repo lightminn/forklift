@@ -143,15 +143,34 @@ def test_openings_blocked_in_most_frames_with_no_move_to_make_stop_it(shut_s):
     assert relook(r)["state"] == "person" and relook(r)["why"] == "opening_blocked"
 
 
-def test_two_pallets_in_the_window_go_to_the_person():
+def test_two_places_told_in_the_window_are_looked_at_again_before_the_person_is_called():
+    """docs/validation/2026-12-29-made-looks.md: a foot before the pallet had one look tell two places, and the person was
+    called at once. Two really standing there stay two, and the person has them then."""
     from forklift_core.live import real_recognition as rr
 
     r = watched(**ON)
     two = (bd.Entry(1.75, -0.06, 0.0, "confirmed_shape", (), True, 1.75),
            bd.Entry(1.75, 0.06, 0.0, "confirmed_shape", (), True, 1.75))
     r.loop.recognition.worker = rr.SyncWorker(read=lambda frames, *a: [bd.FrameRead(two) for _ in frames])
-    run(r)
-    assert [st for _, st in observed(r)] == ["c_ambiguous"] and relook(r)["state"] == "person"
+    run(r, 60)
+    assert [st for _, st in observed(r)] == ["c_ambiguous"] * 2 and [e["state"] for e in asked(r)] == ["observing", "person"]
+
+
+def test_two_places_told_once_and_one_at_the_next_look_is_read():
+    r = watched(**ON)
+    two = (bd.Entry(1.75, -0.06, 0.0, "confirmed_shape", (), True, 1.75), bd.Entry(1.75, 0.06, 0.0, "confirmed_shape", (), True, 1.75))
+    one = (bd.Entry(1.75, 0.0, 0.0, "confirmed_shape", (), True, 1.75),)
+    from forklift_core.live import real_recognition as rr
+
+    looks = []
+
+    def read(frames, *a):
+        looks.append(1)
+        return [bd.FrameRead(two if len(looks) == 1 else one) for _ in frames]
+
+    r.loop.recognition.worker = rr.SyncWorker(read=read)
+    run(r, 60)
+    assert [st for _, st in observed(r)] == ["c_ambiguous", "c_result"] and relook(r)["state"] == "read"
 
 
 def test_the_count_is_kept_per_b_registration_not_per_observation():
