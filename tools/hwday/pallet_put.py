@@ -56,6 +56,10 @@ SLOW_M = 0.10  # the last of the way in over it is driven slowly
 THERE_M, TOLD_S = 0.03, 5.0  # as far short of it as it is lowered; waited for the board's boot id
 LET_GO_S = 0.5
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
+# the platform looked at from where the forks go up: the one drawn on 2026-12-29 was 10 cm short of the real one and 4 deg off it
+LOOK_S, LOOK_N = 8.0, 5  # waited for at most, the drawn one is taken then; frames of a look
+OFF_DRAWN = (0.30, 15.0, 0.15)  # m, deg, m of width: farther off the drawn one it is taken to be another thing
+CORNER_ON_DEG = 20.0  # the way in this far from square to its side: the edges seen are not told apart
 OUT_AGAIN, DOWN_AGAIN = "pallet_put.py out", "pallet_put.py down --lift-cm"  # the person's, once they have looked
 
 
@@ -119,6 +123,60 @@ def outside_m(platform, face, sh):
     return far
 
 
+def after(p, q):
+    """Pose ``q`` seen from pose ``p``, in ``p``'s frame's own (x, y, rad)."""
+    c, s_ = math.cos(p[2]), math.sin(p[2])
+    return p[0] + c * q[0] - s_ * q[1], p[1] + s_ * q[0] + c * q[1], p[2] + q[2]
+
+
+def off_drawn(platform, heading, here, seen):
+    """(the move (x, y, rad) of the map that takes the drawn ``platform`` to where the camera has it, why not): ``seen`` is
+    pallet_look.platform's from the truck at ``here``, going in along ``heading``. Its far end is not asked for."""
+    px, py, pw, depth, width, _ = platform
+    q = round((heading - pw) / (math.pi / 2))
+    w = pw + q * math.pi / 2
+    if abs(heading - w) > math.radians(CORNER_ON_DEG):
+        return None, "corner_on"
+    along, across = (width, depth) if q % 2 else (depth, width)
+    edges, aside = seen["edges"], 0.0
+    if "front" not in edges or not {"left", "right"} & set(edges):
+        return None, "edges"
+    if {"left", "right"} <= set(edges):
+        if abs(seen["width_m"] - across) > OFF_DRAWN[2]:
+            return None, "width"
+    else:  # by the side that is in the picture
+        aside = (across - seen["width_m"]) / 2 * (-1.0 if "left" in edges else 1.0)
+    x, y, to = after(here, after(seen["front"], (0.0, aside, 0.0)))
+    fx, fy = px - along / 2 * math.cos(w), py - along / 2 * math.sin(w)
+    turn = math.remainder(to - w, 2 * math.pi)
+    if math.hypot(x - fx, y - fy) > OFF_DRAWN[0] or abs(turn) > math.radians(OFF_DRAWN[1]):
+        return None, "far"
+    c, s_ = math.cos(turn), math.sin(turn)
+    return (x - c * fx + s_ * fy, y - s_ * fx - c * fy, turn), None
+
+
+async def platform_seen(c, a, on_m):
+    """What the camera answers about the platform before the truck, {} for whatever reason it does not: nothing waits for it longer than LOOK_S."""
+    beat, t0, me = a.looks / "live.jpg", time.monotonic(), f"{os.getpid()}-{time.time()}"
+    try:
+        if time.time() - beat.stat().st_mtime > 5.0:
+            return {}
+        tmp = a.looks / "ask.json.tmp"
+        tmp.write_text(json.dumps({"id": me, "teach": None, "far": False, "platform": on_m, "n": LOOK_N}))
+        os.replace(tmp, a.looks / "ask.json")
+        while time.monotonic() - t0 < LOOK_S:
+            c.check()
+            await asyncio.sleep(d.SEND_S)
+            with contextlib.suppress(OSError, ValueError):
+                said = json.loads((a.looks / "answer.json").read_text())
+                if said.get("id") == me:
+                    return said.get("platform") or {}
+        (a.looks / "ask.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {}
+
+
 async def no_camera(*_):
     """``pg.camera_on`` where nothing is looked at."""
 
@@ -129,17 +187,17 @@ async def goto(c, a):
     sh = shape(a)
     if a.until != "there":
         pg.lift_table(a)
-    must, put = c.must, None
+    must, put, moved = c.must, None, (0.0, 0.0, 0.0)  # moved: the platforms from where they are drawn to where they were seen
 
     def drop():
         """Asked at every way planned: the platforms come with the truck's place on the map."""
         nonlocal put
-        put = on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.at, sh, pg.on_forks(a))
+        drawn = ((c.state.get("goto") or {}).get("localize") or {}).get("platforms")
+        put = on_platform([[*after(moved, p), *p[3:]] for p in drawn or ()], a.at, sh, pg.on_forks(a))
         if put is not None and put["on_m"] > (top := high_put_m(pg.lift_table(a))):
             raise End(f"플랫폼 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
         return standing(a.at if put is None else put["before"], sh)
 
-    a.pallet = a.at
     spot = ((c.state.get("goto") or {}).get("snap") or {}).get("pose") or drop()  # a goal this stage left waiting: its own
 
     async def loaded(kind, **f):
@@ -157,30 +215,55 @@ async def goto(c, a):
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh)
     say(f"놓을 곳: 팔레트 앞면이 지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}°, 뒷바퀴 축은 ({x:.2f}, {y:.2f}). 길을 찾습니다", big=True)
-    c.must = loaded
-    try:
-        for k, v in mine.items():
-            setattr(pg, k, v)
-        await pg.goto(c, a)
-    finally:
-        c.must = must
-        for k, v in was.items():
-            setattr(pg, k, v)
-    g = c.state["goto"]
-    # where the goto client believes the truck stands: an arrival may be 0.15 m and 8 deg off the spot
-    st = g.get("status") or {}
-    here = st.get("pose") if st.get("goal_id") == g["ended"]["goal_id"] else None
-    a.placed_by = "planned" if here is None else "arrived"
-    drop()  # as drawn now
+    # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
+    ahead = sh.axle_tip - sh.insert
+    px, py, pw = (None if pg.noted(a).get("leaving") else pg.on_forks(a)) or (-ahead, 0.0, 0.0)
+
+    def face_from(pose):
+        x, y, turn = pose[0], pose[1], pose[2] - pw
+        return [x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn), math.degrees(turn)]
+
+    for last in (False, True):
+        a.pallet, c.must = a.at, loaded
+        try:
+            for k, v in mine.items():
+                setattr(pg, k, v)
+            await pg.goto(c, a)
+        finally:
+            c.must = must
+            for k, v in was.items():
+                setattr(pg, k, v)
+        g = c.state["goto"]
+        # where the goto client believes the truck stands: an arrival may be 0.15 m and 8 deg off the spot
+        st = g.get("status") or {}
+        here = st.get("pose") if st.get("goal_id") == g["ended"]["goal_id"] else None
+        a.placed_by = "planned" if here is None else "arrived"
+        drop()  # as drawn now
+        if put is None or here is None:
+            break
+        t0 = time.monotonic()
+        seen, by, why = await platform_seen(c, a, put["on_m"]), None, "not_seen"
+        if seen:
+            by, why = off_drawn(put["platform"], math.radians(a.at[2]), here, seen)
+        c.put("platform_look", seen=seen, moved=by, why=why, took_s=round(time.monotonic() - t0, 2), drawn=put["platform"], pose=here)
+        if by is None:
+            say("플랫폼을 카메라로 못 맞춤: 지도에 그린 자리로 이어 갑니다")
+            break
+        was_at, at = a.at, after(by, (a.at[0], a.at[1], math.radians(a.at[2])))
+        a.at, moved = [at[0], at[1], math.degrees(at[2])], after(by, moved)
+        say(f"카메라로 본 플랫폼은 그린 자리에서 {math.dist(was_at[:2], a.at[:2]) * 100:.0f} cm, {math.degrees(by[2]):+.1f}° — 본 자리에 놓습니다")
+        drop()
+        face = face_from(here)
+        left = (put["at"][0] - face[0]) * math.cos(here[2]) + (put["at"][1] - face[1]) * math.sin(here[2])
+        if last or outside_m(put["platform"], straight_on(face, left, turn=pw), sh) <= OUTSIDE_M:
+            break  # else somebody would be asked at the end of the way in
+        say("여기서 곧게 들어가면 팔레트가 플랫폼 밖으로 나가서, 본 자리에 맞춰 한 번 더 섭니다")
     x, y, w = spot if here is None else here
     if put is not None:
         spot = standing(put["at"], sh)  # the rest of the way is straight on, the forks up
-    ahead, off = sh.axle_tip - sh.insert, 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh)[:2])
-    # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
-    px, py, pw = (None if pg.noted(a).get("leaving") else pg.on_forks(a)) or (-ahead, 0.0, 0.0)
-    turn = w - pw
-    face = (x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn))
-    a.placed = [round(face[0], 3), round(face[1], 3), round(math.degrees(turn), 1)]
+    off = 0.0 if put is not None else math.dist(spot[:2], standing(a.at, sh)[:2])
+    face = face_from((x, y, w))
+    a.placed = [round(face[0], 3), round(face[1], 3), round(face[2], 1)]
     # not told where it stands: before a platform it is taken to be where it was sent, for the forks are not to come down short of it
     short = None if here is None and put is None else ((spot[0] + ahead * math.cos(spot[2]) - face[0]) * math.cos(w)
                                        + (spot[1] + ahead * math.sin(spot[2]) - face[1]) * math.sin(w))

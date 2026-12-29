@@ -208,6 +208,27 @@ def moved(m, f):
     return c * f[0] - s * f[1] + m[0], s * f[0] + c * f[1] + m[1], f[2] + m[2]
 
 
+def platform(task):
+    """The low platform before the truck, from a stand's depth frames: its front edge's middle and the way into it (x, y, rad) from the
+    rear axle, what perception/platform_outline.py says of it besides; None: not seen. ``on_m``: its surface's height as drawn."""
+    repo, frames, scale, k, on_m, move = task
+    global _SETUP
+    if _SETUP is None:
+        _SETUP = setup(Path(repo))
+    from forklift_core.perception.platform_outline import outline
+
+    z = np.stack(frames)
+    z = np.sort(np.where(z == 0, np.uint16(65535), z), axis=0)[len(frames) // 2]  # each pixel's middle one, those without a depth last
+    v, u = np.nonzero(z != 65535)
+    d, m = z[v, u] * scale, _SETUP["mount"]
+    p = np.stack([(u - k[2]) / k[0] * d, (v - k[3]) / k[1] * d, d], 1) @ m[:3, :3].T + m[:3, 3]
+    got = outline(p, m[:3, 3], surface_m=on_m)
+    if got is None:
+        return None
+    x, y, w = moved(move, (*got.front, got.yaw))
+    return {"front": [x - _SETUP["rear_x"], y, w], "width_m": got.width_m, "surface_m": got.surface_m, "edges": list(got.edges), "misfit": got.misfit}
+
+
 def judge(rows, move, s=None, kind=False):
     """The frames' median face before the forks; ok unless a blade would touch or a thing stands in its way. ``kind``: where
     too few reads are sure, the ones that doubt the legs' depth alone (KIND) count with them (``kind`` in the answer)."""
