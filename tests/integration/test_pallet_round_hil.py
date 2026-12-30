@@ -298,9 +298,10 @@ def test_a_pallet_on_a_platform_not_read_is_gone_to_once_more_with_the_forks_dow
     print("AGAIN", json.dumps({"ends": ends, "least_over_the_platform_mm": round(min(over) * 1000, 1) if over else None, "tries": ev["tries"],
                                "forks_at_the_end_m": round(kept[0].high, 3)}, default=str), flush=True)
     assert out.count("앞자리로 다시 가서 봅니다") == 1 and all(q > 0.0 for q in over), ev
+    assert [t[0] for t in ev["tries"]][:6] == ["goto", "raise", "in", "ready", "goto", "raise"], ev
     if ends:
         return judge(a, cam, ev)
-    assert ev["touched"] is None and ev["done"] == ["goto", "raise"] and a["page"]["code"] == 5 and kept[0].high < 0.01, ev
+    assert ev["touched"] is None and ev["done"] == ["ready", "goto", "raise"] and a["page"]["code"] == 5 and kept[0].high > high, ev
 
 
 @pytest.mark.slow

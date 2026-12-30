@@ -163,6 +163,26 @@ def test_an_unread_pallet_is_gone_to_over_the_map_once_more(rig, capsys):
     assert call(*START) == 1 and len(did) == 3 and json.loads((at / "round.json").read_text())["done"] == []
 
 
+def test_one_on_a_platform_is_gone_to_once_more_with_the_forks_let_down_first(rig):
+    """The lowering is a stage of its own: cut, or the round begun again, it is done before anything drives with the forks where they were."""
+    _, _, _, at = rig
+    did, codes = [], [0, 5, 4, 1]
+
+    def run(cmd):
+        did.append(cmd[1])
+        code = codes.pop(0) if codes else 0
+        if code == 5:  # pallet_go.off_platform's
+            (at / "on_forks.json").write_text(json.dumps({"at": 0, "up": True}))
+        elif cmd[1] == "all" and code == 0:  # pallet_ready.py's
+            (at / "on_forks.json").unlink()
+        return code
+
+    assert pr.main([*START, "--looks", str(at)], run) == 1 and did == ["go", "align", "all", "all"]
+    assert json.loads((at / "round.json").read_text())["done"] == []
+    did.clear()
+    assert pr.main(["next", "--looks", str(at)], run) == 0 and [x for x in did if x != "wheels"][:3] == ["all", "go", "align"]
+
+
 def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, monkeypatch, capsys):
     """A state that did not come, an arming that failed: by the time since the first of them, not by how many."""
     call, did, codes, tmp = rig

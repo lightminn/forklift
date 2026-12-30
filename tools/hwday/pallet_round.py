@@ -19,7 +19,7 @@ The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
 begun again from where the truck stands: five times for one of the leg's own, for 5 min for a trouble that passes by itself (a
 state that did not come, an arming that failed, a wheel's encoder in doubt). A pallet that is not read is gone to over the
-map once more, once in a call, and looked at from there; one on a platform with the forks let down first and raised again there. The next stage's program is started ahead of its turn
+map once more, once in a call, and looked at from there; one on a platform with the forks let down first (``ready``) and raised again there. The next stage's program is started ahead of its turn
 (ahead.py); with a file LOOKS/as_before every stage starts its own and waits 1 s after arming, as on 2026-12-24. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
 import argparse
 import json
@@ -307,6 +307,8 @@ def go_on(path, r, a, run=child):
         if code == UNREAD_CODE and not went_back and r["pallet"]:
             went_back = True
             r["done"] = [x for x in r["done"] if STAGES.index(x) < STAGES.index("goto")]
+            if read(a.looks / "on_forks.json").get("up"):  # before a platform: the forks to the floor first
+                r["ready"], r["done"] = True, []
             keep(path, r)
             print("--- 못 읽어서 앞자리로 다시 가서 봅니다", flush=True)
             continue

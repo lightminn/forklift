@@ -87,6 +87,7 @@ PUSHES = 6  # the wheels stand under the drive: pushed as from a stand, up to th
 TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stand may stand because a blade touches
 SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it went in, whatever the counts say of the room
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
+TIPS_OFF_M = 0.08  # the blades let down so far off a platform as it is drawn: half a blade's width, and what the map's place is off
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 AISLE_M = (1.7, 4.0)  # --aisle: narrower none turns in it, wider needs none of it
@@ -124,8 +125,8 @@ def walls_checked(ap, a):
 
 
 class Unread(End):
-    """The pallet never read from where the truck stands, off it for sure and the forks on the floor (``off_platform``): pallet_round.py
-    goes over the map to the place before it once more."""
+    """The pallet never read from where the truck stands, off it for sure and the forks on the floor, or free to go down to it
+    (``off_platform``): pallet_round.py goes over the map to the place before it once more."""
     code = 5
 
 
@@ -138,20 +139,35 @@ def how_ended(go, end):
     return Unread if end == "not_read" and not go.loop.assumed and not go.on_m else End
 
 
-async def off_platform(c, a, go):
-    """Straight back to where the forks were raised before the platform, and they down to the floor there: as the drive over the map and the
-    next raise begin. False: no room for all of it, the forks stay up."""
-    to = BEFORE_M + go.shape.axle_lens - go.shape.axle_tip
-    if (short := to - go.shape.tip(go.pose)) > ROOM_M:
-        say(f"플랫폼 위 팔레트를 못 읽어 {short:.2f} m 물러나 포크를 내립니다", big=True)
-        await go.shift(-short)
-        go.counted()
-        if go.shape.tip(go.pose) < to - 2 * ROOM_M:
-            return False
-    import pallet_ready
+def tips_over(c, shape, back, keep=0.0):
+    """Whether a blade is within ``keep`` of a platform drawn on the map, the truck ``back`` m straight behind where it stands."""
+    here = (c.state.get("goto") or {}).get("localize") or {}
+    if here.get("status") != "accepted" or not here.get("pose"):
+        return False
+    x, y, w = here["pose"]
+    at = [(x + u * math.cos(w) - v * math.sin(w), y + u * math.sin(w) + v * math.cos(w))
+          for u in (shape.axle_tip - back - 0.1 * n for n in range(4)) for v in shape.blades_at]
+    return any(abs((px - q[0]) * math.cos(q[2]) + (py - q[1]) * math.sin(q[2])) < q[3] / 2 + keep
+               and abs((py - q[1]) * math.cos(q[2]) - (px - q[0]) * math.sin(q[2])) < q[4] / 2 + keep for px, py in at for q in here.get("platforms") or ())
 
-    a.high = None
-    await pallet_ready.lower(c, a)
+
+async def off_platform(c, a, go):
+    """Straight back to where the forks were raised before the platform, farther where a blade is over it there yet: pallet_round.py lets them
+    down here (``up``, for pallet_ready.py) before the drive over the map. False: no room for it, they are over the platform."""
+    to = max(0.0, BEFORE_M + go.shape.axle_lens - go.shape.axle_tip - go.shape.tip(go.pose))
+    while tips_over(c, go.shape, to, TIPS_OFF_M) and to < 1.0:
+        to += 0.01
+    x0 = go.pose[0]
+    for _ in range(4):  # a leg the steering left its line in ends short: on with what is left
+        if (left := to - (x0 - go.pose[0])) <= ROOM_M:
+            break
+        say(f"플랫폼 위 팔레트를 못 읽어 {left:.2f} m 물러납니다", big=True)
+        if await go.shift(-left) is False:
+            break
+    go.counted()
+    if to - (x0 - go.pose[0]) > ROOM_M and tips_over(c, go.shape, 0.0, TIPS_OFF_M / 2):
+        return False
+    note(a, up=True)
     go.on_m = 0.0
     return True
 
