@@ -96,9 +96,20 @@ class Wire(threading.Thread):
                 if first:  # the console asks for its own address
                     data, first = data.replace(f"127.0.0.1:{self.port}".encode(), f"127.0.0.1:{self.to}".encode()), False
                 b.sendall(data)
-        for q in (a, b):
+        self.cut((a, b))
+
+    @staticmethod
+    def cut(pair):
+        for q in pair:
             with contextlib.suppress(OSError):
                 q.shutdown(socket.SHUT_RDWR)
+
+    def both(self, a, b):
+        with a, b:
+            back = threading.Thread(target=self.carry, args=(b, a), daemon=True)
+            back.start()
+            self.carry(a, b, True)
+            back.join()
 
     def run(self):
         until = 0.0
@@ -107,11 +118,8 @@ class Wire(threading.Thread):
                 self.when.pop(0)
                 until = time.monotonic() + self.CUT_S
                 self.cuts.append(time.monotonic())
-                for pair in self.pairs:
-                    for q in pair:
-                        with contextlib.suppress(OSError):
-                            q.shutdown(socket.SHUT_RDWR)
-                self.pairs = []
+                for pair, _ in self.pairs:
+                    self.cut(pair)
             try:
                 a, _ = self.s.accept()
             except TimeoutError:
@@ -121,9 +129,11 @@ class Wire(threading.Thread):
                 a.close()
                 continue
             b = socket.create_connection(("127.0.0.1", self.to))
-            self.pairs.append((a, b))
-            threading.Thread(target=self.carry, args=(a, b, True), daemon=True).start()
-            threading.Thread(target=self.carry, args=(b, a), daemon=True).start()
+            self.pairs.append(((a, b), threading.Thread(target=self.both, args=(a, b), daemon=True)))
+            self.pairs[-1][1].start()
+        for pair, thread in self.pairs:
+            self.cut(pair)
+            thread.join()
         self.s.close()
 
 
@@ -169,6 +179,8 @@ def test_a_platform_touched_on_the_map_is_gone_round_and_measured(run, tmp_path,
         for k in ("cam", "wire"):
             if k in kept:
                 kept[k].ends.set()
+        if "wire" in kept:
+            kept["wire"].join(5.0)
     got, warning = sp.read_platforms(kept["root"], kept["map"])
     real = [(*on(at, (bx, by, 0.0)), depth, width) for bx, by, depth, width in boards]
     gap = min(apart(b, q, BODY) for _, q in a["truth_path"] for b in real)
