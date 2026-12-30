@@ -295,3 +295,20 @@ def test_the_ready_deadline_is_checked_before_every_child_start(pool, monkeypatc
     assert len(calls) == 1
     for proc in p._procs:  # noqa: SLF001
         proc.wait(timeout=10)
+
+
+def test_a_window_nobody_wants_any_more_holds_up_the_next_no_longer_than_its_children_read_it(pool):
+    """docs/plans/2026-12-30-pallet-read-time.md: a look begun early and given up."""
+    p = pool(workers=2)
+    assert _ready(p) == "ready"
+    t0 = time.monotonic()
+    with pytest.raises(rp.ReadDropped):
+        p.read([("sleep", 3.0, "a")], "s", "C", None, None, dropped=lambda: time.monotonic() - t0 > 0.2)
+    assert time.monotonic() - t0 < 1.5
+    got = p.read(["b", "c"], "s", "C", None, None)  # the late "a" is not taken for one of these
+    assert [r["scene"] for r in got] == ["b", "c"] and p.state == "ready"
+
+
+def test_a_pool_warmed_first_is_ready_and_reads(pool):
+    p = pool(workers=1, warm_first=True)
+    assert _ready(p) == "ready" and p.read(["a"], "s", "B", None, None)[0]["scene"] == "a"

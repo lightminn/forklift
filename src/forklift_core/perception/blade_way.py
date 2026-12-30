@@ -37,9 +37,8 @@ def low_points(scene) -> np.ndarray:
     k, tf = scene.intrinsics, scene.base_from_optical
     r, t = np.asarray(tf.rotation, float), np.asarray(tf.translation_m, float)
     depth = np.asarray(scene.depth_m, float)
-    if (fast_ := fast.kernels()) is not None:
-        p = fast_.zone(np.ascontiguousarray(depth), k.fx, k.fy, k.cx, k.cy, np.ascontiguousarray(r), t, 0.0, AHEAD_M, HALF_Y_M, *LOW_Z_M)
-    else:
+    p = fast.zone(depth, k, r, t, 0.0, AHEAD_M, HALF_Y_M, *LOW_Z_M)
+    if p is None:
         v, u = np.nonzero(np.isfinite(depth) & (depth > 0))
         z = depth[v, u]
         p = np.column_stack(((u - k.cx) / k.fx * z, (v - k.cy) / k.fy * z, z))

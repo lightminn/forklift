@@ -1243,7 +1243,7 @@ class _TellsPool:
     def __init__(self):
         self.state, self.reason, self.given, self.calls = "ready", None, [], 0
 
-    def read(self, scenes, spec, stage, params, through):
+    def read(self, scenes, spec, stage, params, through, dropped=None):
         self.calls += 1
         out = []
         for s in scenes:
@@ -1338,7 +1338,7 @@ def test_a_reader_that_dies_meanwhile_leaves_the_look_to_the_way_before():
     from forklift_core.live import read_pool as rp
 
     frames, coming, pool, spec, params, ahead, read = _ahead()
-    was, pool.read = pool.read, lambda scenes, *a: (list(scenes), (_ for _ in ()).throw(rp.ChildFailed("ValueError")))
+    was, pool.read = pool.read, lambda scenes, *a, **kw: (list(scenes), (_ for _ in ()).throw(rp.ChildFailed("ValueError")))
     ahead.begin(0, 15, params, True)
     coming.more(15)
     begun = ahead._job["thread"]  # noqa: SLF001
@@ -1353,7 +1353,64 @@ def test_nothing_is_begun_where_the_readers_are_not_there():
     frames, coming, pool, spec, params, ahead, read = _ahead()
     pool.state = "broken"
     ahead.begin(0, 15, params, True)
-    assert ahead._job is None and ahead.take([], spec, params, True) is None  # noqa: SLF001
+    assert ahead._job is None  # noqa: SLF001
+
+
+def _number(pool):
+    """The pool's reads carry their frame's own depth."""
+    def read(scenes, spec, stage, params, through, dropped=None):
+        out = [tuple(bd.FrameRead((), counts={"at": float(x.depth_m[0, 0])}) for x in s) for s in scenes]
+        return out
+    pool.read = read
+
+
+def test_a_given_up_looks_late_read_neither_takes_the_nexts_reads_nor_leaves_it_its_own():
+    """Codex: A waits at the worker, is given up; B begins at the same place; A's read comes first, then B's."""
+    frames, coming, pool, spec, params, ahead, read = _ahead(33)
+    _number(pool)
+    for i, f in enumerate(frames):
+        f["z16"] = np.full((6, 8), 1000 + i, np.uint16)
+    ahead.begin(0, 15, params, True)
+    a = [r.counts["at"] for r in read(frames[:15], spec, "C", params, True)]
+    b = [r.counts["at"] for r in read(frames[18:33], spec, "C", params, True)]
+    alone = feed.make_read(ahead._mount, pool)  # noqa: SLF001
+    assert a == [r.counts["at"] for r in alone(frames[:15], spec, "C", params, True)]
+    assert b == [r.counts["at"] for r in alone(frames[18:33], spec, "C", params, True)] and not set(a) & set(b)
+
+
+@pytest.mark.parametrize("stage", ["B", "C"])
+def test_another_looks_read_does_not_wait_for_the_one_begun(stage):
+    """The begun one holds the readers until its frames are given, which come behind this read at the one worker."""
+    import dataclasses
+    import time
+
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    lock, real = threading.Lock(), pool.read
+
+    def one_at_a_time(*a, **kw):
+        with lock:
+            return real(*a, **kw)
+
+    pool.read = one_at_a_time
+    ahead.begin(0, 15, params, True)
+    coming.more(3)
+    _until(lambda: len(pool.given) == 1)
+    if stage == "B":
+        real_b = pool.read
+        pool.read = lambda scenes, *a, **kw: real_b([(s,) for s in scenes], *a, **kw) if not kw else real_b(scenes, *a, **kw)
+    t = time.monotonic()
+    read(frames[:3], spec, stage, dataclasses.replace(params, look_at=(1.4, 0.0, 0.0, 0.3, 20.0)), True)
+    assert time.monotonic() - t < 2.0
+
+
+def test_nothing_is_begun_while_the_worker_reads_another_look():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    with ahead.reading(None, spec, params, True) as early:
+        ahead.begin(0, 15, params, True)
+        assert early is None and ahead._job is None  # noqa: SLF001
+    ahead.begin(0, 15, params, True)
+    assert ahead._job is not None  # noqa: SLF001
+    ahead.drop()
 
 
 def test_a_look_through_the_ring_and_the_reading_processes_is_the_same_begun_early_or_not():

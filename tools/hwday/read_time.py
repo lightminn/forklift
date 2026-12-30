@@ -95,19 +95,18 @@ def one(path: Path, pool) -> dict:
     q, (params, decision) = rec.load(path), rules()
     fz, mount = dataclasses.replace(q["frozen"], params=params, decision=decision), mount_of(q["mount"])
     told, through = rw.look_params(fz), fz.handoff.b_openings_through
-    scenes = tuple(feed.scene_from_frame(f, mount)[0] for f in whole_pallet.grouped(fz.frames, told.whole_frames)[0])
-    said = []
+    threes = [tuple(feed.scene_from_frame(f, mount)[0] for f in g) for g in whole_pallet.grouped(fz.frames, told.whole_frames)]
 
-    def go():
-        said.append(repr([(r.entries, r.floor, r.counts) for r in bd.read_frame(scenes, fz.spec, stage="C", params=told, b_openings_through=through)]))
+    def go(scenes=threes[0]):
+        return [(repr((r.entries, r.floor, r.counts)), *(None if a is None else a.tobytes() for a in (r.low, r.ahead)))
+                for r in bd.read_frame(scenes, fz.spec, stage="C", params=told, b_openings_through=through)]
 
     out = {"look": str(path), "frames": len(fz.frames)}
     fast.off()
-    out["numpy"] = steps_of(go)
+    out["numpy"], said = steps_of(go), [go(g) for g in threes]
     if fast.warm_up():
-        go()
+        out["same"] = [go(g) for g in threes] == said  # every frame of the look, all that is read of it
         out["compiled"] = steps_of(go)
-    out["same"] = len(set(said)) == 1
     if pool.state != "ready":
         return out
     asked = (fz.frames, fz.spec, "C", told, through)
@@ -132,7 +131,7 @@ def show(r: dict) -> None:
     print(f"\n{r['look']} ({r['frames']} 장)")
     a, b = r["numpy"], r.get("compiled")
     print(f"  세 장 한 번 읽기: numpy {a[0]:.3f} s" + ("" if b is None else f", 컴파일 {b[0]:.3f} s ({a[0] / b[0]:.1f} 배 빠름)")
-          + f", 답 {'같음' if r['same'] else '다름!'}")
+          + ("" if b is None else f", 모든 장의 답 {'같음' if r['same'] else '다름!'}"))
     for name in STEPS:
         print(f"    {name:20s} {a[1][name]:.3f}" + ("" if b is None else f"  {b[1][name]:.3f}"))
     if "at the end" in r:

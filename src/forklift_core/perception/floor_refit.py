@@ -41,10 +41,8 @@ def refit(scene) -> tuple:
     tf, k = scene.base_from_optical, scene.intrinsics
     rot, t = np.asarray(tf.rotation, float), np.asarray(tf.translation_m, float)
     depth = np.asarray(scene.depth_m, float)
-    if (fast_ := fast.kernels()) is not None:
-        q = fast_.zone(np.ascontiguousarray(depth), k.fx, k.fy, k.cx, k.cy, np.ascontiguousarray(rot), t, *ZONE_X_M, ZONE_HALF_Y_M,
-                       -ZONE_HALF_Z_M, ZONE_HALF_Z_M)
-    else:
+    q = fast.zone(depth, k, rot, t, *ZONE_X_M, ZONE_HALF_Y_M, -ZONE_HALF_Z_M, ZONE_HALF_Z_M)
+    if q is None:
         v, u = np.nonzero(np.isfinite(depth) & (depth > 0))
         if len(v) < MIN_POINTS:
             return none

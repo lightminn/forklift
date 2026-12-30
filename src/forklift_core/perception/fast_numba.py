@@ -10,6 +10,9 @@ from numba import njit
 from numba.core.dispatcher import Dispatcher
 
 
+EDGE_M = 1e-9  # two ways of one product of metres differ by 1e-15
+
+
 @njit(cache=True, fastmath=False, error_model="numpy")
 def off(d, up, floor, z, lo, hi, ox, oy, oz, c, s, cap, out):
     """Into ``out``: how far (m, ``cap`` at most) each ray's depth ``z`` is off the first of the boxes ``lo`` / ``hi`` it meets, else
@@ -86,9 +89,10 @@ def components(keep, depth, c, k):
 
 @njit(cache=True, fastmath=False)
 def zone(depth, fx, fy, cx, cy, rot, t, x0, x1, half_y, z0, z1):
-    """The measured points (camera's axes, in the picture's order) from ``x0`` to ``x1`` ahead of the lens, within ``half_y`` beside
-    it and between ``z0`` and ``z1`` high in base_link."""
-    out, n = np.empty((depth.size, 3)), 0
+    """(the measured points, camera's axes, in the picture's order, from ``x0`` to ``x1`` ahead of the lens, within ``half_y`` beside
+    it and between ``z0`` and ``z1`` high in base_link; whether every one of the picture is clear of those edges by more than numpy's
+    product and this one's may differ)."""
+    out, n, clear = np.empty((depth.size, 3)), 0, True
     for v in range(depth.shape[0]):
         for u in range(depth.shape[1]):
             z = depth[v, u]
@@ -96,14 +100,18 @@ def zone(depth, fx, fy, cx, cy, rot, t, x0, x1, half_y, z0, z1):
                 continue
             a, b = (u - cx) / fx * z, (v - cy) / fy * z
             h = rot[2, 0] * a + rot[2, 1] * b + rot[2, 2] * z + t[2]
-            if not (z0 < h < z1):
+            if h < z0 - EDGE_M or h > z1 + EDGE_M:
                 continue
             x = rot[0, 0] * a + rot[0, 1] * b + rot[0, 2] * z + t[0]
             y = rot[1, 0] * a + rot[1, 1] * b + rot[1, 2] * z + t[1]
-            if x - t[0] > x0 and x - t[0] < x1 and abs(y - t[1]) < half_y:
+            ahead = x - t[0]
+            inside = min(h - z0, z1 - h, ahead - x0, x1 - ahead, half_y - abs(y - t[1]))
+            if abs(inside) <= EDGE_M:
+                clear = False
+            if inside > 0:
                 out[n] = a, b, z
                 n += 1
-    return out[:n].copy()
+    return out[:n].copy(), clear
 
 
 @njit(cache=True, fastmath=False, error_model="numpy")

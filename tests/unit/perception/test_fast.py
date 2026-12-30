@@ -97,6 +97,43 @@ def test_the_floor_and_the_blades_height_of_a_picture_with_holes(both):
     assert a == b == (False, 0)
 
 
+def test_a_point_right_at_the_zones_edge_is_on_numpys_side_of_it(both):
+    """Codex: its height is 0.2 by one product and 0.19999999999999998 by the other, and the floor had 799 points or 800."""
+    base = _scene(_spec(), face_x=0.8, y=0.0, yaw_deg=0.0, seed=2)
+    rot, t = np.asarray(base.base_from_optical.rotation, float), np.asarray(base.base_from_optical.translation_m, float)
+    k, (rows, cols) = base.intrinsics, base.depth_m.shape
+    depth, edges = np.full((rows, cols), np.nan), 0
+    v, u = np.mgrid[0:rows, 0:cols]
+    ray = np.stack(((u - k.cx) / k.fx, (v - k.cy) / k.fy, np.ones((rows, cols))), -1) @ rot[2]
+    down = ray < -0.05
+    depth[down] = (0.08 - t[2]) / ray[down]  # every pixel's return at the zone's own height, as near as numbers go
+    p = np.column_stack([a[down] for a in ((u - k.cx) / k.fx * depth, (v - k.cy) / k.fy * depth, depth)])
+
+    def kept():
+        got = fast.zone(depth, k, rot, t, 0.0, 9.0, 9.0, -0.05, 0.08)
+        return got
+
+    assert fast.warm_up()
+    edges = int((np.abs(p @ rot[2] + t[2] - 0.08) < 1e-12).sum())
+    assert edges > 1000 and kept() is None  # left to numpy
+    depth[down] *= 1.001
+    assert kept() is not None
+    a, b = both(lambda: blade_way.low_points(base).tobytes())
+    assert a == b
+
+
+def test_the_steps_a_read_needs_are_compiled_once(both):
+    """A scene's arrays are read-only, which numba takes for another type: the first look compiled ``zone`` again."""
+    from forklift_core.perception import fast_numba
+
+    assert fast.warm_up()
+    before = len(fast_numba.zone.signatures)
+    scene = _scene(_spec(), face_x=0.8, y=0.0, yaw_deg=0.0, seed=2)
+    floor_refit.refit(scene)
+    blade_way.low_points(scene)
+    assert len(fast_numba.zone.signatures) == before
+
+
 def test_three_frames_become_one_as_any_number_do():
     rng = np.random.default_rng(5)
     z = rng.random((3, 20, 30)).astype(np.float32)

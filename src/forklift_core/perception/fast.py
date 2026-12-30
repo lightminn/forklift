@@ -44,6 +44,17 @@ def _counts(counted, cen, nor, valid, tol):
     return rg.settle(counted, cen, nor, valid, tol, inside, band)
 
 
+def zone(depth, k, rot, t, x0, x1, half_y, z0, z1):
+    """``fast_numba.zone``'s points of a picture, or None: numpy's way (no kernels here, or a point right at the zone's edge, where the
+    two may round to its other sides)."""
+    if _KERNELS is None:
+        return None
+    # one kind of array: a read-only one is another type to numba, compiled for again at the first look
+    depth, rot, t = (np.require(a, np.float64, ("C", "W")) for a in (depth, rot, t))
+    p, clear = _KERNELS.zone(depth, float(k.fx), float(k.fy), float(k.cx), float(k.cy), rot, t, x0, x1, half_y, z0, z1)
+    return p if clear else None
+
+
 def counter():
     """``fit_faces``'s ``counter`` (see ``ransac_gpu.counter``), or None: its own loop."""
     return None if _KERNELS is None else _counts
