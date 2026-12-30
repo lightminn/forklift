@@ -11,6 +11,8 @@ import math
 
 import numpy as np
 
+from forklift_core.perception import fast
+
 # over the frame's own floor: the blades' height (their nominal bottom 2.75 cm: a lower thing passes under them). A plate
 # deep in the pocket shows only its lowest centimetres past the deck, and from the truck-day lens height (0.34 m) not
 # even those: it is not seen here, nor was it by the dense rule this replaces (Codex round 4, the pairs at 0.34 m)
@@ -35,11 +37,13 @@ def low_points(scene) -> np.ndarray:
     k, tf = scene.intrinsics, scene.base_from_optical
     r, t = np.asarray(tf.rotation, float), np.asarray(tf.translation_m, float)
     depth = np.asarray(scene.depth_m, float)
-    v, u = np.nonzero(np.isfinite(depth) & (depth > 0))
-    z = depth[v, u]
-    p = np.column_stack(((u - k.cx) / k.fx * z, (v - k.cy) / k.fy * z, z))
-    h = p @ r[2] + t[2]
-    p = p[(h > LOW_Z_M[0]) & (h < LOW_Z_M[1])]
+    p = fast.zone(depth, k, r, t, 0.0, AHEAD_M, HALF_Y_M, *LOW_Z_M)
+    if p is None:
+        v, u = np.nonzero(np.isfinite(depth) & (depth > 0))
+        z = depth[v, u]
+        p = np.column_stack(((u - k.cx) / k.fx * z, (v - k.cy) / k.fy * z, z))
+        h = p @ r[2] + t[2]
+        p = p[(h > LOW_Z_M[0]) & (h < LOW_Z_M[1])]
     x, y = p @ r[0] + t[0], p @ r[1] + t[1]
     on = (x > t[0]) & (x < t[0] + AHEAD_M) & (np.abs(y - t[1]) < HALF_Y_M)
     return np.column_stack((x[on], y[on])).astype(np.float32)

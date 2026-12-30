@@ -63,6 +63,10 @@ class ChildFailed(RuntimeError):
     """A child's read raised: read the window in the parent (the same exception comes out there)."""
 
 
+class ReadDropped(RuntimeError):
+    """``read``'s ``dropped`` said so: its reads were not waited for."""
+
+
 class ReadPoolClosed(RuntimeError):
     """The session is closing: the read ends here, never in the parent."""
 
@@ -74,15 +78,19 @@ def _resolve(target: str):
 
 def _child_entry() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    fd, _path, nice, target = sys.argv[1:5]
-    _child_main(Connection(int(fd)), int(nice), target)
+    fd, _path, nice, target, warm_first = sys.argv[1:6]
+    _child_main(Connection(int(fd)), int(nice), target, warm_first == "1")
 
 
-def _child_main(conn, nice: int, read_target: str) -> None:
+def _child_main(conn, nice: int, read_target: str, warm_first: bool = False) -> None:
     """The child: nice, its threads, the read imported, the ready report; then frame reads until ``None``."""
     try:
         os.nice(int(nice))
         read = _resolve(read_target)
+        from forklift_core.perception import fast
+
+        if warm_first:
+            fast.warm_up()
         info = {"pid": os.getpid(), "nice": os.nice(0), "env": {k: os.environ.get(k) for k in BLAS_VARS},
                 "main": getattr(sys.modules.get("__main__"), "__file__", None),  # None: no tool imported again
                 "module": os.path.realpath(__file__)}
@@ -96,6 +104,8 @@ def _child_main(conn, nice: int, read_target: str) -> None:
         conn.send(("init_failed", f"{type(exc).__name__}: {exc}"))
         return
     conn.send(("ready", info))
+    if not warm_first:
+        fast.warm_up()  # after the report: the first look waits for what is left of it, the pool's start does not
     parts: list = []  # the scenes of a task of several, before the task itself
     while True:
         try:
@@ -185,9 +195,11 @@ class ReadPool:
     """See the module docstring. ``state``: starting | ready | broken | closed; ``reason`` why it broke."""
 
     def __init__(self, *, workers: int = WORKERS, nice: int = NICE, ready_s: float = READY_S,
-                 stall_s: float = STALL_S, read_target: str = DEFAULT_READ, clock=time.monotonic):
+                 stall_s: float = STALL_S, read_target: str = DEFAULT_READ, warm_first: bool = False, clock=time.monotonic):
+        """``warm_first``: ready only once its steps are compiled -- for a ``stall_s`` shorter than that may take."""
         if workers < 1:
             raise ValueError("workers >= 1")
+        self.warm_first = bool(warm_first)
         self.workers, self.nice, self.ready_s, self.stall_s = int(workers), int(nice), float(ready_s), float(stall_s)
         self.read_target, self._clock = read_target, clock
         self.state, self.reason = "starting", None
@@ -235,7 +247,7 @@ class ReadPool:
                     with own_cores.elsewhere():  # off the control loop's cores
                         proc = subprocess.Popen(
                             [sys.executable, "-c", _CHILD_CODE, str(theirs.fileno()), path, str(self.nice),
-                             self.read_target],
+                             self.read_target, "1" if self.warm_first else "0"],
                             pass_fds=(theirs.fileno(),), env=env, stdin=subprocess.DEVNULL, close_fds=True)
                 except BaseException:
                     ours.close()
@@ -284,8 +296,10 @@ class ReadPool:
                 self.state = "ready"
 
     # --- read --------------------------------------------------------------------------------------------------
-    def read(self, scenes, spec, stage, params, through) -> list:
-        """The frame reads of ``scenes`` in frame order. See the module docstring for the three exceptions."""
+    def read(self, scenes, spec, stage, params, through, *, dropped=None) -> list:
+        """The frame reads of ``scenes`` in frame order. See the module docstring for the three exceptions. ``scenes`` may still be
+        coming (``real_recognition_feed.ReadAhead``): each is given to its child as it comes, and no other window is read meanwhile.
+        ``dropped()`` true: nobody wants them any more, and the next window waits for no answer of theirs (``ReadDropped``)."""
         kw = {} if params is None else {"params": params}
         with self._read_lock:
             if self._closing.is_set():
@@ -294,8 +308,11 @@ class ReadPool:
                 state, reason, children = self.state, self.reason, list(self._children)
             if state != "ready":
                 raise PoolUnavailable(reason if state == "broken" else state)
-            window = next(self._windows)
+            window, count = next(self._windows), 0
             for k, scene in enumerate(scenes):
+                if self._closing.is_set():
+                    raise ReadPoolClosed()
+                count = k + 1
                 out = children[k % len(children)].out
                 if isinstance(scene, tuple):
                     # one by one: three scenes in one message are pickled for 10 ms on a laptop with every other thread
@@ -306,9 +323,11 @@ class ReadPool:
                 out.put((window, k, scene, spec, stage, through, kw))
             got: dict = {}
             deadline = self._clock() + self.stall_s
-            while len(got) < len(scenes):
+            while len(got) < count:
                 if self._closing.is_set():
                     raise ReadPoolClosed()
+                if dropped is not None and dropped():
+                    raise ReadDropped()
                 left = deadline - self._clock()
                 if left <= 0:
                     self._give_up("stalled")
@@ -334,7 +353,7 @@ class ReadPool:
                 got[msg[2]] = msg[3]
             if self._closing.is_set():
                 raise ReadPoolClosed()
-            return [got[k] for k in range(len(scenes))]
+            return [got[k] for k in range(count)]
 
     # --- stop --------------------------------------------------------------------------------------------------
     def _kill_all(self, join_s: float) -> None:

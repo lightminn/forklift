@@ -88,6 +88,12 @@ def main() -> int:
     print(f"insert-depth check: {check['search']}, warm-up {check['s']:.2f} s")
     if check["search"] == "brute":
         slow.append("insert-depth check")
+    from forklift_core.perception import fast
+
+    start, read = time.monotonic(), fast.warm_up()
+    print(f"pallet read: {'compiled' if read else 'numpy'}, warm-up {time.monotonic() - start:.2f} s")
+    if not read:
+        slow.append("pallet read")
     if broken:
         print("BROKEN: the kernels do not start in this Python, and a run that prepares them would not either")
         return 1

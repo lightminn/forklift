@@ -115,15 +115,23 @@ def fork(task):
     return _fork(np.where(z16 == 0, np.nan, z16 * scale), k)
 
 
+def _ready(repo):
+    """This reading process's own setup, and the reads' compiled steps."""
+    global _SETUP
+    _SETUP = setup(Path(repo))
+    from forklift_core.perception import fast
+
+    fast.warm_up()
+
+
 def one(task):
     """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor). A true
     fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time). A sixth: the
     height (m) of the platform the pallet stands on, the forks raised to it."""
-    global _SETUP
     repo, z16, scale, k, *more = task
     far, on_m = (*more, False, 0.0)[:2]
     if _SETUP is None:
-        _SETUP = setup(Path(repo))
+        _ready(repo)
     s = _SETUP
     from forklift_core.geometry import RigidTransform
     from forklift_core.perception import blade_way as bw
