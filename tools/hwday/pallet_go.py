@@ -556,7 +556,9 @@ async def lift_ma(c, a):
     """The lift's current (mA) at the end of the press begun at ``a.pressed_at``, once it had driven for HELD_S; None: not so long, or not told."""
     from forklift_core.plant.lift_timed import H_CHANNEL
 
-    since, until, rec = a.pressed_at, time.monotonic_ns(), newest(a)
+    since, until, rec = getattr(a, "pressed_at", None), time.monotonic_ns(), newest(a)
+    if since is None:  # nothing pressed by this program
+        return None
 
     def read():
         rows = [] if rec is None else s.press_rows(rec, since, until, PRESS_ROWS)
@@ -671,7 +673,7 @@ async def give_back(c):
     while holder(c) is not None:
         c.check()
         if time.monotonic() > end:
-            raise End("조종권 반납이 화면에 안 나타남")
+            raise s.Passing("조종권 반납이 화면에 안 나타남")
         await asyncio.sleep(0.05)
     if c.state["mode"] == "STOPPED":
         raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
@@ -1528,7 +1530,7 @@ def newest(a):
 def lift_drove(a, since_ns, until_ns, *, way="up", last=24_000_000):
     """s the board drove the lift between the two, by the newest record; None: it does not say (this machine began again, the
     record was not kept, it is older than the ``last`` bytes read, or it drives still). In a hole of the record (a state is
-    numbered every 10 ms) the way up counts as driven all through, the way down only between two driven states: it stops
+    numbered every 10 ms) the way up counts as driven all through beside a driven state, the way down only between two of them: it stops
     short of the height sooner than past it, and the floor ends the way down."""
     rec, until_ns = newest(a), min(until_ns, time.monotonic_ns())
     rows = [] if rec is None else s.press_rows(rec, since_ns - 100_000_000, until_ns, last)
@@ -1542,9 +1544,28 @@ def lift_drove(a, since_ns, until_ns, *, way="up", last=24_000_000):
             return None
         us, was, now = (m["mcu_time_us"] - o["mcu_time_us"]) % 2**32, bool(o["duty_e4"][3]), bool(m["duty_e4"][3])
         if (m["state_slot"] - o["state_slot"]) % 65536 != 1:
-            holes, was = holes + us, way == "up" or was and now
+            holes, was = holes + us, was or now if way == "up" else was and now
         drove += us if was else 0
     return None if holes > HOLE_S * 1e6 else drove / 1e6
+
+
+def drove_about(a, since_ns, until_ns):
+    """``lift_drove`` where the record has a hole too long to say: what it does tell, and at most GONE_S of each hole -- the board stops for want of
+    commands, and the bridge sends none without its states. None: nothing of it."""
+    rec, until_ns = newest(a), min(until_ns, time.monotonic_ns())
+    rows = [] if rec is None else s.press_rows(rec, since_ns - 100_000_000, until_ns)
+    if not rows or rows[0]["host_ns"] > since_ns:
+        return None
+    us = gone = 0.0
+    for o, m in zip(rows, [*rows[1:], None], strict=True):
+        if (m or o)["host_ns"] <= since_ns or not o["duty_e4"][3]:
+            continue
+        for_us = math.inf if m is None or m["boot_id"] != o["boot_id"] else (m["mcu_time_us"] - o["mcu_time_us"]) % 2**32
+        if for_us < math.inf and (m["state_slot"] - o["state_slot"]) % 65536 == 1:
+            us += for_us
+        else:
+            gone += min(for_us / 1e6, GONE_S)
+    return us / 1e6 + gone
 
 
 def press_cut(a, since_ns, shown, way="up"):
@@ -1624,6 +1645,11 @@ def since(a, c, pa, m):
     return pa.carried(tuple(m["pose"]), dl, dr, c.track)
 
 
+def unheard(a, why):
+    """The end for a ``since`` that does not say: one that passes while the record has no state of the board yet."""
+    return (s.Passing if boot(a) is None else End)(why)
+
+
 def kept_where(a, c, pa):
     """(the pose, whether it was only assumed and nothing read since) or None: not known."""
     try:
@@ -1634,6 +1660,9 @@ def kept_where(a, c, pa):
         return None
 
 
+PUT_LOOK_S = 12.0  # the forks' height asked of the camera: the way it was counted, where it does not say in so long
+GONE_S = 0.15  # the board drives on for no longer without a command (its own deadline)
+REACHED_M = 0.003  # so near under its height a raise that was cut is over
 STILL_S = 10.0  # a raise or a lowering whose lift is not driven for so long, pressed again and again, ends
 HOLE_S = 0.3  # of states missing in the record around a press, at most: with more it does not say how long the lift was driven
 PAGE_S = 0.1  # the page's states come so far apart: the lift may have been driven for so long after the last it was seen active
@@ -1660,20 +1689,50 @@ async def raise_forks(c, st, a, go):
         say(f"  플랫폼 위라 {rise * 100:.0f} cm 만 듭니다")
     m = noted(a)
     c.put("lift", rise_m=rise, on_m=go.on_m, deep_m=deep)
-    await press_all(c, st, a, "up", (0.0 if go.on_m else t.floor_delay_s) + t.raise_s(rise, loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+    volts = (c.state.get("battery") or {}).get("v")
+
+    async def yet():
+        """s from where the camera has the forks to the height; None: it does not tell, or they are on the floor (all of it then)."""
+        high = await forks_high(c, a, go.pa.to_face(go.pose, go.rear_x))
+        if high is None or high <= pl.FORKS_UP_M:
+            return None
+        say(f"  카메라로 포크가 {high * 100:.1f} cm — 남은 만큼만 듭니다")
+        return 0.0 if rise - high <= REACHED_M else t.start_delay_s + (rise - high) / t.speed(1, loaded=True, volts=volts)
+
+    await press_all(c, st, a, "up", (0.0 if go.on_m else t.floor_delay_s) + t.raise_s(rise, loaded=True, volts=volts), None if go.on_m else yet)
 
 
-async def press_all(c, st, a, way, whole_s):
+async def forks_high(c, a, face):
+    """How high (m) the forks are by the camera over the room's floor; None: it does not tell, and nothing waits longer than PUT_LOOK_S."""
+    async def wait():
+        await c.teleop(c.hold, live=True)
+
+    try:
+        lens = (await asyncio.wait_for(ask(c, a, face, wait), PUT_LOOK_S)).get("lens_m")
+    except (TimeoutError, asyncio.TimeoutError, NoLook):
+        lens = None
+    return None if lens is None else lens - pl.LENS_DOWN_M
+
+
+async def press_all(c, st, a, way, whole_s, yet=None):
     """The loaded forks up or down for ``whole_s`` of driving, or for what on_forks.json says is left of it: a press that was cut
-    is gone on with, by this program or the next."""
+    is gone on with, by this program or the next. ``yet()``: what is left by the camera, asked first where a program before was cut. Neither it
+    nor the record telling, as much as the record does tell (``drove_about``), and nothing of it what leaves the pallet higher."""
     m = noted(a)
     left = m.get("left_s")  # of one that was cut
-    if m.get("press"):  # this program ended in the press itself
+    seen = await yet() if yet is not None and left is not None else None
+    if m.get("press") and seen is None:  # this program ended in the press itself
         drove = lift_drove(a, *m["press"], way=way)
         if drove is None:
-            raise End("들다가 끊겼는데 얼마나 올라갔는지 기록이 없음 — 화면에서 팔레트가 다시 놓일 때까지 포크를 내린 뒤 pallet_round.py next --from in" if way == "up" else
-                      "내리다가 끊겼는데 얼마나 내려왔는지 기록이 없음 — 화면에서 포크를 옮길 높이로 맞춘 뒤 이어 가기: pallet_round.py next --from carry")
+            drove = drove_about(a, *m["press"])
+            say(f"  누르다가 끊긴 {'들기' if way == 'up' else '내리기'}의 기록이 비어 있음 — " + (
+                f"{drove:.1f} s 움직인 것으로 보고 이어 갑니다" if drove is not None else f"{'안 올라간' if way == 'up' else '다 내려간'} 것으로 보고 이어 갑니다"))
+            drove = drove if drove is not None else 0.0 if way == "up" else PRESS_S
         left = max(0.0, left - drove)
+    if seen is not None:
+        left = seen
+    if m.get("press") or seen is not None:
+        c.put("lift_goes_on", way=way, left_s=left, by_camera=seen is not None)
         note(a, left_s=left, press=None)
     if left is None:
         left = whole_s
@@ -1705,7 +1764,7 @@ async def press_all(c, st, a, way, whole_s):
                 raise begun
             one = min(one, c.press[2] + PAGE_S) if drove is None else drove
             if one <= 0.0 and time.monotonic() - moved > STILL_S:
-                raise End(f"승강이 {STILL_S:.0f} s 동안 안 움직임: {why}")
+                raise c.trouble(f"승강이 {STILL_S:.0f} s 동안 안 움직임: {why}")
             say(f"  승강이 잠깐 끊김({why}, {one:.2f} s {'올라감' if way == 'up' else '내려감'}) — 남은 만큼 이어 누릅니다")
         if one > 0.0:
             moved = time.monotonic()
@@ -1781,12 +1840,15 @@ async def raise_to(c, st, a, go):
         a.tapped = None  # what moves them next is no tap, or was not seen
         m = noted(a)
         begun = m.get("stage") == "raise"
-        if begun and m.get("press") and lift_drove(a, *m["press"], way="up") is None:  # nothing says how high they are: from the floor anew
-            say("올리다 끊겼는데 얼마나 올라갔는지 기록이 없어, 바닥까지 내렸다가 다시 올립니다")
+        if begun and m.get("press") and lift_drove(a, *m["press"], way="up") is None and drove_about(a, *m["press"]) is None:
             note(a, stage=None, left_s=None, press=None)
-            await press_all(c, st, a, "down", t.lower_s(t.raise_limit_m, loaded=False, volts=(c.state.get("battery") or {}).get("v")))
-            note(a, left_s=None, press=None)
             blind = 2
+            if (await seen(0.0)).get("lens_m") is None:  # nothing says how high they are: from the floor anew
+                import pallet_ready
+
+                say("올리다 끊겼는데 얼마나 올라갔는지 기록이 없어, 바닥까지 내렸다가 다시 올립니다")
+                a.high = None
+                await pallet_ready.lower(c, a)
             continue
         if begun and (m.get("press") or (m.get("left_s") or 0.0) > 0.02):
             await by_time(0.0)  # what is left of it
@@ -1861,7 +1923,7 @@ async def clear(c, st, a, go):
     done = m.get("clear") or {}
     at = since(a, c, go.pa, done if done else m) if m.get("pose") else None
     if at is None and not done.get("off"):
-        raise End("팔레트를 실은 뒤 차가 얼마나 움직였는지 모름(보드 기록이 없음) — 화면에서 플랫폼 밖으로 곧게 물러난 뒤 이어 가기: pallet_round.py next --from carry")
+        raise unheard(a, "팔레트를 실은 뒤 차가 얼마나 움직였는지 모름(보드 기록이 없음) — 화면에서 플랫폼 밖으로 곧게 물러난 뒤 이어 가기: pallet_round.py next --from carry")
     go.pose = at or go.pose
     x0 = done.get("x0", m["pose"][0])
     x1 = x0 - (a.off_cm / 100.0 + EDGE_M)  # the pallet goes along with the truck: from where it stood until none of it is over the platform
@@ -1894,7 +1956,15 @@ async def clear(c, st, a, go):
         note(a, stage="clear", left_s=None, press=None)
     if down > OVER_OFF_M:
         say(f"포크를 {down * 100:.0f} cm 내려 옮길 높이로 맞춥니다", big=True)
-        await press_all(c, st, a, "down", t.start_delay_s + down / t.speed(-1, loaded=True, volts=(c.state.get("battery") or {}).get("v")))
+        speed = t.speed(-1, loaded=True, volts=(c.state.get("battery") or {}).get("v"))
+
+        async def yet():
+            high = await forks_high(c, a, go.pa.to_face(go.pose, go.rear_x))
+            if high is not None:
+                say(f"  카메라로 포크가 {high * 100:.1f} cm — 남은 만큼만 내립니다")
+            return None if high is None else 0.0 if high - low <= REACHED_M else t.start_delay_s + (high - low) / speed
+
+        await press_all(c, st, a, "down", t.start_delay_s + down / speed, yet)
     note(a, height_m=low, left_s=None, clear={**(noted(a).get("clear") or {}), "low": True})
 
 
@@ -1936,7 +2006,7 @@ async def run(c, st, a):
             raise End("포크가 팔레트에 들어간 기록이 없음 — align --until in 부터")
         at = since(a, c, go.pa, m)
         if at is None:
-            raise End("포크가 지금 얼마나 들어가 있는지 모름(보드 기록이 없음) — 빼고 다시 넣기: pallet_round.py next --from in")
+            raise unheard(a, "포크가 지금 얼마나 들어가 있는지 모름(보드 기록이 없음) — 빼고 다시 넣기: pallet_round.py next --from in")
         go.pose = at
         return await raise_forks(c, st, a, go)
     if a.go_on and getattr(a, "start", None) is None and (at := kept_where(a, c, go.pa)):

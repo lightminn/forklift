@@ -54,6 +54,25 @@ def rig(monkeypatch, tmp_path):
     return lambda high: asyncio.run(r.lower(c, SimpleNamespace(repo=REPO, runs_dir=tmp_path, high=high))), told, looks, pressed
 
 
+@pytest.mark.parametrize("goal, stays", [({"handed": True, "watcher": r.s.ME}, True), ({"handed": True, "watcher": "somebody"}, False), (None, False)])
+def test_a_drive_of_its_own_that_stands_for_its_watch_needs_no_lease_and_no_wheels(monkeypatch, goal, stays):
+    """The page's connection gone in a drive over the map: the lease is the drive's until it is watched again."""
+    judged = []
+
+    async def seen(c, a, nothing):
+        judged.append(1)
+
+    async def free(_):
+        pass
+
+    monkeypatch.setattr(r, "judge", seen)
+    monkeypatch.setattr(r.pg, "free", free)
+    c = SimpleNamespace(state={"mode": "PAUSED", "goto": {"goal": goal}, "lease": {"holder": None}}, check=lambda: None)
+    a = SimpleNamespace(what="wheels")
+    asyncio.run(r.before(c, a))
+    assert (judged == []) == stays and (not stays or a.up is False and a.rolled)
+
+
 def test_a_current_not_told_for_a_moment_is_not_the_floor(rig):
     lower, told, looks, pressed = rig
     told[:], looks[:] = [(0.2, "blind"), (0.9, "floor")], [None]

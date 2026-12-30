@@ -39,6 +39,8 @@ LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 OVER_MAP = ("goto", "carry", "home")  # need wheels that have counted since the console began
 AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 PASSING_S, PASSING_CODE = 300.0, 4  # steer_lift_run.Passing: begun again for so long since the first of them in a stage
+WENT_S = 90.0  # a drive over the map that ran for so long went on again, over what an arming waits at most (80 s): a trouble after it is a new one
+WENT = 0.02  # m, or s of the lift: so much on by what the tools keep, likewise
 BESIDE_M = (0.38, 3.0)  # pallet_go.py's
 SAID = {"ready": "포크를 바닥까지 내리고 바퀴 확인", "wheels": "바퀴 확인", "goto": "팔레트 앞까지 이동", "raise": "포크를 플랫폼 높이로 올리기", "clear": "플랫폼에서 물러나 내리기", "far": "먼 보기", "near": "맞춰서 앞 13 cm 까지", "in": "포크 넣기", "lift": "들기",
         "carry": "싣고 놓을 자리로", "down": "내리고 빼기", "out": "포크 빼기", "home": "출발 자리로 복귀"}
@@ -216,8 +218,19 @@ def count():
         time.sleep(1.0)
 
 
+def stands(looks):
+    """Where the truck and the forks are by what the tools keep: numbers, to see whether a try that was cut went on at all."""
+    w, f = read(looks / "where.json"), read(looks / "on_forks.json")
+    return [v for p in (w.get("pose"), f.get("pose"), (f.get("clear") or {}).get("pose"), (f.get("short") or {}).get("pose"),
+                        [f.get("left_s"), f.get("height_m")]) for v in [*(p or ()), None, None][:2]]
+
+
+def went(was, now):
+    return any(v is not None and (u is None or abs(v - u) >= WENT) for u, v in zip(was, now, strict=True))
+
+
 def go_on(path, r, a, run=child):
-    warned, at_stage = False, None
+    warned, at_stage, tried = False, None, False
     rolled = False  # the wheels seen to count since the console was last heard to go on without a break
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
@@ -252,7 +265,11 @@ def go_on(path, r, a, run=child):
             print(f"\n=== {stage}: {LOWER if stage == 'down' and r['pause'] else SAID[stage]} ===", flush=True)
             if cmd[0] != "pallet_ready.py":
                 cmd += walls(r, cmd[0])
-            if not console_there(a.port):
+            there = console_there(a.port)
+            if not there and tried:
+                print(f"--- 콘솔이 안 보임 — 다시 켜지면 이어 갑니다 ({PASSING_S / 60:.0f}분까지 기다립니다)", flush=True)
+                there = console_there(a.port, PASSING_S)
+            if not there:
                 roll = "화면에서 조종권을 받아 앞뒤로 조금 굴린 뒤 반납하고, '위치 잡힘'이 나오면 " if stage in ("goto", "carry") else "차는 움직이지 말고 "
                 print(f"콘솔에 연결이 안 됨 — 콘솔을 이동 모드로 켜고, {roll}이어 가기: pallet_round.py next", flush=True)
                 return 1
@@ -261,13 +278,14 @@ def go_on(path, r, a, run=child):
                     count()
                     warned = True
                 cmd.append("--counted")
-            t0 = time.time()
-            code = run(cmd)
+            t0, begun, at = time.time(), time.monotonic(), stands(a.looks)
+            code, tried = run(cmd), True
             rolled = code != PASSING_CODE and (rolled or code == 0 and stage in ("ready", "wheels"))
             r["tries"].append({"stage": stage, "at": t0, "s": round(time.time() - t0, 1), "code": code})
             keep(path, r)
             if code == PASSING_CODE:
-                troubled = troubled or time.monotonic()
+                far = went(at, stands(a.looks)) or stage in OVER_MAP and time.monotonic() - begun > WENT_S
+                troubled = time.monotonic() if troubled is None or far else troubled
                 if (gone := time.monotonic() - troubled) + 1.0 >= PASSING_S:
                     print(f"--- {stage}: {PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끝납니다", flush=True)
                     break

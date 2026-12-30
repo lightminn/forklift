@@ -763,11 +763,87 @@ def test_the_boards_own_stop_is_judged_by_the_state_that_names_it(then, ends, co
     with pytest.raises(ends) as e:
         c.check()
     assert getattr(e.value, "code", 1) == code
+
+
+@pytest.mark.parametrize("kinds", [("loop_slow",), ("mcu_stopping", "loop_slow"), ("mcu_stopping", "arm_failed"), ("watch_stop",),
+                                   ("clock_rate",), ("device_busy",)])
+@pytest.mark.parametrize(("then", "ends"), [
+    ({"armed": False, "control_gen": 8, "stop_latch": "loop_slow"}, s.Passing),  # the bridge's own, lets go of itself
+    ({"mode": "STOPPED", "armed": False, "control_gen": 8}, s.End),  # a person's
+    (None, s.Passing)])
+def test_a_stop_of_the_bridge_is_judged_by_the_state_whatever_its_event(kinds, then, ends):
+    """A gap of the link right after the arming told two events at once: the round ended for a person (mock, 2026-12-30)."""
     c = armed()
-    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in ("mcu_stopping", "loop_slow")]
-    with pytest.raises(s.End, match="loop_slow|mcu_stopping") as e:  # any other of them ends it as before
+    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in kinds]
+    c.check()
+    if then is None:
+        for e in c.events:
+            e["at"] -= s.EVENT_FIRST_S + 0.01
+    else:
+        c.state.update(then)
+    with pytest.raises(s.End) as e:
         c.check()
-    assert getattr(e.value, "code", 1) == 1
+    assert type(e.value) is ends
+    if then is None:
+        assert all(k in str(e.value) for k in kinds)
+
+
+@pytest.mark.parametrize("reason, code", [("no_feedback:rear_axle_speed", 4), ("stale_control", 4), ("no_lease", 4), ("goal_blocked", 1), (None, 1)])
+@pytest.mark.parametrize("mode", ["PAUSED", "STOPPED"])
+def test_a_refusal_of_a_moment_is_begun_again_from(reason, code, mode):
+    c = armed(mode=mode)
+
+    async def request(kind, **_):
+        return {"t": "reject", "reason": reason}
+
+    c.request = request
+    with pytest.raises(s.Refused) as e:
+        asyncio.run(c.must("lease_request"))
+    assert getattr(e.value, "code", 1) == (code if mode == "PAUSED" else 1)
+
+
+@pytest.mark.parametrize("reason", ["no_feedback:rear_axle_speed", "not_stopped"])
+def test_the_stand_is_waited_for_while_the_boards_states_do_not_come(monkeypatch, reason):
+    """12 s without them ended a round with ``no_feedback`` (mock, 2026-12-30)."""
+    monkeypatch.setattr(s, "STANDS_S", 1.0)
+    c, asked = armed(mode="PAUSED"), []
+
+    async def request(kind, **_):
+        asked.append(kind)
+        return {"t": "reject", "reason": reason} if len(asked) < 3 else {"t": "ack"}
+
+    c.request = request
+    asyncio.run(c.stands())
+    assert len(asked) == 3
+    c.request = lambda kind, **_: asyncio.sleep(0, {"t": "reject", "reason": reason})
+    with pytest.raises(s.Passing, match=reason):
+        asyncio.run(c.stands())
+
+
+@pytest.mark.parametrize("exc", [ConnectionRefusedError("x"), TimeoutError("x")])
+def test_a_console_that_is_not_there_for_a_moment_is_a_trouble_that_passes(monkeypatch, exc):
+    async def connected(a, log):
+        raise exc
+
+    monkeypatch.setattr(d, "connected", connected)
+    assert asyncio.run(d.main_async(None, None)) == 4
+
+
+def test_what_the_console_only_warns_of_is_said_and_driven_on_with(capsys):
+    c = d.Client(None, None)
+    c.__dict__.update({k: v for k, v in armed().__dict__.items() if k in ("gen", "arm_gen", "watching", "lease", "state", "state_at")})
+    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in ("duty_over_cap", "steering_stuck")]
+    c.check()
+    assert not c.events and "duty_over_cap" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kinds", [("duty_over_cap",), ("mcu_stopping", "steering_stuck")])
+def test_a_warning_without_a_stop_ends_the_press_as_before(kinds):
+    c = armed()
+    c.events += [{"kind": k, "reason": k, "at": time.monotonic()} for k in kinds]
+    with pytest.raises(s.End) as e:
+        c.check()
+    assert type(e.value) is s.End and all(k in str(e.value) for k in kinds)
 
 
 @pytest.mark.parametrize(("over", "ends"), [
