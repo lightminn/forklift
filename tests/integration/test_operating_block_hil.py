@@ -27,7 +27,7 @@ AFTER_M = 0.4  # on the way with the pallet
 @pytest.mark.slow
 @pytest.mark.parametrize("seed", SEEDS)
 @pytest.mark.parametrize("rule", ["told", "ends"])
-@pytest.mark.parametrize("duty", ["0.03", "0.06", "0.1", "0.14", "0.18", "0.22", "0.3"])
+@pytest.mark.parametrize("duty", ["0.03", "0.06", "0.1", "0.11", "0.12", "0.13", "0.14", "0.18", "0.22", "0.3"])
 def test_a_thing_met_with_the_pallet_on_is_not_pushed_harder(mcu_model, tmp_path, monkeypatch, duty, rule, seed):  # noqa: F811
     s = scene()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
