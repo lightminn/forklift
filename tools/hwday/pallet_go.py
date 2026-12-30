@@ -251,9 +251,9 @@ class Leg(ir.Drive):
         self.touching += 1
         return self.touching <= 1
 
-    def goes_on(self, bad, now):
+    def clear(self):
         """Not at the pallet: there wheels may stand because a blade touches."""
-        return self.at_pallet() is None and super().goes_on(bad, now)
+        return self.at_pallet() is None and super().clear()
 
     def blind_most(self, rolling):
         """Going back in the drive to line up, clear of the pallet, the wheels get longer to break loose: at 15 deg of steering the crawl's duty took
