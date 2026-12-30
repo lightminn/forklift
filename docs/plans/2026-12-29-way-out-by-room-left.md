@@ -108,3 +108,16 @@ Codex P1: 틈 4.1 mm, 깊이 20 cm 에서 블록 쪽으로 기록에서 가장 �
 | 시험 | `test_a_wheel_that_takes_up_its_play_first_…`(실차 바퀴 수), `test_a_turn_that_goes_on_past_the_play_…` |
 
 휘며 뺄 때(`insert_steer`, 실차에서 꺼 둠)는 바꾸지 않았다.
+
+The same evening it stood twice more in one unloading on the platform (22:59, 15 mm and 16 mm out, the fork tips 25 and 23 cm behind the
+face), and came out once `BACK_LOST_M` was put to 0.02 on the truck. The counts of all nine ways out of that day through the watch, from the
+poses on record:
+
+| | before | with the first roll held |
+|---|---|---|
+| come out | 6 of 9 | 9 of 9 |
+| stood after | 20, 5, 5 mm of 0.65 to 0.71 m | -- |
+
+In the three the wheels' difference within 3 cm was 8.9, 3.6 and 1.6 mm with 26, 10 and 6 mm of room at the start. The third way out of 22:59
+to 23:01, driven with 0.02, would have stood as well (room 4.3 mm). `BACK_LOST_M` stays 0.001: with the play held out nothing of it is
+needed, and a turn past the first 3 cm is a turn.
