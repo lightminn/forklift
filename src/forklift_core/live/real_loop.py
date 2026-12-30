@@ -2361,14 +2361,23 @@ class RealLoop:
 
     NEAR_PALLET_M = 0.5
     NEAR_PALLET_DECEL_MPS2 = 0.1
+    NEAR_STEP_MPS = 0.15  # the short moves nearer the pallet to read it (lead 2026-12-30); the insert keeps 0.06
+    slow_steps_file = None  # while it is there, those at the low speed as before
+    _slow_steps = (None, False)
 
     def _b_approach_cap(self, low: float, full: float) -> float:
         """B's approach: the fastest speed whose whole stop, with the reading's slack, still fits from here -- off the
-        pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move to read
-        (``relook_m``) was confirmed for the low speed's stop alone."""
+        pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move nearer to
+        read (``relook_m``) is chosen by the low speed's stop, so its end is reached at that; before it up to ``NEAR_STEP_MPS``."""
         fz = self.frozen
-        if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None or self._b_backing_off():
+        if fz is None or fz.kind != "B" or self._b_backing_off():
             return low
+        if (fz.b or {}).get("relook_m") is not None:
+            if self._slow_steps[0] is not fz:  # asked once a move
+                self._slow_steps = (fz, self.slow_steps_file is not None and self.slow_steps_file.exists())
+            if self._slow_steps[1]:
+                return low
+            full = max(low, min(full, self.NEAR_STEP_MPS))
         if self._b_sweep_at(self._b_read_at(full)) is None:
             return full
         fits, over = low, full  # (half a millisecond each: three looks, to within an eighth of the way between)

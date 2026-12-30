@@ -3167,6 +3167,7 @@ class MissionCore:
         diag_ = self.real_transport_core()
         if diag_:
             self._limit_trace = None
+        over_since_ = self._over_since
         allowed, why, motion_hold_, directions_, unsure_ = self._direction_limits(
             layer_fn_, speed_, direction, max(abs(requested_speed), speed_.bound_mps), end_slack_,
             measured_kw=measured_kw_, diag=diag_, now_s=t)
@@ -3297,14 +3298,14 @@ class MissionCore:
                 # replaced by the per-direction answers)
                 allowed, why, hold_ = self._pocket_query(t, rear, kappa, requested_speed, speed_,
                                                          float(hooks.lift_position()), allowed, why, layer_fn_,
-                                                         end_slack_)
+                                                         end_slack_, over_since_)
                 speed_hold_ = speed_hold_ or hold_
                 if ms.phase == "approach" and not pocket.get("mid_still_done") and not bypass_:
                     cap = max(0.05, math.sqrt(2.0 * options.mid_still_decel_mps2
                                               * max(0.0, trackers[ms.phase].remaining_to_goal_m() - 0.45)))
                     if cap < allowed:
                         allowed, why = cap, "pocket_settle_brake"  # the planned standing frame's brake (as below)
-                if why not in ("ok", "pocket_settle_brake") and pocket.get("last_reason") != why:
+                if why not in ("ok", "pocket_settle_brake", "over_allowed_cap") and pocket.get("last_reason") != why:
                     pocket["last_reason"] = why  # a stop that ends the run leaves its evidence (as below)
                     state.setdefault("pocket_check", {}).update(
                         pocket["check"].summary(), frames_read=pocket.get("frames_read", 0), last_reason=why,
@@ -9949,11 +9950,11 @@ class MissionCore:
     WRITE_MARGIN_S = 0.045
 
     def _pocket_query(self, t: float, rear, kappa: float, requested_speed: float, speed_: SafetySpeed, lift: float,
-                      allowed: float, why: str, layer_fn, end_kw: dict | None = None):
+                      allowed: float, why: str, layer_fn, end_kw: dict | None = None, over_since: float | None = None):
         """The real truck's pocket query (design 7.1 2-4): every possible direction asked at its own speed (the asked
         one at the larger of the request and its possible speed), at the write margin; a possible motion a direction
         does not allow holds (the asked one's layer asked again at its possible speed too). Returns (allowed, why,
-        hold)."""
+        hold). ``over_since``: since when a motion was over at the tick before (``_little_over``)."""
         check = self.pocket["check"]
         t_q = float(t) + self.WRITE_MARGIN_S
         motion, _ = self._possible_motion(speed_)
@@ -9970,7 +9971,15 @@ class MissionCore:
                 hold_why = w_ if w_ != "ok" else ("residual_over_allowed" if d_ == req else "pocket_other_direction")
         if hold_why is None and req is not None and motion.get(req, 0.0) > 0.0:
             # outside the region: the asked direction's possible motion too (U3e-1b: with the D5 stages' end slack)
-            covered, lw_ = self._motion_covered(layer_fn, req, motion, end_kw)
+            short_ = []
+            covered, lw_ = self._motion_covered(layer_fn, req, motion, end_kw, short=short_)
+            if not covered and lw_ == "ok" and req_lim[0] > 0.0 and allowed > 0.0:
+                # docs/plans/2026-12-29-leg-ends.md: a little over the limit goes on at the limit here as in
+                # ``_direction_limits`` -- the same motion's count, which that question began again where it was not over
+                if self._over_since is None:
+                    self._over_since = over_since
+                if self._little_over(t, layer_fn, req, short_):
+                    covered, allowed, why = True, min(allowed, *(a_ for _, a_ in short_)), "over_allowed_cap"
             if not covered:
                 hold_why = lw_ if lw_ != "ok" else "residual_over_allowed"
         if hold_why is not None:

@@ -2,7 +2,7 @@
 limit; the truck of 2026-12-28 was cut to zero and begun again for a millimetre a second at the end of nearly every leg."""
 
 import pytest
-from test_real_path_end_hold import T, transport_core  # noqa: F401
+from test_real_path_end_hold import NearGoal, T, core_at_end, transport_core  # noqa: F401
 
 from forklift_core.live.real_run import core_options
 from forklift_core.safety.truth_access import SafetySpeed
@@ -126,3 +126,68 @@ def test_a_motion_after_a_wait_is_another_one():
     c = over(0.003)
     lat = c.obstacle["layer"].permission.config.stopping.latency_s
     assert not ask(c).obstacle_hold and not ask(c, T + lat + 1.0).obstacle_hold
+
+
+# The straight before the forks go in (C's approach): the depth check's own question comes after the permission's and cut the
+# same millimetres a second to zero (the truck of 2026-12-29 21:20: 5.9 s and some twenty starts for its last 5 cm).
+def last_piece(by, *occupied, phase="approach", left=0.034, what="command", room=0.01):
+    c, layer, _ = core_at_end(SafetySpeed(0.01, 0.02, (1,)), *occupied, phase=phase, left=left)
+    c.trackers[phase] = NearGoal((left, 0.0, 0.0))  # on the straight the depth check answers for
+    a, _ = layer.limit(T, current_pose=POSE, curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.2)
+    if what == "command":
+        c.state["outstanding_motion"] = {1: a + by}
+    else:
+        b, _ = layer.limit(T, current_pose=POSE, curvature_inv_m=0.0, direction=1, loaded=False, cap_mps=0.2,
+                           path_end_slack_m=c.POCKET_END_SLACK_M, path_end_ahead_m=left)
+        s = SafetySpeed(max(0.0, b + by - 0.01), b + by, (1,))
+        c.safety_speed = lambda: s
+    limit = layer.limit
+    layer.limit = lambda t, **k: limit(T, **{q: v for q, v in k.items() if q != "evidence_s"})
+    if room is not None:
+        c.options.real_over_allowed_m = room
+    c.end_limit = a
+    return c
+
+
+@pytest.mark.parametrize("what", ["command", "reading"])
+def test_before_the_forks_go_in_a_little_over_goes_on_at_the_limit_too(what):
+    out = ask(last_piece(0.004, what=what, room=None))
+    assert out.obstacle_hold and out.why == "residual_over_allowed" and out.requested_speed == 0.0  # before
+    c = last_piece(0.004, what=what)
+    out = ask(c)
+    assert not out.obstacle_hold and "motion_hold" not in c.state, out
+    assert 0.0 < out.requested_speed <= out.allowed <= c.end_limit + 1e-9 or what == "reading" and out.requested_speed > 0.0, out
+
+
+@pytest.mark.parametrize("what", ["command", "reading"])
+def test_before_the_forks_go_in_it_is_cut_when_it_lasts(what):
+    """The permission's own question is not over a reading's millimetres: it must not begin the count again."""
+    c = last_piece(0.004, what=what)
+    lat = c.obstacle["layer"].permission.config.stopping.latency_s
+    said = [ask(c, T + f * lat).obstacle_hold for f in (0.0, 0.25, 0.5, 0.75, 0.98, 1.1, 1.3)]
+    assert said == [False] * 5 + [True] * 2, said
+
+
+@pytest.mark.parametrize("what", ["command", "reading"])
+def test_before_the_forks_go_in_far_over_or_blocked_is_cut(what):
+    assert ask(last_piece(0.05, what=what)).obstacle_hold
+    out = ask(last_piece(0.004, (1.345, 0.0), what=what))
+    assert out.obstacle_hold and out.requested_speed == 0.0, out
+
+
+def test_before_the_forks_go_in_no_room_at_all_is_a_stand():
+    """What the depth check itself does not allow stays zero, and so does a limit of zero."""
+    c = last_piece(0.004)
+    c.pocket["check"].limit = lambda *a, **k: (0.0, "pocket_blocked")
+    out = ask(c)
+    assert out.obstacle_hold and out.requested_speed == 0.0 and out.why == "pocket_blocked", out
+    c = last_piece(0.004)
+    limit = c.obstacle["layer"].limit
+    c.obstacle["layer"].limit = lambda t, **k: (0.0, "ok") if not k.get("stop_arc_only") else limit(t, **k)
+    out = ask(c)
+    assert out.obstacle_hold and out.requested_speed == 0.0, out
+
+
+def test_the_insert_itself_is_cut_as_before():
+    out = ask(last_piece(0.004, phase="insert"))
+    assert out.obstacle_hold and out.requested_speed == 0.0, out
