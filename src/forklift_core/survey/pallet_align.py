@@ -264,9 +264,10 @@ class WayOut:
     are still behind the face, have less room than ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm) and ``BACK_LOST_M`` less than it began with, or,
     the blades in, nothing says what the way in had (``least`` None)."""
 
-    def __init__(self, shape: Shape, least: float | None, bend: float = 0.0):
-        """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight)."""
-        self.shape, self.least, self.yaw0, self.k0, self.room0 = shape, least, None, -bend, None
+    def __init__(self, shape: Shape, least: float | None, bend: float = 0.0, room0: float | None = None):
+        """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight). ``room0``: what the way out
+        began with, where it is gone on with; None: what the first step has."""
+        self.shape, self.least, self.yaw0, self.k0, self.room0 = shape, least, None, -bend, room0
 
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""

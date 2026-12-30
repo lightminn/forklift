@@ -928,7 +928,7 @@ async def withdraw(c, go):
         least = OUT_TIP_M if getattr(go.a, "aisle", None) else go.pa.STAND_TIP_M  # an aisle's other side is a wall
         x1 = min(-(least + sh.axle_tip), go.pose[0] + go.room(min(0.0, x1 - go.pose[0])))  # a platform behind ends it sooner
         if not await go.back_out(watched=True, to=x1):  # it was all the way in, wherever a restart finds it
-            raise End(f"빼는 동안 옆 틈이 좁아져 섬 (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
+            raise End(f"{go.out_why} (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         for _ in range(pg.JUMPS + 1):
             if go.pose[0] <= x1 + 0.02:
                 break

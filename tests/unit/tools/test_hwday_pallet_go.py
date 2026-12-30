@@ -1637,6 +1637,41 @@ def test_blades_come_back_out_on_their_own_line_whatever_room_the_counts_say(go,
     assert go.loop.backed(out) == (("look",) if out else ("end", "person"))
 
 
+@pytest.mark.parametrize("comes_back, out", [(True, True), (False, False)])
+def test_room_that_went_for_a_moment_only_does_not_end_a_way_out(go, monkeypatch, comes_back, out):
+    """One wheel took up its play first and the other after it: the truck stands with the room it began with, and goes on."""
+    side, seen, began = go.shape.side_room, [], 0.0045
+
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
+        seen.append(watch)
+        if len(seen) == 1:
+            self.pose = (self.pose[0] - 0.02, side - (began if comes_back else 0.0025), 0.0)
+            return "closing"
+        self.pose = (-0.28 - go.shape.axle_tip, self.pose[1], 0.0)
+        return "arrived"
+
+    monkeypatch.setattr(pg.Go, "roll", roll)
+    go.watch.least, go.hold_cmd, go.c.q, go.pose = began, 0.0, lambda: 0.0, (0.20 - go.shape.axle_tip, side - began, 0.0)
+    assert asyncio.run(go.back_out()) is out and len(seen) == 1 + out
+    if out:
+        assert seen[1].room0 == pytest.approx(began)  # counted from where this way out began, not anew
+    else:
+        assert "틈" in go.out_why
+
+
+def test_a_way_out_the_steering_left_again_and_again_does_not_say_the_gap_closed(go, monkeypatch):
+    async def roll(self, leg, cmd, way, arrived, watch=None, speed=None):
+        return "steer"
+
+    async def aimed(self, deg, **_):
+        return deg, deg
+
+    monkeypatch.setattr(pg.Go, "roll", roll)
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.hold_cmd, go.c.q, go.pose = 0.0, lambda: 0.0, (0.27 - go.shape.axle_tip, 0.0, 0.0)
+    assert not asyncio.run(go.back_out()) and "조향" in go.out_why and "틈" not in go.out_why
+
+
 def test_an_align_that_stood_at_the_pallet_goes_off_it_first(go):
     assert go.loop.drove("stood") == ("shift", -go.pa.BACK_M)
 
