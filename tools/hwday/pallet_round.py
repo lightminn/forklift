@@ -18,8 +18,8 @@ whether the loaded truck can stand at the drop place and back out of it; it says
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
 begun again from where the truck stands: five times for one of the leg's own, for 5 min for a trouble that passes by itself (a
-state that did not come, an arming that failed, a wheel's encoder in doubt). A pallet on the floor that is not read is gone to over the
-map once more, once in a call, and looked at from there. The next stage's program is started ahead of its turn
+state that did not come, an arming that failed, a wheel's encoder in doubt). A pallet that is not read is gone to over the
+map once more, once in a call, and looked at from there; one on a platform with the forks let down first and raised again there. The next stage's program is started ahead of its turn
 (ahead.py); with a file LOOKS/as_before every stage starts its own and waits 1 s after arming, as on 2026-12-24. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
 import argparse
 import json

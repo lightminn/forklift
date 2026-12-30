@@ -124,8 +124,8 @@ def walls_checked(ap, a):
 
 
 class Unread(End):
-    """The pallet never read from where the truck stands, off it for sure and the forks on the floor: pallet_round.py goes over the
-    map to the place before it once more."""
+    """The pallet never read from where the truck stands, off it for sure and the forks on the floor (``off_platform``): pallet_round.py
+    goes over the map to the place before it once more."""
     code = 5
 
 
@@ -136,6 +136,24 @@ def how_ended(go, end):
     if end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read:
         return d.Again
     return Unread if end == "not_read" and not go.loop.assumed and not go.on_m else End
+
+
+async def off_platform(c, a, go):
+    """Straight back to where the forks were raised before the platform, and they down to the floor there: as the drive over the map and the
+    next raise begin. False: no room for all of it, the forks stay up."""
+    to = BEFORE_M + go.shape.axle_lens - go.shape.axle_tip
+    if (short := to - go.shape.tip(go.pose)) > ROOM_M:
+        say(f"플랫폼 위 팔레트를 못 읽어 {short:.2f} m 물러나 포크를 내립니다", big=True)
+        await go.shift(-short)
+        go.counted()
+        if go.shape.tip(go.pose) < to - 2 * ROOM_M:
+            return False
+    import pallet_ready
+
+    a.high = None
+    await pallet_ready.lower(c, a)
+    go.on_m = 0.0
+    return True
 
 
 TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
@@ -2131,6 +2149,8 @@ async def run(c, st, a):
         if a.kind == "go" and go.on_m:
             await raise_to(c, st, a, go)
         end = await go.run()
+        if go.on_m and end == "not_read" and not go.loop.read and not go.loop.assumed and go.shape.tip(go.pose) > 0.0:
+            await off_platform(c, a, go)
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
                  straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)

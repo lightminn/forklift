@@ -1632,6 +1632,27 @@ def test_how_an_align_that_did_not_get_there_ends(go, end, tip, read, assumed, o
     assert getattr(pg.how_ended(go, end), "code", 1) == code
 
 
+@pytest.mark.parametrize("tip, back, room, down", [(0.37, -0.30, 1.0, True), (0.37, -0.30, 0.1, False), (0.67, None, 1.0, True), (0.95, None, 1.0, True)])
+def test_the_forks_go_down_off_the_platform_before_its_unread_pallet_is_gone_to_again(go, monkeypatch, tip, back, room, down):
+    import pallet_ready
+
+    did = []
+
+    async def shift(m, k=0.0):
+        did.append(round(m, 3))
+        go.pose = (go.pose[0] + max(m, -room), 0.0, 0.0)
+
+    async def lower(c, a):
+        did.append("down")
+
+    monkeypatch.setattr(pallet_ready, "lower", lower)
+    go.loop.assumed, go.shift, go.counted, go.on_m, go.pose = False, shift, lambda: None, 0.10, (-tip - go.shape.axle_tip, 0.0, 0.0)
+    far = pg.BEFORE_M + go.shape.axle_lens - go.shape.axle_tip
+    assert asyncio.run(pg.off_platform(go.c, go.a, go)) is down
+    assert did == ([] if back is None else [round(tip - far, 3)]) + (["down"] if down else [])
+    assert getattr(pg.how_ended(go, "not_read"), "code", 1) == (5 if down else 1)
+
+
 def test_a_way_out_begun_deep_keeps_its_watch_to_the_end(go, monkeypatch):
     """The steering left its angle with 2.8 cm still in: the rest is watched as before."""
     seen, tips = [], iter((-0.028, 0.28))
