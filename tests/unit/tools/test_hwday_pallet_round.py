@@ -155,6 +155,10 @@ def test_an_unread_pallet_is_gone_to_over_the_map_once_more(rig, capsys):
     codes[:] = [0, 5, 0, 5]  # unread there too: a person
     assert call(*START) == 5 and len(did) == 4
     assert call("next") == 0 and [x.split()[1] for x in short(did)] == ["align", "lift", "put", "down"]
+    codes[:] = [0, 0, 1]  # the lift broken off, the pallet perhaps on the forks: never over the map from there
+    assert call(*START) == 1
+    codes[:] = [5]
+    assert call("next", "--from", "in") == 5 and len(did) == 1
     codes[:] = [0, 5, 1]  # no way there: that is what the round stands at
     assert call(*START) == 1 and len(did) == 3 and json.loads((at / "round.json").read_text())["done"] == []
 

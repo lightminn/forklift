@@ -233,7 +233,8 @@ def went(was, now):
 
 def go_on(path, r, a, run=child):
     warned, at_stage, tried = False, None, False
-    went_back = False  # to the place before a pallet that was not read
+    # to the place before a pallet that was not read: once, and not where a lift was begun -- the pallet may hang on the forks
+    went_back = any(t["stage"] == "lift" for t in r["tries"])
     rolled = False  # the wheels seen to count since the console was last heard to go on without a break
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
