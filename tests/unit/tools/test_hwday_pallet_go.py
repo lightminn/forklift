@@ -2310,3 +2310,10 @@ def test_no_aim_with_room_for_what_may_be_there_is_taken_by_the_measured_size(go
     loop.can_less = None
     loop.aims = 0
     assert loop.looked(True, p, True, False) == ("end", "rounds")
+
+
+def test_a_goals_answer_is_waited_for_longer_than_the_client_looks_for_it():
+    """Both 120 s: the tool gave up just before the answer and asked the same again, three times (mock, 2026-12-31)."""
+    from tools import goto_drive
+
+    assert 2 * goto_drive.NARROW_PLAN_S + 10.0 <= pg.ANSWER_S < pg.WAY_S / 2  # and still asked three times before the drive over the map is given up
