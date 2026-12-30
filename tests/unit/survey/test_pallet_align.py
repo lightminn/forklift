@@ -213,6 +213,14 @@ def test_little_room_that_goes_on_the_way_out_still_stands_it(least):
     assert 0.0 < S.room(p) < least
 
 
+@pytest.mark.parametrize("bend", [-0.02, 0.02])
+def test_a_steered_way_in_left_with_little_room_is_a_persons(bend):
+    """Out on the bend it came in by: not on the blades' own line, so nothing says that the room stays (20 of 16656 simulated rounds
+    touched so, all with the camera's reads wrong on a way in steered by them)."""
+    y = next(y / 10000 for y in range(450) if S.room(at(-0.20, y=y / 10000)) <= 0.0045)
+    assert pa.WayOut(S, 0.0045, bend).step(at(-0.20, y=y), 0.0) and not pa.WayOut(S, 0.0045).step(at(-0.20, y=y), 0.0)
+
+
 @pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020, 0.030, 0.040])
 @pytest.mark.parametrize("bend", [-0.065, -0.04, 0.04, 0.065])
 def test_backing_out_on_a_bend_it_cannot_know_yet_stops_clear_of_the_blades(least, bend):

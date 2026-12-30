@@ -1346,7 +1346,7 @@ class Go:
             how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, watch,
                                   speed=lambda p: FREE_MPS if self.shape.nearer_tip(p) > 0.02 else d.V)
             room = self.shape.room(self.pose)
-            again = how == "closing" and began is not None and room is not None and room >= began - self.pa.BACK_LOST_M
+            again = how == "closing" and not self.bent and began is not None and room is not None and room >= began - self.pa.BACK_LOST_M
             if how != "steer" and not again or self.shape.nearer_tip(self.pose) > 0.0:
                 break
         self.out_why = {"closing": "빼는 동안 옆 틈이 좁아져 섬", "steer": "빼는 동안 조향이 자꾸 벗어나 섬"}.get(how, "빼다가 섬")
