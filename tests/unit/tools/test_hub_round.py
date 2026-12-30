@@ -190,8 +190,8 @@ def test_a_round_from_the_button_to_its_end(rig):
         assert await r.start(A, [1.0, None, 0.0]) == (False, "round_places_missing")
         assert await r.start(A, B, lift_cm=40) == (False, "round_lift_cm")
         assert await r.start(A, B) == (True, None) and await r.start(A, B) == (False, "round_running")
-        await until(lambda: r.status()["doing"] is not None)
-        st = r.status()
+        await until(lambda: any(x["doing"] for x in seen))  # as it was told: it stands for 0.03 s, and a look every so often may miss it
+        st = next(x for x in seen if x["doing"])
         assert (st["doing"], st["doing_n"], st["doing_of"], st["stage"]) == ("line_up", 3, 8, "ready") and 0.0 <= st["stage_s"] < 5.0
         assert st["stage_at"] == pytest.approx(time.time(), abs=5.0) and st["begun_again"] == 0
         await until(lambda: not r.running)
