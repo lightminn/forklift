@@ -2332,6 +2332,9 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
                         payload.update(self._ahead_tag("return_home", rear_))
+                        if self.real_transport_core():
+                            # home may be beside a wall, as where it set off
+                            payload.update(begins=self._begins_less(), home_s=self._home_s)
                     obstacle["deadline"] = None
                     payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
@@ -9502,6 +9505,7 @@ class MissionCore:
     # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md): the real core's records, never set off it
     _limit_trace = None  # this tick's traced questions of _direction_limits (permission() only)
     _occupied_cells = None  # the cells behind this tick's occupied zero (D3)
+    _held_xy = None  # (why, places) of this tick's zero, occupied or not seen, on the installed map (the loop takes it)
     _raw_tracking = None  # the last tracker update's own leg-end judgement and result (D1)
 
     def _speed_hold(self, speed: SafetySpeed) -> bool:
@@ -9801,10 +9805,12 @@ class MissionCore:
     def _note_occupied_cells(self, allowed: float, why: str, path_check) -> None:
         """D3 (Codex plan r2 P2-2): the cells behind this tick's occupied zero, as world centres on the installed
         snapshot -- the permission's own path-blocked stop's ``check_now`` cells, or the deciding question's winning
-        check (its stop arc or its path); None without an occupied zero."""
-        if not (allowed == 0.0 and why == "occupied"):
-            self._occupied_cells = None
+        check (its stop arc or its path); None without an occupied zero. ``_held_xy`` names those of a zero for what is
+        not seen as well, and the place itself of a thing on no map (``new_things``), for the page."""
+        self._occupied_cells = self._held_xy = None
+        if allowed != 0.0 or why not in ("occupied", "unknown"):
             return
+        new_ = None
         cells = ()
         if path_check is not None:
             cells, source = tuple(getattr(path_check, "blocked_cells", ()) or ()), "path_blocked"
@@ -9815,6 +9821,7 @@ class MissionCore:
             source = ans_.get("branch")
             arc_ = source in ("stop_arc", "against_path_arc", "stop_arc_only")  # Codex impl r1 P2-1: every arc branch
             cells = tuple((ans_.get("arc_cells") if arc_ else ans_.get("path_cells")) or ())
+            new_ = ans_.get("new_thing")
         layer_ = (self.obstacle or {}).get("layer")
         snap_ = getattr(getattr(layer_, "permission", None), "snapshot", None)
         try:
@@ -9822,6 +9829,9 @@ class MissionCore:
         except (AttributeError, TypeError, ValueError):
             ox = oy = res = None
         xy_ = None if res is None else [[ox + (int(i) + 0.5) * res, oy + (int(j) + 0.5) * res] for i, j in cells[:20]]
+        self._held_xy = why, (xy_ or []) if new_ is None else [new_]
+        if why != "occupied":
+            return
         self._occupied_cells = {"source": source, "cells": [[int(i), int(j)] for i, j in cells[:20]],
                                 "cells_xy": xy_, "applied": self._diag_value(self.obstacle.get("applied")),
                                 "version": self.obstacle.get("version")}
@@ -12633,6 +12643,9 @@ class MissionCore:
             self.commands.begin_wait(t)
         return SimpleNamespace(hold=True)
 
+    HOME_S, HOME_MOST_S = 10.0, 80.0  # plan_worker.HOME_LAST_S, and the most it grows to
+    _home_s = 0.0
+
     def _begins_less(self):
         """``begins`` of a plan asked for while the truck stands (plan_worker.begins_less): in a narrow aisle's own mode the 4 cm
         its permission asks, else its usual last try."""
@@ -12688,6 +12701,8 @@ class MissionCore:
             payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+            if self.real_transport_core():  # round something in its way too: home is where it was
+                payload.update(begins=self._begins_less(), home_s=max(left_, self._home_s))
         # the need ends after its limit: no first try with steering room in front of the search, which may use it up
         # (8 s against 22 s for one transport, 2026-12-17)
         steering_room(payload, drop=True)
@@ -13636,6 +13651,10 @@ class MissionCore:
         self._keep_thrown(p, why, value if ok else None)
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
+        if ok and isinstance(value, dict):  # home beside a wall (2026-12-30), and what each try of a refused leg ended with
+            record.update({k: value[k] for k in ("ends_near", "home_late", "near_try") if value.get(k)})
+            if value.get("home_late"):  # not no way: twice the time at the next asking, whoever asks
+                self._home_s = min(2 * max(self._home_s, self.HOME_S), self.HOME_MOST_S)
         if ok and why is None and isinstance(value, dict) and value.get("confirmed"):
             record["confirmed"] = value["confirmed"]  # the way found crossed cells not seen empty (2026-12-25)
         if p.site == "prepare":

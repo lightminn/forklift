@@ -763,6 +763,9 @@ class RealLoop:
         # docs/validation/2026-12-22-low-speed-start/README.md: how the real wheels start (wheel_start.WheelStart) -- the
         # start's least speed, and the wheel watch and the stall windows once both turned. The run sets it; None: as before
         self.wheel_start = None
+        # docs/plans/2026-12-30-slow-wheel-goes-on.md: a wheel turning the way asked a little off its speed is told, not the run's end.
+        # The operating run sets it
+        self.wheel_off_goes_on = False
         self._start_raised_ns: int | None = None  # the tick whose DRIVE went out at the start's speed
         self.imu_watch, self.imu_source, self.imu_policy = imu_watch, imu_source, imu_policy
         # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
@@ -2206,7 +2209,8 @@ class RealLoop:
             "live_search": self._live_search_view(self._t(now_ns)),
             "slam_wait": None if self._stale_wait is None else {
                 "since_s": max(0.0, (int(now_ns) - self._stale_wait["since_ns"]) / 1e9), "limit_s": self.STALE_WAIT_S},
-            "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
+            "blocked_wait": self._with_side(self.core.blocked_wait(self._t(now_ns)), self._t(now_ns))
+            if self.core.commands.status == "running" else None,
             "covered_wait": self.core.covered_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
@@ -5402,7 +5406,9 @@ class RealLoop:
                         "wheel_l": int(state.wheel_count_left), "wheel_r": int(state.wheel_count_right),
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
-                        "battery_adc": state.battery_adc})
+                        "battery_adc": state.battery_adc,
+                        # what each motor drew and was given (mA, duty x 1e4): a push against something, a heavy start
+                        "ma": [int(x) for x in state.current_ma], "duty": [int(x) for x in state.duty_e4]})
         held = self.held_heading
         step = odometry_step(self.odometry, state, getattr(self.kin, "play", None),  # play: the wheel side (PR-1b)
                              **({} if held is None else self._held_before(held, state, int(rx_ns))))
@@ -5519,6 +5525,7 @@ class RealLoop:
         core, lay = self.core, self.real_layer
         mission_gen, path_id, loaded = self._layer_context()
         lay.context = (mission_gen, path_id)
+        self._layer_rear = tuple(float(v) for v in rear)
         self._layer_pallet(lay)  # 10b-3b (Codex 3b-1 impl P3-2): before any request of this context
         lay.note_way(rear, core.obstacle["applied"], loaded)
         lay.backs_out, lay.open_ahead_m = core.ms.phase in core.WAY_OUT_PHASES, core.way_out_open_m()
@@ -6537,7 +6544,12 @@ class RealLoop:
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
                               skip=(self._tick_bypass & {"watch_current", "watch_wheel"}) | current_skip(st)
                               | (frozenset({"watch_wheel"}) if self.wheel_start is not None
-                                 and self.wheel_start.watch_waits() else frozenset()))
+                                 and self.wheel_start.watch_waits() else frozenset()),
+                              off_goes_on=self.wheel_off_goes_on)
+        if res.warn is not None:
+            self.warn(self._t(int(self.samples[-1].host_ns) if self.samples else 0), res.warn, {
+                "phase": self.core.ms.phase, "wheel": "LR"[res.values["off_wheel"]], "off_mps": round(res.values["off_mps"], 3)},
+                      key=(self.core.ms.phase, res.values["off_mps"] > 0.0))
         return res.trip
 
     # --- 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real raised pick ------------------------
@@ -7230,6 +7242,7 @@ class RealLoop:
         if core.real_transport_core():
             # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D2-D3): after the send, as cap_zero
             self._motion_hold_tick(t, rec, written_)
+            self._held_side_tick(t)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
         # a wait first met at the send too, not one the lift went on in
@@ -9837,6 +9850,38 @@ class RealLoop:
                "written": [k for k, _v in written_]}
         self._emit(row)
         mh.update(last_t=float(t), held=0, released=0, by={})
+
+    HELD_SIDE_M = 0.12  # the held cells' middle this far off the truck's own is a side
+    _layer_rear = None  # where the truck is in the layer's map (``_layer_tick``)
+    _held_side = None  # (when, why, side) of the last hold that named its cells
+
+    def _held_side_tick(self, t: float) -> None:
+        """This tick's zero, taken from the core: the places it named (``_note_occupied_cells``), whichever rule made it. A
+        tick that asked for none leaves the last as it is (``_with_side`` forgets it after a second)."""
+        held, self.core._held_xy = self.core._held_xy, None  # noqa: SLF001
+        body, at = getattr(self.real_layer, "unloaded", None), getattr(self.real_layer, "as_installed", None)
+        if held is not None and body is not None and at is not None and self._layer_rear is not None:
+            self._note_held_side(t, held[0], held[1], at(self._layer_rear), (body.front_m - body.rear_m) / 2)
+
+    def _note_held_side(self, t: float, why, places, rear, middle_m: float) -> None:
+        """Which side of the truck the cells that hold it are on, for the page (docs/plans/2026-12-30-wall-end-beams.md: two mock
+        runs stood 25 minutes before unseen cells and the page said only that the way ahead was not seen). ``rear``: the
+        truck in the map the ``places`` are of."""
+        self._held_side = None  # the hold before was for something else
+        if not len(places):
+            return
+        dx, dy = (sum(float(q[k]) for q in places) / len(places) - float(rear[k]) for k in (0, 1))
+        c, s = math.cos(rear[2]), math.sin(rear[2])
+        u, v = dx * c + dy * s, dy * c - dx * s
+        side = "" if abs(v) <= self.HELD_SIDE_M else "_left" if v > 0.0 else "_right"
+        self._held_side = (float(t), why, ("front" if u >= middle_m else "rear") + side)
+
+    def _with_side(self, wait: dict | None, t: float) -> dict | None:
+        """``blocked_wait`` with the ``side`` of the hold it is about, when that hold named its cells within the last second."""
+        held = self._held_side
+        if wait is None or held is None or t - held[0] > 1.0 or held[1] != wait.get("why"):
+            return wait
+        return {**wait, "side": held[2]}
 
     @classmethod
     def _motion_hold_key(cls, diag: dict, q_: dict) -> tuple[str, dict]:
