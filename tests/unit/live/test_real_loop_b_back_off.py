@@ -105,6 +105,51 @@ def test_backing_off_is_over_for_good_once_the_way_has_come_that_far():
     assert not loop._b_backing_off()
 
 
+def test_with_the_blades_out_it_backs_off_as_fast_as_its_stop_fits_and_is_slow_again_at_the_end(tmp_path):
+    """Lead 2026-12-30: 0.42 and 0.35 m straight back took 8 and 6 s at 0.06 m/s. The blades still at the pallet as it may lie
+    (its outline grown by the error of its place): 0.06. The outline is asked about again from the end on: down to 0.06 there."""
+    r = b_rig(**ON)
+    b_submitted(r)
+    r.tick(2)
+    loop, core, b = r.loop, r.core, dict(r.loop.frozen.b)
+    low, full = loop._b_speed_cap(), loop.max_speed_mps
+    hull, fp = core.b_hull(b), core.geometry.unloaded_footprint
+    d = np.linspace(0.0, 0.8, 41)
+    at = lambda m: (hull.x_m - m * math.cos(hull.yaw_rad), hull.y_m - m * math.sin(hull.yaw_rad), hull.yaw_rad)  # noqa: E731
+    touch = hull.length_m / 2 + fp.front_m
+
+    class Way:
+        poses = np.array([at(touch - 0.10 + m) for m in d])
+        directions = np.full(41, -1)
+
+    class Tracker:
+        leg_start_index, straight_first_m, at = 0, 0.6, 0.0
+
+        def progress_m(self):
+            return self.at
+
+    core.paths["approach"], core.trackers["approach"] = Way(), Tracker()
+    loop._b_off, tracker = (core.paths["approach"], 0.6), core.trackers["approach"]
+    asked = []
+    loop._b_sweep_at = lambda v: asked.append(v)  # its stop fits the confirmed area at any speed
+
+    def cap(gone):
+        tracker.at, loop._rear_now = gone, at(touch - 0.10 + gone)
+        return loop._b_approach_cap(low, full)
+
+    assert cap(0.0) == cap(0.09) == low and not asked  # the tips still inside the outline
+    assert cap(0.12) == cap(0.25) == full and asked
+    near = [cap(g) for g in (0.42, 0.49, 0.54, 0.57, 0.599)]
+    assert full > near[0] > near[1] > near[2] > near[3] == pytest.approx(low) == near[4]  # there 3 cm before it: a correction moves it on
+    loop._b_sweep_at = lambda v: None if v <= loop._b_read_at(0.10) else "b_sweep_bound"
+    assert low < cap(0.25) <= 0.10
+    loop._b_sweep_at = lambda v: None
+    loop.slow_steps_file = tmp_path / "slow_near_steps"
+    loop.slow_steps_file.touch()
+    loop._slow_steps = (None, False)
+    assert cap(0.25) == low
+
+
 def test_the_tracker_knows_the_straight_before_its_first_command(monkeypatch):
     from forklift_core.planning import b_approach as ba
 
