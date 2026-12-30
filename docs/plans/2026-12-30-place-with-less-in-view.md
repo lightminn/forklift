@@ -36,6 +36,9 @@ belief and round the encoders' own place, with `LOW_SHARE` = 0.4. It is taken wh
 - it lies no farther than the encoders may be out by since the last look accepted **in full** (`low_from`), so one such place after
   the other cannot walk off;
 - the belief and the match both lie within what the encoders may be out by since (0.15 m + 0.1 m per metre, at most 0.6 m);
+- farther than 10 cm (`LOW_SHIFT_M`) from the encoders' place only where what is seen within 8 m lies on the walls as a whole look has to
+  (0.6). In the looks whose far side alone had changed it was 0.8 to 1.0, and they moved the place by 6 cm at most; in one session begun by hand
+  it was 0.52 to 0.65 with the place 10 to 17 cm off, and nobody knows where that truck stood;
 - the matcher finds no second place there with 0.4 either, however much more the first has, and it settles as ever: not
   `degenerate`, not `not_converged`, from its starts to one place;
 - no place of the whole map's search has 0.75 (`LOW_RIVAL`) of its share. A place the encoders cannot have come to does not count when
@@ -71,6 +74,11 @@ the place the look settles at from the belief. "Spoiled": one to three sectors o
 | P2 | a map search that ran out of time counted as "no other place" | then only for a truck the console drove there |
 | P2 | places the operator had ruled out still spoke against it | left out |
 | P2 | after three refused looks the place was lost for good though the truck had not moved | asked while it still stands there |
+
+Codex q106 on these: both P1s closed, and one more. In a bare room of 6 x 6 m with screens before three of its walls, 0.45 of the look fits 22 cm off the
+encoders' place, one place alone, and a goal there was said reached with no leg driven (refused before the change). Taken: the rule of 10 cm and the near
+walls above. Two P2s left as they are: rivals about the belief that the operator had ruled out still refuse a look with too little on the walls, and a goal
+ended as lost stays ended though the place is found again (whoever asked asks again).
 
 31 looks of two sessions of 2026-12-30 (each under 0.62 at its place, asked from the belief and the encoders' place both off): all 62 are taken at the
 right place after these as before them. "Right" is where the matcher itself settles from the place believed on the truck, nobody measured it on the floor.

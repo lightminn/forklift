@@ -72,6 +72,8 @@ KEPT_SHARE = 0.8
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
 LOW_SHARE = 0.4
 LOW_RIVAL = 0.75  # ... unless another place of the whole map the encoders may have come to holds this much of what is held here
+LOW_SHIFT_M, LOW_NEAR_M = 0.10, 8.0  # farther from the encoders' place only where what is seen within 8 m fits the walls as a look has to: 0.8 to 1.0 of it
+# did in the looks whose far side alone had changed (2026-12-30), 0.45 where three walls had (Codex q106: 22 cm off, and an arrival said there)
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
 NEAR_END_M = 1.0  # so near the end of a narrow way the wheels' place is driven on with, however long ago the map was last seen
 SEEN_EVERY_M = 0.3  # the places the map was matched at are kept this far apart, the way back to one of them out of a trailer
@@ -1082,6 +1084,11 @@ class GotoClient:
         since = compose(corr, compose(invert(self.stood_at[0]), wheels))  # the encoders' place, from that look on
         if beyond_bound(m, low.rear, since, path - at + m.driven_at_accept):
             return None
+        if math.dist(low.rear[:2], since[:2]) > LOW_SHIFT_M:
+            seen = m.look_points(scans)
+            seen = seen[(seen ** 2).sum(1) <= LOW_NEAR_M ** 2]
+            if m.share_at(seen, low.rear) < m.cfg.min_inlier_fraction:
+                return None
         share = self.G.share_of(low)
         drove = self.drove_here(path)  # then a place the encoders cannot have come to says nothing, as in keep_place
         if rec["map"] != "ok" and not drove:

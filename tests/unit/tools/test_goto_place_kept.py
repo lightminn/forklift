@@ -44,6 +44,27 @@ def _seats():
             "scans": np.array(looks), "wheel": np.array([(*p, 0, d) for p, d in zip(at, (0.0, 0.9))])}
 
 
+def _three_walls():
+    """Codex q106 P1: a bare room of 6 x 6 m; at the second look, 0.9 m on, a screen stands before each of three walls."""
+    bare, screens = Room(-3.0, 3.0, -3.0, 3.0), Room(-2.0, 2.78, -2.0, 3.0)
+    at = [(-0.9, 0.0, 0.0), (0.0, 0.0, 0.0)]
+    looks = [np.nan_to_num(np.stack([_beams(rm, p) for _ in range(3)]) * 1e3) for rm, p in zip((bare, screens), at)]
+    return {"grid": np.where(bare.occ.T, 100, 0).astype(np.int8), "origin": (bare.x0, bare.y0, 0.0), "res": bare.res, "pose": np.array(at),
+            "scans": np.array(looks), "wheel": np.array([(*p, 0, d) for p, d in zip(at, (0.0, 0.9))])}
+
+
+def _hall():
+    """A hall of 17 x 21 m, walls past 8 m on two sides, with things on the near side of it, looked at from two stands 0.9 m apart."""
+    rm = Room(-6.5, 11.0, -10.0, 11.0, boxes=[(3.6, 4.4, -4.0, -2.0), (-3.6, -2.6, 2.4, 3.4), (4.2, 5.0, 1.6, 2.6)])
+    at = [(0.0, 0.0, 0.3), (0.86, 0.266, 0.3)]
+    looks = [np.nan_to_num(np.stack([_beams(rm, p) for _ in range(3)]) * 1e3) for p in at]
+    return {"grid": np.where(rm.occ.T, 100, 0).astype(np.int8), "origin": (rm.x0, rm.y0, 0.0), "res": rm.res, "pose": np.array(at),
+            "scans": np.array(looks), "wheel": np.array([(*p, 0, d) for p, d in zip(at, (0.0, 0.9))])}
+
+
+MADE = {"changed_room": _seats, "three_walls": _three_walls, "hall": _hall}
+
+
 def _beams(rm, pose):
     """A look of ``rm`` as the fixture's: 720 beams from -pi."""
     r, a0, da = rm.scan(pose, mount=MOUNT)[1:]
@@ -54,9 +75,9 @@ def _beams(rm, pose):
 def _round(case: str, settled: int | None = 0):
     """The client as it was after look ``settled`` of ``case`` (None: before any), and ``look(k)``: its k-th look, the way
     there driven armed (``hand``: that many metres of it pushed with the drive off)."""
-    data = _seats() if case == "changed_room" else {k: ROUNDS[f"{case}_{k}"] for k in ("grid", "origin", "wheel", "pose", "scans")}
+    data = MADE[case]() if case in MADE else {k: ROUNDS[f"{case}_{k}"] for k in ("grid", "origin", "wheel", "pose", "scans")}
     c = _client(None)
-    dmap = G.DriveMap(data["grid"], tuple(float(v) for v in data["origin"]), data.get("res", 0.05), (-5.9, 11.5, -2.9, 4.9), "s")
+    dmap = G.DriveMap(data["grid"], tuple(float(v) for v in data["origin"]), data.get("res", 0.05), data.get("zone", (-5.9, 11.5, -2.9, 4.9)), "s")
     m = StandingMatcher(Footprint(1.29, 0.17, 0.36), MOUNT, StandingMatchConfig(
         range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M, max_iterations=80))
     m.preset(dmap.wall_points())
@@ -191,6 +212,26 @@ def test_a_place_the_wheels_and_the_map_agree_on_is_taken_with_half_the_look_on_
     assert c.matcher.driven_at_accept == c.belief.path_m  # the map held it: the path since counts anew
 
 
+def test_where_the_near_walls_do_not_hold_it_the_place_is_not_moved_far_from_the_encoders():
+    """Codex q106 P1: 0.45 of the look fits 22 cm off, one place alone, and a goal there was said reached with no leg driven."""
+    c, look, d = _round("three_walls")
+    st = look(1)
+    assert st == "refused" or math.dist(c.belief.pose(c.state())[:2], d["pose"][1][:2]) <= gd.LOW_SHIFT_M
+
+
+@pytest.mark.parametrize("off", [0.08, 0.16])
+def test_where_the_near_walls_hold_it_the_encoders_may_be_out_by_as_much_as_ever(off):
+    c, look, d = _round("hall")
+    c.stood_at = (gd.compose((off, 0.0, 0.0), c.stood_at[0]), c.stood_at[1])
+    assert look(1, spoil=_far_wall_gone) == "accepted" and c.said["look"]["kept"] == "less_on_the_walls"
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.03)
+
+
+def _far_wall_gone(r):
+    """What is farther than 8 m meets something one or two metres nearer in three of four sectors, as the seats did."""
+    return np.where(r > 8.0, r + np.array((0.0, -1.0, -1.9, -1.0))[np.arange(len(r)) // 25 % 4], r)
+
+
 def _with_another(c, place, share):
     """The whole map's search also comes to ``place``, with ``share`` of the look on the walls."""
     real = c.look_map
@@ -222,7 +263,7 @@ def test_places_taken_with_half_the_look_one_after_the_other_do_not_walk_off():
         res = real((x, y, yaw), *a, floor=floor, **k)
         return gd.dataclasses.replace(res, status="accepted", reason="ok", rear=(x + off[0], y, yaw))
 
-    c.matcher.look = moved
+    c.matcher.look, c.matcher.share_at = moved, lambda *a: 1.0
     _with_another(c, (x, y, yaw), 0.0)  # nothing on the map speaks against it
     got = []
     for off[0] in (0.08, 0.16, 0.22, 0.32, 0.40):
