@@ -606,6 +606,8 @@ class GotoClient:
         self.search = None  # goto.MapSearch: the whole map asked where the truck is
         self.doubt: str | None = None  # why the place driven by may not be the truck's, until a look is accepted
         self.stood_at = None  # (map <- encoders, restarts) of the last accepted look: the encoders' place
+        self.low_from = None  # (``stood_at``, the wheels' path) of the last look accepted in full, where one by ``look_low`` came after it
+        self.lost_at = None  # the wheels' path where the place was given up as lost
         self.live_path = 0.0  # the path at the last match taken on the way
         self.report = p.report
         self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
@@ -820,7 +822,7 @@ class GotoClient:
                                                     *(q for i, q in enumerate(now) if i != k))]
         for name in ("corr", "restarts", "last", "fix_driven"):
             setattr(self.belief, name, getattr(at[k], name))
-        self.rivals, self.stood_at = [], (self.belief.corr, self.belief.restarts)
+        self.rivals, self.stood_at, self.low_from = [], (self.belief.corr, self.belief.restarts), None
         # the matches on the way are held against the place chosen: against the first one's they took the truck back there
         self.live_path = 0.0
         live = getattr(self, "live", None)
@@ -1016,6 +1018,8 @@ class GotoClient:
                                        if isinstance(v, (int, float)) and math.isfinite(v)}}
         elif kept is None and res is not None and res.status == "accepted" and stood_still(w, moved):
             self.doubt = None
+            low = rec.get("kept") == "less_on_the_walls"
+            self.low_from = (getattr(self, "low_from", None) or (self.stood_at, m.driven_at_accept)) if low else None
             m.commit(res)  # only a look whose truck stood still is the matcher's new reference (Codex BC r1/r2)
             self.belief.set(res.rear, at)
             self.stood_at = (self.belief.corr, self.belief.restarts)
@@ -1025,7 +1029,7 @@ class GotoClient:
             if not others:
                 self.saw(res.rear)
             self.found = rec.get("map") == "ok" or (getattr(self, "found", False) and self.localized and believed is not None)
-            self.localized, self.refused_row = True, 0
+            self.localized, self.refused_row, self.lost_at = True, 0, None
             self.disputed = self.shown is not None and not rec.get("held_shown")
             if self.shown is not None:
                 shown, back, over = self.shown_pose(at), invert(res.rear), self.ruled_out(res.rear)
@@ -1064,17 +1068,26 @@ class GotoClient:
     async def look_low(self, m, believed, wheels, scans, path: float, rec: dict):
         """The match where the encoders carried the truck to, with ``LOW_SHARE`` of the look on the walls, when neither it nor the
         whole map was accepted; None: refused as ever. Asked round both the belief and the encoders' place, every other place found
-        there with as much on the walls speaking against it, and the whole map's as ``LOW_RIVAL`` says. Told in ``rec["kept"]``."""
-        if ("map" not in rec or believed is None or wheels is None or not self.localized or self.shown is not None or self.rivals
-                or beyond_bound(m, believed, wheels, path)):
+        there with as much on the walls speaking against it, and the whole map's as ``LOW_RIVAL`` says. No farther from where the
+        encoders came to since the last look accepted in full (``low_from``): one such place after the other would walk off (Codex q105).
+        Given up as lost, the truck still where it was, it is asked too. Told in ``rec["kept"]``."""
+        lost = getattr(self, "lost_at", None)
+        if ("map" not in rec or believed is None or wheels is None or self.shown is not None or self.rivals
+                or not (self.localized or lost is not None and path - lost <= HAND_M) or beyond_bound(m, believed, wheels, path)):
             return None
         low = await self.off_loop(lambda: self.G.one_place(m.look(believed, scans, path, commit=False, also=wheels, floor=LOW_SHARE)))
         if low is None or low.status != "accepted" or self.ruled_out(low.rear) or beyond_bound(m, low.rear, wheels, path):
             return None
+        (corr, _), at = getattr(self, "low_from", None) or (self.stood_at, m.driven_at_accept)
+        since = compose(corr, compose(invert(self.stood_at[0]), wheels))  # the encoders' place, from that look on
+        if beyond_bound(m, low.rear, since, path - at + m.driven_at_accept):
+            return None
         share = self.G.share_of(low)
         drove = self.drove_here(path)  # then a place the encoders cannot have come to says nothing, as in keep_place
-        if any(s >= LOW_RIVAL * share and not self.G.same_place(q, low.rear) and not (drove and beyond_bound(m, q, wheels, path))
-               for q, s in self.map_elsewhere):
+        if rec["map"] != "ok" and not drove:
+            return None  # not searched to the end, and the truck may be anywhere on it
+        if any(s >= LOW_RIVAL * share and not self.G.same_place(q, low.rear) and not self.ruled_out(q)
+               and not (drove and beyond_bound(m, q, wheels, path)) for q, s in self.map_elsewhere):
             return None
         rec["kept"] = "less_on_the_walls"
         self.report["goto"]["warnings"].append({"warning": "place_kept", "why": rec["kept"], "t": time.time(),
@@ -1927,7 +1940,7 @@ class GotoClient:
         self.narrow_to = self.go_out = None
         if end == "failed" and reason in ("lost", "no_belief", "not_standing", "state_stale"):
             # Codex BC r1 P1-7: a lost belief is no start for the next goal -- a new standing look must accept first
-            self.localized = False
+            self.localized, self.lost_at = False, self.belief.path_m
         s = self.state()
         pose = self.belief.pose(s)
         rec["end"], rec["reason"], rec["warning"] = end or "closed", reason, warning

@@ -210,6 +210,87 @@ def test_a_place_the_encoders_cannot_have_come_to_does_not_speak_against_it():
     assert look(1, spoil=_moved_on(0.45)) == "accepted"
 
 
+def test_places_taken_with_half_the_look_one_after_the_other_do_not_walk_off():
+    """Codex q105 P1: a screen moved on before each of three looks from one stand, and each was let 15 cm off the one before: 32 cm in all."""
+    c, look, d = _round("changed_room")
+    x, y, yaw = d["pose"][1]
+    real, off = c.matcher.look, [0.0]
+
+    def moved(believed, *a, floor=None, **k):  # the match with half the look: some way farther along each time
+        if floor is None:
+            return real(believed, *a, **k)
+        res = real((x, y, yaw), *a, floor=floor, **k)
+        return gd.dataclasses.replace(res, status="accepted", reason="ok", rear=(x + off[0], y, yaw))
+
+    c.matcher.look = moved
+    _with_another(c, (x, y, yaw), 0.0)  # nothing on the map speaks against it
+    got = []
+    for off[0] in (0.08, 0.16, 0.22, 0.32, 0.40):
+        got.append(look(1, spoil=_moved_on(0.45)))
+    lim = c.matcher.cfg.bound_m + c.matcher.cfg.bound_per_m * 0.9
+    assert got == ["accepted" if v <= lim else "refused" for v in (0.08, 0.16, 0.22, 0.32, 0.40)] and got[-1] == "refused"
+    c.matcher.look = real
+    assert look(1) == "accepted" and c.low_from is None  # seen well again: counted anew from there
+
+
+def test_another_place_with_the_least_asked_of_the_look_speaks_against_it():
+    """Codex q105 P1: the truck's own bay with 0.402 of the look on the walls was let go beside the next one's 0.560."""
+    c, look, d = _round("changed_room")
+    asked = []
+    real = c.matcher._solve
+
+    def solve(live, start, normals, nearest, floor=None):
+        m = real(live, start, normals, nearest, floor)
+        if floor is None or math.dist(start[:2], d["pose"][1][:2]) < 0.1:
+            return m
+        asked.append(start)  # what is asked about farther off: a place of its own there, with little more than the least
+        x, y, yaw = d["pose"][1]
+        return gd.dataclasses.replace(m, pose=(x + 0.2, y, yaw), accepted=True, reason="ok", inlier_fraction=gd.LOW_SHARE + 0.005)
+
+    c.matcher._solve = solve
+    c.stood_at = (gd.compose((0.18, 0.0, 0.0), c.belief.corr), 0)
+    assert look(1, spoil=_moved_on(0.45)) == "refused" and asked
+
+
+def _not_searched(c):
+    """The whole map's search runs out of time."""
+    real = c.look_map
+
+    async def look_map(m, named, scans, path, rec):
+        got = await real(m, named, scans, path, rec)
+        rec["map"], c.map_elsewhere = "timeout", []
+        return got
+
+    c.look_map = look_map
+
+
+@pytest.mark.parametrize("hand, st", [(0.0, "accepted"), (0.3, "refused")])
+def test_a_map_not_searched_to_the_end_says_nothing_of_a_truck_pushed_by_hand(hand, st):
+    c, look, _ = _round("changed_room")
+    _not_searched(c)
+    assert look(1, hand=hand, spoil=_moved_on(0.45)) == st
+
+
+def test_a_place_the_operator_ruled_out_does_not_speak_against_it():
+    c, look, d = _round("changed_room")
+    far = (5.0, -1.0, 0.3)
+    _with_another(c, far, 0.6)
+    c.ruled_out = lambda q: math.dist(q[:2], far[:2]) < 0.1
+    assert look(1, hand=0.3, spoil=_moved_on(0.45)) == "accepted"
+
+
+@pytest.mark.parametrize("hand, st", [(0.0, "accepted"), (0.3, "refused")])
+def test_given_up_as_lost_the_place_it_still_stands_at_is_taken_again(hand, st):
+    """Codex q105 P2: three looks with too much hidden, then the view clears again and the truck has not moved."""
+    c, look, d = _round("changed_room")
+    assert look(1, spoil=_moved_on(0.75)) == "refused"
+    c.localized, c.lost_at = False, c.belief.path_m
+    if hand:
+        c.lost_at -= hand
+    assert look(1, spoil=_moved_on(0.45)) == st
+    assert c.localized is (st == "accepted")
+
+
 @pytest.mark.parametrize("why", ["too_few", "wheels_elsewhere", "restarted", "never_placed", "map_not_asked", "as_good_near", "pushed_and_as_good_far", "two_places"])
 def test_with_half_the_look_on_the_walls_it_is_refused_as_ever(why):
     c, look, d = _round("changed_room")

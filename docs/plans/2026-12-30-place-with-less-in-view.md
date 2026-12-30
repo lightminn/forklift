@@ -31,12 +31,16 @@ to the platform. It also counts as rivals only places with 0.5: a place at 0.55 
 The ordinary look and the whole map are asked first, at 0.6 as ever. Only when neither is accepted, the look is asked once more round the
 belief and round the encoders' own place, with `LOW_SHARE` = 0.4. It is taken when
 
-- the truck was placed before, from one place, and nobody showed it another since;
+- the truck was placed before, from one place, and nobody showed it another since; given up as lost, only while it still stands where it
+  was then (5 cm of the wheels);
+- it lies no farther than the encoders may be out by since the last look accepted **in full** (`low_from`), so one such place after
+  the other cannot walk off;
 - the belief and the match both lie within what the encoders may be out by since (0.15 m + 0.1 m per metre, at most 0.6 m);
-- the matcher finds no second place there with 0.4 either (its own rule, now counted from 0.4), and it settles as ever: not
+- the matcher finds no second place there with 0.4 either, however much more the first has, and it settles as ever: not
   `degenerate`, not `not_converged`, from its starts to one place;
 - no place of the whole map's search has 0.75 (`LOW_RIVAL`) of its share. A place the encoders cannot have come to does not count when
-  the console drove the truck there, as `keep_place` has had it since 2026-12-23; pushed by hand, it counts.
+  the console drove the truck there, as `keep_place` has had it since 2026-12-23; pushed by hand, it counts, and a search that ran out of
+  time then says nothing for it. A place the operator ruled out does not count.
 
 It is an accepted look then: the path since it counts anew. The report says `place_kept` / `less_on_the_walls` with the share. No
 new stop: what this refuses was refused before.
@@ -57,3 +61,16 @@ the place the look settles at from the belief. "Spoiled": one to three sectors o
 | spoiled, 2026-12-22, 29, 30 (48) | 288 | 0.6 | 127 | 0 | 161 |
 | spoiled, 2026-12-22, 29, 30 (48) | 288 | 0.5 | 168 | 1 | 119 |
 | spoiled, 2026-12-22, 29, 30 (48) | 288 | 0.4 | 208 | 0 | 80 |
+
+## Review (Codex q105, 2026-12-30)
+
+| | found | done |
+|---|---|---|
+| P1 | about the encoders' place a second place counted only with 0.75 of the first's share: the truck's own bay (0.402) was let go beside the next one's (0.560) | with 0.4 asked, any second place speaks against it |
+| P1 | each such look was a new reference: 12, 23, 32 cm off from one stand, a screen moved on in between | bounded from the last look accepted in full as well |
+| P2 | a map search that ran out of time counted as "no other place" | then only for a truck the console drove there |
+| P2 | places the operator had ruled out still spoke against it | left out |
+| P2 | after three refused looks the place was lost for good though the truck had not moved | asked while it still stands there |
+
+31 looks of two sessions of 2026-12-30 (each under 0.62 at its place, asked from the belief and the encoders' place both off): all 62 are taken at the
+right place after these as before them. "Right" is where the matcher itself settles from the place believed on the truck, nobody measured it on the floor.
