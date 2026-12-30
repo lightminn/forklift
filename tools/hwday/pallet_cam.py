@@ -339,7 +339,8 @@ def platform_asked(a, asked, frames, dev, pool):
 
 
 def stream(a, rs=None):
-    """(pipeline, device): opened and set as the captures are, again if the camera's option writes fail."""
+    """(pipeline, device): opened and set as the captures are, again if the camera's option writes fail. Failed twice, the device
+    itself is started anew once, its lock kept: on 2026-12-30 ``get_xu`` failed for over a minute until a person did that."""
     from tools import capture_d435i_noise as cap
     if rs is None:
         import pyrealsense2 as rs
@@ -365,6 +366,19 @@ def stream(a, rs=None):
             except RuntimeError:
                 pass
             time.sleep(2.0)
+            if left == 2:
+                reset(rs, serial)
+
+
+def reset(rs, serial):
+    """The device started anew (about 3 s, 20 at most); one that does not come back is only told: it is opened again anyway."""
+    import d435i_owner
+
+    print("카메라 장치를 다시 시작합니다", flush=True)
+    try:
+        d435i_owner.reset_device(serial, rs=rs)
+    except Exception as exc:  # noqa: BLE001 -- whatever it was, the lock is still held and the camera is tried on
+        print(f"카메라 장치를 다시 시작하지 못함 ({exc})", flush=True)
 
 
 def shut(pipe, keep):
