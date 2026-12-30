@@ -147,3 +147,15 @@ def test_a_narrow_thing_on_the_floor_ends_the_search(front, yaw, width):
     """One side went past the other and on without end: on the truck's pictures the reading process was never heard of again."""
     got = outline(seen(front=front, yaw=yaw, width=width, depth=0.5, lens=0.336), (0.96, 0.0, 0.336))
     assert got is None or got.width_m >= 0.09
+
+
+def test_a_box_against_the_front_does_not_make_the_platform_two_centimetres_deep():
+    """A box as high as the board and narrower, against its front (Codex 2026-12-31): the floor to its sides is not the board's far end."""
+    lens = np.array([0.96, 0.0, 0.336])
+    board, ray = picture(front=(1.9, 0.0), yaw=0.0, width=0.8, depth=0.94, lens=0.336)
+    box, _ = picture(front=(1.75, 0.0), yaw=0.0, width=0.5, depth=0.15, lens=0.336, seed=1)
+    bare, _ = picture(width=0.0, lens=0.336, noise=False)
+    d = np.where((box > 0) & (np.abs(box - bare) > 0.02), box, board)
+    good = d > 0.0
+    got = outline(ray[good] * d[good][:, None] + lens, lens)
+    assert got is not None and all(q[3] > 0.5 for q in got.parts), got

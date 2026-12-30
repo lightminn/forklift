@@ -101,6 +101,8 @@ def _ends(along, across, on, front, right, left, hides):
         floor = high[j][rows] < 0.5 * count[j][rows]
         for m in range(1, len(rows) - 2):
             if floor[m:m + 3].all():
+                if floor[:m].all():
+                    break  # none of its top here: a box against its front stands out, the floor beside that is not its far end
                 end, floor_at = (rows[m - 1] + 1) * 0.02, rows[m] * 0.02
                 deep[j] = end if floor_at - end < (front + end) * hides + 0.06 else np.nan
                 break
