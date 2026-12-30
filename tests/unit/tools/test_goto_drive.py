@@ -348,7 +348,7 @@ def _bays_client():
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
-                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
+                 "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
@@ -1241,7 +1241,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
     for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "nearer_for", "look_again", "live_stood",
-                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
+                 "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
@@ -2321,6 +2321,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     c.G, c.matcher, c.rivals, c.localized, c.refused_row = goto, None, [], True, 0
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
     c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
+    c.look_low = lambda *a: gd.GotoClient.look_low(c, *a)
     c.belief.set((0.0, 0.0, 0.0), at)
     clock = [100.0]
     monkeypatch.setattr(gd, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "time": time.time}))
