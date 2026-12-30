@@ -43,7 +43,7 @@ PROGRAMS = (
     "tools/hwday/ahead.py", "tools/hwday/deck_jumps.py", "tools/hwday/deck_time.py", "tools/hwday/goto_live_view.py",
     "tools/hwday/goto_search_time.py", "tools/hwday/goto_start_replay.py", "tools/hwday/layer_cost.py",
     "tools/hwday/lift_ratio.py", "tools/hwday/own_cores.py", "tools/hwday/pallet_cam.py", "tools/hwday/pallet_go.py",
-    "tools/hwday/pallet_put.py", "tools/hwday/pallet_ready.py", "tools/hwday/pallet_round.py", "tools/hwday/platform_scan.py", "tools/hwday/round_table.py",
+    "tools/hwday/pallet_put.py", "tools/hwday/pallet_ready.py", "tools/hwday/pallet_round.py", "tools/hwday/platform_scan.py", "tools/hwday/read_time.py", "tools/hwday/round_table.py",
     "tools/hwday/slam_delay_bench.py", "tools/hwday/steer_creep.py", "tools/hwday/teleop_cycle_summary.py",
     "tools/hwday/turn_radius.py", "tools/bringup.py", "tools/jetson_load_check.py", "tools/steer_rate_from_records.py",
 )
