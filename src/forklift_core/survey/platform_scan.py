@@ -53,8 +53,10 @@ def kept_off(parts, truck, body):
             dx, dy = _turned((b - f) / 2, (le - r) / 2, p.yaw)
             return p.x + dx, p.y + dy, p.yaw, p.depth + f + b, p.width + r + le
 
-        def shorter(more):  # where the truck itself stands there is none
-            while any(more.values()) and apart(longer(more), truck, body) < BODY_M:
+        there = min(BODY_M, apart((p.x, p.y, p.yaw, p.depth, p.width), truck, body)) - 1e-9  # the truck as near to what was seen is no reason
+
+        def shorter(more, there=there):  # where the truck itself stands there is none
+            while any(more.values()) and apart(longer(more), truck, body) < there:
                 more = {k: max(0.0, v - 0.05) for k, v in more.items()}
             return more
         got.append(longer(shorter({k: v for q in p.unseen for k, v in shorter({q: UNSEEN_M}).items()})))
