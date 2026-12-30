@@ -87,6 +87,8 @@ PUSHES = 6  # the wheels stand under the drive: pushed as from a stand, up to th
 TOUCH_M = 0.20  # the tips nearer the face than this, going on: wheels that stand may stand because a blade touches
 SHALLOW_M = 0.03  # a blade no farther in comes straight back out the way it went in, whatever the counts say of the room
 STOOD_M = 0.02  # driven without a count at the pallet: the wheels stand (a stop at the leg's end left 1.1 cm on the truck)
+TIPS_OFF_M = 0.08  # the blades let down so far off a platform as it is drawn: half a blade's width, and what the map's place is off
+TOLD_S = 3.0  # the truck's place on the map is waited for so long after a leg
 PRESS_S, IN_M = 2.5, 0.055  # one press of the lift at most; the forks this near their depth before they go up (pallet_align.SHORT_M)
 
 AISLE_M = (1.7, 4.0)  # --aisle: narrower none turns in it, wider needs none of it
@@ -124,8 +126,8 @@ def walls_checked(ap, a):
 
 
 class Unread(End):
-    """The pallet never read from where the truck stands, off it for sure and the forks on the floor: pallet_round.py goes over the
-    map to the place before it once more."""
+    """The pallet never read from where the truck stands, off it for sure and the forks on the floor, or free to go down to it
+    (``off_platform``): pallet_round.py goes over the map to the place before it once more."""
     code = 5
 
 
@@ -136,6 +138,62 @@ def how_ended(go, end):
     if end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read:
         return d.Again
     return Unread if end == "not_read" and not go.loop.assumed and not go.on_m else End
+
+
+def on_map(c, a, pose):
+    """Where the truck stands on the map; while the map does not know it, by the pallet's place there and ``pose`` before its face."""
+    here = (c.state.get("goto") or {}).get("localize") or {}
+    if here.get("status") == "accepted" and here.get("pose"):
+        return tuple(here["pose"])
+    try:
+        x, y, deg = json.loads((a.looks / "pallet.json").read_text())["pallet"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    w = math.radians(deg)
+    return x + pose[0] * math.cos(w) - pose[1] * math.sin(w), y + pose[0] * math.sin(w) + pose[1] * math.cos(w), w + pose[2]
+
+
+def tips_over(c, shape, here, back, keep=0.0):
+    """Whether a blade is within ``keep`` of a platform drawn on the map, the truck ``back`` m straight behind ``here``."""
+    if here is None:
+        return False
+    x, y, w = here
+    at = [(x + u * math.cos(w) - v * math.sin(w), y + u * math.sin(w) + v * math.cos(w))
+          for u in (shape.axle_tip - back - 0.1 * n for n in range(4)) for v in shape.blades_at]
+    drawn = ((c.state.get("goto") or {}).get("localize") or {}).get("platforms") or ()
+    return any(abs((px - q[0]) * math.cos(q[2]) + (py - q[1]) * math.sin(q[2])) < q[3] / 2 + keep
+               and abs((py - q[1]) * math.cos(q[2]) - (px - q[0]) * math.sin(q[2])) < q[4] / 2 + keep for px, py in at for q in drawn)
+
+
+async def off_platform(c, a, go):
+    """Straight back to where the forks were raised before the platform, farther where a blade is over it there yet: pallet_round.py lets them
+    down here (``up``, for pallet_ready.py) before the drive over the map. False: no room for it, they are over the platform."""
+    to = BEFORE_M + go.shape.axle_lens - go.shape.axle_tip
+
+    def left(at):
+        far = max(0.0, to - go.shape.tip(go.pose))
+        while tips_over(c, go.shape, at, far, TIPS_OFF_M) and far < 1.0:
+            far += 0.01
+        return far
+
+    at, stuck = on_map(c, a, go.pose), 0
+    while (far := left(at)) > ROOM_M and stuck < 3:  # a leg the steering left its line in ends short, and the map may put the truck's place right
+        say(f"플랫폼 위 팔레트를 못 읽어 {far:.2f} m 물러납니다", big=True)
+        x0 = go.pose[0]
+        if await go.shift(-far) is False:
+            break
+        go.counted()
+        gone = x0 - go.pose[0]
+        stuck = 0 if gone > STOOD_M else stuck + 1
+        end = time.monotonic() + TOLD_S
+        while (now := on_map(c, a, go.pose)) is not None and math.dist(now[:2], at[:2] if at else now[:2]) < gone / 2 and time.monotonic() < end:
+            await c.neutral(0.1)  # its place there is told now and then
+        at = now
+    if tips_over(c, go.shape, at, 0.0, TIPS_OFF_M / 2):
+        return False
+    note(a, up=True)
+    go.on_m = 0.0
+    return True
 
 
 TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
@@ -2145,6 +2203,8 @@ async def run(c, st, a):
         if a.kind == "go" and go.on_m:
             await raise_to(c, st, a, go)
         end = await go.run()
+        if go.on_m and end == "not_read" and not go.loop.read and not go.loop.assumed and go.shape.tip(go.pose) > 0.0:
+            await off_platform(c, a, go)
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
                  straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)

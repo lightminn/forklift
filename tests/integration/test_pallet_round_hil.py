@@ -271,6 +271,43 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("ends", [True, False], ids=["then-read", "never-read"])
+def test_a_pallet_on_a_platform_not_read_is_gone_to_once_more_with_the_forks_down(run, tmp_path, ends):  # noqa: F811
+    """Not read before the forks were up and down again, or never. They go over the platform's edge nowhere but above it."""
+    case, lip, high = ROUNDS["0"], 0.05, 0.10
+    face = before(case[0])
+    x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
+    platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
+
+    def forks(record):
+        kept.append(Forks(record))
+        return kept[0]
+
+    class Refused:
+        def __contains__(self, k):
+            up = next((n for n, (_, h) in enumerate(kept[0].at) if h > high), None)
+            return not ends or up is None or min(h for _, h in kept[0].at[up:]) > 0.01
+
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], forks=forks, eye={"refuse": Refused()},
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320"))
+    kept[0]()
+    out, heights, sh = a["page"]["out"], np.array(kept[0].at), cam.shape
+    up = heights[next(n for n, (_, h) in enumerate(heights) if h > high), 0]
+    until = cam.faces[1][0] if len(cam.faces) > 1 else math.inf  # raised with the pallet: another's test
+    over = [float(heights[max(0, np.searchsorted(heights[:, 0], t) - 1), 1]) - high for t, q in a["truth_path"]
+            if t < until and -0.4 < sh.nearer_tip(seen_from(face, q)) < lip]
+    low = float(min(h for t, h in heights if up < t < until))
+    print("AGAIN", json.dumps({"ends": ends, "least_over_the_platform_mm": round(min(over) * 1000, 1) if over else None, "lowest_between_m": round(low, 3),
+                               "tries": ev["tries"], "forks_at_the_end_m": round(kept[0].high, 3)}, default=str), flush=True)
+    assert low < 0.01, ev  # they were let down before it was gone to again
+    assert out.count("앞자리로 다시 가서 봅니다") == 1 and all(q > 0.0 for q in over), ev
+    assert [t[0] for t in ev["tries"]][:6] == ["goto", "raise", "in", "ready", "goto", "raise"], ev
+    if ends:
+        return judge(a, cam, ev)
+    assert ev["touched"] is None and ev["done"] == ["ready", "goto", "raise"] and a["page"]["code"] == 5 and kept[0].high > high, ev
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("why", ["held", "from_back", "never"])
 def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_move(run, tmp_path, why):  # noqa: F811
     """``held``: something stops the lift 1.2 cm under the height, its motor held there. Else the camera sees no platform before the truck has gone a
