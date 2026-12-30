@@ -14,7 +14,6 @@ import statistics
 import time
 from collections import deque
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -25,7 +24,6 @@ from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
 from forklift_core.planning.other_pallets import Support, SupportsOnRoute
 from forklift_core.safety.pallet_permit import obb_overlap
-from forklift_core.survey.platform_scan import kept_off
 
 ITEMS = ("pallet", "drop")
 # the phases of a mission whose pallet stands at the drop (``MissionCore.refresh_targets``)
@@ -62,20 +60,15 @@ def stands_on(support: dict, pose, size) -> bool:
 SIDE_OF_TURN = ("front", "right", "back", "left")  # the side of a platform a pallet turned 0, 90, 180, 270 deg on it is come to from
 
 
-def may_go_on(platform: dict, pallet=None) -> tuple | None:
-    """The platform with what may go on past the sides nobody saw, as a map drive keeps off it (goto_drive.map_for), or None: all seen,
-    or its size holds that already. The side the job's own ``pallet`` on it is come to from stays as measured: the truck goes in there.
-    The truck's place is not asked: the search leaves out what it stands beside, and the screen's check of the way begins anew with
-    every other support."""
-    unseen = () if platform.get("kept_off") else platform.get("unseen", ())
-    x, y, yaw = (float(v) for v in platform["pose"])
-    if pallet is not None:
-        came = SIDE_OF_TURN[round((float(pallet[2]) - yaw) / (math.pi / 2)) % 4]
-        unseen = [k for k in unseen if k != came]
-    if not unseen:
-        return None
-    part = SimpleNamespace(x=x, y=y, yaw=yaw, depth=float(platform["depth_m"]), width=float(platform["width_m"]), unseen=tuple(unseen))
-    return kept_off([part], (1e6, 1e6, 0.0), (1.0, 1.0, 1.0))[0]
+def come_to_from(yaw_rad: float, pallet) -> str:
+    return SIDE_OF_TURN[round((float(pallet[2]) - yaw_rad) / (math.pi / 2)) % 4]
+
+
+def unseen_sides(platform: dict, pallet=None) -> tuple:
+    """The sides of the platform nobody saw, less the one the job's own ``pallet`` on it is come to from: the truck goes in there. None
+    where its size holds the room past them already (a scan of it goes on)."""
+    came = None if pallet is None else come_to_from(float(platform["pose"][2]), pallet)
+    return () if platform.get("kept_off") else tuple(k for k in platform.get("unseen", ()) if k != came)
 
 
 ENTRY_CUT_M = 0.05  # a pallet let down this much further in than its support's front edge is gone for all the same
@@ -332,7 +325,7 @@ class MapPlacement:
             own.append(it["pose"])
             if shared:  # put down on the very one it is picked off
                 for k in shared:
-                    out[k] = replace(out[k], role="pick+drop")
+                    out[k] = replace(out[k], role="pick+drop", unseen=tuple(q for q in out[k].unseen if q != come_to_from(out[k].yaw_rad, it["pose"])))
                 continue
             under = [p for p in drawn if stands_on(p, it["pose"], self.size)]
             if item == "pallet" and not under:
@@ -343,9 +336,9 @@ class MapPlacement:
             for k, p in enumerate(under):
                 out.append(Support(f"{item}_support" if k == 0 else p["id"], *(float(v) for v in p["pose"]),
                                    float(p["depth_m"]), float(p["width_m"]), height, role,
-                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0, may_go_on(p, it["pose"])))
+                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0, unseen_sides(p, it["pose"])))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
-                        float(p["surface_m"]), past=may_go_on(p)) for p in (*self.stands, *drawn)
+                        float(p["surface_m"]), unseen=unseen_sides(p)) for p in (*self.stands, *drawn)
                 if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
             return None

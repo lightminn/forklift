@@ -1267,8 +1267,8 @@ class Go:
 
     def room(self, m, k=0.0):
         """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map and the ground behind leave."""
-        room = self.pa.straight_room(self.pose, m, self.platforms(), self.footprint, k)
-        if room < min(abs(m), ROOM_M) and self.unseen:  # nothing left by what may be past a side nobody saw: the measured size alone
+        room = self.pa.straight_room(self.pose, m, self.platforms(past=not self.aims_past), self.footprint, k)
+        if room < min(abs(m), ROOM_M) and self.unseen and not self.aims_past:  # nothing left by what may be past a side nobody saw: the measured size alone
             less, room = room, self.pa.straight_room(self.pose, m, self.platforms(past=False), self.footprint, k)
             if room > less:
                 self.past_unseen("straight")
@@ -1278,12 +1278,22 @@ class Go:
             say(f"  {'뒤' if m < 0.0 else '앞'}에 자리가 모자라 {abs(m):.2f} m 대신 {room:.2f} m 만 갈 수 있습니다")
         return math.copysign(room, m)
 
-    def can_aim(self, p, back, on, k):
+    aims_past = False  # the aim taken has room but past a side of a platform nobody saw: its straights keep off the measured sizes
+
+    def can_aim_past(self, p, back, on, k):
+        """``can_aim`` by the measured sizes alone: asked where no aim has the room for what may be past a side nobody saw too."""
+        self.platforms()
+        self.aims_past = bool(self.unseen) and self.can_aim(p, back, on, k, past=False)
+        if self.aims_past:
+            self.past_unseen("aim")
+        return self.aims_past
+
+    def can_aim(self, p, back, on, k, past=True):
         """Whether the truck at ``p`` has the room for ``back`` straight back and then ``on`` bent by ``k``: before the platforms drawn, the
-        ground's end behind, an aisle's or a trailer's walls beside it, and what the last look saw low before the forks."""
+        ground's end behind, an aisle's or a trailer's walls beside it, and what the last look saw low before the forks. ``past``: as ``platforms``."""
         from forklift_core.perception import blade_way as bw
 
-        pa, others, far = self.pa, self.platforms(), self.pa.on_bend(p, -back, 0.0)
+        pa, others, far = self.pa, self.platforms(past), self.pa.on_bend(p, -back, 0.0)
         if (pa.straight_room(p, -back, others, self.footprint) < back - 1e-6 or far[0] < self.bounds.x_min_m + 0.25 and back
                 or pa.straight_room(far, on, others, self.footprint, k) < on - 1e-6):
             return False
@@ -1422,7 +1432,7 @@ class Go:
             got = plan()
             if not self.unseen or isinstance(got, str) or self.pa.keeps_off(got[0], wider, self.footprint):
                 return got, False
-            more = plan(wider, plan_s=PAST_S / len(self.pa.STRAIGHTS_M))
+            more = plan(wider, plan_s=PAST_S / (len(self.pa.STRAIGHTS_M) + 1))  # a try each, and the narrow place's own
             return (got, True) if isinstance(more, str) else (more, False)
 
         run = asyncio.create_task(asyncio.to_thread(both))
@@ -1443,7 +1453,7 @@ class Go:
         if steers or stands or lines:
             say("켜진 것: " + ", ".join(w for w, on in (("넣는 동안 카메라로 조향 고치기", steers), ("앞면 앞에서 한 번 더 서서 보기", stands),
                                                       ("겨누지 않고 늘 줄 맞추기", lines)) if on))
-        loop.bend, loop.can = 0.0 if lines else self.pa.PLAN_K * self.k, self.can_aim
+        loop.bend, loop.can, loop.can_less = 0.0 if lines else self.pa.PLAN_K * self.k, self.can_aim, self.can_aim_past
         # the near look is taken as it rolls (tools/pallet_align_sim.py, 660 runs: 88 -> 77 s, 14 -> 10 touches); with no read or too little room it stands there
         loop.near = stands or self.a.until == "near"
         if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
@@ -1453,6 +1463,7 @@ class Go:
             if do[0] == "look":
                 say("서서 봅니다", big=True)
                 read = await self.look()
+                self.aims_past = False
                 do = loop.looked(read, self.pose, self.sure, "blade_way" in (self.seen.get("stops") or ()))
                 say(f"  {loop.said} → {' '.join(str(x) for x in do)}")
                 hard = [x for x in self.seen.get("stops") or () if x not in ("gap", "not_read")]

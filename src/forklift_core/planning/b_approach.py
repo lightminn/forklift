@@ -867,7 +867,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     # ``budget_s``: the stop replan's share for the ways round them (3b-1; None: other_pallets.DETOUR_S)
     got, met, first = op.ways(way, lambda g: g.plan.success, judge, others, geo.unloaded_footprint,
                                (start, pickup["prealign"]), approach_config.clearance_m, budget_s=budget_s,
-                               over=lambda g: op.over_past(g.plan.approach.poses, truck_parts, others))
+                               poses=lambda g: g.plan.approach.poses, parts=truck_parts)
     if got is None:
         return refused("approach:path_collision" if first is None or first.plan.success else first.plan.status,
                        met["blocking"], met.get("out_of_time"))

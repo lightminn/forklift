@@ -1895,8 +1895,24 @@ def test_lining_up_has_its_way_first_and_then_looks_shortly_for_one_past_nothing
     go.c.put = lambda e, **k: notes.append(e)
     go.c.state = _unseen(2.6, ("front",))  # a board ahead, what may be before it on the way
     assert asyncio.run(go.align()) == taken and notes.count("platform_unseen_side") == told
-    assert asked == [(0.5, 20.0), (1.3, 0.5)]
+    assert asked == [(0.5, 20.0), (1.3, 0.4)]
     asked.clear()
     go.c.state = _drawn(1.6)  # all of it seen: looked for once, as ever
     asyncio.run(go.align())
     assert asked == [(0.5, 20.0)]
+
+
+def test_no_aim_with_room_for_what_may_be_there_is_taken_by_the_measured_size(go):
+    """Codex: 0.91 m behind the truck a board whose near side nobody saw, the last of the rounds driven: it would have ended there."""
+    p = go.pose = (-1.424, 0.060, -0.02)
+    go.pa.Loop.__init__(loop := object.__new__(type(go.loop)), go.shape)
+    loop.bend, loop.can, loop.can_less, loop.drives = go.pa.PLAN_K * go.k, go.can_aim, go.can_aim_past, loop.rounds
+    notes = []
+    go.c.put = lambda e, **k: notes.append(e)
+    go.c.state = _unseen(-go.footprint.rear_m - 0.91, ("back",))
+    do = loop.looked(True, p, True, False)
+    assert do[0] == "aim" and do[1] == pytest.approx(0.15) and notes == ["platform_unseen_side"] and go.aims_past
+    assert go.room(-0.15) == pytest.approx(-0.15) and notes == ["platform_unseen_side"]  # and rolled whole
+    loop.can_less = None
+    loop.aims = 0
+    assert loop.looked(True, p, True, False) == ("end", "rounds")

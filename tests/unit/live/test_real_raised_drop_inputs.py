@@ -9,7 +9,8 @@ from forklift_core.live import real_lift_plan as rlp
 from forklift_core.live import site_platforms
 from forklift_core.live.real_placement import stands_on, support_pose
 from forklift_core.live.site_placements import PlacementWriter, read_placements, write_placements
-from forklift_core.planning.other_pallets import OthersOnRoute
+from forklift_core.planning.geometry import Footprint, Pose2D
+from forklift_core.planning.other_pallets import OthersOnRoute, may_go_on
 from forklift_core.safety.arbiter import _real_payload_ok
 
 from real_loop_rig import PALLET
@@ -392,16 +393,17 @@ def test_a_way_keeps_off_what_may_go_on_past_a_side_nobody_saw(tmp_path):
     site_platforms.put(tmp_path, "m1", FAR_UNSEEN)
     assert ask(r, "pallet", list(PALLET))[0] is None
     got = pl.route_supports(r.loop)
-    assert [got.on(leg)[0].past for leg in ("insert", "extract", "delivery", "withdraw")] == [None] * 4
+    assert [got.on(leg)[0].unseen for leg in ("insert", "extract", "delivery", "withdraw")] == [()] * 4
     for leg in ("approach", "transport", "return"):
         (o,) = got.on(leg)
         assert (o.rectangle.x_m, o.rectangle.length_m, o.rectangle.width_m) == (2.0, 0.8, 0.8)
-        assert o.past == pytest.approx((2.4, 1.0, 0.0, 1.6, 0.8))
+        room = may_go_on([o], Pose2D(-5.0, 0.0, 0.0), Footprint(0.4, 0.2, 0.25))["board"]
+        assert (room.x_m, room.y_m, room.length_m, room.width_m) == pytest.approx((2.4, 1.0, 1.6, 0.8))
     r.tick(3)
     assert pl.route_supports(r.loop) == got  # the screen's check of the way begins anew with every other one
     site_platforms.put(tmp_path, "m1", {**FAR_UNSEEN, "kept_off": True})  # while a scan goes on its size holds it already
     (o,) = pl.route_supports(r.loop).on("approach")
-    assert o.past is None and o.rectangle.length_m == 0.8
+    assert o.unseen == () and o.rectangle.length_m == 0.8
 
 
 @pytest.mark.parametrize("turn, front, others", [(0.0, "front", {"back", "left", "right"}), (math.pi / 2, "right", {"front", "back", "left"}),
@@ -414,7 +416,15 @@ def test_the_side_the_jobs_own_pallet_is_come_to_from_is_never_shut(tmp_path, tu
     site_platforms.put(tmp_path, "m1", {**FAR_UNSEEN, "pose": [*AT[:2], AT[2] - turn], "unseen": list(site_platforms.SIDES)})
     assert ask(r, "pallet", list(PALLET))[0] is None and ask(r, "drop", AT, surface_m=0.03)[0] is None
     (o,) = pl.route_supports(r.loop).on("approach")
-    x, y, w, depth, width = o.past
-    u, v = (x - AT[0]) * math.cos(w) + (y - AT[1]) * math.sin(w), (y - AT[1]) * math.cos(w) - (x - AT[0]) * math.sin(w)
-    more = {"front": depth / 2 - u - 0.4, "back": depth / 2 + u - 0.4, "left": width / 2 + v - 0.4, "right": width / 2 - v - 0.4}
-    assert more[front] == pytest.approx(0.0, abs=1e-6) and all(more[k] == pytest.approx(0.8) for k in others), more
+    assert set(o.unseen) == others and front not in o.unseen
+
+
+def test_put_down_on_the_very_one_it_is_picked_off_both_sides_stay_open(tmp_path):
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    pl.platforms = lambda: site_platforms.read_platforms(tmp_path, "m1")
+    site_platforms.put(tmp_path, "m1", {**FAR_UNSEEN, "pose": [*PALLET], "unseen": list(site_platforms.SIDES)})
+    assert ask(r, "pallet", list(PALLET), surface_m=0.03)[0] is None
+    assert ask(r, "drop", [*PALLET[:2], PALLET[2] + math.pi / 2], surface_m=0.03)[0] is None
+    (o,) = pl.route_supports(r.loop).on("approach")
+    assert set(o.unseen) == {"back", "left"}
