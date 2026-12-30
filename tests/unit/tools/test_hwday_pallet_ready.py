@@ -69,8 +69,19 @@ def test_a_drive_of_its_own_that_stands_for_its_watch_needs_no_lease_and_no_whee
     monkeypatch.setattr(r.pg, "free", free)
     c = SimpleNamespace(state={"mode": "PAUSED", "goto": {"goal": goal}, "lease": {"holder": None}}, check=lambda: None)
     a = SimpleNamespace(what="wheels")
-    asyncio.run(r.before(c, a))
+    assert (asyncio.run(r.before(c, a)) == "done") == stays  # else its own drive's lease ended the round (HIL 2026-12-31)
     assert (judged == []) == stays and (not stays or a.up is False and a.rolled)
+
+
+def test_forks_raised_before_a_platform_are_let_down_whatever_the_camera_takes_for_the_floor(monkeypatch):
+    async def height(c, a, wait):
+        raise AssertionError("looked")
+
+    monkeypatch.setattr(r, "height", height)
+    monkeypatch.setattr(r.pg, "noted", lambda a: {"up": True})
+    a = SimpleNamespace(what="all")
+    asyncio.run(r.judge(SimpleNamespace(state={}), a, None))
+    assert a.up is None and a.high is None
 
 
 def test_a_current_not_told_for_a_moment_is_not_the_floor(rig):

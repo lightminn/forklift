@@ -73,7 +73,7 @@ async def before(c, a):
     if a.what == "wheels" and left.get("handed") and s.ME in (left.get("watcher"), left.get("setter")):
         say("  앞서 가던 이동이 그대로 있음 — 이어서 지켜봅니다")  # it stands for its watch, holding the lease; its console is the same
         a.up, a.rolled = False, True
-        return
+        return "done"
     while True:
         await pg.person(c, lambda: c.state["mode"] != "STOPPED", lambda: "STOP 상태 — 화면에서 정지를 풀면 바로 이어 갑니다", pg.CLEAR_S)
         await pg.free(c)
@@ -84,7 +84,10 @@ async def before(c, a):
 
 async def judge(c, a, nothing):
     a.rolled, a.up, a.high = measured(c), False, None
-    if a.what == "all":
+    if a.what == "all" and pg.noted(a).get("up"):  # before a platform (pallet_go.off_platform): the camera may take its top for the floor
+        a.up = None
+        say("  플랫폼 앞에서 든 포크를 바닥까지 내립니다")
+    elif a.what == "all":
         got = await height(c, a, nothing)
         a.up, a.high = (None, None) if got is None else (got[0] > pl.FORKS_UP_M, got[0])
         if a.up is not False and carrying(a):
