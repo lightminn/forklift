@@ -514,10 +514,10 @@ def way_search(goal: dict, nearer=()):
     wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else. ``nearer``: an
     aisle's (clearance, grid) for when the one given has no way, in turn."""
     from forklift_core.planning import hybrid_astar, spot_turn
-    from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M
+    from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M, straight_to
 
     if not goal.get("narrow"):
-        return hybrid_astar.plan_hybrid_astar
+        return hybrid_astar.plan_hybrid_astar if goal.get("yaw") is None else straight_to(hybrid_astar.plan_hybrid_astar)
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         if config.clearance_m < NARROW_TURN_M:
