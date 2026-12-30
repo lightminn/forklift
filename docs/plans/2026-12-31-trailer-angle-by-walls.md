@@ -27,6 +27,23 @@ Made-up walls, one to three rows of marks, 1 cm of scatter, 540 cases: 0.05 deg 
 2026-12-30 the aisle's two short walls are found from marks of -69 to -63 deg, all giving -64.6 to -65.0; as marked the way in has 11 to 17 cm there, so it
 is not turned. The place by the platform has no wall within 1.2 m. 10 to 16 ms on the laptop.
 
+## Mock
+
+Marks 3 deg and 3 cm off, the same 34 rounds; `94d3351d1` decides in each of them as the last commit does: marked to the right it turns, to the left it stays.
+
+| | Before (main) | Turned always | Turned for want of room |
+|---|---|---|---|
+| Finished, of 34 | 27 | 28 | 31 |
+| Passed, of 34 | 25 | 26 | 29 |
+| Out of the trailer, finished of 12 | 9 | 9 | 12 |
+| Longest of those 12 | 462 s, not finished | 508 s, not finished | 214 s |
+| Touched | 0 | 0 | 0 |
+
+Another 32: marks without error, trailers of 1.15 to 1.45 m, and one side wall only. 30 finished and passed, none touched; the twelve with one wall took 148 to 178 s.
+
+Not helped, as nothing here is about them: rounds that put INTO a trailer. Five of 34 and two of 32 fail there, the two with marks without error: the carry or the way
+home is held at the door (`way_blocked`), or the pallet lands 8 to 10 cm from its place. That is the next thing to look at.
+
 ## Review (Codex q108: one P1, three P2, all taken)
 
 - The way home after a put in the trailer was turned too: it went onto the middle line of the pallet put down, 1.2 m from the place asked for. The walls now go with
