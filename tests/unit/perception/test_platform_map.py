@@ -167,4 +167,16 @@ def test_a_far_end_is_seen_where_clean_floor_lies_behind_it():
 def test_a_stretch_nobody_saw_keeps_a_side_open():
     assert _all_along(np.arange(20), 20, 0.04) and _all_along(np.r_[0:8, 12:20], 20, 0.04)
     assert not _all_along(np.arange(14), 20, 0.04) and not _all_along(np.r_[0:7, 13:20], 20, 0.04)
-    assert not _all_along(np.array([], int), 20, 0.04) and not _all_along(np.arange(0, 20, 3), 20, 0.04)
+    assert not _all_along(np.array([], int), 20, 0.04) and _all_along(np.arange(0, 20, 3), 20, 0.04)
+
+
+@pytest.mark.parametrize("wide, floor_beside, unseen", [(0.26, False, 3), (0.60, False, 3), (0.40, True, 1)])
+def test_what_an_open_side_is_moved_out_to_has_sides_of_its_own(wide, floor_beside, unseen):
+    """The top goes on behind a gap with no floor seen beside it there: it may be narrower or wider, so those sides are not seen either."""
+    x, y = (q.ravel() for q in np.meshgrid(np.arange(-0.85, 1.16, 0.02), np.arange(-0.79, 0.8, 0.02), indexing="ij"))
+    near, far = (abs(x) < 0.46) & (abs(y) < 0.4), (x > 0.5) & (abs(y) < wide)
+    seen = near | far | (x < 0.46) | (floor_beside & (x > 0.5) & (abs(y) > 0.4))
+    m = PlatformMap((0.0, 0.0))
+    m.add(np.column_stack((x, y, near | far))[seen], (0.0, 0.0, 0.0), (-1.45, 0.0), 0.03, 0.33)
+    p = max(m.parts(), key=lambda q: q.depth * q.width)
+    assert max(p.depth, p.width) > 1.5 and len(p.unseen) == unseen

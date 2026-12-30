@@ -61,8 +61,8 @@ def _touching(m, seed):
 
 
 def _all_along(at, n, each):
-    """Whether a side of ``n`` pieces of ``each`` m was seen at the pieces ``at``, half of it at least and with no stretch of GAP_M between."""
-    return len(at) * 2 >= n and float(np.diff(np.concatenate(([-1.0], at, [n]))).max() - 1) * each < GAP_M
+    """Whether a side of ``n`` pieces of ``each`` m was seen at the pieces ``at`` with no stretch of GAP_M between: far off the camera sees every other one."""
+    return float(np.diff(np.concatenate(([-1.0], at, [n]))).max() - 1) * each < GAP_M
 
 
 class PlatformMap:
@@ -210,28 +210,34 @@ class PlatformMap:
             if side not in parts[k].unseen:
                 parts[k] = replace(parts[k], unseen=(*parts[k].unseen, side))
         for side in SIDES:
-            parts = [self._as_far(p, side, gx, gy, top, floor) if side in p.unseen else p for p in parts]
+            parts = [self._as_far(p, side, gx, gy, top, floor, clear) if side in p.unseen else p for p in parts]
         return parts
 
-    @staticmethod
-    def _as_far(p, side, gx, gy, top, floor):
+    def _as_far(self, p, side, gx, gy, top, floor, clear):
         """The part with a side nobody saw the end of moved out to where its top was still seen: far off the camera's rows are ROW_M apart,
-        and it ended at the first such gap, a board of 1.7 m after 0.94 to 1.10 m by chance where 1.3 m of it were in view."""
+        and it ended at the first such gap, a board of 1.7 m after 0.94 to 1.10 m by chance where 1.3 m of it were in view. The sides beside
+        what came to it are seen where the floor was seen there too: it may be narrower there, or wider."""
         w = p.yaw + SIDES[side] * math.pi / 2
         long, wide = (p.width, p.depth) if SIDES[side] % 2 else (p.depth, p.width)
         u, v = _turned(gx - p.x, gy - p.y, -w)
         u, n = u - long / 2, max(1, round(wide / STRIP_M))
         here = (u > 0) & (u < LOOSE_M) & (np.abs(v) < wide / 2) & (top | floor)
-        u, k, on = u[here], np.floor((v[here] / wide + 0.5) * n).astype(int), top[here]
+        ahead, k, on = u[here], np.floor((v[here] / wide + 0.5) * n).astype(int), top[here]
         ends = np.zeros(n)
         for j in range(n):
-            o = np.argsort(u[k == j])
-            for q, is_top in zip(u[k == j][o], on[k == j][o], strict=True):
+            o = np.argsort(ahead[k == j])
+            for q, is_top in zip(ahead[k == j][o], on[k == j][o], strict=True):
                 if not is_top or q - ends[j] > ROW_M:
                     break
                 ends[j] = q
-        more = float(np.median(ends))
-        return replace(p, x=p.x + more / 2 * math.cos(w), y=p.y + more / 2 * math.sin(w), **{"width" if SIDES[side] % 2 else "depth": long + more})
+        more, open_ = float(np.median(ends)), []
+        for turn in (1, -1):
+            x, y = _turned(long / 2 + more / 2, turn * wide / 2, w)
+            past = clear & (u > 0) & (u < more) & (turn * v > wide / 2) & (turn * v < wide / 2 + self._next(p.x + x, p.y + y, -turn * math.sin(w), turn * math.cos(w)))
+            if more >= GAP_M and not _all_along(np.unique(np.floor(u[past] / STRIP_M)), more / STRIP_M, STRIP_M):
+                open_.append(next(q for q in SIDES if SIDES[q] == (SIDES[side] + turn) % 4))
+        return replace(p, x=p.x + more / 2 * math.cos(w), y=p.y + more / 2 * math.sin(w), unseen=(*p.unseen, *(q for q in open_ if q not in p.unseen)),
+                       **{"width" if SIDES[side] % 2 else "depth": long + more})
 
     @staticmethod
     def _ways(x, y):

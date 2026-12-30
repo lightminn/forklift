@@ -11,6 +11,7 @@ BODY_M = 0.05  # the truck stands there, so nothing kept off reaches nearer to i
 UNSEEN_LENS_M = 1.3  # before one that may lie so much nearer: the tips are 0.33 past the lens
 LENS_M = (1.0, 1.6)  # the lens before the side it looks at: the floor beside both corners in the picture (0.82 to each side at 1 m)
 SPOT_M = 1.3  # and before the point touched
+SAME_M, SAME_RAD = 0.15, math.radians(10)  # as good as the same stand
 FAR_M = 2.2  # an end this far from the lens is still seen
 NAMES = ("front", "right", "back", "left")  # by the way one looks at it: along the yaw, to its left, against it, to its right
 AWAY_COST, TURN_COST = 1.0, 0.5  # m of way one more side seen is worth; m a radian of turning costs
@@ -83,9 +84,10 @@ def _done(kind, heading, tried):
     return any(k == kind and abs(math.remainder(heading - w, 2 * math.pi)) < math.radians(20.0 if kind == "spot" else 44.0) for k, w in tried)
 
 
-def stands(parts, at, truck, lens_m, tried=(), first=None):
+def stands(parts, at, truck, lens_m, tried=(), first=None, looked=()):
     """[(key, the truck's pose)] still worth going to, the best first; [] when all is seen or nothing is left to try. ``lens_m``: the
-    lens before the rear axle; ``tried``: keys, (kind, the way it looks); ``first``: the way the point is looked at first."""
+    lens before the rear axle; ``tried``: keys, (kind, the way it looks); ``first``: the way the point is looked at first; ``looked``: the
+    poses it was looked from: one more look from there shows nothing new."""
     if not parts:
         to = math.atan2(at[1] - truck[1], at[0] - truck[0]) if first is None else first
         ways = [to + k * math.pi / 4 for k in (0, 1, -1, 2, -2, 3, -3, 4)]
@@ -101,6 +103,8 @@ def stands(parts, at, truck, lens_m, tried=(), first=None):
         n, key = len(sees & unseen), ("side", math.remainder(w + k * math.pi / 2, 2 * math.pi))
         if n and not _done(*key, tried):
             to = _stand(x, y, w + k * math.pi / 2, along / 2 + lens, lens_m)
+            if any(math.dist(to[:2], q[:2]) < SAME_M and abs(math.remainder(to[2] - q[2], 2 * math.pi)) < SAME_RAD for q in looked):
+                continue
             got.append((math.dist(to[:2], truck[:2]) + TURN_COST * abs(math.remainder(to[2] - truck[2], 2 * math.pi)) - AWAY_COST * n, key, to))
     return [(key, to) for _, key, to in sorted(got)]
 
