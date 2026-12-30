@@ -37,3 +37,24 @@ unseen, UBAI cpu2; limit 30 s):
 The same standard plan took 0.21-0.45 s on the laptop, 0.22-0.38 s on these nodes and 0.60-0.83 s on the Jetson (2026-12-28), so
 the Jetson is taken as 2-3 times slower. 2 s there finds what these nodes find in 0.7-1.0 s: about four in five. A longer limit adds
 standing time to every leg that has no such way, for few more found. Lining up before a pallet took 0.06 s at most (1,368 cases).
+
+The 2 s are the whole of it: nothing that the search's shorter tries took is given back.
+
+## Codex (once, read-only)
+
+Seven findings of weight, all checked in the code and taken; it did not refute the approach.
+
+| | finding | done |
+|---|---|---|
+| P1 | A way kept from before was taken again although the platform, measured anew, now lies in it: its name stood in the old note as `past` | what is touched by the measured size always sends it back to the search; only `close` and `at_start` count as "was found beside it" |
+| P2 | The search gave its shorter tries' time back, so 2 s became 2.7 s | the limit is fixed |
+| P2 | Beside the unseen side the room was not made smaller where the truck stands, as #1366 does | worked out at the start of each way, the same for the search and the check; the supports themselves do not change with the truck |
+| P2 | Picked off and put down on the same platform from two sides: the second side was made larger | both stay open |
+| P2 | `can_aim` alone had no second look by the measured size: the pallet tool ended with `rounds` | asked again by the measured size when no aim has the room |
+| P2 | Lining up in a narrow place could take 2.5 s | the tries share the 2 s |
+| P3 | The new fields appeared in records without a platform | left out when empty |
+
+Not taken: the short straight of a B approach goes without a search, so nothing is said there (it moves away from no platform); the
+line about backing off from a pallet comes before this one on the screen (the operating panel lists both).
+
+Not in this change (there before): a second hard look ends the pallet tool, and `shift` calls itself again after `stood`.
