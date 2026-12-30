@@ -387,8 +387,13 @@ function drawPlatforms(c, P, s, { list, picked, over = null }, marks, tok) {
     }
     const ends = box.map((q) => P(...outOf(p, q)));
     const [xs, ys] = [0, 1].map((i) => ends.map((q) => q[i]));
-    const place = clearOf([[x0, y0], [x0, Math.max(...ys) + 20], [Math.max(...xs) + 56, y0], [Math.min(...xs) - 56, y0], [x0, Math.min(...ys) - 20]], marks, P, s);
-    tag(c, place, `높이 ${Math.round(p.high * 100)} cm${p.unseen?.length ? " · 점선 쪽은 더 길 수 있음" : ""}`, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
+    const high = `높이 ${Math.round(p.high * 100)} cm`, all = `${high} · 점선 쪽은 더 길 수 있음`;
+    c.font = `600 15px ${FACE}`; // tag's
+    const [across, room] = [c.measureText(all).width, Math.max(...xs) - Math.min(...xs)];
+    const word = p.unseen?.length && across < 3 * room ? all : high; // drawn small, the dashes say it (and its card)
+    const wide = c.measureText(word).width, over_it = wide < 1.2 * room ? [[x0, y0]] : []; // else beside it: it would hide the platform
+    const place = clearOf([...over_it, [x0, Math.max(...ys) + 20], [Math.max(...xs) + wide / 2 + 14, y0], [Math.min(...xs) - wide / 2 - 14, y0], [x0, Math.min(...ys) - 20]], marks, P, s);
+    tag(c, place, word, over !== null && p.high > over + 1e-9 ? tok.alarm : tok.ink, tok, true);
   }
 }
 

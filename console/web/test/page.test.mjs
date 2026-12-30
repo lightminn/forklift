@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, roundOffers, served, setAside, tailM, tookWords, wallNote, relives } from "../js/moves.js";
+import { BOX, createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, platformNote, roundOffers, served, setAside, tailM, tookWords, wallNote, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
 import { awayM, classify, floorCells, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
@@ -422,6 +422,18 @@ test("the round asks for a wider lane than the operating run, and may stand a li
   assert.deepEqual(frontNotes(floor(), [2.4, 0, 0], FRONT.round), []);
   for (let x = 1; x < 2.6; x += 0.01) for (const n of [FRONT.near, FRONT.round]) assert.doesNotMatch(frontNotes(floor(), [x, 0, 0], n).join(), / 0\.0 m/);
   assert.deepEqual([null, { on: null, most: null }, { on: 0.1, most: null }, { on: 0.1, most: 0.19 }, { on: 0.2, most: 0.19 }].map(served), [false, true, false, true, false]);
+});
+test("a drop so near a platform that the round moves it says by how much as it is marked", () => {
+  // the board of 2026-12-29 and the drop beside it: survey/goto.py snap_goal moves these three by 8, 4 and 0 cm (tests/unit/survey/test_goto.py)
+  const board = { id: "b", x: 2.8214, y: 0.2097, deg: 11, deep: 0.94, wide: 0.8, high: 0.03 };
+  const drop = (y) => { const [d, w] = [1.015, (-2.5 * Math.PI) / 180]; return [1.466 + d * Math.cos(w), y + d * Math.sin(w), -2.5]; };
+  assert.match(platformNote([board], drop(-0.7157), BOX).join(), /플랫폼.* 8 cm 옮겨 놓습니다/);
+  assert.match(platformNote([board], drop(-0.7557), BOX).join(), / 4 cm 옮겨/);
+  assert.deepEqual(platformNote([board], drop(-0.95), BOX), []);
+  assert.deepEqual([platformNote([], drop(-0.7), BOX), platformNote([board], null, BOX)], [[], []]);
+  assert.deepEqual(platformNote([board], [2.41, 0.13, 11], BOX), []); // on it: gone in over its edge
+  const far = drop(-0.95), long = { ...board, x: far[0] + 1.3, y: far[1], deg: -2.5, unseen: ["front"] }; // may come nearer than it is drawn
+  assert.match(platformNote([long], far, BOX).join(), /옮겨 놓습니다|못 내릴/);
 });
 test("floor beside an erased cell is taken for erased: every other one of such a place is drawn as floor", () => {
   const row = (s) => [...s].flatMap((c) => [0, 0, 0, { f: 70, e: 170, w: 235, u: 0 }[c]]);

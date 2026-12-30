@@ -17,6 +17,7 @@ from forklift_core.localization.slam_map import dilated
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
 from forklift_core.planning.hybrid_astar import (
+    _through_bar,
     PlannerConfig,
     PlanResult,
     plan_hybrid_astar,
@@ -44,6 +45,8 @@ SNAP_COMPARE = 4  # a plain click: headings planned before the best path that ch
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
 # exhausts itself (a goal 1 mm inside it took 18,944 expansions, 20 s, and no path)
+NEAR_STEP_M, NEAR_MOST_M, NEAR_EXTRA_M, NEAR_TRY_S = 0.02, 0.18, 0.02, 1.5  # but first the spot nearest a goal with a heading, by finer steps and with little more
+# than the clearance: beside the board of 2026-12-29 the rings took the pallet 20 cm from where it was shown, the clearance asks for 6
 
 
 @dataclass(frozen=True)
@@ -266,7 +269,7 @@ def gear_changes(plan) -> int:
 def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, start: tuple, click_xy: tuple,
               yaw: float | None, *, clearance_m: float | None = None, back_m: float = 0.0, line_m: float = 0.0,
               budget_s: float = SNAP_BUDGET_S, plan=plan_hybrid_astar, clock=time.monotonic, max_plans: int = 6,
-              extra_m: float = SNAP_EXTRA_M, try_s: float = SNAP_TRY_S, reach_m: float | None = None) -> Snap:
+              extra_m: float = SNAP_EXTRA_M, try_s: float = SNAP_TRY_S, reach_m: float | None = None, near: bool = False) -> Snap:
     """Plan D4: the clicked spot if the truck can stand there (outline plus the planner's clearance clear of walls,
     unknown and the zone's edge, ``extra_m`` more) and a path reaches it, else the nearest such pose along rings of
     SNAP_STEP_M out to SNAP_MAX_M. A dragged heading is kept exactly; a plain click (``yaw`` None) tries the heading
@@ -276,7 +279,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     moved distance plus a quarter of that route's length; the planner runs on them in that order (at most ``max_plans``, all sharing
     ``budget_s``) and the first path wins. ``back_m``: a spot also has this much way straight back free (a truck that
     puts a pallet down there leaves it backwards). ``line_m``: the truck goes straight on from the spot afterwards, so up to
-    this much back on the asked heading's own line comes before any spot beside it. ``reach_m``: the room round the rear axle the
+    this much back on the asked heading's own line comes before any spot beside it. ``near``: with a heading and no such line it is first planned to
+    the nearest spot within NEAR_MOST_M that keeps the planner's clearance, once (a pallet is put down where it was shown). ``reach_m``: the room round the rear axle the
     free-space route asks for (the half width; a truck standing across an aisle has less behind it). Running out of time is "timeout", never "no path"; a spot no free-space
     route reaches is not planned at all."""
     grid, bounds = dmap.grid(), dmap.bounds()
@@ -292,8 +296,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
 
     backs = [0.0] if back_m <= 0.0 else [float(b) for b in np.linspace(0.0, back_m, int(math.ceil(back_m / SNAP_STEP_M)) + 1)]
 
-    def stands(x, y, h):
-        return all(checker.free((x - b * math.cos(h), y - b * math.sin(h), h), margin) for b in backs)
+    def stands(x, y, h, room=margin):
+        return all(checker.free((x - b * math.cos(h), y - b * math.sin(h), h), room) for b in backs)
 
     deadline = clock() + float(budget_s)
     cx, cy = float(click_xy[0]), float(click_xy[1])
@@ -328,12 +332,24 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
             if math.isfinite(d := reach(x, y)) and stands(x, y, h):
                 line.append((n, d, 0, (x, y, h)))
         any_spot = any_spot or bool(line)
+    nearest = []
+    if near and yaw is not None and line_m <= 0.0 and extra_m > NEAR_EXTRA_M:
+        h, least = math.remainder(float(yaw), 2 * math.pi), margin - extra_m + NEAR_EXTRA_M
+        for n in range(int(round(NEAR_MOST_M / NEAR_STEP_M)) + 1):
+            rad = n * NEAR_STEP_M
+            at = [(cx + rad * math.cos(a), cy + rad * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 24 if n else 1, endpoint=False)]
+            if free := [(x, y) for x, y in at if math.isfinite(reach(x, y)) and stands(x, y, h, least)]:
+                x, y = free[len(free) // 2] if n == 0 else max(free, key=lambda q: sum(math.dist(q, o) < 1.5 * rad for o in free))  # amid them
+                nearest = [(None, 0.0, 0, (x, y, h))]
+                break
+        if any(c[0] == 0 for c in cands):  # the asked spot stands with all the room
+            nearest = []
     # nearest to the click first, the route's length a quarter as much: a pose 0.1 m nearer that needs a loop round
     # a block loses to one beside the way (moved + REACH_WEIGHT x route), then the heading's rank
     cands.sort(key=lambda c: (round(c[0] * SNAP_STEP_M + REACH_WEIGHT * c[1], 3), c[2]))
     tried, timed_out, any_timeout, done = 0, False, False, []
     best, best_cost, best_ring = None, math.inf, None
-    for ring, _, _, pose in line + cands:
+    for ring, _, _, pose in nearest + line + cands:
         if tried >= (max_plans if best is None else min(max_plans, SNAP_COMPARE)):
             break
         if best is not None and ring != best_ring:
@@ -347,17 +363,20 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
         if now >= deadline:
             timed_out = True
             break
-        tried += 1
-        done.append(pose)
+        tried += ring is not None  # the nearest spot's try takes nothing from the others: not their number, nor their time
+        if ring is not None:  # one so near a wall says nothing of its neighbours
+            done.append(pose)
         res = plan(Pose2D(*start), Pose2D(*pose), (), footprint, bounds, planner, occupancy=grid,
-                   deadline=min(deadline, now + try_s))
+                   deadline=min(deadline, now + (try_s if ring is not None else min(try_s, NEAR_TRY_S))))
+        if ring is None:
+            deadline += clock() - now
         if res.success:
             moved = math.hypot(pose[0] - cx, pose[1] - cy)
             gears = gear_changes(res) if yaw is None else 0
             cost = float(getattr(res, "length_m", 0.0)) + SNAP_GEAR_M * gears
             if cost < best_cost:
                 best_cost, best_ring = cost, ring
-                best = Snap(pose, moved, "as_clicked" if ring == 0 else "moved", res, confirm=moved > SNAP_CONFIRM_M)
+                best = Snap(pose, moved, "as_clicked" if moved < 1e-6 else "moved", res, confirm=moved > SNAP_CONFIRM_M)
             if gears == 0:
                 break
             continue
@@ -372,6 +391,41 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
     if timed_out or any_timeout or (tried and clock() >= deadline):
         return Snap(None, 0.0, "timeout", tried=tried)
     return Snap(None, 0.0, "no_path" if any_spot else "no_spot", tried=tried)
+
+
+LAST_STRAIGHTS_M, LAST_ROOM_M, LAST_TRY_S = (0.2, 0.4, 0.6, 0.9), 0.05, 0.5  # that much clearer already the search closes (0.05 s), nearer it seldom does
+
+
+def straight_to(plan):
+    """``plan`` (``plan_hybrid_astar``'s form) for a goal so near a wall or a platform that the search would not close on it: planned to where
+    the goal's own line back is LAST_ROOM_M clearer, and straight on from there, by the clearance all the way; the shortest of such ways, a
+    gear change counted as SNAP_GEAR_M. Any other goal, and one with no such line, is planned as ever."""
+    def search(start, end, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, **kw):
+        def to(goal, until):
+            return plan(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=until, **kw)
+
+        def shortly():
+            return time.monotonic() + LAST_TRY_S if deadline is None else min(deadline, time.monotonic() + LAST_TRY_S)
+
+        checker, (x, y, h) = make_checker(obstacles, footprint, bounds, occupancy), (end.x_m, end.y_m, end.yaw_rad)
+        if checker.free((x, y, h), config.clearance_m + LAST_ROOM_M) or not checker.free((x, y, h), config.clearance_m):
+            return to(end, deadline)
+        cost = lambda got: float(got.length_m) + SNAP_GEAR_M * gear_changes(got)  # noqa: E731
+        best = got if math.dist((start.x_m, start.y_m), (x, y)) < LAST_STRAIGHTS_M[-1] and (got := to(end, shortly())).success else None  # from close by
+        for on in LAST_STRAIGHTS_M:
+            n = int(round(on / 0.05))
+            tail = [(x - on * (1 - k / n) * math.cos(h), y - on * (1 - k / n) * math.sin(h), h) for k in range(n + 1)]
+            if not all(checker.free(q, config.clearance_m) for q in tail) or any(_through_bar(q, 1, kw.get("barred") or ()) for q in tail):
+                break  # no room, or held there before
+            if not checker.free(tail[0], config.clearance_m + LAST_ROOM_M) or not (got := to(Pose2D(*tail[0]), shortly())).success:
+                continue
+            got = replace(got, poses=np.vstack([np.asarray(got.poses, float), tail[1:]]), length_m=float(got.length_m) + on,
+                          directions=np.concatenate([np.asarray(got.directions), np.ones(n, np.asarray(got.directions).dtype)]),
+                          curvatures_inv_m=np.concatenate([np.asarray(got.curvatures_inv_m, float), np.zeros(n)]))
+            best = got if best is None or cost(got) < cost(best) else best
+        return to(end, deadline) if best is None else best
+
+    return search
 
 
 GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no turn in a 6 x 3.5 m room
