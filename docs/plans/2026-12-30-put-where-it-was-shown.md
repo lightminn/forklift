@@ -32,4 +32,15 @@ mean, with 29 gear changes for 21.
 
 ## Results (the mock is easier than the truck)
 
-(to fill)
+The two rounds at the board of 2026-12-29 and the ten with the board's link cut, before (4d7eb4819) and with the change (64b5a3841); 14 of 14
+passed in both and nothing was touched:
+
+| medians | put beside the board (2) before | now | put onto it (2) before | now |
+|---|---|---|---|---|
+| aside | 8.1 cm | 0.7 cm | 3.2 cm | 3.6 cm |
+| along | 7.6 cm | 0.6 cm | 0.7 cm | 0.5 cm |
+| turned | 2.2 deg | 2.2 deg | 0.8 deg | 0.9 deg |
+| the loaded drive | 20.5 s | 19.6 s | 18.9 s | 18.9 s |
+| the whole round | 128 s | 130 s | 105 s | 104 s |
+
+(the round's other 65, the map drive's and the put's: to fill)
