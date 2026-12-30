@@ -309,6 +309,15 @@ def test_what_it_is_at_is_told_with_its_number(monkeypatch):
     assert (said.stage_at, said.begun) == (clock[0], 0)
 
 
+def test_going_back_to_look_is_told_until_it_is_there():
+    said, was = hr.Said(), []
+    for line in ("=== goto: 팔레트 앞까지 이동 ===", "=== in: 포크 넣기 ===", "[20:44:20.047] 중단: 팔레트를 읽지 못함 (not read 5 times on end)",
+                 "--- 못 읽어서 앞자리로 다시 가서 봅니다", "=== wheels: 바퀴 확인 ===", "=== goto: 팔레트 앞까지 이동 ===", "=== in: 포크 넣기 ==="):
+        said.line(line)
+        was.append(said.going_back)
+    assert was == [False] * 3 + [True] * 3 + [False]
+
+
 def test_the_place_of_the_pallet_is_read_in_the_scripts_own_words():
     said = hr.Said()
     said.line("   [17:00:00.000] 놓을 자리에 도착, 지도로 0.03 m 어긋남. " + pallet_put.place(SimpleNamespace(placed=[-1.234, 0.5, -90.4], placed_by="arrived")))

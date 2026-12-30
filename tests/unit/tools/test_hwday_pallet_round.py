@@ -145,6 +145,20 @@ def test_only_an_end_of_the_legs_own_is_begun_again_five_times_at_most(rig):
     assert call("next") == 130 and len(did) == 1
 
 
+def test_an_unread_pallet_is_gone_to_over_the_map_once_more(rig, capsys):
+    call, did, codes, at = rig
+    codes[:] = [0, 5]
+    assert call(*START) == 0
+    assert [x.split()[1] for x in short(did)] == ["go", "align", "go", "align", "lift", "put", "down"]
+    assert did[0] == did[2] and capsys.readouterr().out.count("--- 못 읽어서 앞자리로 다시 가서 봅니다") == 1
+    assert json.loads((at / "round.json").read_text())["done"][:2] == ["goto", "in"]
+    codes[:] = [0, 5, 0, 5]  # unread there too: a person
+    assert call(*START) == 5 and len(did) == 4
+    assert call("next") == 0 and [x.split()[1] for x in short(did)] == ["align", "lift", "put", "down"]
+    codes[:] = [0, 5, 1]  # no way there: that is what the round stands at
+    assert call(*START) == 1 and len(did) == 3 and json.loads((at / "round.json").read_text())["done"] == []
+
+
 def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, monkeypatch, capsys):
     """A state that did not come, an arming that failed: by the time since the first of them, not by how many."""
     call, did, codes, tmp = rig

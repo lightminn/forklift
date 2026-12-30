@@ -74,6 +74,7 @@ def plain(text: str) -> str:
     return " — ".join(parts) or "멈췄습니다"
 
 
+BACK = "--- 못 읽어서 앞자리로 다시 가서 봅니다"  # tools/hwday/pallet_round.py: over the map to the pallet once more
 SCANNED, LOOKS = "PLATFORM ", "플랫폼을 봅니다"  # tools/hwday/platform_scan.py: what the map is to have by now; a look begun
 PLACED = re.compile(r"팔레트 앞면은 지도 (-?\d+\.\d+) (-?\d+\.\d+) (-?\d+)°")  # tools/hwday/pallet_put.py place(): as it arrives, and once more when one run does it all
 
@@ -86,13 +87,15 @@ class Said:
         self.placed = None  # [x m, y m, deg] of the pallet put down
         self._step = None
         self.begun = 0  # how often the stage was begun again by itself
+        self.going_back = False  # to the place before a pallet it could not read
 
     def line(self, text: str) -> bool:
         """Takes one line in; True when what is shown changed."""
         if (m := PLACED.search(text)) is not None:
             self.placed = [float(v) for v in m.groups()]
-        was = (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun)
+        was = (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun, self.going_back)
         if (m := STAGE.match(text)) is not None:
+            self.going_back = self.going_back and m[1] in ("wheels", "goto")
             if m[1] == "wheels":  # looked at in between: the page's step is the one it goes on with
                 self.stage_at = self.stage_at or time.time()
             else:
@@ -100,6 +103,8 @@ class Said:
                 if m[1] != self._step:
                     self._step, self.stage_at = m[1], time.time()
             self.stage, self.wait, self.why, self.again_from, self.doing = m[1], None, None, None, None
+        elif text.startswith(BACK):
+            self.going_back, self.why = True, None
         elif (m := COUNT.match(text)) is not None:
             self.doing = {"code": "countdown", "n": int(m[1]), "of": 3}
         elif (m := STAMPED.match(text)) is not None:
@@ -115,7 +120,7 @@ class Said:
                         break
         elif text.startswith(TOLD):
             self._ended(text)
-        return was != (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun)
+        return was != (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun, self.going_back)
 
     def _ended(self, why: str) -> None:
         m = FROM.search(why)
@@ -265,6 +270,7 @@ class Round:
             "stages": stages, "done": done, "carrying": self.carrying(), "lowered": self.lowered(),
             "doing": doing.get("code"), "doing_n": doing.get("n"), "doing_of": doing.get("of"),
             "stage_at": since, "stage_s": None if since is None else round(max(0.0, time.time() - since), 1), "begun_again": self.said.begun if going else 0,
+            "going_back": bool(going and self.said.going_back),
             "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
             "why": why, "why_code": None if why is None else code_of(why),
             "can": {"start": not self.running and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
