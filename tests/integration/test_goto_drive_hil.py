@@ -410,6 +410,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                    "--no-live-fix" if os.environ.get("GOTO_HIL_LIVE") == "0" else "--live-fix", "--time-s",
                                    os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else f"{time_s:.0f}"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        r.goto_client = client  # for ``trouble``
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
             time.sleep(0.2)  # the client's ARM needs the verified clock, as the explorer's
@@ -1151,6 +1152,40 @@ def test_the_board_held_up_on_the_way_and_the_truck_goes_on_to_the_goal(run, tmp
     print("HELD " + json.dumps(told, default=str))
     assert on is not None and on - was["end"] < 25.0, told
     assert ended and ended["end"] == "arrived", told
+    assert _touched(a["truth_path"]) is None, told
+
+
+@pytest.mark.parametrize("held_s", [0.6, 1.3, 4.0])
+def test_the_goto_client_held_up_on_the_way_goes_on_to_the_same_goal(run, tmp_path, held_s):  # noqa: F811
+    """Its process late: past 1 s its lease is gone, the truck stands, and the goal ended as "driving" -- a round ended with it. It takes
+    the truck again by itself; the page presses nothing."""
+    made, was = [], {"way": 0.0}
+
+    def kept(*args, **kw):
+        made.append(run(*args, **kw))
+        return made[-1]
+
+    def trouble(now_ns, core):
+        if "from" not in was:
+            if core.strict and core.arbiter.armed and core.reading is not None and core.reading.speed.valid:
+                was["way"] += abs(core.reading.speed.signed_mps) * 0.02
+                if was["way"] >= 0.6:
+                    was["from"] = now_ns / 1e9
+                    made[0].goto_client.send_signal(signal.SIGSTOP)
+        elif "end" not in was and now_ns / 1e9 - was["from"] >= held_s:
+            was["end"] = now_ns / 1e9
+            made[0].goto_client.send_signal(signal.SIGCONT)
+
+    a = _attempt(kept, tmp_path / "attempt", GOAL_OPEN, trouble=trouble)
+    ended = (a["page"].get("view") or {}).get("ended")
+    late = [e for e in a["goto_events"] if e.get("event") == "client_late"]
+    path = [(t, q[:2]) for t, q in a["truth_path"] if t >= was["from"]]
+    on = next((t for t, q in path if t > was["end"] and math.dist(q, a["truth_at"](was["end"])[:2]) > 0.02), None)
+    told = {"held_s": held_s, "late": len(late), "on_after_s": None if on is None else round(on - was["end"], 2), "ended": ended, "truth": a["truth"],
+            "goals": [(g["end"], g["reason"]) for g in a["client"]["goto"]["goals"]]}
+    print("LATE " + json.dumps(told, default=str))
+    assert len(late) == (1 if held_s > 1.0 else 0), told
+    assert on is not None and ended and ended["end"] == "arrived", told
     assert _touched(a["truth_path"]) is None, told
 
 
