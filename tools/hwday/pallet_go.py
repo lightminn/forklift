@@ -45,7 +45,7 @@ SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 FAR_FRAMES = 6  # of a look from farther off than that
 STANDS_DEG, SPRUNG_DEG = 0.3, 1.0  # the motor's own scatter as it stands: 0.09 deg a count; less than half its play, 2.0 to 2.6
 LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames and the steering waits for its answer
-ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
+ASK_S = 75.0  # a look's answer; under pallet_round.py's WENT_S: a stand for a reading that hangs is no way driven
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 LEG_S = 120.0
 FAST_CMD_MAX, FAST_OVERSPEED = 0.30, 0.33  # m/s: insert_run.py's two for its 0.10, on the drive to line up at pallet_align.FAST_MPS
@@ -431,10 +431,18 @@ def camera_of(a):
         return None
 
 
+def camera_beat(a):
+    """When the camera program last left a picture; the console's hub takes the file away as it ends."""
+    try:
+        return (a.looks / "live.jpg").stat().st_mtime
+    except OSError:
+        return -math.inf
+
+
 async def camera_on(c, a, wait=None):
     """A camera that is being opened again is waited for."""
-    beat, t0, told = a.looks / "live.jpg", time.monotonic(), False
-    while not beat.exists() or time.time() - beat.stat().st_mtime > 5.0:
+    t0, told = time.monotonic(), False
+    while time.time() - camera_beat(a) > 5.0:
         if time.monotonic() - t0 > CAMERA_S:
             raise s.Passing("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")  # it may be starting the device anew
         if not told:
