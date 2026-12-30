@@ -1505,6 +1505,12 @@ def test_the_nearer_blade_says_whether_it_is_at_the_pallet(go, monkeypatch, way,
         assert leg.at_pallet() == at
 
 
+@pytest.mark.parametrize("way, tip, on", [(1, 0.15, False), (-1, -0.20, False), (1, 0.65, True), (-1, 0.05, True)])
+def test_wheels_in_doubt_are_gone_on_with_only_clear_of_the_pallet(go, monkeypatch, way, tip, on):
+    leg = rolling(go, monkeypatch, tip, way, 9.0, 0.0)
+    assert [leg.goes_on(why, 1.0) for why in (["both_still"] * 2, ["other_moved"], ["diag"])] == [on, on, False]
+
+
 @pytest.mark.parametrize("way, tip, most", [(-1, 0.02, (0.35, 0.35, 0.10)), (-1, 0.65, (0.35, 0.35, 0.10)),  # start, crawl, roll
                                             (1, 0.55, (0.20, 0.20, 0.05)), (1, 0.90, (0.35, 0.35, 0.10)), (1, 0.10, (0.20, 0.20, 0.05)), (-1, -0.20, (0.20, 0.20, 0.05))])
 def test_wheels_get_longer_to_break_loose_clear_of_the_pallet(go, monkeypatch, way, tip, most):

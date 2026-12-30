@@ -68,6 +68,9 @@ ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
 # this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+# What the console doubts a wheel for that is over once its counts move or both duties were 0 for 1 s (teleop_parts.PartsConfig.t_coast_s):
+# the run stands so long and goes on, as often as after a stop of the bridge's own.
+CLEARS, DOUBT_S = {"both_still", "other_moved", "still_under_duty"}, 1.2
 NO_COUNT_M = 0.01  # m driven without a count of either wheel: in the crawl they stand, and the push grows as for the crawl's speed
 STANDS_MPS = 0.005  # and no faster than this by the counts
 PUSH_ON_M = 0.10  # m rolled since the last start for wheels that stood under the drive: counted anew
@@ -190,6 +193,23 @@ class Drive:
         # after a bridge's stop too, which is counted (KEPT_MAX) only once the wheels turned again; a start in the crawl is no
         # shorter than the crawl
         return most if self.started else max(BLIND_START_M, most)
+
+    def goes_on(self, bad, now):
+        """Whether the run goes on with wheels in doubt for ``bad``. Both standing: a slow-down for the steering's new aim let them stick (the mock,
+        2026-12-30; 0.35 s of the 0.5 s allowed on the truck, 2026-12-29), and how far they are driven so is the blind rule's. One alone:
+        it stands first, until it is trusted again."""
+        if not self.push_on or not set(bad) <= CLEARS:
+            return False
+        if set(bad) == {"both_still"}:
+            return True
+        if self.rolled - self.kept_at > KEPT_ON_M:
+            self.kept = 0
+        if self.kept >= KEPT_MAX:
+            return False
+        self.kept, self.kept_at, self.kept_until = self.kept + 1, self.rolled, now + DOUBT_S
+        self.c.put("kept", n=self.kept, why=bad)
+        say(f"  바퀴 카운트가 의심됨({', '.join(bad)}) — 잠깐 섰다가 이어 갑니다")
+        return True
 
     def stands(self, why):
         """The end for wheels that stand and are not pushed any more."""
@@ -314,8 +334,11 @@ class Drive:
                 raise End(f"한쪽 바퀴만 카운트가 안 늘음 — 엔코더를 봅니다: {bad}")  # not begun again by itself
             if blind > self.blind_most(rolling):
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
-            if self.started and rolling and bad:
+            if self.started and rolling and bad and not self.goes_on(bad, now):
                 raise s.Passing(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
+            if now < self.kept_until:
+                want, self.v = 0.0, 0.0
+                self.again()
         elif bad or blind > BLIND_STOP_M:
             self.v = 0.0  # slowing down on a wheel that no longer counts, or already standing: nothing more is driven
         dv = ACC * SEND_S
