@@ -42,6 +42,7 @@ from forklift_core.live.real_teleop import FromStand, counts_still, encoder_spee
 from forklift_core.live import recovery_record as rrec
 from forklift_core.live.recovery_writer import RecoveryWriter
 from forklift_core.localization.slam_pose import SlamPoseTracker, compose, invert
+from forklift_core.localization.slam_real_scan import stood_through
 from forklift_core.localization.start_reloc import base_from_rear, rear_from_base
 from forklift_core.mcu_link.battery import battery_view
 from forklift_core.mcu_link.build_policy import Client
@@ -1624,6 +1625,8 @@ class RealLoop:
             return "c_region_unknown"
         return None
 
+    _raster_last = None  # (the grid's settings, what it was asked for, its answer)
+
     def _c_raster(self, c) -> tuple:
         """(raster margin, rho) for ``c``'s outline: the scans' rear within the handoff's distance of the outline's far
         corner plus what the operating speed cap covers in ``occupied_max_age_s``."""
@@ -1632,7 +1635,11 @@ class RealLoop:
         cfg, lidar_m = self.c_grid
         rho = (cr.far_corner_m(c["pose_rect"], c["handoff_rear_map"][:2])
                + float(self.max_speed_mps) * float(cfg.occupied_max_age_s))
-        return cr.raster_margin_m(cfg, rho_m=rho, range_m=rho + float(lidar_m), lidar_m=float(lidar_m)), rho
+        key, had = (rho, float(lidar_m)), self._raster_last  # asked up to three times of one read, a few ms each on the truck
+        if had is None or had[0] is not cfg or had[1] != key:
+            got = cr.raster_margin_m(cfg, rho_m=rho, range_m=rho + float(lidar_m), lidar_m=float(lidar_m))
+            had = self._raster_last = (cfg, key, got)
+        return dict(had[2]), rho
 
     def _c_region_of(self, c) -> dict:
         """10b-3a-ii (design 5.3; Codex plan rounds 1-2): the C registration's frozen region and nominal budget.
@@ -6511,8 +6518,9 @@ class RealLoop:
             return None
         k0, k1, ke = before[-1], after[0], early[-1]
         span = h[k0:k1 + 1]
-        if not all(e[3] and e[4] for e in h[ke:k1 + 1]) or not all(e[5] and e[6] for e in h[ke + 1:k1 + 1]):
-            return None  # a break, an excluded STATE or a motion over the bound inside the scan's window
+        if not all(e[3] for e in h[ke:k1 + 1]) or not all(e[5] and e[6] for e in h[ke + 1:k1 + 1]) or not (
+                all(e[4] for e in h[ke:k1 + 1]) or stood_through(h, ke, k1)):
+            return None  # a break, an excluded STATE on the move or a motion over the bound inside the scan's window
         mids = [((e[0] + e[1]) / 2, e[2]) for e in span]
         for (ta, pa), (tb, pb) in zip(mids, mids[1:]):
             if ta <= first_s <= tb:

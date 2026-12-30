@@ -217,8 +217,10 @@ class Leg(ir.Drive):
         if self.went > self.mean_cap + (self.roll_out if self.stopping else 0.0):
             raise d.Over(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
         if self.watch is not None:
-            seen = None if self.go.eyes is None else self.go.eyes.seen()
-            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0 - self.watched_from, **({} if seen is None else {"seen": seen})) or self.closing
+            seen, rolled = None if self.go.eyes is None else self.go.eyes.seen(), abs(sum(now)) / 2.0 - self.watched_from
+            if self.way < 0:
+                self.go.pose = self.watch.held(self.go.pose, rolled)
+            self.closing = self.watch.step(self.go.pose, rolled, **({} if seen is None else {"seen": seen})) or self.closing
 
     async def tick(self, want, deg, cmd_max=None):
         self.c.check()
@@ -1220,7 +1222,7 @@ class Go:
         if m.get("straight") is None:
             return
         (cmd, was, since_ns), q = m["straight"], math.degrees(self.c.q())
-        if abs(q - was) <= STANDS_DEG and stood_since(self.a, was, since_ns) and list(m.get("counts") or ()) == list(self.c.counts()) and m.get("boot") == boot(self.a) is not None:
+        if abs(q - was) <= STANDS_DEG and list(m.get("counts") or ()) == list(self.c.counts()) and m.get("boot") == boot(self.a) is not None and stood_since(self.a, was, since_ns):
             self.ready, self.steer.wheel = cmd, self.link.branch(1, math.radians(q))
 
     def straight_deg(self):
@@ -1291,7 +1293,8 @@ class Go:
         if how != "stood" and (leg.closing and way < 0 or leg.watch is not None and way > 0 and leg.watch.closed()):  # stood: a blade may touch
             how = "closing"  # on the stop's own way
         c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top, broke=leg.broke,
-              least_mm=None if self.watch.least is None else self.watch.least * 1000)
+              least_mm=None if self.watch.least is None else self.watch.least * 1000,  # on the way in; ``room_mm``: here
+              room_mm=None if (room := self.shape.room(self.pose)) is None else room * 1000)
         return how
 
     async def straight(self):
@@ -1715,7 +1718,7 @@ def boot(a):
     """The board's boot id in the console's newest record, None where it says none: the wheels' counts begin anew with it."""
     now = time.monotonic_ns()
     for rec in sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)[:1]:
-        for m in reversed(s.press_rows(rec, now - 5_000_000_000, now)):
+        for m in reversed(s.press_rows(rec, now - 5_000_000_000, now, last=2_000_000)):  # 5 s at 0.2 MB a second, and as much again
             return m.get("boot_id")
     return None
 
@@ -2042,7 +2045,8 @@ async def clear(c, st, a, go):
             if go.pose[0] <= x1 + 0.02:
                 break
             if not done:
-                go.stands_straight(m)
+                # beside the loop: up to 24 MB of the record are read, and the console's states and echoes go on meanwhile
+                await asyncio.to_thread(go.stands_straight, m)
             hold = await go.straight() or await go.straight()
             if hold is None:
                 raise d.Again("조향 유격을 못 밀어 곧게 물러날 수 없음")

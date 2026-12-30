@@ -4,8 +4,11 @@ non-DEGRADE session without the lidar, with the console naming what to do next; 
 console; a configuration changed while starting is recorded with its new hashes and the session goes on."""
 import dataclasses
 import json
+import math
+import tempfile
 from pathlib import Path
 
+import pytest
 import teleop_bridge as tb
 from forklift_core.sensors import lidar_cfg
 
@@ -243,3 +246,25 @@ def test_the_one_read_parses_and_hashes_the_same_bytes(monkeypatch):
     names = [n for n, _h in reads]
     assert len(names) == 3 and len(set(names)) == 3
     assert [h for _n, h in reads] == [got.hashes["vehicle"], got.hashes["chassis_model"], got.hashes["bridge_params"]]
+
+
+def _mount_given(turned_deg):
+    x, y, z, yaw = lidar_cfg.load_lidar_config().mount
+    return f"{x},{y},{z},{math.degrees(yaw) + turned_deg}"
+
+
+@pytest.mark.parametrize("turned_deg", [None, 0.0, 1.2])
+def test_the_record_names_the_lidars_mount_and_another_than_the_files_is_told(tmp_path, monkeypatch, capsys, turned_deg):
+    """Truck 2026-12-30: the scans were placed 1.2 deg off the angle the map was built with, and no file said which was used."""
+    made = _capture(monkeypatch)
+    extra = () if turned_deg is None else (f"--lidar-mount={_mount_given(turned_deg)}",)
+    with tempfile.TemporaryDirectory() as short:  # a socket's path has 107 bytes at most
+        code, rows = _run(tmp_path, "--scan-socket", f"{short}/s", *extra)
+    own = math.degrees(lidar_cfg.load_lidar_config().mount[3])
+    head = rows[0]["lidar_mount"]
+    assert code == 0 and head["from"] == ("lidar.yaml" if turned_deg is None else "--lidar-mount")
+    assert math.remainder(head["yaw_deg"] - own - (turned_deg or 0.0), 360) == pytest.approx(0.0, abs=1e-2)
+    told = [n for n in made[0].start_notes if "라이다 장착값" in n]
+    assert len(told) == (1 if turned_deg else 0) and ("--lidar-mount" in capsys.readouterr().err) == bool(turned_deg)
+    if turned_deg:
+        assert head["file"]["yaw_deg"] == pytest.approx(own, abs=1e-2) and f"{own:.1f}°" in told[0]
