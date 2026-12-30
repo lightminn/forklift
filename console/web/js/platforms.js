@@ -100,7 +100,7 @@ export function measured(got, truck, list, picked, newId) {
   });
 }
 // whether the truck drove between two states of the console: by the wheels' counts, else by its place. Standing, its place on the map alone may be put right by some cm
-const DROVE = 20, WENT_M = 0.1, WENT_RAD = 0.05; // counts: 4 mm
+const DROVE = 2000, WENT_M = 0.1, WENT_RAD = 0.05; // counts: 4 mm (409600 a turn); standing they go up to 0.3 mm either way
 export function drove(was, now, from, to) {
   const counts = (s) => (s?.parts?.mt?.wheels ?? []).map((w) => w.count);
   const [a, b] = [counts(was), counts(now)];
@@ -118,7 +118,7 @@ export const seeingWord = (at) => (at?.looks ? `카메라로 ${at.looks + 1}번�
 const CAMERA_KO = { round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
   round_not_drive_mode: "지도 위 이동 화면에서만 잴 수 있습니다.", moved: "재는 동안 차가 움직였습니다. 서 있을 때 다시 누르세요.", no_place: "차가 지도의 어디에 있는지 모릅니다. 먼저 차 위치를 잡으세요." };
 const NOT_SEEN = "platform_not_seen";
-const notSeen = (lacks) => `${lackWord(lacks)} [차가 돌면서 재기]를 누르고 지도에서 플랫폼을 누르면 차가 다가가 여러 자리에서 봅니다. 손으로 옮기려면 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.`;
+const notSeen = (lacks) => `${lackWord(lacks)} [차가 돌면서 재기]를 누르면 차가 다가가 여러 자리에서 봅니다. 고른 플랫폼이 있으면 바로 그리로 가고, 없으면 지도에서 누른 곳으로 갑니다. 손으로 옮기려면 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.`;
 export const cameraWord = (why) => String(why).startsWith(NOT_SEEN) ? notSeen(String(why).slice(NOT_SEEN.length + 1).split(",")) : CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
 
 // The truck goes round one and measures it (hub_round.py scan_start): what to ask for, by the picked one or the point touched. One
@@ -269,8 +269,9 @@ function goodFor(high, max, put) {
 }
 // max, put: the highest surface a pallet is picked up from and put down on (metres), null where none is
 export function platformView(p, { max = null, put = null, count = 0, failed = false, camera = null, scan = null }) {
-  // scan: {running, cut, looks, spot} of the truck going round one, null where it cannot be sent; spot: the point is asked for
+  // scan: {running, cut, press, looks, spot} of the truck going round one, null where it cannot be sent; spot: the point is asked for
   if (scan?.running && scan.cut) return { title: "차와 잠깐 끊겨 기다리고 있습니다", text: "다시 이어지면 멈춘 자리에서 이어서 잽니다. 지금까지 본 것은 그대로 있습니다.", side: [["platstop", "그만하기"]] };
+  if (scan?.running && scan.press) return { title: "지켜보는 신호가 끊겨 서 있습니다", text: "주변을 보고 [이어 가기]를 누르면 이어서 잽니다.", go: { label: "이어 가기", act: "spoton", moves: true }, side: [["platstop", "그만하기"]] };
   if (scan?.running) {
     return { tone: "auto", word: "스스로 움직이는 중입니다", title: "플랫폼 둘레를 돌며 재고 있습니다", text: `${scan.looks ? `지금까지 ${scan.looks}곳에서 봤습니다. ` : ""}사방을 다 보면 끝납니다. 본 만큼 지도에 그립니다.`, side: [["platstop", "그만하기"]] };
   }

@@ -38,6 +38,7 @@ PLACE_S = 120.0  # for the truck's place on the map
 ELSEWHERE_M = 0.3  # from another place there may be a way
 CUT, ON = "--- 잠깐 끊김: 콘솔이 돌아오면 이어서 잽니다", "--- 이어서 잽니다"  # for the hub: waiting, and going on
 PASSING_S = 300.0  # pallet_round.py's: cut again and again for so long without a new look or stand, it ends
+LET_GO_S = 3.0  # less than hub_round.STOP_S, after which it is killed
 clock = time.monotonic
 AGAIN = 2  # looks from one stand, where the camera did not answer
 
@@ -48,13 +49,13 @@ def told(boxes, parts, surface_m):
 
 
 def place_of(c, gid=None):
-    """The truck's place on the map: where the drive that just ended stood, else what the map says now."""
+    """The truck's place on the map: where the drive that just ended stood, else what the map says now; None while it may be one of several."""
     g = c.state.get("goto") or {}
     st = g.get("status") or {}
     if gid is not None and st.get("goal_id") == gid and st.get("pose"):
         return tuple(st["pose"])
-    pose = (g.get("localize") or {}).get("pose")
-    return None if pose is None else tuple(pose)
+    here = g.get("localize") or {}
+    return None if here.get("pose") is None or here.get("candidates") else tuple(here["pose"])
 
 
 async def shown(c, boxes):
@@ -233,6 +234,22 @@ async def back(a, for_s):
         await asyncio.sleep(0.5)
 
 
+async def let_go(a, log):
+    """The drive the console kept for this scan over a cut taken back: nobody goes on with it, and it would hold the lease."""
+    async def cancel(c, a):
+        goal = (c.state.get("goto") or {}).get("goal") or {}
+        if goal.get("handed") and s.ME in (goal.get("watcher"), goal.get("setter")):
+            await c.request("stop", source="goto_cancel", wait_s=1.5)
+        return "done"
+
+    was, d.before = d.before, cancel
+    try:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(d.main_async(a, log), LET_GO_S)
+    finally:
+        d.before = was
+
+
 async def measured(a, log):
     """The scan to its end: what passes by itself (steer_lift_run.Passing: the console gone, its states late, the lease run out) cuts it, and it
     goes on from where the truck stands."""
@@ -247,9 +264,14 @@ async def measured(a, log):
         since, was = now if since is None or on != was else since, on
         if (left := since + PASSING_S - now) <= 0.0:
             say(f"{PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끊깁니다")
+            await let_go(a, log)
             return code
         print(CUT, flush=True)
-        await back(a, left)
+        try:
+            await back(a, left)
+        except asyncio.CancelledError:
+            await let_go(a, log)
+            raise
         print(ON, flush=True)
 
 

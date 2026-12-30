@@ -927,8 +927,8 @@ async def connected(a, log):
                 raise s.Passing("바퀴 엔코더 둘 다 읽혀야 함(거리 상한)")
             if "unobserved" in states:
                 say("  이 세션에서 바퀴가 아직 안 굴렀음: 카운트가 안 늘면 곧 끝냅니다")
-            if before is not None:
-                await before(c, a)
+            if before is not None and await before(c, a) == "done":  # nothing to drive, and the lease may well be another's
+                return 0
             holder = (c.state.get("lease") or {}).get("holder")
             if holder is not None:
                 raise (s.Passing if holder == s.ME else End)(f"조종권을 {holder} 가 쥐고 있음 — 콘솔 화면에서 조종권을 반납한 뒤 다시 실행")

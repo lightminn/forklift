@@ -224,8 +224,8 @@ test("the camera is offered where it can be asked, once at a time, and what it c
 });
 test("a truck that stood keeps what was measured though its place on the map was put right by some cm; one that drove does not", () => {
   const st = (...counts) => ({ parts: { mt: { wheels: counts.map((count) => ({ count })) } } });
-  assert.equal(drove(st(100, 200), st(103, 200), [0, 0, 0], [0.05, 0.02, 0.01]), false);
-  assert.equal(drove(st(100, 200), st(160, 262), [0, 0, 0], [0, 0, 0]), true);
+  assert.equal(drove(st(100, 200), st(930, -600), [0, 0, 0], [0.05, 0.02, 0.01]), false);
+  assert.equal(drove(st(100, 200), st(4200, 4300), [0, 0, 0], [0, 0, 0]), true);
   assert.equal(drove(st(2147483647, 5), st(-2147483640, 5), null, null), false); // the count turns over
   for (const none of [st(null, 5), {}, null]) { // no count to go by: its place, past what is put right standing
     assert.equal(drove(none, none, [0, 0, 0], [0.05, 0, 0]), false);
@@ -264,6 +264,8 @@ test("the truck is sent round a platform with one press, and only stopped while 
 test("how going round ended is said", () => {
   const cut = platformView(null, { scan: { running: true, cut: true, looks: 2 } });
   assert.deepEqual([cut.title, cut.side[0][0], cut.tone], ["차와 잠깐 끊겨 기다리고 있습니다", "platstop", undefined]);
+  const held = platformView(null, { scan: { running: true, press: true, looks: 2 } }); // over 10 s unwatched: a person's press, as on any drive
+  assert.deepEqual([held.go.act, held.go.moves, held.side[0][0]], ["spoton", true, "platstop"]);
   assert.match(scanWord({ ok: true, unseen: [] }).word, /사방을/);
   assert.match(scanWord({ ok: true, unseen: ["back"] }).word, /점선/);
   const no = scanWord({ ok: false, why: "찍은 곳에서 플랫폼을 못 찾음", unseen: [] });

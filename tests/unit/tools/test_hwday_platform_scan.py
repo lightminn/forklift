@@ -152,7 +152,10 @@ def test_a_cut_is_gone_on_over_for_five_minutes_and_nothing_else_is(monkeypatch,
     async def rolled(a):
         rolls.append(1)
 
-    for k, v in {"back": nap, "rolled": rolled}.items():
+    async def let_go(a, log):
+        pass
+
+    for k, v in {"back": nap, "rolled": rolled, "let_go": let_go}.items():
         monkeypatch.setattr(ts, k, v)
     monkeypatch.setattr(ts.d, "main_async", main_async)
     monkeypatch.setattr(ts, "clock", lambda: now[0])
@@ -175,6 +178,46 @@ def test_the_wheels_are_asked_after_under_the_scans_own_name(monkeypatch, tmp_pa
     monkeypatch.setattr(asyncio, "create_subprocess_exec", run)
     asyncio.run(ts.rolled(SimpleNamespace(port=1, repo=tmp_path, looks=tmp_path, runs_dir=tmp_path, log_dir=tmp_path)))
     assert asked["env"]["HWDAY_ME"] == ts.s.ME and "PATH" in asked["env"] and "wheels" in asked["argv"]
+
+
+def test_a_drive_kept_over_a_cut_is_taken_back_when_the_scan_is_stopped(monkeypatch):
+    sent = []
+
+    async def main_async(a, log):
+        if ts.d.before is not scan:
+            async def request(t, **k):
+                sent.append((t, k["source"]))
+            goal = {"handed": True, "watcher": ts.s.ME}
+            assert await ts.d.before(SimpleNamespace(state={"goto": {"goal": goal}}, request=request), a) == "done"
+            return 0
+        return 4
+
+    async def rolled(a):
+        pass
+
+    async def scan(c, a):
+        pass
+
+    for k, v in {"main_async": main_async, "before": scan}.items():
+        monkeypatch.setattr(ts.d, k, v)
+    monkeypatch.setattr(ts, "rolled", rolled)
+
+    async def go():
+        t = asyncio.create_task(ts.measured(SimpleNamespace(port=1), None))
+        await asyncio.sleep(0.05)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+
+    asyncio.run(go())
+    assert sent == [("stop", "goto_cancel")] and ts.d.before is scan
+
+
+def test_a_place_that_may_be_one_of_several_is_none():
+    c = SimpleNamespace(state={"goto": {"localize": {"status": "accepted", "pose": [1, 2, 0]}}})
+    assert ts.place_of(c) == (1, 2, 0)
+    c.state["goto"]["localize"]["candidates"] = [[1, 2, 0], [3, 2, 0]]
+    assert ts.place_of(c) is None
 
 
 def test_what_the_scan_got_on_with_gives_it_its_five_minutes_again(monkeypatch):
