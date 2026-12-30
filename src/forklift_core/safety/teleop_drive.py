@@ -284,6 +284,7 @@ class BundlePermit:
     def __init__(self, config, refresh_m: float = REFRESH_M, walk_mps: float = WALK_SPEED_MPS):
         self.config, self.refresh_m, self.walk_mps = config, refresh_m, walk_mps
         self._cache: dict = {}  # direction -> {"key", "perms": [(kappa, DrivePermission)], "since_m"}
+        self._prepared: dict = {}  # direction -> (what the arcs were prepared for, {kappa: (path, DrivePermission.kept_path)})
         # what the last answer's deciding arc met when it was not "ok"/"limit" (drive_permission.block_record; the
         # autonomous survey's PR-2c diagnostic, nothing decides on it), else None
         self.last_block: dict | None = None
@@ -320,12 +321,23 @@ class BundlePermit:
             t0, c0 = time.perf_counter(), time.thread_time()
             walk = walk_m(cfg, check_speed_mps, self.walk_mps) + max(0.0, self.refresh_m - REFRESH_M)
             length = walk + cfg.stopping.distance_m(check_speed_mps) + cfg.step_m
-            perms = []
+            perms, grid = [], {}
+            # to the bit: a -0.0 is another pose. A truck that stands asks the same arcs of every scan's grid
+            asked = repr((tuple(map(float, pose)), direction, walk, length, footprint))
+            if self._prepared.get(direction, (None,))[0] != asked:
+                self._prepared[direction] = (asked, {})
+            arcs = self._prepared[direction][1]
+            for gone in arcs.keys() - set(curvatures):
+                del arcs[gone]
             for kappa in curvatures:
                 perm = DrivePermission(cfg)
-                path, _ = arc_poses(tuple(pose), kappa, direction, length, cfg.step_m)
+                if kappa not in arcs:
+                    arcs[kappa] = (arc_poses(tuple(pose), kappa, direction, length, cfg.step_m)[0], {})
+                path, perm.kept_path = arcs[kappa]
+                perm.kept_grid = grid
                 perm.update(snapshot, path, footprint, own_footprint, current_pose=pose, direction=direction,
                             lookahead_m=walk)
+                perm.kept_path = perm.kept_grid = None  # what is asked of it later is asked from where the truck is then
                 perms.append((kappa, perm))
             entry = self._cache[direction] = {"key": key, "perms": perms, "since_m": 0.0}
             if len(self._installs) < 256:  # a caller that never takes them (Isaac live) keeps a bounded list

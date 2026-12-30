@@ -20,6 +20,7 @@ ZONE = [-2.95, 7.95, -2.75, 2.75]
 FLOOR = (2.0, -1.4, -90.0)  # the place before the door: the face (m, m, deg)
 ROWS = {"inner": 0, "middle": 1, "outer": 2}
 CASES = [f"{way}-{row}-{wide}" for wide in ("1.35", "1.45") for row in ROWS for way in ("out", "in")]
+MIDDLE = [f"{way}-middle-{wide}" for wide in ("1.15", "1.25", "1.35", "1.45") for way in ("out", "in")]
 
 ASIDE = {"true": (0.0, 0.0, 0.0), "left": (0.0, 0.03, math.radians(3.0)), "right": (0.0, -0.03, math.radians(-3.0))}  # the place marked, off the pallet's own
 
@@ -28,18 +29,33 @@ ASIDE = {"true": (0.0, 0.0, 0.0), "left": (0.0, 0.03, math.radians(3.0)), "right
 @pytest.mark.parametrize("aside", ASIDE)
 @pytest.mark.parametrize("name", CASES)
 def test_a_row_of_the_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa: F811
-    way, row, wide = name.split("-")
-    half, t, end = float(wide) / 2, 0.1, DOOR + LONG
+    _, row, wide = name.split("-")
+    trailer_round(run, tmp_path, name, aside, monkeypatch, float(wide) / 2, LONG, (DOOR + LONG - END - DEPTH - ROWS[row] * (DEPTH + GAP), COLUMN, 0.0),
+                  90 + CASES.index(name) + 100 * list(ASIDE).index(aside))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("aside", ASIDE)
+@pytest.mark.parametrize("name", MIDDLE)
+def test_the_one_place_of_a_short_trailer(run, tmp_path, name, aside, monkeypatch):  # noqa: F811
+    """The trailer built for the truck on 2026-12-30: 1.2 m long, 1.15 m wide inside, the pallet in the middle with its face half a
+    metre in."""
+    _, _, wide = name.split("-")
+    trailer_round(run, tmp_path, name, aside, monkeypatch, float(wide) / 2, 1.2, (DOOR + 0.5, 0.0, 0.0),
+                  490 + MIDDLE.index(name) + 100 * list(ASIDE).index(aside))
+
+
+def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, seed):  # noqa: F811
+    way, t, end, column = name.split("-")[0], 0.1, DOOR + long_, inside[1]
     trailer = [(DOOR, end + t, half, half + t), (DOOR, end + t, -half - t, -half), (end, end + t, -half, half)]
-    inside = (end - END - DEPTH - ROWS[row] * (DEPTH + GAP), COLUMN, 0.0)
     outside = (*FLOOR[:2], math.radians(FLOOR[2]))
     face, drop = (inside, outside) if way == "out" else (outside, inside)
-    beside = [f"{half - COLUMN:.3f}", f"{half + COLUMN:.3f}"]
+    beside = [f"{half - column:.3f}", f"{half + column:.3f}"]
     monkeypatch.setattr(hil.bscan_t, "WALLS", WALLS)
     monkeypatch.setitem(DROPS, name, (*drop[:2], math.degrees(drop[2])))
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
     a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], 0.0, None, name),
-                        calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=90 + CASES.index(name) + 100 * list(ASIDE).index(aside), zone=ZONE,
+                        calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=seed, zone=ZONE,
                         room=trailer, kept_blocks=trailer, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)
     went = np.hypot(*np.diff(path[:, :2], axis=0).T)  # the rear axle's; inside: past the door, twice in and out at the least

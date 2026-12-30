@@ -23,6 +23,7 @@ obstacle sensor silent for sensor_timeout_s gives 0.
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
 from math import ceil, cos, floor, sin, sqrt
@@ -343,6 +344,15 @@ def _cached(key, compute):
     return value
 
 
+def _kept(keep: dict | None, name: str, compute):
+    """compute(), or what ``keep`` holds of it from before; no ``keep``: computed."""
+    if keep is None:
+        return compute()
+    if name not in keep:
+        keep[name] = compute()
+    return keep[name]
+
+
 def clear_geometry_cache() -> None:
     _geometry_cache.clear()
 
@@ -474,6 +484,12 @@ class DrivePermission:
         # how often a walk ran with start-band cells released: the whole walk kept away ("passed") or it was cut where
         # the outline comes nearer to one of them ("capped") -- diagnostics only, never read by the checks
         self.release_stats = {"checks": 0, "passed": 0, "capped": 0}
+        # what a caller that asks the same path of one grid after another keeps between them (safety.teleop_drive.BundlePermit):
+        # ``kept_path``: this path's samples and checks, good for the one path_ahead, outline and length, no extra margin and
+        # no start-band anchor; ``kept_grid``: what every walk on this grid from this pose shares. None: found anew, as
+        # everywhere else
+        self.kept_path: dict | None = None
+        self.kept_grid: dict | None = None
 
     def note_standing(self, standing: bool, pose, correction_version: int) -> None:
         """The truck stands (or moves) at pose: the first standing tick latches the start-band release's anchor."""
@@ -514,7 +530,7 @@ class DrivePermission:
 
     def _walk(self, snapshot, samples, arc, footprint, own_cells, *, full_path_m=None, direction=0,
               own_pose=None, own_footprint=None, extra_margin_m=0.0, extra_ramp_m=None,
-              unknown_passes=False) -> Check:
+              unknown_passes=False, kept_path=None, kept_grid=None) -> Check:
         """Walk the samples; between two samples the midpoint is checked with half
         the interval's motion added (translation + farthest corner x rotation), so
         the continuous sweep is covered, not just the samples (Codex L0b P1).
@@ -523,13 +539,16 @@ class DrivePermission:
         position stall, plan design v7): walk on past unknown and edge cells, noting where the
         first was, so that only an occupied cell blocks -- the part of a sample inside the grid is
         still checked, every FREE cell met counts in the evidence age, and verified_m stops at the
-        first unknown or edge."""
+        first unknown or edge. ``kept_path``, ``kept_grid``: the attributes of these names, for the
+        compiled walk alone."""
         mode = kernels.mode()
         # the numba walk takes the same checks as arrays: finding them one by one took most of an arc's time
-        checks = self._checks_flat(samples, arc, footprint) if mode == "numba" else \
+        checks = _kept(kept_path, "checks", lambda: self._checks_flat(samples, arc, footprint)) if mode == "numba" else \
             self._checks(samples, arc, footprint)
         walk = self._walk_reference if mode == "reference" else self._walk_numba if mode == "numba" else \
             self._walk_batched
+        if mode == "numba":
+            walk = functools.partial(walk, kept_path=kept_path, kept_grid=kept_grid)
         return walk(snapshot, checks, arc, footprint, own_cells, full_path_m=full_path_m, direction=direction,
                     own_pose=own_pose, own_footprint=own_footprint, extra_margin_m=extra_margin_m,
                     extra_ramp_m=extra_ramp_m, unknown_passes=unknown_passes)
@@ -668,36 +687,34 @@ class DrivePermission:
 
     def _walk_numba(self, snapshot, checks, arc, footprint, own_cells, *, full_path_m=None, direction=0,
                     own_pose=None, own_footprint=None, extra_margin_m=0.0, extra_ramp_m=None,
-                    unknown_passes=False) -> Check:
+                    unknown_passes=False, kept_path=None, kept_grid=None) -> Check:
         """The reference walk compiled (real-time plan S3, ``permission_numba.walk``), bit for bit its result."""
         from forklift_core.control import permission_numba as nb
 
         cfg = self.config
-        parts = parts_of(footprint)
-        p_front, p_rear, p_hw, p_lat, p_lon = (np.array([v[n] for v in [(fp.front_m, fp.rear_m, fp.half_width_m,
-                                                                           lat, lon) for fp, lat, lon in parts]],
-                                                        dtype=float) for n in range(5))
         poses, svals, pads = checks  # _checks_flat's
-        xs, ys = poses[:, 0].copy(), poses[:, 1].copy()
-        yaws = poses[:, 2].tolist()
-        cs, ss = np.array([cos(v) for v in yaws]), np.array([sin(v) for v in yaws])
-        margins = self._margins_flat(svals, pads, extra_margin_m, extra_ramp_m)
-        nx, ny = snapshot.state.shape
-        if own_cells is None:  # the own outline found here (check_arc and check_path leave it to the kernel)
-            oi0, oj0, whole_box, pid_box, pts, pstart, pcount, has_own = own_lookup_cached(snapshot, own_pose,
-                                                                                           own_footprint)
-        else:
-            whole, partial = own_cells
-            has_own = bool(whole or partial)
-            oi0 = oj0 = 0
-            if has_own:
-                whole_box, pid_box, (pts, pstart, pcount) = _own_lookup_flat(snapshot, own_cells, own_pose,
-                                                                            own_footprint)
+
+        def of_path():
+            parts = parts_of(footprint)
+            outline = tuple(np.array([v[n] for v in [(fp.front_m, fp.rear_m, fp.half_width_m, lat, lon) for fp, lat, lon in parts]],
+                                     dtype=float) for n in range(5))
+            yaws = poses[:, 2].tolist()
+            return (poses[:, 0].copy(), poses[:, 1].copy(), np.array([cos(v) for v in yaws]), np.array([sin(v) for v in yaws]),
+                    self._margins_flat(svals, pads, extra_margin_m, extra_ramp_m), outline)
+
+        def of_grid():
+            if own_cells is None:  # the own outline found here (check_arc and check_path leave it to the kernel)
+                own = own_lookup_cached(snapshot, own_pose, own_footprint)
+            elif own_cells[0] or own_cells[1]:
+                whole_box, pid_box, (pts, pstart, pcount) = _own_lookup_flat(snapshot, own_cells, own_pose, own_footprint)
+                own = 0, 0, whole_box, pid_box, pts, pstart, pcount, True
             else:
-                whole_box = np.zeros((1, 1), dtype=bool)
-                pid_box = np.full((1, 1), -1, dtype=np.int64)
-                pts, pstart, pcount = np.zeros((0, 2)), np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
-        band = shadow_band(snapshot, own_pose, own_footprint, cfg.shadow_band_m)
+                own = (0, 0, np.zeros((1, 1), dtype=bool), np.full((1, 1), -1, dtype=np.int64), np.zeros((0, 2)),
+                       np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), False)
+            return own, shadow_band(snapshot, own_pose, own_footprint, cfg.shadow_band_m)
+
+        xs, ys, cs, ss, margins, (p_front, p_rear, p_hw, p_lat, p_lon) = _kept(kept_path, "walk", of_path)
+        (oi0, oj0, whole_box, pid_box, pts, pstart, pcount, has_own), band = _kept(kept_grid, "own", of_grid)
         verified, code, oldest, first_unknown, cells = nb.walk(
             snapshot.state, snapshot.free_stamp, float(snapshot.origin_x_m), float(snapshot.origin_y_m),
             float(snapshot.resolution_m), xs, ys, cs, ss, svals, margins, int(direction), bool(unknown_passes),
@@ -906,13 +923,13 @@ class DrivePermission:
         if poses.ndim != 2 or poses.shape[1] != 3 or not len(poses):
             raise ValueError("path_ahead must be a non-empty (N, 3) array")
         limit = self.config.lookahead_m if lookahead_m is None else float(lookahead_m)
-        samples, arc, total = resample_path(poses, self.config.step_m, limit)
+        samples, arc, total = _kept(self.kept_path, "samples", lambda: resample_path(poses, self.config.step_m, limit))
         own = None if kernels.mode() == "numba" else self._own_cells(snapshot, current_pose, own_footprint)
         walked, samples, arc, cap = self._start_release(snapshot, samples, arc, footprint, current_pose)
         return self._capped(self._walk(walked, samples, arc, footprint, own, full_path_m=None if cap else total,
                                        direction=direction, own_pose=current_pose, own_footprint=own_footprint,
                                        extra_margin_m=extra_margin_m, extra_ramp_m=extra_ramp_m,
-                                       unknown_passes=unknown_passes), cap)
+                                       unknown_passes=unknown_passes, kept_path=self.kept_path, kept_grid=self.kept_grid), cap)
 
     @dumped("check_arc", pure=True, strata=lambda self_, a, k, r: (
         a[3] >= 0, bucket(a[2]), shape_kind(a[4]), self_.config.step_m, r.blocked, r.verified_m > 0))
