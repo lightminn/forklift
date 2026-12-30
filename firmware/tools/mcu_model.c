@@ -603,8 +603,13 @@ static drive_config make_config(bool commission, long commission_time_ms, bool l
     c.enc_phys_max_rad_s = FW_MAX_WHEEL_RAD_S * 1.25f;
     double cpr = FW_WHEEL_COUNTS_PER_REV_L > FW_WHEEL_COUNTS_PER_REV_R ? FW_WHEEL_COUNTS_PER_REV_L
                                                                        : FW_WHEEL_COUNTS_PER_REV_R;
-    c.enc_gap_max_us = (uint32_t)(16000.0 * TWO_PI / ((double)c.enc_phys_max_rad_s * cpr) * 1e6);
     c.enc_jump_rad_s = c.enc_phys_max_rad_s * 1.5f;
+    /* A loaded host holds this process 27 to 41 ms (UBAI 2026-12-30: 13 of 40 missions ended for it); the board reads its counters by a
+       timer (none late in 1.16 million STATEs of the truck). Up to 5 rad/s (0.63 m/s) the step stays unambiguous for 49 ms. */
+    if (c.enc_phys_max_rad_s > 5.0f) {
+        c.enc_phys_max_rad_s = 5.0f;
+    }
+    c.enc_gap_max_us = (uint32_t)(16000.0 * TWO_PI / ((double)c.enc_phys_max_rad_s * cpr) * 1e6);
     c.enc_stuck_duty = 0.95f;
     c.enc_stuck_ms = 1000;
     c.enc_stuck_counts = 1;

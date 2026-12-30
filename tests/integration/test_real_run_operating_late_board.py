@@ -1,4 +1,4 @@
-"""The board's cycle 35 ms late just after the truck has stopped in front of the pallet (UBAI, 2026-12-27: the place was given up
+"""The board's cycle late just after the truck has stopped in front of the pallet (UBAI, 2026-12-27: the place was given up
 and the truck stood for 19 min with nobody told): one press still takes the pallet all the way."""
 
 import json
@@ -18,14 +18,14 @@ from forklift_core.mcu_link.messages import FaultFlag  # noqa: E402
 
 
 def _late_after_the_stop(r, after_s, told):
-    """The board model held for 35 ms, ``after_s`` after the page is told of the approach's end."""
+    """The board model held for 60 ms (its limit is 49), ``after_s`` after the page is told of the approach's end."""
     end = time.monotonic() + WHOLE_S
     while time.monotonic() < end:
         permit = (r.c.status or {}).get("permit") or {}
         if permit.get("state") == "LATCHED" and permit.get("reason") == "mission_end:approach_only_done":
             time.sleep(after_s)
             r.run.model.send_signal(signal.SIGSTOP)
-            time.sleep(0.035)
+            time.sleep(0.060)
             r.run.model.send_signal(signal.SIGCONT)
             told.append(time.monotonic())
             return
