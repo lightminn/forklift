@@ -43,7 +43,7 @@ def test_a_thing_met_with_the_pallet_on_is_not_pushed_harder(mcu_model, tmp_path
         def meets():
             began = None
             while not stop.wait(0.02):
-                if (r.c.status or {}).get("phase") != "transport":
+                if ((r.c.status or {}).get("mission") or {}).get("phase") != "transport":
                     continue
                 now = truth.now()
                 began = began or now
@@ -59,7 +59,7 @@ def test_a_thing_met_with_the_pallet_on_is_not_pushed_harder(mcu_model, tmp_path
             end = {"reason": f"not_ended:{str(e)[:120]}"}
         finally:
             stop.set()
-        assert met, end
+        assert met, ("the thing was never met", end)
         states = [q for q in r.rows("state") if met["ns"] <= q["rx_ns"] <= met["ns"] + 60_000_000_000]
         top, over, since = 0.0, 0.0, [None, None]
         for q in states:
