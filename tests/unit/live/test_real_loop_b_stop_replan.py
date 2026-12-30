@@ -343,3 +343,54 @@ def test_with_no_way_from_where_it_stands_the_one_press_job_looks_on_and_from_a_
     r.stop_answers = []
     run_until(r, lambda: ended(r))
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+
+
+def test_off_the_way_back_to_where_the_camera_reads_it_ends_and_begins_anew():
+    """Codex 2026-12-31: that way ends elsewhere than the stand a replan asks for: no answer would ever be taken."""
+    r = b_rig()
+    pushed_off(r)
+    r.core.b_plan = {**(r.core.b_plan or {}), "back_off": {"reads": True}}
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path") and r.stop_asked == []
+
+
+def test_a_new_way_longer_than_the_hold_is_good_for_begins_the_approach_anew():
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+    tracker = r.core.slam["tracker"]
+    tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path") and len(r.stop_asked) == 1
+
+
+def test_the_short_moves_share_stays_with_other_pallets_on_the_map(monkeypatch):
+    """Codex 2026-12-31: the deadline for the ways round other pallets took the short moves' time as well."""
+    import time as time_
+    from types import SimpleNamespace
+
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+    monkeypatch.setattr(r.core, "_stop_world",
+                        lambda sc, left_s=10.0, long=False: SimpleNamespace(others=SimpleNamespace(budget_s=4.0)))
+    r.stop_answers = [lambda pend: PlanResult(False, "approach:no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                              np.empty(0), 0.0, 0)] * 400
+    r.answer_extras = [{"short_looked": [[1, 0, 0.4]]}] * 400
+    seen, submit = [], r.jobs.submit
+
+    def spy(name, payload):
+        if name == "plan_approach" and "short" in payload:
+            now = time_.monotonic()
+            seen.append((payload["kwargs"]["deadline"] - now, payload["short"]["until"] - now, payload["short"]["looked"]))
+        return submit(name, payload)
+    r.jobs.submit = spy
+    run_until(r, lambda: len(seen) >= 2 or ended(r), limit=20000)
+    assert not ended(r) and all(own < 0.55 * whole for own, whole, _ in seen)
+    assert [looked for *_, looked in seen] == [[[1, 0, 0.4]], [[1, 0, 0.4]]] or seen[1][2] == [[1, 0, 0.4]]

@@ -173,7 +173,7 @@ def test_a_stop_ends_it(monkeypatch):
     assert r.core.commands.status not in ("accepted", "preparing", "running") and wait(r) is None
 
 
-def _narrow(monkeypatch, answer_s, narrow=True):
+def _narrow(monkeypatch, answer_s, narrow=True, **kw_):
     from dataclasses import replace
 
     from forklift_core.mission import core as mc
@@ -186,7 +186,7 @@ def _narrow(monkeypatch, answer_s, narrow=True):
         return {**out, "args": (world, replace(config, spot_turns=narrow))}
 
     monkeypatch.setattr(mc.MissionCore, "_b_approach_payload", payload)
-    r = chair_rig(monkeypatch, answer_s=answer_s, status="approach:ladder_stopped", shut=None)
+    r = chair_rig(monkeypatch, answer_s=answer_s, status="approach:ladder_stopped", shut=None, **kw_)
     return r
 
 
@@ -217,3 +217,18 @@ def test_elsewhere_the_search_goes_as_far_as_before(monkeypatch):
     seconds(r, 40.0)
     assert len(r.steps) >= 2 and set(r.steps) == {None}
     assert "search" not in wait(r) or not (wait(r)["search"] or {}).get("narrow")
+
+
+def test_a_pallet_in_the_way_of_the_short_search_is_no_end_before_the_long_one(monkeypatch):
+    """Codex 2026-12-31: a way round it may need the long search."""
+    r = _narrow(monkeypatch, answer_s=5.0, pallets=("P2",))
+    seconds(r, 8.0)
+    assert r.steps == [0, None] and r.core.commands.status == "preparing"
+
+
+def test_the_long_search_comes_again_where_something_may_have_gone(monkeypatch):
+    r = _narrow(monkeypatch, answer_s=5.0)
+    monkeypatch.setattr(type(r.core), "LONG_AGAIN_S", 40.0)
+    seconds(r, 80.0)
+    longs = [t for (t, *_), steps in zip(r.asks, r.steps, strict=True) if steps is None]
+    assert len(longs) == 2 and longs[1] - longs[0] > 40.0

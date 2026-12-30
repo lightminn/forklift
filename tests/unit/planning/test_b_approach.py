@@ -266,8 +266,8 @@ def test_a_fast_stop_that_reaches_the_pallet_is_b_sweep_bound():
 
 def test_the_full_steering_range_counts_a_corner_swing():
     """At the same speed, a stop that clears straight ahead reaches the pallet once the steering interval's curvature
-    swings the far fork corner (the blade travels farther than the rear axle on a curve)."""
-    tip_x = PAL.x_m - 0.3 - 0.075
+    swings the far fork corner: 5 cm straight ahead, 6.1 cm at 1.2 1/m."""
+    tip_x = PAL.x_m - 0.3 - 0.056
     rear = Pose2D(tip_x - FP.front_m, 0.0, 0.0)
     assert _sweep(rear, 0.1, kappa=0.0) is None
     assert _sweep(rear, 0.1, kappa=1.2) == "b_sweep_bound"
@@ -1112,6 +1112,35 @@ def test_off_its_way_one_short_move_after_the_other_is_looked_from(monkeypatch, 
         assert np.asarray(got["result"].approach.poses)[0] == pytest.approx([start.x_m, start.y_m, start.yaw_rad])
     else:
         assert not got["result"].success and "short_move" not in got and len(ends) >= 6
+
+
+def test_the_short_moves_a_search_had_no_time_for_are_looked_from_by_the_next(monkeypatch):
+    """Codex 2026-12-31: a long search from the first of them took all the time, in every request."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.20)
+    job["args"] = (job["args"][0], make_transport_planner_config())
+    job["short"].update(from_any=True, looked=[])
+    clock, ends = [0.0], []
+    monkeypatch.setattr(pw.time, "monotonic", lambda: clock[0])
+
+    def search(*a, **k):
+        if k["start_rear"] != start:
+            ends.append(k["start_rear"])
+            clock[0] = max(clock[0], k["deadline"])  # each takes all it is given
+        return ba.BApproach(MissionPlan(False, "approach:timeout"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    seen = []
+    for _ in range(6):
+        clock[0] = 0.0
+        job["short"]["until"], job["kwargs"]["deadline"], ends[:] = 20.0, 5.0, []
+        got = pw._run("plan_approach", job)
+        assert not got["result"].success
+        assert len(set(ends)) >= 3  # none takes the others' time
+        seen += ends
+        job["short"]["looked"] = got["short_looked"]
+    assert len(set(seen)) >= 8
 
 
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():

@@ -380,6 +380,8 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const long = on({ plan_wait: { phase: "return_home", since_s: 75, detour: true, limit_s: null } });
   assert.equal(long.title, "아직 길을 못 찾았습니다");
   assert.match(long.text, /75초째 .*계속 찾고/);
+  const again = on({ plan_wait: { phase: "approach", since_s: 45, detour: true, limit_s: null, tries: 3 } });
+  assert.match(again.text, /45초째 .*3번째이고, 자리를 조금 옮겨서/);
   const prepare = (since_s) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s, dropped: 0 } });
   assert.match(prepare(12.4).text, /12초째/);
   assert.equal(prepare(59).title, "길을 찾고 있습니다");

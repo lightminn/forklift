@@ -308,6 +308,16 @@ def test_in_a_narrow_aisle_every_try_after_one_out_of_time_is_the_longer_one(mon
     assert took == pytest.approx([MissionCore.GRID_WAIT_S, MissionCore.STOP_LONG_S, MissionCore.STOP_LONG_S], abs=0.2)
 
 
+def test_in_a_narrow_aisle_an_answer_out_of_time_by_another_name_is_followed_by_a_longer_one(monkeypatch):
+    """Codex 2026-12-31: ``invalid_goal`` of the first straight, the shorter one's search cut off: ``late`` beside it."""
+    r, _ = blocked_return()
+    monkeypatch.setattr(r.core, "_narrow_aisle", lambda: True)
+    r.stop_answers, r.answer_extras = [no_path] * 3, [{"late": True}, {}, {}]
+    first_hold(r)
+    run_until(r, lambda rec: len(rows(r)) == 3 and rows(r)[-1]["status"] != "asked", limit=40000)
+    assert ["second_try_s" in x for x in rows(r)] == [False, True, False]
+
+
 @pytest.mark.parametrize("moved, used", [(0.25, 3), (0.35, 0)])
 def test_the_tries_are_counted_anew_once_the_truck_has_gone_on(moved, used):
     core = SimpleNamespace(_blocked_from=(1.0, 0.0), blocked_replans_used=3, _blocked_stands=0,

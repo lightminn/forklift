@@ -494,39 +494,58 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     held = np.asarray(ask["way"][0], float)
     ahead = held[np.cumsum(np.r_[0.0, np.hypot(*np.diff(held[:, :2], axis=0).T)]) <= 0.5]
 
+    any_, keeps_off = bool(ask.get("from_any")), False
+
     def clear(poses) -> bool:
-        if others and op.touched(op.gaps(poses, parts, others)):
+        if others and (op.near(poses, parts, others) if keeps_off else op.touched(op.gaps(poses, parts, others))):
             return False
         off = ahead - poses[-1]  # the way the truck is held on is no other place to look from
         return not np.any((np.hypot(off[:, 0], off[:, 1]) <= 0.03) & (np.abs(np.arctan2(np.sin(off[:, 2]), np.cos(off[:, 2]))) <= 0.02))
     low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in (*pm.scenario_props(world), *(() if pallet is None else (pallet,)))]
     bounds = kwargs.get("pickup_bounds") or world.bounds
-    any_, tried = bool(ask.get("from_any")), {tuple(m) for m in ask["tried"]}
+    tried, looked = {tuple(m) for m in ask["tried"]}, {tuple(m) for m in ask.get("looked", ())}
     less = begins_less(payload) if any_ else 0.0
+    lesser = permit > less > 0.0
+    # off its way, a move that keeps off the pallets by their observation's error goes before one that only does not touch them
+    asks = [(off_, room) for off_ in ((True, False) if any_ and others else (False,))
+            for room in (config.clearance_m, *((permit,) if permit > 0.0 else ()), *((permit - less,) if lesser else ()))]
+    until, begun = ask["until"], False
     while True:
         short = move = None
-        for room in (config.clearance_m, *((permit,) if permit > 0.0 else ())):
-            found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), tried,
+        for keeps_off, room in asks:
+            found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), tried | looked,
                                kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
                                clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
             if found is not None:
                 short, move = found
                 break
+        if short is None and looked and not begun:
+            looked.clear()  # every one was looked from by the requests before: all of them again
+            begun = True
+            continue
+        begun = True
+        if any_:
+            ask["looked"] = [] if short is None else sorted(looked)  # every one looked from: the next search has all of them again
         if short is None:
             return got, None
+        if any_:  # half of what is left for each: a long search from one leaves the others theirs, or the next request
+            until = time.monotonic() + max(ask["until"] - time.monotonic(), 0.0) / 2
         record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
         end = Pose2D(*(float(v) for v in short.poses[-1]))
         for more_ in ({}, *([{"permit_clearance_m": permit}] if permit > 0.0 else []),
-                      *([{"permit_clearance_m": permit - less, "stop_clearance_m": permit}] if permit > less > 0.0 else [])):
-            if time.monotonic() >= ask["until"]:
+                      *([{"permit_clearance_m": permit - less, "stop_clearance_m": permit}] if lesser else [])):
+            if time.monotonic() >= until:
                 break
-            on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": ask["until"], "trace": [], **more_})
+            on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": until, "trace": [], **more_})
             if on.plan.success:
                 return dataclasses.replace(on, plan=dataclasses.replace(
                     on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
-        if not any_ or time.monotonic() >= ask["until"]:
+        if not any_:
             break
-        tried.add(tuple(move))
+        looked.add(tuple(move))
+        ask["looked"] = sorted(looked)
+        if ask["until"] - time.monotonic() < 1.0:
+            break
     if any_ or len(held) < 2:
         return got, None
     poses, directions, curvatures = (np.array(v) for v in ask["way"])
@@ -691,6 +710,7 @@ def _run(name: str, payload: dict):
             if short is not None:
                 same, late = {"same_path": False, "short_move": list(short)}, False
         return {"result": got.plan, "trace": trace, **same, **({} if near_from is None else {"near_growth": near_from}),
+                **({"short_looked": ask_["looked"]} if (ask_ or {}).get("from_any") and not got.plan.success else {}),
                 # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
                 **({"late": True} if late and not got.plan.success else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,
