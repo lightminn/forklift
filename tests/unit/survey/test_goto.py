@@ -711,3 +711,37 @@ def test_a_look_refused_for_a_place_five_centimetres_on_holds_and_one_farther_do
         assert goto.one_place(r) is r
     assert goto.one_place(refused([near], shift=0.7)).reason == "bound"
     assert goto.one_place(None) is None
+
+
+def _asked(answers):
+    """A search that gives the next of ``answers`` ((gear changes or a failure's status)), and what it was asked with."""
+    seen = []
+
+    def plan(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
+        seen.append((round(config.curvature_limit_inv_m, 3), None if deadline is None else deadline - time.monotonic()))
+        a = answers[len(seen) - 1]
+        ok = isinstance(a, int)
+        return types.SimpleNamespace(success=ok, status="success" if ok else a, bend=seen[-1][0], directions=[1 - 2 * (k % 2) for k in range(a + 1)] if ok else [])
+
+    return plan, seen
+
+
+@pytest.mark.parametrize("answers, taken", [
+    ([0, 0], 1), ([1, 1], 1), ([2, 1], 1), ([1, 2], 0), ([0, "no_path"], 0), ([2, "timeout"], 0), (["no_path"], 0), (["timeout"], 0)])
+def test_a_way_with_bend_to_spare_is_taken_where_it_changes_gears_no_more_often(answers, taken):
+    plan, seen = _asked(answers)
+    got = goto.bend_to_spare(plan)(None, None, (), None, None, PlannerConfig(curvature_limit_inv_m=0.3), deadline=time.monotonic() + 5.0)
+    assert [k for k, _ in seen] == [0.3, 0.261][:len(answers)]
+    want = answers[taken]
+    assert (goto.gear_changes(got) == want and got.bend == (0.3, 0.261)[taken]) if isinstance(want, int) else got.status == want
+    assert 4.9 < seen[0][1] <= 5.0 and all(s <= goto.SPARED_TRY_S for _, s in seen[1:])  # the first has all its time
+
+
+def test_a_way_through_the_open_leaves_the_tracker_some_of_the_bend():
+    dmap = room()
+    cfg = PlannerConfig(curvature_limit_inv_m=0.3, yaw_resolution_rad=goto.GOTO_YAW_BIN_RAD)
+    ask = (Pose2D(0.0, -1.0, 0.0), Pose2D(4.5, 0.8, 0.0), (), FP, dmap.bounds(), cfg)
+    full = plan_hybrid_astar(*ask, occupancy=dmap.grid())
+    got = goto.bend_to_spare(plan_hybrid_astar)(*ask, occupancy=dmap.grid())
+    assert got.success and goto.gear_changes(got) <= goto.gear_changes(full)
+    assert abs(full.curvatures_inv_m).max() == pytest.approx(0.3) and abs(got.curvatures_inv_m).max() == pytest.approx(0.261)

@@ -428,6 +428,24 @@ def straight_to(plan):
     return search
 
 
+BEND_SPARED, SPARED_TRY_S = 0.87, 2.0  # of the bend the steering surely reaches; for so long a way with no more than that is looked for
+
+
+def bend_to_spare(plan):
+    """``plan``'s way, and the one with ``BEND_SPARED`` of the bend in its place where there is one with no more gear changes: a way at all of the
+    bend leaves the tracker little to come back onto it with (truck 2026-12-30: 5 cm beside its way at the last gear change it came to an aisle's
+    pallet 12 cm to the side; docs/plans/2026-12-31-ways-with-bend-to-spare.md). No way is lost by it, only the time of the second search."""
+    def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
+        full = plan(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
+        if not full.success:
+            return full
+        less = replace(config, curvature_limit_inv_m=BEND_SPARED * config.curvature_limit_inv_m)
+        spared = plan(start, end, obstacles, footprint, bounds, less, deadline=time.monotonic() + SPARED_TRY_S, **kw)
+        return spared if spared.success and gear_changes(spared) <= gear_changes(full) else full
+
+    return search
+
+
 GOTO_YAW_BIN_RAD = math.radians(5.0)  # plan D3 after PR-A: 10 deg bins found no turn in a 6 x 3.5 m room
 
 

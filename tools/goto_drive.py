@@ -353,6 +353,11 @@ def long_stands() -> bool:
 CRUISE_MPS, LOADED_MPS, SLOW_MPS = 0.30, 0.25, 0.20  # over the map: empty, with a pallet (lead 2026-12-30), between walls near it
 
 
+def full_bend() -> bool:
+    """The switch back to ways planned with all the bend the steering has (``goto.bend_to_spare``), to set the two beside each other."""
+    return (Path.home() / "hwday_looks" / "full_bend").exists()
+
+
 def cruise_mps(goal: dict) -> float:
     """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
     each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
@@ -1639,6 +1644,7 @@ class GotoClient:
             aim = target if out is None else out
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
             search = way_search(goal, self.nearer_for(goal, pose))
+            search = search if full_bend() else self.G.bend_to_spare(search)
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
@@ -1650,6 +1656,7 @@ class GotoClient:
                     Pose2D(*pose), Pose2D(*aim), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + s, barred=left_out))
                 rec["searches"].append({"leg": len(rec["legs"]), "bars": len(left_out), "status": getattr(plan, "status", None),
+                                        "bend": None if plan is None or not plan.success else round(float(abs(plan.curvatures_inv_m).max(initial=0.0)), 3),
                                         "s": round(time.monotonic() - began, 2), "limit_s": limit_s})
                 # (between walls there is hardly another way: 72 s went by at a trailer's door looking for one, HIL 2026-12-27)
                 late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late and not goal.get("narrow")
