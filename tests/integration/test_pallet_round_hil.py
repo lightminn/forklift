@@ -505,15 +505,8 @@ def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name, off):  # noqa
 @pytest.mark.slow
 def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
     """The wheels' friction as different as on 2026-12-22 and nothing that holds them to each other (1.8 cm between them at a
-    start, 0.4 on the truck): it need not end the round, but touches nothing, and stands let go of where it ends."""
-    a, cam, ev = round_(run, tmp_path, ROUNDS["20-left-stall"], together=False)
-    assert ev["touched"] is None, ev
-    if a["page"]["code"] == 0:
-        judge(a, cam, ev)
-    else:
-        out = a["page"]["out"]
-        assert "중단: " in out and not re.search(r"중단: \w*(Error|Exception)\b|Traceback", out), out[-3000:]
-        assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
+    start, 0.4 on the truck): it goes in askew and comes out again more often, touches nothing, and ends the round."""
+    judge(*round_(run, tmp_path, ROUNDS["20-left-stall"], together=False))
 
 
 @pytest.mark.slow

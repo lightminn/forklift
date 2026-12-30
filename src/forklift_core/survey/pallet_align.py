@@ -33,6 +33,7 @@ BACK_LEAST_M = 0.003  # backing out: under this much room it stands for a person
 # 12-29 records), and 20 mm less stood for that on 12-29 with 27 mm left
 BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 5 mm on the
 # way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
+BACK_LOST_M = 0.001  # a way out begun with less room than that stands only where so much of it goes: straight back the blades keep to their line
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
 BETTER_M = 0.005  # after a way in that was left: this much more room by the look, or it is lined up first
@@ -260,21 +261,26 @@ class WayIn:
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have less room than ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm), or, the blades in,
-    nothing says what the way in had (``least`` None)."""
+    are still behind the face, have less room than ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm) and ``BACK_LOST_M`` less than it began with
+    (backed out of straight: on a bend the blades are not on their own line, and the first alone stands it), or, the blades in, nothing says
+    what the way in had (``least`` None)."""
 
-    def __init__(self, shape: Shape, least: float | None, bend: float = 0.0):
-        """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight)."""
-        self.shape, self.least, self.yaw0, self.k0 = shape, least, None, -bend
+    def __init__(self, shape: Shape, least: float | None, bend: float = 0.0, room0: float | None = None):
+        """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight). ``room0``: what the way out
+        began with, where it is gone on with; None: what the first step has."""
+        self.shape, self.least, self.yaw0, self.k0, self.room0 = shape, least, None, -bend, room0
 
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""
         self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
         known = rolled_m > 0.10
         k = _wrap(p[2] - self.yaw0) / rolled_m if known else self.k0  # per metre backed
-        rooms = [self.shape.room(_on(p, -d, -k)) for d in (0.0, 0.025, 0.05)]
-        room = min((r for r in rooms if r is not None), default=None)
-        return room is not None and (self.least is None or room < (BACK_LEAST_M if known else BACK_FIRST_M))
+        rooms = [r for d in (0.0, 0.025, 0.05) if (r := self.shape.room(_on(p, -d, -k))) is not None]
+        if not rooms:
+            return False
+        self.room0 = rooms[0] if self.room0 is None else self.room0
+        limit = BACK_LEAST_M if known else BACK_FIRST_M
+        return self.least is None or min(rooms) < (min(limit, self.room0 - BACK_LOST_M) if self.k0 == 0.0 else limit)
 
 
 @dataclass
