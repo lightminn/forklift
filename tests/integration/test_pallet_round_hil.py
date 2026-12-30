@@ -503,6 +503,20 @@ def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name, off):  # noqa
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("unread, ends", [(6, True), (99, False)], ids=["then-read", "never-read"])
+def test_a_pallet_not_read_is_gone_to_over_the_map_once_more(run, tmp_path, unread, ends):  # noqa: F811
+    """Five looks on end, stepping back between them, and the one before it drives; then from the place on the map again. Unread there
+    too, it is a person's, the truck let go of off the pallet."""
+    a, cam, ev = round_(run, tmp_path, ROUNDS["20-right"], eye={"refuse": range(unread)}, seed=6)
+    out = a["page"]["out"]
+    assert out.count("--- 못 읽어서 앞자리로 다시 가서 봅니다") == 1 and [n for n, _, code in ev["tries"] if code == 0].count("goto") == 2, ev
+    if ends:
+        return judge(a, cam, ev)
+    assert ev["touched"] is None and ev["done"] == ["goto"] and a["page"]["code"] == 5 and "팔레트를 읽지 못함" in out, ev
+    assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
+
+
+@pytest.mark.slow
 def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
     """The wheels' friction as different as on 2026-12-22 and nothing that holds them to each other (1.8 cm between them at a
     start, 0.4 on the truck): it goes in askew and comes out again more often, touches nothing, and ends the round."""
