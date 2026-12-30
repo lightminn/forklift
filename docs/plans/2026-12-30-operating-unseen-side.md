@@ -23,20 +23,19 @@ tool kept off the measured size alone. They use the same function now. No new va
 
 ## The time limit: 2 s
 
-Where a wider way exists, how long the search took (random missions of the bundled pallet, 8 x 5 m, a 0.8 m platform with 1-3 sides
-unseen, UBAI cpu2; limit 30 s):
+The same 200 random missions (327 searched legs) of the bundled pallet, 8 x 5 m, a 0.8 m platform with 1-3 sides unseen, planned with
+four limits on UBAI nodes:
 
-| within | found (of 147) |
-|---|---|
-| 0.5 s | 109 (74 %) |
-| 1.0 s | 120 (82 %) |
-| 1.5 s | 127 (86 %) |
-| 3 s | 133 (90 %) |
-| 10 s | 144 (98 %) |
+| limit there | legs that went past an unseen side and got a way clear of it | missions lost |
+|---|---|---|
+| 30 s | 134 | - |
+| 2 s | 132 (99 %) | 0 |
+| 1 s | 127 (95 %) | 0 |
+| 0.67 s | 126 (94 %) | 0 |
 
-The same standard plan took 0.21-0.45 s on the laptop, 0.22-0.38 s on these nodes and 0.60-0.83 s on the Jetson (2026-12-28), so
-the Jetson is taken as 2-3 times slower. 2 s there finds what these nodes find in 0.7-1.0 s: about four in five. A longer limit adds
-standing time to every leg that has no such way, for few more found. Lining up before a pallet took 0.06 s at most (1,368 cases).
+The same standard plan took 0.21-0.45 s on the laptop, 0.22-0.59 s on these nodes (by their load) and 0.60-0.83 s on the Jetson
+(2026-12-28), so the Jetson is taken as 2-3 times slower: 2 s there is 0.67-1 s in the table. A longer limit adds standing time to
+every leg that has no such way, for few more found. Lining up before a pallet took 0.06 s at most on the laptop (1,368 cases).
 
 The 2 s are the whole of it: nothing that the search's shorter tries took is given back.
 
