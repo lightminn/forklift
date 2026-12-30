@@ -1410,7 +1410,7 @@ class Go:
                 from forklift_core.survey import short_strokes as ss
 
                 got = ss.line_up(p, self.pa.PLAN_K * self.k, self.shape, back_m=-self.bounds.x_min_m,
-                                 sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight))
+                                 sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **{**getattr(ss, self.tight), **within})
                 if not isinstance(got, str) and self.pa.keeps_off(got[0], others, self.footprint):
                     return got
             return self.pa.plan_to_stand(p, sure, self.bounds, self.footprint, self.k, self.shape, others=others, **within)
