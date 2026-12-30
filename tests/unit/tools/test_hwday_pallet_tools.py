@@ -814,6 +814,8 @@ def test_the_second_stage_goes_on_from_the_firsts_work_and_reads_the_same():
             assert repr(bd.read_frame(scene, s["spec"], stage=stage, shared=shared, **k)) == repr(alone)
             near = bd.read_frame(scene, s["spec"], stage=stage, crop=s["crop"], **k)  # the walls behind left out
             assert repr(near.entries) == repr(alone.entries)
+            less = bd.read_frame(scene, s["spec"], stage=stage, crop=s["crop"], oversize=False, **k)  # as pallet_look.one asks
+            assert less.oversize == () and repr((less.entries, less.counts, less.floor)) == repr((near.entries, near.counts, near.floor))
     assert isinstance(s["crop"], gp.ProposalCrop)
 
 

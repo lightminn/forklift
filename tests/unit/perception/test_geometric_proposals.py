@@ -74,6 +74,27 @@ def test_an_oversize_component_is_a_failure_not_a_proposal():
     assert out.proposals == [] and [f.reason for f in out.failures] == ["oversize"]
 
 
+def test_nothing_is_fitted_to_a_thing_too_wide_nobody_asks_for(monkeypatch):
+    """2026-12-30, an aisle: four fits to a wall of half the picture, thrown away after them, and a look took 10 s for 2.5."""
+    wall = scene_rig.Box((3.4, 0.0, 0.3), (0.2, 3.0, 0.6), 0.0)
+    scene, _ = _render([(EPAL, rt.Placement(2.4, 0.3, 0.0, 0.0))], distractors=[wall])
+    fits, fit = [], G.fit_faces
+    monkeypatch.setattr(G, "fit_faces", lambda pts, *a, **k: fits.append(k["any_one"]) or fit(pts, *a, **k))
+    a, b = G.propose(scene), G.propose(scene, oversize=False)
+    assert sorted(fits) == [False, False, True]  # the pallet twice, the wall once, and only till its first face
+    assert [f.reason for f in a.failures] == ["oversize"] and b.failures == []
+    assert len(a.proposals) == len(b.proposals) == 1 and np.array_equal(a.proposals[0].mask, b.proposals[0].mask)
+
+
+def test_a_things_first_face_is_the_first_of_all_its_faces():
+    rng, cam = np.random.default_rng(4), np.array([0.0, 0.0, 0.3])
+    y, z = rng.uniform(-0.5, 0.5, 4000), rng.uniform(0.03, 0.4, 4000)
+    box = np.vstack((np.column_stack((1.2 + rng.normal(0.0, 0.001, 4000), y, z)),
+                     np.column_stack((1.2 + rng.uniform(0.0, 0.6, 4000), -0.5 + rng.normal(0.0, 0.001, 4000), z)))) + [0.0, 0.8, 0.0]
+    every, one = (G.fit_faces(box, cam, G.FitParams(), np.random.default_rng(0), any_one=k) for k in (False, True))
+    assert len(every) == 2 and len(one) == 1 and np.array_equal(one[0].index, every[0].index) and np.array_equal(one[0].centre_xy, every[0].centre_xy)
+
+
 def test_dropout_holes_inside_the_mask_do_not_eat_the_fit_points():
     # Codex v1: 5 % invalid depth inside the face shrank the eroded points from 2,015 to 519
     scene, ids = _render([(T11, rt.Placement(2.4, 0.0, 0.0, 0.0))])
