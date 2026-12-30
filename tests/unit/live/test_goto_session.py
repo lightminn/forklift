@@ -591,3 +591,14 @@ def test_the_platforms_the_client_goes_round_are_shown_and_a_malformed_one_is_le
     assert s.view(a)["localize"]["platforms"] == [[1.0, 2.0, 0.0, 0.4, 0.6, 0.12]]
     localized(send)
     assert s.view(a)["localize"]["platforms"] == []
+
+
+def test_the_sides_nobody_saw_go_with_their_platform():
+    """Beside the rows, which every reader takes apart as six numbers; a client that says none has none."""
+    a, s, send = setup()
+    rows = [[1.0, 2.0, 0.0, 0.4, 0.6, 0.12], [1.0, None, 0.0, 0.4, 0.6, 0.12], [3.0, 2.0, 0.0, 0.4, 0.6, 0.12]]
+    localized(send, platforms=rows, platforms_unseen=[["back"], ["left"], ["front", "up", 3]])
+    got = s.view(a)["localize"]
+    assert got["platforms"] == [rows[0], rows[2]] and got["platforms_unseen"] == [["back"], ["front"]]
+    localized(send, platforms=rows)
+    assert s.view(a)["localize"]["platforms_unseen"] == [[], []]

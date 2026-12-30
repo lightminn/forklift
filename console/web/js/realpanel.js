@@ -645,6 +645,7 @@ const WARN_TEXT = {
   insert_margin_unknown: () => "포켓 여유를 알 수 없어 포크가 옆으로 어긋나도 멈추지 않습니다 · 들어갈 때 지켜봐 주세요",
   obstacle_replans_spent: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 우회 경로를 ${w.used}번 찾았지만 없습니다${blockedWhy(w)} · 간격을 늘려 계속 찾습니다 · ${blockedEnd(w.phase)}`,
   other_pallet_close: (w) => `다른 팔레트 ${(w.pallets ?? []).join(", ")} 가까이 지나는 경로입니다 · 계속 진행`,
+  platform_unseen_side: () => "플랫폼의 재지 못한 변을 넉넉히 피하는 길이 없어 잰 크기만 피해서 갑니다 · 계속 진행",
   obstacle_at_goal: (w) => `${PHASE_TEXT[w.phase] ?? w.phase} 목표 바로 앞이 막혔습니다 (남은 ${Number(w.remaining_m).toFixed(2)} m) · ${blockedEnd(w.phase)}`,
   // refusal bundle 1 (plan 2.2-2.5): what a SLAM refusal leaves to the operator -- the refusal itself is unchanged
   slam_not_localized: () => "출발점에서 위치를 찾지 못했습니다 · 이 세션은 자율 불가 · 세션을 끝내고 차를 출발점에 놓은 뒤 다시 시작",

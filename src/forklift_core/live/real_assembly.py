@@ -415,6 +415,8 @@ class RealHooks:
         names = sorted({*note.get("close", ()), *note.get("at_start", ())})
         if names:  # a path being installed passes one within its estimate's error: told, driven
             self.warn(self.now_s(), "other_pallet_close", {"pallets": names}, key=tuple(names))
+        if note.get("past"):  # no way round what may go on past a side nobody saw, found in time: the size measured is kept off
+            self.warn(self.now_s(), "platform_unseen_side", {"platforms": list(note["past"])}, key=tuple(note["past"]))
         return {"length_m": float(getattr(path, "length_m", 0.0)), "poses": len(getattr(path, "poses", ())),
                 **({"other_pallets": note} if note else {})}
 

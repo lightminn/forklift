@@ -1689,14 +1689,21 @@ def _found_search(way: PlanResult | None, start: Pose2D, joint: Pose2D, end: Pos
             or abs(remainder(poses[0, 2] - here[0, 2], 2.0 * pi)) > FOUND_START_RAD):
         return None
     whole = np.vstack((here, poses[:cut]))
-    if (not collision_free_path(whole, props, footprint, bounds, margin_m=margin_m, max_step_m=0.04, occupancy=occupancy)
-            # near no other pallet it was not found beside: round one that has come nearer a way is searched first
-            or not {n for names in op.judged(whole, parts, others).values() for n in names}
-            <= {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names}):
+    if not collision_free_path(whole, props, footprint, bounds, margin_m=margin_m, max_step_m=0.04, occupancy=occupancy):
+        return None
+    now = op.judged(whole, parts, others)
+    # near no other pallet it was not found beside: round one that has come nearer a way is searched first
+    if "blocking" in now or not {n for names in now.values() for n in names} <= _beside(way):
         return None
     return replace(way, poses=poses[:cut], directions=np.asarray(way.directions)[:cut],
                    curvatures_inv_m=np.asarray(way.curvatures_inv_m)[:cut],
                    length_m=float(np.hypot(*np.diff(poses[:cut, :2], axis=0).T).sum()))
+
+
+def _beside(way: PlanResult) -> set:
+    """The other pallets and platforms ``way`` was found near to."""
+    note = way.other_pallets or {}
+    return {n for k in ("close", "at_start") for n in note.get(k, ())}
 
 
 def return_dropped_by(way: PlanResult, scenario: TransportScenario, start_rear: Pose2D, return_to: Pose2D,
@@ -1717,8 +1724,7 @@ def return_dropped_by(way: PlanResult, scenario: TransportScenario, start_rear: 
     if "blocking" in judged:
         return "pallet"
     near = {n for names in judged.values() for n in names}
-    beside = {n for names in (way.other_pallets or {}).values() if isinstance(names, (list, tuple)) for n in names}
-    return None if near <= beside else "pallet"
+    return None if near <= _beside(way) else "pallet"
 
 
 def plan_approach_leg(
