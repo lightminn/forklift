@@ -579,6 +579,7 @@ const WARN_TEXT = {
   kept_for_person: () => "저절로 풀리지 않아 작업을 둔 채 서 있습니다 · 살펴보고 이어가기를 누르세요",
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
+  wheel_off: (w) => `바퀴가 시킨 속도보다 ${Math.abs(Math.round(Number(w.off_mps) * 100))} cm/s ${Number(w.off_mps) < 0 ? "느리게" : "빠르게"} 돌고 있습니다 · 계속 갑니다`,
   waits_for_scans: () => "라이다가 끊겼습니다 · 돌아오면 주변과 위치를 새로 보고 스스로 다시 갑니다",
   imu_watch_off: () => "기울기 센서 값이 오지 않아 기울기 감시 없이 갑니다 · 차가 기울어도 스스로 서지 않습니다",
   board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",

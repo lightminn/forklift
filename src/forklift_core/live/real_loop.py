@@ -763,6 +763,9 @@ class RealLoop:
         # docs/validation/2026-12-22-low-speed-start/README.md: how the real wheels start (wheel_start.WheelStart) -- the
         # start's least speed, and the wheel watch and the stall windows once both turned. The run sets it; None: as before
         self.wheel_start = None
+        # docs/plans/2026-12-30-slow-wheel-goes-on.md: a wheel turning the way asked a little off its speed is told, not the run's end.
+        # The operating run sets it
+        self.wheel_off_goes_on = False
         self._start_raised_ns: int | None = None  # the tick whose DRIVE went out at the start's speed
         self.imu_watch, self.imu_source, self.imu_policy = imu_watch, imu_source, imu_policy
         # the raw gyro for the record (``ImuSource.keep_gyro``), judged by nothing: the run sets it, qualified or not
@@ -5397,7 +5400,9 @@ class RealLoop:
                         "wheel_l": int(state.wheel_count_left), "wheel_r": int(state.wheel_count_right),
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
-                        "battery_adc": state.battery_adc})
+                        "battery_adc": state.battery_adc,
+                        # what each motor drew and was given (mA, duty x 1e4): a push against something, a heavy start
+                        "ma": [int(x) for x in state.current_ma], "duty": [int(x) for x in state.duty_e4]})
         held = self.held_heading
         step = odometry_step(self.odometry, state, getattr(self.kin, "play", None),  # play: the wheel side (PR-1b)
                              **({} if held is None else self._held_before(held, state, int(rx_ns))))
@@ -6524,7 +6529,12 @@ class RealLoop:
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
                               skip=(self._tick_bypass & {"watch_current", "watch_wheel"}) | current_skip(st)
                               | (frozenset({"watch_wheel"}) if self.wheel_start is not None
-                                 and self.wheel_start.watch_waits() else frozenset()))
+                                 and self.wheel_start.watch_waits() else frozenset()),
+                              off_goes_on=self.wheel_off_goes_on)
+        if res.warn is not None:
+            self.warn(self._t(int(self.samples[-1].host_ns) if self.samples else 0), res.warn, {
+                "phase": self.core.ms.phase, "wheel": "LR"[res.values["off_wheel"]], "off_mps": round(res.values["off_mps"], 3)},
+                      key=(self.core.ms.phase, res.values["off_mps"] > 0.0))
         return res.trip
 
     # --- 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real raised pick ------------------------

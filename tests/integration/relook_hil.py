@@ -355,7 +355,7 @@ def _erring(truck, pallet):
 @contextlib.contextmanager
 def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_m=9.0, c_far_frames=0, c_says=(), no_depth=False, deck=False, thing_looks=0, foot_looks=0, foot_turned_deg=0.0, straight=False, duration_s=300,
               linked=False, link=None, yaw_deg=0.0, whole=False, lift="truck", placed=None, wheels="", pallet=None, bounds=None,
-              beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, remembered=(), **run_kw):
+              beam_err_s=None, imu=None, gyro=None, truck=None, narrow=False, remembered=(), wall=None, **run_kw):
     """``c_sure_m`` ... ``c_says``: fake_recognition.py's. ``linked``: the truck's loose steering on the model, and the run steering through its measured table. ``yaw_deg``:
     how the pallet stands to the truck's start; turned, it is picked by hand on the map as if it stood square, and the way
     starts where the truck stands (a taped one's starts at the stand drawn for it). ``link``: the model's table (``model_arg``) instead of the one the
@@ -370,6 +370,8 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     these standard deviations (m/s^2); None: the rig's wider limits.
     ``gyro``: (its bias, the turn the wheels do not tell while they roll), rad/s; None: one that says 0 on and on.
     ``narrow``: the narrow aisle's planner, as chosen on the page.
+    ``wall``: (the wheels' friction under load --wheel-load, the duty more a block takes --wheel-wall), instead of ``wheels``: SIGUSR2 to the model
+    puts the block there. The motors' currents are told with it.
     ``remembered``: where earlier runs' file says pallets were put down, (x, y, yaw) each; none of them is there.
     ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
     reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
@@ -402,6 +404,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                    extra_argv=(*owner_argv(site), "--c-relook", "on", *(("--steer-link", str(LINK)) if linked else ()),
                                *(("--full-transport",) if whole else ()), *(("--narrow-aisle", "on") if narrow else ())),
                    model_args=(*(("--steer-link", link or steer_link.load(LINK, use="loose").model_arg()) if linked else ()),
+                               *(("--wheel-load", wall[0], "--wheel-together", "1", "--wheel-wall", wall[1]) if wall else ()),
                                *(("--wheel-friction", wheels, "--wheel-together", "1", "--wheel-give", WHEEL_GIVE) if wheels else ()),
                                *(TRUCK_LIFT if lift == "truck" else (*LIFT_COUNTED, *LIFT_STALL_PROOF) if counted else ())),
                    fake_owner=fake(tmp_path, reads=reads, mount_record=MOUNT[1], **({} if imu is None else {"shake": list(imu)}),

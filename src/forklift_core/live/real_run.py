@@ -821,6 +821,7 @@ class RunPaths:
     # docs/validation/2026-12-22-low-speed-start/README.md: the wheels' start on the real truck (on | off): its least
     # speed until both turn, the wheel watch and the stall windows from then
     wheel_start: str = "on"
+    wheel_off: str = "told"  # docs/plans/2026-12-30-slow-wheel-goes-on.md, the operating run alone (told | ends)
     # the SLAM's answers weighed against the truck's own match to the map (slam_check.py); ``off``: taken as they are
     slam_own_match: str = "on"
     # docs/design/2026-12-22-c-relook-mission-path.md: a C observation not read is looked at again from the same stand,
@@ -2944,6 +2945,7 @@ def assemble_run(prep: RunPrep, sources: RunSources, *, events=None, clock=time.
             from forklift_core.live.wheel_start import WheelStart
 
             loop.wheel_start = WheelStart(wheel_radius_m=params.radius_m, counts_per_rev=params.counts_per_rev)
+        loop.wheel_off_goes_on = operating and getattr(prep.paths, "wheel_off", "told") == "told"
         loop.raised_lift = prep.lift  # 17-a: the frozen plan (tips geometry, warnings), HIL and operating alike
         core.insert_side_margin_m = pallet_side_margin(cfg)  # the followed insert's limit (None: warned, none)
         loop.gyro_source = sources.imu  # the record's raw gyro, from an unqualified IMU too
@@ -3665,6 +3667,7 @@ def header_row(prep: RunPrep, *, synthetic: bool, uninspected=(), model_args=(),
             "short_ways": getattr(getattr(prep, "paths", None), "short_ways", "on"),
             **({"narrow_aisle": "on"} if getattr(getattr(prep, "paths", None), "narrow_aisle", "off") == "on" else {}),
             "wheel_start": getattr(getattr(prep, "paths", None), "wheel_start", "on"),
+            "wheel_off": getattr(getattr(prep, "paths", None), "wheel_off", "told"),
             "c_relook": getattr(getattr(prep, "paths", None), "c_relook", "off"),
             "slam_own_match": getattr(getattr(prep, "paths", None), "slam_own_match", "on"),
             **({} if linked_play(getattr(prep, "kin", None)) is None else {"steer_link": prep.kin.play.link.spec()}),

@@ -55,3 +55,14 @@ def test_a_file_on_the_truck_puts_the_ways_back(tmp_path, monkeypatch):
     assert tool.run_paths(args).short_ways == "on"
     tool.LONG_WAYS.touch()
     assert tool.run_paths(args).short_ways == "off"
+
+
+def test_a_file_on_the_truck_puts_the_wheel_watchs_end_back(tmp_path, monkeypatch):
+    """docs/plans/2026-12-30-slow-wheel-goes-on.md."""
+    import real_autonomy as tool
+
+    monkeypatch.setattr(tool, "WHEEL_OFF_ENDS", tmp_path / "wheel_off_ends")
+    args = tool.build_parser().parse_args(["--run", "--client", "real"])
+    assert tool.run_paths(args).wheel_off == "told"
+    tool.WHEEL_OFF_ENDS.touch()
+    assert tool.run_paths(args).wheel_off == "ends"
