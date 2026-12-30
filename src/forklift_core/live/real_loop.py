@@ -10699,10 +10699,11 @@ class RealLoop:
         phase, since when (the wait's first need), and, where the way ahead is being replaced (``detour``), the limit."""
         core = self.core
         sn = core.stop_need
-        since = core.grid_since if sn is None else sn["first_s"]
+        since = core.grid_since if sn is None else sn.get("stands_since_s", sn["first_s"])
         if core.commands.status != "running" or since is None or t - since < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"phase": core.ms.phase, "since_s": float(t - since), "detour": sn is not None,
+                **({"tries": int(sn["again"]) + 1} if sn is not None and sn.get("again") else {}),
                 # a held stop's search has no end of its own (``_second_try``)
                 "limit_s": None if sn is None or sn.get("kind") != "blocked"
                 else float(sn.get("limit_s") or core.GRID_WAIT_S)}

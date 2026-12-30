@@ -297,6 +297,17 @@ def test_a_try_that_ran_out_of_its_time_is_followed_by_one_longer_a_stand():
     assert took == pytest.approx([MissionCore.GRID_WAIT_S, MissionCore.STOP_LONG_S, MissionCore.GRID_WAIT_S], abs=0.2)
 
 
+def test_in_a_narrow_aisle_every_try_after_one_out_of_time_is_the_longer_one(monkeypatch):
+    """HIL 2.35 m aisle, 2026-12-31: a way there takes some 13 s to find; the same 4.5 s were searched every 35 s for 12 minutes."""
+    r, _ = blocked_return()
+    monkeypatch.setattr(r.core, "_narrow_aisle", lambda: True)
+    r.stop_hold_ticks = 10 ** 9
+    first_hold(r)
+    run_until(r, lambda rec: len(rows(r)) == 3 and rows(r)[-1]["status"] != "asked", limit=40000)
+    took = [x["closed_s"] - x["time_s"] for x in rows(r)]
+    assert took == pytest.approx([MissionCore.GRID_WAIT_S, MissionCore.STOP_LONG_S, MissionCore.STOP_LONG_S], abs=0.2)
+
+
 @pytest.mark.parametrize("moved, used", [(0.25, 3), (0.35, 0)])
 def test_the_tries_are_counted_anew_once_the_truck_has_gone_on(moved, used):
     core = SimpleNamespace(_blocked_from=(1.0, 0.0), blocked_replans_used=3, _blocked_stands=0,

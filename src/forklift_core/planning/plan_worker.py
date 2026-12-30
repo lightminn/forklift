@@ -476,7 +476,8 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     """``_short_first`` for the approach to the camera: the truck stands so near something that no way may begin there, or only
     the one it is held on (mocks lkrep4 and dm_rb, 2026-12-27: beside a pillar, ``approach:invalid_start`` every 30 s for 20
     min, a metre free ahead). A short arc first, then a way from its end; none from there: back along it and on along the way
-    it was held on. (the answer, the arc) or (``got``, None)."""
+    it was held on. (the answer, the arc) or (``got``, None). ``from_any``: it stands off its way, with nothing to go back
+    to: one short arc after the other until a way leads on from its end, at the least clearance the asker begins with too."""
     from forklift_core.planning import other_pallets as op
     from forklift_core.planning import pallet_mission as pm
     from forklift_core.planning.geometry import Pose2D
@@ -500,26 +501,33 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
         return not np.any((np.hypot(off[:, 0], off[:, 1]) <= 0.03) & (np.abs(np.arctan2(np.sin(off[:, 2]), np.cos(off[:, 2]))) <= 0.02))
     low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in (*pm.scenario_props(world), *(() if pallet is None else (pallet,)))]
     bounds = kwargs.get("pickup_bounds") or world.bounds
-    short = move = None
-    for room in (config.clearance_m, *((permit,) if permit > 0.0 else ())):
-        found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), {tuple(m) for m in ask["tried"]},
-                           kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
-                           clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
-        if found is not None:
-            short, move = found
+    any_, tried = bool(ask.get("from_any")), {tuple(m) for m in ask["tried"]}
+    less = begins_less(payload) if any_ else 0.0
+    while True:
+        short = move = None
+        for room in (config.clearance_m, *((permit,) if permit > 0.0 else ())):
+            found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), tried,
+                               kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
+                               clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
+            if found is not None:
+                short, move = found
+                break
+        if short is None:
+            return got, None
+        record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
+        end = Pose2D(*(float(v) for v in short.poses[-1]))
+        for more_ in ({}, *([{"permit_clearance_m": permit}] if permit > 0.0 else []),
+                      *([{"permit_clearance_m": permit - less, "stop_clearance_m": permit}] if permit > less > 0.0 else [])):
+            if time.monotonic() >= ask["until"]:
+                break
+            on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": ask["until"], "trace": [], **more_})
+            if on.plan.success:
+                return dataclasses.replace(on, plan=dataclasses.replace(
+                    on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
+        if not any_ or time.monotonic() >= ask["until"]:
             break
-    if short is None:
-        return got, None
-    record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
-    end = Pose2D(*(float(v) for v in short.poses[-1]))
-    for more_ in ({}, {"permit_clearance_m": permit})[:2 if permit > 0.0 else 1]:
-        if time.monotonic() >= ask["until"]:
-            break
-        on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": ask["until"], "trace": [], **more_})
-        if on.plan.success:
-            return dataclasses.replace(on, plan=dataclasses.replace(
-                on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
-    if len(held) < 2:
+        tried.add(tuple(move))
+    if any_ or len(held) < 2:
         return got, None
     poses, directions, curvatures = (np.array(v) for v in ask["way"])
     way = PlanResult(True, "held_way", poses, directions, curvatures, float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()), 0)

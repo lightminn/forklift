@@ -1082,6 +1082,38 @@ def test_a_start_with_room_is_asked_no_more_than_before(monkeypatch):
     assert pw._run("plan_approach", _to_begin(0.15)[2])["result"].success and rooms == [0.0]
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_off_its_way_one_short_move_after_the_other_is_looked_from(monkeypatch, found):
+    """2.45 m aisle, 2026-12-31: ten searches from the same spot had the same answer. From other spots there may be a way,
+    at the least clearance the asker begins with; with none anywhere it stays, and does not go back to the way it left."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.20)
+    job["args"] = (job["args"][0], make_transport_planner_config())
+    job["short"]["from_any"] = True
+    job["begins"] = pw.AISLE_LESS_M
+    whole, ends, rooms = ba.plan_approach, [], set()
+
+    def search(*a, **k):
+        at = k["start_rear"]
+        if at != start:
+            if at not in ends:
+                ends.append(at)
+            rooms.add(round(k.get("permit_clearance_m", 0.0), 3))
+            if found and len(ends) == 3:
+                return whole(*a, **k)
+        return ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    got = pw._run("plan_approach", job)
+    assert {0.0, 0.06, 0.04} <= rooms
+    if found:
+        assert got["result"].success and len(ends) == 3 and got["short_move"]
+        assert np.asarray(got["result"].approach.poses)[0] == pytest.approx([start.x_m, start.y_m, start.yaw_rad])
+    else:
+        assert not got["result"].success and "short_move" not in got and len(ends) >= 6
+
+
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
     """Codex: both have one name, and the later one replaced the earlier in the check."""
     from types import SimpleNamespace

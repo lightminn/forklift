@@ -303,3 +303,43 @@ def test_the_truck_plans_on_from_a_gear_change_missed_by_4_cm(monkeypatch):
     run_until(r, lambda: ended(r))
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
     assert [p for p, _, _ in r.stop_asked] == ["approach"]
+
+
+def one_press(r):
+    """The job given with the console's one press: it goes on by itself."""
+    r.core.b_request["b"]["goes_on"] = True
+
+
+def test_with_no_way_from_where_it_stands_the_one_press_job_looks_on_and_from_a_little_farther_too(monkeypatch):
+    """HIL 2.45 m aisle, 2026-12-31: ten searches in ten seconds had no way from the same spot, and the job was at its end
+    (docs/plans/2026-12-31-narrow-aisle-approach.md)."""
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+
+    def none(pend):
+        return PlanResult(False, "approach:no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+    r.stop_answers = [none] * 400
+    asked_at, submit = [], r.jobs.submit
+
+    def seen(name, payload):
+        if name == "plan_approach":
+            asked_at.append((r.now / 1e9, "short" in payload))
+        return submit(name, payload)
+    r.jobs.submit = seen
+    start = r.now
+    run_until(r, lambda: ended(r) or r.now - start > 90e9, limit=40000)
+    assert not ended(r), r.core.commands.end_reason
+    late = [a for a in asked_at if a[0] - asked_at[0][0] > r.core.GRID_WAIT_S + 1.0]
+    assert late and all(short for _, short in late) and not asked_at[0][1]
+    assert all(b[0] - a[0] > 5.0 for a, b in zip(late, late[1:], strict=False))  # no longer one a second
+    wait_ = r.loop.real_status(r.now)["plan_wait"]
+    assert wait_["since_s"] > 60.0 and wait_["tries"] >= 3  # from when it stopped, not from the last round
+    assert warned(r, "stop_replan_goes_on")
+    r.stop_answers = []
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
