@@ -411,6 +411,7 @@ _DUAL_LOG = os.environ.get("FORKLIFT_KERNELS_DUAL_LOG")  # where the counts and 
 DUAL_STATS: dict = {}  # name -> {"calls", "same", "mismatches": [first few]}
 _dual_carried: dict = {}  # (name, id of receiver) -> [receiver (kept alive), the candidate's own receiver]
 _in_candidate = False
+RECORDING = bool(_DUAL or _DUMP_DIR)  # calls are run twice or written down
 
 
 def _dual_report() -> None:
@@ -484,5 +485,5 @@ def dual(name: str, *, carried: bool = False):
     return wrap
 
 
-__all__ = ["CONTEXT", "DUAL_STATS", "TIMERS", "Timers", "bucket", "caller_name", "changed", "differences",
+__all__ = ["CONTEXT", "DUAL_STATS", "RECORDING", "TIMERS", "Timers", "bucket", "caller_name", "changed", "differences",
            "dual", "dumped", "shape_kind"]

@@ -1,14 +1,24 @@
 """M-b4: the teleoperated drive chain and the arc-bundle permission (plan B8); synthetic grids only."""
 
+import importlib.util
 import math
 
 import numpy as np
 import pytest
 
-from forklift_core.control.drive_permission import DrivePermission, PermissionConfig, StoppingModel
+from forklift_core.control.drive_permission import (
+    DrivePermission,
+    PermissionConfig,
+    StoppingModel,
+)
 from forklift_core.perception.obstacle_grid import FREE, OCCUPIED, GridSnapshot
 from forklift_core.planning.geometry import Footprint
-from forklift_core.safety.teleop_drive import TeleopDrive, TeleopLimits, arc_permit, bundle  # noqa: F401
+from forklift_core.safety.teleop_drive import (  # noqa: F401
+    TeleopDrive,
+    TeleopLimits,
+    arc_permit,
+    bundle,
+)
 
 FOOT = Footprint(1.29, 0.17, 0.36)
 BODY = Footprint(0.75, 0.17, 0.36)
@@ -476,3 +486,70 @@ def test_the_region_keeps_the_rectangles_of_the_blocked_cells_first():
         td.REGION_RECTS_KEPT = old
     centres = {(round(-1.0 + (i + 0.5) * 0.05, 3), round(-3.0 + (j + 0.5) * 0.05, 3)) for i, j in seeds}
     assert len(rows) == 4 and centres <= {(r[0], r[1]) for r in rows}
+
+
+def _checked(bp):
+    """What every installed arc's check says, bit for bit."""
+    return {d: [(k, p.path_check, p._driven_since_m) for k, p in e["perms"]] for d, e in bp._cache.items()}
+
+
+@pytest.mark.parametrize("kernel, seed", [(k, s) for k, s in (("numba", 0), ("numba", 1), ("numpy", 3), ("reference", 4))
+                                          if k != "numba" or importlib.util.find_spec("numba")])
+def test_arcs_prepared_once_say_what_arcs_prepared_afresh_say(seed, kernel, monkeypatch):
+    """The trailer of 2026-12-30: 14 arcs of 5 mm steps prepared anew at every scan took 29 ms of a cycle. A standing truck's
+    are the same arcs: only the grid is read again. The same answers to the bit, whatever changes in between."""
+    from dataclasses import replace
+
+    from forklift_core import kernels
+    from forklift_core.control import drive_permission as dp
+    from forklift_core.safety import teleop_drive as td
+
+    monkeypatch.setattr(kernels, "_mode", kernel)
+    fast = kernel == "numba"
+    rng, cfg = np.random.default_rng(seed), replace(CONFIG, step_m=0.005 if fast else 0.05, shadow_band_m=0.1)
+    kept, plain = td.BundlePermit(cfg, walk_mps=0.3), cfg
+    pose, foot, check, curv, d = (0.3, 0.1, 0.02), FOOT, 0.2, bundle(0.0, 0.55, 0.1), 1
+    for key in range(12 if fast else 6):
+        snap = snapshot()
+        for x, y in zip(rng.uniform(0.6, 3.0, 3), rng.uniform(-1.2, 1.2, 3), strict=True):
+            occupy(snap, x, y)
+        snap.state[rng.integers(0, 200, 40), rng.integers(0, 120, 40)] = rng.choice([0, dp.RETAINED])
+        what = key % 6
+        if what == 1:
+            pose = (pose[0] + 0.01, pose[1], pose[2] + 0.003)
+        elif what == 2:
+            foot = Footprint(1.29, 0.17, 0.345 + 0.001 * key)
+        elif what == 3:
+            check = 0.2 if check == 0.35 else 0.35
+        elif what == 4:
+            curv = bundle(rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), 0.1)
+        elif what == 5:
+            d = -d
+        if key == 6:
+            cfg = kept.config = replace(plain, envelope_offset_m=0.05)  # nobody does today
+        kw = dict(pose=pose, curvatures=curv, direction=d, check_speed_mps=check, footprint=foot, own_footprint=BODY)
+        fresh = td.BundlePermit(cfg, walk_mps=0.3)
+        assert kept.limit(snap, key, 0.1, {"low": 0.1}, **kw) == fresh.limit(snap, key, 0.1, {"low": 0.1}, **kw)
+        # and what a permission by itself says of the same arc
+        perm, (k, mine) = dp.DrivePermission(cfg), kept._cache[d]["perms"][len(curv) // 2]
+        walk = td.walk_m(cfg, check, 0.3)
+        length = walk + cfg.stopping.distance_m(check) + cfg.step_m
+        path, _ = dp.arc_poses(pose, k, d, length, cfg.step_m)
+        assert repr(mine.path_check) == repr(perm.update(snap, path, foot, BODY, current_pose=pose, direction=d, lookahead_m=walk))
+        assert repr(_checked(kept)[d]) == repr(_checked(fresh)[d])
+
+
+def test_a_standing_truck_s_arcs_are_prepared_once_whatever_the_scans(monkeypatch):
+    from forklift_core.safety import teleop_drive as td
+
+    made, real = [], td.arc_poses
+    monkeypatch.setattr(td, "arc_poses", lambda *a: made.append(a) or real(*a))
+    bp, curv = td.BundlePermit(CONFIG), bundle(0.0, 0.55, 0.1)
+    kw = dict(direction=1, check_speed_mps=0.2, footprint=FOOT, own_footprint=BODY)
+    for key in range(5):
+        bp.limit(snapshot(), key, 0.1, {"low": 0.1}, pose=(0.0, 0.0, 0.0), curvatures=curv, **kw)
+    assert len(made) == len(curv)
+    bp.limit(snapshot(), 9, 0.1, {"low": 0.1}, pose=(0.0, 0.0, 0.0), curvatures=bundle(0.0, 0.6, 0.1), **kw)
+    assert len(made) == len(curv) + 1  # the steering went on: the one arc more
+    bp.limit(snapshot(), 10, 0.1, {"low": 0.1}, pose=(0.01, 0.0, 0.0), curvatures=curv, **kw)
+    assert len(made) == 2 * len(curv) + 1  # it rolled: all of them
