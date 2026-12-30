@@ -52,4 +52,22 @@ The mock still drives out where its rough read is 3 deg and more off; the truck'
 
 The mock's camera now takes a look's time as the truck's did (frames at 15 a second, then 0.6 s for each three).
 
-(to fill)
+The same 47 rounds (UBAI, 2026-12-30) on the same mock camera, 6c7df123c beside a control that differs in nothing but these things switched
+off; 47 of 47 passed in both, nothing was touched in either:
+
+| seconds, medians | off | on |
+|---|---|---|
+| a whole round, link not cut (36) | 145.6 | 137.2 |
+| of it "맞추고 넣기" | 41.6 | 39.3 |
+| a round that picks off a platform (6) | 150.6 | 143.3 |
+| of it "맞추고 넣기" / backing off the platform | 33.1 / 10.8 | 26.9 / 9.3 |
+| the board of 2026-12-29, off it to the floor (2) | 149.2 | 142.5 |
+| the board of 2026-12-29, from the floor onto it (2) | 121.5 | 119.0 |
+| a round with the board's link cut (10) | 199.6 | 192.2 |
+
+Put down 1.7 / 1.8 cm aside and 0.5 / 0.5 deg turned in the median. (Beside main's own runs these look slower, 128 s: main's mock camera answers
+at once, this one as late as the truck's.)
+
+All of the round's HIL: 79 of 79. The ways in, the map ways and the put: 90 of 93. Two of the three failed because an end by the board's link is
+exit 4 since #1364 and those tests did not know it: they are fitted. The third is `test_on_the_mock_days_wheels`, 7 and more drives to line
+up for 3 allowed: the drive over the map ends 12 cm and 5 deg off by its own account with that wheel model, before this change too. Open.
