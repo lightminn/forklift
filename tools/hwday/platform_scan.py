@@ -17,6 +17,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drive_run as d  # noqa: E402
@@ -24,6 +25,7 @@ import own_cores  # noqa: E402
 import pallet_go as pg  # noqa: E402
 import pallet_look as pl  # noqa: E402
 import pallet_put as pp  # noqa: E402
+import steer_lift_run as s  # noqa: E402
 from drive_run import End, say  # noqa: E402
 
 LINE = "PLATFORM "  # before the JSON of what is kept off by now and what was seen, for the hub
@@ -34,6 +36,10 @@ LOOKS_FROM = 0.45, 2.0, math.radians(35)  # and from where a drive ended that di
 SERVES_RAD = math.radians(60)  # a stand moved for want of room still sees that side, looking this much another way at most
 PLACE_S = 120.0  # for the truck's place on the map
 ELSEWHERE_M = 0.3  # from another place there may be a way
+CUT, ON = "--- 잠깐 끊김: 콘솔이 돌아오면 이어서 잽니다", "--- 이어서 잽니다"  # for the hub: waiting, and going on
+PASSING_S = 300.0  # pallet_round.py's: cut again and again for so long without a new look or stand, it ends
+LET_GO_S = 12.0  # less than hub_round.STOP_S, after which it is killed
+clock = time.monotonic
 AGAIN = 2  # looks from one stand, where the camera did not answer
 
 
@@ -43,13 +49,20 @@ def told(boxes, parts, surface_m):
 
 
 def place_of(c, gid=None):
-    """The truck's place on the map: where the drive that just ended stood, else what the map says now."""
+    """The truck's place on the map: where the drive that just ended stood, else what the map says now; None while it may be one of several."""
     g = c.state.get("goto") or {}
-    st = g.get("status") or {}
+    st, here = g.get("status") or {}, g.get("localize") or {}
+    if here.get("candidates"):
+        return None
     if gid is not None and st.get("goal_id") == gid and st.get("pose"):
         return tuple(st["pose"])
-    pose = (g.get("localize") or {}).get("pose")
-    return None if pose is None else tuple(pose)
+    return None if here.get("pose") is None else tuple(here["pose"])
+
+
+async def placed(c, gid=None):
+    """``place_of``, waited for."""
+    await pg.person(c, lambda: place_of(c, gid) is not None, lambda: "차가 지도의 어디에 있는지 모름 — 화면에서 차 위치를 잡으세요", PLACE_S)
+    return place_of(c, gid)
 
 
 async def shown(c, boxes):
@@ -117,73 +130,82 @@ async def drive(c, a, to, boxes=()):
     finally:
         for k, v in was.items():
             setattr(pg, k, v)
-    return place_of(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id"))
+    return await placed(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id"))
+
+
+def nothing_yet(a):
+    """What a scan has by now; one that was cut goes on with it."""
+    from forklift_core.perception.platform_map import PlatformMap
+
+    return SimpleNamespace(pm=PlatformMap(a.at), parts=[], surface=None, tried=[], looks=0, looked=[],
+                           read_from=math.inf, noway={}, twice=set(),  # how far off the height was read; stands without a way, and from where; tried again
+                           first=None, boxes=None, going=None, see=False)  # going: the stand it drives to; see: it is to look from where it stands
 
 
 async def scan(c, a):
     import numpy as np
 
-    from forklift_core.perception.platform_map import PlatformMap
     from forklift_core.survey import platform_scan as ps
 
     sh = pp.shape(a)
     body, lens = (sh.axle_tip, pp.REAR_M, pp.HALF_M), sh.axle_lens
-    pm, parts, surface, tried, looks = PlatformMap(a.at), [], None, [], 0
-    read_from, noway, twice, looked = math.inf, {}, set(), []  # how far off the height was read; stands without a way, and from where; tried again
-    await pg.person(c, lambda: place_of(c) is not None, lambda: "차가 지도의 어디에 있는지 모름 — 화면에서 차 위치를 잡으세요", PLACE_S)
-    here = place_of(c)
-    first = math.atan2(a.at[1] - here[1], a.at[0] - here[0])
-    boxes = [ps.first_box(a.at, here, body)]
-    told(boxes, parts, surface)
-    see = in_view(a.at, here, lens, IN_VIEW)
+    a.kept = k = getattr(a, "kept", None) or nothing_yet(a)
+    here = await placed(c)
+    if k.first is None:
+        k.first = math.atan2(a.at[1] - here[1], a.at[0] - here[0])
+        k.boxes = [ps.first_box(a.at, here, body)]
+        k.see = in_view(a.at, here, lens, IN_VIEW)
+    told(k.boxes, k.parts, k.surface)
     while True:
-        if see:
-            say("플랫폼을 봅니다" if not looks else f"플랫폼을 봅니다 ({looks + 1} 번째 자리)", big=True)
-            got = await look(c, a, surface, here)
-            looks += 1
+        if k.see:
+            say("플랫폼을 봅니다" if not k.looks else f"플랫폼을 봅니다 ({k.looks + 1} 번째 자리)", big=True)
+            got = await look(c, a, k.surface, here)
+            k.looks, k.see = k.looks + 1, False
             if got:
-                pm.add(np.array(got["cells"], float).reshape(-1, 3) * (0.001, 0.001, 0.1), here, got["lens"], got["surface_m"], got["lens_m"])
-                seen, far = pm.parts(), from_lens(a.at, here, lens)[0]
-                looked.append(here)
-                found = pm.is_there(seen)  # else another one before it: kept off, and on to where the point is seen; what was seen of this one stays
-                parts = seen if found else parts
-                if got["surface_m"] and far < read_from:  # 11 mm too low from 1.6 m on the truck day, right from 1.3 m
-                    surface, read_from = got["surface_m"], far
-                boxes = ps.kept_off(seen, here, body) + ([] if found else ps.kept_off(parts, here, body) or [ps.first_box(a.at, here, body)])
-            c.put("scan_look", pose=here, cells=len(got.get("cells") or ()), surface_m=got.get("surface_m"), moved=pm.moved[-1:],
-                  parts=[[p.x, p.y, p.yaw, p.depth, p.width, list(p.unseen)] for p in parts])
-            told(boxes, parts, surface)
-        way = ps.stands(parts, a.at, here, lens, tried, first, looked)
-        if not way:  # one there was no way to, once more from elsewhere
-            back = [k for k, q in noway.items() if k not in twice and math.dist(q[:2], here[:2]) > ELSEWHERE_M]
-            twice.update(back)
-            tried = [k for k in tried if k not in back]
-            if not back or not (way := ps.stands(parts, a.at, here, lens, tried, first, looked)):
-                break
-        there = await shown(c, boxes)
-        key, to = way[0]
-        tried.append(key)
+                k.pm.add(np.array(got["cells"], float).reshape(-1, 3) * (0.001, 0.001, 0.1), here, got["lens"], got["surface_m"], got["lens_m"])
+                seen, far = k.pm.parts(), from_lens(a.at, here, lens)[0]
+                k.looked.append(here)
+                found = k.pm.is_there(seen)  # else another one before it: kept off, and on to where the point is seen; what was seen of this one stays
+                k.parts = seen if found else k.parts
+                if got["surface_m"] and far < k.read_from:  # 11 mm too low from 1.6 m on the truck day, right from 1.3 m
+                    k.surface, k.read_from = got["surface_m"], far
+                k.boxes = ps.kept_off(seen, here, body) + ([] if found else ps.kept_off(k.parts, here, body) or [ps.first_box(a.at, here, body)])
+            c.put("scan_look", pose=here, cells=len(got.get("cells") or ()), surface_m=got.get("surface_m"), moved=k.pm.moved[-1:],
+                  parts=[[p.x, p.y, p.yaw, p.depth, p.width, list(p.unseen)] for p in k.parts])
+            told(k.boxes, k.parts, k.surface)
+        if k.going is None:
+            way = ps.stands(k.parts, a.at, here, lens, k.tried, k.first, k.looked)
+            if not way:  # one there was no way to, once more from elsewhere
+                back = [q for q, p in k.noway.items() if q not in k.twice and math.dist(p[:2], here[:2]) > ELSEWHERE_M]
+                k.twice.update(back)
+                k.tried = [q for q in k.tried if q not in back]
+                if not back or not (way := ps.stands(k.parts, a.at, here, lens, k.tried, k.first, k.looked)):
+                    break
+            k.going = way[0]
+            k.tried.append(k.going[0])
+        there = await shown(c, k.boxes)
+        key, to = k.going
         name = f"{key[0]}{math.degrees(key[1]):.0f}"
-        say(f"다른 쪽에서 봅니다: 뒷바퀴 축이 지도 ({to[0]:.2f}, {to[1]:.2f}) {math.degrees(to[2]):.0f}°" if looks else "플랫폼이 보이는 자리로 갑니다")
+        say(f"다른 쪽에서 봅니다: 뒷바퀴 축이 지도 ({to[0]:.2f}, {to[1]:.2f}) {math.degrees(to[2]):.0f}°" if k.looks else "플랫폼이 보이는 자리로 갑니다")
         try:
-            here, see = await drive(c, a, to, () if there else boxes) or here, True
+            here, k.see = await drive(c, a, to, () if there else k.boxes), True
         except pg.NoWay as why:
             say(f"  그쪽은 갈 수 없음({why}) — 다른 자리를 봅니다")
-            noway[key] = here
+            k.noway[key] = here
             c.put("scan_no_way", key=name, to=to, why=str(why))
-            see = False
         except pg.NotThere as why:
-            here = place_of(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id")) or here
-            see = in_view(a.at, here, lens, LOOKS_FROM)
-            say(f"  {why} — " + ("선 자리에서 봅니다" if see else "다른 자리를 봅니다"))
+            here = await placed(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id"))
+            k.see = in_view(a.at, here, lens, LOOKS_FROM)
+            say(f"  {why} — " + ("선 자리에서 봅니다" if k.see else "다른 자리를 봅니다"))
             c.put("scan_not_there", key=name, to=to, why=str(why), pose=here)
+        k.going = None
         if c.lease is not None:
             await pg.give_back(c)
-    a.parts = parts
-    if not parts:
+    a.parts = k.parts
+    if not k.parts:
         raise End("찍은 곳에서 플랫폼을 못 찾음 — 판 가운데쯤을 다시 찍거나 손으로 그리세요")
-    left = sorted({k for p in parts for k in p.unseen})
-    say(f"다 쟀습니다: 네모 {len(parts)} 개, {looks} 자리에서 봄" + (", 못 본 변은 추정으로 표시" if left else ""), big=True)
+    left = sorted({q for p in k.parts for q in p.unseen})
+    say(f"다 쟀습니다: 네모 {len(k.parts)} 개, {k.looks} 자리에서 봄" + (", 못 본 변은 추정으로 표시" if left else ""), big=True)
 
 
 async def run(c, st, a):
@@ -191,9 +213,11 @@ async def run(c, st, a):
 
 
 async def rolled(a):
-    """The wheels seen to count, as before a round: a console just started waits for that with every drive. Nothing where they have."""
+    """The wheels seen to count, as before a round: a console just started waits for that with every drive. Nothing where they have, nor
+    while a drive of this scan is still kept there (``HWDAY_ME``: it knows that by the name)."""
     ready = await asyncio.create_subprocess_exec(sys.executable, "-u", str(Path(__file__).with_name("pallet_ready.py")), "wheels", "--counted", "--port", str(a.port),
-                                                 "--repo", str(a.repo), "--looks", str(a.looks), "--runs-dir", str(a.runs_dir), "--log-dir", str(a.log_dir))
+                                                 "--repo", str(a.repo), "--looks", str(a.looks), "--runs-dir", str(a.runs_dir), "--log-dir", str(a.log_dir),
+                                                 env={**os.environ, "HWDAY_ME": s.ME})
     try:
         if await ready.wait():
             say("  바퀴 확인이 끝나지 않았지만 이어 갑니다")
@@ -202,6 +226,69 @@ async def rolled(a):
             ready.terminate()  # it disarms and gives the lease back
         await ready.wait()
         raise
+
+
+async def back(a, for_s):
+    """Until the console's port takes a connection again, ``for_s`` at most."""
+    end = clock() + for_s
+    await asyncio.sleep(1.0)
+    while clock() < end:
+        with contextlib.suppress(OSError, TimeoutError):
+            _, out = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", a.port), 2.0)
+            out.close()
+            return
+        await asyncio.sleep(0.5)
+
+
+async def let_go(a, log):
+    """The drive the console kept for this scan over a cut taken back: nobody goes on with it, and it would hold the lease."""
+    async def cancel(c, a):
+        goal = (c.state.get("goto") or {}).get("goal") or {}
+        if goal.get("handed") and s.ME in (goal.get("watcher"), goal.get("setter")):
+            await c.request("stop", source="goto_cancel", wait_s=1.5)
+        return "done"
+
+    async def until_told():
+        while await d.main_async(a, log) == s.Passing.code:  # the console is not back yet
+            await asyncio.sleep(0.5)
+
+    was, d.before = d.before, cancel
+    try:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(until_told(), LET_GO_S)
+    finally:
+        d.before = was
+
+
+async def measured(a, log):
+    """The scan to its end: what passes by itself (steer_lift_run.Passing: the console gone, its states late, the lease run out) cuts it, and it
+    goes on from where the truck stands."""
+    try:
+        return await attempts(a, log)
+    except asyncio.CancelledError:
+        if getattr(a, "cut", False):  # else the drive under way takes back its own
+            await let_go(a, log)
+        raise
+
+
+async def attempts(a, log):
+    since, was = None, None
+    while True:
+        await rolled(a)
+        code = await d.main_async(a, log)
+        if code != s.Passing.code:
+            return code
+        k, now = getattr(a, "kept", None), clock()
+        on = None if k is None else (k.looks, len(k.tried))
+        since, was = now if since is None or on != was else since, on
+        if (left := since + PASSING_S - now) <= 0.0:
+            say(f"{PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끊깁니다")
+            await let_go(a, log)
+            return code
+        a.cut = True
+        print(CUT, flush=True)
+        await back(a, left)
+        print(ON, flush=True)
 
 
 def parsed(argv=None):
@@ -233,9 +320,8 @@ def main():
         task = asyncio.current_task()
         for sig in (d.signal.SIGINT, d.signal.SIGTERM, d.signal.SIGHUP):
             asyncio.get_running_loop().add_signal_handler(sig, task.cancel)
-        await rolled(a)
         with open(path, "x", encoding="utf-8", buffering=1) as log:
-            return await d.main_async(a, log)
+            return await measured(a, log)
 
     try:
         code = asyncio.run(go())

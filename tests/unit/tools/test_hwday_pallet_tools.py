@@ -643,10 +643,11 @@ def test_a_platform_asked_for_is_looked_at_and_no_pallet_read(monkeypatch, tmp_p
         given.append(task)
         if fails:
             raise ValueError("torn")
-        return {"front": [1.8, 0.0, 0.1], "edges": ["front", "left"], "width_m": 0.8}
+        got = {"front": [1.8, 0.0, 0.1], "edges": ["front", "left"], "width_m": 0.8}
+        return got if cells else (got, None)
 
-    monkeypatch.setattr(pc, "platform_cells" if cells else "platform", platform)
-    monkeypatch.setattr(pc, "platform" if cells else "platform_cells", lambda task: 1 / 0)
+    monkeypatch.setattr(pc, "platform_cells" if cells else "platform_told", platform)
+    monkeypatch.setattr(pc, "platform_told" if cells else "platform_cells", lambda task: 1 / 0)
     monkeypatch.setattr(pc, "one", lambda task: 1 / 0)
     assert go() == 0
     for th in __import__("threading").enumerate():

@@ -16,7 +16,7 @@ import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, pu
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
-import { asDrawn, cameraWord, createPlatforms, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
+import { asDrawn, cameraWord, createPlatforms, drove, heldScan, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
 import { displayState, poseWaiting } from "./placement.js";
 import { releasedField } from "./parts.js";
@@ -102,6 +102,7 @@ const B = { dismissed: null, name: null, title: "", letGo: null, handedAt: null,
 // the map's platforms: on: they are drawn now; site, id: the map under them; kept: the hub's list as last taken over; sent: changes it has not answered yet; failed: not kept
 // camera: {busy, word, warn} of the last press that measured one; spot: a point is asked for, to go round the platform there; tap: the press that tells it; scanned: one was gone round as this page looked on
 const P = { on: false, site: null, id: null, kept: null, sent: 0, failed: false, camera: {}, spot: false, tap: null, scanned: false };
+const MEASURES = 3; // of one press
 let platformNo = 0;
 const newPlatformId = () => `p${Date.now().toString(36)}${(platformNo += 1).toString(36)}`; // two may be made at once
 const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: newPlatformId });
@@ -118,16 +119,21 @@ const keepPlatform = (p) => {
   tellPlatform("플랫폼", "platform_put", { platform: toKeep(q) });
 };
 async function measurePlatform() { // the one before the truck, where the camera has it: the truck stands, nothing moves
-  const [map, was] = [P.id, truckAt()];
+  const map = P.id;
   if (P.camera.busy) return;
-  if (!was) return void (P.camera = { word: cameraWord("no_place"), warn: true });
-  P.camera = { busy: true };
-  const r = await said("카메라로 재기", hub.send("platform_measure"));
-  const at = truckAt();
+  let r, at, moved;
+  for (let left = MEASURES; left > 0; left -= 1) { // driven meanwhile: measured anew from where it stands now
+    const [was, stood] = [truckAt(), session.state];
+    if (!was) return void (P.camera = { word: cameraWord("no_place"), warn: true });
+    P.camera = { busy: true };
+    r = await said("카메라로 재기", hub.send("platform_measure"));
+    moved = drove(stood, session.state, was, truckAt());
+    at = truckAt() ?? (moved ? null : was); // its place as it is known now: that may have been put right while it stood
+    if (!r.ok || !moved || !P.on || P.id !== map) break;
+  }
   P.camera = {};
   if (!P.on || P.id !== map) return;
-  const still = at && Math.hypot(at[0] - was[0], at[1] - was[1]) < 0.02 && Math.cos(at[2] - was[2]) > 0.9998;
-  if (!r.ok || !still) return void (P.camera = { word: cameraWord(r.ok ? at ? "moved" : "no_place" : r.why), warn: true });
+  if (!r.ok || moved) return void (P.camera = { word: cameraWord(r.ok ? "moved" : r.why), warn: true });
   const got = measured(r.got, at, platforms.list, platforms.picked?.id, newPlatformId);
   got.forEach((p) => { platforms.add(p); tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); });
   platforms.pick(got[0].id);
@@ -1104,7 +1110,7 @@ function draw() {
   watchScan();
   if (scanning() && overScan(card0)) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : P.camera, scan: operates() || !hub.status?.round ? null : { ...hub.status.round.scan, spot: P.spot } }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : { ...P.camera, at: hub.status.round.measuring }, scan: operates() || !hub.status?.round ? null : { ...hub.status.round.scan, spot: P.spot, press: heldScan(session.state?.goto?.goal) } }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });
