@@ -45,7 +45,7 @@ def test_a_thing_met_with_the_pallet_on_is_not_pushed_harder(mcu_model, tmp_path
             while not stop.wait(0.02):
                 if ((r.c.status or {}).get("mission") or {}).get("phase") != "transport":
                     continue
-                now = truth.now()
+                now = truth.poses[-1]
                 began = began or now
                 if math.hypot(now[0] - began[0], now[1] - began[1]) >= AFTER_M:
                     met.update(ns=time.monotonic_ns(), at=now)
@@ -68,11 +68,16 @@ def test_a_thing_met_with_the_pallet_on_is_not_pushed_harder(mcu_model, tmp_path
                 top = max(top, a)
                 since[w] = None if a <= 4.0 else since[w] or q["rx_ns"]
                 over = max(over, 0.0 if since[w] is None else (q["rx_ns"] - since[w]) / 1e9)
-        x, y, w = met["at"]
+        # pushed: the way gone from there until the truck first stood for half a second
         with truth.lock:
-            way = [(p[0] - x) * math.cos(w) + (p[1] - y) * math.sin(w) for t, p in zip(truth.ns, truth.poses) if met["ns"] <= t <= met["ns"] + 60_000_000_000]
-        on = max((abs(v) for v in way), default=None)
-        row = {"duty": duty, "rule": rule, "seed": seed, "reason": end["reason"], "on_m": None if on is None else round(on, 3), "top_a": round(top, 2),
+            way = [(t, p) for t, p in zip(truth.ns, truth.poses) if t >= met["ns"]]
+        on, stood = 0.0, way[0][0]
+        for (_, p), (t, q) in zip(way, way[1:]):
+            step = math.hypot(q[0] - p[0], q[1] - p[1])
+            on, stood = on + step, t if step > 1e-5 else stood
+            if t - stood > 500_000_000:
+                break
+        row = {"duty": duty, "rule": rule, "seed": seed, "reason": end["reason"], "on_m": round(on, 3), "stood_after_s": round((stood - met["ns"]) / 1e9, 2), "top_a": round(top, 2),
                "over_4a_s": round(over, 2), "told": sum(q["kind"] == "wheel_off" for q in r.rows("warning")),
                "ends": [q["reason"] for q in r.rows("mission_result")][-3:], "called_for": getattr(r, "called_for", [])}
         print("BLOCK", json.dumps(row))
