@@ -100,11 +100,11 @@ class Client(s.Client):
 
     def check(self):
         # a standing or creeping wheel stops 2-5 deg short on this floor: the stuck warning is shown, the settling rule
-        # below decides (the console itself only warns too)
-        stuck = [e for e in self.events if e.get("kind") == "steering_stuck"]
-        if stuck:
-            self.events = [e for e in self.events if e.get("kind") != "steering_stuck"]
-            say(f"  (콘솔 알림: {stuck[0].get('reason')})")
+        # below decides (the console itself only warns too, as of a duty over its cap)
+        warned = [e for e in self.events if e.get("kind") in ("steering_stuck", "duty_over_cap")]
+        if warned:
+            self.events = [e for e in self.events if e not in warned]
+            say(f"  (콘솔 알림: {warned[0].get('reason')})")
         super().check()
         if self.watching and self.base is not None:
             mt = self.state["parts"]["mt"]
@@ -852,6 +852,17 @@ async def settled(c, least_s=0.0):
 
 
 async def main_async(a, log):
+    """``connected``; the connection to the console lost or not made is a trouble that passes too."""
+    from websockets.exceptions import ConnectionClosed, InvalidHandshake
+
+    try:
+        return await connected(a, log)
+    except (ConnectionClosed, InvalidHandshake, ConnectionError, TimeoutError, asyncio.TimeoutError) as exc:
+        say(f"중단: 콘솔 연결이 끊김 ({type(exc).__name__}: {exc})", big=True)
+        return s.Passing.code
+
+
+async def connected(a, log):
     sys.path.insert(0, str(Path(a.repo) / "src"))
     from forklift_core.plant.real_vehicle import load_real_vehicle
     vehicle = load_real_vehicle(Path(a.repo) / "config/real/vehicle.yaml")
@@ -885,7 +896,7 @@ async def main_async(a, log):
                 await before(c, a)
             holder = (c.state.get("lease") or {}).get("holder")
             if holder is not None:
-                raise End(f"조종권을 {holder} 가 쥐고 있음 — 콘솔 화면에서 조종권을 반납한 뒤 다시 실행")
+                raise (s.Passing if holder == s.ME else End)(f"조종권을 {holder} 가 쥐고 있음 — 콘솔 화면에서 조종권을 반납한 뒤 다시 실행")
             stopped = c.state["mode"] == "STOPPED"
             if stopped and not a.rearm:
                 raise End("STOP 상태 — 콘솔에서 정지를 풀거나 --rearm 을 붙여 다시 실행")
