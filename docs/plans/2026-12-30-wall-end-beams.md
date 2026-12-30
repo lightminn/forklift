@@ -106,5 +106,6 @@ the four together do no harm, not what this one alone gives.
 | 12 homes and drops by a wall, turned at the wall's end (h3o) | -- | 12/12, 12 of 12, 226 s |
 | the same 12 on the last tree (h4o) | -- | 12/12, 12 of 12, 212 s |
 
-The replay gate (ws1 37660, 29 recorded runs) is 29/29 on the same tree. Of the 13 that failed, 12 are aisles of 2.45 m and narrower, known not to work; the other is the 2.60 m aisle of seed 72, ended for a turning
-place missed by 2-3 cm (`cusp_off_tolerance`), a matter of its own.
+The replay gate (ws1 37660, 29 recorded runs) is 29/29 on the same tree. Of the 13 that failed, 12 are aisles of 2.45 m and narrower,
+known not to work; the other is the 2.60 m aisle of seed 72, ended for a turning place missed by 2-3 cm (`cusp_off_tolerance`), a matter
+of its own.
