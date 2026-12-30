@@ -604,6 +604,8 @@ class RealLayer:
             return pose
         return compose(inst["correction"], compose(invert(self._request["correction"]), pose))
 
+    as_installed = _as_installed  # for the loop's own look at the installed cells
+
     def track(self, current_pose, path_ahead, direction: int = 0) -> None:
         """Each control tick (the loop): the pose, the path still ahead and its gear leg's direction the next
         scan-driven computation checks from -- the Isaac runner refreshes with them at every scan; the key does not
@@ -881,14 +883,22 @@ class RealLayer:
             return scan, None, rear
         take = np.isfinite(silent) & (np.asarray(scan.ranges_m, dtype=float) != -np.inf)  # -inf: too near to read
         ways = silent[take]
-        take[take] = self.map_view.empty(rear, ways) | (
-            self.map_view.clear(rear, ways, float(scan.no_return_limit_m)) & ~self.map_view.of(ways, covered))
+        limit_m = float(scan.no_return_limit_m)
+        reach = np.where(self.map_view.clear(rear, ways, limit_m), limit_m, 0.0)
+        back = np.asarray(scan.valid, dtype=bool) & np.isfinite(scan.ranges_m) & ~np.asarray(scan.self_hit, dtype=bool)
+        if back.any() and not reach.all():  # past the end of a thing this scan sees
+            at = np.asarray(scan.angles_rad, dtype=float)[back] + float(self.sensors[scan.sensor][0][2])
+            shut_ = reach == 0.0
+            reach[shut_] = self.map_view.beside_seen(rear, ways[shut_], (at, np.asarray(scan.ranges_m)[back]), limit_m)
+        reach_all = np.full(np.shape(silent), limit_m)
+        reach_all[take] = reach
+        take[take] = self.map_view.empty(rear, ways) | ((reach > 0.0) & ~self.map_view.of(ways, covered))
         take &= ~np.asarray(scan.no_return, dtype=bool)
         if not take.any():
             return scan, None, rear
         limit = scan.limit_m
         if limit is not None:
-            limit = np.where(take, float(scan.no_return_limit_m), np.asarray(limit, dtype=float))
+            limit = np.where(take, reach_all, np.asarray(limit, dtype=float))
         return replace(scan, valid=np.asarray(scan.valid, dtype=bool) | take, limit_m=limit,
                        ranges_m=np.where(take, np.inf, np.asarray(scan.ranges_m, dtype=float)),
                        no_return=np.asarray(scan.no_return, dtype=bool) | take,
