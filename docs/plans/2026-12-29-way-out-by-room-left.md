@@ -86,3 +86,52 @@ Codex P1: 틈 4.1 mm, 깊이 20 cm 에서 블록 쪽으로 기록에서 가장 �
 | 카메라로 조향(실차에서 꺼 둠) | 5952 | 371 → 364 | 115 → 115 | 5390 → 5394 |
 
 곧게 넣고도 남은 44 판은 빼는 동안 틈이 정말로 줄어서 선 것으로 본다(하나씩 보지는 않았다). 닿은 343 판은 이 고침 전부터 닿던 조건(바퀴나 카메라가 크게 틀린 것)이다.
+
+## 2026-12-30 21:54 실차: 유격을 회전으로 센 것
+
+판에서 바닥으로 옮겨 내려놓고 빼다가 4 cm 만에 섰다(포크 끝은 앞면 뒤 22 cm). [이어 가기]를 누르자 바로 끝까지 빠졌다.
+기록의 `least_mm` 25.6 은 그때의 틈이 아니라 집으러 들어갈 때 남았던 틈이다. 바퀴 수로 센 그때의 틈은 5.1 mm 였다.
+
+- 두 바퀴가 35 와 44 mm 굴렀다. 오른쪽이 처음 2 cm 안에서 9 mm 앞섰고 그 뒤로는 같이 굴렀다. 바퀴 수는 이것을 1.0° 돈 것으로 셌고, 포크 끝에서는 22 mm 다.
+- 조향은 곧은 자리에서 1.7° 벗어나 있었다. 이 조향으로 4 cm 를 가면 차는 약 0.1° 돈다. 앞뒤의 라이다 자리는 내려놓기 전과 다 뺀 뒤가 0.2° 달랐다.
+- 엔코더는 감속기 앞(모터 쪽)에 있어, 거꾸로 출발하면 두 바퀴의 유격이 따로 풀린다.
+
+12-28 부터 12-30 까지 빼기 14 번에서 2 cm 를 갔을 때 두 바퀴의 차이는 −8.9–+3.8 mm 였고, 셋이 −7 mm 보다 컸다. 그 뒤 20 cm 를 가는 동안에는 4 mm 넘게 더 벌어지지 않았다.
+
+**고침** (`WayOut.held`). 곧게 뺄 때, 바퀴 수가 말하는 회전이 조향이 곧은 차가 돌 수 있는 만큼(`PLAY_BEND` 0.04 /m) 안이면 그대로 받는다.
+넘으면 넘는 만큼은 유격으로 본다. 유격으로 보는 것은 9 mm(`PLAY_RAD`)까지다. 유격이 지난 3 cm 부터 바퀴 수가 더 빠른 회전을 말하면 그것을 따르고,
+넘은 채로 9 cm 를 지나면 그 뒤의 바퀴 수가 말하는 회전율을 처음부터 돈 것으로 센다. 서는 틈(3, 6 mm)은 그대로다. 기록에는 그 자리의 틈 `room_mm` 도 남긴다.
+
+0.04 /m 은 12-28 부터 12-30 까지 기록에서 포켓에서 곧게 뺀 18 번의 회전이다(처음 4 cm 를 뺀 바퀴 수로, 가장 큰 것이 0.037 /m).
+
+| 칸 | 내용 |
+|---|---|
+| 막는 위험 | 새로 서는 규칙이 아니다. 잘못 서던 것을 없앤다 |
+| 잃는 것 | 차가 0.05 /m 을 넘게 정말로 돌고 틈도 좁을 때. 0.065 /m 의 가상 회전 96 판에서 닿은 판이 12 → 18 이다. 0.02–0.05 /m 384 판에서는 8 → 8 로 같다 |
+| 시험 | `test_a_wheel_that_takes_up_its_play_first_…`(실차 바퀴 수), `test_a_truck_that_truly_turns_…`(차의 자세와 센 자세를 따로 적분), `test_a_way_out_gone_on_with_…` |
+
+휘며 뺄 때(`insert_steer`, 실차에서 꺼 둠)는 바꾸지 않았다.
+
+The same evening it stood twice more in one unloading on the platform (22:59, 15 mm and 16 mm out, the fork tips 25 and 23 cm behind the
+face), and came out once `BACK_LOST_M` was put to 0.02 on the truck. The counts of all nine ways out of that day through the watch, from the
+poses on record:
+
+| | before | now |
+|---|---|---|
+| come out without standing | 5 of 9 | 8 of 9 |
+| stood after | 20, 5, 5 and 6 mm | 33 mm |
+
+In the four the wheels' difference within 3 cm was 8.9, 3.6, 1.6 and 1.4 mm with 26, 10, 6 and 4.3 mm of room at the start. The last of them (23:01, 4.3 mm) still
+stands for a person: there is less room than a truck may turn by. Letting it go on once more from where it stood gets it out too, but touched in 68 more
+of the 384 made-up turns up to 0.05 /m, so it was left. `BACK_LOST_M` stays 0.001.
+
+## Review (Codex q105, 2026-12-30)
+
+The first form took no turn at all over the first 3 cm. Codex showed, with the truck's own pose apart from the reckoned one, that a true turn then calls the
+stop 30 mm later and touches (200 mm in, 10 mm of room, 0.065 /m, 55 mm to stand: 0.9 mm left before, 1.4 mm over with it), that each go-on forgot the
+turn anew, and that a play that comes back a little was then a turn the other way. All three are taken by the bound above: at that input the stop
+comes where it came before the change, a go-on loses nothing, and there is no fixed zero at 3 cm. The tests now carry the two poses apart.
+
+Codex q106 on that form: where the play comes back within 4 cm while the truck truly turns by 0.037 /m, the turn was reckoned the other way at 8 cm, and a truck
+that went straight was stood there. Taken: a turn the steering explains is taken as counted. Its other point, that such a truck touches by 1.2 mm where
+main stood after 1 cm, is not the change's: main touches by the same 1.2 mm with the play the other way round, it stood for the play and not for the turn.
