@@ -94,4 +94,17 @@ stall a run after a short disturbance are older than this change and are kept on
 
 ## Mock results
 
-To be filled.
+Run on one tree holding this change and the three others of the same day (slow wheels, the way home by a wall, the late board), against
+main before them. The two differ by all four, and by the mock's wheels having been fitted to the truck in between (#1383): the numbers say
+the four together do no harm, not what this one alone gives.
+
+| scenes | before: passed / rounds finished / median time | with the four |
+|---|---|---|
+| 45 scenes, seed 71 | 36/45, 38 of 47, 248 s | 41/45, 43 of 47, 193 s |
+| 45 scenes, seed 72 | 21/45, 22 of 46, 229 s | 40/45, 42 of 47, 188 s |
+| 45 scenes, seed 73 | -- | 41/45, 43 of 47, 189 s |
+| 12 homes and drops by a wall, turned at the wall's end (h3o) | -- | 12/12, 12 of 12, 226 s |
+| the same 12 on the last tree (h4o) | -- | 12/12, 12 of 12, 212 s |
+
+The replay gate (ws1 37660, 29 recorded runs) is 29/29 on the same tree. Of the 13 that failed, 12 are aisles of 2.45 m and narrower, known not to work; the other is the 2.60 m aisle of seed 72, ended for a turning
+place missed by 2-3 cm (`cusp_off_tolerance`), a matter of its own.
