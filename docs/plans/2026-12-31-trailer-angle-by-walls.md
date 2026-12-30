@@ -41,8 +41,10 @@ Marks 3 deg and 3 cm off, the same 34 rounds; `94d3351d1` decides in each of the
 
 Another 32: marks without error, trailers of 1.15 to 1.45 m, and one side wall only. 30 finished and passed, none touched; the twelve with one wall took 148 to 178 s.
 
-Not helped, as nothing here is about them: rounds that put INTO a trailer. Five of 34 and two of 32 fail there, the two with marks without error: the carry or the way
-home is held at the door (`way_blocked`), or the pallet lands 8 to 10 cm from its place. That is the next thing to look at.
+Not helped, and not touched by this: rounds that put INTO a trailer, five failures of 34 and two of 32, the two with marks without error. The pallet stands beside its
+neighbour's place there, 7 to 12 cm from the wall to the truck when all is straight. In the three looked at the bridge's permit holds the truck beside the wall, on the
+way out or in, and every new try is held at the same place. Two things use up the room: the pallet sits up to 2.8 deg crooked on the forks after a pick marked 3 deg off
+and the truck goes in at that angle, and the wheels' frame, in which the permit keeps what was seen, moves by 2 to 3 cm in a round. Next.
 
 ## Review (Codex q108: one P1, three P2, all taken)
 
