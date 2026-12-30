@@ -2332,6 +2332,8 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
                         payload.update(self._ahead_tag("return_home", rear_))
+                        if self.real_transport_core():
+                            payload["begins"] = self._begins_less()  # home may be beside a wall, as where it set off
                     obstacle["deadline"] = None
                     payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
@@ -12688,6 +12690,8 @@ class MissionCore:
             payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+            if self.real_transport_core() and not blocked_:
+                payload["begins"] = self._begins_less()
         # the need ends after its limit: no first try with steering room in front of the search, which may use it up
         # (8 s against 22 s for one transport, 2026-12-17)
         steering_room(payload, drop=True)
@@ -13636,6 +13640,8 @@ class MissionCore:
         self._keep_thrown(p, why, value if ok else None)
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
+        if ok and isinstance(value, dict):  # home beside a wall (2026-12-30), and what each try of a refused leg ended with
+            record.update({k: value[k] for k in ("ends_near", "near_try") if value.get(k)})
         if ok and why is None and isinstance(value, dict) and value.get("confirmed"):
             record["confirmed"] = value["confirmed"]  # the way found crossed cells not seen empty (2026-12-25)
         if p.site == "prepare":

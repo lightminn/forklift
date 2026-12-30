@@ -559,6 +559,35 @@ def _to_begin(pm, payload: dict, answer: dict) -> dict:
     return {**answer, "trace": [*(answer.get("trace") or ()), *({**row, "begins": True} for row in again.get("trace") or ())]}
 
 
+# a way there takes under 1 s where there is one; at a clearance that lets the truck stand there and not come there the search went
+# on for 50 s (2026-12-30)
+HOME_NEAR_S, HOME_LAST_S = 4.0, 10.0
+
+
+def _home_by_a_wall(fn, payload: dict) -> tuple | None:
+    """The way home where home itself is refused: as it looks from near, a moment each at the planner's clearance and the
+    permission's, and then as near to the wall as a mission may begin there (``_to_begin``). (the way, whether at the permission's
+    clearance, whether on the near grid, whether it ends nearer than that) or None: the usual tries, with all their time."""
+    from forklift_core.planning.other_pallets import sooner
+
+    permit_kw = payload["permit_kwargs"]
+    near = near_kwargs(permit_kw)
+    if near is not None:
+        for args, kw, permit in ((payload["args"], near_kwargs(payload["kwargs"]) or payload["kwargs"], False),
+                                 (payload["permit_args"], near, True)):
+            got = fn(*args, **{**kw, "deadline": sooner(kw.get("deadline"), time.monotonic() + HOME_NEAR_S)})
+            if got.success:
+                return got, permit, True, False
+    travel, config = permit_kw.get("travel_config"), payload["permit_args"][-1]
+    room = float((travel or config).clearance_m) - begins_less(payload)
+    if room <= 0.0:
+        return None
+    kw = {**(near or permit_kw), "travel_config": None if travel is None else dataclasses.replace(travel, clearance_m=room),
+          "deadline": sooner(permit_kw.get("deadline"), time.monotonic() + HOME_LAST_S)}
+    got = fn(*payload["permit_args"][:-1], dataclasses.replace(config, clearance_m=room), **kw)
+    return (got, False, near is not None, True) if got.success else None
+
+
 def _leg_fn(pm, payload: dict):
     return {"transport": pm.plan_transport_leg, "return": pm.plan_return_leg,
             "approach": pm.plan_approach_leg}[payload["kind"]]  # 2026-12-18: the real approach's stop replan
@@ -684,7 +713,11 @@ def _run(name: str, payload: dict):
             first_backoff = getattr(result, "start_backoff", None)
             result = fn(*payload["tight_args"], **payload["tight_kwargs"])
             tight = True
-        near_from, near_late, near_try = None, False, None
+        near_from, near_late, near_try, ends_near = None, False, None, False
+        if payload["kind"] == "return" and result.status == "invalid_goal" and "permit_args" in payload and begins_less(payload):
+            got = _home_by_a_wall(fn, payload)
+            if got is not None:
+                result, tight, (permit, near_from, ends_near) = got[0], False, (got[1], first if got[2] else None, got[3])
         near = (near_kwargs(payload["kwargs"]) if not getattr(result, "success", True)
                 and {first, result.status} & set(payload.get("near_on", NEAR_ON)) else None)
         if near is not None:  # a far wall grown for its range is in the way: once more as it looks from near
@@ -734,7 +767,7 @@ def _run(name: str, payload: dict):
             moved = {"drop_move": told} if more is None else {"drop_more": more}
         return {"result": result, "tight": tight, **moved, **({"permit_clearance": True} if permit else {}),
                 **({} if confirmed is None else {"confirmed": confirmed}),
-                **({} if near_from is None else {"near_growth": near_from}),
+                **({} if near_from is None else {"near_growth": near_from}), **({"ends_near": True} if ends_near else {}),
                 **({} if near_try is None else {"near_try": near_try}),
                 **({} if first_backoff is None else {"first_backoff": first_backoff}), **({"late": True} if late else {}),
                 **same}

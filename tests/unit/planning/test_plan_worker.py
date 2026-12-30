@@ -1246,3 +1246,45 @@ def test_a_way_planned_ahead_is_begun_where_the_truck_stopped_short_of_its_start
         assert pw._from_here(way, Pose2D(x_m, y_m, yaw)) is None
     gears = np.r_[np.full(2, gear, np.int8), np.full(49, -gear, np.int8)]  # its first straight is 2 cm: past the turn
     assert pw._from_here(replace(way, directions=gears), Pose2D(gear * 0.05, 0.0, 0.0)) is None
+
+
+def _home_beside_a_wall(gap_m, **kw):
+    """The way home to a place ``gap_m`` beside a wall's marks, as the core asks it: the planner's own clearance, the
+    permission's, and none for the start alone."""
+    import dataclasses
+
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Bounds, Pose2D, Rectangle
+    from forklift_core.planning.grid_collision import rasterize
+
+    g = pm.SyntheticMissionGeometry()
+    home, start = Pose2D(0.0, 0.0, 0.0), Pose2D(3.3, 0.0, 0.0)
+    walls = [Rectangle(0.0, g.unloaded_footprint.half_width_m + gap_m + 0.10, 1.6, 0.20, 0.0)]
+    sc = pm.TransportScenario(seed=0, start_rear=home, pickup=pm.PalletSite(5.0, 0.0, 0.0), destination=pm.PalletSite(5.0, 0.0, 0.0),
+                              props=(), bounds=Bounds(-4.0, 8.0, -4.0, 4.0))
+    grid, cfg = rasterize(walls, sc.bounds, 0.02), pm.make_transport_planner_config()
+
+    def ask(clearance_m):
+        return (sc, start, home, dataclasses.replace(cfg, clearance_m=clearance_m))
+    kwargs = {"geometry": g, "occupancy": grid, "deadline": time.monotonic() + 3.0}
+    return walls, {"kind": "return", "args": ask(cfg.clearance_m), "kwargs": kwargs, "permit_args": ask(0.06), "permit_kwargs": kwargs,
+                   "tight_args": ask(0.0), "tight_kwargs": kwargs, "retry_on": ("invalid_start", "no_path"), **kw}
+
+
+@pytest.mark.parametrize("gap_m, less, goes", [(0.15, True, True), (0.05, True, True), (0.04, True, True), (0.0, True, False),
+                                               (0.04, 0.02, False), (0.05, 0.0, False)])
+def test_the_way_home_ends_beside_a_wall_as_near_as_a_mission_begins_there(gap_m, less, goes):
+    """Scenario round of 2026-12-30: the truck set off 30 cm beside a wall, and on its way home the search was refused at that place 26
+    times over 22 min: the planner's marks reach 5 cm farther than those the permission judges by."""
+    from forklift_core.planning import b_approach as ba
+    from forklift_core.planning.pallet_mission import SyntheticMissionGeometry
+
+    walls, job = _home_beside_a_wall(gap_m, begins=less)
+    got = pw._run("leg", job)
+    if not goes:
+        assert got["result"].status == "invalid_goal" and "ends_near" not in got
+        return
+    assert got["result"].success, got["result"].status
+    assert got.get("ends_near", False) is (gap_m < 0.10) and got["tight"] is False
+    hull = SyntheticMissionGeometry().unloaded_footprint
+    assert min(ba.fork_clearance(p, hull, w) for p in np.asarray(got["result"].poses) for w in walls) >= 0.01 - 1e-6

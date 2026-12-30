@@ -1011,3 +1011,14 @@ def test_an_extract_held_near_its_end_by_what_nobody_has_seen_ends_there_and_the
     assert stop["reason"] == "end_stall" and stop["end_hold"] is True
     assert len(rows) == 1 and rows[0]["way_left_m"] <= 0.036 and rows[0]["time_s"] - stop["t"] >= 1.0 - 1e-6
     assert r.stop_asked == []
+
+
+def test_the_way_home_is_asked_for_as_near_to_a_wall_as_a_mission_may_begin(monkeypatch):
+    """Scenario round of 2026-12-30: set off 30 cm beside a wall, home was refused 26 times over 22 min."""
+    r, asked = return_cusp(0.15), []
+    orig = r.core._request
+    monkeypatch.setattr(r.core, "_request", lambda site, name, payload, *a, **k: asked.append((site, payload)) or orig(site, name, payload, *a, **k))
+    run_until(r, lambda rec: any(site == "stop_replan" for site, _ in asked))
+    kinds = {(site, p["kind"]): p.get("begins") for site, p in asked if site in ("live_leg", "stop_replan")}
+    assert kinds[("stop_replan", "return")] is True and kinds.get(("live_leg", "return"), True) is True
+    assert not any(begins for (_, kind), begins in kinds.items() if kind == "transport")
