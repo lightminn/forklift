@@ -60,9 +60,9 @@ def _touching(m, seed):
         f = g
 
 
-def _all_along(at, n, each):
-    """Whether a side of ``n`` pieces of ``each`` m was seen at the pieces ``at`` with no stretch of GAP_M between: far off the camera sees every other one."""
-    return float(np.diff(np.concatenate(([-1.0], at, [n]))).max() - 1) * each < GAP_M
+def _all_along(at, n, each, share=0.5):
+    """Whether a side of ``n`` pieces of ``each`` m was seen at the pieces ``at``: ``share`` of it at least, with no stretch of GAP_M between."""
+    return len(at) >= share * n and float(np.diff(np.concatenate(([-1.0], at, [n]))).max() - 1) * each < GAP_M
 
 
 class PlatformMap:
@@ -234,7 +234,7 @@ class PlatformMap:
         for turn in (1, -1):
             x, y = _turned(long / 2 + more / 2, turn * wide / 2, w)
             past = clear & (u > 0) & (u < more) & (turn * v > wide / 2) & (turn * v < wide / 2 + self._next(p.x + x, p.y + y, -turn * math.sin(w), turn * math.cos(w)))
-            if more >= GAP_M and not _all_along(np.unique(np.floor(u[past] / STRIP_M)), more / STRIP_M, STRIP_M):
+            if more >= GAP_M and not _all_along(np.unique(np.floor(u[past] / STRIP_M)), more / STRIP_M, STRIP_M, 0.0):
                 open_.append(next(q for q in SIDES if SIDES[q] == (SIDES[side] + turn) % 4))
         return replace(p, x=p.x + more / 2 * math.cos(w), y=p.y + more / 2 * math.sin(w), unseen=(*p.unseen, *(q for q in open_ if q not in p.unseen)),
                        **{"width" if SIDES[side] % 2 else "depth": long + more})

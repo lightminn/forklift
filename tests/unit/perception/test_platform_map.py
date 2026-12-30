@@ -167,7 +167,8 @@ def test_a_far_end_is_seen_where_clean_floor_lies_behind_it():
 def test_a_stretch_nobody_saw_keeps_a_side_open():
     assert _all_along(np.arange(20), 20, 0.04) and _all_along(np.r_[0:8, 12:20], 20, 0.04)
     assert not _all_along(np.arange(14), 20, 0.04) and not _all_along(np.r_[0:7, 13:20], 20, 0.04)
-    assert not _all_along(np.array([], int), 20, 0.04) and _all_along(np.arange(0, 20, 3), 20, 0.04)
+    assert not _all_along(np.array([], int), 20, 0.04) and not _all_along(np.arange(0, 20, 3), 20, 0.04)
+    assert _all_along(np.arange(0, 20, 3), 20, 0.04, 0.0)  # far off the camera's rows leave every other piece out
 
 
 @pytest.mark.parametrize("wide, floor_beside, unseen", [(0.26, False, 3), (0.60, False, 3), (0.40, True, 1)])
