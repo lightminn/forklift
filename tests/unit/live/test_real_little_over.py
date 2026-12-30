@@ -156,7 +156,28 @@ def test_before_the_forks_go_in_a_little_over_goes_on_at_the_limit_too(what):
     c = last_piece(0.004, what=what)
     out = ask(c)
     assert not out.obstacle_hold and "motion_hold" not in c.state, out
-    assert 0.0 < out.requested_speed <= out.allowed <= c.end_limit + 1e-9 or what == "reading" and out.requested_speed > 0.0, out
+    assert 0.0 < out.requested_speed <= out.allowed and (what == "reading" or out.allowed <= c.end_limit + 1e-9), out
+
+
+def test_the_depth_checks_own_limit_stays_the_least():
+    c = last_piece(0.004)
+    c.pocket["check"].limit = lambda *a, **k: (c.end_limit + 0.005, "ok")  # over the motion, so it does not hold it
+    assert ask(c).allowed <= c.end_limit + 1e-9
+    c = last_piece(0.004, what="reading")
+    most = c.safety_speed().bound_mps + 0.0005
+    c.pocket["check"].limit = lambda *a, **k: (most, "ok")
+    out = ask(c, v=0.2)
+    assert 0.0 < out.requested_speed <= out.allowed <= most, out
+
+
+@pytest.mark.parametrize("make", [last_piece, over])
+def test_a_stop_asked_for_one_tick_does_not_begin_the_count_again(make):
+    """Codex 2026-12-30 P2: the reading stayed over through it, and got the whole time once more."""
+    c = make(0.004, what="reading")
+    lat = c.obstacle["layer"].permission.config.stopping.latency_s
+    assert not any(ask(c, T + f * lat).obstacle_hold for f in (0.0, 0.3, 0.6, 0.9))
+    ask(c, T + 0.95 * lat, v=0.0)
+    assert ask(c, T + 1.05 * lat).obstacle_hold
 
 
 @pytest.mark.parametrize("what", ["command", "reading"])

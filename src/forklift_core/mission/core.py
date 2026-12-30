@@ -9594,8 +9594,8 @@ class MissionCore:
                 basis_ = ("measured", direction)
                 if trace is not None and asked_ > n_:
                     decided_ = asked_ - 1  # _motion_covered returns at its first uncovered question
-        if not over_ and not hold:
-            self._over_since = None  # under it again; cut for being over it, the same motion's count goes on
+        if not over_ and not hold and direction is not None:
+            self._over_since = None  # under it again; cut for being over it, or asked to stop, the same motion's count goes on
         # the asked way refused too: nothing would start, so its hold and reason stay as before
         stood_ = (stood_ and not hold and allowed > 0.0 and len(speed.directions) == 2 and speed.bound_mps > 0.0
                   and MissionCore._limit_applies(self, measured_kw))
