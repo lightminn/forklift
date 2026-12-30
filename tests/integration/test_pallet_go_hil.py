@@ -203,7 +203,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     code, text, cam = asyncio.run(asyncio.wait_for(go(), 280))
     print(text, cam.asked, cam.pose, cam.worst)
     if late is not None and late.split(",")[2] == "999":
-        assert code == 1 and "승강 올림 을 누를 수 없음" in text, text  # waited for, and then the person's
+        assert code == 4 and "승강 올림 을 누를 수 없음" in text, text  # waited for, and then the round's to begin again (#1364)
         return
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face
