@@ -1144,6 +1144,28 @@ def test_the_short_moves_a_search_had_no_time_for_are_looked_from_by_the_next(mo
     assert first == set(seen) and len(first) >= 8, (len(first), len(set(seen)))  # each comes first in its turn
 
 
+def test_asked_again_from_a_spot_the_least_clearance_comes_first(monkeypatch):
+    """HIL 2.35 m aisle, 2026-12-31: at 10 and 6 cm there is no way, which takes all the time to know; at 4 cm there is."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.20)
+    job = {k: v for k, v in job.items() if k not in ("short", "same_as")}
+    job.update(args=(job["args"][0], make_transport_planner_config()), begins=pw.AISLE_LESS_M)
+    clock, whole = [0.0], ba.plan_approach
+    monkeypatch.setattr(pw.time, "monotonic", lambda: clock[0])
+
+    def search(*a, **k):
+        if round(k.get("permit_clearance_m", 0.0), 3) == 0.04:
+            return whole(*a, **{**k, "deadline": None})
+        clock[0] += 13.0
+        return ba.BApproach(MissionPlan(False, "approach:timeout" if clock[0] > 25.0 else "approach:ladder_stopped"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    for first in (False, True):
+        clock[0], job["kwargs"]["deadline"] = 0.0, 25.0
+        assert pw._run("plan_approach", {**job, "least_first": first})["result"].success is first
+
+
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
     """Codex: both have one name, and the later one replaced the earlier in the check."""
     from types import SimpleNamespace

@@ -13165,6 +13165,10 @@ class MissionCore:
         off_way = bool(sn.get("again"))
         if row.get("why") != "unknown" and not before and not off_way:
             return
+        if self._narrow_aisle() and phase == "approach":
+            # the searches at the wider clearances took all the time, twelve times over, before the one with a way (HIL 2.35 m,
+            # 2026-12-31): asked again from here, the least comes first
+            payload["least_first"] = True
         path, leg_dir = self.paths[phase], self.trackers[phase].leg_ahead()[1]
         poses = np.asarray(path.poses, dtype=float)
         off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))

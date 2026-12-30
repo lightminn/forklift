@@ -504,7 +504,7 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in (*pm.scenario_props(world), *(() if pallet is None else (pallet,)))]
     bounds = kwargs.get("pickup_bounds") or world.bounds
     tried, looked = {tuple(m) for m in ask["tried"]}, {tuple(m) for m in ask.get("looked", ())}
-    less = begins_less(payload) if any_ else 0.0
+    less = begins_less(payload) if any_ or payload.get("least_first") else 0.0
     lesser = permit > less > 0.0
     # off its way, a move that keeps off the pallets by their observation's error goes before one that only does not touch them
     asks = [(off_, room) for off_ in ((True, False) if any_ and others else (False,))
@@ -655,7 +655,13 @@ def _run(name: str, payload: dict):
             left = max(payload["short"]["until"] - time.monotonic(), 0.0)
             turns = min(turns, left / 4 / len(ba.BACK_OFF_STRAIGHTS_M))
         trace = kwargs.get("trace")
-        got = ba.plan_approach(*payload["args"], **kwargs)
+        got, less = None, begins_less(payload)
+        if payload.get("least_first") and permit > less > 0.0:
+            # asked again from the same spot: what the time ended before, last time, comes first
+            got = ba.plan_approach(*payload["args"], **{**kwargs, "permit_clearance_m": permit - less, "stop_clearance_m": permit,
+                                                        **({} if trace is None else {"trace": []})})
+        if got is None or not got.plan.success:
+            got = ba.plan_approach(*payload["args"], **kwargs)
         shut = {} if getattr(got, "shut", None) is None else {"shut": dict(got.shut)}
         if payload.get("tells") and shut:  # told at once; asked for again without ``tells``, for all that is tried below
             return {"result": got.plan, "trace": trace, "more": True, "b": {"straight_m": got.straight_m, **shut}}
@@ -673,7 +679,6 @@ def _run(name: str, payload: dict):
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
-        less = begins_less(payload)
         if less and permit > less:
             # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md); before the stop the
             # permission's own all the same: it would stand the truck short of it (Codex)
