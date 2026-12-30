@@ -18,6 +18,9 @@ sys.path[:0] = [str(REPO / "tools"), str(REPO / "tests" / "unit" / "tools")]
 import goto_drive as gd  # noqa: E402
 from test_goto_drive import _client  # noqa: E402
 
+sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
+from room_sim import Room  # noqa: E402
+
 from forklift_core.planning.geometry import Footprint  # noqa: E402
 from forklift_core.survey import goto as G  # noqa: E402
 from forklift_core.survey.standing_match import StandingMatchConfig, StandingMatcher  # noqa: E402
@@ -32,12 +35,28 @@ def _state(wheel, armed=True, **on):
                                            "driven_m": driven + on.get("more", 0.0)}}
 
 
+def _seats():
+    """A room no two places of which look alike, looked at from two stands 0.9 m apart."""
+    rm = Room(-3.0, 8.0, -3.0, 4.0, boxes=[(5.0, 5.4, 1.5, 4.0), (1.5, 2.5, -3.0, -1.7), (-3.0, -2.2, 1.0, 2.2), (6.8, 8.0, -3.0, -2.0)])
+    at = [(1.6, 0.6, 0.3), (2.46, 0.866, 0.3)]
+    looks = [np.nan_to_num(np.stack([_beams(rm, p) for _ in range(3)]) * 1e3) for p in at]
+    return {"grid": np.where(rm.occ.T, 100, 0).astype(np.int8), "origin": (rm.x0, rm.y0, 0.0), "res": rm.res, "pose": np.array(at),
+            "scans": np.array(looks), "wheel": np.array([(*p, 0, d) for p, d in zip(at, (0.0, 0.9))])}
+
+
+def _beams(rm, pose):
+    """A look of ``rm`` as the fixture's: 720 beams from -pi."""
+    r, a0, da = rm.scan(pose, mount=MOUNT)[1:]
+    a = np.remainder(-math.pi + math.radians(0.5) * np.arange(720) - a0, 2 * math.pi)
+    return np.asarray(r, float)[np.minimum(np.rint(a / da).astype(int), len(r) - 1)]
+
+
 def _round(case: str, settled: int | None = 0):
     """The client as it was after look ``settled`` of ``case`` (None: before any), and ``look(k)``: its k-th look, the way
     there driven armed (``hand``: that many metres of it pushed with the drive off)."""
-    data = {k: ROUNDS[f"{case}_{k}"] for k in ("grid", "origin", "wheel", "pose", "scans")}
+    data = _seats() if case == "changed_room" else {k: ROUNDS[f"{case}_{k}"] for k in ("grid", "origin", "wheel", "pose", "scans")}
     c = _client(None)
-    dmap = G.DriveMap(data["grid"], tuple(float(v) for v in data["origin"]), 0.05, (-5.9, 11.5, -2.9, 4.9), "s")
+    dmap = G.DriveMap(data["grid"], tuple(float(v) for v in data["origin"]), data.get("res", 0.05), (-5.9, 11.5, -2.9, 4.9), "s")
     m = StandingMatcher(Footprint(1.29, 0.17, 0.36), MOUNT, StandingMatchConfig(
         range_max_m=gd.LOOK_RANGE_M, agree_m=gd.LOOK_AGREE_M, max_iterations=80))
     m.preset(dmap.wall_points())
@@ -51,7 +70,7 @@ def _round(case: str, settled: int | None = 0):
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track",
-                 "look_map", "corrected_m", "keep_place", "drove_here", "found_here", "saw", "goes_on", "_accepted_path"):
+                 "look_map", "look_low", "corrected_m", "keep_place", "drove_here", "found_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
 
     async def off_loop(fn):
@@ -69,12 +88,14 @@ def _round(case: str, settled: int | None = 0):
         c.stood_at, c.localized = (c.belief.corr, c.belief.restarts), True
         m.driven_at_accept = c.belief.path_m
 
-    def look(k, hand=0.0, everywhere=True, whole=True):
+    def look(k, hand=0.0, everywhere=True, whole=True, spoil=None):
         s = _state(data["wheel"][k])
         if hand:
             c.track(_state(data["wheel"][k], armed=False, more=hand - data["wheel"][k][4] + data["wheel"][settled][4]))
         c.track(s)
         scans = [(np.where(r > 0, r / 1e3, np.inf), -math.pi, math.radians(0.5), (0.0, 0.0, 0.0)) for r in data["scans"][k]]
+        if spoil is not None:
+            scans = [(spoil(r), *x) for r, *x in scans]
 
         async def stand():
             return scans, s
@@ -146,6 +167,70 @@ def test_the_place_kept_is_where_the_scans_fit_not_the_encoders_own():
     c.belief.corr = gd.compose((0.18, 0.0, 0.0), c.belief.corr)
     assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
     assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
+def _moved_on(share):
+    """A room that changed since the map was made: over ``share`` of the turn the look meets something 0.9 m nearer (the truck's of
+    2026-12-30: the raised seats to one side met 1 m nearer, 4 m farther)."""
+    def spoil(r):
+        r = r.copy()
+        r[: int(len(r) * share)] -= 0.9
+        return np.where(r > 0.3, r, np.nan)
+    return spoil
+
+
+def test_a_place_the_wheels_and_the_map_agree_on_is_taken_with_half_the_look_on_the_walls():
+    """The truck of 2026-12-30 stood four minutes where it was believed to, within a centimetre, 0.45 to 0.59 of each look on the walls."""
+    c, look, d = _round("changed_room")
+    assert look(1, spoil=_moved_on(0.45)) == "accepted" and c.rivals == [] and c.refused_row == 0
+    assert c.said["look"]["kept"] == "less_on_the_walls"
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.03)
+    told = c.report["goto"]["warnings"][-1]
+    assert told["warning"] == "place_kept" and told["why"] == "less_on_the_walls"
+    assert gd.LOW_SHARE <= told["share"] < c.matcher.cfg.min_inlier_fraction
+    assert c.matcher.driven_at_accept == c.belief.path_m  # the map held it: the path since counts anew
+
+
+def _with_another(c, place, share):
+    """The whole map's search also comes to ``place``, with ``share`` of the look on the walls."""
+    real = c.look_map
+
+    async def look_map(*a):
+        got = await real(*a)
+        c.map_elsewhere = [(place, share)]
+        return got
+
+    c.look_map = look_map
+
+
+def test_a_place_the_encoders_cannot_have_come_to_does_not_speak_against_it():
+    """30 looks of 2026-12-30: 0.44 here and 0.43 at a place 2 m off, 0.1 m driven since the last look."""
+    c, look, _ = _round("changed_room")
+    _with_another(c, (5.0, -1.0, 0.3), 0.6)
+    assert look(1, spoil=_moved_on(0.45)) == "accepted"
+
+
+@pytest.mark.parametrize("why", ["too_few", "wheels_elsewhere", "restarted", "never_placed", "map_not_asked", "as_good_near", "pushed_and_as_good_far", "two_places"])
+def test_with_half_the_look_on_the_walls_it_is_refused_as_ever(why):
+    c, look, d = _round("changed_room")
+    if why == "wheels_elsewhere":  # what the matches on the way made of it lies 1.5 m off the encoders' place
+        c.stood_at = (gd.compose((1.5, 0.0, 0.0), c.belief.corr), 0)
+    elif why == "restarted":
+        c.stood_at = (c.belief.corr, 5)
+    elif why == "never_placed":
+        c.localized = False
+    elif why == "two_places":
+        b = gd.Belief()
+        b.set((4.449, 1.657, 2.474), _state(d["wheel"][0]))
+        c.rivals = [b]
+    elif why == "as_good_near":
+        x, y, yaw = d["pose"][1]
+        _with_another(c, (x + 0.2, y, yaw), 0.6)
+    elif why == "pushed_and_as_good_far":
+        _with_another(c, (5.0, -1.0, 0.3), 0.6)
+    st = look(1, hand=0.3 if why.startswith("pushed") else 0.0, spoil=_moved_on(0.75 if why == "too_few" else 0.45),
+              everywhere=why != "map_not_asked", whole=why != "map_not_asked")
+    assert st == "refused" and c.said["look"]["kept"] is None and c.refused_row == 1
 
 
 def test_places_kept_one_after_the_other_drive_on_and_end():

@@ -284,20 +284,23 @@ class StandingMatcher:
                 "path_since_match_m": None if odometry_broken else round(path, 2)}
 
     def look(self, believed_rear: tuple, scans, driven_m: float, *, commit: bool = True,
-             also: tuple | None = None, wide: bool = True) -> LookMatch:
+             also: tuple | None = None, wide: bool = True, floor: float | None = None) -> LookMatch:
         """One standing look at ``believed_rear`` after ``driven_m`` of odometry path in all; ``commit`` False leaves
         the matcher as it was until :meth:`commit`. ``also``: another place the truck may be at (a rear axle, the same
         bound about it): a match there that is not this look's own is a rival like one about ``believed_rear``. ``wide``
-        False looks about it from its bound alone, as about ``believed_rear`` itself (10 starts for 85)."""
-        res = self._look(believed_rear, scans, driven_m, also, wide)
+        False looks about it from its bound alone, as about ``believed_rear`` itself (10 starts for 85). ``floor``: the share
+        asked for in place of ``min_inlier_fraction``, of the places that speak against it too."""
+        res = self._look(believed_rear, scans, driven_m, also, wide, floor)
         if commit:
             self.commit(res)
         return res
 
-    def _solve(self, live: np.ndarray, start: tuple, normals, nearest):
-        """One match of a look's points from ``start``, its share counted as ``count_by_wall`` says."""
+    def _solve(self, live: np.ndarray, start: tuple, normals, nearest, asked: float | None = None):
+        """One match of a look's points from ``start``, its share counted as ``count_by_wall`` says; ``asked``: how much of
+        it is, in place of ``min_inlier_fraction``."""
         cfg = self.cfg
-        floor = 0.0 if cfg.count_by_wall else cfg.min_inlier_fraction
+        asked = cfg.min_inlier_fraction if asked is None else asked
+        floor = 0.0 if cfg.count_by_wall else asked
         m = match_scans(self.reference, live, initial=start, max_correspondence_m=cfg.max_correspondence_m,
                         max_iterations=cfg.max_iterations, normals=normals, nearest=nearest, inlier_m=cfg.inlier_m,
                         min_inlier_fraction=floor)
@@ -308,7 +311,7 @@ class StandingMatcher:
         if not cfg.count_by_wall:
             return m
         share = self._share_by_wall(live, m.pose, normals, nearest)
-        few = m.accepted and share < cfg.min_inlier_fraction
+        few = m.accepted and share < asked
         return replace(m, inlier_fraction=share, accepted=m.accepted and not few,
                        reason="few_inliers" if few else m.reason)
 
@@ -332,7 +335,8 @@ class StandingMatcher:
         """The share of a look's points on the reference's surfaces with the truck's rear axle at ``pose``."""
         return self._share_by_wall(live, pose, *self._fitted())
 
-    def _look(self, believed_rear: tuple, scans, driven_m: float, also: tuple | None = None, wide: bool = True) -> LookMatch:
+    def _look(self, believed_rear: tuple, scans, driven_m: float, also: tuple | None = None, wide: bool = True,
+              floor: float | None = None) -> LookMatch:
         live, along = self._points(scans)
         first = self._first(live) if len(live) else np.zeros(0, dtype=int)
         live, along = live[first], along[first]
@@ -347,7 +351,7 @@ class StandingMatcher:
         normals, nearest = self._fitted() if len(self.reference) >= 10 else (None, None)
 
         def solve(start):
-            return self._solve(live, start, normals, nearest)
+            return self._solve(live, start, normals, nearest, floor)
 
         def near_as_good(o):
             """Counted by wall, a place nearly as well on the walls as the one to be taken speaks against it too, not
