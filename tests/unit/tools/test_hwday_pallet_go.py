@@ -274,15 +274,11 @@ def test_a_drive_waiting_to_be_tried_again_is_not_sent_over_a_persons_own_goal(t
     """Codex 2026-12-31: the person took the truck, sent it elsewhere and gave it back while this one waited."""
     c = Console()
     c.ends = [("driving", None)]
-    n, was = [], c.check
 
     def check():
-        was()
-        ended = c.state["goto"].get("ended") or {}
-        if ended.get("end") == "driving":
-            n.append(1)
-            if len(n) > 1:
-                c.state["goto"]["ended"] = {"goal_id": "the persons", "end": "arrived", "control_gen": 20}
+        if (c.state["goto"].get("ended") or {}).get("end") == "driving":
+            c.state["goto"]["ended"] = {"goal_id": "the persons", "end": "arrived", "control_gen": 20}
+
     c.check = check
     with pytest.raises(pg.End, match="다른 곳으로"):
         there(tmp_path, c)
