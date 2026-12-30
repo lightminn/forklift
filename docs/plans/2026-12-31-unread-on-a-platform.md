@@ -19,4 +19,9 @@
 - Left, older: a loaded drive whose goal was changed to fit, cut by the link, is not taken up again (`pallet_put.py`); a press down goes on while the current's
   record is late (`pallet_ready.lower`).
 
-Not tried on the truck.
+## Checked
+
+- `test_a_pallet_on_a_platform_not_read_is_gone_to_once_more_with_the_forks_down`: read at the second time, the round ends at home, 41 s of it spent on the second time
+  (`in` that read nothing 19 s, forks down 6 s, goto 4 s, raise 11 s). Never read: it ends for a person before the platform, the forks up.
+- The other tests of that run of `test_pallet_round_hil.py`, 12 cases in all, passed.
+- Not tried on the truck.
