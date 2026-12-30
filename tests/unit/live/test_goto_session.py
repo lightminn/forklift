@@ -258,6 +258,39 @@ def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_ph
     assert a2.control_gen > gen and s2.view()["ended"]["control_gen"] == gen
 
 
+def test_a_goto_client_late_for_a_moment_takes_the_truck_again_for_the_same_goal():
+    """Its process held up for over a second: the truck stands, disarmed, and the goal is kept for it, not ended as "driving"."""
+    a, s, send = setup()
+    handed(a, s, send)
+    send("child", "goto_status", 0.2, child_token=TOKEN, phase="driving", goal_id="g1")
+    a._expire(1.5)
+    assert a.lease is None and a.lease_lost == ("child", "lease_expired")
+    assert s.step(1.5, a) is None and s.goal is not None and s.ended is None
+    a.connect("other", 1.6)
+    assert send("other", "lease_request", 1.6)["t"] == "reject"
+    assert send("child", "lease_request", 1.7, handoff="goto")["t"] == "ack" and s.strict(a)
+    assert s.step(1.7, a) is None and s.goal.goal_id == "g1"
+    send("child", "goto_status", 1.8, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.02)
+    send("child", "lease_release", 1.9)
+    s.step(1.9, a)
+    assert s.ended["end"] == "arrived"
+
+
+@pytest.mark.parametrize("what, end", [("gone", "goto_client_gone"), ("page", None), ("stop", None)])
+def test_a_late_goto_client_that_is_gone_or_the_truck_taken_ends_the_goal(what, end):
+    a, s, send = setup()
+    handed(a, s, send)
+    a._expire(1.5)
+    s.step(1.5, a)
+    if what == "gone":
+        a.disconnect("child", 1.6)
+    elif what == "page":  # kept for the late one 10 s
+        assert send("page", "lease_request", 12.0)["t"] == "ack"
+    else:
+        a.stop(1.6, "stop:console")
+    assert s.step(12.0, a) == end and s.goal is None
+
+
 def test_no_new_goal_while_the_truck_is_handed_over():
     a, s, send = setup()
     handed(a, s, send)

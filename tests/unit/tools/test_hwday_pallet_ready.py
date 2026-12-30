@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools" / "hwday"))
 sys.path.insert(0, str(REPO / "src"))
 import pallet_ready as r  # noqa: E402
+from test_hwday_pallet_put import Lift  # noqa: E402
 
 
 @pytest.fixture
@@ -91,11 +93,51 @@ def test_a_current_not_told_for_a_moment_is_not_the_floor(rig):
     assert len(pressed) == 2
 
 
-def test_a_current_that_is_never_told_is_tried_again_and_nothing_drives_on_it(rig):
-    lower, told, looks, _ = rig
-    told[:] = [(0.05, "blind")] * 99
-    with pytest.raises(r.s.Passing):
-        lower(0.05)
+def test_a_current_told_only_now_and_then_does_not_end_the_way_down(rig):
+    """Lead 2026-12-31: late is no reason to fail. Held up time and again, the rest goes by the time and the camera's look."""
+    lower, told, looks, pressed = rig
+    told[:], looks[:] = [(0.05, "blind")] * (r.BLINDS + 1), [None]
+    lower(0.05)
+    assert sum(s for _, s in pressed) == pytest.approx(whole_s(0.05), abs=0.05)
+
+
+class Late(Lift):
+    """The record writes nothing from ``late[0]`` to ``late[1]`` s after its first row; ``blind_s``: how long was pressed meanwhile."""
+
+    late, blind_s, begun = (9e9, 9e9), 0.0, None
+
+    def row(self, duty, ma):
+        self.begun = self.begun or time.monotonic()
+        if self.late[0] <= time.monotonic() - self.begun < self.late[1]:
+            self.blind_s += 0.01 if duty else 0.0
+        else:
+            super().row(duty, ma)
+        time.sleep(0.01)
+
+
+def whole_s(high):
+    from forklift_core.plant.lift_timed import load_lift_timed
+
+    return load_lift_timed(REPO / "config" / "real" / "lift_timed.yaml").lower_s(high, loaded=False, volts=12.05) + r.EXTRA_S
+
+
+@pytest.mark.parametrize("late", [(0.3, 0.4), (0.3, 0.7), (0.3, 1.5), (0.3, 9e9), (0.0, 9e9)])
+def test_the_lift_is_not_pressed_on_while_its_record_is_late(tmp_path, monkeypatch, late):
+    """Down to the floor with the record held up: no more than LATE_S pressed unseen, and the forks are down at the end. One that does not
+    come back: by the time, as where no floor is felt."""
+    monkeypatch.setattr(r, "RECORD_S", 1.0, raising=False)
+    lift = Late(tmp_path, high=0.05)
+    lift.late = late
+    monkeypatch.setattr(r.s, "run_lift", lift.run_lift)
+
+    async def height(c, a, wait):
+        return lift.h, lift.h + 0.334
+
+    monkeypatch.setattr(r, "height", height)
+    a = SimpleNamespace(repo=REPO, runs_dir=tmp_path, high=0.05)
+    asyncio.run(r.lower(lift, a))
+    assert lift.h == 0.0
+    assert lift.blind_s <= (r.pp.LATE_S + 0.1 if late[1] < 100 else whole_s(0.05) + 0.1), (lift.blind_s, lift.presses)
 
 
 def test_the_whole_time_pressed_is_taken_where_no_floor_is_seen(rig, capsys):

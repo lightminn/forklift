@@ -242,6 +242,7 @@ async def goto(c, a):
             if f.get("confirm"):
                 raise NoStand(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), **room_asked(put)}
+            pg.note(a, drive_to={"goal_id": f["goal_id"], "at": a.at, "stand": stand, "moved": moved, "last": last})
         return await must(kind, **f)
 
     mine = {"camera_on": no_camera, "marked": lambda a, _: (drop(), None), "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
@@ -258,6 +259,11 @@ async def goto(c, a):
         return [x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn), math.degrees(turn)]
 
     here, last = None, False
+    left, was_to = (c.state.get("goto") or {}).get("goal") or {}, pg.noted(a).get("drive_to") or {}
+    if left.get("handed") and left.get("goal_id") is not None and left["goal_id"] == was_to.get("goal_id"):
+        # begun again while the drive of this stage stands for its watch: to where that one goes, not to where the first one went
+        a.at, moved, last, stand = was_to["at"], tuple(was_to["moved"]), was_to["last"], was_to["stand"] and tuple(was_to["stand"])
+        spot = ((c.state["goto"].get("snap") or {}).get("pose")) or drop()
     while True:
         a.pallet, c.must = a.at, loaded
         try:

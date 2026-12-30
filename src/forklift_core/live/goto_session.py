@@ -440,6 +440,10 @@ class GotoSession:
         if arbiter.stops != g.stops_at_set:
             self._end(now_mono, arbiter, "stopped", arbiter.stopped_for)
             return None
+        if g.handed and arbiter.lease is None and arbiter.handoff is None and arbiter.lease_lost == (self.child, "lease_expired"):
+            # the client held up for a moment: the truck stands, disarmed, and is handed to it again for the same goal
+            arbiter.handoff = "goto"
+            self.events.append({"t": now_mono, "event": "client_late", "goal_id": g.goal_id})
         live = arbiter.handoff == "goto" or arbiter.lease_handoff == "goto"
         if arbiter.handoff == "goto" and not self.child_here(arbiter):
             # handed over to a client that is gone: the handover ends (the STOP clears it, Codex BC r2 P1-9)

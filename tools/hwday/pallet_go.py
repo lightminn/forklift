@@ -1139,9 +1139,9 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             say(f"  {why}, 그래도 팔레트를 볼 수 있는 자리라 이어 갑니다")
         else:
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
-            for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2])) if ended.get("end") in ("failed", "stopped") else None
+            for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]))
             if for_s is None:
-                raise (End if lost or ended.get("end") not in ("failed", "stopped") else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
+                raise (End if lost else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
                     " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else ""))
             c.put("goto_again", why=why, after_s=for_s, n=way.n)
             say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
