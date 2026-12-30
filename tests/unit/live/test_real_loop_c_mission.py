@@ -1374,3 +1374,24 @@ def test_a_c_plan_out_of_time_keeps_its_terms_and_is_asked_with_more_time(c_open
     (pickup, _rev, c), = asked
     assert pickup == p.ctx["inputs"]["known_pickup"] and (c["gap_pushes"], c["approach_gap_m"]) == (1, 0.33)
     assert core.prepare_detour_s == 120.0 and core.commands.status == "preparing"
+
+
+def test_the_raster_margin_is_reckoned_once_for_one_question(monkeypatch):
+    from types import SimpleNamespace
+
+    from forklift_core.live import c_region as cr
+    from forklift_core.live.real_loop import RealLoop
+
+    asked = []
+    monkeypatch.setattr(cr, "raster_margin_m", lambda cfg, **kw: asked.append(kw) or {"margin_m": kw["rho_m"]})
+    grid = SimpleNamespace(occupied_max_age_s=2.0)
+    loop = SimpleNamespace(c_grid=(grid, 0.25), max_speed_mps=0.1, _raster_last=None)
+    c = {"pose_rect": (1.0, 0.0, 0.3, 0.42, 0.0), "handoff_rear_map": (0.0, 0.0, 0.0)}
+    first = RealLoop._c_raster(loop, c)
+    first[0]["margin_m"] = -1.0  # the caller's own to change
+    assert RealLoop._c_raster(loop, c)[0]["margin_m"] == first[1] and len(asked) == 1
+    RealLoop._c_raster(loop, {**c, "handoff_rear_map": (0.01, 0.0, 0.0)})
+    assert len(asked) == 2
+    loop.c_grid = (SimpleNamespace(occupied_max_age_s=2.0), 0.25)  # another grid's settings
+    RealLoop._c_raster(loop, {**c, "handoff_rear_map": (0.01, 0.0, 0.0)})
+    assert len(asked) == 3

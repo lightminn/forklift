@@ -10,7 +10,8 @@
   whose cast instant is exact).
 - ``pick_odom``: the odometry over the interval -- the whole of ``[Flo, Fhi]`` covered by a continuous, included
   history (an entry ending at or before ``Flo`` and one starting at or after ``Fhi``, every entry between continuous
-  and included), the pose interpolated at the estimate between entry interval midpoints (the loop's ``place_scan``
+  and included, or the truck standing through the ones read late: ``stood_through``, as the loop's ``place_scan``), the
+  pose interpolated at the estimate between entry interval midpoints (the loop's ``place_scan``
   way); the SLAM path does not apply the layer's motion bounds.
 - ``to_bridge_scan``: the frame's scan: invalid beams, self-hit beams and anything outside ``[range_min, range_max]``
   sent as NaN (slam_toolbox 2.8.5's matcher treats only NaN/Inf as no return: a finite range past ``range_max`` may
@@ -83,11 +84,25 @@ def from_layer(scan, start_ns: int, *, key=None, gen=("layer",), range_min: floa
                       range_max=float(range_max))
 
 
+def stood_through(h, a: int, b: int) -> bool | None:
+    """STATEs read late (not included) do not say when the truck was where they have it, which is nothing to know while it
+    stood: from the last one in time before to the first one in time after, all of them have it at one place, unbroken and
+    within the motion bounds. None: so far they do, the one in time after is not in yet."""
+    a = next((k for k in range(a, -1, -1) if h[k][4]), None)
+    if a is None:
+        return False
+    end = next((k for k in range(b, len(h)) if h[k][4]), None)
+    span = h[a + 1:len(h) if end is None else end + 1]
+    if not h[a][3] or not all(e[3] and e[5] and e[6] and e[2] == h[a][2] for e in span):
+        return False
+    return None if end is None else True
+
+
 def pick_odom(history, lo_s: float, hi_s: float, t_s: float):
     """``(rear-axle pose, None)`` or ``(None, why)`` from the loop's odometry history entries ``(lo_s, hi_s, pose,
     continuous, included, speed_ok, yaw_ok)``: ``not_yet`` (no entry starting at or after ``hi_s`` yet -- the caller
     tries once more a tick later), ``no_cover`` (no entry ending at or before ``lo_s``), ``broken`` (an entry in the
-    span not continuous or not included)."""
+    span not continuous, or not included and the truck not standing through it)."""
     h = list(history)
     before = [k for k, e in enumerate(h) if e[1] <= lo_s]
     if not before:
@@ -100,8 +115,12 @@ def pick_odom(history, lo_s: float, hi_s: float, t_s: float):
         return None, "not_yet"
     k1 = after[0]
     span = h[k0:k1 + 1]
-    if not all(e[3] and e[4] for e in span):
+    if not all(e[3] for e in span):
         return None, "broken"
+    if not all(e[4] for e in span):
+        stood = stood_through(h, k0, k1)
+        if not stood:
+            return None, "not_yet" if stood is None else "broken"
     mids = [((e[0] + e[1]) / 2.0, e[2]) for e in span]
     for (ta, pa), (tb, pb) in zip(mids, mids[1:]):
         if ta <= t_s <= tb:
@@ -136,4 +155,4 @@ def to_bridge_scan(s: SlamScanIn, scan_id: int, odom_from_base) -> tuple[slam_li
                           float(a[0]), float(inc), float(s.range_min), float(s.range_max)), None
 
 
-__all__ = ["SlamScanIn", "base_from_laser", "from_feed", "from_layer", "pick_odom", "to_bridge_scan"]
+__all__ = ["SlamScanIn", "base_from_laser", "from_feed", "from_layer", "pick_odom", "stood_through", "to_bridge_scan"]
