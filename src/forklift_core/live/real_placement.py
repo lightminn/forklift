@@ -57,6 +57,20 @@ def stands_on(support: dict, pose, size) -> bool:
             or _over(support["pose"], pose, *size))
 
 
+SIDE_OF_TURN = ("front", "right", "back", "left")  # the side of a platform a pallet turned 0, 90, 180, 270 deg on it is come to from
+
+
+def come_to_from(yaw_rad: float, pallet) -> str:
+    return SIDE_OF_TURN[round((float(pallet[2]) - yaw_rad) / (math.pi / 2)) % 4]
+
+
+def unseen_sides(platform: dict, pallet=None) -> tuple:
+    """The sides of the platform nobody saw, less the one the job's own ``pallet`` on it is come to from: the truck goes in there. None
+    where its size holds the room past them already (a scan of it goes on)."""
+    came = None if pallet is None else come_to_from(float(platform["pose"][2]), pallet)
+    return () if platform.get("kept_off") else tuple(k for k in platform.get("unseen", ()) if k != came)
+
+
 ENTRY_CUT_M = 0.05  # a pallet let down this much further in than its support's front edge is gone for all the same
 
 
@@ -311,7 +325,7 @@ class MapPlacement:
             own.append(it["pose"])
             if shared:  # put down on the very one it is picked off
                 for k in shared:
-                    out[k] = replace(out[k], role="pick+drop")
+                    out[k] = replace(out[k], role="pick+drop", unseen=tuple(q for q in out[k].unseen if q != come_to_from(out[k].yaw_rad, it["pose"])))
                 continue
             under = [p for p in drawn if stands_on(p, it["pose"], self.size)]
             if item == "pallet" and not under:
@@ -322,9 +336,9 @@ class MapPlacement:
             for k, p in enumerate(under):
                 out.append(Support(f"{item}_support" if k == 0 else p["id"], *(float(v) for v in p["pose"]),
                                    float(p["depth_m"]), float(p["width_m"]), height, role,
-                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0))
+                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0, unseen_sides(p, it["pose"])))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
-                        float(p["surface_m"])) for p in (*self.stands, *drawn)
+                        float(p["surface_m"]), unseen=unseen_sides(p)) for p in (*self.stands, *drawn)
                 if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
             return None

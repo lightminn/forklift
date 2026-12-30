@@ -292,6 +292,7 @@ class Loop:
     bend: float = 0.0  # 1/m: bent so much at most, the blades are aimed at the pockets before the truck is lined up; 0: always lined up
     aims: int = 0  # since it was last lined up
     can: Callable = lambda _p, _back, _on, _k: True  # whether there is room from a pose for so much straight back, then on by a bend
+    can_less: Callable | None = None  # asked the same where ``can`` leaves no aim: by less room, or None
     closer: int = 0  # times it went a little nearer to be read surely, since it was last lined up
     drives: int = 0
     outs: int = 0
@@ -363,14 +364,15 @@ class Loop:
 
     def aimed(self, p, least: float):
         """("aim", ...) to a straight way in with ``least`` m of room, where there is room to roll so; or None: gone on as without."""
-        for back in AIM_BACKS_M if self.aims < AIMS else ():
-            far = on_bend(p, -back, 0.0)
-            m = self.shape.tip(far) - AIM_TIP_M
-            if m >= AIM_LEAST_M:
-                k, room = aim(self.shape, far, m, self.bend)
-                if room >= least and self.can(p, back, m, k):
-                    self.aims += 1
-                    return "aim", back, m, k
+        for can in (self.can, self.can_less) if self.aims < AIMS else ():
+            for back in AIM_BACKS_M if can is not None else ():
+                far = on_bend(p, -back, 0.0)
+                m = self.shape.tip(far) - AIM_TIP_M
+                if m >= AIM_LEAST_M:
+                    k, room = aim(self.shape, far, m, self.bend)
+                    if room >= least and can(p, back, m, k):
+                        self.aims += 1
+                        return "aim", back, m, k
         return None
 
     def still_go(self, p, goal: float) -> bool:

@@ -62,6 +62,7 @@ export const WARN_TEXT = {
   b_short_turns: "좁아서 짧게 앞뒤로 움직여 자리를 잡음",
   // plan 2026-12-17: the pallets seen beside the target
   other_pallet_close: "옆 팔레트 가까이 지남",
+  platform_unseen_side: "플랫폼은 잰 크기만 피함",
   fork_trial_nominal: "포크 공칭 기하",
   // 10b-3a: C's shortfalls (Codex impl round 1)
   c_unconfirmed: "C 형상 미확정",

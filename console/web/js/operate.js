@@ -409,6 +409,9 @@ function insertCameraLine(st) {
 
 const DROP_WALL_M = 1.0; // farther from the map's walls something else is in the way
 const BACKS_OFF = "팔레트가 가까워 먼저 조금 물러난 뒤 들어갑니다";
+const PAST_UNSEEN = "플랫폼의 재지 못한 변을 넉넉히 피하는 길이 없어 잰 크기만 피해서 갑니다";
+const pastUnseen = (st) => Boolean(st.b_mission_warnings?.includes("platform_unseen_side")
+  || st.warnings?.some((w) => w.kind === "platform_unseen_side" && w.mission_id != null && w.mission_id === st.mission?.mission_id));
 const READS_FIRST = "팔레트가 가까워 뒤로 물러나 카메라로 본 뒤 길을 다시 찾습니다";
 function runningCard(st, { stopped, live, job, task, clientId }) {
   const stage = stageOf(st);
@@ -435,7 +438,8 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
   const line = looking(st) ? relookLine(st) : stage === "in" ? insertCameraLine(st)
     : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off")
-      ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF) : "";
+      ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF)
+      : ["goto", "carry", "home"].includes(stage) && pastUnseen(st) ? PAST_UNSEEN : "";
   return { ...SELF, title: SAY[stage], text: !live ? "차 소식을 기다립니다." : /[가-힣]/.test(line) ? `${line.replaceAll(" · ", ", ")}.` : "", mid, side: [], stage, stopped, running: true };
 }
 

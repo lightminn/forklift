@@ -26,6 +26,7 @@ import math
 from dataclasses import dataclass, field
 
 from forklift_core.live import stop_why
+from forklift_core.live.site_platforms import SIDES
 
 WATCH_LOST_S = 1.0  # plan D5: the pressing page's goto_watch older than this stops the truck
 WATCH_AUTO_S = 10.0  # the watch back within this: on by itself; later [이어 가기] (lead 2026-12-24)
@@ -65,6 +66,15 @@ def _platforms(v) -> list:
     """The platforms the client goes round: [[x, y, yaw, depth, width, surface], ...] in the map frame; one malformed is
     left out."""
     return [p for p in (_pose(b, 6) for b in v[:PLATFORMS_MAX]) if p is not None] if isinstance(v, list) else []
+
+
+def _unseen(rows, sides) -> list:
+    """The sides nobody saw of each of ``_platforms(rows)``, () where the client says none."""
+    if not isinstance(rows, list):
+        return []
+    told = sides if isinstance(sides, list) and len(sides) == len(rows) else [[]] * len(rows)
+    return [[k for k in s if k in SIDES] if isinstance(s, list) else []
+            for b, s in zip(rows[:PLATFORMS_MAX], told, strict=False) if _pose(b, 6) is not None]
 
 
 def _outline(v) -> list | None:
@@ -334,7 +344,8 @@ class GotoSession:
                          "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                          "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
                          "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates")),
-                         "platforms": _platforms(msg.get("platforms"))}
+                         "platforms": _platforms(msg.get("platforms")),
+                         "platforms_unseen": _unseen(msg.get("platforms"), msg.get("platforms_unseen"))}
         if self.place is not None and st == "accepted" and msg.get("taken") == self.place["place_id"]:
             self.place = None  # answered: the client worked it in and knows where the truck is
         snap = msg.get("snap")

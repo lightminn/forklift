@@ -1308,7 +1308,8 @@ class GotoClient:
                   "in_zone": bool(pose is not None and self.in_zone(pose)),
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
         fields["look"], fields["taken"] = self.last_look(), self.place_id
-        fields["platforms"] = [p[:6] for p in self.platforms()]  # for the pallet tools, which plan their last metres themselves
+        drawn = self.platforms()  # for the pallet tools, which plan their last metres themselves
+        fields["platforms"], fields["platforms_unseen"] = [p[:6] for p in drawn], [list(p[6]) for p in drawn]
         if st == "accepted" and self.rivals:
             fields["candidates"] = [list(pose), *([float(v) for v in b.pose(s) or b.last] for b in self.rivals)]
             self.drawn = [*zip(fields["candidates"], [self.belief, *self.rivals], strict=True), *self.drawn][:64]

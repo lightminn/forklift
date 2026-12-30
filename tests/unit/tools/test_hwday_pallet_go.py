@@ -2152,3 +2152,62 @@ def test_a_steering_that_rolls_the_truck_has_it_looked_again_once_and_not_steere
     go.straight, go.pose = straight, at
     assert asyncio.run(go.look())
     assert asked == [None, None] and sets == [1] and go.ready == 1.7
+
+
+def _unseen(at_m, sides=("front",)):
+    s = _drawn(at_m)
+    s["goto"]["localize"]["platforms_unseen"] = [list(sides)]
+    return s
+
+
+def test_a_side_nobody_saw_leaves_less_room_but_never_none(go):
+    """Behind the truck a board whose near side (its back) nobody saw: the short way back is shorter by what may be there, and where
+    that would leave none the measured size alone is kept off, as before."""
+    fp, go.pose = go.footprint, (-2.0, 0.0, 0.0)
+    room = lambda gap, sides: -go.room(-0.30) if go.c.__dict__.update(state=_unseen(-fp.rear_m - gap, sides)) is None else None  # noqa: E731
+    assert room(1.25, ()) == pytest.approx(0.30) == room(1.25, ("back",)) == room(1.0, ("front",))
+    assert room(1.05, ()) == pytest.approx(0.30) and room(1.05, ("back",)) == pytest.approx(0.14, abs=0.03)
+    assert room(0.25, ("back",)) == pytest.approx(room(0.25, ())) == pytest.approx(0.14, abs=0.03)
+
+
+@pytest.mark.parametrize("wider, taken, told", [("way", "wide", 0), ("no_path:x", "measured", 1)])
+def test_lining_up_has_its_way_first_and_then_looks_shortly_for_one_past_nothing_unseen(go, monkeypatch, wider, taken, told):
+    asked, notes, go.pose = [], [], (-2.0, 0.0, 0.0)
+    line = lambda y: (np.array([[-2.0, 0.0, 0.0], [-0.5, y, 0.0]]), np.ones(2), np.zeros(2))  # noqa: E731
+
+    def plan(p, sure, bounds, fp, k, shape, *, others=(), plan_s=20.0):
+        asked.append((round(others[0].length_m, 2), plan_s))
+        return line(0.0) if len(asked) == 1 else wider if wider != "way" else line(0.1)
+
+    async def follow(plan):
+        return "wide" if plan[0][1][1] else "measured"
+
+    async def held(*a, **k):
+        return None
+
+    monkeypatch.setattr(go.pa, "plan_to_stand", plan)
+    go.follow, go.c.check, go.c.q, go.c.teleop, go.c.hold, go.see = follow, lambda: None, lambda: 0.0, held, None, lambda q: None
+    go.c.put = lambda e, **k: notes.append(e)
+    go.c.state = _unseen(2.6, ("front",))  # a board ahead, what may be before it on the way
+    assert asyncio.run(go.align()) == taken and notes.count("platform_unseen_side") == told
+    assert asked == [(0.5, 20.0), (1.3, 0.4)]
+    asked.clear()
+    go.c.state = _drawn(1.6)  # all of it seen: looked for once, as ever
+    asyncio.run(go.align())
+    assert asked == [(0.5, 20.0)]
+
+
+def test_no_aim_with_room_for_what_may_be_there_is_taken_by_the_measured_size(go):
+    """Codex: 0.91 m behind the truck a board whose near side nobody saw, the last of the rounds driven: it would have ended there."""
+    p = go.pose = (-1.424, 0.060, -0.02)
+    go.pa.Loop.__init__(loop := object.__new__(type(go.loop)), go.shape)
+    loop.bend, loop.can, loop.can_less, loop.drives = go.pa.PLAN_K * go.k, go.can_aim, go.can_aim_past, loop.rounds
+    notes = []
+    go.c.put = lambda e, **k: notes.append(e)
+    go.c.state = _unseen(-go.footprint.rear_m - 0.91, ("back",))
+    do = loop.looked(True, p, True, False)
+    assert do[0] == "aim" and do[1] == pytest.approx(0.15) and notes == ["platform_unseen_side"] and go.aims_past
+    assert go.room(-0.15) == pytest.approx(-0.15) and notes == ["platform_unseen_side"]  # and rolled whole
+    loop.can_less = None
+    loop.aims = 0
+    assert loop.looked(True, p, True, False) == ("end", "rounds")
