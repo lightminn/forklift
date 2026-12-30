@@ -51,8 +51,10 @@ def state(seq, x, y=0.0, yaw=0.0, v=0.0, k=0.0):
 
 
 def test_the_goto_drives_on_the_long_lookahead(monkeypatch):
+    import goto_drive as gd
     from test_goto_drive import _drive_client, _go
 
+    monkeypatch.setattr(gd, "full_bend", lambda: True)  # one search a way: the planner here is a stand-in
     asked = []
     real = st.TourDriver.__init__
 

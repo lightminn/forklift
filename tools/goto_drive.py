@@ -169,6 +169,9 @@ NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
 # rows gone (``DriveMap.thinned``), 6 cm off the pallet as marked either way. The share of what is left of the time each but the last may
 # take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
 NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
+# of what is left of each of those, the usual search's once more where the joins by one curve have none: (share, s at most). A tenth, as elsewhere, was
+# 1.5 to 2.7 s, and the way home out of an aisle took it 4 to 5 s on UBAI: not found in 120 s, three times over (mock, 2026-12-31)
+NARROW_MORE = 0.5, 10.0
 # how near a way held in an aisle counts as driven again (m, rad): its strokes are 6-12 cm, and the usual 15 cm and 10 deg shut every one
 # of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27). Each stroke turns the truck
 # 4-5 deg: with 2.5 deg the way that goes ahead first was still left out, with 1.5 it is found
@@ -365,6 +368,11 @@ def full_bend() -> bool:
     return (Path.home() / "hwday_looks" / "full_bend").exists()
 
 
+def marked_angle() -> bool:
+    """The switch back to a trailer's pallet driven to at the angle it was marked, whatever its walls say (``goto.along_walls``)."""
+    return (Path.home() / "hwday_looks" / "marked_angle").exists()
+
+
 def cruise_mps(goal: dict) -> float:
     """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
     each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
@@ -545,10 +553,10 @@ def way_search(goal: dict, nearer=()):
         for (clear, grid), share in zip(((config.clearance_m, kw.pop("occupancy", None)), *nearer), (*NARROW_SHARES[:len(nearer)], 1.0), strict=True):
             until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
             got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
-                                   occupancy=grid, **kw)
+                                   occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
-            first = first or got
+            first = got if first is None or got.status == "timeout" else first  # out of time in one of them is not a no
         return first
 
     return search
@@ -1421,15 +1429,35 @@ class GotoClient:
         if pose is None:
             return None
         xy, yaw, planner = goal["goal"], goal.get("yaw"), planner_for(self.planner, goal)
+        squared, asked, began = None, (tuple(xy), yaw), time.monotonic()
+        if goal.get("beside") and goal.get("avoid") and not goal.get("outline") and yaw is not None and not marked_angle():
+            x, y, w, depth, _ = goal["avoid"][-1]  # the pallet it goes to: turned about the middle of its face
+            face = x - depth / 2.0 * math.cos(w), y - depth / 2.0 * math.sin(w)
+            along = await self.off_loop(lambda: self.G.along_walls(self.dmap, face, yaw, goal["beside"]))
+            if along is not None:
+                turn, dx, dy = math.remainder(along - yaw, 2 * math.pi), xy[0] - face[0], xy[1] - face[1]
+                to = face[0] + dx * math.cos(turn) - dy * math.sin(turn), face[1] + dx * math.sin(turn) + dy * math.cos(turn)
+                walls = self.G.said_walls(face, along, goal["beside"])
+                room = self.G.room_beside(self.dmap, self.footprint, (*xy, yaw), walls)
+                # only for want of room: a pallet that does stand crooked to its walls is come to best as it was marked
+                if room < self.G.ALONG_ROOM_M and self.G.room_beside(self.dmap, self.footprint, (*to, along), walls) > room + 0.01:
+                    squared, yaw, xy = math.degrees(turn), along, to
         more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
                 "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
-        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
-                                                          planner, pose, tuple(xy), yaw, clearance_m=planner.clearance_m,
-                                                          back_m=float(goal.get("back_m") or 0.0),
-                                                          line_m=float(goal.get("line_m") or 0.0),
-                                                          plan=way_search(goal, self.nearer_for(goal, pose)),
-                                                          near=bool(goal.get("outline")), **more))  # the load's own place: as near as it goes
+        def spot(at, heading, **over):
+            return self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
+                                    planner, pose, tuple(at), heading, clearance_m=planner.clearance_m,
+                                    back_m=float(goal.get("back_m") or 0.0),
+                                    line_m=float(goal.get("line_m") or 0.0),
+                                    plan=way_search(goal, self.nearer_for(goal, pose)),
+                                    near=bool(goal.get("outline")), **{**more, **over})  # the load's own place: as near as it goes
+
+        whole = more.get("budget_s")  # turned to the walls it leaves a quarter of the time for the place as marked, for where it has no way
+        sn = await self.off_loop(lambda: spot(xy, yaw, **({} if squared is None or whole is None else {"budget_s": 0.75 * whole})))
+        if squared is not None and sn is not None and sn.pose is None:
+            (xy, yaw), squared = asked, None
+            sn = await self.off_loop(lambda: spot(xy, yaw, **({} if whole is None else {"budget_s": max(1.0, whole - (time.monotonic() - began))})))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]
@@ -1444,7 +1472,8 @@ class GotoClient:
             if got is not None and got.plan is not None and got.plan.length_m <= length - FREE_SAVES_M:
                 free = float(got.plan.length_m)
         return {"goal_id": goal["goal_id"], "pose": None if sn.pose is None else [float(v) for v in sn.pose],
-                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path, "length_m": length, "free_m": free}
+                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path, "length_m": length, "free_m": free,
+                "squared_deg": squared}
 
     async def run(self):
         p = self.p

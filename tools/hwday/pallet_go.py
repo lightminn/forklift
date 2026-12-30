@@ -60,7 +60,7 @@ BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (th
 SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 GOTO_CLEAR_M = 0.10  # what goto_drive.py's ways keep off things (its --clearance-m)
-ANSWER_S = 120.0  # the planner's answer to a goal
+ANSWER_S = 135.0  # the planner's answer to a goal: longer than the 2 * NARROW_PLAN_S (goto_drive.py) it may look for a place, or the answer comes just after and the same is asked again
 STATE_GONE_S = 10.0  # while another program drives the truck: the console's state missing this long ends this one (its goal's own wait)
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
@@ -741,7 +741,7 @@ async def drop_ahead(c, a, until):
         raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
     at = pp.standing(a.then if put is None else put["before"], sh)
     await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
-    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "놓을 자리를 묻는 답이 안 옴")
+    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "놓을 자리를 묻는 답이 안 옴")
     snap = (c.state.get("goto") or {})["snap"]
     c.put("drop_ahead", at=at, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None and snap.get("reason") == "timeout":
@@ -927,7 +927,8 @@ async def goto(c, a, way=None, wait=True):
         goal, _ = marked(a, shape_of(a.setup, pa))
         if math.dist(left["goal"], goal[:2]) < 1e-3 and abs(math.remainder(left["yaw"] - goal[2], 2 * math.pi)) < 1e-3:
             say("앞서 가던 이동을 이어서 지켜봅니다", big=True)
-            spot = (view().get("snap") or {}).get("pose") or goal
+            snap = view().get("snap") or {}
+            spot, goal = snap.get("pose") or goal, by_walls(a, goal, snap)
             return await watched(c, a, left["goal_id"], goal, shape_of(a.setup, pa), from_mark(a, goal, spot), way, wait)
     await ready(c, a)
     if c.state["mode"] == "STOPPED":
@@ -990,7 +991,10 @@ async def goto(c, a, way=None, wait=True):
         await drop_ahead(c, a, until)
         a.then = None  # once
     try:
-        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a))
+        # the trailer's walls say the way in, a mark is some degrees off; the forks go by the camera. Not the way home: they stand beside the pallet
+        beside = getattr(a, "beside", None) if a.kind == "go" else None
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a),
+                     **({"beside": list(beside)} if beside and box is not None else {}))
     except s.Refused as no:
         if no.reason not in ("place_undecided", "place_pending"):
             raise
@@ -1017,18 +1021,21 @@ async def goto(c, a, way=None, wait=True):
         await rest(c, for_s)
         return await goto(c, a, way, wait)
 
+    if abs(snap.get("squared_deg") or 0.0) >= 0.5:
+        say(f"  찍은 각도를 지도의 옆벽에 맞춰 {snap['squared_deg']:+.1f}° 돌려 앞까지 갑니다. 넣을 때는 카메라가 읽은 각도로 넣습니다")
     if SERVES is not None and not SERVES(snap["pose"]):
         raise NoWay("moved_away")
     def in_reach(p):
         return within(p, shape, SPOT)
-    p = seen_from_face(snap["pose"])
+    faces = by_walls(a, goal, snap)
+    p = from_mark(a, faces, snap["pose"])
     if not in_reach(p):
         raise End(f"팔레트 앞에 설 자리가 없어 옮겨진 자리에서는 못 맞춤: 앞면까지 {shape.lens(p):.2f} m, 옆 {p[1]:+.2f} m, {math.degrees(p[2]):+.0f}°")
     if snap.get("confirm"):
         await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, confirm=True, snap_pose=snap["pose"])
 
     try:
-        return await watched(c, a, gid, goal, shape, p, way, wait)
+        return await watched(c, a, gid, faces, shape, p, way, wait)
     except NoPlace as why:
         return await place_again(c, a, way, wait, why)
 
@@ -1052,6 +1059,13 @@ async def hand_over(c):
         if (no.reason, no.detail) == ("goto_not_ready", "place"):
             raise NoPlace("길을 찾는 사이 차 자리가 다시 불확실해짐") from no
         raise
+
+
+def by_walls(a, goal, snap):
+    """The goal about the pallet's marked face as the goto client turned it to the trailer's walls: what stands before the pallet is judged so too."""
+    turn = math.radians(snap.get("squared_deg") or 0.0)
+    dx, dy = goal[0] - a.pallet[0], goal[1] - a.pallet[1]
+    return (a.pallet[0] + dx * math.cos(turn) - dy * math.sin(turn), a.pallet[1] + dx * math.sin(turn) + dy * math.cos(turn), goal[2] + turn)
 
 
 def from_mark(a, goal, at):

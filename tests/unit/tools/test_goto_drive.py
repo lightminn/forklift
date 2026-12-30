@@ -1388,6 +1388,29 @@ def test_an_aisle_without_a_way_is_searched_nearer_a_step_at_a_time(monkeypatch)
     assert look().status == "usual" and not look().success  # none anywhere: the first's own word
 
 
+def test_an_aisles_usual_search_gets_more_time_after_the_quick_turns(monkeypatch):
+    """The way home out of an aisle took it 4 to 5 s; of 60 s it was given 1.5, 1.8 and 2.7, and what comes after it used up the rest: "no answer",
+    three times 120 s from the same place. Given it at once, an aisle with nothing but a turn took 16 s longer (mock, 2026-12-31)."""
+    from forklift_core.planning import hybrid_astar as ha
+    from forklift_core.planning import spot_turn
+
+    order, steps, way = [], [(0.06, "thinned"), (0.04, "thinned, padded")], ha._failure("timeout")
+    monkeypatch.setattr(ha, "plan_hybrid_astar", lambda *a, deadline=None, **k: order.append(int(deadline - time.monotonic() + 0.6)) or way)
+    monkeypatch.setattr(spot_turn, "lined_up", lambda *a, shots=False, **k: order.append("lined" if shots else "lined, longer"))
+    monkeypatch.setattr(spot_turn, "plan", lambda *a, shots=False, **k: order.append("turn" if shots else "turn, longer") or ha._failure("no_path"))
+    at, there, look = ha.Pose2D(0.0, 0.0, 0.0), ha.Pose2D(3.0, 0.0, 0.0), gd.way_search({"narrow": 0.06}, steps)
+    asked = lambda search, **k: search(at, there, (), None, None, ha.PlannerConfig(clearance_m=0.06), deadline=time.monotonic() + 60.0, **k)  # noqa: E731
+    asked(look, occupancy="usual")
+    longer = ["lined, longer", "turn, longer"]
+    assert order == [2, "lined", "turn", 8, *longer, 15, 2, "lined", "turn", 10, *longer, 24, 6, "lined", "turn", 10, *longer, 60]
+    order.clear()
+    asked(spot_turn.search)
+    assert order == [6, "lined", "turn", *longer, 60]  # a trailer's stretches and the operating mode's legs: as before
+    said = iter(("no_path", "timeout", "no_path"))
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **k: ha._failure(next(said)))
+    assert asked(look, occupancy="usual").status == "timeout"  # one of them ran out of time: not a no
+
+
 def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_walls_alone():
     from types import SimpleNamespace as N
 
@@ -1611,6 +1634,65 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
+
+
+@pytest.mark.parametrize("goal, off, turned", [({}, False, False), ({"beside": [0.43, 0.92]}, False, True), ({"beside": [0.43, 0.92]}, True, False),
+                                               ({"beside": [0.43, 0.92], "outline": [1.42, 0.17, 0.36]}, False, False),
+                                               ({"beside": [0.43, 0.92], "aside": 1}, False, True), ({"beside": [0.43, 0.92], "shut": 1}, False, True),
+                                               ({"beside": [0.43, 0.92], "rooms": (0.10, 0.20)}, False, False), ({"beside": [0.43, 0.92], "rooms": (0.099, 0.20)}, False, True),
+                                               ({"beside": [0.43, 0.92], "rooms": (0.06, 0.069)}, False, False), ({"beside": [0.43, 0.92], "rooms": (0.06, 0.071)}, False, True)])
+def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path, goal, off, turned):
+    """The mark 3 deg off: 2.8 m before it that line is 15 cm to the side, where the trailer's door leaves 7 (mock, 2026-12-31). Turned about the
+    pallet's face; the forks go in by the camera as ever."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from forklift_core.survey import goto as G
+
+    (tmp_path / "hwday_looks").mkdir()
+    if off:
+        (tmp_path / "hwday_looks" / "marked_angle").touch()
+    monkeypatch.setattr(gd.Path, "home", lambda: tmp_path)
+    asked, w = [], math.radians(-3.0)
+    face = (5.48, 0.215)
+    c = _client(_state(0.0, 0.0, 0.0))
+    c.belief.set((0.0, 0.0, 0.0), c.state())
+    c.footprint, c.planner, c.dmap = G.Footprint(1.29, 0.17, 0.36), G.PlannerConfig(curvature_limit_inv_m=0.3, clearance_m=0.1), "map"
+
+    def along(dmap, at, yaw, beside):
+        assert dmap == "map" and at == pytest.approx(face) and yaw == pytest.approx(w) and tuple(beside) == (0.43, 0.92)
+        return 0.0
+
+    def snap(dmap, fp, planner, pose, xy, yaw, **k):
+        asked.append((*xy, yaw))
+        shut = goal.get("shut") and yaw == 0.0
+        return SimpleNamespace(pose=None if shut else (*xy, yaw), moved_m=0.0, reason="no_path" if shut else "as_clicked", plan=None)
+
+    def room(dmap, footprint, pose, walls):  # of the way as marked, then as turned
+        assert dmap == "map" and footprint is c.footprint and walls == (0.0, [0.43, 0.92])
+        return goal.get("rooms", (0.03, 0.10))[pose[2] == 0.0]
+
+    c.G = SimpleNamespace(snap_goal=snap, grown=G.grown, along_walls=along, room_beside=room, ALONG_ROOM_M=G.ALONG_ROOM_M,
+                          said_walls=lambda face, heading, beside: (heading, beside))
+
+    async def off_loop(fn):
+        return fn()
+
+    c.off_loop, c.map_for, c.nearer_for = off_loop, lambda *a: None, lambda *a: ()
+    box = [face[0] + 0.1475 * math.cos(w), face[1] + 0.1475 * math.sin(w), w, 0.295, 0.455]
+    ask = {"goal_id": "g1", "goal": [face[0] - 2.0 * math.cos(w), face[1] - 2.0 * math.sin(w)], "yaw": w, "narrow": 0.005, "avoid": [box], **goal}
+    if goal.get("aside"):  # a spot not on the pallet's middle line keeps its own distance from it
+        ask["goal"][1] += 0.2
+        got = asyncio.run(gd.GotoClient.snap_for(c, ask))
+        assert asked[0] == pytest.approx((face[0] - 2.0 - 0.2 * math.sin(math.radians(3.0)), face[1] + 0.2 * math.cos(math.radians(3.0)), 0.0), abs=1e-6)
+        return
+    got = asyncio.run(gd.GotoClient.snap_for(c, ask))
+    if goal.get("shut"):  # no way to the turned place: the marked one is looked for too, as before
+        assert asked == [pytest.approx((face[0] - 2.0, face[1], 0.0)), pytest.approx((*ask["goal"], w))]
+        assert got["pose"] == pytest.approx([*ask["goal"], w]) and got["squared_deg"] is None
+        return
+    assert asked[0] == pytest.approx((face[0] - 2.0, face[1], 0.0) if turned else (*ask["goal"], w))
+    assert got["squared_deg"] == (pytest.approx(3.0) if turned else None)
 
 
 def test_a_goal_that_ends_with_the_place_lost_says_lost_before_it_gives_the_truck_back(monkeypatch):

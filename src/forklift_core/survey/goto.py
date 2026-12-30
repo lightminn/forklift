@@ -171,6 +171,74 @@ class Snap:
 BESIDE_HALF_M = 0.015  # the outline's half width is 4.5 cm past the truck's own; the walls of the map are up to a cell (5 cm) nearer than they are
 NARROW_TURN_M = 0.06  # an aisle's; a trailer's goal says less, for the way along its wall
 
+ALONG_MOST_RAD, ALONG_LEAST_M, ALONG_APART_RAD = math.radians(5.0), 1.0, math.radians(1.5)  # a mark is wrong by so much at most (nine of the truck's were by
+# up to 4.4 deg of one reading); so long a wall says its angle to a degree or so (cells of 5 cm); two that differ by more are no two sides of one place
+ALONG_REACH_M, ALONG_OFF_M, ALONG_BAND_M = (-3.0, 1.0), 0.15, 0.06  # looked at along the marked line, from its face; how far off where it was said; its marks
+
+
+ALONG_ROOM_M, ALONG_BACK_M = 0.10, 0.8  # a way in with this much room beside it (what the usual ways keep) goes as marked; looked at so far back from the spot
+
+
+def said_walls(face_xy, yaw: float, beside) -> np.ndarray:
+    """The side walls as they were said to stand, heading ``yaw`` for the last ``ALONG_LEAST_M`` before the face: for one the map has not."""
+    u = np.arange(-ALONG_LEAST_M, 0.001, 0.05)
+    a, b = np.concatenate([u, u]), np.repeat([float(beside[0]), -float(beside[1])], len(u))
+    return np.stack([face_xy[0] + a * math.cos(yaw) - b * math.sin(yaw), face_xy[1] + a * math.sin(yaw) + b * math.cos(yaw)], axis=1)
+
+
+def room_beside(dmap: DriveMap, footprint: Footprint, pose, walls) -> float:
+    """The least room (m) between the truck coming straight to ``pose`` and the map's marks or ``walls`` (``said_walls``)."""
+    q, (x, y, w) = np.concatenate([dmap.wall_points().reshape(-1, 2), walls]), pose
+    c, s = math.cos(w), math.sin(w)
+    u, v = (q[:, 0] - x) * c + (q[:, 1] - y) * s, (q[:, 1] - y) * c - (q[:, 0] - x) * s
+    lo, hi = -ALONG_BACK_M - footprint.rear_m, footprint.front_m
+    return float(np.min(np.hypot(np.maximum(0.0, np.maximum(u - hi, lo - u)), np.maximum(0.0, np.abs(v) - footprint.half_width_m))))
+
+
+def _no_step(u, v, slope: float, res: float) -> float | None:
+    """The slope of the marks as one line, or of the two parallel ones they are where a step between them of over a cell and a half (a shelf before
+    a wall) says more than that line; None where no such line is left."""
+    least, best = float(np.sum((v - slope * u - np.mean(v - slope * u)) ** 2)), None
+    for k in np.arange(u.min() + 0.25, u.max() - 0.25, res):
+        q = np.column_stack([u, np.ones_like(u), u > k])
+        x, *_ = np.linalg.lstsq(q, v, rcond=None)
+        left = float(np.sum((v - q @ x) ** 2))
+        if best is None or left < best[0]:
+            best = left, x
+    if best is None or abs(best[1][2]) < 1.5 * res or best[0] > 0.5 * least:
+        return slope
+    return float(best[1][0]) if abs(math.atan(best[1][0])) <= ALONG_MOST_RAD else None
+
+
+def along_walls(dmap: DriveMap, face_xy, yaw: float, beside) -> float | None:
+    """The heading of the walls beside a place marked at ``face_xy`` heading ``yaw``, ``beside`` (left, right; m) from its middle line; None where
+    they say none, or one farther off the mark than a mark is wrong: the pallet may stand so. One wall is enough."""
+    q = dmap.wall_points() - np.asarray(face_xy, float)
+    c, s = math.cos(yaw), math.sin(yaw)
+    u, v = q[:, 0] * c + q[:, 1] * s, q[:, 1] * c - q[:, 0] * s
+    turns, said = np.radians(np.arange(-7.0, 7.01, 0.25)), []
+    for middle in (float(beside[0]), -float(beside[1])):
+        near = (u > ALONG_REACH_M[0]) & (u < ALONG_REACH_M[1]) & (np.abs(v - middle) < ALONG_OFF_M + 0.4)
+        a, b, best = u[near], v[near], []
+        for w in turns:
+            off = b * math.cos(w) - a * math.sin(w)
+            for lo in np.arange(middle - ALONG_OFF_M, middle + ALONG_OFF_M - ALONG_BAND_M + 1e-9, 0.02):
+                on = (off >= lo) & (off < lo + ALONG_BAND_M)
+                best.append((len(np.unique(np.floor(a[on] / dmap.resolution_m))) * dmap.resolution_m, int(on.sum()), w, on))
+        long_, _, w, on = max(best, key=lambda k: k[:2])
+        if long_ < ALONG_LEAST_M:
+            continue
+        for _ in range(4):  # the whole depth of its marks, two or three rows, not the band's slanted cut of them
+            slope, at = np.polyfit(a[on], b[on], 1)
+            on = np.abs(b - slope * a - at) < ALONG_BAND_M + 0.02
+        slope = _no_step(a[on], b[on], slope, dmap.resolution_m)
+        if slope is not None:
+            said.append((math.atan(slope), long_))
+    if not said or len(said) > 1 and abs(said[0][0] - said[1][0]) > ALONG_APART_RAD:
+        return None
+    turn = sum(w * n for w, n in said) / sum(n for _, n in said)
+    return math.remainder(yaw + turn, 2 * math.pi) if abs(turn) <= ALONG_MOST_RAD else None
+
 
 def beside(footprint: Footprint, narrow) -> Footprint:
     """``footprint`` on the way to a goal (its ``narrow``) along a wall, as between a trailer's: 3 cm past the truck's own on a

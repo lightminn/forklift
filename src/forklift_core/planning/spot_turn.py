@@ -95,7 +95,7 @@ def gear_changes(plan: ha.PlanResult) -> int:
 
 def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), shots=False) -> ha.PlanResult:
     """The way with the fewest gear changes among those found by ``deadline`` (None: among all tried); the search's own failure
-    when there is none. ``shots``: only those joined by one curve, a second or two. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
+    when there is none. ``shots``: only those joined by one curve, a second or two; None: all but those. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
     checker = ha.make_checker(obstacles, footprint, bounds, occupancy)
     ends = [(p.x_m, p.y_m, ha._wrap(p.yaw_rad)) for p in (start, goal)]
     for end, name in zip(ends, ("start", "goal"), strict=True):
@@ -119,7 +119,7 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
     ordered = sorted(tries.values(), key=lambda t: t[:2])
     joins = [replace(config, **SHOT, rs_min_segment_m=least),
              *(replace(config, **JOIN, max_expansions=n, rs_min_segment_m=least) for n in (FIRST_EXPANSIONS, JOIN_EXPANSIONS))]
-    for join in joins[:1] if shots else joins:
+    for join in joins[:1] if shots else joins[1:] if shots is None else joins:
         searched, on_until = join.max_expansions > 1, time.monotonic() + LOOK_ON_S
         for _, _, out, into in ordered:
             if late := deadline is not None and time.monotonic() > deadline:
@@ -260,9 +260,9 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
     return ha._failure("no_path")
 
 
-def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
+def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), more=None) -> ha.PlanResult:
     """``plan_hybrid_astar``, and where it finds nothing in a short time ``lined_up`` and ``plan``; then the usual search again, in the
-    rest."""
+    rest. ``more``: (share of the time, s at most) the usual search has once more where the joins by one curve have none, before the longer joins."""
     began, extra = time.monotonic(), {"barred": barred} if barred else {}
     short_s = None if deadline is None else SHORT_SHARE * max(deadline - began, 0.0)
     around, rest = (obstacles, footprint, bounds, config), dict(occupancy=occupancy, deadline=deadline, barred=barred)
@@ -279,14 +279,18 @@ def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *,
     turned = plan(start, goal, *around, **rest, shots=True)
     if turned.success and gear_changes(turned) <= FEW_CHANGES:
         return turned
+    if more is not None and not turned.success and got.status == "timeout" and (now := time.monotonic()) < deadline:
+        got = usual(now + min(more[0] * (deadline - now), more[1]))
+        if got.success:
+            return got
     lined = lined_up(start, goal, *around, **rest, each_s=short_s)
     if lined is not None and (not turned.success or gear_changes(lined) < gear_changes(turned)):
         return lined
-    again = plan(start, goal, *around, **rest)
+    again = plan(start, goal, *around, **rest, shots=False if turned.success else None)  # those in vain are not tried twice
     if again.success and (not turned.success or gear_changes(again) < gear_changes(turned)):
         return again
     if turned.success:
         return turned
     if got.status == "timeout" and time.monotonic() < deadline:
         got = usual(deadline)
-    return got
+    return again if got.status == "no_path" and again.status == "timeout" else got  # out of time is not a no
