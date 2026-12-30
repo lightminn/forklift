@@ -562,30 +562,42 @@ def _to_begin(pm, payload: dict, answer: dict) -> dict:
 # a way there takes under 1 s where there is one; at a clearance that lets the truck stand there and not come there the search went
 # on for 50 s (2026-12-30)
 HOME_NEAR_S, HOME_LAST_S = 4.0, 10.0
+# a way is judged between its samples, half their spacing nearer than a stand is: 3 cm at the planner's 6. Home could be stood at and not
+# come to in between
+HOME_STEP_M = 0.02
 
 
-def _home_by_a_wall(fn, payload: dict) -> tuple | None:
+def _home_by_a_wall(fn, payload: dict) -> tuple:
     """The way home where home itself is refused: as it looks from near, a moment each at the planner's clearance and the
-    permission's, and then as near to the wall as a mission may begin there (``_to_begin``). (the way, whether at the permission's
-    clearance, whether on the near grid, whether it ends nearer than that) or None: the usual tries, with all their time."""
+    permission's, and then as near to the wall as a mission may begin there (``_to_begin``) -- to what the grid marks alone: a
+    pallet put down keeps the permission's. (the way, whether at the permission's clearance, whether on the near grid, whether it
+    ends nearer than that) or None: the usual tries, with all their time; and whether the last one ran out of its own (``home_s``:
+    what the asking plan has for it, ``HOME_LAST_S`` at least)."""
     from forklift_core.planning.other_pallets import sooner
 
-    permit_kw = payload["permit_kwargs"]
+    def until(kw, most_s, share=1.0):
+        now = time.monotonic()
+        end = sooner(kw.get("deadline"), now + most_s)
+        return min(end, now + max(sooner(kw["deadline"], math.inf) - now, 0.0) * share) if kw.get("deadline") is not None else end
+
+    alone = "permit_args" not in payload  # the planner's own clearance is the permission's: a narrow aisle's
+    permit_args, permit_kw = (payload["args"], payload["kwargs"]) if alone else (payload["permit_args"], payload["permit_kwargs"])
     near = near_kwargs(permit_kw)
     if near is not None:
         for args, kw, permit in ((payload["args"], near_kwargs(payload["kwargs"]) or payload["kwargs"], False),
-                                 (payload["permit_args"], near, True)):
-            got = fn(*args, **{**kw, "deadline": sooner(kw.get("deadline"), time.monotonic() + HOME_NEAR_S)})
+                                 *(() if alone else ((permit_args, near, True),))):
+            got = fn(*args, **{**kw, "deadline": until(kw, HOME_NEAR_S, 0.25)})  # most of a short time is the usual tries'
             if got.success:
-                return got, permit, True, False
-    travel, config = permit_kw.get("travel_config"), payload["permit_args"][-1]
-    room = float((travel or config).clearance_m) - begins_less(payload)
+                return (got, permit, True, False), False
+    travel, config, less = permit_kw.get("travel_config"), permit_args[-1], begins_less(payload)
+    room = float((travel or config).clearance_m) - less
     if room <= 0.0:
-        return None
-    kw = {**(near or permit_kw), "travel_config": None if travel is None else dataclasses.replace(travel, clearance_m=room),
-          "deadline": sooner(permit_kw.get("deadline"), time.monotonic() + HOME_LAST_S)}
-    got = fn(*payload["permit_args"][:-1], dataclasses.replace(config, clearance_m=room), **kw)
-    return (got, False, near is not None, True) if got.success else None
+        return None, False
+    config, travel = (None if c is None else dataclasses.replace(c, clearance_m=room, collision_step_m=HOME_STEP_M) for c in (config, travel))
+    kw = {**(near or permit_kw), "travel_config": travel,
+          "known_more_m": less, "deadline": until(permit_kw, max(HOME_LAST_S, float(payload.get("home_s") or 0.0)))}
+    got = fn(*permit_args[:-1], config, **kw)
+    return ((got, False, near is not None, True), False) if got.success else (None, _out_of_time(got))
 
 
 def _leg_fn(pm, payload: dict):
@@ -713,9 +725,9 @@ def _run(name: str, payload: dict):
             first_backoff = getattr(result, "start_backoff", None)
             result = fn(*payload["tight_args"], **payload["tight_kwargs"])
             tight = True
-        near_from, near_late, near_try, ends_near = None, False, None, False
-        if payload["kind"] == "return" and result.status == "invalid_goal" and "permit_args" in payload and begins_less(payload):
-            got = _home_by_a_wall(fn, payload)
+        near_from, near_late, near_try, ends_near, home_late = None, False, None, False, False
+        if payload["kind"] == "return" and result.status == "invalid_goal" and begins_less(payload):
+            got, home_late = _home_by_a_wall(fn, payload)
             if got is not None:
                 result, tight, (permit, near_from, ends_near) = got[0], False, (got[1], first if got[2] else None, got[3])
         near = (near_kwargs(payload["kwargs"]) if not getattr(result, "success", True)
@@ -748,7 +760,7 @@ def _run(name: str, payload: dict):
 
         # plan 2026-12-17-standing-detour-second-try: no way by the job's own deadline -- whatever the status says
         until = payload["kwargs"].get("deadline")
-        late = (near_late or permit_late or isinstance(until, float) and time.monotonic() >= until) \
+        late = (near_late or permit_late or home_late or isinstance(until, float) and time.monotonic() >= until) \
             and not getattr(result, "success", True)
         # 8.1 follow-up: a blocked replan's job carries the current path (``same_as``); others' answers are as before
         same, short = same_as_answer(result, payload.get("same_as")), None

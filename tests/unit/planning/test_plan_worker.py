@@ -1248,7 +1248,7 @@ def test_a_way_planned_ahead_is_begun_where_the_truck_stopped_short_of_its_start
     assert pw._from_here(replace(way, directions=gears), Pose2D(gear * 0.05, 0.0, 0.0)) is None
 
 
-def _home_beside_a_wall(gap_m, **kw):
+def _home_beside_a_wall(gap_m, cell_m=0.02, **kw):
     """The way home to a place ``gap_m`` beside a wall's marks, as the core asks it: the planner's own clearance, the
     permission's, and none for the start alone."""
     import dataclasses
@@ -1262,7 +1262,7 @@ def _home_beside_a_wall(gap_m, **kw):
     walls = [Rectangle(0.0, g.unloaded_footprint.half_width_m + gap_m + 0.10, 1.6, 0.20, 0.0)]
     sc = pm.TransportScenario(seed=0, start_rear=home, pickup=pm.PalletSite(5.0, 0.0, 0.0), destination=pm.PalletSite(5.0, 0.0, 0.0),
                               props=(), bounds=Bounds(-4.0, 8.0, -4.0, 4.0))
-    grid, cfg = rasterize(walls, sc.bounds, 0.02), pm.make_transport_planner_config()
+    grid, cfg = rasterize(walls, sc.bounds, cell_m), pm.make_transport_planner_config()
 
     def ask(clearance_m):
         return (sc, start, home, dataclasses.replace(cfg, clearance_m=clearance_m))
@@ -1288,3 +1288,105 @@ def test_the_way_home_ends_beside_a_wall_as_near_as_a_mission_begins_there(gap_m
     assert got.get("ends_near", False) is (gap_m < 0.10) and got["tight"] is False
     hull = SyntheticMissionGeometry().unloaded_footprint
     assert min(ba.fork_clearance(p, hull, w) for p in np.asarray(got["result"].poses) for w in walls) >= 0.01 - 1e-6
+
+
+def test_the_way_home_beside_a_wall_in_a_narrow_aisle_too():
+    """Its planner's own clearance is the permission's, 6 cm: the core then sends no try at the permission's, and the last one was never made
+    (Codex)."""
+    import dataclasses
+
+    _, job = _home_beside_a_wall(0.055, 0.01, begins=pw.AISLE_LESS_M)
+    job["args"] = (*job["args"][:-1], dataclasses.replace(job["args"][-1], clearance_m=0.06))
+    del job["permit_args"], job["permit_kwargs"]
+    got = pw._run("leg", job)
+    assert got["result"].success and got["ends_near"] is True and got["tight"] is False
+    assert pw._run("leg", {**job, "begins": None})["result"].status == "invalid_goal"
+
+
+@pytest.mark.parametrize("gap_m, goes", [(0.045, False), (0.065, True)])
+def test_the_way_home_beside_a_wall_keeps_its_distance_to_what_is_known_by_its_place(gap_m, goes):
+    """The nearer last try is for the grid's marks: past a pallet put down it keeps the permission's 6 cm, seen by the LiDAR or not (Codex)."""
+    import dataclasses
+
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Bounds
+
+    _, job = _home_beside_a_wall(0.04, begins=True)
+    g, sc = pm.SyntheticMissionGeometry(), job["args"][0]
+    beside = pm.PalletSite(1.8, -(g.unloaded_footprint.half_width_m + gap_m + g.pallet_width_m / 2), 0.0)
+    shut = Bounds(-4.0, 8.0, -(g.unloaded_footprint.half_width_m + 0.10), g.unloaded_footprint.half_width_m + 0.10)  # no way round it
+    sc = dataclasses.replace(sc, destination=beside, bounds=shut)
+    job.update({k: (sc, *job[k][1:]) for k in ("args", "permit_args", "tight_args")})
+    got = pw._run("leg", job)
+    assert got["result"].success is goes, got["result"].status
+    assert got.get("ends_near", False) is goes
+
+
+def test_a_last_try_home_that_ran_out_of_its_time_is_asked_again_longer(monkeypatch):
+    """Not no way: with the ten seconds it always had, a way that takes eleven was never found (Codex)."""
+    from types import SimpleNamespace
+
+    _, job = _home_beside_a_wall(0.04, begins=True)
+    seen, told = [], pw.time.monotonic()
+
+    def leg(*args, deadline=None, **kw):
+        if args[-1].clearance_m < 0.02 and args[-1].clearance_m > 0.0:
+            seen.append(deadline - told)
+            return SimpleNamespace(success=False, status="timeout")
+        return SimpleNamespace(success=False, status="invalid_goal")
+    monkeypatch.setattr(pw, "_leg_fn", lambda pm, payload: leg)
+    for k in ("kwargs", "permit_kwargs", "tight_kwargs"):
+        job[k] = {**job[k], "deadline": None}
+    assert pw._run("leg", job)["late"] is True
+    pw._run("leg", {**job, "home_s": 60.0})
+    assert seen == pytest.approx([pw.HOME_LAST_S, 60.0], abs=1.0)
+
+
+def test_a_short_time_left_is_mostly_the_usual_tries(monkeypatch):
+    from types import SimpleNamespace
+
+    _, job = _home_beside_a_wall(0.04, begins=True)
+    grid, seen, began = job["kwargs"]["occupancy"], [], pw.time.monotonic()
+    monkeypatch.setattr(pw, "near_kwargs", lambda kw: dict(kw))
+
+    def leg(*args, deadline=None, **kw):
+        seen.append((args[-1].clearance_m, deadline - began))
+        return SimpleNamespace(success=False, status="invalid_goal")
+    monkeypatch.setattr(pw, "_leg_fn", lambda pm, payload: leg)
+    for k in ("kwargs", "permit_kwargs", "tight_kwargs"):
+        job[k] = {**job[k], "occupancy": grid, "deadline": began + 8.0}
+    pw._run("leg", job)
+    assert [round(s) for _, s in seen[2:5]] == [2, 2, 8] and seen[4][0] == pytest.approx(0.01), seen
+
+
+@pytest.mark.parametrize("aside_m", [0.0, 0.01, 0.02])
+def test_the_way_home_comes_to_where_the_truck_can_stand(aside_m):
+    """Judged between samples 6 cm apart a way kept 3 cm more than the stand at its end: home could be stood at, and never come to."""
+    from forklift_core.planning.geometry import Pose2D
+
+    _, job = _home_beside_a_wall(0.06, 0.05, begins=True)
+    for k in ("args", "permit_args", "tight_args"):
+        job[k] = (job[k][0], Pose2D(3.3, aside_m, 0.0), Pose2D(0.0, aside_m, 0.0), job[k][-1])
+    got = pw._run("leg", job)
+    assert got["result"].success and got["ends_near"] is True
+
+
+@pytest.mark.parametrize("begins", [True, pw.AISLE_LESS_M])
+def test_home_is_come_to_no_nearer_than_a_mission_may_begin(monkeypatch, begins):
+    """One allowance for both, taken from the permission's clearance."""
+    from types import SimpleNamespace
+
+    _, job = _home_beside_a_wall(0.0, begins=begins)
+    asked = []
+
+    def leg(*args, **kw):
+        asked.append(args[-1].clearance_m)
+        return SimpleNamespace(success=False, status="invalid_goal")
+    monkeypatch.setattr(pw, "_leg_fn", lambda pm, payload: leg)
+    pw._run("leg", job)
+    home = min(c for c in asked if c > 0.0)
+    begun = []
+    monkeypatch.setattr(pw, "_mission", lambda pm, payload: begun.append(payload["kwargs"]["permit_clearance_m"]) or {
+        "result": SimpleNamespace(success=True, status="success"), "trace": []})
+    pw._to_begin(None, {"kwargs": {"permit_clearance_m": 0.06}, "begins": begins}, {"result": SimpleNamespace(success=False, status="approach:invalid_start")})
+    assert home == pytest.approx(begun[0]) and home == pytest.approx(0.06 - pw.begins_less({"begins": begins}))

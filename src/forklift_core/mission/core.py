@@ -12690,8 +12690,8 @@ class MissionCore:
             payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
-            if self.real_transport_core() and not blocked_:
-                payload["begins"] = self._begins_less()
+            if self.real_transport_core():  # round something in its way too: home is where it was
+                payload.update(begins=self._begins_less(), home_s=max(left_, 0.0))
         # the need ends after its limit: no first try with steering room in front of the search, which may use it up
         # (8 s against 22 s for one transport, 2026-12-17)
         steering_room(payload, drop=True)
