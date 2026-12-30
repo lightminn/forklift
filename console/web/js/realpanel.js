@@ -581,7 +581,8 @@ const WARN_TEXT = {
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
   waits_for_scans: () => "라이다가 끊겼습니다 · 돌아오면 주변과 위치를 새로 보고 스스로 다시 갑니다",
   imu_watch_off: () => "기울기 센서 값이 오지 않아 기울기 감시 없이 갑니다 · 차가 기울어도 스스로 서지 않습니다",
-  board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
+  board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다"
+    : w.why === "board_late" ? "보드가 잠깐 늦어 섰습니다 · 라이다로 자리를 맞추고 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
   play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",

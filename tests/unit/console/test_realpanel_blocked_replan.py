@@ -60,6 +60,7 @@ out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
 out.blockedHome = P.runWarningRows({...st([]), blocked_wait: {phase: "return_home", since_s: 90.2, limit_s: null, tries: 6}});
+out.boardLate = P.runWarningRows(st([{kind: "board_let_go", mission_id: 2, phase: "transport", why: "board_late"}]));
 out.covered = P.runWarningRows({...st([]), covered_wait: {phase: "approach", since_s: 75.2, sectors: [8, 9]}});
 out.slam = P.runWarningRows({...st([]), slam_wait: {since_s: 2.4, limit_s: 5}});
 out.liveDrop = P.runWarningRows({...st([]), live_search: {phase: "transport", failed: 1, since_s: 212.4}});
@@ -149,6 +150,11 @@ def test_a_standing_search_shows_what_it_does_and_how_long(tmp_path):
 def test_the_wait_before_a_blocked_way_is_counted_to_its_end(tmp_path):
     (row,) = run(tmp_path)["blocked"]
     assert "앞이 막혀 기다리는 중 22 s / 60 s" in row["text"] and "팔레트 접근" in row["text"]
+
+
+def test_a_board_late_once_is_told_as_that(tmp_path):
+    (row,) = run(tmp_path)["boardLate"]
+    assert "보드가 잠깐 늦어 섰습니다" in row["text"] and "이어서 갑니다" in row["text"]
 
 
 def test_a_wait_for_the_position_says_how_long_and_that_the_truck_stands(tmp_path):
