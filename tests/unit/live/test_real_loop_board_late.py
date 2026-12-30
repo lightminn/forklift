@@ -8,6 +8,7 @@ import pytest
 from forklift_core.live import real_autonomy as ra
 from forklift_core.live import real_loop as rl
 from forklift_core.mcu_link.messages import FaultFlag
+from test_real_loop_imu import tilted
 from test_real_loop_operator_wait import at, run_until, seconds
 from test_real_loop_rearm import STAGES, kept, rearms
 from test_real_loop_silence import told
@@ -72,13 +73,18 @@ def test_before_the_arm_it_is_a_break_as_before():
 
 
 def test_a_tilt_that_held_long_enough_in_the_same_tick_is_not_hidden():
+    """12 degrees for the watch's 0.3 s, which end in the very tick of the gap; level again before the truck arms anew."""
     r = at("transport", imu=True)
     run_until(r, lambda rec: r.loop.odom_travel > 0.1 and r.permit.state == ra.DRIVING, 1500)
-    judge = r.loop.imu_watch.judge
-    r.loop.imu_watch.judge = lambda now_ns: "watch_tilt" if r.mcu.faults & FaultFlag.ENCODER_GAP else judge(now_ns)
-    late(r, 0.2)
-    seconds(r, 1.0)
-    assert "watch_tilt" in str(r.permit.reason) and not rearms(r)
+    r.imu.accel = tilted(12)
+    r.tick(15)
+    assert r.permit.state == ra.DRIVING  # the next tick is the watch's
+    r.mcu.faults |= FaultFlag.ENCODER_GAP
+    r.tick(3)
+    r.imu.accel = tilted(0)
+    r.mcu.faults &= ~FaultFlag.ENCODER_GAP
+    seconds(r, 3.0)
+    assert "watch_tilt" in str(r.permit.reason) and r.permit.state == ra.LATCHED and not rearms(r)
 
 
 @pytest.mark.parametrize("held, goes", [(False, True), (True, False)])
