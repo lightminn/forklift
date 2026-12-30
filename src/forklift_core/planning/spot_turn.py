@@ -260,9 +260,9 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
     return ha._failure("no_path")
 
 
-def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), first=None) -> ha.PlanResult:
+def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), more=None) -> ha.PlanResult:
     """``plan_hybrid_astar``, and where it finds nothing in a short time ``lined_up`` and ``plan``; then the usual search again, in the
-    rest. ``first``: (share of the time, s at most) the usual search has before the others, for ``SHORT_SHARE``."""
+    rest. ``more``: (share of the time, s at most) the usual search has once more where the joins by one curve have none, before the longer joins."""
     began, extra = time.monotonic(), {"barred": barred} if barred else {}
     short_s = None if deadline is None else SHORT_SHARE * max(deadline - began, 0.0)
     around, rest = (obstacles, footprint, bounds, config), dict(occupancy=occupancy, deadline=deadline, barred=barred)
@@ -270,7 +270,7 @@ def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *,
     def usual(until):
         return ha.plan_hybrid_astar(start, goal, *around, occupancy=occupancy, deadline=until, **extra)
 
-    got = usual(None if deadline is None else began + (short_s if first is None else min(first[0] * max(deadline - began, 0.0), first[1])))
+    got = usual(None if deadline is None else began + short_s)
     if got.success or got.status in ("invalid_start", "invalid_goal"):
         return got
     lined = lined_up(start, goal, *around, **rest, shots=True)
@@ -279,6 +279,10 @@ def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *,
     turned = plan(start, goal, *around, **rest, shots=True)
     if turned.success and gear_changes(turned) <= FEW_CHANGES:
         return turned
+    if more is not None and not turned.success and got.status == "timeout" and (now := time.monotonic()) < deadline:
+        got = usual(now + min(more[0] * (deadline - now), more[1]))
+        if got.success:
+            return got
     lined = lined_up(start, goal, *around, **rest, each_s=short_s)
     if lined is not None and (not turned.success or gear_changes(lined) < gear_changes(turned)):
         return lined

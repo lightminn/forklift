@@ -169,9 +169,9 @@ NARROW_PAD_M, NARROW_EXTRA_M, NARROW_PLAN_S = 0.05, 0.01, 60.0
 # rows gone (``DriveMap.thinned``), 6 cm off the pallet as marked either way. The share of what is left of the time each but the last may
 # take. Of 1.98 m a map the truck made left 1.92 (ws1 34211-34223)
 NARROW_LESS, NARROW_SHARES = ((0.06, 0.0), (0.04, 0.02)), (0.25, 0.4)
-# of each of those the usual search's own part before turning on the spot is tried: (share, s at most). A tenth, as elsewhere, was 1.5 to 2.7 s, and
-# the way home out of an aisle took it 4 to 5 s on UBAI: not found in 120 s, three times over (mock, 2026-12-31)
-NARROW_FIRST = 0.5, 10.0
+# of what is left of each of those, the usual search's once more where the joins by one curve have none: (share, s at most). A tenth, as elsewhere, was
+# 1.5 to 2.7 s, and the way home out of an aisle took it 4 to 5 s on UBAI: not found in 120 s, three times over (mock, 2026-12-31)
+NARROW_MORE = 0.5, 10.0
 # how near a way held in an aisle counts as driven again (m, rad): its strokes are 6-12 cm, and the usual 15 cm and 10 deg shut every one
 # of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27). Each stroke turns the truck
 # 4-5 deg: with 2.5 deg the way that goes ahead first was still left out, with 1.5 it is found
@@ -548,7 +548,7 @@ def way_search(goal: dict, nearer=()):
         for (clear, grid), share in zip(((config.clearance_m, kw.pop("occupancy", None)), *nearer), (*NARROW_SHARES[:len(nearer)], 1.0), strict=True):
             until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
             got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
-                                   occupancy=grid, first=NARROW_FIRST, **kw)
+                                   occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
             first = got if first is None or got.status == "timeout" else first  # out of time in one of them is not a no

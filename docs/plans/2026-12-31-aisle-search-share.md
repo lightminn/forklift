@@ -1,6 +1,6 @@
 # In an aisle the usual search gets time enough
 
-2026-12-31. `planning/spot_turn.py` (`search`), `tools/goto_drive.py` (`NARROW_FIRST`).
+2026-12-31. `planning/spot_turn.py` (`search`), `tools/goto_drive.py` (`NARROW_MORE`).
 
 ## What happened
 
@@ -10,8 +10,8 @@ been given 1.5, 2.4 and 6.0 at most, a tenth of each step's share, and turning o
 
 ## The change
 
-In each of an aisle goal's three steps the usual search has half of the step's share, 10 s at most, before the others: 7.5, 9 and 10 s where each uses up its time. Elsewhere,
-trailers too, a tenth as before. A place that has only a turn on the spot waits up to 8 s longer for it in each step. Nothing about the distances kept is changed.
+In each of an aisle goal's three steps the usual search has its tenth, then the ways of one curve are tried as before, a second or two; where those have none the usual search
+has half of what is left of the step, 10 s at most, before the longer joins. Elsewhere, trailers and the operating mode too, as before. Nothing about the distances kept is changed.
 
 The client may look for a place for 120 s and the round's tool waited 120 s for its answer: it gave up just before and asked the same again. It waits 135 s now,
 for the front of a pallet and for the place to put.
