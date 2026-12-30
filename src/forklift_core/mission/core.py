@@ -9505,6 +9505,7 @@ class MissionCore:
     # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md): the real core's records, never set off it
     _limit_trace = None  # this tick's traced questions of _direction_limits (permission() only)
     _occupied_cells = None  # the cells behind this tick's occupied zero (D3)
+    _held_xy = None  # (why, places) of this tick's zero, occupied or not seen, on the installed map (the loop takes it)
     _raw_tracking = None  # the last tracker update's own leg-end judgement and result (D1)
 
     def _speed_hold(self, speed: SafetySpeed) -> bool:
@@ -9804,10 +9805,12 @@ class MissionCore:
     def _note_occupied_cells(self, allowed: float, why: str, path_check) -> None:
         """D3 (Codex plan r2 P2-2): the cells behind this tick's occupied zero, as world centres on the installed
         snapshot -- the permission's own path-blocked stop's ``check_now`` cells, or the deciding question's winning
-        check (its stop arc or its path); None without an occupied zero."""
-        if not (allowed == 0.0 and why == "occupied"):
-            self._occupied_cells = None
+        check (its stop arc or its path); None without an occupied zero. ``_held_xy`` names those of a zero for what is
+        not seen as well, and the place itself of a thing on no map (``new_things``), for the page."""
+        self._occupied_cells = self._held_xy = None
+        if allowed != 0.0 or why not in ("occupied", "unknown"):
             return
+        new_ = None
         cells = ()
         if path_check is not None:
             cells, source = tuple(getattr(path_check, "blocked_cells", ()) or ()), "path_blocked"
@@ -9818,6 +9821,7 @@ class MissionCore:
             source = ans_.get("branch")
             arc_ = source in ("stop_arc", "against_path_arc", "stop_arc_only")  # Codex impl r1 P2-1: every arc branch
             cells = tuple((ans_.get("arc_cells") if arc_ else ans_.get("path_cells")) or ())
+            new_ = ans_.get("new_thing")
         layer_ = (self.obstacle or {}).get("layer")
         snap_ = getattr(getattr(layer_, "permission", None), "snapshot", None)
         try:
@@ -9825,6 +9829,9 @@ class MissionCore:
         except (AttributeError, TypeError, ValueError):
             ox = oy = res = None
         xy_ = None if res is None else [[ox + (int(i) + 0.5) * res, oy + (int(j) + 0.5) * res] for i, j in cells[:20]]
+        self._held_xy = why, (xy_ or []) if new_ is None else [new_]
+        if why != "occupied":
+            return
         self._occupied_cells = {"source": source, "cells": [[int(i), int(j)] for i, j in cells[:20]],
                                 "cells_xy": xy_, "applied": self._diag_value(self.obstacle.get("applied")),
                                 "version": self.obstacle.get("version")}
