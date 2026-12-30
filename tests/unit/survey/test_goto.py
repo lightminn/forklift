@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from forklift_core.planning.geometry import Footprint
+from forklift_core.planning.geometry import Footprint, Pose2D
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 from forklift_core.survey import goto
 
@@ -426,9 +426,24 @@ def test_a_spot_near_a_platform_is_moved_no_farther_than_the_plans_own_room_asks
     assert apart(BOARD[:5], s.pose, (1.42, 0.17, 0.36)) >= 0.15  # the plan's 10 cm and the platform's 5: as on any way
 
 
+@pytest.mark.parametrize("y", [-0.95, -1.05])
+def test_a_spot_with_all_its_room_is_planned_to_as_before(y):
+    """The same one search to the same place: nothing of the finer steps nor of the last straight."""
+    fp, start, plans = goto.grown(FP, [1.42, 0.17, 0.36]), (0.0, 0.0, 0.0), []
+    m = room().round_platforms([BOARD], start, fp, 0.10)
+
+    def plan(a, b, *args, **kw):
+        plans.append((b.x_m, b.y_m, b.yaw_rad))
+        return plan_hybrid_astar(a, b, *args, **kw)
+
+    s = goto.snap_goal(m, fp, PLANNER, start, (1.4660, y), -0.04363, clearance_m=0.10, back_m=0.75, plan=goto.straight_to(plan))
+    assert s.moved_m == 0.0 and plans == [pytest.approx((1.4660, y, -0.04363))]
+    was = plan_hybrid_astar(Pose2D(*start), Pose2D(1.4660, y, -0.04363), (), fp, m.bounds(), PLANNER, occupancy=m.grid())
+    assert np.array_equal(np.asarray(s.plan.poses), np.asarray(was.poses))
+
+
 def test_a_goal_the_search_would_not_close_on_is_come_to_straight():
     """Beside the board the search ran out its 3 s, or went 6.7 m for 4.8."""
-    from forklift_core.planning.geometry import Pose2D
 
     fp, start, end = goto.grown(FP, [1.42, 0.17, 0.36]), Pose2D(0.0, 0.0, 0.0), Pose2D(1.4552, -0.7950, -0.04363)
     m = room().round_platforms([BOARD], (0.0, 0.0, 0.0), fp, 0.10)
