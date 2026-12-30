@@ -123,12 +123,22 @@ def erode(mask, radius: int):
     return out
 
 
+_RAYS: tuple | None = None  # the last (camera, its turn) and its rays: one frame's steps ask for them three times
+
+
 def pixel_rays(scene: SceneInput):
-    """Base-frame ray per pixel with unit optical z: point = camera + axial_depth * ray."""
+    """Base-frame ray per pixel with unit optical z: point = camera + axial_depth * ray. Not to be written to."""
+    global _RAYS
     k = scene.intrinsics
+    key, last = (k.width, k.height, k.fx, k.fy, k.cx, k.cy, np.asarray(scene.base_from_optical.rotation, float).tobytes()), _RAYS
+    if last is not None and last[0] == key:
+        return last[1]
     v, u = np.indices((k.height, k.width))
     optical = np.stack(((u - k.cx) / k.fx, (v - k.cy) / k.fy, np.ones(u.shape)), axis=-1)
-    return optical @ np.asarray(scene.base_from_optical.rotation, float).T
+    rays = optical @ np.asarray(scene.base_from_optical.rotation, float).T
+    rays.flags.writeable = False
+    _RAYS = key, rays
+    return rays
 
 
 def camera_xyz(scene: SceneInput):

@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from forklift_core.perception import fast
 from forklift_core.perception.bundled_pallet import BundledPalletSpec, bundled_boxes
 
 AROUND_M = 0.08      # the rays over the pallet's footprint, larger by this all round
@@ -30,7 +31,12 @@ def fused(depths) -> np.ndarray:
         return z[0]
     z = np.where(np.isfinite(z) & (z > 0), z, np.inf)
     n = np.isfinite(z).sum(axis=0)
-    z.sort(axis=0)  # the unmeasured last
+    if len(z) == 3:
+        a, b = np.minimum(z[0], z[1]), np.maximum(z[0], z[1])
+        c = np.minimum(b, z[2])
+        z = np.stack((np.minimum(a, c), np.maximum(a, c), np.maximum(b, z[2])))
+    else:
+        z.sort(axis=0)  # the unmeasured last
     lo, hi = np.maximum(n - 1, 0) // 2, n // 2
     hi = np.minimum(hi, np.maximum(n - 1, 0))
     mid = (np.take_along_axis(z, lo[None], 0)[0] + np.take_along_axis(z, hi[None], 0)[0]) / 2.0
@@ -53,11 +59,20 @@ class _Drawing:
             floor = np.where(rays[:, 2] < 0, -self.o[2] / rays[:, 2], FAR_M)
             self.up = 1.0 / rays[:, 2]
         self.floor = np.minimum(floor, FAR_M)
+        self.fast = None
+        self.kernels = fast.kernels()
+        if self.kernels is not None:
+            self.fast = (*(np.ascontiguousarray(v, float) for v in (self.d, self.up, self.floor, self.z)),
+                         np.array([np.min(self.lo, axis=0), *self.lo]), np.array([np.max(self.hi, axis=0), *self.hi]))
+            self.out = np.empty(len(self.z))
 
     def off(self, pose, cap: float) -> float:
         x, y, yaw = pose
         c, s = math.cos(yaw), math.sin(yaw)
         ox, oy = c * (self.o[0] - x) + s * (self.o[1] - y), -s * (self.o[0] - x) + c * (self.o[1] - y)
+        if self.fast is not None:
+            self.kernels.off(*self.fast, ox, oy, self.o[2], c, s, cap, self.out)
+            return float(self.out.mean() / cap)
         with np.errstate(divide="ignore", invalid="ignore"):
             ix, iy = 1.0 / (c * self.d[:, 0] + s * self.d[:, 1]), 1.0 / (-s * self.d[:, 0] + c * self.d[:, 1])
         t = self.floor

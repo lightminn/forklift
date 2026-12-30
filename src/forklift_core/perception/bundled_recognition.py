@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from forklift_core.perception import fast
 from forklift_core.perception.bundled_pallet import BundledPalletSpec
 
 
@@ -345,6 +346,8 @@ def _slab(origin, dirs, centre, size, yaw, turned=None):
     o = (np.asarray(origin, float) - centre) @ rot
     d = dirs @ rot if turned is None else turned
     half = np.asarray(size, float) / 2
+    if (k := fast.kernels()) is not None and np.isfinite(o).all():
+        return k.slab(np.ascontiguousarray(d), o, half)
     with np.errstate(divide="ignore", invalid="ignore"):
         t1, t2 = (-half - o) / d, (half - o) / d
     lo, hi = np.fmin(t1, t2), np.fmax(t1, t2)

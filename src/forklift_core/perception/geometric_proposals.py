@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from forklift_core.perception import fast
 from forklift_core.perception.instance_fit import FitFailure, FitParams, camera_xyz, fit_faces, pixel_rays
 from forklift_core.perception.instance_proposals import InstanceProposal
 
@@ -80,6 +81,8 @@ class GeometricResult:
 
 def _components(keep, depth, params):
     """Labels (-1 outside) of keep's 8-neighbour components linked by the depth rule (numpy union-find)."""
+    if (k := fast.kernels()) is not None:
+        return k.components(np.ascontiguousarray(keep), np.ascontiguousarray(depth, float), params.jump_c_m, params.jump_d)
     h, w = keep.shape
     idx = np.arange(h * w).reshape(h, w)
     tol = params.jump_c_m + params.jump_d * np.where(np.isfinite(depth), depth, 0.0)
@@ -238,11 +241,11 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
     labels = _components(keep, depth, params)
     inside = None if crop is None else _crop_box(points, r, crop)
     found, failures = [], []
-    counter = None
+    counter = fast.counter()
     if bundled_params is not None and getattr(bundled_params, "ransac_count_gpu", False):
         from forklift_core.perception import ransac_gpu
 
-        counter = ransac_gpu.counter()  # None without a usable GPU: the CPU loop, the same faces
+        counter = ransac_gpu.counter() or counter  # None without a usable GPU: counted here, the same faces
     all_labels, sizes = np.unique(labels[labels >= 0], return_counts=True)
     small = [lab for lab, n in zip(all_labels, sizes) if n < params.min_pixels]
     small_px = None  # built on the first component that needs it

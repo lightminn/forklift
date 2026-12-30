@@ -235,7 +235,7 @@ def install(cfg: dict) -> None:
         all_ = np.frombuffer((at / "pallet_now").read_bytes(), "<f8").reshape(-1, 3)
         return all_.tolist(), struct.unpack("<7d", (at / "truth_now").read_bytes())[1:4]
 
-    def make_read(mount, pool=None, gate=None):
+    def make_read(mount, pool=None, gate=None, ahead=None):
         cam_x = where["cam_x"] = float(mount.transform[0, 3])
         if cfg.get("truth_seed") is not None and "truth_at" not in where:
             where["truth_at"] = truck_errors.Truth(cfg["axis_log"], cfg["truth_seed"] if cfg.get("wheels_err") else None).follow()

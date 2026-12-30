@@ -92,6 +92,42 @@ def test_c_observes_n_c_frames_around_bs_face_and_gives_one_c_candidate_with_bs_
     assert cand.parent_serial == reg["register_serial"] and cand.openings_through
 
 
+@pytest.mark.parametrize("breaks", [False, True])
+def test_cs_look_is_begun_with_its_first_frame_about_the_place_it_ends_up_read_for(breaks):
+    """docs/plans/2026-12-30-pallet-read-time.md: what the reader is told ahead is what the worker asks of it in the end."""
+    import dataclasses
+
+    from forklift_core.perception.bundled_recognition import BundledParams
+
+    class Ahead:
+        def __init__(self):
+            self.begun, self.drops = [], 0
+
+        def begin(self, *a):
+            self.begun.append(a)
+            if breaks:
+                raise RuntimeError
+
+        def drop(self):
+            self.drops += 1
+
+    r = rig()
+    c_ready(r)
+    s, asked = r.loop.recognition.s, []
+    s.params, s.read_ahead, real = BundledParams(whole_frames=3), Ahead(), r.reads.__call__
+    s.worker._read = lambda *a: (asked.append(a), real(*a))[1]  # noqa: SLF001
+    _, st = observe_c(r)
+    assert st["observe"]["status"] == "c_result"
+    ((_t, n, params, through),), (frames, _spec, stage, told, said) = s.read_ahead.begun, asked[-1]
+    assert stage == "C" and n == N_C == len(frames) and (params, through) == (told, said) and params.look_at is not None
+    assert s.read_ahead.drops
+    observe_c(r)
+    assert len(s.read_ahead.begun) == 2  # once a look
+    s.params = dataclasses.replace(s.params, whole_frames=0)
+    observe_c(r)
+    assert len(s.read_ahead.begun) == 2
+
+
 def test_c_on_another_pallet_than_the_handoffs_is_refused():
     r = rig()
     reg = c_ready(r)

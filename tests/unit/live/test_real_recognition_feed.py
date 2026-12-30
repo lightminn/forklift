@@ -1215,3 +1215,242 @@ def test_cs_frames_are_read_three_together_by_the_pallets_whole_shape(pool):
     assert rp.DEFAULT_READ.endswith(":read_frame")
     # B, or a C without a place told, reads frame by frame
     assert len(feed.make_read(mount)(given[:2], spec, "C", BundledParams(whole_frames=3), True)) == 2
+
+
+# --- the look read while it is taken (docs/plans/2026-12-30-pallet-read-time.md) --------------------------------------
+class _Coming:
+    """An adapter whose frames come as ``more`` says."""
+
+    def __init__(self, frames):
+        self.frames, self.n = frames, 0
+
+    def now_ns(self):
+        return 0
+
+    def more(self, n):
+        self.n += n
+
+    def window(self, _from, _to, n, min_n=None):
+        from types import SimpleNamespace
+
+        got = self.frames[:self.n][-n:]
+        return SimpleNamespace(frames=tuple(got)) if len(got) >= (min_n or n) else None
+
+
+class _TellsPool:
+    """Reads nothing: says which frames it was given, and when."""
+
+    def __init__(self):
+        self.state, self.reason, self.given, self.calls = "ready", None, [], 0
+
+    def read(self, scenes, spec, stage, params, through, dropped=None):
+        self.calls += 1
+        out = []
+        for s in scenes:
+            self.given.append(tuple(x.captured_at_ns if hasattr(x, "captured_at_ns") else x for x in s))
+            out.append(tuple(bd.FrameRead((), counts={"whole:nothing_measured": 1}) for _ in s))
+        return out
+
+
+def _ahead(n=15):
+    import dataclasses
+
+    from forklift_core.perception.bundled_recognition import BundledParams
+
+    z = np.full((6, 8), 1000, np.uint16)
+    frames = [{"frame_number": 100 + i, "t0_ns": 1 + i, "t1_ns": 2 + i, "z16": z, "depth_scale": 0.001, "intrinsics": INTR, "lift_m": 0.0} for i in range(n + 3)]
+    mount = feed.Mount(transform=np.eye(4), record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    coming, pool, spec = _Coming(frames), _TellsPool(), object()
+    params = dataclasses.replace(BundledParams(whole_frames=3), look_at=(0.8, 0.0, 0.0, 0.3, 20.0))
+    ahead = feed.ReadAhead(coming, mount, pool, spec)
+    return frames, coming, pool, spec, params, ahead, feed.make_read(mount, pool, None, ahead)
+
+
+def _until(what):
+    import time
+
+    end = time.monotonic() + 5.0
+    while not what():
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def test_a_looks_first_frames_are_read_while_the_later_ones_come():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    ahead.begin(0, 15, params, True)
+    coming.more(3)
+    _until(lambda: len(pool.given) == 1)
+    coming.more(5)
+    _until(lambda: len(pool.given) == 2)  # eight have come: two threes
+    coming.more(7)
+    got = read(frames[:15], spec, "C", params, True)
+    assert len(got) == 15 and pool.calls == 1 and [len(g) for g in pool.given] == [3] * 5
+    ahead.drop()
+
+
+def test_a_look_that_came_to_be_of_other_frames_is_read_from_its_own():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    ahead.begin(0, 15, params, True)
+    coming.more(6)
+    _until(lambda: len(pool.given) == 2)
+    got = read(frames[1:16], spec, "C", params, True)  # the first was not among them after all
+    assert len(got) == 15 and pool.calls == 2 and [len(g) for g in pool.given[-5:]] == [3] * 5
+
+
+@pytest.mark.parametrize("other", ["place", "openings", "spec"])
+def test_what_was_read_about_another_place_is_not_used(other):
+    import dataclasses
+
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    ahead.begin(0, 15, params, True)
+    coming.more(15)
+    _until(lambda: len(pool.given) == 4)
+    if other == "place":
+        params = dataclasses.replace(params, look_at=(0.9, 0.0, 0.0, 0.3, 20.0))
+    read(frames[:15], object() if other == "spec" else spec, "C", params, other != "openings")
+    assert pool.calls == 2 and len(pool.given) == 4 + 5
+
+
+def test_a_look_cut_short_is_read_whole_with_what_came():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    ahead.begin(0, 15, params, True)
+    coming.more(8)
+    _until(lambda: len(pool.given) == 2)
+    assert len(read(frames[:8], spec, "C", params, True)) == 8  # threes of eight are 3 and 5: the second is read again
+    assert [len(g) for g in pool.given] == [3, 3, 3, 5]
+
+
+def test_a_look_given_up_leaves_the_readers_to_the_next():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    ahead.begin(0, 15, params, True)
+    coming.more(3)
+    _until(lambda: len(pool.given) == 1)
+    thread = ahead._job["thread"]  # noqa: SLF001
+    ahead.drop()
+    thread.join(2.0)
+    assert not thread.is_alive()
+    ahead.begin(0, 15, params, True)
+    coming.more(12)
+    assert len(read(frames[:15], spec, "C", params, True)) == 15 and pool.calls == 2
+
+
+def test_a_reader_that_dies_meanwhile_leaves_the_look_to_the_way_before():
+    from forklift_core.live import read_pool as rp
+
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    was, pool.read = pool.read, lambda scenes, *a, **kw: (list(scenes), (_ for _ in ()).throw(rp.ChildFailed("ValueError")))
+    ahead.begin(0, 15, params, True)
+    coming.more(15)
+    begun = ahead._job["thread"]  # noqa: SLF001
+    ahead._job["turn"].wait(0.1)  # noqa: SLF001
+    pool.read = was
+    assert len(read(frames[:15], spec, "C", params, True)) == 15
+    begun.join(2.0)
+    assert not begun.is_alive() and pool.calls == 1
+
+
+def test_nothing_is_begun_where_the_readers_are_not_there():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    pool.state = "broken"
+    ahead.begin(0, 15, params, True)
+    assert ahead._job is None  # noqa: SLF001
+
+
+def _number(pool):
+    """The pool's reads carry their frame's own depth."""
+    def read(scenes, spec, stage, params, through, dropped=None):
+        out = [tuple(bd.FrameRead((), counts={"at": float(x.depth_m[0, 0])}) for x in s) for s in scenes]
+        return out
+    pool.read = read
+
+
+def test_a_given_up_looks_late_read_neither_takes_the_nexts_reads_nor_leaves_it_its_own():
+    """Codex: A waits at the worker, is given up; B begins at the same place; A's read comes first, then B's."""
+    frames, coming, pool, spec, params, ahead, read = _ahead(33)
+    _number(pool)
+    for i, f in enumerate(frames):
+        f["z16"] = np.full((6, 8), 1000 + i, np.uint16)
+    ahead.begin(0, 15, params, True)
+    a = [r.counts["at"] for r in read(frames[:15], spec, "C", params, True)]
+    b = [r.counts["at"] for r in read(frames[18:33], spec, "C", params, True)]
+    alone = feed.make_read(ahead._mount, pool)  # noqa: SLF001
+    assert a == [r.counts["at"] for r in alone(frames[:15], spec, "C", params, True)]
+    assert b == [r.counts["at"] for r in alone(frames[18:33], spec, "C", params, True)] and not set(a) & set(b)
+
+
+@pytest.mark.parametrize("stage", ["B", "C"])
+def test_another_looks_read_does_not_wait_for_the_one_begun(stage):
+    """The begun one holds the readers until its frames are given, which come behind this read at the one worker."""
+    import dataclasses
+    import time
+
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    lock, real = threading.Lock(), pool.read
+
+    def one_at_a_time(*a, **kw):
+        with lock:
+            return real(*a, **kw)
+
+    pool.read = one_at_a_time
+    ahead.begin(0, 15, params, True)
+    coming.more(3)
+    _until(lambda: len(pool.given) == 1)
+    if stage == "B":
+        real_b = pool.read
+        pool.read = lambda scenes, *a, **kw: real_b([(s,) for s in scenes], *a, **kw) if not kw else real_b(scenes, *a, **kw)
+    t = time.monotonic()
+    read(frames[:3], spec, stage, dataclasses.replace(params, look_at=(1.4, 0.0, 0.0, 0.3, 20.0)), True)
+    assert time.monotonic() - t < 2.0
+
+
+def test_nothing_is_begun_while_the_worker_reads_another_look():
+    frames, coming, pool, spec, params, ahead, read = _ahead()
+    with ahead.reading(None, spec, params, True) as early:
+        ahead.begin(0, 15, params, True)
+        assert early is None and ahead._job is None  # noqa: SLF001
+    ahead.begin(0, 15, params, True)
+    assert ahead._job is not None  # noqa: SLF001
+    ahead.drop()
+
+
+def test_a_look_through_the_ring_and_the_reading_processes_is_the_same_begun_early_or_not():
+    import dataclasses
+    import pickle
+
+    from forklift_core.live import read_pool as rp
+    from forklift_core.perception.bundled_recognition import BundledParams
+    from test_bundled_layered_front import _spec
+
+    spec = _spec()
+    frames = _z16_frames(spec, 6, face_x=0.75, y=0.03, yaw_deg=4.0)
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    r, at = _ring(), {"now": 900 * MS}
+    adapter = feed.RingAdapter(r, clock=lambda: at["now"])
+
+    def come(i):
+        r.push("depth", (1000 + i * 67) * MS, 100 + i, 1000.0 + i * 67, HW, _payload(*frames[i][:2]))
+        at["now"] = _now(i)
+
+    params = dataclasses.replace(BundledParams(whole_frames=3, floor_refit=True, blade_way=True), look_at=(0.80, 0.0, 0.0, 0.30, 20.0))
+    pool = rp.ReadPool(workers=2).start()
+    try:
+        _until(lambda: pool.state != "starting") if pool.state != "starting" else pool._starter.join(60.0)  # noqa: SLF001
+        assert pool.state == "ready", pool.reason
+        ahead = feed.ReadAhead(adapter, mount, pool, spec)
+        ahead.begin(950 * MS, 6, params, True)
+        begun = ahead._job  # noqa: SLF001
+        for i in range(4):
+            come(i)
+        _until(lambda: len(begun["given"]) == 1)
+        for i in (4, 5):
+            come(i)
+        w = adapter.window(950 * MS, at["now"], 6)
+        early = feed.make_read(mount, pool, None, ahead)(w.frames, spec, "C", params, True)
+        assert begun["out"] is not None and len(begun["given"]) == 1
+        late = feed.make_read(mount, pool)(w.frames, spec, "C", params, True)
+        alone = feed.make_read(mount)(w.frames, spec, "C", params, True)  # this process reads by numpy
+        told = [[(repr((q.entries, q.floor, q.counts)), pickle.dumps(q.low), pickle.dumps(q.ahead)) for q in reads] for reads in (early, late, alone)]
+        assert told[0] == told[1] == told[2] and "confirmed_shape" in told[0][0][0]
+        assert early.warnings == late.warnings
+    finally:
+        pool.close()
