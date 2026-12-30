@@ -1,6 +1,6 @@
 # The operating run and the moves before a pallet keep off a platform's unseen side
 
-Date: 2026-12-30. Status: implemented, not run on the truck.
+Date: 2026-12-30. Status: implemented, run in the mock, not run on the truck.
 
 ## Why
 
@@ -38,6 +38,24 @@ The same standard plan took 0.21-0.45 s on the laptop, 0.22-0.59 s on these node
 every leg that has no such way, for few more found. Lining up before a pallet took 0.06 s at most on the laptop (1,368 cases).
 
 The 2 s are the whole of it: nothing that the search's shorter tries took is given back.
+
+## One operating mission onto the board of 2026-12-29 (HIL)
+
+`tests/integration/test_real_run_operating_raised_drop.py`: from the floor beside it onto the board and home, its far end not seen, and
+the same board with all sides seen. One run each.
+
+| | far end unseen | all seen |
+|---|---|---|
+| result | complete | complete |
+| time | 272 s | 280 s |
+| driven | 10.6 m | 11.0 m |
+| stood, all of it | 27.8 s | 23.4 s |
+| stood until the pallet was down | 3.6 s | 1.9 s |
+| longest plan | 1.4 s | 0.3 s |
+| went on past the unseen side | no | - |
+
+In both the way home stopped again and again (14 and 12 times, 1.7 s each) for floor the permission had not seen behind the truck. It
+does so with and without an unseen side; why has not been looked into. The five older scenes of the file pass.
 
 ## Codex (once, read-only)
 
