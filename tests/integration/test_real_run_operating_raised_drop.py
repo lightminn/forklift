@@ -181,7 +181,7 @@ def test_the_truck_days_board_with_its_far_end_unseen_is_put_on(mcu_model, tmp_p
     before it nor the place on it. ``as_measured``: beside it, for the ways and the time."""
     there, stop, answered, seen = tmp_path / "under_the_forks", threading.Event(), [], set()
     site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries, product=f"{PRODUCT} ol=1",
-                pallet_size=BUNDLED, pallet_kind="bundled")
+                pallet_size=BUNDLED, pallet_kind="bundled", bounds=[-3.0, 6.0, -3.0, 3.0])  # it turns behind its start: 1 m there stopped it
     put_platform(site.bundle_root, site.map_id, {"id": "board", "pose": on_board(BOARD_DRAWN_M / 2), "surface_m": BOARD_M, "depth_m": BOARD_DRAWN_M,
                                                  "width_m": 0.80, **({"unseen": unseen} if unseen else {})})
     state = tmp_path / "state"
@@ -203,7 +203,7 @@ def test_the_truck_days_board_with_its_far_end_unseen_is_put_on(mcu_model, tmp_p
             watch.start()
             carry(run, c, {**reg, "targets_revision": r["targets_revision"]}, 1, answered, seen)
             took = time.monotonic() - began
-            warned = [w for w in c.status["warnings"] if w["kind"] == "other_pallet_close"]
+            warned = [w for w in c.status["warnings"] if w["kind"] in ("other_pallet_close", "platform_unseen_side")]
             run.bridge.closing()
             code = run.finish(signal.SIGINT, timeout=60)
         finally:
