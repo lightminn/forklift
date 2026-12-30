@@ -87,3 +87,7 @@ PYTHONPATH=~/hwday/pytest_only:src:tools FK_TRUCK_LOAD=0,0 .venv/bin/python -m p
 같은 되풀이 40번(`ce9a930eb`)에서 14번이 떨어졌다. 13번은 `odometry_break` 이고 모두 모의 보드 탓이다. 모의 보드 프로그램이 붐비는 노드에서 27–41 ms 밀려
 자기 한도 24 ms 를 넘고 `ENCODER_GAP` 을 올렸다. 실제 보드는 타이머로 읽고(한도 14 ms), 실차 상태 116만 개에 이 비트는 없었다. 그래서 차의 코드는 그대로 두고
 모의 보드의 한도만 49 ms 로 늘린다(바퀴 5 rad/s, 0.63 m/s 까지 셈이 틀리지 않는다). 나머지 하나는 빼는 중의 `authorization_revoked` 로, 원본이 없어 까닭을 모른다.
+
+모의 보드를 쓰는 시험 104 개 가운데 둘이 떨어졌다. `test_one_late_tick_in_each_of_four_stages…[0.062]` 는 62–82 ms 의 늦은 틱에 차가 서기를 바랐는데,
+한 번에 서는 한도를 12-28 에 60 → 85 ms 로 올려서 이제 서지 않는 것이 맞다(운반은 끝까지 갔다). 시험이 그때 함께 바뀌지 않았다. 그 길이에서는 완주만 본다.
+`test_an_obstacle_ahead_right_after_the_degrade_arm…` 은 시험 프로그램이 111 ms 밀려 보드가 풀린 것이다(그 노드의 `max_gap_ms` 110.8).

@@ -1,5 +1,5 @@
 """The HIL command line on a computer that stops for a moment (the runner's process is stopped and let go on, the MCU model and
-the SLAM go on): one late tick in each of four stages stands the truck and the full transport still runs to ``complete``, also one
+the SLAM go on): one late tick in each of four stages, under the loop's limit, and the full transport still runs to ``complete``, also one
 so late that the board has let go by itself (the new ARM comes without a person); a
 runner late all the time stands with its mission within the slow hold's 10 s, until a person goes on.
 Its own file: the realtime shards are dealt by file.
@@ -22,6 +22,7 @@ pytest.importorskip("websockets")
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "integration"))
 import rt_evidence  # noqa: E402
+from forklift_core.live.real_loop import LATE_START_S  # noqa: E402
 from test_real_run_hil import (  # noqa: E402,F401 -- the fixture
     Runner,
     events,
@@ -43,7 +44,7 @@ from test_real_run_hil_transport import (  # noqa: E402
 
 STAGES = ("insert", "lift", "transport", "return_home")
 LONG_S = 0.300  # the board's command has run out: it stops and disarms by itself
-STOP_S = 0.062  # the next start comes 62 to 82 ms after the one before: over the loop's 60, under the 88 the board's command lives
+STOP_S = 0.062  # the next start comes 62 to 82 ms after the one before: under the loop's LATE_START_S (60 ms until 2026-12-28)
 
 
 class Stopper(threading.Thread):
@@ -118,7 +119,8 @@ def test_one_late_tick_in_each_of_four_stages_and_the_transport_completes(mcu_mo
     except AssertionError as exc:
         raise AssertionError(f"{exc}\n-- the transport: {transport_story(rows)}") from exc
     assert sorted(p for p, _ in stopper.at) == sorted(STAGES)
-    assert {h["phase"] for h in holds if h["event"] == "start"} >= set(STAGES), holds
+    if stop_s > LATE_START_S:  # a shorter one need not stand the truck
+        assert {h["phase"] for h in holds if h["event"] == "start"} >= set(STAGES), holds
     assert all(h["why"] == "resumed" for h in holds if h["event"] == "end"), holds
     assert stop_s < LONG_S or sum(e.get("event") == "rearm_asked" for e in events(rows, "permit")) >= len(STAGES)
 
