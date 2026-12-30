@@ -22,6 +22,12 @@ sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
 import drive_map_fixture as fx  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def one_search(monkeypatch):
+    """One search a way: the tests here count them and answer them in turn. The second, for bend to spare, is test_goto.py's and the one's that asks for it."""
+    monkeypatch.setattr(gd, "full_bend", lambda: True)
+
+
 def _state(x, y, yaw, restarts=0, driven=0.0):
     return {"odom_wheel": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": 1.0, "restarts": restarts,
                            "driven_m": driven}}
@@ -1954,6 +1960,18 @@ def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
     assert said.count(("looking", "way_again")) == 1  # the page says that another way is looked for
     assert c.plans[0] == () and [b[3] for b in c.plans[1]] == [1]
     assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
+
+
+@pytest.mark.parametrize("all_of_it", [False, True])
+def test_a_goals_ways_are_looked_for_with_bend_to_spare_but_with_the_switch(monkeypatch, all_of_it):
+    from forklift_core.survey import goto as G
+
+    asked = []
+    monkeypatch.setattr(gd, "full_bend", lambda: all_of_it)
+    monkeypatch.setattr(G, "bend_to_spare", lambda plan, same_room=None: asked.append((plan, same_room)) or plan)
+    c = _blocked_client(monkeypatch)
+    assert _go(c, 0.8)["end"] == "arrived"
+    assert [None not in a for a in asked] == ([] if all_of_it else [True, True])
 
 
 @pytest.mark.parametrize("narrow,near", [(None, ()), (0.06, gd.NARROW_BAR)])

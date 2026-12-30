@@ -429,19 +429,23 @@ def straight_to(plan):
 
 
 BEND_SPARED, SPARED_TRY_S = 0.87, 2.0  # of the bend the steering surely reaches; for so long a way with no more than that is looked for
+SPARED_LONGER = 1.15  # of the first way's length, at most: 1 m on the longest ways of a round, 4 s
 
 
-def bend_to_spare(plan):
-    """``plan``'s way, and the one with ``BEND_SPARED`` of the bend in its place where there is one with no more gear changes: a way at all of the
-    bend leaves the tracker little to come back onto it with (truck 2026-12-30: 5 cm beside its way at the last gear change it came to an aisle's
-    pallet 12 cm to the side; docs/plans/2026-12-31-ways-with-bend-to-spare.md). No way is lost by it, only the time of the second search."""
+def bend_to_spare(plan, same_room=None):
+    """``plan``'s way, and the one with ``BEND_SPARED`` of the bend in its place where there is much the same one: off the same way, with no more
+    gear changes and hardly longer. A way at all of the bend leaves the tracker little to come back onto it with (truck 2026-12-30: 5 cm beside its
+    way at the last gear change it came to an aisle's pallet 12 cm to the side; docs/plans/2026-12-31-ways-with-bend-to-spare.md). No way is lost by
+    it, only the time of the second search. ``same_room``: the search for it, where ``plan`` takes less room when it finds no way else."""
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         full = plan(start, end, obstacles, footprint, bounds, config, deadline=deadline, **kw)
         if not full.success:
             return full
         less = replace(config, curvature_limit_inv_m=BEND_SPARED * config.curvature_limit_inv_m)
-        spared = plan(start, end, obstacles, footprint, bounds, less, deadline=time.monotonic() + SPARED_TRY_S, **kw)
-        return spared if spared.success and gear_changes(spared) <= gear_changes(full) else full
+        got = (same_room or plan)(start, end, obstacles, footprint, bounds, less, deadline=time.monotonic() + SPARED_TRY_S, **kw)
+        alike = got.success and gear_changes(got) <= gear_changes(full) and got.length_m <= SPARED_LONGER * full.length_m and [
+            *got.directions[:1]] == [*full.directions[:1]]
+        return got if alike else full
 
     return search
 

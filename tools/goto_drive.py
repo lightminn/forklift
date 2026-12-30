@@ -1644,7 +1644,7 @@ class GotoClient:
             aim = target if out is None else out
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
             search = way_search(goal, self.nearer_for(goal, pose))
-            search = search if full_bend() else self.G.bend_to_spare(search)
+            search = search if full_bend() else self.G.bend_to_spare(search, way_search(goal))
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
