@@ -1225,6 +1225,7 @@ class Go:
         return max(abs(n - o) * k for n, o, k in zip(c.counts(), self.looked_at, c.m_per_count, strict=True)) > ir.STOOD
 
     # ---------------------------------------------------------------- the legs
+    out_why = "빼다가 섬"
     eyes = short_of = None  # on a way in: Eyes; go_in
     to_x = bent = 0.0
 
@@ -1331,19 +1332,24 @@ class Go:
 
     async def back_out(self, watched=False, to=None):
         """Straight back to the stand (``to``: the rear axle's x, farther on); the steering that jumped (3.3 deg in 0.15 s on the truck, 2026-12-22) is brought back
-        standing and it goes on, so often, unless the room beside the blades closes."""
+        standing and it goes on, so often; so it does where the room beside the blades closed for a moment and is there again as it stands
+        (one wheel takes up its play before the other). ``out_why``: why it is not out."""
         x1, shallow = -(self.pa.STAND_TIP_M + self.shape.axle_tip) if to is None else to, not watched and self.shape.nearer_tip(self.pose) > -SHALLOW_M
+        began = self.shape.room(self.pose)
         for _ in range(JUMPS + 1):
             at = self.hold_cmd
             if abs(math.degrees(self.c.q()) - at) > ir.STEER_ROLL * 0.6:
                 _, q = await Leg(self, "조향", 0.0).aimed(at)
                 at = at if abs(q - at) <= ir.STEER_ROLL * 0.6 else q
             leg = Leg(self, "물러나기", max(0.0, self.pose[0] - x1), steer_at=at)
-            watch = None if shallow else self.pa.WayOut(self.shape, self.watch.least, self.bent)
+            watch = None if shallow else self.pa.WayOut(self.shape, self.watch.least, self.bent, began)
             how = await self.roll(leg, self.hold_cmd, -1, lambda p, on: p[0] - on <= x1, watch,
                                   speed=lambda p: FREE_MPS if self.shape.nearer_tip(p) > 0.02 else d.V)
-            if how != "steer" or self.shape.nearer_tip(self.pose) > 0.0:
+            room = self.shape.room(self.pose)
+            again = how == "closing" and not self.bent and began is not None and room is not None and room >= began - self.pa.BACK_LOST_M
+            if how != "steer" and not again or self.shape.nearer_tip(self.pose) > 0.0:
                 break
+        self.out_why = {"closing": "빼는 동안 옆 틈이 좁아져 섬", "steer": "빼는 동안 조향이 자꾸 벗어나 섬"}.get(how, "빼다가 섬")
         out = how == "arrived" or how != "closing" and self.shape.nearer_tip(self.pose) > 0.0
         if out:
             pushed_out(self.a, over=True)
@@ -2104,8 +2110,11 @@ async def run(c, st, a):
     c.put("result", end=end, pose=go.pose, said=go.loop.said, drives=go.loop.drives, outs=go.loop.outs)
     if end != {"lift": "in"}.get(a.until, a.until):
         out = go.shape.tip(go.pose) > 0.0 and (end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read)
+        if end == "person":  # where it stands now, not the last look's words
+            deep, room = -go.shape.tip(go.pose), go.shape.room(go.pose)
+            raise End(f"{go.out_why} — 사람이 봅니다 (포크 끝이 앞면 {'뒤' if deep > 0 else '앞'} {abs(deep) * 100:.0f} cm, "
+                      f"옆 틈 {'모름' if room is None else f'{room * 1000:.0f} mm'})")
         raise (d.Again if out else End)({"not_read": "팔레트를 읽지 못함", "rounds": "정한 횟수 안에 못 맞춤", "play": "조향 유격을 못 밀었음 — 사람이 봅니다",
-                   "person": "물러날 틈이 좁음 — 사람이 봅니다",
                    "platform_ahead": "지도에 그린 플랫폼이 바로 앞이라 팔레트로 갈 길이 없음", "no_path:platform": "지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음"}
                   .get(end, f"끝: {end}") + f" ({go.loop.said})")
     if a.until == "lift":

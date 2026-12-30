@@ -22,6 +22,7 @@ from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, Op
                                      _motion_bytes, operating)
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
+from forklift_core.live.real_loop import GO_WAITS_FOR
 from forklift_core.live.real_run import kind_insert_m
 from forklift_core.live.site_placements import write_placements
 from forklift_core.plant import steer_link
@@ -82,7 +83,8 @@ class Relook:
                     self.c.lease = got["lease_id"]
                 time.sleep(0.2)
                 continue
-            if r["t"] == "ack" or r.get("reason") not in again or time.monotonic() > end:
+            passing = r.get("reason") in again or str(r.get("reason")).startswith(GO_WAITS_FOR)  # as the page and the loop
+            if r["t"] == "ack" or not passing or time.monotonic() > end:
                 assert r["t"] == "ack", (kind, r, self.c.status.get("recognition"))
                 return r
             time.sleep(0.2)
