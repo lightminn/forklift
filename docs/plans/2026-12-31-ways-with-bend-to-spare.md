@@ -42,4 +42,19 @@ The table is of the first form of the choice (gear changes alone). With the one 
 
 ## Mock
 
-To be filled: how far off it arrives, "no way", and the time, the same rounds with and without.
+UBAI, the same rounds without and with the change (seed 71, the same number of workers, one run each).
+
+| Rounds | | Without | With |
+|---|---|---|---|
+| Trailer and aisle, marks 3 deg off (34) | passed | 25 | 25 |
+| | home | 28 | 27 |
+| | first goto, the six pallets on the floor marked to the left | 70-83 s | 50-58 s |
+| | home reached, off by at most | 8.6 cm | 2.4 cm |
+| Open floor, platforms, broken links | passed | 227 | 227 |
+| | home reached, off (median, most) | 2.4, 3.0 cm | 2.3, 3.1 cm |
+| | carry, home: median change a round | | +0.8 s, +1.8 s |
+
+- Nothing touched, and no goal ended for want of a way, in either.
+- Over the open floor nothing is gained and the second search costs about 2.6 s a round. It was not measured on the Jetson; the search may take 2 s at most.
+- `out-middle-1.45-right` came home without the change and was held at the trailer's door with it. `out-inner-1.45-right` and `out-outer-1.35-right` are
+  held at the same door in both, with main's code too: the truck goes forward to the same spot eleven times. That is worked on apart.
