@@ -1933,7 +1933,7 @@ def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypa
         await asyncio.sleep(0.05)
         go.counts[:] = [n + 10 for n in go.counts]  # 1 mm: the wheels turned as it was set
         did.append("set")
-        return 1.7
+        go.ready = 1.7
 
     async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         did.append(n)
@@ -1991,21 +1991,43 @@ def test_a_place_read_roughly_sets_no_steering_ahead(go, monkeypatch, first, set
     assert len(made) == sets and go.sure
 
 
-def test_a_steering_set_during_the_look_is_not_set_again_for_the_way_in_and_only_for_that(go, monkeypatch):
-    asked = []
+def test_a_steering_that_stands_straight_yet_is_let_stand(go, monkeypatch):
+    """The truck, 2026-12-29: set anew before each piece of a way in and before backing off the platform, 3 s each time, from where it stood."""
+    at, asked = go.straight_deg(), []
 
-    async def straight():
-        asked.append(1)
-        return None
+    async def aimed(self, deg, **_):
+        asked.append(round(deg - at, 1))
+        go.c.q = lambda: math.radians(deg)
+        go.steer.observe(math.radians(deg))
+        return deg, deg
 
-    go.straight, go.ready = straight, 0.0  # 0 deg of the motor is a steering set too
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.c.q = lambda: math.radians(at)
+    assert asyncio.run(go.straight()) == pytest.approx(at) and asked == [6.0, 0.0]
+    assert asyncio.run(go.straight()) == pytest.approx(at) and asked == [6.0, 0.0]
     monkeypatch.setattr(go, "moved", lambda: True, raising=False)
-    monkeypatch.setattr(go, "set_yet", lambda: stands, raising=False)
     del go.go_in
-    stands = True
-    assert asyncio.run(go.go_in(0.13)) == "moved" and not asked and go.ready is None
-    stands, go.ready = False, 1.7  # the play came back meanwhile
-    assert asyncio.run(go.go_in(0.13)) == "play" and asked == [1] and go.ready is None
+    assert asyncio.run(go.go_in(0.13)) == "moved" and asked == [6.0, 0.0]
+    go.steer.wheel -= math.radians(0.87)  # the play came back meanwhile
+    asyncio.run(go.straight())
+    assert asked == [6.0, 0.0] * 2
+    go.ready = None  # as after any way back
+    asyncio.run(go.straight())
+    assert asked == [6.0, 0.0] * 3
+
+
+@pytest.mark.parametrize("other, stands", [({}, True), ({"boot": 8}, False), ({"counts": [1000, 1001]}, False), ({"straight": [1.2, 5.0]}, False),
+                                           ({"straight": None}, False)])
+def test_the_next_program_takes_the_steering_as_the_way_in_left_it(go, monkeypatch, other, stands):
+    at = go.straight_deg()
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    go.c.q = lambda: math.radians(at)
+    go.stands_straight({"straight": [at, at], "counts": [1000, 1000], "boot": 7, **other})
+    assert go.set_yet() is stands
+    monkeypatch.setattr(pg, "boot", lambda a: None)  # nothing says which board it is
+    go.ready = None
+    go.stands_straight({"straight": [at, at], "counts": [1000, 1000], "boot": None})
+    assert not go.set_yet()
 
 
 def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
@@ -2118,7 +2140,7 @@ def test_a_steering_that_rolls_the_truck_has_it_looked_again_once_and_not_steere
 
     async def straight():
         sets.append(1)
-        return 1.7
+        go.ready = 1.7
 
     monkeypatch.setattr(go, "moved", lambda: len(asked) == 1, raising=False)
     monkeypatch.setattr(go, "set_yet", lambda: go.ready is not None, raising=False)

@@ -42,6 +42,7 @@ K_MOST = 0.5  # 1/m, the plan's curvature at most
 BACK_BLIND_M, BACK_ROLL_M, CLEAR_M = 0.35, 0.10, 0.60  # going back from the face or farther before it than the last: driven so far without a count
 SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 FAR_FRAMES = 6  # of a look from farther off than that
+STANDS_DEG = 0.3  # the motor's own scatter as it stands: 0.04 deg a count
 LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames and the steering waits for its answer
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
@@ -1138,7 +1139,7 @@ class Go:
                     except NoLook as exc:
                         g, why = None, str(exc)
                     if setting is not None:
-                        self.ready = await setting
+                        await setting
                     if g is not None and not self.moved():
                         break
                 finally:
@@ -1185,6 +1186,14 @@ class Go:
             return False
         q = math.degrees(self.c.q())
         return self.from_left(q) and abs(q - self.straight_deg()) <= ir.STEER_ROLL
+
+    def stands_straight(self, m):
+        """The steering as the way in noted it (``m``, on_forks.json) counts for straight yet, where neither it nor a wheel has turned since."""
+        if m.get("straight") is None:
+            return
+        (cmd, was), q = m["straight"], math.degrees(self.c.q())
+        if abs(q - was) <= STANDS_DEG and list(m.get("counts") or ()) == list(self.c.counts()) and m.get("boot") == boot(self.a) is not None:
+            self.ready, self.steer.wheel = cmd, self.link.branch(1, math.radians(q))
 
     def straight_deg(self):
         return math.degrees(self.sl.inverse(self.link.down, 0.0))
@@ -1248,6 +1257,8 @@ class Go:
         except (d.Over, d.Off, Stood) as why:
             how = leg.give_up(why)
             await leg.halt(cmd, HALT_S)
+        if way < 0:  # backwards the wheels may take the play to its other side
+            self.ready = None
         if how != "stood" and (leg.closing and way < 0 or leg.watch is not None and way > 0 and leg.watch.closed()):  # stood: a blade may touch
             how = "closing"  # on the stop's own way
         c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top, broke=leg.broke,
@@ -1255,8 +1266,11 @@ class Go:
         return how
 
     async def straight(self):
-        """The motor to the table's straight angle, from the left with the play pushed out; None: it never was."""
-        pa, at = self.pa, self.straight_deg()
+        """The motor to the table's straight angle, from the left with the play pushed out; None: it never was. One that stands so yet is let stand."""
+        if self.set_yet():
+            self.c.put("straight", at_deg=self.straight_deg(), cmd_deg=self.ready, held_deg=math.degrees(self.c.q()), kept=True)
+            return self.ready
+        self.ready, pa, at = None, self.pa, self.straight_deg()
         past, leg = pa.PAST_DEG, Leg(self, "조향", 0.0)
         for _ in range(pa.PAST_TRIES):
             _, left = await leg.aimed(at + past)
@@ -1264,6 +1278,7 @@ class Go:
             down = self.from_left(q)
             self.c.put("straight", at_deg=at, left_deg=left, cmd_deg=cmd, held_deg=q, down=down)
             if down and left - q >= pa.CAME_BACK_DEG and abs(q - at) <= ir.STEER_ROLL:
+                self.ready = cmd
                 return cmd
             past += pa.PAST_MORE_DEG
         return None
@@ -1279,13 +1294,12 @@ class Go:
             if eyes.seen() is not None:  # judged by the camera to the end: on from there
                 self.pose = eyes.seen()
             if eyes.push is not None:  # steered: out again on the bend it came in by, not on the last correction
-                self.bent = self.watch.bend()
+                self.bent, self.ready = self.watch.bend(), None
                 self.hold_cmd = math.degrees(self.steer.motor_for(self.bent))
             eyes.end()
 
     async def gone_in(self, goal):
-        ready, self.ready = self.ready if self.set_yet() else None, None  # set while the look was reckoned
-        cmd = await self.straight() if ready is None else ready
+        cmd = await self.straight()  # set while the look was reckoned, mostly
         if cmd is None:
             return "play"
         if self.moved() or not self.loop.still_go(self.pose, goal):
@@ -1483,7 +1497,7 @@ class Go:
         if self.shape.nearer_tip(self.pose) < 0.0:  # gone on with where a way in was broken off: out of the pallet before the first look
             self.hold_cmd, self.watch.least, do, begun = math.degrees(c.q()), self.shape.room(self.pose), ("back",), True
         while do[0] != "end":
-            if do[0] != "in":
+            if do[0] not in ("in", "look"):  # these steer or roll back, which may take the play to its other side
                 self.ready = None
             c.put("do", what=list(do), pose=self.pose, said=loop.said, drives=loop.drives, outs=loop.outs)
             if do[0] == "look":
@@ -1937,6 +1951,8 @@ async def clear(c, st, a, go):
         for _ in range(JUMPS + 1):
             if go.pose[0] <= x1 + 0.02:
                 break
+            if not done:
+                go.stands_straight(m)
             hold = await go.straight() or await go.straight()
             if hold is None:
                 raise d.Again("조향 유격을 못 밀어 곧게 물러날 수 없음")
@@ -2022,7 +2038,8 @@ async def run(c, st, a):
             await raise_to(c, st, a, go)
         end = await go.run()
         if end == "in":
-            note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None)
+            note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
+                 straight=[go.ready, math.degrees(c.q())] if go.set_yet() else None)
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
