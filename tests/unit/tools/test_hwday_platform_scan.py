@@ -76,9 +76,9 @@ def test_another_end_of_the_drive_ends_the_scan(monkeypatch):
 
 def test_a_side_there_was_no_way_to_is_tried_once_more_from_elsewhere(monkeypatch):
     long = [(0.0, 0.0, 1.7, 0.8)]
-    parts, went, _, _ = scanned(monkeypatch, {1: (pg.NoWay, None), 3: (pg.NoWay, None)}, boards=long)
+    parts, went, _, _ = scanned(monkeypatch, {1: (pg.NoWay, None), 2: (pg.NotThere, (0.4, 1.9, 1.0)), 3: (pg.NoWay, None)}, boards=long)
     ways = [round(math.degrees(q[2]) / 10) * 10 % 360 for q in went]
-    assert ways == [0, 270, 180, 90, 180] and not any(p.unseen for p in parts)
+    assert ways == [270, 90, 180, 270] and not any(p.unseen for p in parts)
     went = scanned(monkeypatch, {k: (pg.NoWay, None) for k in range(1, 40)}, boards=long)[1]  # none anywhere, the truck where it was: no more tries
     assert len(went) <= 4
 
@@ -92,6 +92,14 @@ def test_one_before_the_one_touched_is_kept_off_and_not_taken_for_it(monkeypatch
         for b in boxes:
             assert ps.apart(b, to, BODY) > 0.0
 
+
+def test_what_was_seen_stays_when_a_later_look_spoils_it(monkeypatch):
+    """One look that does not put the platform where it was touched ended the scan with nothing."""
+    from forklift_core.perception.platform_map import PlatformMap
+    asked, right = [], PlatformMap.is_there
+    monkeypatch.setattr(PlatformMap, "is_there", lambda self, parts: (asked.append(1), right(self, parts) and len(asked) == 1)[1])
+    parts, _, looked, _ = scanned(monkeypatch, {}, boards=[(0.0, 0.0, 1.7, 0.8)])
+    assert len(looked) > 1 and len(parts) == 1
 
 
 @pytest.mark.parametrize("moved, goes", [((0.0, 0.3, 0.0), True), ((-1.76, 1.92, 0.0), False), ((0.0, 0.0, 0.0), True)])

@@ -129,7 +129,7 @@ async def scan(c, a):
     sh = pp.shape(a)
     body, lens = (sh.axle_tip, pp.REAR_M, pp.HALF_M), sh.axle_lens
     pm, parts, surface, tried, looks = PlatformMap(a.at), [], None, [], 0
-    read_from, noway, twice = math.inf, {}, set()  # how far off the height was read; stands without a way, and from where; tried again
+    read_from, noway, twice, looked = math.inf, {}, set(), []  # how far off the height was read; stands without a way, and from where; tried again
     await pg.person(c, lambda: place_of(c) is not None, lambda: "차가 지도의 어디에 있는지 모름 — 화면에서 차 위치를 잡으세요", PLACE_S)
     here = place_of(c)
     first = math.atan2(a.at[1] - here[1], a.at[0] - here[0])
@@ -144,19 +144,21 @@ async def scan(c, a):
             if got:
                 pm.add(np.array(got["cells"], float).reshape(-1, 3) * (0.001, 0.001, 0.1), here, got["lens"], got["surface_m"], got["lens_m"])
                 seen, far = pm.parts(), from_lens(a.at, here, lens)[0]
-                parts = seen if pm.is_there(seen) else []  # another one before it: kept off, and on to where the point is seen
+                looked.append(here)
+                found = pm.is_there(seen)  # else another one before it: kept off, and on to where the point is seen; what was seen of this one stays
+                parts = seen if found else parts
                 if got["surface_m"] and far < read_from:  # 11 mm too low from 1.6 m on the truck day, right from 1.3 m
                     surface, read_from = got["surface_m"], far
-                boxes = ps.kept_off(seen, here, body) + ([] if parts else [ps.first_box(a.at, here, body)])
+                boxes = ps.kept_off(seen, here, body) + ([] if found else ps.kept_off(parts, here, body) or [ps.first_box(a.at, here, body)])
             c.put("scan_look", pose=here, cells=len(got.get("cells") or ()), surface_m=got.get("surface_m"), moved=pm.moved[-1:],
                   parts=[[p.x, p.y, p.yaw, p.depth, p.width, list(p.unseen)] for p in parts])
             told(boxes, parts, surface)
-        way = ps.stands(parts, a.at, here, lens, tried, first)
+        way = ps.stands(parts, a.at, here, lens, tried, first, looked)
         if not way:  # one there was no way to, once more from elsewhere
             back = [k for k, q in noway.items() if k not in twice and math.dist(q[:2], here[:2]) > ELSEWHERE_M]
             twice.update(back)
             tried = [k for k in tried if k not in back]
-            if not back or not (way := ps.stands(parts, a.at, here, lens, tried, first)):
+            if not back or not (way := ps.stands(parts, a.at, here, lens, tried, first, looked)):
                 break
         there = await shown(c, boxes)
         key, to = way[0]
