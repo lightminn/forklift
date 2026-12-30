@@ -621,7 +621,7 @@ def test_wheel_off_the_table(run, tmp_path, deg, end):  # noqa: F811
     judge(*go(run, tmp_path, until="in", friction=STIFF, wheel_deg=deg), end, why="정한 횟수 안에 못 맞춤|사람이 봅니다")
 
 
-TOO_NEAR = "물러날 틈이 좁음"
+TOO_NEAR = "빼는 동안 옆 틈이 좁아져 섬"
 
 
 def again_after_the_way_out(job):

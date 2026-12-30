@@ -190,6 +190,29 @@ def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(leas
     assert S.room(at(-0.10 + i * 1e-4, y=y + i * 1e-4)) > 0.0025
 
 
+@pytest.mark.parametrize("deep", [0.03, 0.10, 0.21])
+@pytest.mark.parametrize("least", [0.0015, 0.0041, 0.0046, 0.0059])
+def test_a_way_in_left_with_little_room_is_backed_out_of_while_no_more_of_it_goes(deep, least):
+    """Seven rounds of 2026-12-30 (mock): the way in was left with 4.1 to 5.9 mm beside the blades and the way out stood before its first
+    millimetre, under the 6 mm it asked for, for a person with the forks in. Straight back the blades keep to their own line."""
+    y = next(y / 10000 for y in range(450) if S.room(at(-deep, y=y / 10000)) <= least)
+    p, watch = at(-deep, y=y), pa.WayOut(S, least)
+    for i in range(300):
+        assert not watch.step(p, i * 0.001), (i, S.room(p))
+        p = pa._on(p, -0.001, 0.0)
+    assert S.room(p) is None  # out
+
+
+@pytest.mark.parametrize("least", [0.0041, 0.0059])
+def test_little_room_that_goes_on_the_way_out_still_stands_it(least):
+    y = next(y / 10000 for y in range(450) if S.room(at(-0.20, y=y / 10000)) <= least)
+    p, watch, i = at(-0.20, y=y), pa.WayOut(S, least), 0
+    while not watch.step(p, i * 0.001):
+        p, i = (p[0] - 0.001, p[1] + 0.0001, p[2]), i + 1
+        assert i < 100
+    assert 0.0 < S.room(p) < least
+
+
 @pytest.mark.parametrize("least", [0.010, 0.012, 0.015, 0.020, 0.030, 0.040])
 @pytest.mark.parametrize("bend", [-0.065, -0.04, 0.04, 0.065])
 def test_backing_out_on_a_bend_it_cannot_know_yet_stops_clear_of_the_blades(least, bend):
