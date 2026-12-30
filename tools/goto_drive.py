@@ -365,6 +365,11 @@ def full_bend() -> bool:
     return (Path.home() / "hwday_looks" / "full_bend").exists()
 
 
+def marked_angle() -> bool:
+    """The switch back to a trailer's pallet driven to at the angle it was marked, whatever its walls say (``goto.along_walls``)."""
+    return (Path.home() / "hwday_looks" / "marked_angle").exists()
+
+
 def cruise_mps(goal: dict) -> float:
     """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
     each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
@@ -1421,6 +1426,15 @@ class GotoClient:
         if pose is None:
             return None
         xy, yaw, planner = goal["goal"], goal.get("yaw"), planner_for(self.planner, goal)
+        squared = None
+        if goal.get("beside") and goal.get("avoid") and not goal.get("outline") and yaw is not None and not marked_angle():
+            x, y, w, depth, _ = goal["avoid"][-1]  # the pallet it goes to: turned about the middle of its face
+            face = x - depth / 2.0 * math.cos(w), y - depth / 2.0 * math.sin(w)
+            along = await self.off_loop(lambda: self.G.along_walls(self.dmap, face, yaw, goal["beside"]))
+            if along is not None:
+                back = (face[0] - xy[0]) * math.cos(yaw) + (face[1] - xy[1]) * math.sin(yaw)
+                squared, yaw = math.degrees(math.remainder(along - yaw, 2 * math.pi)), along
+                xy = face[0] - back * math.cos(yaw), face[1] - back * math.sin(yaw)
         more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
                 "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
@@ -1444,7 +1458,8 @@ class GotoClient:
             if got is not None and got.plan is not None and got.plan.length_m <= length - FREE_SAVES_M:
                 free = float(got.plan.length_m)
         return {"goal_id": goal["goal_id"], "pose": None if sn.pose is None else [float(v) for v in sn.pose],
-                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path, "length_m": length, "free_m": free}
+                "moved_m": float(sn.moved_m), "reason": sn.reason, "path": path, "length_m": length, "free_m": free,
+                "squared_deg": squared}
 
     async def run(self):
         p = self.p

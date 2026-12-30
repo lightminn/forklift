@@ -1,6 +1,7 @@
 """Drive-to-spot plan D1-D4 (docs/plans/2026-12-22-drive-to-spot.md): the map as grid and reference, the goal snap,
 arrival and the rear encoders' odometry."""
 
+import dataclasses
 import math
 import time
 import types
@@ -462,6 +463,41 @@ def test_a_last_straight_does_not_lead_through_where_the_truck_was_held():
     got = goto.straight_to(plan_hybrid_astar)(start, end, (), fp, m.bounds(), PLANNER, occupancy=m.grid(), deadline=time.monotonic() + 1.0, barred=(bar,))
     on = [p for p, d in zip(got.poses, got.directions, strict=True) if d > 0]
     assert not any(math.dist(p[:2], bar[:2]) < 0.10 and abs(p[2] - bar[2]) < 0.1 for p in on)
+
+
+def _walls(turn_deg, *, sides=(1, -1), half=0.675, off=0.0, length=5.5, thick=2, bend_deg=0.0):
+    """A trailer's side walls turned by ``turn_deg`` in a free room, its middle line through the origin: marks as the LiDAR leaves them."""
+    m = room(w=9.0, h=6.0)
+    g, rng = np.array(m.data), np.random.default_rng(3)
+    for side in sides:
+        a, bend = math.radians(turn_deg), math.tan(math.radians(bend_deg if side > 0 else 0.0))
+        for u in np.arange(0.0, length, 0.02):
+            for k in range(thick):
+                v = side * (half + 0.05 * k) + off + bend * (u - 2.5) + rng.normal(0.0, 0.01)
+                x, y = u * math.cos(a) - v * math.sin(a), u * math.sin(a) + v * math.cos(a)
+                row, col = int((y - m.origin[1]) / RES), int((x - m.origin[0]) / RES)
+                if 0 <= row < g.shape[0] and 0 <= col < g.shape[1]:
+                    g[row, col] = 100
+    return dataclasses.replace(m, data=g)
+
+
+@pytest.mark.parametrize("sides", [(1, -1), (1,), (-1,)])
+@pytest.mark.parametrize("turn", [0.0, 12.0, -31.0])
+@pytest.mark.parametrize("wrong", [0.0, 3.0, -3.0, 4.5])
+def test_the_walls_beside_a_marked_place_say_its_angle(sides, turn, wrong):
+    m, a = _walls(turn, sides=sides), math.radians(turn)
+    face = (3.5 * math.cos(a), 3.5 * math.sin(a))
+    got = goto.along_walls(m, face, a + math.radians(wrong), (0.675, 0.675))
+    assert got is not None and abs(math.degrees(math.remainder(got - a, 2 * math.pi))) <= 0.3
+
+
+@pytest.mark.parametrize("walls, wrong", [(dict(turn_deg=0.0), 7.0),  # turned farther than a mark is wrong: it stands so
+                                          (dict(turn_deg=0.0, sides=()), 3.0),  # no wall seen
+                                          (dict(turn_deg=0.0, half=1.2), 3.0),  # none where it was said to be
+                                          (dict(turn_deg=0.0, length=0.5), 3.0),  # a corner's length says no angle
+                                          (dict(turn_deg=0.0, bend_deg=4.0), 1.0)])  # the two sides say different things
+def test_where_the_walls_say_no_angle_the_mark_stays(walls, wrong):
+    assert goto.along_walls(_walls(**walls), (3.5, 0.0), math.radians(wrong), (0.675, 0.675)) is None
 
 
 def test_a_near_spot_that_is_not_come_to_takes_no_time_from_the_others():

@@ -45,9 +45,10 @@ def test_the_one_place_of_a_short_trailer(run, tmp_path, name, aside, monkeypatc
                   490 + MIDDLE.index(name) + 100 * list(ASIDE).index(aside))
 
 
-def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, seed):  # noqa: F811
+def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, seed, sides="both"):  # noqa: F811
     way, t, end, column = name.split("-")[0], 0.1, DOOR + long_, inside[1]
-    trailer = [(DOOR, end + t, half, half + t), (DOOR, end + t, -half - t, -half), (end, end + t, -half, half)]
+    walls = {"left": (DOOR, end + t, half, half + t), "right": (DOOR, end + t, -half - t, -half)}
+    trailer = [*(w for side, w in walls.items() if sides in ("both", side)), (end, end + t, -half, half)]
     outside = (*FLOOR[:2], math.radians(FLOOR[2]))
     face, drop = (inside, outside) if way == "out" else (outside, inside)
     beside = [f"{half - column:.3f}", f"{half + column:.3f}"]
@@ -66,6 +67,17 @@ def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, 
     judge(a, cam, ev)
     if way == "in":  # nearer than the next row's pallet, and than the one beside it
         assert abs(ev["put_off"][0]) < GAP - 0.02 and abs(ev["put_off"][1]) < 0.06, ev
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("wall", ["left", "right"])
+@pytest.mark.parametrize("aside", ASIDE)
+@pytest.mark.parametrize("name", ["out-inner-1.45", "out-outer-1.35"])
+def test_a_row_out_of_the_trailer_with_one_side_wall_on_the_map(run, tmp_path, name, aside, wall, monkeypatch):  # noqa: F811
+    """The angle of the place is taken from the walls beside it (``goto.along_walls``): from one where the other is not there."""
+    _, row, wide = name.split("-")
+    trailer_round(run, tmp_path, name, aside, monkeypatch, float(wide) / 2, LONG, (DOOR + LONG - END - DEPTH - ROWS[row] * (DEPTH + GAP), COLUMN, 0.0),
+                  700 + CASES.index(name) + 100 * list(ASIDE).index(aside) + 50 * (wall == "right"), sides=wall)
 
 
 @pytest.mark.slow

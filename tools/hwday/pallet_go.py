@@ -930,7 +930,9 @@ async def goto(c, a, way=None, wait=True):
         await drop_ahead(c, a, until)
         a.then = None  # once
     try:
-        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a))
+        beside = getattr(a, "beside", None)  # the trailer's walls say the way in, a mark is some degrees off; the forks go by the camera
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a),
+                     **({"beside": list(beside)} if beside and box is not None else {}))
     except s.Refused as no:
         if no.reason not in ("place_undecided", "place_pending"):
             raise
@@ -957,6 +959,8 @@ async def goto(c, a, way=None, wait=True):
         await rest(c, for_s)
         return await goto(c, a, way, wait)
 
+    if abs(snap.get("squared_deg") or 0.0) >= 0.5:
+        say(f"  찍은 각도를 지도의 옆벽에 맞춰 {snap['squared_deg']:+.1f}° 돌려 앞까지 갑니다. 넣을 때는 카메라가 읽은 각도로 넣습니다")
     if SERVES is not None and not SERVES(snap["pose"]):
         raise NoWay("moved_away")
     def in_reach(p):
