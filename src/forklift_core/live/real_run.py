@@ -521,6 +521,9 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             # an A approach's held stop before the D5 lead is replanned as a transport's, to the same approach end
             # (docs/plans/2026-12-18-approach-stop-replan.md; ws1 30116 ended on a 2.5 m reverse's cusp)
             "real_approach_stop_replan": True,
+            # and a B's: off its way, or over the 3 cm at a gear change, it stands and is planned again from there to the same stand
+            # (docs/design/2026-12-22-b-stop-replan-late-hold.md; the mock's aisle of 2.45 m ended twice at 3.7-4.0 cm, 2026-12-31)
+            "real_b_stop_replan": True,
             # lead 2026-12-25: something in the way there is gone round or waited out, as on the later stages
             "real_approach_blocked": True,
             # a registered A approach holds the SLAM correction from the pocket's stand, not from its start (the hold's

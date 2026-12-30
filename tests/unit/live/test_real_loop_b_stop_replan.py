@@ -285,3 +285,21 @@ def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was(narrow):
     run_until(r, lambda: bool(r.stop_asked) or ended(r))
     name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
     assert r.stop_asked and payload["begins"] == (AISLE_LESS_M if narrow else True)
+
+
+def test_the_truck_plans_on_from_a_gear_change_missed_by_4_cm(monkeypatch):
+    """The mock's aisle of 2.45 m, 2026-12-31: a B stood 3.7 and 4.0 cm off a gear change, over the 3 cm the next leg may start from,
+    and each time the mission ended there, five minutes of searching for its first way with it."""
+    from test_real_loop_stop_replan import inject
+
+    from forklift_core.live import real_run
+
+    truck = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0, narrow_aisle=True)
+    r = b_rig({**ON, **{k: truck[k] for k in ("real_b_stop_replan", "real_cusp_stand_release", "real_stop_replans") if k in truck}})
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None and r.loop._first_drive["proven"])  # noqa: SLF001
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    monkeypatch.setattr(r.core, "stand_release_open", lambda phase: False)  # over the 3 cm: the next leg does not start from there
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert [p for p, _, _ in r.stop_asked] == ["approach"]
