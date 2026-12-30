@@ -11773,6 +11773,8 @@ class RealLoop:
                     return "arm_imu_late", "cancel" if self.permit.rearming else "retry"  # nothing sent: asked again
                 return why_imu, "alarm"
             if int(self.clock()) > ns:
+                if frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None):
+                    return "arm_evidence_slow", "cancel" if self.permit.rearming else "retry"  # nothing sent: asked again
                 return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
                     and not self._bypassed("imu") and self.imu_off is None and why is None:
@@ -12159,11 +12161,13 @@ class RealLoop:
                     alarm.append(why)
                 elif cls == "wait":
                     waits.append(why)
-                    before_ = self._until_before
-                    if before_ is not None and before_[0] == int(frame.seq) & 0xFFFF:
-                        # no byte of it went out: the MCU never acts on it, and the stand it was asked from is not over
-                        # (UBAI 2026-12-23: one late first DRIVE ended B, ``rec_write:stop_changed``)
-                        self._motion_mcu_until, self._wheel_mcu_until = before_[1:]
+                before_ = self._until_before
+                if not continuing and cls in ("alarm", "wait") and before_ is not None \
+                        and before_[0] == int(frame.seq) & 0xFFFF:
+                    # no byte of it went out: the MCU never acts on it, and the stand it was asked from is not over
+                    # (UBAI 2026-12-23: one late first DRIVE ended B, ``rec_write:stop_changed``; 2026-12-30: one let go
+                    # of as an alarm, the start over half a second later)
+                    self._motion_mcu_until, self._wheel_mcu_until = before_[1:]
             return ok
 
         clearing = self._clear_sent is not None and self._clear_sent[0] == int(now_ns)  # it would drop the clear just queued
