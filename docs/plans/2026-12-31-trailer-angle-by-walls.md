@@ -16,15 +16,15 @@ five differ by 2.1 to 4.4 deg, four by 0.2 to 1.3 (one reading each, itself good
   7 deg of the mark, 1 m long at least. One wall is enough; two that differ by more than 1.5 deg say nothing. A shelf before the wall and the wall are
   read as two parallel lines, not as one slanted one.
 - Within 5 deg of the mark the goal is turned to it about the middle of the pallet's face. Farther off, or with no wall, the mark is used as it is.
-- Only for want of room: where the straight way in as marked keeps 10 cm or more to the marks of the map (what the usual ways keep), or turning gives it no
-  more, the mark stays. A pallet beside the trailer's middle line, marked 3 deg off toward it, comes in with more room than one marked straight.
+- Only for want of room: where the straight way in as marked keeps 10 cm or more to the marks of the map and to the walls where they were said to stand (what
+  the usual ways keep), or turning gives it no more, the mark stays. A pallet beside the trailer's middle line, marked 3 deg off toward it, comes in with more room than one marked straight.
 - Where the turned place has no way, the marked one is looked for in the last quarter of the time.
 - Only the drive to the front of a pallet to be picked, not the way home and not the put. The forks go in by the camera's angle as before, so a pallet that stands crooked to the wall is still taken as it stands.
 - The page says how far it was turned, from half a degree on. Nothing stops and nothing is asked.
 - `~/hwday_looks/marked_angle` turns it off.
 
 Made-up walls, one to three rows of marks, 1 cm of scatter, 540 cases: 0.05 deg off as a rule, 0.9 at most, none without an answer. On the truck's map of
-2026-12-30 the aisle's two short walls are found from marks of -69 to -63 deg, all giving -64.6 to -65.0; as marked the way in has 18 to 22 cm there, so it
+2026-12-30 the aisle's two short walls are found from marks of -69 to -63 deg, all giving -64.6 to -65.0; as marked the way in has 11 to 17 cm there, so it
 is not turned. The place by the platform has no wall within 1.2 m. 10 to 16 ms on the laptop.
 
 ## Review (Codex q108: one P1, three P2, all taken)
@@ -35,3 +35,9 @@ is not turned. The place by the platform has no wall within 1.2 m. 10 to 16 ms o
 - A place moved by the map was judged by the marked angle, 0.51 m aside for 0.36, and the round ended before it began. It is judged by the turned goal now.
 - In the mock with one wall the other was gone from the room as well. Taking it from the map alone left the truck without its place (`not_localized`), so the room
   has one wall again, and a goto of over 200 s fails the round.
+
+Again on the rule of the room (q109: one P1, two P2, all taken):
+
+- A wall the map has not was no want of room: a goal that touched it stayed as marked. The walls now count where the operator said them.
+- 30 cm past the spot was looked at too, where the truck does not come: one mark there turned the answer round.
+- The limits, 10 cm and 1 cm more, were in no test.

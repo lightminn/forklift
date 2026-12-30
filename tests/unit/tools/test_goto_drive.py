@@ -1616,7 +1616,8 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
 @pytest.mark.parametrize("goal, off, turned", [({}, False, False), ({"beside": [0.43, 0.92]}, False, True), ({"beside": [0.43, 0.92]}, True, False),
                                                ({"beside": [0.43, 0.92], "outline": [1.42, 0.17, 0.36]}, False, False),
                                                ({"beside": [0.43, 0.92], "aside": 1}, False, True), ({"beside": [0.43, 0.92], "shut": 1}, False, True),
-                                               ({"beside": [0.43, 0.92], "rooms": (0.11, 0.20)}, False, False), ({"beside": [0.43, 0.92], "rooms": (0.06, 0.04)}, False, False)])
+                                               ({"beside": [0.43, 0.92], "rooms": (0.10, 0.20)}, False, False), ({"beside": [0.43, 0.92], "rooms": (0.099, 0.20)}, False, True),
+                                               ({"beside": [0.43, 0.92], "rooms": (0.06, 0.069)}, False, False), ({"beside": [0.43, 0.92], "rooms": (0.06, 0.071)}, False, True)])
 def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path, goal, off, turned):
     """The mark 3 deg off: 2.8 m before it that line is 15 cm to the side, where the trailer's door leaves 7 (mock, 2026-12-31). Turned about the
     pallet's face; the forks go in by the camera as ever."""
@@ -1644,11 +1645,12 @@ def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path
         shut = goal.get("shut") and yaw == 0.0
         return SimpleNamespace(pose=None if shut else (*xy, yaw), moved_m=0.0, reason="no_path" if shut else "as_clicked", plan=None)
 
-    def room(dmap, footprint, pose):  # of the way as marked, then as turned
-        assert dmap == "map" and footprint is c.footprint
+    def room(dmap, footprint, pose, walls):  # of the way as marked, then as turned
+        assert dmap == "map" and footprint is c.footprint and walls == (0.0, [0.43, 0.92])
         return goal.get("rooms", (0.03, 0.10))[pose[2] == 0.0]
 
-    c.G = SimpleNamespace(snap_goal=snap, grown=G.grown, along_walls=along, room_beside=room, ALONG_ROOM_M=G.ALONG_ROOM_M)
+    c.G = SimpleNamespace(snap_goal=snap, grown=G.grown, along_walls=along, room_beside=room, ALONG_ROOM_M=G.ALONG_ROOM_M,
+                          said_walls=lambda face, heading, beside: (heading, beside))
 
     async def off_loop(fn):
         return fn()

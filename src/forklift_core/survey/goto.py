@@ -176,17 +176,22 @@ ALONG_MOST_RAD, ALONG_LEAST_M, ALONG_APART_RAD = math.radians(5.0), 1.0, math.ra
 ALONG_REACH_M, ALONG_OFF_M, ALONG_BAND_M = (-3.0, 1.0), 0.15, 0.06  # looked at along the marked line, from its face; how far off where it was said; its marks
 
 
-ALONG_ROOM_M, ALONG_LINE_M = 0.10, (-0.8, 0.3)  # a way in with this much room beside it (what the usual ways keep) goes as marked; looked at so far back and on from the spot
+ALONG_ROOM_M, ALONG_BACK_M = 0.10, 0.8  # a way in with this much room beside it (what the usual ways keep) goes as marked; looked at so far back from the spot
 
 
-def room_beside(dmap: DriveMap, footprint: Footprint, pose) -> float:
-    """The least room (m) between the map's marks and the truck on the straight line through ``pose``, a little back of it and on."""
-    q, (x, y, w) = dmap.wall_points(), pose
-    if not len(q):
-        return math.inf
+def said_walls(face_xy, yaw: float, beside) -> np.ndarray:
+    """The side walls as they were said to stand, heading ``yaw`` for the last ``ALONG_LEAST_M`` before the face: for one the map has not."""
+    u = np.arange(-ALONG_LEAST_M, 0.001, 0.05)
+    a, b = np.concatenate([u, u]), np.repeat([float(beside[0]), -float(beside[1])], len(u))
+    return np.stack([face_xy[0] + a * math.cos(yaw) - b * math.sin(yaw), face_xy[1] + a * math.sin(yaw) + b * math.cos(yaw)], axis=1)
+
+
+def room_beside(dmap: DriveMap, footprint: Footprint, pose, walls) -> float:
+    """The least room (m) between the truck coming straight to ``pose`` and the map's marks or ``walls`` (``said_walls``)."""
+    q, (x, y, w) = np.concatenate([dmap.wall_points().reshape(-1, 2), walls]), pose
     c, s = math.cos(w), math.sin(w)
     u, v = (q[:, 0] - x) * c + (q[:, 1] - y) * s, (q[:, 1] - y) * c - (q[:, 0] - x) * s
-    lo, hi = ALONG_LINE_M[0] - footprint.rear_m, ALONG_LINE_M[1] + footprint.front_m
+    lo, hi = -ALONG_BACK_M - footprint.rear_m, footprint.front_m
     return float(np.min(np.hypot(np.maximum(0.0, np.maximum(u - hi, lo - u)), np.maximum(0.0, np.abs(v) - footprint.half_width_m))))
 
 

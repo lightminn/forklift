@@ -519,13 +519,19 @@ def test_where_the_walls_say_no_angle_the_mark_stays(walls, wrong):
 
 @pytest.mark.parametrize("turn, shift, half, less", [(-3.0, -0.03, 0.675, True), (-3.0, -0.03, 0.725, True), (3.0, 0.03, 0.675, False), (3.0, 0.03, 0.725, False),
                                                      (0.0, 0.0, 0.675, False)])
-def test_the_room_beside_the_way_in_along_a_marked_line_and_along_the_walls(turn, shift, half, less):
+@pytest.mark.parametrize("sides", [(1, -1), (1,), (-1,)])
+def test_the_room_beside_the_way_in_along_a_marked_line_and_along_the_walls(turn, shift, half, less, sides):
     """The column stands 0.245 m to the left. Marked to the right the way comes within 0 to 7 cm of the jamb and the truck was held there; marked to the
-    left it keeps more than straight in, and turned to the walls it was held (mock, 2026-12-31)."""
-    m, w = _walls(0.0, half=half), math.radians(turn)
+    left it keeps more than straight in, and turned to the walls it was held (mock, 2026-12-31). A wall the map has not stands where it was said to; a
+    mark past the spot, where the truck does not come, says nothing (Codex q109)."""
+    m, w = _walls(0.0, half=half, sides=sides), math.radians(turn)
     face, fp = (2.3, 0.245 + shift), goto.Footprint(1.29, 0.17, 0.36)
     marked, along = ((face[0] - 2.0 * math.cos(a), face[1] - 2.0 * math.sin(a), a) for a in (w, 0.0))
-    rooms = [goto.room_beside(m, fp, p) for p in (marked, along)]
+    g = np.array(m.data)
+    g[int((0.4 - m.origin[1]) / RES), int((face[0] - 2.0 + 1.29 + 0.22 - m.origin[0]) / RES)] = 100
+    m = dataclasses.replace(m, data=g)
+    walls = goto.said_walls(face, 0.0, (half - 0.245, half + 0.245))
+    rooms = [goto.room_beside(m, fp, p, walls) for p in (marked, along)]
     assert (rooms[0] < goto.ALONG_ROOM_M and rooms[1] > rooms[0] + 0.01) == less, rooms
 
 
