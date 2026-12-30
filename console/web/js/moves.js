@@ -4,6 +4,7 @@
 //
 // A place is [x, y, deg]: the middle of the front face on the map, and the way the forks go in.
 
+import { under as onPlatform } from "./platforms.js";
 import { standWhy } from "./profile.js";
 import { createTask, liftStop } from "./task.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
@@ -301,6 +302,33 @@ export function wallNote(walls, ground, drop, say) {
   const near = `내릴 곳이 벽까지 ${Math.round(gap * 100)} cm 라 차가 들어가지 못할 수 있습니다.`;
   return { to, text: to === null ? `${near} 가까이에는 들어갈 자리가 없습니다. 벽에서 먼 곳을 찍으세요.` : `${near} 지도에서 ${say([to[0] - drop[0], to[1] - drop[1]])} 옮기면 됩니다.` };
 }
+// How far the round moves a drop beside a drawn platform (survey/goto.py snap_goal): the loaded truck, straight back out as far as it goes, keeps the
+// plan's 10 cm, 2 more and the 5 a platform is planned larger by from it, and what the map's cells round up. unseen: platforms.js, planned 0.8 m larger there
+const LOADED = { front: BOX.deep + 0.11, back: 1.935, half: 0.36 }; // from the pallet's face: its far edge, skew, and to the truck's tail 0.75 m back
+const OFF_PLATFORM_M = 0.195, UNSEEN_M = 0.8, MOVED = { step: 0.02, most: 0.18 };
+const corners = ([x, y, deg], [a0, a1, b0, b1]) => { const [c, s] = [Math.cos(rad(deg)), Math.sin(rad(deg))]; return [[a0, b0], [a1, b0], [a1, b1], [a0, b1]].map(([a, b]) => [x + a * c - b * s, y + a * s + b * c]); };
+function apart(p, q, degs) { // m between two rectangles by the best of their sides, below 0 where they meet
+  let best = -Infinity;
+  for (const deg of degs.flatMap((d) => [d, d + 90])) {
+    const on = (r) => r.map(([x, y]) => x * Math.cos(rad(deg)) + y * Math.sin(rad(deg)));
+    const [a, b] = [on(p), on(q)];
+    best = Math.max(best, Math.min(...b) - Math.max(...a), Math.min(...a) - Math.max(...b));
+  }
+  return best;
+}
+export function platformNote(platforms, drop, box) {
+  if (!drop || onPlatform(platforms, drop, box)) return [];
+  const more = (p, e) => (p.unseen?.includes(e) ? UNSEEN_M : 0);
+  const near = platforms.map((p) => [corners([p.x, p.y, p.deg], [-p.deep / 2 - more(p, "front"), p.deep / 2 + more(p, "back"), -p.wide / 2 - more(p, "right"), p.wide / 2 + more(p, "left")]), p.deg]);
+  const goes = (at) => { const t = corners(at, [-LOADED.back, LOADED.front, -LOADED.half, LOADED.half]); return near.every(([q, deg]) => apart(t, q, [at[2], deg]) >= OFF_PLATFORM_M); };
+  for (let k = 0; k <= Math.round(MOVED.most / MOVED.step); k += 1) {
+    for (let n = 0; n < (k ? 24 : 1); n += 1) {
+      const a = (Math.PI * n) / 12;
+      if (goes([drop[0] + k * MOVED.step * Math.cos(a), drop[1] + k * MOVED.step * Math.sin(a), drop[2]])) return k ? [`플랫폼이 가까워 여기서 ${Math.round(k * MOVED.step * 100)} cm 옮겨 놓습니다.`] : [];
+    }
+  }
+  return ["플랫폼이 가까워 20 cm 넘게 옮겨 놓거나 못 내릴 수 있습니다."];
+}
 // told as the drop is marked, on both ways of moving; it keeps nobody from the start. No map, no word.
 export function frontNotes(ground, drop, need) {
   if (!ground || !drop) return [];
@@ -311,7 +339,7 @@ export function frontNotes(ground, drop, need) {
     : `내릴 곳 앞이 좁아 못 내릴 수 있습니다. 내리고 다시 집으려면 팔레트 앞이 ${more} 더 필요합니다.`];
 }
 
-// v: {st, hub, task, marks, front: frontNotes', kinds: placekind.js's choice, watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
+// v: {st, hub, task, marks, front: frontNotes' and platformNote's, kinds: placekind.js's choice, watched: this page saw the round run, anew: new places were asked for, clientId, hasLease, doing, mapAct}
 export function moveView(v) {
   const { st, hub, task, marks } = v;
   const r = hub?.round;

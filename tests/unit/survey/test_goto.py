@@ -2,14 +2,15 @@
 arrival and the rear encoders' odometry."""
 
 import math
+import time
 import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from forklift_core.planning.geometry import Footprint
-from forklift_core.planning.hybrid_astar import PlannerConfig
+from forklift_core.planning.geometry import Footprint, Pose2D
+from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 from forklift_core.survey import goto
 
 FP = Footprint(1.29, 0.17, 0.36)
@@ -282,7 +283,7 @@ def test_one_candidate_timing_out_says_timeout_even_with_budget_left():
 
     def plan(*a, **k):
         calls.append(1)
-        return SimpleNamespace(success=False, status="timeout" if len(calls) == 1 else "no_path")
+        return types.SimpleNamespace(success=False, status="timeout" if len(calls) == 1 else "no_path")
 
     s = goto.snap_goal(room(), FP, PLANNER, (0.0, 0.0, 0.0), (4.0, 0.0), 0.0, budget_s=8.0, plan=plan,
                        clock=lambda: 0.0)
@@ -406,6 +407,87 @@ def test_a_spot_the_truck_goes_straight_on_from_is_moved_back_on_its_line_first(
     aside = dy * math.cos(goal[2]) - dx * math.sin(goal[2])
     assert s.reason == "moved" and not s.confirm and s.pose[2] == pytest.approx(goal[2])
     assert aside_at_least <= abs(aside) <= aside_at_most, (s.pose, aside)
+
+
+BOARD = (2.8214, 0.2097, math.radians(11.0), 0.94, 0.80, 0.03)  # of 2026-12-29
+
+
+@pytest.mark.parametrize("asked, most", [((1.4660, -0.7157, -0.04363), 0.09), ((1.4660, -0.7557, -0.04363), 0.05), ((1.4660, -0.95, -0.04363), 0.0)])
+def test_a_spot_near_a_platform_is_moved_no_farther_than_the_plans_own_room_asks(asked, most):
+    """The truck, 2026-12-29: the pallet to the floor beside the board, 12.5 cm between them. It was put down 20 cm from where it was shown:
+    the rings are 10 cm apart and asked 10 cm more than any way keeps."""
+    from forklift_core.survey.platform_scan import apart
+
+    fp, start = goto.grown(FP, [1.42, 0.17, 0.36]), (0.45, -0.40, 0.25)
+    m = room().round_platforms([BOARD], start, fp, 0.10)
+    s = goto.snap_goal(m, fp, PLANNER, start, asked[:2], asked[2], clearance_m=0.10, back_m=0.75, near=True, plan=goto.straight_to(plan_hybrid_astar))
+    assert s.pose is not None and s.moved_m <= most and s.pose[2] == pytest.approx(asked[2]) and s.reason == ("moved" if most else "as_clicked")
+    assert apart(BOARD[:5], s.pose, (1.42, 0.17, 0.36)) >= 0.15  # the plan's 10 cm and the platform's 5: as on any way
+
+
+@pytest.mark.parametrize("y", [-0.95, -1.05])
+def test_a_spot_with_all_its_room_is_planned_to_as_before(y):
+    """The same one search to the same place: nothing of the finer steps nor of the last straight."""
+    fp, start, plans = goto.grown(FP, [1.42, 0.17, 0.36]), (0.0, 0.0, 0.0), []
+    m = room().round_platforms([BOARD], start, fp, 0.10)
+
+    def plan(a, b, *args, **kw):
+        plans.append((b.x_m, b.y_m, b.yaw_rad))
+        return plan_hybrid_astar(a, b, *args, **kw)
+
+    s = goto.snap_goal(m, fp, PLANNER, start, (1.4660, y), -0.04363, clearance_m=0.10, back_m=0.75, near=True, plan=goto.straight_to(plan))
+    assert s.moved_m == 0.0 and plans == [pytest.approx((1.4660, y, -0.04363))]
+    was = plan_hybrid_astar(Pose2D(*start), Pose2D(1.4660, y, -0.04363), (), fp, m.bounds(), PLANNER, occupancy=m.grid())
+    assert np.array_equal(np.asarray(s.plan.poses), np.asarray(was.poses))
+
+
+def test_a_goal_the_search_would_not_close_on_is_come_to_straight():
+    """Beside the board the search ran out its 3 s, or went 6.7 m for 4.8."""
+
+    fp, start, end = goto.grown(FP, [1.42, 0.17, 0.36]), Pose2D(0.0, 0.0, 0.0), Pose2D(1.4552, -0.7950, -0.04363)
+    m = room().round_platforms([BOARD], (0.0, 0.0, 0.0), fp, 0.10)
+    got = goto.straight_to(plan_hybrid_astar)(start, end, (), fp, m.bounds(), PLANNER, occupancy=m.grid(), deadline=time.monotonic() + 3.0)
+    poses = np.asarray(got.poses)
+    assert got.success and got.length_m < 5.0 and tuple(poses[-1]) == pytest.approx((end.x_m, end.y_m, end.yaw_rad))
+    assert len(poses) == len(got.directions) == len(got.curvatures_inv_m)
+    assert np.hypot(*np.diff(poses[:, :2], axis=0).T).sum() == pytest.approx(got.length_m, abs=0.05)
+    checker = goto.make_checker((), fp, m.bounds(), m.grid())
+    assert all(checker.free(tuple(p), PLANNER.clearance_m) for p in poses[-6:]) and not checker.free(tuple(poses[-1]), 0.20)
+
+
+def test_a_last_straight_does_not_lead_through_where_the_truck_was_held():
+    """Codex: backed off 60 cm, then straight on again through the bar 40 cm before the goal: held there a second time."""
+    fp, start, end = goto.grown(FP, [1.42, 0.17, 0.36]), Pose2D(0.0, 0.0, 0.0), Pose2D(1.4552, -0.7950, -0.04363)
+    m, bar = room().round_platforms([BOARD], (0.0, 0.0, 0.0), fp, 0.10), (1.0556, -0.7776, -0.04363, 1)
+    got = goto.straight_to(plan_hybrid_astar)(start, end, (), fp, m.bounds(), PLANNER, occupancy=m.grid(), deadline=time.monotonic() + 1.0, barred=(bar,))
+    on = [p for p, d in zip(got.poses, got.directions, strict=True) if d > 0]
+    assert not any(math.dist(p[:2], bar[:2]) < 0.10 and abs(p[2] - bar[2]) < 0.1 for p in on)
+
+
+def test_a_near_spot_that_is_not_come_to_takes_no_time_from_the_others():
+    """Codex: 3 s of the 8 gone on it left the second of the farther ones too little."""
+    fp, start, t, asked = goto.grown(FP, [1.42, 0.17, 0.36]), (0.45, -0.40, 0.25), [0.0], []
+    m = room().round_platforms([BOARD], start, fp, 0.10)
+
+    def plan(a, b, *args, deadline=None, **kw):
+        asked.append(deadline - t[0])
+        t[0] = deadline
+        return types.SimpleNamespace(success=False, status="timeout")
+
+    goto.snap_goal(m, fp, PLANNER, start, (1.4660, -0.7157), -0.04363, clearance_m=0.10, back_m=0.75, near=True, plan=plan, clock=lambda: t[0])
+    assert asked[0] == pytest.approx(goto.NEAR_TRY_S) and sum(asked[1:]) == pytest.approx(goto.SNAP_BUDGET_S)
+
+
+def test_where_the_search_closes_on_no_near_spot_the_farther_ones_are_tried_as_before():
+    fp, start, asked = goto.grown(FP, [1.42, 0.17, 0.36]), (0.45, -0.40, 0.25), []
+    m = room().round_platforms([BOARD], start, fp, 0.10)
+
+    def plan(a, b, *args, **kw):
+        asked.append((b.x_m, b.y_m))
+        return plan_hybrid_astar(a, b, *args, **kw) if len(asked) > 1 else types.SimpleNamespace(success=False, status="expansion_limit")
+
+    s = goto.snap_goal(m, fp, PLANNER, start, (1.4660, -0.7157), -0.04363, clearance_m=0.10, back_m=0.75, near=True, plan=plan)
+    assert s.reason == "moved" and 0.09 < s.moved_m < 0.35 and math.dist(asked[0], (1.4660, -0.7157)) < 0.09
 
 
 def test_with_the_line_shut_a_spot_beside_it_is_still_taken():

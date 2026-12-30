@@ -10,7 +10,7 @@ import { createHands, drivable, selfDriving } from "./hands.js";
 import { createHubLink } from "./hublink.js";
 import { createInputs, padSnapshot } from "./inputs.js";
 import { createMapView, panBy, screenToWorld, worldToScreen, zoomAt } from "./mapview.js";
-import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, relives, roundOffers, served, setAside, tookWords, wallNote } from "./moves.js";
+import { BOX, createMarks, createRoundTask, dropTooHigh, FRONT, frontNotes, offered, onDrive, placesOf, platformNote, relives, roundOffers, served, setAside, tookWords, wallNote } from "./moves.js";
 import { parseFrame } from "./media.js";
 import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, putMost, shift, startPlaces } from "./operate.js";
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
@@ -1084,6 +1084,7 @@ function draw() {
   measureKind();
   const kinds = S.screen === "move" ? kindView(kindNow(), { run: byRun, aisle: kind.value("aisle") }) : "";
   const front = S.screen === "move" && kindNow() === "wide" && (byRun ? to?.on === null : served(to)) ? frontNotes(groundOf(P.site, st?.goto?.zone), marks.drop, byRun ? FRONT.near : FRONT.round) : [];
+  if (S.screen === "move" && !byRun && kindNow() === "wide") front.push(...platformNote(platforms.list, marks.drop, BOX)); // a platform's own drop says nothing of it
   const walls = operates() && kindNow() === "wide" && to?.on === null && !oper.job && !marks.held ? wallsNear() : null;
   const seen0 = { starting: coming ? now() - S.startAt : null, finding: S.findAt === null ? null : now() - S.findAt, screen: S.screen, hands, st, hub: hub.status, real: session.realStatus, link: { down: down || (!st && !session.benchState && !session.realStatus && !hub.status), since: S.downAt, ever: S.ever && !hub.status?.switching && now() - (S.childAt ?? -Infinity) > CHILD_MS },
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },

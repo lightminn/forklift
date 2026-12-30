@@ -1351,6 +1351,7 @@ def test_every_plan_is_for_the_outline_the_goal_gives(monkeypatch):
 
     c, at = _drive_client(monkeypatch, [0.5, 0.0])
     c.footprint = Footprint(1.29, 0.17, 0.36)
+    c.planner.clearance_m = 0.10
     rec = _go(c, 1.0, outline=[1.35, 0.17, 0.36])
     assert len(c.outlines) >= 2 and set(c.outlines) == {Footprint(1.35, 0.17, 0.36)} and rec["outline"] == [1.35, 0.17, 0.36]
 
