@@ -1614,7 +1614,8 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
 
 
 @pytest.mark.parametrize("goal, off, turned", [({}, False, False), ({"beside": [0.43, 0.92]}, False, True), ({"beside": [0.43, 0.92]}, True, False),
-                                               ({"beside": [0.43, 0.92], "outline": [1.42, 0.17, 0.36]}, False, False)])
+                                               ({"beside": [0.43, 0.92], "outline": [1.42, 0.17, 0.36]}, False, False),
+                                               ({"beside": [0.43, 0.92], "aside": 1}, False, True), ({"beside": [0.43, 0.92], "shut": 1}, False, True)])
 def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path, goal, off, turned):
     """The mark 3 deg off: 2.8 m before it that line is 15 cm to the side, where the trailer's door leaves 7 (mock, 2026-12-31). Turned about the
     pallet's face; the forks go in by the camera as ever."""
@@ -1639,7 +1640,8 @@ def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path
 
     def snap(dmap, fp, planner, pose, xy, yaw, **k):
         asked.append((*xy, yaw))
-        return SimpleNamespace(pose=(*xy, yaw), moved_m=0.0, reason="as_clicked", plan=None)
+        shut = goal.get("shut") and yaw == 0.0
+        return SimpleNamespace(pose=None if shut else (*xy, yaw), moved_m=0.0, reason="no_path" if shut else "as_clicked", plan=None)
 
     c.G = SimpleNamespace(snap_goal=snap, grown=G.grown, along_walls=along)
 
@@ -1649,7 +1651,16 @@ def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path
     c.off_loop, c.map_for, c.nearer_for = off_loop, lambda *a: None, lambda *a: ()
     box = [face[0] + 0.1475 * math.cos(w), face[1] + 0.1475 * math.sin(w), w, 0.295, 0.455]
     ask = {"goal_id": "g1", "goal": [face[0] - 2.0 * math.cos(w), face[1] - 2.0 * math.sin(w)], "yaw": w, "narrow": 0.005, "avoid": [box], **goal}
+    if goal.get("aside"):  # a spot not on the pallet's middle line keeps its own distance from it
+        ask["goal"][1] += 0.2
+        got = asyncio.run(gd.GotoClient.snap_for(c, ask))
+        assert asked[0] == pytest.approx((face[0] - 2.0 - 0.2 * math.sin(math.radians(3.0)), face[1] + 0.2 * math.cos(math.radians(3.0)), 0.0), abs=1e-6)
+        return
     got = asyncio.run(gd.GotoClient.snap_for(c, ask))
+    if goal.get("shut"):  # no way to the turned place: the marked one is looked for too, as before
+        assert asked == [pytest.approx((face[0] - 2.0, face[1], 0.0)), pytest.approx((*ask["goal"], w))]
+        assert got["pose"] == pytest.approx([*ask["goal"], w]) and got["squared_deg"] is None
+        return
     assert asked[0] == pytest.approx((face[0] - 2.0, face[1], 0.0) if turned else (*ask["goal"], w))
     assert got["squared_deg"] == (pytest.approx(3.0) if turned else None)
 

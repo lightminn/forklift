@@ -1426,24 +1426,31 @@ class GotoClient:
         if pose is None:
             return None
         xy, yaw, planner = goal["goal"], goal.get("yaw"), planner_for(self.planner, goal)
-        squared = None
+        squared, asked, began = None, (tuple(xy), yaw), time.monotonic()
         if goal.get("beside") and goal.get("avoid") and not goal.get("outline") and yaw is not None and not marked_angle():
             x, y, w, depth, _ = goal["avoid"][-1]  # the pallet it goes to: turned about the middle of its face
             face = x - depth / 2.0 * math.cos(w), y - depth / 2.0 * math.sin(w)
             along = await self.off_loop(lambda: self.G.along_walls(self.dmap, face, yaw, goal["beside"]))
             if along is not None:
-                back = (face[0] - xy[0]) * math.cos(yaw) + (face[1] - xy[1]) * math.sin(yaw)
-                squared, yaw = math.degrees(math.remainder(along - yaw, 2 * math.pi)), along
-                xy = face[0] - back * math.cos(yaw), face[1] - back * math.sin(yaw)
+                turn, dx, dy = math.remainder(along - yaw, 2 * math.pi), xy[0] - face[0], xy[1] - face[1]
+                squared, yaw = math.degrees(turn), along
+                xy = face[0] + dx * math.cos(turn) - dy * math.sin(turn), face[1] + dx * math.sin(turn) + dy * math.cos(turn)
         more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
                 "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
-        sn = await self.off_loop(lambda: self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
-                                                          planner, pose, tuple(xy), yaw, clearance_m=planner.clearance_m,
-                                                          back_m=float(goal.get("back_m") or 0.0),
-                                                          line_m=float(goal.get("line_m") or 0.0),
-                                                          plan=way_search(goal, self.nearer_for(goal, pose)),
-                                                          near=bool(goal.get("outline")), **more))  # the load's own place: as near as it goes
+        def spot(at, heading, **over):
+            return self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
+                                    planner, pose, tuple(at), heading, clearance_m=planner.clearance_m,
+                                    back_m=float(goal.get("back_m") or 0.0),
+                                    line_m=float(goal.get("line_m") or 0.0),
+                                    plan=way_search(goal, self.nearer_for(goal, pose)),
+                                    near=bool(goal.get("outline")), **{**more, **over})  # the load's own place: as near as it goes
+
+        whole = more.get("budget_s")  # turned to the walls it leaves a quarter of the time for the place as marked, for where it has no way
+        sn = await self.off_loop(lambda: spot(xy, yaw, **({} if squared is None or whole is None else {"budget_s": 0.75 * whole})))
+        if squared is not None and sn is not None and sn.pose is None:
+            (xy, yaw), squared = asked, None
+            sn = await self.off_loop(lambda: spot(xy, yaw, **({} if whole is None else {"budget_s": max(1.0, whole - (time.monotonic() - began))})))
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]

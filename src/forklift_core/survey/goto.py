@@ -176,6 +176,21 @@ ALONG_MOST_RAD, ALONG_LEAST_M, ALONG_APART_RAD = math.radians(5.0), 1.0, math.ra
 ALONG_REACH_M, ALONG_OFF_M, ALONG_BAND_M = (-3.0, 1.0), 0.15, 0.06  # looked at along the marked line, from its face; how far off where it was said; its marks
 
 
+def _no_step(u, v, slope: float, res: float) -> float | None:
+    """The slope of the marks as one line, or of the two parallel ones they are where a step between them of over a cell and a half (a shelf before
+    a wall) says more than that line; None where no such line is left."""
+    least, best = float(np.sum((v - slope * u - np.mean(v - slope * u)) ** 2)), None
+    for k in np.arange(u.min() + 0.25, u.max() - 0.25, res):
+        q = np.column_stack([u, np.ones_like(u), u > k])
+        x, *_ = np.linalg.lstsq(q, v, rcond=None)
+        left = float(np.sum((v - q @ x) ** 2))
+        if best is None or left < best[0]:
+            best = left, x
+    if best is None or abs(best[1][2]) < 1.5 * res or best[0] > 0.5 * least:
+        return slope
+    return float(best[1][0]) if abs(math.atan(best[1][0])) <= ALONG_MOST_RAD else None
+
+
 def along_walls(dmap: DriveMap, face_xy, yaw: float, beside) -> float | None:
     """The heading of the walls beside a place marked at ``face_xy`` heading ``yaw``, ``beside`` (left, right; m) from its middle line; None where
     they say none, or one farther off the mark than a mark is wrong: the pallet may stand so. One wall is enough."""
@@ -197,7 +212,9 @@ def along_walls(dmap: DriveMap, face_xy, yaw: float, beside) -> float | None:
         for _ in range(4):  # the whole depth of its marks, two or three rows, not the band's slanted cut of them
             slope, at = np.polyfit(a[on], b[on], 1)
             on = np.abs(b - slope * a - at) < ALONG_BAND_M + 0.02
-        said.append((math.atan(slope), long_))
+        slope = _no_step(a[on], b[on], slope, dmap.resolution_m)
+        if slope is not None:
+            said.append((math.atan(slope), long_))
     if not said or len(said) > 1 and abs(said[0][0] - said[1][0]) > ALONG_APART_RAD:
         return None
     turn = sum(w * n for w, n in said) / sum(n for _, n in said)

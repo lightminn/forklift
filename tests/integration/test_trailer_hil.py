@@ -48,11 +48,19 @@ def test_the_one_place_of_a_short_trailer(run, tmp_path, name, aside, monkeypatc
 def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, seed, sides="both"):  # noqa: F811
     way, t, end, column = name.split("-")[0], 0.1, DOOR + long_, inside[1]
     walls = {"left": (DOOR, end + t, half, half + t), "right": (DOOR, end + t, -half - t, -half)}
-    trailer = [*(w for side, w in walls.items() if sides in ("both", side)), (end, end + t, -half, half)]
+    trailer = [*walls.values(), (end, end + t, -half, half)]
     outside = (*FLOOR[:2], math.radians(FLOOR[2]))
     face, drop = (inside, outside) if way == "out" else (outside, inside)
     beside = [f"{half - column:.3f}", f"{half + column:.3f}"]
     monkeypatch.setattr(hil.bscan_t, "WALLS", WALLS)
+    mapped = hil.write_bundle
+
+    def write_bundle(folder):  # a wall the map does not have still stands there, for the LiDAR and for the truck
+        with monkeypatch.context() as mp:
+            mp.setattr(hil, "BLOCKS", [b for b in hil.BLOCKS if sides == "both" or b == walls[sides] or b not in walls.values()])
+            return mapped(folder)
+
+    monkeypatch.setattr(hil, "write_bundle", write_bundle)
     monkeypatch.setitem(DROPS, name, (*drop[:2], math.degrees(drop[2])))
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
     a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), (*ASIDE[aside][:2], math.degrees(ASIDE[aside][2])), 0.0, None, name),
@@ -67,6 +75,7 @@ def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, 
     judge(a, cam, ev)
     if way == "in":  # nearer than the next row's pallet, and than the one beside it
         assert abs(ev["put_off"][0]) < GAP - 0.02 and abs(ev["put_off"][1]) < 0.06, ev
+    return a, ev
 
 
 @pytest.mark.slow
@@ -74,10 +83,12 @@ def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, 
 @pytest.mark.parametrize("aside", ASIDE)
 @pytest.mark.parametrize("name", ["out-inner-1.45", "out-outer-1.35"])
 def test_a_row_out_of_the_trailer_with_one_side_wall_on_the_map(run, tmp_path, name, aside, wall, monkeypatch):  # noqa: F811
-    """The angle of the place is taken from the walls beside it (``goto.along_walls``): from one where the other is not there."""
+    """The angle of the place is taken from the walls beside it (``goto.along_walls``): from one where the map has not the other."""
     _, row, wide = name.split("-")
-    trailer_round(run, tmp_path, name, aside, monkeypatch, float(wide) / 2, LONG, (DOOR + LONG - END - DEPTH - ROWS[row] * (DEPTH + GAP), COLUMN, 0.0),
+    a, ev = trailer_round(run, tmp_path, name, aside, monkeypatch, float(wide) / 2, LONG, (DOOR + LONG - END - DEPTH - ROWS[row] * (DEPTH + GAP), COLUMN, 0.0),
                   700 + CASES.index(name) + 100 * list(ASIDE).index(aside) + 50 * (wall == "right"), sides=wall)
+    assert ("옆벽에 맞춰" in a["page"]["out"]) == (aside != "true")
+    assert max(s for stage, s, _ in ev["tries"] if stage == "goto") < 200.0, ev  # it stood at the door for 6 to 8 minutes; 50-83 s a goto as a rule
 
 
 @pytest.mark.slow

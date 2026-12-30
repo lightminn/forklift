@@ -491,10 +491,27 @@ def test_the_walls_beside_a_marked_place_say_its_angle(sides, turn, wrong):
     assert got is not None and abs(math.degrees(math.remainder(got - a, 2 * math.pi))) <= 0.3
 
 
+@pytest.mark.parametrize("step_m", [0.10, 0.15, -0.10])
+@pytest.mark.parametrize("at_m", [1.0, 1.45, 1.9])
+@pytest.mark.parametrize("both", [False, True])
+def test_a_shelf_before_the_wall_and_the_wall_are_no_slanted_wall(step_m, at_m, both):
+    """Read as one line they said 3 deg, and the place was turned 15 cm aside at the door (Codex q108)."""
+    m = room(w=9.0, h=6.0)
+    g = np.array(m.data)
+    g[:] = 0
+    row, col = (lambda y: int((y - m.origin[1]) / RES)), (lambda x: int((x - m.origin[0]) / RES))
+    g[row(-0.925 + step_m), col(0.75):col(0.75 + at_m)] = 100
+    g[row(-0.925), col(0.75 + at_m):col(3.5)] = 100
+    if both:
+        g[row(0.43), col(0.75):col(3.5)] = 100
+    got = goto.along_walls(dataclasses.replace(m, data=g), (4.5, 0.0), 0.0, (0.43, 0.92))
+    assert got is None or abs(math.degrees(got)) <= 0.7
+
+
 @pytest.mark.parametrize("walls, wrong", [(dict(turn_deg=0.0), 7.0),  # turned farther than a mark is wrong: it stands so
                                           (dict(turn_deg=0.0, sides=()), 3.0),  # no wall seen
                                           (dict(turn_deg=0.0, half=1.2), 3.0),  # none where it was said to be
-                                          (dict(turn_deg=0.0, length=0.5), 3.0),  # a corner's length says no angle
+                                          (dict(turn_deg=0.0, length=1.35), 3.0),  # a corner's length (0.85 m of it looked at) says no angle
                                           (dict(turn_deg=0.0, bend_deg=4.0), 1.0)])  # the two sides say different things
 def test_where_the_walls_say_no_angle_the_mark_stays(walls, wrong):
     assert goto.along_walls(_walls(**walls), (3.5, 0.0), math.radians(wrong), (0.675, 0.675)) is None
