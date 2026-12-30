@@ -43,6 +43,7 @@ class Camera:
         self.far, self.pose, self.last, self.track = far, start, None, float(car.track_m)
         self.k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
         self.rear_x, self.asked, self.worst, self.deepest = -pl.setup(REPO)["rear_x"], [], None, 0.0
+        self.told, self.since, self.due = [], None, 0.0
 
     def follow(self):
         now = [w["count"] for w in self.page.state["parts"]["mt"]["wheels"]]
@@ -71,12 +72,34 @@ class Camera:
         g = {"id": me["id"], "ok": not far, "live": True, "from": time.time(), "at": time.time(), "lines": ["x"], "say": ["x"],
              "stops": ["not_read"] if far else [], **({"rough": {"face": face}} if far else {"face": face})}
         self.asked.append((round(self.shape.lens(self.pose), 2), me["far"]))
-        (self.looks / "latest.json").write_text(json.dumps(g))
-        (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": g["ok"], "lines": g["lines"]}))
+        self.tell("latest.json", g)
+        self.tell("answer.json", {"id": me["id"], "ok": g["ok"], "lines": g["lines"]})
+
+    def tell(self, name, what):
+        self.told.append((name, json.dumps(what)))
+
+    def looking(self):
+        """A look in the truck's own time (2026-12-29: 2.1 to 2.7 s one of 8 frames): so many frames at 15 a second, said to be taken,
+        and then reckoned three at a time (a platform 0.33 s); the answer is of where it stood at the frames."""
+        now = time.monotonic()
+        if self.told:
+            if now >= self.due:
+                for name, text in self.told:
+                    (self.looks / "told.tmp").write_text(text)
+                    os.replace(self.looks / "told.tmp", self.looks / name)
+                self.told = []
+        elif (self.looks / "ask.json").exists():
+            me = json.loads((self.looks / "ask.json").read_text())
+            n, board = me.get("n") or 8, me.get("platform") is not None
+            self.since = self.since or now
+            if now - self.since >= n / 15.0:
+                self.since, self.due = None, now + (0.33 if board else math.ceil(n / 3) * 0.6)
+                self.answer()
+                (self.looks / "taken.json").write_text(json.dumps({"id": me["id"]}))
 
     def board(self, name, seen=None):
         """The question before a platform; None here: it is not seen."""
-        (self.looks / "answer.json").write_text(json.dumps({"id": name, "ok": seen is not None, "platform": seen, "lines": ["x"]}))
+        self.tell("answer.json", {"id": name, "ok": seen is not None, "platform": seen, "lines": ["x"]})
 
     def deck(self):
         """``Track``'s side: the deck read while the way in asks for it."""
@@ -99,8 +122,7 @@ class Camera:
             self.follow()
             self.deck()
             (self.looks / "live.jpg").write_text("x")
-            if (self.looks / "ask.json").exists():
-                self.answer()
+            self.looking()
             await asyncio.sleep(0.01)
 
 
@@ -181,7 +203,7 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
     code, text, cam = asyncio.run(asyncio.wait_for(go(), 280))
     print(text, cam.asked, cam.pose, cam.worst)
     if late is not None and late.split(",")[2] == "999":
-        assert code == 1 and "승강 올림 을 누를 수 없음" in text, text  # waited for, and then the person's
+        assert code == 4 and "승강 올림 을 누를 수 없음" in text, text  # waited for, and then the round's to begin again (#1364)
         return
     assert code == 0, text
     assert -cam.shape.tip(cam.pose) == pytest.approx(cam.shape.insert, abs=0.02)  # the forks' tips behind the face

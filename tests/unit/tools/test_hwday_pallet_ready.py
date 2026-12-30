@@ -121,6 +121,7 @@ def test_a_look_asked_of_a_camera_that_was_started_again_is_asked_again(tmp_path
                 os.utime(beat, (1.0, 1.0))
             if n == 4:
                 beat.write_text("x")  # another one runs
+                (tmp_path / "camera.json").write_text("another")
             if n > 5 and ask.exists():
                 me = json.loads(ask.read_text())["id"]
                 ask.unlink()

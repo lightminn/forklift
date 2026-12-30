@@ -89,7 +89,7 @@ class Lift:
         self.taps.append((way, m))
         self.moved(way, max(0.0, m / (T.up_mps if way == "up" else T.down_mps) + more_s - self.dead))
 
-    async def ask(self, c, a, expect, wait, on_m=0.0):
+    async def ask(self, c, a, expect, wait, on_m=0.0, n=None, taken=None):
         self.looks.append(on_m)
         if self.blind:
             self.blind -= 1

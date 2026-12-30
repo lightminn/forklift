@@ -207,8 +207,8 @@ class Eye(Camera):
                     on_m = real
                     g["step_m"] = real
                 g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.30 else None})
-            (self.looks / "latest.json").write_text(json.dumps(g))
-        (self.looks / "answer.json").write_text(json.dumps({"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]}))
+            self.tell("latest.json", g)
+        self.tell("answer.json", {"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]})
 
     def board(self, name, seen=None):
         """Its front's middle from the rear axle, 3 mm and 0.3 deg off as the truck's own six stands of 2026-12-29 read it again."""
@@ -226,8 +226,7 @@ class Eye(Camera):
             if self.late is not None:
                 self.late(self)
             (self.looks / "live.jpg").write_text("x")
-            if (self.looks / "ask.json").exists():
-                self.answer()
+            self.looking()
 
 
 # -------------------------------------------------------------------------------------------- what happens on the way
@@ -413,7 +412,7 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, 
 def judge(a, cam, job, end, *, why=GIVEN_UP):
     """``end``: in; out (stopped by one of its reasons ``why``, a pattern); either. Nothing touched in any; the truck
     disarmed, the lease given back. Returns how it ended."""
-    out, ends = a["page"]["out"], {0: "in", 1: "out", 3: "out"}.get(a["page"]["code"])  # 3: out too, what pallet_round.py begins again by itself
+    out, ends = a["page"]["out"], {0: "in", 1: "out", 3: "out", 4: "out"}.get(a["page"]["code"])  # 3 and 4: out too, what pallet_round.py begins again by itself
     rt_evidence._line({"pallet_go": ends}, {"asked": end, "why": re.findall(r"중단: (.*)", out)[-1:], "steps": " ".join(job.did()),
                                             "truth": a["truth"], "touched": a["room"] or a["struck"]})
     assert job.failed is None, (job.failed, out)

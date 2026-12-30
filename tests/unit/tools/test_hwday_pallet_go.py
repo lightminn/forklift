@@ -959,7 +959,7 @@ def near(tmp_path, monkeypatch, at, *, seen=None, fails=False, snap=(0.0, 0.0, 0
     c, looks = Console(localize={"status": "accepted", "pose": list(at)}, snap=snap), []
     c.counts, c.m_per_count, c.track = lambda: [5, 5], None, None
 
-    async def ask(c, a, expect, wait, on_m=0.0):
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         looks.append(expect)
         if fails:
             raise pg.NoLook("x")
@@ -1032,7 +1032,7 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
     """Not looked twice from one place (8 to 16 s on the truck)."""
     asked = []
 
-    async def ask(c, a, expect, wait, on_m=0.0):
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         asked.append(expect)
         return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((-1.6, 0.0, 0.0), go.rear_x))}
 
@@ -1052,7 +1052,7 @@ def test_a_look_just_taken_there_is_the_aligns_first(go, monkeypatch, change):
 def test_a_look_that_failed_or_the_wheels_turned_in_is_taken_again_for_a_while(go, monkeypatch, what, bad):
     asked = []
 
-    async def ask(c, a, expect, wait, on_m=0.0):
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
         asked.append(expect)
         await asyncio.sleep(0.01)
         if len(asked) <= bad:
@@ -1093,6 +1093,65 @@ def test_a_camera_that_is_away_is_waited_for(go, monkeypatch, back):
     else:
         with pytest.raises(pg.End, match="pallet_cam.py"):
             asyncio.run(pg.camera_on(go.c, go.a, wait))
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("lost", [0, 1, 2])
+def test_a_question_a_camera_took_and_forgot_is_asked_again(go, monkeypatch, lost, known):
+    """The camera process begun again within 5 s of taking the question: its picture never looked old and nobody asked again; the
+    round ended after two minutes (Codex, 2026-12-30)."""
+    import json
+    import os
+
+    monkeypatch.setattr(pg, "ASK_S", 3.0)
+    looks, took, told = go.a.looks, [], []
+    (looks / "live.jpg").write_text("x")
+    if known:
+        (looks / "camera.json").write_text("0")
+    go.c.check = lambda: None
+
+    async def wait():
+        os.utime(looks / "live.jpg")
+        if (looks / "ask.json").exists():
+            took.append(json.loads((looks / "ask.json").read_text())["id"])
+            (looks / "ask.json").unlink()
+            (looks / "taken.json").write_text(json.dumps({"id": took[-1]}))
+        elif took and len(told) == len(took):
+            if len(took) > lost:
+                (looks / "latest.json").write_text(json.dumps({"id": took[-1]}))
+                (looks / "answer.json").write_text(json.dumps({"id": took[-1], "ok": True, "lines": []}))
+            else:
+                (looks / "taken.json").unlink()
+                (looks / "camera.json").write_text(str(len(took)))  # begun again
+
+    got = asyncio.run(pg.ask(go.c, go.a, [1.0, 0.0, 0.0], wait, taken=lambda: told.append(1)))
+    assert got["id"] == took[-1] and len(took) == lost + 1 == len(told) and len(set(took)) == 1  # the wheels are counted from the last frames
+
+
+def test_a_slow_camera_is_asked_once(go, monkeypatch):
+    """It has the question and reads: asked again it would take a second look with the truck gone on."""
+    import json
+    import os
+
+    looks, waits, took = go.a.looks, [], []
+    (looks / "live.jpg").write_text("x")
+    (looks / "camera.json").write_text("0")
+    go.c.check = lambda: None
+
+    async def wait():
+        waits.append(1)
+        if (looks / "ask.json").exists():
+            took.append(json.loads((looks / "ask.json").read_text())["id"])
+            (looks / "ask.json").unlink()
+            os.utime(looks / "live.jpg", (1.0, 1.0))  # its picture stands while it reads
+        if len(waits) == 20:
+            os.utime(looks / "live.jpg")
+        if len(waits) == 30:
+            (looks / "latest.json").write_text(json.dumps({"id": took[0]}))
+            (looks / "answer.json").write_text(json.dumps({"id": took[0], "ok": True, "lines": []}))
+
+    asyncio.run(pg.ask(go.c, go.a, [1.0, 0.0, 0.0], wait))
+    assert len(took) == 1 and not (looks / "ask.json").exists()
 
 
 @pytest.mark.parametrize("reads, end", [([False, False, True], "far"), ([False] * 9, "not_read")])
@@ -1857,6 +1916,242 @@ def test_a_low_thing_the_bend_would_reach_and_straight_on_not(go, y_mm, clear):
     go.pose = p
     go.seen = {"stops": [], "ahead_mm": [[[1440 + a, y_mm - b] for a in range(0, 12, 3) for b in range(0, 15, 3)]] * 4}
     assert go.can_aim(p, 0.0, on, k) is clear and go.can_aim(p, 0.0, on, 0.0)
+
+
+@pytest.mark.parametrize(("at", "aside", "file", "frames", "sets"), [
+    (0.13, 0.0, False, None, True), (0.40, 0.0, False, None, True), (1.0, 0.0, False, pg.FAR_FRAMES, False),
+    (0.13, 0.05, False, None, False), (0.13, 0.0, True, None, False), (1.0, 0.0, True, None, False)])
+def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypatch, at, aside, file, frames, sets):
+    """``at`` m the tips before the face; not where another way than in follows, not with the file that has it as before."""
+    did, sent, read = [], [], -(at + go.shape.axle_tip)
+
+    async def teleop(*_, **__):
+        sent.append("setting" in did and "set" not in did)
+
+    async def straight():
+        did.append("setting")
+        await asyncio.sleep(0.05)
+        go.counts[:] = [n + 10 for n in go.counts]  # 1 mm: the wheels turned as it was set
+        did.append("set")
+        go.ready = 1.7
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        did.append(n)
+        await wait()
+        taken()
+        for _ in range(4):
+            await asyncio.sleep(0.005)
+            await wait()
+        did.append("answer")
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face((read, 0.0, 0.0), go.rear_x))}
+
+    monkeypatch.setattr(pg, "ask", ask)
+    go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    go.rough = False  # read surely before
+    go.straight, go.pose = straight, (-(at + go.shape.axle_tip), aside, 0.0)
+    if file:
+        go.a.looks.joinpath(pg.LOOKS_FIRST).write_text("")
+    del go.look
+    assert asyncio.run(go.look())
+    assert did == ([None, "setting", "answer", "set"] if sets else [frames, "answer"])
+    assert not any(sent) and go.ready == (1.7 if sets else None)
+    assert go.pose[0] == pytest.approx(read + (0.001 if sets else 0.0))
+
+
+@pytest.mark.parametrize("first, sets", [("rough", 0), ("sure", 1), (None, 0)])
+def test_a_place_read_roughly_sets_no_steering_ahead(go, monkeypatch, first, sets):
+    """Read from afar it is 5 cm and 3 deg off: 56 of 67 looks after such a one led to a bend, a shift or a drive, and the steering
+    had been set straight in vain; after a sure one 144 of 161 led in (mock, 2026-12-30)."""
+    made, near = [], list(go.pa.to_face((-(0.30 + go.shape.axle_tip), 0.0, 0.0), go.rear_x))
+
+    async def straight():
+        made.append(1)
+        return 1.7
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        taken()
+        await wait()
+        rough = first == "rough" and not asked
+        asked.append(1)
+        return {"id": "new", "at": pg.time.time(), "face": None if rough else near, "rough": {"face": near} if rough else None}
+
+    async def teleop(*_, **__):
+        pass
+
+    asked = []
+    monkeypatch.setattr(pg, "ask", ask)
+    monkeypatch.setattr(go, "set_yet", lambda: False, raising=False)
+    go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    go.straight, go.pose = straight, (-(0.30 + go.shape.axle_tip), 0.0, 0.0)
+    del go.look
+    if first == "rough":
+        go.pose = (-(1.0 + go.shape.axle_tip), 0.0, 0.0)  # a look from afar
+    assert asyncio.run(go.look())
+    if first is not None:
+        assert asyncio.run(go.look())
+    assert len(made) == sets and go.sure
+
+
+def test_a_steering_that_stands_straight_yet_is_let_stand(go, monkeypatch):
+    """The truck, 2026-12-29: set anew before each piece of a way in and before backing off the platform, 3 s each time, from where it stood."""
+    at, asked = go.straight_deg(), []
+
+    async def aimed(self, deg, **_):
+        asked.append(round(deg - at, 1))
+        go.c.q = lambda: math.radians(deg)
+        go.steer.observe(math.radians(deg))
+        return deg, deg
+
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.c.q = lambda: math.radians(at)
+    assert asyncio.run(go.straight()) == pytest.approx(at) and asked == [6.0, 0.0]
+    assert asyncio.run(go.straight()) == pytest.approx(at) and asked == [6.0, 0.0]
+    monkeypatch.setattr(go, "moved", lambda: True, raising=False)
+    del go.go_in
+    assert asyncio.run(go.go_in(0.13)) == "moved" and asked == [6.0, 0.0]
+    go.steer.wheel -= math.radians(0.87)  # the play came back meanwhile
+    asyncio.run(go.straight())
+    assert asked == [6.0, 0.0] * 2
+    go.ready = None  # as after any way back
+    asyncio.run(go.straight())
+    assert asked == [6.0, 0.0] * 3
+
+
+@pytest.mark.parametrize("other, sprung, stands", [
+    ({}, 0.0, True), ({"boot": 8}, 0.0, False), ({"counts": [1000, 1001]}, 0.0, False), ({"straight": None}, 0.0, False),
+    ({}, 4.0, False), ({}, None, False)])  # let go it sprang and came back: its play is on the other side; no record of the time between
+def test_the_next_program_takes_the_steering_as_the_way_in_left_it(go, monkeypatch, tmp_path, other, sprung, stands):
+    at, now = go.straight_deg(), pg.time.monotonic_ns()
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    go.c.q = lambda: math.radians(at)
+    if sprung is not None:
+        (tmp_path / "one").mkdir()
+        (tmp_path / "one" / "teleop.jsonl").write_text("".join(json.dumps(
+            {"t": "state", "host_ns": now - 3_000_000_000 + n * 10_000_000, "steering_rad": math.radians(at + (sprung if 100 < n < 120 else 0.05))}) + "\n" for n in range(300)))
+    go.stands_straight({"straight": [at, at, now - 2_900_000_000], "counts": [1000, 1000], "boot": 7, **other})
+    assert go.set_yet() is stands
+
+
+def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
+    left = []
+
+    async def straight():
+        try:
+            await asyncio.sleep(5.0)
+        except asyncio.CancelledError:
+            left.append("cancelled")
+            raise
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        taken()
+        await asyncio.sleep(0.01)
+        raise pg.End("조종권이 끊김")
+
+    async def run():
+        with pytest.raises(pg.End, match="조종권"):
+            await go.look()
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(pg, "ask", ask)
+    go.rough = False  # read surely before
+    go.straight = straight
+    del go.look
+    asyncio.run(run())
+    assert left == ["cancelled"] and go.ready is None
+
+
+def test_whether_the_steering_set_still_stands_is_told_by_its_play_too(go):
+    go.c.q = lambda: math.radians(go.straight_deg())
+    go.steer.wheel = go.link.branch(1, math.radians(go.straight_deg()))
+    assert not go.set_yet()  # none was set
+    go.ready = go.straight_deg()
+    assert go.set_yet()
+    go.steer.wheel -= math.radians(0.87)  # the motor back where it was, the wheel on the other side of its play
+    assert not go.set_yet()
+
+
+def _asks(go, monkeypatch, faces, before=0, after=0):
+    """A camera that reads the pallet at ``faces`` one after the other; the wheels turn ``before`` its frames and ``after``, in counts."""
+    asked = []
+
+    async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
+        asked.append(n)
+        await wait()
+        go.counts[:] = [k + before for k in go.counts]
+        taken()
+        go.counts[:] = [k + after for k in go.counts]
+        await asyncio.sleep(0.02)
+        await wait()
+        return {"id": "new", "at": pg.time.time(), "face": list(go.pa.to_face(faces[min(len(asked), len(faces)) - 1], go.rear_x))}
+
+    async def teleop(*_, **__):
+        pass
+
+    monkeypatch.setattr(pg, "ask", ask)
+    go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    del go.look
+    return asked
+
+
+def test_what_the_wheels_turned_before_the_frames_is_in_them_already(go, monkeypatch):
+    at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    _asks(go, monkeypatch, [at], before=30, after=10)
+
+    async def straight():
+        return 1.7
+
+    go.straight, go.pose = straight, at
+    assert asyncio.run(go.look())
+    assert go.pose[0] == pytest.approx(at[0] + 0.001)  # the 10 after them alone
+
+
+def test_nearer_than_the_wheels_said_it_looks_with_all_frames_before_it_goes_in(go, monkeypatch):
+    """Three of six frames that see an opening shut are no majority, five of eight are."""
+    near = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    asked, sets = _asks(go, monkeypatch, [near]), []
+
+    async def straight():
+        sets.append(1)
+        return 1.7
+
+    go.straight, go.pose = straight, (-(0.60 + go.shape.axle_tip), 0.0, 0.0)
+    assert asyncio.run(go.look())
+    assert asked == [pg.FAR_FRAMES, None] and sets == [1] and go.sure
+
+
+def test_a_steering_that_fails_ends_the_look_with_its_own_reason(go, monkeypatch):
+    """Not its last command sent on until the camera answers."""
+    sent = []
+
+    async def straight():
+        raise pg.s.Passing("상태가 잠깐 늦음")
+
+    async def teleop(*_, **__):
+        sent.append(1)
+
+    at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    _asks(go, monkeypatch, [at])
+    go.rough = False  # read surely before
+    go.straight, go.pose, go.c.teleop = straight, at, teleop
+    with pytest.raises(pg.s.Passing, match="늦음"):
+        asyncio.run(go.look())
+    assert sent == [1]  # the one before the frames were in
+
+
+def test_a_steering_that_rolls_the_truck_has_it_looked_again_once_and_not_steered_again(go, monkeypatch):
+    at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
+    asked, sets = _asks(go, monkeypatch, [at]), []
+
+    async def straight():
+        sets.append(1)
+        go.ready = 1.7
+
+    monkeypatch.setattr(go, "moved", lambda: len(asked) == 1, raising=False)
+    monkeypatch.setattr(go, "set_yet", lambda: go.ready is not None, raising=False)
+    go.rough = False  # read surely before
+    go.straight, go.pose = straight, at
+    assert asyncio.run(go.look())
+    assert asked == [None, None] and sets == [1] and go.ready == 1.7
 
 
 def _unseen(at_m, sides=("front",)):
