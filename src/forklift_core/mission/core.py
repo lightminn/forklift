@@ -2332,6 +2332,9 @@ class MissionCore:
                                                     retry_on=("invalid_start", "no_path"),
                                                     extra_kw=self._return_backoff_kwargs(grid_world(sc_)))
                         payload.update(self._ahead_tag("return_home", rear_))
+                        if self.real_transport_core():
+                            # home may be beside a wall, as where it set off
+                            payload.update(begins=self._begins_less(), home_s=self._home_s)
                     obstacle["deadline"] = None
                     payload["near_on"] = ("invalid_goal", "straight_collision", "no_path")  # plan 2026-12-17 far growth
                     self._request("live_leg", "leg", payload, t_, rear_, self._applied_now(),
@@ -12640,6 +12643,9 @@ class MissionCore:
             self.commands.begin_wait(t)
         return SimpleNamespace(hold=True)
 
+    HOME_S, HOME_MOST_S = 10.0, 80.0  # plan_worker.HOME_LAST_S, and the most it grows to
+    _home_s = 0.0
+
     def _begins_less(self):
         """``begins`` of a plan asked for while the truck stands (plan_worker.begins_less): in a narrow aisle's own mode the 4 cm
         its permission asks, else its usual last try."""
@@ -12695,6 +12701,8 @@ class MissionCore:
             payload = self._leg_payload("return", self._stop_world(sc_, left_, long_), start,
                                         hooks.grid_kwargs("return", sc_.destination),
                                         retry_on=retry_, extra_kw=backoff_kw_)
+            if self.real_transport_core():  # round something in its way too: home is where it was
+                payload.update(begins=self._begins_less(), home_s=max(left_, self._home_s))
         # the need ends after its limit: no first try with steering room in front of the search, which may use it up
         # (8 s against 22 s for one transport, 2026-12-17)
         steering_room(payload, drop=True)
@@ -13643,6 +13651,10 @@ class MissionCore:
         self._keep_thrown(p, why, value if ok else None)
         if ok and why is None and isinstance(value, dict) and value.get("near_growth"):
             record["near_growth"] = value["near_growth"]  # planned past a far wall's growth (2026-12-17)
+        if ok and isinstance(value, dict):  # home beside a wall (2026-12-30), and what each try of a refused leg ended with
+            record.update({k: value[k] for k in ("ends_near", "home_late", "near_try") if value.get(k)})
+            if value.get("home_late"):  # not no way: twice the time at the next asking, whoever asks
+                self._home_s = min(2 * max(self._home_s, self.HOME_S), self.HOME_MOST_S)
         if ok and why is None and isinstance(value, dict) and value.get("confirmed"):
             record["confirmed"] = value["confirmed"]  # the way found crossed cells not seen empty (2026-12-25)
         if p.site == "prepare":
