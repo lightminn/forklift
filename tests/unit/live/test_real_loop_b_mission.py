@@ -840,8 +840,8 @@ def test_b_arrives_under_the_real_permission_layer():
     r.core._end_slack = asking  # noqa: SLF001
     reg = b_registered(r)
     got = r.loop._b_inputs_for(PID)  # noqa: SLF001
-    # the real stop model's reach moves the stand back (round 4 P2): the rig's planner aims at the moved stand
-    assert "b_stand_moved_back" in got["warnings"] and got["stand_moved_back_m"] > 0.0
+    # the rig's planner aims at the stand, which the stop's reach moves back or not (round 4 P2; since the reach is the outline's
+    # own, 2026-12-31, it does not here)
     r.plan = Plan(approach_to=got["stand"][0])
     confirm(r, reg)
     assert submit_(r, reg["targets_revision"], register_serial=reg["register_serial"])["t"] == "ack"
