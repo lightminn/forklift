@@ -52,6 +52,19 @@
 | 귀환 | 12 (중간에 끊음) | 8 | 21 | 15 |
 | 합 | 213 | 약 113, 길면 143 | 193 | 약 101, 길면 117. 여기에 올리기를 더함 |
 
+### 단차 사이클 뒤: 팔레트 읽는 시간 재기 (1–2분, 총괄)
+
+다음 후보에 든 것(#1377)을 달리는 코드와 섞지 않고 잰다. 두 바퀴가 끝나고 차가 서 있을 때, 노트북의 저장소에서 한 줄:
+
+```bash
+bash -c '. tools/hwday/jetson_lib.sh; git archive 2e6fcdacb src tools config sim/isaac | jssh "mkdir -p ~/hwday/read_time_2e6fcdacb && cd ~/hwday/read_time_2e6fcdacb && tar xf - && ~/forklift/.venv/bin/python tools/hwday/read_time.py ~/hwday/operating"'
+```
+
+- 파이썬만 `~/forklift/.venv` 의 것을 쓰고 코드와 컴파일한 것은 모두 `~/hwday/read_time_2e6fcdacb` 에 남는다. `~/forklift` 는 바뀌지 않고, 카메라도 보드도 열지 않는다.
+- `~/hwday/operating` 의 가장 새 운용 기록(`obs_*_C.pkl`)을 읽는다. 없으면 `없음` 이라고 하고 끝난다.
+- 적을 것: 마지막 줄의 `찍는 동안 읽기` 초(노트북 0.11, 짐작 0.4)와 `다 찍고 읽기` 초, `답 같음` 인지. `컴파일 안 됨` 이면 numba 가 없는 것이다.
+- `다름!` 이 나오면 출력을 그대로 남긴다(차의 컴퓨터에서 마지막 자리가 다를 수 있다. 얼마나 다른지 보고 다음 후보를 정한다).
+
 ### 볼 것
 
 - **판 위에 놓을 때 앞이 들리는지, 그때 전류.** 12-29 에는 5.4 A 까지 올라가며 앞이 들렸다. 이번에는 닿은 것을 알고 1.6–1.7 A 에서 멈출 것으로 본다. 들리면 STOP.
