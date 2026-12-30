@@ -11,7 +11,7 @@ import pytest
 
 from forklift_core.live.map_view import MapView
 from forklift_core.live.real_layer import ManualWorker, RealLayer, RealScan
-from forklift_core.perception.obstacle_grid import FREE, compose
+from forklift_core.perception.obstacle_grid import FREE, UNKNOWN, compose
 from forklift_core.planning.grid_collision import OccupancyGrid
 
 from test_real_layer import B, BODY, PERIOD, ask, configs
@@ -137,6 +137,121 @@ def test_what_was_seen_in_a_silent_direction_stays_an_obstacle():
     at = np.abs(BEARING) < 6.0  # seen a metre ahead, and then nothing comes back from there
     seen = replace(s, ranges_m=np.where(at, 0.8, s.ranges_m), valid=s.valid | at, silent_rad=np.where(at, np.nan, s.silent_rad))
     assert looked(lay, seen, scan(1.0 + PERIOD, 21.0, shut=(8, 9)), t_end=1.15 + PERIOD) != FREE
+
+
+WALL_X, WALL_Y = 1.60, 0.65  # a wall along the truck's left, ending here
+
+
+def beside_a_wall(*, seen=True, further=None, also=(), on_map=True):
+    """A wall on the left that ends 1.4 m ahead of the LiDAR, on the map and (``seen``) in the scan, and nothing past it:
+    no return from there to 30 deg right of ahead. ``further``: (x, y) of a thing on the map nothing comes back from;
+    ``also``: the middles of more such cells. ``on_map`` False: an empty map."""
+    occ = np.zeros((500, 200), dtype=bool)
+    i, j = (lambda x: int(round((x + 5.0) / 0.05))), (lambda y: int(round((y + 5.0) / 0.05)))
+    occ[i(-2.0):i(WALL_X) + 2, j(WALL_Y):j(WALL_Y) + 2] = True  # drawn 0.10 m past its end: the place is that far off
+    if further is not None:
+        occ[i(further[0]), j(further[1])] = True
+    for x, y in also:
+        occ[int((x + 5.0) / 0.05), int((y + 5.0) / 0.05)] = True
+    occ &= on_map
+    b = np.radians(BEARING)
+    with np.errstate(divide="ignore"):
+        r = np.where(b > 0.0, WALL_Y / np.sin(np.clip(b, 1e-6, None)), np.inf)
+    at_x = 0.2 + r * np.cos(b)
+    wall = (b > 0.0) & (at_x <= WALL_X) & (at_x > -2.0)
+    off = ~wall & (BEARING > -30.0) & (BEARING < 90.0)
+    ranges = np.where(wall, r, 3.0)
+    if not seen:
+        off |= wall
+    s = scan(1.0, 0.0, shut=(8, 9) if seen else (8, 9, 10, 11, 12))
+    s = replace(s, ranges_m=np.where(off, np.inf, ranges), valid=~off, no_return_limit_m=2.0,
+                silent_rad=np.where(off, b, np.nan))
+    return layer(MapView(OccupancyGrid(-5.0, -5.0, 0.05, occ), POLICY, 12.0)), s
+
+
+def cell(lay, x, y):
+    snap = lay.snapshot
+    return snap.state[int((x - snap.origin_x_m) / snap.resolution_m), int((y - snap.origin_y_m) / snap.resolution_m)]
+
+
+def test_the_ground_beside_the_end_of_a_wall_in_sight_is_known_free():
+    """docs/plans/2026-12-30-wall-end-beams.md: the map draws the wall a cell or two past its end; the beams just past the
+    end were taken for ones the wall kept, and the cells at the fork tips held the truck 25 minutes."""
+    lay, s = beside_a_wall()
+    looked(lay, s, t_end=1.15)
+    assert cell(lay, 1.10, 0.32) == FREE
+
+
+def test_a_wall_nothing_comes_back_from_still_closes_its_beams():
+    lay, s = beside_a_wall(seen=False)
+    looked(lay, s, t_end=1.15)
+    assert cell(lay, 1.10, 0.32) != FREE
+
+
+def test_a_thing_past_the_walls_end_nothing_comes_back_from_still_closes_its_beams():
+    """20 deg off, 1.8 m from the LiDAR: 0.4 m past the wall's end, and no return near it."""
+    lay, s = beside_a_wall(further=(1.85, 0.55))
+    looked(lay, s, t_end=1.15)
+    assert cell(lay, 1.10, 0.32) != FREE
+
+
+def mapped(lay, *cells):
+    """What the installed snapshot says of the mapped ``cells`` ((x, y) of their middles)."""
+    return [cell(lay, x, y) for x, y in cells]
+
+
+@pytest.mark.parametrize("silent", ["glass", "black"])
+def test_a_mapped_thing_joined_to_the_walls_end_nothing_comes_back_from_is_not_cleared(silent):
+    """A glass door in the wall's own line, or something black standing at its end, both on the map: neither answers. The
+    ground this side of it may be known free, never its own cells or what is past it (lead 2026-12-30)."""
+    own = [(WALL_X + 0.025 + 0.05 * k, WALL_Y + 0.025) for k in range(18)] if silent == "glass" else \
+        [(WALL_X + 0.075 + 0.05 * k, WALL_Y - 0.025 - 0.05 * m) for k in range(4) for m in range(3)]
+    lay, s = beside_a_wall(also=own)
+    looked(lay, s, t_end=1.15)
+    assert FREE not in mapped(lay, *own)
+    assert FREE not in mapped(lay, *((x + 0.15, y + 0.15) for x, y in own))
+
+
+def test_beams_past_the_walls_end_are_cleared_no_farther_than_the_mapped_thing():
+    """A post 10 cm wide wholly within ``END_M`` of the wall's last return, black: the ground this side of it, not it."""
+    own = [(WALL_X + 0.025, WALL_Y - 0.075 - 0.05 * m) for m in range(2)]
+    lay, s = beside_a_wall(also=own)
+    opened, take, _ = lay._open_far(s, (0.0, 0.0, 0.0))  # noqa: SLF001
+    on_it = 0
+    for x, y in own:
+        toward = np.abs(np.radians(BEARING) - math.atan2(y, x - 0.2)) < math.radians(0.6)
+        on_it += int((take & toward).sum())
+        assert (opened.limit_m[take & toward] < math.hypot(x - 0.2, y) - 0.025).all()
+    assert on_it  # the scene does ask it
+
+
+def test_a_beam_that_only_brushes_past_a_mapped_thing_stays_shut_as_its_degree_does():
+    """The map is asked by whole degrees first, then by the beam itself: one the degree says no to and that itself meets
+    nothing mapped was cleared 2 m through a glass pane (Codex 2026-12-30)."""
+    occ = np.zeros((500, 200), dtype=bool)
+    occ[int(6.5 / 0.05), int(5.15 / 0.05):int(5.60 / 0.05)] = True  # a pane at x 1.50, y 0.15 .. 0.60
+    view = MapView(OccupancyGrid(-5.0, -5.0, 0.05, occ), POLICY, 12.0)
+    ways = np.radians(np.arange(0.0, 8.0, 0.05))
+    returns = np.radians([20.0, 21.0]), np.array([3.0, 3.0])
+    free = view.beside_seen((0.0, 0.0, 0.0), ways, returns, 2.0)
+    assert not free[~view.clear((0.0, 0.0, 0.0), ways, 2.0)].any()
+
+
+def test_a_leg_beside_the_wall_is_an_obstacle_where_it_answers_and_nothing_more_is_cleared_where_it_does_not():
+    """A person's leg, not on the map, by the wall's end. One beam of it that comes back marks it. One that sends nothing back
+    is not told from open floor on this side of the mapped wall -- as on any empty part of the map since 2026-12-24."""
+    x, y = 1.10, 0.32
+    lay, s = beside_a_wall()
+    at, r = math.atan2(y, x - 0.2), math.hypot(x - 0.2, y)
+    hit = np.abs(np.radians(BEARING) - at) < 0.05 / r
+    legged = replace(s, ranges_m=np.where(hit, r, s.ranges_m), valid=s.valid | hit, silent_rad=np.where(hit, np.nan, s.silent_rad))
+    looked(lay, legged, t_end=1.15)
+    assert cell(lay, x, y) not in (FREE, UNKNOWN)
+    before, _ = beside_a_wall(on_map=False)
+    looked(before, s, t_end=1.15)
+    lay, _ = beside_a_wall()
+    looked(lay, s, t_end=1.15)
+    assert not ((lay.snapshot.state == FREE) & (before.snapshot.state != FREE)).any()  # no more than without the wall mapped
 
 
 def test_covered_is_the_whole_way_one_looks_into():

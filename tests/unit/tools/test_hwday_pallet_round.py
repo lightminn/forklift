@@ -380,3 +380,10 @@ def test_a_drop_moved_in_the_trailer_has_the_walls_where_they_stood(rig):
     assert did and all(" ".join(x).endswith("--beside 0.58 0.87") for x in did if x[0] == "pallet_put.py")
     assert pr.besides([0.48, 0.97], [0, 0, 90], [0.1, 0, 90]) == [0.58, 0.87]  # to the truck's right
     assert pr.besides(None, [0, 0, 0], [1, 0, 0]) is None and pr.besides([0.48, 0.97], [0, 0, 0], None) == [0.48, 0.97]
+
+
+def test_a_reading_that_hangs_is_no_way_driven():
+    """Codex 2026-12-30: a wait for the camera's answer longer than a drive begins the five minutes of tries anew each time."""
+    import pallet_go
+
+    assert pallet_go.ASK_S + 10.0 < pr.WENT_S
