@@ -20,6 +20,11 @@ PARTS, LEAST_STRIPS = 3, 3  # rectangles at most; strips in one at least
 PART_COST = 0.35  # m of ends off their rectangle's, summed over the strips, that one more has to save
 LEAST_CELLS = 100  # 0.04 m2
 TOUCH_M = 0.10  # a finger on the map is off by
+GAP_M = 0.20  # a side with so long a stretch nobody saw the end of is not seen: a step can hide there
+CLEAR = 0.25  # of a cell on the top at most, for the floor that shows an end: the truck's camera draws a far edge as a slope of 0.3 m
+EDGE_CELLS, EDGE_LEAST = 2, 20  # the floor so near a cell of the rim makes it an edge; so many of them give the heading
+ROW_M = 0.12  # two pixel rows of the camera 2.3 m off, and a cell: farther apart nothing says that the top goes on
+SIDES = {"back": 0, "left": 1, "front": 2, "right": 3}  # quarter turns from the yaw to where it faces
 LOOSE_OUT_M = 0.06  # its middle past the rectangles
 LOOSE_CELLS, LOOSE_M, CRUMBS = 12, 0.8, 3  # a piece of the top seen by itself, so near: the platform may go on to it
 NEXT_M, HIDDEN_M = 0.10, 0.60  # the floor this near an end shows it, farther by what the platform hides behind it from the lens, at most so much
@@ -53,6 +58,11 @@ def _touching(m, seed):
         if (g == f).all():
             return f
         f = g
+
+
+def _all_along(at, n, each, share=0.5):
+    """Whether a side of ``n`` pieces of ``each`` m was seen at the pieces ``at``: ``share`` of it at least, with no stretch of GAP_M between."""
+    return len(at) >= share * n and float(np.diff(np.concatenate(([-1.0], at, [n]))).max() - 1) * each < GAP_M
 
 
 class PlatformMap:
@@ -159,7 +169,7 @@ class PlatformMap:
     def parts(self, near=None) -> list[Part]:
         """The rectangles of the platform nearest ``near`` (the point touched), [] where none is seen."""
         share = self.on / np.maximum(self.seen, 1.0)
-        top, floor = (self.seen > 0) & (share > 0.5), (self.seen > 0) & (share <= 0.5)
+        top, floor, clear = ((self.seen > 0) & q for q in (share > 0.5, share <= 0.5, share < CLEAR))
         between = np.zeros_like(top)  # two rows of the camera
         between[1:-1] = top[:-2] & top[2:]
         between[:, 1:-1] |= top[:, :-2] & top[:, 2:]
@@ -180,7 +190,12 @@ class PlatformMap:
         if one is None:
             return []
         rim = one & ~(np.roll(one, 1, 0) & np.roll(one, -1, 0) & np.roll(one, 1, 1) & np.roll(one, -1, 1))
-        fits = [self._cut(gx, gy, one, floor, w) for w in self._ways(gx[rim], gy[rim])]
+        beside = floor.copy()  # elsewhere the rim is where the picture ends, or a pallet stands
+        for _ in range(EDGE_CELLS):
+            beside[1:-1, 1:-1] |= beside[:-2, 1:-1] | beside[2:, 1:-1] | beside[1:-1, :-2] | beside[1:-1, 2:]
+        if (rim & beside).sum() >= EDGE_LEAST:
+            rim &= beside
+        fits = [self._cut(gx, gy, one, floor, clear, w) for w in self._ways(gx[rim], gy[rim])]
         parts = min(fits, key=lambda q: q[0])[1]
         for a, b in self._loose(top, one, floor):  # a side towards such a piece is not its end yet
             ax, ay, bx, by = (float(g[tuple(q)]) for q in (a, b) for g in (gx, gy))
@@ -194,19 +209,51 @@ class PlatformMap:
             side = out(parts[k], bx, by)[1]
             if side not in parts[k].unseen:
                 parts[k] = replace(parts[k], unseen=(*parts[k].unseen, side))
+        for side in SIDES:
+            parts = [self._as_far(p, side, gx, gy, top, floor, clear) if side in p.unseen else p for p in parts]
         return parts
+
+    def _as_far(self, p, side, gx, gy, top, floor, clear):
+        """The part with a side nobody saw the end of moved out to where two thirds of its width of top were still seen: far off the camera's rows are ROW_M apart,
+        and it ended at the first such gap, a board of 1.7 m after 0.94 to 1.10 m by chance where 1.3 m of it were in view. The sides beside
+        what came to it are seen where the floor was seen there too: it may be narrower there, or wider."""
+        w = p.yaw + SIDES[side] * math.pi / 2
+        long, wide = (p.width, p.depth) if SIDES[side] % 2 else (p.depth, p.width)
+        u, v = _turned(gx - p.x, gy - p.y, -w)
+        u, n = u - long / 2, max(1, round(wide / (3 * STRIP_M)))
+        here = (u > 0) & (u < LOOSE_M) & (np.abs(v) < wide / 2) & (top | floor)
+        ahead, k, on = u[here], np.floor((v[here] / wide + 0.5) * n).astype(int), top[here]
+        ends = np.zeros(n)
+        for j in range(n):
+            o = np.argsort(ahead[k == j])
+            for q, is_top in zip(ahead[k == j][o], on[k == j][o], strict=True):
+                if not is_top or q - ends[j] > ROW_M:
+                    break
+                ends[j] = q
+        more, open_ = float(np.sort(ends)[n // 3]), []
+        for turn in (1, -1):
+            x, y = _turned(long / 2 + more / 2, turn * wide / 2, w)
+            past = clear & (u > 0) & (u < more) & (turn * v > wide / 2) & (turn * v < wide / 2 + self._next(p.x + x, p.y + y, -turn * math.sin(w), turn * math.cos(w)))
+            if more >= GAP_M and not _all_along(np.unique(np.floor(u[past] / STRIP_M)), more / STRIP_M, STRIP_M, 0.0):
+                open_.append(next(q for q in SIDES if SIDES[q] == (SIDES[side] + turn) % 4))
+        return replace(p, x=p.x + more / 2 * math.cos(w), y=p.y + more / 2 * math.sin(w), unseen=(*p.unseen, *(q for q in open_ if q not in p.unseen)),
+                       **{"width" if SIDES[side] % 2 else "depth": long + more})
 
     @staticmethod
     def _ways(x, y):
-        """The two headings its sides run along: there the rim lies in the fewest lines."""
+        """The two headings its sides run along: there the rim lies in the fewest lines. Each cell counts as the square it is: by their
+        middles alone the map's own rows are the straightest lines, and a board on its corner was cut into steps along them."""
+        ox, oy = np.meshgrid(*2 * [(np.arange(4) - 1.5) * CELL_M / 4])
+        x, y = np.add.outer(x - x.mean(), ox).ravel(), np.add.outer(y - y.mean(), oy).ravel()
+
         def lines(w):
-            u, v = _turned(x - x.mean(), y - y.mean(), -w)
+            u, v = _turned(x, y, -w)
             return sum(float((np.histogram(q, np.arange(-3.0, 3.0, 0.025))[0] ** 2).sum()) for q in (u, v))
         w = max((math.radians(q) for q in np.arange(0.0, 90.0, 1.0)), key=lines)
         w = max((w + math.radians(q) for q in np.arange(-1.0, 1.01, 0.25)), key=lines)
         return w, w + math.pi / 2
 
-    def _cut(self, gx, gy, one, floor, w):
+    def _cut(self, gx, gy, one, floor, clear, w):
         """(what it costs, the rectangles) with the strips along ``w``."""
         x0, y0 = float(gx[one].mean()), float(gy[one].mean())
         u, v = _turned(gx - x0, gy - y0, -w)
@@ -228,7 +275,7 @@ class PlatformMap:
                 ends[k] = np.nan
                 continue
             a, b = q[min(1, len(q) - 1)] - CELL_M / 2, q[-min(2, len(q))] + CELL_M / 2
-            beyond = u[mine & floor]
+            beyond = u[mine & clear]
             mid = lo + (k + 0.5) * strip
             ends[k] = a, b
             known[k] = ((beyond < a) & (beyond > a - next_(a, mid, -1))).sum() >= 2, ((beyond > b) & (beyond < b + next_(b, mid, 1))).sum() >= 2
@@ -245,7 +292,7 @@ class PlatformMap:
                     cost += float(np.abs(e[ok] - m).sum())
                 else:
                     m = float(e.min() if q == 0 else e.max())
-                got.append((m, ok.sum() * 2 >= j - i))
+                got.append((m, _all_along(np.flatnonzero(ok), j - i, strip)))
             return cost, got
 
         best = {(0, 0): (0.0, [])}
@@ -260,11 +307,11 @@ class PlatformMap:
         parts = []
         for i, j in cuts:
             (a, a_seen), (b, b_seen) = table[i, j][1]
-            along = (u > a) & (u < b) & (floor | one)  # the floor there, or another part of it
+            along = (u > a) & (u < b) & (clear | one)  # the floor there, or another part of it
             lo_, hi_ = lo + i * strip, lo + j * strip
             beside = {"right": along & (v < lo_ - CELL_M) & (v > lo_ - next_((a + b) / 2, lo_, -1, 1)), "left": along & (v > hi_ + CELL_M) & (v < hi_ + next_((a + b) / 2, hi_, 1, 1))}
             seen = {"front": a_seen, "back": b_seen,
-                    **{k: len(np.unique(np.floor(u[q] / STRIP_M))) * STRIP_M >= 0.5 * (b - a) for k, q in beside.items()}}
+                    **{k: _all_along(np.unique(np.floor((u[q] - a) / STRIP_M)), (b - a) / STRIP_M, STRIP_M) for k, q in beside.items()}}
             px, py = _turned((a + b) / 2, lo + (i + j) / 2 * strip, w)
             parts.append(Part(*(float(q) for q in (x0 + px, y0 + py, math.remainder(w, 2 * math.pi), b - a, (j - i) * strip)), tuple(k for k in seen if not seen[k])))
         return cost, parts

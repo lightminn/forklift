@@ -2361,14 +2361,31 @@ class RealLoop:
 
     NEAR_PALLET_M = 0.5
     NEAR_PALLET_DECEL_MPS2 = 0.1
+    BACK_OFF_SLOW_M = 0.03  # the straight back out is at the low speed this far before its end: past it the check lets no more
+    NEAR_STEP_MPS = 0.15  # the short moves nearer the pallet to read it (lead 2026-12-30); the insert keeps 0.06
+    slow_steps_file = None  # while it is there, those and the straight back out from too near at the low speed as before
+    _slow_steps = (None, False)
 
     def _b_approach_cap(self, low: float, full: float) -> float:
         """B's approach: the fastest speed whose whole stop, with the reading's slack, still fits from here -- off the
-        pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move to read
-        (``relook_m``) was confirmed for the low speed's stop alone."""
+        pallet's outline and inside the confirmed area, as the write check asks (``_b_sweep_refusal``). C's move nearer to
+        read (``relook_m``) is chosen by the low speed's stop, so its end is reached at that; before it up to ``NEAR_STEP_MPS``.
+        The straight back out from too near keeps the low speed until the blades are out of the outline, and is down at it again
+        where the outline is asked about again."""
         fz = self.frozen
-        if fz is None or fz.kind != "B" or (fz.b or {}).get("relook_m") is not None or self._b_backing_off():
+        if fz is None or fz.kind != "B":
             return low
+        step, back = (fz.b or {}).get("relook_m"), self._b_backing_off()
+        if step is not None or back:
+            if self._slow_steps[0] is not fz:  # asked once a move
+                self._slow_steps = (fz, self.slow_steps_file is not None and self.slow_steps_file.exists())
+            if self._slow_steps[1] or back and (step is not None or not self._b_blades_out()):
+                return low
+            if back:
+                left = self._b_off[1] - float(self.core.trackers["approach"].progress_m()) - self.BACK_OFF_SLOW_M
+                full = min(full, math.sqrt(low ** 2 + 2.0 * self.NEAR_PALLET_DECEL_MPS2 * max(0.0, left)))
+            else:
+                full = max(low, min(full, self.NEAR_STEP_MPS))
         if self._b_sweep_at(self._b_read_at(full)) is None:
             return full
         fits, over = low, full  # (half a millisecond each: three looks, to within an eighth of the way between)
@@ -3065,6 +3082,13 @@ class RealLoop:
         hull = None if self._b_backing_off() else self.core.b_hull({**b, "clip_m": asked.get("clip_m")})
         return ba.b_sweep_refusal(Pose2D(*(float(x) for x in rear)), self.core.geometry.unloaded_footprint,
                                   hull, area, speed_mps=v, **self._b_stop_model())
+
+    def _b_blades_out(self) -> bool:
+        """The truck's outline, its blades too, off the pallet's outline grown by the error of its place."""
+        from forklift_core.planning import b_approach as ba
+
+        return self._rear_now is not None and "hull" in (self.frozen.b or {}) and ba.hull_clear_of_reach(
+            [self._rear_now], self.core.geometry.unloaded_footprint, self.core.b_hull({**self.frozen.b, "clip_m": None}), 0.0)
 
     _b_off = (None, 0.0)  # (the way, how far straight back it begins)
 

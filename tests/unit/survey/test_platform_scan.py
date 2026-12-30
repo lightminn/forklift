@@ -79,3 +79,13 @@ def test_the_eight_ways_to_look_at_the_point_are_the_same_from_wherever_the_truc
 def test_a_side_the_truck_stands_at_takes_nothing_from_the_others():
     box, = ps.kept_off([board("front", "back", x=2.0)], (0.0, 0.0, 0.0), BODY)
     assert box[0] + box[3] / 2 == pytest.approx(2.0 + 0.45 + ps.UNSEEN_M)
+
+
+def test_no_stand_where_the_truck_has_looked_from_already():
+    """The HIL of 2026-12-30 drove 17 s to a stand 7 mm from the first look."""
+    side = [board("left", "right", depth=1.6)]
+    (_, first), *more = ps.stands(side, (3.0, 0.0), (1.0, 0.0, 0.0), LENS)
+    near = first[0] + 0.05, first[1] - 0.05, first[2] + 0.05
+    assert [q for _, q in ps.stands(side, (3.0, 0.0), (1.0, 0.0, 0.0), LENS, looked=[near])] == [q for _, q in more]
+    for other in ((first[0] + 0.3, *first[1:]), (*first[:2], first[2] + 0.4)):
+        assert len(ps.stands(side, (3.0, 0.0), (1.0, 0.0, 0.0), LENS, looked=[other])) == 1 + len(more)
