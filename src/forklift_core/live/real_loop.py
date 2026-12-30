@@ -6483,8 +6483,9 @@ class RealLoop:
             return None
         k0, k1, ke = before[-1], after[0], early[-1]
         span = h[k0:k1 + 1]
-        if not all(e[3] and e[4] for e in h[ke:k1 + 1]) or not all(e[5] and e[6] for e in h[ke + 1:k1 + 1]):
-            return None  # a break, an excluded STATE or a motion over the bound inside the scan's window
+        if not all(e[3] for e in h[ke:k1 + 1]) or not all(e[5] and e[6] for e in h[ke + 1:k1 + 1]) or not (
+                all(e[4] for e in h[ke:k1 + 1]) or self._stood_through(h, ke, k1)):
+            return None  # a break, an excluded STATE on the move or a motion over the bound inside the scan's window
         mids = [((e[0] + e[1]) / 2, e[2]) for e in span]
         for (ta, pa), (tb, pb) in zip(mids, mids[1:]):
             if ta <= first_s <= tb:
@@ -6492,6 +6493,14 @@ class RealLoop:
                 dyaw = math.atan2(math.sin(pb[2] - pa[2]), math.cos(pb[2] - pa[2]))
                 return (pa[0] + a * (pb[0] - pa[0]), pa[1] + a * (pb[1] - pa[1]), pa[2] + a * dyaw)
         return mids[0][1] if first_s < mids[0][0] else mids[-1][1]
+
+    @staticmethod
+    def _stood_through(h, a: int, b: int) -> bool:
+        """STATEs read late do not say when the truck was where they have it, which is nothing to know while it stood: from the
+        last one in time before to the first one in time after, all of them have it at one place."""
+        a = next((k for k in range(a, -1, -1) if h[k][4]), None)
+        b = next((k for k in range(b, len(h)) if h[k][4]), None)
+        return a is not None and b is not None and all(e[3] and e[2] == h[a][2] for e in h[a:b + 1])
 
     def scan_less_error(self, first_s: float, last_s: float) -> tuple[float, float]:
         """The layer's ``scan_less`` (docs/plans/2026-12-25-scan-own-speed.md): the error table counts ``v_scan`` for

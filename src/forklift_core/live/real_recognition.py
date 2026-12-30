@@ -183,7 +183,6 @@ class Recognition:
         self._collector: rw.Collector | None = None
         self._ctx: dict | None = None           # the open observation's own inputs (pallet, range, revision)
         self._job: rw.Frozen | None = None      # the frozen inputs handed to the worker, its result awaited
-        self._came: rw.Result | None = None     # its result, come at the last tick: taken in at this one (``_reckoned``)
         self.observe: dict | None = None        # real_status.recognition.observe
         self.observed_low: tuple | None = None  # (observe_id, what the last C look saw at the blades' height, in odom)
         self.observed_ahead: tuple | None = None  # (observe_id, that look's ``blade_way.ahead_cells`` where it read nothing)
@@ -216,30 +215,13 @@ class Recognition:
         self._now_ns = int(view.now_ns)
         self.tracker.update(view.now_ns, still_serial, view.reloc_key)
         # the results first: one handed over this tick is applied at a later tick, under that tick's facts
-        came, self._came = self._came, None
-        for res in ([] if came is None else [came]) + list(self.worker.poll()):
+        for res in self.worker.poll():
             if res.frozen is not self._job:
                 continue  # an observation superseded since (a new one keeps its own)
-            if res is not came and self._reckoned(res, view):
-                self._came = res
-                continue
             self._job = None
             self._apply(res, view)
         if self._collector is not None:
             self._collect(view)
-
-    def _reckoned(self, res: rw.Result, view: View) -> bool:
-        """A C read has just come: what its taking in and its judgement ask of it is reckoned now (the loop keeps the
-        answer, ``_c_raster``) and it is taken in at the next tick, as if it had come then. All in one tick took 41-64 ms on
-        the truck, and the scans of that moment were placed nowhere (docs/plans/2026-12-30-answer-in-two-ticks.md)."""
-        if res.frozen.stage != "C" or not res.candidates:
-            return False
-        try:
-            for c in res.candidates:
-                self.c_why(c, res, view)
-        except Exception:  # noqa: BLE001 -- nothing is judged here: the taking in asks the same and says what is wrong
-            pass
-        return True
 
     def _collect(self, view: View) -> None:
         kept: dict = {}
