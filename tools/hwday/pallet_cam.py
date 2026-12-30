@@ -151,7 +151,7 @@ def lens_of(dev):
 def ready(repo):
     """A reading process as it starts: what it reads by and its modules loaded, so that the first look does not wait for them."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    pl._SETUP = pl.setup(Path(repo))
+    pl._ready(repo)
     pl.one((repo, np.zeros((H, W), np.uint16), 0.001, (388.8, 388.8, W / 2, H / 2), True))
 
 

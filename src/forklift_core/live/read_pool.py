@@ -96,6 +96,9 @@ def _child_main(conn, nice: int, read_target: str) -> None:
         conn.send(("init_failed", f"{type(exc).__name__}: {exc}"))
         return
     conn.send(("ready", info))
+    from forklift_core.perception import fast
+
+    fast.warm_up()  # after the report: the first look waits for what is left of it, the pool's start does not
     parts: list = []  # the scenes of a task of several, before the task itself
     while True:
         try:

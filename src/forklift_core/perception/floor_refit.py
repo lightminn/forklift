@@ -11,6 +11,8 @@ import math
 
 import numpy as np
 
+from forklift_core.perception import fast
+
 ZONE_X_M = (0.30, 1.40)      # ahead of the lens
 ZONE_HALF_Y_M = 0.40
 ZONE_HALF_Z_M = 0.20         # about the stated floor
@@ -39,15 +41,19 @@ def refit(scene) -> tuple:
     tf, k = scene.base_from_optical, scene.intrinsics
     rot, t = np.asarray(tf.rotation, float), np.asarray(tf.translation_m, float)
     depth = np.asarray(scene.depth_m, float)
-    v, u = np.nonzero(np.isfinite(depth) & (depth > 0))
-    if len(v) < MIN_POINTS:
-        return none
-    z = depth[v, u]
-    p = np.column_stack(((u - k.cx) / k.fx * z, (v - k.cy) / k.fy * z, z))
-    b = p @ rot.T + t
-    ahead = b[:, 0] - t[0]
-    q = p[(ahead > ZONE_X_M[0]) & (ahead < ZONE_X_M[1]) & (np.abs(b[:, 1] - t[1]) < ZONE_HALF_Y_M)
-          & (np.abs(b[:, 2]) < ZONE_HALF_Z_M)]
+    if (fast_ := fast.kernels()) is not None:
+        q = fast_.zone(np.ascontiguousarray(depth), k.fx, k.fy, k.cx, k.cy, np.ascontiguousarray(rot), t, *ZONE_X_M, ZONE_HALF_Y_M,
+                       -ZONE_HALF_Z_M, ZONE_HALF_Z_M)
+    else:
+        v, u = np.nonzero(np.isfinite(depth) & (depth > 0))
+        if len(v) < MIN_POINTS:
+            return none
+        z = depth[v, u]
+        p = np.column_stack(((u - k.cx) / k.fx * z, (v - k.cy) / k.fy * z, z))
+        b = p @ rot.T + t
+        ahead = b[:, 0] - t[0]
+        q = p[(ahead > ZONE_X_M[0]) & (ahead < ZONE_X_M[1]) & (np.abs(b[:, 1] - t[1]) < ZONE_HALF_Y_M)
+              & (np.abs(b[:, 2]) < ZONE_HALF_Z_M)]
     if len(q) < MIN_POINTS:
         return none
     rng = np.random.default_rng(0)
