@@ -5399,7 +5399,9 @@ class RealLoop:
                         "wheel_l": int(state.wheel_count_left), "wheel_r": int(state.wheel_count_right),
                         # battery plan 3: the board's averaged PC5 counts (None: a 109-byte STATE), raw -- volts come
                         # from config/real/battery.yaml, so a corrected scale leaves no wrong numbers behind
-                        "battery_adc": state.battery_adc})
+                        "battery_adc": state.battery_adc,
+                        # what each motor drew and was given (mA, duty x 1e4): a push against something, a heavy start
+                        "ma": [int(x) for x in state.current_ma], "duty": [int(x) for x in state.duty_e4]})
         held = self.held_heading
         step = odometry_step(self.odometry, state, getattr(self.kin, "play", None),  # play: the wheel side (PR-1b)
                              **({} if held is None else self._held_before(held, state, int(rx_ns))))
