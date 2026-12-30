@@ -169,6 +169,14 @@ def test_home_goes_round_the_pallet_it_put_down_unloaded(tmp_path):
     assert a.back_m == 0.0
 
 
+def test_home_out_of_a_trailer_is_not_turned_to_the_walls_beside_the_pallet_put_down(tmp_path):
+    """Those walls stand beside the pallet, not beside the place it goes home to: that went onto the pallet's middle line, 1.2 m aside (Codex q108)."""
+    c = Console()
+    home(tmp_path, c, beside=[0.48, 0.97], near_walls=True)
+    f = c.asked[1][1]
+    assert f["goal"] == [0.0, 0.0] and f["narrow"] == pp.pg.BESIDE_CLEAR_M and "beside" not in f
+
+
 @pytest.mark.parametrize("f", [dict(counts=(900, 900)), dict(away=None)])
 def test_with_no_word_of_where_the_pallet_stands_its_drop_place_is_gone_round(tmp_path, f):
     c = Console()

@@ -250,6 +250,25 @@ def there(tmp_path, c, **f):
     return a
 
 
+def test_a_trailers_walls_go_with_the_pallets_goal_and_the_place_they_turned_is_judged_by_them(tmp_path):
+    """Marked 4 deg off, 10 cm farther and 36 cm aside of the place by the walls: by the mark's own angle 0.51 m aside, and it ended there (Codex q108)."""
+    c = Console()
+    must = c.must
+
+    async def turned(kind, **f):
+        r = await must(kind, **f)
+        if kind == "goto_set":
+            x, y, w = 4.0, 1.0, math.radians(94.0)
+            back = pg.BEFORE_M + pg.shape_of(pg.pl.setup(REPO), __import__("forklift_core.survey.pallet_align", fromlist=["x"])).axle_lens + 0.10
+            c.at = [x - back * math.cos(w) - 0.36 * -math.sin(w), y - back * math.sin(w) - 0.36 * math.cos(w), w]
+            c.state["goto"]["snap"].update(pose=c.at, squared_deg=4.0)
+        return r
+
+    c.must = turned
+    a = there(tmp_path, c, beside=[0.43, 0.92], near_walls=True)
+    assert c.asked[1][1]["beside"] == [0.43, 0.92] and a.start[1] == pytest.approx(-0.36, abs=1e-6) and a.start[2] == pytest.approx(0.0, abs=1e-9)
+
+
 def test_the_drive_over_the_map_goes_round_the_pallet_and_ends_before_it(tmp_path):
     c = Console()
     a = there(tmp_path, c)
