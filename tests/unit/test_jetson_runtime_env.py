@@ -40,7 +40,7 @@ PROGRAMS = (
     "tools/capture_d435i_noise.py", "tools/hwday/colour_delay.py", "tools/hwday/gpu_smoke.py",
     "tools/hwday/gpu_wheels_check.py", "tools/hwday/judge.py", "tools/hwday/scan_permit_check.py",
     "tools/hwday/slam_start.py", "tools/hwday/tick_intervals.py", "tools/lidar_timing_bench.py",
-    "tools/hwday/ahead.py", "tools/hwday/deck_jumps.py", "tools/hwday/deck_time.py", "tools/hwday/goto_live_view.py",
+    "tools/hwday/ahead.py", "tools/hwday/cycle_times.py", "tools/hwday/deck_jumps.py", "tools/hwday/deck_time.py", "tools/hwday/goto_live_view.py",
     "tools/hwday/goto_search_time.py", "tools/hwday/goto_start_replay.py", "tools/hwday/layer_cost.py",
     "tools/hwday/lift_ratio.py", "tools/hwday/own_cores.py", "tools/hwday/pallet_cam.py", "tools/hwday/pallet_go.py",
     "tools/hwday/pallet_put.py", "tools/hwday/pallet_ready.py", "tools/hwday/pallet_round.py", "tools/hwday/platform_scan.py", "tools/hwday/read_time.py", "tools/hwday/round_table.py",

@@ -203,3 +203,23 @@ def test_a_curve_past_something_is_not_let_nearer_to_it():
     usual = ha.make_checker(post, Footprint(1.42, 0.17, 0.36), around[2], None)
     assert st.straight_on(start, goal, *around) is not None
     assert st.straight_on(start, goal, *around, ok=lambda plan: st.kept(plan, start, goal, usual, 0.06)) is None
+
+
+def test_the_joins_by_one_curve_are_not_tried_twice(monkeypatch):
+    """In vain they took the time the longer joins needed: given 1.15 s, a way found in 1.09 was not found any more (Codex, 2026-12-31)."""
+    asked = []
+    monkeypatch.setattr(st, "lined_up", lambda *a, **k: None)
+    monkeypatch.setattr(ha, "plan_hybrid_astar", lambda a, b, *rest, **k: asked.append((rest[3].max_expansions, a, b)) or ha._failure("no_path"))
+    assert not st.search(Pose2D(0.0, 0.0, 0.0), Pose2D(0.4, -0.5, pi / 2), aisle(1.98), BOX, BOUNDS, CONFIG).success
+    each = {n: [ends for m, *ends in asked if m == n] for n in {m for m, *_ in asked}}
+    assert set(each) == {st.SHOT["max_expansions"], st.FIRST_EXPANSIONS, st.JOIN_EXPANSIONS, CONFIG.max_expansions}
+    assert len(each[st.SHOT["max_expansions"]]) == len(each[st.JOIN_EXPANSIONS]) > 20
+
+
+@pytest.mark.parametrize("turning", ["timeout", "no_path"])
+def test_out_of_time_in_the_turning_is_said_as_out_of_time(monkeypatch, turning):
+    """The place to put is looked for again after a "timeout", and the round ends before it began on a "no_path"."""
+    monkeypatch.setattr(st, "lined_up", lambda *a, **k: None)
+    monkeypatch.setattr(ha, "plan_hybrid_astar", lambda *a, **k: ha._failure("no_path"))
+    monkeypatch.setattr(st, "plan", lambda *a, **k: ha._failure(turning))
+    assert st.search(Pose2D(0.0, 0.0, 0.0), Pose2D(1.0, 0.0, 0.0), (), BOX, BOUNDS, CONFIG, deadline=time.monotonic() + 5.0).status == turning

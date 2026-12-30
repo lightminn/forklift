@@ -60,7 +60,7 @@ BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (th
 SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 GOTO_CLEAR_M = 0.10  # what goto_drive.py's ways keep off things (its --clearance-m)
-ANSWER_S = 120.0  # the planner's answer to a goal
+ANSWER_S = 135.0  # the planner's answer to a goal: longer than the 2 * NARROW_PLAN_S (goto_drive.py) it may look for a place, or the answer comes just after and the same is asked again
 STATE_GONE_S = 10.0  # while another program drives the truck: the console's state missing this long ends this one (its goal's own wait)
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark
@@ -741,7 +741,7 @@ async def drop_ahead(c, a, until):
         raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
     at = pp.standing(a.then if put is None else put["before"], sh)
     await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
-    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, 120.0, lambda: "놓을 자리를 묻는 답이 안 옴")
+    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "놓을 자리를 묻는 답이 안 옴")
     snap = (c.state.get("goto") or {})["snap"]
     c.put("drop_ahead", at=at, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None and snap.get("reason") == "timeout":

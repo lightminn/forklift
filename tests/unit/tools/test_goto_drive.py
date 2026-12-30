@@ -1388,6 +1388,29 @@ def test_an_aisle_without_a_way_is_searched_nearer_a_step_at_a_time(monkeypatch)
     assert look().status == "usual" and not look().success  # none anywhere: the first's own word
 
 
+def test_an_aisles_usual_search_gets_more_time_after_the_quick_turns(monkeypatch):
+    """The way home out of an aisle took it 4 to 5 s; of 60 s it was given 1.5, 1.8 and 2.7, and what comes after it used up the rest: "no answer",
+    three times 120 s from the same place. Given it at once, an aisle with nothing but a turn took 16 s longer (mock, 2026-12-31)."""
+    from forklift_core.planning import hybrid_astar as ha
+    from forklift_core.planning import spot_turn
+
+    order, steps, way = [], [(0.06, "thinned"), (0.04, "thinned, padded")], ha._failure("timeout")
+    monkeypatch.setattr(ha, "plan_hybrid_astar", lambda *a, deadline=None, **k: order.append(int(deadline - time.monotonic() + 0.6)) or way)
+    monkeypatch.setattr(spot_turn, "lined_up", lambda *a, shots=False, **k: order.append("lined" if shots else "lined, longer"))
+    monkeypatch.setattr(spot_turn, "plan", lambda *a, shots=False, **k: order.append("turn" if shots else "turn, longer") or ha._failure("no_path"))
+    at, there, look = ha.Pose2D(0.0, 0.0, 0.0), ha.Pose2D(3.0, 0.0, 0.0), gd.way_search({"narrow": 0.06}, steps)
+    asked = lambda search, **k: search(at, there, (), None, None, ha.PlannerConfig(clearance_m=0.06), deadline=time.monotonic() + 60.0, **k)  # noqa: E731
+    asked(look, occupancy="usual")
+    longer = ["lined, longer", "turn, longer"]
+    assert order == [2, "lined", "turn", 8, *longer, 15, 2, "lined", "turn", 10, *longer, 24, 6, "lined", "turn", 10, *longer, 60]
+    order.clear()
+    asked(spot_turn.search)
+    assert order == [6, "lined", "turn", *longer, 60]  # a trailer's stretches and the operating mode's legs: as before
+    said = iter(("no_path", "timeout", "no_path"))
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **k: ha._failure(next(said)))
+    assert asked(look, occupancy="usual").status == "timeout"  # one of them ran out of time: not a no
+
+
 def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_walls_alone():
     from types import SimpleNamespace as N
 
