@@ -48,7 +48,7 @@ UBAI, the same rounds without and with the change (seed 71, the same number of w
 |---|---|---|---|
 | Trailer and aisle, marks 3 deg off (34) | passed | 25 | 25 |
 | | home | 28 | 27 |
-| | first goto, the six pallets on the floor marked to the left | 70-83 s | 50-58 s |
+| | first goto, the six pallets on the floor marked to the left | 60-83 s | 50-58 s |
 | | home reached, off by at most | 8.6 cm | 2.4 cm |
 | Open floor, platforms, broken links | passed | 227 | 227 |
 | | home reached, off (median, most) | 2.4, 3.0 cm | 2.3, 3.1 cm |
