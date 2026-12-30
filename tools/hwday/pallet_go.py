@@ -217,8 +217,10 @@ class Leg(ir.Drive):
         if self.went > self.mean_cap + (self.roll_out if self.stopping else 0.0):
             raise d.Over(f"거리 상한: 앞뒤로 모두 {self.went:.2f} m (상한 {self.mean_cap:.2f})")
         if self.watch is not None:
-            seen = None if self.go.eyes is None else self.go.eyes.seen()
-            self.closing = self.watch.step(self.go.pose, abs(sum(now)) / 2.0 - self.watched_from, **({} if seen is None else {"seen": seen})) or self.closing
+            seen, rolled = None if self.go.eyes is None else self.go.eyes.seen(), abs(sum(now)) / 2.0 - self.watched_from
+            if self.way < 0:
+                self.go.pose = self.watch.held(self.go.pose, rolled)
+            self.closing = self.watch.step(self.go.pose, rolled, **({} if seen is None else {"seen": seen})) or self.closing
 
     async def tick(self, want, deg, cmd_max=None):
         self.c.check()
@@ -1291,7 +1293,8 @@ class Go:
         if how != "stood" and (leg.closing and way < 0 or leg.watch is not None and way > 0 and leg.watch.closed()):  # stood: a blade may touch
             how = "closing"  # on the stop's own way
         c.put("rolled", name=leg.name, how=how, pose=self.pose, gone_m=sum(c.travel()) / 2.0, q_rad=c.q(), amps_top=self.amps.top, broke=leg.broke,
-              least_mm=None if self.watch.least is None else self.watch.least * 1000)
+              least_mm=None if self.watch.least is None else self.watch.least * 1000,  # on the way in; ``room_mm``: here
+              room_mm=None if (room := self.shape.room(self.pose)) is None else room * 1000)
         return how
 
     async def straight(self):

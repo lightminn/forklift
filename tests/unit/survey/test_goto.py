@@ -711,3 +711,49 @@ def test_a_look_refused_for_a_place_five_centimetres_on_holds_and_one_farther_do
         assert goto.one_place(r) is r
     assert goto.one_place(refused([near], shift=0.7)).reason == "bound"
     assert goto.one_place(None) is None
+
+
+def _asked(answers):
+    """A search that gives the next of ``answers`` ((gear changes, length, the first direction) or a failure's status), and what it was asked with."""
+    seen = []
+
+    def plan(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
+        seen.append((round(config.curvature_limit_inv_m, 3), None if deadline is None else deadline - time.monotonic()))
+        a = answers[len(seen) - 1]
+        if isinstance(a, str):
+            return types.SimpleNamespace(success=False, status=a)
+        return types.SimpleNamespace(success=True, status="success", bend=seen[-1][0], length_m=a[1], directions=np.array([a[2] * (-1) ** k for k in range(a[0] + 1)]))
+
+    return plan, seen
+
+
+@pytest.mark.parametrize("answers, taken", [
+    ([(0, 3.0, 1), (0, 3.0, 1)], 1), ([(1, 3.0, -1), (1, 3.2, -1)], 1), ([(2, 3.0, 1), (1, 3.0, 1)], 1), ([(1, 3.0, 1), (2, 3.0, 1)], 0),
+    ([(1, 3.75, 1), (1, 11.01, 1)], 0), ([(1, 3.0, 1), (1, 3.0, -1)], 0),  # Codex q107: three times as long, and off the other way
+    ([(0, 3.0, 1), "no_path"], 0), ([(2, 3.0, 1), "timeout"], 0), (["no_path"], 0), (["timeout"], 0)])
+def test_a_way_with_bend_to_spare_is_taken_where_it_is_much_the_same_way(answers, taken):
+    plan, seen = _asked(answers)
+    got = goto.bend_to_spare(plan)(None, None, (), None, None, PlannerConfig(curvature_limit_inv_m=0.3), deadline=time.monotonic() + 5.0)
+    assert [k for k, _ in seen] == [0.3, 0.261][:len(answers)]
+    want = answers[taken]
+    assert got.status == want if isinstance(want, str) else (goto.gear_changes(got), got.length_m, got.bend) == (*want[:2], (0.3, 0.261)[taken])
+    assert 4.9 < seen[0][1] <= 5.0 and all(s <= goto.SPARED_TRY_S for _, s in seen[1:])  # the first has all its time
+
+
+def test_the_way_with_bend_to_spare_is_looked_for_with_no_less_room():
+    """Codex q107: between walls the usual search takes less room when it finds no way else; the second came 1.5 cm off a wall for 9 cm."""
+    plan, seen = _asked([(1, 3.0, 1)])
+    roomy, asked = _asked(["no_path"])
+    got = goto.bend_to_spare(plan, roomy)(None, None, (), None, None, PlannerConfig(curvature_limit_inv_m=0.3))
+    assert got.bend == 0.3 and len(seen) == len(asked) == 1 and asked[0][0] == 0.261
+
+
+def test_a_way_through_the_open_leaves_the_tracker_some_of_the_bend(monkeypatch):
+    monkeypatch.setattr(goto, "SPARED_TRY_S", 60.0)  # however slow this machine is
+    dmap = room()
+    cfg = PlannerConfig(curvature_limit_inv_m=0.3, yaw_resolution_rad=goto.GOTO_YAW_BIN_RAD)
+    ask = (Pose2D(0.0, -1.0, 0.0), Pose2D(4.5, 0.4, 0.0), (), FP, dmap.bounds(), cfg)
+    full = plan_hybrid_astar(*ask, occupancy=dmap.grid())
+    got = goto.bend_to_spare(plan_hybrid_astar)(*ask, occupancy=dmap.grid())
+    assert got.success and goto.gear_changes(got) <= goto.gear_changes(full)
+    assert abs(full.curvatures_inv_m).max() == pytest.approx(0.3) and abs(got.curvatures_inv_m).max() == pytest.approx(0.261)

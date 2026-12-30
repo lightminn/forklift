@@ -22,6 +22,12 @@ sys.path.insert(0, str(REPO / "tests" / "unit" / "survey"))
 import drive_map_fixture as fx  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def one_search(monkeypatch):
+    """One search a way: the tests here count them and answer them in turn. The second, for bend to spare, is test_goto.py's and the one's that asks for it."""
+    monkeypatch.setattr(gd, "full_bend", lambda: True)
+
+
 def _state(x, y, yaw, restarts=0, driven=0.0):
     return {"odom_wheel": {"x_m": x, "y_m": y, "yaw_rad": yaw, "stamp_s": 1.0, "restarts": restarts,
                            "driven_m": driven}}
@@ -348,7 +354,7 @@ def _bays_client():
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
     for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
-                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
+                 "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
@@ -1241,7 +1247,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
     for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "nearer_for", "look_again", "live_stood",
-                 "corrected_m", "keep_place", "drove_here", "saw", "goes_on"):
+                 "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
     c.rivals = []
@@ -1956,6 +1962,18 @@ def test_a_blocked_way_is_left_out_of_the_goals_next_plans(monkeypatch):
     assert rec["legs"][0]["blocked_way"] == list(c.plans[1][0])
 
 
+@pytest.mark.parametrize("all_of_it", [False, True])
+def test_a_goals_ways_are_looked_for_with_bend_to_spare_but_with_the_switch(monkeypatch, all_of_it):
+    from forklift_core.survey import goto as G
+
+    asked = []
+    monkeypatch.setattr(gd, "full_bend", lambda: all_of_it)
+    monkeypatch.setattr(G, "bend_to_spare", lambda plan, same_room=None: asked.append((plan, same_room)) or plan)
+    c = _blocked_client(monkeypatch)
+    assert _go(c, 0.8)["end"] == "arrived"
+    assert [None not in a for a in asked] == ([] if all_of_it else [True, True])
+
+
 @pytest.mark.parametrize("narrow,near", [(None, ()), (0.06, gd.NARROW_BAR)])
 def test_a_way_held_in_an_aisle_leaves_out_its_own_spot_alone(monkeypatch, narrow, near):
     from forklift_core.planning import hybrid_astar
@@ -2321,6 +2339,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     c.G, c.matcher, c.rivals, c.localized, c.refused_row = goto, None, [], True, 0
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
     c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
+    c.look_low = lambda *a: gd.GotoClient.look_low(c, *a)
     c.belief.set((0.0, 0.0, 0.0), at)
     clock = [100.0]
     monkeypatch.setattr(gd, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "time": time.time}))

@@ -67,6 +67,13 @@ HAND_M = 0.05  # wheel path with the truck disarmed that says somebody pushed it
 # the place the wheels carried is kept without an accepted match when this much of the look lies on the walls there: the
 # truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22)
 KEPT_SHARE = 0.8
+# and with this much of it, where the encoders carried it to and the scans hold it every way: a room that changed since its map
+# was made, or its raised seats met on another step. 0.44 to 0.59 at the truth over 200 looks of 2026-12-30, refused for minutes;
+# from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
+LOW_SHARE = 0.4
+LOW_RIVAL = 0.75  # ... unless another place of the whole map the encoders may have come to holds this much of what is held here
+LOW_SHIFT_M, LOW_NEAR_M = 0.10, 8.0  # farther from the encoders' place only where what is seen within 8 m fits the walls as a look has to: 0.8 to 1.0 of it
+# did in the looks whose far side alone had changed (2026-12-30), 0.45 where three walls had (Codex q106: 22 cm off, and an arrival said there)
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
 NEAR_END_M = 1.0  # so near the end of a narrow way the wheels' place is driven on with, however long ago the map was last seen
 SEEN_EVERY_M = 0.3  # the places the map was matched at are kept this far apart, the way back to one of them out of a trailer
@@ -353,6 +360,11 @@ def long_stands() -> bool:
 CRUISE_MPS, LOADED_MPS, SLOW_MPS = 0.30, 0.25, 0.20  # over the map: empty, with a pallet (lead 2026-12-30), between walls near it
 
 
+def full_bend() -> bool:
+    """The switch back to ways planned with all the bend the steering has (``goto.bend_to_spare``), to set the two beside each other."""
+    return (Path.home() / "hwday_looks" / "full_bend").exists()
+
+
 def cruise_mps(goal: dict) -> float:
     """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
     each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
@@ -582,6 +594,7 @@ class GotoClient:
         self.found = False  # a look at the whole map found the truck, and its place was followed since (``found_here``)
         self.drove_path = None  # the wheels' path where the last settled look found the truck driven to (``drove_here``)
         self.at_belief = None  # the last whole-map look's match at the belief
+        self.map_elsewhere = []  # where the whole map's own places came to, and how much of the look lies on the walls there
         self.kept_path = 0.0  # the wheels' path at the last look that kept the place (``keep_place``)
         self.seen_at, self.narrow_to, self.go_out = [], None, None  # where the map was matched; a narrow goal's place; ``way_out``'s
         self.refused_row = 0
@@ -600,6 +613,8 @@ class GotoClient:
         self.search = None  # goto.MapSearch: the whole map asked where the truck is
         self.doubt: str | None = None  # why the place driven by may not be the truck's, until a look is accepted
         self.stood_at = None  # (map <- encoders, restarts) of the last accepted look: the encoders' place
+        self.low_from = None  # (``stood_at``, the wheels' path) of the last look accepted in full, where one by ``look_low`` came after it
+        self.lost_at = None  # the wheels' path where the place was given up as lost
         self.live_path = 0.0  # the path at the last match taken on the way
         self.report = p.report
         self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
@@ -814,7 +829,7 @@ class GotoClient:
                                                     *(q for i, q in enumerate(now) if i != k))]
         for name in ("corr", "restarts", "last", "fix_driven"):
             setattr(self.belief, name, getattr(at[k], name))
-        self.rivals, self.stood_at = [], (self.belief.corr, self.belief.restarts)
+        self.rivals, self.stood_at, self.low_from = [], (self.belief.corr, self.belief.restarts), None
         # the matches on the way are held against the place chosen: against the first one's they took the truck back there
         self.live_path = 0.0
         live = getattr(self, "live", None)
@@ -983,6 +998,9 @@ class GotoClient:
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
                                [q for q in map(self.G.fits_at, again) if q is not None])
+        if res is None or res.status != "accepted":
+            low = await self.look_low(m, believed, wheels, scans, path, rec)
+            res, others = (res, others) if low is None else (low, [])
         drove = self.drove_here(path)
         kept, others = self.keep_place(m, res, others, wheels, path, rec, drove)
         rec["match_s"] = round(time.monotonic() - matching, 2)  # the matching alone: the truck stands through it
@@ -1007,6 +1025,8 @@ class GotoClient:
                                        if isinstance(v, (int, float)) and math.isfinite(v)}}
         elif kept is None and res is not None and res.status == "accepted" and stood_still(w, moved):
             self.doubt = None
+            low = rec.get("kept") == "less_on_the_walls"
+            self.low_from = (getattr(self, "low_from", None) or (self.stood_at, m.driven_at_accept)) if low else None
             m.commit(res)  # only a look whose truck stood still is the matcher's new reference (Codex BC r1/r2)
             self.belief.set(res.rear, at)
             self.stood_at = (self.belief.corr, self.belief.restarts)
@@ -1016,7 +1036,7 @@ class GotoClient:
             if not others:
                 self.saw(res.rear)
             self.found = rec.get("map") == "ok" or (getattr(self, "found", False) and self.localized and believed is not None)
-            self.localized, self.refused_row = True, 0
+            self.localized, self.refused_row, self.lost_at = True, 0, None
             self.disputed = self.shown is not None and not rec.get("held_shown")
             if self.shown is not None:
                 shown, back, over = self.shown_pose(at), invert(res.rear), self.ruled_out(res.rear)
@@ -1051,6 +1071,40 @@ class GotoClient:
                        else rec.get("reason") or (None if res is None else res.reason))  # the shown place's first
         self.report["goto"]["looks"].append(rec)
         return rec["status"]
+
+    async def look_low(self, m, believed, wheels, scans, path: float, rec: dict):
+        """The match where the encoders carried the truck to, with ``LOW_SHARE`` of the look on the walls, when neither it nor the
+        whole map was accepted; None: refused as ever. Asked round both the belief and the encoders' place, every other place found
+        there with as much on the walls speaking against it, and the whole map's as ``LOW_RIVAL`` says. No farther from where the
+        encoders came to since the last look accepted in full (``low_from``): one such place after the other would walk off (Codex q105).
+        Given up as lost, the truck still where it was, it is asked too. Told in ``rec["kept"]``."""
+        lost = getattr(self, "lost_at", None)
+        if ("map" not in rec or believed is None or wheels is None or self.shown is not None or self.rivals
+                or not (self.localized or lost is not None and path - lost <= HAND_M) or beyond_bound(m, believed, wheels, path)):
+            return None
+        low = await self.off_loop(lambda: self.G.one_place(m.look(believed, scans, path, commit=False, also=wheels, floor=LOW_SHARE)))
+        if low is None or low.status != "accepted" or self.ruled_out(low.rear) or beyond_bound(m, low.rear, wheels, path):
+            return None
+        (corr, _), at = getattr(self, "low_from", None) or (self.stood_at, m.driven_at_accept)
+        since = compose(corr, compose(invert(self.stood_at[0]), wheels))  # the encoders' place, from that look on
+        if beyond_bound(m, low.rear, since, path - at + m.driven_at_accept):
+            return None
+        if math.dist(low.rear[:2], since[:2]) > LOW_SHIFT_M:
+            seen = m.look_points(scans)
+            seen = seen[(seen ** 2).sum(1) <= LOW_NEAR_M ** 2]
+            if m.share_at(seen, low.rear) < m.cfg.min_inlier_fraction:
+                return None
+        share = self.G.share_of(low)
+        drove = self.drove_here(path)  # then a place the encoders cannot have come to says nothing, as in keep_place
+        if rec["map"] != "ok" and not drove:
+            return None  # not searched to the end, and the truck may be anywhere on it
+        if any(s >= LOW_RIVAL * share and not self.G.same_place(q, low.rear) and not self.ruled_out(q)
+               and not (drove and beyond_bound(m, q, wheels, path)) for q, s in self.map_elsewhere):
+            return None
+        rec["kept"] = "less_on_the_walls"
+        self.report["goto"]["warnings"].append({"warning": "place_kept", "why": rec["kept"], "t": time.time(),
+                                                "look_id": rec["look_id"], "share": share})
+        return low
 
     def drove_here(self, path: float) -> bool:
         """Whether the console drove the truck to where it stands from the last settled place, nobody pushing it; so too
@@ -1143,6 +1197,8 @@ class GotoClient:
             return None
         got, status = got
         self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
+        self.map_elsewhere = [(tuple(float(a) + float(b) for a, b in zip(r.rear, r.correction, strict=True))
+                               if r.status == "refused" else r.rear, self.G.share_of(r)) for n, r in got.tried if n == "map"]
         rec.update(map=status, map_s=round(time.monotonic() - t0, 2), map_tried=[
             [n, r.status, r.reason, r.stats.get("inlier_fraction"), [round(float(v), 3) for v in r.rear]]
             for n, r in got.tried])
@@ -1639,6 +1695,7 @@ class GotoClient:
             aim = target if out is None else out
             grid = self.map_for(goal, pose).grid()  # with the platforms as they are drawn now
             search = way_search(goal, self.nearer_for(goal, pose))
+            search = search if full_bend() else self.G.bend_to_spare(search, way_search(goal))
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
             for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
@@ -1650,6 +1707,7 @@ class GotoClient:
                     Pose2D(*pose), Pose2D(*aim), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + s, barred=left_out))
                 rec["searches"].append({"leg": len(rec["legs"]), "bars": len(left_out), "status": getattr(plan, "status", None),
+                                        "bend": None if plan is None or not plan.success else round(float(abs(plan.curvatures_inv_m).max(initial=0.0)), 3),
                                         "s": round(time.monotonic() - began, 2), "limit_s": limit_s})
                 # (between walls there is hardly another way: 72 s went by at a trailer's door looking for one, HIL 2026-12-27)
                 late = bool(left_out) and getattr(plan, "status", None) == "timeout" and not late and not goal.get("narrow")
@@ -1896,7 +1954,7 @@ class GotoClient:
         self.narrow_to = self.go_out = None
         if end == "failed" and reason in ("lost", "no_belief", "not_standing", "state_stale"):
             # Codex BC r1 P1-7: a lost belief is no start for the next goal -- a new standing look must accept first
-            self.localized = False
+            self.localized, self.lost_at = False, self.belief.path_m
         s = self.state()
         pose = self.belief.pose(s)
         rec["end"], rec["reason"], rec["warning"] = end or "closed", reason, warning
