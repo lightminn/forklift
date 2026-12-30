@@ -20,8 +20,11 @@ LEAST_M, MOST_M = 0.014, 0.25  # the platform's top over the floor
 LAYER_M = 0.006
 LEVEL_DEG = 5.0  # the mount's own tilt, and the truck's
 EDGE_SEEN = 100  # points of the floor right before an edge (6 cm) that make it one: else it is where the picture ends
+EDGE_SHARE, EDGE_LEAST = 0.25, 20  # farther off, where a strip holds fewer: this share of what the same strip inside the edge holds, no fewer
+BLUR_M = 1.3  # from the lens to the front edge: farther, the edges blur with the distance, and so much more misfit says the same
 SMALLEST_M2 = 0.05
 STEP_M = 0.10  # one half of the far end so much farther than the other
+NARROW_M = 0.10  # no search goes narrower: by HIDDEN alone a side past the other one is the better the farther it goes, without end
 HIDDEN = 0.1  # per metre of width: an eighth of what the points on a strip of it count
 
 
@@ -32,7 +35,7 @@ class Outline:
     width_m: float
     surface_m: float
     edges: tuple  # seen, of ("front", "left", "right"): the floor lies before it
-    misfit: float  # of the points about the edges, the share on the wrong layer
+    misfit: float  # of the points about the edges, the share on the wrong layer; past BLUR_M as it would be there
     parts: tuple = ()  # rectangles it is made of, one or two: (middle x, middle y, yaw, depth, width); none where its far end is not seen
 
 
@@ -191,6 +194,8 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
         return x * c + y * s, y * c - x * s
 
     def wrong(v):
+        if v[3] - v[2] < NARROW_M:
+            return math.inf
         along, across = turned(v[0], x, y)
         about = (along > v[1] - 0.25) & (along < v[1] + USED_M) & (across > v[2] - 0.2) & (across < v[3] + 0.2)
         inside = (along > v[1]) & (across > v[2]) & (across < v[3])
@@ -215,18 +220,23 @@ def outline(points, lens, *, surface_m: float | None = None) -> Outline | None:
                     v, least, better = new, c, True
         if not better:
             step /= 2
+    if not math.isfinite(least):
+        return None
     yaw, front, right, left = (float(q) for q in v)
     along, across = turned(yaw, x, y)
     floor, beside, before = on < 0.3, (along > front) & (along < front + USED_M), (across > right) & (across < left)
-    seen = {"front": before & (along < front) & (along > front - 0.06), "left": beside & (across > left) & (across < left + 0.06),
-            "right": beside & (across < right) & (across > right - 0.06)}
+    strips = {"front": (before, front - along), "left": (beside, across - left), "right": (beside, right - across)}  # how far out of each edge
+    seen = {}
+    for k, (there, out) in strips.items():
+        inside = int((there & (out < 0) & (out > -0.06)).sum())
+        seen[k] = int((there & floor & (out > 0) & (out < 0.06)).sum()) >= min(EDGE_SEEN, max(EDGE_LEAST, EDGE_SHARE * inside))
     at = lambda ahead, aside: tuple(float(q + o) for q, o in zip(turned(-yaw, ahead, aside), lens, strict=False))  # noqa: E731
     deep, parts = _ends(along, across, on, front, right, left, top / lens_high), []
     if np.isfinite(deep).sum() * 3 > len(deep):
         strip = (left - right) / len(deep)
         parts = [(*at(front + (m0 + m1) / 2, right + (c0 + c1) / 2 * strip), yaw, m1 - m0, (c1 - c0) * strip) for c0, c1, m0, m1 in _split(deep)]
     return Outline(at(front, (left + right) / 2), yaw, left - right, top,
-                   tuple(k for k, w in seen.items() if int((w & floor).sum()) >= EDGE_SEEN), float(least - HIDDEN * (left - right)), tuple(parts))
+                   tuple(k for k, w in seen.items() if w), float((least - HIDDEN * (left - right)) / max(1.0, front / BLUR_M)), tuple(parts))
 
 
 __all__ = ["Outline", "cells", "outline"]
