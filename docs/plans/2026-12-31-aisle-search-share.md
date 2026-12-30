@@ -10,8 +10,17 @@ been given 1.5, 2.4 and 6.0 at most, a tenth of each step's share, and turning o
 
 ## The change
 
-In an aisle or trailer goal's own steps the usual search has half of the step's share, 10 s at most, before the others. Elsewhere, a tenth as before. A place that
-has only a turn on the spot waits up to 10 s longer for it in each step. Nothing about the distances kept is changed.
+In each of an aisle goal's three steps the usual search has half of the step's share, 10 s at most, before the others: 7.5, 9 and 10 s where each uses up its time. Elsewhere,
+trailers too, a tenth as before. A place that has only a turn on the spot waits up to 8 s longer for it in each step. Nothing about the distances kept is changed.
 
-The client may look for a place for 120 s and the round's tool waited 120 s for its answer: it gave up just before and asked the same again. It waits 150 s now,
+The client may look for a place for 120 s and the round's tool waited 120 s for its answer: it gave up just before and asked the same again. It waits 135 s now,
 for the front of a pallet and for the place to put.
+
+## Review (Codex q110: no P1, four P2, all taken)
+
+- Given 1.15 s in all, a turn on the spot found before was not found any more. The joins by one curve were tried, and tried again in vain at the head of the longer search:
+  now once. The operating mode's leg search goes the same way and gets its time back too.
+- A turning search that ran out of time was told as `no_path` where the usual search had ended with a no: the round then ended before it began, where "out of time" is looked for again
+  after the pick. Out of time in any of them is told as that.
+- A wait of 150 s left two askings in the 300 s without progress instead of three: 135 s.
+- The test of the wait passed only after another file's import.

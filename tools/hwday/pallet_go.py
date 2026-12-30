@@ -60,7 +60,7 @@ BEFORE_M = 1.0  # the lens before the face where the drive over the map ends (th
 SPOT = ((0.85, 1.9), 0.5, 20.0)  # a spot the map moved the goal to is aligned from: the lens before the face, m aside, deg
 GOTO_S = 900.0
 GOTO_CLEAR_M = 0.10  # what goto_drive.py's ways keep off things (its --clearance-m)
-ANSWER_S = 150.0  # the planner's answer to a goal: longer than the 2 * NARROW_PLAN_S (goto_drive.py) it may look for a place, or the answer comes just after and the same is asked again
+ANSWER_S = 135.0  # the planner's answer to a goal: longer than the 2 * NARROW_PLAN_S (goto_drive.py) it may look for a place, or the answer comes just after and the same is asked again
 STATE_GONE_S = 10.0  # while another program drives the truck: the console's state missing this long ends this one (its goal's own wait)
 # by the map the truck stands this near the marked pallet already: a look first, and with it read there no drive over the map (the
 # lens before the face, m aside, deg). The drive had no way from there on 2026-12-23, and the pallet stood turned by 23 deg to its mark

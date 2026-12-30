@@ -1406,6 +1406,14 @@ def test_an_aisles_usual_search_gets_half_of_each_steps_time(monkeypatch):
     at, there = ha.Pose2D(0.0, 0.0, 0.0), ha.Pose2D(3.0, 0.0, 0.0)
     gd.way_search({"narrow": 0.06}, steps)(at, there, (), None, None, ha.PlannerConfig(clearance_m=0.06), deadline=time.monotonic() + 60.0, occupancy="usual")
     assert given == pytest.approx([7.5, 10.0, 10.0], abs=0.3)  # more than ten seconds none of them is waited for before the others are tried
+    said = iter(("no_path", "timeout", "no_path"))
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **k: ha._failure(next(said)))
+    got = gd.way_search({"narrow": 0.06}, steps)(at, there, (), None, None, ha.PlannerConfig(clearance_m=0.06), deadline=time.monotonic() + 60.0, occupancy="usual")
+    assert got.status == "timeout"  # one of them ran out of time: not a no
+    monkeypatch.undo()
+    monkeypatch.setattr(ha, "plan_hybrid_astar", usual)
+    monkeypatch.setattr(spot_turn, "lined_up", lambda *a, **k: None)
+    monkeypatch.setattr(spot_turn, "plan", lambda *a, **k: ha._failure("no_path"))
     given.clear()
     spot_turn.search(at, there, (), None, None, ha.PlannerConfig(clearance_m=0.06), deadline=time.monotonic() + 60.0)
     assert given == pytest.approx([6.0], abs=0.3)  # a trailer's stretches: as before

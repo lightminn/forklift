@@ -95,7 +95,7 @@ def gear_changes(plan: ha.PlanResult) -> int:
 
 def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), shots=False) -> ha.PlanResult:
     """The way with the fewest gear changes among those found by ``deadline`` (None: among all tried); the search's own failure
-    when there is none. ``shots``: only those joined by one curve, a second or two. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
+    when there is none. ``shots``: only those joined by one curve, a second or two; None: all but those. For after ``plan_hybrid_astar`` failed: its own way, where it has one, is the smoother."""
     checker = ha.make_checker(obstacles, footprint, bounds, occupancy)
     ends = [(p.x_m, p.y_m, ha._wrap(p.yaw_rad)) for p in (start, goal)]
     for end, name in zip(ends, ("start", "goal"), strict=True):
@@ -119,7 +119,7 @@ def plan(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, o
     ordered = sorted(tries.values(), key=lambda t: t[:2])
     joins = [replace(config, **SHOT, rs_min_segment_m=least),
              *(replace(config, **JOIN, max_expansions=n, rs_min_segment_m=least) for n in (FIRST_EXPANSIONS, JOIN_EXPANSIONS))]
-    for join in joins[:1] if shots else joins:
+    for join in joins[:1] if shots else joins[1:] if shots is None else joins:
         searched, on_until = join.max_expansions > 1, time.monotonic() + LOOK_ON_S
         for _, _, out, into in ordered:
             if late := deadline is not None and time.monotonic() > deadline:
@@ -282,11 +282,11 @@ def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *,
     lined = lined_up(start, goal, *around, **rest, each_s=short_s)
     if lined is not None and (not turned.success or gear_changes(lined) < gear_changes(turned)):
         return lined
-    again = plan(start, goal, *around, **rest)
+    again = plan(start, goal, *around, **rest, shots=False if turned.success else None)  # those in vain are not tried twice
     if again.success and (not turned.success or gear_changes(again) < gear_changes(turned)):
         return again
     if turned.success:
         return turned
     if got.status == "timeout" and time.monotonic() < deadline:
         got = usual(deadline)
-    return got
+    return again if got.status == "no_path" and again.status == "timeout" else got  # out of time is not a no

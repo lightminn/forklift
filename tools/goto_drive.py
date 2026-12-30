@@ -551,7 +551,7 @@ def way_search(goal: dict, nearer=()):
                                    occupancy=grid, first=NARROW_FIRST, **kw)
             if got.success:
                 return got
-            first = first or got
+            first = got if first is None or got.status == "timeout" else first  # out of time in one of them is not a no
         return first
 
     return search
