@@ -2014,6 +2014,7 @@ def plan_return_leg(
     backoff_slot_props=None,
     return_start_backoff_boxed: bool = False,
     backoff_straight_clearance_m: float | None = None,
+    known_more_m: float = 0.0,
 ) -> PlanResult:
     """The unloaded return leg alone, as plan_transport's return_home stage.
 
@@ -2037,6 +2038,9 @@ def plan_return_leg(
     the clearance the backoff straight keeps (``config.clearance_m`` when None, as before); the real 8.1 blocked replan
     gives 0 -- the straight only must not touch, checked against the leg's obstacles (the delivered pallet with them) as
     well as the slot props -- while its end and everything after keep the planner's own.
+
+    ``known_more_m`` (docs/plans/2026-12-30-home-by-a-wall.md): so much more than ``travel_config``'s clearance beside what is known
+    by its place, not by the grid (the pallet put down, the other pallets, the drawn stands): a lower clearance is for the grid's marks.
     """
     geometry = geometry if geometry is not None else SyntheticMissionGeometry()
     config = config if config is not None else make_transport_planner_config()
@@ -2046,7 +2050,9 @@ def plan_return_leg(
 
     def home(also, limit) -> PlanResult:
         until = op.sooner(deadline, limit)
-        obstacles = leg + also
+        obstacles = [*leg, *also]
+        if known_more_m > 0.0:
+            obstacles = [replace(r, length_m=r.length_m + 2 * known_more_m, width_m=r.width_m + 2 * known_more_m) for r in obstacles]
 
         def plan_from(start: Pose2D) -> PlanResult:
             started = time.monotonic()
@@ -2076,7 +2082,7 @@ def plan_return_leg(
                            return_start_backoff_m, occupancy,
                            boxed_config=travel_config if return_start_backoff_boxed else None)
 
-    return _round(scenario, home, others("return"), empty, footprint, (start_rear, return_to), travel_config.clearance_m,
+    return _round(scenario, home, others("return"), empty, footprint, (start_rear, return_to), travel_config.clearance_m + known_more_m,
                   even_failed=return_start_backoff_m > 0.0)
 
 

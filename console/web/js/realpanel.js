@@ -579,9 +579,11 @@ const WARN_TEXT = {
   kept_for_person: () => "저절로 풀리지 않아 작업을 둔 채 서 있습니다 · 살펴보고 이어가기를 누르세요",
   operator_wait_lift_not_restored: () => "내려간 포크를 원래 높이까지 올리지 못했습니다 · 작업은 계속합니다",
   loop_slow: (w) => `컴퓨터가 느려졌습니다 · 최근 ${Math.round(Number(w.window_s))}초에 ${Number(w.count)}번`,
+  wheel_off: (w) => `바퀴가 시킨 속도보다 ${Math.abs(Math.round(Number(w.off_mps) * 100))} cm/s ${Number(w.off_mps) < 0 ? "느리게" : "빠르게"} 돌고 있습니다 · 계속 갑니다`,
   waits_for_scans: () => "라이다가 끊겼습니다 · 돌아오면 주변과 위치를 새로 보고 스스로 다시 갑니다",
   imu_watch_off: () => "기울기 센서 값이 오지 않아 기울기 감시 없이 갑니다 · 차가 기울어도 스스로 서지 않습니다",
-  board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
+  board_let_go: (w) => String(w.why).endsWith("imu_late") ? "기울기 센서 값이 잠깐 오지 않아 섰습니다 · 다시 준비되면 이어서 갑니다"
+    : w.why === "board_late" ? "보드가 잠깐 늦어 섰습니다 · 라이다로 자리를 맞추고 이어서 갑니다" : "명령이 끊겨 보드가 차를 세웠습니다 · 다시 준비되면 이어서 갑니다",
   play_side_unknown: () => "바퀴 유격이 어느 쪽에 닿았는지 놓쳤습니다 · 유격 보상 없이 계속 들어갑니다",
   arm_retry: (w) => `출발 조건을 다시 확인하고 있습니다 (최대 ${Math.round(Number(w.limit_s))}초)`,
   placement_check_failed: () => "놓은 자리를 미리 확인하지 못했습니다 · 시작은 할 수 있습니다",
@@ -712,6 +714,9 @@ export function liftEstimateText(e) {
   return parts.join(" · ");
 }
 
+// the side of the truck the cells that hold it are on (real_loop._note_held_side)
+const HELD_SIDE = { front: "앞이", front_left: "왼쪽 앞이", front_right: "오른쪽 앞이", rear: "뒤가", rear_left: "왼쪽 뒤가", rear_right: "오른쪽 뒤가" };
+
 export function runWarningRows(status) {
   if (!status) return [];
   const rows = [];
@@ -764,7 +769,7 @@ export function runWarningRows(status) {
     text: `${h.why === "wheels_stand" ? "두 바퀴가 돌지 않아 잠깐 섰습니다" : h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
-    text: `${PHASE_TEXT[b.phase] ?? b.phase} · ${b.why === "unknown" ? "앞을 아직 보지 못해" : "앞이 막혀"} 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · 치우면 이어서 갑니다` });
+    text: `${PHASE_TEXT[b.phase] ?? b.phase} · ${b.why === "unknown" ? `라이다에 ${HELD_SIDE[b.side] ?? "가는 길이"} 안 보여` : `${HELD_SIDE[b.side] ?? "가는 길이"} 막혀`} 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · ${b.why === "unknown" ? "보이면" : "치우면"} 이어서 갑니다` });
   const cv = status.covered_wait;  // no beam from a direction the map has a wall in: it waits, and goes on (lead 2026-12-24)
   if (cv) rows.push({ key: "covered_wait", cls: "warn",
     text: `라이다 앞이 가려졌는지 봐 주세요 · 지도에는 벽이 있는데 돌아오는 빛이 없습니다 · ${Math.round(Number(cv.since_s))} s 째 서 있고, 치우면 스스로 이어서 갑니다` });

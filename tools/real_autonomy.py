@@ -51,6 +51,8 @@ SLAM_LAUNCH = "launch"  # --slam-bridge launch (or omitted): the operating run s
 # docs/plans/2026-12-29-leg-ends.md: this file there puts the leg ends back as they were, whatever the console asks for
 LEG_ENDS_OFF = Path.home() / "hwday_looks" / "leg_ends_off"
 LONG_WAYS = Path.home() / "hwday_looks" / "long_ways"
+# docs/plans/2026-12-30-slow-wheel-goes-on.md: with this file there a wheel off its asked speed for half a second ends the run, as before
+WHEEL_OFF_ENDS = Path.home() / "hwday_looks" / "wheel_off_ends"
 
 
 def _sha(path: Path) -> str:
@@ -747,6 +749,7 @@ def run_paths(args):
                        swing_creep=args.swing_creep, cusp_presteer=args.cusp_presteer, wheel_start=args.wheel_start,
                        leg_ends="off" if LEG_ENDS_OFF.exists() else args.leg_ends,
                        short_ways="off" if LONG_WAYS.exists() else args.short_ways,
+                       wheel_off="ends" if WHEEL_OFF_ENDS.exists() else "told",
                        narrow_aisle=args.narrow_aisle,
                        c_relook=args.c_relook, steer_link=link, steer_link_off=off,
                        insert_depth_dir=None if args.out_dir is None else Path(args.out_dir))
