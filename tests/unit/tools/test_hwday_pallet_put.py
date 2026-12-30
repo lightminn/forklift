@@ -8,6 +8,7 @@ import importlib.util
 import json
 import math
 import sys
+import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,8 +61,9 @@ class Console(GoConsole):
 
 
 def there(c, **f):
-    a = SimpleNamespace(**{**dict(repo=str(REPO), setup=SETUP, looks=Path("/nowhere"), runs_dir="/nowhere", until="out", lift_cm=6.0, at=AT, kind="put"), **f})
-    asyncio.run(pp.goto(c, a))
+    with tempfile.TemporaryDirectory() as looks:
+        a = SimpleNamespace(**{**dict(repo=str(REPO), setup=SETUP, looks=Path(looks), runs_dir="/nowhere", until="out", lift_cm=6.0, at=AT, kind="put"), **f})
+        asyncio.run(pp.goto(c, a))
     return a
 
 
@@ -881,6 +883,86 @@ def test_no_answer_to_a_loaded_goal_is_asked_again(monkeypatch):
     monkeypatch.setattr(pp.pg, "ANSWER_S", 0.1)
     c = Slow()
     assert there(c).placed == pytest.approx(AT, abs=0.002) and len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_loaded_drive_the_link_cut_is_watched_on_to_the_goal_it_had(tmp_path, turned):
+    """The pallet lies 6 deg on the forks and there was no room to stand so: sent straight. Begun again, that goal is this stage's own."""
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.0, math.radians(6.0)])
+
+    class Cut(Console):
+        async def must(self, kind, **f):
+            if kind == "goto_set":
+                self.snap_by = None if not turned and len([1 for k, _ in self.asked if k == "goto_set"]) == 0 else (0.0, 0.0, 0.0)
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and self.snap_by is None:
+                self.state["goto"]["snap"]["reason"] = "no_spot"
+            if kind == "lease_release" and f.get("handoff"):
+                self.left = [f for k, f in self.asked if k == "goto_set"][-1]
+                raise pp.s.Passing("연결 끊김")
+            return r
+
+    c = Cut()
+    with pytest.raises(pp.s.Passing):
+        there(c, looks=tmp_path)
+    left = c.left
+    assert (abs(math.degrees(left["yaw"]) - 90.0) > 1.0) == turned
+    c = Console()
+    spot = [*left["goal"], left["yaw"]]
+    c.state["goto"].update(goal=dict(goal_id=left["goal_id"], goal=left["goal"], yaw=left["yaw"], handed=True, watcher=pp.s.ME, setter=pp.s.ME), snap=dict(goal_id=left["goal_id"], pose=spot),
+                           status=dict(goal_id=left["goal_id"], phase="arrived", pose=spot), ended=dict(goal_id=left["goal_id"], end="arrived", error_m=0.01, control_gen=9))
+    a = there(c, looks=tmp_path)
+    assert c.asked == [] and a.at == AT and c.first_gen == 9
+
+
+def test_no_room_to_stand_as_the_pallet_lies_is_asked_for_straight_without_waiting_for_its_own_lease(tmp_path, monkeypatch):
+    """Codex 2026-12-31: the lease of the goal that had no place was kept, and waited for 120 s to be given back."""
+    class Held(Console):
+        async def must(self, kind, **f):
+            if kind == "goto_set":
+                self.snap_by = None if len([1 for k, _ in self.asked if k == "goto_set"]) == 0 else (0.0, 0.0, 0.0)
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and self.snap_by is None:
+                self.state["goto"]["snap"]["reason"] = "no_spot"
+            if kind in ("lease_request", "lease_release"):
+                self.state["lease"] = {"holder": "me" if kind == "lease_request" else None}
+            return r
+
+    monkeypatch.setattr(pp.pg, "WAIT_S", 0.3)
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.0, math.radians(6.0)])
+    c = Held()
+    there(c, looks=tmp_path)
+    assert [round(math.degrees(f["yaw"])) for k, f in c.asked if k == "goto_set"] == [96, 90]
+
+
+def test_a_loaded_drive_to_a_platform_goes_on_as_one_where_the_platforms_are_not_told_yet(tmp_path, monkeypatch):
+    """Codex 2026-12-31: arrived with none told, it was taken for a place on the floor."""
+    monkeypatch.setattr(pp, "platform_seen", none_seen)
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.0, 0.0])
+    platform = [4.0, 1.3, math.pi / 2, 0.6, 0.8, 0.05]
+
+    class Cut(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "lease_release" and f.get("handoff"):
+                raise pp.s.Passing("연결 끊김")
+            return r
+
+    c = Cut()
+    c.state["goto"]["localize"] = {"platforms": [platform]}
+    with pytest.raises(pp.s.Passing):
+        there(c, looks=tmp_path)
+    left = [f for k, f in c.asked if k == "goto_set"][-1]
+    spot, c = [*left["goal"], left["yaw"]], Console()
+    c.state["goto"].update(goal=dict(goal_id=left["goal_id"], goal=left["goal"], yaw=left["yaw"], handed=True, watcher=pp.s.ME, setter=pp.s.ME), snap=dict(goal_id=left["goal_id"], pose=spot),
+                           status=dict(goal_id=left["goal_id"], phase="arrived", pose=spot), ended=dict(goal_id=left["goal_id"], end="arrived", error_m=0.01, control_gen=9))
+    there(c, looks=tmp_path)
+    kept = pp.pg.noted(SimpleNamespace(looks=tmp_path))
+    assert c.asked == [] and kept["put"]["on_m"] == 0.05 and kept["short"]["pose"][0] < -0.3
+
+
+async def none_seen(*_):
+    return None
 
 
 def test_the_little_way_on_is_the_trucks_way_not_the_pallets(tmp_path, monkeypatch):

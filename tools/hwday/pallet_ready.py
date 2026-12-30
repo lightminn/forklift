@@ -35,6 +35,7 @@ ROLLS = (("back", 0.05), ("ahead", 0.10), ("back", 0.20))
 # took more than duty 0.109 and 3.4 A to break loose from a stand (946 times).
 ROLL_CMD_MAX = 0.16  # m/s
 BLINDS = 5  # the lift's current not told in the middle of the way down: so often gone on with
+RECORD_S = 5.0  # the lift's record late: waited for so long, nothing pressed; then the rest of the way by the time alone
 EXTRA_S = 1.0  # pressed longer than the way down takes: ended by the floor (the held motor's current), not by the time
 
 
@@ -98,34 +99,48 @@ async def judge(c, a, nothing):
 
 async def press_down(c, a, t, sign, high, volts):
     """One way down: True once the floor holds the motor, False when the whole time was pressed without that. The current not
-    told for a while ends the press (``held``), and what is left of it is pressed once it is told again."""
+    told for a while ends the press (``held``), and what is left of it is pressed once it is told again. Told only now and then, or not
+    again for RECORD_S: the rest by the time, as where no floor is felt (the camera looks after it), not given up (lead 2026-12-31)."""
     left, blinds, late = t.lower_s(high, loaded=False, volts=volts) + EXTRA_S, 0, 0
     c.put("lower_empty", height_m=high, press_s=left, volts=volts)
-    while left > 0.02:
-        floor = pp.Floor(Path(a.runs_dir), t, sign, high, volts)
-        one, c.press, cut = round(min(pg.PRESS_S, left), 2), None, False
-        try:
-            with pp.held(c, floor):
-                await s.run_lift(c, None, "down", one)
-        except pp.Enough:
-            cut = not floor.landed
-        except s.NotBegun as why:
-            late += 1
-            if late > 5:
-                raise s.Passing(f"포크를 내리지 못함: {why}") from None
-        finally:
-            floor.close()
-        c.put("lowered_empty", landed=floor.landed, blind=floor.blind, top_ma=floor.top_ma, rows=floor.rows, press=c.press)
-        if floor.landed:
-            return True
-        left -= 0.0 if c.press is None else max(0.05, c.press[2])
-        if cut:
-            blinds += 1
-            if blinds > BLINDS:
-                raise s.Passing("승강 전류 기록이 자꾸 끊겨 포크가 끝까지 내려왔는지 모름")
-            say("  승강 전류 기록이 잠깐 끊김 — 남은 만큼 이어 내립니다")
-        await c.neutral(0.5)
-    return False
+    floor = pp.Floor(Path(a.runs_dir), t, sign, high, volts)  # one for all the presses: what comes late of one says yet that the floor was felt
+    try:
+        while left > 0.02:
+            one, c.press, cut = round(min(pg.PRESS_S, left), 2), None, False
+            try:
+                with pp.held(c, floor):
+                    since = time.monotonic()
+                    while blinds <= BLINDS and time.monotonic() - floor.at > pp.LATE_S:
+                        c.check()
+                        if time.monotonic() - since > RECORD_S:
+                            blinds = BLINDS + 1
+                            say("  승강 전류 기록이 안 들어옴 — 남은 만큼은 시간으로 내리고 카메라로 봅니다")
+                            break
+                        await c.teleop(c.hold, live=True)
+                        await asyncio.sleep(d.SEND_S)
+                    floor.pressing = blinds <= BLINDS
+                    await s.run_lift(c, None, "down", one)
+            except pp.Enough:
+                cut = not floor.landed
+            except s.NotBegun as why:
+                late += 1
+                if late > 5:
+                    raise s.Passing(f"포크를 내리지 못함: {why}") from None
+            finally:
+                floor.pressing = False
+            c.put("lowered_empty", landed=floor.landed, blind=floor.blind, top_ma=floor.top_ma, rows=floor.rows, press=c.press)
+            if floor.landed:
+                return True
+            left -= 0.0 if c.press is None else max(0.05, c.press[2])
+            if cut:
+                blinds += 1
+                say("  승강 전류 기록이 잠깐 끊김 — 남은 만큼 이어 내립니다" if blinds <= BLINDS else
+                    "  승강 전류 기록이 자꾸 끊김 — 남은 만큼은 시간으로 내리고 카메라로 봅니다")
+            await c.neutral(0.5)
+        floor.read()
+        return floor.landed
+    finally:
+        floor.close()
 
 
 async def lower(c, a):
