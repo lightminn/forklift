@@ -261,7 +261,7 @@ def test_a_relooks_move_from_bs_stand_is_made_whatever_its_start(near, monkeypat
         """Faster than the supervised speed only from where the stop from it, as the encoders may read it, is clear."""
         for x in r_.got[done[0]:]:
             if x["t"] == "frame_queued" and x["purpose"] == "drive" and abs(x["speed_mps"]) > 0.06 + 1e-9:
-                fast.append(loop._b_sweep_at(0.09 + loop.B_PREVIEW_SPEED_SLACK_MPS))  # noqa: SLF001
+                fast.append(loop._b_sweep_at(max(0.09, abs(x["speed_mps"])) + loop.B_PREVIEW_SPEED_SLACK_MPS))  # noqa: SLF001
         done[0] = len(r_.got)
 
     end = relook_through(r, [False, True], on_tick=on_tick)
@@ -270,7 +270,8 @@ def test_a_relooks_move_from_bs_stand_is_made_whatever_its_start(near, monkeypat
     assert set(fast) <= {None}, fast
     assert not [x for x in r.got[seen:] if "b_sweep_bound" in str(x) or "approach_speed" in str(x)], \
         "a piece refused on the way"
-    assert max(abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive") <= 0.09 + 1e-9
+    assert max(abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive") \
+        <= (0.09 if near else loop.NEAR_STEP_MPS) + 1e-9  # nearer to read: up to 0.15 since 2026-12-30 (#1373)
 
 
 @pytest.mark.parametrize("why", [None, "b_sweep_bound"])
@@ -378,3 +379,44 @@ def test_the_tick_that_goes_over_to_the_next_leg_starts_nothing_the_old_way(monk
     assert after[-1] > 0.0 and min(after) > -1e-6, after
     first = next(a for a in asked if a[0])
     assert abs(first[2]) < 1e-12 and first[1] == STARTING, first  # the residual got as far as the start
+
+
+class OffWheel(StickyWheel):
+    """One that for a while turns off its asked speed by ``off_mps`` (the way it was asked), whatever the board does."""
+
+    off_mps = 0.0
+
+    def step(self, target, dt=0.001):
+        super().step(target, dt)
+        if self.off_mps and target:
+            self.rate = target + math.copysign(1.0, target) * self.off_mps / min(VEH.wheel_radius_m)
+
+
+@pytest.mark.parametrize("operating, off_mps, ends", [
+    (True, -0.06, False), (True, 0.085, False), (True, 0.14, True), (False, -0.06, True), (False, 0.085, True)])
+def test_wheels_a_little_off_their_asked_speed_drive_on_in_the_operating_run(operating, off_mps, ends):
+    """Scenario round of 2026-12-30: eight of 93 loaded runs ended ``watch:watch_wheel`` with both wheels turning 5 to 6 cm/s
+    slower than asked; the truck's own, going back loaded, ran 8.5 cm/s faster for half a second (2026-12-29 21:20)."""
+    r = rig(OffWheel(0.06), OffWheel(0.06))
+    r.loop.wheel_off_goes_on = operating
+    ws = r.loop.wheel_start
+    run(r, lambda rec: ws.phase == RUNNING and not ws.watch_waits() and abs(ws._target) > 0.095)  # noqa: SLF001
+    for w in r.mcu.wheels:
+        w.off_mps = off_mps
+    rec = None
+    for _ in range(35):  # 0.7 s
+        rec = r.tick()
+        if rec.branch == "emergency":
+            break
+        # what the permission stops the truck for is never less than what its wheels do (core ``_possible_motion``)
+        assert max(r.core._possible_motion(r.loop.speed)[0].values()) >= abs(r.mcu.rate[0]) * min(VEH.wheel_radius_m) - 0.01  # noqa: SLF001
+    assert (rec.branch == "emergency") == ends, rec
+    if ends:
+        assert rec.reason == "watch:watch_wheel"
+        return
+    for w in r.mcu.wheels:
+        w.off_mps = 0.0
+    rec = run(r, lifting(r))
+    assert rec.branch != "emergency", (rec, r.rows[-3:])
+    told = [x for x in r.rows if x.get("kind") == "wheel_off"]
+    assert len(told) == 1 and told[0]["off_mps"] == pytest.approx(off_mps, abs=0.02)

@@ -848,3 +848,45 @@ def test_a_short_move_installed_is_recorded_told_and_steered_for_standing():
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "complete")
     moved = [np.sign(m.left_wheel_rad_s) for m in drives_since(r, k) if m.left_wheel_rad_s]
     assert moved[0] == 1 and moved[-1] == -1 and (np.diff(moved) != 0).sum() == 1  # forward, then all the way back
+
+
+def test_a_way_home_round_something_in_it_may_still_end_beside_a_wall(monkeypatch):
+    """Home beside a wall, its way blocked on the way: asked for without that, home itself was refused and the truck stood (Codex, 2026-12-30)."""
+    r, _ = blocked_return()
+    r.stop_answers, asked = [other_path], []
+    orig = r.core._request
+    monkeypatch.setattr(r.core, "_request", lambda site, name, payload, *a, **k: asked.append((site, payload)) or orig(site, name, payload, *a, **k))
+    first_hold(r)
+    run_until(r, lambda rec: any(site == "stop_replan" for site, _ in asked))
+    payload = next(p for site, p in asked if site == "stop_replan")
+    assert payload["kind"] == "return" and payload["begins"] is True and payload["home_s"] > 0.0
+
+
+def test_the_drive_permission_asks_the_same_beside_a_way_that_ends_nearer(monkeypatch):
+    """Only the search for the way goes nearer to the wall: what the permission is asked with on it is what it was before."""
+    r, block = blocked_return()
+    r.stop_answers, asked = [other_path], {False: [], True: []}
+    monkeypatch.setattr(r, "_extra", lambda: {"ends_near": True})
+    layer, first = r.core.obstacle["layer"], r.core.obstacle["layer"].limit
+
+    def limit(*a, **k):
+        if r.core.ms.phase == "return_home":
+            asked[bool(rows(r)) and rows(r)[0].get("status") == "success"].append(
+                (len(a), {q: v for q, v in k.items() if isinstance(v, (bool, str, type(None))) or "clear" in q or "margin" in q}, sorted(k)))
+        return first(*a, **k)
+    layer.limit = limit
+    run_until(r, lambda rec: r.core.commands.status in ENDED)
+    assert r.core.commands.end_reason == "complete" and asked[False] and asked[True]
+    assert asked[True][0] == asked[False][0]
+
+
+def test_a_way_home_that_ran_out_of_its_time_is_given_twice_as_long_the_next_time(monkeypatch):
+    """A blocked asking closes with its answer, whatever ended it: ten seconds each time never found a way that takes eleven (Codex)."""
+    r, _ = blocked_return()
+    asked, orig = [], r.core._request
+    monkeypatch.setattr(r.core, "_request", lambda site, name, payload, *a, **k: asked.append((site, payload)) or orig(site, name, payload, *a, **k))
+    monkeypatch.setattr(r, "_extra", lambda: {"home_late": True})
+    r.stop_answers = [no_path, no_path, other_path]
+    run_until(r, lambda rec: sum(site == "stop_replan" for site, _ in asked) >= 3 or r.core.commands.status in ENDED)
+    given = [p["home_s"] for site, p in asked if site == "stop_replan"]
+    assert given[0] < 10.0 and given[1:] == [20.0, 40.0], given
