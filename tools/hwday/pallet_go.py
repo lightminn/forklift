@@ -123,6 +123,21 @@ def walls_checked(ap, a):
         ap.error(f"--beside takes {BESIDE_M[0]} to {BESIDE_M[1]} m")
 
 
+class Unread(End):
+    """The pallet never read from where the truck stands, off it for sure and the forks on the floor: pallet_round.py goes over the
+    map to the place before it once more."""
+    code = 5
+
+
+def how_ended(go, end):
+    """The class of the end of an align that did not get where it was to: which of them the round goes on from by itself."""
+    if go.shape.tip(go.pose) <= 0.0:
+        return End
+    if end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read:
+        return d.Again
+    return Unread if end == "not_read" and not go.loop.assumed and not go.on_m else End
+
+
 TRACK_S = 0.5  # pallet_cam.py is told again so often that the way in goes on, and where the pallet is by the wheels
 
 
@@ -2109,12 +2124,11 @@ async def run(c, st, a):
         (a.looks / "moved.json").write_text(json.dumps({"at": time.time(), "kind": "align"}))
     c.put("result", end=end, pose=go.pose, said=go.loop.said, drives=go.loop.drives, outs=go.loop.outs)
     if end != {"lift": "in"}.get(a.until, a.until):
-        out = go.shape.tip(go.pose) > 0.0 and (end == "rounds" or end.startswith("no_path") or end == "not_read" and go.loop.read)
         if end == "person":  # where it stands now, not the last look's words
             deep, room = -go.shape.tip(go.pose), go.shape.room(go.pose)
             raise End(f"{go.out_why} — 사람이 봅니다 (포크 끝이 앞면 {'뒤' if deep > 0 else '앞'} {abs(deep) * 100:.0f} cm, "
                       f"옆 틈 {'모름' if room is None else f'{room * 1000:.0f} mm'})")
-        raise (d.Again if out else End)({"not_read": "팔레트를 읽지 못함", "rounds": "정한 횟수 안에 못 맞춤", "play": "조향 유격을 못 밀었음 — 사람이 봅니다",
+        raise how_ended(go, end)({"not_read": "팔레트를 읽지 못함", "rounds": "정한 횟수 안에 못 맞춤", "play": "조향 유격을 못 밀었음 — 사람이 봅니다",
                    "platform_ahead": "지도에 그린 플랫폼이 바로 앞이라 팔레트로 갈 길이 없음", "no_path:platform": "지도에 그린 플랫폼에 막혀 팔레트로 갈 길이 없음"}
                   .get(end, f"끝: {end}") + f" ({go.loop.said})")
     if a.until == "lift":

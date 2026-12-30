@@ -1606,6 +1606,18 @@ def test_one_wheel_whose_encoder_is_in_doubt_ends_it_for_a_person(go, monkeypatc
     assert not isinstance(e.value, pg.d.Again)
 
 
+@pytest.mark.parametrize("end, tip, read, assumed, on_m, code", [
+    ("not_read", 0.6, False, False, 0.0, 5),  # known to stand off the pallet, not read in this call: the round goes there anew
+    ("not_read", 0.6, True, False, 0.0, 3),  # read before, in this call: looked at again from here
+    ("not_read", -0.1, False, False, 0.0, 1),  # the blades in the pallet: never driven over the map so
+    ("not_read", 0.6, False, True, 0.0, 1),  # only supposed to stand off it: it may be in it
+    ("not_read", 0.6, False, False, 0.10, 1),  # the forks raised to a platform
+    ("rounds", 0.6, False, False, 0.0, 3), ("play", 0.6, False, False, 0.0, 1), ("person", -0.1, True, False, 0.0, 1)])
+def test_how_an_align_that_did_not_get_there_ends(go, end, tip, read, assumed, on_m, code):
+    go.pose, go.loop.read, go.loop.assumed, go.on_m = (-tip - go.shape.axle_tip, 0.0, 0.0), read, assumed, on_m
+    assert getattr(pg.how_ended(go, end), "code", 1) == code
+
+
 def test_a_way_out_begun_deep_keeps_its_watch_to_the_end(go, monkeypatch):
     """The steering left its angle with 2.8 cm still in: the rest is watched as before."""
     seen, tips = [], iter((-0.028, 0.28))

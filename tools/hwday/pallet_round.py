@@ -18,7 +18,8 @@ whether the loaded truck can stand at the drop place and back out of it; it says
 The console in goto mode and pallet_cam.py have to run. A person is
 waited for up to 2 min for the lease and the truck's place, 3 min for a STOP on a drive over the map; both say what to do. A stage that ended without a STOP, a current or a lost place is
 begun again from where the truck stands: five times for one of the leg's own, for 5 min for a trouble that passes by itself (a
-state that did not come, an arming that failed, a wheel's encoder in doubt). The next stage's program is started ahead of its turn
+state that did not come, an arming that failed, a wheel's encoder in doubt). A pallet on the floor that is not read is gone to over the
+map once more, once in a call, and looked at from there. The next stage's program is started ahead of its turn
 (ahead.py); with a file LOOKS/as_before every stage starts its own and waits 1 s after arming, as on 2026-12-24. Exit 0: done as far as asked, 130: Ctrl+C, else: told in the last lines."""
 import argparse
 import json
@@ -39,6 +40,7 @@ LOOKED_AT = ("far", "near")  # stages of their own only with --pause
 OVER_MAP = ("goto", "carry", "home")  # need wheels that have counted since the console began
 AGAIN, AGAIN_CODE = 5, 3  # drive_run.Again
 PASSING_S, PASSING_CODE = 300.0, 4  # steer_lift_run.Passing: begun again for so long since the first of them in a stage
+UNREAD_CODE = 5  # pallet_go.Unread: gone to over the map once more, once in a call
 WENT_S = 90.0  # a drive over the map that ran for so long went on again, over what an arming waits at most (80 s): a trouble after it is a new one
 WENT = 0.02  # m, or s of the lift: so much on by what the tools keep, likewise
 BESIDE_M = (0.38, 3.0)  # pallet_go.py's
@@ -231,6 +233,8 @@ def went(was, now):
 
 def go_on(path, r, a, run=child):
     warned, at_stage, tried = False, None, False
+    # to the place before a pallet that was not read: once, and not where a lift was begun -- the pallet may hang on the forks
+    went_back = any(t["stage"] == "lift" for t in r["tries"])
     rolled = False  # the wheels seen to count since the console was last heard to go on without a break
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
     while left := left_of(r):
@@ -290,6 +294,8 @@ def go_on(path, r, a, run=child):
                     print(f"--- {stage}: {PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끝납니다", flush=True)
                     break
                 print(f"--- 잠깐 이상으로 끝난 {stage} 를 선 자리에서 다시 합니다 ({gone:.0f} s 째)", flush=True)
+            elif code == UNREAD_CODE and not went_back and r["pallet"]:
+                break
             elif code != AGAIN_CODE or tries >= AGAIN:
                 break
             else:
@@ -298,6 +304,12 @@ def go_on(path, r, a, run=child):
             time.sleep(1.0)
             if r.get("ready") and stage in OVER_MAP and code == PASSING_CODE:
                 stage = "wheels"  # the console may have been started again under it: then on with the stage from the top
+        if code == UNREAD_CODE and not went_back and r["pallet"]:
+            went_back = True
+            r["done"] = [x for x in r["done"] if STAGES.index(x) < STAGES.index("goto")]
+            keep(path, r)
+            print("--- 못 읽어서 앞자리로 다시 가서 봅니다", flush=True)
+            continue
         if code != 0:
             print(f"\n{stage} 에서 섰습니다. 보고 나서 이어 가기: pallet_round.py next", flush=True)
             return code
