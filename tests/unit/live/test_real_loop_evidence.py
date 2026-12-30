@@ -43,6 +43,7 @@ def test_an_encoder_cut_breaks_the_odometry_for_its_tick():
 
 
 def test_an_encoder_cut_while_driving_is_the_emergency_branch():
+    """The truck is let go at once; a late cycle's lost step is no end any more (docs/plans/2026-12-30-board-late-while-driving.md)."""
     r = Rig(frames=True)
     r.start()
     r.submit()
@@ -51,8 +52,8 @@ def test_an_encoder_cut_while_driving_is_the_emergency_branch():
             break
     r.mcu.faults = FaultFlag.ENCODER_GAP
     rec = r.tick()
-    assert (rec.branch, rec.reason) == ("emergency", "odometry_break")
-    assert r.permit.state in (ra.DISARMING, ra.LATCHED)
+    assert (rec.branch, rec.reason) == ("emergency", "board_late")
+    assert r.permit.state == ra.REARMING
 
 
 @pytest.mark.parametrize("bits, side", [(FaultFlag.ENCODER_STUCK_L, "l"), (FaultFlag.ENCODER_STUCK_R, "r"),

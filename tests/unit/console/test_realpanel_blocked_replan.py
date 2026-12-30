@@ -60,6 +60,7 @@ out.wait = P.runWarningRows({...st([]), plan_wait: {phase: "return_home", since_
 out.waitPlan = P.runWarningRows({...st([]), plan_wait: {phase: "transport", since_s: 7.2, detour: false, limit_s: null}});
 out.blocked = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 22.4, limit_s: 60}});
 out.blockedHome = P.runWarningRows({...st([]), blocked_wait: {phase: "return_home", since_s: 90.2, limit_s: null, tries: 6}});
+out.boardLate = P.runWarningRows(st([{kind: "board_let_go", mission_id: 2, phase: "transport", why: "board_late"}]));
 out.unseen = P.runWarningRows({...st([]), blocked_wait: {phase: "return_home", since_s: 90.2, limit_s: null, tries: 6,
   why: "unknown", side: "front_left"}});
 out.unseenBehind = P.runWarningRows({...st([]), blocked_wait: {phase: "approach", since_s: 12, limit_s: null, why: "unknown", side: "rear"}});
@@ -163,6 +164,11 @@ def test_the_wait_before_unseen_ground_says_which_side_it_is(tmp_path):
     assert said["unseen"] == "귀환 · 라이다에 왼쪽 앞이 안 보여 기다리는 중 90 s · 보이면 이어서 갑니다"
     assert "라이다에 뒤가 안 보여" in said["unseenBehind"] and "라이다에 가는 길이 안 보여" in said["unseenSomewhere"]
     assert "오른쪽 앞이 막혀 기다리는 중 12 s · 치우면 이어서 갑니다" in said["blockedRight"]
+
+
+def test_a_board_late_once_is_told_as_that(tmp_path):
+    (row,) = run(tmp_path)["boardLate"]
+    assert "보드가 잠깐 늦어 섰습니다" in row["text"] and "이어서 갑니다" in row["text"]
 
 
 def test_a_wait_for_the_position_says_how_long_and_that_the_truck_stands(tmp_path):
