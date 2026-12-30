@@ -22,7 +22,16 @@ The round's first goal was asked, the truck turned its wheels to 0.35-0.5 rad an
 - Two or three cycles of 45-69 ms on end leave the board without a command that is still valid.
 - An arc also cost more there (2.0 ms) than where the truck began (0.8 ms). Why is not known.
 
-On the truck the lead set `NARROW_STEP_M` to 0.01 for the day.
+On the truck the lead set `NARROW_STEP_M` to 0.01 for the rest of the day (about 22:19). What the bridge's own records say of it:
+
+| Session | Spacing | Cycles | Over 35 ms | Longest | Times the board had no valid command |
+|---|---|---|---|---|---|
+| 22:10 | 5 mm | 24637 | 10.5 % | 69 ms | 39 |
+| 22:28 | 1 cm | 37296 | 1.3 % | 58 ms | 3 |
+| 22:41 | 1 cm | 109590 | 0.6 % | 57 ms | 1 |
+
+The sessions drove different ways, so this is no measure of the spacing alone. The coarser one made the late cycles rare and did not end them:
+three of the four times left came after a cycle of 53-58 ms.
 
 ## The change
 
