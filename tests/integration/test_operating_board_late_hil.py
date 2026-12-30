@@ -63,3 +63,6 @@ def test_the_board_late_once_on_the_way(mcu_model, tmp_path, ms, phase, again): 
         with open(tmp_path / "scenario.jsonl", "a") as f:
             f.write(json.dumps(row) + "\n")
         assert end["reason"] == "complete", row
+        assert not any(q[1] == "warning" and q[2] == "kept_for_person" for q in near), row
+        if ms >= 60:  # past the mock board's own limit (about 49 ms): it did lose a step, and the truck did stand for it
+            assert any(q[1] == "warning" and q[2] in ("silence_carried", "gap_standing") for q in near), row

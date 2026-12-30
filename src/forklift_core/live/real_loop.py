@@ -108,6 +108,9 @@ HOLDING_KINDS = ("hold", "stop")
 WHEELS_STAND = "wheels_stand"  # both wheels asked to turn and neither did (docs/plans/2026-12-30-both-wheels-stand.md)
 # one cycle of the board came too late to read the encoders over it, the wheels turning (docs/plans/2026-12-30-board-late-while-driving.md)
 BOARD_LATE = "board_late"
+# with the SLAM's correction held (the insertion, the last way before a put) no scan gives the lost step back: at most this much of
+# it. The truck's own board starts anew after 54 ms at the latest, 13 mm at 0.25 m/s; the shallowest pallet leaves 20 mm
+LOST_HELD_M = 0.02
 LET_GO = ("tick_late", "measurement_stale", "evidence_slow", "imu_late", WHEELS_STAND, BOARD_LATE)
 KEPT_FOR = ("loop_slow", "computer_too_slow", "layer_latency_exceeded", "layer:missing", "moved_in_silence", WHEELS_STAND)  # did not pass in time: the mission is kept for a person
 REVOKED_FOR_GOOD = ("arm_gen_changed", "boot_changed", "build_refused", "steering_invalid")  # not a want of commands
@@ -5292,7 +5295,8 @@ class RealLoop:
         for ``GAP_REPORT_US``, over an ARM too: the counts of that second are good and followed as any. A report going on
         past it is another gap: judged by the wheels again, a break as before unless they stand (or have all but stopped:
         ``_gap_rolled_out``). In the operating run one with the wheels turning is no break either: that cycle's step is lost,
-        its speed times the gap, so the truck stands until the LiDAR has placed it anew (``BOARD_LATE``)."""
+        its speed times the gap, so the truck stands until the LiDAR has placed it anew (``BOARD_LATE``). Where the correction
+        is held, that little is not given back (``LOST_HELD_M``)."""
         flags = int(state.fault_flags)
         if not flags & int(FaultFlag.ENCODER_GAP):
             self._gap_from = None
@@ -5308,7 +5312,11 @@ class RealLoop:
                 if not (self.odometry.carry_gaps and self.samples and self.samples[-1].state.boot_id == boot
                         and self.permit.state in (ra.READY, ra.DRIVING, ra.REARMING)):
                     return state
-                self._board_late = (us - int(self.samples[-1].state.mcu_time_us)) / 1e6  # told and stood for
+                late_s = (us - int(self.samples[-1].state.mcu_time_us)) / 1e6
+                if getattr(self._tracker(), "mode", None) == "holding" \
+                        and max(abs(self.speed.signed_mps), self.speed.bound_mps) * late_s > LOST_HELD_M:
+                    return state
+                self._board_late = late_s  # told and stood for
                 self._gap_from = (boot, us)
                 return clean
             self._gap_from = (boot, us)
@@ -5392,13 +5400,16 @@ class RealLoop:
         if self.inside_free is not None:
             self._inside_free_sample(state, int(rx_ns))
         if self.events is not None:
+            stood = raw_faults & ~int(state.fault_flags)
+            if self._board_late is not None and self._gap_from == (int(state.boot_id), int(state.mcu_time_us)):
+                stood &= ~int(FaultFlag.ENCODER_GAP)  # this one lost a step: a break for the replays
             # 6a-2b (design 10.3): what the gate judged this STATE by -- its receipt, its delay bound and the rule
             sd_ = self._sample_delay.get((int(state.boot_id), int(state.mcu_time_us)))
             self._emit({"t": "state", "boot": int(state.boot_id), "mcu_us": int(state.mcu_time_us), "rx_ns": int(rx_ns),
                         "last_rx_seq": int(state.last_rx_seq), "mode": int(state.mode),
                         "faults": raw_faults, "reject": int(state.reject_reason),
                         # ... of them those told over a stand, taken as no loss of motion
-                        **({"stood": stood} if (stood := raw_faults & ~int(state.fault_flags)) else {}),
+                        **({"stood": stood} if stood else {}),
                         "delay_bound_s": None if sd_ is None else sd_[1], "rule": self.host.health(int(rx_ns)).gap_rule,
                         "max_age_s": float(self.host.cfg.state_max_age_s),
                         # whether the wheels turned across a gap of these rows (lead 2026-12-17)
@@ -5414,7 +5425,7 @@ class RealLoop:
         if self._board_late is not None and self._gap_from == (int(state.boot_id), int(state.mcu_time_us)) \
                 and not step.continuity_broken and step.reason != "carried":
             # the counts went on but for the late cycle's step: as after a silence, nobody watched over it
-            self.odometry.carried = (self._board_late, 0.0)
+            self.odometry.carried = (self._board_late, math.dist(self.odom_pose[:2], step.pose[:2]))  # what was counted of it
             step = dataclasses.replace(step, reason="carried")
             if (play := getattr(self.kin, "play", None)) is not None:
                 play.lost()
@@ -9000,6 +9011,11 @@ class RealLoop:
             rec.branch, rec.reason = "emergency", slow_
             self._emergency(now_ns, slow_)
             return
+        if self._slow_hold is not None and self.permit.rearming and self.host.state is not None \
+                and int(self.host.state.fault_flags) & int(FaultFlag.ENCODER_GAP):
+            # the board still reports a late cycle, this or another: no ARM meanwhile, what is waited for is of after it, and
+            # its time is counted from there
+            self._slow_hold.update(ns=int(now_ns), slow_ns=int(now_ns))
         if self._slow_hold is not None and now_ns - self._slow_hold["ns"] >= self.SLOW_HOLD_S * 1e9 and not self._awaits_scans():
             rec.branch, rec.reason = "emergency", "loop_slow"
             self._emergency(now_ns, "loop_slow")
@@ -11218,7 +11234,8 @@ class RealLoop:
             # an ARM out and not seen through: its own generation, named already or not, is the one more
             out = permit.arm_written or getattr(self.transport, "partial_frame", None) is not None
             self._let_go = {"boot": boot, "gen": gen, "why": None, "start": start, "asks": int(unanswered and out)}
-            tilted = self._tilted_in_start(now_ns) if start else None
+            # nor does a late cycle of the board in the same tick hide it (Codex 2026-12-30)
+            tilted = self._tilted_in_start(now_ns) if start or permit.events[-1].reason == BOARD_LATE else None
             if tilted is not None:
                 permit.latch(now_ns, f"watch:{tilted}")
                 return
