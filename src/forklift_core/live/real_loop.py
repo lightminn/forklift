@@ -6522,7 +6522,12 @@ class RealLoop:
                               wheel_rates_rad_s=(st.wheel_rate_left_rad_s, st.wheel_rate_right_rad_s),
                               skip=(self._tick_bypass & {"watch_current", "watch_wheel"}) | current_skip(st)
                               | (frozenset({"watch_wheel"}) if self.wheel_start is not None
-                                 and self.wheel_start.watch_waits() else frozenset()))
+                                 and self.wheel_start.watch_waits() else frozenset()),
+                              behind_goes_on=self.wheel_start is not None)  # what never turned is that one's to find
+        if res.warn is not None:
+            self.warn(self._t(int(self.samples[-1].host_ns) if self.samples else 0), res.warn, {
+                "phase": self.core.ms.phase, "wheel": "LR"[res.values["wheel"]], "off_mps": round(res.values["wheel_error_mps"], 3)},
+                      key=self.core.ms.phase)
         return res.trip
 
     # --- 17-a (docs/plans/2026-12-08-real-raised-surface-17a.md 1.5): the real raised pick ------------------------

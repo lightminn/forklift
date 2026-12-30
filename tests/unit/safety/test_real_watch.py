@@ -296,3 +296,33 @@ def test_a_warned_check_is_judged_and_counted_but_never_trips():
             break
     assert got[-1] == ("watch_current", "watch_wheel") and set(got[:-1]) == {(None, None)}
     assert w2.counts == {"watch_current": 1, "watch_wheel": 1}
+
+
+@pytest.mark.parametrize("asked, wheels, goes_on", [
+    ((0.183, 0.217), (0.132, 0.179), True),  # mock seed 71, loaded, 1.3 s after it set off on a curve
+    ((0.194, 0.190), (0.150, 0.136), True),  # the truck, 2026-12-28 (run 231039), loaded: 0.67 s like this
+    ((-0.186, -0.214), (-0.131, -0.166), True),
+    ((0.2, 0.2), (0.2, 0.02), False),  # it stands
+    ((0.2, 0.2), (0.2, -0.06), False),  # the other way
+    ((0.1, 0.1), (0.1, 0.17), False),  # faster than asked
+    ((0.0, 0.0), (0.0, 0.06), False),  # nothing asked
+])
+def test_a_wheel_that_only_turns_slower_than_asked_ends_nothing_where_that_is_asked_for(asked, wheels, goes_on):
+    """Scenario round of 2026-12-30: eight of 90 loaded runs ended with both wheels turning, 5 to 6 cm/s behind for half a second."""
+    kw = base(wheel_targets_rad_s=tuple(map(mps, asked)), wheel_rates_rad_s=tuple(map(mps, wheels)))
+    w = rw.SafetyWatch(CFG, wheel_radius_m=R)
+    assert run(w, 1.0, **kw)[0] is not None  # as the teleop judges it
+    w, told = rw.SafetyWatch(CFG, wheel_radius_m=R), []
+    for k in range(200):
+        res = w.step(k * 0.01, behind_goes_on=True, **kw)
+        told += [(res.trip, res.warn)] if res.trip or res.warn else []
+    assert told and {x for x in told} == ({(None, "wheel_behind")} if goes_on else {("watch_wheel", None)})
+
+
+def test_a_wheel_that_was_behind_and_then_stands_is_judged_from_there():
+    w = rw.SafetyWatch(CFG, wheel_radius_m=R)
+    slow = base(wheel_targets_rad_s=(mps(0.2), mps(0.2)), wheel_rates_rad_s=(mps(0.2), mps(0.12)))
+    stood = {**slow, "wheel_rates_rad_s": (mps(0.2), 0.0)}
+    assert run(w, 2.0, behind_goes_on=True, **slow)[0] is None
+    first, t = run(w, 1.0, t0=2.0, behind_goes_on=True, **stood)
+    assert first is not None and first[0] == "watch_wheel" and first[1] == pytest.approx(2.0 + CFG.wheel_hold_s, abs=0.03)

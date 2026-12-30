@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REASONS = ("watch_current", "watch_wheel", "watch_tilt", "watch_imu_stale")
+BEHIND = "wheel_behind"  # told, never a stop: ``step(behind_goes_on=True)``
 _CURRENT_SENSE_INVALID = 1 << 16  # mcu_link FaultFlag.CURRENT_SENSE_INVALID (a test checks the two equal)
 
 
@@ -92,7 +93,7 @@ class SafetyWatch:
         self.cfg = cfg
         self.radius = tuple(float(r) for r in wheel_radius_m)
         self.counts: dict[str, int] = {}
-        self._since: dict[str, float | None] = {r: None for r in REASONS}
+        self._since: dict[str, float | None] = {r: None for r in (*REASONS, BEHIND)}
         self._baseline = None  # gravity direction at the arm (tilt)
         self._armed = False
         self._last_state_t: float | None = None  # the time of the last STATE judged (current, wheels)
@@ -115,20 +116,22 @@ class SafetyWatch:
 
     def step(self, t_s: float, *, armed: bool, fresh: bool, new_state: bool, currents_a=None,
              wheel_targets_rad_s=None, wheel_rates_rad_s=None, accel=None, accel_t_s=None,
-             imu_expected: bool = False, skip=frozenset(), warn=frozenset()) -> WatchResult:
+             imu_expected: bool = False, skip=frozenset(), warn=frozenset(), behind_goes_on: bool = False) -> WatchResult:
         """One judgement. ``accel``: the newest acceleration sample (x, y, z in m/s^2) and ``accel_t_s`` its time on
         the same clock as ``t_s`` (None: now); ``imu_expected``: an IMU owner promised samples. ``skip``: checks the
         operator bypassed (``watch_current`` / ``watch_wheel``; real safety wiring design 5) -- not judged at all, so
         the other check's hold is untouched (empty by default: the teleop bridge unchanged). ``warn``: checks judged
         and counted as before whose hold reached comes back as ``warn`` instead of ``trip`` (``watch_wheel`` in a
-        teleop session; user 2026-12-05: try to the end instead of stopping on quality)."""
+        teleop session; user 2026-12-05: try to the end instead of stopping on quality). ``behind_goes_on``: a wheel that
+        turns the way asked, only slower, comes back as ``warn`` (``wheel_behind``) at the same tolerance and hold; one that
+        stands, turns the other way or faster is judged as before (docs/plans/2026-12-30-slow-wheel-goes-on.md)."""
         values: dict = {}
         if "watch_current" in skip:
             currents_a = None
             self._clear("watch_current")
         if "watch_wheel" in skip:
             wheel_rates_rad_s = None
-            self._clear("watch_wheel")
+            self._clear("watch_wheel", BEHIND)
         if currents_a is not None and not all(math.isfinite(float(x)) for x in currents_a):
             currents_a = None  # not judged
         if wheel_rates_rad_s is not None and not all(math.isfinite(float(x)) for x in wheel_rates_rad_s):
@@ -136,20 +139,20 @@ class SafetyWatch:
         if not armed:
             self._armed = False
             self._baseline = None
-            self._clear(*REASONS)
+            self._clear(*REASONS, BEHIND)
             self._last_state_t = None
             return WatchResult(None, values)
         if not self._armed:
             self._armed = True
-            self._clear(*REASONS)
+            self._clear(*REASONS, BEHIND)
         trip = warned = None
         c = self.cfg
         if not fresh:
-            self._clear("watch_current", "watch_wheel")
+            self._clear("watch_current", "watch_wheel", BEHIND)
             self._last_state_t = None
         elif new_state:
             if self._last_state_t is None or t_s - self._last_state_t > STATE_GAP_MAX_S:
-                self._clear("watch_current", "watch_wheel")
+                self._clear("watch_current", "watch_wheel", BEHIND)
             self._last_state_t = t_s
             if currents_a is not None:
                 mags = [abs(float(x)) for x in currents_a]
@@ -160,15 +163,19 @@ class SafetyWatch:
                     trip = trip or "watch_current"
             if wheel_rates_rad_s is not None:
                 targets = wheel_targets_rad_s if wheel_targets_rad_s is not None else (0.0, 0.0)
-                errs, judged = [], []
+                errs, judged, behind = [], [], []
                 for i in (0, 1):
                     r = self.radius[i]
                     tgt, meas = float(targets[i]) * r, float(wheel_rates_rad_s[i]) * r
                     errs.append(abs(tgt - meas))
                     judged.append(not (abs(tgt) < c.wheel_floor_mps and abs(meas) < c.wheel_floor_mps))
+                    behind.append(behind_goes_on and tgt * meas > 0.0 and c.wheel_floor_mps <= abs(meas) < abs(tgt))
                 wi = max((0, 1), key=lambda i: errs[i])
                 values.update(wheel_error_mps=errs[wi], wheel=wi)
-                bad = any(j and e > c.wheel_tol_mps for j, e in zip(judged, errs))
+                past = [j and e > c.wheel_tol_mps for j, e in zip(judged, errs)]
+                bad = any(o and not b for o, b in zip(past, behind))
+                if self._hold(BEHIND, any(o and b for o, b in zip(past, behind)), t_s, c.wheel_hold_s):
+                    warned = BEHIND
                 if self._hold("watch_wheel", bad, t_s, c.wheel_hold_s):
                     if "watch_wheel" in warn:
                         warned = "watch_wheel"

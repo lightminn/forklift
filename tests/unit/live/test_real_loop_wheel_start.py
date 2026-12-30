@@ -378,3 +378,24 @@ def test_the_tick_that_goes_over_to_the_next_leg_starts_nothing_the_old_way(monk
     assert after[-1] > 0.0 and min(after) > -1e-6, after
     first = next(a for a in asked if a[0])
     assert abs(first[2]) < 1e-12 and first[1] == STARTING, first  # the residual got as far as the start
+
+
+class HeavyWheel(StickyWheel):
+    """One that turns no faster than ``most_mps``: the load, or a soft battery."""
+
+    def __init__(self, break_duty, most_mps):
+        super().__init__(break_duty)
+        self.most = most_mps / min(VEH.wheel_radius_m)
+
+    def step(self, target, dt=0.001):
+        super().step(target, dt)
+        self.rate = max(-self.most, min(self.most, self.rate))
+
+
+def test_wheels_that_turn_slower_than_asked_drive_on():
+    """Scenario round of 2026-12-30: eight of 90 loaded runs ended ``watch:watch_wheel`` with both wheels turning."""
+    r = rig(HeavyWheel(0.06, 0.12), HeavyWheel(0.06, 0.12))
+    rec = run(r, lifting(r))
+    assert rec.branch != "emergency", (rec, r.rows[-3:])
+    told = [x for x in r.rows if x.get("kind") == "wheel_behind"]
+    assert told and len(told) == len({x["phase"] for x in told}) and all(x["off_mps"] > 0.05 for x in told)
