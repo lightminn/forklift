@@ -44,7 +44,7 @@ def test_a_c_read_in_few_frames_goes_near_by_itself_reads_for_sure_and_registers
         gates = Counter(g["verdict"] for g in r.rows("gate") if since <= g["ns"] <= until)
         reasons = Counter(str(t.get("reason")) for t in r.rows("tick") if since <= t["ns"] <= until)
         print("FORWARD", len(speeds), min(speeds), max(speeds), dict(gates), reasons)
-        assert min(speeds) > 0 and max(speeds) <= 0.12 + 1e-9, speeds
+        assert min(speeds) > 0 and max(speeds) <= 0.15 + 1e-9, speeds  # NEAR_STEP_MPS (lead 2026-12-30)
         assert not [w for w in reasons if "b_sweep_bound" in w], reasons
         # the wait before the first drive; a frame late in its own cycle: no byte went out, the next cycle's went
         assert gates["pass"] and set(gates) <= {"pass", "first_drive_wait:drop", "write_late:wait"}, gates
