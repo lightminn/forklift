@@ -12,9 +12,13 @@ Three ways a round ended, or pressed on, for something that was only late. Found
 - Found by Codex in the first form of this, each reproduced: the goal offered again was not taken where its page had come back on a new connection (it stood
   for good); a client late after it had said "arrived" drove once more; late rows that came between two presses were thrown away, and the motor was
   pressed on the floor again; a changed goal was not known where the console begun again had not told the platforms yet.
+- In the second round: a loaded drive picked up again whose platforms were never told before it arrived was put down as on the floor (they are noted with the
+  goal now; told as none, they are none); with no place to stand as the platform was seen, how far there is still to go was worked out from where the truck had
+  stood before the try; the lease kept 10 s for a client that had arrived already held up the stage that comes next.
 - Older, mended with it: with no room to stand as the pallet lies on the forks, the straight goal was asked for with the lease of the first one still held, and
   waited 120 s for itself to give it back. The 300 s a drive may get no nearer were counted from before its first try.
-- A person who sends the truck elsewhere while a drive waits to be tried again ends the round, as while it is watched.
+- A person who sends the truck elsewhere while a drive waits to be tried again ends the round, as while it is watched; asked right before the goal is set.
 - A drive that ended in any other way than arrived is now tried again by `pallet_go.watched` as a failed one is (for 300 s without coming nearer).
 - Still ends the goal: a STOP, the goto client gone (its connection lost), another screen taking the truck after the 10 s it is kept for the late one.
+- Left: the time before the console shows a press is not counted in it (with the record and the state late together, up to 0.4 s more on a held motor).
 - `RECORD_S = 5.0` has no measured ground (temporary). `pallet_put.lower`, the loaded lowering, had its watch on already.

@@ -270,6 +270,20 @@ def test_only_an_arrival_goes_on_to_the_align(tmp_path, end, monkeypatch):
         there(tmp_path, Console(end=end))
 
 
+def test_a_long_drive_that_loses_its_place_is_tried_again_too(tmp_path, soon, monkeypatch):
+    """Codex 2026-12-31: over 300 s on the way, then lost: ended there, for the time it had driven."""
+    class Aged(pg.Way):
+        def __init__(self):
+            super().__init__()
+            self.since -= 10.0
+
+    monkeypatch.setattr(pg, "Way", Aged)
+    c = Console()
+    c.ends = [("failed", "lost")]
+    there(tmp_path, c)
+    assert len([1 for k, _ in c.asked if k == "goto_set"]) == 2
+
+
 def test_a_drive_waiting_to_be_tried_again_is_not_sent_over_a_persons_own_goal(tmp_path, soon):
     """Codex 2026-12-31: the person took the truck, sent it elsewhere and gave it back while this one waited."""
     c = Console()

@@ -1141,6 +1141,7 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             say(f"  {why}, 그래도 팔레트를 볼 수 있는 자리라 이어 갑니다")
         else:
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
+            way.since = way.since if way.n else time.monotonic()  # the first drive's own time is not time without getting on
             for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]))
             if for_s is None:
                 raise (End if lost else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
