@@ -219,19 +219,54 @@ def test_a_long_wait_costs_the_same_at_its_end(monkeypatch):
     ([(1.2, 0.4), (1.25, 0.35)], "front_left"), ([(1.3, -0.4), (1.3, 0.4)], "front"), ([(-0.3, -0.35)], "rear_right"),
     ([], None)])
 def test_the_page_is_told_which_side_holds_the_truck(cells, side):
-    """The cells the hold's own answer names, seen from the truck; without any nothing is said of a side."""
+    """The places the last hold names, seen from the truck in the installed map; without any nothing is said of a side."""
     r, _ = held_rig("unknown")
-    loop, turn = r.loop, 0.5
-    x, y, yaw = 1.0, -2.0, turn
-    snap = SimpleNamespace(origin_x_m=-5.0, origin_y_m=-5.0, resolution_m=0.05)
+    loop, (x, y, yaw) = r.loop, (1.0, -2.0, 0.5)
     at = [(x + u * math.cos(yaw) - v * math.sin(yaw), y + u * math.sin(yaw) + v * math.cos(yaw)) for u, v in cells]
-    index = [[int((a + 5.0) / 0.05), int((b + 5.0) / 0.05)] for a, b in at]
-    answer = {"branch": "path", "path_cells": index, "arc_cells": []}
-    loop._note_held_side(10.0, "unknown", answer, snap, (x, y, yaw), 0.3)  # noqa: SLF001
+    loop._held_side = (9.8, "unknown", "rear")  # noqa: SLF001 -- of the hold before, whose side goes with it
+    loop._note_held_side(10.0, "unknown", at, (x, y, yaw), 0.3)  # noqa: SLF001
     wait = {"phase": "approach", "since_s": 12.0, "limit_s": None, "why": "unknown"}
     assert loop._with_side(dict(wait), 10.5).get("side") == side  # noqa: SLF001
     assert "side" not in loop._with_side({**wait, "why": "occupied"}, 10.5)  # noqa: SLF001 -- another hold's
     assert "side" not in loop._with_side(dict(wait), 13.0) and loop._with_side(None, 10.5) is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("corrected_m, side", [(0.0, "front_left"), (0.08, "front_left")])
+def test_the_side_is_of_the_map_the_cells_are_of(corrected_m, side):
+    """A correction of the position not in the map in use yet: the truck is asked for in that map (Codex 2026-12-30)."""
+    r, _ = held_rig("unknown")
+    body = SimpleNamespace(front_m=0.9, rear_m=0.3)
+    r.loop.real_layer = SimpleNamespace(unloaded=body, as_installed=lambda p: (p[0], p[1] - corrected_m, p[2]))
+    r.loop._layer_rear = (0.0, corrected_m, 0.0)  # noqa: SLF001
+    r.core._held_xy = ("unknown", [(1.125, 0.175)])  # noqa: SLF001
+    r.loop._held_side_tick(10.0)  # noqa: SLF001
+    assert r.loop._held_side == (10.0, "unknown", side) and r.core._held_xy is None  # noqa: SLF001
+    r.loop._held_side_tick(10.5)  # noqa: SLF001 -- nothing asked this tick: it stands as it was
+    assert r.loop._held_side == (10.0, "unknown", side)  # noqa: SLF001
+
+
+def answered(core, branch, **cells):
+    core._limit_trace = {"questions": [{"answer": {"branch": branch, **cells}}], "decided_by": 0}  # noqa: SLF001
+
+
+def test_the_core_names_the_places_of_every_stop_it_makes():
+    """The stand for a path that stays occupied is the core's own, after the limit let it go; a thing on no map is stood
+    before by its own rule; and not seen is a stop as occupied is (Codex 2026-12-30)."""
+    r, _ = held_rig("unknown")
+    core = r.core
+    snap = SimpleNamespace(origin_x_m=-5.0, origin_y_m=-5.0, resolution_m=0.05)
+    core.obstacle["layer"] = SimpleNamespace(permission=SimpleNamespace(snapshot=snap))
+    core._note_occupied_cells(0.0, "occupied", SimpleNamespace(blocked_cells=((86, 94),)))  # noqa: SLF001
+    assert core._held_xy == ("occupied", [pytest.approx([-0.675, -0.275])])  # noqa: SLF001
+    assert core._occupied_cells["source"] == "path_blocked"  # noqa: SLF001
+    answered(core, "path", path_cells=[[120, 100]], arc_cells=[[0, 0]])
+    core._note_occupied_cells(0.0, "unknown", None)  # noqa: SLF001
+    assert core._held_xy == ("unknown", [pytest.approx([1.025, 0.025])]) and core._occupied_cells is None  # noqa: SLF001
+    answered(core, "path", path_cells=[[120, 100]], new_thing=[1.6, -0.4])
+    core._note_occupied_cells(0.0, "occupied", None)  # noqa: SLF001
+    assert core._held_xy == ("occupied", [[1.6, -0.4]])  # noqa: SLF001
+    core._note_occupied_cells(0.1, "unknown", None)  # noqa: SLF001
+    assert core._held_xy is None and core._occupied_cells is None  # noqa: SLF001
 
 
 def test_the_side_is_told_while_it_stands():

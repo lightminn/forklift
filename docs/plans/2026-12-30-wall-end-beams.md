@@ -18,6 +18,8 @@ until the scene's time was over, held by 1 to 10 cells never seen free at the le
 `MapView.beside_seen`, asked in `RealLayer._open_far` for the beams the map would shut: where everything mapped nearer than the 2 m lies
 within `END_M` = 0.20 m of a return of the same scan, the beam went past the edge of a thing in sight. It is cleared up to 0.1 m
 short of the first mapped cell on it, not through it. The rest is as before: a sector side that is covered stays shut, and a mapped thing nothing comes back from shuts its beams.
+The map is asked by whole degrees first and then by each beam: a beam whose degree meets something mapped and which itself only brushes
+past it stays shut.
 
 No cell is passed unseen, and no distance to people or things is smaller.
 
@@ -41,18 +43,18 @@ between. 0.20 is taken narrow, inside the first group: 8 of its 23 stay shut.
 | Poses beside the wall (laptop, 123) held within 0.4 m | 8 | 0 |
 | Truck's sampled scans in which a beam opens | 0 | 7 (15 beams), in 2 of 13 runs |
 
-On the truck, those places and the 8 scans either side of each (95 scans): 71 and 85 different cells become free, in the two
-runs, all before the truck at x -3.5 to -2.15, y -0.10 to 0.50 (map, m).
+On the truck, those places and the 8 scans either side of each (95 scans): 71 and 34 different cells become free, in the two
+runs, all before the truck at x -3.15 to -2.30, y 0.00 to 0.50 (map, m).
 
-**Did something stand there?** 60 and 73 of them were hit in some scan of some run of the two days. So each scan of the 13 runs was asked
+**Did something stand there?** 60 and 34 of them were hit in some scan of some run of the two days. So each scan of the 13 runs was asked
 of each cell whether its beam that way ended in it or went past it and came back from farther off (`p`):
 
-| | 71 cells (14:46) | 85 cells (16:07) |
+| | 71 cells (14:46) | 34 cells (16:07) |
 |---|---|---|
 | Cells never gone past in some run | 0 in each of the 13 runs | 0 in each of the 13 runs |
-| Beams that ended in the cells / went past them, every third scan of the other runs | 2,504 / 1.93 million | 5,048 / 2.85 million |
-| Freed at a scan, the cell's last answer before it and first after it both "gone past" | 100 of 100 | 284 of 284 |
-| ... how long before / after, median (longest), s | 0.3 (1.7) / 0.5 (7.3) | 0.2 (16.2) / 0.2 (12.3) |
+| Beams that ended in the cells / went past them, every third scan of the other runs | 2,504 / 1.93 million | 1,394 / 0.76 million |
+| Freed at a scan, the cell's last answer before it and first after it both "gone past" | 100 of 100 | 47 of 47 |
+| ... how long before / after, median (longest), s | 0.3 (1.7) / 0.5 (7.3) | 0.1 (16.1) / 0.2 (4.4) |
 
 Nothing that always stands there was cleared: what was hit there at other times comes and goes. The 12 cells of one scan (14:46) hit
 in two scans 2.8 s later had been gone past in between: that thing came in later. There are no camera frames of that run.
@@ -73,7 +75,22 @@ These counts stand on cells of other runs in place of the registered map, which 
 ## What the page says
 
 `blocked_wait` had said "앞을 아직 보지 못해 기다리는 중 N s". It now names the side the held cells lie on: "라이다에 왼쪽 앞이 안 보여
-기다리는 중 N s · 보이면 이어서 갑니다"; for something in the way, "오른쪽 앞이 막혀 ...".
+기다리는 중 N s · 보이면 이어서 갑니다"; for something in the way, "오른쪽 앞이 막혀 ...". A stop whose cells are not named says
+"가는 길이 막혀 ..." and no side.
+
+## Review (Codex, once, 2026-12-30)
+
+Three findings, all taken, each with a test that failed before:
+
+1. P1: a beam whose degree meets something mapped and which itself meets nothing was cleared the full 2 m; behind a glass pane this freed
+   two of the pane's own cells. It now stays shut. On the truck's 16:07 run this took the freed cell-scans from 284 to 47; the 8 poses
+   beside the wall still start.
+2. P2: the side on the page came only from the limit's own answer. The core's stand for a path that stays occupied had none and the page
+   said "ahead" with the thing behind on the right. The core now names the places of every stop it makes.
+3. P2: those places are of the map in use, the truck's pose was of the newest correction. Both are now of the map in use.
+
+Not taken: cost per scan (0.05 ms at a wall's end, 1.5 ms ringed by a thick wall, measured on the laptop); the rules it lists that end or
+stall a run after a short disturbance are older than this change and are kept on the list.
 
 ## Mock results
 

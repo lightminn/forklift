@@ -225,6 +225,18 @@ def test_beams_past_the_walls_end_are_cleared_no_farther_than_the_mapped_thing()
     assert on_it  # the scene does ask it
 
 
+def test_a_beam_that_only_brushes_past_a_mapped_thing_stays_shut_as_its_degree_does():
+    """The map is asked by whole degrees first, then by the beam itself: one the degree says no to and that itself meets
+    nothing mapped was cleared 2 m through a glass pane (Codex 2026-12-30)."""
+    occ = np.zeros((500, 200), dtype=bool)
+    occ[int(6.5 / 0.05), int(5.15 / 0.05):int(5.60 / 0.05)] = True  # a pane at x 1.50, y 0.15 .. 0.60
+    view = MapView(OccupancyGrid(-5.0, -5.0, 0.05, occ), POLICY, 12.0)
+    ways = np.radians(np.arange(0.0, 8.0, 0.05))
+    returns = np.radians([20.0, 21.0]), np.array([3.0, 3.0])
+    free = view.beside_seen((0.0, 0.0, 0.0), ways, returns, 2.0)
+    assert not free[~view.clear((0.0, 0.0, 0.0), ways, 2.0)].any()
+
+
 def test_a_leg_beside_the_wall_is_an_obstacle_where_it_answers_and_nothing_more_is_cleared_where_it_does_not():
     """A person's leg, not on the map, by the wall's end. One beam of it that comes back marks it. One that sends nothing back
     is not told from open floor on this side of the mapped wall -- as on any empty part of the map since 2026-12-24."""

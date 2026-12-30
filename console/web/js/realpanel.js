@@ -767,7 +767,7 @@ export function runWarningRows(status) {
     text: `${h.why === "wheels_stand" ? "두 바퀴가 돌지 않아 잠깐 섰습니다" : h.rearming ? "명령이 끊겨 차가 스스로 섰습니다" : "컴퓨터가 느려 잠깐 섰습니다"} ${Math.round(Number(h.since_s))} s / ${Math.round(Number(h.limit_s))} s · ${h.rearming ? "다시 준비해" : "위치를 다시 확인하면"} 이어서 갑니다` });
   const b = status.blocked_wait;  // an occupied way ahead before the mission ends on it (lead 2026-12-17)
   if (b) rows.push({ key: "blocked_wait", cls: "note",
-    text: `${PHASE_TEXT[b.phase] ?? b.phase} · ${b.why === "unknown" ? `라이다에 ${HELD_SIDE[b.side] ?? "앞이"} 안 보여` : `${HELD_SIDE[b.side] ?? "앞이"} 막혀`} 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · ${b.why === "unknown" ? "보이면" : "치우면"} 이어서 갑니다` });
+    text: `${PHASE_TEXT[b.phase] ?? b.phase} · ${b.why === "unknown" ? `라이다에 ${HELD_SIDE[b.side] ?? "가는 길이"} 안 보여` : `${HELD_SIDE[b.side] ?? "가는 길이"} 막혀`} 기다리는 중 ${Math.round(Number(b.since_s))} s${b.limit_s == null ? "" : ` / ${Math.round(Number(b.limit_s))} s`} · ${b.why === "unknown" ? "보이면" : "치우면"} 이어서 갑니다` });
   const cv = status.covered_wait;  // no beam from a direction the map has a wall in: it waits, and goes on (lead 2026-12-24)
   if (cv) rows.push({ key: "covered_wait", cls: "warn",
     text: `라이다 앞이 가려졌는지 봐 주세요 · 지도에는 벽이 있는데 돌아오는 빛이 없습니다 · ${Math.round(Number(cv.since_s))} s 째 서 있고, 치우면 스스로 이어서 갑니다` });

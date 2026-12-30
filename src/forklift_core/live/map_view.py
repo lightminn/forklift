@@ -83,7 +83,8 @@ class MapView:
     def beside_seen(self, rear, bearings, returns, within_m: float) -> np.ndarray:
         """Per vehicle bearing (rad): how far (m) is free where all that is mapped nearer than ``within_m`` that way lies
         within ``END_M`` of one of ``returns`` ((vehicle bearing, range) of the scan's beams that came back) -- the beam went
-        past the edge of a thing in sight, which the map draws a little larger than it is; 0 where some does not. No farther
+        past the edge of a thing in sight, which the map draws a little larger than it is; 0 where some does not, or where
+        nothing is mapped. No farther
         than the mapped thing: one that sends nothing back may stand right there."""
         bearings, (at, far) = np.asarray(bearings, dtype=float), (np.asarray(v, dtype=float) for v in returns)
         sx, sy = self.sensor(rear)
@@ -93,8 +94,9 @@ class MapView:
         i = np.floor((x - self._origin[0]) / self._res).astype(int) + 1
         j = np.floor((y - self._origin[1]) / self._res).astype(int) + 1
         k, m = np.nonzero(self._occ[np.clip(i, 0, nx - 1), np.clip(j, 0, ny - 1)])
-        out = np.full(len(bearings), float(within_m))
+        out = np.zeros(len(bearings))  # a beam that itself meets nothing mapped stays as its whole degree is (``clear``)
         if len(k):
+            out[k] = float(within_m)
             np.minimum.at(out, k, along[m] - STEP_M)
             near = far < float(within_m) + END_M
             px, py = sx + far[near] * np.cos(float(rear[2]) + at[near]), sy + far[near] * np.sin(float(rear[2]) + at[near])

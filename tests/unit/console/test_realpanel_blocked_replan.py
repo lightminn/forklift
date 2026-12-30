@@ -153,7 +153,7 @@ def test_a_standing_search_shows_what_it_does_and_how_long(tmp_path):
 
 def test_the_wait_before_a_blocked_way_is_counted_to_its_end(tmp_path):
     (row,) = run(tmp_path)["blocked"]
-    assert "앞이 막혀 기다리는 중 22 s / 60 s" in row["text"] and "팔레트 접근" in row["text"]
+    assert "가는 길이 막혀 기다리는 중 22 s / 60 s" in row["text"] and "팔레트 접근" in row["text"]
 
 
 def test_the_wait_before_unseen_ground_says_which_side_it_is(tmp_path):
@@ -161,7 +161,7 @@ def test_the_wait_before_unseen_ground_says_which_side_it_is(tmp_path):
     out = run(tmp_path)
     said = {k: out[k][0]["text"] for k in ("unseen", "unseenBehind", "unseenSomewhere", "blockedRight")}
     assert said["unseen"] == "귀환 · 라이다에 왼쪽 앞이 안 보여 기다리는 중 90 s · 보이면 이어서 갑니다"
-    assert "라이다에 뒤가 안 보여" in said["unseenBehind"] and "라이다에 앞이 안 보여" in said["unseenSomewhere"]
+    assert "라이다에 뒤가 안 보여" in said["unseenBehind"] and "라이다에 가는 길이 안 보여" in said["unseenSomewhere"]
     assert "오른쪽 앞이 막혀 기다리는 중 12 s · 치우면 이어서 갑니다" in said["blockedRight"]
 
 

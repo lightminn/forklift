@@ -604,6 +604,8 @@ class RealLayer:
             return pose
         return compose(inst["correction"], compose(invert(self._request["correction"]), pose))
 
+    as_installed = _as_installed  # for the loop's own look at the installed cells
+
     def track(self, current_pose, path_ahead, direction: int = 0) -> None:
         """Each control tick (the loop): the pose, the path still ahead and its gear leg's direction the next
         scan-driven computation checks from -- the Isaac runner refreshes with them at every scan; the key does not

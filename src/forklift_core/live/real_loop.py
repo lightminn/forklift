@@ -7217,6 +7217,7 @@ class RealLoop:
         if core.real_transport_core():
             # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D2-D3): after the send, as cap_zero
             self._motion_hold_tick(t, rec, written_)
+            self._held_side_tick(t)
             self._blocked_rows_tick()
         self._loaded_stop_tick(now_ns, t, rec, written_)
         # a wait first met at the send too, not one the lift went on in
@@ -9793,10 +9794,6 @@ class RealLoop:
             return
         qs_, k_ = diag.get("questions") or [], diag.get("decided_by")
         q_ = qs_[k_] if k_ is not None and k_ < len(qs_) else {}
-        if self.real_layer is not None and self._layer_rear is not None:
-            body = self.real_layer.unloaded
-            self._note_held_side(t, diag.get("why"), q_.get("answer") or {}, self.real_layer.permission.snapshot,
-                                 self._layer_rear, (body.front_m - body.rear_m) / 2)
         key, inputs_ = self._motion_hold_key(diag, q_)
         if mh is None:
             mh = self._mh = {"last_t": None, "held": 0, "released": 0, "by": {}}
@@ -9833,16 +9830,23 @@ class RealLoop:
     _layer_rear = None  # where the truck is in the layer's map (``_layer_tick``)
     _held_side = None  # (when, why, side) of the last hold that named its cells
 
-    def _note_held_side(self, t: float, why, answer: dict, snap, rear, middle_m: float) -> None:
+    def _held_side_tick(self, t: float) -> None:
+        """This tick's zero, taken from the core: the places it named (``_note_occupied_cells``), whichever rule made it. A
+        tick that asked for none leaves the last as it is (``_with_side`` forgets it after a second)."""
+        held, self.core._held_xy = self.core._held_xy, None  # noqa: SLF001
+        body, at = getattr(self.real_layer, "unloaded", None), getattr(self.real_layer, "as_installed", None)
+        if held is not None and body is not None and at is not None and self._layer_rear is not None:
+            self._note_held_side(t, held[0], held[1], at(self._layer_rear), (body.front_m - body.rear_m) / 2)
+
+    def _note_held_side(self, t: float, why, places, rear, middle_m: float) -> None:
         """Which side of the truck the cells that hold it are on, for the page (docs/plans/2026-12-30-wall-end-beams.md: two mock
-        runs stood 25 minutes before unseen cells and the page said only that the way ahead was not seen)."""
-        arc = answer.get("branch") in ("stop_arc", "against_path_arc", "stop_arc_only")
-        cells = (answer.get("arc_cells") if arc else answer.get("path_cells")) or ()
-        if snap is None or why not in ("unknown", "occupied") or not len(cells):
+        runs stood 25 minutes before unseen cells and the page said only that the way ahead was not seen). ``rear``: the
+        truck in the map the ``places`` are of."""
+        self._held_side = None  # the hold before was for something else
+        if not len(places):
             return
+        dx, dy = (sum(float(q[k]) for q in places) / len(places) - float(rear[k]) for k in (0, 1))
         c, s = math.cos(rear[2]), math.sin(rear[2])
-        dx, dy = (sum(int(q[k]) + 0.5 for q in cells) / len(cells) * snap.resolution_m + o - p
-                  for k, o, p in ((0, snap.origin_x_m, rear[0]), (1, snap.origin_y_m, rear[1])))
         u, v = dx * c + dy * s, dy * c - dx * s
         side = "" if abs(v) <= self.HELD_SIDE_M else "_left" if v > 0.0 else "_right"
         self._held_side = (float(t), why, ("front" if u >= middle_m else "rear") + side)
