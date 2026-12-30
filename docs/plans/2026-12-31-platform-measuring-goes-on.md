@@ -18,8 +18,9 @@ Three ends that left the work undone though it could go on. No limit of the truc
   the cuts (overlap 0.93, no side unseen, nothing touched), in 101 s.
 - The first run of that case stood for 126 s: the check of the wheels waited for a lease that the scan's own drive held. It is asked under the scan's name now.
 - Cut for over 10 s in a drive with the console still running, the drive waits for [이어 가기] as any drive over the map does; the scan's card shows it.
-- Codex: three P1, four P2. Taken: the counts (20 were 0.04 mm, less than a wheel shows standing), the words that sent the truck to the platform picked before,
-  [이어 가기] on the card, a kept drive taken back when the scan is stopped while it waits, no place taken while the map names several.
+- Codex, two rounds. Taken: the counts (20 were 0.04 mm, less than a wheel shows standing), the words that sent the truck to the platform picked before,
+  [이어 가기] on the card (for its own drive alone), a kept drive taken back when the scan is stopped after a cut, tried until the console is back, no place taken
+  while the map names several, by the end of a drive neither.
   Not taken: a scan that goes on once a STOP is cleared and the lease given back does what every drive of these tools does.
   Left: a goto client whose own lease runs out ends the scan (and a round) with code 1; that is older and shared with the round.
 - Not tried on the truck.

@@ -114,6 +114,8 @@ const lackWord = (lacks, was = false) => {
   return `${what} 안 ${was ? "보였습니다" : "보입니다"}.`;
 };
 // ``at``: {looks, lacks} the hub tells while it looks; none: it has not begun to
+// its own drive waits for [이어 가기]: not one that was sent somewhere before it (drive_run.py names itself so)
+export const heldScan = (goal) => Boolean(goal?.waiting?.press && String(goal.setter).startsWith("hwday-drive-"));
 export const seeingWord = (at) => (at?.looks ? `카메라로 ${at.looks + 1}번째 보는 중입니다. 앞에서는 ${lackWord(at.lacks ?? [], true)}` : "카메라로 재는 중입니다. 카메라를 켜면 십여 초 걸립니다.");
 const CAMERA_KO = { round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
   round_not_drive_mode: "지도 위 이동 화면에서만 잴 수 있습니다.", moved: "재는 동안 차가 움직였습니다. 서 있을 때 다시 누르세요.", no_place: "차가 지도의 어디에 있는지 모릅니다. 먼저 차 위치를 잡으세요." };

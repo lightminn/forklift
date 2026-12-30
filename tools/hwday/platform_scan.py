@@ -38,7 +38,7 @@ PLACE_S = 120.0  # for the truck's place on the map
 ELSEWHERE_M = 0.3  # from another place there may be a way
 CUT, ON = "--- 잠깐 끊김: 콘솔이 돌아오면 이어서 잽니다", "--- 이어서 잽니다"  # for the hub: waiting, and going on
 PASSING_S = 300.0  # pallet_round.py's: cut again and again for so long without a new look or stand, it ends
-LET_GO_S = 3.0  # less than hub_round.STOP_S, after which it is killed
+LET_GO_S = 12.0  # less than hub_round.STOP_S, after which it is killed
 clock = time.monotonic
 AGAIN = 2  # looks from one stand, where the camera did not answer
 
@@ -51,11 +51,18 @@ def told(boxes, parts, surface_m):
 def place_of(c, gid=None):
     """The truck's place on the map: where the drive that just ended stood, else what the map says now; None while it may be one of several."""
     g = c.state.get("goto") or {}
-    st = g.get("status") or {}
+    st, here = g.get("status") or {}, g.get("localize") or {}
+    if here.get("candidates"):
+        return None
     if gid is not None and st.get("goal_id") == gid and st.get("pose"):
         return tuple(st["pose"])
-    here = g.get("localize") or {}
-    return None if here.get("pose") is None or here.get("candidates") else tuple(here["pose"])
+    return None if here.get("pose") is None else tuple(here["pose"])
+
+
+async def placed(c, gid=None):
+    """``place_of``, waited for."""
+    await pg.person(c, lambda: place_of(c, gid) is not None, lambda: "차가 지도의 어디에 있는지 모름 — 화면에서 차 위치를 잡으세요", PLACE_S)
+    return place_of(c, gid)
 
 
 async def shown(c, boxes):
@@ -123,7 +130,7 @@ async def drive(c, a, to, boxes=()):
     finally:
         for k, v in was.items():
             setattr(pg, k, v)
-    return place_of(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id"))
+    return await placed(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id"))
 
 
 def nothing_yet(a):
@@ -143,8 +150,7 @@ async def scan(c, a):
     sh = pp.shape(a)
     body, lens = (sh.axle_tip, pp.REAR_M, pp.HALF_M), sh.axle_lens
     a.kept = k = getattr(a, "kept", None) or nothing_yet(a)
-    await pg.person(c, lambda: place_of(c) is not None, lambda: "차가 지도의 어디에 있는지 모름 — 화면에서 차 위치를 잡으세요", PLACE_S)
-    here = place_of(c)
+    here = await placed(c)
     if k.first is None:
         k.first = math.atan2(a.at[1] - here[1], a.at[0] - here[0])
         k.boxes = [ps.first_box(a.at, here, body)]
@@ -182,13 +188,13 @@ async def scan(c, a):
         name = f"{key[0]}{math.degrees(key[1]):.0f}"
         say(f"다른 쪽에서 봅니다: 뒷바퀴 축이 지도 ({to[0]:.2f}, {to[1]:.2f}) {math.degrees(to[2]):.0f}°" if k.looks else "플랫폼이 보이는 자리로 갑니다")
         try:
-            here, k.see = await drive(c, a, to, () if there else k.boxes) or here, True
+            here, k.see = await drive(c, a, to, () if there else k.boxes), True
         except pg.NoWay as why:
             say(f"  그쪽은 갈 수 없음({why}) — 다른 자리를 봅니다")
             k.noway[key] = here
             c.put("scan_no_way", key=name, to=to, why=str(why))
         except pg.NotThere as why:
-            here = place_of(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id")) or here
+            here = await placed(c, ((c.state.get("goto") or {}).get("ended") or {}).get("goal_id"))
             k.see = in_view(a.at, here, lens, LOOKS_FROM)
             say(f"  {why} — " + ("선 자리에서 봅니다" if k.see else "다른 자리를 봅니다"))
             c.put("scan_not_there", key=name, to=to, why=str(why), pose=here)
@@ -242,10 +248,14 @@ async def let_go(a, log):
             await c.request("stop", source="goto_cancel", wait_s=1.5)
         return "done"
 
+    async def until_told():
+        while await d.main_async(a, log) == s.Passing.code:  # the console is not back yet
+            await asyncio.sleep(0.5)
+
     was, d.before = d.before, cancel
     try:
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(d.main_async(a, log), LET_GO_S)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(until_told(), LET_GO_S)
     finally:
         d.before = was
 
@@ -253,6 +263,15 @@ async def let_go(a, log):
 async def measured(a, log):
     """The scan to its end: what passes by itself (steer_lift_run.Passing: the console gone, its states late, the lease run out) cuts it, and it
     goes on from where the truck stands."""
+    try:
+        return await attempts(a, log)
+    except asyncio.CancelledError:
+        if getattr(a, "cut", False):  # else the drive under way takes back its own
+            await let_go(a, log)
+        raise
+
+
+async def attempts(a, log):
     since, was = None, None
     while True:
         await rolled(a)
@@ -266,12 +285,9 @@ async def measured(a, log):
             say(f"{PASSING_S / 60:.0f}분 동안 다시 해도 같은 곳에서 끊깁니다")
             await let_go(a, log)
             return code
+        a.cut = True
         print(CUT, flush=True)
-        try:
-            await back(a, left)
-        except asyncio.CancelledError:
-            await let_go(a, log)
-            raise
+        await back(a, left)
         print(ON, flush=True)
 
 

@@ -16,7 +16,7 @@ import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, pu
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
-import { asDrawn, cameraWord, createPlatforms, drove, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
+import { asDrawn, cameraWord, createPlatforms, drove, heldScan, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
 import { displayState, poseWaiting } from "./placement.js";
 import { releasedField } from "./parts.js";
@@ -1110,7 +1110,7 @@ function draw() {
   watchScan();
   if (scanning() && overScan(card0)) P.on = false;
   $("tool").hidden = P.on || !drawable;
-  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : { ...P.camera, at: hub.status.round.measuring }, scan: operates() || !hub.status?.round ? null : { ...hub.status.round.scan, spot: P.spot, press: Boolean(session.state?.goto?.goal?.waiting?.press) } }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
+  const v = P.on ? { ...STILL, ...platformView(platforms.picked, { max: mostHigh().pick, put: mostHigh().put, count: platforms.list.length, failed: P.failed, camera: operates() || !hub.status?.round ? null : { ...P.camera, at: hub.status.round.measuring }, scan: operates() || !hub.status?.round ? null : { ...hub.status.round.scan, spot: P.spot, press: heldScan(session.state?.goto?.goal) } }), made: card0.made } : P.failed && drawable ? { ...card0, mid: LOST + (card0.mid ?? "") } : card0;
   const r = hub.status?.round;
   if (["running", "stopping"].includes(r?.state) && !M.watched) { // from here on its places are the round's own
     Object.assign(M, { watched: S.screen === "move", anew: false });

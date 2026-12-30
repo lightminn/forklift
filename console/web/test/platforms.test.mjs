@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
-import { asDrawn, cameraWord, createPlatforms, drove, edgeAt, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, seeingWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
+import { asDrawn, cameraWord, createPlatforms, drove, edgeAt, heldScan, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, seeingWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
 import { BOX } from "../js/moves.js";
 import { clearOf } from "../js/pagemap.js";
 
@@ -264,6 +264,8 @@ test("the truck is sent round a platform with one press, and only stopped while 
 test("how going round ended is said", () => {
   const cut = platformView(null, { scan: { running: true, cut: true, looks: 2 } });
   assert.deepEqual([cut.title, cut.side[0][0], cut.tone], ["차와 잠깐 끊겨 기다리고 있습니다", "platstop", undefined]);
+  assert.deepEqual([heldScan({ setter: "hwday-drive-12", waiting: { press: true } }), heldScan({ setter: "page-1", waiting: { press: true } }), heldScan({ setter: "hwday-drive-12", waiting: null }), heldScan(null)],
+    [true, false, false, false]); // [이어 가기] here never sets another drive going
   const held = platformView(null, { scan: { running: true, press: true, looks: 2 } }); // over 10 s unwatched: a person's press, as on any drive
   assert.deepEqual([held.go.act, held.go.moves, held.side[0][0]], ["spoton", true, "platstop"]);
   assert.match(scanWord({ ok: true, unseen: [] }).word, /사방을/);

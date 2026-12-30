@@ -118,6 +118,7 @@ def test_a_stand_moved_to_where_the_platform_is_not_seen_is_not_driven_to(monkey
     c = Console(snap=moved)
     a = SimpleNamespace(repo=str(REPO), setup=pl.setup(REPO), looks=tmp_path, kind="scan", until="scan", aisle=None, beside=None)
     (tmp_path / "live.jpg").write_text("x")
+    monkeypatch.setattr(ts, "place_of", lambda c, gid=None: (7.26, 0.2, math.pi))
     if goes:
         asyncio.run(ts.drive(c, a, (7.26, 0.2, math.pi), [(4.4, 0.2, 0.0, 2.0, 0.8)]))
     else:
@@ -180,11 +181,16 @@ def test_the_wheels_are_asked_after_under_the_scans_own_name(monkeypatch, tmp_pa
     assert asked["env"]["HWDAY_ME"] == ts.s.ME and "PATH" in asked["env"] and "wheels" in asked["argv"]
 
 
-def test_a_drive_kept_over_a_cut_is_taken_back_when_the_scan_is_stopped(monkeypatch):
-    sent = []
+@pytest.mark.parametrize("at", ["waiting", "wheels"])
+def test_a_drive_kept_over_a_cut_is_taken_back_when_the_scan_is_stopped(monkeypatch, at):
+    """Stopped while it waits for the console, or as it goes on; the console not back yet at the first try."""
+    sent, tries, rolls = [], [], []
 
     async def main_async(a, log):
         if ts.d.before is not scan:
+            tries.append(1)
+            if len(tries) < 3:
+                return 4
             async def request(t, **k):
                 sent.append((t, k["source"]))
             goal = {"handed": True, "watcher": ts.s.ME}
@@ -193,14 +199,21 @@ def test_a_drive_kept_over_a_cut_is_taken_back_when_the_scan_is_stopped(monkeypa
         return 4
 
     async def rolled(a):
-        pass
+        rolls.append(1)
+        if at == "wheels" and len(rolls) > 1:
+            await asyncio.sleep(9.0)
+
+    async def back(a, for_s):
+        if at == "waiting":
+            await asyncio.sleep(9.0)
 
     async def scan(c, a):
         pass
 
     for k, v in {"main_async": main_async, "before": scan}.items():
         monkeypatch.setattr(ts.d, k, v)
-    monkeypatch.setattr(ts, "rolled", rolled)
+    for k, v in {"rolled": rolled, "back": back}.items():
+        monkeypatch.setattr(ts, k, v)
 
     async def go():
         t = asyncio.create_task(ts.measured(SimpleNamespace(port=1), None))
@@ -218,6 +231,8 @@ def test_a_place_that_may_be_one_of_several_is_none():
     assert ts.place_of(c) == (1, 2, 0)
     c.state["goto"]["localize"]["candidates"] = [[1, 2, 0], [3, 2, 0]]
     assert ts.place_of(c) is None
+    c.state["goto"]["status"] = {"goal_id": "g", "pose": [1, 2, 0]}  # nor by the drive that ended there
+    assert ts.place_of(c, "g") is None
 
 
 def test_what_the_scan_got_on_with_gives_it_its_five_minutes_again(monkeypatch):
