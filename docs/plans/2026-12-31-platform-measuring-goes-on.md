@@ -15,7 +15,7 @@ Three ends that left the work undone though it could go on. No limit of the truc
 ## Checked
 
 - `tests/integration/test_platform_scan_hil.py`: `two_widths_cut_twice` cuts the link for 4 s while the truck drives and once more later. The same rectangle as without
-  the cuts (overlap 0.93 to 0.94 in five runs, no side unseen, nothing touched), in 88 to 101 s.
+  the cuts (overlap 0.93 to 0.94 in four runs, no side unseen, nothing touched), in 88 to 101 s.
 - The first run of that case stood for 126 s: the check of the wheels waited for a lease that the scan's own drive held. It is asked under the scan's name now.
 - Cut for over 10 s in a drive with the console still running, the drive waits for [이어 가기] as any drive over the map does; the scan's card shows it.
 - Codex, two rounds. Taken: the counts (20 were 0.04 mm, less than a wheel shows standing), the words that sent the truck to the platform picked before,
