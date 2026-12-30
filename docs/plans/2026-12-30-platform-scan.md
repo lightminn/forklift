@@ -59,7 +59,7 @@ One look could end the scan with a wrong shape and no side open: a board of 0.8 
 - Half a side seen made it seen. Now no stretch of 0.20 m (to within one strip of 4 cm) may be missing besides: the step of a board of two widths hid there.
 - Any cell less than half on the top counted as floor behind an end. The truck's camera draws a far edge as a slope of about 0.3 m, 1.6 m or more before the lens, half way
   down at about 0.95 m (wide part) and 1.24 to 1.30 m (narrow part) from the front, whichever stand it is seen from. Now only a cell with less than 25 % on the top is floor that shows an end.
-- A side not seen ended where the camera's rows first lay more than two cells apart, by chance. Now it goes on as far as the top was seen in line with it, and stays dashed. The sides beside that
+- A side not seen ended where the camera's rows first lay more than two cells apart, by chance. Now it goes on as far as two thirds of its width of top were seen in line with it, and stays dashed. The sides beside that
   piece count as seen only where the floor was seen there too.
 
 A side not seen is gone to where there is a stand, as before; else it stays dashed and the scan ends. Nothing is refused or asked anew.
@@ -69,7 +69,7 @@ On the truck's frames of 2026-12-29 (seven stands, all 0.8 to 1.0 m before the f
 
 | | before | now |
 |---|---|---|
-| one look | six say the back is not seen; one says all is seen and draws the narrow part 0.24 m deep | all seven say the back is not seen, 0.87 to 1.01 m deep |
+| one look | six say the back is not seen; one says all is seen and draws the narrow part 0.24 m deep | all seven say the back is not seen, 0.87 to 0.95 m deep |
 | all seven together | 0.83 x 0.96 and 0.32 x 0.43 m, all seen | 0.83 x 0.96 and 0.32 x 0.44 m, all seen |
 
 Half way down the slope of its end the narrow part is about 0.3 m deep: the one look had it 0.08 m short. The board was not measured by hand that day.
@@ -80,14 +80,14 @@ On drawn platforms, driven stand to stand without the drive (0.5 to 1.9 m long, 
 | | sharp camera, 800: before | now | soft camera, 320: before | now |
 |---|---|---|---|---|
 | ended after one look; of these wrong | 60; 13 | 31; 1 | 15; 10 | 2; 0 |
-| wrong at the end | 81 | 41 | 136 | 103 |
-| missing at the end, mean | 34 cm2 | 3 cm2 | 88 cm2 | 13 cm2 |
-| too much at the end, mean | 31 cm2 | 6 cm2 | 95 cm2 | 54 cm2 |
-| looks, mean | 2.82 | 2.82 | 3.26 | 3.49 |
-| from stand to stand, mean (nine of ten under) | 3.6 (7.9) m | 4.2 (8.4) m | 5.1 (10.7) m | 6.5 (12.2) m |
+| wrong at the end | 81 | 40 | 136 | 112 |
+| missing at the end, mean | 34 cm2 | 4 cm2 | 88 cm2 | 16 cm2 |
+| too much at the end, mean | 31 cm2 | 4 cm2 | 95 cm2 | 63 cm2 |
+| looks, mean | 2.82 | 2.81 | 3.26 | 3.47 |
+| from stand to stand, mean (nine of ten under) | 3.6 (7.9) m | 4.2 (8.5) m | 5.1 (10.7) m | 6.5 (12.3) m |
 
 A wall or a pallet that hides the floor behind a side from every stand keeps that side dashed, after up to three more stands.
-The board of 1.7 m seen twice from its front comes out 1.27 to 1.30 m long each time (0.94 to 1.10 m before), its back dashed.
+The board of 1.7 m seen once or twice from its front comes out 1.29 to 1.31 m long each time (0.76 to 1.10 m before), its back dashed.
 
 Reviewed once by Codex: no P1, three P2 (the sides beside an extension, a second look from the same stand, the strip at 0.20 m), all taken but the last.
 

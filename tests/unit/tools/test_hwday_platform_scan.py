@@ -76,7 +76,7 @@ def test_another_end_of_the_drive_ends_the_scan(monkeypatch):
 
 def test_a_side_there_was_no_way_to_is_tried_once_more_from_elsewhere(monkeypatch):
     long = [(0.0, 0.0, 1.7, 0.8)]
-    parts, went, _, _ = scanned(monkeypatch, {1: (pg.NoWay, None), 3: (pg.NoWay, None)}, boards=long)
+    parts, went, _, _ = scanned(monkeypatch, {1: (pg.NoWay, None), 2: (pg.NotThere, (0.4, 1.9, 1.0)), 3: (pg.NoWay, None)}, boards=long)
     ways = [round(math.degrees(q[2]) / 10) * 10 % 360 for q in went]
     assert ways == [270, 90, 180, 270] and not any(p.unseen for p in parts)
     went = scanned(monkeypatch, {k: (pg.NoWay, None) for k in range(1, 40)}, boards=long)[1]  # none anywhere, the truck where it was: no more tries

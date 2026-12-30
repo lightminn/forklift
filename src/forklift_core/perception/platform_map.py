@@ -23,7 +23,7 @@ TOUCH_M = 0.10  # a finger on the map is off by
 GAP_M = 0.20  # a side with so long a stretch nobody saw the end of is not seen: a step can hide there
 CLEAR = 0.25  # of a cell on the top at most, for the floor that shows an end: the truck's camera draws a far edge as a slope of 0.3 m
 EDGE_CELLS, EDGE_LEAST = 2, 20  # the floor so near a cell of the rim makes it an edge; so many of them give the heading
-ROW_M = 0.10  # between two pixel rows of the camera 2.3 m off, at most
+ROW_M = 0.12  # two pixel rows of the camera 2.3 m off, and a cell: farther apart nothing says that the top goes on
 SIDES = {"back": 0, "left": 1, "front": 2, "right": 3}  # quarter turns from the yaw to where it faces
 LOOSE_OUT_M = 0.06  # its middle past the rectangles
 LOOSE_CELLS, LOOSE_M, CRUMBS = 12, 0.8, 3  # a piece of the top seen by itself, so near: the platform may go on to it
@@ -214,13 +214,13 @@ class PlatformMap:
         return parts
 
     def _as_far(self, p, side, gx, gy, top, floor, clear):
-        """The part with a side nobody saw the end of moved out to where its top was still seen: far off the camera's rows are ROW_M apart,
+        """The part with a side nobody saw the end of moved out to where two thirds of its width of top were still seen: far off the camera's rows are ROW_M apart,
         and it ended at the first such gap, a board of 1.7 m after 0.94 to 1.10 m by chance where 1.3 m of it were in view. The sides beside
         what came to it are seen where the floor was seen there too: it may be narrower there, or wider."""
         w = p.yaw + SIDES[side] * math.pi / 2
         long, wide = (p.width, p.depth) if SIDES[side] % 2 else (p.depth, p.width)
         u, v = _turned(gx - p.x, gy - p.y, -w)
-        u, n = u - long / 2, max(1, round(wide / STRIP_M))
+        u, n = u - long / 2, max(1, round(wide / (3 * STRIP_M)))
         here = (u > 0) & (u < LOOSE_M) & (np.abs(v) < wide / 2) & (top | floor)
         ahead, k, on = u[here], np.floor((v[here] / wide + 0.5) * n).astype(int), top[here]
         ends = np.zeros(n)
@@ -230,7 +230,7 @@ class PlatformMap:
                 if not is_top or q - ends[j] > ROW_M:
                     break
                 ends[j] = q
-        more, open_ = float(np.median(ends)), []
+        more, open_ = float(np.sort(ends)[n // 3]), []
         for turn in (1, -1):
             x, y = _turned(long / 2 + more / 2, turn * wide / 2, w)
             past = clear & (u > 0) & (u < more) & (turn * v > wide / 2) & (turn * v < wide / 2 + self._next(p.x + x, p.y + y, -turn * math.sin(w), turn * math.cos(w)))

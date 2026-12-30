@@ -137,10 +137,10 @@ def test_a_board_on_its_corner_keeps_its_heading_in_one_look(back, seed):
     assert p.unseen or sorted((p.depth, p.width)) == pytest.approx([0.8, 1.2], abs=0.06)
 
 
-@pytest.mark.parametrize("off", [0.0, 1.0])
-def test_a_long_board_goes_on_as_far_as_its_top_was_seen(off):
-    """Two looks from its front, 1.3 m of its 1.7 m in view: it ended at the first gap between two pixel rows, 0.94 to 1.10 m."""
-    m, at = together([(0.0, 0.0, 1.7, 0.8)], [(0.0, 1.85), (2.0, 1.85)], off)
+@pytest.mark.parametrize("ways, off", [([(0.0, 1.85)], 0.0), ([(0.0, 1.85), (2.0, 1.85)], 0.0), ([(0.0, 1.85), (2.0, 1.85)], 1.0)])
+def test_a_long_board_goes_on_as_far_as_its_top_was_seen(ways, off):
+    """One or two looks from its front, 1.3 m of its 1.7 m in view: it ended at the first gap between two pixel rows, 0.94 to 1.10 m."""
+    m, at = together([(0.0, 0.0, 1.7, 0.8)], ways, off)
     (x, _, d, w, unseen), = as_drawn(m.parts(), at)
     assert unseen in (("front",), ("back",)) and 1.2 < d < 1.4 and abs(w - 0.8) < 0.06
     assert abs(x - d / 2 + 0.85) < 0.06  # its front stays
