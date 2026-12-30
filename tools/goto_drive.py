@@ -1433,8 +1433,11 @@ class GotoClient:
             along = await self.off_loop(lambda: self.G.along_walls(self.dmap, face, yaw, goal["beside"]))
             if along is not None:
                 turn, dx, dy = math.remainder(along - yaw, 2 * math.pi), xy[0] - face[0], xy[1] - face[1]
-                squared, yaw = math.degrees(turn), along
-                xy = face[0] + dx * math.cos(turn) - dy * math.sin(turn), face[1] + dx * math.sin(turn) + dy * math.cos(turn)
+                to = face[0] + dx * math.cos(turn) - dy * math.sin(turn), face[1] + dx * math.sin(turn) + dy * math.cos(turn)
+                room = self.G.room_beside(self.dmap, self.footprint, (*xy, yaw))
+                # only for want of room: a pallet that does stand crooked to its walls is come to best as it was marked
+                if room < self.G.ALONG_ROOM_M and self.G.room_beside(self.dmap, self.footprint, (*to, along)) > room + 0.01:
+                    squared, yaw, xy = math.degrees(turn), along, to
         more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
                 "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)

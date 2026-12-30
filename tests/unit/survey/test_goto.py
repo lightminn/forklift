@@ -517,6 +517,18 @@ def test_where_the_walls_say_no_angle_the_mark_stays(walls, wrong):
     assert goto.along_walls(_walls(**walls), (3.5, 0.0), math.radians(wrong), (0.675, 0.675)) is None
 
 
+@pytest.mark.parametrize("turn, shift, half, less", [(-3.0, -0.03, 0.675, True), (-3.0, -0.03, 0.725, True), (3.0, 0.03, 0.675, False), (3.0, 0.03, 0.725, False),
+                                                     (0.0, 0.0, 0.675, False)])
+def test_the_room_beside_the_way_in_along_a_marked_line_and_along_the_walls(turn, shift, half, less):
+    """The column stands 0.245 m to the left. Marked to the right the way comes within 0 to 7 cm of the jamb and the truck was held there; marked to the
+    left it keeps more than straight in, and turned to the walls it was held (mock, 2026-12-31)."""
+    m, w = _walls(0.0, half=half), math.radians(turn)
+    face, fp = (2.3, 0.245 + shift), goto.Footprint(1.29, 0.17, 0.36)
+    marked, along = ((face[0] - 2.0 * math.cos(a), face[1] - 2.0 * math.sin(a), a) for a in (w, 0.0))
+    rooms = [goto.room_beside(m, fp, p) for p in (marked, along)]
+    assert (rooms[0] < goto.ALONG_ROOM_M and rooms[1] > rooms[0] + 0.01) == less, rooms
+
+
 def test_a_near_spot_that_is_not_come_to_takes_no_time_from_the_others():
     """Codex: 3 s of the 8 gone on it left the second of the farther ones too little."""
     fp, start, t, asked = goto.grown(FP, [1.42, 0.17, 0.36]), (0.45, -0.40, 0.25), [0.0], []

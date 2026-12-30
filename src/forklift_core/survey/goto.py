@@ -176,6 +176,20 @@ ALONG_MOST_RAD, ALONG_LEAST_M, ALONG_APART_RAD = math.radians(5.0), 1.0, math.ra
 ALONG_REACH_M, ALONG_OFF_M, ALONG_BAND_M = (-3.0, 1.0), 0.15, 0.06  # looked at along the marked line, from its face; how far off where it was said; its marks
 
 
+ALONG_ROOM_M, ALONG_LINE_M = 0.10, (-0.8, 0.3)  # a way in with this much room beside it (what the usual ways keep) goes as marked; looked at so far back and on from the spot
+
+
+def room_beside(dmap: DriveMap, footprint: Footprint, pose) -> float:
+    """The least room (m) between the map's marks and the truck on the straight line through ``pose``, a little back of it and on."""
+    q, (x, y, w) = dmap.wall_points(), pose
+    if not len(q):
+        return math.inf
+    c, s = math.cos(w), math.sin(w)
+    u, v = (q[:, 0] - x) * c + (q[:, 1] - y) * s, (q[:, 1] - y) * c - (q[:, 0] - x) * s
+    lo, hi = ALONG_LINE_M[0] - footprint.rear_m, ALONG_LINE_M[1] + footprint.front_m
+    return float(np.min(np.hypot(np.maximum(0.0, np.maximum(u - hi, lo - u)), np.maximum(0.0, np.abs(v) - footprint.half_width_m))))
+
+
 def _no_step(u, v, slope: float, res: float) -> float | None:
     """The slope of the marks as one line, or of the two parallel ones they are where a step between them of over a cell and a half (a shelf before
     a wall) says more than that line; None where no such line is left."""
