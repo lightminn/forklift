@@ -1617,6 +1617,36 @@ def lidar_setup(scan_socket, lidar_mount, lidar_mask, *, degrade: bool):
         return 2
 
 
+def lidar_mount_head(scan_args, given: bool, load_lidar=None) -> tuple[dict | None, str | None]:
+    """``(what the record's header holds of the LiDAR's mount, the console's line or None)``: the mount the scans are placed with and
+    where it is from, and config/real/lidar.yaml's beside it when ``--lidar-mount`` gave another -- told, never refused (the truck's of 2026-12-30:
+    the scans lay 1.2 deg off the file's angle, the map was built with the file's, and nothing said so)."""
+    if scan_args is None:
+        return None, None
+    from teleop_slam import MOUNT_TOL
+
+    def told(m):
+        return {"x_m": round(m[0], 4), "y_m": round(m[1], 4), "z_m": round(m[2], 4), "yaw_deg": round(math.degrees(m[3]), 3)}
+
+    used = [float(v) for v in scan_args[0]]
+    head = {**told(used), "from": "--lidar-mount" if given else "lidar.yaml"}
+    if not given:
+        return head, None
+    if load_lidar is None:
+        from forklift_core.sensors.lidar_cfg import load_lidar_config as load_lidar
+    try:
+        own = [float(v) for v in load_lidar().mount]
+    except Exception:  # noqa: BLE001 -- the file unreadable: the mount given is used all the same
+        return {**head, "file": None}, None
+    off = [a - b for a, b in zip(used, own, strict=True)]
+    off[3] = math.remainder(off[3], math.tau)
+    head["file"] = told(own)
+    if all(abs(d) <= MOUNT_TOL for d in off):
+        return head, None
+    return head, (f"라이다 장착값을 실행 인자(--lidar-mount)에서 받아 lidar.yaml 과 다릅니다: 방향 {head['yaw_deg']:.1f}°(파일 {head['file']['yaw_deg']:.1f}°), "
+                  f"위치 차 {1000 * math.hypot(off[0], off[1]):.0f} mm · 지도와 어긋날 수 있으니 인자를 빼고 다시 켜세요")
+
+
 def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
     """Teleop console f-2: the SLAM thread (``teleop_slam.LiveSlam``, not started -- the CLI starts it after the
     server) for a session whose start status is ``starting``. Its SDK socket is ``--sdk-socket``, else
@@ -2347,6 +2377,9 @@ def _main(argv, stop_asked: dict) -> int:
     if got == 2:
         return 2
     scan_args, lidar_note = got
+    mount_head, mount_note = lidar_mount_head(scan_args, args.lidar_mount is not None)
+    if mount_note is not None:
+        print(f"teleop_bridge: {mount_note}", file=sys.stderr)
     if lidar_note is None and degrade and args.scan_socket is None and not args.synthetic_permit:
         lidar_note = "not_given"
     try:
@@ -2426,7 +2459,7 @@ def _main(argv, stop_asked: dict) -> int:
                         "start_mono_ns": time.monotonic_ns(), "config": identity,
                         "safety_watch": None if args.no_safety_watch else _file_identity(SAFETY_WATCH_YAML),
                         "battery": _battery_head(),
-                        "teleop": teleop_head, "kernels": kernel_head,
+                        "teleop": teleop_head, "kernels": kernel_head, "lidar_mount": mount_head,
                         # what the start took for granted: nothing stated by the operator (2026-12-07)
                         "start": {"operator_statement": None, "assumed": list(rt.START_GUIDANCE),
                                   "recovery_record": recovery_head},
@@ -2540,6 +2573,8 @@ def _main(argv, stop_asked: dict) -> int:
             # operator shrank for the room is the explorer's too (Codex PR-4b r1 P1-2)
             from forklift_core.live.site_record import load_site_record
             bridge.survey_zone = [float(v) for v in load_site_record(survey.folder / "site_record.yaml").zone]
+        if mount_note is not None:
+            bridge.start_notes.append(mount_note)
         if recovery_note is not None:
             bridge.start_notes.append(recovery_note)  # shown for the whole session, as the record header has it
         knote = kernel_note(kernel_head)
