@@ -342,6 +342,10 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.match(card(real({ c_relook: { goes_on: true, state: "going", step: "way", why: "read_back" } })).text, /그 자리로 가는 길을 찾는 중/);
   assert.doesNotMatch(card(on("approach", { b_mission_warnings: ["b_reverse"] })).text, /물러난/);
   assert.doesNotMatch(card(on("transport", near)).text, /물러난/);
+  const past = (mission_id) => ({ warnings: [{ kind: "platform_unseen_side", mission_id, platforms: ["board"] }] });
+  assert.match(card(on("transport", past("M1"))).text, /재지 못한 변을 넉넉히 피하는 길이 없어 잰 크기만/); // said, nothing to press
+  assert.equal(card(on("transport", past("M1"))).go, undefined);
+  assert.doesNotMatch(card(on("transport", past("M0"))).text, /재지 못한/);
 });
 
 test("a place moved while its way was looked for is sent first: the old one's way starts nothing", async () => {

@@ -21,6 +21,7 @@ DEEPER_M = 0.02              # a start overlap that grows longer or wider by mor
 DEEPER_M2 = 1e-6             # ... unless its area does not grow: a corner's line along a side (Codex PR B round 3 P1-1)
 FIRST_STEP_M = 0.04          # beside a cut pallet: what the search's first step grows the outline by between its poses
 DETOUR_S = 60.0              # the time a standing truck's plan gives the ways round the other pallets, all together
+PAST_S = 3.0                 # and, a way found, one that keeps off what may go on past a platform's unseen side too
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class OtherPallet:
     error_m: float = 0.0
     error_deg: float = 0.0
     body_only: bool = False  # a support the blades (and the load) are above: only the first part is judged against it
+    past: tuple | None = None  # a platform with what may go on past the sides nobody saw (platform_scan.kept_off): x, y, yaw, depth, width
 
     def meets(self, parts) -> tuple:
         return tuple(parts)[:1] if self.body_only else tuple(parts)
@@ -218,11 +220,13 @@ class Support:
     height_m: float
     role: str = "left"
     ahead_m: float = 0.0  # what of its front edge is before the pallet's face: the straights of the pick leave it out
+    past: tuple | None = None  # ``OtherPallet.past``: for the ways that are looked for, not the straights to and from a pallet
 
     def seen(self, leg: str, body_only: bool) -> OtherPallet:
         cut = self.ahead_m if leg in ("insert", "extract") else 0.0
         return OtherPallet(self.name, self.x_m + cut / 2 * math.cos(self.yaw_rad), self.y_m + cut / 2 * math.sin(self.yaw_rad),
-                           self.yaw_rad, self.depth_m - cut, self.width_m, body_only=body_only)
+                           self.yaw_rad, self.depth_m - cut, self.width_m, body_only=body_only,
+                           past=self.past if leg in ("approach", "transport", "return") else None)
 
 
 OVER_SUPPORT_M = 0.065  # the carried pallet's underside this far above a support passes over it (``LiftPlan``'s rise)
@@ -389,7 +393,7 @@ def merged(plan, *more):
     if not notes:
         return plan
     return replace(plan, other_pallets={k: sorted({x for n in notes for x in n.get(k, ())})
-                                        for k in ("blocking", "close", "at_start") if any(n.get(k) for n in notes)})
+                                        for k in ("blocking", "close", "at_start", "past") if any(n.get(k) for n in notes)})
 
 
 def straight(plan, others, parts):
@@ -412,8 +416,57 @@ class WayLimit(float):
         return min(float(self) + self.given_s, self.cap)
 
 
+def over_past(poses, parts, others) -> list:
+    """The platforms the way passes where they may go on past a side nobody saw."""
+    path = np.asarray(poses, float)
+    return [o.name for o in others if o.past is not None
+            and any(part_gap(path, q, _room(o)) <= 0.0 for q in o.meets(parts) if not _far(path, q, _room(o)))]
+
+
+def _room(o) -> Rectangle:
+    x, y, yaw, depth, width = o.past
+    return Rectangle(x, y, depth, width, yaw)
+
+
 def ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None,
-         even_failed: bool = False) -> tuple:
+         even_failed: bool = False, *, over=None) -> tuple:
+    """``_ways``, and then, where the way it took passes where a platform may go on past a side nobody saw (``over``: their
+    names, of a way), one that keeps off that too: looked for ``PAST_S`` at most, the way at hand taken otherwise, with
+    ``past`` in its note."""
+    got, note, first = _ways(search, ok, judge, others, footprint, ends, clearance_m, budget_s, even_failed)
+    names = over(got) if over is not None and got is not None and ok(got) else []
+    if not names:
+        return got, note, first
+    wide = search(_kept_off(others, footprint, ends, clearance_m), WayLimit(time.monotonic() + PAST_S))
+    if ok(wide):
+        around = judge(wide)
+        if "blocking" not in around and len(left := over(wide)) < len(names):
+            return wide, {**around, **({"past": left} if left else {})}, None
+    return got, {**note, "past": names}, first
+
+
+def _kept_off(others, footprint, ends, clearance_m: float) -> list:
+    """What that search keeps clear of: each platform with what may be past its unseen sides, each pallet with its error. Where the
+    way begins or ends too near to one, the most of it the search can still start beside, or what was seen of it."""
+    from forklift_core.planning.geometry import Bounds, FootprintCollisionChecker
+
+    far, out = Bounds(-1e6, 1e6, -1e6, 1e6), []
+
+    def free(rect, more_m=0.0):
+        check = FootprintCollisionChecker([rect], footprint, far)
+        return all(check.free((e.x_m, e.y_m, e.yaw_rad), clearance_m + more_m) for e in ends)
+
+    for o in others:
+        for rect in (o.grown if o.past is None else _room(o), o.rectangle):
+            got = [rect] if free(rect) else cut(rect, lambda q: free(q, FIRST_STEP_M))
+            if got:
+                out += got
+                break
+    return out
+
+
+def _ways(search, ok, judge, others, footprint, ends, clearance_m: float, budget_s: float | None = None,
+          even_failed: bool = False) -> tuple:
     """(the way taken or None, its note, the first try round them) of ``search(extra rectangles, time limit)``.
 
     First the way there would be without them: one that ``judge`` has nothing against even with their error is taken, so
@@ -460,7 +513,7 @@ def route(search, others, parts, footprint, ends, clearance_m: float, budget_s: 
     if not others:
         return search([], None)
     got, note, first = ways(search, lambda r: r.success, lambda r: judged(r.poses, parts, others), others, footprint,
-                            ends, clearance_m, budget_s, even_failed)
+                            ends, clearance_m, budget_s, even_failed, over=lambda r: over_past(r.poses, parts, others))
     late = {"out_of_time": True} if note.pop("out_of_time", False) else {}
     if got is not None:
         if got.success:

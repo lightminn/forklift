@@ -14,6 +14,7 @@ import statistics
 import time
 from collections import deque
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -24,6 +25,7 @@ from forklift_core.live.fork_trial import NOMINAL_REAL_FORK
 from forklift_core.mission.targets import Pose
 from forklift_core.planning.other_pallets import Support, SupportsOnRoute
 from forklift_core.safety.pallet_permit import obb_overlap
+from forklift_core.survey.platform_scan import kept_off
 
 ITEMS = ("pallet", "drop")
 # the phases of a mission whose pallet stands at the drop (``MissionCore.refresh_targets``)
@@ -55,6 +57,25 @@ def stands_on(support: dict, pose, size) -> bool:
     other -- one shorter than half the pallet, in line with its entry face, is not under the pallet's middle."""
     return (_over(pose, support["pose"], support["depth_m"], support["width_m"])
             or _over(support["pose"], pose, *size))
+
+
+SIDE_OF_TURN = ("front", "right", "back", "left")  # the side of a platform a pallet turned 0, 90, 180, 270 deg on it is come to from
+
+
+def may_go_on(platform: dict, pallet=None) -> tuple | None:
+    """The platform with what may go on past the sides nobody saw, as a map drive keeps off it (goto_drive.map_for), or None: all seen,
+    or its size holds that already. The side the job's own ``pallet`` on it is come to from stays as measured: the truck goes in there.
+    The truck's place is not asked: the search leaves out what it stands beside, and the screen's check of the way begins anew with
+    every other support."""
+    unseen = () if platform.get("kept_off") else platform.get("unseen", ())
+    x, y, yaw = (float(v) for v in platform["pose"])
+    if pallet is not None:
+        came = SIDE_OF_TURN[round((float(pallet[2]) - yaw) / (math.pi / 2)) % 4]
+        unseen = [k for k in unseen if k != came]
+    if not unseen:
+        return None
+    part = SimpleNamespace(x=x, y=y, yaw=yaw, depth=float(platform["depth_m"]), width=float(platform["width_m"]), unseen=tuple(unseen))
+    return kept_off([part], (1e6, 1e6, 0.0), (1.0, 1.0, 1.0))[0]
 
 
 ENTRY_CUT_M = 0.05  # a pallet let down this much further in than its support's front edge is gone for all the same
@@ -322,9 +343,9 @@ class MapPlacement:
             for k, p in enumerate(under):
                 out.append(Support(f"{item}_support" if k == 0 else p["id"], *(float(v) for v in p["pose"]),
                                    float(p["depth_m"]), float(p["width_m"]), height, role,
-                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0))
+                                   self._ahead_m(p, it["pose"]) if item == "pallet" else 0.0, may_go_on(p, it["pose"])))
         out += [Support(p["id"], *(float(v) for v in p["pose"]), float(p["depth_m"]), float(p["width_m"]),
-                        float(p["surface_m"])) for p in (*self.stands, *drawn)
+                        float(p["surface_m"]), past=may_go_on(p)) for p in (*self.stands, *drawn)
                 if not any(stands_on(p, at, self.size) for at in own)]
         if not out:
             return None

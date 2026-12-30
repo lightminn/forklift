@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -1267,6 +1268,10 @@ class Go:
     def room(self, m, k=0.0):
         """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map and the ground behind leave."""
         room = self.pa.straight_room(self.pose, m, self.platforms(), self.footprint, k)
+        if room < min(abs(m), ROOM_M) and self.unseen:  # nothing left by what may be past a side nobody saw: the measured size alone
+            less, room = room, self.pa.straight_room(self.pose, m, self.platforms(past=False), self.footprint, k)
+            if room > less:
+                self.past_unseen("straight")
         if m < 0.0:
             room = min(room, max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25))
         if room < abs(m) - 1e-6:
@@ -1357,31 +1362,50 @@ class Go:
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
         return how
 
-    def platforms(self) -> list:
+    unseen = ()  # the platforms ``platforms`` gave last that have a side nobody saw
+
+    def past_unseen(self, what):
+        """Told, nothing asked: no room or no way in the time but past a side of a platform nobody saw."""
+        self.c.put("platform_unseen_side", what=what, platforms=[list(b) for b in self.unseen])
+        say("  플랫폼의 재지 못한 변을 넉넉히 피할 자리가 없어, 잰 크기만 피해서 갑니다")
+
+    def platforms(self, past=True) -> list:
         """The platforms drawn on the console's map, as Rectangles of the pallet's frame: the map's pose of the truck and the
-        camera's are the same truck. None with no place on the map (the console without one)."""
+        camera's are the same truck. None with no place on the map (the console without one). ``past``: with what may go on past the
+        sides nobody saw, by a map drive's rule (goto_drive.map_for)."""
         from forklift_core.planning.geometry import Rectangle
         from forklift_core.survey.goto import PLATFORM_PAD_M
+        from forklift_core.survey.platform_scan import kept_off
 
-        here = (self.c.state.get("goto") or {}).get("localize") or {}
+        here, self.unseen = (self.c.state.get("goto") or {}).get("localize") or {}, []
         drawn = here.get("platforms") or []
         if not drawn or here.get("status") != "accepted" or not here.get("pose"):
             return []
         (x, y, w), (px, py, pw), out = here["pose"], self.pose, []
         own = stands_on([[px + (b[0] - x) * math.cos(pw - w) - (b[1] - y) * math.sin(pw - w), py + (b[0] - x) * math.sin(pw - w) + (b[1] - y) * math.cos(pw - w),
                           b[2] - w + pw, *b[3:]] for b in drawn], (0.0, 0.0, 0.0), self.shape, 0.15) if self.on_m else None
-        for bx, by, bw, depth, width, high in drawn:
+        sides = here.get("platforms_unseen") or [()] * len(drawn)
+        for (bx, by, bw, depth, width, _), hid in zip(drawn, sides, strict=True):
             u, v = (bx - x) * math.cos(w) + (by - y) * math.sin(w), (by - y) * math.cos(w) - (bx - x) * math.sin(w)
             at = [px + u * math.cos(pw) - v * math.sin(pw), py + u * math.sin(pw) + v * math.cos(pw)]
             if own is not None and math.dist(at, own[0][:2]) < 1e-6:
                 continue  # the pallet's own: the raised forks go over it, and the pallet on it is gone round
-            out.append(Rectangle(*at, depth + 2 * PLATFORM_PAD_M, width + 2 * PLATFORM_PAD_M, math.remainder(bw - w + pw, math.tau)))
+            turn = math.remainder(bw - w + pw, math.tau)
+            if hid:
+                self.unseen.append((bx, by, bw, depth, width))
+            if hid and past:
+                f = self.footprint
+                *at, turn, depth, width = kept_off([SimpleNamespace(x=at[0], y=at[1], yaw=turn, depth=depth, width=width, unseen=hid)], self.pose,
+                                                   (f.front_m, f.rear_m, f.half_width_m))[0]
+            out.append(Rectangle(*at, depth + 2 * PLATFORM_PAD_M, width + 2 * PLATFORM_PAD_M, turn))
         return out
 
     async def align(self):
-        p, sure, others = self.pose, self.sure, self.platforms()
-        self.c.put("platforms", n=len(others), at=[[o.x_m, o.y_m, o.yaw_rad, o.length_m, o.width_m] for o in others])
-        def plan():
+        p, sure, wider = self.pose, self.sure, self.platforms()
+        others = self.platforms(past=False) if self.unseen else wider
+        self.c.put("platforms", n=len(wider), at=[[o.x_m, o.y_m, o.yaw_rad, o.length_m, o.width_m] for o in wider])
+
+        def plan(others=others, **within):
             if self.tight is not None and sure:
                 from forklift_core.survey import short_strokes as ss
 
@@ -1389,16 +1413,28 @@ class Go:
                                  sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight))
                 if not isinstance(got, str) and self.pa.keeps_off(got[0], others, self.footprint):
                     return got
-            return self.pa.plan_to_stand(p, sure, self.bounds, self.footprint, self.k, self.shape, others=others)
+            return self.pa.plan_to_stand(p, sure, self.bounds, self.footprint, self.k, self.shape, others=others, **within)
 
-        run = asyncio.create_task(asyncio.to_thread(plan))
+        from forklift_core.planning.other_pallets import PAST_S
+
+        def both():
+            """The way round the measured sizes; past a side nobody saw, one that keeps off what may be there too, if it is found soon."""
+            got = plan()
+            if not self.unseen or isinstance(got, str) or self.pa.keeps_off(got[0], wider, self.footprint):
+                return got, False
+            more = plan(wider, plan_s=PAST_S / len(self.pa.STRAIGHTS_M))
+            return (got, True) if isinstance(more, str) else (more, False)
+
+        run = asyncio.create_task(asyncio.to_thread(both))
         while not run.done():  # up to 20 s a try: the steering stays held
             self.c.check()
             self.see(self.c.q())
             await self.c.teleop(self.c.hold, live=True)
             await asyncio.sleep(SEND_S)
-        plan = run.result()
-        return plan if isinstance(plan, str) else await self.follow(plan)
+        got, past = run.result()
+        if past:
+            self.past_unseen("line_up")
+        return got if isinstance(got, str) else await self.follow(got)
 
     # ---------------------------------------------------------------- the whole
     async def run(self):

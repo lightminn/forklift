@@ -379,3 +379,42 @@ def test_the_drawn_platforms_file_is_looked_at_once_a_second_and_a_broken_one_ke
     assert later() == ([row], None)
     site_platforms.put(tmp_path, "m1", {**row, "surface_m": 0.2})
     assert later()[0][0]["surface_m"] == 0.2
+
+
+FAR_UNSEEN = {"id": "board", "pose": [2.0, 1.0, 0.0], "surface_m": 0.03, "depth_m": 0.8, "width_m": 0.8, "unseen": ["back"]}
+
+
+def test_a_way_keeps_off_what_may_go_on_past_a_side_nobody_saw(tmp_path):
+    """As a map drive does (goto_drive.map_for), by the same rule; what is touched is still the size measured."""
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    pl.platforms = lambda: site_platforms.read_platforms(tmp_path, "m1")
+    site_platforms.put(tmp_path, "m1", FAR_UNSEEN)
+    assert ask(r, "pallet", list(PALLET))[0] is None
+    got = pl.route_supports(r.loop)
+    assert [got.on(leg)[0].past for leg in ("insert", "extract", "delivery", "withdraw")] == [None] * 4
+    for leg in ("approach", "transport", "return"):
+        (o,) = got.on(leg)
+        assert (o.rectangle.x_m, o.rectangle.length_m, o.rectangle.width_m) == (2.0, 0.8, 0.8)
+        assert o.past == pytest.approx((2.4, 1.0, 0.0, 1.6, 0.8))
+    r.tick(3)
+    assert pl.route_supports(r.loop) == got  # the screen's check of the way begins anew with every other one
+    site_platforms.put(tmp_path, "m1", {**FAR_UNSEEN, "kept_off": True})  # while a scan goes on its size holds it already
+    (o,) = pl.route_supports(r.loop).on("approach")
+    assert o.past is None and o.rectangle.length_m == 0.8
+
+
+@pytest.mark.parametrize("turn, front, others", [(0.0, "front", {"back", "left", "right"}), (math.pi / 2, "right", {"front", "back", "left"}),
+                                                 (math.pi, "back", {"front", "left", "right"}), (-math.pi / 2, "left", {"front", "back", "right"})])
+def test_the_side_the_jobs_own_pallet_is_come_to_from_is_never_shut(tmp_path, turn, front, others):
+    """The truck goes in there: that side stays where it was measured, seen or not, and the other three keep their room."""
+    r = full_rig(lift_inputs=inputs())
+    pl = r.loop.placement
+    pl.platforms = lambda: site_platforms.read_platforms(tmp_path, "m1")
+    site_platforms.put(tmp_path, "m1", {**FAR_UNSEEN, "pose": [*AT[:2], AT[2] - turn], "unseen": list(site_platforms.SIDES)})
+    assert ask(r, "pallet", list(PALLET))[0] is None and ask(r, "drop", AT, surface_m=0.03)[0] is None
+    (o,) = pl.route_supports(r.loop).on("approach")
+    x, y, w, depth, width = o.past
+    u, v = (x - AT[0]) * math.cos(w) + (y - AT[1]) * math.sin(w), (y - AT[1]) * math.cos(w) - (x - AT[0]) * math.sin(w)
+    more = {"front": depth / 2 - u - 0.4, "back": depth / 2 + u - 0.4, "left": width / 2 + v - 0.4, "right": width / 2 - v - 0.4}
+    assert more[front] == pytest.approx(0.0, abs=1e-6) and all(more[k] == pytest.approx(0.8) for k in others), more

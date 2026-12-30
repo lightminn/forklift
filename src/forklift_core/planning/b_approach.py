@@ -866,14 +866,15 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     # ``budget_s``: the stop replan's share for the ways round them (3b-1; None: other_pallets.DETOUR_S)
     got, met, first = op.ways(way, lambda g: g.plan.success, judge, others, geo.unloaded_footprint,
-                               (start, pickup["prealign"]), approach_config.clearance_m, budget_s=budget_s)
+                               (start, pickup["prealign"]), approach_config.clearance_m, budget_s=budget_s,
+                               over=lambda g: op.over_past(g.plan.approach.poses, truck_parts, others))
     if got is None:
         return refused("approach:path_collision" if first is None or first.plan.success else first.plan.status,
                        met["blocking"], met.get("out_of_time"))
     if not got.plan.success:
         return replace(got, out_of_time=bool(met.get("out_of_time")))
-    return replace(got, warnings=got.warnings + (("other_pallet_close",) if met else ()),
-                   other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
+    more = (("other_pallet_close",) if met.get("close") else ()) + (("platform_unseen_side",) if met.get("past") else ())
+    return replace(got, warnings=got.warnings + more, other_gaps=op.gaps(got.plan.approach.poses, truck_parts, others))
 
 
 BENT_LESS_M = 0.02  # 10 mm was the most in 13 refused of 60 (mock, 2026-12-29)
