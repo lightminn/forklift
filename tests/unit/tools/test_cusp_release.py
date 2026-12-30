@@ -68,6 +68,7 @@ def test_the_goto_waits_a_second_at_a_gear_change(monkeypatch):
         asked.append(k)
         real(self, *a, **k)
 
+    monkeypatch.setattr(gd, "full_bend", lambda: True)  # one search a way: the planner is a stand-in
     c, _ = _drive_client(monkeypatch, [0.0], motor=(0.0, 1.0))
     monkeypatch.setattr(st.TourDriver, "__init__", init)
     assert _go(c, 0.5)["end"] == "arrived"
@@ -143,6 +144,7 @@ def test_a_goal_between_walls_alone_takes_such_a_cusp(monkeypatch):
     asked, real = [], st.TourDriver.__init__
     monkeypatch.setattr(st.TourDriver, "__init__", lambda self, *a, **k: (asked.append(k["held_cusp_m"]), real(self, *a, **k))[1])
     for goal in ({}, {"narrow": 0.06}):
+    monkeypatch.setattr(gd, "full_bend", lambda: True)  # one search a way: the planner is a stand-in
         c, _ = _drive_client(monkeypatch, [0.0], motor=(0.0, 1.0))
         monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
         monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
