@@ -270,6 +270,25 @@ def test_only_an_arrival_goes_on_to_the_align(tmp_path, end, monkeypatch):
         there(tmp_path, Console(end=end))
 
 
+def test_a_drive_waiting_to_be_tried_again_is_not_sent_over_a_persons_own_goal(tmp_path, soon):
+    """Codex 2026-12-31: the person took the truck, sent it elsewhere and gave it back while this one waited."""
+    c = Console()
+    c.ends = [("driving", None)]
+    n, was = [], c.check
+
+    def check():
+        was()
+        ended = c.state["goto"].get("ended") or {}
+        if ended.get("end") == "driving":
+            n.append(1)
+            if len(n) > 1:
+                c.state["goto"]["ended"] = {"goal_id": "the persons", "end": "arrived", "control_gen": 20}
+    c.check = check
+    with pytest.raises(pg.End, match="다른 곳으로"):
+        there(tmp_path, c)
+    assert len([1 for k, _ in c.asked if k == "goto_set"]) == 1
+
+
 def test_the_drive_over_the_map_ends_short_of_a_pallet_put_down_off_its_mark(tmp_path):
     """The lidar does not see it: 0.3 m and 15 deg off its mark, and the drive itself 9 cm and 3 deg off."""
     from forklift_core.planning.geometry import (

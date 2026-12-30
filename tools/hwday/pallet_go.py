@@ -938,6 +938,8 @@ async def goto(c, a, way=None, wait=True):
                  lambda: "이동 준비가 안 됨: " + (not_ready(view()) if not view().get("ready") else f"조종권을 {holder(c)} 가 쥐고 있음 — 화면에서 반납하면 바로 갑니다"), WAIT_S)
     if c.state["mode"] == "STOPPED":
         raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
+    if (last := getattr(way, "ended", None)) is not None and (view().get("goal") or view().get("ended") or {}).get("goal_id") != last:
+        raise End("그사이 다른 곳으로 가는 이동이 시작됨")  # by a person, while this one waited to be tried again
     shape = shape_of(a.setup, pa)
     if getattr(a, "ahead", None) is not None:
         x, y, w = view()["localize"]["pose"]
@@ -979,7 +981,7 @@ async def goto(c, a, way=None, wait=True):
             await give_back(c)
         a.start = here
         return
-    gid = f"{s.ME}-{time.time():.2f}"
+    gid, way.ended = f"{s.ME}-{time.time():.2f}", None
     r = await c.must("lease_request")
     c.lease = r["lease_id"]
     if r.get("control_gen") != c.first_gen:
@@ -1104,7 +1106,7 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
                 say(f"  이동: {told[0]} (남은 거리 {st.get('remaining_m')})" + (
                     " — 라이다 값이 들어오지 않아 서서 기다립니다. 다시 들어오면 이어 갑니다" if blind else "" if not waits else " — 이 프로그램의 신호가 끊겼던 동안 서 있음" + (": 화면의 [이어 가기]를 누르면 갑니다" if told[2] else "")), big=told[2] or blind)
             await asyncio.sleep(0.05)
-        ended = view()["ended"]
+        ended, way.ended = view()["ended"], gid
         c.first_gen = ended["control_gen"]
     except BaseException as exc:
         # not one refused at the handover, nor somebody else's
@@ -1146,8 +1148,6 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             c.put("goto_again", why=why, after_s=for_s, n=way.n)
             say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
             await rest(c, for_s)
-            if (view().get("goal") or view().get("ended") or {}).get("goal_id") not in (None, gid):
-                raise End("그사이 다른 곳으로 가는 이동이 시작됨")
             return await goto(c, a, way, wait)  # a place lost: which waits until the goto client has found it, or a person picked one
     say(f"도착 (지도로 {ended.get('error_m')} m 어긋남). 이제 카메라로 맞춥니다", big=True)
     a.start = p

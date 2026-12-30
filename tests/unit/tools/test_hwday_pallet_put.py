@@ -927,6 +927,36 @@ def test_no_room_to_stand_as_the_pallet_lies_is_asked_for_straight_without_waiti
     assert [round(math.degrees(f["yaw"])) for k, f in c.asked if k == "goto_set"] == [96, 90]
 
 
+def test_a_loaded_drive_to_a_platform_goes_on_as_one_where_the_platforms_are_not_told_yet(tmp_path, monkeypatch):
+    """Codex 2026-12-31: arrived with none told, it was taken for a place on the floor."""
+    monkeypatch.setattr(pp, "platform_seen", none_seen)
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.0, 0.0])
+    platform = [4.0, 1.3, math.pi / 2, 0.6, 0.8, 0.05]
+
+    class Cut(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "lease_release" and f.get("handoff"):
+                raise pp.s.Passing("연결 끊김")
+            return r
+
+    c = Cut()
+    c.state["goto"]["localize"] = {"platforms": [platform]}
+    with pytest.raises(pp.s.Passing):
+        there(c, looks=tmp_path)
+    left = [f for k, f in c.asked if k == "goto_set"][-1]
+    spot, c = [*left["goal"], left["yaw"]], Console()
+    c.state["goto"].update(goal=dict(goal_id=left["goal_id"], goal=left["goal"], yaw=left["yaw"], handed=True, watcher=pp.s.ME, setter=pp.s.ME), snap=dict(goal_id=left["goal_id"], pose=spot),
+                           status=dict(goal_id=left["goal_id"], phase="arrived", pose=spot), ended=dict(goal_id=left["goal_id"], end="arrived", error_m=0.01, control_gen=9))
+    there(c, looks=tmp_path)
+    kept = pp.pg.noted(SimpleNamespace(looks=tmp_path))
+    assert c.asked == [] and kept["put"]["on_m"] == 0.05 and kept["short"]["pose"][0] < -0.3
+
+
+async def none_seen(*_):
+    return None
+
+
 def test_the_little_way_on_is_the_trucks_way_not_the_pallets(tmp_path, monkeypatch):
     """Codex 2026-12-30: 20 cm on with the pallet 4 deg turned on the forks is 14 mm aside."""
     turn = math.radians(4.0)

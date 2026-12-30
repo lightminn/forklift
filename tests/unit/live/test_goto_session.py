@@ -308,6 +308,7 @@ def test_a_goto_client_late_after_it_said_arrived_does_not_drive_again():
     a._expire(1.8)
     s.step(1.8, a)
     assert a.handoff is None and s.ended["end"] == "arrived"
+    assert send("page", "lease_request", 1.9)["t"] == "ack"  # whoever goes on from there need not wait for it (Codex)
 
 
 def test_no_new_goal_while_the_truck_is_handed_over():
