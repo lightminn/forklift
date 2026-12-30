@@ -456,6 +456,29 @@ def test_a_goal_the_search_would_not_close_on_is_come_to_straight():
     assert all(checker.free(tuple(p), PLANNER.clearance_m) for p in poses[-6:]) and not checker.free(tuple(poses[-1]), 0.20)
 
 
+def test_a_last_straight_does_not_lead_through_where_the_truck_was_held():
+    """Codex: backed off 60 cm, then straight on again through the bar 40 cm before the goal: held there a second time."""
+    fp, start, end = goto.grown(FP, [1.42, 0.17, 0.36]), Pose2D(0.0, 0.0, 0.0), Pose2D(1.4552, -0.7950, -0.04363)
+    m, bar = room().round_platforms([BOARD], (0.0, 0.0, 0.0), fp, 0.10), (1.0556, -0.7776, -0.04363, 1)
+    got = goto.straight_to(plan_hybrid_astar)(start, end, (), fp, m.bounds(), PLANNER, occupancy=m.grid(), deadline=time.monotonic() + 1.0, barred=(bar,))
+    on = [p for p, d in zip(got.poses, got.directions, strict=True) if d > 0]
+    assert not any(math.dist(p[:2], bar[:2]) < 0.10 and abs(p[2] - bar[2]) < 0.1 for p in on)
+
+
+def test_a_near_spot_that_is_not_come_to_takes_no_time_from_the_others():
+    """Codex: 3 s of the 8 gone on it left the second of the farther ones too little."""
+    fp, start, t, asked = goto.grown(FP, [1.42, 0.17, 0.36]), (0.45, -0.40, 0.25), [0.0], []
+    m = room().round_platforms([BOARD], start, fp, 0.10)
+
+    def plan(a, b, *args, deadline=None, **kw):
+        asked.append(deadline - t[0])
+        t[0] = deadline
+        return types.SimpleNamespace(success=False, status="timeout")
+
+    goto.snap_goal(m, fp, PLANNER, start, (1.4660, -0.7157), -0.04363, clearance_m=0.10, back_m=0.75, plan=plan, clock=lambda: t[0])
+    assert asked[0] == pytest.approx(goto.NEAR_TRY_S) and sum(asked[1:]) == pytest.approx(goto.SNAP_BUDGET_S)
+
+
 def test_where_the_search_closes_on_no_near_spot_the_farther_ones_are_tried_as_before():
     fp, start, asked = goto.grown(FP, [1.42, 0.17, 0.36]), (0.45, -0.40, 0.25), []
     m = room().round_platforms([BOARD], start, fp, 0.10)

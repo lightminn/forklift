@@ -17,6 +17,7 @@ from forklift_core.localization.slam_map import dilated
 from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
 from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
 from forklift_core.planning.hybrid_astar import (
+    _through_bar,
     PlannerConfig,
     PlanResult,
     plan_hybrid_astar,
@@ -44,7 +45,7 @@ SNAP_COMPARE = 4  # a plain click: headings planned before the best path that ch
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
 # exhausts itself (a goal 1 mm inside it took 18,944 expansions, 20 s, and no path)
-NEAR_STEP_M, NEAR_MOST_M, NEAR_EXTRA_M = 0.02, 0.18, 0.02  # but first the spot nearest a goal with a heading, by finer steps and with little more
+NEAR_STEP_M, NEAR_MOST_M, NEAR_EXTRA_M, NEAR_TRY_S = 0.02, 0.18, 0.02, 1.5  # but first the spot nearest a goal with a heading, by finer steps and with little more
 # than the clearance: beside the board of 2026-12-29 the rings took the pallet 20 cm from where it was shown, the clearance asks for 6
 
 
@@ -362,11 +363,13 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
         if now >= deadline:
             timed_out = True
             break
-        tried += 1
+        tried += ring is not None  # the nearest spot's try takes nothing from the others: not their number, nor their time
         if ring is not None:  # one so near a wall says nothing of its neighbours
             done.append(pose)
         res = plan(Pose2D(*start), Pose2D(*pose), (), footprint, bounds, planner, occupancy=grid,
-                   deadline=min(deadline, now + try_s))
+                   deadline=min(deadline, now + (try_s if ring is not None else min(try_s, NEAR_TRY_S))))
+        if ring is None:
+            deadline += clock() - now
         if res.success:
             moved = math.hypot(pose[0] - cx, pose[1] - cy)
             gears = gear_changes(res) if yaw is None else 0
@@ -412,8 +415,8 @@ def straight_to(plan):
         for on in LAST_STRAIGHTS_M:
             n = int(round(on / 0.05))
             tail = [(x - on * (1 - k / n) * math.cos(h), y - on * (1 - k / n) * math.sin(h), h) for k in range(n + 1)]
-            if not all(checker.free(q, config.clearance_m) for q in tail):
-                break
+            if not all(checker.free(q, config.clearance_m) for q in tail) or any(_through_bar(q, 1, kw.get("barred") or ()) for q in tail):
+                break  # no room, or held there before
             if not checker.free(tail[0], config.clearance_m + LAST_ROOM_M) or not (got := to(Pose2D(*tail[0]), shortly())).success:
                 continue
             got = replace(got, poses=np.vstack([np.asarray(got.poses, float), tail[1:]]), length_m=float(got.length_m) + on,
