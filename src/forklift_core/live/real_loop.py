@@ -2200,7 +2200,8 @@ class RealLoop:
             "live_search": self._live_search_view(self._t(now_ns)),
             "slam_wait": None if self._stale_wait is None else {
                 "since_s": max(0.0, (int(now_ns) - self._stale_wait["since_ns"]) / 1e9), "limit_s": self.STALE_WAIT_S},
-            "blocked_wait": self.core.blocked_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
+            "blocked_wait": self._with_side(self.core.blocked_wait(self._t(now_ns)), self._t(now_ns))
+            if self.core.commands.status == "running" else None,
             "covered_wait": self.core.covered_wait(self._t(now_ns)) if self.core.commands.status == "running" else None,
             "cap_zero": None if self._cap_zero_now is None
             else dict(zip(("check", "direction", "reason"), self._cap_zero_now)),
@@ -5513,6 +5514,7 @@ class RealLoop:
         core, lay = self.core, self.real_layer
         mission_gen, path_id, loaded = self._layer_context()
         lay.context = (mission_gen, path_id)
+        self._layer_rear = tuple(float(v) for v in rear)
         self._layer_pallet(lay)  # 10b-3b (Codex 3b-1 impl P3-2): before any request of this context
         lay.note_way(rear, core.obstacle["applied"], loaded)
         lay.backs_out, lay.open_ahead_m = core.ms.phase in core.WAY_OUT_PHASES, core.way_out_open_m()
@@ -9791,6 +9793,10 @@ class RealLoop:
             return
         qs_, k_ = diag.get("questions") or [], diag.get("decided_by")
         q_ = qs_[k_] if k_ is not None and k_ < len(qs_) else {}
+        if self.real_layer is not None and self._layer_rear is not None:
+            body = self.real_layer.unloaded
+            self._note_held_side(t, diag.get("why"), q_.get("answer") or {}, self.real_layer.permission.snapshot,
+                                 self._layer_rear, (body.front_m - body.rear_m) / 2)
         key, inputs_ = self._motion_hold_key(diag, q_)
         if mh is None:
             mh = self._mh = {"last_t": None, "held": 0, "released": 0, "by": {}}
@@ -9822,6 +9828,31 @@ class RealLoop:
                "written": [k for k, _v in written_]}
         self._emit(row)
         mh.update(last_t=float(t), held=0, released=0, by={})
+
+    HELD_SIDE_M = 0.12  # the held cells' middle this far off the truck's own is a side
+    _layer_rear = None  # where the truck is in the layer's map (``_layer_tick``)
+    _held_side = None  # (when, why, side) of the last hold that named its cells
+
+    def _note_held_side(self, t: float, why, answer: dict, snap, rear, middle_m: float) -> None:
+        """Which side of the truck the cells that hold it are on, for the page (docs/plans/2026-12-30-wall-end-beams.md: two mock
+        runs stood 25 minutes before unseen cells and the page said only that the way ahead was not seen)."""
+        arc = answer.get("branch") in ("stop_arc", "against_path_arc", "stop_arc_only")
+        cells = (answer.get("arc_cells") if arc else answer.get("path_cells")) or ()
+        if snap is None or why not in ("unknown", "occupied") or not len(cells):
+            return
+        c, s = math.cos(rear[2]), math.sin(rear[2])
+        dx, dy = (sum(int(q[k]) + 0.5 for q in cells) / len(cells) * snap.resolution_m + o - p
+                  for k, o, p in ((0, snap.origin_x_m, rear[0]), (1, snap.origin_y_m, rear[1])))
+        u, v = dx * c + dy * s, dy * c - dx * s
+        side = "" if abs(v) <= self.HELD_SIDE_M else "_left" if v > 0.0 else "_right"
+        self._held_side = (float(t), why, ("front" if u >= middle_m else "rear") + side)
+
+    def _with_side(self, wait: dict | None, t: float) -> dict | None:
+        """``blocked_wait`` with the ``side`` of the hold it is about, when that hold named its cells within the last second."""
+        held = self._held_side
+        if wait is None or held is None or t - held[0] > 1.0 or held[1] != wait.get("why"):
+            return wait
+        return {**wait, "side": held[2]}
 
     @classmethod
     def _motion_hold_key(cls, diag: dict, q_: dict) -> tuple[str, dict]:

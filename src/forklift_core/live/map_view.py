@@ -23,6 +23,9 @@ EXPECT_DEG = 3.0
 # a closed sector this near the way driven holds the truck: the cells it leaves unknown reach past its own edges (the free
 # space is shrunk; a loaded truck with 20 degrees either side covered was held by cells 21-31 degrees off)
 TOWARD_DEG = 40.0
+# how far from a return of the same scan a mapped cell may lie and still be that thing (docs/plans/2026-12-30-wall-end-beams.md):
+# a cell and its growth, 0.10 m, and how far off the truck's place in the map is taken to be, 0.075 m
+END_M = 0.20
 COVERED_SECTORS = 4  # the sectors one way driven looks into (``toward``), 80 degrees
 
 
@@ -76,6 +79,28 @@ class MapView:
     def clear(self, rear, bearings, within_m: float) -> np.ndarray:
         """Per vehicle bearing (rad): nothing mapped nearer than ``within_m`` that way."""
         return self.mapped_m(rear)[self._ray(bearings)] > float(within_m)
+
+    def beside_seen(self, rear, bearings, returns, within_m: float) -> np.ndarray:
+        """Per vehicle bearing (rad): how far (m) is free where all that is mapped nearer than ``within_m`` that way lies
+        within ``END_M`` of one of ``returns`` ((vehicle bearing, range) of the scan's beams that came back) -- the beam went
+        past the edge of a thing in sight, which the map draws a little larger than it is; 0 where some does not. No farther
+        than the mapped thing: one that sends nothing back may stand right there."""
+        bearings, (at, far) = np.asarray(bearings, dtype=float), (np.asarray(v, dtype=float) for v in returns)
+        sx, sy = self.sensor(rear)
+        a, along = float(rear[2]) + bearings[:, None], self._along[self._along <= float(within_m) + 1e-9]
+        x, y = sx + np.cos(a) * along, sy + np.sin(a) * along
+        nx, ny = self._occ.shape
+        i = np.floor((x - self._origin[0]) / self._res).astype(int) + 1
+        j = np.floor((y - self._origin[1]) / self._res).astype(int) + 1
+        k, m = np.nonzero(self._occ[np.clip(i, 0, nx - 1), np.clip(j, 0, ny - 1)])
+        out = np.full(len(bearings), float(within_m))
+        if len(k):
+            np.minimum.at(out, k, along[m] - STEP_M)
+            near = far < float(within_m) + END_M
+            px, py = sx + far[near] * np.cos(float(rear[2]) + at[near]), sy + far[near] * np.sin(float(rear[2]) + at[near])
+            seen = ((x[k, m][:, None] - px) ** 2 + (y[k, m][:, None] - py) ** 2 <= END_M ** 2).any(axis=1)
+            out[k[~seen]] = 0.0
+        return out
 
     @staticmethod
     def _ray(bearings) -> np.ndarray:

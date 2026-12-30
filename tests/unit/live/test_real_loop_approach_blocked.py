@@ -3,6 +3,7 @@ truck waits and looks again -- a person who only walks by ends nothing (lead 202
 approach and called the person)."""
 
 import math
+from types import SimpleNamespace
 
 import pytest
 from forklift_core.live import real_run
@@ -212,3 +213,29 @@ def test_a_long_wait_costs_the_same_at_its_end(monkeypatch):
     monkeypatch.setattr(r.core.commands, "work_elapsed", lambda *a, **kw: asked.append(1) or was(*a, **kw))
     r.tick(5)
     assert r.core.stands_blocked(r.loop._t(r.now)) and 0 < len(asked) < 5 * 60  # noqa: SLF001
+
+
+@pytest.mark.parametrize("cells, side", [
+    ([(1.2, 0.4), (1.25, 0.35)], "front_left"), ([(1.3, -0.4), (1.3, 0.4)], "front"), ([(-0.3, -0.35)], "rear_right"),
+    ([], None)])
+def test_the_page_is_told_which_side_holds_the_truck(cells, side):
+    """The cells the hold's own answer names, seen from the truck; without any nothing is said of a side."""
+    r, _ = held_rig("unknown")
+    loop, turn = r.loop, 0.5
+    x, y, yaw = 1.0, -2.0, turn
+    snap = SimpleNamespace(origin_x_m=-5.0, origin_y_m=-5.0, resolution_m=0.05)
+    at = [(x + u * math.cos(yaw) - v * math.sin(yaw), y + u * math.sin(yaw) + v * math.cos(yaw)) for u, v in cells]
+    index = [[int((a + 5.0) / 0.05), int((b + 5.0) / 0.05)] for a, b in at]
+    answer = {"branch": "path", "path_cells": index, "arc_cells": []}
+    loop._note_held_side(10.0, "unknown", answer, snap, (x, y, yaw), 0.3)  # noqa: SLF001
+    wait = {"phase": "approach", "since_s": 12.0, "limit_s": None, "why": "unknown"}
+    assert loop._with_side(dict(wait), 10.5).get("side") == side  # noqa: SLF001
+    assert "side" not in loop._with_side({**wait, "why": "occupied"}, 10.5)  # noqa: SLF001 -- another hold's
+    assert "side" not in loop._with_side(dict(wait), 13.0) and loop._with_side(None, 10.5) is None  # noqa: SLF001
+
+
+def test_the_side_is_told_while_it_stands():
+    r, _ = held_rig("unknown")
+    seconds(r, 15.0)
+    status = r.loop.real_status(r.now)
+    assert status["blocked_wait"]["why"] == "unknown"
