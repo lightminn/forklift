@@ -60,4 +60,18 @@ A truck that rolls has a new pose at every scan and gets only the shared part.
 
 ## Mock: 5 mm against 1 cm
 
-To be filled.
+UBAI, whole rounds in the mock trailer, arcs prepared once in both. "Home" is a round that did all six stages.
+
+| Rounds | Spacing | Passed | Home | Touched | Whole round, median |
+|---|---|---|---|---|---|
+| Trailer 1.35 and 1.45 m, marks nearly straight | 5 mm | 34 of 36 | 34 | 0 | 170 s |
+| The same | 1 cm | 34 of 36 | 34 | 0 | 170 s |
+| The trailer of 2026-12-30 (1.2 m long), marks 3 deg off | 5 mm | 16 of 16 | 16 | 0 | 162 s |
+
+The same two rounds fail at both spacings. The spacing stays 5 mm.
+
+Marks really 3 deg off, trailer and aisle, 34 rounds: 25 passed with main's permission and 25 with this one (joined with two other branches), and the same
+nine fail: pallets put up to 42 cm from the mark, and ways not found for minutes. They were hidden by the marks' mistake above and are not of this change;
+work on them goes on apart.
+
+ws1 replay gate at `930582b3b`: 29 of 29.
