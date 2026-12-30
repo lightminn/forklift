@@ -907,6 +907,26 @@ def test_a_loaded_drive_the_link_cut_is_watched_on_to_the_goal_it_had(tmp_path, 
     assert c.asked == [] and a.at == AT and c.first_gen == 9
 
 
+def test_no_room_to_stand_as_the_pallet_lies_is_asked_for_straight_without_waiting_for_its_own_lease(tmp_path, monkeypatch):
+    """Codex 2026-12-31: the lease of the goal that had no place was kept, and waited for 120 s to be given back."""
+    class Held(Console):
+        async def must(self, kind, **f):
+            if kind == "goto_set":
+                self.snap_by = None if len([1 for k, _ in self.asked if k == "goto_set"]) == 0 else (0.0, 0.0, 0.0)
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and self.snap_by is None:
+                self.state["goto"]["snap"]["reason"] = "no_spot"
+            if kind in ("lease_request", "lease_release"):
+                self.state["lease"] = {"holder": "me" if kind == "lease_request" else None}
+            return r
+
+    monkeypatch.setattr(pp.pg, "WAIT_S", 0.3)
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.0, math.radians(6.0)])
+    c = Held()
+    there(c, looks=tmp_path)
+    assert [round(math.degrees(f["yaw"])) for k, f in c.asked if k == "goto_set"] == [96, 90]
+
+
 def test_the_little_way_on_is_the_trucks_way_not_the_pallets(tmp_path, monkeypatch):
     """Codex 2026-12-30: 20 cm on with the pallet 4 deg turned on the forks is 14 mm aside."""
     turn = math.radians(4.0)

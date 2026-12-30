@@ -291,6 +291,25 @@ def test_a_late_goto_client_that_is_gone_or_the_truck_taken_ends_the_goal(what, 
     assert s.step(12.0, a) == end and s.goal is None
 
 
+def test_a_late_goto_client_takes_the_truck_again_with_its_page_on_a_new_connection():
+    """Codex 2026-12-31: the page back on a new one, then the client late: offered again, and never taken."""
+    a, s, send = setup()
+    handed(a, s, send)
+    a.connect("page", 0.3, conn_id="new")
+    a._expire(1.5)
+    s.step(1.5, a)
+    assert s.view(a)["handoff_ok"] and send("child", "lease_request", 1.7, handoff="goto")["t"] == "ack"
+
+
+def test_a_goto_client_late_after_it_said_arrived_does_not_drive_again():
+    a, s, send = setup()
+    handed(a, s, send)
+    send("child", "goto_status", 0.4, child_token=TOKEN, phase="arrived", goal_id="g1", error_m=0.13)
+    a._expire(1.8)
+    s.step(1.8, a)
+    assert a.handoff is None and s.ended["end"] == "arrived"
+
+
 def test_no_new_goal_while_the_truck_is_handed_over():
     a, s, send = setup()
     handed(a, s, send)

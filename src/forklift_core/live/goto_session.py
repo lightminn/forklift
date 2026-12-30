@@ -42,6 +42,7 @@ OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck rea
 BACK_MAX_M = 2.0
 NARROW_MAX_M = 0.10  # what every goal keeps off the walls (goto_drive.py)
 STATUS_PHASES = ("planning", "driving", "looking", "arrived", "failed", "stopped")
+ENDS = ("arrived", "failed", "stopped")
 
 
 def _finite(v) -> bool:
@@ -440,7 +441,8 @@ class GotoSession:
         if arbiter.stops != g.stops_at_set:
             self._end(now_mono, arbiter, "stopped", arbiter.stopped_for)
             return None
-        if g.handed and arbiter.lease is None and arbiter.handoff is None and arbiter.lease_lost == (self.child, "lease_expired"):
+        if (g.handed and arbiter.lease is None and arbiter.handoff is None and arbiter.lease_lost == (self.child, "lease_expired")
+                and (self.status or {}).get("phase") not in ENDS):
             # the client held up for a moment: the truck stands, disarmed, and is handed to it again for the same goal
             arbiter.handoff = "goto"
             self.events.append({"t": now_mono, "event": "client_late", "goal_id": g.goal_id})
@@ -518,4 +520,5 @@ class GotoSession:
                 "ready": child and self.localize is not None and self.localize.get("status") == "accepted"
                 and self.localize.get("in_zone") is True and bool(self.wheels_ok()) and not self.undecided()
                 and self.place is None,
-                "handoff_ok": self.handoff_ok(None, arbiter)}
+                # handed over already and the client late: it takes the truck again whatever connection its page is on by now
+                "handoff_ok": self.handoff_ok(None, arbiter) or bool(g and g.handed and arbiter is not None and arbiter.handoff == "goto")}

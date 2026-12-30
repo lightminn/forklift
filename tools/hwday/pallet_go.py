@@ -867,7 +867,7 @@ class Way:
         """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S."""
         now = time.monotonic()
         if left_m < self.least - NEARER_M:
-            self.since, self.least, self.n = now if self.n else self.since, left_m, 0
+            self.since, self.least, self.n = now, left_m, 0
         if now - self.since > WAY_S:
             return None
         self.n += 1
@@ -1146,6 +1146,8 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             c.put("goto_again", why=why, after_s=for_s, n=way.n)
             say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
             await rest(c, for_s)
+            if (view().get("goal") or view().get("ended") or {}).get("goal_id") not in (None, gid):
+                raise End("그사이 다른 곳으로 가는 이동이 시작됨")
             return await goto(c, a, way, wait)  # a place lost: which waits until the goto client has found it, or a person picked one
     say(f"도착 (지도로 {ended.get('error_m')} m 어긋남). 이제 카메라로 맞춥니다", big=True)
     a.start = p
