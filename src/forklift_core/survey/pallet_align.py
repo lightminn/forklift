@@ -261,8 +261,9 @@ class WayIn:
 
 class WayOut:
     """The watch while backing out of a way in that was left: True where the blades from here to 5 cm on, as far as they
-    are still behind the face, have less room than ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm) and ``BACK_LOST_M`` less than it began with, or,
-    the blades in, nothing says what the way in had (``least`` None)."""
+    are still behind the face, have less room than ``BACK_LEAST_M`` (``BACK_FIRST_M`` over the first 10 cm) and ``BACK_LOST_M`` less than it began with
+    (backed out of straight: on a bend the blades are not on their own line, and the first alone stands it), or, the blades in, nothing says
+    what the way in had (``least`` None)."""
 
     def __init__(self, shape: Shape, least: float | None, bend: float = 0.0, room0: float | None = None):
         """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight). ``room0``: what the way out
@@ -278,7 +279,8 @@ class WayOut:
         if not rooms:
             return False
         self.room0 = rooms[0] if self.room0 is None else self.room0
-        return self.least is None or min(rooms) < min(BACK_LEAST_M if known else BACK_FIRST_M, self.room0 - BACK_LOST_M)
+        limit = BACK_LEAST_M if known else BACK_FIRST_M
+        return self.least is None or min(rooms) < (min(limit, self.room0 - BACK_LOST_M) if self.k0 == 0.0 else limit)
 
 
 @dataclass
