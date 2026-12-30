@@ -622,3 +622,38 @@ def test_the_operating_run_is_started_for_a_narrow_aisle_only_when_the_page_asks
             assert await to("operating") == (False, False)  # opened by itself, from the old page: none
             assert await to("operating", narrow_aisle="yes") == (False, False)
     run(go())
+
+
+def test_a_page_that_stopped_reading_leaves_no_connection_to_the_console_behind(tmp_path):
+    """2026-12-30: a sleeping tab's, a lost radio's. The console's answer to the close waits behind what the page never took, the hub
+    gave the close up after a second and its socket stayed for some 20 s more."""
+    from types import SimpleNamespace
+
+    async def go():
+        async def console(ws):
+            async def talk():
+                while True:
+                    await ws.send("y" * 200_000)
+                    await asyncio.sleep(0.01)
+            t = asyncio.create_task(talk())
+            try:
+                async for _ in ws:
+                    pass
+            finally:
+                t.cancel()
+
+        backend = await serve(console, "127.0.0.1", 0, compression=None)
+        async with Rig(tmp_path) as r:
+            r.hub.child = SimpleNamespace(port=backend.sockets[0].getsockname()[1], listening=True)
+            page = await connect(f"ws://127.0.0.1:{r.port}/api/v1/control", origin=r.origin, max_size=None, max_queue=1, compression=None)
+            await until(lambda: r.hub._relays, 5.0, "no relay")  # noqa: SLF001
+            (_ws, up), = r.hub._relays  # noqa: SLF001
+            await until(lambda: not up.transport.is_reading(), 10.0, "never full")
+            page.transport.abort()
+            await until(lambda: not r.hub._relays, 5.0, "still relayed")  # noqa: SLF001
+            await asyncio.sleep(0.05)
+            assert up.transport.is_closing() and up.protocol.state.name == "CLOSED"
+            r.hub.child = None
+        backend.close()
+
+    run(go())
