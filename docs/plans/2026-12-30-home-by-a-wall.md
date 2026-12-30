@@ -26,7 +26,22 @@
 **Codex 검토** (q98, 2026-12-30): P1 둘(가는 길이 막히면 여유가 빠져 다시 섬, 좁은 통로에서는 셋째가 돌지 않음)과 P2 하나(짧은 시간을 앞의 둘이 다 쓰고, 셋째의 시간 초과가
 "길 없음"이 됨)를 위와 같이 고쳤다. 내려놓은 팔레트를 4 cm 옆으로 지나는 길이 나올 수 있다는 지적도 받아 `known_more_m` 을 두었다.
 
+**Codex 두 번째 검토** (q99): P1 셋과 P2 하나를 고쳤다. 지금 자리도 벽 옆이면 `invalid_start` 가 먼저 나와 셋째를 건너뛰던 것, 앞의 탐색이 시간을 다 써 버리던 것(셋을 맨 앞으로 옮김),
+셋째가 매번 10 초여서 더 걸리는 길은 계속 놓치던 것(시간이 모자라 끝나면 다음에는 두 배, 80 초까지), 본 적 없는 칸을 돌아가는 탐색에 여유가 빠지던 것이다. 받지 않은 것은 다른
+팔레트를 첫 길이 4 cm 옆으로 지날 수 있다는 지적이다. 이 고침 전부터 그랬고, 달리는 동안의 간격은 허가가 지킨다.
+
 **시험.** `tests/unit/planning/test_plan_worker.py::test_the_way_home_ends_beside_a_wall_as_near_as_a_mission_begins_there`,
 `tests/unit/live/test_real_loop_stop_replan.py::test_the_way_home_is_asked_for_as_near_to_a_wall_as_a_mission_may_begin`. 여유가 임무를 시작할 때와 같은 값인 것은
 `test_home_is_come_to_no_nearer_than_a_mission_may_begin`, 달리는 동안 허가에 묻는 것이 그대로인 것은
 `test_real_loop_blocked_replan.py::test_the_drive_permission_asks_the_same_beside_a_way_that_ends_nearer` 가 지킨다. 모의 결과는 아래에 적는다.
+
+## 모의 결과 (2026-12-30, 실차 아님)
+
+| 벽 옆 장면 12 판(출발이 벽 옆 6, 내릴 곳이 벽 옆 6, 씨앗 71–76) | 완주 | 가운데 시간 |
+|---|---|---|
+| 이 고침만 | 8 | 259 s |
+| 이 고침 + 벽 끝 빔([wall-end-beams](2026-12-30-wall-end-beams.md)) + 느린 바퀴([slow-wheel-goes-on](2026-12-30-slow-wheel-goes-on.md)) | 12 | 226 s |
+
+- 22 분 동안 서 있던 장면(`start_by_a_wall`, 씨앗 72)은 219.5 s 에 끝났다(셋을 합친 것에서는 243.0 s). 귀환할 길은 한 번에 찾았고 0.1–4.2 s 걸렸다. 전에는 26 번이었다.
+- 이 고침만으로 끝나지 못한 넷은 다른 까닭이었다. 벽 끝의 못 본 칸 앞에 선 것 둘(씨앗 74·76), 느린 바퀴 감시 하나(`drop_by_walls` 72), 보드 소식이 빈 것 하나(75,
+  [board-late-while-driving](2026-12-30-board-late-while-driving.md)).
