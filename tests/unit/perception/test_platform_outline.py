@@ -124,3 +124,38 @@ def test_with_nothing_drawn_only_one_seen_whole_is_told(monkeypatch):
 
     monkeypatch.setattr(po, "outline", reads)
     assert ask()["surface_m"] == 0.03 and asked == [None, *pl.HEIGHTS]
+
+
+def test_a_far_board_shows_its_sides_though_the_camera_blurs_them():
+    """The truck 2026-12-30, 1.75 m before the platform: its front and width were right, but fewer than 100 points of the floor lay
+    beside a side, and the farther the more of its edges is blur: it was not found, look after look."""
+    d, ray = picture(front=(1.75, 0.03), yaw=0.02, width=0.8, depth=0.94, top=0.027, lens=0.336)
+    c = np.cumsum(np.pad(d, ((0, 0), (9, 8)), mode="edge"), 1)
+    d = (c[:, 17:] - c[:, :-17]) / 17  # over 17 pixels, about 8 cm there
+    good = (d > 0.3) & (d < 2.6)
+    p = ray[good] * d[good][:, None] + np.array([0.96, 0.0, 0.336])
+    got = outline(p, (0.96, 0.0, 0.336))
+    assert got.edges == ("front", "left", "right") and got.misfit < 0.07
+    assert abs(got.front[0] - 0.96 - 1.75) < 0.02 and abs(got.width_m - 0.8) < 0.03
+    # what the picture's end cuts off is still no side
+    p = p[p[:, 1] > got.front[1] - got.width_m / 2 - 0.005]
+    assert "right" not in outline(p, (0.96, 0.0, 0.336)).edges
+
+
+@pytest.mark.parametrize(("front", "yaw", "width"), (((1.2, -0.41), -0.83, 0.12), ((0.66, -0.17), 0.74, 0.13), ((1.58, 0.16), -0.32, 0.17)))
+def test_a_narrow_thing_on_the_floor_ends_the_search(front, yaw, width):
+    """One side went past the other and on without end: on the truck's pictures the reading process was never heard of again."""
+    got = outline(seen(front=front, yaw=yaw, width=width, depth=0.5, lens=0.336), (0.96, 0.0, 0.336))
+    assert got is None or got.width_m >= 0.09
+
+
+def test_a_box_against_the_front_does_not_make_the_platform_two_centimetres_deep():
+    """A box as high as the board and narrower, against its front (Codex 2026-12-31): the floor to its sides is not the board's far end."""
+    lens = np.array([0.96, 0.0, 0.336])
+    board, ray = picture(front=(1.9, 0.0), yaw=0.0, width=0.8, depth=0.94, lens=0.336)
+    box, _ = picture(front=(1.75, 0.0), yaw=0.0, width=0.5, depth=0.15, lens=0.336, seed=1)
+    bare, _ = picture(width=0.0, lens=0.336, noise=False)
+    d = np.where((box > 0) & (np.abs(box - bare) > 0.02), box, board)
+    good = d > 0.0
+    got = outline(ray[good] * d[good][:, None] + lens, lens)
+    assert got is not None and all(q[3] > 0.5 for q in got.parts), got
