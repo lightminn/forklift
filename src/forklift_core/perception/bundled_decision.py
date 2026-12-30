@@ -767,9 +767,9 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     if stage == "W":
         return FrameRead((), floor=floor, low=low)
     ahead = blade_way.ahead_cells(scene) if stage == "C" else None
-    if "found" not in shared:
-        shared["found"] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop, oversize=oversize)
-    found = shared["found"]
+    if ("found", oversize) not in shared:  # the stage before may not have asked for what is too wide
+        shared["found", oversize] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop, oversize=oversize)
+    found = shared["found", oversize]
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals, shared=shared.setdefault("fits", {}))
     cam = np.asarray(camera_xyz(scene), float)

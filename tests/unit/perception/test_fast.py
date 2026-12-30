@@ -77,7 +77,7 @@ def test_the_points_on_a_line_are_counted_as_numpy_counts_them_at_the_very_edge_
     assert a == b and a
 
 
-@pytest.mark.parametrize("what", ["wall", "rows at the edge", "at one place", "far apart", "a hole"])
+@pytest.mark.parametrize("what", ["wall", "rows at the edge", "at one place", "far apart", "far off", "a hole"])
 def test_many_points_are_counted_by_cells_as_numpy_counts_them(what, monkeypatch):
     from forklift_core.perception import ransac_gpu as rg
 
@@ -85,7 +85,8 @@ def test_many_points_are_counted_by_cells_as_numpy_counts_them(what, monkeypatch
     y = rng.uniform(-0.8, 0.8, n)
     pts = {"wall": np.column_stack((1.0 + rng.normal(0.0, 0.01, n) + (rng.random(n) < 0.2) * rng.uniform(0.0, 1.5, n), y)),
            "rows at the edge": np.column_stack((rng.choice([1.0, 1.0 + tol, 1.0 - tol, 1.0 + 0.005], n), np.round(y / 0.005) * 0.005)),
-           "at one place": np.full((n, 2), 1.0), "far apart": np.column_stack((rng.uniform(-1e4, 1e4, n), y)),
+           "at one place": np.full((n, 2), 1.0), "far off": np.column_stack((2.0**24 + rng.choice([0.0, 1 / 64, 1 / 32], n), rng.choice([0.0, 3 / 56], n))),
+           "far apart": np.column_stack((rng.uniform(-1e4, 1e4, n), y)),
            "a hole": np.column_stack((np.where(rng.random(n) < 0.01, np.nan, 1.0), y))}[what]
     cen = pts[rng.integers(0, n, 100)]
     turn = np.where(np.arange(100) % 2, 0.0, rng.uniform(-3.2, 3.2, 100))
@@ -97,7 +98,7 @@ def test_many_points_are_counted_by_cells_as_numpy_counts_them(what, monkeypatch
         got = fast.counter()(pts, cen, nor, valid, tol)
     finally:
         fast.off()
-    assert np.array_equal(got, rg.cpu_counts(pts, cen, nor, valid, tol)) and bool(by) == (what not in ("far apart", "a hole"))
+    assert np.array_equal(got, rg.cpu_counts(pts, cen, nor, valid, tol)) and bool(by) == (what not in ("far apart", "far off", "a hole"))
 
 
 def test_rays_beside_a_box_along_it_and_from_inside_it(both):

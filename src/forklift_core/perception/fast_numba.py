@@ -57,7 +57,7 @@ def counts(pts, cen, nor, valid, tol, band_k, band_abs, inside, band):
 @njit(cache=True, fastmath=False)
 def cells(pts, size):
     """The points sorted by square cells of ``size`` m: (them, the middle of each cell with any, where each one's points begin), none where a
-    point is not finite or they are spread too wide for it."""
+    point is not finite, or they are spread too wide for it or so far off that a cell's middle is rounded by more than ``EDGE_M`` allows."""
     n, out, mid, begin = pts.shape[0], np.empty_like(pts), np.empty((0, 2)), np.zeros(1, np.int64)
     x0, y0, x1, y1 = np.inf, np.inf, -np.inf, -np.inf
     for i in range(n):
@@ -65,7 +65,7 @@ def cells(pts, size):
         if not (np.isfinite(x) and np.isfinite(y)):
             return out, mid, begin
         x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-    if not (x1 - x0) / size * ((y1 - y0) / size) < 4e6 or (x1 - x0) / size > 1e6 or (y1 - y0) / size > 1e6:
+    if max(-x0, -y0, x1, y1) > 1e4 or (x1 - x0) / size > 1e6 or (y1 - y0) / size > 1e6 or (x1 - x0) / size * ((y1 - y0) / size) >= 4e6:
         return out, mid, begin
     across = int((y1 - y0) / size) + 1
     of, have = np.empty(n, np.int64), np.zeros((int((x1 - x0) / size) + 1) * across + 1, np.int64)
