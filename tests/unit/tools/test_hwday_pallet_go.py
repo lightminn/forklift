@@ -1414,7 +1414,9 @@ def test_forks_with_no_word_of_being_in_a_pallet_are_not_raised(go, monkeypatch)
 
 # ---------------------------------------------------------------- wheels that stand at the pallet
 class Rolling(pg.d.Client):
-    """Wheels that follow the command, but for a stretch of the way (m, forward) where they take ``need`` m/s of it."""
+    """Wheels that follow the command, but for a stretch of the way (m, forward) where they take ``need`` m/s of it; ``turns``: 1/m."""
+
+    turns = 0.0
 
     def __init__(self, at, need, length=9.0):
         super().__init__(None, None)
@@ -1424,7 +1426,8 @@ class Rolling(pg.d.Client):
     @property
     def state(self):
         now = pg.time.monotonic()
-        return {"parts": {"mt": {"wheels": [{"count": round(self.x / 1e-4), "state": "ok", "reason": None}] * 2}}, "applied": {"speed_mps": None},
+        return {"parts": {"mt": {"wheels": [{"count": round(self.x * (1.0 + side * self.turns * self.track / 2.0) / 1e-4), "state": "ok", "reason": None}
+                                                 for side in (-1, 1)]}}, "applied": {"speed_mps": None},
                 "steering_rad": [0.0], "limits": {}, "pose": {"source": "slam", "age_s": 0.0, "odom": {"stamp_s": now}}}
 
     @state.setter
@@ -1621,13 +1624,15 @@ def test_a_way_out_begun_deep_keeps_its_watch_to_the_end(go, monkeypatch):
     assert asyncio.run(go.back_out()) and len(seen) == 2 and None not in seen
 
 
-@pytest.mark.parametrize("deep, out", [(0.002, True), (0.028, True), (0.06, False)])
-def test_blades_hardly_in_come_back_out_whatever_room_the_counts_say(go, monkeypatch, deep, out):
-    """The mock's 12-23 end: 1 mm in, 0.3 mm of room by the counts (2 deg off the camera's), a person's."""
+@pytest.mark.parametrize("deep, turns, out", [(0.002, 0.0, True), (0.028, 0.0, True), (0.028, -0.3, True), (0.06, 0.0, True), (0.20, 0.0, True), (0.20, -0.3, False)])
+def test_blades_come_back_out_on_their_own_line_whatever_room_the_counts_say(go, monkeypatch, deep, turns, out):
+    """The mock's 12-23 end: 1 mm in, 0.3 mm of room by the counts (2 deg off the camera's), a person's. 2026-12-30: farther in too,
+    where nothing of the room goes on the way (seven mock rounds stood at 4 to 6 mm); one that turns (``turns`` 1/m) into it stands."""
     leg = rolling(go, monkeypatch, -deep, -1, 9.0, 0.0)
     go.watch.least, go.hold_cmd, go.amps, go.steer.wheel = 0.0003, 0.0, SimpleNamespace(top=0.0, check=lambda: None), 0.0
     go.c.q, go.pose = lambda: 0.0, (deep - go.shape.axle_tip, go.shape.side_room - 0.0003, 0.0)
     monkeypatch.setattr(pg.Leg, "bend", lambda self: 0.0)
+    go.c.turns = turns
     assert leg.way == -1 and asyncio.run(go.back_out()) is out
     assert go.loop.backed(out) == (("look",) if out else ("end", "person"))
 
