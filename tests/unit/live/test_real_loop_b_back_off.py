@@ -139,8 +139,8 @@ def test_with_the_blades_out_it_backs_off_as_fast_as_its_stop_fits_and_is_slow_a
 
     assert cap(0.0) == cap(0.09) == low and not asked  # the tips still inside the outline
     assert cap(0.12) == cap(0.25) == full and asked
-    near = [cap(g) for g in (0.45, 0.52, 0.57, 0.599)]
-    assert full > near[0] > near[1] > near[2] > near[3] == pytest.approx(low, abs=0.003)
+    near = [cap(g) for g in (0.42, 0.49, 0.54, 0.57, 0.599)]
+    assert full > near[0] > near[1] > near[2] > near[3] == pytest.approx(low) == near[4]  # there 3 cm before it: a correction moves it on
     loop._b_sweep_at = lambda v: None if v <= loop._b_read_at(0.10) else "b_sweep_bound"
     assert low < cap(0.25) <= 0.10
     loop._b_sweep_at = lambda v: None

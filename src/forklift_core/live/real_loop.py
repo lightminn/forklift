@@ -2361,6 +2361,7 @@ class RealLoop:
 
     NEAR_PALLET_M = 0.5
     NEAR_PALLET_DECEL_MPS2 = 0.1
+    BACK_OFF_SLOW_M = 0.03  # the straight back out is at the low speed this far before its end: past it the check lets no more
     NEAR_STEP_MPS = 0.15  # the short moves nearer the pallet to read it (lead 2026-12-30); the insert keeps 0.06
     slow_steps_file = None  # while it is there, those and the straight back out from too near at the low speed as before
     _slow_steps = (None, False)
@@ -2381,7 +2382,7 @@ class RealLoop:
             if self._slow_steps[1] or back and (step is not None or not self._b_blades_out()):
                 return low
             if back:
-                left = self._b_off[1] - float(self.core.trackers["approach"].progress_m())
+                left = self._b_off[1] - float(self.core.trackers["approach"].progress_m()) - self.BACK_OFF_SLOW_M
                 full = min(full, math.sqrt(low ** 2 + 2.0 * self.NEAR_PALLET_DECEL_MPS2 * max(0.0, left)))
             else:
                 full = max(low, min(full, self.NEAR_STEP_MPS))
