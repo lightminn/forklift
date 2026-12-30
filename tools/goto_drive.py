@@ -517,7 +517,7 @@ def way_search(goal: dict, nearer=()):
     from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M, straight_to
 
     if not goal.get("narrow"):
-        return hybrid_astar.plan_hybrid_astar if goal.get("yaw") is None else straight_to(hybrid_astar.plan_hybrid_astar)
+        return straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         if config.clearance_m < NARROW_TURN_M:
@@ -1372,7 +1372,8 @@ class GotoClient:
                                                           planner, pose, tuple(xy), yaw, clearance_m=planner.clearance_m,
                                                           back_m=float(goal.get("back_m") or 0.0),
                                                           line_m=float(goal.get("line_m") or 0.0),
-                                                          plan=way_search(goal, self.nearer_for(goal, pose)), **more))
+                                                          plan=way_search(goal, self.nearer_for(goal, pose)),
+                                                          near=bool(goal.get("outline")), **more))  # the load's own place: as near as it goes
         if sn is None:
             return None
         path = None if sn.plan is None else [[float(x), float(y)] for x, y, *_ in sn.plan.poses[::4]]

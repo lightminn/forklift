@@ -11,7 +11,7 @@ By the ways' own room the truck's goal had to move by 6 cm, the mock's by 2.
 
 ## The change
 
-- A goal with a heading and no line to keep is first planned to the nearest spot, by steps of 2 cm, that keeps the ways' own room and 2 cm more. Once;
+- The goal of a truck with a pallet on the forks (it tells its outline), with no line to keep, is first planned to the nearest spot, by steps of 2 cm, that keeps the ways' own room and 2 cm more. Once;
   where no way is found the rings follow as before.
 - `straight_to`: such a goal is planned to 0.2 to 0.9 m before it on its own line, where there is 0.05 m more, and come to straight; the shortest
   of those ways. The search alone ran out its 3 s in 4 of 10 cases tried and went 6.7 m for 4.8 in others; so it takes 0.05 s. The drive's own
@@ -28,7 +28,8 @@ mean, with 29 gear changes for 21.
 | 4 cm farther off | 20 cm | 4 cm | 20 cm |
 | 23 cm farther off | 0 | 0 | 36 cm |
 
-`test_a_spot_the_truck_goes_straight_on_from…`: without a line the spot went at least 10 cm aside, now 2 cm; the bound is changed with it.
+Every other goal is as before. Tried on all goals with a heading, it took the first stand of a platform scan 10 cm nearer, where one look said
+that all sides were seen and drew three rectangles for one board (`test_platform_scan_hil.py[behind_the_truck]`): the scan's own weakness, left for later.
 
 ## Results (the mock is easier than the truck)
 
