@@ -60,7 +60,7 @@ def c_ready(r, *, fit=True, grid=True):
     return reg
 
 
-def observe_c(r, ticks=8):
+def observe_c(r, ticks=9):
     reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
     assert reply["t"] == "ack", reply
     r.tick(ticks)
@@ -473,7 +473,7 @@ def test_a_c_result_whose_handoff_went_while_it_computed_is_not_committed():
     rec.worker = rr.SyncWorker(read=lambda *a: (rec.invalidate_handoff("test"), r.reads(*a))[1])
     reply, _ = ask(r, "recognize", stage="C", pallet_id=PID)
     assert reply["t"] == "ack", reply
-    r.tick(8)
+    r.tick(9)
     st = status(r)
     assert st["observe"]["status"] == "parent_invalid"
     assert not [x for x in st["candidates"] if x["stage"] == "C"]
