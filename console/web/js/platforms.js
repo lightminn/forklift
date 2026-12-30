@@ -99,9 +99,27 @@ export function measured(got, truck, list, picked, newId) {
     return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d, ...(guess ? { unseen: ["back"] } : {}) };
   });
 }
-const CAMERA_KO = { platform_not_seen: "플랫폼의 앞 모서리와 양옆이 한 번에 안 보입니다. 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.", round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
+// whether the truck drove between two states of the console: by the wheels' counts, else by its place. Standing, its place on the map alone may be put right by some cm
+const DROVE = 20, WENT_M = 0.1, WENT_RAD = 0.05; // counts: 4 mm
+export function drove(was, now, from, to) {
+  const counts = (s) => (s?.parts?.mt?.wheels ?? []).map((w) => w.count);
+  const [a, b] = [counts(was), counts(now)];
+  if (a.length && a.length === b.length && [...a, ...b].every(Number.isFinite)) return a.some((v, i) => Math.abs((b[i] - v) | 0) > DROVE);
+  return Boolean(from && to) && (Math.hypot(to[0] - from[0], to[1] - from[1]) > WENT_M || Math.cos(to[2] - from[2]) < Math.cos(WENT_RAD));
+}
+const LACKS = { nothing: "앞에 플랫폼이", front: "플랫폼의 앞 모서리가", left: "플랫폼의 왼쪽 옆이", right: "플랫폼의 오른쪽 옆이" };
+const lackWord = (lacks, was = false) => {
+  if (lacks[0] === "fit") return `보이는 모양이 네모난 플랫폼과 잘 안 ${was ? "맞았" : "맞"}습니다.`;
+  const what = lacks.includes("left") && lacks.includes("right") ? "플랫폼의 양옆이" : LACKS[lacks[0]] ?? "플랫폼의 앞 모서리와 양옆이 한 번에";
+  return `${what} 안 ${was ? "보였습니다" : "보입니다"}.`;
+};
+// ``at``: {looks, lacks} the hub tells while it looks; none: it has not begun to
+export const seeingWord = (at) => (at?.looks ? `카메라로 ${at.looks + 1}번째 보는 중입니다. 앞에서는 ${lackWord(at.lacks ?? [], true)}` : "카메라로 재는 중입니다. 카메라를 켜면 십여 초 걸립니다.");
+const CAMERA_KO = { round_running: "한 바퀴가 도는 동안에는 잴 수 없습니다.", measuring: "재는 중입니다.",
   round_not_drive_mode: "지도 위 이동 화면에서만 잴 수 있습니다.", moved: "재는 동안 차가 움직였습니다. 서 있을 때 다시 누르세요.", no_place: "차가 지도의 어디에 있는지 모릅니다. 먼저 차 위치를 잡으세요." };
-export const cameraWord = (why) => CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
+const NOT_SEEN = "platform_not_seen";
+const notSeen = (lacks) => `${lackWord(lacks)} [차가 돌면서 재기]를 누르고 지도에서 플랫폼을 누르면 차가 다가가 여러 자리에서 봅니다. 손으로 옮기려면 플랫폼 앞 1 m 안팎에 마주 서서 다시 누르세요.`;
+export const cameraWord = (why) => String(why).startsWith(NOT_SEEN) ? notSeen(String(why).slice(NOT_SEEN.length + 1).split(",")) : CAMERA_KO[why] ?? (String(why).startsWith("camera") ? "카메라가 답하지 않습니다. 잠시 뒤 다시 누르세요." : "카메라로 재지 못했습니다. 다시 누르세요.");
 
 // The truck goes round one and measures it (hub_round.py scan_start): what to ask for, by the picked one or the point touched. One
 // drawn there is measured anew; the hub names a second rectangle of it with -2 and so on.
@@ -251,13 +269,14 @@ function goodFor(high, max, put) {
 }
 // max, put: the highest surface a pallet is picked up from and put down on (metres), null where none is
 export function platformView(p, { max = null, put = null, count = 0, failed = false, camera = null, scan = null }) {
-  // scan: {running, looks, spot} of the truck going round one, null where it cannot be sent; spot: the point is asked for
+  // scan: {running, cut, looks, spot} of the truck going round one, null where it cannot be sent; spot: the point is asked for
+  if (scan?.running && scan.cut) return { title: "차와 잠깐 끊겨 기다리고 있습니다", text: "다시 이어지면 멈춘 자리에서 이어서 잽니다. 지금까지 본 것은 그대로 있습니다.", side: [["platstop", "그만하기"]] };
   if (scan?.running) {
     return { tone: "auto", word: "스스로 움직이는 중입니다", title: "플랫폼 둘레를 돌며 재고 있습니다", text: `${scan.looks ? `지금까지 ${scan.looks}곳에서 봤습니다. ` : ""}사방을 다 보면 끝납니다. 본 만큼 지도에 그립니다.`, side: [["platstop", "그만하기"]] };
   }
   if (scan?.spot) return { title: "잴 플랫폼을 누르세요", text: "지도에서 플랫폼의 가운데쯤을 한 번 누르면 차가 둘레를 돌며 잽니다.", side: [["platnospot", "그만두기"]] };
-  // camera: {busy, word, warn} of the press that measures, null where the camera is another's (the operating run's)
-  const word = camera?.busy ? '<p class="note">카메라로 재는 중입니다. 카메라를 켜면 십여 초 걸립니다.</p>' : camera?.word ? `<p class="${camera.warn ? "warn" : "note"}">${camera.word}</p>` : "";
+  // camera: {busy, at, word, warn} of the press that measures, null where the camera is another's (the operating run's)
+  const word = camera?.busy ? `<p class="note">${seeingWord(camera.at)}</p>` : camera?.word ? `<p class="${camera.warn ? "warn" : "note"}">${camera.word}</p>` : "";
   const lost = (failed ? LOST : "") + word;
   const see = camera && !camera.busy ? [["platsee", "카메라로 재어 넣기"], ...(scan ? [["platround", "차가 돌면서 재기"]] : [])] : [];
   if (!p) {

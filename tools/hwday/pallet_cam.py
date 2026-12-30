@@ -325,15 +325,18 @@ PLATFORM_S = 10.0  # one that takes longer is given up: the next question waits 
 
 def platform_asked(a, asked, frames, dev, pool):
     """pallet_put.py's question before a platform, and the hub's for the map (hub_round.py, 0: not drawn yet): where it is, in answer.json."""
-    me, t0, kept, got = asked["id"], time.monotonic(), a.out / "teach.json", None
+    me, t0, kept, got, why = asked["id"], time.monotonic(), a.out / "teach.json", None, None
     try:
         move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
         task = (str(a.repo), [z for z, _ in frames], dev["depth_scale_m"], lens_of(dev), float(asked["platform"]) or None, move)
-        got = (pool.submit(pl.platform_cells, (*task, asked.get("near"))) if asked.get("cells") else pool.submit(pl.platform, task)).result(PLATFORM_S)
+        if asked.get("cells"):
+            got = pool.submit(pl.platform_cells, (*task, asked.get("near"))).result(PLATFORM_S)
+        else:
+            got, why = pool.submit(pl.platform_told, task).result(PLATFORM_S)
         line = "판이 안 보임" if got is None else "판을 봄" if asked.get("cells") else "판 앞 모서리: 뒷바퀴 축에서 {:.2f} m, 옆으로 {:+.2f} m".format(*got["front"])
     except Exception as exc:  # noqa: BLE001 -- told to who asked; the recording goes on
         line = f"판 보기 실패: {type(exc).__name__}: {exc}"
-    say = {"id": me, "ok": got is not None, "platform": got, "took_s": round(time.monotonic() - t0, 2), "lines": [line]}
+    say = {"id": me, "ok": got is not None, "platform": got, "lacks": why, "took_s": round(time.monotonic() - t0, 2), "lines": [line]}
     put(a.out / "answer.json", json.dumps(say, ensure_ascii=False))
     print(line, flush=True)
 

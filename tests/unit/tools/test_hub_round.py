@@ -157,7 +157,7 @@ while True:
     (out / "live.jpg").write_text("x"); time.sleep(0.05)
     if (out / "ask.json").exists() and not (out / "deaf").exists():
         q = json.loads((out / "ask.json").read_text()); (out / "ask.json").unlink()
-        (out / "answer.tmp").write_text(json.dumps({"id": q["id"], "platform": sees(), "asked": q})); (out / "answer.tmp").replace(out / "answer.json")
+        (out / "answer.tmp").write_text(json.dumps({"id": q["id"], "platform": sees(), "lacks": None if sees() else ["right"], "asked": q})); (out / "answer.tmp").replace(out / "answer.json")
 '''
 
 
@@ -410,7 +410,14 @@ def test_a_platform_is_measured_with_a_camera_opened_for_it_that_stays_a_while(r
 
     async def go():
         r = hr.Round(cfg, lambda: None, lambda x: None)
-        assert await r.measure() == (False, "platform_not_seen", None)
+        seen = []
+        r.changed = lambda: seen.append(r.status()["measuring"])
+        assert await r.measure() == (False, "platform_not_seen:right", None)
+        assert seen[0] == {"looks": 0, "lacks": []} and seen[2] == {"looks": 2, "lacks": ["right"]} and seen[-1] is None  # on to the end of its time
+        late = asyncio.create_task(r.measure())  # seen by a later look than the first
+        await until(lambda: (r.status()["measuring"] or {}).get("looks", 0) >= 2)
+        (looks / "sees.json").write_text(json.dumps(BOARD))
+        assert await late == (True, None, BOARD)
         (looks / "sees.json").write_text(json.dumps(BOARD))
         two = await asyncio.gather(r.measure(), r.measure())
         assert two == [(True, None, BOARD), (False, "measuring", None)]
@@ -596,7 +603,9 @@ signal.signal(signal.SIGTERM, leave)
 say("ARGS " + " ".join(sys.argv[1:]))
 say('PLATFORM {"off": [[1, 2, 0, 1.2, 1.2]], "surface_m": 0.05, "seen": []}')
 say("[00:00:01.000] 플랫폼을 봅니다")
+say("[00:00:01.000] 중단: 콘솔 연결이 끊김"); say("--- 잠깐 끊김: 콘솔이 돌아오면 이어서 잽니다")
 time.sleep(0.1)
+say("--- 이어서 잽니다")
 say('PLATFORM {"off": [[1, 2, 0, 1.3, 0.8]], "surface_m": 0.03, "seen": [[1, 2, 0, 0.9, 0.8, ["back"]]]}')
 if "9.000" in sys.argv: time.sleep(60)
 say("[00:00:02.000] 다 쟀습니다"); sys.exit(0)
@@ -609,7 +618,7 @@ def test_a_platform_is_gone_round_and_measured_and_the_last_rounds_words_stay(ri
     cfg.scan_cmd = [sys.executable, str(cfg.looks.parent / "scan.py")]
 
     async def go():
-        r, kept = hr.Round(cfg, lambda: None, lambda *_: None), []
+        r, kept, cuts = hr.Round(cfg, lambda: cuts.append(r.scan["cut"]), lambda *_: None), [], []
 
         async def keep(said, last, ended=True):
             kept.append((said and said["surface_m"], bool(said and said["seen"]), last, ended))
@@ -621,7 +630,8 @@ def test_a_platform_is_gone_round_and_measured_and_the_last_rounds_words_stay(ri
         assert await r.scan_start([3.0, 4.0], keep) == (False, "round_running")
         await until(lambda: not r.running)
         assert kept == [(0.05, False, False, True), (0.03, True, False, True), (0.03, True, True, True)]
-        assert r.status()["scan"] == {"running": False, "ok": True, "why": None, "looks": 1, "unseen": ["back"], "drawn": True, "at": [3.0, 4.0]}
+        assert [q for q, was in zip(cuts, [None, *cuts], strict=False) if q != was] == [False, True, False]  # told as it waits
+        assert r.status()["scan"] == {"running": False, "ok": True, "why": None, "looks": 1, "unseen": ["back"], "drawn": True, "cut": False, "at": [3.0, 4.0]}
         assert r.said.why == "그 전의 까닭" and not (looks / "hub_round.json").exists()
         kept.clear()
         assert await r.scan_start([9.0, 4.0], keep) == (True, None)

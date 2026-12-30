@@ -76,6 +76,7 @@ def plain(text: str) -> str:
 
 BACK = "--- 못 읽어서 앞자리로 다시 가서 봅니다"  # tools/hwday/pallet_round.py: over the map to the pallet once more
 SCANNED, LOOKS = "PLATFORM ", "플랫폼을 봅니다"  # tools/hwday/platform_scan.py: what the map is to have by now; a look begun
+CUT, ON = "--- 잠깐 끊김", "--- 이어서 잽니다"  # and the scan waits for the console, and goes on
 PLACED = re.compile(r"팔레트 앞면은 지도 (-?\d+\.\d+) (-?\d+\.\d+) (-?\d+)°")  # tools/hwday/pallet_put.py place(): as it arrives, and once more when one run does it all
 
 
@@ -180,6 +181,7 @@ class Round:
         self._cam_until = 0.0
         self._cam_for = 0.0  # a platform is measured: the camera is opened without a round until then
         self._measuring = False
+        self.seeing: dict | None = None  # while one is measured: {looks: taken without having it whole, lacks: what the last one did not see}
         self._drawn: tuple[bytes | None, float, float] = (None, -math.inf, -math.inf)  # the last picture read, when it was new, when read
         self._key, self._kept = None, {}
         self._map: str | None = None  # the last one read: one failed reading neither hides a round nor begins one without its map
@@ -277,7 +279,7 @@ class Round:
             "pallet": place(r.get("pallet")), "drop": place(r.get("drop")),
             "placed": self._placed[1] if r and "down" in done and self._placed[0] == r.get("at") else None,  # where it was put down: some cm off the drop
             "home": self.home(r) if r else None, "lift_cm": r.get("lift_cm"),
-            "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why, "scan": self.scan}
+            "began_at": at or None, "ended_at": self.ended_at, "camera_why": self.cam_why, "scan": self.scan, "measuring": self.seeing}
 
     # --- the round ------------------------------------------------------------------------------------------------
     async def start(self, pallet, drop, *, home=None, lift_cm=None, aisle=None, beside=None, drop_beside=None) -> tuple[bool, str | None]:
@@ -336,7 +338,7 @@ class Round:
         was = self.scan
         if self.running:
             return False, "round_running"
-        self.scan = {"running": True, "ok": None, "why": None, "looks": 0, "unseen": [], "drawn": False, "at": [float(v) for v in at]}
+        self.scan = {"running": True, "ok": None, "why": None, "looks": 0, "unseen": [], "drawn": False, "cut": False, "at": [float(v) for v in at]}
         ok, why = await self._run(["--at", *(f"{v:.3f}" for v in at)], keep)
         if not ok:
             self.scan = was
@@ -388,6 +390,11 @@ class Round:
                         self.scan["drawn"] = bool(told["seen"])
                         await scan(told, False)
                     continue
+                if scan is not None and text.startswith((CUT, ON)):
+                    self.scan["cut"] = text.startswith(CUT)
+                    self.said.why = None
+                    self.changed()
+                    continue
                 if scan is not None and LOOKS in text:
                     self.scan["looks"] += 1
                 if text.strip():
@@ -409,7 +416,7 @@ class Round:
         else:
             drawn = await scan(told, True, self.code == 0)
             why = "그만두었습니다" if self.code in (130, -signal.SIGTERM) else self.said.why
-            self.scan = {**self.scan, "running": False, "ok": self.code == 0 and drawn is not None, "drawn": bool(drawn),
+            self.scan = {**self.scan, "running": False, "cut": False, "ok": self.code == 0 and drawn is not None, "drawn": bool(drawn),
                          "why": "지도에 저장하지 못했습니다" if drawn is None else why}
             self.said, self.code, self.ended_at = was
         self.log(f"round ended: {self.code}" + (f", {self.said.stage}: {self.said.why}" if self.code else ""))
@@ -484,13 +491,16 @@ class Round:
 
     async def measure(self) -> tuple[bool, str | None, dict | None]:
         """The platform before the truck as the camera sees it (pallet_look.py ``platform``), from the rear axle. Nothing moves; the
-        camera is opened for it where none runs."""
+        camera is opened for it where none runs. One not seen whole is looked at again for as long as there is; what it lacked then comes
+        with the reason, after a colon."""
         if self.running or self.stopping:
             return False, "round_running", None
         if self._measuring:
             return False, "measuring", None
         self._measuring, end, me = True, time.monotonic() + MEASURE_S, f"hub-{os.getpid()}-{time.time()}"
-        ask, asked = self.cfg.looks / "ask.json", False
+        ask, asked, base = self.cfg.looks / "ask.json", False, me
+        self.seeing = {"looks": 0, "lacks": []}
+        self.changed()
         try:
             self._cam_for = self._cam_until = max(self._cam_until, end + MEASURE_KEPT_S)
             self._open_camera()
@@ -499,19 +509,25 @@ class Round:
                     return False, "round_running", None
                 with contextlib.suppress(OSError, ValueError):
                     if (said := json.loads((self.cfg.looks / "answer.json").read_text())).get("id") == me:
-                        got = said.get("platform")
-                        return (True, None, got) if got else (False, "platform_not_seen", None)
+                        if got := said.get("platform"):
+                            return True, None, got
+                        self.seeing = {"looks": self.seeing["looks"] + 1, "lacks": said.get("lacks") or []}
+                        self.changed()
+                        me, asked = f"{base}-{self.seeing['looks']}", False
                 if self._seen() and (not asked or not ask.exists() and time.monotonic() - asked > 8.0):  # a camera opened later throws an older question away
                     tmp = ask.with_name("ask.json.tmp")
                     tmp.write_text(json.dumps({"id": me, "teach": None, "far": False, "platform": 0.0, "n": MEASURE_N}))
                     os.replace(tmp, ask)
                     asked = time.monotonic()
                 await asyncio.sleep(0.05)
+            if self.seeing["looks"]:
+                return False, ":".join(("platform_not_seen", *filter(None, [",".join(self.seeing["lacks"])]))), None
             return False, "camera_no_answer" if self.cam_why is None else f"camera_not_open:{self.cam_why}", None
         except OSError as exc:
             return False, f"camera_no_answer:{exc}", None
         finally:
-            self._measuring = False
+            self._measuring, self.seeing = False, None
+            self.changed()
             with contextlib.suppress(OSError, ValueError):  # asked again while the camera was still at it: not for the next one to wait for
                 if json.loads(ask.read_text()).get("id") == me:
                     ask.unlink()

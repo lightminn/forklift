@@ -24,8 +24,9 @@ BODY = (1.29, 0.17, 0.36)
 KEPT = []  # the boxes each drive was told
 
 
-def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0), boards=BOARD, mapped=True):
-    """``drives``: what comes of each drive, by its number: a kind of End, and where the truck then stands; else it arrives."""
+def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0), boards=BOARD, mapped=True, unseen=()):
+    """``drives``: what comes of each drive, by its number: a kind of End, and where the truck then stands; else it arrives. ``unseen``: the looks,
+    by their number, the console is cut in. Cut (Passing), the scan is begun again as ``main`` does."""
     truck, went, told, looked = [start], [], [], []
     KEPT.clear()
     c = SimpleNamespace(state={}, lease=None, put=lambda e, **k: told.append((e, k)), check=lambda: None)
@@ -41,6 +42,8 @@ def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0), boards=BOARD, mapped=Tru
 
     async def see(c, a, surface_m, here):
         looked.append(here)
+        if len(looked) in unseen:
+            raise ts.s.Passing("x")
         dx, dy = AT[0] - here[0], AT[1] - here[1]
         near = dx * math.cos(here[2]) + dy * math.sin(here[2]), dy * math.cos(here[2]) - dx * math.sin(here[2])
         got, top, high = cells(look(here, boards, AT, lens=HIGH, lens_x=LENS), (LENS, 0.0, HIGH), surface_m=surface_m, near=near)
@@ -52,7 +55,12 @@ def scanned(monkeypatch, drives, start=(0.0, 0.0, 0.0), boards=BOARD, mapped=Tru
     for k, v in {"drive": drive, "look": see, "shown": shown, "place_of": lambda c, gid=None: truck[0], "say": lambda *a, **k: None}.items():
         monkeypatch.setattr(ts, k, v)
     a = SimpleNamespace(at=[AT[0], AT[1]], setup=pl.setup(REPO), repo=str(REPO), kind="scan")
-    asyncio.run(ts.scan(c, a))
+    for _ in range(1 + len(unseen) + sum(k[0] is ts.s.Passing for k in drives.values())):
+        try:
+            asyncio.run(ts.scan(c, a))
+            break
+        except ts.s.Passing:
+            pass
     return a.parts, went, looked, told
 
 
@@ -117,3 +125,73 @@ def test_a_stand_moved_to_where_the_platform_is_not_seen_is_not_driven_to(monkey
             asyncio.run(ts.drive(c, a, (7.26, 0.2, math.pi), [(4.4, 0.2, 0.0, 2.0, 0.8)]))
     assert ({"handoff": "goto"} in [f for _, f in c.asked]) is goes
     assert next(f for k, f in c.asked if k == "goto_set")["avoid"] == [[4.4, 0.2, 0.0, 2.0, 0.8]] and pg.SERVES is None and pg.KEEP_OFF == ()
+
+
+def test_a_scan_that_was_cut_goes_on_from_where_the_truck_stands(monkeypatch):
+    """The console gone in a drive and in a look: the same stand is driven to again, nothing seen is lost or looked at twice."""
+    long = [(0.0, 0.0, 1.7, 0.8)]
+    far = (-3.0, 0.0, 0.0)
+    whole = scanned(monkeypatch, {}, start=far, boards=long)
+    assert len(whole[1]) >= 2
+    parts, went, looked, _ = scanned(monkeypatch, {2: (ts.s.Passing, (0.9, 1.5, -0.6))}, unseen=(2,), start=far, boards=long)
+    assert went[1] == went[2] and went[:2] + went[3:] == whole[1]
+    assert looked[1] == looked[2] and looked[:2] + looked[3:] == whole[2]
+    assert parts == whole[0]
+
+
+@pytest.mark.parametrize("codes, ends, tries", [((4, 4, 0), 0, 3), ((4, 1), 1, 2), ((130,), 130, 1), ((4,) * 400, 4, None)])
+def test_a_cut_is_gone_on_over_for_five_minutes_and_nothing_else_is(monkeypatch, codes, ends, tries):
+    left, now, rolls = list(codes), [0.0], []
+
+    async def main_async(a, log):
+        return left.pop(0)
+
+    async def nap(_a, for_s):
+        now[0] += 2.0
+
+    async def rolled(a):
+        rolls.append(1)
+
+    for k, v in {"back": nap, "rolled": rolled}.items():
+        monkeypatch.setattr(ts, k, v)
+    monkeypatch.setattr(ts.d, "main_async", main_async)
+    monkeypatch.setattr(ts, "clock", lambda: now[0])
+    assert asyncio.run(ts.measured(SimpleNamespace(port=1), None)) == ends
+    done = len(codes) - len(left)
+    assert done == tries if tries else 300.0 <= now[0] < 310.0
+    assert len(rolls) == done  # before each: a console started anew has not seen the wheels count
+
+
+def test_the_wheels_are_asked_after_under_the_scans_own_name(monkeypatch, tmp_path):
+    """Else its own drive, kept by the console over a cut, holds the lease against it for two minutes (HIL 2026-12-31)."""
+    asked = {}
+
+    async def run(*argv, env=None):
+        async def wait():
+            return 0
+        asked.update(argv=argv, env=env)
+        return SimpleNamespace(wait=wait)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", run)
+    asyncio.run(ts.rolled(SimpleNamespace(port=1, repo=tmp_path, looks=tmp_path, runs_dir=tmp_path, log_dir=tmp_path)))
+    assert asked["env"]["HWDAY_ME"] == ts.s.ME and "PATH" in asked["env"] and "wheels" in asked["argv"]
+
+
+def test_what_the_scan_got_on_with_gives_it_its_five_minutes_again(monkeypatch):
+    a, now, n = SimpleNamespace(port=1), [0.0], [0]
+
+    async def main_async(a, log):
+        n[0] += 1
+        a.kept = SimpleNamespace(looks=n[0], tried=[])
+        return 0 if n[0] == 5 else 4
+
+    async def nap(_a, for_s):
+        now[0] += 200.0
+
+    async def rolled(a):
+        pass
+
+    for k, v in {"back": nap, "rolled": rolled, "clock": lambda: now[0]}.items():
+        monkeypatch.setattr(ts, k, v)
+    monkeypatch.setattr(ts.d, "main_async", main_async)
+    assert asyncio.run(ts.measured(a, None)) == 0 and n[0] == 5
