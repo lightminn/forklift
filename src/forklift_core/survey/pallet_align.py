@@ -33,6 +33,8 @@ BACK_LEAST_M = 0.003  # backing out: under this much room it stands for a person
 # 12-29 records), and 20 mm less stood for that on 12-29 with 27 mm left
 BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 5 mm on the
 # way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
+PLAY_ROLL_M = 0.03  # the first of a way out: the wheels take up their gears' play apart, by -9 to +5 mm in 14 ways out (2026-12-28 to 30), and roll
+# on alike. Reckoned as a turn that is 1.7 deg, 38 mm at the tips; the steering, straight, turns the truck by 0.1 deg over it
 BACK_LOST_M = 0.001  # a way out begun with less room than that stands only where so much of it goes: straight back the blades keep to their line
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
@@ -269,6 +271,11 @@ class WayOut:
         """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight). ``room0``: what the way out
         began with, where it is gone on with; None: what the first step has."""
         self.shape, self.least, self.yaw0, self.k0, self.room0 = shape, least, None, -bend, room0
+
+    def held(self, p, rolled_m: float):
+        """``p`` as the truck stands there: over the first ``PLAY_ROLL_M`` straight back what the wheels say of a turn is their play."""
+        self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
+        return p if self.k0 or rolled_m >= PLAY_ROLL_M else (p[0], p[1], self.yaw0)
 
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""

@@ -180,6 +180,47 @@ def test_wheels_that_begin_unevenly_do_not_stand_a_way_out_with_centimetres_left
         assert shape.room(p) > 0.020
 
 
+# ... and of 2026-12-30 21:54, off the pallet put down again: the right one first by 9 mm, at 3 cm it was made to stand
+WHEELS_FIRST_AGAIN = [(0.7, 0.1), (3.5, 5.0), (9.2, 16.9), (16.0, 24.8), (26.4, 35.3), (34.8, 44.0)]
+
+
+@pytest.mark.parametrize("room", [0.0256, 0.045])
+def test_a_wheel_that_takes_up_its_play_first_does_not_turn_the_blades(room):
+    """The steering stood 1.7 deg off straight: 4 cm turn the truck by 0.1 deg, the counts said 1.7, and of the room beside the blades
+    5 mm were reckoned left. A person had it go on, and it came straight out."""
+    shape = pa.BUNDLED
+    y = shape.side_room - room
+    p0 = (-(shape.axle_tip - 0.26), y, 0.0)
+    watch, p, last = pa.WayOut(shape, shape.room(p0)), p0, (0.0, 0.0)
+    on = [(a, a + 9.0) for a in range(45, 260, 10)]
+    for left, right in [(0.0, 0.0), *WHEELS_FIRST_AGAIN, *on]:
+        p = pa.carried(p, (last[0] - left) / 1000, (last[1] - right) / 1000, 0.53)
+        last, rolled = (left, right), (left + right) / 2000
+        p = watch.held(p, rolled)
+        assert not watch.step(p, rolled), (left, shape.room(p))
+        assert (shape.room(p) or room) > room - 0.004, (left, shape.room(p))
+    assert abs(math.degrees(p[2])) < 0.3
+
+
+@pytest.mark.parametrize("bend", [-0.065, 0.065])
+def test_a_turn_that_goes_on_past_the_play_still_stands_it(bend):
+    p, rolled = at(-0.275), 0.0
+    watch = pa.WayOut(S, S.room(p))
+    while not watch.step(p, rolled):
+        rolled += 0.001
+        p = watch.held(pa._on(p, -0.001, -bend), rolled)
+        assert S.room(p) is None or S.room(p) > 0.0, rolled
+        if S.room(p) is None:
+            return
+
+
+def test_a_way_out_on_a_bend_is_not_held_straight():
+    watch, p = pa.WayOut(S, 0.02, 0.06), at(-0.20)
+    watch.step(p, 0.0)
+    q = pa._on(p, -0.01, 0.06)
+    assert watch.held(q, 0.01) == q
+
+
 @pytest.mark.parametrize("least", [0.012, 0.015, 0.020])
 def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(least):
     y = next(y / 10000 for y in range(450) if S.room(at(-0.10, y=y / 10000)) <= least)
