@@ -54,7 +54,7 @@ def trailer_round(run, tmp_path, name, aside, monkeypatch, half, long_, inside, 
     monkeypatch.setattr(hil.bscan_t, "WALLS", WALLS)
     monkeypatch.setitem(DROPS, name, (*drop[:2], math.degrees(drop[2])))
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
-    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], 0.0, None, name),
+    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), (*ASIDE[aside][:2], math.degrees(ASIDE[aside][2])), 0.0, None, name),
                         calls=(("start", "--beside" if way == "out" else "--drop-beside", *beside),), seed=seed, zone=ZONE,
                         room=trailer, kept_blocks=trailer, time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)

@@ -1,5 +1,6 @@
 """M-b4: the teleoperated drive chain and the arc-bundle permission (plan B8); synthetic grids only."""
 
+import importlib.util
 import math
 
 import numpy as np
@@ -492,7 +493,8 @@ def _checked(bp):
     return {d: [(k, p.path_check, p._driven_since_m) for k, p in e["perms"]] for d, e in bp._cache.items()}
 
 
-@pytest.mark.parametrize("kernel, seed", [("numba", 0), ("numba", 1), ("numpy", 3), ("reference", 4)])
+@pytest.mark.parametrize("kernel, seed", [(k, s) for k, s in (("numba", 0), ("numba", 1), ("numpy", 3), ("reference", 4))
+                                          if k != "numba" or importlib.util.find_spec("numba")])
 def test_arcs_prepared_once_say_what_arcs_prepared_afresh_say(seed, kernel, monkeypatch):
     """The trailer of 2026-12-30: 14 arcs of 5 mm steps prepared anew at every scan took 29 ms of a cycle. A standing truck's
     are the same arcs: only the grid is read again. The same answers to the bit, whatever changes in between."""
@@ -505,7 +507,7 @@ def test_arcs_prepared_once_say_what_arcs_prepared_afresh_say(seed, kernel, monk
     monkeypatch.setattr(kernels, "_mode", kernel)
     fast = kernel == "numba"
     rng, cfg = np.random.default_rng(seed), replace(CONFIG, step_m=0.005 if fast else 0.05, shadow_band_m=0.1)
-    kept = td.BundlePermit(cfg, walk_mps=0.3)
+    kept, plain = td.BundlePermit(cfg, walk_mps=0.3), cfg
     pose, foot, check, curv, d = (0.3, 0.1, 0.02), FOOT, 0.2, bundle(0.0, 0.55, 0.1), 1
     for key in range(12 if fast else 6):
         snap = snapshot()
@@ -523,6 +525,8 @@ def test_arcs_prepared_once_say_what_arcs_prepared_afresh_say(seed, kernel, monk
             curv = bundle(rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), 0.1)
         elif what == 5:
             d = -d
+        if key == 6:
+            cfg = kept.config = replace(plain, envelope_offset_m=0.05)  # nobody does today
         kw = dict(pose=pose, curvatures=curv, direction=d, check_speed_mps=check, footprint=foot, own_footprint=BODY)
         fresh = td.BundlePermit(cfg, walk_mps=0.3)
         assert kept.limit(snap, key, 0.1, {"low": 0.1}, **kw) == fresh.limit(snap, key, 0.1, {"low": 0.1}, **kw)

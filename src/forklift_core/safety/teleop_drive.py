@@ -28,6 +28,7 @@ from forklift_core.control.drive_permission import (
 )
 from forklift_core.control.speed_chain import creep, slew_cap_stop
 from forklift_core.mission.permit_stop import blocked_rectangles
+from forklift_core.perf import RECORDING
 
 KAPPA_STEP = 0.05  # 1/m between the arcs of the bundle
 REFRESH_M = 0.25  # BundlePermit installs again after this much driving
@@ -323,7 +324,7 @@ class BundlePermit:
             length = walk + cfg.stopping.distance_m(check_speed_mps) + cfg.step_m
             perms, grid = [], {}
             # to the bit: a -0.0 is another pose. A truck that stands asks the same arcs of every scan's grid
-            asked = repr((tuple(map(float, pose)), direction, walk, length, footprint))
+            asked = (cfg, repr((tuple(pose), direction, walk, length, footprint)))
             if self._prepared.get(direction, (None,))[0] != asked:
                 self._prepared[direction] = (asked, {})
             arcs = self._prepared[direction][1]
@@ -333,8 +334,9 @@ class BundlePermit:
                 perm = DrivePermission(cfg)
                 if kappa not in arcs:
                     arcs[kappa] = (arc_poses(tuple(pose), kappa, direction, length, cfg.step_m)[0], {})
-                path, perm.kept_path = arcs[kappa]
-                perm.kept_grid = grid
+                path, kept = arcs[kappa]
+                if not RECORDING:  # two kernels side by side, or a dump, compare the permission with all it holds
+                    perm.kept_path, perm.kept_grid = kept, grid
                 perm.update(snapshot, path, footprint, own_footprint, current_pose=pose, direction=direction,
                             lookahead_m=walk)
                 perm.kept_path = perm.kept_grid = None  # what is asked of it later is asked from where the truck is then

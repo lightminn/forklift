@@ -469,6 +469,13 @@ def _parts_reach_batch(flat, ids, owner, poses, parts, margins, direction) -> np
 
 
 class DrivePermission:
+    # what a caller that asks the same path of one grid after another keeps between them (safety.teleop_drive.BundlePermit):
+    # ``kept_path``: this path's samples and checks, good for the one config, path_ahead, outline and length, no extra margin
+    # and no start-band anchor; ``kept_grid``: what every walk on this grid from this pose shares. None: found anew, as
+    # everywhere else. Here and not in __init__: a receiver dumped before them is replayed too
+    kept_path: dict | None = None
+    kept_grid: dict | None = None
+
     def __init__(self, config: PermissionConfig):
         self.config = config
         self.snapshot: GridSnapshot | None = None
@@ -484,12 +491,6 @@ class DrivePermission:
         # how often a walk ran with start-band cells released: the whole walk kept away ("passed") or it was cut where
         # the outline comes nearer to one of them ("capped") -- diagnostics only, never read by the checks
         self.release_stats = {"checks": 0, "passed": 0, "capped": 0}
-        # what a caller that asks the same path of one grid after another keeps between them (safety.teleop_drive.BundlePermit):
-        # ``kept_path``: this path's samples and checks, good for the one path_ahead, outline and length, no extra margin and
-        # no start-band anchor; ``kept_grid``: what every walk on this grid from this pose shares. None: found anew, as
-        # everywhere else
-        self.kept_path: dict | None = None
-        self.kept_grid: dict | None = None
 
     def note_standing(self, standing: bool, pose, correction_version: int) -> None:
         """The truck stands (or moves) at pose: the first standing tick latches the start-band release's anchor."""
