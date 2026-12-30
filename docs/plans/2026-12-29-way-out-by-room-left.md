@@ -122,7 +122,7 @@ poses on record:
 | stood after | 20, 5, 5 and 6 mm | 33 mm |
 
 In the four the wheels' difference within 3 cm was 8.9, 3.6, 1.6 and 1.4 mm with 26, 10, 6 and 4.3 mm of room at the start. The last of them (23:01, 4.3 mm) still
-stands for a person: there is less room than a truck may turn by. Letting it go on once more from where it stood gets it out too, but touched in 34 more
+stands for a person: there is less room than a truck may turn by. Letting it go on once more from where it stood gets it out too, but touched in 68 more
 of the 384 made-up turns up to 0.05 /m, so it was left. `BACK_LOST_M` stays 0.001.
 
 ## Review (Codex q105, 2026-12-30)
