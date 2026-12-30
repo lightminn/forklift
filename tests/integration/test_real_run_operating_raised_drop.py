@@ -86,7 +86,9 @@ def onto_the_stand_and_back(mcu_model, tmp_path, lift, *, speed=1.0, camera=None
     at = STAND if not drawn else [STAND[0] - DRAWN_SIZE[0] / 2 + FACE_IN_M[lift] + BUNDLED[0] / 2, 0.0, 0.0]
     drop_m = HIGH_M if lift == "truck_high" else DROP_M  # ``truck_high``: the forks stand at their very top on the way there
     back = lift != "truck_high"  # picked off one so high the pallet would be raised 4 cm: the operating run does not
-    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries,
+    # the truck's own layer file where the lift is the truck's: its clean_scan. The mapping goes by a lift's count, which that one has not: never on,
+    # it left the floor behind the truck unseen and a return stood 15 times for 32 s (the truck's four of 2026-12-28 and 29: 15 s in all)
+    site = Site(tmp_path / "site", cfg_over=None if timed else _approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries,
                 **({"product": f"{PRODUCT} ol=1"} if timed else {}),
                 **({"pallet_size": BUNDLED, "pallet_kind": "bundled"} if drawn else {}))
     if drawn:
@@ -180,7 +182,7 @@ def test_the_truck_days_board_with_its_far_end_unseen_is_put_on(mcu_model, tmp_p
     """One mission from the floor beside it onto the board and home: the ways keep off what may go on behind it, which takes neither the way
     before it nor the place on it. ``as_measured``: beside it, for the ways and the time."""
     there, stop, answered, seen = tmp_path / "under_the_forks", threading.Event(), [], set()
-    site = Site(tmp_path / "site", cfg_over=_approved_inside_free(_board_lift_identity(mcu_model)), record_over=carries, product=f"{PRODUCT} ol=1",
+    site = Site(tmp_path / "site", record_over=carries, product=f"{PRODUCT} ol=1",
                 pallet_size=BUNDLED, pallet_kind="bundled", bounds=[-3.0, 6.0, -3.0, 3.0])  # it turns behind its start: 1 m there stopped it
     put_platform(site.bundle_root, site.map_id, {"id": "board", "pose": on_board(BOARD_DRAWN_M / 2), "surface_m": BOARD_M, "depth_m": BOARD_DRAWN_M,
                                                  "width_m": 0.80, **({"unseen": unseen} if unseen else {})})
