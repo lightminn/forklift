@@ -48,6 +48,24 @@ def test_the_board_of_two_widths_is_two(off):
     assert big[4] == small[4] == () and abs(area(big) + area(small) - 0.90 * 0.81 - 0.41 * 0.41) < 0.05
 
 
+@pytest.mark.parametrize("off", [0.0, 1.0])
+def test_a_step_is_drawn_where_it_is_and_not_at_the_next_strip(off):
+    """The two edges where the board's second part begins, at every cm across: from strip to strip they were up to 7.5 cm off (HIL 2026-12-31)."""
+    got = []
+    for cm in range(-8, 9):
+        step = cm / 100
+        m, at = together([(0.0, 0.0, 0.9, 0.81), (0.655, (step + 0.405) / 2, 0.41, 0.405 - step)], [(-3.0, 1.2), (3.0, 1.4), (-90.0, 1.4)], off)
+        parts = m.parts()
+
+        def on(x, y):
+            x, y = turned(x, y, at[2])
+            return np.any([(abs(u) < p.depth / 2) & (abs(v) < p.width / 2) for p in parts  # noqa: B023
+                           for u, v in [turned(x + at[0] - p.x, y + at[1] - p.y, -p.yaw)]], axis=0)  # noqa: B023
+        across, along = np.arange(-0.4, 0.4, 0.005), np.arange(0.3, 0.9, 0.005)
+        got.append((float(across[on(0.65, across)].min()) - step, float(along[on(along, -0.25)].max()) - 0.45))
+    assert np.abs(got).max() < 0.035, got
+
+
 def test_what_nobody_saw_is_said():
     m, at = together([(0.0, 0.0, 1.6, 0.8)], [(0.0, 1.5)])
     (_, _, d, w, unseen), = as_drawn(m.parts(), at)

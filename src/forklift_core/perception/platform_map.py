@@ -253,6 +253,30 @@ class PlatformMap:
         w = max((w + math.radians(q) for q in np.arange(-1.0, 1.01, 0.25)), key=lines)
         return w, w + math.pi / 2
 
+    @staticmethod
+    def _steps(ends, at, strip, u, v, one, floor):
+        """``at``, where one rectangle ends across and the next begins, moved from between two strips to where most of the cells
+        between their ends are on the right side: by whole strips a step was drawn up to 7 cm off."""
+        at = list(at)
+        for k in range(1, len(at) - 1):
+            (a0, _), (b0, _) = ends[k - 1]
+            (a1, _), (b1, _) = ends[k]
+            can = at[k] + np.arange(-3.0, 3.01, 0.125) * strip
+            can = can[(can > at[k - 1] + strip) & (can < at[k + 1] - strip)]
+            wrong, n, rows, sides = np.zeros(len(can)), 0, 0.0, set()
+            for low, high, first in ((min(b0, b1), max(b0, b1), b0 > b1), (min(a0, a1), max(a0, a1), a0 < a1)):
+                q = (u > low + CELL_M) & (u < high - CELL_M) & (v > max(at[k - 1], can[0] - strip)) & (v < min(at[k + 1], can[-1] + strip)) & (one | floor)
+                if q.any():
+                    sides.add(first)
+                    rows += (high - low) / CELL_M
+                n += int(q.sum())
+                wrong += ((v[q][:, None] < can) != (one[q] == first)[:, None]).sum(0)
+            if n >= EDGE_LEAST:
+                low, high = (float(f(can[wrong <= wrong.min() + rows / 2])) for f in (np.min, np.max))  # but for a stray cell in some rows
+                mid = (low + high) / 2  # nothing seen between the top and the floor past it: where the top ends, as at the other ends
+                at[k] = mid if len(sides) > 1 else min(mid, low + CELL_M / 2) if True in sides else max(mid, high - CELL_M / 2)
+        return at
+
     def _cut(self, gx, gy, one, floor, clear, w):
         """(what it costs, the rectangles) with the strips along ``w``."""
         x0, y0 = float(gx[one].mean()), float(gy[one].mean())
@@ -304,16 +328,15 @@ class PlatformMap:
                 if can:
                     best[m, j] = min(can, key=lambda q: q[0])
         cost, cuts = min((best[m, n] for m in range(1, PARTS + 1) if (m, n) in best), key=lambda q: q[0])
-        parts = []
-        for i, j in cuts:
+        parts, at = [], self._steps([table[q][1] for q in cuts], [lo + i * strip for i, _ in cuts] + [hi], strip, u, v, one, floor)
+        for (i, j), lo_, hi_ in zip(cuts, at, at[1:], strict=False):
             (a, a_seen), (b, b_seen) = table[i, j][1]
             along = (u > a) & (u < b) & (clear | one)  # the floor there, or another part of it
-            lo_, hi_ = lo + i * strip, lo + j * strip
             beside = {"right": along & (v < lo_ - CELL_M) & (v > lo_ - next_((a + b) / 2, lo_, -1, 1)), "left": along & (v > hi_ + CELL_M) & (v < hi_ + next_((a + b) / 2, hi_, 1, 1))}
             seen = {"front": a_seen, "back": b_seen,
                     **{k: _all_along(np.unique(np.floor((u[q] - a) / STRIP_M)), (b - a) / STRIP_M, STRIP_M) for k, q in beside.items()}}
-            px, py = _turned((a + b) / 2, lo + (i + j) / 2 * strip, w)
-            parts.append(Part(*(float(q) for q in (x0 + px, y0 + py, math.remainder(w, 2 * math.pi), b - a, (j - i) * strip)), tuple(k for k in seen if not seen[k])))
+            px, py = _turned((a + b) / 2, (lo_ + hi_) / 2, w)
+            parts.append(Part(*(float(q) for q in (x0 + px, y0 + py, math.remainder(w, 2 * math.pi), b - a, hi_ - lo_)), tuple(k for k in seen if not seen[k])))
         return cost, parts
 
 
