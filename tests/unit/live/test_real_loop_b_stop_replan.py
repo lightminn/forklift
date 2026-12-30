@@ -403,3 +403,31 @@ def test_the_short_moves_share_stays_with_other_pallets_on_the_map(monkeypatch):
     run_until(r, lambda: len(seen) >= 2 or ended(r), limit=20000)
     assert not ended(r) and all(own < 0.55 * whole for own, whole, _ in seen)
     assert [looked for *_, looked in seen] == [[[1, 0, 0.4]], [[1, 0, 0.4]]] or seen[1][2] == [[1, 0, 0.4]]
+
+
+def test_in_a_narrow_aisle_the_stop_asks_the_aisles_own_searches_first_and_the_long_ones_later(monkeypatch):
+    """HIL 2.35 m, 2026-12-31: 303 s each for two stops on the way, where the preparation had found its way in 78 s."""
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+    ask = r.core._b_approach_payload  # noqa: SLF001
+
+    def narrow(*a, **kw):
+        out = ask(*a, **kw)
+        return {**out, "args": (*out["args"][:-1], replace(out["args"][-1], spot_turns=True))}
+    r.core._b_approach_payload = narrow  # noqa: SLF001
+    r.stop_answers = [lambda pend: PlanResult(False, "approach:ladder_stopped", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                              np.empty(0), 0.0, 0)] * 400
+    steps, submit = [], r.jobs.submit
+
+    def spy(name, payload):
+        if name == "plan_approach":
+            steps.append(payload["args"][-1].ladder_steps)
+        return submit(name, payload)
+    r.jobs.submit = spy
+    run_until(r, lambda: None in steps or ended(r), limit=40000)
+    assert not ended(r) and set(steps[:-1]) == {0} and r.core.stop_need["again"] == 3

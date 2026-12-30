@@ -12730,6 +12730,10 @@ class MissionCore:
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
             payload["kwargs"].pop("read_half_rad", None)  # the way it is on goes to the stand
+            if self._goes_on() and getattr(payload["args"][-1], "spot_turns", False) and sn.get("again", 0) % 4 != 3:
+                # a narrow aisle's own searches, as before it set off: with the long ones before the least clearance's it stood
+                # twice 300 s in 2.35 m. They come after three rounds with no way
+                payload["args"] = (*payload["args"][:-1], replace(payload["args"][-1], ladder_steps=0))
             if self.real_transport_core():
                 # it stands, as a mission that is to begin does: a last try at less clearance. Without it an aisle's stop had no way
                 # out in 0.1 s that the preparation had found, 45 times over (2026-12-29)
