@@ -35,6 +35,19 @@ def test_pick_odom_needs_both_ends_and_an_unbroken_span():
     assert srs.pick_odom(excluded, 0.012, 0.039, 0.025) == (None, "broken")
 
 
+def test_pick_odom_takes_a_scan_the_truck_stood_through_though_states_came_late():
+    """As the layer places it (the loop's ``place_scan``): the map taking a scan that SLAM drops ends the wait for SLAM."""
+    at = (1.0, 0.5, 0.1)
+    h = [entry(0.01 * k, 0.01 * k + 0.005, at, inc=k not in (2, 3)) for k in range(6)]
+    assert srs.pick_odom(h, 0.016, 0.029, 0.02) == (at, None)
+    assert srs.pick_odom(h[:4], 0.016, 0.029, 0.02) == (None, "not_yet")  # the first in time after is still to come
+    for k, new in ((2, entry(0.02, 0.025, (1.001, 0.5, 0.1), inc=False)), (4, entry(0.04, 0.045, (1.001, 0.5, 0.1))),
+                   (4, entry(0.04, 0.045, at)[:6] + (False,)),  # the wheels turned against each other, read after the scan
+                   (3, entry(0.03, 0.035, at, inc=False)[:6] + (False,)), (3, entry(0.03, 0.035, at, cont=False))):
+        assert srs.pick_odom(h[:k] + [new] + h[k + 1:], 0.016, 0.029, 0.02) == (None, "broken")
+    assert srs.pick_odom([e[:4] + (False,) + e[5:] for e in h], 0.016, 0.029, 0.02) == (None, "broken")
+
+
 def test_the_layer_and_slam_place_the_laser_at_the_same_pose():
     """Design 6.1, 1: a non-zero offset and yaw -- the laser in the odometry frame is the same whether reached from
     the rear axle (the layer's mount) or from base_link (the bridge's static TF)."""
