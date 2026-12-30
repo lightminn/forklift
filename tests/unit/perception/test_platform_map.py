@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from forklift_core.perception.platform_map import PlatformMap
+from forklift_core.perception.platform_map import PlatformMap, _all_along
 from forklift_core.perception.platform_outline import cells
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "integration"))
@@ -121,3 +121,50 @@ def test_crumbs_of_an_edge_seen_do_not_open_that_side_again(seed):
         m.add(got[0], s, (lens, 0.0), *got[1:])
     p, = m.parts()
     assert p.unseen == ()
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("back", [0.0, 0.12])
+def test_a_board_on_its_corner_keeps_its_heading_in_one_look(back, seed):
+    """The HIL of 2026-12-30: 32 of 40 such looks drew it along the map's rows, in three steps, 8 of them with every side seen."""
+    at, lens, r = (-2.4, -0.6, math.radians(-30.0)), 0.959, np.random.default_rng(seed)
+    s = (-0.124 + back + r.uniform(-0.02, 0.02), -0.038 + r.uniform(-0.02, 0.02), -2.924 + r.uniform(-0.02, 0.02))
+    m = PlatformMap((-2.35, -0.513))
+    got = cells(look(s, [(0.0, 0.0, 0.8, 1.2)], at, seed=seed, lens_x=lens), (lens, 0.0, 0.33))
+    m.add(got[0], s, (lens, 0.0), *got[1:])
+    p, = m.parts()
+    assert abs(math.remainder(p.yaw - at[2], math.pi / 2)) < math.radians(2.5)
+    assert p.unseen or sorted((p.depth, p.width)) == pytest.approx([0.8, 1.2], abs=0.06)
+
+
+@pytest.mark.parametrize("off", [0.0, 1.0])
+def test_a_long_board_goes_on_as_far_as_its_top_was_seen(off):
+    """Two looks from its front, 1.3 m of its 1.7 m in view: it ended at the first gap between two pixel rows, 0.94 to 1.10 m."""
+    m, at = together([(0.0, 0.0, 1.7, 0.8)], [(0.0, 1.85), (2.0, 1.85)], off)
+    (x, _, d, w, unseen), = as_drawn(m.parts(), at)
+    assert unseen in (("front",), ("back",)) and 1.2 < d < 1.4 and abs(w - 0.8) < 0.06
+    assert abs(x - d / 2 + 0.85) < 0.06  # its front stays
+
+
+def slope(ends_at, seen_to, clean):
+    """A board 0.8 m wide from x = 1, its top turning into floor over 0.3 m about ``ends_at`` as on the truck's own pictures; what is
+    farther than ``seen_to`` is in no picture. ``clean``: floor beyond the slope."""
+    x, y = np.meshgrid(np.arange(0.61, seen_to, 0.02), np.arange(-0.69, 0.7, 0.02), indexing="ij")
+    on = np.where((x > 1.0) & (abs(y) < 0.4), np.clip(0.5 - (x - ends_at) / 0.3, 0.0 if clean else 0.38, 1.0), 0.0)
+    m = PlatformMap((1.4, 0.0))
+    m.add(np.column_stack((x.ravel(), y.ravel(), on.ravel())), (0.0, 0.0, 0.0), (0.2, 0.0), 0.03, 0.33)
+    return m.parts()
+
+
+def test_a_far_end_is_seen_where_clean_floor_lies_behind_it():
+    """One look of the truck day drew the far end where its slope was half way down, the floor behind it in no picture."""
+    p, = slope(1.9, 2.3, True)
+    assert p.unseen == () and p.depth * p.width == pytest.approx(0.9 * 0.8, abs=0.05)
+    p, = slope(1.9, 1.96, False)
+    assert len(p.unseen) == 1
+
+
+def test_a_stretch_nobody_saw_keeps_a_side_open():
+    assert _all_along(np.arange(20), 20, 0.04) and _all_along(np.r_[0:8, 12:20], 20, 0.04)
+    assert not _all_along(np.arange(14), 20, 0.04) and not _all_along(np.r_[0:7, 13:20], 20, 0.04)
+    assert not _all_along(np.array([], int), 20, 0.04) and not _all_along(np.arange(0, 20, 3), 20, 0.04)

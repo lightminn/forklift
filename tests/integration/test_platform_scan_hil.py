@@ -128,6 +128,6 @@ def test_a_platform_touched_on_the_map_is_gone_round_and_measured(run, tmp_path,
     assert gap > 0.03, evidence  # nothing but this tells the truck of a platform
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
     if name == "long_and_shut_in":  # its back is seen from nowhere the truck can go: said, and guessed no farther than was seen
-        assert same > 0.6 and over == 0 and (unseen == ["back"] or unseen == [] and short == 0), evidence
+        assert same > 0.6 and over == 0 and (unseen in (["back"], ["front"]) or unseen == [] and short == 0), evidence  # by which way its yaw is
     else:
         assert same > 0.88 and short == over == 0 and unseen == [], evidence
