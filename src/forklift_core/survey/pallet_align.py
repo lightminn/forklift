@@ -33,8 +33,8 @@ BACK_LEAST_M = 0.003  # backing out: under this much room it stands for a person
 # 12-29 records), and 20 mm less stood for that on 12-29 with 27 mm left
 BACK_FIRST_M = 0.006  # the same before it is 10 cm out, where nothing says yet how much it turns: 0.08 /m takes 5 mm on the
 # way the stop itself needs; the counts' longest steps (25 mm) come on top and are left to the person (plan D5)
-PLAY_ROLL_M = 0.03  # the first of a way out: the wheels take up their gears' play apart, by -9 to +5 mm in 14 ways out (2026-12-28 to 30), and roll
-# on alike. Reckoned as a turn that is 1.7 deg, 38 mm at the tips; the steering, straight, turns the truck by 0.1 deg over it
+PLAY_ROLL_M, PLAY_RAD, PLAY_BEND = 0.03, 0.017, 0.04  # the first of a way out, the wheels take up their gears' play apart, by -9 to +5 mm in 14 ways
+# out (2026-12-28 to 30), and roll on alike. Reckoned as a turn that is 1 deg, 22 mm at the tips. The truck itself turned by 0.037 /m at most (18 ways out)
 BACK_LOST_M = 0.001  # a way out begun with less room than that stands only where so much of it goes: straight back the blades keep to their line
 FAR_PAD_M = 0.15  # the pallet is planned larger by on every side after a far look (4 cm, 4 deg and worse)
 STRAIGHTS_M = (0.80, 0.60, 0.40, 0.20)  # the last straight before the stand: the first with a plan
@@ -271,11 +271,26 @@ class WayOut:
         """``bend``: 1/m, the steering it is backed out on; what it turns by until the wheels say (0: straight). ``room0``: what the way out
         began with, where it is gone on with; None: what the first step has."""
         self.shape, self.least, self.yaw0, self.k0, self.room0 = shape, least, None, -bend, room0
+        self.counted, self.past, self.gave = 0.0, None, None  # ``held``'s: the turn by the counts, that and the way at the play's end, the last heading
 
     def held(self, p, rolled_m: float):
-        """``p`` as the truck stands there: over the first ``PLAY_ROLL_M`` straight back what the wheels say of a turn is their play."""
-        self.yaw0 = p[2] if self.yaw0 is None else self.yaw0
-        return p if self.k0 or rolled_m >= PLAY_ROLL_M else (p[0], p[1], self.yaw0)
+        """``p``, the pose carried on from the one given back last, turned by no more than the truck turns with its steering straight
+        (``PLAY_BEND``, or what the counts say since ``PLAY_ROLL_M`` where that is more; twice that on, what they say): the rest is the wheels' play,
+        up to ``PLAY_RAD``."""
+        if self.k0:
+            return p
+        if self.gave is None:
+            self.yaw0 = self.gave = p[2]
+        self.counted += _wrap(p[2] - self.gave)
+        if rolled_m < PLAY_ROLL_M or self.past is None:
+            self.past = (self.counted, rolled_m)
+        since = rolled_m - self.past[1]
+        rate = (self.counted - self.past[0]) / since if since >= PLAY_ROLL_M else 0.0
+        bend = max(PLAY_BEND, abs(rate))
+        turned = rate * rolled_m if since >= 2 * PLAY_ROLL_M else min(max(self.counted, -bend * rolled_m), bend * rolled_m)
+        turned = min(max(turned, self.counted - PLAY_RAD), self.counted + PLAY_RAD)
+        self.gave = self.yaw0 + turned
+        return p[0], p[1], self.gave
 
     def step(self, p, rolled_m: float) -> bool:
         """``rolled_m``: backwards since it began, positive."""
