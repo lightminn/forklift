@@ -16,12 +16,13 @@ def chair_rig(monkeypatch, answer_s=0.0, status="approach:invalid_goal", shut=SH
     nothing tried had a way; with it gone, the way."""
     monkeypatch.setattr(Plan, "success", property(lambda self: self.status == "success"))
     r = press_rig()
-    r.asks, r.chair, r.missed, plain, way = [], True, False, r.jobs.submit, r.plan  # ``missed``: the looks do not see it
+    r.asks, r.steps, r.chair, r.missed, plain, way = [], [], True, False, r.jobs.submit, r.plan  # ``missed``: the looks do not see it
     none = SimpleNamespace(success=False, status=status, approach=None)
 
     def submit(name, payload):
         job = plain(name, payload)
         if name == "plan_approach":
+            r.steps.append(getattr(payload["args"][-1], "ladder_steps", None))
             r.asks.append((r.loop._t(r.now), bool(payload.get("tells")), job, r.chair))  # noqa: SLF001
         return job
 
@@ -170,3 +171,49 @@ def test_a_stop_ends_it(monkeypatch):
     r.say("stop")
     seconds(r, 2.0)
     assert r.core.commands.status not in ("accepted", "preparing", "running") and wait(r) is None
+
+
+def _narrow(monkeypatch, answer_s, narrow=True):
+    from dataclasses import replace
+
+    from forklift_core.mission import core as mc
+
+    ask = mc.MissionCore._b_approach_payload  # noqa: SLF001
+
+    def payload(self, *a, **kw):
+        out = ask(self, *a, **kw)
+        world, config = out["args"]
+        return {**out, "args": (world, replace(config, spot_turns=narrow))}
+
+    monkeypatch.setattr(mc.MissionCore, "_b_approach_payload", payload)
+    r = chair_rig(monkeypatch, answer_s=answer_s, status="approach:ladder_stopped", shut=None)
+    return r
+
+
+def test_in_a_narrow_aisle_the_long_search_comes_once_after_the_short_ones(monkeypatch):
+    """docs/plans/2026-12-31-narrow-aisle-approach.md: the same seven minutes were asked for again and again for 25 minutes. First the
+    aisle's own searches, then once the long one, at once, and from then on what may have changed meanwhile, by the first alone."""
+    r = _narrow(monkeypatch, answer_s=5.0)
+    seconds(r, 60.0)
+    assert r.steps[:4] == [0, None, 0, 0]
+    at = [t for t, *_ in r.asks]
+    assert at[1] - at[0] < 5.5 and at[2] - at[1] > 14.0  # the long one at once, the next ones after the usual wait
+    assert r.core.commands.status == "preparing"
+
+
+def test_the_page_is_told_which_search_runs_in_a_narrow_aisle(monkeypatch):
+    r = _narrow(monkeypatch, answer_s=10.0)
+    seconds(r, 7.0)
+    assert wait(r)["search"] == {"narrow": True, "long": False, "n": 1}
+    seconds(r, 7.0)
+    assert wait(r)["search"] == {"narrow": True, "long": True, "n": 2} and wait(r)["no_way"]["tries"] == 1
+    seconds(r, 9.0)
+    assert wait(r)["search"] is None and wait(r)["no_way"]["tries"] == 2  # between two of them
+    assert wait(r)["no_way"]["narrow"] is True
+
+
+def test_elsewhere_the_search_goes_as_far_as_before(monkeypatch):
+    r = _narrow(monkeypatch, answer_s=5.0, narrow=False)
+    seconds(r, 40.0)
+    assert len(r.steps) >= 2 and set(r.steps) == {None}
+    assert "search" not in wait(r) or not (wait(r)["search"] or {}).get("narrow")

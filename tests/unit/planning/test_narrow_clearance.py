@@ -41,3 +41,24 @@ def test_a_narrow_way_is_looked_for_wider_than_the_permission_asks_then_at_what_
 @pytest.mark.parametrize("clearance, searched", [(0.10, 0.05), (0.04, 0.04)])
 def test_elsewhere_the_approach_is_searched_at_half_its_stopping_gap_as_before(monkeypatch, clearance, searched):
     assert {row[0] for row in asked(monkeypatch, PlannerConfig(clearance_m=clearance))} == {searched}
+
+
+@pytest.mark.parametrize("status, told", [("timeout", pm.LADDER_STOPPED), ("no_path", pm.LADDER_STOPPED), ("invalid_goal", "invalid_goal")])
+def test_a_narrow_search_may_be_asked_for_without_the_ladder_after_it(monkeypatch, status, told):
+    """docs/plans/2026-12-31-narrow-aisle-approach.md: the ladder takes minutes, and stood before the search at the clearance that had
+    a way in 15 s."""
+    monkeypatch.setattr(pm, "_narrow_search", lambda *a, **kw: pm.PlanResult(False, status, *_nothing()))
+    ladder = []
+    monkeypatch.setattr(pm, "plan_hybrid_astar", lambda *a, **kw: ladder.append(1) or pm.PlanResult(False, "no_path", *_nothing()))
+    config = PlannerConfig(clearance_m=0.06, spot_turns=True)
+    ask = (Pose2D(0.0, 0.0, 0.0), Pose2D(1.0, 0.0, 0.0), [], pm.SyntheticMissionGeometry().unloaded_footprint, Bounds(-5.0, 5.0, -5.0, 5.0))
+    got = pm._search(*ask, replace(config, ladder_steps=0))  # noqa: SLF001
+    assert not got.success and got.status == told and not ladder
+    pm._search(*ask, config)  # noqa: SLF001
+    assert ladder
+
+
+def _nothing():
+    import numpy as np
+
+    return np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0

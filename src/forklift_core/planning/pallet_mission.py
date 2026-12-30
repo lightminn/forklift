@@ -254,6 +254,10 @@ def _search(
             if isinstance(deadline, SearchBudget):
                 deadline.spent_s.append(time.monotonic() - began)
             return replace(got, analytic_expansion_interval=config.analytic_expansion_interval, search_attempts=())
+        if config.ladder_steps == 0:
+            if isinstance(deadline, SearchBudget):
+                deadline.spent_s.append(time.monotonic() - began)
+            return replace(got, status=LADDER_STOPPED if got.status in (*_RETRIED_STATUSES, "timeout") else got.status, search_attempts=())
         if isinstance(deadline, op.WayLimit):
             deadline.given_s += time.monotonic() - began  # as the margin rung's
     budget = deadline if isinstance(deadline, SearchBudget) else None

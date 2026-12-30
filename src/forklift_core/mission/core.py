@@ -13765,8 +13765,17 @@ class MissionCore:
         if job == "plan_approach" and self.real_transport_core() and (inputs.get("b") or {}).get("goes_on") \
                 and not (self.no_way is not None and self.no_way["mission_id"] == cmds.mission_id and self.no_way["more"]):
             payload["tells"] = True  # what stands where it is to stand is said at once, before the long searches
+        narrow = None
+        if job == "plan_approach" and self.real_transport_core() and (inputs.get("b") or {}).get("goes_on") \
+                and getattr(payload["args"][-1], "spot_turns", False) and (inputs.get("b") or {}).get("relook_m") is None:
+            # a narrow aisle's own searches first, at every clearance; the long one, minutes of it, once, where they have none
+            # (docs/plans/2026-12-31-narrow-aisle-approach.md)
+            nw = self.no_way if self.no_way is not None and self.no_way["mission_id"] == cmds.mission_id else None
+            narrow = "long" if nw is not None and nw.get("long") == "next" else "short"
+            if narrow == "short":
+                payload["args"] = (*payload["args"][:-1], replace(payload["args"][-1], ladder_steps=0))
         self._request("prepare", job, payload, t, rear, self._applied_now(),
-                      {"inputs": inputs,
+                      {"inputs": inputs, "narrow": narrow,
                        "targets_revision": self.targets.revision if targets_revision is None else targets_revision,
                        "loaded": job == "loaded_delivery", "known": job in ("plan_transport", "plan_approach"),
                        "kind": kind if kind is not None else ("B" if job == "plan_approach" else None)})
@@ -14275,8 +14284,10 @@ class MissionCore:
             nw["need"] = self.NO_WAY_CLEAR
         elif nw.get("opened"):
             nw["need"] *= 2  # it was there after all
+        if not more and p.ctx.get("narrow"):  # the long search once, at once
+            nw["long"] = "next" if p.ctx["narrow"] == "short" and nw.get("long") is None else "done"
         nw.update(status=str(res.status), shut=shut, more=more, look_s=float(t), clear=0, opened=False,
-                  again_s=float(t) + (0.0 if more else self.NO_WAY_AGAIN_S), tries=nw["tries"] + (not more))
+                  again_s=float(t) + (0.0 if more or nw.get("long") == "next" else self.NO_WAY_AGAIN_S), tries=nw["tries"] + (not more))
         self.hooks.warn(t, "prepare_no_way", {"ways": [{"stage": "approach", "status": str(res.status)}], "waits": True,
                                               **({} if shut is None else {"at": list(shut["at"])})})
         return True
@@ -14295,9 +14306,17 @@ class MissionCore:
             nw["shut"]["at"] = list(at)
         if nw["clear"] < nw["need"]:
             return False
-        nw.update(again_s=float(t), more=False, shut=None, opened=True)
+        nw.update(again_s=float(t), more=False, shut=None, opened=True, long=None)
         self.prepare_attempts = 0  # the search broken off for it is no input that changed
         return True
+
+    def narrow_search(self) -> dict | None:
+        """The search for a way to the pallet that runs now in a narrow aisle: whether it is the long one, and which it is."""
+        p = self.pending
+        if p is None or p.site != "prepare" or not p.ctx.get("narrow"):
+            return None
+        nw = self.no_way if self.no_way is not None and self.no_way["mission_id"] == self.commands.mission_id else {}
+        return {"narrow": True, "long": p.ctx["narrow"] == "long", "n": int(nw.get("tries", 0)) + 1}
 
     def waits_for_a_way(self) -> bool:
         """The mission stands in its preparation with no way yet, nothing begun."""

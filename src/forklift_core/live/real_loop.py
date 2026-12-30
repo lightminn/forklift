@@ -10685,13 +10685,14 @@ class RealLoop:
             return {"on": "scans", "since_s": float(t - self._scans_away["since_s"]), "dropped": int(p["dropped"])}
         nw = self.core.no_way
         if nw is not None and nw["mission_id"] == cmds.mission_id:  # something stands there: said at once
-            return {"on": "way", "since_s": float(t - p["t0"]), "dropped": int(p["dropped"]), "no_way": {
+            return {"on": "way", "since_s": float(t - p["t0"]), "dropped": int(p["dropped"]), "search": self.core.narrow_search(), "no_way": {
                 "status": nw["status"], "since_s": float(t - nw["since_s"]), "tries": int(nw["tries"]), "opened": bool(nw["opened"]),
+                "narrow": nw.get("long") is not None,  # a narrow aisle's own searches had none
                 "at": None if nw["shut"] is None else [float(v) for v in nw["shut"]["at"]]}}
         if t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
-                "dropped": int(p["dropped"])}
+                "dropped": int(p["dropped"]), "search": self.core.narrow_search()}
 
     def _plan_wait_view(self, t: float) -> dict | None:
         """The truck of a running mission stands for a plan (docs/plans/2026-12-17-standing-detour-second-try.md): the
