@@ -233,14 +233,45 @@ def test_a_raise_broken_off_is_pressed_on_with_and_never_begun_from_the_floor_ag
 
 
 @pytest.mark.parametrize("on, share", [(0.18, 0.8), (0.18, 0.5), (0.05, 0.3)])
-def test_a_raise_no_record_tells_of_begins_from_the_floor_by_itself(go, monkeypatch, on, share, capsys):  # noqa: F811
-    """The machine went off in the press: where the camera does not tell, down to the floor and up again, nobody asked to."""
-    lift = Lift(go, monkeypatch, on, high=on * share)
+@pytest.mark.parametrize("floor", [True, False])
+def test_a_raise_no_record_tells_of_goes_on_from_the_floor_seen_or_else_from_down_there(go, monkeypatch, on, share, floor):  # noqa: F811
+    """The machine went off in the press: from where the camera has them over the platform or the room's floor; neither seen, down first with
+    the current watched (Codex 2026-12-30: 4.9 s of pressing on the floor otherwise). Nobody is asked to."""
+    import pallet_ready
+
+    lift, downs, ask = Lift(go, monkeypatch, on, high=on * share), [], pg.ask
+
+    async def lower(c, a):
+        downs.append(a.high)
+        lift.high = 0.0
+
+    async def seen(c, a, expect, wait, on_m=0.0):
+        return await ask(c, a, expect, wait, on_m) if on_m or floor or downs else {"lens_m": None}
+
+    monkeypatch.setattr(pallet_ready, "lower", lower)
+    monkeypatch.setattr(pg, "ask", seen)
     pg.note(go.a, stage="raise", left_s=2.0, press=[1, 2])
     monkeypatch.setattr(pg, "lift_drove", lambda *a, **k: None)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
     assert abs(lift.high - on - pg.OVER_M) <= pg.OVER_OFF_M + 1e-9
-    assert ("다시 올립니다" in capsys.readouterr().out) == (abs(on - on * share) >= min(0.04, 0.012 + 0.15 * on))  # nearer than that the camera tells
+    near = abs(on - on * share) < min(0.04, 0.012 + 0.15 * on)  # the camera tells from the platform
+    assert downs == ([] if floor or near else [None])
+
+
+@pytest.mark.parametrize("at_m", [0.225, 0.16, 0.10])
+def test_a_way_down_beside_the_platform_cut_goes_on_by_the_camera(go, monkeypatch, at_m):  # noqa: F811
+    """Codex 2026-12-30: no record of the press, and the 2.5 s of it were taken as driven: carried 12 cm higher than noted."""
+    lift = Lift(go, monkeypatch, 0.12, high=at_m)
+
+    async def forks_high(c, a, face):
+        return lift.high
+
+    monkeypatch.setattr(pg, "forks_high", forks_high)
+    monkeypatch.setattr(pg, "since", lambda a, c, pa, m: tuple(m["pose"]))
+    go.a.off_cm, at = 40.0, [-1.4, 0.0, 0.0]
+    pg.note(go.a, pose=at, counts=[0, 0], boot=7, stage="clear", left_s=1.8, press=[1, 2], clear={"x0": -0.9, "pose": at, "counts": [0, 0], "boot": 7, "off": True})
+    asyncio.run(pg.clear(go.c, None, go.a, go))
+    assert lift.high == pytest.approx(min(at_m, pg.noted(go.a)["height_m"]), abs=0.005)
 
 
 def test_forks_there_already_are_not_raised_again(go, monkeypatch):  # noqa: F811

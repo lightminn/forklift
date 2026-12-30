@@ -86,7 +86,7 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, kept_blocks=(), time_s=1500.0):  # noqa: F811
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, kept_blocks=(), time_s=1500.0, trouble=None):  # noqa: F811
     """One round; ``kept_blocks``: what stands there though on the floor before the pallet; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
@@ -99,7 +99,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
         cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
         threading.Thread(target=cam.loop, daemon=True).start()
-        asyncio.run(rolled_a_little(port))
+        if trouble is None or "--ready" not in calls[0]:  # else the round's own first stage does, with the link gone in it
+            asyncio.run(rolled_a_little(port))
         kept["began"] = truth.now()
         where = ["--port", str(port), "--repo", str(REPO), "--looks", str(looks), "--runs-dir", str(base / "a" / "runs"), "--log-dir",
                  str(base / "logs")]
@@ -135,7 +136,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         mp.setattr(hil, "ZONE", zone)
         mp.setattr(hil.tb, "open_press_board", lambda product: True)
         try:
-            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=time_s, zone=zone, platforms=platforms,
+            a = _attempt(run, base / "a", drive=drive, friction=STIFF, view="measured", real=True, load=load, bend=bend, time_s=time_s, zone=zone, platforms=platforms, trouble=trouble,
                          lift=(*lift, "--axis-push-steer-rad", f"{math.radians(jump_deg):.5f}", *(("--wheel-together", "1") if load and together else ()), *more))
         finally:
             if "cam" in kept:
@@ -313,7 +314,7 @@ def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_
 @pytest.mark.parametrize("drawn, real, fast, moved", [
     (0.12, 0.12, 1.1, None), (0.17, 0.17, 0.9, None), (0.12, 0.09, 1.0, None), (0.08, 0.10, 1.0, None),
     (0.03, 0.03, 1.0, (0.10, 0.05, -3.5)), (0.03, 0.03, 1.0, (-0.08, -0.12, 5.0))])
-def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved, sees):  # noqa: F811
+def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved, sees, cuts=None):  # noqa: F811
     """Up before it, straight in, down until the lift's current says it stands, off it and out, and the forks to the floor: also with the
     platform 3 cm lower or 2 cm higher than it is drawn. ``moved``: it stands so far (m on, m left, deg) from where it is drawn, and the
     camera sees it, as on 2026-12-29; without it the camera sees none and the drawn one is gone by."""
@@ -342,7 +343,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
         f.platform_m = real
         return f
 
-    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks if sees else None,
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks if sees else None, trouble=cuts,
                         lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{TOUCH_A}", *TOUCH, "--lift-platform", f"{real - UNDER_BLADES_M:.4f}:{there}"))
     path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_put_*.jsonl")) for q in f.read_text().splitlines()]
     rows = np.array([[float(f[7]) / 1e9, float(f[3])] for f in (x_.split() for x_ in kept_axis(tmp_path).read_text().splitlines()) if len(f) >= 10])
@@ -844,6 +845,91 @@ def test_a_link_silent_for_a_while_in_each_stage_is_nobodys_to_clear(run, tmp_pa
     moved, watched = hil._moved_from([x for x in a["truth_path"] if x[0] < end], began + 1.5)
     assert moved < 0.01 and watched > 15.0, (moved, watched)
     print("SILENT", codes, flush=True)
+
+
+class Cuts:
+    """The link to the board gone both ways for ``for_s``, once at each of ``at``: (the stage done last, what is driven then: "arm", the moment
+    it is armed, "lift" or "wheels"; for how many s of it). The board stops for want of commands; the record has none of its states meanwhile."""
+
+    def __init__(self, looks, at, for_s):
+        self.looks, self.left, self.for_s, self.done, self.was = looks, list(at), for_s, [], {}
+        self.last, self.asked, self.drove, self.armed = None, 0.0, 0.0, True
+
+    def __call__(self, now_ns, core):
+        now, h = now_ns / 1e9, core.host
+        if self.was:
+            if now >= self.was["until"]:
+                h.next_frame, h.on_bytes = self.was["next"], self.was["read"]
+                self.was, self.drove = {}, 0.0
+            return
+        if not self.left:
+            return
+        if now - self.asked > 0.1:
+            self.asked = now
+            # none before the round: a bit of driving of the test's own may come first
+            last = (list(stages(SimpleNamespace(looks=self.looks))) or [""])[-1] if (self.looks / "round.json").exists() else None
+            if last != self.last:
+                self.last, self.drove = last, 0.0
+        (stage, what, s), armed = self.left[0], core.arbiter.armed
+        begun, self.armed = armed and not self.armed, armed
+        if self.last != stage or h.state is None:
+            return
+        on = h.state.duty_e4[3] if what == "lift" else any(h.state.duty_e4[:2])
+        self.drove += 0.02 if armed and on else 0.0
+        if begun if what == "arm" else self.drove >= s:
+            self.done.append((*self.left.pop(0), round(now, 2)))
+            self.was = {"until": now + self.for_s, "next": h.next_frame, "read": h.on_bytes}
+            h.next_frame, h.on_bytes = (lambda _now: None), (lambda _data, _now: [])
+
+
+CUT_AT = {
+    "floor": [("", "arm", 0.0), ("", "wheels", 0.3), ("ready", "wheels", 3.0), ("goto", "arm", 0.0), ("goto", "wheels", 2.0), ("goto", "wheels", 6.0),
+              ("in", "arm", 0.0), ("in", "lift", 1.0), ("lift", "wheels", 3.0), ("carry", "arm", 0.0), ("carry", "lift", 1.0), ("carry", "lift", 0.4),
+              ("carry", "wheels", 1.5), ("down", "wheels", 3.0)],
+    "platform": [("goto", "arm", 0.0), ("goto", "lift", 1.0), ("raise", "wheels", 3.0), ("in", "arm", 0.0), ("in", "lift", 0.5), ("lift", "wheels", 1.0),
+                 ("lift", "lift", 0.8), ("clear", "wheels", 3.0), ("carry", "lift", 1.0)],
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("for_s", [0.3, 1.0, 12.0])
+@pytest.mark.parametrize("where", CUT_AT)
+def test_the_boards_link_gone_in_each_stage_ends_no_round(run, tmp_path, where, for_s):  # noqa: F811
+    """Lead 2026-12-30: 132 ms without the bridge right after an arming ended a round (``mcu_stopping``). Each stage is begun again by itself
+    from where the truck and the forks are; the pallet is carried as high as ever and put down as ever."""
+    kept, more = [], {}
+    if where == "platform":
+        x, y, w = on(before(ROUNDS["0"][0]), (0.5 / 2 - 0.05, 0.0, 0.0))
+        more = {"platforms": [{"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": 0.12}]}
+    cuts = Cuts(tmp_path / "looks", CUT_AT[where], for_s)
+
+    def forks(record):
+        kept.append(Forks(record))
+        return kept[0]
+
+    a, cam, ev = round_(run, tmp_path, ROUNDS["0"], calls=(("start", *(("--ready",) if where == "floor" else ())),), forks=forks, trouble=cuts, **more,
+                        lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320"))
+    kept[0]()
+    heights = np.array(kept[0].at)
+    t_up, t_down = (cam.faces[1][0], cam.faces[2][0]) if len(cam.faces) > 2 else (0.0, 0.0)
+    carried = [round(float(h), 3) for h in np.percentile(heights[(heights[:, 0] > t_up) & (heights[:, 0] < t_down), 1], [0, 50, 100])] if t_down else None
+    print("CUTS", json.dumps({"where": where, "for_s": for_s, "done": cuts.done, "left": cuts.left, "tries": ev["tries"], "carried_m": carried, "why": ev["why"],
+                              "at_the_end_m": round(kept[0].high, 3)}, ensure_ascii=False), flush=True)
+    judge(a, cam, ev)
+    assert not cuts.left and carried[0] > 0.05 and kept[0].high < 0.01, (cuts.left, carried, kept[0].high)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sees", [False, True])
+@pytest.mark.parametrize("for_s", [0.3, 12.0])
+def test_the_boards_link_gone_while_a_pallet_is_put_on_a_platform(run, tmp_path, for_s, sees):  # noqa: F811
+    """On the way up to it, over it, on the way down onto it (twice) and out: judged as with no link gone."""
+    cuts = Cuts(tmp_path / "looks", [("carry", "lift", 1.0), ("carry", "wheels", 1.0), ("carry", "lift", 0.6), ("carry", "lift", 0.3), ("carry", "wheels", 1.5)], for_s)
+    try:
+        test_a_pallet_is_put_down_on_a_platform(run, tmp_path, 0.12, 0.12, 1.0, None, sees, cuts=cuts)
+    finally:
+        print("CUTS", json.dumps({"for_s": for_s, "sees": sees, "done": cuts.done, "left": cuts.left}), flush=True)
+    assert not cuts.left
 
 
 def test_next_goes_on_after_the_console_was_started_again(mcu_model, tmp_path):  # noqa: F811

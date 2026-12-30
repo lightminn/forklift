@@ -69,6 +69,11 @@ async def before(c, a):
     async def nothing():
         pass
 
+    left = (c.state.get("goto") or {}).get("goal") or {}
+    if a.what == "wheels" and left.get("handed") and s.ME in (left.get("watcher"), left.get("setter")):
+        say("  앞서 가던 이동이 그대로 있음 — 이어서 지켜봅니다")  # it stands for its watch, holding the lease; its console is the same
+        a.up, a.rolled = False, True
+        return
     while True:
         await pg.person(c, lambda: c.state["mode"] != "STOPPED", lambda: "STOP 상태 — 화면에서 정지를 풀면 바로 이어 갑니다", pg.CLEAR_S)
         await pg.free(c)

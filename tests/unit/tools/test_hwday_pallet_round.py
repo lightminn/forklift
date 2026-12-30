@@ -162,6 +162,31 @@ def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, mo
     assert call(*START) == 0 and len(did) == 9 + 4
 
 
+@pytest.mark.parametrize("codes, for_s, moves, code", [
+    ([0] + [4] * 8, 80.0, 0.05, 0), ([0] + [4] * 8, 100.0, 0.001, 4),  # by what the tools keep of where it is, however long a try took
+    ([4] * 5, 200.0, 0.0, 0), ([4] * 8, 60.0, 0.0, 4)])  # the drive over the map keeps nothing: by how long it went on
+def test_a_stage_that_gets_on_between_troubles_is_not_given_up_and_one_that_stands_is(rig, monkeypatch, codes, for_s, moves, code):
+    looks, now, x = rig[3], [1000.0], [0.0]
+    monkeypatch.setattr(pr.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+
+    def child(cmd):
+        now[0], x[0] = now[0] + for_s, x[0] + moves
+        (looks / "where.json").write_text(json.dumps({"pose": [x[0], 0.0, 0.0]}))
+        return codes.pop(0) if codes else 0
+
+    assert pr.main([*START, "--looks", str(looks)], child) == code
+
+
+def test_a_console_gone_in_the_middle_of_a_round_is_waited_for(rig, monkeypatch):
+    call, did, codes, _ = rig
+    answers = [True, False, True, True, True, True, True]
+    waits = []
+    monkeypatch.setattr(pr, "console_there", lambda port, *wait: waits.append(wait) or answers.pop(0))
+    codes[:] = [4, 0]
+    assert call(*START) == 0 and waits[1:3] == [(), (pr.PASSING_S,)]
+
+
 def test_a_lowering_broken_off_goes_on_from_its_height_and_forks_on_the_floor_only_come_out(rig):
     call, did, codes, at = rig
     codes[:] = [0, 0, 0, 0, 1]
@@ -259,7 +284,7 @@ def test_the_buttons_round_readies_itself_and_checks_the_wheels_again_when_gone_
     codes[:] = [0] + [3] * 99
     assert call(*WITH_HOME, "--ready") == 3 and len(did) == 1 + 6
     codes[:] = [0] + [4, 0] * 400  # wheels in order in between: still the same trouble, five minutes of it
-    clock = iter(range(0, 100000, 10))
+    clock = iter(range(0, 100000, 7))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(pr.time, "monotonic", lambda: float(next(clock)))
         assert call(*WITH_HOME, "--ready") == 4 and 20 < len(did) < 90

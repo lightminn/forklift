@@ -279,9 +279,15 @@ def test_a_boot_id_not_told_leaves_it_to_the_counts(high, monkeypatch):
     pp.pg.note(high.a, pose=[-0.998, 0.0, 0.0], leaving=False, down=False, put={**high.put, "up": 0.17, "begun": True},
                short=dict(pose=[-0.5, 0.0, 0.0], counts=[90000, 90000], boot=5, face=[2.0, 1.0, 90.0]))
     high.c.counts = lambda: [30000, 30000]  # neither tells: part of the pallet may be over it, so not for the floor
-    with pytest.raises(pp.End, match="얼마나 들어갔는지 모름"):
+    with pytest.raises(pp.s.Passing, match="얼마나 들어갔는지 모름"):
+        high.run()  # no state of the board yet: begun again by itself, and nothing is taken as reached
+    assert "lower" not in high.did and not pp.pg.noted(high.a)["put"].get("there")
+    monkeypatch.setattr(pp.pg, "boot", lambda a: 6)
+    high.c.counts = lambda: [2**30, 2**30]
+    monkeypatch.setattr(pp.pg, "since", lambda *_: None)
+    with pytest.raises(pp.End, match="얼마나 들어갔는지 모름") as e:
         high.run()
-    assert "lower" not in high.did
+    assert not isinstance(e.value, pp.s.Passing) and "lower" not in high.did
     high.did.clear()
     high.lowered.clear()
     high.run()  # the person set it over its place and goes on: let down there
@@ -492,6 +498,24 @@ def test_a_program_begun_again_brings_the_blades_off_the_platform_before_it_back
     high.a.kind = "out"
     high.run()
     assert ("tap" in names(high)) is resting and "lower" not in high.did and names(high).index("back") > (names(high).index("tap") if resting else -1)
+
+
+@pytest.mark.parametrize("drove, taps", [(0.2, 0), (0.0, 1), (None, 1)])
+def test_blades_brought_up_off_the_platform_before_a_cut_are_not_brought_up_twice(tmp_path, monkeypatch, drove, taps):
+    """Codex 2026-12-30: 10 mm more, over the hole's room, lifts the pallet again and drags it out."""
+    lift = Lift(tmp_path, high=0.036, floor=0.026)
+    tapped(monkeypatch, lift)
+    monkeypatch.setattr(pp, "LET_GO_S", 0.0)
+    monkeypatch.setattr(pp.pg, "lift_drove", lambda *a, **k: drove)
+
+    async def over_it(c, a, on_m, face):
+        return None
+
+    monkeypatch.setattr(pp, "over_it", over_it)
+    a = SimpleNamespace(repo=str(REPO), lift_cm=10.0, runs_dir=str(tmp_path), looks=tmp_path)
+    pp.pg.note(a, resting=True, floating=1)
+    asyncio.run(pp.afloat(lift, a, 0.03))
+    assert len(lift.taps) == taps and pp.pg.noted(a)["resting"] is False and pp.pg.noted(a)["floating"] is None
 
 
 def test_a_record_that_stops_while_nothing_is_pressed_ends_nothing(tmp_path, monkeypatch):
