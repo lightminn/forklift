@@ -3,6 +3,7 @@ B's own start reference, the bound operator confirmation, ``plan_approach``, the
 ``done / approach_only_done`` and A's speed cap."""
 
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -180,6 +181,32 @@ def test_nothing_moves_after_the_approach_only_end():
     assert any(isinstance(m, Disarm) for _, _, _, m in r.transport.sent[k - 1:]) or r.mcu.mode == Mode.DISARMED
 
 
+def test_a_step_nearer_to_read_is_at_015_where_its_stop_fits_and_the_file_takes_it_back(tmp_path):
+    """Lead 2026-12-30: 0.15 m/s on the short moves nearer the pallet alone, as far as the stop from it fits the outline and
+    the confirmed area at every place (the write check's own question); the move back and the off file keep the low speed."""
+    r = b_rig()
+    b_submitted(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and r.core.mission_kind == "B")
+    loop, read = r.loop, r.loop._b_read_at
+    low, near = loop._b_speed_cap(), loop.NEAR_STEP_MPS
+    assert low < near == 0.15 < loop.max_speed_mps
+    loop._b_sweep_at = lambda v: None
+    for step, cap in ((0.1, near), (-0.1, low)):
+        loop.frozen.b["relook_m"] = step
+        assert loop._speed_cap() == pytest.approx(cap)
+    loop.frozen.b["relook_m"] = 0.1
+    for room in (0.0, low, 0.08, 0.11, near):
+        loop._b_sweep_at = lambda v, room=room: None if v <= read(room) + 1e-9 else "b_sweep_bound"
+        cap = loop._speed_cap()
+        assert low <= cap <= max(low, room) + 1e-9 and cap >= room - (near - low) / 8 - 1e-9, room
+    loop._b_sweep_at = lambda v: None
+    loop.slow_steps_file = tmp_path / "slow_near_steps"
+    assert loop._speed_cap() == pytest.approx(near)
+    loop.slow_steps_file.touch()
+    loop.frozen = replace(loop.frozen)  # the next move reads the file, not the one on the way
+    assert loop._speed_cap() == pytest.approx(low)
+
+
 def test_b_drives_at_the_sessions_cap_where_its_stop_fits_and_slower_where_it_does_not():
     """Lead 2026-12-24: 0.06 m/s at the pallet alone. On the way B takes the fastest speed whose stop still fits
     (``_b_sweep_at``, what the write check asks), so none of its pieces is refused for its speed."""
@@ -194,9 +221,6 @@ def test_b_drives_at_the_sessions_cap_where_its_stop_fits_and_slower_where_it_do
         cap = loop._speed_cap()
         assert low <= cap <= max(low, room) + 1e-9 and cap >= room - (full - low) / 8 - 1e-9, room
     loop._b_sweep_at = lambda v: None
-    loop.frozen.b["relook_m"] = 0.1  # C's move to read: confirmed for the low speed's stop
-    assert loop._speed_cap() == pytest.approx(low)
-    del loop.frozen.b["relook_m"]
     loop._b_sweep_at, before = sweep, len(r.transport.sent)
     run_until(r, lambda: ended(r), limit=4000)
     radius = r.loop.kin.cfg.wheel_radius_m[0]
