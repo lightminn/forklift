@@ -1315,6 +1315,31 @@ def test_a_first_moving_frame_too_late_to_be_written_is_only_asked_again():
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
 
 
+@pytest.mark.parametrize("which", ("first", "moving"))
+def test_a_first_frame_whose_evidence_was_slow_lets_go_and_the_way_goes_on(which):
+    """The loaded HIL of 2026-12-30: the evidence of the first frame after the ARM took more than 5 ms to read. The truck let
+    go to start over, and half a second later the new start ended B (``rec_write:stop_changed``): the frame no byte of which went
+    out still counted as a motion since the look."""
+    r = b_rig()
+    events, late, ready = [], [], r.loop._ready  # noqa: SLF001
+    r.loop.events = events.append
+    b_submitted(r)
+
+    def slow(ns, kind, **kw):
+        f = r.loop.book.frames[-1] if r.loop.book.frames else None
+        if kw.get("observed_ns") is not None and not late and f is not None and f.kind == "drive" \
+                and r.permit.state in (ra.ARMING, ra.READY, ra.DRIVING) and (which == "first" or f.speed_mps):
+            late.append(f.seq)
+            r.now += 6 * 1_000_000
+        return ready(ns, kind, **kw)
+
+    r.loop._ready = slow  # noqa: SLF001
+    run_until(r, lambda: bool(late))
+    assert gate_refused(events, "evidence_slow") and not moving_drives(r)
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+
+
 def test_how_a_b_is_driven_is_settled_as_its_plan_is_taken():
     """Codex PR 1110 round 3: a stop's replan, shorter than what one hold takes, turned a B that had followed the map
     into a held one, and its end kept the wheels' place of the pallet."""

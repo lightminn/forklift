@@ -105,6 +105,46 @@ def test_a_tick_too_long_to_ask_the_arm_is_tried_again(cost_ms):
     assert [e["event"] for e in rows] == ["start", "end"] and rows[0]["why"] == "arm_tick_late"
 
 
+def test_an_arm_whose_evidence_took_too_long_to_read_is_tried_again():
+    """The loaded HIL of 2026-12-30: the evidence of a short move's ARM took more than 5 ms to read, once, and the mission ended
+    (``first_byte:evidence_slow``) with no byte sent and the truck standing."""
+    r = rig()
+    ready, left = r.loop._ready, [3]  # noqa: SLF001
+
+    def slow(ns, kind, **kw):
+        if kw.get("observed_ns") is not None and r.permit.state == ra.ARMING and not arms(r) and left[0] > 0:
+            left[0] -= 1
+            r.now += 6 * MS
+        return ready(ns, kind, **kw)
+
+    r.loop._ready = slow  # noqa: SLF001
+    r.submit()
+    run_until(r, lambda rec: left[0] == 0)
+    assert not arms(r) and r.permit.state == ra.OFF and r.core.commands.status == "running", r.permit.reason
+    run_until(r, lambda rec: r.loop.session.results)
+    assert [e["reason"] for e in r.loop.session.results] == ["s10_lifted"] and len(arms(r)) == 1
+    rows = [e for e in r.rows if e.get("t") == "arm_retry"]
+    assert [e["event"] for e in rows] == ["start", "end"] and rows[0]["why"] == "arm_evidence_slow"
+
+
+def test_an_alarm_read_slowly_at_the_arm_is_an_alarm():
+    """Codex 2026-12-30: what the slow read found is not passed over."""
+    r = rig()
+    ready, left = r.loop._ready, [1]  # noqa: SLF001
+
+    def slow(ns, kind, **kw):
+        if kw.get("observed_ns") is not None and r.permit.state == ra.ARMING and left[0] > 0:
+            left[0] -= 1
+            r.now += 6 * MS
+            return "slam:mode_lost"
+        return ready(ns, kind, **kw)
+
+    r.loop._ready = slow  # noqa: SLF001
+    r.submit()
+    run_until(r, lambda rec: r.loop.session.results)
+    assert left == [0] and not arms(r) and r.core.commands.status == "cancelled"
+
+
 def test_a_wait_first_seen_at_the_first_byte_is_tried_again():
     r = rig()
     ready, seen = r.loop._ready, [0]  # noqa: SLF001
