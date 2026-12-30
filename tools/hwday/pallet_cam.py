@@ -372,10 +372,13 @@ def stream(a, rs=None):
 
 def reset(rs, serial):
     """The device started anew (about 3 s, 20 at most); one that does not come back is only told: it is opened again anyway."""
-    import d435i_owner
-
     print("카메라 장치를 다시 시작합니다", flush=True)
+    for p in (str(pl.REPO / "tools"), str(pl.REPO / "src")):  # that module imports its neighbours by their bare names
+        if p not in sys.path:
+            sys.path.append(p)
     try:
+        import d435i_owner
+
         d435i_owner.reset_device(serial, rs=rs)
     except Exception as exc:  # noqa: BLE001 -- whatever it was, the lock is still held and the camera is tried on
         print(f"카메라 장치를 다시 시작하지 못함 ({exc})", flush=True)

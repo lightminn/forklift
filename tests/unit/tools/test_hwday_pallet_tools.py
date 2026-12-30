@@ -7,6 +7,8 @@ import dataclasses
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -864,6 +866,7 @@ def test_a_camera_that_does_not_open_keeps_no_lock_from_this_program(monkeypatch
 @pytest.mark.parametrize("back", [True, False])
 def test_a_camera_that_does_not_open_twice_is_reset_once_under_its_lock(monkeypatch, back, capsys):
     """2026-12-30: ``get_xu`` failed for over a minute until a person reset the device by hand. ``back`` False: the reset fails too, and it is tried on."""
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
     import d435i_owner
 
     from forklift_core.sensors import device_lock
@@ -910,3 +913,20 @@ def test_a_camera_that_does_not_open_twice_is_reset_once_under_its_lock(monkeypa
             pc.stream(SimpleNamespace(), rs)
         assert did.count("reset") == 1 and did.count("open") == 4 and not held
     assert "카메라 장치를 다시 시작" in capsys.readouterr().out
+
+
+def test_the_reset_is_reached_from_where_the_truck_starts_the_camera():
+    """tools/hub_round.py starts the script by its path: only its own folder is on the search path, not tools/ or src/."""
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import pallet_cam
+class rs:
+    @staticmethod
+    def context():
+        raise RuntimeError("no bus here")
+pallet_cam.reset(rs, "s")
+"""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    said = subprocess.run([sys.executable, "-c", code, str(REPO / "tools/hwday")], capture_output=True, text=True, env=env, cwd="/", timeout=60)
+    assert said.returncode == 0 and "camera_reset_failed: context RuntimeError: no bus here" in said.stdout, said

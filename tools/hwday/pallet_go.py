@@ -436,7 +436,7 @@ async def camera_on(c, a, wait=None):
     beat, t0, told = a.looks / "live.jpg", time.monotonic(), False
     while not beat.exists() or time.time() - beat.stat().st_mtime > 5.0:
         if time.monotonic() - t0 > CAMERA_S:
-            raise End("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")
+            raise s.Passing("카메라 프로세스가 안 떠 있음 — pallet_cam.py 를 먼저 켜세요")  # it may be starting the device anew
         if not told:
             told = True
             say(f"  카메라 화면이 멈춰 있음(pallet_cam.py) — 돌아오면 이어 갑니다 ({CAMERA_S:.0f} s 까지)")
@@ -720,7 +720,7 @@ async def ask(c, a, expect, wait, on_m=0.0, n=None, taken=None):
     end, said, told = time.monotonic() + ASK_S, None, False
     while said is None:
         if time.monotonic() > end:
-            raise End(f"보기의 답이 {ASK_S:.0f} s 안에 없음")
+            raise s.Passing(f"보기의 답이 {ASK_S:.0f} s 안에 없음")
         c.check()
         await wait()
         await asyncio.sleep(SEND_S)

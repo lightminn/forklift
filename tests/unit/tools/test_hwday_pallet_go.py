@@ -1091,7 +1091,7 @@ def test_a_camera_that_is_away_is_waited_for(go, monkeypatch, back):
         asyncio.run(pg.camera_on(go.c, go.a, wait))
         assert len(waits) == 3
     else:
-        with pytest.raises(pg.End, match="pallet_cam.py"):
+        with pytest.raises(pg.s.Passing, match="pallet_cam.py"):  # begun again where it stands: no person for a camera started anew
             asyncio.run(pg.camera_on(go.c, go.a, wait))
 
 
