@@ -7,6 +7,8 @@ import dataclasses
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -859,3 +861,72 @@ def test_a_camera_that_does_not_open_keeps_no_lock_from_this_program(monkeypatch
         with pytest.raises(RuntimeError, match="options"):
             pc.stream(SimpleNamespace(), rs)
     assert not held
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_a_camera_that_does_not_open_twice_is_reset_once_under_its_lock(monkeypatch, back, capsys):
+    """2026-12-30: ``get_xu`` failed for over a minute until a person reset the device by hand. ``back`` False: the reset fails too, and it is tried on."""
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    import d435i_owner
+
+    from forklift_core.sensors import device_lock
+    from tools import capture_d435i_noise as cap
+
+    pc, held, did = _load("pallet_cam"), [], []
+
+    class Lock:
+        def __init__(self, serial):
+            pass
+
+        def acquire(self):
+            held.append(self)
+            return self
+
+        def release(self):
+            held.remove(self)
+
+    def streaming(*a):
+        did.append("open")
+        if "reset" not in did or not back:
+            raise RuntimeError("get_xu(ctrl=1) failed!")
+        yield None, "the first row"
+
+    def reset(serial, *, rs=None):
+        assert serial == "s" and held  # no other program takes it in between
+        did.append("reset")
+        if not back:
+            raise d435i_owner.CameraResetFailed("camera_reset_failed: s not back within 15 s")
+        return {"gone_s": 0.4, "back_s": 2.1}
+
+    rs = SimpleNamespace(pipeline=lambda: SimpleNamespace(stop=lambda: did.append("stop")), stream=SimpleNamespace(depth=0, color=1),
+                         format=SimpleNamespace(z16=0, rgb8=1), config=lambda: SimpleNamespace(enable_device=lambda s: None, enable_stream=lambda *a: None))
+    monkeypatch.setattr(device_lock, "DeviceLock", Lock)
+    monkeypatch.setattr(cap, "_choose_serial", lambda rs, want: "s")
+    monkeypatch.setattr(cap, "_streaming", streaming)
+    monkeypatch.setattr(d435i_owner, "reset_device", reset)
+    monkeypatch.setattr(pc.time, "sleep", lambda s: None)
+    if back:
+        assert pc.stream(SimpleNamespace(), rs)[1] == "the first row"
+        assert did == ["open", "stop", "open", "stop", "reset", "open"] and len(held) == 1
+    else:
+        with pytest.raises(RuntimeError, match="get_xu"):
+            pc.stream(SimpleNamespace(), rs)
+        assert did.count("reset") == 1 and did.count("open") == 4 and not held
+    assert "카메라 장치를 다시 시작" in capsys.readouterr().out
+
+
+def test_the_reset_is_reached_from_where_the_truck_starts_the_camera():
+    """tools/hub_round.py starts the script by its path: only its own folder is on the search path, not tools/ or src/."""
+    code = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import pallet_cam
+class rs:
+    @staticmethod
+    def context():
+        raise RuntimeError("no bus here")
+pallet_cam.reset(rs, "s")
+"""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    said = subprocess.run([sys.executable, "-c", code, str(REPO / "tools/hwday")], capture_output=True, text=True, env=env, cwd="/", timeout=60)
+    assert said.returncode == 0 and "camera_reset_failed: context RuntimeError: no bus here" in said.stdout, said
