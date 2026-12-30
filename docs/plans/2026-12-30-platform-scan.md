@@ -105,4 +105,12 @@ One run each on the mock truck, three of three (UBAI 1190370, 2026-12-30, b0fd31
 The overlap is the shared area over the area of both. In the last one it finds no way to the two long sides nor to the back and ends with what it saw.
 Before (1190200) that took 276 s: the map drive had moved the back's stand 2.6 m to where the platform is not in view, and 217 s went by on the
 way there. A stand moved to where it does not serve is now left out (`moved_away`).
+With the rules above, three runs of each, nine of nine (UBAI 1192462, 2026-12-30, cd1f89759), first look to the end:
+
+| case | time | looks | overlap | not seen |
+|---|---|---|---|---|
+| two boards of different widths | 79 to 82 s | 3 | 0.94 to 0.94 | - |
+| behind the truck, on its corner | 46 s | 2 | 0.96 to 0.96 | - |
+| 1.7 x 0.8 m between two walls | 19 to 21 s | 1 | 0.72 to 0.74 | its far end |
+
 The person can end the scan at any time and what was seen stays.
