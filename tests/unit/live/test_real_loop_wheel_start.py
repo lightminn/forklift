@@ -261,7 +261,7 @@ def test_a_relooks_move_from_bs_stand_is_made_whatever_its_start(near, monkeypat
         """Faster than the supervised speed only from where the stop from it, as the encoders may read it, is clear."""
         for x in r_.got[done[0]:]:
             if x["t"] == "frame_queued" and x["purpose"] == "drive" and abs(x["speed_mps"]) > 0.06 + 1e-9:
-                fast.append(loop._b_sweep_at(0.09 + loop.B_PREVIEW_SPEED_SLACK_MPS))  # noqa: SLF001
+                fast.append(loop._b_sweep_at(max(0.09, abs(x["speed_mps"])) + loop.B_PREVIEW_SPEED_SLACK_MPS))  # noqa: SLF001
         done[0] = len(r_.got)
 
     end = relook_through(r, [False, True], on_tick=on_tick)
@@ -270,7 +270,8 @@ def test_a_relooks_move_from_bs_stand_is_made_whatever_its_start(near, monkeypat
     assert set(fast) <= {None}, fast
     assert not [x for x in r.got[seen:] if "b_sweep_bound" in str(x) or "approach_speed" in str(x)], \
         "a piece refused on the way"
-    assert max(abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive") <= 0.09 + 1e-9
+    assert max(abs(x["speed_mps"]) for x in r.got[seen:] if x["t"] == "frame_queued" and x["purpose"] == "drive") \
+        <= (0.09 if near else loop.NEAR_STEP_MPS) + 1e-9  # nearer to read: up to 0.15 since 2026-12-30 (#1373)
 
 
 @pytest.mark.parametrize("why", [None, "b_sweep_bound"])
