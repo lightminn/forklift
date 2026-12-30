@@ -230,17 +230,22 @@ def compute(fz: Frozen, *, read=_default_read) -> Result:
     return replace(res, warnings=dict(w)) if w else res
 
 
+def look_params(fz):
+    """The reader's params of a look: C's with the place its window is about, in the truck's own frame. ``fz``: a ``Frozen``, or what
+    of one is known before its frames are."""
+    params = fz.params
+    if fz.stage != "C" or fz.handoff is None or not getattr(params, "whole_frames", 0):
+        return params
+    half_m, half_deg = c_window(fz)[0]
+    return replace(params, look_at=(*compose(inverse(base_pose(fz.odom_rear, fz.rear_offset_m)), b_face_odom(fz)), half_m, min(half_deg, SEARCH_DEG)))
+
+
 def _compute(fz: Frozen, *, read) -> Result:
     if fz.stage not in ("B", "C"):
         raise ValueError(f"stage: 'B' or 'C', got {fz.stage!r}")
     base = base_pose(fz.odom_rear, fz.rear_offset_m)
     through = None if fz.handoff is None else fz.handoff.b_openings_through
-    params = fz.params
-    if fz.stage == "C" and fz.handoff is not None and getattr(params, "whole_frames", 0):
-        # the look is for the place C's window is about, in the truck's own frame
-        half_m, half_deg = c_window(fz)[0]
-        params = replace(params, look_at=(*compose(inverse(base), b_face_odom(fz)), half_m, min(half_deg, SEARCH_DEG)))
-    reads = read(fz.frames, fz.spec, fz.stage, params, through)
+    reads = read(fz.frames, fz.spec, fz.stage, look_params(fz), through)
     if fz.stage == "B":
         odom = tuple(bd.moved(r, base) for r in reads)
         in_map = [bd.moved(r, fz.correction) for r in odom]
@@ -617,5 +622,5 @@ class Worker:
 __all__ = ["Candidate", "CandidateTable", "Collector", "D5_STILL_M", "D5_STILL_RAD", "Frozen", "Handoff", "Result",
            "Worker", "b_face_odom", "b_gate", "b_ranked", "base_pose", "c_gate", "c_rival_status", "c_rivals_why",
            "c_warnings", "commit_check", "compose",
-           "compute", "drift_warnings",
+           "compute", "drift_warnings", "look_params",
            "inverse", "projection_drift", "recheck", "rerun_range", "same_conclusion"]

@@ -288,7 +288,8 @@ class ReadPool:
 
     # --- read --------------------------------------------------------------------------------------------------
     def read(self, scenes, spec, stage, params, through) -> list:
-        """The frame reads of ``scenes`` in frame order. See the module docstring for the three exceptions."""
+        """The frame reads of ``scenes`` in frame order. See the module docstring for the three exceptions. ``scenes`` may still be
+        coming (``real_recognition_feed.ReadAhead``): each is given to its child as it comes, and no other window is read meanwhile."""
         kw = {} if params is None else {"params": params}
         with self._read_lock:
             if self._closing.is_set():
@@ -297,8 +298,11 @@ class ReadPool:
                 state, reason, children = self.state, self.reason, list(self._children)
             if state != "ready":
                 raise PoolUnavailable(reason if state == "broken" else state)
-            window = next(self._windows)
+            window, count = next(self._windows), 0
             for k, scene in enumerate(scenes):
+                if self._closing.is_set():
+                    raise ReadPoolClosed()
+                count = k + 1
                 out = children[k % len(children)].out
                 if isinstance(scene, tuple):
                     # one by one: three scenes in one message are pickled for 10 ms on a laptop with every other thread
@@ -309,7 +313,7 @@ class ReadPool:
                 out.put((window, k, scene, spec, stage, through, kw))
             got: dict = {}
             deadline = self._clock() + self.stall_s
-            while len(got) < len(scenes):
+            while len(got) < count:
                 if self._closing.is_set():
                     raise ReadPoolClosed()
                 left = deadline - self._clock()
@@ -337,7 +341,7 @@ class ReadPool:
                 got[msg[2]] = msg[3]
             if self._closing.is_set():
                 raise ReadPoolClosed()
-            return [got[k] for k in range(len(scenes))]
+            return [got[k] for k in range(count)]
 
     # --- stop --------------------------------------------------------------------------------------------------
     def _kill_all(self, join_s: float) -> None:

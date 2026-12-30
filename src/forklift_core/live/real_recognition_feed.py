@@ -28,6 +28,7 @@ import hashlib
 import json
 import math
 import threading
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -273,7 +274,95 @@ def floor_warnings(reads) -> dict:
     return out
 
 
-def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
+def _merge(warn: dict, w: dict) -> None:
+    for key, val in w.items():
+        warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
+
+
+class ReadAhead:
+    """C's look read while it is taken: three frames are one read's, and the truck's fifteen take a second to come
+    (docs/plans/2026-12-30-pallet-read-time.md). ``begin`` once the look is asked for, ``take`` with its frames once they are all in: the reads,
+    the same as those of the frames together, or None where they were read about another place, or other frames than those came to be
+    the look's -- read as before then. On a thread of its own; ``drop``: the look is over."""
+
+    POLL_S, WAIT_S = 0.02, 10.0  # a look is over long before (``Setup.timeout_ns``)
+
+    def __init__(self, adapter, mount: Mount, pool, spec) -> None:
+        self._adapter, self._mount, self._pool, self._spec, self._job = adapter, mount, pool, spec, None
+
+    def begin(self, t_from_ns: int, n: int, params, through) -> None:
+        self.drop()
+        if self._pool.state != "ready":
+            return
+        job = {"from": int(t_from_ns), "n": int(n), "params": params, "through": through, "all": None, "given": [], "warn": {},
+               "out": None, "turn": threading.Event(), "over": False}
+        job["thread"] = threading.Thread(target=self._run, args=(job,), name="read-ahead", daemon=True)
+        job["thread"].start()
+        self._job = job
+
+    def drop(self) -> None:
+        job, self._job = self._job, None
+        if job is not None:
+            job["over"] = True
+            job["turn"].set()
+
+    def take(self, groups, spec, params, through):
+        """(the reads of ``groups``, their warnings) or None."""
+        job = self._job
+        if job is None or job["over"] or spec is not self._spec or (job["params"], job["through"]) != (params, through):
+            self.drop()
+            return None
+        job["all"] = groups
+        job["turn"].set()
+        job["thread"].join()
+        return None if job["out"] is None else (job["out"], job["warn"])
+
+    @staticmethod
+    def _same(a, b) -> bool:
+        key = lambda g: [(f["frame_number"], f["t0_ns"], f.get("lift_m"), f.get("lift_homed")) for f in g]  # noqa: E731
+        return key(a) == key(b)
+
+    def _groups(self, job):
+        """The look's frames in their threes as they come, the rest once ``take`` gave them all."""
+        from forklift_core.perception import whole_pallet
+
+        size, given, until = job["params"].whole_frames, job["given"], time.monotonic() + self.WAIT_S
+        while job["all"] is None:
+            if job["over"] or time.monotonic() > until or self._pool.state != "ready":
+                job["over"] = True
+                return
+            w = self._adapter.window(job["from"], self._adapter.now_ns(), job["n"], min_n=1)
+            frames = () if w is None else w.frames
+            k = len(given)
+            if len(frames) >= (k + 1) * size and k < job["n"] // size - 1:  # the last one takes what is over: read from ``take``'s
+                given.append(list(frames[k * size:(k + 1) * size]))
+                yield given[-1]
+                continue
+            job["turn"].wait(self.POLL_S)
+        if len(given) > len(job["all"]) or not all(map(self._same, given, job["all"])):
+            job["over"] = True  # a frame was lost on the way, and the look is of later ones
+            return
+        for g in job["all"][len(given):]:
+            yield g
+
+    def _run(self, job) -> None:
+        def scenes():
+            for g in self._groups(job):
+                row = []
+                for f in g:
+                    scene, w = scene_from_frame(f, self._mount)
+                    _merge(job["warn"], w)
+                    row.append(scene)
+                yield tuple(row)
+
+        try:
+            out = self._pool.read(scenes(), self._spec, "C", job["params"], job["through"])
+            job["out"] = None if job["over"] else out
+        except Exception:  # noqa: BLE001 -- read again as without it, and what fails then is told there
+            pass
+
+
+def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None, ahead: ReadAhead | None = None):
     """The worker's ``read(frames, spec, stage, params, through)`` on ring frames: a ``Reads`` whose ``warnings`` are
     these frames' (the worker puts them on this observation's result alone; Codex feed round 4 P2-1).
 
@@ -286,20 +375,17 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
     mission may drive. Without a pool (``read_workers=0``) the thread reads as before.
 
     C with ``params.whole_frames``: so many frames' scenes go to one call, which puts them together itself -- in the pool's
-    child (lead 2026-12-29: nothing more in the loop's process) -- and gives a read for each."""
+    child (lead 2026-12-29: nothing more in the loop's process) -- and gives a read for each. ``ahead`` (``ReadAhead``): those of
+    them it has begun with while the frames came."""
     from forklift_core.live import read_pool as rp
     from forklift_core.perception import whole_pallet
-
-    def merge(warn, w):
-        for key, val in w.items():
-            warn[key] = max(warn.get(key, val), val) if isinstance(val, (int, float)) else val
 
     def scene_of(f, warn):
         """The scene of a frame, or those of a run of them (a list)."""
         if isinstance(f, list):
             return tuple(scene_of(x, warn) for x in f)
         scene, w = scene_from_frame(f, mount)
-        merge(warn, w)
+        _merge(warn, w)
         return scene
 
     def closed():
@@ -330,7 +416,11 @@ def make_read(mount: Mount, pool=None, gate: ParentReadGate | None = None):
         if stage == "C" and getattr(params, "whole_frames", 0) and params.look_at is not None:
             frames, runs = whole_pallet.grouped(frames, params.whole_frames), True
         warn = {}
-        if pool is None or pool.state != "ready":
+        early = ahead.take(frames, spec, params, through) if runs and ahead is not None else None
+        if early is not None:
+            out, why = early[0], None
+            _merge(warn, early[1])
+        elif pool is None or pool.state != "ready":
             # frame by frame, exactly as without a pool (scene, read, scene, read, ...); frames iterated once
             why = None if pool is None else unavailable_why()
             out = []
@@ -583,6 +673,9 @@ class RingAdapter:
         return Window(frames, tuple(w.token), int(frames[0]["t0_ns"]), int(frames[-1]["t1_ns"]),
                       w.mount_record if self._nominal_record is None else self._nominal_record)
 
+    def now_ns(self) -> int:
+        return int(self._clock())
+
     def token_valid(self, token, now_ns: int) -> bool:
         inside = getattr(self._local, "inside", None)
         if inside is not None:
@@ -791,7 +884,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
                                                                                  decision["n_c_frames"]))))
     adapter = RingAdapter(ring, clock=clock, rides_lift=mount.rides_lift, lift_now=lift_now,
                           lift_homed_now=lift_homed_now, nominal_record=mount.record if mount.nominal else None)
-    pool = deck_pool = gate = recorder = None
+    pool = deck_pool = gate = recorder = ahead = None
     record_error = None
     if worker is None and record_dir is not None:
         try:  # optional: a recorder that does not start leaves the recognition on (Codex review round 1 P2-1)
@@ -809,7 +902,8 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         deck_pool = rp.ReadPool(workers=1, stall_s=DeckLook.STALL_S).start() if pool is not None else None
         try:
             gate = ParentReadGate() if pool is not None else None
-            worker = rw.Worker(read=make_read(mount, pool, gate), record=recorder)
+            ahead = ReadAhead(adapter, mount, pool, spec) if pool is not None else None
+            worker = rw.Worker(read=make_read(mount, pool, gate, ahead), record=recorder)
         except BaseException:
             if pool is not None:
                 pool.close()
@@ -865,6 +959,7 @@ def build_setup(*, ring, mount: Mount, spec, spec_hash: str, recognition: dict, 
         setup.fork_fit, setup.fork_blades = nominal_fork_fit(spec)  # 10b-3a-ii: the C insertion's nominal fit
         if pool is not None and getattr(recognition["params"], "blade_way", False):
             setup.way_look = WayLook(adapter, mount, pool, spec, recognition["params"])
+        setup.read_ahead = ahead
         if pool is not None:
             setup.deck_look = DeckLook(adapter, mount, deck_pool, spec, record_dir=insert_dir, steer_file=steer_file)
         from forklift_core.live.fork_look import ForkLook

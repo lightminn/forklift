@@ -31,6 +31,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from forklift_core.live import recognition_worker as rw
@@ -84,6 +85,8 @@ class Setup:
     way_look: Any = None
     # the pallet's deck read while the forks go in (``real_recognition_feed.DeckLook``); None: not read
     deck_look: Any = None
+    # C's first frames read while its later ones are taken (``real_recognition_feed.ReadAhead``); None: all of them at the end
+    read_ahead: Any = None
     # how high the forks stand by the camera (``fork_look.ForkLook``); None: by the lift's drive time alone
     fork_look: Any = None
     # a file (a ``Path``) that keeps C's step forward straight while it is there (docs/plans/2026-12-28-steered-step.md)
@@ -232,6 +235,8 @@ class Recognition:
 
         got = self._collector.tick(now_ns=view.now_ns, covers=self.tracker.covers, frames_in=frames_in)
         if got is None:
+            if self.s.read_ahead is not None:
+                self._read_ahead(view)
             return
         self._collector = None
         if got[0] == "failed":
@@ -254,10 +259,7 @@ class Recognition:
         short = len(got[1]) < want
         try:
             c_kw = {} if h is None else {
-                "handoff": rw.Handoff(tuple(float(v) for v in h["b_face_base"]), bool(h["b_openings_through"]),
-                                      int(h["b_register_serial"]),
-                                      # B's face frozen in odom at publication: every C's anchor (plan check P2)
-                                      b_face_odom=tuple(float(v) for v in h["b_face_odom"])),
+                "handoff": self._handed(h),
                 # C's start reference is the handover: the truck where B left it (plan 10b-3a)
                 "start_ref_odom": tuple(float(v) for v in h["end_odom_rear"])}
             fz = rw.Frozen(
@@ -271,8 +273,7 @@ class Recognition:
                 **({"start_ref_odom": rw.compose(rw.inverse(view.correction), start_map)} if h is None
                    else c_kw),
                 frames_wanted=want if short else None,
-                relook_window=(rw.MAP_WINDOW if h is not None and h.get("from_map")
-                               else rw.RELOOK_WINDOW if ctx.get("relook") else None),
+                relook_window=self._window(ctx),
                 openings_apart=h is not None and self.openings_apart)
         except (ValueError, TypeError) as exc:
             self._end("worker_failed", reason=f"error:{type(exc).__name__}")
@@ -281,6 +282,32 @@ class Recognition:
         ctx["given_ns"] = int(view.now_ns)
         self.observe.update(status="computing", have=len(got[1]))
         self.worker.submit(fz)
+
+    @staticmethod
+    def _handed(h: dict) -> rw.Handoff:
+        return rw.Handoff(tuple(float(v) for v in h["b_face_base"]), bool(h["b_openings_through"]), int(h["b_register_serial"]),
+                          # B's face frozen in odom at publication: every C's anchor (plan check P2)
+                          b_face_odom=tuple(float(v) for v in h["b_face_odom"]))
+
+    @staticmethod
+    def _window(ctx: dict):
+        h = ctx.get("handoff")
+        return rw.MAP_WINDOW if h is not None and h.get("from_map") else rw.RELOOK_WINDOW if ctx.get("relook") else None
+
+    def _read_ahead(self, view: View) -> None:
+        """Once an observation: its frames read from the first on (docs/plans/2026-12-30-pallet-read-time.md). What cannot be is read at
+        the end, as before."""
+        ctx, h = self._ctx, self._ctx.get("handoff")
+        if ctx["stage"] != "C" or h is None or ctx.get("ahead") or not getattr(self.s.params, "whole_frames", 0):
+            return
+        ctx["ahead"] = True
+        try:
+            known = SimpleNamespace(stage="C", handoff=self._handed(h), odom_rear=tuple(view.odom_rear), params=self.s.params,
+                                    rear_offset_m=float(self.s.rear_offset_m), decision=self.s.decision, relook_window=self._window(ctx),
+                                    deck_depth_m=self.s.spec.deck_depth_m)
+            self.s.read_ahead.begin(self._collector.t_from, self.s.n_c, rw.look_params(known), known.handoff.b_openings_through)
+        except Exception as exc:  # noqa: BLE001 -- the look goes on without
+            self._frame_warnings["read_ahead"] = f"{type(exc).__name__}"
 
     def _apply(self, res: rw.Result, view: View) -> None:
         if self._ctx is not None:
@@ -326,6 +353,8 @@ class Recognition:
     def _end(self, status: str, *, reason: str | None = None, res: rw.Result | None = None, view: View | None = None,
              result_warnings: list = ()) -> None:
         ctx, self._ctx = self._ctx, None
+        if self.s.read_ahead is not None:
+            self.s.read_ahead.drop()
         h = None if ctx is None else ctx.get("handoff")
         if h is not None and not h["b_openings_through"] and "b_openings_unverified" not in result_warnings:
             # every C end on an unverified B handoff records it, a result or not (Codex impl round 4 P2-1)

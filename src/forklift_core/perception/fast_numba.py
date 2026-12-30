@@ -106,9 +106,32 @@ def zone(depth, fx, fy, cx, cy, rot, t, x0, x1, half_y, z0, z1):
     return out[:n].copy()
 
 
+@njit(cache=True, fastmath=False, error_model="numpy")
+def slab(d, o, half):
+    """``bundled_recognition._slab`` in the box's own axes: (where each ray first enters it, inf past it; whether by its -x face)."""
+    n = d.shape[0]
+    at, front = np.empty(n), np.empty(n, np.bool_)
+    lo = np.empty(3)
+    for i in range(n):
+        leave = np.inf
+        for j in range(3):
+            if abs(d[i, j]) < 1e-12:
+                inside = abs(o[j]) <= half[j]
+                p, q = (-np.inf, np.inf) if inside else (np.inf, -np.inf)
+            else:
+                p, q = (-half[j] - o[j]) / d[i, j], (half[j] - o[j]) / d[i, j]
+                if p > q:
+                    p, q = q, p
+            lo[j], leave = p, min(leave, q)
+        enter = max(lo[0], lo[1], lo[2])
+        at[i] = enter if enter <= leave and enter > 0 else np.inf
+        front[i] = lo[0] >= lo[1] and lo[0] >= lo[2] and d[i, 0] > 0
+    return at, front
+
+
 def compiled() -> bool:
     """False with numba's JIT off (NUMBA_DISABLE_JIT): the plain loop is slower than numpy."""
-    return all(isinstance(f, Dispatcher) for f in (off, counts, components, zone))
+    return all(isinstance(f, Dispatcher) for f in (off, counts, components, zone, slab))
 
 
 def warm_up() -> None:
@@ -119,3 +142,4 @@ def warm_up() -> None:
     counts(np.ones((1, 2)), np.ones((1, 2)), np.ones((1, 2)), np.ones(1, bool), 1.0, 1.0, 1.0, n, n.copy())
     components(np.ones((2, 2), bool), np.ones((2, 2)), 0.1, 0.1)
     zone(np.ones((2, 2)), 1.0, 1.0, 0.0, 0.0, np.eye(3), np.zeros(3), 0.0, 1.0, 1.0, 0.0, 1.0)
+    slab(np.ones((1, 3)), np.zeros(3), np.ones(3))
