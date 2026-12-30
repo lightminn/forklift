@@ -1644,7 +1644,7 @@ def lidar_mount_head(scan_args, given: bool, load_lidar=None) -> tuple[dict | No
     if all(abs(d) <= MOUNT_TOL for d in off):
         return head, None
     return head, (f"라이다 장착값을 실행 인자(--lidar-mount)에서 받아 lidar.yaml 과 다릅니다: 방향 {head['yaw_deg']:.1f}°(파일 {head['file']['yaw_deg']:.1f}°), "
-                  f"위치 차 {1000 * math.hypot(off[0], off[1]):.0f} mm · 지도와 어긋날 수 있으니 인자를 빼고 다시 켜세요")
+                  f"위치 차 {1000 * math.hypot(*off[:3]):.0f} mm · 지도와 어긋날 수 있으니 인자를 빼고 다시 켜세요")
 
 
 def slam_live_setup(args, *, vehicle, media, record, load_lidar=None):
