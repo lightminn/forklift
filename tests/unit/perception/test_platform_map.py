@@ -66,6 +66,18 @@ def test_a_step_is_drawn_where_it_is_and_not_at_the_next_strip(off):
     assert np.abs(got).max() < 0.035, got
 
 
+def test_a_step_with_nothing_seen_about_it_is_not_drawn_nearer():
+    """Codex 2026-12-31: the wide part unseen from 0.3 m before its end on, but for one column that shows where that is; the border went 11 cm in."""
+    x, y = (g.ravel() for g in np.meshgrid(np.arange(-0.99, 1.0, 0.02), np.arange(-0.99, 1.0, 0.02), indexing="ij"))
+    on = (abs(x) < 0.6) & (y > -0.48) & (y < 0.0) | (x > -0.6) & (x < -0.18) & (y >= 0.0) & (y < 0.4)
+    seen = ~((x > -0.18) & (x < 0.58) & (y > -0.3) & (y < 0.0))
+    m = PlatformMap((0.0, 0.0))
+    m.add(np.column_stack((x, y, on))[seen], (0.0, 0.0, 0.0), (0.0, -1.3), 0.03, 0.33)
+    ends = [max(v for u in (-1, 1) for v in [p.y + u * (p.width if abs(math.sin(p.yaw)) < 0.7 else p.depth) / 2])
+            for p in m.parts() if abs(0.35 - p.x) < (p.depth if abs(math.sin(p.yaw)) < 0.7 else p.width) / 2]
+    assert ends and max(ends) > -0.03, m.parts()
+
+
 def test_what_nobody_saw_is_said():
     m, at = together([(0.0, 0.0, 1.6, 0.8)], [(0.0, 1.5)])
     (_, _, d, w, unseen), = as_drawn(m.parts(), at)

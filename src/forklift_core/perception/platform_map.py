@@ -254,27 +254,32 @@ class PlatformMap:
         return w, w + math.pi / 2
 
     @staticmethod
-    def _steps(ends, at, strip, u, v, one, floor):
+    def _steps(ends, at, strip, u, v, one, floor, next_):
         """``at``, where one rectangle ends across and the next begins, moved from between two strips to where most of the cells
-        between their ends are on the right side: by whole strips a step was drawn up to 7 cm off."""
+        between their ends are on the right side: by whole strips a step was drawn up to 7 cm off. Where the top ends, if the floor
+        is seen no farther past that than the platform hides (``next_``), as at the other ends; else it stays: the truck keeps off what is drawn."""
         at = list(at)
         for k in range(1, len(at) - 1):
             (a0, _), (b0, _) = ends[k - 1]
             (a1, _), (b1, _) = ends[k]
-            can = at[k] + np.arange(-3.0, 3.01, 0.125) * strip
-            can = can[(can > at[k - 1] + strip) & (can < at[k + 1] - strip)]
-            wrong, n, rows, sides = np.zeros(len(can)), 0, 0.0, set()
+            can = np.arange(at[k - 1] + strip, at[k + 1] - strip, strip / 8)
+            wrong, n, rows, sides = np.zeros(len(can)), 0, 0.0, {}
             for low, high, first in ((min(b0, b1), max(b0, b1), b0 > b1), (min(a0, a1), max(a0, a1), a0 < a1)):
-                q = (u > low + CELL_M) & (u < high - CELL_M) & (v > max(at[k - 1], can[0] - strip)) & (v < min(at[k + 1], can[-1] + strip)) & (one | floor)
+                q = (u > low + CELL_M) & (u < high - CELL_M) & (v > at[k - 1]) & (v < at[k + 1]) & (one | floor)
                 if q.any():
-                    sides.add(first)
+                    sides[bool(first)] = (low + high) / 2
                     rows += (high - low) / CELL_M
                 n += int(q.sum())
                 wrong += ((v[q][:, None] < can) != (one[q] == first)[:, None]).sum(0)
             if n >= EDGE_LEAST:
                 low, high = (float(f(can[wrong <= wrong.min() + rows / 2])) for f in (np.min, np.max))  # but for a stray cell in some rows
-                mid = (low + high) / 2  # nothing seen between the top and the floor past it: where the top ends, as at the other ends
-                at[k] = mid if len(sides) > 1 else min(mid, low + CELL_M / 2) if True in sides else max(mid, high - CELL_M / 2)
+                (first, mid), *both = sides.items()
+                if high - low <= 2 * CELL_M:
+                    at[k] = (low + high) / 2
+                elif not both and high - low <= next_(mid, low if first else high, 1 if first else -1, 1):
+                    at[k] = low + CELL_M / 2 if first else high - CELL_M / 2
+                else:
+                    at[k] = min(max(at[k], low + CELL_M / 2), high - CELL_M / 2)
         return at
 
     def _cut(self, gx, gy, one, floor, clear, w):
@@ -328,7 +333,7 @@ class PlatformMap:
                 if can:
                     best[m, j] = min(can, key=lambda q: q[0])
         cost, cuts = min((best[m, n] for m in range(1, PARTS + 1) if (m, n) in best), key=lambda q: q[0])
-        parts, at = [], self._steps([table[q][1] for q in cuts], [lo + i * strip for i, _ in cuts] + [hi], strip, u, v, one, floor)
+        parts, at = [], self._steps([table[q][1] for q in cuts], [lo + i * strip for i, _ in cuts] + [hi], strip, u, v, one, floor, next_)
         for (i, j), lo_, hi_ in zip(cuts, at, at[1:], strict=False):
             (a, a_seen), (b, b_seen) = table[i, j][1]
             along = (u > a) & (u < b) & (clear | one)  # the floor there, or another part of it
