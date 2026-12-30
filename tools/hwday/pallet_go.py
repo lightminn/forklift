@@ -42,7 +42,7 @@ K_MOST = 0.5  # 1/m, the plan's curvature at most
 BACK_BLIND_M, BACK_ROLL_M, CLEAR_M = 0.35, 0.10, 0.60  # going back from the face or farther before it than the last: driven so far without a count
 SURE_LENS_M = 0.80  # a sure read farther off than this is not gone in on
 FAR_FRAMES = 6  # of a look from farther off than that
-STANDS_DEG = 0.3  # the motor's own scatter as it stands: 0.04 deg a count
+STANDS_DEG, SPRUNG_DEG = 0.3, 1.0  # the motor's own scatter as it stands: 0.09 deg a count; less than half its play, 2.0 to 2.6
 LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames and the steering waits for its answer
 ASK_S = 120.0  # a look's answer (pallet_cam.py --ask's)
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
@@ -1090,7 +1090,7 @@ class Go:
         self.taken = (a.look, a.look_counts) if getattr(a, "look", None) else None  # (id, counts) of a look from here, not used yet
         self.hold_cmd = self.ready = None  # deg: the command the steering stands on; that of a steering set straight during the last look
         self.on_m, self.trims = getattr(a, "on_cm", 0.0) / 100.0, 0
-        self.rough = False  # whether the pallet's place is of a look from afar: some cm and degrees off
+        self.rough = True  # whether the pallet's place is of a look from afar, or of none yet: some cm and degrees off
         self.left_off = None  # so high over the platform (m) the taps brought the forks no nearer: not begun again at that height
         with contextlib.suppress(OSError, ValueError):
             self.left_off = json.loads((a.looks / "pallet.json").read_text()).get("left_off_m")
@@ -1191,8 +1191,8 @@ class Go:
         """The steering as the way in noted it (``m``, on_forks.json) counts for straight yet, where neither it nor a wheel has turned since."""
         if m.get("straight") is None:
             return
-        (cmd, was), q = m["straight"], math.degrees(self.c.q())
-        if abs(q - was) <= STANDS_DEG and list(m.get("counts") or ()) == list(self.c.counts()) and m.get("boot") == boot(self.a) is not None:
+        (cmd, was, since_ns), q = m["straight"], math.degrees(self.c.q())
+        if abs(q - was) <= STANDS_DEG and stood_since(self.a, was, since_ns) and list(m.get("counts") or ()) == list(self.c.counts()) and m.get("boot") == boot(self.a) is not None:
             self.ready, self.steer.wheel = cmd, self.link.branch(1, math.radians(q))
 
     def straight_deg(self):
@@ -1640,6 +1640,16 @@ def boot(a):
     return None
 
 
+def stood_since(a, deg, since_ns):
+    """Whether the board's states say that the steering has stood at ``deg`` since: let go it was seen to spring 4 to 7 deg, and one that
+    sprang and came back has its play on the other side."""
+    now, rows = time.monotonic_ns(), []
+    for rec in sorted(Path(a.runs_dir).glob("*/teleop.jsonl"), key=lambda p: -p.stat().st_mtime)[:1]:
+        rows = s.press_rows(rec, since_ns, now, last=min(24_000_000, int(((now - since_ns) / 1e9 + 2.0) * 400_000)))  # 0.2 MB a second
+    return bool(rows) and rows[0]["host_ns"] - since_ns < 5e8 and all(
+        m.get("steering_rad") is not None and abs(math.degrees(m["steering_rad"]) - deg) <= SPRUNG_DEG for m in rows)
+
+
 def keep_where(a, c, pose, assumed=False):
     """The truck's pose in the pallet's frame at the end of a run, with the wheels' counts there: what ``--go-on`` begins with, and
     the look it is from where the align has not used it yet and no wheel turned since."""
@@ -2039,7 +2049,7 @@ async def run(c, st, a):
         end = await go.run()
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
-                 straight=[go.ready, math.degrees(c.q())] if go.set_yet() else None)
+                 straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)

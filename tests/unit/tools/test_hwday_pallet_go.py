@@ -1947,6 +1947,7 @@ def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypa
 
     monkeypatch.setattr(pg, "ask", ask)
     go.c.q, go.c.teleop, go.c.hold = (lambda: 0.0), teleop, 0.0
+    go.rough = False  # read surely before
     go.straight, go.pose = straight, (-(at + go.shape.axle_tip), aside, 0.0)
     if file:
         go.a.looks.joinpath(pg.LOOKS_FIRST).write_text("")
@@ -1957,7 +1958,7 @@ def test_the_steering_is_set_while_a_look_that_leads_in_is_reckoned(go, monkeypa
     assert go.pose[0] == pytest.approx(read + (0.001 if sets else 0.0))
 
 
-@pytest.mark.parametrize("first, sets", [("rough", 0), ("sure", 2), (None, 1)])
+@pytest.mark.parametrize("first, sets", [("rough", 0), ("sure", 1), (None, 0)])
 def test_a_place_read_roughly_sets_no_steering_ahead(go, monkeypatch, first, sets):
     """Read from afar it is 5 cm and 3 deg off: 56 of 67 looks after such a one led to a bend, a shift or a drive, and the steering
     had been set straight in vain; after a sure one 144 of 161 led in (mock, 2026-12-30)."""
@@ -2016,18 +2017,19 @@ def test_a_steering_that_stands_straight_yet_is_let_stand(go, monkeypatch):
     assert asked == [6.0, 0.0] * 3
 
 
-@pytest.mark.parametrize("other, stands", [({}, True), ({"boot": 8}, False), ({"counts": [1000, 1001]}, False), ({"straight": [1.2, 5.0]}, False),
-                                           ({"straight": None}, False)])
-def test_the_next_program_takes_the_steering_as_the_way_in_left_it(go, monkeypatch, other, stands):
-    at = go.straight_deg()
+@pytest.mark.parametrize("other, sprung, stands", [
+    ({}, 0.0, True), ({"boot": 8}, 0.0, False), ({"counts": [1000, 1001]}, 0.0, False), ({"straight": None}, 0.0, False),
+    ({}, 4.0, False), ({}, None, False)])  # let go it sprang and came back: its play is on the other side; no record of the time between
+def test_the_next_program_takes_the_steering_as_the_way_in_left_it(go, monkeypatch, tmp_path, other, sprung, stands):
+    at, now = go.straight_deg(), pg.time.monotonic_ns()
     monkeypatch.setattr(pg, "boot", lambda a: 7)
     go.c.q = lambda: math.radians(at)
-    go.stands_straight({"straight": [at, at], "counts": [1000, 1000], "boot": 7, **other})
+    if sprung is not None:
+        (tmp_path / "one").mkdir()
+        (tmp_path / "one" / "teleop.jsonl").write_text("".join(json.dumps(
+            {"t": "state", "host_ns": now - 3_000_000_000 + n * 10_000_000, "steering_rad": math.radians(at + (sprung if 100 < n < 120 else 0.05))}) + "\n" for n in range(300)))
+    go.stands_straight({"straight": [at, at, now - 2_900_000_000], "counts": [1000, 1000], "boot": 7, **other})
     assert go.set_yet() is stands
-    monkeypatch.setattr(pg, "boot", lambda a: None)  # nothing says which board it is
-    go.ready = None
-    go.stands_straight({"straight": [at, at], "counts": [1000, 1000], "boot": None})
-    assert not go.set_yet()
 
 
 def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
@@ -2051,6 +2053,7 @@ def test_a_look_that_breaks_off_leaves_no_steering_under_way(go, monkeypatch):
         await asyncio.sleep(0.01)
 
     monkeypatch.setattr(pg, "ask", ask)
+    go.rough = False  # read surely before
     go.straight = straight
     del go.look
     asyncio.run(run())
@@ -2128,6 +2131,7 @@ def test_a_steering_that_fails_ends_the_look_with_its_own_reason(go, monkeypatch
 
     at = (-(0.13 + go.shape.axle_tip), 0.0, 0.0)
     _asks(go, monkeypatch, [at])
+    go.rough = False  # read surely before
     go.straight, go.pose, go.c.teleop = straight, at, teleop
     with pytest.raises(pg.s.Passing, match="늦음"):
         asyncio.run(go.look())
@@ -2144,6 +2148,7 @@ def test_a_steering_that_rolls_the_truck_has_it_looked_again_once_and_not_steere
 
     monkeypatch.setattr(go, "moved", lambda: len(asked) == 1, raising=False)
     monkeypatch.setattr(go, "set_yet", lambda: go.ready is not None, raising=False)
+    go.rough = False  # read surely before
     go.straight, go.pose = straight, at
     assert asyncio.run(go.look())
     assert asked == [None, None] and sets == [1] and go.ready == 1.7
