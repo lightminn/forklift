@@ -657,8 +657,8 @@ def pushed_how(a, k):
 @pytest.mark.parametrize("duty", ["0.06", "0.3"], ids=["gives", "holds"])
 def test_a_block_met_clear_of_the_pallet_is_not_leant_on(run, tmp_path, duty):  # noqa: F811
     """Both wheels against something 0.3 m or more before the pallet (the lidar sees none of it), where the console's "both_still" no longer
-    ends the drive: the current's guard does, as before (eight runs each, with and without the change, 2026-12-30: ``holds`` 2.0 cm on, 0.30 s
-    over 4 A, 6.8 A at most; ``gives``, a thing that is pushed along, stood 0.61 s at a stretch, 0.71 s before the change)."""
+    ends the drive: the current's guard does, as before (sixteen runs with the change and eight without, 2026-12-30: ``holds`` 2.0 cm on, 0.30 s
+    over 4 A, 6.8 A at most; ``gives``, a thing that is pushed along, stood 0.72 s at a stretch, 0.71 s before the change)."""
     def then(k):
         tip, was = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)), 0.0  # noqa: E731
         while k.p.poll() is None and not ("goto" in stages(k) and 0.30 < tip() < 0.50 and was - tip() > 0.002):  # going on
