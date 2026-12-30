@@ -245,6 +245,22 @@ def test_a_turn_the_steering_does_not_explain_is_followed_once_the_play_is_past(
     assert said[2] - p0[2] == pytest.approx(bend * 0.2, abs=1e-6)
 
 
+@pytest.mark.parametrize("bend", [0.0, 0.037, -0.037])
+@pytest.mark.parametrize("play", [(2, 2, 1, 0), (-2, -2, -1, 0), (4, 6, 3, 0), (-4, -6, -3, 0)])
+def test_play_that_comes_back_is_no_turn_the_other_way(bend, play):
+    """Codex q106: one wheel ahead by 2 mm for 2 cm and then not; at 8 cm the blades were reckoned turned the other way than they were."""
+    p0 = at(-0.26)
+    watch, said, last = pa.WayOut(S, S.room(p0)), p0, (0.0, 0.0)
+    watch.held(p0, 0.0)
+    for i in range(1, 21):
+        d, ahead = i * 0.01, play[i - 1] / 1000 if i <= len(play) else 0.0
+        now = (d * (1 + bend * 0.265) + ahead / 2, d * (1 - bend * 0.265) - ahead / 2)
+        said, last = pa.carried(said, last[0] - now[0], last[1] - now[1], 0.53), now
+        said = watch.held(said, d)
+        if i >= len(play):
+            assert said[2] - p0[2] == pytest.approx(bend * d, abs=1e-4), i
+
+
 def test_a_way_out_gone_on_with_does_not_lose_the_turn_again():
     """Stood and gone on with, the watch is a new one: what the truck turns by is kept in both."""
     p, bend = at(-0.275), 0.04

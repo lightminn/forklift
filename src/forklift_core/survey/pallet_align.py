@@ -286,8 +286,11 @@ class WayOut:
             self.past = (self.counted, rolled_m)
         since = rolled_m - self.past[1]
         rate = (self.counted - self.past[0]) / since if since >= PLAY_ROLL_M else 0.0
-        bend = max(PLAY_BEND, abs(rate))
-        turned = rate * rolled_m if since >= 2 * PLAY_ROLL_M else min(max(self.counted, -bend * rolled_m), bend * rolled_m)
+        bend = max(PLAY_BEND, abs(rate)) * rolled_m
+        if abs(self.counted) <= bend:
+            turned = self.counted  # no play in it, or it came back
+        else:
+            turned = rate * rolled_m if since >= 2 * PLAY_ROLL_M else math.copysign(bend, self.counted)
         turned = min(max(turned, self.counted - PLAY_RAD), self.counted + PLAY_RAD)
         self.gave = self.yaw0 + turned
         return p[0], p[1], self.gave

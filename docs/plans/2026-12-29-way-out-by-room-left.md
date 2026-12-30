@@ -98,9 +98,9 @@ Codex P1: 틈 4.1 mm, 깊이 20 cm 에서 블록 쪽으로 기록에서 가장 �
 
 12-28 부터 12-30 까지 빼기 14 번에서 2 cm 를 갔을 때 두 바퀴의 차이는 −8.9–+3.8 mm 였고, 셋이 −7 mm 보다 컸다. 그 뒤 20 cm 를 가는 동안에는 4 mm 넘게 더 벌어지지 않았다.
 
-**고침** (`WayOut.held`). 곧게 뺄 때, 바퀴 수가 말하는 회전 가운데 조향이 곧은 차가 돌 수 있는 만큼(`PLAY_BEND` 0.04 /m)만 회전으로 받고 나머지는
-유격으로 본다. 유격으로 보는 것은 9 mm(`PLAY_RAD`)까지다. 유격이 지난 3 cm 부터 바퀴 수가 더 빠른 회전을 말하면 그것을 따르고, 9 cm 부터는
-그 뒤의 바퀴 수가 말하는 회전율을 처음부터 돈 것으로 센다. 서는 틈(3, 6 mm)은 그대로다. 기록에는 그 자리의 틈 `room_mm` 도 남긴다.
+**고침** (`WayOut.held`). 곧게 뺄 때, 바퀴 수가 말하는 회전이 조향이 곧은 차가 돌 수 있는 만큼(`PLAY_BEND` 0.04 /m) 안이면 그대로 받는다.
+넘으면 넘는 만큼은 유격으로 본다. 유격으로 보는 것은 9 mm(`PLAY_RAD`)까지다. 유격이 지난 3 cm 부터 바퀴 수가 더 빠른 회전을 말하면 그것을 따르고,
+넘은 채로 9 cm 를 지나면 그 뒤의 바퀴 수가 말하는 회전율을 처음부터 돈 것으로 센다. 서는 틈(3, 6 mm)은 그대로다. 기록에는 그 자리의 틈 `room_mm` 도 남긴다.
 
 0.04 /m 은 12-28 부터 12-30 까지 기록에서 포켓에서 곧게 뺀 18 번의 회전이다(처음 4 cm 를 뺀 바퀴 수로, 가장 큰 것이 0.037 /m).
 
@@ -131,3 +131,7 @@ The first form took no turn at all over the first 3 cm. Codex showed, with the t
 stop 30 mm later and touches (200 mm in, 10 mm of room, 0.065 /m, 55 mm to stand: 0.9 mm left before, 1.4 mm over with it), that each go-on forgot the
 turn anew, and that a play that comes back a little was then a turn the other way. All three are taken by the bound above: at that input the stop
 comes where it came before the change, a go-on loses nothing, and there is no fixed zero at 3 cm. The tests now carry the two poses apart.
+
+Codex q106 on that form: where the play comes back within 4 cm while the truck truly turns by 0.037 /m, the turn was reckoned the other way at 8 cm, and a truck
+that went straight was stood there. Taken: a turn the steering explains is taken as counted. Its other point, that such a truck touches by 1.2 mm where
+main stood after 1 cm, is not the change's: main touches by the same 1.2 mm with the play the other way round, it stood for the play and not for the turn.
