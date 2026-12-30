@@ -249,6 +249,11 @@ def whole(got):
     return got is not None and got.misfit < MISFIT and {"front", "left", "right"} <= set(got.edges)
 
 
+def lacks(got):
+    """What keeps one from being ``whole``: "nothing" was seen, the edges not seen, else "fit"."""
+    return ["nothing"] if got is None else [k for k in ("front", "left", "right") if k not in got.edges] or ["fit"]
+
+
 def _standing(task):
     """(the points of a stand's depth frames before the camera is turned by ``move``, the lens, the surface's height, move)."""
     repo, frames, scale, k, on_m, move = task
@@ -263,12 +268,13 @@ def _standing(task):
 
 
 def _outlined(p, lens, on_m):
+    """(the outline or None, what it ``lacks`` where it is None)."""
     from forklift_core.perception.platform_outline import outline
 
-    got = outline(p, lens, surface_m=on_m)
+    got = first = outline(p, lens, surface_m=on_m)
     if on_m is None and not whole(got):  # a pallet's own top may have been the larger one: the best at any height
         got = min(filter(whole, (outline(p, lens, surface_m=h) for h in HEIGHTS)), key=lambda q: q.misfit, default=None)
-    return got
+    return got, None if got is not None else lacks(first)
 
 
 def platform_cells(task):
@@ -291,15 +297,22 @@ def platform_cells(task):
 
 
 def platform(task):
+    """``platform_told``'s platform alone."""
+    return platform_told(task)[0]
+
+
+def platform_told(task):
     """The low platform before the truck, from a stand's depth frames: its front edge's middle and the way into it (x, y, rad) from the
-    rear axle, what perception/platform_outline.py says of it besides; None: not seen. ``on_m``: its surface's height as drawn, None: not drawn yet."""
+    rear axle, what perception/platform_outline.py says of it besides; None: not seen, and with it what was lacking (``lacks``). ``on_m``: its surface's
+    height as drawn, None: not drawn yet."""
     p, lens, on_m, move = _standing(task)
-    if (got := _outlined(p, lens, on_m)) is None:
-        return None
+    got, why = _outlined(p, lens, on_m)
+    if got is None:
+        return None, why
     x, y, w = moved(move, (*got.front, got.yaw))
     parts = [(*moved(move, q[:3]), *q[3:]) for q in got.parts]  # [middle x, y, rad, depth, width], where its far end is seen
     return {"front": [x + _SETUP["rear_x"], y, w], "width_m": got.width_m, "surface_m": got.surface_m, "edges": list(got.edges), "misfit": got.misfit,
-            "parts": [[q[0] + _SETUP["rear_x"], *q[1:]] for q in parts]}
+            "parts": [[q[0] + _SETUP["rear_x"], *q[1:]] for q in parts]}, None
 
 
 def judge(rows, move, s=None, kind=False):

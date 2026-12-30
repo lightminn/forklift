@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
-import { asDrawn, cameraWord, createPlatforms, edgeAt, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
+import { asDrawn, cameraWord, createPlatforms, drove, edgeAt, heldScan, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, seeingWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
 import { BOX } from "../js/moves.js";
 import { clearOf } from "../js/pagemap.js";
 
@@ -212,8 +212,27 @@ test("the camera is offered where it can be asked, once at a time, and what it c
   const acts = (camera) => (platformView(null, { camera }).side ?? []).map(([a]) => a);
   assert.deepEqual([acts(null), acts({}), acts({ busy: true })], [[], ["platsee"], []]);
   assert.match(platformView(null, { camera: { word: cameraWord("platform_not_seen"), warn: true } }).mid, /warn.*마주 서서/);
+  assert.match(cameraWord("platform_not_seen:right"), /^플랫폼의 오른쪽 옆이 안 보입니다\. \[차가 돌면서 재기\]/);
+  assert.match(cameraWord("platform_not_seen:left,right"), /^플랫폼의 양옆이 안 보입니다\./);
+  assert.match(cameraWord("platform_not_seen:nothing"), /^앞에 플랫폼이 안 보입니다\./);
+  assert.match(cameraWord("platform_not_seen:fit"), /^보이는 모양이 네모난 플랫폼과 잘 안 맞습니다\./);
+  assert.equal(seeingWord({ looks: 2, lacks: ["left"] }), "카메라로 3번째 보는 중입니다. 앞에서는 플랫폼의 왼쪽 옆이 안 보였습니다.");
+  assert.match(seeingWord(null), /재는 중입니다/);
+  assert.match(platformView(null, { camera: { busy: true, at: { looks: 1, lacks: ["fit"] } } }).mid, /2번째.*잘 안 맞았습니다/);
   assert.match(cameraWord("camera_not_open:x"), /카메라가 답하지/);
   assert.match(cameraWord("closed"), /재지 못했/);
+});
+test("a truck that stood keeps what was measured though its place on the map was put right by some cm; one that drove does not", () => {
+  const st = (...counts) => ({ parts: { mt: { wheels: counts.map((count) => ({ count })) } } });
+  assert.equal(drove(st(100, 200), st(930, -600), [0, 0, 0], [0.05, 0.02, 0.01]), false);
+  assert.equal(drove(st(100, 200), st(4200, 4300), [0, 0, 0], [0, 0, 0]), true);
+  assert.equal(drove(st(2147483647, 5), st(-2147483640, 5), null, null), false); // the count turns over
+  for (const none of [st(null, 5), {}, null]) { // no count to go by: its place, past what is put right standing
+    assert.equal(drove(none, none, [0, 0, 0], [0.05, 0, 0]), false);
+    assert.equal(drove(none, none, [0, 0, 0], [0.2, 0, 0]), true);
+    assert.equal(drove(none, none, [0, 0, 3.13], [0, 0, -3.13]), false);
+    assert.equal(drove(none, none, [0, 0, 0], [0, 0, 0.1]), true);
+  }
 });
 test("a side the camera never saw stays marked until a person sets it", () => {
   const kept = { id: "a", pose: [2, 1, 0], depth_m: 1, width_m: 0.8, surface_m: 0.03, unseen: ["back", "left"] };
@@ -243,6 +262,12 @@ test("the truck is sent round a platform with one press, and only stopped while 
   assert.deepEqual(acts(p, null), ["platdone", "platsee", "platdel"]);
 });
 test("how going round ended is said", () => {
+  const cut = platformView(null, { scan: { running: true, cut: true, looks: 2 } });
+  assert.deepEqual([cut.title, cut.side[0][0], cut.tone], ["차와 잠깐 끊겨 기다리고 있습니다", "platstop", undefined]);
+  assert.deepEqual([heldScan({ setter: "hwday-drive-12", waiting: { press: true } }), heldScan({ setter: "page-1", waiting: { press: true } }), heldScan({ setter: "hwday-drive-12", waiting: null }), heldScan(null)],
+    [true, false, false, false]); // [이어 가기] here never sets another drive going
+  const held = platformView(null, { scan: { running: true, press: true, looks: 2 } }); // over 10 s unwatched: a person's press, as on any drive
+  assert.deepEqual([held.go.act, held.go.moves, held.side[0][0]], ["spoton", true, "platstop"]);
   assert.match(scanWord({ ok: true, unseen: [] }).word, /사방을/);
   assert.match(scanWord({ ok: true, unseen: ["back"] }).word, /점선/);
   const no = scanWord({ ok: false, why: "찍은 곳에서 플랫폼을 못 찾음", unseen: [] });
