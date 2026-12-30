@@ -224,6 +224,10 @@ def test_a_pallet_in_the_way_of_the_short_search_is_no_end_before_the_long_one(m
     r = _narrow(monkeypatch, answer_s=5.0, pallets=("P2",))
     seconds(r, 8.0)
     assert r.steps == [0, None] and r.core.commands.status == "preparing"
+    r.core.no_way["long"] = "done"  # the long one had none for something that has gone since; the short one sees the pallet
+    r.core.pending.ctx["narrow"] = "short"
+    seconds(r, 5.0)
+    assert r.core.commands.status == "preparing" and wait(r)["no_way"]["tries"] == 2
 
 
 def test_the_long_search_comes_again_where_something_may_have_gone(monkeypatch):

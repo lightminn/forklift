@@ -509,23 +509,20 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     # off its way, a move that keeps off the pallets by their observation's error goes before one that only does not touch them
     asks = [(off_, room) for off_ in ((True, False) if any_ and others else (False,))
             for room in (config.clearance_m, *((permit,) if permit > 0.0 else ()), *((permit - less,) if lesser else ()))]
-    until, begun = ask["until"], False
+    until, over, own = ask["until"], False, set()  # ``own``: this request's
     while True:
         short = move = None
         for keeps_off, room in asks:
-            found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), tried | looked,
+            found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), tried | looked | own,
                                kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
                                clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
             if found is not None:
                 short, move = found
                 break
-        if short is None and looked and not begun:
-            looked.clear()  # every one was looked from by the requests before: all of them again
-            begun = True
+        if short is None and looked and not over and own <= looked:
+            looked.clear()  # every one was looked from: those of the requests before again
+            ask["looked"], over = [], True
             continue
-        begun = True
-        if any_:
-            ask["looked"] = [] if short is None else sorted(looked)  # every one looked from: the next search has all of them again
         if short is None:
             return got, None
         if any_:  # half of what is left for each: a long search from one leaves the others theirs, or the next request
@@ -542,7 +539,9 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
                     on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
         if not any_:
             break
-        looked.add(tuple(move))
+        if not own or time.monotonic() < until:  # one cut off in less than the first's time is not looked from yet
+            looked.add(tuple(move))
+        own.add(tuple(move))
         ask["looked"] = sorted(looked)
         if ask["until"] - time.monotonic() < 1.0:
             break

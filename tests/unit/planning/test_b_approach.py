@@ -1131,16 +1131,17 @@ def test_the_short_moves_a_search_had_no_time_for_are_looked_from_by_the_next(mo
             clock[0] = max(clock[0], k["deadline"])  # each takes all it is given
         return ba.BApproach(MissionPlan(False, "approach:timeout"), 0.3, (), None, 1.0)
     monkeypatch.setattr(ba, "plan_approach", search)
-    seen = []
-    for _ in range(6):
+    seen, first = [], set()
+    for _ in range(12):
         clock[0] = 0.0
         job["short"]["until"], job["kwargs"]["deadline"], ends[:] = 20.0, 5.0, []
         got = pw._run("plan_approach", job)
         assert not got["result"].success
-        assert len(set(ends)) >= 3  # none takes the others' time
+        assert len(set(ends)) >= (1 if seen else 3)  # none takes the others' time
         seen += ends
+        first.add(ends[0])  # the one with the most time
         job["short"]["looked"] = got["short_looked"]
-    assert len(set(seen)) >= 8
+    assert first == set(seen) and len(first) >= 8, (len(first), len(set(seen)))  # each comes first in its turn
 
 
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():

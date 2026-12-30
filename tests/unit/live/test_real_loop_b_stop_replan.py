@@ -345,25 +345,34 @@ def test_with_no_way_from_where_it_stands_the_one_press_job_looks_on_and_from_a_
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
 
 
-def test_off_the_way_back_to_where_the_camera_reads_it_ends_and_begins_anew():
-    """Codex 2026-12-31: that way ends elsewhere than the stand a replan asks for: no answer would ever be taken."""
-    r = b_rig()
-    pushed_off(r)
-    r.core.b_plan = {**(r.core.b_plan or {}), "back_off": {"reads": True}}
-    run_until(r, lambda: ended(r))
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path") and r.stop_asked == []
+@pytest.mark.parametrize("why", ["hold_too_short", "approach_end_moved", "back_to_the_camera"])
+def test_with_no_way_on_the_same_press_begins_the_approach_anew_from_there(why):
+    """Codex 2026-12-31: a new way longer than the hold is good for, or only ones that end elsewhere: no end of the job. Run to
+    the next approach's own end: the stop has to be the press's, or nothing is armed again."""
+    from test_real_loop_one_press import arrived_again, press_rig, pressed, put
 
-
-def test_a_new_way_longer_than_the_hold_is_good_for_begins_the_approach_anew():
-    r = b_rig()
-    pushed_off(r)
-    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
-    one_press(r)
-    put_back(r)
-    tracker = r.core.slam["tracker"]
-    tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
-    run_until(r, lambda: ended(r))
-    assert (r.core.commands.status, r.core.commands.end_reason) == ("failed", "b_off_path") and len(r.stop_asked) == 1
+    r = press_rig(rig_kw={"core_options": {**B_ON, "real_c_relook": True}})
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and "approach" in r.core.paths
+              and r.loop._first_drive is not None and r.loop._first_drive["proven"])  # noqa: SLF001
+    r.core.paths["approach"].poses[:, 1] += 0.15
+    if why == "back_to_the_camera":
+        r.core.b_plan = {**(r.core.b_plan or {}), "back_off": {"reads": True}}
+    else:
+        run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+        r.core.paths["approach"].poses[:, 1] -= 0.15
+    if why == "hold_too_short":
+        tracker = r.core.slam["tracker"]
+        tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
+    elif why == "approach_end_moved":
+        r.stop_answers = [moved_end] * 40
+    assert arrived_again(r, 1) == ["b_off_path"]
+    if why == "hold_too_short":
+        tracker.hold_limit_m = 100.0
+    elif why == "back_to_the_camera":
+        r.core.paths["approach"].poses[:, 1] -= 0.15  # the rig's one way
+    assert arrived_again(r, 2) == ["b_off_path", "approach_only_done"]
 
 
 def test_the_short_moves_share_stays_with_other_pallets_on_the_map(monkeypatch):

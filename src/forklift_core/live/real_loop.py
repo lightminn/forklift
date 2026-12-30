@@ -8988,6 +8988,15 @@ class RealLoop:
             layer_stop is not None or (self._ready(now_ns, "drive") or "").startswith("wait:"))
         plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
                                                                          adopt=not self._stale_read).hold)
+        if core.approach_anew is not None:
+            anew_, core.approach_anew = core.approach_anew, None
+            if anew_ == cmds.mission_id and cmds.status == "running":
+                # as off its way below, before what the end needs of the mission (``frozen``) is dropped: the one press goes on
+                cmds.terminate("failed", t, "b_off_path")
+                self._mark_stop()
+                rec.branch, rec.reason = "b_off_path", "b_off_path"
+                self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                return
         self._prepare_note(t)  # after a drop and an adoption: the row and the status say the same
         self._plan_jobs_note()
         if cmds.status in ("accepted", "preparing"):
