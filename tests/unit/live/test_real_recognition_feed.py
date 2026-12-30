@@ -1354,3 +1354,46 @@ def test_nothing_is_begun_where_the_readers_are_not_there():
     pool.state = "broken"
     ahead.begin(0, 15, params, True)
     assert ahead._job is None and ahead.take([], spec, params, True) is None  # noqa: SLF001
+
+
+def test_a_look_through_the_ring_and_the_reading_processes_is_the_same_begun_early_or_not():
+    import dataclasses
+    import pickle
+
+    from forklift_core.live import read_pool as rp
+    from forklift_core.perception.bundled_recognition import BundledParams
+    from test_bundled_layered_front import _spec
+
+    spec = _spec()
+    frames = _z16_frames(spec, 6, face_x=0.75, y=0.03, yaw_deg=4.0)
+    mount = feed.Mount(transform=frames[0][2], record=MOUNT, rides_lift=False, base_z_m=BASE_Z)
+    r, at = _ring(), {"now": 900 * MS}
+    adapter = feed.RingAdapter(r, clock=lambda: at["now"])
+
+    def come(i):
+        r.push("depth", (1000 + i * 67) * MS, 100 + i, 1000.0 + i * 67, HW, _payload(*frames[i][:2]))
+        at["now"] = _now(i)
+
+    params = dataclasses.replace(BundledParams(whole_frames=3, floor_refit=True, blade_way=True), look_at=(0.80, 0.0, 0.0, 0.30, 20.0))
+    pool = rp.ReadPool(workers=2).start()
+    try:
+        _until(lambda: pool.state != "starting") if pool.state != "starting" else pool._starter.join(60.0)  # noqa: SLF001
+        assert pool.state == "ready", pool.reason
+        ahead = feed.ReadAhead(adapter, mount, pool, spec)
+        ahead.begin(950 * MS, 6, params, True)
+        begun = ahead._job  # noqa: SLF001
+        for i in range(4):
+            come(i)
+        _until(lambda: len(begun["given"]) == 1)
+        for i in (4, 5):
+            come(i)
+        w = adapter.window(950 * MS, at["now"], 6)
+        early = feed.make_read(mount, pool, None, ahead)(w.frames, spec, "C", params, True)
+        assert begun["out"] is not None and len(begun["given"]) == 1
+        late = feed.make_read(mount, pool)(w.frames, spec, "C", params, True)
+        alone = feed.make_read(mount)(w.frames, spec, "C", params, True)  # this process reads by numpy
+        told = [[(repr((q.entries, q.floor, q.counts)), pickle.dumps(q.low), pickle.dumps(q.ahead)) for q in reads] for reads in (early, late, alone)]
+        assert told[0] == told[1] == told[2] and "confirmed_shape" in told[0][0][0]
+        assert early.warnings == late.warnings
+    finally:
+        pool.close()
