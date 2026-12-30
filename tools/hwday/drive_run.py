@@ -68,6 +68,10 @@ ROLL_STATE_OLD_S = 0.30  # a rolling run without a new state this long ends (20 
 # The bridge itself sends 0 to a rolling run (its permit closed: a late clock bound, 0.5 s in the mock): the run asks for 0
 # this long too, then starts as from a stand, asking no more than KEPT_ASK until the bridge sends it; so often without getting on.
 KEPT_S, KEPT_MAX, KEPT_ASK = 0.6, 3, 0.02
+# What the console doubts a wheel for that is over once its counts move or both duties were 0 for 1 s (teleop_parts.PartsConfig.t_coast_s):
+# the run stands so long and goes on, so often without KEPT_ON_M of way between (the other wheel is 3 cm on each time).
+CLEARS, DOUBT_S, DOUBTS_MAX = {"both_still", "other_moved", "still_under_duty"}, 1.2, 2
+LAG_M = 0.03  # driven on a wheel that stands since the other one let go of a stand they shared, before it is one in doubt
 NO_COUNT_M = 0.01  # m driven without a count of either wheel: in the crawl they stand, and the push grows as for the crawl's speed
 STANDS_MPS = 0.005  # and no faster than this by the counts
 PUSH_ON_M = 0.10  # m rolled since the last start for wheels that stood under the drive: counted anew
@@ -191,6 +195,28 @@ class Drive:
         # shorter than the crawl
         return most if self.started else max(BLIND_START_M, most)
 
+    def clear(self):
+        """Whether a wheel in doubt may be gone on with here."""
+        return self.push_on > 0
+
+    def goes_on(self, bad, now):
+        """Whether the run goes on with wheels in doubt for ``bad``. Both standing: a slow-down for the steering's new aim let them stick (the mock,
+        2026-12-30; 0.35 s of the 0.5 s allowed on the truck, 2026-12-29), and how far they are driven so is the blind rule's; one may let go
+        a little after the other. One alone: it stands first, until it is trusted again."""
+        if not self.clear() or not set(bad) <= CLEARS:
+            return False
+        if "other_moved" not in bad and (len(bad) == 2 or min(self.blind) > LAG_M / 2 or self.shared and max(self.blind) <= LAG_M):
+            return True
+        if self.rolled - self.doubts_at > KEPT_ON_M:
+            self.doubts = 0
+        if self.doubts >= DOUBTS_MAX:
+            return False
+        self.doubts, self.doubts_at, self.kept_until = self.doubts + 1, self.rolled, now + DOUBT_S
+        self.doubted = self.again_from = True
+        self.c.put("doubt", n=self.doubts, why=bad)
+        say(f"  바퀴 카운트가 의심됨({', '.join(bad)}) — 잠깐 섰다가 이어 갑니다")
+        return True
+
     def stands(self, why):
         """The end for wheels that stand and are not pushed any more."""
         return Again(why)
@@ -206,6 +232,9 @@ class Drive:
         self.cmd = 0.0
         # the bridge's own stops, when the run goes on after the newest, and whether it is starting again after one
         self.kept, self.kept_at, self.kept_until, self.again_from = 0, 0.0, 0.0, False
+        self.doubts, self.doubts_at = 0, 0.0  # stands for one wheel in doubt
+        self.doubted = False  # the start after such a stand is not over: doubts are judged in it too
+        self.shared = False  # the wheel that stands stood together with the other one, which has let go
         self.zero = None  # state_at of the first state that shows the speed sent as 0 while one is asked
         self.roll_out = 0.0  # m past the caps a stop under way may still roll without the run failing for it
         self.rolled = 0.0  # m rolled either way, both wheels' mean
@@ -273,11 +302,15 @@ class Drive:
                 self.aim_ok = now
             elif now - self.aim_ok > 0.5:
                 raise Off(f"조향이 목표에서 벗어난 채 있음: 목표 {self.aim:+.0f}° 측정 {self.aim + off:+.1f}°")
+        bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         for w, x in enumerate(c.travel()):
             self.blind[w] += self.cmd * (now - self.sent_at)
             if abs(x - self.moved[w]) > 0.004:
                 self.rolled += abs(x - self.moved[w]) / 2.0
+                if bad and self.clear() and "other_moved" not in bad and self.blind[w] > LAG_M / 2 and self.blind[1 - w] > LAG_M / 2:
+                    self.shared, self.blind[1 - w] = True, 0.0  # they stood together: what the other one is behind counts from here
                 self.moved[w], self.blind[w] = x, 0.0
+        self.shared = self.shared and bool(bad)
         sends = (c.state.get("applied") or {}).get("speed_mps") != 0.0
         cut = want > 0.0 and self.started and self.cmd > 0.0 and not sends
         zero, self.zero = self.zero, (c.state_at if self.zero is None else self.zero) if cut else None
@@ -297,9 +330,8 @@ class Drive:
         self.sent_at = now
         started, self.started = self.started, self.started or min(abs(x - o) for x, o in zip(c.travel(), self.stood, strict=True)) > 0.02
         if self.started and not started:
-            self.again_from = False
+            self.again_from = self.doubted = False
         blind = max(self.blind)
-        bad = [w["reason"] for w in c.state["parts"]["mt"]["wheels"] if w["state"] != "ok"]
         rolling = want >= V  # else the crawl
         if want > 0.0 and self.started and rolling and blind > BLIND_ROLL_M and min(self.blind) > 0.02:
             # both wheels stand under the drive: more friction than this little duty turns (the truck, 2026-12-22). One alone
@@ -314,8 +346,11 @@ class Drive:
                 raise End(f"한쪽 바퀴만 카운트가 안 늘음 — 엔코더를 봅니다: {bad}")  # not begun again by itself
             if blind > self.blind_most(rolling):
                 raise self.stands(f"바퀴 카운트가 안 늘음 (명령 {self.cmd:.2f} m/s, 카운트 없이 {blind:.2f} m 만큼 구동)")
-            if self.started and rolling and bad:
+            if (self.started or self.doubted) and rolling and bad and not self.goes_on(bad, now):
                 raise s.Passing(f"주행 중 바퀴 엔코더가 의심됨: {bad}")
+            if now < self.kept_until:
+                want, self.v = 0.0, 0.0
+                self.again()
         elif bad or blind > BLIND_STOP_M:
             self.v = 0.0  # slowing down on a wheel that no longer counts, or already standing: nothing more is driven
         dv = ACC * SEND_S

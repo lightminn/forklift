@@ -251,6 +251,10 @@ class Leg(ir.Drive):
         self.touching += 1
         return self.touching <= 1
 
+    def clear(self):
+        """Not at the pallet: there wheels may stand because a blade touches."""
+        return self.at_pallet() is None and super().clear()
+
     def blind_most(self, rolling):
         """Going back in the drive to line up, clear of the pallet, the wheels get longer to break loose: at 15 deg of steering the crawl's duty took
         2.4 to 2.6 s for it and the run ended there twice (the truck, 2026-12-23). Forward too while the tips are farther than

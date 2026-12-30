@@ -36,6 +36,7 @@ class Truck(d.Client):
     def __init__(self):
         super().__init__(None, None)
         self.m, self.ok, self.age, self.sent = [0.0, 0.0], [True, True], 0.0, []
+        self.doubt = "still"  # why a wheel is not ok
         self.applied = None  # m/s the bridge says it sends, or None: a state without it
         self.held = 0.0  # s the bridge has kept its odometry from advancing, in the newest state
         self.base, self.m_per_count, self.track = [0, 0], [1e-4, 1e-4], 0.53
@@ -43,7 +44,7 @@ class Truck(d.Client):
     @property
     def state(self):
         now = time.monotonic() - self.age
-        wheels = [{"count": round(x / 1e-4), "state": "ok" if ok else "unconfirmed", "reason": None if ok else "still"}
+        wheels = [{"count": round(x / 1e-4), "state": "ok" if ok else "unconfirmed", "reason": None if ok else self.doubt}
                   for x, ok in zip(self.m, self.ok, strict=True)]
         return {"parts": {"mt": {"wheels": wheels}}, "applied": {"speed_mps": self.applied}, "steering_rad": [0.0], "limits": {},
                 "pose": {"source": "slam", "age_s": self.held, "odom": {"stamp_s": now - self.held}}}
@@ -584,6 +585,90 @@ def test_wheels_that_stand_under_the_drive_are_pushed_as_from_a_stand(run, monke
         with pytest.raises(d.Again, match="카운트가 안 늘음"):
             ticks(drive, 4000, want=0.10, step=step)
     assert max(top) <= 0.10 + d.TRIM_HI + 1e-9
+
+
+@pytest.mark.parametrize("reason", ["both_still", "still_under_duty"])
+@pytest.mark.parametrize("lag", [0, 10])
+def test_wheels_stuck_by_a_slow_down_are_not_an_encoder_in_doubt(run, monkeypatch, lag, reason):
+    """The mock, 2026-12-30: the steering's new aim takes the speed nearly to 0, both wheels stick, and the duty back up turns them only after the
+    0.5 s the console waits (0.35 s on the truck, 2026-12-29): on, never stood for -- also when one lets go ``lag`` ticks after the other."""
+    monkeypatch.setattr(d, "V", 0.10)
+    monkeypatch.setattr(d, "BLIND_ROLL_M", 0.05)
+    c, drive = run
+    drive.v, drive.push_on, since, asked = 0.10, 6, [], []
+    judged, goes_on = [], drive.goes_on
+    monkeypatch.setattr(drive, "goes_on", lambda bad, now: judged.append((tuple(bad), goes_on(bad, now))) or judged[-1][1])
+
+    def step():
+        v = c.sent[-1] if c.sent else 0.0
+        if c.m[0] < 0.10:
+            c.m = [x + v * 0.01 for x in c.m]
+            return
+        if not since:
+            drive.v = drive.trim = 0.0  # the slow-down
+        since.append(1)
+        asked.append(v)
+        c.doubt = reason
+        for w, free in enumerate((53, 53 + lag)):
+            if len(since) >= free:
+                c.m[w] += v * 0.01
+            c.ok[w] = len(since) < 50 or len(since) > free
+
+    ticks(drive, 400, want=0.10, step=step)
+    assert min(c.m) > 0.15 and min(asked[2:]) > 0.0
+    assert judged and all(on for _, on in judged) and drive.doubts == 0
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_a_wheel_in_doubt_is_let_stand_and_gone_on_with(run, monkeypatch, back):
+    """One wheel stood while the other went on: the truck stands until the console has its trust back (both duties 0 for 1 s) and goes on;
+    a wheel that stands again on every start ends the run as one that is begun again by itself, before the wheels are far apart."""
+    monkeypatch.setattr(d, "DOUBT_S", 0.10)
+    c, drive = run
+    drive.push_on, drive.started, zero, lead = 6, True, [], [0.0]
+
+    def step():
+        v = c.sent[-1] if c.sent else 0.0
+        zero.append(v == 0.0)
+        if c.m[1] < 0.10 or back and drive.doubts:
+            c.m = [x + v * 0.01 for x in c.m]
+        else:
+            c.m[0] += v * 0.01  # the other one goes on
+            lead[0] += v * 0.01
+        if all(zero[-8:]):
+            c.ok, lead[0] = [True, True], 0.0
+        elif lead[0] > 0.03:
+            c.ok, c.doubt = [True, False], "other_moved"
+
+    if back:
+        ticks(drive, 200, step=step)
+        assert c.m[1] > 0.12 and drive.doubts == 1 and drive.kept == 0
+    else:
+        with pytest.raises(s.Passing, match="의심"):
+            ticks(drive, 3000, step=step)
+        assert drive.doubts == d.DOUBTS_MAX and c.m[0] - c.m[1] < drive.apart
+
+
+def test_a_start_after_a_doubt_asks_no_more_than_a_little_while_the_bridge_sends_nothing(run, monkeypatch):
+    monkeypatch.setattr(d, "DOUBT_S", 0.05)
+    c, drive = run
+    drive.push_on, drive.started, c.ok, c.doubt = 6, True, [True, False], "other_moved"
+    ticks(drive, 1)
+    c.ok, c.applied = [True, True], 0.0
+    c.sent.clear()
+    ticks(drive, 60)
+    assert 0.0 < max(c.sent) <= d.KEPT_ASK
+    c.applied = 0.01
+    ticks(drive, 20)
+    assert max(c.sent) > d.KEPT_ASK
+
+
+@pytest.mark.parametrize("why", ["diag", "polarity"])
+def test_a_wheel_the_board_doubts_ends_the_run_at_once(run, why):
+    c, drive = run
+    drive.push_on, drive.started, c.ok, c.doubt = 6, True, [True, False], why
+    with pytest.raises(s.Passing, match="의심"):
+        ticks(drive, 3)
 
 
 class Page:
