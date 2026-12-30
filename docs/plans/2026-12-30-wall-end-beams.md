@@ -31,7 +31,8 @@ least two of the others): 1621 beams without a value were shut by something mapp
 |---|---|---|---|---|---|---|---|---|---|
 | beams | 7 | 8 | 6 | 2 | 4 | 44 | 239 | 33 | 1278 |
 
-Edges lie below about 0.3 m, things that do not answer from 0.4 m on. 0.20 is below the gap.
+Edges are the group up to about 0.3 m (23 beams, 15 of them within 0.20 m); things that do not answer begin at 0.4 m, with 4 beams in
+between. 0.20 is taken narrow, inside the first group: 8 of its 23 stay shut.
 
 ## Before and after
 
@@ -41,9 +42,23 @@ Edges lie below about 0.3 m, things that do not answer from 0.4 m on. 0.20 is be
 | Truck's sampled scans in which a beam opens | 0 | 7 (15 beams), in 2 of 13 runs |
 
 On the truck, those places and the 8 scans either side of each (95 scans): 71 and 85 different cells become free, in the two
-runs, all before the truck at x -3.5 to -2.15, y -0.10 to 0.50 (map, m). Most of them (60 and 73) were hit in some other scan of
-some run of the two days (what stood there then was not looked up). In the same run, within 3 scans none of them had a return.
-Within 10 scans, 12 cells of one scan had one: something seen in 2 scans 2.8 s later, and not in the 8 s before that. Three of the 71 are occupied in that run's stand-in map.
+runs, all before the truck at x -3.5 to -2.15, y -0.10 to 0.50 (map, m).
+
+**Did something stand there?** 60 and 73 of them were hit in some scan of some run of the two days. So each scan of the 13 runs was asked
+of each cell whether its beam that way ended in it or went past it and came back from farther off (`p`):
+
+| | 71 cells (14:46) | 85 cells (16:07) |
+|---|---|---|
+| Cells never gone past in some run | 0 in each of the 13 runs | 0 in each of the 13 runs |
+| Beams that ended in the cells / went past them, every third scan of the other runs | 2,504 / 1.93 million | 5,048 / 2.85 million |
+| Freed at a scan, the cell's last answer before it and first after it both "gone past" | 100 of 100 | 284 of 284 |
+| ... how long before / after, median (longest), s | 0.3 (1.7) / 0.5 (7.3) | 0.2 (16.2) / 0.2 (12.3) |
+
+Nothing that always stands there was cleared: what was hit there at other times comes and goes. The 12 cells of one scan (14:46) hit
+in two scans 2.8 s later had been gone past in between: that thing came in later. There are no camera frames of that run.
+
+These counts stand on cells of other runs in place of the registered map, which is only on the truck
+(`/home/zetin/map_bundles/261224-1_s1b2`, map id ce7fada7182c...). They are to be made again with it once the truck is on.
 
 ## Things that do not answer (lead's question)
 
