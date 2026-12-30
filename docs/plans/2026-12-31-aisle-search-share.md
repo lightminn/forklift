@@ -16,6 +16,19 @@ has half of what is left of the step, 10 s at most, before the longer joins. Els
 The client may look for a place for 120 s and the round's tool waited 120 s for its answer: it gave up just before and asked the same again. It waits 135 s now,
 for the front of a pallet and for the place to put.
 
+## Mock
+
+Ten rounds across the aisle, marks 3 deg off, before (`e283af384`, whose aisles are main's) and after (`a35f3d763`):
+
+| | Before | After |
+|---|---|---|
+| Finished | 9 of 10 | 10 of 10 |
+| The one that did not (gap 1.98 m, left) | given up after 976 s | 330 s |
+| The same gap, right | 383 s | 329 s |
+| The eight others, longest change | | +6 s, -12 s |
+
+With the longer time given before the quick turns the ten finished as well, and the six aisles of 1.98 and 2.12 m that only a turn leads through took 17 to 24 s longer. None touched anything.
+
 ## Review (Codex q110: no P1, four P2, all taken)
 
 - Given 1.15 s in all, a turn on the spot found before was not found any more. The joins by one curve were tried, and tried again in vain at the head of the longer search:
