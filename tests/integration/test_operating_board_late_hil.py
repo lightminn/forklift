@@ -52,7 +52,7 @@ def test_the_board_late_once_on_the_way(mcu_model, tmp_path, ms, phase, again): 
                 gap = max(gap, 0.0 if last is None else (q["mcu_us"] - last) / 1e3)
                 bits |= {b for b in range(32) if q["faults"] >> b & 1}
             last = q["mcu_us"]
-        for t in ("permit", "stop_decision", "warning", "mission_result"):
+        for t in ("permit", "stop_decision", "mission_result"):
             for q in r.rows(t):
                 n = q.get("ns") or q.get("written_ns")
                 if n and at[0] <= n <= at[0] + 20_000_000_000:
@@ -63,6 +63,7 @@ def test_the_board_late_once_on_the_way(mcu_model, tmp_path, ms, phase, again): 
         with open(tmp_path / "scenario.jsonl", "a") as f:
             f.write(json.dumps(row) + "\n")
         assert end["reason"] == "complete", row
-        assert not any(q[1] == "warning" and q[2] == "kept_for_person" for q in near), row
+        told = r.rows("warning")  # these rows carry time_s, no ns
+        assert not [q for q in told if q["kind"] == "kept_for_person"], row
         if ms >= 60:  # past the mock board's own limit (about 49 ms): it did lose a step, and the truck did stand for it
-            assert any(q[1] == "warning" and q[2] in ("silence_carried", "gap_standing") for q in near), row
+            assert [q for q in told if q["kind"] == "gap_standing" or q["kind"] == "silence_carried" and q["gap_s"] >= ms / 1e3], row
