@@ -127,6 +127,23 @@ def test_an_arm_whose_evidence_took_too_long_to_read_is_tried_again():
     assert [e["event"] for e in rows] == ["start", "end"] and rows[0]["why"] == "arm_evidence_slow"
 
 
+def test_an_alarm_read_slowly_at_the_arm_is_an_alarm():
+    """Codex 2026-12-30: what the slow read found is not passed over."""
+    r = rig()
+    ready = r.loop._ready  # noqa: SLF001
+
+    def slow(ns, kind, **kw):
+        if kw.get("observed_ns") is not None and r.permit.state == ra.ARMING and not arms(r):
+            r.now += 6 * MS
+            return "slam:mode_lost"
+        return ready(ns, kind, **kw)
+
+    r.loop._ready = slow  # noqa: SLF001
+    r.submit()
+    run_until(r, lambda rec: r.loop.session.results)
+    assert not arms(r) and r.core.commands.status == "cancelled"
+
+
 def test_a_wait_first_seen_at_the_first_byte_is_tried_again():
     r = rig()
     ready, seen = r.loop._ready, [0]  # noqa: SLF001

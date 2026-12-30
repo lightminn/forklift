@@ -11773,7 +11773,8 @@ class RealLoop:
                     return "arm_imu_late", "cancel" if self.permit.rearming else "retry"  # nothing sent: asked again
                 return why_imu, "alarm"
             if int(self.clock()) > ns:
-                if frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None):
+                if frame.kind == "ARM" and frame is not getattr(self.transport, "partial_frame", None) \
+                        and (why is None or why == SLAM_OLD or not ra.latches(why)):
                     return "arm_evidence_slow", "cancel" if self.permit.rearming else "retry"  # nothing sent: asked again
                 return "evidence_slow", "alarm"
             if (self.imu_backlog or self.imu_gen_unknown) and self.imu_watch is not None \
