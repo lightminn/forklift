@@ -1634,24 +1634,34 @@ def test_how_an_align_that_did_not_get_there_ends(go, end, tip, read, assumed, o
 
 @pytest.mark.parametrize("tip, lip, turn, room, legs, up", [
     (0.37, 0.05, 0.0, 1.0, [-0.30], True), (0.67, 0.05, 0.0, 1.0, [], True), (0.95, 0.05, 0.0, 1.0, [], True),
-    (0.37, 0.05, 0.0, 0.1, [-0.30, -0.20, -0.10], True),  # legs that end short are gone on with
+    (0.37, 0.05, 0.0, 0.05, [-0.30, -0.25, -0.20, -0.15, -0.10, -0.05], True),  # legs that end short are gone on with while they get on
     (0.67, 0.70, 0.0, 1.0, [-0.11], True), (0.60, 0.70, 0.2, 1.0, [-0.22], True),  # a platform that reaches out farther, and askew
     (0.60, 0.70, 0.0, 0.0, [-0.18], False)])  # no room behind: never let down over it
-def test_an_unread_pallets_forks_come_off_its_platform_before_it_is_gone_to_again(go, monkeypatch, tip, lip, turn, room, legs, up):
+@pytest.mark.parametrize("told", ["map", "put right", "lost"])
+def test_an_unread_pallets_forks_come_off_its_platform_before_it_is_gone_to_again(go, monkeypatch, tip, lip, turn, room, legs, up, told):
+    """``told``: the map's place, put right by 6 cm as the truck goes, or not known: then by the pallet's place on it."""
     did, tipped = [], go.shape.axle_tip
 
     async def shift(m, k=0.0):
         did.append(round(m, 2))
         go.pose = (go.pose[0] + max(m, -room), 0.0, 0.0)
-        at["pose"] = [go.pose[0], 0.0, 0.0]
+        off = 0.06 if told == "put right" else 0.0
+        at["pose"] = [go.pose[0] + off, 0.0, 0.0]
         return room > 0.0
 
-    at = {"status": "accepted", "pose": [-tip - tipped, 0.0, 0.0], "platforms": [[0.5 - lip, 0.0, turn, 1.0, 0.8, 0.1]]}
-    go.c.state = {"goto": {"localize": at}}
+    async def neutral(_s):
+        pass
+
+    at = {"status": "lost" if told == "lost" else "accepted", "pose": [-tip - tipped, 0.0, 0.0], "platforms": [[0.5 - lip, 0.0, turn, 1.0, 0.8, 0.1]]}
+    (go.a.looks / "pallet.json").write_text('{"pallet": [0, 0, 0]}')
+    go.c.state, go.c.neutral = {"goto": {"localize": at}}, neutral
+    monkeypatch.setattr(pg, "TOLD_S", 0.0)
     go.loop.assumed, go.shift, go.counted, go.on_m, go.pose = False, shift, lambda: None, 0.10, (-tip - tipped, 0.0, 0.0)
     assert asyncio.run(pg.off_platform(go.c, go.a, go)) is up
-    assert len(did) == len(legs) and all(abs(q - w) < 0.03 for q, w in zip(did, legs, strict=True))
-    assert not up or not pg.tips_over(go.c, go.shape, 0.0, 0.04)
+    if told != "put right":
+        assert len(did) == len(legs) and all(abs(q - w) < 0.03 for q, w in zip(did, legs, strict=True))
+    where = go.pose if told == "lost" else at["pose"]
+    assert not up or not pg.tips_over(go.c, go.shape, where, 0.0, 0.04)
     assert bool(pg.noted(go.a).get("up")) is up and getattr(pg.how_ended(go, "not_read"), "code", 1) == (5 if up else 1)
 
 

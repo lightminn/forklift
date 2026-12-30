@@ -292,11 +292,14 @@ def test_a_pallet_on_a_platform_not_read_is_gone_to_once_more_with_the_forks_dow
                         lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320"))
     kept[0]()
     out, heights, sh = a["page"]["out"], np.array(kept[0].at), cam.shape
+    up = heights[next(n for n, (_, h) in enumerate(heights) if h > high), 0]
+    until = cam.faces[1][0] if len(cam.faces) > 1 else math.inf  # raised with the pallet: another's test
     over = [float(heights[max(0, np.searchsorted(heights[:, 0], t) - 1), 1]) - high for t, q in a["truth_path"]
-            if t < cam.faces[1][0] and sh.tip(seen_from(face, q)) < lip] if len(cam.faces) > 1 else \
-        [float(heights[max(0, np.searchsorted(heights[:, 0], t) - 1), 1]) - high for t, q in a["truth_path"] if -0.4 < sh.tip(seen_from(face, q)) < lip]
-    print("AGAIN", json.dumps({"ends": ends, "least_over_the_platform_mm": round(min(over) * 1000, 1) if over else None, "tries": ev["tries"],
-                               "forks_at_the_end_m": round(kept[0].high, 3)}, default=str), flush=True)
+            if t < until and -0.4 < sh.nearer_tip(seen_from(face, q)) < lip]
+    low = float(min(h for t, h in heights if up < t < until))
+    print("AGAIN", json.dumps({"ends": ends, "least_over_the_platform_mm": round(min(over) * 1000, 1) if over else None, "lowest_between_m": round(low, 3),
+                               "tries": ev["tries"], "forks_at_the_end_m": round(kept[0].high, 3)}, default=str), flush=True)
+    assert low < 0.01, ev  # they were let down before it was gone to again
     assert out.count("앞자리로 다시 가서 봅니다") == 1 and all(q > 0.0 for q in over), ev
     assert [t[0] for t in ev["tries"]][:6] == ["goto", "raise", "in", "ready", "goto", "raise"], ev
     if ends:
