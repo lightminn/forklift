@@ -180,6 +180,105 @@ def test_wheels_that_begin_unevenly_do_not_stand_a_way_out_with_centimetres_left
         assert shape.room(p) > 0.020
 
 
+# ... and of 2026-12-30 21:54, off the pallet put down again: the right one first by 9 mm, at 3 cm it was made to stand
+WHEELS_FIRST_AGAIN = [(0.7, 0.1), (3.5, 5.0), (9.2, 16.9), (16.0, 24.8), (26.4, 35.3), (34.8, 44.0)]
+
+
+@pytest.mark.parametrize("room", [0.0256, 0.045])
+def test_a_wheel_that_takes_up_its_play_first_does_not_turn_the_blades(room):
+    """The steering stood 1.7 deg off straight: 4 cm turn the truck by 0.1 deg, the counts said 1.0, and of the room beside the blades
+    5 mm were reckoned left. A person had it go on, and it came straight out."""
+    shape = pa.BUNDLED
+    y = shape.side_room - room
+    p0 = (-(shape.axle_tip - 0.26), y, 0.0)
+    watch, p, last = pa.WayOut(shape, shape.room(p0)), p0, (0.0, 0.0)
+    on = [(a, a + 9.0) for a in range(45, 260, 10)]
+    for left, right in [(0.0, 0.0), *WHEELS_FIRST_AGAIN, *on]:
+        p = pa.carried(p, (last[0] - left) / 1000, (last[1] - right) / 1000, 0.53)
+        last, rolled = (left, right), (left + right) / 2000
+        p = watch.held(p, rolled)
+        assert not watch.step(p, rolled), (left, shape.room(p))
+        assert (shape.room(p) or room) > room - 0.004, (left, shape.room(p))
+    assert abs(math.degrees(p[2])) < 0.3
+
+
+def way_out(watch, p0, bend, stop, play=0.0, step=0.015, held=True):
+    """A truck that turns by ``bend`` all the way, the watch told it by the counts alone, one wheel ahead of them by ``play`` first.
+    -> (where it was called to stand, the least room there truly was until it stood)."""
+    true = said = p0
+    called, least, last = None, 9.0, (0.0, 0.0)
+    watch.step(watch.held(p0, 0.0), 0.0)
+    for i in range(1, 400):
+        true = pa._on(true, -0.001, -bend)
+        room = S.room(true)
+        if room is None or called is not None and i * 0.001 > called + stop:
+            return called, least
+        least = min(least, room)
+        if i % round(step * 1000) == 0 and called is None:
+            now = (i * 0.001 * (1 + bend * 0.265) + min(play, i * 0.001), i * 0.001 * (1 - bend * 0.265))
+            said = pa.carried(said, last[0] - now[0], last[1] - now[1], 0.53)
+            last, rolled = now, sum(now) / 2
+            said = watch.held(said, rolled) if held else said
+            called = rolled if watch.step(said, rolled) else None
+    return called, least
+
+
+@pytest.mark.parametrize("deep, room, stop", [(0.20, 0.010, 0.055), (0.26, 0.0043, 0.037), (0.26, 0.008, 0.055), (0.20, 0.006, 0.037),
+                                              (0.275, 0.015, 0.055)])
+@pytest.mark.parametrize("bend", [-0.05, -0.04, -0.03, 0.03, 0.04, 0.05])
+def test_a_truck_that_truly_turns_is_stood_where_it_was_without_the_play(deep, room, stop, bend):
+    """18 ways out of the records turned by 0.037 /m at most. The pose the watch reckons with and the truck's own are two here."""
+    y = next(v / 10000 for v in range(450) if (S.room(at(-deep, y=v / 10000)) or 9.0) <= room)
+    p0 = at(-deep, y=y)
+    before = way_out(pa.WayOut(S, S.room(p0)), p0, bend, stop, held=False)
+    assert way_out(pa.WayOut(S, S.room(p0)), p0, bend, stop) == before
+
+
+@pytest.mark.parametrize("bend", [-0.065, 0.065])
+def test_a_turn_the_steering_does_not_explain_is_followed_once_the_play_is_past(bend):
+    p0 = at(-0.275)
+    watch = pa.WayOut(S, S.room(p0))
+    said = watch.held(p0, 0.0)
+    for i in range(1, 21):
+        said = watch.held(pa._on(said, -0.01, -bend), i * 0.01)
+        assert abs(said[2] - p0[2]) >= 0.04 * i * 0.01 - 1e-9
+    assert said[2] - p0[2] == pytest.approx(bend * 0.2, abs=1e-6)
+
+
+@pytest.mark.parametrize("bend", [0.0, 0.037, -0.037])
+@pytest.mark.parametrize("play", [(2, 2, 1, 0), (-2, -2, -1, 0), (4, 6, 3, 0), (-4, -6, -3, 0)])
+def test_play_that_comes_back_is_no_turn_the_other_way(bend, play):
+    """Codex q106: one wheel ahead by 2 mm for 2 cm and then not; at 8 cm the blades were reckoned turned the other way than they were."""
+    p0 = at(-0.26)
+    watch, said, last = pa.WayOut(S, S.room(p0)), p0, (0.0, 0.0)
+    watch.held(p0, 0.0)
+    for i in range(1, 21):
+        d, ahead = i * 0.01, play[i - 1] / 1000 if i <= len(play) else 0.0
+        now = (d * (1 + bend * 0.265) + ahead / 2, d * (1 - bend * 0.265) - ahead / 2)
+        said, last = pa.carried(said, last[0] - now[0], last[1] - now[1], 0.53), now
+        said = watch.held(said, d)
+        if i >= len(play):
+            assert said[2] - p0[2] == pytest.approx(bend * d, abs=1e-4), i
+
+
+def test_a_way_out_gone_on_with_does_not_lose_the_turn_again():
+    """Stood and gone on with, the watch is a new one: what the truck turns by is kept in both."""
+    p, bend = at(-0.275), 0.04
+    for _ in range(3):
+        watch, p0 = pa.WayOut(S, S.room(p)), p
+        p = watch.held(p, 0.0)
+        for i in range(1, 30):
+            p = watch.held(pa._on(p, -0.001, -bend), i * 0.001)
+        assert p[2] - p0[2] == pytest.approx(bend * 0.029, abs=1e-6)
+
+
+def test_a_way_out_on_a_bend_is_not_held_straight():
+    watch, p = pa.WayOut(S, 0.02, 0.06), at(-0.20)
+    watch.step(p, 0.0)
+    q = pa._on(p, -0.01, 0.06)
+    assert watch.held(q, 0.01) == q
+
+
 @pytest.mark.parametrize("least", [0.012, 0.015, 0.020])
 def test_backing_out_of_a_tight_way_in_stands_before_the_blades_would_touch(least):
     y = next(y / 10000 for y in range(450) if S.room(at(-0.10, y=y / 10000)) <= least)

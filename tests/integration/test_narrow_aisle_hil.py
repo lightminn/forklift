@@ -53,7 +53,7 @@ def test_the_aisles_round(run, tmp_path, name, aside, monkeypatch):  # noqa: F81
     monkeypatch.setattr(hil.bscan_t, "WALLS", walls)
     monkeypatch.setitem(DROPS, name, (drop[0], drop[1], 90.0))
     x, y, yaw = on(face, (-BACK_M, 0.0, 0.0))
-    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), ASIDE[aside], bend, None, name),
+    a, cam, ev = round_(run, tmp_path, ((x, y, math.degrees(yaw)), (*ASIDE[aside][:2], math.degrees(ASIDE[aside][2])), bend, None, name),
                         calls=(("start", f"--aisle={w:.2f}"),), seed=seed + 100 * list(ASIDE).index(aside), zone=zone, room=blocks, kept_blocks=blocks,
                         time_s=float(os.environ.get("AISLE_TIME_S", "3000")))
     path = np.array([q for _, q in a["truth_path"]], float)

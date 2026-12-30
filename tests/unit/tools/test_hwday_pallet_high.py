@@ -3,6 +3,8 @@ import asyncio
 import contextlib
 import json
 import math
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -511,3 +513,49 @@ def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it
     was, high = lift.pressed, lift.high
     asyncio.run(pg.clear(go.c, None, go.a, go))
     assert lift.pressed == was and lift.high == high and rolls == [-1, -1]
+
+
+def test_the_states_are_heard_while_the_record_is_read_before_backing_off_the_platform(go, monkeypatch):  # noqa: F811
+    """Truck 2026-12-30: 0.3 s of reading the record held up the loop, and the run ended for want of states that had come."""
+    beats, during = [0], []
+
+    def read(m):
+        was = beats[0]
+        time.sleep(0.3)
+        during.append(beats[0] - was)
+
+    async def ends(*_, **__):
+        raise pg.End("cut")
+
+    async def beside():
+        async def beat():
+            while True:
+                beats[0] += 1
+                await asyncio.sleep(0.02)
+
+        task = asyncio.create_task(beat())
+        try:
+            await pg.clear(go.c, None, go.a, go)
+        finally:
+            task.cancel()
+
+    monkeypatch.setattr(pg, "since", lambda a, c, pa, m: tuple(m["pose"]))
+    monkeypatch.setattr(go, "stands_straight", read)
+    go.straight, go.a.off_cm = ends, 40.0
+    pg.note(go.a, pose=[0.27 - go.shape.axle_tip, 0.0, 0.0], counts=[0, 0], boot=7, left_s=None, down=False, stage="clear")
+    with pytest.raises(pg.End, match="cut"):
+        asyncio.run(beside())
+    assert len(during) == 1 and during[0] >= 5
+
+
+def test_the_boards_boot_is_read_off_the_records_end(tmp_path, monkeypatch):
+    """0.75 s on the Jetson for the 24 MB before it, right after the arming."""
+    now, read = time.monotonic_ns(), []
+    row = {"t": "state", "steering_rad": 0.0, "pad": "x" * 900}
+    (tmp_path / "one").mkdir()
+    (tmp_path / "one" / "teleop.jsonl").write_text("".join(
+        json.dumps({**row, "boot_id": 6 if n < 5900 else 7, "host_ns": now - (6000 - n) * 5_000_000}) + "\n" for n in range(6000)))
+    loads = json.loads
+    monkeypatch.setattr(pg.s.json, "loads", lambda raw: read.append(1) or loads(raw))
+    assert pg.boot(SimpleNamespace(runs_dir=str(tmp_path))) == 7
+    assert 1000 < len(read) < 3000  # of 6000: the last 2 MB, more than the 5 s asked of
