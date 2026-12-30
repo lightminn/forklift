@@ -561,7 +561,8 @@ def test_on_the_mock_days_wheels(run, tmp_path, give):  # noqa: F811
     wheels standing apart that round lined up eight times over and never went in; the truck lined up twice at most.
 
     ``truck``: the counts turn about as little as the truck's: on its six ways in (2026-12-28/29) it was asked for +0.045 to +0.049 /m with the
-    motor at the table's straight angle, and its counts turned -0.019 to +0.006 /m. The records say well under 1.0, not 0.1 itself. ``apart``: the
+    motor at the table's straight angle, and its counts turned -0.019 to +0.006 /m. 0.1 is not measured: the records say well under
+    1.0, no more; to be fitted again on the bend of the next truck records. ``apart``: the
     counts follow the duties, +0.054 /m every time -- worse than the truck, kept as a scene of its own: it goes in, however often
     it lines up."""
     words = subprocess.run([sys.executable, str(REPO / "tests/integration/mock_day/truck_model_args.py")], capture_output=True, text=True,
