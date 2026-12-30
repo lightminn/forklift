@@ -1356,7 +1356,7 @@ def test_a_short_time_left_is_mostly_the_usual_tries(monkeypatch):
     for k in ("kwargs", "permit_kwargs", "tight_kwargs"):
         job[k] = {**job[k], "occupancy": grid, "deadline": began + 8.0}
     pw._run("leg", job)
-    assert [round(s) for _, s in seen[2:5]] == [2, 2, 8] and seen[4][0] == pytest.approx(0.01), seen
+    assert [round(s) for _, s in seen[1:4]] == [2, 2, 4] and seen[3][0] == pytest.approx(0.01), seen
 
 
 @pytest.mark.parametrize("aside_m", [0.0, 0.01, 0.02])
@@ -1390,3 +1390,40 @@ def test_home_is_come_to_no_nearer_than_a_mission_may_begin(monkeypatch, begins)
         "result": SimpleNamespace(success=True, status="success"), "trace": []})
     pw._to_begin(None, {"kwargs": {"permit_clearance_m": 0.06}, "begins": begins}, {"result": SimpleNamespace(success=False, status="approach:invalid_start")})
     assert home == pytest.approx(begun[0]) and home == pytest.approx(0.06 - pw.begins_less({"begins": begins}))
+
+
+def test_the_way_home_along_the_wall_the_truck_stands_beside_too():
+    """Both ends beside the wall: the search says the start is refused, and home's last try was then never made (Codex)."""
+    from forklift_core.planning import pallet_mission as pm
+    from forklift_core.planning.geometry import Rectangle
+    from forklift_core.planning.grid_collision import rasterize
+
+    _, job = _home_beside_a_wall(0.04, begins=True)
+    sc, g = job["args"][0], pm.SyntheticMissionGeometry()
+    grid = rasterize([Rectangle(2.0, g.unloaded_footprint.half_width_m + 0.14, 8.0, 0.20, 0.0)], sc.bounds, 0.02)
+    for k in ("kwargs", "permit_kwargs", "tight_kwargs"):
+        job[k] = {**job[k], "occupancy": grid}
+    job["retry_on"] = ()  # a blocked way's asking: no try at no clearance
+    got = pw._run("leg", job)
+    assert got["result"].success and got["ends_near"] is True
+
+
+def test_a_way_that_ends_beside_a_wall_goes_round_unseen_cells_with_the_same_allowance(monkeypatch):
+    """Asked at the permission's clearance the way round them was refused at home, and the truck stood before them (Codex)."""
+    import dataclasses
+
+    from forklift_core.planning import pallet_mission as pm
+
+    _, job = _home_beside_a_wall(0.04, begins=True)
+    grid = job["kwargs"]["occupancy"]
+    unseen = np.zeros_like(grid.occupied)
+    i, j = int((1.9 - grid.origin_x_m) / grid.resolution_m), int((-0.15 - grid.origin_y_m) / grid.resolution_m)
+    unseen[i:i + 3, j:j + 3] = True
+    start, far = dataclasses.replace(job["args"][1], x_m=4.6), pm.PalletSite(7.0, 0.0, 0.0)
+    sc = dataclasses.replace(job["args"][0], pickup=far, destination=far)
+    for k in ("kwargs", "permit_kwargs", "tight_kwargs"):
+        job[k] = {**job[k], "occupancy": dataclasses.replace(grid, unseen=unseen), "deadline": time.monotonic() + 12.0}
+    for k in ("args", "permit_args", "tight_args"):
+        job[k] = (sc, start, *job[k][2:])
+    got = pw._run("leg", job)
+    assert got["result"].success and got["ends_near"] is True and got["confirmed"]["why"] != "invalid_goal", got.get("confirmed")

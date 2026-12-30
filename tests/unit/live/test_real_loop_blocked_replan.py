@@ -878,3 +878,15 @@ def test_the_drive_permission_asks_the_same_beside_a_way_that_ends_nearer(monkey
     run_until(r, lambda rec: r.core.commands.status in ENDED)
     assert r.core.commands.end_reason == "complete" and asked[False] and asked[True]
     assert asked[True][0] == asked[False][0]
+
+
+def test_a_way_home_that_ran_out_of_its_time_is_given_twice_as_long_the_next_time(monkeypatch):
+    """A blocked asking closes with its answer, whatever ended it: ten seconds each time never found a way that takes eleven (Codex)."""
+    r, _ = blocked_return()
+    asked, orig = [], r.core._request
+    monkeypatch.setattr(r.core, "_request", lambda site, name, payload, *a, **k: asked.append((site, payload)) or orig(site, name, payload, *a, **k))
+    monkeypatch.setattr(r, "_extra", lambda: {"home_late": True})
+    r.stop_answers = [no_path, no_path, other_path]
+    run_until(r, lambda rec: sum(site == "stop_replan" for site, _ in asked) >= 3 or r.core.commands.status in ENDED)
+    given = [p["home_s"] for site, p in asked if site == "stop_replan"]
+    assert given[0] < 10.0 and given[1:] == [20.0, 40.0], given
