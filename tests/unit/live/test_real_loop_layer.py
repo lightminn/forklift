@@ -181,6 +181,32 @@ def test_the_scan_motion_check_uses_the_encoder_bound_and_reaches_dt_before_the_
     assert loop.place_scan(first, last) is None
 
 
+@pytest.mark.parametrize("late", ["one", "many", "the_first_after"])
+def test_a_scan_taken_while_the_truck_stood_is_placed_though_states_came_late(late):
+    """The truck 2026-12-28/29: the tick that takes a camera's answer in is 40-60 ms, the STATEs after it are read late, and
+    four or five scans went into no map while the truck stood. When exactly it was there does not matter if it was nowhere else."""
+    loop = rig().loop
+    first, last, at = 0.60, 0.70, (1.0, 0.5, 0.1)
+    slow = {"one": range(63, 64), "many": range(52, 73), "the_first_after": range(66, 73)}[late]
+
+    def history(pose=lambda k: at, ok=lambda k: True, upto=101):
+        loop.odom_history.clear()
+        for k in range(upto):
+            t, b = k * 0.01, 0.07 if k in slow else 0.005
+            loop.odom_history.append((t - b, t, pose(k), ok(k), k not in slow, True, True))
+        return loop.place_scan(first, last)
+
+    assert history() == pytest.approx(at)
+    k = slow[0]
+    assert history(pose=lambda q: at if q < k else (1.001, 0.5, 0.1)) is None  # it moved in there: when is not known
+    assert history(pose=lambda q: at if q != k else (1.001, 0.5, 0.1)) is None
+    assert history(ok=lambda q: q != k) is None  # a break of the odometry
+    assert history(upto=73) is None or late == "one"  # not read in time since: it may have begun to move
+    # a truck that moves with every STATE in time is placed as before
+    slow = range(0)
+    assert history(pose=lambda q: (q * 0.001, 0.0, 0.0)) is not None
+
+
 def test_the_arm_goes_out_on_the_adopted_missions_installed_key():
     """Codex 5a impl P2-1: on the adoption tick the key follows the new mission before readiness is read -- the ARM
     is asked only once the installed result is the current key's."""
