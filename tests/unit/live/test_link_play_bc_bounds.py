@@ -48,9 +48,8 @@ def _site(loop, gap):
 
 def test_a_thing_beside_the_tables_turn_stops_b():
     """The table's strong side turns to 0.787 1/m at the motor's -30 deg; the map's AUTO range gave 0.589. A thing
-    between the two reaches was let stand there without the table's turn, and is not with it. The rule's reach is wider than
-    the truck's own way in every direction, so such a thing was still not touched: the rule's room had shrunk, not run
-    out."""
+    between the two reaches was let stand there without the table's turn, and is not with it. (The rule's reach is the most
+    the outline grows in any direction: 1.3 mm more for this short stop.)"""
     loop = b_rig().loop
     _at(loop, 0.0)
     fp, bare = loop.core.geometry.unloaded_footprint, loop._b_stop_model()  # noqa: SLF001
@@ -59,7 +58,7 @@ def test_a_thing_beside_the_tables_turn_stops_b():
     assert bare["kappa_max_inv_m"] == pytest.approx(0.589, abs=1e-3) and turn == pytest.approx(0.787, abs=1e-3)
     before = ba.sweep_reach(fp, speed_mps=V, **bare)
     after = ba.sweep_reach(fp, speed_mps=V, **{**bare, "kappa_max_inv_m": turn})
-    assert after - before > 0.004
+    assert after - before > 0.001
     _site(loop, (before + after) / 2.0)
     assert loop._b_sweep_at(V) is None  # noqa: SLF001 -- the map's play model
     with pytest.MonkeyPatch.context() as m:

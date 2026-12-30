@@ -306,7 +306,37 @@ def test_the_widened_area_grows_by_the_stopping_reach():
     assert not ba_.path_inside(poses, fp, bare, margin_m=0.05)
     reach = ba_.sweep_reach(fp, speed_mps=0.09, latency_s=0.1, decel_mps2=0.3, kappa_max_inv_m=2.0, margin_m=0.05)
     s_ = 0.09 * 0.1 + 0.09 ** 2 / 0.6 + 0.05
-    assert reach == pytest.approx(s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0))
+    assert s_ < reach < s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0)
+
+
+@pytest.mark.parametrize("v, k", [(0.12, 0.0), (0.12, 0.589), (0.16, 0.787), (0.26, 0.589), (0.30, 1.0)])
+def test_the_reach_holds_every_stop_and_not_much_more(v, k):
+    """docs/plans/2026-12-31-narrow-aisle-approach.md: the tips' swing to the side was counted as coming forward too, and the truck
+    stood 0.58 m before the pallet with no way there in an aisle of 2.40 m. Stops drawn at random, the steering turned anywhere
+    meanwhile, forward, back or both: none goes farther out than the reach, and one comes near it."""
+    fp, stop = Footprint(1.29, 0.17, 0.36), dict(speed_mps=v, latency_s=0.30, decel_mps2=0.5, margin_m=0.05)
+    reach, s = ba.sweep_reach(fp, kappa_max_inv_m=k, **stop), ba.stop_way(**stop)
+    rng = np.random.default_rng(3)
+    ends = [(a, a, a) for a in (1.0, -1.0)] + [tuple(rng.uniform(-1.0, 1.0, 3)) for _ in range(60)]
+    at, u = [], np.radians(np.arange(0.0, 360.0, 1.0))
+    for way in (1.0, -1.0):
+        for bends in ends:
+            x = y = yaw = 0.0
+            for i in range(60):
+                x, y, yaw = x + way * s / 60 * math.cos(yaw), y + way * s / 60 * math.sin(yaw), yaw + way * s / 60 * k * bends[i // 20]
+                at.append((x, y, yaw))
+    out = np.concatenate([ba._corners(p, fp) for p in at])  # noqa: SLF001
+    own = ba._corners((0.0, 0.0, 0.0), fp)  # noqa: SLF001
+    grown = max(float((out @ (math.cos(a), math.sin(a))).max() - (own @ (math.cos(a), math.sin(a))).max()) for a in u)
+    assert grown < reach < grown + 0.025
+    assert reach < s * (1.0 + 1.3393 * k) or k == 0.0
+
+
+def test_the_reach_is_quick_enough_for_a_control_tick():
+    fp, t = Footprint(1.29, 0.17, 0.36), time.perf_counter()
+    for i in range(50):
+        ba.sweep_reach(fp, speed_mps=0.12 + i * 1e-4, latency_s=0.30, decel_mps2=0.5, kappa_max_inv_m=0.787, margin_m=0.05)
+    assert (time.perf_counter() - t) / 50 < 2e-3
 
 
 def test_the_planner_ends_on_a_moved_back_stand():
@@ -533,7 +563,7 @@ def test_the_shape_comes_forward_by_the_way_and_the_corners_turn():
         assert clear(forward + 0.003) and not clear(forward - 0.003), k
         one = ba.sweep_reach(fp, speed_mps=0.12, latency_s=0.30, decel_mps2=0.5, kappa_max_inv_m=k, margin_m=0.05)
         assert ba.stop_way(speed_mps=0.12, latency_s=0.30, decel_mps2=0.5, margin_m=0.05) == pytest.approx(s)
-        assert one > 1.4 * forward
+        assert forward < one < s * (1.0 + 1.3393 * k)  # the same shape in whatever direction it goes farthest
     assert not ba.stop_shape_clear([(math.nan, 0.0, 0.0)], fp, ba.Rectangle(9.0, 0.0, 1.0, 1.0, 0.0), s, 0.5)
     assert not ba.stop_shape_inside([(math.nan, 0.0, 0.0)], fp, ba.Rectangle(0.0, 0.0, 9.0, 9.0, 0.0), s, 0.5)
 
