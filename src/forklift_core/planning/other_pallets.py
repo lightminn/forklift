@@ -21,7 +21,7 @@ DEEPER_M = 0.02              # a start overlap that grows longer or wider by mor
 DEEPER_M2 = 1e-6             # ... unless its area does not grow: a corner's line along a side (Codex PR B round 3 P1-1)
 FIRST_STEP_M = 0.04          # beside a cut pallet: what the search's first step grows the outline by between its poses
 DETOUR_S = 60.0              # the time a standing truck's plan gives the ways round the other pallets, all together
-PAST_S = 3.0                 # and, a way found, one that keeps off what may go on past a platform's unseen side too
+PAST_S = 2.0                 # and, a way found, one that keeps off what may go on past a platform's unseen side too (docs/plans/2026-12-30-operating-unseen-side.md)
 
 
 @dataclass(frozen=True)

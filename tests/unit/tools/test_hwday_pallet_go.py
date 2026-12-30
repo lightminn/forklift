@@ -1895,7 +1895,7 @@ def test_lining_up_has_its_way_first_and_then_looks_shortly_for_one_past_nothing
     go.c.put = lambda e, **k: notes.append(e)
     go.c.state = _unseen(2.6, ("front",))  # a board ahead, what may be before it on the way
     assert asyncio.run(go.align()) == taken and notes.count("platform_unseen_side") == told
-    assert asked == [(0.5, 20.0), (1.3, 0.75)]
+    assert asked == [(0.5, 20.0), (1.3, 0.5)]
     asked.clear()
     go.c.state = _drawn(1.6)  # all of it seen: looked for once, as ever
     asyncio.run(go.align())

@@ -1,0 +1,39 @@
+# The operating run and the moves before a pallet keep off a platform's unseen side
+
+Date: 2026-12-30. Status: implemented, not run on the truck.
+
+## Why
+
+#1366 gave the map drive a rule for a platform that was only seen from some sides: it may go on up to 0.8 m past a side nobody saw
+(`survey/platform_scan.kept_off`), less where the truck stands. The ways of an operating mission and the last metres of the pallet
+tool kept off the measured size alone. They use the same function now. No new value of the truck or of the room.
+
+## What it does
+
+- A drawn platform's unseen sides (`unseen` in the map's platform file) give a second, larger box, `Support.past`, for the legs
+  that are searched (to the pallet, with it, home). The straights into and out of a pallet keep the measured size.
+- The side of the job's own platform that its pallet is entered from is never made larger.
+- A platform whose size holds the room already (`kept_off: true`, while a scan goes on) gets nothing added.
+- The way round the measured size is found first, as before. Only if it passes the larger box is a second way looked for, for at
+  most `PAST_S`. Found: it is driven. Not found: the way at hand is driven at once.
+- Going on past the larger box is recorded (`platform_unseen_side`; `past` in the plan's note) and shown as one line. Nothing asks,
+  nothing refuses, nothing is confirmed.
+- The pallet tool (`tools/hwday/pallet_go.py`) does the same for lining up and for its short straight moves: where the larger box
+  leaves less than `ROOM_M` of a straight, the measured size decides.
+
+## The time limit: 2 s
+
+Where a wider way exists, how long the search took (random missions of the bundled pallet, 8 x 5 m, a 0.8 m platform with 1-3 sides
+unseen, UBAI cpu2; limit 30 s):
+
+| within | found (of 147) |
+|---|---|
+| 0.5 s | 109 (74 %) |
+| 1.0 s | 120 (82 %) |
+| 1.5 s | 127 (86 %) |
+| 3 s | 133 (90 %) |
+| 10 s | 144 (98 %) |
+
+The same standard plan took 0.21-0.45 s on the laptop, 0.22-0.38 s on these nodes and 0.60-0.83 s on the Jetson (2026-12-28), so
+the Jetson is taken as 2-3 times slower. 2 s there finds what these nodes find in 0.7-1.0 s: about four in five. A longer limit adds
+standing time to every leg that has no such way, for few more found. Lining up before a pallet took 0.06 s at most (1,368 cases).
