@@ -39,7 +39,8 @@ Marks 3 deg and 3 cm off, the same 34 rounds; `94d3351d1` decides in each of the
 | Longest of those 12 | 462 s, not finished | 508 s, not finished | 214 s |
 | Touched | 0 | 0 | 0 |
 
-Another 32: marks without error, trailers of 1.15 to 1.45 m, and one side wall only. 30 finished and passed, none touched; the twelve with one wall took 148 to 178 s.
+Another 32: marks without error, trailers of 1.15 to 1.45 m, and one side wall only. 30 finished and passed, none touched; the twelve with one wall took 148 to 178 s. The same
+twelve with the switch `marked_angle` there (off, as before): 9 finished, two stood at the door for 442 and 450 s, the third did not know its place on the way with the load.
 
 Not helped, and not touched by this: rounds that put INTO a trailer, five failures of 34 and two of 32, the two with marks without error. The pallet stands beside its
 neighbour's place there, 7 to 12 cm from the wall to the truck when all is straight. In the three looked at the bridge's permit holds the truck beside the wall, on the
