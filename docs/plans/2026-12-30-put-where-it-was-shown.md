@@ -33,15 +33,20 @@ that all sides were seen and drew three rectangles for one board (`test_platform
 
 ## Results (the mock is easier than the truck)
 
-The two rounds at the board of 2026-12-29 and the ten with the board's link cut, before (4d7eb4819) and with the change (64b5a3841); 14 of 14
-passed in both and nothing was touched:
+As it is merged (c61c2c932), 88 tests: the board's rounds, the platform rounds, the map drive's, the scan's and the put's. 87 passed, 1 skipped,
+nothing touched. Beside main (4d7eb4819):
 
 | medians | put beside the board (2) before | now | put onto it (2) before | now |
 |---|---|---|---|---|
-| aside | 8.1 cm | 0.7 cm | 3.2 cm | 3.6 cm |
-| along | 7.6 cm | 0.6 cm | 0.7 cm | 0.5 cm |
-| turned | 2.2 deg | 2.2 deg | 0.8 deg | 0.9 deg |
-| the loaded drive | 20.5 s | 19.6 s | 18.9 s | 18.9 s |
-| the whole round | 128 s | 130 s | 105 s | 104 s |
+| aside | 8.1 cm | 0.8 cm | 3.2 cm | 3.6 cm |
+| along | 7.6 cm | 0.5 cm | 0.7 cm | 0.5 cm |
+| turned | 2.2 deg | 2.0 deg | 0.8 deg | 0.9 deg |
+| the loaded drive | 20.5 s | 20.0 s | 18.9 s | 18.9 s |
+| the whole round | 128 s | 127 s | 105 s | 104 s |
 
-(the round's other 65, the map drive's and the put's: to fill)
+(The columns of the put onto the board are of 64b5a3841, the commit before it was narrowed to loaded goals; so are the round's 79 tests, 79 passed: a round
+127.7 s before and 128.1 s then in the median of 63, put down 1.5 and 1.6 cm aside, at most 8.3 and 5.1. What was narrowed since is what
+other goals do: as before the change.)
+
+Codex once: one P1, the page's note threw an error as a drop was marked (fixed, looked at on the page), and two P2, both taken: the last straight led
+again through where the truck had been held, and a near spot not come to took its time from the others.
