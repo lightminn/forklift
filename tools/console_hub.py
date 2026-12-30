@@ -1384,8 +1384,12 @@ class Hub:
 
     @staticmethod
     async def _close_pair(ws, up, code, reason) -> None:
-        with contextlib.suppress(Exception):
+        # behind a page that reads nothing (a sleeping tab, a lost radio) the backend's answer is not read either, and a close cut
+        # short leaves its socket open: it goes now, not some 20 s later
+        try:
             await asyncio.wait_for(up.close(), 1.0)
+        except Exception:  # noqa: BLE001 -- timed out, or lost meanwhile
+            up.transport.abort()
         with contextlib.suppress(Exception):
             await asyncio.wait_for(ws.close(code, reason), 1.0)
 
