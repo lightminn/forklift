@@ -560,9 +560,9 @@ def test_on_the_mock_days_wheels(run, tmp_path, give):  # noqa: F811
     """The mock day's model (truck_model_args.py) with the mark as far off as the lead's round of 2026-12-24. With its
     wheels standing apart that round lined up eight times over and never went in; the truck lined up twice at most.
 
-    ``truck``: the wheels give as the truck's do: asked for 0.045 to 0.049 /m with the motor at the table's straight angle, its duties 0.0019 apart
-    from the first half second to the seventh, it turned -0.019 to +0.006 /m on its six ways in (2026-12-28/29). ``apart``: they follow what is
-    asked instead of the front wheel, +0.054 /m every time -- worse than the truck, kept as a scene of its own: it goes in, however often
+    ``truck``: the counts turn about as little as the truck's: on its six ways in (2026-12-28/29) it was asked for +0.045 to +0.049 /m with the
+    motor at the table's straight angle, and its counts turned -0.019 to +0.006 /m. The records say well under 1.0, not 0.1 itself. ``apart``: the
+    counts follow the duties, +0.054 /m every time -- worse than the truck, kept as a scene of its own: it goes in, however often
     it lines up."""
     words = subprocess.run([sys.executable, str(REPO / "tests/integration/mock_day/truck_model_args.py")], capture_output=True, text=True,
                            check=True).stdout.split()
