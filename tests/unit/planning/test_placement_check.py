@@ -471,6 +471,11 @@ def test_a_way_found_before_another_pallet_came_beside_it_is_searched_again():
     beside = op.OtherPallet("P-2", 2.0, 0.36 + 0.03 + 0.15, 0.0, 0.3, 0.3, error_m=0.05)  # 3 cm off, seen to 5 cm
     assert found(way) is not None and found(way, beside) is None
     assert found(dataclasses.replace(way, other_pallets={"close": ["P-2"]}), beside) is not None  # found beside it
+    # a platform it passed only within what may be past an unseen side, measured anew: into the way (Codex 2026-12-30)
+    board = op.OtherPallet("board", 2.0, 0.36 - 0.01 + 0.4, 0.0, 0.8, 0.8, unseen=("right",))
+    for note in ({"past": ["board"]}, {"past": ["board"], "close": ["board"]}):
+        assert found(dataclasses.replace(way, other_pallets=note), board) is None
+    assert found(dataclasses.replace(way, other_pallets={"past": ["board"]}), dataclasses.replace(board, y_m=board.y_m + 0.05)) is not None
 
 
 def test_the_pages_room_before_a_drop_is_the_planners():
