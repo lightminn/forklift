@@ -3983,6 +3983,7 @@ class RealLoop:
             shut = rl["shut"] = {"gen": gen, "since_ns": int(now_ns), "clear": 0}
         lost = self._relook_waited(rl, shut, now_ns)
         shut.update(why=why, clear=0, way=rl.get("low_way") if why == "blade_way_blocked" else None)
+        shut["openings"] = shut.get("openings") or self._relook_openings_shut(self.recognition.observe)
         if shut["way"] is not None:
             shut["saw"] = next((k for k in reversed(rl["low"][1])
                                 if self._relook_low_in_way([k], self.recognition.handoff, *shut["way"])), shut.get("saw"))
@@ -4026,7 +4027,13 @@ class RealLoop:
         read = self._relook_candidate(o)[0]
         hidden = clear is None and (read is None or int(read.votes) < GO_VOTES)
         shut["hidden_ns"] = (shut.get("hidden_ns") or int(now_ns)) if hidden else None
-        if clear is False or clear is None and self._relook_waited(rl, shut, now_ns):
+        if clear is False:
+            shut["openings"] = shut.get("openings") or self._relook_openings_shut(o)
+            # what lies in the blades' way lies there however well the pallet reads by now: no way in is begun over it
+            return (bool(rl.get("goes_on")) and shut["way"] is not None
+                    and self._relook_low_in_way([low] if low else [], self.recognition.handoff, *shut["way"])
+                    and self._relook_past(rl, "blade_way_blocked", now_ns, base))
+        if clear is None and self._relook_waited(rl, shut, now_ns):
             return False
         if shut["clear"] < RELOOK_CLEAR:
             self._relook_look_past(rl, now_ns, base)
@@ -4036,20 +4043,27 @@ class RealLoop:
         rl.pop("shut")
         return False
 
+    def _relook_openings_shut(self, o: dict | None) -> bool:
+        from forklift_core.live.recognition_worker import c_gate
+
+        cand = None if o is None else self._relook_candidate(o)[0]
+        return cand is not None and c_gate(cand) is not None
+
     def _relook_clear(self, rl: dict, shut: dict, o: dict, low) -> bool | None:
         """Whether this look saw the place free where ``shut`` was seen; None: it did not see it."""
-        from forklift_core.live.recognition_worker import c_gate
         from forklift_core.perception import blade_way as bw
 
         cand, _ = self._relook_candidate(o)
-        if cand is not None and c_gate(cand) is not None:
+        if self._relook_openings_shut(o):
             return False
         few = rl.get("goes_on") and cand is not None and int(cand.votes) < GO_VOTES  # it could not go in by this look
+        seen = cand is not None and not few and "openings_unseen" not in cand.flags
         if shut["way"] is None:
-            return True if cand is not None and not few and "openings_unseen" not in cand.flags else None
+            return True if seen else None
         if self._relook_low_in_way([low] if low else [], self.recognition.handoff, *shut["way"]):
             return False
-        return True if bw.looked(low) >= bw.FRAMES and not few else None
+        # both were seen blocked: with one press both are seen free
+        return True if bw.looked(low) >= bw.FRAMES and (seen or not (rl.get("goes_on") and shut.get("openings"))) else None
 
     def _relook_same_stand(self, rl: dict, base: dict) -> None:
         gen, n = rl.get("stood", (None, 0))
