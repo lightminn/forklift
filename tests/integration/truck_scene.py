@@ -3,7 +3,9 @@ near the truck came to any of it. The room, boxes that stand all along, and peop
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import time
 
 import numpy as np
@@ -62,6 +64,17 @@ def stands(*, room, boxes=(), people=(), put=()) -> list:  # noqa: ARG001
             [x0 - 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0], [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
 
 
+def seen(path) -> list:
+    """What the camera sees now of ``World`` besides the pallets, by the file it keeps (``World.told``)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            q = json.load(f)
+    except OSError:
+        return []
+    now = time.monotonic_ns()
+    return [*q["boxes"], *(box for box, a, z in q["people"] if a <= now <= z)]
+
+
 BLADES, BLADE_M = (0.0675, 0.1225), 0.346  # a blade's inner and outer edge from the truck's middle line (fork_trial.NOMINAL_REAL_FORK), its length
 LEGS = 0.02125, 0.16875, 0.21125  # the middle leg's side, an outer one's inner and outer side, from the pallet's middle line
 LEGS_DEEP = 0.1335  # the legs' faces from the pallet's middle, 14 mm behind the deck's edge (config/real/bundled_pallet_measurements.yaml)
@@ -95,11 +108,20 @@ class World:
     ``put``: stands there too and is on no map; ``people``: [metres driven when one steps out, how far before the truck's end that goes ahead, seconds they stay]. All from the
     truck's start."""
 
-    def __init__(self, truth, *, room, boxes=(), people=(), put=(), seed=0) -> None:
+    def __init__(self, truth, *, room, boxes=(), people=(), put=(), seed=0, told=None) -> None:
         self.truth, self.boxes = truth, [*stands(room=room, boxes=boxes), *(list(q) for q in put)]
         self.people, self.there, self.stood = [tuple(p) for p in people], None, []  # stood: [box, from ns, to ns]
         self.rng, self.driven, self.last = np.random.default_rng(seed), 0.0, None
         self.put, self.gone = [list(q) for q in put], []  # gone: what of ``put`` was taken away: [box, when]
+        self.told = told  # the file ``seen`` reads, for a camera in the run's own process
+        self._tell()
+
+    def _tell(self) -> None:
+        if self.told is not None:
+            part = f"{self.told}.part"
+            with open(part, "w", encoding="utf-8") as f:
+                json.dump({"boxes": self.boxes, "people": [] if self.there is None else [self.there]}, f, default=float)
+            os.replace(part, self.told)
 
     def taken_away(self, ahead: float, stays: float) -> None:
         """What was put there is taken away by someone who then stands ``ahead`` before the truck's tips for ``stays`` seconds."""
@@ -107,6 +129,7 @@ class World:
         self.there = [[*comp(at, (TIPS + ahead + PERSON[0], 0.0, 0.0))[:2], *PERSON, at[2]], now, now + int(stays * 1e9)]
         self.stood.append(self.there)
         self.boxes, self.gone, self.put = [q for q in self.boxes if q not in self.put], [[q, now] for q in self.put], []
+        self._tell()
 
     def _people(self, now_ns: int) -> list:
         at = self.truth.at(now_ns)
@@ -119,6 +142,7 @@ class World:
                 x = TIPS + ahead + PERSON[0] if step > 0 else TAIL - ahead - PERSON[0]
                 self.there = [[*comp(at, (x, 0.0, 0.0))[:2], *PERSON, at[2]], now_ns, now_ns + int(stays * 1e9)]
                 self.stood.append(self.there)
+                self._tell()
         self.last = at
         if self.there is not None and now_ns > self.there[2]:
             self.there = None
