@@ -43,6 +43,7 @@ DOING = (("line_up", re.compile(r"맞추러 갑니다 \((?P<n>\d+)/(?P<of>\d+)\)
          ("raise", re.compile(r"승강 올림")), ("lower", re.compile(r"승강 내림")), ("pull_out", re.compile(r"포크를 곧게 뺍니다")),
          ("roll", re.compile(r"굴립니다|굴려 봅니다")), ("arm", re.compile(r"조종권 받음\. 무장합니다")))
 COUNT = re.compile(r"^(\d) \.\.\.$")
+FOUND = re.compile(r"^찍은 자리와 찾은 자리: (.+)$")  # tools/hwday/pallet_go.py told_off(): the pallet's first read before the way in
 TOLD = ("콘솔에 연결이 안 됨", "출발 자리 기록이 없음")  # pallet_round.py's own ends, without a clock
 # the scripts speak to somebody at a terminal; on the page the same thing is a button
 WORDS = ((re.compile(r"다른 자리로: pallet_round\.py next --drop X Y YAW"), "내릴 자리를 다시 찍고 [이어 가기]"),
@@ -91,14 +92,16 @@ class Said:
         self._step = None
         self.begun = 0  # how often the stage was begun again by itself
         self.going_back = False  # to the place before a pallet it could not read
+        self.found = None  # how far the pallet was read from its mark, in words
 
     def line(self, text: str) -> bool:
         """Takes one line in; True when what is shown changed."""
         if (m := PLACED.search(text)) is not None:
             self.placed = [float(v) for v in m.groups()]
-        was = (self.stage, self.wait, self.waited, self.why, self.again_from, self.doing, self.begun, self.going_back)
+        was = (self.stage, self.wait, self.waited, self.why, self.again_from, self.doing, self.begun, self.going_back, self.found)
         if (m := STAGE.match(text)) is not None:
             self.going_back = self.going_back and m[1] in ("wheels", "goto")
+            self.found = None
             if m[1] == "wheels":  # looked at in between: the page's step is the one it goes on with
                 self.stage_at = self.stage_at or time.time()
             else:
@@ -114,6 +117,8 @@ class Said:
             said = m[1]
             if said.startswith("중단: "):
                 self._ended(said[4:])
+            elif (f := FOUND.match(said)) is not None:
+                self.found = f[1]
             else:
                 w, on = WAITS.match(said), WAITED.match(said)
                 self.wait, self.waited = None if w is None and on is None else plain((w or on)[1]), None if on is None else int(on[2])
@@ -123,7 +128,7 @@ class Said:
                         break
         elif text.startswith(TOLD):
             self._ended(text)
-        return was != (self.stage, self.wait, self.waited, self.why, self.again_from, self.doing, self.begun, self.going_back)
+        return was != (self.stage, self.wait, self.waited, self.why, self.again_from, self.doing, self.begun, self.going_back, self.found)
 
     def _ended(self, why: str) -> None:
         m = FROM.search(why)
@@ -274,7 +279,7 @@ class Round:
             "stages": stages, "done": done, "carrying": self.carrying(), "lowered": self.lowered(),
             "doing": doing.get("code"), "doing_n": doing.get("n"), "doing_of": doing.get("of"),
             "stage_at": since, "stage_s": None if since is None else round(max(0.0, time.time() - since), 1), "begun_again": self.said.begun if going else 0,
-            "going_back": bool(going and self.said.going_back),
+            "going_back": bool(going and self.said.going_back), "found": self.said.found if going else None,
             "wait": self.said.wait, "wait_s": None if self.said.wait is None else self.said.waited, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
             "why": why, "why_code": None if why is None else code_of(why),
             "can": {"start": not self.running and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},

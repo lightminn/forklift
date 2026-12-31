@@ -109,13 +109,14 @@ def _met(p, mine, theirs):
     return hit
 
 
-def struck(path, faces, shape):
+def struck(path, faces, shape, closed=False):
     """The first (s, pose in the pallet's frame, what) where the truck meets the pallet over the true ``path``, every tick
     of it; ``faces``: (from when, the pallet's face or None: taken away). The blades may be behind the face in the openings
-    only: what is beside each is solid, as deep as the pallet."""
+    only: what is beside each is solid, as deep as the pallet. ``closed``: a box, all of it."""
     half, open_half = shape.width / 2.0, shape.side_room + BLADE_HALF_M
     edges = [-half, *(e for at in sorted(shape.blades_at) for e in (at - open_half, at + open_half)), half]
     solid = [(0.0, shape.depth, y0, y1) for y0, y1 in zip(edges[::2], edges[1::2], strict=True)]
+    solid = [(0.0, shape.depth, -half, half)] if closed else solid
     blades = [(BLADE_FROM_M, shape.axle_tip, at - BLADE_HALF_M, at + BLADE_HALF_M) for at in shape.blades_at]
     body, deck = (hil.BODY[0], BLADE_FROM_M, *hil.BODY[2:]), (0.0, shape.depth, -half, half)
     for (t0, face), (t1, _) in zip(faces, [*faces[1:], (math.inf, None)], strict=True):
@@ -143,9 +144,10 @@ class Eye(Camera):
     answer to it told."""
 
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
-                 fail=(), near_refused=0, askew=30.0, drawn=True):
+                 fail=(), near_refused=0, askew=30.0, closed=False, drawn=True):
         super().__init__(looks, None, None)
         self.askew = askew  # deg about the face, read up to
+        self.closed = closed  # what stands there is a box as large as the pallet, closed all round (the drawn picture and ``struck``)
         self.truth, self.ends, self.late = truth, threading.Event(), None
         self.faces = [(0.0, face)]  # (since when, where): a pallet moved, or None: taken away
         self.near, self.far, self.refuse, self.fail, self.near_refused = near, far, refuse, fail, near_refused
@@ -255,7 +257,8 @@ class Eye(Camera):
             if here is not None and all(abs(v) < h / 2 for v, h in zip(seen_from((x, y, w), here), (depth, width), strict=False)):
                 on_m = high
         if here is not None:
-            things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m))
+            box, at = a.setup["spec"], seen_from(base, here)
+            things.append(mc.block(*at[:2], box.deck_depth_m / 2, box.deck_width_m / 2, at[2], on_m, on_m + 0.14) if self.closed else mc.standing(box, at, on_m))
         told = None if self.forks is None else self.forks()
         blind = told is None or told >= 1.0  # their height not said, or a metre too high by a test for that: drawn where they are, and not told
         lift_m = told if not blind else told - 1.0 if told is not None else 0.0 if self.lifted is None else self.lifted()
@@ -465,7 +468,7 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, 
     if then is not None:
         job.thread.join(timeout=10.0)
     cam = job.cam
-    a["struck"] = struck(a["truth_path"], cam.faces, cam.shape)
+    a["struck"] = struck(a["truth_path"], cam.faces, cam.shape, cam.closed)
     print(a["page"]["out"], cam.asked, cam.pose, cam.worst, a["truth"], a["struck"], job.got, job.failed, json.dumps(a["timing"]))
     return a, cam, job
 
@@ -659,14 +662,14 @@ CAMERAS_BAD = {"twice-left": dict(near=(0.0, 0.010, 0.6), noise=1.0, seed=3), "t
 @pytest.mark.slow
 @pytest.mark.parametrize("eye", CAMERAS.values(), ids=CAMERAS)
 def test_cameras(run, tmp_path, eye):  # noqa: F811
-    judge(*go(run, tmp_path, until="in", friction=STIFF, **eye), "in")
+    judge(*go(run, tmp_path, until="in", friction=STIFF, drawn=False, **eye), "in")
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("eye", CAMERAS_BAD.values(), ids=CAMERAS_BAD)
 def test_cameras_twice_as_far_off(run, tmp_path, eye):  # noqa: F811
     """In, or given up; the forks touch nothing either way."""
-    judge(*go(run, tmp_path, until="in", friction=STIFF, **eye), "either")
+    judge(*go(run, tmp_path, until="in", friction=STIFF, drawn=False, **eye), "either")
 
 
 @pytest.mark.slow
@@ -821,6 +824,16 @@ def test_looks_refused(run, tmp_path, eye):  # noqa: F811
     if "near_refused" in eye:  # first straight on from the rough look, to where the near ones are then refused
         assert 0.05 < shifts.pop(0) <= 0.45
     assert shifts and (shifts[0] == -0.3 if "refuse" in eye else 0.0 < shifts[0] <= 0.10), shifts
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("err", [(0.0, 0.0, 0.0), (0.0, 0.3, -15.0)], ids=["as-marked", "mark-off"])
+def test_a_closed_box_is_never_gone_in_on(run, tmp_path, err):  # noqa: F811
+    """Looked for about its mark a box is taken for a pallet from afar (pallet_cam.py ``about``): lined up before, not read there, and
+    looked at as any pallet not read until that is given up. The forks never go in."""
+    a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *err), friction=STIFF, closed=True)
+    judge(a, cam, job, "out", why="팔레트를 읽지 못함|정한 횟수 안에 못 맞춤|no_path")
+    assert "in" not in job.did(), job.did()
 
 
 def gone(job):
