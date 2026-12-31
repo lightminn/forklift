@@ -935,6 +935,27 @@ def test_no_room_to_stand_as_the_pallet_lies_is_asked_for_straight_without_waiti
     assert [round(math.degrees(f["yaw"])) for k, f in c.asked if k == "goto_set"] == [96, 90]
 
 
+@pytest.mark.parametrize(("why", "yaws"), [("way_blocked", [96, 90, 90]), ("goal_missed", [96, 96, 96])])
+def test_a_loaded_way_held_by_what_stands_beside_it_is_asked_for_straight(tmp_path, monkeypatch, why, yaws):
+    """HIL 2027-01-01: the pallet 2.6 deg on the forks, the truck to stand as crooked 3 cm off the trailer's wall: held at the door,
+    and the same place asked for again, 10 minutes long."""
+    class Held(Console):
+        async def must(self, kind, **f):
+            n = len([1 for k, _ in self.asked if k == "goto_set"])
+            r = await super().must(kind, **f)
+            if kind == "lease_release" and f.get("handoff") and n < 3:
+                self.state["goto"]["ended"].update(end="failed", reason=why)
+            return r
+
+    monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.02, math.radians(6.0)])
+    c = Held()
+    there(c, looks=tmp_path)
+    asked = [f for k, f in c.asked if k == "goto_set"]
+    assert [round(math.degrees(f["yaw"])) for f in asked] == yaws
+    assert (asked[-1]["goal"][0] == pytest.approx(4.0, abs=1e-6)) == (yaws[-1] == 90)  # and in the middle of the place
+
+
 def test_a_loaded_drive_to_a_platform_goes_on_as_one_where_the_platforms_are_not_told_yet(tmp_path, monkeypatch):
     """Codex 2026-12-31: arrived with none told, it was taken for a place on the floor."""
     monkeypatch.setattr(pp, "platform_seen", none_seen)

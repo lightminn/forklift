@@ -160,7 +160,8 @@ REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refus
 BLOCKED_LEGS_MAX = 6  # this many legs of one goal the permit held to a stand: the truck is given back (30 s each)
 BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not start the truck (the bridge asks at 0.051)
 
-SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again
+SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again, but for one held where they were made
+WALL_SHORTS = 3  # short moves from one place beside a wall between walls: held there after so many, whoever asked plans anew
 
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
@@ -1748,8 +1749,9 @@ class GotoClient:
                         # its end (HIL 2026-12-25: the same 6 m way back three times, with room straight back and ahead)
                         # -- and the way itself again after every third, what held it may be gone
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
+                        walled = not leaves and goal.get("narrow") and sum(near(at, pose) for at, _ in shorts) >= WALL_SHORTS
                         if (again or not leaves and not in_row) and in_row < 3:
-                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m)
+                            nudge = None if walled else self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m)
                             if nudge is None and again and not leaves and goal.get("narrow"):
                                 # a wall, no way round, no move left, the way tried twice: whoever asked plans anew at once
                                 end, reason = "failed", "way_blocked"
@@ -1939,9 +1941,11 @@ class GotoClient:
             blocked_legs += way is not None and not again
             if nudge is not None and driver.best > 0.05 and freed < BLOCKED_LEGS_MAX:
                 blocked_legs, freed = max(0, blocked_legs - 1), freed + 1  # out of there: the next may be held once more
-            if nudge is None and driver.best > SHORTS_ANEW_M:
-                shorts, no_way = [], None if way is None else no_way
             at = self.belief.pose(self.state())
+            # back at where it was held is no way got on (HIL 2027-01-01, a trailer's door: 0.4 m back and the same 0.4 m on, 11 times)
+            back_there = way is not None and at is not None and any(near(at, was) for was, _ in shorts)
+            if nudge is None and driver.best > SHORTS_ANEW_M and not back_there:
+                shorts, no_way = [], None if way is None else no_way
             rec["legs"][-1]["blocked_way"] = None if way is None or at is None else [*(float(v) for v in at), way]
             last_leg_end = leg_end
             rec["stands"] += 1

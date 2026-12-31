@@ -2284,6 +2284,30 @@ def test_with_no_way_round_a_place_held_twice_a_short_move_is_made_and_it_is_pla
     assert got[1]["bars"] == 1 and got[1]["status"] == "no_path" and got[2]["bars"] == 0 and got[2]["status"] == "ok"
 
 
+@pytest.mark.parametrize("narrow", [None, 0.005])
+def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow):
+    """HIL 2027-01-01, a trailer's door: 0.4 m back, the same way 0.4 m on and held where it was, eleven times over -- those 0.4 m
+    had the short moves begun again from the first. Between walls three of them do: the one that asked has another place to ask for."""
+    from forklift_core.planning import hybrid_astar
+
+    c = _cornered_client(monkeypatch, opens=9.0)
+    c.leaves = lambda permit, pose, goal: False  # a wall
+    x = [0.0]
+
+    async def teleop(speed, curvature, deadman):
+        if speed and not c.shut_now():
+            c.move(math.copysign(0.02, speed))
+            x[0] += math.copysign(0.02, speed)
+
+    c.p.teleop = teleop
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and x[0] >= -0.021  # held at one place alone
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    rec = _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
+    tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
+    assert len(set(tried)) == len(tried) and (len(tried) == gd.WALL_SHORTS if narrow else len(tried) > gd.WALL_SHORTS), tried
+    assert rec["reason"] == "way_blocked"
+
+
 def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatch):
     c = _cornered_client(monkeypatch, opens=9.0)
     c.shut_now = lambda: bool(c.legs)

@@ -251,7 +251,17 @@ async def goto(c, a):
         return await must(kind, **f)
 
     def marked(a, _):
-        """The goal; of a drive that stands for its watch, its own: the platforms may not be told yet by a console just begun again."""
+        """The goal; of a drive that stands for its watch, its own: the platforms may not be told yet by a console just begun again.
+        After a way held by what stands beside it: straight and in the middle of the place, the pallet as it lies on the forks (HIL
+        2027-01-01: 2.6 deg on them, the truck was to stand as crooked 3 cm off a trailer's wall, and that was asked for again and again)."""
+        nonlocal stand
+        ended = (c.state.get("goto") or {}).get("ended") or {}
+        if stand is not None and any(stand[1:]) and ended.get("reason") == "way_blocked" and ended.get("goal_id") == (
+                pg.noted(a).get("drive_to") or {}).get("goal_id", 0):
+            aside = stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2])  # the face beside the truck's middle line
+            c.put("straight_stand", why="way_blocked", turned=stand[2], aside=aside)
+            say(f"가는 길이 막혀, 포크 위 팔레트에 맞추지 않고 똑바로 설 자리로 갑니다 (팔레트는 {abs(aside) * 100:.0f} cm, {abs(math.degrees(stand[2])):.0f}° 어긋나게 놓임)")
+            stand = None
         left, was_to = (c.state.get("goto") or {}).get("goal") or {}, pg.noted(a).get("drive_to") or {}
         return tuple(was_to["goal"]) if left.get("handed") and left.get("goal_id") == was_to.get("goal_id", 0) else drop(), None
 
