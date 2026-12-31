@@ -240,7 +240,7 @@ def _counted_best(sub, counted, iters: int, rng, tol, counter):
     return (int(counts[k]), None, cen[k], nor[k])
 
 
-def fit_faces(points, camera, params: FitParams, rng, *, counter=None) -> list[FacePlane]:
+def fit_faces(points, camera, params: FitParams, rng, *, counter=None, any_one: bool = False) -> list[FacePlane]:
     """Up to max_faces exterior vertical planes, largest first.
 
     RANSAC on two-point vertical lines and a Huber refit, both on the points below the
@@ -256,6 +256,8 @@ def fit_faces(points, camera, params: FitParams, rng, *, counter=None) -> list[F
     candidates are drawn first in the loop's order (the rng is only drawn from there) and counted together;
     its counts are the loop's (plan docs/plans/2026-12-09-gpu-ransac-count.md 2), and the first largest
     wins as in the loop.
+
+    ``any_one``: only whether there is one is asked: the first ends it.
     """
     faces = []
     if len(points) < params.min_points:
@@ -267,7 +269,7 @@ def fit_faces(points, camera, params: FitParams, rng, *, counter=None) -> list[F
     tol = max(params.ransac_tol_m, 0.5 * params.ray_margin_k * reach0 * reach0)
     remaining = np.arange(len(points))
     for _ in range(params.max_faces + 2):
-        if len(faces) == params.max_faces:
+        if len(faces) == params.max_faces or any_one and faces:
             break
         fit_from = remaining[body[remaining]]
         if len(fit_from) < params.min_points:

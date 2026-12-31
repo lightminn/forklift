@@ -1278,7 +1278,7 @@ class Go:
             self.counted()  # what the wheels turned since the frames, as the steering was set
         self.seen = g
         c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"),
-              forks_up=g.get("forks_up"))
+              forks_up=g.get("forks_up"), reckoned_s=g.get("took_s"))  # after the last frame
         if g.get("forks_up"):  # told, not held: the person may stop it
             say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
         if n is not None and self.sure and self.likely_in():  # nearer than the wheels said: gone in on a look of all frames only

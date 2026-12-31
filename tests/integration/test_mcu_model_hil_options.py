@@ -575,3 +575,23 @@ def test_sigusr2_holds_the_loaded_wheels_too(mcu_model, tmp_path):
 def test_a_bad_wheel_wall_refuses_the_start(mcu_model, args):
     r = subprocess.run([str(mcu_model), "--link", "/dev/null", *args], capture_output=True, text=True, timeout=10)
     assert r.returncode == 2 and "--wheel-wall" in r.stderr
+
+
+def test_the_board_ends_with_the_killed_test_that_started_it(mcu_model):
+    """2026-12-31: a HIL test cut off left its board running for 7 h 40 min; nothing of the test was left to end it."""
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    starter = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen(sys.argv[1:]); time.sleep(60)",
+                                str(mcu_model), "--link", os.ttyname(slave)])
+    try:
+        assert os.read(master, 1)  # the board speaks
+        os.close(slave)
+        starter.kill()
+        starter.wait(5.0)
+        end = time.monotonic() + 10.0
+        with pytest.raises(OSError):  # EIO: nobody holds the other side any more
+            while time.monotonic() < end:
+                os.read(master, 4096)
+    finally:
+        starter.kill()
+        os.close(master)

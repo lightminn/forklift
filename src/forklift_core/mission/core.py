@@ -9531,6 +9531,9 @@ class MissionCore:
     # (``real_teleop.FromStand``, PR #1078); None: no such word, both ways of a two-direction reading are asked
     from_stand = None
 
+    # (when, the way, the limit) of the last motion cut for being over what the layer allows that way (the real truck's)
+    cut_limit = None
+
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
                           measured_kw: dict | None = None, diag: bool = False, now_s: float | None = None):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
@@ -9587,6 +9590,7 @@ class MissionCore:
         elif direction is not None and residual.get(direction, 0.0) > allowed:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
+            self.cut_limit = (now_s, direction, float(allowed))  # what the loop's next start goes by
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
             basis_ = ("residual", direction)
         if measured_kw is not None and direction is not None and not hold:

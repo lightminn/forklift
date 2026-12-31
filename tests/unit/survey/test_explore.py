@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import math
 import sys
-import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 import explore_scenes  # noqa: E402
 from room_sim import FOOTPRINT, ISAAC_MOUNT, TRUCK_MOUNT, MOUNT, Room, coverage, run  # noqa: E402
 
+from forklift_core.planning import hybrid_astar  # noqa: E402
 from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult  # noqa: E402
+from forklift_core.survey import explore  # noqa: E402
 from forklift_core.survey.explore import (  # noqa: E402
     FREE,
     OCCUPIED,
@@ -39,14 +41,16 @@ SEARCH_READ_S = 0.27  # what the 256 nodes between two of the search's looks at 
 
 @pytest.fixture(autouse=True)
 def searches_end_by_their_nodes(monkeypatch):
-    """The limits in seconds as on the laptop, whatever else the node runs: a look at the clock takes ``SEARCH_READ_S``. On a
-    busy node a search that took 2.3 s there ended without a way, and the rooms were left unseen."""
-    now = [time.monotonic()]
+    """The limits in seconds as on the laptop, whatever else the node runs: the clock goes on by ``SEARCH_READ_S`` with each
+    look of the way search, and stands for everything else. On a busy node a search that took 2.3 s there ended without a
+    way, and the rooms were left unseen."""
+    now = [1000.0]
 
-    def clock():
+    def searching():
         now[0] += SEARCH_READ_S
         return now[0]
-    monkeypatch.setattr(time, "monotonic", clock)
+    for module, clock in ((hybrid_astar, searching), (explore, lambda: now[0])):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=clock))
 
 
 def factory(config=None):

@@ -124,7 +124,8 @@
    never late (2026-12-22 to 24, 300 min of STATEs 10.0 ms apart), the model on a loaded node was, by 29-33 ms.
    What came over the link meanwhile is read once it has caught up, never in a cycle before it was sent: keep N well under
    a DRIVE's validity.
-   --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there. */
+   --steer-start-rad Q: the steering motor starts at Q (inside the joint range), a link's wheel on DOWN there.
+   It ends with the process that started it: a test that is killed cleans nothing up (one was still running 7 h later). */
 #define _DEFAULT_SOURCE /* cfmakeraw, clock_nanosleep */
 #include <errno.h>
 #include <fcntl.h>
@@ -748,6 +749,7 @@ static void frame_handled(void *ctx, const link_msg *m, uint8_t prior_mode, int6
 
 int main(int argc, char **argv)
 {
+    const pid_t parent = getppid();
     const char *link = arg_str(argc, argv, "--link");
     long link_fd = arg_long(argc, argv, "--link-fd", -1);
     if ((link == NULL) == (link_fd < 0)) {
@@ -1288,7 +1290,7 @@ int main(int argc, char **argv)
     }
     const uint64_t catch_up_ns = (uint64_t)arg_long(argc, argv, "--catch-up-ms", 0) * 1000000u;
     uint64_t next = B.now_ns;
-    while (!stop_requested && (duration_ms < 0 || elapsed_ms() < duration_ms)) {
+    while (!stop_requested && getppid() == parent && (duration_ms < 0 || elapsed_ms() < duration_ms)) {
         next += 1000000u;
         struct timespec ts = {.tv_sec = (time_t)(next / 1000000000u),
                               .tv_nsec = (long)(next % 1000000000u)};

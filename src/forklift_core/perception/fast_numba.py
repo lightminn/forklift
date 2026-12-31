@@ -55,6 +55,63 @@ def counts(pts, cen, nor, valid, tol, band_k, band_abs, inside, band):
 
 
 @njit(cache=True, fastmath=False)
+def cells(pts, size):
+    """The points sorted by square cells of ``size`` m: (them, the middle of each cell with any, where each one's points begin), none where a
+    point is not finite, or they are spread too wide for it or so far off that a cell's middle is rounded by more than ``EDGE_M`` allows."""
+    n, out, mid, begin = pts.shape[0], np.empty_like(pts), np.empty((0, 2)), np.zeros(1, np.int64)
+    x0, y0, x1, y1 = np.inf, np.inf, -np.inf, -np.inf
+    for i in range(n):
+        x, y = pts[i, 0], pts[i, 1]
+        if not (np.isfinite(x) and np.isfinite(y)):
+            return out, mid, begin
+        x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+    if max(-x0, -y0, x1, y1) > 1e4 or (x1 - x0) / size > 1e6 or (y1 - y0) / size > 1e6 or (x1 - x0) / size * ((y1 - y0) / size) >= 4e6:
+        return out, mid, begin
+    across = int((y1 - y0) / size) + 1
+    of, have = np.empty(n, np.int64), np.zeros((int((x1 - x0) / size) + 1) * across + 1, np.int64)
+    for i in range(n):
+        of[i] = int((pts[i, 0] - x0) / size) * across + int((pts[i, 1] - y0) / size)
+        have[of[i]] += 1
+    m = 0
+    for c in range(have.shape[0]):
+        m += have[c] > 0
+    mid, begin, at, m = np.empty((m, 2)), np.empty(m + 1, np.int64), 0, 0
+    for c in range(have.shape[0]):
+        if have[c]:
+            mid[m, 0], mid[m, 1], begin[m] = x0 + (c // across + 0.5) * size, y0 + (c % across + 0.5) * size, at
+            at, have[c], m = at + have[c], at, m + 1
+    begin[m] = n
+    for i in range(n):
+        out[have[of[i]]] = pts[i]
+        have[of[i]] += 1
+    return out, mid, begin
+
+
+@njit(cache=True, fastmath=False)
+def counts_by_cells(pts, mid, begin, size, cen, nor, valid, tol, band_k, band_abs, inside, band):
+    """``counts`` of ``cells``' points: a cell wholly on one side of the line's band is counted as one, its points far more than the rounding
+    from the edge; the others point by point."""
+    for k in range(cen.shape[0]):
+        if not valid[k]:
+            continue
+        cx, cy, nx, ny, a, b = cen[k, 0], cen[k, 1], nor[k, 0], nor[k, 1], 0, 0
+        half = (abs(nx) + abs(ny)) * size / 2 + EDGE_M
+        for c in range(mid.shape[0]):
+            r = abs((mid[c, 0] - cx) * nx + (mid[c, 1] - cy) * ny)
+            if r > tol + half:
+                continue
+            if r < tol - half:
+                a += begin[c + 1] - begin[c]
+                continue
+            for i in range(begin[c], begin[c + 1]):
+                px, py = (pts[i, 0] - cx) * nx, (pts[i, 1] - cy) * ny
+                r = abs(px + py)
+                a += r < tol
+                b += not abs(r - tol) > band_k * (abs(px) + abs(py)) + band_abs
+        inside[k], band[k] = a, b
+
+
+@njit(cache=True, fastmath=False)
 def components(keep, depth, c, k):
     """``geometric_proposals._components``: each kept pixel's component by its first pixel's index, -1 elsewhere."""
     h, w = keep.shape
@@ -139,7 +196,7 @@ def slab(d, o, half):
 
 def compiled() -> bool:
     """False with numba's JIT off (NUMBA_DISABLE_JIT): the plain loop is slower than numpy."""
-    return all(isinstance(f, Dispatcher) for f in (off, counts, components, zone, slab))
+    return all(isinstance(f, Dispatcher) for f in (off, counts, cells, counts_by_cells, components, zone, slab))
 
 
 def warm_up() -> None:
@@ -148,6 +205,8 @@ def warm_up() -> None:
     off(one, np.ones(1), np.ones(1), np.ones(1), box, box + 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, np.empty(1))
     n = np.zeros(1, np.int64)
     counts(np.ones((1, 2)), np.ones((1, 2)), np.ones((1, 2)), np.ones(1, bool), 1.0, 1.0, 1.0, n, n.copy())
+    p, mid, begin = cells(np.ones((1, 2)), 1.0)
+    counts_by_cells(p, mid, begin, 1.0, np.ones((1, 2)), np.ones((1, 2)), np.ones(1, bool), 1.0, 1.0, 1.0, n, n.copy())
     components(np.ones((2, 2), bool), np.ones((2, 2)), 0.1, 0.1)
     zone(np.ones((2, 2)), 1.0, 1.0, 0.0, 0.0, np.eye(3), np.zeros(3), 0.0, 1.0, 1.0, 0.0, 1.0)
     slab(np.ones((1, 3)), np.zeros(3), np.ones(3))
