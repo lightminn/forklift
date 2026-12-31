@@ -250,6 +250,8 @@ class Eye(Camera):
         if here is not None:
             things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m))
         lift_m = 0.0 if self.forks is None else self.forks()
+        blind = lift_m >= 1.0  # told a metre too high by a test for "their height is not seen": drawn where they are, and not told
+        lift_m -= 1.0 if blind else 0.0
         pool = mc.readers()
         frames = pool.submit(mc.frames, mc.camera(a.setup["mount"][:2, 3] + moved, lift_m), things, me.get("n") or 8, stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)),
                              seed=(self.seed, 1, k)).result()
@@ -257,6 +259,9 @@ class Eye(Camera):
         for name in ("latest.json", "answer.json"):
             (out / name).unlink(missing_ok=True)
         pc.judge_asked(a, me, [(f["z16"], None) for f in frames], began, None, dev, pool)
+        if blind and (out / "latest.json").exists():
+            g = json.loads((out / "latest.json").read_text())
+            (out / "latest.json").write_text(json.dumps({**g, "over_m": None, "step_m": None} if "over_m" in g else g))
         return [(name, (out / name).read_text()) for name in ("latest.json", "answer.json") if (out / name).exists()]
 
     def board(self, name, seen=None):

@@ -368,6 +368,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
         return abs(u) <= 0.25 and abs(v) <= 0.35
 
     def surface(kit):
+        kit.cam.boards = [[x, y, w, 0.5, 0.7, real]]  # as it really stands, for the pictures drawn (FK_LOOKS)
         if moved is not None:
             kit.cam.platform = [x, y, w, 0.5, 0.7, real]
         while kit.p.poll() is None:
