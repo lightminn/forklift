@@ -85,9 +85,27 @@ the frames agreed):
 Beyond 1.8 m nothing was recorded standing. Of 93 looks on 12-28 the reader of that day had 49 (36 of 37 at 0.65-0.8 m, 13 of 56 at
 0.85-1.2 m); the present one has all 93. No distance was taped.
 
+That is the near look's reader (C, the whole shape). From where the truck backed off to it reads with the other one (B, one frame at a
+time), taken where two of ten frames agree. The same standing frames read by B, 35 of the 93 of 12-28 (every so many, as far as a minute
+each went) and the six of 12-29; "off" is from where C has the pallet:
+
+| lens to the pallet's face | looks | read by B | frames of ten, least and median | off, median and most |
+|---|---|---|---|---|
+| 0.6-0.8 m | 17 | 17 | 7, 10 | 1 and 4 mm |
+| 0.8-1.0 m | 19 | 19 | 3, 7 | 5 and 9 mm |
+| 1.0-1.27 m | 5 | 5 | 5, 6 | 5 and 16 mm |
+
+On 12-30 the round tool drove: no standing look of the operating run was recorded. Farther than 1.27 m B was not tried.
+
 So `READ_BACK_FAR_M` is 1.2 m. With no room to go back within it:
 
 - the way back and in at once is tried first, as before;
 - where the map has no way in either, it still goes back, farther than it reads, because the wall is seen anew from there (`read_far`);
 - not read where it backed off to, it comes up to the pallet's place on the map again and looks from there, twice; the third time the
   person is told. Before, the person was called the first time.
+
+Codex (once): `read_far` was asked at the last of the clearances only; 7 cm beside a wall the start is free at that one and nothing goes
+back, where it did before. Now at each, with a test.
+
+HIL `start_by_a_wall` (mock, on 269a4aac5, before that fix; seeds 71-78 and 81-88): 16 of 16 finished, no contact, nobody called, median
+185 s, longest 266 s (seed 78: a way home with five changes of direction, asked for again once). The mock's camera reads farther than the truck's, so none of them was left unread: that is in the unit tests alone.
