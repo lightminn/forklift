@@ -9,7 +9,8 @@ distance squared by itself:
   ``smear_px``. The pallet's openings and its deck's edge, 2 cm high, are the fewer pixels the farther it stands;
 - ``fixed_px``: an error that stays while the truck stands, alike over ``fixed_wide_px`` (down, across);
 - ``time_px``: one that is another in every frame, alike over ``time_wide_px``, and grows with the distance (so much at 1 m); on
-  the pallet's legs and its deck's edge ``front_px`` more, the less the farther (so much at 1 m);
+  the pallet's legs and its deck's edge ``front_px`` more for each of so many times a metre's disparity over half of it;
+- ``top_px``: the deck's top, seen almost along it, reads nearer than it is, from a few rows behind its edge on;
 - where only one of its two lenses sees there is no depth: beside what stands before something, and at the picture's left edge."""
 
 from __future__ import annotations
@@ -17,12 +18,15 @@ from __future__ import annotations
 import dataclasses
 import math
 import multiprocessing
+import sys
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import binary_erosion, gaussian_filter, maximum_filter
 
-from tools.made_looks import THINGS, Camera, boxes_of, drawn, shadowed
+sys.path.append(str(Path(__file__).resolve().parents[2]))  # the run's own process has the source alone
+from tools.made_looks import THINGS, Camera, boxes_of, drawn, shadowed  # noqa: E402
 
 FB = 388.812 * 0.05  # px m: the focal length and the two lenses' distance
 NEAR_M = 1.2         # within this a foot or a thing before the pallet is drawn
@@ -38,7 +42,8 @@ class Errors:
     fixed_wide_px: tuple = (5.0, 10.0)
     time_px: float = 0.05
     time_wide_px: tuple = (4.0, 5.5)
-    front_px: float = 0.19
+    front_px: float = 0.3
+    top_px: float = 0.35
 
 
 ERRORS = Errors()
@@ -80,7 +85,7 @@ def before(name, spec, middle):
 
 
 def picture(cam: Camera, things):
-    """(disparity px, 0 where there is nothing; where one lens alone sees; the things' upright faces under 20 cm) of ``things`` [(boxes, pose)] on the level floor, base_link."""
+    """(disparity px, 0 where there is nothing; where one lens alone sees; the things' upright faces and their tops, under 20 cm) of ``things`` [(boxes, pose)] on the level floor, base_link."""
     rays = cam.rays()
     t, kind = np.full(len(rays), np.inf), np.full(len(rays), -1)
     for i, (boxes, pose) in enumerate(things or [([], (0.0, 0.0, 0.0))]):
@@ -95,18 +100,20 @@ def picture(cam: Camera, things):
     top = np.zeros(len(rays), bool)
     for i, (boxes, _) in enumerate(things):
         top |= (kind == i) & (np.abs(points[:, 2:3] - [hi[2] for _, hi in boxes]).min(axis=1, initial=1.0) < 0.002)
-    return d.reshape(cam.size), dark.reshape(cam.size), (low & ~top).reshape(cam.size)
+    return d.reshape(cam.size), dark.reshape(cam.size), (low & ~top).reshape(cam.size), (low & top).reshape(cam.size)
 
 
 def frames(cam: Camera, things, n: int, *, stand=(0,), seed=(0,), errors: Errors = ERRORS, lift_m=0.0) -> list:
     """``n`` frames of one stand (``stand``: what its lasting error is drawn by; ``seed``: what each frame's own is)."""
-    d, dark, front = picture(cam, things)
+    d, dark, front, top = picture(cam, things)
     lasting, own, e = np.random.default_rng(stand), np.random.default_rng(seed), errors
     down, across = (2 * v + 1 for v in e.fat_px)
     d = gaussian_filter(maximum_filter(d, (down, across)), e.smear_px)
     hole = binary_erosion(dark, np.ones((1, 3), bool)) | (d < FB / 6.0) | (np.arange(cam.size[1]) < d)
-    d = d + e.fixed_px * _field(lasting, d.shape, e.fixed_wide_px)
-    each = e.time_px * FB / np.maximum(d, 1.0) + e.front_px * np.maximum(d, 1.0) / FB * gaussian_filter(front.astype(np.float32), e.smear_px)
+    behind = np.zeros(d.shape, np.float32)
+    behind[:-8] = top[:-8] & top[8:]
+    d = d + e.top_px * gaussian_filter(behind, 2.0) + e.fixed_px * _field(lasting, d.shape, e.fixed_wide_px)
+    each = e.time_px * FB / np.maximum(d, 1.0) + e.front_px * np.maximum(d / FB - 0.5, 0.0) * gaussian_filter(front.astype(np.float32), e.smear_px)
     out = []
     for _ in range(n):
         z = FB / np.maximum(d + each * _field(own, d.shape, e.time_wide_px), 1e-3)
