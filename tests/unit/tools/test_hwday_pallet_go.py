@@ -2542,15 +2542,17 @@ def test_a_goals_answer_is_waited_for_longer_than_the_client_looks_for_it():
     assert 2 * goto_drive.NARROW_PLAN_S + 10.0 <= pg.ANSWER_S < pg.WAY_S / 2  # and still asked three times before the drive over the map is given up
 
 
-@pytest.mark.parametrize("stands_m, aisle", [(0.05, None), (-0.10, None), (-0.25, None), (None, None), (None, 1.7)])
+@pytest.mark.parametrize("stands_m, aisle", [(0.05, None), (-0.10, None), (-0.25, None), (None, None), (None, 1.7), ("gone", None)])
 def test_how_far_it_backs_off_a_platform_is_by_where_the_pallet_was_read(go, stands_m, aisle):
     """Marked with its face 10 cm out before the platform's edge, read ``stands_m`` in from it: so far that none of it is over the platform,
-    no farther. None: no place on the map, and 15 cm more than the mark asks for but in an aisle."""
+    no farther. None: no place on the map, and 15 cm more than the mark asks for but in an aisle. "gone": the client that finds it is, its last place there yet."""
     platform = [0.25, 0.0, 0.0, 0.5, 0.6, 0.18]  # from the map's 0 on
     marked = pg.way_off(platform, [-0.10, 0.0, 0.0], go.shape)
     away = go.shape.axle_tip - 0.27
     go.a.off_cm, go.a.aisle, go.pose, go.on_m = 100.0 * marked, aisle, (-away, 0.0, 0.0), 0.18
-    go.c.state = {"goto": {"localize": {"status": "lost" if stands_m is None else "accepted", "pose": [(stands_m or 0.0) - away, 0.0, 0.0], "platforms": [platform]}}}
+    child, stands_m = stands_m != "gone", None if stands_m == "gone" else stands_m
+    go.c.state = {"goto": {"child": child, "localize": {"status": "lost" if stands_m is None and child else "accepted", "pose": [(stands_m or 0.0) - away, 0.0, 0.0],
+                                                        "platforms": [platform]}}}
     got = pg.off_as_read(go.c, go.a, go)
     if stands_m is None:
         assert got == pytest.approx(marked + (pg.MARKED_M if aisle is None else 0.0))

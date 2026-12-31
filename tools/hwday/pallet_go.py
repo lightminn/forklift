@@ -2180,12 +2180,13 @@ def carried_height(t, on_m, lift_m):
 
 def off_as_read(c, a, go):
     """How far back (m) the pallet on the forks goes off its platform: as the place it was read at asks for by the map -- the truck has
-    stood since, raising it, so the map's place is no older. No place on the map: as its mark asks for (``a.off_cm``) and MARKED_M more,
+    stood since, raising it, so the map's place is no older. No place on the map, or nobody finding it any more: as its mark asks for (``a.off_cm``) and MARKED_M more,
     but not in an aisle, whose other side is as near."""
     marked = a.off_cm / 100.0
     go.platforms()
-    off = way_off(go.under, (0.0, 0.0, 0.0), go.shape) if go.under is not None else marked + (0.0 if getattr(a, "aisle", None) else MARKED_M)
-    c.put("off_platform", marked_m=marked, off_m=off, by="map" if go.under is not None else "mark")
+    read = go.under is not None and (c.state.get("goto") or {}).get("child") is not False  # its client gone, the console keeps the last place
+    off = way_off(go.under, (0.0, 0.0, 0.0), go.shape) if read else marked + (0.0 if getattr(a, "aisle", None) else MARKED_M)
+    c.put("off_platform", marked_m=marked, off_m=off, by="map" if read else "mark")
     return off
 
 
