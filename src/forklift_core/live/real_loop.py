@@ -2213,6 +2213,7 @@ class RealLoop:
             "warning_counts": self.mission_warning_counts(),
             "prepare_wait": self._prepare_wait_view(self._t(now_ns)),
             "plan_wait": self._plan_wait_view(self._t(now_ns)),
+            "approach_again": self._approach_again_view(),
             "live_search": self._live_search_view(self._t(now_ns)),
             "slam_wait": None if self._stale_wait is None else {
                 "since_s": max(0.0, (int(now_ns) - self._stale_wait["since_ns"]) / 1e9), "limit_s": self.STALE_WAIT_S},
@@ -10716,6 +10717,20 @@ class RealLoop:
                 # a held stop's search has no end of its own (``_second_try``)
                 "limit_s": None if sn is None or sn.get("kind") != "blocked"
                 else float(sn.get("limit_s") or core.GRID_WAIT_S)}
+
+    # In the mock the widths that get there searched again on the way twice at most (2.40 m and up, 21 runs); 2.35 m was
+    # at its fourth after 4 to 11 minutes and never done (six runs) (docs/plans/2026-12-31-narrow-aisle-approach.md)
+    APPROACH_AGAIN_SHOWN = 4
+
+    def _approach_again_view(self) -> dict | None:
+        """An approach in a narrow aisle whose way is searched for again and again: for the screen alone, which offers the
+        round; the mission goes on."""
+        core = self.core
+        n = int(core.approach_searches)
+        if (core.commands.status != "running" or core.ms.phase != "approach" or n < self.APPROACH_AGAIN_SHOWN
+                or not core._narrow_aisle()):  # noqa: SLF001
+            return None
+        return {"n": n}
 
     def _live_search_view(self, t: float) -> dict | None:
         """Mock day 30125: the stage's live plan failed and the core asks again (``live_plans``, its last answer of the

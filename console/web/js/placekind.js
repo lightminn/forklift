@@ -161,8 +161,8 @@ export function createPlaceKind() {
 // ------------------------------------------------------------------ on the last card
 const field = (what, label) => `<label>${label}<span><input type="number" inputmode="decimal" min="1" step="1" data-gap="${what}" aria-label="${label} cm">cm</span></label>`;
 // The camera itself needs 2.1 m to stand where it reads the pallet. Coming round to there and going in was finished in the mock at 2.5 and
-// 2.6 m, and not at 2.45 m (docs/plans/2026-12-29-short-last-straight.md)
-export const CAMERA_AISLE_M = 2.5;
+// 2.6 m, and since 2026-12-31 at 2.4 m too, not at 2.35 m (docs/plans/2026-12-31-narrow-aisle-approach.md)
+export const CAMERA_AISLE_M = 2.4;
 const NO_TRAILER = "트레일러는 운용 모드로 아직 못 합니다. [정비]에서 '한 바퀴'로 바꾸면 고를 수 있습니다.";
 // kind: the one chosen; run: the operating run moves the pallets. The numbers go into the fields, and says() into data-live="kind", by page.js
 // aisle: its measured width, for the operating run

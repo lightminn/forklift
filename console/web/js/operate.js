@@ -350,6 +350,10 @@ function goesOnText(st) {
 
 const QUIT = "STOP 을 누르면 그만둡니다.";
 const WAY_OUT = ["extract", "withdraw"];
+const DETOUR = ["다른 길을 찾고 있습니다", "아직 길을 못 찾았습니다"];
+const NARROW_NO_WAY = "좁은 통로에서 길을 못 찾았습니다";
+const BY_ROUND = [["roundinstead", "멈추고 한 바퀴로 바꾸기"]];
+const ROUND_PASSES = "'한 바퀴'는 이런 통로도 지나갑니다.";
 const DETOUR_NOT_YET_S = 60; // on the way another way is found in ten to thirty seconds, or it is long
 
 // why the truck stands on its way, while it goes on by itself -> [what, what helps]
@@ -371,7 +375,7 @@ function standWords(st) {
     return ["앞이 막혀 서 있습니다", `${s(b)} ${b.limit_s == null ? `다른 길을 ${b.tries > 0 ? `${b.tries}번 찾았고 계속 찾습니다` : "찾고 있습니다"}.` : `${Math.round(Number(b.limit_s))}초가 되면 일을 멈춥니다.`} 가는 길에 놓인 것을 치우면 스스로 이어 갑니다.`];
   }
   if (st.plan_wait?.detour) {
-    return [Number(st.plan_wait.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "다른 길을 찾고 있습니다",
+    return [DETOUR[Number(st.plan_wait.since_s) >= DETOUR_NOT_YET_S ? 1 : 0],
       `${s(st.plan_wait)}${st.plan_wait.tries ? ` ${st.plan_wait.tries}번째이고, 자리를 조금 옮겨서 가는 길도 찾습니다.` : ""} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${QUIT}`];
   }
   const own = st.live_search; // the stage's own way, asked for again and again from where it stands
@@ -391,7 +395,7 @@ function standWords(st) {
       const by = st.prepare_wait.search;
       const now = by?.long ? `다른 방법으로 더 촘촘하게 찾고 있습니다(${by.n}번째). 몇 분 걸릴 수 있습니다.`
         : by ? `다시 찾고 있습니다(${by.n}번째).` : `${shut.tries}번 찾았습니다. 잠시 뒤 다시 찾습니다.`;
-      return ["좁은 통로에서 길을 못 찾았습니다", `${now} 찾으면 스스로 출발합니다. 기다리지 않으려면 STOP 을 누르고 [정비]에서 '한 바퀴'로 바꿔 주세요.`];
+      return [NARROW_NO_WAY, `${now} 찾으면 스스로 출발합니다. ${ROUND_PASSES}`];
     }
     return ["팔레트로 가는 길이 없습니다", `계속 다시 찾고 있습니다. 길에 놓인 것이 있으면 ${again} ${n}`];
   }
@@ -443,7 +447,11 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
     return { ...STILL, title: "내릴 곳에 들어갈 수 없습니다", text: `${near} 지도에서 ${shift(offer.move)} 옮긴 자리는 됩니다.`, mid, go: { label: "그 자리에 놓기", act: "drop_there", moves: true }, side: [], stage, stopped };
   }
   const held = missionActive(st) && live ? standWords(st) : null;
-  if (held) return { ...SELF, title: held[0], text: held[1], mid, side: [], stage, stopped, running: true };
+  const again = missionActive(st) && live ? st.approach_again : null; // a narrow aisle: it goes on by itself, and may for long
+  if (again && (!held || DETOUR.includes(held[0]))) {
+    return { ...SELF, title: "통로가 좁아 길을 자꾸 다시 찾습니다", text: `${again.n}번째입니다. 방향을 바꿀 때마다 조금씩 어긋나서입니다. 계속 가 보지만 오래 걸리거나 닿지 못할 수 있습니다. ${ROUND_PASSES}`, mid, side: BY_ROUND, stage, stopped, running: true };
+  }
+  if (held) return { ...SELF, title: held[0], text: held[1], mid, side: again || held[0] === NARROW_NO_WAY ? BY_ROUND : [], stage, stopped, running: true };
   const line = looking(st) ? relookLine(st) : stage === "in" ? insertCameraLine(st)
     : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off")
       ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF)

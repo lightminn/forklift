@@ -213,7 +213,8 @@ const ASK = {
 const nowState = () => (linkDown() ? null : session.state);
 // pallets moved by the operating run ([정비] says so) instead of the round: its state now, the last one kept, the time targets were asked for
 const ran = createOperateKeep();
-const O = { targetsAt: -Infinity, by: null };
+const O = { targetsAt: -Infinity, by: null, roundAt: 0 };
+const ROUND_AFTER_MS = 10000; // from the press to the job's end by it
 const runNow = () => (linkDown() ? null : operatingNow(hub.status, session.realStatus));
 const operates = () => byOperating(hub.status) && !round.opens && round.refused?.step !== "use"; // another map is opened as ever
 const operateMarks = () => ran.marks(marks);
@@ -389,6 +390,11 @@ session.subscribe((msg) => {
     if (oper.job && poseWaiting(msg, session.targets) && now() - O.targetsAt > 1000) { // the camera's place comes with the list
       O.targetsAt = now();
       session.request("targets_request", {});
+    }
+    if (O.roundAt && now() - O.roundAt > ROUND_AFTER_MS) O.roundAt = 0; // the stop was not taken: [정비] has the change
+    else if (O.roundAt && !holdsJob(msg) && oper.job === null) {
+      O.roundAt = 0;
+      ACT.moveby({ dataset: { by: "round" } });
     }
     askNext();
     // nothing of it goes on and the pallet screen is left: anybody's
@@ -827,6 +833,10 @@ const ACT = {
     hands.enter(st, { stopSent: Promise.all([session.stop("console").then(report), round]) });
   },
   resume() { hands.enter(nowState()); },
+  roundinstead() { // the operating run's job is stopped first; the places marked stay
+    pressStop("console");
+    O.roundAt = now();
+  },
   moveby(b) {
     const busy = holdsJob(runNow()) || oper.job !== null || roundBusy();
     if (busy) O.by = "move_by_busy";
