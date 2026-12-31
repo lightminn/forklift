@@ -266,8 +266,8 @@ def test_a_fast_stop_that_reaches_the_pallet_is_b_sweep_bound():
 
 def test_the_full_steering_range_counts_a_corner_swing():
     """At the same speed, a stop that clears straight ahead reaches the pallet once the steering interval's curvature
-    swings the far fork corner (the blade travels farther than the rear axle on a curve)."""
-    tip_x = PAL.x_m - 0.3 - 0.075
+    swings the far fork corner: 5 cm straight ahead, 6.1 cm at 1.2 1/m."""
+    tip_x = PAL.x_m - 0.3 - 0.056
     rear = Pose2D(tip_x - FP.front_m, 0.0, 0.0)
     assert _sweep(rear, 0.1, kappa=0.0) is None
     assert _sweep(rear, 0.1, kappa=1.2) == "b_sweep_bound"
@@ -306,7 +306,37 @@ def test_the_widened_area_grows_by_the_stopping_reach():
     assert not ba_.path_inside(poses, fp, bare, margin_m=0.05)
     reach = ba_.sweep_reach(fp, speed_mps=0.09, latency_s=0.1, decel_mps2=0.3, kappa_max_inv_m=2.0, margin_m=0.05)
     s_ = 0.09 * 0.1 + 0.09 ** 2 / 0.6 + 0.05
-    assert reach == pytest.approx(s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0))
+    assert s_ < reach < s_ * (1.0 + float(np.hypot(0.9, 0.3)) * 2.0)
+
+
+@pytest.mark.parametrize("v, k", [(0.12, 0.0), (0.12, 0.589), (0.16, 0.787), (0.26, 0.589), (0.30, 1.0)])
+def test_the_reach_holds_every_stop_and_not_much_more(v, k):
+    """docs/plans/2026-12-31-narrow-aisle-approach.md: the tips' swing to the side was counted as coming forward too, and the truck
+    stood 0.58 m before the pallet with no way there in an aisle of 2.40 m. Stops drawn at random, the steering turned anywhere
+    meanwhile, forward, back or both: none goes farther out than the reach, and one comes near it."""
+    fp, stop = Footprint(1.29, 0.17, 0.36), dict(speed_mps=v, latency_s=0.30, decel_mps2=0.5, margin_m=0.05)
+    reach, s = ba.sweep_reach(fp, kappa_max_inv_m=k, **stop), ba.stop_way(**stop)
+    rng = np.random.default_rng(3)
+    ends = [(a, a, a) for a in (1.0, -1.0)] + [tuple(rng.uniform(-1.0, 1.0, 3)) for _ in range(60)]
+    at, u = [], np.radians(np.arange(0.0, 360.0, 1.0))
+    for way in (1.0, -1.0):
+        for bends in ends:
+            x = y = yaw = 0.0
+            for i in range(60):
+                x, y, yaw = x + way * s / 60 * math.cos(yaw), y + way * s / 60 * math.sin(yaw), yaw + way * s / 60 * k * bends[i // 20]
+                at.append((x, y, yaw))
+    out = np.concatenate([ba._corners(p, fp) for p in at])  # noqa: SLF001
+    own = ba._corners((0.0, 0.0, 0.0), fp)  # noqa: SLF001
+    grown = max(float((out @ (math.cos(a), math.sin(a))).max() - (own @ (math.cos(a), math.sin(a))).max()) for a in u)
+    assert grown < reach < grown + 0.025
+    assert reach < s * (1.0 + 1.3393 * k) or k == 0.0
+
+
+def test_the_reach_is_quick_enough_for_a_control_tick():
+    fp, t = Footprint(1.29, 0.17, 0.36), time.perf_counter()
+    for i in range(50):
+        ba.sweep_reach(fp, speed_mps=0.12 + i * 1e-4, latency_s=0.30, decel_mps2=0.5, kappa_max_inv_m=0.787, margin_m=0.05)
+    assert (time.perf_counter() - t) / 50 < 2e-3
 
 
 def test_the_planner_ends_on_a_moved_back_stand():
@@ -533,7 +563,7 @@ def test_the_shape_comes_forward_by_the_way_and_the_corners_turn():
         assert clear(forward + 0.003) and not clear(forward - 0.003), k
         one = ba.sweep_reach(fp, speed_mps=0.12, latency_s=0.30, decel_mps2=0.5, kappa_max_inv_m=k, margin_m=0.05)
         assert ba.stop_way(speed_mps=0.12, latency_s=0.30, decel_mps2=0.5, margin_m=0.05) == pytest.approx(s)
-        assert one > 1.4 * forward
+        assert forward < one < s * (1.0 + 1.3393 * k)  # the same shape in whatever direction it goes farthest
     assert not ba.stop_shape_clear([(math.nan, 0.0, 0.0)], fp, ba.Rectangle(9.0, 0.0, 1.0, 1.0, 0.0), s, 0.5)
     assert not ba.stop_shape_inside([(math.nan, 0.0, 0.0)], fp, ba.Rectangle(0.0, 0.0, 9.0, 9.0, 0.0), s, 0.5)
 
@@ -1050,6 +1080,90 @@ def test_a_start_with_room_is_asked_no_more_than_before(monkeypatch):
     rooms, whole = [], ba.plan_approach
     monkeypatch.setattr(ba, "plan_approach", lambda *a, **k: rooms.append(k.get("permit_clearance_m", 0.0)) or whole(*a, **k))
     assert pw._run("plan_approach", _to_begin(0.15)[2])["result"].success and rooms == [0.0]
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_off_its_way_one_short_move_after_the_other_is_looked_from(monkeypatch, found):
+    """2.45 m aisle, 2026-12-31: ten searches from the same spot had the same answer. From other spots there may be a way,
+    at the least clearance the asker begins with; with none anywhere it stays, and does not go back to the way it left."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.20)
+    job["args"] = (job["args"][0], make_transport_planner_config())
+    job["short"]["from_any"] = True
+    job["begins"] = pw.AISLE_LESS_M
+    whole, ends, rooms = ba.plan_approach, [], set()
+
+    def search(*a, **k):
+        at = k["start_rear"]
+        if at != start:
+            if at not in ends:
+                ends.append(at)
+            rooms.add(round(k.get("permit_clearance_m", 0.0), 3))
+            if found and len(ends) == 3:
+                return whole(*a, **k)
+        return ba.BApproach(MissionPlan(False, "approach:no_path"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    got = pw._run("plan_approach", job)
+    assert {0.0, 0.06, 0.04} <= rooms
+    if found:
+        assert got["result"].success and len(ends) == 3 and got["short_move"]
+        assert np.asarray(got["result"].approach.poses)[0] == pytest.approx([start.x_m, start.y_m, start.yaw_rad])
+    else:
+        assert not got["result"].success and "short_move" not in got and len(ends) >= 6
+
+
+def test_the_short_moves_a_search_had_no_time_for_are_looked_from_by_the_next(monkeypatch):
+    """Codex 2026-12-31: a long search from the first of them took all the time, in every request."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.20)
+    job["args"] = (job["args"][0], make_transport_planner_config())
+    job["short"].update(from_any=True, looked=[])
+    clock, ends = [0.0], []
+    monkeypatch.setattr(pw.time, "monotonic", lambda: clock[0])
+
+    def search(*a, **k):
+        if k["start_rear"] != start:
+            ends.append(k["start_rear"])
+            clock[0] = max(clock[0], k["deadline"])  # each takes all it is given
+        return ba.BApproach(MissionPlan(False, "approach:timeout"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    seen, first = [], set()
+    for _ in range(12):
+        clock[0] = 0.0
+        job["short"]["until"], job["kwargs"]["deadline"], ends[:] = 20.0, 5.0, []
+        got = pw._run("plan_approach", job)
+        assert not got["result"].success
+        assert len(set(ends)) >= (1 if seen else 3)  # none takes the others' time
+        seen += ends
+        first.add(ends[0])  # the one with the most time
+        job["short"]["looked"] = got["short_looked"]
+    assert first == set(seen) and len(first) >= 8, (len(first), len(set(seen)))  # each comes first in its turn
+
+
+def test_asked_again_from_a_spot_the_least_clearance_comes_first(monkeypatch):
+    """HIL 2.35 m aisle, 2026-12-31: at 10 and 6 cm there is no way, which takes all the time to know; at 4 cm there is."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.pallet_mission import MissionPlan, make_transport_planner_config
+
+    start, _, job = _beside(0.20)
+    job = {k: v for k, v in job.items() if k not in ("short", "same_as")}
+    job.update(args=(job["args"][0], make_transport_planner_config()), begins=pw.AISLE_LESS_M)
+    clock, whole = [0.0], ba.plan_approach
+    monkeypatch.setattr(pw.time, "monotonic", lambda: clock[0])
+
+    def search(*a, **k):
+        if round(k.get("permit_clearance_m", 0.0), 3) == 0.04:
+            return whole(*a, **{**k, "deadline": None})
+        clock[0] += 13.0
+        return ba.BApproach(MissionPlan(False, "approach:timeout" if clock[0] > 25.0 else "approach:ladder_stopped"), 0.3, (), None, 1.0)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    for first in (False, True):
+        clock[0], job["kwargs"]["deadline"] = 0.0, 25.0
+        assert pw._run("plan_approach", {**job, "least_first": first})["result"].success is first
 
 
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():

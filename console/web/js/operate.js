@@ -372,7 +372,7 @@ function standWords(st) {
   }
   if (st.plan_wait?.detour) {
     return [Number(st.plan_wait.since_s) >= DETOUR_NOT_YET_S ? "아직 길을 못 찾았습니다" : "다른 길을 찾고 있습니다",
-      `${s(st.plan_wait)} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${QUIT}`];
+      `${s(st.plan_wait)}${st.plan_wait.tries ? ` ${st.plan_wait.tries}번째이고, 자리를 조금 옮겨서 가는 길도 찾습니다.` : ""} 계속 찾고 있고, 찾으면 스스로 이어 갑니다. ${QUIT}`];
   }
   const own = st.live_search; // the stage's own way, asked for again and again from where it stands
   if (own && Number(own.since_s) >= 5) {
@@ -387,10 +387,18 @@ function standWords(st) {
     if (shut.at) return ["팔레트 앞이 막혀 있습니다", `차가 팔레트 앞에 설 자리에 무언가 있습니다. 지도에 표시한 것을 ${again} ${n}`];
     if (shut.opened) return ["앞이 비었습니다", `길을 다시 찾고 있습니다. 찾으면 스스로 출발하니 차 앞에서 비켜 주세요. ${QUIT}`];
     if (shut.status === "approach:invalid_start") return ["차 바로 옆이 막혀 있습니다", `차가 선 자리에 무언가 너무 가까이 있습니다. ${again} ${n}`];
+    if (shut.narrow) { // docs/plans/2026-12-31-narrow-aisle-approach.md
+      const by = st.prepare_wait.search;
+      const now = by?.long ? `다른 방법으로 더 촘촘하게 찾고 있습니다(${by.n}번째). 몇 분 걸릴 수 있습니다.`
+        : by ? `다시 찾고 있습니다(${by.n}번째).` : `${shut.tries}번 찾았습니다. 잠시 뒤 다시 찾습니다.`;
+      return ["좁은 통로에서 길을 못 찾았습니다", `${now} 찾으면 스스로 출발합니다. 기다리지 않으려면 STOP 을 누르고 [정비]에서 '한 바퀴'로 바꿔 주세요.`];
+    }
     return ["팔레트로 가는 길이 없습니다", `계속 다시 찾고 있습니다. 길에 놓인 것이 있으면 ${again} ${n}`];
   }
   if (st.prepare_wait) {
     const n = Number(st.prepare_wait.since_s);
+    const by = st.prepare_wait.search;
+    if (by?.narrow) return ["길을 찾고 있습니다", `${Math.floor(n)}초째입니다. 통로가 좁아 여러 번 방향을 바꾸는 길을 찾습니다(${by.n}번째). 찾으면 스스로 출발합니다. ${QUIT}`];
     return n >= SEARCH_NOT_YET_S
       ? ["아직 길을 못 찾았습니다", `${Math.floor(n)}초째 찾고 있습니다. ${QUIT} 그러면 다른 자리를 찍을 수 있습니다.`]
       : ["길을 찾고 있습니다", `${Math.floor(n)}초째입니다. 찾으면 스스로 출발합니다. ${QUIT}`];

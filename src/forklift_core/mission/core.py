@@ -12096,6 +12096,8 @@ class MissionCore:
         need = self.grid_need
         sn_ = self.stop_need
         limit_ = self._grid_limit(need.site)
+        if need.site == "stop_replan" and t - float(self.grid_since) > limit_:
+            self._stop_looks_on(t)
         if (need.site == "stop_replan" and sn_ is not None and sn_.get("kind") == "blocked"
                 and t - float(self.grid_since) > limit_):
             self._blocked_close(t, "timeout")  # 8.1 follow-up D3: on every wait branch, not the run's end
@@ -12558,13 +12560,15 @@ class MissionCore:
             world, others=replace(others, budget_s=left_ * self.STOP_LONG_DETOUR if long
                                   else min(self.STOP_DETOUR_S, left_ / 2)))
 
+    STOP_LONGEST_S = 240.0  # and of a search that goes on looking (``_stop_looks_on``): twice as long after one out of time
+
     def _second_try(self, sn: dict, short: bool, t: float) -> bool:
         """A standing replan that failed for want of time is asked once more, now. A held stop's as often as its time runs
         out, ``STOP_LONG_S`` and then twice the last each time: not found yet is not "no way" (lead 2026-12-25). A blocked
         need's, with other pallets in its world, once a stand with ``STOP_LONG_S`` from the first need (docs/plans/
         2026-12-17-standing-detour-second-try.md): five of them never stand that long each."""
         row = sn["row"]
-        if not short:
+        if not short or sn.get("again"):
             return False
         if sn.get("kind") != "blocked":
             sn["search_s"] = 2 * sn["search_s"] if "search_s" in sn else self.STOP_LONG_S  # the search's, not the wait's
@@ -12596,11 +12600,54 @@ class MissionCore:
         if spent_ and sn["phase"] in self.STOP_REPLAN_PHASES and sn["row"].get("answers") and self.obstacle is not None:
             self._stop_need_to_leg(t)
             return
+        if spent_ and self._stop_looks_on(t):
+            return
         if spent_:
             sn["row"]["status"] = "timeout"
         names_ = sn["row"].get("blocking_pallets")
         beside_ = f": blocked_by_pallet:{','.join(names_)}:" if names_ else ""
         self.hooks.require(not spent_, f"grid_wait_timeout:stop_replan{beside_}")
+
+    def _goes_on(self) -> bool:
+        """The approach under way is the one press's."""
+        return bool(((self.b_request or {}).get("b") or {}).get("goes_on"))
+
+    approach_anew = None  # the mission whose approach stands off its way with none to go on by: the real loop ends it, off its
+    # way, and the one press begins the next from there
+
+    def _begin_anew(self, t: float, why: str) -> None:
+        self._need_close(t, why)
+        self.approach_anew = self.commands.mission_id
+        self.hooks.warn(t, "approach_begins_anew", {"why": why}, key=(why,))
+
+    def _hold_too_short_for(self, path) -> bool:
+        """The one press's approach holds its correction near its end: whether the hold's limit ends within ``path``."""
+        tracker = None if self.slam is None else self.slam["tracker"]
+        return (tracker is not None and tracker.mode == "holding" and self._goes_on()
+                and float(getattr(path, "length_m", 0.0)) > float(getattr(tracker, "hold_limit_m", math.inf))
+                - float(getattr(tracker, "hold_travel_m", 0.0)))
+
+    def _stop_looks_on(self, t: float) -> bool:
+        """The one press's approach stands off its way and none was found from there: the job is not at its end. Looked for
+        again ``NO_WAY_AGAIN_S`` later, for ``STOP_LONG_S``, and where there is none from the very spot also from the end of a
+        short move (``_ask_short``): the same search again would have the same answer (lead 2026-12-31,
+        docs/plans/2026-12-31-narrow-aisle-approach.md). Until a way, a stop, a cancel or the run's end."""
+        sn = self.stop_need
+        if (sn is None or sn.get("kind") == "blocked" or not sn.get("b") or sn["phase"] != "approach"
+                or not self.real_transport_core() or not self._goes_on()):
+            return False
+        sn.setdefault("stands_since_s", sn["first_s"])
+        n = sn["again"] = sn.get("again", 0) + 1
+        sn.pop("search_s", None)
+        next_ = float(t) + self.NO_WAY_AGAIN_S
+        sn.update(first_s=next_, retry_after_s=next_, limit_s=self.STOP_LONG_S, searched_s=0.0, search_base_s=0.0,
+                  asked=False, newer_than=None)
+        if self.grid_need is not None and self.grid_need.site == "stop_replan":
+            self.grid_need = None  # asked for anew with the next search
+        self.grid_since = next_
+        sn["row"]["again"] = n
+        self.hooks.warn(t, "stop_replan_goes_on", {"phase": sn["phase"], "again": n}, key=(sn["phase"], n))
+        return True
 
     def _stop_need_to_leg(self, t: float) -> None:
         """The held stop's searches were answered, none with a way, for as long as they have: no end either
@@ -12651,7 +12698,10 @@ class MissionCore:
         its permission asks, else its usual last try."""
         from forklift_core.planning.plan_worker import AISLE_LESS_M
 
-        return AISLE_LESS_M if getattr(getattr(self.options, "planner_config", None), "spot_turns", False) else True
+        return AISLE_LESS_M if self._narrow_aisle() else True
+
+    def _narrow_aisle(self) -> bool:
+        return bool(getattr(getattr(self.options, "planner_config", None), "spot_turns", False))
 
     def _stop_replan_submit(self, t: float, rear, sn: dict) -> None:
         """The worker's plan from ``rear`` (the asking instant, after the release) to the stage's final goal on the
@@ -12680,6 +12730,10 @@ class MissionCore:
             req_ = self.b_request
             payload = self._b_approach_payload(req_, start, self._stop_world(req_["scenario"], left_, long_))
             payload["kwargs"].pop("read_half_rad", None)  # the way it is on goes to the stand
+            if self._goes_on() and getattr(payload["args"][-1], "spot_turns", False) and sn.get("again", 0) % 4 != 3:
+                # a narrow aisle's own searches, as before it set off: with the long ones before the least clearance's it stood
+                # twice 300 s in 2.35 m. They come after three rounds with no way
+                payload["args"] = (*payload["args"][:-1], replace(payload["args"][-1], ladder_steps=0))
             if self.real_transport_core():
                 # it stands, as a mission that is to begin does: a last try at less clearance. Without it an aisle's stop had no way
                 # out in 0.1 s that the preparation had found, 45 times over (2026-12-29)
@@ -12714,6 +12768,8 @@ class MissionCore:
             # the need ends the mission with its limit: the try at the permission's clearance has half of what the first
             # search left, the rest is the way's at none
             payload["permit_until"] = time.monotonic() + max(left_, 0.0)
+        if sn.get("again"):
+            self._ask_short(sn, payload, rear, left_)  # after the deadlines above: the short moves keep their share
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)
@@ -12771,6 +12827,8 @@ class MissionCore:
         row.setdefault("answers", []).append({"asked_s": float(p.t), "taken_s": float(t), "status": live.status,
                                               **({"near_try": value["near_try"]} if "near_try" in value else {})})
         row.pop("blocking_pallets", None)  # the last answer's only
+        if value.get("late") or not live.success and out_of_time(live):
+            row["late"] = True  # its time ran out, whatever its status says
         if not live.success:
             names_ = (getattr(live, "other_pallets", None) or {}).get("blocking")
             if names_:
@@ -12797,11 +12855,24 @@ class MissionCore:
                 return
         if not live.success:
             if self.stop_need is sn:
+                if live.status == "approach_end_moved" and sn.get("b") and self._goes_on():
+                    self._begin_anew(t, live.status)  # the only ways there are end elsewhere: a new approach's to choose
+                    return
+                if sn.get("again"):
+                    sn["short_looked"] = value.get("short_looked") or ()  # the next search begins with the others
+                    longer_ = min(2.0 * float(sn["limit_s"]), self.STOP_LONGEST_S) if value.get("late") else None
+                    if self._stop_looks_on(t):
+                        sn["limit_s"] = longer_ or sn["limit_s"]
+                        return
                 sn.update(asked=False, retry_after_s=float(t) + 1.0, newer_than=p.ctx.get("grid_newest_s"))
                 if sn.get("limit_s") is not None:
                     sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the ten seconds again
             return
         phase = sn["phase"]
+        if sn.get("b") and sn.get("kind") != "blocked" and self._hold_too_short_for(live):
+            # the way is longer than the wheels alone are good for: a new approach, from a fresh place, by the same press
+            self._begin_anew(t, "hold_too_short")
+            return
         paths[phase] = live
         state["paths"][phase] = hooks.path_record(live)
         hooks.write_paths()
@@ -13070,8 +13141,10 @@ class MissionCore:
                           "b": self.mission_kind == "B" and ms.phase == "approach",
                           "held": self.mission_kind in ("B", "C") and ms.phase == "approach"}  # no release for it
         here_ = rows[-1 - int(self.blocked_replans_used):-1]
-        if here_ and here_[-1]["status"] == "timeout" and not any("second_try_s" in r_ for r_ in here_):
-            # the last one ran out of its ten seconds: this one has the longer limit, once a stand
+        if here_ and (here_[-1]["status"] == "timeout" and not any("second_try_s" in r_ for r_ in here_)
+                      or self._narrow_aisle() and (here_[-1]["status"] == "timeout" or here_[-1].get("late"))):
+            # the last one ran out of its ten seconds: this one has the longer limit, once a stand -- each time in a narrow
+            # aisle, whose way is some 13 s to find (docs/plans/2026-12-31-narrow-aisle-approach.md)
             self.stop_need["limit_s"], row["second_try_s"] = self.STOP_LONG_S, float(t)
         self._blocked_acc = None
         hooks.warn(t, "obstacle_replan", {**values, "stage": "asked", "count": row["count"], "why": row["why"]},
@@ -13079,7 +13152,9 @@ class MissionCore:
 
     def _ask_short(self, sn: dict, payload: dict, rear, left_s: float) -> None:
         """docs/plans/2026-12-25-confirmed-way.md 2: a stand before cells not seen empty, or a second one here before an
-        occupied one, may answer with a short move first (``plan_worker._short_first``) -- never one made from here before."""
+        occupied one, may answer with a short move first (``plan_worker._short_first``) -- never one made from here before.
+        A stop off the way that found none (``_stop_looks_on``): only where there still is none from the spot, and not to go
+        back to the way it left."""
         row, at, phase = sn["row"], self._blocked_odom(rear), sn["phase"]
 
         def here(xy) -> bool:
@@ -13087,8 +13162,13 @@ class MissionCore:
         row["odom"] = [at[0], at[1]]
         before = sum(r_ is not row and r_["phase"] == phase and "odom" in r_ and here(r_["odom"])
                      for r_ in self.state.get("blocked_replans", ()))
-        if row.get("why") != "unknown" and not before:
+        off_way = bool(sn.get("again"))
+        if row.get("why") != "unknown" and not before and not off_way:
             return
+        if self._narrow_aisle() and phase == "approach":
+            # the searches at the wider clearances took all the time, twelve times over, before the one with a way (HIL 2.35 m,
+            # 2026-12-31): asked again from here, the least comes first
+            payload["least_first"] = True
         path, leg_dir = self.paths[phase], self.trackers[phase].leg_ahead()[1]
         poses = np.asarray(path.poses, dtype=float)
         off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))
@@ -13102,7 +13182,8 @@ class MissionCore:
         for name, share in (("kwargs", 0.5), ("permit_kwargs", 0.7), ("tight_kwargs", 0.7)):  # the rest is the short move's
             if name in payload:
                 payload[name]["deadline"] = min(payload[name].get("deadline") or math.inf, now + left * share)
-        payload["short"] = {"held": (1 if float(leg_dir or 0.0) >= 0.0 else -1, turn), "first": before % 3 != 0,
+        payload["short"] = {"held": (1 if float(leg_dir or 0.0) >= 0.0 else -1, turn), "first": before % 3 != 0 and not off_way,
+                            **({"from_any": True, "looked": [list(m) for m in sn.get("short_looked", ())]} if off_way else {}),
                             "tried": [list(m) for p_, xy, m in self._shorts_made if p_ == phase and here(xy)],
                             "way": tuple(np.array(v[near:]) for v in (path.poses, path.directions, path.curvatures_inv_m)),
                             "until": now + left}
@@ -13447,6 +13528,8 @@ class MissionCore:
             self.grid_since += dt
         if self.stop_need is not None:
             self.stop_need["first_s"] += dt
+            if self.stop_need.get("again") and not self.stop_need["asked"]:
+                self.stop_need["retry_after_s"] += dt
         if getattr(self.pending, "first_need_s", None) is not None:
             self.pending.first_need_s += dt
 
@@ -13765,8 +13848,18 @@ class MissionCore:
         if job == "plan_approach" and self.real_transport_core() and (inputs.get("b") or {}).get("goes_on") \
                 and not (self.no_way is not None and self.no_way["mission_id"] == cmds.mission_id and self.no_way["more"]):
             payload["tells"] = True  # what stands where it is to stand is said at once, before the long searches
+        narrow = None
+        if job == "plan_approach" and self.real_transport_core() and (inputs.get("b") or {}).get("goes_on") \
+                and getattr(payload["args"][-1], "spot_turns", False) and (inputs.get("b") or {}).get("relook_m") is None:
+            # a narrow aisle's own searches first, at every clearance; the long one, minutes of it, once, where they have none
+            # (docs/plans/2026-12-31-narrow-aisle-approach.md)
+            nw = self.no_way if self.no_way is not None and self.no_way["mission_id"] == cmds.mission_id else None
+            narrow = "long" if nw is not None and (nw.get("long") == "next" or nw.get("long") == "done"
+                                                   and t >= nw.get("long_after_s", math.inf)) else "short"
+            if narrow == "short":
+                payload["args"] = (*payload["args"][:-1], replace(payload["args"][-1], ladder_steps=0))
         self._request("prepare", job, payload, t, rear, self._applied_now(),
-                      {"inputs": inputs,
+                      {"inputs": inputs, "narrow": narrow,
                        "targets_revision": self.targets.revision if targets_revision is None else targets_revision,
                        "loaded": job == "loaded_delivery", "known": job in ("plan_transport", "plan_approach"),
                        "kind": kind if kind is not None else ("B" if job == "plan_approach" else None)})
@@ -13840,6 +13933,8 @@ class MissionCore:
                     and self.ms.phase == "approach" and self.b_request is not None
                     # never on C's relook move: off its path, the move ends (design 2026-12-22 c-relook 2.4)
                     and (self.b_request.get("b") or {}).get("relook_m") is None
+                    # nor on the way back to where the camera has the pallet: it ends elsewhere than the stand asked for again
+                    and not ((getattr(self, "b_plan", None) or {}).get("back_off") or {}).get("reads")
                     and "approach" in self.trackers and "approach" in self.paths)
 
     @staticmethod
@@ -14248,6 +14343,7 @@ class MissionCore:
 
     # --- a start with no way yet (docs/plans/2026-12-29-goes-on-when-cleared.md) --------------------------------------
     NO_WAY_AGAIN_S = 10.0  # every way tried and none: all of them again this much later (the drop's own, #1323)
+    LONG_AGAIN_S = 120.0  # a narrow aisle's long search again, or twice as long after it as it took
     NO_WAY_LOOK_S = 1.0  # what stands in the last straight is looked for in the map this often
     NO_WAY_CLEAR = 2  # looks on end without it (``RELOOK_CLEAR``'s count); twice as many each time it was there after all,
     # until every way was tried
@@ -14264,7 +14360,10 @@ class MissionCore:
             self.no_way = None
             return False
         nw = self.no_way
-        if told.get("blocking_pallets"):  # the LiDAR passes over a pallet: its being taken away would never be seen
+        long_next = p.ctx.get("narrow") == "short" and (
+            nw is None or nw["mission_id"] != self.commands.mission_id or nw.get("long") is None)
+        # a pallet in the short search's way: the long one, which comes round again, may know a way past it
+        if told.get("blocking_pallets") and p.ctx.get("narrow") != "short":  # the LiDAR passes over a pallet: its being taken away would never be seen
             self.no_way = None
             return False
         self.prepare_attempts = 0  # answered in full: what is counted there is inputs that changed
@@ -14275,8 +14374,12 @@ class MissionCore:
             nw["need"] = self.NO_WAY_CLEAR
         elif nw.get("opened"):
             nw["need"] *= 2  # it was there after all
+        if not more and p.ctx.get("narrow"):  # the long search at once, and now and then again: something may have gone
+            nw["long"] = "next" if long_next else "done"
+            if p.ctx["narrow"] == "long":
+                nw["long_after_s"] = float(t) + max(self.LONG_AGAIN_S, 2.0 * (float(t) - float(p.t)))
         nw.update(status=str(res.status), shut=shut, more=more, look_s=float(t), clear=0, opened=False,
-                  again_s=float(t) + (0.0 if more else self.NO_WAY_AGAIN_S), tries=nw["tries"] + (not more))
+                  again_s=float(t) + (0.0 if more or nw.get("long") == "next" else self.NO_WAY_AGAIN_S), tries=nw["tries"] + (not more))
         self.hooks.warn(t, "prepare_no_way", {"ways": [{"stage": "approach", "status": str(res.status)}], "waits": True,
                                               **({} if shut is None else {"at": list(shut["at"])})})
         return True
@@ -14295,9 +14398,17 @@ class MissionCore:
             nw["shut"]["at"] = list(at)
         if nw["clear"] < nw["need"]:
             return False
-        nw.update(again_s=float(t), more=False, shut=None, opened=True)
+        nw.update(again_s=float(t), more=False, shut=None, opened=True, long=None)
         self.prepare_attempts = 0  # the search broken off for it is no input that changed
         return True
+
+    def narrow_search(self) -> dict | None:
+        """The search for a way to the pallet that runs now in a narrow aisle: whether it is the long one, and which it is."""
+        p = self.pending
+        if p is None or p.site != "prepare" or not p.ctx.get("narrow"):
+            return None
+        nw = self.no_way if self.no_way is not None and self.no_way["mission_id"] == self.commands.mission_id else {}
+        return {"narrow": True, "long": p.ctx["narrow"] == "long", "n": int(nw.get("tries", 0)) + 1}
 
     def waits_for_a_way(self) -> bool:
         """The mission stands in its preparation with no way yet, nothing begun."""

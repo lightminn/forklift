@@ -8988,6 +8988,15 @@ class RealLoop:
             layer_stop is not None or (self._ready(now_ns, "drive") or "").startswith("wait:"))
         plan_wait_ = core.jobs is not None and (defer_ or core.job_hold(t, rear, self.speed, paused_,
                                                                          adopt=not self._stale_read).hold)
+        if core.approach_anew is not None:
+            anew_, core.approach_anew = core.approach_anew, None
+            if anew_ == cmds.mission_id and cmds.status == "running":
+                # as off its way below, before what the end needs of the mission (``frozen``) is dropped: the one press goes on
+                cmds.terminate("failed", t, "b_off_path")
+                self._mark_stop()
+                rec.branch, rec.reason = "b_off_path", "b_off_path"
+                self._assemble_and_arbitrate(now_ns, t, rear, 0.0, 0.0, True, rec, sink=True)
+                return
         self._prepare_note(t)  # after a drop and an adoption: the row and the status say the same
         self._plan_jobs_note()
         if cmds.status in ("accepted", "preparing"):
@@ -10685,23 +10694,25 @@ class RealLoop:
             return {"on": "scans", "since_s": float(t - self._scans_away["since_s"]), "dropped": int(p["dropped"])}
         nw = self.core.no_way
         if nw is not None and nw["mission_id"] == cmds.mission_id:  # something stands there: said at once
-            return {"on": "way", "since_s": float(t - p["t0"]), "dropped": int(p["dropped"]), "no_way": {
+            return {"on": "way", "since_s": float(t - p["t0"]), "dropped": int(p["dropped"]), "search": self.core.narrow_search(), "no_way": {
                 "status": nw["status"], "since_s": float(t - nw["since_s"]), "tries": int(nw["tries"]), "opened": bool(nw["opened"]),
+                "narrow": nw.get("long") is not None,  # a narrow aisle's own searches had none
                 "at": None if nw["shut"] is None else [float(v) for v in nw["shut"]["at"]]}}
         if t - p["t0"] < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"on": "plan" if self.core.job_pending() else "planning_grid", "since_s": float(t - p["t0"]),
-                "dropped": int(p["dropped"])}
+                "dropped": int(p["dropped"]), "search": self.core.narrow_search()}
 
     def _plan_wait_view(self, t: float) -> dict | None:
         """The truck of a running mission stands for a plan (docs/plans/2026-12-17-standing-detour-second-try.md): the
         phase, since when (the wait's first need), and, where the way ahead is being replaced (``detour``), the limit."""
         core = self.core
         sn = core.stop_need
-        since = core.grid_since if sn is None else sn["first_s"]
+        since = core.grid_since if sn is None else sn.get("stands_since_s", sn["first_s"])
         if core.commands.status != "running" or since is None or t - since < self.PREPARE_WAIT_SHOWN_S:
             return None
         return {"phase": core.ms.phase, "since_s": float(t - since), "detour": sn is not None,
+                **({"tries": int(sn["again"]) + 1} if sn is not None and sn.get("again") else {}),
                 # a held stop's search has no end of its own (``_second_try``)
                 "limit_s": None if sn is None or sn.get("kind") != "blocked"
                 else float(sn.get("limit_s") or core.GRID_WAIT_S)}

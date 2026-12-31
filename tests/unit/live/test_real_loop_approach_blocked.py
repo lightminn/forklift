@@ -74,6 +74,18 @@ def test_standing_on_there_it_asks_for_a_short_move_as_any_leg(monkeypatch):
     assert asked[1]["way"][0][-1] == pytest.approx(r.core.paths["approach"].poses[-1], abs=1e-6)
 
 
+@pytest.mark.parametrize("narrow", [True, False])
+def test_asked_again_there_in_a_narrow_aisle_the_least_clearance_comes_first(monkeypatch, narrow):
+    r, block = held_rig()
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    monkeypatch.setattr(r.core, "_narrow_aisle", lambda: narrow)
+    asked = []
+    for n in (1, 2):
+        run_until(r, lambda: len(rows(r)) == n and rows(r)[-1]["status"] != "asked", limit=20000)
+        asked.append(bool(r.jobs.submitted[-1][1].get("least_first")))
+    assert asked == [False, narrow]
+
+
 def test_what_is_left_of_the_way_starts_from_this_pass_over_the_place_not_an_earlier_one(monkeypatch):
     """Codex: there and back over its own place, the arc already driven would be joined on again."""
     import numpy as np
