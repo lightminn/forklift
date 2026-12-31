@@ -30,6 +30,10 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO / "src") not in sys.path:
+    sys.path.insert(0, str(REPO / "src"))
+from forklift_core.perception.fork_height import load_settings  # noqa: E402
+
 LOOKS = Path.home() / "hwday_looks"
 AHEAD_M, AHEAD_SIDE_M = 0.08, 0.35  # so near the face, and so far beside the truck's middle, nothing is noted
 GAP_STOP, GAP_WARN = 0.010, 0.025  # m, a blade's side to its opening's wall anywhere on the way in: less stops / is told
@@ -42,14 +46,21 @@ WORKERS, NICE = 3, 10
 # one surely, and all of those by the B stage's rules; the medians 1 cm aside, 3 to 8 cm farther and up to 10 deg off): a rough place to drive toward, never one to go in on
 FAR_LENS_M, FAR_SIDE_M = 1.8, 0.60  # the lens to the face at most (nothing reads at 2 m), and to either side
 FAR_AGREE = (0.10, 0.06, 8.0)
+# neither read finds it, and it is taken to stand farther off than ABOUT_FROM_M: looked for once more by its whole shape, this near
+# where it is taken to be (m, deg), a person's mark being 0.3 m and 15 deg off (docs/plans/2027-01-01-look-where-marked.md). A
+# rough place too: a closed box as large as a pallet is taken for one, and is told from it nearer, where this is not asked
+ABOUT, ABOUT_FROM_M = (0.35, 20.0), 0.80
 # a deck read wider than the reader's 3 cm over (its edges blur: 48-50 cm of 45.5 at 1.45 and 1.72 m, 2026-12-22, 2/5 and
 # 3/4 of what is read there, the place as good as the others') counts only for the rough place, this near where the
 # pallet is taken to be (a person's mark: 0.3 m and 15 deg off, and the drive's own); WIDE_M over its width, something
 # may stand against it, which moves the middle: told, and looked at again from nearer as every rough place is
 WIDE, WIDE_NEAR, WIDE_M = "deck_span_long", (0.60, 0.60, 30.0), 0.06
-# the lens over the floor a look finds with the forks down: 0.328 to 0.340 m on 2026-12-21, 22 and 23 at 0.4 to 1.7 m from
-# the pallet, 0.374 with them 4 cm up (2026-12-23). The camera is on the mast's carriage and rises with the forks
-LENS_DOWN_M, FORKS_UP_M = 0.334, 0.015
+# the lens over the floor a look finds with the forks down: config/real/fork_camera.yaml's, the one place it is kept. By the day the
+# middle was 0.334 to 0.337 m, by the place 0.331 to 0.341 (2026-12-28 to 30). The camera is on the mast's carriage and rises with the forks
+LENS_DOWN_M, FORKS_UP_M = load_settings().lens_down_m, 0.015
+# at 0, the end of the lift's rail, the blades do not lie on the floor: so far over it, as the pallets of 2026-12-29 were gone into on their
+# platform (the lens 336 to 344 mm over it). By ruler never measured
+BLADES_HANG_M = 0.003
 # what the C reader refuses for its legs' depth behind the face alone, its openings seen free: the place is as good as a sure
 # read's (1 mm and 0.1 deg of it on the same frames, 2026-12-23), the 14 mm of the legs drown when the depth is noisy (deck
 # 5-6 mm instead of 3: 0 of 40 frames sure, 36 of these). Taken where too few are sure and this share of the frames agree
@@ -104,7 +115,7 @@ def _fork(d, k):
     if (LOOKS / fh.OFF_FILE).exists():
         return None
     global _FORK
-    s = _FORK = _FORK or fh.load_settings()
+    s = _FORK = _FORK or load_settings()
     seen = fh.floor_under(d, tuple(k), s.up).lens_m
     return None if seen is None else seen - s.lens_down_m
 
@@ -124,6 +135,36 @@ def _ready(repo):
     fast.warm_up()
 
 
+def _scene(z16, scale, k, on_m):
+    """(the depth frame as the readers take it, the level its floor was put at: None on the room's own)."""
+    from forklift_core.geometry import RigidTransform
+    from forklift_core.perception import raised_level
+    from forklift_core.perception.scene_dataset import SceneInput
+    from forklift_core.sensors.rgbd import PinholeIntrinsics
+
+    d = z16.astype(float) * scale
+    d[z16 == 0] = np.nan
+    rows, cols = z16.shape
+    m = _SETUP["mount"]
+    scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
+                       RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
+    return raised_level.raised(scene, on_m, LENS_DOWN_M) if on_m > 0.0 else (scene, None)
+
+
+def about(task):
+    """A look's frames read together for the pallet about where it is taken to stand: rows as ``one``'s for ``rough``. The task:
+    (repo, [z16], scale, k, the face looked for (x, y, yaw) in base_link as the camera stands, the platform's height m)."""
+    repo, frames, scale, k, face, on_m = task
+    if _SETUP is None:
+        _ready(repo)
+    from forklift_core.perception import bundled_decision as bd
+
+    s, half = _SETUP, ABOUT
+    got = bd.read_frame(tuple(_scene(z, scale, k, on_m)[0] for z in frames), s["spec"], stage="C",
+                        params=dataclasses.replace(s["cfg"]["params"], look_at=(*face, *half)), b_openings_through=True)
+    return [{"far": [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), None) for e in g.entries if not e.evidence_only]} for g in got]
+
+
 def one(task):
     """One depth frame read as the operating C reads it: (faces, the blades' height returns, the camera on its floor). A true
     fifth item of the task: also ``far``, the faces the B stage reads where C reads none (a second reading's time). A sixth: the
@@ -133,22 +174,12 @@ def one(task):
     if _SETUP is None:
         _ready(repo)
     s = _SETUP
-    from forklift_core.geometry import RigidTransform
     from forklift_core.perception import blade_way as bw
     from forklift_core.perception import bundled_decision as bd
-    from forklift_core.perception import floor_refit, raised_level
-    from forklift_core.perception.scene_dataset import SceneInput
-    from forklift_core.sensors.rgbd import PinholeIntrinsics
+    from forklift_core.perception import floor_refit
 
-    d = z16.astype(float) * scale
-    d[z16 == 0] = np.nan
-    rows, cols = z16.shape
-    m = s["mount"]
-    scene = SceneInput(np.zeros((rows, cols, 3), np.uint8), d, PinholeIntrinsics(cols, rows, *k, "camera_optical_frame"),
-                       RigidTransform("camera_optical_frame", "base_link", m[:3, :3], m[:3, 3]), 0, "device", "replay")
-    level, fork = None, _fork(d, k)
-    if on_m > 0.0:
-        scene, level = raised_level.raised(scene, on_m, LENS_DOWN_M)
+    scene, level = _scene(z16, scale, k, on_m)
+    fork = _fork(np.where(z16 == 0, np.nan, z16 * scale), k)
     shared = {}  # the second stage's reading starts from the first's floor, proposals and fits
 
     def faces_at(stage, wide=False):
@@ -210,13 +241,13 @@ def lens_height(rows):
 
 
 def over(rows):
-    """How high (m) the forks stand over the platform they were raised to, by the frames' median; None: too few saw it. The
+    """How high (m) the blades hang over the platform they were raised to, by the frames' median; None: too few saw it. The
     room's floor under it has to be seen too: the forks still down take that for the platform. Where enough of them saw its top as well,
     those alone: the others have it as high as it was drawn."""
     high = [r["level"][0] for r in rows if r.get("level") and r["level"][2]]
     if step(rows) is not None:
         high = [r["level"][0] for r in rows if r.get("level") and r["level"][1] and r["level"][2]]
-    return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M
+    return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M + BLADES_HANG_M
 
 
 def step(rows):
@@ -242,6 +273,16 @@ def moved(m, f):
 
 
 HEIGHTS, MISFIT = (0.025, 0.045, 0.07, 0.10, 0.14, 0.19), 0.09  # the truck's looks of 2026-12-29: 0.05 to 0.07 at the board, 0.115 at a pallet's top
+
+
+def unmoved(m, f):
+    """``moved``'s way back."""
+    c, s, x, y = math.cos(m[2]), math.sin(m[2]), f[0] - m[0], f[1] - m[1]
+    return c * x + s * y, -s * x + c * y, f[2] - m[2]
+
+
+def lens_to(face, move, s):
+    return face[0] - s["lens_x"] - move[0]
 
 
 def whole(got):
@@ -433,7 +474,7 @@ def rough(rows, move, s=None, expect=None):
         return None
     span = None if np.isnan(spans).all() else float(np.nanmedian(spans))
     x, y, w = (float(v) for v in np.median(a, 0))
-    return {"face": [x, y, w], "reads": len(a), "lens_to_face_m": x - s["lens_x"] - move[0],
+    return {"face": [x, y, w], "reads": len(a), "lens_to_face_m": lens_to((x, y, w), move, s),
             "spread_m_m_deg": [float(np.ptp(a[:, 0])), float(np.ptp(a[:, 1])), float(np.degrees(np.ptp(a[:, 2])))],
             "wide": int(np.array(wide)[agree].sum()), "span_m": span,
             "beside": span is not None and span > float(s["spec"].deck_width_m) + WIDE_M}
@@ -447,7 +488,7 @@ def lines(g):
                  f"각 {g['yaw_deg']:+.1f}°(+반시계) · 포크 옆 가장 좁은 틈 {gap} mm")
     far = g.get("rough")
     if "face" not in g and far:
-        head += (f" · 대강의 자리(들어가는 데 못 씀): 렌즈→앞면 {far['lens_to_face_m']:.2f} m · 좌우 {far['face'][1]*100:+.0f} cm(+왼쪽) · "
+        head += (f" · {'찍은 자리 둘레에서 찾은 ' if far.get('about') else ''}대강의 자리(들어가는 데 못 씀): 렌즈→앞면 {far['lens_to_face_m']:.2f} m · 좌우 {far['face'][1]*100:+.0f} cm(+왼쪽) · "
                  f"각 {math.degrees(far['face'][2]):+.0f}°")
         if far.get("beside"):
             head += f" · 주의: 앞면이 {far['span_m'] * 100:.0f} cm 로 넓게 읽힘, 옆에 무엇이 붙어 있을 수 있음"

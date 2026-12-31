@@ -340,6 +340,23 @@ def test_a_box_to_avoid_is_blocked_with_its_pad_for_the_plans_and_stays_no_wall(
     assert m.avoiding([], goto.AVOID_PAD_M) is m
 
 
+def test_a_box_the_truck_stands_near_takes_no_more_of_its_place_than_it_leaves():
+    """HIL 2027-01-01: straight back from the pallet put down ended 27 cm before it, for want of room beside; with 25 cm and its own
+    clearance round the pallet the truck stood in the way of its own way home, and there was none."""
+    m, box, clear = room(), (3.0, 0.0, 0.0, 0.295, 0.455), PLANNER.clearance_m
+    free = lambda pose, **k: goto.make_checker((), FP, m.bounds(), m.avoiding([box], goto.AVOID_PAD_M, **k).grid()).free(pose, clear)  # noqa: E731
+    at = lambda gap, y=0.0: (3.0 - 0.1475 - gap - FP.front_m, y, 0.0)  # noqa: E731
+    near, far = at(0.27), at(0.45)
+    assert not free(near) and free(near, stands=(near, FP, clear))
+    home = goto.snap_goal(m.avoiding([box], goto.AVOID_PAD_M, stands=(near, FP, clear)), FP, PLANNER, near, (0.0, 0.0), 0.0, clearance_m=clear)
+    assert home.plan is not None and max(p[0] for p in home.plan.poses) <= near[0] + 0.03
+    assert not free(at(0.14), stands=(near, FP, clear))  # no nearer than it stands
+    same = m.avoiding([box], goto.AVOID_PAD_M, stands=(far, FP, clear)).grid().occupied
+    assert np.array_equal(same, m.avoiding([box], goto.AVOID_PAD_M).grid().occupied)  # from farther off: as ever
+    wall = (7.0, 0.0, 0.0)  # what holds it here is the wall before it, no box
+    assert np.array_equal(m.avoiding([box], goto.AVOID_PAD_M, stands=(wall, FP, clear)).grid().occupied, same)
+
+
 def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
     m = room().avoiding([PALLET], goto.AVOID_PAD_M)
     s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)
@@ -732,6 +749,53 @@ def test_a_short_move_out_of_a_place_goes_where_the_map_has_room():
     plan, move = goto.short_move(here, (-1, -1), [], OccupancyGrid(-5.0, -5.0, 0.05, wall), fp, bounds, 0.24)
     assert move == (1, 0, 0.4) and plan.poses[-1][0] == pytest.approx(0.4)
     assert goto.short_move(here, (1, 0), [], OccupancyGrid(-5.0, -5.0, 0.05, ~occ), fp, bounds, 0.24) is None
+
+
+def test_the_long_way_off_a_wall_is_straight_and_as_long_as_there_is_room():
+    m, at = room(), lambda x: (x, 0.0, 0.0)
+    ask = lambda x, tried=(): goto.short_move(at(x), (-1, 0), tried, m.grid(), FP, m.bounds(), 0.3, far=True)  # noqa: E731
+    west = next(x for x in np.arange(3.0, -9.0, -0.05) if ask(x) is None)  # the rear at the room's end
+    assert ask(west + 3.0)[1] == (-1, 0, 1.2) and ask(west + 0.2)[1] == (-1, 0, 0.8)
+    assert ask(west + 3.0, [(-1, 0, 1.2)])[1] == (-1, 0, 0.8)
+
+
+def test_beside_a_wall_a_short_move_bends_a_little_away_from_it_first():
+    """HIL 2027-01-01: 1.8 deg to a trailer's wall and 4 cm off it, the way straight back held at its rear corner; the full bends had
+    no room for the nose, straight back was held too, and the home drive ended after ten minutes."""
+    from forklift_core.planning.geometry import Bounds
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    here, fp = (4.467, 0.247, -0.031), Footprint(1.29, 0.17, 0.33)
+    y = -5.0 + 0.05 * (np.arange(200) + 0.5)
+    grid = OccupancyGrid(0.0, -5.0, 0.05, np.broadcast_to((y > 0.65) | (y < -0.65), (160, 200)).copy())
+    of = lambda way, seen, made=(): goto.short_move(here, (way, 0), list(made), grid, fp, Bounds(0, 8, -5, 5), 0.65, seen=seen)  # noqa: E731
+    plan, move = of(-1, (-0.25, 0.39))
+    assert move == (-1, -goto.GENTLE, 0.4) and plan.poses[-1][2] > here[2]  # its nose to the wall, its rear off it
+    assert of(-1, (-0.25, -0.39))[1] == (-1, goto.GENTLE, 0.4) and of(1, (1.4, 0.39))[1] == (1, -goto.GENTLE, 0.4)
+    # the permit's own band for the steering has straight on in it with that little: the full bend that way before straight
+    assert of(-1, (-0.25, 0.39), [move, (-1, -1, 0.4)])[1][:2] == (-1, 0) and of(-1, None)[1] == (-1, 0, 0.4)
+    made = []
+    while (got := of(-1, (-0.25, 0.39), made)) is not None:
+        made.append(got[1])
+    assert len(set(made)) == len(made) and {t for _, t, _ in made} >= {0, goto.GENTLE, -goto.GENTLE}
+
+
+@pytest.mark.parametrize(("gap", "length"), [(0.27, 0.2), (0.11, 0.1), (-0.05, None)])
+def test_held_by_a_wall_the_other_way_goes_before_the_held_one_however_short(gap, length):
+    """HIL 2027-01-01, a trailer 1.45 m wide: 3 deg to the wall and its rear corner at it, the pallet put down half a metre ahead. The
+    0.4 m back were made first, three of them held as the way was, and what had room ahead was never tried: a person called."""
+    from forklift_core.planning.geometry import Bounds
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    here, fp = (4.40, 0.25, -0.055), Footprint(1.29, 0.17, 0.33)
+    y, x = -5.0 + 0.05 * (np.arange(200) + 0.5), 0.05 * (np.arange(160) + 0.5)
+    grid = OccupancyGrid(0.0, -5.0, 0.05, (np.abs(y) > 0.70)[None, :] | (x > 4.40 + 1.29 + 0.05 + gap)[:, None])
+    of = lambda made=(), seen=(-0.24, 0.378): goto.short_move(here, (1, 0), list(made), grid, fp, Bounds(0, 8, -5, 5), 0.3, seen=seen)  # noqa: E731
+    move = of()[1]
+    assert move == ((1, goto.GENTLE, length) if length else (-1, -goto.GENTLE, 0.4))
+    if length:
+        assert of([move])[1] == (1, 1, length)
+        assert of(seen=None)[1][:1] == (-1,)  # not between walls: the longer first, as ever
 
 
 def test_a_short_move_ends_where_a_plan_can_begin_and_touches_no_platform():
