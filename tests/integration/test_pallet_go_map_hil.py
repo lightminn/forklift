@@ -20,12 +20,15 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -136,7 +139,8 @@ class Eye(Camera):
     """The camera on the model's true pose, reading where pallet_look.py does: surely with the lens within 0.80 m (all 11 looks
     from 0.51 to 0.80 m on 2026-12-23, once the reader took C's place for it), roughly
     to 1.8 m. Its errors are pallet_align_sim.py's: (m along, m aside, deg about the face). ``refuse`` / ``fail``: the looks
-    (0 the first) that do not read the pallet / give no answer of their own; ``near_refused``: the first near ones."""
+    (0 the first) that do not read the pallet / give no answer of their own; ``near_refused``: the first near ones. With FK_LOOKS=drawn
+    none of those errors: the camera's picture is drawn with the truck's own (made_camera.py), and pallet_cam.py's answer to it told."""
 
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
                  fail=(), near_refused=0):
@@ -147,6 +151,7 @@ class Eye(Camera):
         self.noise, self.rng = noise, np.random.default_rng(seed)
         self.at = []  # when each look was asked (monotonic s)
         self.platform = None  # [x, y, rad, depth, width, surface] as it really stands, gone in over the side before its own x
+        self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed, None
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
 
     def place(self, face):
@@ -188,6 +193,11 @@ class Eye(Camera):
         if me.get("platform") is not None:
             return self.board(me["id"])
         k, how = len(self.asked), None if self.faces[-1][1] is None else self.range(self.pose)
+        if self.drawn and k not in self.refuse and k not in self.fail:
+            self.asked.append((round(self.shape.lens(self.pose), 2), me["far"]))
+            self.at.append(time.monotonic())
+            self.busy = threading.Thread(target=self.drawn_look, args=(me, k), daemon=True)
+            return self.busy.start()
         if how == "near" and self.near_refused > 0:
             self.near_refused, how = self.near_refused - 1, None
         how = None if k in self.refuse else how
@@ -209,6 +219,39 @@ class Eye(Camera):
                 g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.30 else None})
             self.tell("latest.json", g)
         self.tell("answer.json", {"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]})
+
+    def drawn_look(self, me, k):
+        """The answer pallet_cam.py's own code gives to 8 drawn frames of what stands there now."""
+        import made_camera as mc
+        import pallet_cam as pc
+        import pallet_look as pl
+
+        out, truth, began = self.looks / "drawn", self.truth.now(), time.time()
+        out.mkdir(exist_ok=True)
+        if (self.looks / "teach.json").exists():
+            shutil.copy(self.looks / "teach.json", out / "teach.json")
+        a = SimpleNamespace(out=out, repo=REPO, setup=pl.setup(REPO))
+        base = on(truth, (a.setup["rear_x"], 0.0, 0.0))
+        things = []
+        for x0, x1, y0, y1 in hil.boxes():
+            things.append(mc.block(*seen_from(base, ((x0 + x1) / 2, (y0 + y1) / 2, 0.0))[:2], (x1 - x0) / 2, (y1 - y0) / 2, -base[2]))
+        face, on_m = self.faces[-1][1], 0.0
+        if self.platform is not None:
+            x, y, w, depth, width, on_m = self.platform
+            things.append(mc.block(*seen_from(base, (x, y, w))[:2], depth / 2, width / 2, w - base[2], 0.0, on_m))
+        if face is not None:
+            here = on(face, (a.setup["spec"].deck_depth_m / 2, 0.0, 0.0))
+            over = self.platform is not None and all(abs(v) < h / 2 for v, h in zip(seen_from((x, y, w), here), (depth, width), strict=False))
+            things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m if over else 0.0))
+        lift_m = 0.0 if self.forks is None else self.forks()
+        pool = mc.readers()
+        frames = pool.submit(mc.frames, mc.camera(a.setup["mount"][:2, 3], lift_m), things, me.get("n") or 8, stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)),
+                             seed=(self.seed, 1, k)).result()
+        dev = {"depth_scale_m": frames[0]["depth_scale"], "intrinsics": frames[0]["intrinsics"]}
+        for name in ("latest.json", "answer.json"):
+            (out / name).unlink(missing_ok=True)
+        pc.judge_asked(a, me, [(f["z16"], None) for f in frames], began, None, dev, pool)
+        self.told = [(name, (out / name).read_text()) for name in ("latest.json", "answer.json") if (out / name).exists()]
 
     def board(self, name, seen=None):
         """Its front's middle from the rear axle, 3 mm and 0.3 deg off as the truck's own six stands of 2026-12-29 read it again."""

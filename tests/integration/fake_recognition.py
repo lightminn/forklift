@@ -20,6 +20,9 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
   ``pallet_now``), not ``pallet`` and the wheels' odometry. Where several stand, each in the picture is read;
+- ``drawn``: the camera draws what it sees -- the pallets, the floor and ``drawn``'s boxes [x, y, half length, half width, yaw] in the
+  pallets' frame -- with the truck's own errors of depth (made_camera.py), and the run's own reader reads that; ``foot_looks`` and
+  ``thing_looks`` are then drawn too, and none of ``b_err_deg`` ... ``c_says`` counts;
 - ``no_depth``: a C's frames carry no depth ahead; else they show the pallet's true face there (``blade_way.ahead_cells``).
 
 Everything after the read (the votes, the C window, the handoff, the plan, the gates) is the run's own."""
@@ -32,12 +35,14 @@ import os
 import struct
 import time
 import types
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
+import made_camera
 import truck_errors
 from forklift_core.perception import blade_way as bw
 
@@ -256,6 +261,39 @@ def install(cfg: dict) -> None:
             ahead = x - cam_x
             return (ahead > 0.0 and abs(math.atan2(y, ahead)) <= SEEN_RAD and math.hypot(ahead, y) <= SEEN_M
                     and abs(math.remainder(turn, 2 * math.pi)) <= SEEN_TURN_RAD)
+
+        def drawn_read(frames, spec, stage, params, through):
+            pallets, rear = places()
+            base = base_pose(tuple(float(v) for v in rear), where["rear_offset_m"])
+            at = [compose(inverse(base), tuple(float(v) for v in p)) for p in pallets]
+            things = [made_camera.standing(spec, p) for p in at]
+            things += [made_camera.block(*compose(inverse(base), (x, y, w))[:2], a, b, w - base[2]) for x, y, a, b, w in cfg["drawn"]]
+            half = float(cfg["depth_m"]) / 2
+            faces = [(*compose(p, (-half, 0.0, 0.0))[:2], p[2]) for p in at]
+            near = min(range(len(at)), key=lambda i: math.hypot(faces[i][0] - cam_x, faces[i][1]))
+            where["looked"] = where.get("looked", 0) + (stage == "C")
+            for what, name in (("foot_looks", "foot at an opening"), ("thing_looks", "small box in an opening")):
+                if stage == "C" and faces[near][0] - cam_x <= made_camera.NEAR_M and where.get(what, 0) < int(cfg.get(what, 0)):
+                    where[what] = where.get(what, 0) + 1
+                    things.append(made_camera.before(name, spec, at[near]))
+            if "looker" not in where:
+                where["looker"] = made_camera.Looker(int(os.environ.get("FK_CAMERA_WORKERS", "3")))
+            began, seed = time.monotonic(), int(cfg.get("looks_seed") or 0)
+            got = where["looker"].read({"mount": mount, "spec": spec, "stage": stage, "params": params, "through": through, "things": things, "n": len(frames),
+                                        "stand": (seed, *(int(round(v * 100)) + 100000 for v in rear)), "seed": (seed, 1, where.setdefault("drew", 0))})
+            where["drew"] += 1
+            took = time.monotonic() - began
+            time.sleep(max(2.0 - took, 0.0))  # the truck's own reading, where this is quicker
+            whys = Counter(y for r in got for e in r.entries for y in e.reasons)
+            with open(cfg["log"], "a", encoding="utf-8") as f:
+                f.write(json.dumps({"stage": stage, "ns": time.monotonic_ns(), "rear_odom": [float(v) for v in rear], "lens_to_face_m": faces[near][0] - cam_x,
+                                    "aside_m": faces[near][1], "turned_deg": math.degrees(math.remainder(faces[near][2], math.tau)), "n": len(frames),
+                                    "seen": sum(any(math.dist((e.x, e.y), faces[near][:2]) < 0.15 for e in r.entries) for r in got), "took_s": round(took, 2),
+                                    "sure": sum(any(e.identity == "confirmed_shape" for e in r.entries) for r in got), "why": dict(whys)}) + "\n")
+            return got
+
+        if cfg.get("drawn") is not None:
+            return drawn_read
 
         def read(frames, spec, stage, params, through):
             pallets, rear = places()

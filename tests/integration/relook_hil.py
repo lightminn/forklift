@@ -350,7 +350,8 @@ def _erring(truck, pallet):
     yaw = (truck.get("slam") or {}).get("lidar_yaw_deg", 0.0)
     return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"], "pushed": truck.get("pushed"), "pallet_file": truck.get("pallet_file"),
             "wheels_err": bool((truck.get("slam") or {}).get("wheels", truck.get("slam") is not None)),
-            **({"looks_seed": truck["seed"], "whole": truck["looks"] == "whole"} if truck.get("looks") else {})}
+            **({"looks_seed": truck["seed"], "whole": truck["looks"] == "whole"} if truck.get("looks") else {}),
+            **({"drawn": truck_scene.seen(**(truck.get("scene") or {})), "looks_seed": truck["seed"]} if truck.get("looks") == "drawn" else {})}
 
 
 @contextlib.contextmanager
@@ -375,7 +376,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
     puts the block there. The motors' currents are told with it.
     ``remembered``: where earlier runs' file says pallets were put down, (x, y, yaw) each; none of them is there.
     ``truck``: tests/integration/truck_errors.py's, {"seed", "slam": how ``Slam`` answers or None for none, "looks": whether the
-    reads err as the truck's, "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
+    reads err as the truck's ("whole": as the whole pallet's fit does; "drawn": the camera's picture is drawn with the truck's errors and read), "scene": truck_scene.World's room, boxes and people, "pushed": (after so many looks, m along the
     pallet, m aside, degrees) it is moved, "pallet_file": where the test writes its place [x, y, yaw] once it was carried}; ``pallet`` is then its place on the map from the start the run is told."""
     assert lift in ("truck", "encoder"), lift
     counted = whole and lift == "encoder"

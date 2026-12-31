@@ -45,7 +45,7 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
     off = set(os.environ.get("FK_OFF", "whole").split(","))
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
-    truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else "whole" if "whole" in off else True}
+    truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else os.environ.get("FK_LOOKS") or ("whole" if "whole" in off else True)}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS,
                    gyro=GYRO, deck=DECK) as r:

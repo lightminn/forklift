@@ -62,6 +62,11 @@ def stands(*, room, boxes=(), people=(), put=()) -> list:  # noqa: ARG001
             [x0 - 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0], [x1 + 0.05, (y0 + y1) / 2, 0.05, (y1 - y0) / 2, 0.0]]
 
 
+def seen(*, room=None, boxes=(), people=(), put=()) -> list:  # noqa: ARG001
+    """What the camera sees of a scene besides the pallets: what is on its map, and what was put there after."""
+    return [*(stands(room=room, boxes=boxes) if room is not None else (list(q) for q in boxes)), *(list(q) for q in put)]
+
+
 BLADES, BLADE_M = (0.0675, 0.1225), 0.346  # a blade's inner and outer edge from the truck's middle line (fork_trial.NOMINAL_REAL_FORK), its length
 LEGS = 0.02125, 0.16875, 0.21125  # the middle leg's side, an outer one's inner and outer side, from the pallet's middle line
 LEGS_DEEP = 0.1335  # the legs' faces from the pallet's middle, 14 mm behind the deck's edge (config/real/bundled_pallet_measurements.yaml)
