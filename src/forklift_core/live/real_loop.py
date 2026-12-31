@@ -3919,6 +3919,8 @@ class RealLoop:
         if self._relook_broken_off(rl, o, now_ns):
             if rl.get("shut") is not None:
                 rl["shut"].update(clear=0, hidden_ns=None)  # two on end, of one camera
+            if rl.get("taken") is not None:
+                rl["taken"]["hidden_ns"] = None
             return
         rl["handled"] = o["observe_id"]
         rl.pop("broken", None)
@@ -3930,6 +3932,8 @@ class RealLoop:
         if rl.get("shut") is not None:
             saw = rl["shut"].get("saw")  # the last look that saw the thing in the blades' way counts till two on end are clear
             kept = [*(k for k in kept[:-RELOOK_LOWS] if k is saw), *kept[-RELOOK_LOWS:]]  # it may be waited for all day
+        elif rl.get("taken") is not None:
+            kept = kept[-RELOOK_LOWS:]
         rl["low"] = (rec_.handoff_gen, [*kept, *([low] if oid == o["observe_id"] and low else [])])
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
@@ -3962,7 +3966,7 @@ class RealLoop:
         why = self._relook_why(rl, now_ns)
         rl["unread"] = o.get("status") != "c_result"  # else its openings were seen blocked: not looked at until they are not
         step, why_step = (None, None) if why is not None else self._relook_step(rl)
-        if why is None and rl["unread"] and self._relook_taken(rl, step, now_ns, base):
+        if why is None and why_step != "blade_way_blocked" and rl["unread"] and self._relook_taken(rl, step, now_ns, base):
             return
         # 2.6 1: once more from the same stand, nothing moves -- unless one press has it go on and it can go nearer: from
         # its first stand the truck read next to nothing, the second look as little as the first (2026-12-28)
@@ -4005,6 +4009,8 @@ class RealLoop:
         if taken is None or taken["gen"] != gen:
             taken = rl["taken"] = {"gen": gen, "since_ns": int(now_ns), "why": "way_taken"}
         taken.update(step_m=float(rl["step_m"]), hidden_ns=None)
+        if rl.get("aim") is not None:  # straight back to line up again (``_go_line``): not made, it is no try, and the next look says anew
+            rl.update(aim=None, near_rect=None, lines=(rl.get("lines") or [])[:-1])
         rl["state"] = None
         self._relook_look_past(rl, now_ns, {"shut_step_m": taken["step_m"]}, taken)
 
@@ -4651,6 +4657,8 @@ class RealLoop:
                     rl["broken"] = (int(now_ns), rl["broken"][1])
                 if rl.get("shut") is not None:
                     rl["shut"]["hidden_ns"] = None
+                if rl.get("taken") is not None:
+                    rl["taken"]["hidden_ns"] = None
             return False
         auth = rl.get("auth")
         if (auth is None or not rl.get("goes_on") or rl.get("state") is not None or self.recognition.handoff is None
@@ -4681,7 +4689,7 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling", "reads", "reading", "unread_back"):
+        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling", "reads", "reading", "unread_back", "taken"):
             rl.pop(was, None)  # what was asked before the person was called has no say in this press
         rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,

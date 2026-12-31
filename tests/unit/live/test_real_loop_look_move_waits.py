@@ -1,10 +1,13 @@
 """docs/plans/2026-12-31-blocked-way-waits.md, "보러 다가가는 길": with one press, a look's own straight move whose way something
 stands in is asked for again from the same stand, look by look, and goes by itself once the way is free."""
 
+import dataclasses
+
 import pytest
 from real_loop_rig import Path_, Plan
 from test_real_loop_b_mission import ended, run_until
-from test_real_loop_one_press import camera_at_the_stand, notes, press_rig, pressed, put
+from test_real_loop_one_press import camera_at_the_stand, near_and_off_the_line, notes, press_rig, pressed, put
+from test_real_loop_operator_wait import back, cut
 
 from forklift_core.live import real_loop as rl_mod
 
@@ -110,6 +113,36 @@ def test_with_no_move_left_beside_what_stands_there_it_looks_on_for_a_minute(hid
     r, _ = asks_to_move(lambda s: (None, "surface_too_close") if 0.0 < s < hidden_s else (-STEP_M, None))
     end = until(r, in_the_way(r, lambda s: s < 0.5 * SHUT_S), lambda: last(r).get("state") in ("moved", "person"))
     assert end["state"] == ("moved" if hidden_s < HIDDEN_S else "person"), (end, notes(r))
+
+
+def test_a_step_back_to_line_up_again_that_was_never_made_is_no_try():
+    """Codex: read out of line time after time from one stand, its step back refused each time: the third called the person."""
+    r = press_rig()
+    near_and_off_the_line(r)
+    r.asked_at, free = None, r.plan
+    n = notes(r).count("submitted")
+
+    def tick():
+        r.plan = NoWay("straight_collision") if notes(r).count("submitted") < n + 6 else free
+
+    end = until(r, tick, lambda: notes(r).count("submitted") >= n + 6 or last(r).get("state") == "person")
+    assert end["state"] != "person" and len(r.loop._relook["lines"]) == 1, end  # noqa: SLF001
+
+
+def test_the_time_the_page_was_away_is_not_time_hidden_and_the_looks_kept_are_few():
+    r, _ = asks_to_move(lambda s: (None, "surface_too_close") if s > 0.0 else (-STEP_M, None))
+    r.arbiter.config = dataclasses.replace(r.arbiter.config, auto_lease_loss="wait")
+    tick = in_the_way(r, lambda s: True)
+    until(r, tick, lambda: (r.loop._relook.get("taken") or {}).get("hidden_ns"))  # noqa: SLF001
+    cut(r)
+    r.tick(int(1.2 * HIDDEN_S / 0.02))
+    back(r)
+    r.tick(5)
+    assert "person" not in notes(r), last(r)
+    first = r.now
+    until(r, tick, lambda: last(r).get("state") == "person")
+    assert r.now - first > 0.9 * HIDDEN_S * 1e9
+    assert len(r.loop._relook["low"][1]) <= rl_mod.RELOOK_LOWS + 1  # noqa: SLF001
 
 
 def test_without_the_one_press_the_refusal_is_the_person_s_as_before():
