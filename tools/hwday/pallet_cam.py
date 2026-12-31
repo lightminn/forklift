@@ -376,9 +376,8 @@ def stream(a, rs=None):
 def reset(rs, serial):
     """The device started anew (about 3 s, 20 at most); one that does not come back is only told: it is opened again anyway."""
     print("카메라 장치를 다시 시작합니다", flush=True)
-    for p in (str(pl.REPO / "tools"), str(pl.REPO / "src")):  # that module imports its neighbours by their bare names
-        if p not in sys.path:
-            sys.path.append(p)
+    sys.path.insert(0, str(pl.REPO / "src"))  # this tree's own, before one that is installed
+    sys.path.append(str(pl.REPO / "tools"))  # that module imports its neighbours by their bare names
     try:
         import d435i_owner
 

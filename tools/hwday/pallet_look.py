@@ -153,7 +153,7 @@ def one(task):
 
     def faces_at(stage, wide=False):
         got = bd.read_frame(scene, s["spec"], stage=stage, params=s["cfg"]["params"], b_openings_through=True, crop=s["crop"],
-                            shared=shared)
+                            shared=shared, oversize=False)
         return got, [(e.x, e.y, e.yaw, e.identity, bool(e.blocked), list(e.reasons), e.deck_span_m) for e in got.entries
                      if (not e.evidence_only or wide and WIDE in e.reasons) and all(map(math.isfinite, (e.x, e.y, e.yaw)))]
     read, faces = faces_at("C")

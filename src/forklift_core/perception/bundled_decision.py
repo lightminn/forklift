@@ -741,7 +741,7 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
 
 
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
-               b_openings_through: bool | None = None, crop=None, shared: dict | None = None) -> FrameRead:
+               b_openings_through: bool | None = None, crop=None, shared: dict | None = None, oversize: bool = True) -> FrameRead:
     """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
     ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
     and read whole as before, so ``_outlines`` (all components) needs no crop. With ``params.floor_refit`` the frame is
@@ -750,7 +750,8 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     A tuple of scenes is a standing look's few frames: C's place comes from all of them as one, and a tuple of reads comes
     back, one a frame (``_whole``).
     ``shared``: an empty dict for one frame read under more than one stage with the same ``spec``, ``params`` and ``crop``:
-    its floor, proposals, fits and evidence are made once (``shared["scene"]``: the frame over its own floor)."""
+    its floor, proposals, fits and evidence are made once (``shared["scene"]``: the frame over its own floor).
+    ``oversize`` False: not asked for, ``FrameRead.oversize`` is empty and the rest the same."""
     from forklift_core.perception import blade_way
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.floor_refit import refit
@@ -766,9 +767,9 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     if stage == "W":
         return FrameRead((), floor=floor, low=low)
     ahead = blade_way.ahead_cells(scene) if stage == "C" else None
-    if "found" not in shared:
-        shared["found"] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop)
-    found = shared["found"]
+    if ("found", oversize) not in shared:  # the stage before may not have asked for what is too wide
+        shared["found", oversize] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop, oversize=oversize)
+    found = shared["found", oversize]
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals, shared=shared.setdefault("fits", {}))
     cam = np.asarray(camera_xyz(scene), float)
