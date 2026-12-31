@@ -53,6 +53,14 @@ The four again, and one of 32.5 s from the same runs, on the laptop: all under 0
 | e8c5aa000 | 16 of 16 | 0 | 178 s | 202 s |
 
   The code after it (af5257bc7) differs only where no other try has a way.
+- HIL on af5257bc7 (mock): the 45 operating scenes 42 of 45, no contact. Not finished: the aisles of 2.30 m (on main as well) and
+  2.35 m. `person_who_stays` finished, but the page called the person twice: the truck had gone 13 cm back to read, and the way on was
+  shut by the one who still stood there. Eight seeds each on fb6977647 and main 4cd8b0c7a: no call on either, 0.22-0.23 and 0.21-0.23 m
+  to the person, 265-278 and 261-277 s.
+- Aisles of 2.40 and 2.45 m, five new seeds each: 9 of 10, the tenth (the mock board gone at 6 s) finished when run again, in 404 s.
+- The aisle of 2.35 m is at its limit on both: 0 of 5 in 30 min here, 2 of 5 on main (e349d19a5 and 4cd8b0c7a; 1063 and 1189 s). Too few
+  runs to say it is worse, and left at that (lead 2026-12-31: such an aisle is for the round tool).
+- Units: all but one, whose start is now in line with the pallet so that no search is made; changed to look at both ways, passes.
 - Unit: `test_a_wall_marked_beside_the_start_is_no_pallet_too_near`, `test_shut_in_by_a_wall_it_goes_back_to_read_no_farther_than_it_reads`,
   `test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on`, `test_farther_off_its_line_the_way_is_searched_as_before`.
 - The scene tests go on past such an end, as past `blade_way_blocked`.
