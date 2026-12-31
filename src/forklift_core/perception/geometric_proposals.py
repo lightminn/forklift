@@ -221,13 +221,15 @@ def _attach_interior(comp, faces, labels, small, points, max_depth_m=1.3, margin
 
 
 def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
-            bundled_params=None, crop: ProposalCrop | None = None) -> GeometricResult:
+            bundled_params=None, crop: ProposalCrop | None = None, oversize: bool = True) -> GeometricResult:
     """``bundled``: a ``BundledPalletSpec`` when the site's format is the bundled toy pallet (design
     docs/design/2026-12-03-p8b-synthetic-bundled-recognition.md 3.1). A component without a vertical face is then
     tried once more as that pallet's two-layer front and kept if it reads as one (warning ``bundled_layered``).
     None (the default) is the path as before, byte for byte. ``bundled_params``: the site's ``BundledParams`` (the
     tuned ones reach the fallback too, Codex round 5 P2-3); None = the defaults. ``crop``: ``ProposalCrop``, the
-    components wholly outside its box skipped; None (the default) is the path as before, byte for byte."""
+    components wholly outside its box skipped; None (the default) is the path as before, byte for byte. ``oversize``
+    False: nobody asks for the objects wider than ``width_max_m``, so none is told of and nothing is fitted to one (a wall
+    of half the picture took four times as long as the pallet, 2026-12-30)."""
     depth = np.asarray(scene.depth_m, dtype=float)
     valid = np.isfinite(depth) & (depth > 0)
     rays = pixel_rays(scene)
@@ -263,13 +265,16 @@ def propose(scene, params: GeometricParams = GeometricParams(), *, bundled=None,
         extent = float(np.max(np.linalg.norm(xy - centre, axis=1)))
         bearing = np.arctan2(xy[:, 1] - cam[1], xy[:, 0] - cam[0])
         width = float(np.median(np.hypot(xy[:, 0] - cam[0], xy[:, 1] - cam[1])) * (bearing.max() - bearing.min()))
-        faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0), counter=counter)
+        wide = width > params.width_max_m
+        if wide and not oversize:
+            continue
+        faces = fit_faces(pts, cam, FitParams(), np.random.default_rng(0), counter=counter, any_one=wide)
         layered = False
         if not faces and bundled is not None:
             faces, layered = _bundled_face(pts, points[valid], cam, bundled, bundled_params), True
         if not faces:
             continue
-        if width > params.width_max_m:
+        if wide:
             failures.append(FitFailure(f"g_oversize_{len(failures)}", "oversize",
                                        (float(centre[0]), float(centre[1])), extent))
             continue
