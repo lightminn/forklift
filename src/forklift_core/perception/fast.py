@@ -6,6 +6,7 @@ from __future__ import annotations
 import numpy as np
 
 _KERNELS = None
+MANY, CELL_M = 8000, 0.005  # a line's points are counted by cells from so many on: a wall close by has 150 000 in a few thousand
 
 
 def warm_up() -> bool:
@@ -40,7 +41,12 @@ def _counts(counted, cen, nor, valid, tol):
         return rg.cpu_counts(counted, cen, nor, valid, tol)
     inside, band = np.zeros(len(valid), np.int64), np.zeros(len(valid), np.int64)
     # the band twice the GPU's: its own width is rounded here to the nearest, not up
-    _KERNELS.counts(np.ascontiguousarray(counted), cen, nor, valid, float(tol), 2 * rg.BAND_K * rg.U, 2 * rg.BAND_ABS, inside, band)
+    counted, by = np.ascontiguousarray(counted), (cen, nor, valid, float(tol), 2 * rg.BAND_K * rg.U, 2 * rg.BAND_ABS, inside, band)
+    p, mid, begin = _KERNELS.cells(counted, CELL_M) if len(counted) >= MANY else (None, (), None)
+    if len(mid):
+        _KERNELS.counts_by_cells(p, mid, begin, CELL_M, *by)
+    else:
+        _KERNELS.counts(counted, *by)
     return rg.settle(counted, cen, nor, valid, tol, inside, band)
 
 
