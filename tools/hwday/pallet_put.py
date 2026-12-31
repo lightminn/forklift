@@ -253,11 +253,11 @@ async def goto(c, a):
 
     def marked(a, _):
         """The goal; of a drive that stands for its watch, its own: the platforms may not be told yet by a console just begun again.
-        After a way held by what stands beside it: straight and in the middle of the place, the pallet as it lies on the forks (HIL
+        After a way between walls held by what stands beside it: straight and in the middle of the place, the pallet as it lies on the forks (HIL
         2027-01-01: 2.6 deg on them, the truck was to stand as crooked 3 cm off a trailer's wall, and that was asked for again and again)."""
         nonlocal stand
         ended = (c.state.get("goto") or {}).get("ended") or {}
-        if stand is not None and any(stand[1:]) and ended.get("reason") == "way_blocked" and ended.get("goal_id") == (
+        if stand is not None and any(stand[1:]) and pg.narrow(a) and ended.get("reason") == "way_blocked" and ended.get("goal_id") == (
                 pg.noted(a).get("drive_to") or {}).get("goal_id", 0):
             aside = stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2])  # the face beside the truck's middle line
             c.put("straight_stand", why="way_blocked", turned=stand[2], aside=aside)
@@ -267,10 +267,15 @@ async def goto(c, a):
         return tuple(was_to["goal"]) if left.get("handed") and left.get("goal_id") == was_to.get("goal_id", 0) else drop(), None
 
     def serves(pose):
-        """Whether a stand as the load lies on the forks is near enough to where it was asked for: moved farther for want of room than a
-        straight one puts the pallet beside its place, it is no such stand."""
-        aside = 0.0 if stand is None else abs(stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2]))
-        return stand is None or not stand[2] or math.dist(pose[:2], drop()[:2]) <= MOVED_M + aside
+        """Whether a stand as the load lies on the forks is near enough to where it was asked for. Between walls one moved farther, for want of
+        room, than a straight one puts the pallet beside its place is no such stand. Before a platform only what it is beside its line
+        counts: the rest is driven straight on, the forks up."""
+        if stand is None or not stand[2] or not pg.narrow(a):
+            return True
+        aside, to = abs(stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2])), drop()
+        dx, dy = pose[0] - to[0], pose[1] - to[1]
+        off = math.hypot(dx, dy) if put is None else abs(dy * math.cos(to[2]) - dx * math.sin(to[2]))
+        return off <= MOVED_M + aside
 
     mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "SERVES": serves,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}

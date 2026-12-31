@@ -935,10 +935,10 @@ def test_no_room_to_stand_as_the_pallet_lies_is_asked_for_straight_without_waiti
     assert [round(math.degrees(f["yaw"])) for k, f in c.asked if k == "goto_set"] == [96, 90]
 
 
-@pytest.mark.parametrize(("why", "yaws"), [("way_blocked", [96, 90, 90]), ("goal_missed", [96, 96, 96])])
-def test_a_loaded_way_held_by_what_stands_beside_it_is_asked_for_straight(tmp_path, monkeypatch, why, yaws):
+@pytest.mark.parametrize(("why", "walls", "yaws"), [("way_blocked", True, [96, 90, 90]), ("way_blocked", False, [96, 96, 96]), ("goal_missed", True, [96, 96, 96])])
+def test_a_loaded_way_held_by_what_stands_beside_it_is_asked_for_straight(tmp_path, monkeypatch, why, walls, yaws):
     """HIL 2027-01-01: the pallet 2.6 deg on the forks, the truck to stand as crooked 3 cm off the trailer's wall: held at the door,
-    and the same place asked for again, 10 minutes long."""
+    and the same place asked for again, 10 minutes long. In the open somebody may have stood there (Codex q124)."""
     class Held(Console):
         async def must(self, kind, **f):
             n = len([1 for k, _ in self.asked if k == "goto_set"])
@@ -950,14 +950,15 @@ def test_a_loaded_way_held_by_what_stands_beside_it_is_asked_for_straight(tmp_pa
     monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
     pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, 0.02, math.radians(6.0)])
     c = Held()
-    there(c, looks=tmp_path)
+    there(c, looks=tmp_path, near_walls=walls)
     asked = [f for k, f in c.asked if k == "goto_set"]
     assert [round(math.degrees(f["yaw"])) for f in asked] == yaws
     assert (asked[-1]["goal"][0] == pytest.approx(4.0, abs=1e-6)) == (yaws[-1] == 90)  # and in the middle of the place
 
 
-@pytest.mark.parametrize(("moved", "beside", "yaws"), [(0.10, -0.10, [96, 90]), (0.03, -0.10, [96]), (0.10, 0.02, [96])])  # straight, the last is 12 cm off
-def test_a_stand_as_crooked_as_the_load_that_is_moved_off_its_place_gives_way_to_a_straight_one(tmp_path, moved, beside, yaws):
+@pytest.mark.parametrize(("moved", "beside", "walls", "yaws"), [(0.10, -0.10, True, [96, 90]), (0.10, -0.10, False, [96]), (0.03, -0.10, True, [96]),
+                                                                (0.10, 0.02, True, [96])])  # straight, the last is 12 cm off
+def test_a_stand_as_crooked_as_the_load_that_is_moved_off_its_place_gives_way_to_a_straight_one(tmp_path, moved, beside, walls, yaws):
     """HIL 2027-01-01, a trailer's inner row: 2.8 deg on the forks, no room for as crooked a truck beside the wall, the place moved
     0.3 m: put down there. Straight in the middle of the place there was room, the pallet the 2.8 deg off."""
     class Moved(Console):
@@ -970,10 +971,30 @@ def test_a_stand_as_crooked_as_the_load_that_is_moved_off_its_place_gives_way_to
 
     pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, beside, math.radians(6.0)])
     c = Moved()
-    there(c, looks=tmp_path)
+    there(c, looks=tmp_path, near_walls=walls)
     asked = [f for k, f in c.asked if k == "goto_set"]
     assert [round(math.degrees(f["yaw"])) for f in asked] == yaws
     assert [k for k, _ in c.asked].count("lease_request") == [k for k, _ in c.asked].count("lease_release")
+
+
+@pytest.mark.parametrize(("back", "left", "straight"), [(0.10, 0.0, False), (0.0, 0.10, True)])
+def test_a_stand_before_a_platform_moved_back_on_its_own_line_is_kept(tmp_path, monkeypatch, back, left, straight):
+    """Codex q124: the rest of the way is straight on there, the forks up: only what is beside the line stays off the place."""
+    class Moved(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and abs(f["yaw"] - math.pi / 2) > 0.05:
+                x, y, w = self.state["goto"]["snap"]["pose"]
+                self.state["goto"]["snap"]["pose"] = [x - back * math.cos(w) - left * math.sin(w), y - back * math.sin(w) + left * math.cos(w), w]
+            return r
+
+    monkeypatch.setattr(pp, "platform_seen", none_seen)
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, -0.10, math.radians(6.0)])
+    c = Moved()
+    c.state["goto"]["localize"] = {"platforms": [[4.0, 1.3, math.pi / 2, 0.6, 0.8, 0.05]]}
+    with contextlib.suppress(Exception):  # what comes after the arrival is not asked about
+        there(c, looks=tmp_path, near_walls=True)
+    assert [round(math.degrees(f["yaw"])) for k, f in c.asked if k == "goto_set"] == ([96, 90] if straight else [96])
 
 
 def test_a_loaded_drive_to_a_platform_goes_on_as_one_where_the_platforms_are_not_told_yet(tmp_path, monkeypatch):

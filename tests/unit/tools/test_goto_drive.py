@@ -2284,13 +2284,19 @@ def test_with_no_way_round_a_place_held_twice_a_short_move_is_made_and_it_is_pla
     assert got[1]["bars"] == 1 and got[1]["status"] == "no_path" and got[2]["bars"] == 0 and got[2]["status"] == "ok"
 
 
-@pytest.mark.parametrize("narrow", [None, 0.005])
-def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow):
+@pytest.mark.parametrize(("narrow", "behind"), [(None, None), (0.005, None), (0.005, 0.9)])
+def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow, behind):
     """HIL 2027-01-01, a trailer's door: 0.4 m back, the same way 0.4 m on and held where it was, eleven times over -- those 0.4 m
-    had the short moves begun again from the first. Between walls three of them do, and one farther back: the one that asked has another place to ask for."""
+    had the short moves begun again from the first. Between walls three of them do, and one farther back: the one that asked has another place to ask for. No room for that one: three more of the short."""
+    from types import SimpleNamespace
+
     from forklift_core.planning import hybrid_astar
+    from forklift_core.planning.grid_collision import OccupancyGrid
 
     c = _cornered_client(monkeypatch, opens=9.0)
+    if behind is not None:
+        grid = OccupancyGrid(-9.0, -9.0, 0.05, np.broadcast_to((-9.0 + 0.05 * (np.arange(360) + 0.5) < -behind)[:, None], (360, 360)).copy())
+        c.map_for = lambda *a, **k: SimpleNamespace(grid=lambda: grid)
     c.leaves = lambda permit, pose, goal: False  # a wall
     x = [0.0]
 
@@ -2305,7 +2311,9 @@ def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow)
     rec = _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
     tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
     assert len(set(tried)) == len(tried), tried
-    if narrow:  # then once as far back as the way can be driven anew over: 0.4 m is too little to come 6 cm aside in
+    if behind is not None:
+        assert len(tried) == 2 * gd.WALL_SHORTS and max(m[2] for m in tried) <= 0.4, tried
+    elif narrow:  # then once as far back as the way can be driven anew over: 0.4 m is too little to come 6 cm aside in
         assert len(tried) == gd.WALL_SHORTS + 1 and tried[-1] == (-1, 0, 1.2) and max(m[2] for m in tried[:-1]) <= 0.4, tried
     else:
         assert len(tried) > gd.WALL_SHORTS and max(m[2] for m in tried) <= 0.4, tried

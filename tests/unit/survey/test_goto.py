@@ -751,9 +751,9 @@ def test_a_short_move_out_of_a_place_goes_where_the_map_has_room():
     assert goto.short_move(here, (1, 0), [], OccupancyGrid(-5.0, -5.0, 0.05, ~occ), fp, bounds, 0.24) is None
 
 
-def test_the_long_way_back_from_a_wall_is_straight_and_as_long_as_there_is_room():
+def test_the_long_way_off_a_wall_is_straight_and_as_long_as_there_is_room():
     m, at = room(), lambda x: (x, 0.0, 0.0)
-    ask = lambda x, tried=(): goto.short_move(at(x), (-1, 0), tried, m.grid(), FP, m.bounds(), 0.3, back=True)  # noqa: E731
+    ask = lambda x, tried=(): goto.short_move(at(x), (-1, 0), tried, m.grid(), FP, m.bounds(), 0.3, far=True)  # noqa: E731
     west = next(x for x in np.arange(3.0, -9.0, -0.05) if ask(x) is None)  # the rear at the room's end
     assert ask(west + 3.0)[1] == (-1, 0, 1.2) and ask(west + 0.2)[1] == (-1, 0, 0.8)
     assert ask(west + 3.0, [(-1, 0, 1.2)])[1] == (-1, 0, 0.8)
