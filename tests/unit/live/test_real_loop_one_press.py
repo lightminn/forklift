@@ -597,6 +597,45 @@ def test_the_last_insert_s_record_is_closed_though_a_stop_ended_the_way_back(mon
     assert len(asked) == n
 
 
+def no_way_in(r, monkeypatch, why):
+    """Read in front of it: the way in has none, and the mission of it ends before it moved. The plan as it was, given back."""
+    monkeypatch.setattr(Plan, "success", property(lambda self: self.status == "success"))
+    way, n = r.plan, len(r.loop.session.results)
+    camera_at_the_stand(r)
+    r.plan.status, r.plan.approach = why, None
+    run_until(r, lambda: len(r.loop.session.results) > n or notes(r)[-1:] == ["person"], limit=8000)
+    assert r.loop.session.results[-1]["reason"] == f"prepare:known:{why}", r.loop.relook_last
+    r.plan = way
+
+
+@pytest.mark.parametrize("why", ["approach:invalid_start", "insert:straight_collision"])
+def test_with_no_way_in_from_where_it_read_the_pallet_it_comes_up_again(monkeypatch, why):
+    """HIL start_by_a_wall, seed 73, 2026-12-31: read from 3.4 m, the way in had none, and the truck stood 1470 s with nobody told."""
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    no_way_in(r, monkeypatch, why)
+    assert arrived_again(r, 3) == ["approach_only_done", f"prepare:known:{why}", "approach_only_done"]
+    again = [e for e in r.got if e.get("t") == "c_relook" and e.get("why") == f"prepare:known:{why}"]
+    assert [e["state"] for e in again] == ["moved", "going"], again
+    assert goes_in(r, 4) == "complete"
+
+
+def test_with_no_way_in_time_after_time_the_person_is_told(monkeypatch):
+    r = press_rig()
+    put(r)
+    pressed(r)
+    arrived_again(r, 1)
+    for n in (2, 4, 6):
+        no_way_in(r, monkeypatch, "approach:invalid_start")
+        if n < 6:
+            arrived_again(r, n + 1)
+    r.tick(3)
+    last = r.loop.relook_last
+    assert last["state"] == "person" and last["why"] == "prepare:known:approach:invalid_start" and last["no_way"] == 3, last
+
+
 def test_an_insert_of_the_operator_s_own_is_not_ended():
     """No start that goes on by itself: nobody would line it up again."""
     r = press_rig()

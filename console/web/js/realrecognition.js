@@ -228,6 +228,7 @@ export function relookLine(status) {
     if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
     if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;
     if (rl.why === "blade_way_blocked" && ["moved", "going"].includes(rl.state)) return "포크가 지나갈 자리에 물건이 보여 물러났다가 다시 읽는 중";
+    if (/^prepare:known:(approach|insert):/.test(String(rl.why)) && ["moved", "going"].includes(rl.state)) return "여기서는 팔레트로 들어가는 길이 없어, 자리를 옮겨 다시 읽는 중";
     if (rl.why === "insert_aside" && ["moved", "going"].includes(rl.state)) return "카메라로 보니 포크가 팔레트 다리에 닿을 것 같아, 물러났다가 다시 줄을 맞추는 중";
     if (rl.state === "read_back" || (rl.state === "going" && rl.why === "read_back")) return "팔레트를 읽었습니다 · 그 자리로 가는 길을 찾는 중";
     if (rl.state === "going") return rl.step === "way" ? (rl.why ? "가던 길에서 멈춰 길을 다시 정하는 중" : "길을 다시 정하는 중") : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
