@@ -40,6 +40,7 @@ from drive_run import End, say  # noqa: E402
 from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m, slack_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
+MOVED_M = 0.05  # a stand moved farther than this off the place asked for puts the pallet down as far off
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 AISLE_TIP_M = 0.20  # --aisle: the same there, the next drive turns on the spot
 OUT_TIP_M = 0.05  # --aisle: out of the pallet at the least
@@ -251,11 +252,32 @@ async def goto(c, a):
         return await must(kind, **f)
 
     def marked(a, _):
-        """The goal; of a drive that stands for its watch, its own: the platforms may not be told yet by a console just begun again."""
+        """The goal; of a drive that stands for its watch, its own: the platforms may not be told yet by a console just begun again.
+        After a way between walls held by what stands beside it: straight and in the middle of the place, the pallet as it lies on the forks (HIL
+        2027-01-01: 2.6 deg on them, the truck was to stand as crooked 3 cm off a trailer's wall, and that was asked for again and again)."""
+        nonlocal stand
+        ended = (c.state.get("goto") or {}).get("ended") or {}
+        if stand is not None and any(stand[1:]) and pg.narrow(a) and ended.get("reason") == "way_blocked" and ended.get("goal_id") == (
+                pg.noted(a).get("drive_to") or {}).get("goal_id", 0):
+            aside = stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2])  # the face beside the truck's middle line
+            c.put("straight_stand", why="way_blocked", turned=stand[2], aside=aside)
+            say(f"가는 길이 막혀, 포크 위 팔레트에 맞추지 않고 똑바로 설 자리로 갑니다 (팔레트는 {abs(aside) * 100:.0f} cm, {abs(math.degrees(stand[2])):.0f}° 어긋나게 놓임)")
+            stand = None
         left, was_to = (c.state.get("goto") or {}).get("goal") or {}, pg.noted(a).get("drive_to") or {}
         return tuple(was_to["goal"]) if left.get("handed") and left.get("goal_id") == was_to.get("goal_id", 0) else drop(), None
 
-    mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+    def serves(pose):
+        """Whether a stand as the load lies on the forks is near enough to where it was asked for. Between walls one moved farther, for want of
+        room, than a straight one puts the pallet beside its place is no such stand. Before a platform only what it is beside its line
+        counts: the rest is driven straight on, the forks up."""
+        if stand is None or not stand[2] or not pg.narrow(a):
+            return True
+        aside, to = abs(stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2])), drop()
+        dx, dy = pose[0] - to[0], pose[1] - to[1]
+        off = math.hypot(dx, dy) if put is None else abs(dy * math.cos(to[2]) - dx * math.sin(to[2]))
+        return off <= MOVED_M + aside
+
+    mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "SERVES": serves,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh, kept)
@@ -281,7 +303,7 @@ async def goto(c, a):
                 setattr(pg, k, v)
             await pg.goto(c, a)
         except (NoStand, pg.NoWay) as no:
-            if stand is not None and stand[2] and getattr(no, "reason", "no_spot") == "no_spot":
+            if stand is not None and stand[2] and getattr(no, "reason", "no_spot") in ("no_spot", "moved_away"):
                 c.put("platform_stand", why=str(no), pose=here, turned=stand[2])
                 say(f"포크 위 팔레트에 맞춰 {abs(math.degrees(stand[2])):.0f}° 돌려 설 자리가 없어 똑바로 서서 놓습니다")
                 stand = None
@@ -527,7 +549,7 @@ async def back_more(c, go, m):
     go.pose = tuple(kept["pose"]) if kept.get("counts") == list(c.counts()) else (-(CLEAR_TIP_M + go.shape.axle_tip), 0.0, 0.0)
     m = -go.room(-m)
     if m < pg.ROOM_M:
-        raise End("집에 가는 길을 못 찾았고, 뒤에 그려 둔 플랫폼이 있어 더 물러날 수도 없음")
+        raise End("집에 가는 길을 못 찾았고, 뒤로 더 물러날 자리도 없음")
     cmd = await go.straight()
     if cmd is None:
         raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
