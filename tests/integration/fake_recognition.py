@@ -265,7 +265,7 @@ def install(cfg: dict) -> None:
         if cfg.get("drawn") and "looker" not in where:
             import made_camera
 
-            where["looker"] = made_camera.Looker(int(os.environ.get("FK_CAMERA_WORKERS", "3")))
+            where["looker"] = made_camera.Looker(int(os.environ.get("FK_CAMERA_WORKERS", "2")))
 
         def drawn_read(frames, spec, stage, params, through):
             import made_camera

@@ -16,7 +16,7 @@ pytest.importorskip("websockets")
 
 import truck_errors as te  # noqa: E402
 from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
-from relook_hil import relooking  # noqa: E402
+from relook_hil import looks_of, relooking  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
 
 R = math.radians
@@ -45,7 +45,7 @@ def test_a_round_of_that_night(mcu_model, tmp_path, which, seed):  # noqa: F811
     off = set(os.environ.get("FK_OFF", "whole").split(","))
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
-    truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else os.environ.get("FK_LOOKS") or ("whole" if "whole" in off else True)}
+    truck = {"seed": seed, "slam": slam, "looks": looks_of(off)}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=stood, bounds=(-2.0, 12.5, -5.0, 5.0),
                    placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS,
                    gyro=GYRO, deck=DECK) as r:

@@ -139,11 +139,12 @@ class Eye(Camera):
     """The camera on the model's true pose, reading where pallet_look.py does: surely with the lens within 0.80 m (all 11 looks
     from 0.51 to 0.80 m on 2026-12-23, once the reader took C's place for it), roughly
     to 1.8 m. Its errors are pallet_align_sim.py's: (m along, m aside, deg about the face). ``refuse`` / ``fail``: the looks
-    (0 the first) that do not read the pallet / give no answer of their own; ``near_refused``: the first near ones. With FK_LOOKS=drawn
-    those refusals and none of the errors: the camera's picture is drawn with the truck's own (made_camera.py), and pallet_cam.py's answer to it told."""
+    (0 the first) that do not read the pallet / give no answer of their own; ``near_refused``: the first near ones. ``drawn``
+    (unless FK_LOOKS=old): those refusals and none of the errors: the camera's picture is drawn with the truck's own (made_camera.py), and pallet_cam.py's
+    answer to it told."""
 
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
-                 fail=(), near_refused=0, closed=False):
+                 fail=(), near_refused=0, closed=False, drawn=True):
         super().__init__(looks, None, None)
         self.closed = closed  # what stands there is a box as large as the pallet, closed all round (the drawn picture and ``struck``)
         self.truth, self.ends, self.late = truth, threading.Event(), None
@@ -153,7 +154,7 @@ class Eye(Camera):
         self.at = []  # when each look was asked (monotonic s)
         self.platform = None  # [x, y, rad, depth, width, surface] as it really stands, gone in over the side before its own x
         self.boards = []  # the platforms on the map, each as ``platform``: what is drawn where that is not said
-        self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed, None
+        self.drawn, self.seed, self.busy = drawn and os.environ.get("FK_LOOKS") != "old", seed, None
         if self.drawn:
             self.seed += 1000 * int(os.environ.get("FK_LOOKS_SEED") or 0)
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
@@ -700,8 +701,8 @@ def again_after_the_way_out(job):
 def test_backs_out_before_it_touches_and_tries_again(run, tmp_path, deg):  # noqa: F811
     """The way in left on the watch, backed out of to the stand, looked at anew and tried again. A STOP ends it then: all its
     rounds would take 10 minutes. Little room beside the blades does not stand it on the way out (it did in 3 of 8 runs of
-    2026-12-24). Lined up as before 2026-12-30: aimed instead it goes in on such wheels at once, and there is nothing to back out of."""
-    a, cam, job = go(run, tmp_path, until="in", wheel_deg=deg, files=("always_line_up",), then=lambda job: press_stop(job, lambda: again_after_the_way_out(job)))
+    2026-12-24). Lined up as before 2026-12-30: aimed instead it goes in on such wheels at once, and there is nothing to back out of; ``drawn``: by what is read it may be the same."""
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=deg, files=("always_line_up",), drawn=False, then=lambda job: press_stop(job, lambda: again_after_the_way_out(job)))
     judge(a, cam, job, "out", why=STOPPED)
     rolled = [m for m in job.rows() if m["e"] == "rolled"]
     k = [m["name"] for m in rolled].index("물러나기")
@@ -763,7 +764,7 @@ def test_stop(run, tmp_path, when, why):  # noqa: F811
 @pytest.mark.slow
 def test_stop_while_it_backs_out(run, tmp_path):  # noqa: F811
     """Stopped there; it neither goes on out nor in again."""
-    a, cam, job = go(run, tmp_path, until="in", wheel_deg=-1.7, files=("always_line_up",), then=lambda job: press_stop(job, lambda: backing_out(job)))
+    a, cam, job = go(run, tmp_path, until="in", wheel_deg=-1.7, files=("always_line_up",), drawn=False, then=lambda job: press_stop(job, lambda: backing_out(job)))
     judge(a, cam, job, "out", why=STOPPED)
     assert job.got["t"] == "ack" and a["r"].b.arbiter.mode == "STOPPED" and job.doing("back")
     assert _moved_from(a["truth_path"], job.at)[0] < 0.15 and _moved_from(a["truth_path"], job.at + 0.8)[0] < 0.01
@@ -826,10 +827,9 @@ def test_looks_refused(run, tmp_path, eye):  # noqa: F811
 
 @pytest.mark.slow
 @pytest.mark.parametrize("err", [(0.0, 0.0, 0.0), (0.0, 0.3, -15.0)], ids=["as-marked", "mark-off"])
-def test_a_closed_box_is_never_gone_in_on(run, tmp_path, err, monkeypatch):  # noqa: F811
+def test_a_closed_box_is_never_gone_in_on(run, tmp_path, err):  # noqa: F811
     """Looked for about its mark a box is taken for a pallet from afar (pallet_cam.py ``about``): lined up before, not read there, and
     looked at as any pallet not read until that is given up. The forks never go in."""
-    monkeypatch.setenv("FK_LOOKS", "drawn")
     a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *err), friction=STIFF, closed=True)
     judge(a, cam, job, "out", why="팔레트를 읽지 못함|정한 횟수 안에 못 맞춤|no_path")
     assert "in" not in job.did(), job.did()
@@ -947,7 +947,7 @@ def test_every_case_has_its_way_and_its_floor(tmp_path, monkeypatch, face, mark)
     _, data, origin, res = teleop_site_map.read_bundle(str(tmp_path / "bundle"), map_id)
     room = gt.DriveMap(data, tuple(origin), float(res), tuple(map(float, hil.ZONE)), map_id)
     cfg, _ = gt.goto_planner(sl.load(use="loose"), math.radians(30.0), wheelbase_m=0.66, clearance_m=0.10)
-    eye = Eye(tmp_path, None, face)
+    eye = Eye(tmp_path, None, face, drawn=False)
     goal, middle = on(mark, (-BACK_M, 0.0, 0.0)), on(mark, (eye.shape.depth / 2.0, 0.0, 0.0))
     snap = gt.snap_goal(room.avoiding([[*middle, eye.shape.depth, eye.shape.width]], gt.AVOID_PAD_M), Footprint(1.29, 0.17, 0.36),
                         cfg, (0.0, 0.0, 0.0), goal[:2], goal[2], clearance_m=cfg.clearance_m)
@@ -972,7 +972,7 @@ def test_the_mark_turned_15_deg_puts_the_truck_0_64_m_aside():
 
 
 def test_struck_tells_the_openings_from_the_pallet(tmp_path):
-    shape = Eye(tmp_path, None, FACE).shape
+    shape = Eye(tmp_path, None, FACE, drawn=False).shape
     faces = [(0.0, FACE)]
 
     def way(y, deg, to, w=FACE[2]):
@@ -1000,7 +1000,7 @@ def test_struck_tells_the_openings_from_the_pallet(tmp_path):
 
 
 def test_the_eye_reads_what_stands_there(tmp_path):
-    eye = Eye(tmp_path, None, FACE, far=(0.0, 0.0, 0.0))
+    eye = Eye(tmp_path, None, FACE, far=(0.0, 0.0, 0.0), drawn=False)
     for p in ((-2.459, 0.0, 0.0), (-2.375, -0.636, math.radians(15.0)), (-1.55, 0.04, math.radians(-3.0))):
         assert eye.pa.from_face(eye.reads(p, "far"), eye.rear_x) == pytest.approx(p, abs=1e-9)
     assert eye.range((-1.57, 0.0, 0.0)) == "near" and eye.range((-2.459, 0.0, 0.0)) == "far"
@@ -1008,11 +1008,11 @@ def test_the_eye_reads_what_stands_there(tmp_path):
     assert eye.range((-2.459, 0.65, 0.0)) is None and eye.range((-2.459, 0.0, math.radians(31.0))) is None
     assert eye.range((-1.42, 0.25, 0.0)) is None  # out of the picture's side
     # a turn of the reading is one about the face: 3 deg are 13 cm at the rear axle, none at the face
-    off_by = Eye(tmp_path, None, FACE, far=(0.0, 0.0, 3.0))
+    off_by = Eye(tmp_path, None, FACE, far=(0.0, 0.0, 3.0), drawn=False)
     x, y, w = off_by.pa.from_face(off_by.reads((-2.459, 0.0, 0.0), "far"), eye.rear_x)
     assert (math.degrees(w), y) == pytest.approx((3.0, -0.129), abs=1e-3)
     # its scatter is the seed's
-    a, b = (Eye(tmp_path, None, FACE, noise=1.0, seed=7).reads((-1.5, 0.0, 0.0), "near") for _ in range(2))
+    a, b = (Eye(tmp_path, None, FACE, noise=1.0, seed=7, drawn=False).reads((-1.5, 0.0, 0.0), "near") for _ in range(2))
     assert a == b
 
 

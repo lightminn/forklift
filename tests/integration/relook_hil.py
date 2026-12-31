@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 import signal
 import time
 from pathlib import Path
@@ -341,6 +342,13 @@ class Relook:
     def ended(self, timeout=120):
         """The relook's end: read, or the person's."""
         return self.until(lambda: next((r for r in self.relook_rows() if r["state"] in ("read", "person")), None), timeout)
+
+
+def looks_of(off):
+    """``truck["looks"]`` by FK_LOOKS: the camera's picture drawn with the truck's errors and read (nothing said, or "drawn"), "old": the pallet always
+    read, put off by as much as the truck's reads were ("whole" in ``off``: as the whole pallet's fit)."""
+    said = os.environ.get("FK_LOOKS") or "drawn"
+    return False if off & {"looks", "all"} else said if said != "old" else "whole" if "whole" in off else True
 
 
 def _erring(truck, pallet):
