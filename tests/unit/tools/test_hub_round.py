@@ -46,7 +46,7 @@ def test_the_steps_are_the_rounds_own():
 
 def test_a_thing_in_the_forks_way_is_told_with_how_long_it_is_waited_for(capsys):
     def told(s, aside=False):
-        go = SimpleNamespace(since=pg.time.monotonic() - s, waits=False, went_aside=not aside, c=SimpleNamespace(put=lambda *a, **k: None), back_beside=lambda: 0.3, loop=SimpleNamespace(drives=0), shape=SimpleNamespace(tip=lambda p: 0.28), pose=None)
+        go = SimpleNamespace(since=pg.time.monotonic() - s, waits=False, went_aside=not aside, c=SimpleNamespace(put=lambda *a, **k: None), pa=SimpleNamespace(BACK_M=0.3, ROOM_M=0.03), back_beside=lambda m: m, loop=SimpleNamespace(drives=0), shape=SimpleNamespace(tip=lambda p: 0.28), pose=None)
         return lambda: pg.Go.wait_on(go, pg.IN_WAY["opening_blocked"])
 
     for s in (3, 25):

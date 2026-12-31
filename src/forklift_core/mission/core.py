@@ -3142,7 +3142,11 @@ class MissionCore:
         # simulation's call is as recorded (no new argument)
         ev_kw_ = {"evidence_s": float(t) + self.WRITE_MARGIN_S} if self._real_vehicle() else {}
 
+        over_ = self._cusp_over(trackers.get(ms.phase))
+
         def layer_fn_(d_, cap_, **target_):
+            if over_ is not None and d_ == over_ and not target_.get("stop_arc_only"):
+                target_["path_end_over_m"] = self.CUSP_OVER_M
             # ``path_end_slack_m`` only when a real-only possible-motion check gives it (U3e-1b): the simulation's call
             # keeps its arguments as recorded
             return obstacle["layer"].limit(t, current_pose=tuple(float(v) for v in rear), curvature_inv_m=kappa,
@@ -3443,7 +3447,19 @@ class MissionCore:
             out_ = ms.phase in self.WAY_OUT_PHASES
             unseen_ = bool((acting or out_) and obstacle_hold and why == "unknown"
                            and not (self.covered_stands and self.covered_stands[-1][1] == float(t)))
-            blocked_now_ = bool((acting or out_) and obstacle_hold and why == "occupied")
+            # asked to drive, allowed a little and standing on and on: held as well
+            # (docs/plans/2026-12-31-cusp-ends.md 5)
+            still_ = bool(speed_.valid and abs(speed_.signed_mps) < 0.01)
+            # (a tick or a while held to nothing is the same stand; wheels that turned begin another)
+            low_ = still_ and why == "occupied" and (
+                obstacle_hold or requested_speed != 0.0 and allowed < self.BLOCKED_START_MPS)
+            if not still_:
+                self._low_stand = None
+            elif low_:
+                w_ = self._low_stand
+                self._low_stand = (float(t) if w_ is None or t - w_[1] > 0.1 else w_[0], float(t))
+            blocked_now_ = bool((acting or out_) and why == "occupied" and (
+                obstacle_hold or low_ and t - self._low_stand[0] >= self.LOW_STAND_S))
             if out_ and (blocked_now_ or unseen_):
                 self._way_out_held(t, rear, why)
             self._blocked_tick(t, rear, blocked_now_ or unseen_, why=why)
@@ -3464,14 +3480,16 @@ class MissionCore:
         if self.real_transport_core() and not gate_only:
             # (backing out, a stand is told by the way not driven: the stop detector also asks for a still lift, a fresh
             # SLAM and an expired command, and one tick without it would start the count again)
-            if not (self._way_out_stands(rear) if out_ else stopped_now) or self._blocked_seen_s is None \
+            # (asked to drive, the stop detector never says so: the reading does)
+            stands_ = stopped_now or still_
+            if not (self._way_out_stands(rear) if out_ else stands_) or self._blocked_seen_s is None \
                     or t - self._blocked_seen_s > 1.0:
                 self._blocked_since_s = None
             if blocked_now_ and not out_:
                 self._blocked_seen_s = float(t)
-                if stopped_now and self._blocked_since_s is None:
+                if stands_ and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
-                if waits_ and stopped_now:
+                if waits_ and stands_:
                     # the blocked ticks alone: a mark that comes and goes does not hide a truck that gets nowhere
                     if not self.blocked_stands or t - self.blocked_stands[-1][1] > 0.1:
                         self.blocked_stands = [*self.blocked_stands, [float(t), float(t)]]
@@ -6522,6 +6540,7 @@ class MissionCore:
             if name in self.SHORT_END_PHASES else None,
             short_final=name == "approach" and getattr(self.options, "real_short_end_m", None) is not None
             and self.mission_kind == "B",
+            cusp_end_mps=getattr(self.options, "real_cusp_end_mps", None) if name in self.SHORT_END_PHASES else None,
         )
 
     # the phases whose legs may end short: never the insert, the extract or the withdraw
@@ -9524,6 +9543,9 @@ class MissionCore:
     # (``real_teleop.FromStand``, PR #1078); None: no such word, both ways of a two-direction reading are asked
     from_stand = None
 
+    # (when, the way, the limit) of the last motion cut for being over what the layer allows that way (the real truck's)
+    cut_limit = None
+
     def _direction_limits(self, limit_fn, speed: SafetySpeed, direction, cap_mps: float, end_kw: dict | None = None,
                           measured_kw: dict | None = None, diag: bool = False, now_s: float | None = None):
         """The layer's limit ``limit_fn(direction, cap)`` over the motion directions a safety check covers (4d-1).
@@ -9580,6 +9602,7 @@ class MissionCore:
         elif direction is not None and residual.get(direction, 0.0) > allowed:
             # what the loop's outputs may still do the asked way is beyond what the layer allows that way (a slowing
             # request does not slow an unconfirmed faster output): the wheels hold (Codex 4c impl P1-9)
+            self.cut_limit = (now_s, direction, float(allowed))  # what the loop's next start goes by
             allowed, why, hold = 0.0, (why if why != "ok" else "residual_over_allowed"), True
             basis_ = ("residual", direction)
         if measured_kw is not None and direction is not None and not hold:
@@ -9863,6 +9886,19 @@ class MissionCore:
     # (position_tolerance_m 0.008): a stop there has arrived. Without it a standing reading's error width (about
     # 0.021 m/s at a 27.8 ms delay bound) above the end creep (0.02) held the truck 11 mm short for good.
     POCKET_END_SLACK_M = 0.008
+
+    CUSP_OVER_M = 0.05  # what the operating stop model takes from 8 cm/s: 6 asked and 2 of the reading's width
+
+    def _cusp_over(self, tracker) -> int | None:
+        """docs/plans/2026-12-31-cusp-ends.md: the way of a leg that ends at a gear change come to at ``real_cusp_end_mps``
+        (None: no such leg). Its stop may end ``CUSP_OVER_M`` past the gear change where the stop arc is free: how exactly it
+        is stood at is for the next leg's start alone. Never the way's own end -- the pallet's stand, where it is put, home."""
+        if (tracker is None or getattr(self.options, "real_cusp_end_mps", None) is None or not self._real_vehicle()
+                or self.ms.phase not in self.SHORT_END_PHASES):
+            return None
+        if int(tracker.leg_end_index) == len(tracker.path_arrays()[0]) - 1:
+            return None
+        return 1 if tracker.leg_ahead()[1] >= 0 else -1
 
     def _end_slack(self, tracker, rear) -> dict:
         """The layer keywords of the D5 stages' end slack (U3e-1b plan 3): ``path_end_slack_m`` and
@@ -12623,9 +12659,9 @@ class MissionCore:
         self.hooks.warn(t, "approach_begins_anew", {"why": why}, key=(why,))
 
     def _hold_too_short_for(self, path) -> bool:
-        """The one press's approach holds its correction near its end: whether the hold's limit ends within ``path``."""
+        """An approach holds its correction near its end: whether the hold's limit ends within ``path``."""
         tracker = None if self.slam is None else self.slam["tracker"]
-        return (tracker is not None and tracker.mode == "holding" and self._goes_on()
+        return (tracker is not None and tracker.mode == "holding"
                 and float(getattr(path, "length_m", 0.0)) > float(getattr(tracker, "hold_limit_m", math.inf))
                 - float(getattr(tracker, "hold_travel_m", 0.0)))
 
@@ -12844,6 +12880,12 @@ class MissionCore:
             self._drop_shut = (None, 0, 0.0)  # a way into the drop, not a short move back to the way it stood on
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
+            if live.status == "approach_end_moved" and sn.get("b") and self._goes_on():
+                self._begin_anew(t, live.status)  # as after a stop: the only ways there are end elsewhere
+                return
+            if live.success and sn.get("b") and not self._goes_on() and self._hold_too_short_for(live):
+                self._blocked_close(t, "hold_too_short")  # nothing begins it anew: it waits for the way it has
+                return
             if not live.success:
                 backoff_ = getattr(live, "start_backoff", None)
                 if backoff_ is not None:
@@ -12873,7 +12915,7 @@ class MissionCore:
                     sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the ten seconds again
             return
         phase = sn["phase"]
-        if sn.get("b") and sn.get("kind") != "blocked" and self._hold_too_short_for(live):
+        if sn.get("b") and self._goes_on() and self._hold_too_short_for(live):
             # the way is longer than the wheels alone are good for: a new approach, from a fresh place, by the same press
             self._begin_anew(t, "hold_too_short")
             return
@@ -12959,6 +13001,21 @@ class MissionCore:
             self.blocked_replans_used, self._blocked_from, self._blocked_retry_s = 0, None, None
             self._blocked_stands += 1
 
+    # The truck's wheels stand under 5 cm/s and start at 9: a limit under this may leave it standing with nothing cut
+    BLOCKED_START_MPS = 0.10
+    LOW_STAND_S = 5.0  # that long without a pause: beside a rack the last centimetres to a gear change are crept to in starts
+    # and stands of up to some 3 s, and a new search there threw away a way all but driven (mock, 2.40 m aisle)
+    _low_stand = None  # (since, last): asked to drive under such a limit, and standing
+
+    # B's last straight to the pallet held this long: a person has gone by, a rack has not
+    BLOCKED_LAST_S = 10.0
+
+    def _b_on_hold(self) -> bool:
+        """B's way to the pallet on the wheels alone (its last ``B_HOLD_M``): another way is searched and driven under the
+        hold, as after a stop off the way (docs/plans/2026-12-31-cusp-ends.md 5)."""
+        return (self.mission_kind == "B" and self.ms.phase == "approach" and self.slam is not None
+                and self.slam["tracker"].mode == "holding")
+
     _blocked_why_now = "occupied"  # what holds the truck: an occupied cell, or ``unknown`` ones
 
     def _blocked_tick(self, t: float, rear, held: bool, *, at_goal: bool = False, why: str = "occupied") -> None:
@@ -12976,7 +13033,10 @@ class MissionCore:
             return
         tracker = trackers[ms.phase]
         leg_dir = tracker.leg_ahead()[1]
-        at_goal = at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker))
+        if self._b_on_hold():  # the pallet's own stand after the last gear change; one still ahead is as any other
+            at_goal = at_goal or int(tracker.leg_end_index) == len(tracker.path_arrays()[0]) - 1
+        else:
+            at_goal = at_goal or self._goal_hold_key == (cmds.mission_id, ms.phase, id(tracker))
         # the goal's hold is its own count (Codex impl r3 P2): a second held outside it is not carried in
         key = (cmds.mission_id, ms.phase, id(tracker), 1 if float(leg_dir or 0.0) >= 0.0 else -1, bool(at_goal))
         odom = self._blocked_odom(rear)
@@ -13106,13 +13166,14 @@ class MissionCore:
         mon_ = self.hooks.cusp_monitor() if hasattr(self.hooks, "cusp_monitor") else None
         if mon_ is not None and getattr(mon_, "stop", None) is not None:
             return "cusp_stop"
-        if slam is not None and (slam["tracker"].mode == "holding" or slam.get("pending_release") is not None
-                                 or self.release_replan_needed is not None):
+        if slam is not None and (slam["tracker"].mode == "holding" and not self._b_on_hold()
+                                 or slam.get("pending_release") is not None or self.release_replan_needed is not None):
             return "slam_hold"
         return None
 
     def _blocked_due(self, t: float, rear, tracker, limit: int, at_goal: bool) -> None:
-        """D1-D5 at 1 s of accumulated hold: inside the final goal hold a warning only; otherwise, unless refused or
+        """D1-D5 at 1 s of accumulated hold: inside the final goal hold a warning only (B's, after ``BLOCKED_LAST_S``, asks too);
+        otherwise, unless refused or
         before the retry time, a blocked need; the tries of one stand spent, a warning and the next ones further apart."""
         ms, cmds, hooks = self.ms, self.commands, self.hooks
         values = {"phase": ms.phase, "leg": int(getattr(tracker, "leg_index", -1)),
@@ -13121,7 +13182,8 @@ class MissionCore:
             hooks.warn(t, "obstacle_at_goal", {**values, "remaining_m": float(tracker.remaining_to_goal_m()),
                                                "why": self._blocked_why_now},
                        key=(ms.phase,))
-            return
+            if not self._b_on_hold() or self._blocked_acc["held_s"] < self.BLOCKED_LAST_S:
+                return
         if self._blocked_refusal() is not None:
             return
         if (self._blocked_retry_s is not None

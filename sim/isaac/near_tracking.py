@@ -1286,7 +1286,8 @@ SPEED_DEPENDENT_TRACKER_FIELDS = (
 # measured contract and old records otherwise all differ). A run that sets the field (the
 # observe tracker's hold, 0.08) still differs from a record without it.
 TRACKER_FIELDS_ADDED = {"cusp_heading_pending_rad": None,  # EPAL 6 fork spacing plan, fix A
-                        "short_end_m": None, "short_final": False}  # docs/plans/2026-12-29-leg-ends.md
+                        "short_end_m": None, "short_final": False,  # docs/plans/2026-12-29-leg-ends.md
+                        "cusp_end_mps": None}  # docs/plans/2026-12-31-cusp-ends.md
 
 
 def tracker_configs_shared(configs) -> dict | None:

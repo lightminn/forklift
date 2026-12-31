@@ -1062,11 +1062,11 @@ class RealLayer:
     def limit(self, now_s: float, *, current_pose, curvature_inv_m: float, direction: int, loaded: bool,
               cap_mps: float, ignore_correction: bool | None = None, evidence_s: float | None = None,
               path_end_slack_m: float = 0.0, path_end_ahead_m: float | None = None,
-              against_path_arc_only: bool = False, stop_arc_only: bool = False):
+              against_path_arc_only: bool = False, stop_arc_only: bool = False, path_end_over_m: float = 0.0):
         """``evidence_s`` (5d, design 7.1 6): the instant the evidence must still hold at -- the scans' and the FREE
         evidence's ages are judged there (the latest write of this tick's DRIVE); the installs and the watchdog's
         deadlines, which change state, at ``now_s``. None: ``now_s`` (as before). ``path_end_slack_m``,
-        ``path_end_ahead_m``, ``against_path_arc_only``, ``stop_arc_only``: ``DrivePermission.allowed_speed``'s
+        ``path_end_ahead_m``, ``against_path_arc_only``, ``stop_arc_only``, ``path_end_over_m``: ``DrivePermission.allowed_speed``'s
         (U3e-1b; the possible motion against the path's direction and the stop arc alone, HIL 2026-12-06), after every
         check here."""
         ev = float(now_s) if evidence_s is None else float(evidence_s)
@@ -1094,6 +1094,8 @@ class RealLayer:
             kw["against_path_arc_only"] = True
         if stop_arc_only:
             kw["stop_arc_only"] = True
+        if path_end_over_m > 0.0:
+            kw["path_end_over_m"] = float(path_end_over_m)
         if self.wheel_band is not None:
             low, high = self.wheel_band()
             kw["curvature_slack_inv_m"] = max(high - float(curvature_inv_m), float(curvature_inv_m) - low, 0.0)

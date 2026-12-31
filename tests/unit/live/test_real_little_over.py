@@ -85,7 +85,7 @@ def test_the_insert_the_extract_and_the_withdraw_are_cut_as_before():
 def test_the_real_truck_has_both_and_one_word_takes_both_away():
     s = {"drive_acceleration_mps2": 0.3}
     on, off = core_options(s, 0.0, leg_ends=True), core_options(s, 0.0)
-    assert {k: on[k] for k in on.keys() - off.keys()} == {"real_short_end_m": 0.02, "real_over_allowed_m": 0.01}
+    assert {k: on[k] for k in on.keys() - off.keys()} == {"real_short_end_m": 0.02, "real_over_allowed_m": 0.01, "real_cusp_end_mps": 0.06}
 
 
 def test_a_command_a_little_over_does_not_hide_a_reading_far_over():
