@@ -1484,7 +1484,7 @@ class Go:
         if self.tight is None:
             return most
         sides, body = (self.bounds.y_max_m, -self.bounds.y_min_m), getattr(ss, self.tight)
-        return next((m for m in (most - 0.02 * n for n in range(math.ceil(most / 0.02)))
+        return next((m for m in (most - 0.01 * n for n in range(math.ceil(most / 0.01)))
                      if ss.keeps_between([self.pose, self.pa.on_bend(self.pose, -m, 0.0)], self.shape, sides=sides, **body)), 0.0)
 
     aims_past = False  # the aim taken has room but past a side of a platform nobody saw: its straights keep off the measured sizes

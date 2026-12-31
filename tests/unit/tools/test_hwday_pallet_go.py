@@ -2006,7 +2006,7 @@ def test_a_platform_shortens_the_way_and_right_beside_it_is_looked_from_where_it
     assert asyncio.run(go.shift(-0.30)) and legs == [pytest.approx(-0.15, abs=0.01)]
 
 
-@pytest.mark.parametrize("beside_m, back", [(0.010, (0.10, 0.16)), (0.0, None), (0.05, (0.299, 0.301))])
+@pytest.mark.parametrize("beside_m, back", [(0.010, (0.10, 0.16)), (0.0024, (0.03, 0.035)), (0.0, None), (0.05, (0.299, 0.301))])
 def test_a_pallet_not_read_is_backed_off_from_only_so_far_as_the_wall_beside_leaves(go, monkeypatch, beside_m, back):
     """Turned by 4 deg in a trailer 30 cm back bring the tail 21 mm nearer to its wall; with no room it is looked at once more from there."""
     turned, legs, looks = math.radians(4.0), [], []
