@@ -57,10 +57,151 @@ def test_it_ends_where_it_is_told(go, until, legs):
     assert asyncio.run(go.run()) == {"lift": "in"}.get(until, until) and len(go.did) == legs
 
 
-@pytest.mark.parametrize("stops,end", [(["blade_way"], "blade_way"), (["gap"], "in")])
-def test_a_blocked_way_is_the_persons_and_the_looks_own_narrow_gap_is_not(go, stops, end):
+@pytest.mark.parametrize("stops,end", [(["m_eff_negative"], "m_eff_negative"), (["gap"], "in")])
+def test_a_fork_that_never_fits_is_the_persons_and_the_looks_own_narrow_gap_is_not(go, stops, end):
     go.seen = {"stops": stops}  # the gap is judged by the loop, more strictly
     assert asyncio.run(go.run()) == end
+
+
+@pytest.fixture
+def looks_on(go, monkeypatch):
+    """``go`` on a clock of its own, a look 2 s: ``go.at(s)`` gives what is seen at the time, "hidden" for a pallet not read; the
+    legs only move the pose."""
+    go.t, go.moves, go.behind, go.stop_s = 0.0, [], 9.0, math.inf
+    monkeypatch.setattr(pg, "time", SimpleNamespace(**{k: getattr(time, k) for k in ("time", "sleep", "strftime", "localtime", "time_ns", "monotonic_ns")}, monotonic=lambda: go.t))
+
+    async def look():
+        go.t += 2.0
+        if go.t > go.stop_s:
+            raise pg.End("STOP")
+        seen = go.at(go.t)
+        lens = go.shape.lens(go.pose)
+        go.sure = seen != "hidden" and lens <= pg.SURE_LENS_M
+        go.seen = {"stops": [] if seen in (None, "hidden") else [seen] if go.sure else ["not_read"]}
+        return seen != "hidden"
+
+    async def shift(m, k=0.0):
+        m = max(m, -go.behind)
+        if abs(m) < pg.ROOM_M:
+            return False
+        go.moves.append((round(go.t), round(m, 2)))
+        go.pose = (go.pose[0] + m, *go.pose[1:])
+
+    async def align():
+        go.moves.append((round(go.t), "drive"))
+        go.pose = (-(0.28 + go.shape.axle_tip), 0.0, 0.0)
+        return "arrived"
+
+    go.look, go.shift, go.align = look, shift, align
+    return go
+
+
+@pytest.mark.parametrize("what", ["blade_way", "opening_blocked"])
+def test_someone_who_walks_by_for_2_s_is_waited_for_and_nothing_is_moved(looks_on, what, capsys):
+    looks_on.at = lambda t: what if t < 4.0 else None
+    assert asyncio.run(looks_on.run()) == "in"
+    assert looks_on.moves == [] and looks_on.t == 4.0 and len(looks_on.did) == 1
+    assert "치우거나 비키면 스스로 이어 갑니다 (0 s 째 기다립니다)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("hides", [False, True])
+def test_someone_who_stands_there_for_30_s_and_goes_is_waited_for(looks_on, hides):
+    """Once back after 10 s and up to it again; it goes in by itself when they are gone, whether they hid the pallet whole or not."""
+    looks_on.at = lambda t: None if t > 30.0 else "hidden" if hides and t > 2.0 else "blade_way"
+    assert asyncio.run(looks_on.run()) == "in"
+    assert [m for _, m in looks_on.moves].count(-0.3) == 1 and looks_on.moves[0][0] == 12
+    assert len(looks_on.did) == 1 and 30.0 < looks_on.t <= 36.0
+
+
+@pytest.mark.parametrize("behind", [9.0, 0.0])
+def test_a_thing_that_stays_is_never_gone_in_on_and_waited_for_till_the_stop(looks_on, behind):
+    looks_on.at, looks_on.stop_s, looks_on.behind = lambda t: "blade_way", 1800.0, behind
+    with pytest.raises(pg.End, match="STOP"):
+        asyncio.run(looks_on.run())
+    assert looks_on.did == [] and looks_on.moves == ([(12, -0.3), (14, 0.23)] if behind else [])  # up to where the last look was sure
+
+
+def test_a_leg_of_the_pallet_before_the_blades_is_lined_up_for_and_not_waited_for(looks_on):
+    """Nudged while it was waited for: the way straight on is blocked by the pallet itself till the truck is lined up again."""
+    def at(t):
+        if t == 4.0:
+            looks_on.pose = (looks_on.pose[0], 0.05, 0.0)
+        return "blade_way" if t < 4.0 or looks_on.pose[1] else None
+
+    looks_on.at = at
+    assert asyncio.run(looks_on.run()) == "in" and looks_on.moves == [(4, "drive")]
+
+
+@pytest.mark.parametrize("off", [0.0, 0.05])
+def test_gone_back_it_does_not_drive_up_to_a_thing_before_the_stand(looks_on, monkeypatch, off):
+    """Nor to line up, off the line (Codex): before the stand it is no leg of the pallet."""
+    monkeypatch.setattr(pg, "SURE_LENS_M", 1.2)  # read for sure from there too
+    monkeypatch.setattr(looks_on, "nothing_before", lambda p, way: looks_on.t > 40.0)
+
+    def at(t):
+        if t == 14.0:
+            looks_on.pose = (looks_on.pose[0], off, 0.0)
+        return "blade_way" if t < 60.0 else None
+
+    looks_on.at = at
+    assert asyncio.run(looks_on.run()) == "in" and looks_on.moves == [(12, -0.3), (42, "drive")]
+
+
+def test_the_thing_gone_and_the_pallet_not_read_from_farther_back_it_is_not_waited_for_for_good(looks_on):
+    """What it does with any pallet not read comes after a minute (Codex)."""
+    looks_on.at = lambda t: "blade_way" if t <= 12.0 else "hidden"
+    assert asyncio.run(looks_on.run()) == "not_read" and looks_on.did == [] and 74.0 < looks_on.t < 100.0
+
+
+def test_gone_back_from_farther_off_a_rough_look_brings_it_no_farther_on_than_it_stood(looks_on):
+    looks_on.pose = (-(0.42 + looks_on.shape.axle_tip), 0.0, 0.0)
+    looks_on.at, looks_on.stop_s = lambda t: "blade_way", 40.0  # Codex: 37 cm on after 30 back
+    with pytest.raises(pg.End):
+        asyncio.run(looks_on.run())
+    assert looks_on.moves[:2] == [(12, -0.3), (14, 0.3)] and looks_on.did == []
+
+
+def test_a_thing_before_the_stand_is_waited_for_from_the_first_look_on(looks_on, monkeypatch):
+    looks_on.pose = (-(0.45 + looks_on.shape.axle_tip), 0.0, 0.0)  # farther than it goes in from: it would drive up (Codex)
+    monkeypatch.setattr(looks_on, "nothing_before", lambda p, way: looks_on.t > 6.0)
+    looks_on.at = lambda t: "blade_way" if t <= 6.0 else None
+    assert asyncio.run(looks_on.run()) == "in" and looks_on.moves[0][0] == 8
+
+
+def test_each_thing_is_waited_for_from_its_own_beginning(looks_on):
+    """Two of 2 s with a drive between: neither is reason to go back."""
+    def at(t):
+        if t == 4.0:
+            looks_on.pose = (looks_on.pose[0], 0.05, 0.0)
+        if t == 6.0:
+            looks_on.t += 15.0
+        return "blade_way" if t in (2.0, 6.0) else None
+
+    looks_on.at = at
+    assert asyncio.run(looks_on.run()) == "in" and looks_on.t > 20.0 and not any(m == -0.3 for _, m in looks_on.moves)
+
+
+def test_a_way_in_that_was_not_begun_is_no_reason_to_go_back_once_more(looks_on):
+    ways, into = [], looks_on.go_in
+
+    async def go_in(goal):
+        ways.append(goal)
+        return "play" if len(ways) == 1 else await into(goal)
+
+    looks_on.go_in, seen = go_in, []
+    looks_on.at = lambda t: None if ways and seen.append(t) or len(seen) > 15 or t > 14.0 and not ways else "blade_way"
+    assert asyncio.run(looks_on.run()) == "in" and len(ways) == 2
+    assert [m for _, m in looks_on.moves].count(-0.3) == 1
+
+
+def test_it_goes_back_only_so_far_as_the_wall_beside_it_leaves(looks_on):
+    looks_on.tight, turned = "BESIDE", math.radians(4.0)
+    tail = math.sin(turned) * 0.17 + math.cos(turned) * 0.33  # the rear corner from the axle's middle, to the side
+    looks_on.pose = (*looks_on.pose[:2], turned)
+    looks_on.bounds = type(looks_on.bounds)(looks_on.bounds.x_min_m, looks_on.bounds.x_max_m, -(tail + 0.02 + 0.010), 3.0)
+    assert 0.0 < looks_on.back_beside() < 0.30
+    looks_on.bounds = type(looks_on.bounds)(looks_on.bounds.x_min_m, looks_on.bounds.x_max_m, -tail, 3.0)
+    assert looks_on.back_beside() == 0.0
 
 
 def test_the_pose_goes_on_by_the_wheels_counts(go):
