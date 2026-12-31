@@ -19,7 +19,9 @@ from __future__ import annotations
 import dataclasses
 import math
 import multiprocessing
+import os
 import sys
+import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -172,6 +174,24 @@ def ready():
     fast.warm_up()
 
 
+def pool_of(workers: int) -> ProcessPoolExecutor:
+    """The processes that draw and read, started now and with little of the machine's time from their first line on: the
+    truck's camera draws nothing, and three of them starting up made the run's loop late right as it set out (2027-01-01)."""
+    made = []
+
+    def begin():
+        os.nice(15)  # this thread's alone, and of what it starts
+        pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
+        for _ in range(workers):
+            pool.submit(math.sqrt, 1.0)
+        made.append(pool)
+
+    t = threading.Thread(target=begin)
+    t.start()
+    t.join()
+    return made[0]
+
+
 class Looker:
     """Looks drawn and read on ``workers`` processes: B's frames shared among them, a C is one call."""
 
@@ -180,8 +200,7 @@ class Looker:
         self.begin()
 
     def begin(self):
-        self.pool = ProcessPoolExecutor(self.workers, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
-        self.warm = [self.pool.submit(math.sqrt, 1.0) for _ in range(self.workers)]  # begun before the first look
+        self.pool = pool_of(self.workers)
 
     def read(self, task: dict):
         try:
@@ -209,5 +228,5 @@ def readers():
     try:
         _READERS.submit(math.sqrt, 1.0)
     except (AttributeError, BrokenProcessPool):
-        _READERS = ProcessPoolExecutor(3, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
+        _READERS = pool_of(3)
     return _READERS
