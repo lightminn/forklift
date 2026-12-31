@@ -2540,3 +2540,20 @@ def test_a_goals_answer_is_waited_for_longer_than_the_client_looks_for_it():
     from tools import goto_drive
 
     assert 2 * goto_drive.NARROW_PLAN_S + 10.0 <= pg.ANSWER_S < pg.WAY_S / 2  # and still asked three times before the drive over the map is given up
+
+
+@pytest.mark.parametrize("read, stands_m", [(True, 0.05), (True, -0.10), (False, 0.05), (True, None)])
+def test_how_far_it_backs_off_a_platform_is_by_where_the_pallet_was_read(go, read, stands_m):
+    """Marked with its face 10 cm out before the platform's edge, read ``stands_m`` in from it (None: no place on the map to tell by): so
+    far that none of it is over the platform, or what was reckoned from the mark, its error with it."""
+    platform = [0.25, 0.0, 0.0, 0.5, 0.6, 0.18]  # from the map's 0 on
+    marked = pg.way_off(platform, [-0.10, 0.0, 0.0], go.shape) + pg.MARKED_M
+    (go.a.looks / "pallet.json").write_text(json.dumps({"off_m": marked}))
+    away = go.shape.axle_tip - 0.27
+    go.pose, go.on_m, go.loop.read = (-away, 0.0, 0.0), 0.18, read
+    go.c.state = {"goto": {"localize": {"status": "lost" if stands_m is None else "accepted", "pose": [(stands_m or 0.0) - away, 0.0, 0.0], "platforms": [platform]}}}
+    pg.off_as_read(go.a, go)
+    got = json.loads((go.a.looks / "pallet.json").read_text())["off_m"]
+    needs = (stands_m if stands_m is not None else 0.05) + go.shape.depth
+    assert (got == marked) if not read or stands_m is None else needs - 1e-6 <= got < needs + 0.05
+    assert got > needs - 1e-6

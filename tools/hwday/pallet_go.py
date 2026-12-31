@@ -549,6 +549,7 @@ ON_FLOOR_M = 0.004  # so low the forks stand on the floor yet, by the camera
 EDGE_M, LOW_M = 0.08, 0.02  # the pallet this far past the platform's edge, drawn to a few cm, before it is lowered; the least it then stands off the floor
 LIP_M = 0.08  # the platform before the pallet, at most: the blades are 0.36 m long and go 0.275 in
 TRIMS, TURNED_DEG = 6, 8.0  # a pallet may stand so far off the way it was marked
+MARKED_M = 0.15  # and so far on over its platform: reckoned with until it is read
 
 
 def stands_on(drawn, pallet, shape, slack=0.0):
@@ -957,7 +958,7 @@ async def goto(c, a, way=None, wait=True):
         on = stands_on((view().get("localize") or {}).get("platforms"), a.pallet, shape)
         high, limit = 0.0 if on is None else on[1], lift_table(a).raise_limit_m if on else 0.0
         a.on_cm = high * 100.0
-        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape))
+        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape) + MARKED_M)
         if noted(a).get("stage"):  # an earlier round's raise or clear
             note(a, stage=None, clear=None, left_s=None, press=None)
         if on is not None:
@@ -1585,6 +1586,7 @@ class Go:
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
         return how
 
+    under = None  # the platform the pallet stands on, in the pallet's own frame, as ``platforms`` found it last
     unseen = ()  # the platforms ``platforms`` gave last that have a side nobody saw
 
     def past_unseen(self, what):
@@ -1600,13 +1602,14 @@ class Go:
         from forklift_core.survey.goto import PLATFORM_PAD_M
         from forklift_core.survey.platform_scan import kept_off
 
-        here, self.unseen = (self.c.state.get("goto") or {}).get("localize") or {}, []
+        here, self.unseen, self.under = (self.c.state.get("goto") or {}).get("localize") or {}, [], None
         drawn = here.get("platforms") or []
         if not drawn or here.get("status") != "accepted" or not here.get("pose"):
             return []
         (x, y, w), (px, py, pw), out = here["pose"], self.pose, []
         own = stands_on([[px + (b[0] - x) * math.cos(pw - w) - (b[1] - y) * math.sin(pw - w), py + (b[0] - x) * math.sin(pw - w) + (b[1] - y) * math.cos(pw - w),
                           b[2] - w + pw, *b[3:]] for b in drawn], (0.0, 0.0, 0.0), self.shape, 0.15) if self.on_m else None
+        self.under = None if own is None else own[0]
         sides = here.get("platforms_unseen") or [()] * len(drawn)
         for (bx, by, bw, depth, width, _), hid in zip(drawn, sides, strict=True):
             u, v = (bx - x) * math.cos(w) + (by - y) * math.sin(w), (by - y) * math.cos(w) - (bx - x) * math.sin(w)
@@ -1926,6 +1929,14 @@ STILL_S = 10.0  # a raise or a lowering whose lift is not driven for so long, pr
 HOLE_S = 0.3  # of states missing in the record around a press, at most: with more it does not say how long the lift was driven
 PAGE_S = 0.1  # the page's states come so far apart: the lift may have been driven for so long after the last it was seen active
 PRESS_ROWS = 6_000_000  # bytes, about 30 s of the record: read while armed
+
+
+def off_as_read(a, go):
+    """The forks in: how far back the pallet comes off its platform from where it was read, in place of what was reckoned from its mark
+    (pallet.json, for the round's later stages). Not read, or no place on the map: that stays."""
+    go.platforms()
+    if go.on_m and go.under is not None and go.loop.read:
+        keep_pallet(a, off_m=way_off(go.under, (0.0, 0.0, 0.0), go.shape))
 
 
 async def raise_forks(c, st, a, go):
@@ -2288,6 +2299,7 @@ async def run(c, st, a):
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
                  straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)
+            off_as_read(a, go)
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
