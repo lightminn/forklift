@@ -195,6 +195,8 @@ RELOOK_MOVES = 2  # forward; and one back
 RELOOK_STEP_M = 0.10  # back, once, from a stand as near as the lens should be or the way there lets it
 RELOOK_STAND_LOOKS = 2  # where nothing is read and no nearer stand is left: looks more from there before that step
 RELOOK_SHUT_S = 30.0  # something before the openings or the blades is looked at again from the same stand this long (provisional)
+RELOOK_HIDDEN_S = 60.0  # one press: with the pallet hidden whole for so long on end it is one not read, no more a thing before it
+RELOOK_LOWS = 8  # of the looks at a thing waited for, so many last ones' low points are kept
 RELOOK_CLEAR = 2  # clear looks on end after which what an earlier one saw there is gone
 RELOOK_WAIT_S = 5.0
 SCAN_SPEED_OVER = 1.1  # a scan's own speed is taken this much over what was read or commanded (lead 2026-12-25)
@@ -3915,7 +3917,7 @@ class RealLoop:
             return
         if self._relook_broken_off(rl, o, now_ns):
             if rl.get("shut") is not None:
-                rl["shut"]["clear"] = 0  # two on end, of one camera
+                rl["shut"].update(clear=0, hidden_ns=None)  # two on end, of one camera
             return
         rl["handled"] = o["observe_id"]
         rl.pop("broken", None)
@@ -3924,6 +3926,9 @@ class RealLoop:
         oid, low = rec_.observed_low or (None, ())
         if gen != rec_.handoff_gen or not o.get("relook_asked"):
             kept = []
+        if rl.get("shut") is not None:
+            saw = rl["shut"].get("saw")  # the last look that saw the thing in the blades' way counts till two on end are clear
+            kept = [*(k for k in kept[:-RELOOK_LOWS] if k is saw), *kept[-RELOOK_LOWS:]]  # it may be waited for all day
         rl["low"] = (rec_.handoff_gen, [*kept, *([low] if oid == o["observe_id"] and low else [])])
         why = self._relook_verdict(o, now_ns)
         base = {"observe_id": o["observe_id"], "status": o.get("status")}
@@ -3974,25 +3979,44 @@ class RealLoop:
 
     def _relook_past(self, rl: dict, why: str, now_ns: int, base: dict) -> bool:
         """Something seen before the openings or in the blades' way: a foot there goes away, so it is looked at again from
-        this very stand for ``RELOOK_SHUT_S`` before the person is called (docs/plans/2026-12-29-looks-past-a-foot.md)."""
+        this very stand for ``RELOOK_SHUT_S`` before the person is called (docs/plans/2026-12-29-looks-past-a-foot.md); with one press
+        the person is only told then, and it is looked at till it is gone (2026-12-31-blocked-way-waits.md)."""
         gen, shut = self.recognition.handoff_gen, rl.get("shut")
         if shut is None or shut["gen"] != gen:
             shut = rl["shut"] = {"gen": gen, "since_ns": int(now_ns), "clear": 0}
+        lost = self._relook_waited(rl, shut, now_ns)
         shut.update(why=why, clear=0, way=rl.get("low_way") if why == "blade_way_blocked" else None)
-        if now_ns - shut["since_ns"] >= RELOOK_SHUT_S * 1e9:
+        shut["openings"] = shut.get("openings") or self._relook_openings_shut(self.recognition.observe)
+        if shut["way"] is not None:
+            shut["saw"] = next((k for k in reversed(rl["low"][1])
+                                if self._relook_low_in_way([k], self.recognition.handoff, *shut["way"])), shut.get("saw"))
+        if lost:
             return False
         self._relook_look_past(rl, now_ns, base)
         return True
 
     def _relook_look_past(self, rl: dict, now_ns: int, base: dict) -> None:
         shut, stood = rl["shut"], rl.get("stood")
-        self._relook_same_stand(rl, {**base, "shut": shut["why"], "shut_s": round((now_ns - shut["since_ns"]) / 1e9, 1)})
+        why = self._relook_why(rl, now_ns) if rl.get("goes_on") else None
+        if why is not None:  # a STOP, the lease given up, the place lost: it would not go on when the way is clear either
+            self._relook_person(rl, why, **base)
+            return
+        waited = (now_ns - shut["since_ns"]) / 1e9
+        self._relook_same_stand(rl, {**base, "shut": shut["why"], "shut_s": round(waited, 1),
+                                     **({"called": True} if rl.get("goes_on") and waited >= RELOOK_SHUT_S else {})})
         rl["stood"] = stood or (None, 0)  # none of the looks more where nothing is read
+
+    @staticmethod
+    def _relook_waited(rl: dict, shut: dict, now_ns: int) -> bool:
+        """Whether it was waited for as long as it is: with one press only a place not seen at all ends the wait."""
+        if rl.get("goes_on"):
+            return shut.get("hidden_ns") is not None and now_ns - shut["hidden_ns"] >= RELOOK_HIDDEN_S * 1e9
+        return now_ns - shut["since_ns"] >= RELOOK_SHUT_S * 1e9
 
     def _relook_clearing(self, rl: dict, o: dict, low, now_ns: int, base: dict) -> bool:
         """A look after one that saw something there: clear itself, it is taken once more, and with ``RELOOK_CLEAR`` clear on
         end what the ones before them saw is gone; one alone may have missed it. One that did not see the place at all, no depth
-        there or the pallet hidden whole, says neither: again, for what is left of ``RELOOK_SHUT_S``. False: the look is
+        there or the pallet hidden whole, says neither: again, as long as ``_relook_waited`` has it. False: the look is
         judged as any."""
         shut = rl.get("shut")
         if shut is None or shut["gen"] != self.recognition.handoff_gen:
@@ -4000,9 +4024,19 @@ class RealLoop:
             return False
         if self.core.commands.status in self.MISSION_ACTIVE:
             return False
-        clear = self._relook_clear(shut, o, low)
+        clear = self._relook_clear(rl, shut, o, low)
         shut["clear"] = shut["clear"] + 1 if clear else 0
-        if clear is False or clear is None and now_ns - shut["since_ns"] >= RELOOK_SHUT_S * 1e9:
+        # read, its openings only not looked into: never time enough to go in by, something was seen there
+        read = self._relook_candidate(o)[0]
+        hidden = clear is None and (read is None or int(read.votes) < GO_VOTES)
+        shut["hidden_ns"] = (shut.get("hidden_ns") or int(now_ns)) if hidden else None
+        if clear is False:
+            shut["openings"] = shut.get("openings") or self._relook_openings_shut(o)
+            # what lies in the blades' way lies there however well the pallet reads by now: no way in is begun over it
+            return (bool(rl.get("goes_on")) and shut["way"] is not None
+                    and self._relook_low_in_way([low] if low else [], self.recognition.handoff, *shut["way"])
+                    and self._relook_past(rl, "blade_way_blocked", now_ns, base))
+        if clear is None and self._relook_waited(rl, shut, now_ns):
             return False
         if shut["clear"] < RELOOK_CLEAR:
             self._relook_look_past(rl, now_ns, base)
@@ -4012,19 +4046,27 @@ class RealLoop:
         rl.pop("shut")
         return False
 
-    def _relook_clear(self, shut: dict, o: dict, low) -> bool | None:
-        """Whether this look saw the place free where ``shut`` was seen; None: it did not see it."""
+    def _relook_openings_shut(self, o: dict | None) -> bool:
         from forklift_core.live.recognition_worker import c_gate
+
+        cand = None if o is None else self._relook_candidate(o)[0]
+        return cand is not None and c_gate(cand) is not None
+
+    def _relook_clear(self, rl: dict, shut: dict, o: dict, low) -> bool | None:
+        """Whether this look saw the place free where ``shut`` was seen; None: it did not see it."""
         from forklift_core.perception import blade_way as bw
 
         cand, _ = self._relook_candidate(o)
-        if cand is not None and c_gate(cand) is not None:
+        if self._relook_openings_shut(o):
             return False
+        few = rl.get("goes_on") and cand is not None and int(cand.votes) < GO_VOTES  # it could not go in by this look
+        seen = cand is not None and not few and "openings_unseen" not in cand.flags
         if shut["way"] is None:
-            return True if cand is not None and "openings_unseen" not in cand.flags else None
+            return True if seen else None
         if self._relook_low_in_way([low] if low else [], self.recognition.handoff, *shut["way"]):
             return False
-        return True if bw.looked(low) >= bw.FRAMES else None
+        # both were seen blocked: with one press both are seen free
+        return True if bw.looked(low) >= bw.FRAMES and (seen or not (rl.get("goes_on") and shut.get("openings"))) else None
 
     def _relook_same_stand(self, rl: dict, base: dict) -> None:
         gen, n = rl.get("stood", (None, 0))
@@ -4578,6 +4620,8 @@ class RealLoop:
                 rl["settling"] = None
                 if rl.get("broken") is not None:
                     rl["broken"] = (int(now_ns), rl["broken"][1])
+                if rl.get("shut") is not None:
+                    rl["shut"]["hidden_ns"] = None
             return False
         auth = rl.get("auth")
         if (auth is None or not rl.get("goes_on") or rl.get("state") is not None or self.recognition.handoff is None
@@ -4614,7 +4658,7 @@ class RealLoop:
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
                   stood=(None, 0), broken=None, blocked=None, aside=None, no_way=None, faces=[])
         if rl.get("shut") is not None:
-            rl["shut"].update(since_ns=int(now_ns), clear=0)
+            rl["shut"].update(since_ns=int(now_ns), clear=0, hidden_ns=None)
         rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
         self._relook_note(rl, "observing")
 

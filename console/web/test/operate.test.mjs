@@ -336,6 +336,12 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.deepEqual(operateRequest("no", { st: asks }).fields, { kind: "settled", serial: 8, verdict: "reject" });
   const line = { goes_on: true, state: "going", why: "not_in_line", lines: [{ side_m: 0.05, yaw_deg: 3 }] };
   assert.match(card(real({ c_relook: line })).text, /반듯하게 서려고 다시 다가가는 중/);
+  const before = { goes_on: true, state: "observing", shut: "opening_blocked", shut_s: 12.4 }; // something before the pallet: told after a while, the job stays
+  assert.match(card(real({ c_relook: before })).text, /비켜나기를 기다리며 다시 보는 중, 12초째/);
+  const told = card(real({ c_relook: { ...before, shut_s: 47.8, called: true } }));
+  assert.equal(told.title, "팔레트 앞을 치워 주세요");
+  assert.match(told.text, /47초째 .*스스로 이어서 들어갑니다. STOP/);
+  assert.deepEqual([told.running, told.go], [true, undefined]);
   const near = { b_mission_warnings: ["b_reverse", "b_backs_off"] };
   assert.match(card(on("approach", near)).text, /팔레트가 가까워 먼저 조금 물러난 뒤/);
   assert.match(card(on("approach", { b_mission_warnings: ["b_backs_off", "b_reads_first"] })).text, /물러나 카메라로 본 뒤 길을 다시 찾습니다/);

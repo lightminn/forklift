@@ -42,6 +42,8 @@ def taken(mcu_model, tmp_path, off, went_on=(), **kw):
             "turned_deg": None if rel is None else round(math.degrees(rel[2]), 2), "fit": fit}))
         assert end["reason"] == "complete", end
         assert "d5_pocket" not in (r.c.status.get("bypassed") or []) and (went_on or r.reads("B") == [])
+        waited = [q for q in went if q.get("called")]
+        assert bool(waited) == (kw.get("foot_looks", 0) > 40) and not any(q["state"] == "person" for q in went), waited[-1:]
         if went_on:
             assert [q["reason"] for q in r.rows("mission_result")].count("blade_way_blocked") == 1
             assert "blade_way_blocked" in [q.get("why") for q in went if q["state"] == "going"]
@@ -69,6 +71,11 @@ def test_something_seen_in_the_pocket_once_backs_off_and_is_read_again(mcu_model
 def test_a_foot_before_the_openings_for_three_looks_calls_nobody(mcu_model, tmp_path):
     """docs/plans/2026-12-29-looks-past-a-foot.md: looked at again from the same stand till it is gone, then in."""
     taken(mcu_model, tmp_path, OFF["right_on"], foot_looks=3)
+
+
+def test_a_foot_before_the_openings_past_the_call_goes_in_by_itself(mcu_model, tmp_path):
+    """docs/plans/2026-12-31-blocked-way-waits.md: the person is told to clear it after 30 s; the job stays and goes on by itself."""
+    taken(mcu_model, tmp_path, OFF["right_on"], foot_looks=80)
 
 
 @pytest.mark.parametrize("off_deg", [0.0, 1.0, -1.0])
