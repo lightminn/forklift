@@ -671,18 +671,20 @@ class RearAxlePathTracker:
         brake_window = position_tolerance
         if endpoint != len(self._poses) - 1 and cfg.cusp_brake_window_m is not None:
             brake_window = min(cfg.cusp_brake_window_m, position_tolerance)
-        cut_ = self._cusp_cut_m(endpoint)
-        brake_window = max(brake_window, min(cut_, position_tolerance))
+        # the heading is judged where it was: one not there yet has the rest of the leg to turn (Codex q114)
+        cut_ = min(self._cusp_cut_m(endpoint), position_tolerance) if abs(yaw_error) <= yaw_tolerance else 0.0
+        brake_window = max(brake_window, cut_)
         at_endpoint = remaining <= brake_window and (
             position_error <= position_tolerance
             or self._overshoot_accepted(pose, goal, endpoint, position_tolerance)
         )
+        if at_endpoint and cut_ > 0.0 and (self._cut is None or self._cut[0] != self._leg):
+            self._cut = (self._leg, float(cut_))  # the braking's own: what the short end takes is judged each time
+        come_to = remaining > brake_window  # not beside the end already, where there is no arriving at it
         if not at_endpoint and remaining <= self._short_end_m() and abs(yaw_error) <= self.SHORT_END_YAW * yaw_tolerance:
             along, across = self._off_end(pose, goal, endpoint)
             if -self._short_end_m() - 1e-9 <= along <= 0.0 and across <= position_tolerance:
                 at_endpoint, brake_window = True, self._short_end_m()
-        if at_endpoint and cut_ > 0.0 and (self._cut is None or self._cut[0] != self._leg):
-            self._cut = (self._leg, float(brake_window))
         if getattr(self, "keep_endpoint", False):
             # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): this update's own leg-end judgement,
             # for the real core's motion-hold record only (set when the caller asks; nothing reads it otherwise)
@@ -762,7 +764,7 @@ class RearAxlePathTracker:
                 1.5 * remaining,
                 float(self._speed_cap[self._segment + 1]),
             )
-            if cfg.cusp_end_mps is not None and endpoint != len(self._poses) - 1:
+            if cfg.cusp_end_mps is not None and endpoint != len(self._poses) - 1 and come_to:
                 speed_limit = max(speed_limit, min(cfg.cusp_end_mps, cfg.cruise_speed_mps,
                                                    float(self._speed_cap[self._segment + 1])))
             if 0.0 < remaining <= LEG_END_SLACK_M:
