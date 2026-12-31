@@ -222,6 +222,44 @@ def test_a_start_where_the_last_straight_begins_has_no_part_before_it(more_m):
     RearAxlePathTracker(way.poses, way.directions, way.curvatures_inv_m)
 
 
+def _marked_beside(d_now, gap_m, begins, half_rad=math.radians(38.0)):
+    """The one press's first question from ``d_now`` before the pallet: 25 cm of a wall marked ``gap_m`` beside the truck."""
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.planning.plan_worker import _run
+
+    start = _start_at(d_now, _plan(2.6).geometry)
+    marks = np.zeros((1200, 600), dtype=bool)
+    i = int((start.x_m + 0.45 + 6.0) / 0.01)
+    marks[i:i + 25, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=OccupancyGrid(-6.0, -3.0, 0.01, marks), permit_clearance_m=0.06, back_off_m=1.2, read_half_rad=half_rad, trace=[],
+              pickup_bounds=Bounds(-6.0, 6.0, -3.0, 3.0))
+    return start, _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw, "tells": True, "begins": begins})
+
+
+def test_a_wall_marked_beside_the_start_is_no_pallet_too_near(monkeypatch):
+    """HIL start_by_a_wall, 2026-12-31: 4 cm from a few marks it searched for 45 s from a metre farther back, where the marks are
+    in the way all the same, and went back to read; the way straight on at the beginning's own clearance was never asked for."""
+    from_, real = [], ba._search
+    monkeypatch.setattr(ba, "_search", lambda s, *a, **k: from_.append(s.x_m) or real(s, *a, **k))
+    start, got = _marked_beside(2.3, 0.03, True)
+    way = got["result"].approach
+    assert got["result"].success and set(np.asarray(way.directions).tolist()) == {1}
+    assert set(from_[1:]) == {start.x_m}  # the first is the helper's own
+
+
+@pytest.mark.parametrize("d_now, back", [(2.3, True), (3.4, False)])
+def test_shut_in_by_a_wall_it_goes_back_to_read_no_farther_than_it_reads(d_now, back):
+    """No way at any clearance: from farther back the wall is seen anew. Gone back twice, 4.5 m from the pallet, the camera had
+    nothing to read and the run stood to its end (seed 76)."""
+    start, got = _marked_beside(d_now, 0.0, True)
+    assert got["result"].success is back, got["result"].status
+    if back:
+        way = got["result"].approach
+        assert set(np.asarray(way.directions).tolist()) == {-1}
+        assert d_now + math.dist(way.poses[0, :2], way.poses[-1, :2]) <= ba.READ_BACK_FAR_M + 1e-9
+
+
 def test_farther_off_its_line_the_way_is_searched_as_before(monkeypatch):
     asked, real = [], ba._search
     monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))

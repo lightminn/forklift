@@ -259,6 +259,7 @@ BACK_OFF_STEP_M = 0.01
 # a start this near the pallet's line goes straight on where the planner's own clearance had no way: it stands as much off,
 # at most, within what an arrival is allowed (3 cm, 0.05 rad)
 LINE_M, LINE_RAD = 0.01, 0.01
+READ_BACK_FAR_M = 3.4  # back to read, for a wall: the camera read the pallet from here and not from 4.5 m (HIL, 2026-12-31)
 LINE_LEAST_M = 0.005  # a part of it shorter than this is none: the rounding of a length is no way to drive
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
@@ -759,13 +760,22 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return spot_turn.plan(*ask, occupancy=occupancy, deadline=op.sooner(time.monotonic() + turns_s, limit))
         return _search(*ask, occupancy=occupancy, deadline=op.sooner(deadline, limit))
 
-    def reads():
-        """The straight back alone, to where the lens has the whole face."""
+    def too_near() -> bool:
+        """The pallet itself is what the start is too near to, not a wall beside the truck."""
         from forklift_core.planning.grid_collision import make_checker
 
+        return not make_checker([pallet], geo.unloaded_footprint, bounds, None).free((start.x_m, start.y_m, start.yaw_rad), clearance)
+
+    def reads():
+        """The straight back alone, to where the lens has the whole face; shut in by something else, no farther than it reads."""
+        from forklift_core.planning.grid_collision import make_checker
+
+        far = float(back_off_m) if too_near() else min(float(back_off_m), READ_BACK_FAR_M - d_now)
+        if far <= 0.0:
+            return done(MissionPlan(False, "approach:invalid_start"))
         whole = make_checker([*search_props, pallet], geo.unloaded_footprint, bounds, occupancy)
         off = None if whole.free((start.x_m, start.y_m, start.yaw_rad), clearance) else _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
-                         float(back_off_m), upto=lambda d: _sees(_reversed_by(start, d), target_pickup, geo, lens_to_fork_tip_m,
+                         far, upto=lambda d: _sees(_reversed_by(start, d), target_pickup, geo, lens_to_fork_tip_m,
                                                                  float(read_half_rad)))
         if off is None or not off["length_m"] > 0.0:
             return done(MissionPlan(False, "approach:invalid_start"))
@@ -830,7 +840,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             if line is not None:
                 return line
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
-        if approach.status == "invalid_start" and back_off_m > 0.0:
+        if approach.status == "invalid_start" and back_off_m > 0.0 and too_near():
             off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
                              float(back_off_m))
             if off is not None:
