@@ -5,6 +5,7 @@ approach and called the person)."""
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from forklift_core.live import real_run
 from real_loop_rig import CuspPath
@@ -14,24 +15,47 @@ from test_real_loop_one_press import arrived_again, goes_in, pressed, put
 from test_real_loop_one_press import press_rig as press_rig_
 
 
-def held_rig(why="occupied", on=True, left_m=0.9):
+def held_rig(why="occupied", on=True, left_m=0.9, last_m=None, limit=0.0):
     """The approach of a joined start, held by the layer while ``block["on"]``; the replans' answers in ``block["ways"]``
     (None: the way asked for is there; else the status)."""
     r = press_rig_()
     r.core.options.real_blocked_replans = 5
     r.core.options.real_approach_blocked, r.core.options.known_approach_late_hold = on, True  # as the real run
     r.core.B_HOLD_M = 0.10  # its last stretch on the wheels alone, which only waits, short: the rig's way is 1 m
-    r.plan.approach = CuspPath(0.0, -0.4, float(r.plan.approach.poses[-1, 0]), -1)
+    end = float(r.plan.approach.poses[-1, 0])
+    # ``last_m``: its last gear change this far from the end; ``limit``: what the layer allows while it holds
+    r.plan.approach = CuspPath(0.0, -0.4, end, -1)
+    if last_m is not None:  # to and fro once more there
+        a, b = CuspPath(0.0, end - 0.05, end - last_m, 1), CuspPath(end - last_m, end, end - 0.1, 1)
+        n = int(round(last_m / 0.02)) + 1
+        for name in ("poses", "directions", "curvatures_inv_m"):
+            setattr(a, name, np.concatenate((getattr(a, name), getattr(b, name)[1:n])))
+        a.length_m += last_m
+        r.plan.approach = a
     put(r)
     pressed(r)
     run_until(r, lambda: r.core.ms.phase == "approach" and r.core.trackers["approach"].remaining_to_goal_m() < left_m,
               limit=8000)
-    obstacle, block = r.core.obstacle, {"on": True, "why": why}
+    obstacle, block = r.core.obstacle, {"on": True, "why": why, "limit": limit}
     obstacle["dumps"] = 99
     obstacle.setdefault("dumped_phases", set()).add("approach")
-    obstacle["layer"].limit = lambda *a, **k: (0.0, block["why"]) if block["on"] and r.core.ms.phase == "approach" \
+    obstacle["layer"].limit = lambda *a, **k: (block["limit"], block["why"]) if block["on"] and r.core.ms.phase == "approach" \
         else (math.inf, "ok")
     return r, block
+
+
+def sticky(r):
+    """Its wheels stand under 5 cm/s, as the truck's."""
+    advance, radius = r.mcu.advance, r.loop.kin.cfg.wheel_radius_m[0]
+
+    def sticks(dt_us):
+        asked = r.mcu.cmd
+        if max(abs(v) for v in asked) * radius < 0.05:
+            r.mcu.cmd = (0.0, 0.0)
+        advance(dt_us)
+        r.mcu.cmd = asked
+
+    r.mcu.advance = sticks
 
 
 def rows(r):
@@ -164,13 +188,117 @@ def test_a_plain_b_keeps_to_the_area_the_person_confirmed():
     assert rows(r)[0]["status"] == "b_outside_area"
 
 
-def test_on_the_last_stretch_it_waits_without_a_search():
-    """The SLAM is held there: no other way is asked, and nothing ends."""
+def test_before_a_gear_change_of_the_last_stretch_another_way_is_searched():
+    """docs/plans/2026-12-31-cusp-ends.md 5: a narrow aisle's last half metre has gear changes of its own. Held before one
+    by a rack, the truck was only warned of (``obstacle_at_goal``) and stood there for the rest of its 25 minutes."""
+    r, block = held_rig(left_m=0.45, last_m=0.2)
+    assert r.core.slam["tracker"].mode == "holding"
+    tracker = r.core.trackers["approach"]
+    run_until(r, lambda: rows(r), limit=400)
+    block["on"] = False
+    run_until(r, lambda: r.core.trackers["approach"] is not tracker, limit=2000)
+    assert (rows(r)[0]["phase"], rows(r)[0]["status"]) == ("approach", "success")
+    assert arrived_again(r, 1) == ["approach_only_done"]
+
+
+@pytest.mark.parametrize("limit", [0.02, 0.045])
+def test_held_to_less_than_the_wheels_turn_at_is_held(limit):
+    """The lead, 2026-12-31: the truck's wheels stand under 5 cm/s, and a start is asked at 0.85 of the limit. Nothing was
+    cut, so nothing was counted, and it stood until the wheels' watch called a person."""
+    r, block = held_rig(limit=limit)
+    sticky(r)
+    tracker = r.core.trackers["approach"]
+    run_until(r, lambda: rows(r), limit=400)
+    block["on"] = False
+    run_until(r, lambda: r.core.trackers["approach"] is not tracker, limit=2000)
+    assert (rows(r)[0]["phase"], rows(r)[0]["status"], rows(r)[0]["why"]) == ("approach", "success", "occupied")
+
+
+def test_a_way_round_too_long_for_the_wheels_alone_begins_the_approach_anew():
+    r, block = held_rig(left_m=0.45, last_m=0.2)
+    tracker = r.core.slam["tracker"]
+    tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
+    run_until(r, lambda: rows(r), limit=400)
+    (row,), block["on"] = rows(r), False
+    assert arrived_again(r, 1) == ["b_off_path"]
+    assert row["status"] == "hold_too_short"
+    tracker.hold_limit_m = 100.0
+    assert arrived_again(r, 2) == ["b_off_path", "approach_only_done"]  # by the same press
+
+
+def test_only_ways_that_end_elsewhere_begin_the_approach_anew():
+    from test_real_loop_b_stop_replan import moved_end
+
+    r, block = held_rig()
+    r.stop_answers = [moved_end] * 40
+    run_until(r, lambda: rows(r), limit=400)
+    row = rows(r)[0]
+    assert arrived_again(r, 1) == ["b_off_path"] and row["status"] == "approach_end_moved"
+
+
+def test_a_plain_b_does_not_take_a_way_longer_than_its_hold():
+    """Codex 2026-12-31: nothing begins it anew, and the hold's end ended it; with what stood there gone it goes on."""
+    r, block = held_rig(left_m=0.45, last_m=0.2)
+    r.core.b_request["b"]["goes_on"] = False
+    tracker, way = r.core.slam["tracker"], r.core.trackers["approach"]
+    tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
+    run_until(r, lambda: rows(r) and rows(r)[0]["status"] != "asked", limit=600)
+    assert rows(r)[0]["status"] == "hold_too_short" and r.core.trackers["approach"] is way
+    tracker.hold_limit_m, block["on"] = 100.0, False
+    run_until(r, lambda: r.core.ms.phase != "approach" or r.loop.session.results, limit=6000)
+    assert r.core.commands.end_reason != "hold_too_long"
+
+
+@pytest.mark.parametrize("limit", [0.0, 0.02])
+def test_a_long_stand_with_no_way_does_not_end_it(monkeypatch, limit):
+    """Codex 2026-12-31: under a limit of 2 cm/s the wheels stand and are asked on, and the stop detector never says so: a
+    minute of it counted as no progress and ended the approach."""
+    r, block = held_rig(limit=limit)
+    turns = r.mcu.advance
+    sticky(r)
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    seconds(r, 100.0)
+    assert not r.loop.session.results and r.core.commands.status == "running"
+    block["on"], r.mcu.advance = False, turns  # (this rig's gear changes are crept to, as before 2026-12-31)
+    assert arrived_again(r, 1) == ["approach_only_done"]
+
+
+def test_a_small_limit_and_none_by_turns_is_one_stand():
+    """Codex 2026-12-31: 4 s at 2 cm/s and 0.2 s at none, the wheels standing all along: neither came to its own time."""
+    r, block = held_rig(limit=0.02)
+    sticky(r)
+    for _ in range(3):
+        block["limit"] = 0.02
+        seconds(r, 4.0)
+        block["limit"] = 0.0
+        seconds(r, 0.2)
+    assert rows(r)
+
+
+def test_wheels_that_turn_now_and_then_under_a_small_limit_are_not_one_stand():
+    """Beside a rack the truck creeps to a gear change in starts and stands: no search throws its way away."""
+    r, block = held_rig(limit=0.02)
+    turns = r.mcu.advance
+    sticky(r)
+    stands = r.mcu.advance
+    for _ in range(4):
+        r.mcu.advance = stands
+        seconds(r, 3.0)
+        r.mcu.advance = turns
+        seconds(r, 0.08)
+    assert not rows(r) and not r.loop.session.results
+
+
+def test_on_the_last_stretch_it_waits_ten_seconds_before_it_searches():
+    """The SLAM is held there and the pallet's stand is next: someone who goes by is waited out, a rack is not (2026-12-31)."""
     r, block = held_rig(left_m=0.4)
     assert r.core.slam["tracker"].mode == "holding"
-    seconds(r, 100.0)
+    seconds(r, 9.0)
     assert rows(r) == [] and not r.loop.session.results
+    tracker = r.core.trackers["approach"]
+    run_until(r, lambda: rows(r), limit=200)
     block["on"] = False
+    run_until(r, lambda: r.core.trackers["approach"] is not tracker, limit=2000)
     assert arrived_again(r, 1) == ["approach_only_done"]
 
 
