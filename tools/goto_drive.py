@@ -1425,7 +1425,9 @@ class GotoClient:
         dmap = self.dmap if pad_m is None else self.dmap.thinned()
         if pad_m is None:
             pad_m = NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M
-        dmap = dmap.avoiding(goal.get("avoid") or (), pad_m)
+        if goal.get("avoid"):
+            stands = None if pose is None else (pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m)
+            dmap = dmap.avoiding(goal["avoid"], pad_m, stands=stands)
         drawn = self.platforms()
         if not drawn:
             return dmap

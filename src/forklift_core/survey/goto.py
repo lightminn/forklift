@@ -42,6 +42,7 @@ SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
+AVOID_LESS_M = 0.02  # in steps of so much less, for one the truck stands nearer to than that
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
 SNAP_EXTRA_M = 0.10  # a candidate keeps this beyond the planner's clearance: at the clearance's very edge the search
@@ -108,11 +109,22 @@ class DriveMap:
         outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
         return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
 
-    def avoiding(self, boxes, pad_m: float) -> DriveMap:
+    def avoiding(self, boxes, pad_m: float, *, stands=None) -> DriveMap:
         """This map with ``boxes`` ([x, y, yaw, length, width], map frame) blocked too, larger by ``pad_m`` on every side:
-        what the LiDAR does not see and the survey does not hold (a pallet on the floor), for the plans alone."""
+        what the LiDAR does not see and the survey does not hold (a pallet on the floor), for the plans alone. ``stands``: (the
+        rear pose the way begins at, the outline, its clearance): one the truck stands nearer to already takes no more than
+        leaves it that place, or no way begins there."""
         if not boxes:
             return self
+        if stands is not None:
+            pose, outline, clear = stands
+            free = lambda m: make_checker((), outline, m.bounds(), m.grid()).free(tuple(pose), clear)  # noqa: E731
+            if not free(self.avoiding(boxes, pad_m)) and free(self):
+                out = self
+                for box in boxes:
+                    pads = np.arange(pad_m, 0.0, -AVOID_LESS_M)
+                    out = next((m for m in (out.avoiding([box], float(p)) for p in pads) if free(m)), None) or out.avoiding([box], 0.0)
+                return out
         d, r = np.array(self.data), float(self.resolution_m)
         cx = self.origin[0] + (np.arange(d.shape[1]) + 0.5) * r
         cy = self.origin[1] + (np.arange(d.shape[0])[:, None] + 0.5) * r

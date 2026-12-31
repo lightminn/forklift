@@ -340,6 +340,23 @@ def test_a_box_to_avoid_is_blocked_with_its_pad_for_the_plans_and_stays_no_wall(
     assert m.avoiding([], goto.AVOID_PAD_M) is m
 
 
+def test_a_box_the_truck_stands_near_takes_no_more_of_its_place_than_it_leaves():
+    """HIL 2027-01-01: straight back from the pallet put down ended 27 cm before it, for want of room beside; with 25 cm and its own
+    clearance round the pallet the truck stood in the way of its own way home, and there was none."""
+    m, box, clear = room(), (3.0, 0.0, 0.0, 0.295, 0.455), PLANNER.clearance_m
+    free = lambda pose, **k: goto.make_checker((), FP, m.bounds(), m.avoiding([box], goto.AVOID_PAD_M, **k).grid()).free(pose, clear)  # noqa: E731
+    at = lambda gap, y=0.0: (3.0 - 0.1475 - gap - FP.front_m, y, 0.0)  # noqa: E731
+    near, far = at(0.27), at(0.45)
+    assert not free(near) and free(near, stands=(near, FP, clear))
+    home = goto.snap_goal(m.avoiding([box], goto.AVOID_PAD_M, stands=(near, FP, clear)), FP, PLANNER, near, (0.0, 0.0), 0.0, clearance_m=clear)
+    assert home.plan is not None and max(p[0] for p in home.plan.poses) <= near[0] + 0.03
+    assert not free(at(0.14), stands=(near, FP, clear))  # no nearer than it stands
+    same = m.avoiding([box], goto.AVOID_PAD_M, stands=(far, FP, clear)).grid().occupied
+    assert np.array_equal(same, m.avoiding([box], goto.AVOID_PAD_M).grid().occupied)  # from farther off: as ever
+    wall = (7.0, 0.0, 0.0)  # what holds it here is the wall before it, no box
+    assert np.array_equal(m.avoiding([box], goto.AVOID_PAD_M, stands=(wall, FP, clear)).grid().occupied, same)
+
+
 def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
     m = room().avoiding([PALLET], goto.AVOID_PAD_M)
     s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)

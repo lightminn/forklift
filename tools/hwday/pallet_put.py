@@ -537,7 +537,7 @@ async def back_more(c, go, m):
     go.pose = tuple(kept["pose"]) if kept.get("counts") == list(c.counts()) else (-(CLEAR_TIP_M + go.shape.axle_tip), 0.0, 0.0)
     m = -go.room(-m)
     if m < pg.ROOM_M:
-        raise End("집에 가는 길을 못 찾았고, 뒤에 그려 둔 플랫폼이 있어 더 물러날 수도 없음")
+        raise End("집에 가는 길을 못 찾았고, 뒤로 더 물러날 자리도 없음")
     cmd = await go.straight()
     if cmd is None:
         raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
