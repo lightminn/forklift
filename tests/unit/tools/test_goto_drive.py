@@ -1518,6 +1518,81 @@ def test_a_new_session_begins_where_the_last_one_left_the_truck(tmp_path):
     assert gd.here_seed(here, "m1") == []
 
 
+def test_a_client_started_again_begins_where_the_one_before_it_left_the_truck(tmp_path):
+    """Lead 2027-01-01: on the same console, by the wheels since; another console, or encoders begun anew: the seeds as ever."""
+    from types import SimpleNamespace
+
+    def client(epoch=7, map_id="m1"):
+        return SimpleNamespace(args=SimpleNamespace(here=tmp_path / "goto_here.json"), localized=False, dmap=SimpleNamespace(map_id=map_id),
+                               p=SimpleNamespace(epoch=epoch), belief=gd.Belief(), stood_at=None, lost_at=None, report={"goto": {}})
+
+    first, was = client(), _state(4.0, 0.5, 0.2, driven=31.0)
+    assert not gd.resume_here(first, was)  # nothing kept yet
+    first.belief.set((2.0, 1.0, 1.0), was)
+    first.localized = True
+    gd.keep_here(first, was)
+    now = _state(*gd.compose((4.0, 0.5, 0.2), (0.3, 0.0, 0.1)), driven=31.3)
+    c = client()
+    assert gd.resume_here(c, now) and not c.localized  # a look has to hold there first
+    assert c.belief.pose(now) == pytest.approx(gd.compose((2.0, 1.0, 1.0), (0.3, 0.0, 0.1)), abs=1e-3)
+    assert c.belief.path_m == pytest.approx(0.3) and c.stood_at == (c.belief.corr, 0) and c.report["goto"]["resumed"]["since_m"] == 0.3
+    for other, s in ((client(epoch=8), now), (client(map_id="m2"), now), (client(), _state(0.3, 0.0, 0.1, restarts=1, driven=31.3)),
+                     (client(epoch=None), now), (client(), {})):
+        assert not gd.resume_here(other, s) and other.belief.corr is None
+    first.low_from, first.matcher = (((0.1, 0.2, 0.3), 0), 30.0), SimpleNamespace()  # the last looks held with less on the walls
+    first._here_next, first._here_was, first.belief.path_m = 0.0, None, 31.0
+    gd.keep_here(first, was)
+    c = client()
+    assert gd.resume_here(c, now) and c.low_from == (((0.1, 0.2, 0.3), 0), -1.0)
+    first.disputed = True  # the operator: it is not there -- the next client is not to begin there either
+    gd.keep_here(first, was)
+    assert not gd.resume_here(client(), now) and gd.here_seed(tmp_path / "goto_here.json", "m1")
+    first.disputed, first._here_next = False, 0.0  # settled, the truck where it was
+    gd.keep_here(first, was)
+    assert gd.resume_here(client(), now)
+    (tmp_path / "goto_here.json").write_text('{"rear": [1.0, 0.0, 0.1], "wall": 1}')  # an older one, or by hand
+    assert not gd.resume_here(client(), now)
+
+
+def test_a_goal_handed_over_keeps_the_spot_agreed_to_whatever_client_drives():
+    snap = {"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.8}
+    s = {"goto": {"goal": {"goal_id": "g1", "handed": True}, "snap": snap}, "lease": {"holder": None, "handoff": None}}
+    assert gd.agreed_spot(s) == snap
+    s["goto"]["goal"]["handed"] = False
+    assert gd.agreed_spot(s) is None  # nobody has agreed yet: looked for from here
+    s["lease"]["handoff"] = "goto"
+    assert gd.agreed_spot(s) == snap
+    assert gd.agreed_spot({**s, "goto": {**s["goto"], "snap": {**snap, "pose": None}}}) is None and gd.agreed_spot({}) is None
+
+
+def test_the_scans_connection_alone_closed_is_opened_again(monkeypatch):
+    """Codex 2027-01-01: the client went on standing for a scan with the console's own connection up."""
+    import asyncio
+    from types import SimpleNamespace
+
+    async def go():
+        ended = asyncio.create_task(asyncio.sleep(0))
+        p = SimpleNamespace(closed_code=None, _media_reader=ended, told=[], n=0)
+        p.event = lambda name, **k: p.told.append(name)
+
+        async def open_media():
+            p.n += 1
+            if p.n == 1:
+                raise OSError("not yet")
+            p._media_reader = asyncio.create_task(asyncio.sleep(60))
+
+        p.open_media = open_media
+        keep = asyncio.create_task(gd.keep_media(p, 0.01))
+        await asyncio.sleep(0.2)
+        p.closed_code = 1000
+        await asyncio.wait_for(keep, 1.0)
+        p._media_reader.cancel()
+        return p
+
+    p = asyncio.run(go())
+    assert p.n == 2 and p.told == ["media_not_opened"]
+
+
 def _look_client(answers, **kw):
     """A client whose looks answer in turn; ``refused_row`` counts as GotoClient.look counts it."""
     from types import SimpleNamespace

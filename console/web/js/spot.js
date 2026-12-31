@@ -132,6 +132,7 @@ export function spotView(v) {
   if (v.relives) return { ...STILL, title: "차의 프로그램을 다시 켜고 있습니다", text: st.lease?.holder ? WAITING.lease : "10초쯤 걸립니다." };
   if (v.doing) return { ...SELF, title: `지금 ${v.doing}`, text: "그 일이 끝나거나 STOP 으로 멈추면 차를 보낼 수 있습니다." };
   const g = st.goto;
+  if (g?.child_gone) return { ...STILL, title: "차 자리를 찾는 프로그램을 다시 켜고 있습니다", text: `꺼진 까닭: ${g.child_gone.why} (${g.child_gone.times}번째). 차는 서서 기다립니다. 되풀이되면 차의 전원을 껐다 켜세요.` };
   if (!g && !(v.lacks > OPENS_MS)) return { ...STILL, title: "지도를 여는 중입니다", text: startsIn(v.lacks) }; // the program before is still the one heard
   if (!g) return { ...STILL, title: "이 지도로는 차를 보낼 수 없습니다", text: "까닭은 [정비]에 적혀 있습니다." };
   const goal = g.goal;

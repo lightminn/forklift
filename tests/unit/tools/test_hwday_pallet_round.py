@@ -2,6 +2,8 @@
 
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -183,12 +185,20 @@ def test_one_on_a_platform_is_gone_to_once_more_with_the_forks_let_down_first(ri
     assert pr.main(["next", "--looks", str(at)], run) == 0 and [x for x in did if x != "wheels"][:3] == ["all", "go", "align"]
 
 
+def own_clock(monkeypatch, now):
+    """The time as the test tells it, for its own thread: ``time`` is the whole process's, and a thread another test left
+    sleeping would push it on (2027-01-01: 300 s read as 320)."""
+    me, real, slept = threading.get_ident(), time.monotonic, time.sleep
+    mine = lambda: threading.get_ident() == me  # noqa: E731
+    monkeypatch.setattr(pr.time, "monotonic", lambda: now[0] if mine() else real())
+    monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s) if mine() else slept(s))
+
+
 def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, monkeypatch, capsys):
     """A state that did not come, an arming that failed: by the time since the first of them, not by how many."""
     call, did, codes, tmp = rig
     now = [1000.0]
-    monkeypatch.setattr(pr.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    own_clock(monkeypatch, now)
     codes[:] = [4] * 40 + [0]
     assert call(*START) == 0 and [x.split()[1] for x in short(did)] == ["go"] * 41 + ["align", "lift", "put", "down"]
     out = capsys.readouterr().out
@@ -205,8 +215,7 @@ def test_a_stage_a_passing_trouble_ended_is_begun_again_for_five_minutes(rig, mo
     ([4] * 5, 200.0, 0.0, 0), ([4] * 8, 60.0, 0.0, 4)])  # the drive over the map keeps nothing: by how long it went on
 def test_a_stage_that_gets_on_between_troubles_is_not_given_up_and_one_that_stands_is(rig, monkeypatch, codes, for_s, moves, code):
     looks, now, x = rig[3], [1000.0], [0.0]
-    monkeypatch.setattr(pr.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(pr.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    own_clock(monkeypatch, now)
 
     def child(cmd):
         now[0], x[0] = now[0] + for_s, x[0] + moves

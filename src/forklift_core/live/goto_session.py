@@ -30,6 +30,7 @@ from forklift_core.live.site_platforms import SIDES
 
 WATCH_LOST_S = 1.0  # plan D5: the pressing page's goto_watch older than this stops the truck
 WATCH_AUTO_S = 10.0  # the watch back within this: on by itself; later [이어 가기] (lead 2026-12-24)
+GONE_S = 60.0  # the truck, handed over, stands this long for a client that has ended: another is there in some 10 s, the third try in 30
 GOAL_WAIT_S = 1800.0  # a goal that waited this long for its page is over (no measured ground)
 SNAP_CONFIRM_M = 0.5  # plan D4: a goal moved farther than this needs a second press
 PATH_POINTS_MAX = 400  # the client's path in the state, at most this many points
@@ -168,6 +169,8 @@ class GotoSession:
         self.area_id = area_id  # the zone and those cells as the bridge read them (DriveMap.area_id): the client's too
         self.refused: str | None = None  # why the client with the token is not bound
         self._token = str(child_token)
+        self.gone_mono: float | None = None  # since when the truck is handed over to a client that is not there
+        self.child_gone: dict | None = None  # the console's (GotoChild): why the client ended last, how often, when again
         self.child: str | None = None  # the client id the token was last seen from
         self.child_conn: str | None = None  # ... and its connection (a new connection of that id must show the token)
         self.used_ids: set[str] = set()  # a goal id is used once (a confirm names the goal it confirms, Codex BC r1)
@@ -451,15 +454,22 @@ class GotoSession:
         if arbiter.stops != g.stops_at_set:
             self._end(now_mono, arbiter, "stopped", arbiter.stopped_for)
             return None
-        if g.handed and arbiter.lease is None and arbiter.handoff is None and arbiter.lease_lost == (self.child, "lease_expired"):
+        if g.handed and arbiter.lease is None and arbiter.handoff is None and arbiter.lease_lost in (
+                (self.child, "lease_expired"), (self.child, "disconnected")):
             if (self.status or {}).get("phase") in ENDS:
                 arbiter.reserved = None  # it had only the lease to give back
             else:  # held up for a moment: the truck stands, disarmed, and is handed to it again for the same goal
-                arbiter.handoff = "goto"
+                arbiter.handoff, arbiter.reserved = "goto", None  # by one started again (GotoChild) too, another client id
                 self.events.append({"t": now_mono, "event": "client_late", "goal_id": g.goal_id})
         live = arbiter.handoff == "goto" or arbiter.lease_handoff == "goto"
-        if arbiter.handoff == "goto" and not self.child_here(arbiter):
-            # handed over to a client that is gone: the handover ends (the STOP clears it, Codex BC r2 P1-9)
+        if arbiter.handoff != "goto" or self.child_here(arbiter):
+            self.gone_mono = None
+        elif self.gone_mono is None:
+            self.gone_mono = now_mono
+        if self.gone_mono is not None and now_mono - self.gone_mono >= GONE_S:
+            # handed over to a client that is gone: the truck stands, disarmed, until the console has started another; none came
+            # in ``GONE_S``: the handover ends (the STOP clears it, Codex BC r2 P1-9)
+            self.gone_mono = None
             self._end(now_mono, arbiter, "stopped", "goto_client_gone")
             return "goto_client_gone"
         if g.handed and not live:
@@ -519,6 +529,7 @@ class GotoSession:
         g = self.goal
         child = self.child is not None if arbiter is None else self.child_here(arbiter)
         return {"map_id": self.map_id, "zone": self.zone, "erased": self.erased, "child": child,
+                "child_gone": None if child else self.child_gone,
                 "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,

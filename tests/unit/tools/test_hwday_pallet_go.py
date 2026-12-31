@@ -1434,7 +1434,9 @@ def test_where_the_truck_stood_is_carried_on_by_the_counts(go, monkeypatch):
 
 
 @pytest.mark.parametrize("g, says", [({"wheels_ok": False}, "앞뒤로 조금 굴리고"), ({}, "차 위치를 모름"), ({"localize": {"status": "refused", "reason": "x"}}, "차 자리 찍기로"),
-                                     ({"localize": {"status": "refused", "candidates": [1, 2]}}, "고르고"), ({"localize": {"status": "accepted"}}, "구역 밖")])
+                                     ({"localize": {"status": "refused", "candidates": [1, 2]}}, "고르고"), ({"localize": {"status": "accepted"}}, "구역 밖"),
+                                     ({"child": False, "localize": {"status": "accepted", "in_zone": True}}, "다시 켜는 중"),
+                                     ({"child": False, "child_gone": {"why": "신호 9", "times": 2, "again_s": 2.0}}, "2번째 꺼짐, 까닭: 신호 9")])
 def test_what_keeps_the_drive_from_beginning_says_what_to_do(g, says):
     assert says in pg.not_ready(g)
 
