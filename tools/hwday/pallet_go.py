@@ -549,6 +549,7 @@ ON_FLOOR_M = 0.004  # so low the forks stand on the floor yet, by the camera
 EDGE_M, LOW_M = 0.08, 0.02  # the pallet this far past the platform's edge, drawn to a few cm, before it is lowered; the least it then stands off the floor
 LIP_M = 0.08  # the platform before the pallet, at most: the blades are 0.36 m long and go 0.275 in
 TRIMS, TURNED_DEG = 6, 8.0  # a pallet may stand so far off the way it was marked
+MARKED_M = 0.15  # and so far on over its platform: reckoned with where the map does not tell it
 
 
 def stands_on(drawn, pallet, shape, slack=0.0):
@@ -1946,18 +1947,6 @@ PAGE_S = 0.1  # the page's states come so far apart: the lift may have been driv
 PRESS_ROWS = 6_000_000  # bytes, about 30 s of the record: read while armed
 
 
-def off_as_read(a, go) -> dict:
-    """How far back the pallet comes off its platform from where it was read, where that is farther than from its mark: {off_m} or nothing."""
-    go.platforms()
-    if go.under is None or not go.loop.read:
-        return {}
-    try:
-        was = json.loads((a.looks / "pallet.json").read_text()).get("off_m") or 0.0
-    except (OSError, ValueError):
-        was = 0.0
-    return {"off_m": max(was, way_off(go.under, (0.0, 0.0, 0.0), go.shape))}
-
-
 async def raise_forks(c, st, a, go):
     """D9: by drive time, off the floor, only with the forks as deep as they were to go."""
     deep = -go.shape.tip(go.pose)
@@ -2205,6 +2194,18 @@ def carried_height(t, on_m, lift_m):
     return rise, down, top - down
 
 
+def off_as_read(c, a, go):
+    """How far back (m) the pallet on the forks goes off its platform: as the place it was read at asks for by the map -- the truck has
+    stood since, raising it, so the map's place is no older. No place on the map, or nobody finding it any more: as its mark asks for
+    (``a.off_cm``) and MARKED_M more, but not in an aisle, whose other side is as near."""
+    marked = a.off_cm / 100.0
+    go.platforms()
+    read = go.under is not None and (c.state.get("goto") or {}).get("child") is not False  # its client gone, the console keeps the last place
+    off = way_off(go.under, (0.0, 0.0, 0.0), go.shape) if read else marked + (0.0 if getattr(a, "aisle", None) else MARKED_M)
+    c.put("off_platform", marked_m=marked, off_m=off, by="map" if read else "mark")
+    return off
+
+
 async def clear(c, st, a, go):
     """Off the platform with the pallet on the forks: straight back until all of it is past the edge, then down to the height it is
     carried at. Begun again, it goes on from where the wheels and the presses say it is."""
@@ -2215,10 +2216,10 @@ async def clear(c, st, a, go):
         raise unheard(a, "팔레트를 실은 뒤 차가 얼마나 움직였는지 모름(보드 기록이 없음) — 화면에서 플랫폼 밖으로 곧게 물러난 뒤 이어 가기: pallet_round.py next --from carry")
     go.pose = at or go.pose
     x0 = done.get("x0", m["pose"][0])
-    x1 = x0 - (a.off_cm / 100.0 + EDGE_M)  # the pallet goes along with the truck: from where it stood until none of it is over the platform
+    x1 = done["x1"] if "x1" in done else x0 - (off_as_read(c, a, go) + EDGE_M)  # the pallet goes along with the truck: from where it stood until none of it is over the platform
 
     def keep(off=False):
-        note(a, clear={"x0": x0, "pose": list(go.pose), "counts": c.counts(), "boot": boot(a), "off": off})
+        note(a, clear={"x0": x0, "x1": x1, "pose": list(go.pose), "counts": c.counts(), "boot": boot(a), "off": off})
 
     if done.get("low"):
         return
@@ -2318,8 +2319,6 @@ async def run(c, st, a):
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
                  straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)
-            if go.on_m and (farther := off_as_read(a, go)):
-                keep_pallet(a, **farther)
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
