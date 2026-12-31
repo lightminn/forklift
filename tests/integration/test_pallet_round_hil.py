@@ -96,7 +96,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     goes = (drop[0], drop[1], math.radians(drop[2]))
 
     def drive(port, truth):
-        cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
+        cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed + int(os.environ.get("ROUND_SEED_BY", "0")), "near": (0.0, 0.0, 0.0), **dict(eye)})
         cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
         threading.Thread(target=cam.loop, daemon=True).start()
         if trouble is None or "--ready" not in calls[0]:  # else the round's own first stage does, with the link gone in it
