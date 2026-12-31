@@ -144,8 +144,9 @@ class Eye(Camera):
     answer to it told."""
 
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
-                 fail=(), near_refused=0, closed=False, drawn=True):
+                 fail=(), near_refused=0, askew=30.0, closed=False, drawn=True):
         super().__init__(looks, None, None)
+        self.askew = askew  # deg about the face, read up to
         self.closed = closed  # what stands there is a box as large as the pallet, closed all round (the drawn picture and ``struck``)
         self.truth, self.ends, self.late = truth, threading.Event(), None
         self.faces = [(0.0, face)]  # (since when, where): a pallet moved, or None: taken away
@@ -177,7 +178,7 @@ class Eye(Camera):
     def range(self, p):
         """near, far or None: what the reader makes of the pallet from ``p``."""
         lens, side, deg = self.shape.lens(p), p[0] * math.sin(p[2]) - p[1] * math.cos(p[2]), abs(math.degrees(p[2]))
-        if deg >= 30.0 or not 0.0 < lens < 1.8 or abs(side) > math.tan(math.radians(25.0)) * lens:
+        if deg >= self.askew or not 0.0 < lens < 1.8 or abs(side) > math.tan(math.radians(25.0)) * lens:
             return None
         return "near" if lens <= 0.80 and abs(side) < 0.30 else "far" if abs(side) < 0.60 else None
 
