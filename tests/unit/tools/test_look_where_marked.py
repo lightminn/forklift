@@ -89,3 +89,13 @@ def test_how_far_off_its_mark_it_is_told_as_seen_from_the_truck(capsys):
     assert "5 cm 가까이 · 오른쪽 2 cm · 오른쪽으로 4°" in capsys.readouterr().out
     pg.told_off(c, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0))  # told already where it was first read
     assert not capsys.readouterr().out and [t for t, _ in rows] == ["mark_off"] * 3
+
+
+def test_the_lens_is_so_high_by_one_file_and_the_forks_go_in_as_high_as_they_did():
+    """The truck went in with the lens 336 to 344 mm over the platform (2026-12-29): the middle of it is aimed at yet."""
+    import pallet_go as pg
+    from forklift_core.perception.fork_height import load_settings
+
+    assert pl.LENS_DOWN_M == load_settings().lens_down_m
+    rows = [{"level": (0.340, True, True, 0.440)}] * 5
+    assert pl.over(rows) == pytest.approx(pg.OVER_M, abs=0.0005)

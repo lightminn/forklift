@@ -45,7 +45,7 @@ def rig(monkeypatch, tmp_path):
 
     async def height(c, a, wait):
         h = looks.pop(0)
-        return None if h is None else (h, h + 0.334)
+        return None if h is None else (h, h + 0.3373)
 
     async def quiet(*_, **__):
         pass
@@ -155,7 +155,7 @@ def test_the_lift_is_not_pressed_on_while_its_record_is_late(tmp_path, monkeypat
     monkeypatch.setattr(r.s, "run_lift", lift.run_lift)
 
     async def height(c, a, wait):
-        return lift.h, lift.h + 0.334
+        return lift.h, lift.h + 0.3373
 
     monkeypatch.setattr(r, "height", height)
     a = SimpleNamespace(repo=REPO, runs_dir=tmp_path, high=0.05)
