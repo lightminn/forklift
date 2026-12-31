@@ -2320,6 +2320,28 @@ def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow,
     assert rec["reason"] == "way_blocked"
 
 
+def test_a_way_held_a_little_farther_each_time_is_held_at_one_place(monkeypatch):
+    """HIL 2027-01-01, a trailer's door: held at 2.59, 2.53, 2.70, 2.64, 2.81 m, each time for want of the same 6 cm aside: twelve short
+    moves and six minutes. The goal asked anew was driven in 92 s."""
+    from forklift_core.planning import hybrid_astar
+
+    c = _cornered_client(monkeypatch, opens=9.0)
+    c.leaves = lambda permit, pose, goal: False  # a wall
+    x, to = [0.0], lambda: 0.12 * sum(leg == -1 for leg in c.legs)
+
+    async def teleop(speed, curvature, deadman):
+        if speed and not c.shut_now():
+            c.move(math.copysign(0.02, speed))
+            x[0] += math.copysign(0.02, speed)
+
+    c.p.teleop = teleop
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and x[0] >= to() - 0.021
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    rec = _go(c, 3.0, narrow=0.005)
+    tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
+    assert rec["reason"] == "way_blocked" and len(tried) == gd.WALL_SHORTS + 1 and tried[-1][2] == 1.2, (rec["reason"], tried)
+
+
 def test_what_held_the_way_is_told_by_where_it_is_from_the_truck():
     """The permit's pose and cell are of one frame, the wheels', not the map's."""
     pm = {"blocked": "occupied", "pose": [4.4568, 0.2771, -0.0285], "first_cell_xy_m": [4.237, 0.663]}  # HIL 2027-01-01

@@ -188,6 +188,11 @@ def near(a, b) -> bool:
     return math.dist(a[:2], b[:2]) <= 0.1 and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= 0.09
 
 
+def one_stand(a, b, m) -> bool:
+    """Two poses held at one place between walls: some cm farther on each time is that place still, turned otherwise it is another."""
+    return math.dist(a[:2], b[:2]) <= m and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= 0.2
+
+
 def slow_for(permit, command) -> bool:
     """Whether the way driven is let go no faster than turns the wheels, for something near it: told on the page (lead
     2026-12-25: a truck that creeps or stands there says why)."""
@@ -1761,7 +1766,7 @@ class GotoClient:
                         # its end (HIL 2026-12-25: the same 6 m way back three times, with room straight back and ahead)
                         # -- and the way itself again after every third, what held it may be gone
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
-                        made = [m for at, m in shorts if near(at, pose)]
+                        made = [m for at, m in shorts if one_stand(at, pose, max(self.G.SHORT_M))]
                         walled = not leaves and goal.get("narrow") and len(made) >= WALL_SHORTS
                         if (again or not leaves and not in_row) and in_row < 3:
                             farther = walled and not any(m[2] > max(self.G.SHORT_M) for m in made)  # once; with no room for it as many short ones again
@@ -1962,7 +1967,8 @@ class GotoClient:
                 blocked_legs, freed = max(0, blocked_legs - 1), freed + 1  # out of there: the next may be held once more
             at = self.belief.pose(self.state())
             # back at where it was held is no way got on (HIL 2027-01-01, a trailer's door: 0.4 m back and the same 0.4 m on, 11 times)
-            back_there = way is not None and at is not None and any(near(at, was) for was, _ in shorts)
+            back_there = way is not None and at is not None and any(
+                one_stand(at, was, max(self.G.SHORT_M)) if goal.get("narrow") else near(at, was) for was, _ in shorts)
             if nudge is None and driver.best > SHORTS_ANEW_M and not back_there:
                 shorts, no_way = [], None if way is None else no_way
             rec["legs"][-1]["blocked_way"] = None if way is None or at is None else [*(float(v) for v in at), way]
