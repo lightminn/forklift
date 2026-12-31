@@ -452,6 +452,11 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
     return { ...SELF, title: "통로가 좁아 길을 자꾸 다시 찾습니다", text: `${again.n}번째입니다. 방향을 바꿀 때마다 조금씩 어긋나서입니다. 계속 가 보지만 오래 걸리거나 닿지 못할 수 있습니다. ${ROUND_PASSES}`, mid, side: BY_ROUND, stage, stopped, running: true };
   }
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: again || held[0] === NARROW_NO_WAY ? BY_ROUND : [], stage, stopped, running: true };
+  const blocked = live && looking(st) && st.c_relook.state === "observing" && st.c_relook.called ? st.c_relook : null;
+  if (blocked) { // docs/plans/2026-12-31-blocked-way-waits.md: the person is told, the job stays
+    return { ...SELF, title: "팔레트 앞을 치워 주세요", text: `포크가 들어갈 앞에 무언가 보입니다. ${Math.floor(Number(blocked.shut_s ?? 0))}초째 기다리고 있습니다. 치우고 비켜 주시면 스스로 이어서 들어갑니다. ${QUIT}`,
+      mid: `${mid}<p class="note">앞에 아무것도 없는데 계속 이러면 STOP 을 누른 뒤 [카메라 없이 가기]로 가세요.</p>`, side: [], stage, stopped, running: true };
+  }
   const line = looking(st) ? relookLine(st) : stage === "in" ? insertCameraLine(st)
     : stage === "goto" && st.b_mission_warnings?.includes("b_backs_off")
       ? (st.b_mission_warnings.includes("b_reads_first") ? READS_FIRST : BACKS_OFF)
