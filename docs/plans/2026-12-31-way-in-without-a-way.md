@@ -45,6 +45,14 @@ The four again, and one of 32.5 s from the same runs, on the laptop: all under 0
 
 ## Checks
 
+- HIL `start_by_a_wall`, seeds 71-78 and 81-88 (mock, not the truck; no contact in any):
+
+| | finished | first ways over 5 s | median | longest |
+|---|---|---|---|---|
+| main 31dbab3ea | 15 of 16 | 3 (26.6-45.9 s) | 198 s | 274 s, one never |
+| e8c5aa000 | 16 of 16 | 0 | 178 s | 202 s |
+
+  The code after it (af5257bc7) differs only where no other try has a way.
 - Unit: `test_a_wall_marked_beside_the_start_is_no_pallet_too_near`, `test_shut_in_by_a_wall_it_goes_back_to_read_no_farther_than_it_reads`,
   `test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on`, `test_farther_off_its_line_the_way_is_searched_as_before`.
 - The scene tests go on past such an end, as past `blade_way_blocked`.
