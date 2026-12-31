@@ -148,7 +148,7 @@ def lifted_10cm(record):
 ARRIVED = ((0.075, -1.0), (0.061, -4.2))
 
 
-THING, THING_S = "thing_in_the_way", 30.0  # files: somebody stands before the pallet so long, and goes
+THING, THING_S = "thing_in_the_way", 50.0  # files: somebody stands before the pallet so long, and goes
 
 
 # late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
@@ -157,7 +157,7 @@ THING, THING_S = "thing_in_the_way", 30.0  # files: somebody stands before the p
                                          ((0.60, 0.010, 0.0), None, ("insert_steer",)), ((0.60, 0.005, 0.0), None, ()), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
                                          ((0.60, 0.005, 0.0), None, (THING,)), ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ()),
                                          *(((1.0, *at), None, f) for at in ARRIVED for f in ((), ("always_line_up",)))],
-                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "stood-in-the-way-30s", "raise-cut-for-2s", "raise-cut-for-good",
+                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "stood-in-the-way-50s", "raise-cut-for-2s", "raise-cut-for-good",
                               "aimed-left", "lined-up-left", "aimed-right", "lined-up-right"])
 def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late, files):  # noqa: F811
     from forklift_core.plant import steer_link as sl

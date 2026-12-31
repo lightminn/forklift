@@ -31,7 +31,8 @@
 ## 시험
 
 `tests/unit/tools/test_hwday_pallet_go.py`: 2 초 지나감(`..._walks_by_for_2_s...`), 30 초 서 있다 비킴(`..._stands_there_for_30_s...`, 팔레트를 통째로 가린 것 포함), 계속 있음(`..._stays_is_never_gone_in_on...`, 물러날 자리가 있을 때와 없을 때, 모의 시계로 30 분).
-`tests/integration/test_pallet_go_hil.py` 의 `stood-in-the-way-30s`: 모의 보드와 실제 콘솔로 30 초 막혔다 트이는 한 판.
+`tests/integration/test_pallet_go_hil.py` 의 `stood-in-the-way-50s`: 모의 보드와 실제 콘솔로 50 초 막혔다 트이는 한 판. 30 초면 물러났다 다시 다가가 줄을 맞추는 사이에 지나가서(실제로 그랬고 바로 넣었다),
+다시 막힌 것을 보도록 길게 했다.
 
 Codex 의 지적으로 더한 것: 물러난 뒤 1 분 내내 못 읽음, 줄에서 벗어난 채 앞에 물건, 넣지 못하고 되돌아온 뒤 다시 물러나지 않음, 옆벽, 대강 읽고 다가가는 거리, 처음 보기부터 설 자리 앞의 물건, 두 번의 짧은 막힘.
 
