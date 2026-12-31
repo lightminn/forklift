@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from forklift_core.planning.geometry import Footprint, Pose2D, Rectangle
+from forklift_core.planning.geometry import Footprint, Pose2D, Rectangle, collision_free_path
 from forklift_core.planning.pallet_mission import (
     MissionPlan,
     PalletSite,
@@ -256,8 +256,8 @@ def clipped(hull: Rectangle, clip_m: float) -> Rectangle:
 
 
 BACK_OFF_STEP_M = 0.01
-# a start this near the pallet's line goes straight on where the planner's own clearance had no way: the stand is as much off,
-# within what an arrival is allowed (3 cm, 0.05 rad)
+# a start this near the pallet's line goes straight on where the planner's own clearance had no way: it stands as much off,
+# at most, within what an arrival is allowed (3 cm, 0.05 rad)
 LINE_M, LINE_RAD = 0.01, 0.01
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
@@ -773,29 +773,48 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return done(MissionPlan(True, "approach_only", approach=back))
 
     def on_the_line(also):
-        """Straight on to the stand from a start in line with it but for ``LINE_M`` and ``LINE_RAD``; None: not so, or not free."""
+        """Straight on to the stand from a start in line with it but for ``LINE_M`` and ``LINE_RAD``, those let out evenly on the
+        way: it ends on the stand itself, as every way asked for again does. None: not so, or not free."""
+        nonlocal straight, geo
         stand = pickup["approach"]
-        c, s = math.cos(start.yaw_rad), math.sin(start.yaw_rad)
+        c, s = math.cos(stand.yaw_rad), math.sin(stand.yaw_rad)
         dx, dy = stand.x_m - start.x_m, stand.y_m - start.y_m
-        ahead = c * dx + s * dy
-        if (ahead <= 0.0 or abs(c * dy - s * dx) > LINE_M
-                or abs(math.remainder(stand.yaw_rad - start.yaw_rad, math.tau)) > LINE_RAD):
+        ahead, aside, turned = c * dx + s * dy, c * dy - s * dx, math.remainder(stand.yaw_rad - start.yaw_rad, math.tau)
+        if ahead <= 0.0 or abs(aside) > min(LINE_M, LINE_RAD * ahead) or abs(turned) > LINE_RAD:
             return None
-        first = max(ahead - math.dist((stand.x_m, stand.y_m), (pickup["prealign"].x_m, pickup["prealign"].y_m)), 0.0)
-        turn, end = (Pose2D(start.x_m + d * c, start.y_m + d * s, start.yaw_rad) for d in (first, ahead))
-        fp, docking = geo.unloaded_footprint, docking_occupancy if docking_occupancy is not None else occupancy
+
+        def part(f0, f1):
+            a, b = (Pose2D(start.x_m + f * dx, start.y_m + f * dy, 0.0) for f in (f0, f1))
+            got = _straight_path(a, b, 1)
+            got.poses[:, 2] = start.yaw_rad + turned * np.linspace(f0, f1, len(got.poses))
+            return got
+
+        def free(path, what, body, grid):
+            return collision_free_path(path.poses, what, body, bounds, margin_m=clearance, max_step_m=0.04, occupancy=grid)
+
+        first = max(1.0 - straight / ahead, 0.0)
+        last, fp = part(first, 1.0), geo.unloaded_footprint
+        docking = docking_occupancy if docking_occupancy is not None else occupancy
         # each part on what its own search is judged on (the first with the props' keepout); before the stop its own room
-        asks = [(turn, end, props + [pallet, *also], fp, docking)]
-        if first > 0.0:
-            asks.insert(0, (start, turn, search_props + [pallet, *also], fp, occupancy))
-        if stop_clearance_m > clearance:
-            asks.append((turn, end, props, replace(fp, front_m=fp.front_m + stop_clearance_m - clearance), docking))
-        if not all(_straight_plan(a, b, 1, what, body, bounds, clearance, grid).success for a, b, what, body, grid in asks):
+        if not free(last, props + [pallet, *also], fp, docking):
             return None
-        got = note("approach_line", _straight_path(start, end, 1))
+        if stop_clearance_m > clearance and not free(
+                last, props, replace(fp, front_m=fp.front_m + stop_clearance_m - clearance), docking):
+            return None
+        if first > 0.0:
+            before = part(0.0, first)
+            if not free(before, search_props + [pallet, *also], fp, occupancy):
+                return None
+            last = _append_straight(before, last)
+        if others and op.touched(op.gaps(last.poses, truck_parts, others)):
+            return None  # searched as before: a way may have a shorter straight
+        if ahead < straight:  # it stands on its last straight already: what is behind it is not on the way
+            straight = ahead
+            geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=ahead)
+        note("approach_line", last)
         if trace is not None:
             trace[-1]["clearance_m"] = float(clearance)
-        return done(MissionPlan(True, "approach_only", approach=got))
+        return done(MissionPlan(True, "approach_only", approach=last))
 
     usual = straight, geo
 

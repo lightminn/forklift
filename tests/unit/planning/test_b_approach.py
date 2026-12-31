@@ -165,18 +165,33 @@ def test_a_way_with_none_at_the_planners_clearance_is_looked_for_at_the_permissi
         assert np.array_equal(got["result"].approach.poses, before.plan.approach.poses)
 
 
-def _beside_a_wall(aside_m, turned_rad, gap_m=0.08):
+def _beside_a_wall(aside_m, turned_rad, gap_m=0.08, d_now=2.3, **more):
     """The approach's job from 2.3 m before the pallet, ``aside_m`` off its line, a wall ``gap_m`` beside the truck all along."""
     from forklift_core.planning.grid_collision import OccupancyGrid
     from forklift_core.planning.plan_worker import _run
 
-    at = _start_at(2.3, _plan(2.6).geometry)
+    at = _start_at(d_now, _plan(2.6).geometry)
     marks = np.zeros((800, 600), dtype=bool)
     marks[:, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
     start = Pose2D(at.x_m, at.y_m + aside_m, turned_rad)
     kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
-              occupancy=OccupancyGrid(-1.0, -3.0, 0.01, marks), permit_clearance_m=0.06, trace=[])
+              occupancy=OccupancyGrid(-1.0, -3.0, 0.01, marks), permit_clearance_m=0.06, trace=[], **more)
     return start, _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
+
+
+@pytest.mark.parametrize("d_now, goes", [(0.95, True), (2.3, False)])
+def test_another_pallet_is_judged_on_the_way_straight_on_alone(d_now, goes):
+    """15 cm before the stand, one beside where the usual last straight would begin is behind the truck already (Codex)."""
+    from forklift_core.planning.other_pallets import OtherPallet
+
+    body, fork = (0.02, 0.17, 0.36, 0.0), (1.29, 0.0, 0.10, 0.0)
+    begins = site_poses(PAL, _plan(1.15).geometry)["prealign"]
+    beside = OtherPallet("P2", begins.x_m - body[1] + 0.02, PAL.y_m - 0.30, 0.0, 0.10, 0.10)
+    start, got = _beside_a_wall(0.0, 0.0, d_now=d_now, others=(beside,), truck_parts=(body, fork), back_off_m=1.2)
+    assert got["result"].success is goes, got["result"].status
+    if goes:
+        assert "approach_line" in [r["stage"] for r in got["trace"]] and got["result"].approach.length_m == pytest.approx(0.15)
+        assert got["b"]["straight_m"] == pytest.approx(0.15)
 
 
 @pytest.mark.parametrize("aside_m, turned_rad", [(0.0, 0.0), (-0.003, 0.0003), (-0.006, 0.001)])
@@ -188,9 +203,10 @@ def test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on(monkeypatch, 
     start, got = _beside_a_wall(aside_m, turned_rad)
     way = got["result"].approach
     assert got["result"].success and set(np.asarray(way.directions).tolist()) == {1} and not np.any(way.curvatures_inv_m)
-    assert np.allclose(way.poses[:, 2], turned_rad) and np.allclose(way.poses[0, :2], (start.x_m, start.y_m))
+    assert np.allclose(way.poses[0], (start.x_m, start.y_m, turned_rad))
+    # on the stand itself: a stop's replan from millimetres aside is taken only where it ends where the way under way does (Codex)
     stand = site_poses(PAL, _plan(2.6).geometry)["approach"]
-    assert math.dist(way.poses[-1, :2], (stand.x_m, stand.y_m)) < 0.012
+    assert np.allclose(way.poses[-1], (stand.x_m, stand.y_m, stand.yaw_rad), atol=1e-9)
     assert 0.06 not in asked
 
 

@@ -29,7 +29,9 @@ steer those millimetres away beside the wall. In a slow one that try would fail 
 left.
 
 Where the planner's own clearance (10 cm) has no way, a start within 1 cm and 0.6 degrees of the line now goes straight on, checked
-as before at the clearance asked for (`approach_line`). The stand is as much off: within what an arrival is allowed (3 cm, 0.05 rad).
+as before at the clearance asked for (`approach_line`). The millimetres are let out evenly on the way, so that it ends on the
+stand itself: a stop's replan is taken only where it ends where the way under way does (Codex). Another pallet is judged on this way
+alone, not on where the usual last straight would have begun behind the truck (Codex).
 The two kept searches again, on the laptop with the plain Python kernels: 32 s before, under 0.1 s after (8.4-8.6 s in the run).
 Whether the 26-46 s ones are gone is for the 16 seeds to say. Any other start is searched as before.
 
