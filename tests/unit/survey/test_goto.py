@@ -772,11 +772,30 @@ def test_beside_a_wall_a_short_move_bends_a_little_away_from_it_first():
     plan, move = of(-1, (-0.25, 0.39))
     assert move == (-1, -goto.GENTLE, 0.4) and plan.poses[-1][2] > here[2]  # its nose to the wall, its rear off it
     assert of(-1, (-0.25, -0.39))[1] == (-1, goto.GENTLE, 0.4) and of(1, (1.4, 0.39))[1] == (1, -goto.GENTLE, 0.4)
-    assert of(-1, (-0.25, 0.39), [move])[1][:2] == (-1, 0) and of(-1, None)[1] == (-1, 0, 0.4)
+    # the permit's own band for the steering has straight on in it with that little: the full bend that way before straight
+    assert of(-1, (-0.25, 0.39), [move, (-1, -1, 0.4)])[1][:2] == (-1, 0) and of(-1, None)[1] == (-1, 0, 0.4)
     made = []
     while (got := of(-1, (-0.25, 0.39), made)) is not None:
         made.append(got[1])
     assert len(set(made)) == len(made) and {t for _, t, _ in made} >= {0, goto.GENTLE, -goto.GENTLE}
+
+
+@pytest.mark.parametrize(("gap", "length"), [(0.27, 0.2), (0.11, 0.1), (-0.05, None)])
+def test_held_by_a_wall_the_other_way_goes_before_the_held_one_however_short(gap, length):
+    """HIL 2027-01-01, a trailer 1.45 m wide: 3 deg to the wall and its rear corner at it, the pallet put down half a metre ahead. The
+    0.4 m back were made first, three of them held as the way was, and what had room ahead was never tried: a person called."""
+    from forklift_core.planning.geometry import Bounds
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    here, fp = (4.40, 0.25, -0.055), Footprint(1.29, 0.17, 0.33)
+    y, x = -5.0 + 0.05 * (np.arange(200) + 0.5), 0.05 * (np.arange(160) + 0.5)
+    grid = OccupancyGrid(0.0, -5.0, 0.05, (np.abs(y) > 0.70)[None, :] | (x > 4.40 + 1.29 + 0.05 + gap)[:, None])
+    of = lambda made=(), seen=(-0.24, 0.378): goto.short_move(here, (1, 0), list(made), grid, fp, Bounds(0, 8, -5, 5), 0.3, seen=seen)  # noqa: E731
+    move = of()[1]
+    assert move == ((1, goto.GENTLE, length) if length else (-1, -goto.GENTLE, 0.4))
+    if length:
+        assert of([move])[1] == (1, 1, length)
+        assert of(seen=None)[1][:1] == (-1,)  # not between walls: the longer first, as ever
 
 
 def test_a_short_move_ends_where_a_plan_can_begin_and_touches_no_platform():
