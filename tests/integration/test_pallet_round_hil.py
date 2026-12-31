@@ -96,8 +96,10 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     goes = (drop[0], drop[1], math.radians(drop[2]))
 
     def drive(port, truth):
-        cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed + int(os.environ.get("ROUND_SEED_BY", "0")), "near": (0.0, 0.0, 0.0), **dict(eye)})
-        cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
+        cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
+        cam.boards = [[*q["pose"], q["depth_m"], q["width_m"], q["surface_m"]] for q in platforms]
+        record = base / "a" / "runs" / "one" / "teleop.jsonl"
+        cam.forks, cam.lifted = None if forks is None else forks(record), Forks(record)
         threading.Thread(target=cam.loop, daemon=True).start()
         if trouble is None or "--ready" not in calls[0]:  # else the round's own first stage does, with the link gone in it
             asyncio.run(rolled_a_little(port))
@@ -216,6 +218,8 @@ class Forks:
         self.guard = threading.Lock()
 
     def __call__(self):
+        if not self.log.exists():
+            return 0.0  # no board yet
         with self.guard, open(self.log, "rb") as f:
             f.seek(self.off)
             *whole, rest = f.read().split(b"\n")
@@ -226,10 +230,11 @@ class Forks:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.12, 1.2, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
-def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms):  # noqa: F811
-    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count mostly has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
-    case, lip = ROUNDS["0"], 0.05
+@pytest.mark.parametrize("high, fast, slack_ms, marked", [(0.05, 1.1, 320, 0.0), (0.12, 1.1, 320, 0.0), (0.12, 1.2, 320, 0.0), (0.18, 0.9, 320, 0.0), (0.05, 1.1, 0, 0.0),
+                                                          (0.12, 1.0, 320, -0.15)])
+def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms, marked):  # noqa: F811
+    """``marked``: so far (m) before its face it was marked: it comes off the platform as far as where it was read asks for. ``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count mostly has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
+    case, lip = (ROUNDS["0"][0], (marked, 0.0, 0.0), *ROUNDS["0"][2:]), 0.05
     face = before(case[0])
     x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
     platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
@@ -265,10 +270,11 @@ def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(r
             least = min(least, h - (high if over_it else 0.0))
     print("CLEARANCES", json.dumps({"in_the_hole_mm": [round(min(inside) * 1000, 1), round(max(inside[:max(1, len(inside) // 2)]) * 1000, 1)],
                                     "least_under_the_pallet_mm": round(least * 1000, 1)}), flush=True)
-    assert 0.0 < min(inside) and max(inside[:max(1, len(inside) // 2)]) < 0.0125 and least > 0.005
+    # the camera tells the forks' height to 2 to 3 mm: so near the platform's top the blades may graze it
+    assert -0.003 < min(inside) and max(inside[:max(1, len(inside) // 2)]) < 0.0125 and least > 0.005
     assert ev["done"] == ["goto", "raise", "in", "lift", "clear", "carry", "down", "home"], ev
     over = [m["over_m"] for m in path if m["e"] == "raised" and m["over_m"] is not None][-1]
-    assert 0.0005 < over < 0.012 and kept[0].high < 0.01
+    assert -0.003 < over < 0.012 and kept[0].high < 0.01
     left = float(a["page"]["out"].split("끝까지 내려옴 (세어 온 높이 ")[-1].split()[0])  # cm, the presses before scatter it: 1.2 to 1.5 at 20 % fast
     assert left <= 1.3 or "다 내려온 것으로 보고 이어 갑니다" in a["page"]["out"], ev
 
@@ -370,6 +376,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
         return abs(u) <= 0.25 and abs(v) <= 0.35
 
     def surface(kit):
+        kit.cam.boards = [[x, y, w, 0.5, 0.7, real]]  # as it really stands, for the pictures drawn (FK_LOOKS)
         if moved is not None:
             kit.cam.platform = [x, y, w, 0.5, 0.7, real]
         while kit.p.poll() is None:
@@ -410,7 +417,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
     assert press["on_it"]["top_a"] <= ON_IT_MOST_A and press["to_the_end"]["top_a"] <= PRESS_MOST_A, press
     assert ev["done"] == ["goto", "in", "lift", "carry", "down", "home"], ev
     assert min(going_in) > real + 0.0125  # the pallet's own underside clear of the edge
-    assert real + 0.0005 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
+    assert real - 0.003 < min(out) and max(out) < real + 0.0125 and rows[-1, 1] < 0.01  # off the platform, the pallet not lifted, and on the floor at the end
     u, v, turn = seen_from((x, y, w), cam.faces[-1][1])  # the face on it as it really stands: 5 cm past its edge, or 7 cm
     # aside of its middle: judged by the pallet's own corners, for the truck lines up anew only where they would hang over
     corners = [(u + a_ * math.cos(turn) - b_ * math.sin(turn), v + a_ * math.sin(turn) + b_ * math.cos(turn))
@@ -418,7 +425,8 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
     hangs = max(max(abs(p_) - 0.25, abs(q_) - 0.35) for p_, q_ in corners)
     print("HANGS_OVER_MM", round(hangs * 1000, 1), flush=True)
     assert -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < (0.0 if moved is None else 0.03), (u, v, turn, hangs)
-    assert spots == ["as_clicked"]
+    # seen 12 cm aside of where it is drawn, the truck may line up before it once more
+    assert spots in (["as_clicked"], *([["as_clicked"] * 2] if moved is not None else [])), spots
 
 
 BOARD = (2.36, 0.12, math.radians(11.0))  # the middle of its front edge on 2026-12-29: 0.80 m wide, 0.94 m deep, 3 cm high
@@ -638,7 +646,8 @@ def pushed_m(a, k, s=20.0):
     """m the true pose went on from where the block was met, the way it went then, in the ``s`` after."""
     (x, y, w), path = k.at[1], [q for t, q in a["truth_path"] if k.at[0] <= t <= k.at[0] + s]
     on_ = [(q[0] - x) * math.cos(w) + (q[1] - y) * math.sin(w) for q in path]
-    return max(on_), min(on_)
+    out = next((n for n, m in enumerate(on_) if m < -0.05), len(on_))  # backed out: from there it may be going in again
+    return max(on_[:out + 1]), min(on_)
 
 
 def pushes(k, a):

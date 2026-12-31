@@ -506,7 +506,7 @@ def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it
     assert lift.high > on + pg.OVER_M  # not let down over the edge
     go.pose = (9.0, 9.0, 0.0)  # another program: the note alone tells
     asyncio.run(pg.clear(go.c, None, go.a, go))
-    assert rolls == [-1, -1] and at[0] - go.pose[0] == pytest.approx(off + pg.EDGE_M, abs=0.03)
+    assert rolls == [-1, -1] and at[0] - go.pose[0] == pytest.approx(off + pg.MARKED_M + pg.EDGE_M, abs=0.03)  # no place on the map here
     kept = pg.noted(go.a)["height_m"]
     assert lift.high > 0.008 and abs(lift.high - kept) < 0.05 and kept >= cm / 100.0 - 1e-9
     # begun again once it is all done: nothing is driven a second time
