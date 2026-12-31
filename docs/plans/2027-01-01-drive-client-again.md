@@ -9,7 +9,8 @@ Seen in a simulated round (one of 38) whose client had ended by the test's own t
 - `teleop_bridge.GotoChild` starts it again after 2 s; 4, 8, 16, 30 s when each ends within a minute; for as long as the console runs. Each start keeps its own report (`goto_drive.json`, `goto_drive_2.json`, ...).
 - The page and the round's tool say that it is being started again, how often it ended and why.
 - The new one begins at the place the last one kept (`goto_here.json`, written once a second while the truck moves), carried by the wheels since (`goto_drive.resume_here`). Its first look asks there first, then the whole map, then what holds there with less of the look on the walls (`look_low`), as a client that had driven the whole time. For another console, or encoders begun anew: the seeds as before.
-- Ended on the way: the truck stands disarmed, the goal stays, and the new client takes it for the same goal. Nobody presses anything.
+- Ended on the way: the truck stands disarmed, the goal stays, and the new client takes it for the same goal and the spot already agreed to (`agreed_spot`). Nobody presses anything.
+- A place the operator said is wrong, or one of several, is not begun at.
 - The scans' own connection closed alone is opened again by the client.
 
 ## The rule that still ends it

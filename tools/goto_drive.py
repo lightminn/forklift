@@ -317,7 +317,12 @@ def keep_here(client, s) -> None:
     """Where the truck is now, kept beside the drive map once a second while it moves: the next session of the same map
     tries it first, so a restart does not ask for the truck back at the survey's start (truck day 2026-12-22)."""
     path, now = getattr(getattr(client, "args", None), "here", None), time.monotonic()
-    if getattr(client, "rivals", None) or getattr(client, "disputed", False):
+    if getattr(client, "rivals", None) or getattr(client, "disputed", False) or getattr(client, "shown", None) is not None:
+        if path is not None and getattr(client, "_here_was", None) is not None:
+            client._here_was = None  # kept again once it is settled, moved or not
+            with contextlib.suppress(OSError, ValueError):  # and what was kept is no place to begin at (``resume_here``)
+                d = json.loads(Path(path).read_text(encoding="utf-8"))
+                Path(path).write_text(json.dumps({**d, "wheel": None}), encoding="utf-8")
         return  # one of several places, or not where the operator showed it: the next session is not told a guess
     if path is None or not client.localized or now < getattr(client, "_here_next", 0.0):
         return
@@ -326,11 +331,14 @@ def keep_here(client, s) -> None:
                         and abs(math.remainder(pose[2] - was[2], 2 * math.pi)) < 0.005):
         return
     client._here_next, client._here_was = now + 1.0, tuple(pose)
+    # the last look accepted in full and the path since, where one with less of it on the walls came after: ``look_low`` goes by it
+    b, m, full = client.belief, getattr(client, "matcher", None), getattr(client, "low_from", None)
+    full = None if full is None or m is None else [list(full[0][0]), b.path_m - full[1]]
     w = wheel_of(s)  # for one started again on the same console: the wheels since then are added (``resume_here``)
     try:
         tmp = Path(path).with_suffix(".tmp")
         tmp.write_text(json.dumps({"map_id": client.dmap.map_id, "rear": [round(float(v), 4) for v in pose],
-                                   "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None),
+                                   "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None), "full": full,
                                    "wall": time.time()}), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
@@ -370,8 +378,19 @@ def resume_here(client, s) -> bool:
     b.track(s)
     b.pose(s)
     client.stood_at, client.lost_at = (b.corr, b.restarts), 0.0
+    if d.get("full"):
+        client.low_from = ((tuple(d["full"][0]), b.restarts), -float(d["full"][1]))  # on this client's path, begun at that place
     client.report["goto"]["resumed"] = {"rear": [round(v, 4) for v in b.last], "since_m": round(w[4] - driven, 3)}
     return True
+
+
+def agreed_spot(s) -> dict | None:
+    """The spot of a goal the truck was handed over for already (the session's ``snap``): a client started again drives to that one
+    and to no other -- a new search from where the truck stands now may find one that nobody agreed to (Codex 2027-01-01 P1)."""
+    g = s.get("goto") or {}
+    goal, snap = g.get("goal") or {}, g.get("snap") or {}
+    handed = goal.get("handed") or (s.get("lease") or {}).get("handoff") == "goto"
+    return dict(snap) if handed and snap.get("pose") is not None and snap.get("goal_id") == goal.get("goal_id") else None
 
 
 def beyond_bound(m, a, b, driven_m: float) -> bool:
@@ -1562,13 +1581,18 @@ class GotoClient:
             if goal and goal["goal_id"] not in self.asked:
                 self.asked[goal["goal_id"]] = time.monotonic()
             if goal and self.localized and goal["goal_id"] not in self.snapped and self.standing(s):
-                snap = await self.snap_for(goal)
-                if snap is not None:
+                snap = agreed_spot(s)
+                if snap is not None:  # handed over with it, to a client that has ended since
                     self.snapped[goal["goal_id"]] = snap
-                    await self.report_localize(snap)
+                else:
+                    snap = await self.snap_for(goal)
+                    if snap is not None:
+                        self.snapped[goal["goal_id"]] = snap
+                        await self.report_localize(snap)
             lease = s.get("lease") or {}
             if (goal and g.get("handoff_ok") and lease.get("holder") is None and lease.get("handoff") == "goto"
-                    and goal["goal_id"] in self.snapped):
+                    and (self.snapped.get(goal["goal_id"]) or {}).get("pose") is not None):
+                self.start_live()  # a goal taken at once after the first look: corrected on its way too
                 reply = await p.request("lease_request", handoff="goto")
                 if reply is not None and reply.get("t") == "ack":
                     p.lease_id = reply["lease_id"]

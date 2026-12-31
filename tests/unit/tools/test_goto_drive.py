@@ -1536,8 +1536,30 @@ def test_a_client_started_again_begins_where_the_one_before_it_left_the_truck(tm
     for other, s in ((client(epoch=8), now), (client(map_id="m2"), now), (client(), _state(0.3, 0.0, 0.1, restarts=1, driven=31.3)),
                      (client(epoch=None), now), (client(), {})):
         assert not gd.resume_here(other, s) and other.belief.corr is None
+    first.low_from, first.matcher = (((0.1, 0.2, 0.3), 0), 30.0), SimpleNamespace()  # the last looks held with less on the walls
+    first._here_next, first._here_was, first.belief.path_m = 0.0, None, 31.0
+    gd.keep_here(first, was)
+    c = client()
+    assert gd.resume_here(c, now) and c.low_from == (((0.1, 0.2, 0.3), 0), -1.0)
+    first.disputed = True  # the operator: it is not there -- the next client is not to begin there either
+    gd.keep_here(first, was)
+    assert not gd.resume_here(client(), now) and gd.here_seed(tmp_path / "goto_here.json", "m1")
+    first.disputed, first._here_next = False, 0.0  # settled, the truck where it was
+    gd.keep_here(first, was)
+    assert gd.resume_here(client(), now)
     (tmp_path / "goto_here.json").write_text('{"rear": [1.0, 0.0, 0.1], "wall": 1}')  # an older one, or by hand
     assert not gd.resume_here(client(), now)
+
+
+def test_a_goal_handed_over_keeps_the_spot_agreed_to_whatever_client_drives():
+    snap = {"goal_id": "g1", "pose": [4.0, 0.0, 0.0], "moved_m": 0.8}
+    s = {"goto": {"goal": {"goal_id": "g1", "handed": True}, "snap": snap}, "lease": {"holder": None, "handoff": None}}
+    assert gd.agreed_spot(s) == snap
+    s["goto"]["goal"]["handed"] = False
+    assert gd.agreed_spot(s) is None  # nobody has agreed yet: looked for from here
+    s["lease"]["handoff"] = "goto"
+    assert gd.agreed_spot(s) == snap
+    assert gd.agreed_spot({**s, "goto": {**s["goto"], "snap": {**snap, "pose": None}}}) is None and gd.agreed_spot({}) is None
 
 
 def test_the_scans_connection_alone_closed_is_opened_again(monkeypatch):
