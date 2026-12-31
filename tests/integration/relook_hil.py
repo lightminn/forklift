@@ -22,7 +22,7 @@ from test_real_run_operating import (LIFT_COUNTED, LIFT_STALL_PROOF, PRODUCT, Op
                                      _motion_bytes, operating)
 from test_real_run_operating_imu import MOUNT, fake, owner_argv, owner_site
 
-from forklift_core.live.real_loop import GO_WAITS_FOR
+from forklift_core.live.real_loop import GO_NO_WAY, GO_WAITS_FOR
 from forklift_core.live.real_run import kind_insert_m
 from forklift_core.live.site_placements import write_placements
 from forklift_core.plant import steer_link
@@ -275,7 +275,8 @@ class Relook:
             # the record grows long: read only where the truck stands with nothing running
             if st["permit"]["state"] == "LATCHED" and st["mission"]["status"] == "idle" and time.monotonic() - read_at > 5.0:
                 read_at = time.monotonic()
-                got = [r for r in self.results()[ended:] if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)]
+                got = [r for r in self.results()[ended:] if r.get("reason") not in ("b_plan_changed", "approach_only_done", *went_on)
+                       and not ("blade_way_blocked" in went_on and GO_NO_WAY.match(str(r.get("reason"))))]  # both are gone on from alike
                 if got:
                     return got[-1], time.monotonic() - t0
             time.sleep(0.05)

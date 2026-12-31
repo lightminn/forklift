@@ -20,5 +20,6 @@ Why the first way was not found in that run is not known: the map of that moment
 
 ## Checks
 
+- The scene tests go on past such an end, as past `blade_way_blocked`.
 - Unit: `test_with_no_way_in_from_where_it_read_the_pallet_it_comes_up_again` (both reasons), `…time_after_time_the_person_is_told`;
   both failed before.
