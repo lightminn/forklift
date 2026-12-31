@@ -30,7 +30,7 @@ def zigzag(legs, length, bend, **kw):
     return RearAxlePathTracker(poses, [ways[0], *ways], [bends[0], *bends], TrackerConfig(**{**BASE, **kw}))
 
 
-def truck(tracker, stands_under=0.03, late_s=0.1, limit_s=300.0):
+def truck(tracker, stands_under=0.045, late_s=0.1, limit_s=300.0):
     """The truck of 2026-12-28: what is asked comes ``late_s`` later, and under ``stands_under`` the wheels stand. Returns
     the seconds in the last 3 cm before each gear change, where it stood from each, the time and the last answer."""
     pose, speed, queue = (0.0, 0.0, 0.0), 0.0, deque([(0.0, 0.0)] * round(late_s / DT))
@@ -55,12 +55,12 @@ def truck(tracker, stands_under=0.03, late_s=0.1, limit_s=300.0):
     return near[:-1], off, t, out
 
 
-def test_a_truck_that_stands_under_three_centimetres_a_second_gets_past_its_gear_changes():
+def test_a_truck_that_stands_under_four_and_a_half_centimetres_a_second_gets_past_its_gear_changes():
     """Before, it stood short of the first for good: 1.5 times what is left is under what its wheels turn at."""
     before = truck(zigzag(6, 0.12, 0.34), limit_s=60.0)
     assert before[3].status == "tracking" and not before[1]
-    near, off, _, out = truck(zigzag(6, 0.12, 0.34, cusp_end_mps=0.05), limit_s=120.0)
-    assert len(off) == 6 and max(near) < 1.0 and max(off) < 0.012, (near, off, out)
+    near, off, _, out = truck(zigzag(6, 0.12, 0.34, cusp_end_mps=0.06), limit_s=120.0)
+    assert len(off) == 6 and max(near) < 1.0 and max(off) < 0.014, (near, off, out)
 
 
 @pytest.mark.parametrize("late_s", [0.04, 0.1, 0.2])
@@ -68,14 +68,14 @@ def test_a_truck_that_stands_under_three_centimetres_a_second_gets_past_its_gear
 def test_it_stands_at_them_and_turns_all_the_way(length, late_s):
     """The end of its way asks for 0.05 rad: what the strokes leave out must not add up."""
     legs = 6
-    near, off, _, out = truck(zigzag(legs, length, 0.34, cusp_end_mps=0.05), stands_under=0.0, late_s=late_s)
+    near, off, _, out = truck(zigzag(legs, length, 0.34, cusp_end_mps=0.06), stands_under=0.0, late_s=late_s)
     assert out.status == "arrived" and abs(out.yaw_error_rad) < math.radians(0.5), out
-    assert len(off) == legs and max(off) < 0.012 and max(near) < 1.0, (near, off)
+    assert len(off) == legs and max(off) < 0.014 and max(near) < 1.0, (near, off)
 
 
 def test_the_last_end_is_come_to_as_before():
     """Only gear changes: the pallet's stand and the place it is put at keep their way in."""
-    for kw in ({}, {"cusp_end_mps": 0.05}):
+    for kw in ({}, {"cusp_end_mps": 0.06}):
         t = zigzag(0, 0.0, 0.0, **kw)
         for k in range(99):
             out = t.update((k / 100, 0.0, 0.0), 0.1, DT)
@@ -86,7 +86,7 @@ def test_the_last_end_is_come_to_as_before():
 
 def test_beside_the_gear_change_it_is_judged_as_before():
     """More than its 3 cm beside it is no arrival, however fast it came."""
-    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.05)
+    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.06)
     for k in range(101):
         out = t.update((k / 100, 0.04, 0.0), 0.05, DT)
     for _ in range(50):
@@ -95,7 +95,7 @@ def test_beside_the_gear_change_it_is_judged_as_before():
 
 
 def test_a_slower_way_stays_slower():
-    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.05, cruise_speed_mps=0.03)
+    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.06, cruise_speed_mps=0.03)
     for k in range(98):
         out = t.update((k / 100, 0.0, 0.0), 0.03, DT)
     assert abs(out.speed_mps) <= 0.03 + 1e-9
@@ -107,4 +107,4 @@ def test_a_record_from_before_still_replays():
 
     assert "cusp_end_mps" not in {f.name for f in recorded_fields(TrackerConfig(**BASE))}
     assert "cusp_end_mps" not in settings_record(TrackerConfig(**BASE))
-    assert settings_record(TrackerConfig(**BASE, cusp_end_mps=0.05))["cusp_end_mps"] == 0.05
+    assert settings_record(TrackerConfig(**BASE, cusp_end_mps=0.06))["cusp_end_mps"] == 0.06

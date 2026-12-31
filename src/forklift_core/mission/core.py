@@ -9869,7 +9869,7 @@ class MissionCore:
     # 0.021 m/s at a 27.8 ms delay bound) above the end creep (0.02) held the truck 11 mm short for good.
     POCKET_END_SLACK_M = 0.008
 
-    CUSP_OVER_M = 0.04  # what the operating stop model takes from 7 cm/s: 5 asked and 2 of the reading's width
+    CUSP_OVER_M = 0.05  # what the operating stop model takes from 8 cm/s: 6 asked and 2 of the reading's width
 
     def _cusp_over(self, tracker) -> int | None:
         """docs/plans/2026-12-31-cusp-ends.md: the way of a leg that ends at a gear change come to at ``real_cusp_end_mps``

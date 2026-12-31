@@ -91,8 +91,8 @@ class TrackerConfig:
     # Left out of a boundary record while off, so the records from before replay (as PlanResult.exit_prefix is).
     short_end_m: float | None = field(default=None, metadata={"record_omit_default": True})
     short_final: bool = field(default=False, metadata={"record_omit_default": True})
-    # The least speed a gear change is come to at (docs/plans/2026-12-31-cusp-ends.md): the truck's wheels stand under 2 to
-    # 4 cm/s, and 1.5 times what is left is under that in the last centimetres. Its braking begins as far before the gear
+    # The least speed a gear change is come to at (docs/plans/2026-12-31-cusp-ends.md): the truck's wheels stand under
+    # 4.5 cm/s, and 1.5 times what is left is under that in the last centimetres. Its braking begins as far before the gear
     # change as it takes from there. Never at the path's last end. None: slower and slower to every end, as before.
     cusp_end_mps: float | None = field(default=None, metadata={"record_omit_default": True})
 

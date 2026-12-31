@@ -10,7 +10,7 @@ from test_real_path_end_hold import LegTo, PermissionLayer, T, transport_core
 from forklift_core.mission.core import MissionCore
 from forklift_core.safety.truth_access import SafetySpeed
 
-ROLLING = SafetySpeed(0.05, 0.065, (1,))  # 5 cm/s and the width of its reading
+ROLLING = SafetySpeed(0.06, 0.075, (1,))  # 6 cm/s and the width of its reading
 
 
 class Leg(LegTo):
@@ -44,15 +44,15 @@ def asked(*occupied, left=0.01, last=False, on=True, phase="transport", speed=RO
     c.obstacle["layer"] = Layer(perm)
     c.trackers[phase] = Leg((left, 0.0, 0.0), last)
     if on:
-        c.options.real_cusp_end_mps = 0.05
-    return c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.05, False, None)
+        c.options.real_cusp_end_mps = 0.06
+    return c.permission(T, (0.0, 0.0, 0.0), 0.0, 0.06, False, None)
 
 
 @pytest.mark.parametrize("phase", ["approach", "transport", "return_home"])
 @pytest.mark.parametrize("left", [0.03, 0.02, 0.01])
-def test_a_gear_change_is_come_to_at_five_centimetres_a_second(phase, left):
+def test_a_gear_change_is_come_to_at_six_centimetres_a_second(phase, left):
     out = asked(left=left, phase=phase)
-    assert not out.obstacle_hold and out.requested_speed == pytest.approx(0.05, abs=0.006), out
+    assert not out.obstacle_hold and out.requested_speed == pytest.approx(0.06, abs=0.007), out
 
 
 def test_without_it_the_same_truck_is_held_there():
@@ -68,7 +68,7 @@ def test_the_ways_own_end_is_as_before(phase):
 def test_a_thing_past_the_gear_change_still_stops_it():
     """The front is 1.29 m ahead: a thing 5 cm past where it will be is not the gear change's to pass."""
     free, stands = asked(left=0.03), asked((1.36, 0.0), left=0.03)
-    assert free.requested_speed > 0.04 and stands.requested_speed == 0.0, (free, stands)
+    assert free.requested_speed > 0.05 and stands.requested_speed == 0.0, (free, stands)
 
 
 def test_the_room_covers_the_stop_from_the_speed_and_its_reading():
@@ -81,4 +81,4 @@ def test_the_room_covers_the_stop_from_the_speed_and_its_reading():
     root = Path(__file__).resolve().parents[3]
     conf = yaml.safe_load((root / "config/real/obstacle_layer_real.yaml").read_text())["permission"]
     model = StoppingModel(conf["latency_s"] + 0.20, conf["decel_mps2"], 0.0)
-    assert model.distance_m(0.07) <= MissionCore.CUSP_OVER_M + 1e-9
+    assert model.distance_m(0.08) <= MissionCore.CUSP_OVER_M + 1e-9
