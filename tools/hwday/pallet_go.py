@@ -1650,21 +1650,37 @@ class Go:
 
     # ---------------------------------------------------------------- a thing in the forks' way
     waits, since, went_aside = False, None, False  # the truck stands for it; monotonic s it was first seen; gone back once for it, or no room to
+    hidden = None  # monotonic s since which the pallet is not read either
 
     def in_way(self, read):
         """What keeps the truck standing where it is, None: nothing. ``read``: this look read the pallet."""
         if not self.waits and not self.went_aside:
             return None  # the loop has its say first: from off the line the way straight on is blocked by the pallet itself
         if not read or self.waits and not self.sure and self.shape.lens(self.pose) <= SURE_LENS_M:
-            return "앞이 가려 팔레트가 안 보입니다"
+            now = time.monotonic()
+            self.hidden = now if self.hidden is None else self.hidden
+            if now - self.hidden < LOOK_AGAIN_S:
+                return "앞이 가려 팔레트가 안 보입니다"
+            self.waits, self.since, self.went_aside, self.hidden = False, None, False, None
+            return None  # so long it may be the place it is looked at from: gone on with as any pallet not read
+        self.hidden = None
         why = next((IN_WAY[x] for x in self.seen.get("stops") or () if x in IN_WAY), None)
         on = self.shape.tip(self.pose) - self.pa.STAND_TIP_M
-        if why is not None and self.shape.way_in_gap(self.pose) < self.loop.gap_go:
-            return None  # off the line: it may be the pallet's own leg
-        if why is not None and self.went_aside and on > self.pa.NEAR_BAND_M and self.nothing_before(self.pose, [
-                self.pa.on_bend(self.pose, min(on, 0.02 * n), 0.0) for n in range(math.ceil(on / 0.02) + 1)]):
-            return None  # gone back, and it is not before the stand: up to it again
-        return why
+        if why is not None and on > self.pa.NEAR_BAND_M:
+            if not self.nothing_before(self.pose, [self.pa.on_bend(self.pose, min(on, 0.02 * n), 0.0) for n in range(math.ceil(on / 0.02) + 1)]):
+                return why  # before the stand already: no part of the pallet, wherever the truck stands
+            if self.went_aside:
+                return None  # up to the stand again
+        return None if self.shape.way_in_gap(self.pose) < self.loop.gap_go else why  # off the line it may be the pallet's own leg
+
+    def back_beside(self):
+        """How far straight back the truck keeps off the walls of an aisle or a trailer beside it, up to BACK_M."""
+        from forklift_core.survey import short_strokes as ss
+
+        for m in (self.pa.BACK_M, 0.20, 0.10) if self.tight is not None else ():
+            if ss.keeps_between([self.pose, self.pa.on_bend(self.pose, -m, 0.0)], self.shape, sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight)):
+                return m
+        return 0.0 if self.tight is not None else self.pa.BACK_M
 
     def wait_on(self, why):
         """The next step while ``why`` keeps it: looked at again, and once, after ASIDE_S, from farther back."""
@@ -1672,11 +1688,13 @@ class Go:
         self.waits, self.since = True, now if self.since is None else self.since
         gone = now - self.since
         aside = gone >= ASIDE_S and not self.went_aside
-        self.c.put("in_way", why=why, s=gone, aside=aside)
-        if aside:
-            self.went_aside = True
+        self.went_aside = self.went_aside or aside
+        back = self.back_beside() if aside else 0.0
+        self.c.put("in_way", why=why, s=gone, back_m=back)
+        if back:
+            self.loop.drives = max(0, self.loop.drives - 1)  # the way up again is not one of the pallet's
             say(f"  {why}: {gone:.0f} s 째 그대로라 한 번 물러나 다시 다가갑니다", big=True)
-            return "shift", -self.pa.BACK_M
+            return "shift", -back
         say(f"  {why} — 치우거나 비키면 스스로 이어 갑니다 ({gone:.0f} s 째 기다립니다)", big=True)
         return ("look",)
 
@@ -1729,8 +1747,9 @@ class Go:
                 say(f"  {how}")
                 do = loop.drove(how)
             elif do[0] == "in":
-                goal, self.since, self.went_aside = do[1], None, False
+                goal, self.since = do[1], None
                 how = await self.go_in(goal)
+                self.went_aside = self.went_aside and self.shape.nearer_tip(self.pose) > 0.0  # not in: not back once more
                 goal = self.short_of or goal
                 say(f"  {how}: 포크 끝이 앞면 {'앞' if self.shape.tip(self.pose) > 0 else '뒤'} {abs(self.shape.tip(self.pose)) * 100:.1f} cm")
                 do = loop.went_in(how, self.pose, goal)

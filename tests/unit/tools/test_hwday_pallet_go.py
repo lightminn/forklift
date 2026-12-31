@@ -132,11 +132,48 @@ def test_a_leg_of_the_pallet_before_the_blades_is_lined_up_for_and_not_waited_fo
     assert asyncio.run(looks_on.run()) == "in" and looks_on.moves == [(4, "drive")]
 
 
-def test_gone_back_it_does_not_drive_up_to_a_thing_before_the_stand(looks_on, monkeypatch):
+@pytest.mark.parametrize("off", [0.0, 0.05])
+def test_gone_back_it_does_not_drive_up_to_a_thing_before_the_stand(looks_on, monkeypatch, off):
+    """Nor to line up, off the line (Codex): before the stand it is no leg of the pallet."""
     monkeypatch.setattr(pg, "SURE_LENS_M", 1.2)  # read for sure from there too
     monkeypatch.setattr(looks_on, "nothing_before", lambda p, way: looks_on.t > 40.0)
-    looks_on.at = lambda t: "blade_way" if t < 60.0 else None
+
+    def at(t):
+        if t == 14.0:
+            looks_on.pose = (looks_on.pose[0], off, 0.0)
+        return "blade_way" if t < 60.0 else None
+
+    looks_on.at = at
     assert asyncio.run(looks_on.run()) == "in" and looks_on.moves == [(12, -0.3), (42, "drive")]
+
+
+def test_the_thing_gone_and_the_pallet_not_read_from_farther_back_it_is_not_waited_for_for_good(looks_on):
+    """What it does with any pallet not read comes after a minute (Codex)."""
+    looks_on.at = lambda t: "blade_way" if t <= 12.0 else "hidden"
+    assert asyncio.run(looks_on.run()) == "not_read" and looks_on.did == [] and 74.0 < looks_on.t < 100.0
+
+
+def test_a_way_in_that_was_not_begun_is_no_reason_to_go_back_once_more(looks_on):
+    ways, into = [], looks_on.go_in
+
+    async def go_in(goal):
+        ways.append(goal)
+        return "play" if len(ways) == 1 else await into(goal)
+
+    looks_on.go_in, seen = go_in, []
+    looks_on.at = lambda t: None if ways and seen.append(t) or len(seen) > 15 or t > 14.0 and not ways else "blade_way"
+    assert asyncio.run(looks_on.run()) == "in" and len(ways) == 2
+    assert [m for _, m in looks_on.moves].count(-0.3) == 1
+
+
+def test_it_goes_back_only_so_far_as_the_wall_beside_it_leaves(looks_on):
+    looks_on.tight, turned = "BESIDE", math.radians(4.0)
+    tail = math.sin(turned) * 0.17 + math.cos(turned) * 0.33  # the rear corner from the axle's middle, to the side
+    looks_on.pose = (*looks_on.pose[:2], turned)
+    looks_on.bounds = type(looks_on.bounds)(looks_on.bounds.x_min_m, looks_on.bounds.x_max_m, -(tail + 0.02 + 0.010), 3.0)
+    assert 0.0 < looks_on.back_beside() < 0.30
+    looks_on.bounds = type(looks_on.bounds)(looks_on.bounds.x_min_m, looks_on.bounds.x_max_m, -tail, 3.0)
+    assert looks_on.back_beside() == 0.0
 
 
 def test_the_pose_goes_on_by_the_wheels_counts(go):
