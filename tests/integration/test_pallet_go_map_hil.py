@@ -661,14 +661,14 @@ CAMERAS_BAD = {"twice-left": dict(near=(0.0, 0.010, 0.6), noise=1.0, seed=3), "t
 @pytest.mark.slow
 @pytest.mark.parametrize("eye", CAMERAS.values(), ids=CAMERAS)
 def test_cameras(run, tmp_path, eye):  # noqa: F811
-    judge(*go(run, tmp_path, until="in", friction=STIFF, **eye), "in")
+    judge(*go(run, tmp_path, until="in", friction=STIFF, drawn=False, **eye), "in")
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("eye", CAMERAS_BAD.values(), ids=CAMERAS_BAD)
 def test_cameras_twice_as_far_off(run, tmp_path, eye):  # noqa: F811
     """In, or given up; the forks touch nothing either way."""
-    judge(*go(run, tmp_path, until="in", friction=STIFF, **eye), "either")
+    judge(*go(run, tmp_path, until="in", friction=STIFF, drawn=False, **eye), "either")
 
 
 @pytest.mark.slow

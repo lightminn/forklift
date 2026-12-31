@@ -227,10 +227,11 @@ class Forks:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("high, fast, slack_ms", [(0.05, 1.1, 320), (0.12, 1.1, 320), (0.12, 1.2, 320), (0.18, 0.9, 320), (0.05, 1.1, 0)])
-def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms):  # noqa: F811
-    """``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count mostly has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
-    case, lip = ROUNDS["0"], 0.05
+@pytest.mark.parametrize("high, fast, slack_ms, marked", [(0.05, 1.1, 320, 0.0), (0.12, 1.1, 320, 0.0), (0.12, 1.2, 320, 0.0), (0.18, 0.9, 320, 0.0), (0.05, 1.1, 0, 0.0),
+                                                          (0.12, 1.0, 320, -0.15)])
+def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms, marked):  # noqa: F811
+    """``marked``: so far (m) before its face it was marked: it comes off the platform as far as where it was read asks for. ``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count mostly has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
+    case, lip = (ROUNDS["0"][0], (marked, 0.0, 0.0), *ROUNDS["0"][2:]), 0.05
     face = before(case[0])
     x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
     platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []

@@ -2191,7 +2191,7 @@ async def raise_to(c, st, a, go):
     else:
         say("포크가 플랫폼 면 바로 위에 있습니다", big=True)
     go.left_off = over if gone_on else None
-    keep_pallet(a, on_m=go.on_m, left_off_m=go.left_off, **off_as_read(a, go))
+    keep_pallet(a, on_m=go.on_m, left_off_m=go.left_off)
 
 
 def carried_height(t, on_m, lift_m):
@@ -2318,6 +2318,8 @@ async def run(c, st, a):
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
                  straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)
+            if go.on_m and (farther := off_as_read(a, go)):
+                keep_pallet(a, **farther)
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)
