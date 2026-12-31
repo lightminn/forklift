@@ -107,7 +107,7 @@ def before(name, spec, middle):
 
 
 def picture(cam: Camera, things):
-    """(disparity px, 0 where there is nothing; where one lens alone sees; the things' upright faces and their tops, under 20 cm) of ``things`` [(boxes, pose)] on the level floor, base_link."""
+    """(disparity px, 0 where there is nothing; where one lens alone sees; the pallet's upright faces and its deck's top) of ``things`` [(boxes, pose)] on the level floor, base_link."""
     rays = cam.rays()
     t, kind = np.full(len(rays), np.inf), np.full(len(rays), -1)
     for i, (boxes, pose) in enumerate(things or [([], (0.0, 0.0, 0.0))]):
@@ -118,7 +118,7 @@ def picture(cam: Camera, things):
     for boxes, pose in things:
         dark |= shadowed(cam, points, boxes, pose)
     d = np.where(t < 9.0, FB / t, 0.0)
-    low = (kind >= 0) & (points[:, 2] < 0.2)
+    low = np.array([len(boxes) > 1 for boxes, _ in things] + [False])[kind]  # the pallet's own: a platform is seen as the floor is
     top = np.zeros(len(rays), bool)
     for i, (boxes, _) in enumerate(things):
         top |= (kind == i) & (np.abs(points[:, 2:3] - [hi[2] for _, hi in boxes]).min(axis=1, initial=1.0) < 0.002)
