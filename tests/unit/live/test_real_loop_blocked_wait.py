@@ -3,6 +3,7 @@ the person is told to clear it, and the job goes on by itself once it is gone.""
 
 import dataclasses
 
+import numpy as np
 import pytest
 from test_real_loop_b_mission import run_until
 from test_real_loop_one_press import arrived_again, camera_at_the_stand, goes_in, notes, press_rig, pressed, put
@@ -22,7 +23,8 @@ def short(monkeypatch):
 
 
 def before_the_pallet(r, sees):
-    """What each C look has before it, by the seconds since the first: "blocked", "hidden" (nothing read) or None."""
+    """What each C look has before it, by the seconds since the first: "blocked", "hidden" (nothing read), "unseen" (read,
+    its openings not looked into), "few" (read in one frame) or None."""
     read, first, looks = r.loop.recognition.worker._read, [], []  # noqa: SLF001
 
     def seen(frames, spec, stage, params, through):
@@ -34,8 +36,12 @@ def before_the_pallet(r, sees):
         looks.append(what)
         if what is None:
             return got
-        return [dataclasses.replace(f, entries=() if what == "hidden" else tuple(
-            dataclasses.replace(e, identity="unconfirmed", reasons=("opening_blocked",), blocked=True) for e in f.entries)) for f in got]
+        if what == "few":
+            return [f if i == 0 else dataclasses.replace(f, entries=()) for i, f in enumerate(got)]
+        says = ({"reasons": ("opening_unobserved",), "openings_through": False} if what == "unseen"
+                else {"identity": "unconfirmed", "reasons": ("opening_blocked",), "blocked": True})
+        return [dataclasses.replace(f, entries=() if what == "hidden" else tuple(dataclasses.replace(e, **says) for e in f.entries))
+                for f in got]
 
     r.loop.recognition.worker = rr.SyncWorker(read=seen)
     return looks
@@ -106,3 +112,51 @@ def test_hidden_whole_for_a_moment_is_waited_for_and_for_good_it_is_a_pallet_not
     r, _ = at_the_stand(lambda s: "blocked" if s < SHUT_S else "hidden")
     run_until(r, lambda: last(r).get("state") in ("waiting", "person"), limit=4000)
     assert last(r).get("why") != "opening_blocked", last(r)
+
+
+def test_openings_seen_blocked_and_then_not_looked_into_are_not_gone_into():
+    """Codex: the face read on, its openings without depth: after a minute it went in on nobody's having seen them free."""
+    r, _ = at_the_stand(lambda s: "blocked" if s < SHUT_S else "unseen" if s < SHUT_S + 3.0 * HIDDEN_S else None)
+    run_until(r, lambda: last(r).get("called"), limit=4000)
+    r.tick(int(2.0 * HIDDEN_S / 0.02))
+    assert last(r)["state"] == "observing", last(r)
+    assert until_over(r)["state"] == "gone_in"
+
+
+def test_the_time_the_page_was_away_is_not_time_hidden():
+    r, _ = at_the_stand(lambda s: "blocked" if s < SHUT_S else "hidden" if s < SHUT_S + 1.8 * HIDDEN_S else None)
+    run_until(r, lambda: r.loop._relook["shut"].get("hidden_ns") if (r.loop._relook or {}).get("shut") else None, limit=4000)  # noqa: SLF001
+    cut(r)
+    r.tick(int(1.2 * HIDDEN_S / 0.02))
+    back(r)
+    end = until_over(r)
+    assert end["state"] == "gone_in", end
+
+
+def test_a_clear_look_that_read_too_few_frames_is_taken_again():
+    r, looks = at_the_stand(lambda s: None)
+    r.loop.recognition.worker = rr.SyncWorker(read=in_turn(r, looks, ["blocked", None, "few", None, None]))
+    end = until_over(r)
+    assert end["state"] == "gone_in", (looks, end)
+
+
+def in_turn(r, looks, says):
+    left, now = list(says), []
+    before_the_pallet(r, lambda s: now[0])
+    seen = r.loop.recognition.worker._read  # noqa: SLF001
+
+    def read(frames, spec, stage, params, through):
+        if stage == "C":
+            now[:] = [left.pop(0) if left else None]
+            looks.append(now[0])
+        return seen(frames, spec, stage, params, through)
+    return read
+
+
+def test_what_each_look_saw_low_is_not_kept_for_ever():
+    r, _ = at_the_stand(lambda s: "blocked")
+    read, floor = r.loop.recognition.worker._read, np.full((40, 2), 0.01)  # noqa: SLF001 -- points in nobody's way
+    r.loop.recognition.worker = rr.SyncWorker(read=lambda *a: [dataclasses.replace(f, low=floor) for f in read(*a)])
+    run_until(r, lambda: last(r).get("looks", 0) > 30, limit=8000)
+    assert r.loop._relook["low"][1]  # noqa: SLF001
+    assert len(r.loop._relook["low"][1]) <= 10  # noqa: SLF001
