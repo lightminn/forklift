@@ -44,6 +44,18 @@ def test_the_steps_are_the_rounds_own():
     assert tuple(pr.stages(r)) == FLOOR and tuple(pr.stages({**r, "on_m": 0.1})) == hr.STAGES
 
 
+def test_a_thing_in_the_forks_way_is_told_with_how_long_it_is_waited_for(capsys):
+    def told(s, aside=False):
+        go = SimpleNamespace(since=pg.time.monotonic() - s, waits=False, went_aside=not aside, c=SimpleNamespace(put=lambda *a, **k: None), pa=SimpleNamespace(BACK_M=0.3))
+        return lambda: pg.Go.wait_on(go, pg.IN_WAY["opening_blocked"])
+
+    for s in (3, 25):
+        said = fed(capsys, told(s))
+        assert said.wait == "포크 구멍이 막혀 보입니다 — 치우거나 비키면 스스로 이어 갑니다" and said.waited == s and hr.code_of(said.wait) == "way_blocked"
+    said = fed(capsys, told(3), told(11, aside=True))
+    assert said.wait is said.waited is None and said.doing == {"code": "step_back"}
+
+
 def test_a_wait_shows_until_the_next_word_and_an_end_stays(capsys):
     async def waited():
         class C:
