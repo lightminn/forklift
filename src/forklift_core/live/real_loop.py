@@ -10718,8 +10718,8 @@ class RealLoop:
                 "limit_s": None if sn is None or sn.get("kind") != "blocked"
                 else float(sn.get("limit_s") or core.GRID_WAIT_S)}
 
-    # In the mock the widths that get there searched again on the way three times at most (2.40 m and up, twenty runs); 2.35 m was
-    # at its fourth after 5 to 12 minutes and never done (docs/plans/2026-12-31-narrow-aisle-approach.md)
+    # In the mock the widths that get there searched again on the way twice at most (2.40 m and up, 21 runs); 2.35 m was
+    # at its fourth after 4 to 11 minutes and never done (six runs) (docs/plans/2026-12-31-narrow-aisle-approach.md)
     APPROACH_AGAIN_SHOWN = 4
 
     def _approach_again_view(self) -> dict | None:

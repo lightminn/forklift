@@ -1166,6 +1166,26 @@ def test_asked_again_from_a_spot_the_least_clearance_comes_first(monkeypatch):
         assert pw._run("plan_approach", {**job, "least_first": first})["result"].success is first
 
 
+def test_the_least_ones_way_being_the_held_one_the_wider_are_searched_too(monkeypatch):
+    """Codex 2026-12-31: the held way again, every time, and the way round at a wider clearance never looked for."""
+    from forklift_core.planning import plan_worker as pw
+
+    _, _, job = _beside(0.20)
+    job = {k: v for k, v in job.items() if k != "short"}
+    job.update(begins=pw.AISLE_LESS_M, least_first=True)
+    asked, whole = [], ba.plan_approach
+
+    def search(*a, **k):
+        asked.append(round(k.get("permit_clearance_m", 0.0), 3))
+        return whole(*a, **k)
+    monkeypatch.setattr(ba, "plan_approach", search)
+    held = pw._run("plan_approach", {**job, "same_as": None})["result"].approach
+    assert asked == [0.04]
+    asked.clear()
+    pw._run("plan_approach", {**job, "same_as": {"poses": held.poses, "remaining_m": float(held.length_m)}})
+    assert asked[0] == 0.04 and len(asked) > 1
+
+
 def test_a_short_move_keeps_off_the_neighbour_as_seen_not_as_the_map_has_it():
     """Codex: both have one name, and the later one replaced the earlier in the check."""
     from types import SimpleNamespace

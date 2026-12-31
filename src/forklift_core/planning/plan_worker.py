@@ -645,6 +645,7 @@ def _run(name: str, payload: dict):
         return _to_begin(pm, payload, _mission(pm, payload))
     if name == "plan_approach":  # 10b-2: B's approach alone
         from forklift_core.planning import b_approach as ba
+        from forklift_core.planning.path_compare import same_as_answer
 
         kwargs = dict(payload["kwargs"])
         permit = kwargs.pop("permit_clearance_m", 0.0)  # asked for after both grids had no way at the planner's own
@@ -660,7 +661,8 @@ def _run(name: str, payload: dict):
             # asked again from the same spot: what the time ended before, last time, comes first
             got = ba.plan_approach(*payload["args"], **{**kwargs, "permit_clearance_m": permit - less, "stop_clearance_m": permit,
                                                         **({} if trace is None else {"trace": []})})
-        if got is None or not got.plan.success:
+        # the very way it is held on is no answer: a wider way round is looked for as before (Codex 2026-12-31)
+        if got is None or not got.plan.success or same_as_answer(got.plan.approach, payload.get("same_as")).get("same_path"):
             got = ba.plan_approach(*payload["args"], **kwargs)
         shut = {} if getattr(got, "shut", None) is None else {"shut": dict(got.shut)}
         if payload.get("tells") and shut:  # told at once; asked for again without ``tells``, for all that is tried below
@@ -705,8 +707,6 @@ def _run(name: str, payload: dict):
                 near_from = got.plan.status if nearer else None
                 got, trace = again, ask.get("trace")
         late = late or spent() or short_late
-        from forklift_core.planning.path_compare import same_as_answer
-
         same = same_as_answer(getattr(got.plan, "approach", None), payload.get("same_as")) if got.plan.success else {}
         ask_ = payload.get("short")
         if ask_ is not None and (not got.plan.success or same.get("same_path") or ask_["first"]):
