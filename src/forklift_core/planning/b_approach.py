@@ -259,7 +259,7 @@ BACK_OFF_STEP_M = 0.01
 # a start this near the pallet's line goes straight on where the planner's own clearance had no way: it stands as much off,
 # at most, within what an arrival is allowed (3 cm, 0.05 rad)
 LINE_M, LINE_RAD = 0.01, 0.01
-READ_BACK_FAR_M = 3.4  # back to read, for a wall: the camera read the pallet from here and not from 4.5 m (HIL, 2026-12-31)
+READ_BACK_FAR_M = 1.2  # back to read, for a wall: the truck's camera reads the pallet for sure to here (58 of 61 looks at 0.8-1.25 m, 3 of 9 beyond, 2026-12-29)
 LINE_LEAST_M = 0.005  # a part of it shorter than this is none: the rounding of a length is no way to drive
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
@@ -643,7 +643,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
                   budget_s: float | None = None, relook_m: float | None = None, relook_bend: dict | None = None,
                   permit_clearance_m: float = 0.0, stop_clearance_m: float = 0.0, back_off_m: float = 0.0,
-                  back_off_least: Rectangle | None = None, back_off_any: bool = False, read_half_rad: float | None = None,
+                  back_off_least: Rectangle | None = None, back_off_any: bool = False, read_half_rad: float | None = None, read_far: bool = False,
                   turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0], farther_m: float = 0.0,
                   _straight_m: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
@@ -673,7 +673,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``read_half_rad`` (docs/plans/2026-12-27-too-close-read-first.md): no search: such a start's straight back alone, on to where
     the pallet's whole face is within this angle of the lens' axis, or as far as there is room (``b_reads_first``): the camera
-    reads the pallet there, and the way is asked anew from it.
+    reads the pallet there, and the way is asked anew from it. ``read_far``: past ``READ_BACK_FAR_M`` too, for a wall.
 
     ``turns_s`` > 0: a way of short turns (``spot_turn``) instead of the search's, looked for this long, on to a short last
     straight of ``turns_straight_m`` (``b_short_turns``). For after the search had none.
@@ -766,10 +766,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         return not polygon_distance(_corners(start, geo.unloaded_footprint), _rect_corners(pallet)) > clearance
 
     def reads():
-        """The straight back alone, to where the lens has the whole face; shut in by something else, no farther than it reads."""
+        """The straight back alone, to where the lens has the whole face; shut in by something else, no farther than it reads (``read_far``:
+        as far as that takes, the place on the map come up to again where it is not read)."""
         from forklift_core.planning.grid_collision import make_checker
 
-        far = float(back_off_m) if too_near() else min(float(back_off_m), READ_BACK_FAR_M - d_now)
+        far = float(back_off_m) if read_far or too_near() else min(float(back_off_m), READ_BACK_FAR_M - d_now)
         if far <= 0.0:
             return done(MissionPlan(False, "approach:invalid_start"))
         whole = make_checker([*search_props, pallet], geo.unloaded_footprint, bounds, occupancy)
