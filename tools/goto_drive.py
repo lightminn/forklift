@@ -161,7 +161,7 @@ BLOCKED_LEGS_MAX = 6  # this many legs of one goal the permit held to a stand: t
 BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not start the truck (the bridge asks at 0.051)
 
 SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again, but for one held where they were made
-WALL_SHORTS = 3  # short moves from one place beside a wall between walls: held there after so many, whoever asked plans anew
+WALL_SHORTS = 3  # short moves from one place beside a wall between walls: held there after so many, one farther back, then whoever asked plans anew
 
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
@@ -1581,13 +1581,13 @@ class GotoClient:
             return "failed", "way_blocked", None
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
-    def short_move(self, pose, held, shorts, grid, footprint, away=False, clearance_m=None, seen=None):
+    def short_move(self, pose, held, shorts, grid, footprint, away=False, clearance_m=None, seen=None, back=False):
         """``survey.goto.short_move`` from here, none made from here before; None: none is left. ``away``: what held it stays
         (a wall, cells never seen) -- the other gear is asked for first, as if that one had been held."""
         tried = [m for at, m in shorts if near(at, pose)]
         return self.G.short_move(pose, (-held[0], held[1]) if away else held, tried, grid, footprint, self.bounds,
                                  min(self.planner.curvature_limit_inv_m, self.track_k),
-                                 clearance_m=(clearance_m or self.planner.clearance_m) + 0.02, platforms=self.platforms(), seen=seen)  # the look moves it a little
+                                 clearance_m=(clearance_m or self.planner.clearance_m) + 0.02, platforms=self.platforms(), seen=seen, back=back)  # the look moves it a little
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -1763,8 +1763,9 @@ class GotoClient:
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
                         walled = not leaves and goal.get("narrow") and sum(near(at, pose) for at, _ in shorts) >= WALL_SHORTS
                         if (again or not leaves and not in_row) and in_row < 3:
-                            nudge = None if walled else self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m,
-                                                                                 seen=beside_of)
+                            back = walled and not any(near(at, pose) and m[2] > max(self.G.SHORT_M) for at, m in shorts)  # farther, once
+                            nudge = None if walled and not back else self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves,
+                                                                                     clearance_m=usual.clearance_m, seen=beside_of, back=back)
                             if nudge is None and again and not leaves and goal.get("narrow"):
                                 # a wall, no way round, no move left, the way tried twice: whoever asked plans anew at once
                                 end, reason = "failed", "way_blocked"

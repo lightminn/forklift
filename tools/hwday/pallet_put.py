@@ -40,6 +40,7 @@ from drive_run import End, say  # noqa: E402
 from forklift_core.plant.put_down import FLOAT_M, OVER_M, ROOM_ABOVE_M, SLOW, Touch, on_platform as lowered_onto, put_limit_m as high_put_m, raised_for_m, slack_m  # noqa: E402
 
 REAR_M, HALF_M = 0.17, 0.36  # the empty truck's behind the rear axle and to each side
+MOVED_M = 0.05  # a stand moved farther than this off the place asked for puts the pallet down as far off
 CLEAR_TIP_M = 0.45  # the tips before the face at the end: the next drive goes round it with 0.25 m and 0.10 m of its own
 AISLE_TIP_M = 0.20  # --aisle: the same there, the next drive turns on the spot
 OUT_TIP_M = 0.05  # --aisle: out of the pallet at the least
@@ -265,7 +266,13 @@ async def goto(c, a):
         left, was_to = (c.state.get("goto") or {}).get("goal") or {}, pg.noted(a).get("drive_to") or {}
         return tuple(was_to["goal"]) if left.get("handed") and left.get("goal_id") == was_to.get("goal_id", 0) else drop(), None
 
-    mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
+    def serves(pose):
+        """Whether a stand as the load lies on the forks is near enough to where it was asked for: moved farther for want of room than a
+        straight one puts the pallet beside its place, it is no such stand."""
+        aside = 0.0 if stand is None else abs(stand[1] * math.cos(stand[2]) - stand[0] * math.sin(stand[2]))
+        return stand is None or not stand[2] or math.dist(pose[:2], drop()[:2]) <= MOVED_M + aside
+
+    mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "SERVES": serves,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     x, y, w = standing(a.at, sh, kept)
@@ -291,7 +298,7 @@ async def goto(c, a):
                 setattr(pg, k, v)
             await pg.goto(c, a)
         except (NoStand, pg.NoWay) as no:
-            if stand is not None and stand[2] and getattr(no, "reason", "no_spot") == "no_spot":
+            if stand is not None and stand[2] and getattr(no, "reason", "no_spot") in ("no_spot", "moved_away"):
                 c.put("platform_stand", why=str(no), pose=here, turned=stand[2])
                 say(f"포크 위 팔레트에 맞춰 {abs(math.degrees(stand[2])):.0f}° 돌려 설 자리가 없어 똑바로 서서 놓습니다")
                 stand = None

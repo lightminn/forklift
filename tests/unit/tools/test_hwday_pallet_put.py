@@ -956,6 +956,26 @@ def test_a_loaded_way_held_by_what_stands_beside_it_is_asked_for_straight(tmp_pa
     assert (asked[-1]["goal"][0] == pytest.approx(4.0, abs=1e-6)) == (yaws[-1] == 90)  # and in the middle of the place
 
 
+@pytest.mark.parametrize(("moved", "beside", "yaws"), [(0.10, -0.10, [96, 90]), (0.03, -0.10, [96]), (0.10, 0.02, [96])])  # straight, the last is 12 cm off
+def test_a_stand_as_crooked_as_the_load_that_is_moved_off_its_place_gives_way_to_a_straight_one(tmp_path, moved, beside, yaws):
+    """HIL 2027-01-01, a trailer's inner row: 2.8 deg on the forks, no room for as crooked a truck beside the wall, the place moved
+    0.3 m: put down there. Straight in the middle of the place there was room, the pallet the 2.8 deg off."""
+    class Moved(Console):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "goto_set" and abs(f["yaw"] - math.pi / 2) > 0.05:
+                x, y, w = self.state["goto"]["snap"]["pose"]
+                self.state["goto"]["snap"]["pose"] = [x, y - moved, w]
+            return r
+
+    pp.pg.note(SimpleNamespace(looks=tmp_path), pose=[-1.0, beside, math.radians(6.0)])
+    c = Moved()
+    there(c, looks=tmp_path)
+    asked = [f for k, f in c.asked if k == "goto_set"]
+    assert [round(math.degrees(f["yaw"])) for f in asked] == yaws
+    assert [k for k, _ in c.asked].count("lease_request") == [k for k, _ in c.asked].count("lease_release")
+
+
 def test_a_loaded_drive_to_a_platform_goes_on_as_one_where_the_platforms_are_not_told_yet(tmp_path, monkeypatch):
     """Codex 2026-12-31: arrived with none told, it was taken for a place on the floor."""
     monkeypatch.setattr(pp, "platform_seen", none_seen)

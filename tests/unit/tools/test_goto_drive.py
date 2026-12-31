@@ -2287,7 +2287,7 @@ def test_with_no_way_round_a_place_held_twice_a_short_move_is_made_and_it_is_pla
 @pytest.mark.parametrize("narrow", [None, 0.005])
 def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow):
     """HIL 2027-01-01, a trailer's door: 0.4 m back, the same way 0.4 m on and held where it was, eleven times over -- those 0.4 m
-    had the short moves begun again from the first. Between walls three of them do: the one that asked has another place to ask for."""
+    had the short moves begun again from the first. Between walls three of them do, and one farther back: the one that asked has another place to ask for."""
     from forklift_core.planning import hybrid_astar
 
     c = _cornered_client(monkeypatch, opens=9.0)
@@ -2304,7 +2304,11 @@ def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow)
     monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
     rec = _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
     tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
-    assert len(set(tried)) == len(tried) and (len(tried) == gd.WALL_SHORTS if narrow else len(tried) > gd.WALL_SHORTS), tried
+    assert len(set(tried)) == len(tried), tried
+    if narrow:  # then once as far back as the way can be driven anew over: 0.4 m is too little to come 6 cm aside in
+        assert len(tried) == gd.WALL_SHORTS + 1 and tried[-1] == (-1, 0, 1.2) and max(m[2] for m in tried[:-1]) <= 0.4, tried
+    else:
+        assert len(tried) > gd.WALL_SHORTS and max(m[2] for m in tried) <= 0.4, tried
     assert rec["reason"] == "way_blocked"
 
 
