@@ -1,15 +1,16 @@
 """TEST ONLY: the D435i's depth of a bundled pallet, the floor and what stands round them, drawn, and spoiled as the truck's own is
 (docs/plans/2027-01-01-mock-camera.md): the run's own reader then reads it, or does not.
 
-The camera measures disparity, not depth: 19.4 px at 1 m, 9.7 at 2 m. What it does to a picture is much the same in pixels wherever
-the pallet stands, so in millimetres it grows with the distance squared by itself:
+The camera measures disparity, not depth: 19.4 px at 1 m, 9.7 at 2 m. The truck's 119 looks of 2026-12-21 to 12-29, each beside its
+own drawing (tools/depth_errors.py), are off by much the same in pixels wherever the pallet stands, so in millimetres it grows with the
+distance squared by itself:
 
-- it matches a window of pixels, so a step of depth (an opening, the deck's front edge, 2 cm high) is smeared over ``smear_px``;
-- ``fixed_px``: an error that stays while the truck stands, alike over ``fixed_wide_px``;
-- ``time_px``: one that is another in every frame, alike over ``time_wide_px``;
-- where only one of its two lenses sees, and in ``holes`` patches, there is no depth.
-
-``ERRORS`` holds the values, from the truck's looks of 2026-12-21 to 12-29 (tools/depth_errors.py)."""
+- it matches a window of pixels: what is nearer is seen ``fat_px`` wider all round (down, across), and every step of depth is laid over
+  ``smear_px``. The pallet's openings and its deck's edge, 2 cm high, are the fewer pixels the farther it stands;
+- ``fixed_px``: an error that stays while the truck stands, alike over ``fixed_wide_px`` (down, across);
+- ``time_px``: one that is another in every frame, alike over ``time_wide_px``, and grows with the distance (so much at 1 m); on
+  the pallet's legs and its deck's edge ``front_px`` more, the less the farther (so much at 1 m);
+- where only one of its two lenses sees there is no depth: beside what stands before something, and at the picture's left edge."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import binary_erosion, gaussian_filter, maximum_filter
 
 from tools.made_looks import THINGS, Camera, boxes_of, drawn, shadowed
 
@@ -31,21 +32,21 @@ INTRINSICS = {"width": 640, "height": 480, "fx": 388.81207, "fy": 388.81207, "pp
 
 @dataclasses.dataclass(frozen=True)
 class Errors:
-    smear_px: float = 2.0
-    fixed_px: float = 0.10
-    fixed_wide_px: float = 5.0
+    fat_px: tuple = (1, 3)
+    smear_px: tuple = (1.5, 2.5)
+    fixed_px: float = 0.095
+    fixed_wide_px: tuple = (5.0, 10.0)
     time_px: float = 0.05
-    time_wide_px: float = 2.0
-    holes: float = 0.01       # the share of the picture, in patches
-    hole_px: float = 4.0
+    time_wide_px: tuple = (4.0, 5.5)
+    front_px: float = 0.19
 
 
 ERRORS = Errors()
 
 
 def _field(rng, shape, wide_px):
-    """A field of spread 1 alike over so many pixels."""
-    e = gaussian_filter(rng.standard_normal(shape, np.float32), wide_px, mode="wrap") if wide_px > 0 else rng.standard_normal(shape, np.float32)
+    """A field of spread 1 alike over so many pixels down and across."""
+    e = gaussian_filter(rng.standard_normal(shape, np.float32), wide_px, mode="wrap")
     return e / max(float(e.std()), 1e-9)
 
 
@@ -79,7 +80,7 @@ def before(name, spec, middle):
 
 
 def picture(cam: Camera, things):
-    """(disparity px, 0 where there is nothing; where one lens alone sees) of ``things`` [(boxes, pose)] on the level floor, base_link."""
+    """(disparity px, 0 where there is nothing; where one lens alone sees; the things' upright faces under 20 cm) of ``things`` [(boxes, pose)] on the level floor, base_link."""
     rays = cam.rays()
     t, kind = np.full(len(rays), np.inf), np.full(len(rays), -1)
     for i, (boxes, pose) in enumerate(things or [([], (0.0, 0.0, 0.0))]):
@@ -90,22 +91,25 @@ def picture(cam: Camera, things):
     for boxes, pose in things:
         dark |= shadowed(cam, points, boxes, pose)
     d = np.where(t < 9.0, FB / t, 0.0)
-    return d.reshape(cam.size), dark.reshape(cam.size)
+    low = (kind >= 0) & (points[:, 2] < 0.2)
+    top = np.zeros(len(rays), bool)
+    for i, (boxes, _) in enumerate(things):
+        top |= (kind == i) & (np.abs(points[:, 2:3] - [hi[2] for _, hi in boxes]).min(axis=1, initial=1.0) < 0.002)
+    return d.reshape(cam.size), dark.reshape(cam.size), (low & ~top).reshape(cam.size)
 
 
 def frames(cam: Camera, things, n: int, *, stand=(0,), seed=(0,), errors: Errors = ERRORS, lift_m=0.0) -> list:
     """``n`` frames of one stand (``stand``: what its lasting error is drawn by; ``seed``: what each frame's own is)."""
-    d, dark = picture(cam, things)
+    d, dark, front = picture(cam, things)
     lasting, own, e = np.random.default_rng(stand), np.random.default_rng(seed), errors
-    d = gaussian_filter(d, e.smear_px) if e.smear_px else d
+    down, across = (2 * v + 1 for v in e.fat_px)
+    d = gaussian_filter(maximum_filter(d, (down, across)), e.smear_px)
+    hole = binary_erosion(dark, np.ones((1, 3), bool)) | (d < FB / 6.0) | (np.arange(cam.size[1]) < d)
     d = d + e.fixed_px * _field(lasting, d.shape, e.fixed_wide_px)
-    hole = dark | (d < FB / 6.0)
-    if e.holes:
-        f = _field(lasting, d.shape, e.hole_px)
-        hole |= f > np.quantile(f, 1.0 - e.holes)
+    each = e.time_px * FB / np.maximum(d, 1.0) + e.front_px * np.maximum(d, 1.0) / FB * gaussian_filter(front.astype(np.float32), e.smear_px)
     out = []
     for _ in range(n):
-        z = FB / np.maximum(d + e.time_px * _field(own, d.shape, e.time_wide_px), 1e-3)
+        z = FB / np.maximum(d + each * _field(own, d.shape, e.time_wide_px), 1e-3)
         out.append({"z16": np.where(hole, 0, np.clip(np.rint(1000.0 * z), 0, 65535)).astype(np.uint16), "depth_scale": 0.001,
                     "intrinsics": INTRINSICS, "lift_m": lift_m})
     return out
