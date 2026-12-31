@@ -5,6 +5,7 @@ without ``RealLoop.wheel_start`` nothing changes."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -201,6 +202,33 @@ def test_the_permissions_own_limit_bounds_the_start(cap):
         r.tick()
     sent = [x["speed_mps"] for x in r.rows if x["t"] == "frame_queued" and x["purpose"] == "drive"]
     assert sent and max(sent) <= 0.04 + 1e-9
+
+
+def test_beside_a_rack_a_start_cut_for_its_own_speed_is_begun_again_slower():
+    """docs/plans/2026-12-31-cusp-ends.md 4: the permission walks the stop of the speed it is asked for. Asked for the
+    tracker's 0.063 it met nothing and allowed 0.089; the start went out at 0.85 of that, was asked for at the next tick,
+    met the rack and was cut by 0.069 -- 1286 times, until the wheels' watch took it for wheels that do not turn and called
+    a person (aisle 2.40 m, seed 72)."""
+    r = rig(StickyWheel(0.05), StickyWheel(0.05))
+    asked = []
+
+    def limit(t, *, cap_mps, **k):
+        asked.append(cap_mps)
+        return (0.0887, "ok") if cap_mps < 0.07 else (0.0694, "occupied")
+
+    r.core.obstacle["layer"].limit = limit
+    r.core.obstacle.update(dumps=4, dumped_phases={"approach", "insert"})  # the rig's layer has no cells to write down
+    before = [w.read for w in r.mcu.wheels]
+    for _ in range(600):
+        for tracker in r.core.trackers.values():
+            tracker.config = replace(tracker.config, cruise_speed_mps=0.063)
+        assert r.tick().branch != "emergency", r.rows[-3:]
+        if r.core.ms.phase == "insert":
+            break
+    cuts = [x for x in r.rows if x["t"] == "frame_queued" and x.get("hold_why") == "hold:occupied"]
+    driven = [abs(w.read - b) * VEH.wheel_radius_m[0] for w, b in zip(r.mcu.wheels, before)]
+    assert max(asked) > 0.07 and min(driven) > 0.10, (max(asked), driven)
+    assert not [x for x in r.rows if x["t"] == "wheels_stand"], len(cuts)
 
 
 def test_the_stall_windows_are_told_to_wait_while_the_wheels_start():

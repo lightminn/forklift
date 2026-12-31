@@ -26,8 +26,9 @@ ROUNDS = {"first": ((-2.2332, -3.3202, 0.36411), (2.7355, -0.5731, R(-2.8)), (2.
 # the LiDAR stood at 178.8 deg (config/real/lidar.yaml said 180.0 that night): what is told less what is
 LIDAR_DEG = 178.8 - yaml.safe_load((te.REPO / "config/real/lidar.yaml").read_text())["mount"]["yaw_deg"]
 # the drive wheels' dry friction as the truck's records have it: a stand left at 0.04-0.08 of duty
-# (docs/validation/2026-12-22-low-speed-start/README.md), a stop dead from 20-40 mm/s (0.15-0.3 rad/s)
-WHEELS = os.environ.get("FK_WHEELS", "0.06:0.08:0.03:0.2")
+# (docs/validation/2026-12-22-low-speed-start/README.md), and from the asks of the operating
+# runs of 2026-12-28 to 12-30 (docs/plans/2026-12-31-cusp-ends.md): rolling, 4 cm/s asked is next to none, 5 is 5 (0.45 rad/s)
+WHEELS = os.environ.get("FK_WHEELS", "0.06:0.08:0.03:0.45")
 # the camera's gyro turns with the truck (its bias in rad/s); FK_GYRO=0: it says 0 on and on, and the heading is the wheels'
 GYRO = None if os.environ.get("FK_GYRO", "1") == "0" else (0.002, 0.0)
 # the camera while the forks go in: "look" (recorded, and what the run makes of it), "side" or "both" steered by (fake_recognition.DeckAsTheTrucks)

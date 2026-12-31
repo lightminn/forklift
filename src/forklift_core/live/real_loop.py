@@ -11743,6 +11743,10 @@ class RealLoop:
     # until the wheel that turns had gone ahead (Codex 2026-12-22 P1; over 36 restarts in B's last 9 cm, model: 9 -> 8
     # ended early, 12 at the supervised 0.06; docs/validation/2026-12-22-low-speed-start/README.md)
     START_CAP_SHARE = 0.85
+    # docs/plans/2026-12-31-cusp-ends.md 4: the permission walks the stop of the speed it is asked for, and the start's is
+    # not asked for before it is sent. One cut for it is begun again at the share of the limit that cut it: at the same
+    # speed it was cut every other tick, until the wheels' watch called a person
+    START_CUT_S = 1.0
 
     def _start_speed(self, now_ns: int, speed: float) -> float:
         """The DRIVE's speed while the wheels are not both turning yet: at least the start's, within the permission's
@@ -11762,6 +11766,10 @@ class RealLoop:
         limit = None if self.core.obstacle is None else self.core.obstacle.get("permission_cap")
         if limit is not None and limit[0] == self._t(now_ns):
             cap = min(cap, self.START_CAP_SHARE * float(limit[1]))
+        cut = self.core.cut_limit
+        if (cut is not None and cut[0] is not None and cut[2] > 0.0 and cut[1] * speed > 0.0
+                and 0.0 <= self._t(now_ns) - cut[0] <= self.START_CUT_S):
+            cap = min(cap, self.START_CAP_SHARE * cut[2])
         return self.wheel_start.command(speed, left_m=None if left is None else float(left()), cap_mps=cap)
 
     def _redrive(self, speed: float, drive, steer):
