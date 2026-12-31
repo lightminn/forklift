@@ -18,7 +18,7 @@ pytest.importorskip("websockets")
 import truck_errors as te  # noqa: E402
 import truck_scene as ts  # noqa: E402
 from forklift_core.live.real_loop import GO_STOPS  # noqa: E402
-from relook_hil import DEPTH, relooking  # noqa: E402
+from relook_hil import DEPTH, looks_of, relooking  # noqa: E402
 from test_narrow_aisle_hil import CASES  # noqa: E402
 from test_operating_aisle_hil import scene as laid  # noqa: E402
 from test_real_run_hil import mcu_model  # noqa: E402,F401
@@ -181,7 +181,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     room_ = s.get("room", ROOM)
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
-    truck = {"seed": seed, "slam": slam, "looks": False if off & {"looks", "all"} else os.environ.get("FK_LOOKS") or ("whole" if "whole" in off else True),
+    truck = {"seed": seed, "slam": slam, "looks": looks_of(off),
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ()), "put": s.get("put", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), foot_turned_deg=s.get("foot_deg", 0.0), scan_ranges="nr1",
                    remembered=[te.comp(s["pallet"], q) for q in s.get("remembered", ())], placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:

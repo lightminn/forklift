@@ -8,13 +8,16 @@
 
 ## 쓰는 법
 
+2027-01-01 부터 이 카메라가 기본입니다. 운용 장면(`test_truck_scenarios_hil.py`), 그날 밤의 판(`test_truck_night_hil.py`), 한 바퀴(`test_pallet_go_map_hil.py`,
+`test_pallet_round_hil.py`)가 모두 이것으로 봅니다. 전의 카메라(늘 읽고 오차만 더함)로 견주려면 `FK_LOOKS=old` 를 붙입니다.
+
 ```bash
-FK_LOOKS=drawn python -m pytest "tests/integration/test_truck_scenarios_hil.py::test_a_scene[b_left-71]" -m "" -q
+python -m pytest "tests/integration/test_truck_scenarios_hil.py::test_a_scene[b_left-71]" -m "" -q
 ```
 
-운용 장면(`test_truck_scenarios_hil.py`), 그날 밤의 판(`test_truck_night_hil.py`), 한 바퀴(`test_pallet_go_map_hil.py`,
-`test_pallet_round_hil.py`)에 듣습니다. 안 쓰면 전과 같습니다. 본 것마다 어디서 몇 장을 읽었고 왜 못 읽었는지 `reads.jsonl` 에 남습니다.
-한 번 보는 데 코어 2–3개로 2–5초가 들어, 여섯 판을 함께 돌릴 때 코어 16개가 알맞습니다(`FK_CAMERA_WORKERS`, 기본 3).
+본 것마다 어디서 몇 장을 읽었고 왜 못 읽었는지 `reads.jsonl` 에 남습니다. 한 번 보는 데 코어 2–3개로 2–5초가 듭니다. 여섯 판을 함께 돌릴 때 코어 16개,
+한 바퀴는 다섯 판에 16개로 돌렸습니다. `FK_CAMERA_WORKERS`(기본 2)는 한 판이 쓰는 그리는 프로세스 수, `FK_LOOKS_SEED` 는 한 바퀴의 오차를 바꿔 뽑는 번호입니다.
+물러났다 다시 넣는 것을 일부러 만드는 시험 둘은 전의 카메라를 그대로 씁니다(`drawn=False`).
 
 - 그리는 것: `tests/integration/made_camera.py`
 - 재는 것: `tools/depth_errors.py` (`measure` 실차 기록, `twins` 같은 자리의 모의, `table` 거리별)
