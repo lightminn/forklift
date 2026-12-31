@@ -342,6 +342,13 @@ test("on the way: the stage, a question only when the vehicle has one, and what 
   assert.equal(told.title, "팔레트 앞을 치워 주세요");
   assert.match(told.text, /47초째 .*스스로 이어서 들어갑니다. STOP/);
   assert.deepEqual([told.running, told.go], [true, undefined]);
+  const way = (m) => ({ goes_on: true, state: "observing", shut: "way_taken", shut_step_m: m, shut_s: 12.4 }); // the look's own move
+  assert.match(card(real({ c_relook: way(0.6) })).text, /앞으로 다가갈 길에 무엇이 있어 .*12초째/);
+  assert.match(card(real({ c_relook: way(-0.1) })).text, /뒤로 물러날 길에 무엇이 있어/);
+  assert.equal(card(real({ c_relook: { ...way(0.6), called: true } })).title, "차 앞을 치워 주세요");
+  const behind = card(real({ c_relook: { ...way(-0.1), shut_s: 47.8, called: true } }));
+  assert.equal(behind.title, "차 뒤를 치워 주세요");
+  assert.match(behind.text, /47초째 .*스스로 이어 갑니다. STOP/);
   const near = { b_mission_warnings: ["b_reverse", "b_backs_off"] };
   assert.match(card(on("approach", near)).text, /팔레트가 가까워 먼저 조금 물러난 뒤/);
   assert.match(card(on("approach", { b_mission_warnings: ["b_backs_off", "b_reads_first"] })).text, /물러나 카메라로 본 뒤 길을 다시 찾습니다/);
