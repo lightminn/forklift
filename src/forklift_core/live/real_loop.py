@@ -16,6 +16,7 @@ import copy
 import dataclasses
 import math
 import numbers
+import re
 import secrets
 import time
 from collections import Counter, deque
@@ -236,6 +237,8 @@ GO_IN_LINE = (None, "far", "off", "not_planned")  # what the insert's own plan i
 GO_VOTES = 2
 # the way in ended before the forks went in, something seen where they would go: come up again and read anew, this often
 GO_BLOCKED = "blade_way_blocked"
+# or before it moved, no way in from where it read the pallet: the same (docs/plans/2026-12-31-way-in-without-a-way.md)
+GO_NO_WAY = re.compile(r"prepare:known:(blocked_by_pallet:[^:]*:)?(approach|insert):")
 # the insert ended with the tips still before the pallet, the camera having the blades end at a leg: lined up again, as often as
 # it takes; after two of them the approach's last straight is this much longer (docs/plans/2026-12-29-lines-up-again.md)
 GO_ASIDE, GO_ASIDES_NEAR, GO_FARTHER_M = "insert_aside", 2, 0.30
@@ -4415,7 +4418,7 @@ class RealLoop:
                 again = (self.relook_last or {}).get("why")
                 rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None, near_rect=None)
                 self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else
-                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE) else "read_back"}))
+                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE) or GO_NO_WAY.match(str(again)) else "read_back"}))
             return
         h = rec_.handoff
         if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
@@ -4649,7 +4652,7 @@ class RealLoop:
             rl.pop(was, None)  # what was asked before the person was called has no say in this press
         rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
-                  stood=(None, 0), broken=None, blocked=None, aside=None, faces=[])
+                  stood=(None, 0), broken=None, blocked=None, aside=None, no_way=None, faces=[])
         if rl.get("shut") is not None:
             rl["shut"].update(since_ns=int(now_ns), clear=0, hidden_ns=None)
         rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
@@ -5029,21 +5032,22 @@ class RealLoop:
 
     def _go_blocked(self, rl: dict | None, row: dict | None = None) -> bool:
         """The joined start's way in ended (``row``: the last mission's result) before the forks went in: something seen where they
-        would go, or their end at a leg."""
+        would go, or their end at a leg, or no way in from where the pallet was read."""
         row = row if row is not None else self.session.results[-1] if self.session.results else {}
         return (rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in" and rl.get("step") == "in"
                 and rl.get("in_mission") is not None and row.get("mission_id") == rl["in_mission"]
-                and row.get("reason") in (GO_BLOCKED, GO_ASIDE) and self.core.commands.status not in self.MISSION_ACTIVE)
+                and (row.get("reason") in (GO_BLOCKED, GO_ASIDE) or GO_NO_WAY.match(str(row.get("reason"))))
+                and self.core.commands.status not in self.MISSION_ACTIVE)
 
     def _go_blocked_again(self, rl: dict, now_ns: int) -> None:
         """The approach once more from here, which backs off first and has the camera read the pallet anew: what one look saw
-        there and no thing stands at is not seen again (truck 2026-12-28). Seen ``GO_WAYS`` times more, the person's; out of
-        line it is lined up again as often as it takes, from the third time on from farther off (lead 2026-12-29)."""
+        there and no thing stands at is not seen again (truck 2026-12-28). Seen, or without a way in, ``GO_WAYS`` times more, the
+        person's; out of line it is lined up again as often as it takes, from the third time on from farther off (lead 2026-12-29)."""
         why = str(self.session.results[-1]["reason"])
-        count = "aside" if why == GO_ASIDE else "blocked"
+        count = "aside" if why == GO_ASIDE else "blocked" if why == GO_BLOCKED else "no_way"
         n = rl[count] = int(rl.get(count) or 0) + 1
-        if why == GO_BLOCKED and n > GO_WAYS:
-            self._relook_person(rl, why, blocked=n)
+        if why != GO_ASIDE and n > GO_WAYS:
+            self._relook_person(rl, why, **{count: n})
             return
         at = self.core.targets.pallets[rl["pallet_id"]].pose
         rl.update(aim=(float(at.x_m), float(at.y_m), float(at.yaw_rad)), near_rect=None, lines=None,
@@ -8947,7 +8951,7 @@ class RealLoop:
                 # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
                 own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
                                                        and last_.get("way_mission") == cmds.mission_id)
-                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked", "aside") if last_.get(k) is not None}
+                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked", "aside", "no_way") if last_.get(k) is not None}
                          if last_.get("goes_on") and own_ else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):

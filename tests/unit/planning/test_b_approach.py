@@ -159,10 +159,143 @@ def test_a_way_with_none_at_the_planners_clearance_is_looked_for_at_the_permissi
               occupancy=grid, permit_clearance_m=0.06, trace=[])
     got = _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
     assert got["result"].success is permit, got["result"].status
-    searched = [r["clearance_m"] for r in got["trace"] if r["stage"] == "approach_search"]
+    searched = [r["clearance_m"] for r in got["trace"] if r["stage"] in ("approach_search", "approach_line")]
     assert searched == [0.10 if plain or not permit else 0.06]
     if plain:
         assert np.array_equal(got["result"].approach.poses, before.plan.approach.poses)
+
+
+def _beside_a_wall(aside_m, turned_rad, gap_m=0.08, d_now=2.3, **more):
+    """The approach's job from 2.3 m before the pallet, ``aside_m`` off its line, a wall ``gap_m`` beside the truck all along."""
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.planning.plan_worker import _run
+
+    at = _start_at(d_now, _plan(2.6).geometry)
+    marks = np.zeros((800, 600), dtype=bool)
+    marks[:, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
+    start = Pose2D(at.x_m, at.y_m + aside_m, turned_rad)
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=OccupancyGrid(-1.0, -3.0, 0.01, marks), permit_clearance_m=0.06, trace=[], **more)
+    return start, _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
+
+
+@pytest.mark.parametrize("d_now, goes", [(0.95, True), (2.3, False)])
+def test_another_pallet_is_judged_on_the_way_straight_on_alone(d_now, goes):
+    """15 cm before the stand, one beside where the usual last straight would begin is behind the truck already (Codex)."""
+    from forklift_core.planning.other_pallets import OtherPallet
+
+    body, fork = (0.02, 0.17, 0.36, 0.0), (1.29, 0.0, 0.10, 0.0)
+    begins = site_poses(PAL, _plan(1.15).geometry)["prealign"]
+    beside = OtherPallet("P2", begins.x_m - body[1] + 0.02, PAL.y_m - 0.30, 0.0, 0.10, 0.10)
+    start, got = _beside_a_wall(0.0, 0.0, d_now=d_now, others=(beside,), truck_parts=(body, fork), back_off_m=1.2)
+    assert got["result"].success is goes, got["result"].status
+    if goes:
+        assert "approach_line" in [r["stage"] for r in got["trace"]] and got["result"].approach.length_m == pytest.approx(0.15)
+        assert got["b"]["straight_m"] == pytest.approx(0.15)
+
+
+@pytest.mark.parametrize("aside_m, turned_rad", [(0.0, 0.0), (-0.003, 0.0003), (-0.006, 0.001)])
+def test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on(monkeypatch, aside_m, turned_rad):
+    """HIL start_by_a_wall, 2026-12-31: 3 mm off its line, 4-7 cm to the wall as marked, the search took 8 s to come back onto the
+    line (the slow ones, up to 46 s, ended with the truck going back instead)."""
+    asked, real = [], ba._search
+    monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))
+    start, got = _beside_a_wall(aside_m, turned_rad)
+    way = got["result"].approach
+    assert got["result"].success and set(np.asarray(way.directions).tolist()) == {1} and not np.any(way.curvatures_inv_m)
+    assert np.allclose(way.poses[0], (start.x_m, start.y_m, turned_rad))
+    # on the stand itself: a stop's replan from millimetres aside is taken only where it ends where the way under way does (Codex)
+    stand = site_poses(PAL, _plan(2.6).geometry)["approach"]
+    assert np.allclose(way.poses[-1], (stand.x_m, stand.y_m, stand.yaw_rad), atol=1e-9)
+    assert 0.06 not in asked
+
+
+@pytest.mark.parametrize("more_m", [0.0, 1e-12, 1e-10, 1e-7])
+def test_a_start_where_the_last_straight_begins_has_no_part_before_it(more_m):
+    """The rounding of 0.30 m made a first part of no length, which no tracker takes (Codex)."""
+    from forklift_core.control.path_tracking import RearAxlePathTracker
+
+    _, got = _beside_a_wall(0.0, 0.0, d_now=C_STOP + ba.B_MIN_STRAIGHT_M + more_m)
+    way = got["result"].approach
+    assert "approach_line" in [r["stage"] for r in got["trace"]]
+    assert np.hypot(*np.diff(way.poses[:, :2], axis=0).T).min() > 1e-3
+    RearAxlePathTracker(way.poses, way.directions, way.curvatures_inv_m)
+
+
+def _marked_beside(d_now, gap_m, begins, half_rad=math.radians(38.0)):
+    """The one press's first question from ``d_now`` before the pallet: 25 cm of a wall marked ``gap_m`` beside the truck."""
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.planning.plan_worker import _run
+
+    start = _start_at(d_now, _plan(2.6).geometry)
+    marks = np.zeros((1200, 600), dtype=bool)
+    i = int((start.x_m + 0.45 + 6.0) / 0.01)
+    marks[i:i + 25, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=OccupancyGrid(-6.0, -3.0, 0.01, marks), permit_clearance_m=0.06, back_off_m=1.2, read_half_rad=half_rad, trace=[],
+              pickup_bounds=Bounds(-6.0, 6.0, -3.0, 3.0))
+    return start, _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw, "tells": True, "begins": begins})
+
+
+def test_a_wall_marked_beside_the_start_is_no_pallet_too_near(monkeypatch):
+    """HIL start_by_a_wall, 2026-12-31: 4 cm from a few marks it searched for 45 s from a metre farther back, where the marks are
+    in the way all the same, and went back to read; the way straight on at the beginning's own clearance was never asked for."""
+    from_, real = [], ba._search
+    monkeypatch.setattr(ba, "_search", lambda s, *a, **k: from_.append(s.x_m) or real(s, *a, **k))
+    start, got = _marked_beside(2.3, 0.03, True)
+    way = got["result"].approach
+    assert got["result"].success and set(np.asarray(way.directions).tolist()) == {1}
+    assert set(from_[1:]) == {start.x_m}  # the first is the helper's own
+
+
+@pytest.mark.parametrize("d_now, reads", [(2.3, True), (3.4, False)])
+def test_shut_in_by_a_wall_it_goes_back_to_read_no_farther_than_it_reads(d_now, reads):
+    """No way from where it stands at any clearance: from farther back the wall is seen anew. Gone back twice, 4.5 m from the
+    pallet, the camera had nothing to read and the run stood to its end (seed 76): from there back and in at once."""
+    start, got = _marked_beside(d_now, 0.0, True)
+    way = got["result"].approach
+    assert got["result"].success and way.directions[1] == -1
+    assert ("b_reads_first" in got["b"]["warnings"]) is reads
+    stand = site_poses(PAL, _plan(2.6).geometry)["approach"]
+    if reads:
+        assert d_now + math.dist(way.poses[0, :2], way.poses[-1, :2]) <= ba.READ_BACK_FAR_M + 1e-9
+    else:
+        assert np.allclose(way.poses[-1, :2], (stand.x_m, stand.y_m), atol=1e-6)
+
+
+def test_from_beside_a_mark_with_no_way_past_it_it_still_backs_out(monkeypatch):
+    """5 mm beside the fork tips, 25 cm before the face, all clear behind: back past the mark and in, once nothing else has a way (Codex)."""
+    from forklift_core.planning import plan_worker as pw
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    start, fp = _start_at(0.55, _plan(2.6).geometry), G.unloaded_footprint
+    marks = np.zeros((1200, 600), dtype=bool)
+    i = int((start.x_m + fp.front_m - 0.05 + 6.0) / 0.01)
+    marks[i:i + 3, math.ceil((fp.half_width_m + 0.005 + 3.0) / 0.01 - 1e-9)] = True
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=OccupancyGrid(-6.0, -3.0, 0.01, marks), permit_clearance_m=0.06, back_off_m=1.2, turns_s=0.2, trace=[],
+              pickup_bounds=Bounds(-6.0, 6.0, -3.0, 3.0))
+    got = pw._run("plan_approach", {"args": (_scenario(start),), "kwargs": kw, "begins": True})
+    assert got["result"].success, got["result"].status
+    assert -1 in np.asarray(got["result"].approach.directions)
+
+
+def test_the_edge_of_the_map_is_no_pallet_too_near():
+    """3.4 m off, askew, a corner 4 cm inside the map's edge: nothing to back off from or to read from farther (Codex)."""
+    at, fp = _start_at(3.4, _plan(2.6).geometry), G.unloaded_footprint
+    start = Pose2D(at.x_m, at.y_m, 0.2)
+    top = start.y_m + fp.front_m * math.sin(0.2) + fp.half_width_m * math.cos(0.2) + 0.04
+    got = ba.plan_approach(_scenario(start), geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP,
+                           lens_to_fork_tip_m=LENS_TO_TIP, permit_clearance_m=0.06, back_off_m=1.2, read_half_rad=math.radians(38.0),
+                           pickup_bounds=Bounds(-6.0, 6.0, -3.0, top))
+    assert not got.plan.success
+
+
+def test_farther_off_its_line_the_way_is_searched_as_before(monkeypatch):
+    asked, real = [], ba._search
+    monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))
+    _, got = _beside_a_wall(-0.03, 0.0)
+    assert 0.06 in asked and "approach_line" not in [r["stage"] for r in got["trace"]]
 
 
 def test_the_target_itself_is_kept_as_far_from_as_before(monkeypatch):
@@ -174,11 +307,16 @@ def test_the_target_itself_is_kept_as_far_from_as_before(monkeypatch):
         return real(start, end, rects, footprint, bounds, config, **k)
 
     monkeypatch.setattr(ba, "_search", spy)
-    _plan(2.6)
-    _plan(2.6, permit_clearance_m=0.06)
+    _plan(2.6, 0.05)
+    _plan(2.6, 0.05, permit_clearance_m=0.06)
     (far, hull), (near, wide) = seen
     assert (far, near) == (0.10, 0.06)
     assert wide.length_m - hull.length_m == pytest.approx(0.08) and wide.width_m - hull.width_m == pytest.approx(0.08)
+    # in line with it no search is made: the straight way keeps as far from it
+    kept, free = [], ba.collision_free_path
+    monkeypatch.setattr(ba, "collision_free_path", lambda poses, rects, *a, **k: kept.append((k["margin_m"], rects[-1])) or free(poses, rects, *a, **k))
+    assert _plan(2.6, permit_clearance_m=0.06).plan.success and len(seen) == 2
+    assert [m for m, _ in kept] == [0.06, 0.06] and {(x.length_m, x.width_m) for _, x in kept} == {(wide.length_m, wide.width_m)}
 
 
 def test_the_target_obstacle_is_the_given_hull():

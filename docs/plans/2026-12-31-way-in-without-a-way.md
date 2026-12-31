@@ -1,0 +1,68 @@
+# No way in from where the pallet was read
+
+## What happened
+
+HIL `start_by_a_wall`, seed 73 (93a42f95e, 2026-12-31). The first way took 45 s to find (0.6 s in an earlier run from the same start)
+and was a way back of 1.14 m, to read the pallet from there. It was read from 3.4 m, in line. The mission that goes in then found no
+way: `prepare:known:approach:invalid_start`, its goal refused as well at every clearance. It ended before it moved, and the truck
+stood 1470 s, to the run's end, with nobody told.
+
+The approach waits for a way and asks again (`_stays_for_a_way`, 2026-12-29). The mission that goes in after the look did not: its
+end was one nobody goes on from.
+
+## Now
+
+Such an end (`prepare:known:approach:…`, `prepare:known:insert:…`, before the truck moved) is taken as something seen in the pocket is:
+the approach once more from here, the pallet read anew at its stand. After two of them the person is told, with the reason. Only for a
+start that goes on by itself; so too with another pallet named in the way. The person's press begins the count anew. A STOP, a cancel or a lost lease end it as before. No rule is added that stops the truck.
+
+## Where the first way's time went
+
+The same scene on 16 seeds: 3 slow first ways (26.6-45.9 s) on main 31dbab3ea, 4 (44.9-46.0 s) on 04bd475a6. The planner's inputs of
+two of 45 s and two of 8.5 s were kept and searched again. In all four the truck stands 0.30 m beside the wall, marked nearer.
+
+**45 s.** A few marks lie 4 cm beside the truck, so that its start is refused at the permission's clearance (6 cm). That was taken for
+standing too near to the pallet: the way was searched from a metre farther back, where the marks are in the way all the same, for
+the whole 45 s. Then it went back to read the pallet, once more from there, and from 4.5 m the camera had nothing to read (seed 76:
+the person was told, the run stood to its end). The last try, 1 cm nearer the marks than they reach, which the mission's beginning
+has for just this, came after the reading and was never asked for.
+
+Now:
+
+- Back first is for a start the pallet's own outline shuts in. For a wall beside the truck the search from farther back is the last of
+  all tries, not the third: past a mark right beside the fork tips there may be no other way (Codex).
+- The beginning's own clearance is tried before going back to read.
+- Where that has no way either, back to read is still tried, for the wall is seen anew from there, but no farther than 3.4 m from the
+  pallet's face (`READ_BACK_FAR_M`: read from there, not from 4.5 m, in the mock runs; a figure of the mock's camera).
+
+**8 s.** The start is free, but the truck stands 2-3 mm off the pallet's line. The search ends on the line exactly and has to steer those
+millimetres away beside the wall. Where the planner's own clearance (10 cm) has no way, a start within 1 cm and 0.6 degrees of the line
+now goes straight on, checked as before at the clearance asked for (`approach_line`). The millimetres are let out evenly on the way, so
+that it ends on the stand itself: a stop's replan is taken only where it ends where the way under way does (Codex). Another pallet is
+judged on this way alone, not on where the usual last straight would have begun behind the truck (Codex).
+
+The four again, and one of 32.5 s from the same runs, on the laptop: all under 0.1 s, all straight on. Any other start is searched as before.
+
+## Checks
+
+- HIL `start_by_a_wall`, seeds 71-78 and 81-88 (mock, not the truck; no contact in any):
+
+| | finished | first ways over 5 s | median | longest |
+|---|---|---|---|---|
+| main 31dbab3ea | 15 of 16 | 3 (26.6-45.9 s) | 198 s | 274 s, one never |
+| e8c5aa000 | 16 of 16 | 0 | 178 s | 202 s |
+
+  The code after it (af5257bc7) differs only where no other try has a way.
+- HIL on af5257bc7 (mock): the 45 operating scenes 42 of 45, no contact. Not finished: the aisles of 2.30 m (on main as well) and
+  2.35 m. `person_who_stays` finished, but the page called the person twice: the truck had gone 13 cm back to read, and the way on was
+  shut by the one who still stood there. Eight seeds each on fb6977647 and main 4cd8b0c7a: no call on either, 0.22-0.23 and 0.21-0.23 m
+  to the person, 265-278 and 261-277 s.
+- Aisles of 2.40 and 2.45 m, five new seeds each: 9 of 10, the tenth (the mock board gone at 6 s) finished when run again, in 404 s.
+- The aisle of 2.35 m is at its limit on both: 0 of 5 in 30 min here, 2 of 5 on main (e349d19a5 and 4cd8b0c7a; 1063 and 1189 s). Too few
+  runs to say it is worse, and left at that (lead 2026-12-31: such an aisle is for the round tool).
+- Units: all but one, whose start is now in line with the pallet so that no search is made; changed to look at both ways, passes.
+- Unit: `test_a_wall_marked_beside_the_start_is_no_pallet_too_near`, `test_shut_in_by_a_wall_it_goes_back_to_read_no_farther_than_it_reads`,
+  `test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on`, `test_farther_off_its_line_the_way_is_searched_as_before`.
+- The scene tests go on past such an end, as past `blade_way_blocked`.
+- Unit: `test_with_no_way_in_from_where_it_read_the_pallet_it_comes_up_again` (both reasons), `…time_after_time_the_person_is_told`;
+  both failed before.

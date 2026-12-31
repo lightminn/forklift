@@ -676,16 +676,20 @@ def _run(name: str, payload: dict):
         tries = [] if near is None else [(near, True)]
         if permit > 0.0:
             tries += [({**k, "permit_clearance_m": permit}, n) for k, n in [(kwargs, False), *tries]]
-        if kwargs.get("relook_m") is None and (half is not None or turns > 0.0):
-            asks = [{"read_half_rad": half}] if half is not None else [
-                {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
-            # short turns stay by the truck: only on what is seen from near, at the permission's clearance
-            tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
+        usual = [(kwargs, False), *tries]
         if less and permit > less:
             # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md); before the stop the
             # permission's own all the same: it would stand the truck short of it (Codex)
             tries += [({**k, "permit_clearance_m": permit - less, "stop_clearance_m": permit}, n)
                       for k, n in [(kwargs, False), *([] if near is None else [(near, True)])][-1:]]
+        out = [({**k, "back_off_any": True}, n) for k, n in usual[-1:] if permit > 0.0 and kwargs.get("back_off_m")]
+        tries += out if half is None else []  # past a mark beside the truck by going back first: a long search, so not before the others
+        if kwargs.get("relook_m") is None and (half is not None or turns > 0.0):
+            asks = [{"read_half_rad": half}] if half is not None else [
+                {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
+            # short turns stay by the truck: only on what is seen from near, at the permission's clearance
+            tries += [({**k, **more}, n) for more in asks for k, n in (usual if half is not None else usual[-1:])]
+        tries += out if half is not None else []
         deadline = kwargs.get("deadline")
 
         def spent() -> bool:  # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too

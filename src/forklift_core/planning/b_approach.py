@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from forklift_core.planning.geometry import Footprint, Pose2D, Rectangle
+from forklift_core.planning.geometry import Footprint, Pose2D, Rectangle, collision_free_path
 from forklift_core.planning.pallet_mission import (
     MissionPlan,
     PalletSite,
@@ -256,6 +256,11 @@ def clipped(hull: Rectangle, clip_m: float) -> Rectangle:
 
 
 BACK_OFF_STEP_M = 0.01
+# a start this near the pallet's line goes straight on where the planner's own clearance had no way: it stands as much off,
+# at most, within what an arrival is allowed (3 cm, 0.05 rad)
+LINE_M, LINE_RAD = 0.01, 0.01
+READ_BACK_FAR_M = 3.4  # back to read, for a wall: the camera read the pallet from here and not from 4.5 m (HIL, 2026-12-31)
+LINE_LEAST_M = 0.005  # a part of it shorter than this is none: the rounding of a length is no way to drive
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
 
@@ -638,7 +643,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
                   budget_s: float | None = None, relook_m: float | None = None, relook_bend: dict | None = None,
                   permit_clearance_m: float = 0.0, stop_clearance_m: float = 0.0, back_off_m: float = 0.0,
-                  back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
+                  back_off_least: Rectangle | None = None, back_off_any: bool = False, read_half_rad: float | None = None,
                   turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0], farther_m: float = 0.0,
                   _straight_m: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
@@ -663,7 +668,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``back_off_m`` > 0 (docs/plans/2026-12-27-too-close-start.md): a start the pallet's rectangle leaves no search from goes
     straight back first, at most this far, and the way is searched from there (``_backs_off``; ``back_off_least``: the
-    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before.
+    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before; ``back_off_any``:
+    one that anything else shuts in goes back first as well.
 
     ``read_half_rad`` (docs/plans/2026-12-27-too-close-read-first.md): no search: such a start's straight back alone, on to where
     the pallet's whole face is within this angle of the lens' axis, or as far as there is room (``b_reads_first``): the camera
@@ -755,19 +761,70 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             return spot_turn.plan(*ask, occupancy=occupancy, deadline=op.sooner(time.monotonic() + turns_s, limit))
         return _search(*ask, occupancy=occupancy, deadline=op.sooner(deadline, limit))
 
+    def too_near() -> bool:
+        """The pallet itself is what the start is too near to, not a wall beside the truck."""
+        return not polygon_distance(_corners(start, geo.unloaded_footprint), _rect_corners(pallet)) > clearance
+
     def reads():
-        """The straight back alone, to where the lens has the whole face."""
+        """The straight back alone, to where the lens has the whole face; shut in by something else, no farther than it reads."""
         from forklift_core.planning.grid_collision import make_checker
 
+        far = float(back_off_m) if too_near() else min(float(back_off_m), READ_BACK_FAR_M - d_now)
+        if far <= 0.0:
+            return done(MissionPlan(False, "approach:invalid_start"))
         whole = make_checker([*search_props, pallet], geo.unloaded_footprint, bounds, occupancy)
         off = None if whole.free((start.x_m, start.y_m, start.yaw_rad), clearance) else _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
-                         float(back_off_m), upto=lambda d: _sees(_reversed_by(start, d), target_pickup, geo, lens_to_fork_tip_m,
+                         far, upto=lambda d: _sees(_reversed_by(start, d), target_pickup, geo, lens_to_fork_tip_m,
                                                                  float(read_half_rad)))
         if off is None or not off["length_m"] > 0.0:
             return done(MissionPlan(False, "approach:invalid_start"))
         backed.update(off, reads=True)
         back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
         return done(MissionPlan(True, "approach_only", approach=back))
+
+    def on_the_line(also):
+        """Straight on to the stand from a start in line with it but for ``LINE_M`` and ``LINE_RAD``, those let out evenly on the
+        way: it ends on the stand itself, as every way asked for again does. None: not so, or not free."""
+        nonlocal straight, geo
+        stand = pickup["approach"]
+        c, s = math.cos(stand.yaw_rad), math.sin(stand.yaw_rad)
+        dx, dy = stand.x_m - start.x_m, stand.y_m - start.y_m
+        ahead, aside, turned = c * dx + s * dy, c * dy - s * dx, math.remainder(stand.yaw_rad - start.yaw_rad, math.tau)
+        if ahead <= LINE_LEAST_M or abs(aside) > min(LINE_M, LINE_RAD * ahead) or abs(turned) > LINE_RAD:
+            return None
+
+        def part(f0, f1):
+            a, b = (Pose2D(start.x_m + f * dx, start.y_m + f * dy, 0.0) for f in (f0, f1))
+            got = _straight_path(a, b, 1)
+            got.poses[:, 2] = start.yaw_rad + turned * np.linspace(f0, f1, len(got.poses))
+            return got
+
+        def free(path, what, body, grid):
+            return collision_free_path(path.poses, what, body, bounds, margin_m=clearance, max_step_m=0.04, occupancy=grid)
+
+        first = 1.0 - straight / ahead if ahead - straight > LINE_LEAST_M else 0.0
+        last, fp = part(first, 1.0), geo.unloaded_footprint
+        docking = docking_occupancy if docking_occupancy is not None else occupancy
+        # each part on what its own search is judged on (the first with the props' keepout); before the stop its own room
+        if not free(last, props + [pallet, *also], fp, docking):
+            return None
+        if stop_clearance_m > clearance and not free(
+                last, props, replace(fp, front_m=fp.front_m + stop_clearance_m - clearance), docking):
+            return None
+        if first > 0.0:
+            before = part(0.0, first)
+            if not free(before, search_props + [pallet, *also], fp, occupancy):
+                return None
+            last = _append_straight(before, last)
+        if others and op.touched(op.gaps(last.poses, truck_parts, others)):
+            return None  # searched as before: a way may have a shorter straight
+        if ahead < straight:  # it stands on its last straight already: what is behind it is not on the way
+            straight = ahead
+            geo = b_geometry(geometry, c_stop_distance_m=c_stop_distance_m, lens_to_fork_tip_m=lens_to_fork_tip_m, straight_m=ahead)
+        note("approach_line", last)
+        if trace is not None:
+            trace[-1]["clearance_m"] = float(clearance)
+        return done(MissionPlan(True, "approach_only", approach=last))
 
     usual = straight, geo
 
@@ -776,8 +833,13 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         straight, geo = usual  # what a way before this one took is that way's
         if read_half_rad is not None:
             return reads()
+        if permit_clearance_m > 0.0 and _straight_m is None and not turns_s > 0.0:
+            # what the search has to come back by is too little to steer by beside a wall (docs/plans/2026-12-31-way-in-without-a-way.md)
+            line = on_the_line(also)
+            if line is not None:
+                return line
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
-        if approach.status == "invalid_start" and back_off_m > 0.0:
+        if approach.status == "invalid_start" and back_off_m > 0.0 and (back_off_any or too_near()):
             off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
                              float(back_off_m))
             if off is not None:
