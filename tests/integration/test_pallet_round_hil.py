@@ -539,6 +539,23 @@ def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name, off):  # noqa
     judge(*round_(run, tmp_path, ROUNDS[name], seed=41, eye=ASKEW[off]))
 
 
+# the pallet turned by 40 deg on the map, its mark right, 12 deg short of it and 20; and by 40 deg before the truck as it stands,
+# the lens 1.1 m off, which the reader searches for since #1326 (45 deg; on pictures turned by hand, not on the truck yet)
+TURNED_40 = {
+    "left": ((2.7, -0.6, 40.0), (0.0, 0.0, 0.0), BEND, None, "turned"), "right": ((2.7, 0.4, -40.0), (0.0, 0.0, 0.0), -BEND, None, "beside"),
+    "left-12": ((2.7, -0.6, 40.0), (0.0, 0.0, -12.0), -BEND, None, "beside"), "right-12": ((2.7, 0.4, -40.0), (0.0, 0.0, 12.0), BEND, None, "turned"),
+    "left-20": ((2.7, -0.6, 40.0), (0.05, 0.05, -20.0), BEND, None, "turned"), "right-20": ((2.7, 0.4, -40.0), (-0.05, 0.05, 20.0), -BEND, None, "beside"),
+    "here-left": ((0.216, -1.581, 40.0), (0.0, 0.0, 0.0), BEND, None, "beside"), "here-right": ((0.216, 1.581, -40.0), (0.0, 0.0, 0.0), -BEND, None, "beside"),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", [int(s) for s in os.environ.get("ROUND_SEEDS", "101").split(",")])
+@pytest.mark.parametrize("name", TURNED_40)
+def test_a_pallet_turned_by_40_deg(run, tmp_path, name, seed):  # noqa: F811
+    judge(*round_(run, tmp_path, TURNED_40[name], seed=seed, eye={"askew": 45.0}))
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("unread, ends", [(6, True), (99, False)], ids=["then-read", "never-read"])
 def test_a_pallet_not_read_is_gone_to_over_the_map_once_more(run, tmp_path, unread, ends):  # noqa: F811
