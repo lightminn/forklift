@@ -380,6 +380,8 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   const long = on({ plan_wait: { phase: "return_home", since_s: 75, detour: true, limit_s: null } });
   assert.equal(long.title, "아직 길을 못 찾았습니다");
   assert.match(long.text, /75초째 .*계속 찾고/);
+  const again = on({ plan_wait: { phase: "approach", since_s: 45, detour: true, limit_s: null, tries: 3 } });
+  assert.match(again.text, /45초째 .*3번째이고, 자리를 조금 옮겨서/);
   const prepare = (since_s) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s, dropped: 0 } });
   assert.match(prepare(12.4).text, /12초째/);
   assert.equal(prepare(59).title, "길을 찾고 있습니다");
@@ -396,6 +398,15 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.equal(shut({ at: [4.2, 1.1] }).title, "팔레트 앞이 막혀 있습니다");
   assert.match(shut({ opened: true }).text, /스스로 출발하니/);
   for (const c of [shut({ at: [4.2, 1.1] }), shut({ status: "approach:invalid_start" }), shut({})]) assert.match(c.text, /치우면 스스로 다시 갑니다. STOP 을 누르면 그만둡니다. 7초째/);
+  // a narrow aisle (docs/plans/2026-12-31-narrow-aisle-approach.md): which search runs, the how manieth, and what else there is to do
+  const first = on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "plan", since_s: 31, search: { narrow: true, long: false, n: 1 } } });
+  assert.equal(first.title, "길을 찾고 있습니다");
+  assert.match(first.text, /31초째.*통로가 좁아 여러 번 방향을 바꾸는 길.*1번째.*STOP 을 누르면 그만둡니다/);
+  const narrow = (search, tries) => on({ mission: { status: "preparing", mission_id: "M1", phase: "idle", end_reason: null }, prepare_wait: { on: "way", since_s: 99, search, no_way: { since_s: 7.6, opened: false, at: null, status: "approach:ladder_stopped", tries, narrow: true } } });
+  assert.equal(narrow({ narrow: true, long: true, n: 2 }, 1).title, "좁은 통로에서 길을 못 찾았습니다");
+  assert.match(narrow({ narrow: true, long: true, n: 2 }, 1).text, /더 촘촘하게.*2번째.*몇 분.*'한 바퀴'/);
+  assert.match(narrow(null, 2).text, /2번 찾았습니다.*'한 바퀴'/);
+  for (const c of [first, narrow({ narrow: true, long: true, n: 2 }, 1), narrow(null, 2)]) assert.doesNotMatch(`${c.title} ${c.text}`, /undefined|NaN|null/);
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
   // the stage's own way, asked for again and again from where it stands (the mock's aisle: five minutes, "옮기고 있습니다")
   const own = (since_s) => on({ live_search: { phase: "return_home", failed: 4, since_s } });

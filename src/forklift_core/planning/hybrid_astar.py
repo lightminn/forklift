@@ -89,8 +89,8 @@ class PlannerConfig:
     margin_ratio: float | None = field(default=None, metadata={"record_omit_default": True})
     # The plain ladder steps a leg search (pallet_mission._search) may take before it stops as ``ladder_stopped``
     # (docs/plans/2026-12-17-map-placement.md 6a: the map screen's check says a hard way within seconds instead of
-    # searching for minutes). plan_hybrid_astar itself ignores it. None (default): off -- the records and the search are
-    # as before.
+    # searching for minutes). 0: with ``spot_turns``, the narrow aisle's own searches alone (docs/plans/2026-12-31-narrow-
+    # aisle-approach.md). plan_hybrid_astar itself ignores it. None (default): off -- the records and the search are as before.
     ladder_steps: int | None = field(default=None, metadata={"record_omit_default": True})
     # A leg search (pallet_mission._search) that found no way tries turning on the spot (spot_turn.plan,
     # docs/plans/2026-12-27-scaled-aisle-trailer.md). plan_hybrid_astar itself ignores it. False (default): off -- the
@@ -145,8 +145,8 @@ class PlannerConfig:
         if self.margin_ratio is not None and not 0.0 < _finite_scalar(self.margin_ratio, "margin_ratio") <= 1.0:
             raise ValueError("margin_ratio must be in (0, 1]")
         if self.ladder_steps is not None and (isinstance(self.ladder_steps, bool) or not isinstance(self.ladder_steps, int)
-                                              or self.ladder_steps < 1):
-            raise ValueError("ladder_steps must be a positive integer")
+                                              or self.ladder_steps < 0):
+            raise ValueError("ladder_steps must be a whole number, 0 or more")
 
 
 def short_leg(config: PlannerConfig, leg: tuple) -> bool:

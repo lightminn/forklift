@@ -285,3 +285,149 @@ def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was(narrow):
     run_until(r, lambda: bool(r.stop_asked) or ended(r))
     name, payload = next((n, p) for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
     assert r.stop_asked and payload["begins"] == (AISLE_LESS_M if narrow else True)
+
+
+def test_the_truck_plans_on_from_a_gear_change_missed_by_4_cm(monkeypatch):
+    """The mock's aisle of 2.45 m, 2026-12-31: a B stood 3.7 and 4.0 cm off a gear change, over the 3 cm the next leg may start from,
+    and each time the mission ended there, five minutes of searching for its first way with it."""
+    from test_real_loop_stop_replan import inject
+
+    from forklift_core.live import real_run
+
+    truck = real_run.core_options({"drive_acceleration_mps2": 0.3}, 0.0, narrow_aisle=True)
+    r = b_rig({**ON, **{k: truck[k] for k in ("real_b_stop_replan", "real_cusp_stand_release", "real_stop_replans") if k in truck}})
+    b_submitted(r)
+    run_until(r, lambda: r.loop._first_drive is not None and r.loop._first_drive["proven"])  # noqa: SLF001
+    inject(r, monkeypatch, "no_progress", phase="approach")
+    monkeypatch.setattr(r.core, "stand_release_open", lambda phase: False)  # over the 3 cm: the next leg does not start from there
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert [p for p, _, _ in r.stop_asked] == ["approach"]
+
+
+def one_press(r):
+    """The job given with the console's one press: it goes on by itself."""
+    r.core.b_request["b"]["goes_on"] = True
+
+
+def test_with_no_way_from_where_it_stands_the_one_press_job_looks_on_and_from_a_little_farther_too(monkeypatch):
+    """HIL 2.45 m aisle, 2026-12-31: ten searches in ten seconds had no way from the same spot, and the job was at its end
+    (docs/plans/2026-12-31-narrow-aisle-approach.md)."""
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+
+    def none(pend):
+        return PlanResult(False, "approach:no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8), np.empty(0), 0.0, 0)
+    r.stop_answers = [none] * 400
+    asked_at, submit = [], r.jobs.submit
+
+    def seen(name, payload):
+        if name == "plan_approach":
+            asked_at.append((r.now / 1e9, "short" in payload))
+        return submit(name, payload)
+    r.jobs.submit = seen
+    start = r.now
+    run_until(r, lambda: ended(r) or r.now - start > 90e9, limit=40000)
+    assert not ended(r), r.core.commands.end_reason
+    late = [a for a in asked_at if a[0] - asked_at[0][0] > r.core.GRID_WAIT_S + 1.0]
+    assert late and all(short for _, short in late) and not asked_at[0][1]
+    assert all(b[0] - a[0] > 5.0 for a, b in zip(late, late[1:], strict=False))  # no longer one a second
+    wait_ = r.loop.real_status(r.now)["plan_wait"]
+    assert wait_["since_s"] > 60.0 and wait_["tries"] >= 3  # from when it stopped, not from the last round
+    assert warned(r, "stop_replan_goes_on")
+    r.stop_answers = []
+    run_until(r, lambda: ended(r))
+    assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+
+
+@pytest.mark.parametrize("why", ["hold_too_short", "approach_end_moved", "back_to_the_camera"])
+def test_with_no_way_on_the_same_press_begins_the_approach_anew_from_there(why):
+    """Codex 2026-12-31: a new way longer than the hold is good for, or only ones that end elsewhere: no end of the job. Run to
+    the next approach's own end: the stop has to be the press's, or nothing is armed again."""
+    from test_real_loop_one_press import arrived_again, press_rig, pressed, put
+
+    r = press_rig(rig_kw={"core_options": {**B_ON, "real_c_relook": True}})
+    put(r)
+    pressed(r)
+    run_until(r, lambda: r.core.ms.phase == "approach" and "approach" in r.core.paths
+              and r.loop._first_drive is not None and r.loop._first_drive["proven"])  # noqa: SLF001
+    r.core.paths["approach"].poses[:, 1] += 0.15
+    if why == "back_to_the_camera":
+        r.core.b_plan = {**(r.core.b_plan or {}), "back_off": {"reads": True}}
+    else:
+        run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+        r.core.paths["approach"].poses[:, 1] -= 0.15
+    if why == "hold_too_short":
+        tracker = r.core.slam["tracker"]
+        tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
+    elif why == "approach_end_moved":
+        r.stop_answers = [moved_end] * 40
+    assert arrived_again(r, 1) == ["b_off_path"]
+    if why == "hold_too_short":
+        tracker.hold_limit_m = 100.0
+    elif why == "back_to_the_camera":
+        r.core.paths["approach"].poses[:, 1] -= 0.15  # the rig's one way
+    assert arrived_again(r, 2) == ["b_off_path", "approach_only_done"]
+
+
+def test_the_short_moves_share_stays_with_other_pallets_on_the_map(monkeypatch):
+    """Codex 2026-12-31: the deadline for the ways round other pallets took the short moves' time as well."""
+    import time as time_
+    from types import SimpleNamespace
+
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+    monkeypatch.setattr(r.core, "_stop_world",
+                        lambda sc, left_s=10.0, long=False: SimpleNamespace(others=SimpleNamespace(budget_s=4.0)))
+    r.stop_answers = [lambda pend: PlanResult(False, "approach:no_path", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                              np.empty(0), 0.0, 0)] * 400
+    r.answer_extras = [{"short_looked": [[1, 0, 0.4]]}] * 400
+    seen, submit = [], r.jobs.submit
+
+    def spy(name, payload):
+        if name == "plan_approach" and "short" in payload:
+            now = time_.monotonic()
+            seen.append((payload["kwargs"]["deadline"] - now, payload["short"]["until"] - now, payload["short"]["looked"]))
+        return submit(name, payload)
+    r.jobs.submit = spy
+    run_until(r, lambda: len(seen) >= 2 or ended(r), limit=20000)
+    assert not ended(r) and all(own < 0.55 * whole for own, whole, _ in seen)
+    assert [looked for *_, looked in seen] == [[[1, 0, 0.4]], [[1, 0, 0.4]]] or seen[1][2] == [[1, 0, 0.4]]
+
+
+def test_in_a_narrow_aisle_the_stop_asks_the_aisles_own_searches_first_and_the_long_ones_later(monkeypatch):
+    """HIL 2.35 m, 2026-12-31: 303 s each for two stops on the way, where the preparation had found its way in 78 s."""
+    from forklift_core.planning import PlanResult
+
+    r = b_rig()
+    pushed_off(r)
+    run_until(r, lambda: r.loop._b_off_stop is not None)  # noqa: SLF001
+    one_press(r)
+    put_back(r)
+    ask = r.core._b_approach_payload  # noqa: SLF001
+
+    def narrow(*a, **kw):
+        out = ask(*a, **kw)
+        return {**out, "args": (*out["args"][:-1], replace(out["args"][-1], spot_turns=True))}
+    r.core._b_approach_payload = narrow  # noqa: SLF001
+    r.stop_answers = [lambda pend: PlanResult(False, "approach:ladder_stopped", np.empty((0, 3)), np.empty(0, dtype=np.int8),
+                                              np.empty(0), 0.0, 0)] * 400
+    steps, submit = [], r.jobs.submit
+
+    def spy(name, payload):
+        if name == "plan_approach":
+            steps.append(payload["args"][-1].ladder_steps)
+        return submit(name, payload)
+    r.jobs.submit = spy
+    run_until(r, lambda: None in steps or ended(r), limit=40000)
+    assert not ended(r) and set(steps[:-1]) == {0} and r.core.stop_need["again"] == 3

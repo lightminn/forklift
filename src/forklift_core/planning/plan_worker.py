@@ -476,7 +476,8 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     """``_short_first`` for the approach to the camera: the truck stands so near something that no way may begin there, or only
     the one it is held on (mocks lkrep4 and dm_rb, 2026-12-27: beside a pillar, ``approach:invalid_start`` every 30 s for 20
     min, a metre free ahead). A short arc first, then a way from its end; none from there: back along it and on along the way
-    it was held on. (the answer, the arc) or (``got``, None)."""
+    it was held on. (the answer, the arc) or (``got``, None). ``from_any``: it stands off its way, with nothing to go back
+    to: one short arc after the other until a way leads on from its end, at the least clearance the asker begins with too."""
     from forklift_core.planning import other_pallets as op
     from forklift_core.planning import pallet_mission as pm
     from forklift_core.planning.geometry import Pose2D
@@ -493,33 +494,58 @@ def _short_approach(ba, payload: dict, kwargs: dict, permit: float, got) -> tupl
     held = np.asarray(ask["way"][0], float)
     ahead = held[np.cumsum(np.r_[0.0, np.hypot(*np.diff(held[:, :2], axis=0).T)]) <= 0.5]
 
+    any_, keeps_off = bool(ask.get("from_any")), False
+
     def clear(poses) -> bool:
-        if others and op.touched(op.gaps(poses, parts, others)):
+        if others and (op.near(poses, parts, others) if keeps_off else op.touched(op.gaps(poses, parts, others))):
             return False
         off = ahead - poses[-1]  # the way the truck is held on is no other place to look from
         return not np.any((np.hypot(off[:, 0], off[:, 1]) <= 0.03) & (np.abs(np.arctan2(np.sin(off[:, 2]), np.cos(off[:, 2]))) <= 0.02))
     low = [(r.x_m, r.y_m, r.yaw_rad, r.length_m, r.width_m) for r in (*pm.scenario_props(world), *(() if pallet is None else (pallet,)))]
     bounds = kwargs.get("pickup_bounds") or world.bounds
-    short = move = None
-    for room in (config.clearance_m, *((permit,) if permit > 0.0 else ())):
-        found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), {tuple(m) for m in ask["tried"]},
-                           kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
-                           clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
-        if found is not None:
-            short, move = found
+    tried, looked = {tuple(m) for m in ask["tried"]}, {tuple(m) for m in ask.get("looked", ())}
+    less = begins_less(payload) if any_ or payload.get("least_first") else 0.0
+    lesser = permit > less > 0.0
+    # off its way, a move that keeps off the pallets by their observation's error goes before one that only does not touch them
+    asks = [(off_, room) for off_ in ((True, False) if any_ and others else (False,))
+            for room in (config.clearance_m, *((permit,) if permit > 0.0 else ()), *((permit - less,) if lesser else ()))]
+    until, over, own = ask["until"], False, set()  # ``own``: this request's
+    while True:
+        short = move = None
+        for keeps_off, room in asks:
+            found = short_move((start.x_m, start.y_m, start.yaw_rad), tuple(ask["held"]), tried | looked | own,
+                               kwargs.get("occupancy"), geometry.unloaded_footprint, bounds, config.curvature_limit_inv_m,
+                               clearance_m=room + SHORT_ROOM_M, platforms=low, clear=clear)
+            if found is not None:
+                short, move = found
+                break
+        if short is None and looked and not over and own <= looked:
+            looked.clear()  # every one was looked from: those of the requests before again
+            ask["looked"], over = [], True
+            continue
+        if short is None:
+            return got, None
+        if any_:  # half of what is left for each: a long search from one leaves the others theirs, or the next request
+            until = time.monotonic() + max(ask["until"] - time.monotonic(), 0.0) / 2
+        record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
+        end = Pose2D(*(float(v) for v in short.poses[-1]))
+        for more_ in ({}, *([{"permit_clearance_m": permit}] if permit > 0.0 else []),
+                      *([{"permit_clearance_m": permit - less, "stop_clearance_m": permit}] if lesser else [])):
+            if time.monotonic() >= until:
+                break
+            on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": until, "trace": [], **more_})
+            if on.plan.success:
+                return dataclasses.replace(on, plan=dataclasses.replace(
+                    on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
+        if not any_:
             break
-    if short is None:
-        return got, None
-    record = {"status": "prefix", "length_m": float(short.length_m), "short_move": [move[0], move[1], float(move[2])]}
-    end = Pose2D(*(float(v) for v in short.poses[-1]))
-    for more_ in ({}, {"permit_clearance_m": permit})[:2 if permit > 0.0 else 1]:
-        if time.monotonic() >= ask["until"]:
+        if not own or time.monotonic() < until:  # one cut off in less than the first's time is not looked from yet
+            looked.add(tuple(move))
+        own.add(tuple(move))
+        ask["looked"] = sorted(looked)
+        if ask["until"] - time.monotonic() < 1.0:
             break
-        on = ba.plan_approach(*payload["args"], **{**kwargs, "start_rear": end, "deadline": ask["until"], "trace": [], **more_})
-        if on.plan.success:
-            return dataclasses.replace(on, plan=dataclasses.replace(
-                on.plan, approach=pm._join_prefix(short, on.plan.approach, record, "start_backoff"))), move
-    if len(held) < 2:
+    if any_ or len(held) < 2:
         return got, None
     poses, directions, curvatures = (np.array(v) for v in ask["way"])
     way = PlanResult(True, "held_way", poses, directions, curvatures, float(np.hypot(*np.diff(poses[:, :2], axis=0).T).sum()), 0)
@@ -629,7 +655,13 @@ def _run(name: str, payload: dict):
             left = max(payload["short"]["until"] - time.monotonic(), 0.0)
             turns = min(turns, left / 4 / len(ba.BACK_OFF_STRAIGHTS_M))
         trace = kwargs.get("trace")
-        got = ba.plan_approach(*payload["args"], **kwargs)
+        got, less = None, begins_less(payload)
+        if payload.get("least_first") and permit > less > 0.0:
+            # asked again from the same spot: what the time ended before, last time, comes first
+            got = ba.plan_approach(*payload["args"], **{**kwargs, "permit_clearance_m": permit - less, "stop_clearance_m": permit,
+                                                        **({} if trace is None else {"trace": []})})
+        if got is None or not got.plan.success:
+            got = ba.plan_approach(*payload["args"], **kwargs)
         shut = {} if getattr(got, "shut", None) is None else {"shut": dict(got.shut)}
         if payload.get("tells") and shut:  # told at once; asked for again without ``tells``, for all that is tried below
             return {"result": got.plan, "trace": trace, "more": True, "b": {"straight_m": got.straight_m, **shut}}
@@ -647,7 +679,6 @@ def _run(name: str, payload: dict):
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in ([(kwargs, False), *tries] if half is not None else [*tries][-1:] or [(kwargs, False)])]
-        less = begins_less(payload)
         if less and permit > less:
             # no other way for a mission that is to begin (docs/plans/2026-12-29-leaves-a-wall.md); before the stop the
             # permission's own all the same: it would stand the truck short of it (Codex)
@@ -683,6 +714,7 @@ def _run(name: str, payload: dict):
             if short is not None:
                 same, late = {"same_path": False, "short_move": list(short)}, False
         return {"result": got.plan, "trace": trace, **same, **({} if near_from is None else {"near_growth": near_from}),
+                **({"short_looked": ask_["looked"]} if (ask_ or {}).get("from_any") and not got.plan.success else {}),
                 # 3b-1: a B stop replan that ran out of its time round the other pallets is asked once more, longer
                 **({"late": True} if late and not got.plan.success else {}),
                 "b": {"straight_m": got.straight_m, "warnings": list(got.warnings), "d_now_m": got.d_now_m,

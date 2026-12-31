@@ -461,13 +461,24 @@ def b_path_hash(poses) -> str:
     return hashlib.sha256(q.tobytes()).hexdigest()[:16]
 
 
+_AROUND = np.radians(np.arange(0.0, 360.0, 0.5))  # with the outline's own four directions, where its growth is sharpest
+
+
 def sweep_reach(footprint, *, speed_mps: float, latency_s: float, decel_mps2: float, kappa_max_inv_m: float,
                 margin_m: float = 0.0) -> float:
-    """How far any outline point may move through the full stop (``b_sweep_refusal``'s bound): ``s (1 + r kappa)``
-    with ``s = v latency + v^2 / (2 a) + margin`` and ``r`` the farthest outline corner from the rear axle."""
+    """How far out of the outline a full stop may bring any part of it, whatever the steering does meanwhile
+    (``b_sweep_refusal``'s bound): with ``s`` the axle's way (``stop_way``), the heading turns by at most ``s kappa`` and the
+    axle moves at most ``s`` along the first heading and ``s^2 kappa / 2`` across it (``_stop_span``'s motions). The most the
+    outline grows in any one direction: its hull then lies inside the outline grown by that much all round. The old bound,
+    ``s (1 + r kappa)``, was how far one point may move: it had the tips' swing to the side come forward too, 0.31 m for 0.20
+    (docs/plans/2026-12-31-narrow-aisle-approach.md)."""
     s = stop_way(speed_mps=speed_mps, latency_s=latency_s, decel_mps2=decel_mps2, margin_m=margin_m)
-    r_max = max(float(np.hypot(q[0], q[1])) for q in _corners((0.0, 0.0, 0.0), footprint))
-    return s * (1.0 + r_max * abs(float(kappa_max_inv_m)))
+    turn = min(s * abs(float(kappa_max_inv_m)), math.pi)
+    corners = _corners((0.0, 0.0, 0.0), footprint)
+    r = np.hypot(corners[:, 0], corners[:, 1])
+    off = np.abs((np.arctan2(corners[:, 1], corners[:, 0]) - _AROUND[:, None] + math.pi) % (2.0 * math.pi) - math.pi)
+    grown = (r * np.cos(np.maximum(0.0, off - turn))).max(axis=1) - (r * np.cos(off)).max(axis=1)
+    return float((grown + s * np.abs(np.cos(_AROUND)) + s * turn / 2.0 * np.abs(np.sin(_AROUND))).max()) + SHAPE_MISS_M
 
 
 def stop_way(*, speed_mps: float, latency_s: float, decel_mps2: float, margin_m: float = 0.0) -> float:
@@ -523,7 +534,7 @@ def _in_area(poses, footprint, area: Rectangle, s_m: float, kappa_max_inv_m: flo
 
 def stop_shape_clear(poses, footprint, hull: Rectangle, s_m: float, kappa_max_inv_m: float) -> bool:
     """Whatever stop begins at any of ``poses``, the outline stays off ``hull`` (docs/plans/2026-12-23-c-near-read.md 2).
-    ``sweep_reach`` counts the tips' swing sideways as coming forward; this is the shape itself, at the same way, delay,
+    ``sweep_reach`` is the most it grows in any direction; this is the shape itself, at the same way, delay,
     deceleration, margin and steering. One side of the hull parts them, or it is refused (never less than it is)."""
     apart = _off_hull(poses, footprint, hull, s_m, kappa_max_inv_m)
     return bool(len(apart)) and bool(apart.all())
@@ -570,9 +581,8 @@ def b_sweep_refusal(rear, footprint, hull: Rectangle | None, area: Rectangle, *,
                     decel_mps2: float, kappa_max_inv_m: float, margin_m: float = 0.0) -> str | None:
     """Both blades (the whole outline) through the full stop (plan 10b-2, Codex rounds 10-18): the rear axle may
     travel ``s = v * latency + v^2 / (2 a)`` along an arc of curvature at most ``kappa_max`` (the steering interval,
-    seeded at the mechanical limits), so every outline point moves at most ``s (1 + r kappa)`` with ``r`` its
-    distance from the rear axle. Refused (``b_sweep_bound``) when that reach meets the target rectangle or leaves the
-    confirmed area. No ``hull``: the area alone."""
+    seeded at the mechanical limits), and no part of the outline comes farther out of it than ``sweep_reach``. Refused
+    (``b_sweep_bound``) when that reach meets the target rectangle or leaves the confirmed area. No ``hull``: the area alone."""
     corners = _corners(rear, footprint)
     x0 = (rear.x_m, rear.y_m) if hasattr(rear, "x_m") else (float(rear[0]), float(rear[1]))
     reach = sweep_reach(footprint, speed_mps=speed_mps, latency_s=latency_s, decel_mps2=decel_mps2,
