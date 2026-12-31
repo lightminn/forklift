@@ -2545,8 +2545,7 @@ def test_a_goals_answer_is_waited_for_longer_than_the_client_looks_for_it():
 @pytest.mark.parametrize("stands_m, aisle", [(0.05, None), (-0.10, None), (-0.25, None), (None, None), (None, 1.7)])
 def test_how_far_it_backs_off_a_platform_is_by_where_the_pallet_was_read(go, stands_m, aisle):
     """Marked with its face 10 cm out before the platform's edge, read ``stands_m`` in from it: so far that none of it is over the platform,
-    and never less than the mark asks for (a place on the map that is late tells too little). None: no place on the map, and 15 cm more
-    but in an aisle."""
+    no farther. None: no place on the map, and 15 cm more than the mark asks for but in an aisle."""
     platform = [0.25, 0.0, 0.0, 0.5, 0.6, 0.18]  # from the map's 0 on
     marked = pg.way_off(platform, [-0.10, 0.0, 0.0], go.shape)
     away = go.shape.axle_tip - 0.27
@@ -2556,4 +2555,4 @@ def test_how_far_it_backs_off_a_platform_is_by_where_the_pallet_was_read(go, sta
     if stands_m is None:
         assert got == pytest.approx(marked + (pg.MARKED_M if aisle is None else 0.0))
     else:
-        assert max(marked, stands_m + go.shape.depth) - 1e-6 <= got < max(marked, stands_m + go.shape.depth) + 0.05
+        assert stands_m + go.shape.depth - 1e-6 <= got < max(0.0, stands_m + go.shape.depth) + 0.05
