@@ -222,6 +222,9 @@ function outOfLine(rl) {
 export function relookLine(status) {
   const rl = status?.c_relook;
   if (!rl) return "";
+  if (rl.state === "observing" && rl.shut === "way_taken") {
+    return `${rl.shut_step_m < 0 ? "뒤로 물러날" : "앞으로 다가갈"} 길에 무엇이 있어 비켜나기를 기다리며 다시 보는 중 · ${Math.floor(rl.shut_s ?? 0)}초째`;
+  }
   if (rl.state === "observing" && rl.shut) {
     return `팔레트 앞에 무엇이 있어 비켜나기를 기다리며 다시 보는 중 · ${Math.floor(rl.shut_s ?? 0)}초째`;
   }

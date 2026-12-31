@@ -453,6 +453,11 @@ function runningCard(st, { stopped, live, job, task, clientId }) {
   }
   if (held) return { ...SELF, title: held[0], text: held[1], mid, side: again || held[0] === NARROW_NO_WAY ? BY_ROUND : [], stage, stopped, running: true };
   const blocked = live && looking(st) && st.c_relook.state === "observing" && st.c_relook.called ? st.c_relook : null;
+  if (blocked?.shut === "way_taken") { // the look's own straight move, before or behind the truck
+    const behind = blocked.shut_step_m < 0;
+    return { ...SELF, title: `차 ${behind ? "뒤를" : "앞을"} 치워 주세요`, text: `팔레트를 다시 보러 ${behind ? "뒤로 물러날" : "앞으로 다가갈"} 길에 무언가 있습니다. ${Math.floor(Number(blocked.shut_s ?? 0))}초째 기다리고 있습니다. 치우고 비켜 주시면 스스로 이어 갑니다. ${QUIT}`,
+      mid, side: [], stage, stopped, running: true };
+  }
   if (blocked) { // docs/plans/2026-12-31-blocked-way-waits.md: the person is told, the job stays
     return { ...SELF, title: "팔레트 앞을 치워 주세요", text: `포크가 들어갈 앞에 무언가 보입니다. ${Math.floor(Number(blocked.shut_s ?? 0))}초째 기다리고 있습니다. 치우고 비켜 주시면 스스로 이어서 들어갑니다. ${QUIT}`,
       mid: `${mid}<p class="note">앞에 아무것도 없는데 계속 이러면 STOP 을 누른 뒤 [카메라 없이 가기]로 가세요.</p>`, side: [], stage, stopped, running: true };
