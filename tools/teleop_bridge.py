@@ -2128,8 +2128,8 @@ class GotoChild:
 
     AGAIN_S, AGAIN_MAX_S, YOUNG_S = 2.0, 30.0, 60.0
 
-    def __init__(self, args, port: int, token: str, record):
-        self.args, self.port, self.token, self.record = args, int(port), token, record
+    def __init__(self, args, port: int, token: str, record, goto=None):
+        self.args, self.port, self.token, self.record, self.goto = args, int(port), token, record, goto
         self.out = (Path(args.record).resolve().parent if args.record else Path.cwd()) / "goto_drive.json"
         self.n, self.ending, self.lock = 0, threading.Event(), threading.Lock()
         self.proc = self._start()
@@ -2137,7 +2137,7 @@ class GotoChild:
 
     def argv(self) -> list[str]:
         # each start's report under its own name: what the one before it did stays
-        out = self.out if self.n <= 1 else self.out.with_name(f"goto_drive_{self.n}.json")
+        self.last = out = self.out if self.n <= 1 else self.out.with_name(f"goto_drive_{self.n}.json")
         return [sys.executable, str(GOTO_DRIVE), "--port", str(self.port), "--drive-map", str(self.args.drive_map),
                 "--here", str(Path(self.args.drive_map).resolve().parent / "goto_here.json"),
                 "--report", str(out), "--vehicle", str(VEHICLE_YAML)]
@@ -2164,7 +2164,10 @@ class GotoChild:
                 return
             wait_s = min(2.0 * wait_s, self.AGAIN_MAX_S) if time.monotonic() - began < self.YOUNG_S else self.AGAIN_S
             print(f"teleop_bridge: the goto client ended ({code}); again in {wait_s:.0f} s", file=sys.stderr, flush=True)
-            self._row(ended=code, again_s=wait_s)
+            why = self._why(code)
+            self._row(ended=code, why=why, again_s=wait_s)
+            if self.goto is not None:
+                self.goto.child_gone = {"why": why, "times": self.n, "again_s": wait_s}
             while not self.ending.wait(wait_s):
                 with self.lock:  # never one more after ``stop``
                     if self.ending.is_set():
@@ -2176,6 +2179,13 @@ class GotoChild:
                         print(f"teleop_bridge: the goto client did not start: {exc}", file=sys.stderr, flush=True)
             if self.ending.is_set():
                 return
+
+    def _why(self, code: int) -> str:
+        """For the page: the client's own word on why it ended, or how it was ended."""
+        try:
+            return self.last.with_suffix(".end").read_text(encoding="utf-8")[:200].translate({ord(c): " " for c in "<>&"})
+        except (OSError, UnicodeDecodeError):
+            return f"신호 {-code}" if code < 0 else f"종료 코드 {code}"
 
     def stop(self, wait_s: float = 5.0) -> None:
         """The goto client ends with the console: asked first, killed after ``wait_s``."""
@@ -2735,7 +2745,7 @@ def _main(argv, stop_asked: dict) -> int:
         server.start()
         started = True
         if drive_meta is not None:
-            goto_child = GotoChild(args, server.port, goto_token, record)
+            goto_child = GotoChild(args, server.port, goto_token, record, bridge.goto)
         if args.start_explorer:
             bridge.survey_finish = args.survey_finish
             bridge.explorer = start_explorer(args, server.port, survey.folder, record)

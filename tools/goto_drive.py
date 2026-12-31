@@ -326,9 +326,11 @@ def keep_here(client, s) -> None:
                         and abs(math.remainder(pose[2] - was[2], 2 * math.pi)) < 0.005):
         return
     client._here_next, client._here_was = now + 1.0, tuple(pose)
+    w = wheel_of(s)  # for one started again on the same console: the wheels since then are added (``resume_here``)
     try:
         tmp = Path(path).with_suffix(".tmp")
         tmp.write_text(json.dumps({"map_id": client.dmap.map_id, "rear": [round(float(v), 4) for v in pose],
+                                   "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None),
                                    "wall": time.time()}), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
@@ -345,6 +347,31 @@ def here_seed(path, map_id) -> list:
         return []
     good = len(rear) == 3 and all(map(math.isfinite, rear)) and d.get("map_id", map_id) == map_id
     return [("here", rear)] if good else []
+
+
+def resume_here(client, s) -> bool:
+    """A client started again while its console ran (``teleop_bridge.GotoChild``): the place the one before it kept, carried by the
+    wheels since, is the belief its first look begins at -- a loaded truck's scans hold there where the whole map is not sure of
+    them (``look_low``). Whether there was such a place; False too for another console, or encoders that began anew."""
+    path, w = getattr(client.args, "here", None), wheel_of(s)
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        rear, was = tuple(float(v) for v in d["rear"]), d["wheel"]
+        x, y, yaw, driven = (float(was[i]) for i in (0, 1, 2, 4))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+    epoch = getattr(client.p, "epoch", None)
+    if (w is None or epoch is None or d.get("epoch") != epoch or d.get("map_id") != client.dmap.map_id or was[3] != w[3] or len(rear) != 3
+            or not all(map(math.isfinite, (*rear, x, y, yaw, driven))) or driven > w[4]):
+        return False
+    b = client.belief
+    b.corr, b.restarts, b.fix_driven = compose(rear, invert((x, y, yaw))), w[3], driven
+    b._last = (w[3], driven)  # the path since then is what the look allows for, not the whole session's
+    b.track(s)
+    b.pose(s)
+    client.stood_at, client.lost_at = (b.corr, b.restarts), 0.0
+    client.report["goto"]["resumed"] = {"rear": [round(v, 4) for v in b.last], "since_m": round(w[4] - driven, 3)}
+    return True
 
 
 def beyond_bound(m, a, b, driven_m: float) -> bool:
@@ -571,6 +598,18 @@ def outline_for(G, footprint, goal: dict):
 
 def planner_for(planner, goal: dict):
     return dataclasses.replace(planner, clearance_m=float(goal["narrow"])) if goal.get("narrow") else planner
+
+
+async def keep_media(p, every_s: float = 0.5) -> None:
+    """The scans' own connection opened again when it alone has closed: the client would wait for a scan for ever."""
+    while p.closed_code is None:
+        await asyncio.sleep(every_s)
+        reader = getattr(p, "_media_reader", None)
+        if reader is None or reader.done():
+            try:
+                await p.open_media()
+            except Exception as exc:  # noqa: BLE001 -- tried again until the console's own connection is gone too
+                p.event("media_not_opened", error=repr(exc))
 
 
 class GotoClient:
@@ -803,6 +842,8 @@ class GotoClient:
         (kept as moves of the map: two places alike stay as far apart wherever the truck stands), except nearer the
         place shown last."""
         self.place_id, pose = place["place_id"], tuple(float(v) for v in place["pose"])
+        if place.get("choose") and not self.drawn and not self.rivals:
+            place = {**place, "choose": False}  # chosen among those of a client that has ended since: looked for there
         self.found = False
         self.belief.armed_m = self.belief.hand_m = 0.0
         self.drove_path = None
@@ -1487,7 +1528,9 @@ class GotoClient:
         await p.open()
         await p.open_media()
         await p.until(lambda s: True, 10, label="first_state")
+        resume_here(self, self.state())
         next_look = next_doubt = 0.0
+        self.media_kept = asyncio.create_task(keep_media(p))
         while p.closed_code is None:
             s = self.state()
             self.track(s)  # the path is counted while the operator drives too (the matcher's budget)
@@ -1538,6 +1581,7 @@ class GotoClient:
                 await self.report_localize()  # the page keeps a fresh "where it is"
                 next_look = time.monotonic() + 1.0
             await asyncio.sleep(0.1)
+        self.media_kept.cancel()
         self.report["close_code"] = p.closed_code
 
     # ------------------------------------------------------------------ driving
@@ -2088,11 +2132,17 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, ended)
     try:
         asyncio.run(go())
+        why = f"연결이 끊김({p.closed_code})"
     except KeyboardInterrupt:
-        report["end"] = "terminated"
+        report["end"] = why = "terminated"
+    except BaseException as exc:
+        why = report["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        raise
     finally:
         if client.live is not None:
             client.live.close()
+        with contextlib.suppress(OSError):  # for the console's page, which starts it again: the report itself is long
+            args.report.with_suffix(".end").write_text(why, encoding="utf-8")
         save()
     return 0
 

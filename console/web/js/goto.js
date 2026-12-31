@@ -222,6 +222,9 @@ const END_TEXT = { arrived: "도착", failed: "멈춤", stopped: "정지됨", re
 const fmtM = (m) => (m >= 1 ? `${m.toFixed(2)} m` : `${Math.round(m * 100)} cm`);
 
 // The card: visible, the chip, the top line (why it stopped or cannot go), the lines, the buttons.
+// The drive client ended and the console starts it again by itself, the truck standing meanwhile.
+export const goneWords = (gone) => `차 자리를 찾는 프로그램이 꺼져 다시 켜고 있습니다 · ${gone.times}번째 · 까닭: ${gone.why} · 차는 서서 기다립니다`;
+
 // sent: the goal_id this page set (null: none); pick: the spot picked on the map ({xy, yaw}) or null; marking: map
 // presses mark a pallet now, so the card does not ask for a spot.
 // noneRight: the operator said the truck is not where it is drawn; askedGo: [이동] pressed before the truck's place was.
@@ -238,6 +241,9 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     // the goto client read another map or drive area than the bridge: the files changed as the session began
     return { visible: true, chip: ["crit", "이동할 수 없음"], lines, buttons, warning,
              top: "지도 파일이 바뀌었습니다 · [이동 모드]를 다시 누르세요" };
+  }
+  if (g.child_gone) {
+    return { visible: true, chip: ["warn", "다시 켜는 중"], lines, buttons, warning, top: goneWords(g.child_gone) };
   }
   const mine = Boolean(goal && sent && goal.goal_id === sent);
   const mode = placeMode(g, { noneRight });

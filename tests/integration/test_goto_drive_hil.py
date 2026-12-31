@@ -404,6 +404,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                    FORKLIFT_GOTO_TOKEN=TOKEN)
         client = subprocess.Popen([sys.executable, str(CLIENT), "--port", str(port),
                                    "--drive-map", str(drive_map), "--report", str(client_path),
+                                   "--here", str(client_path.with_name("goto_here.json")),
                                    # by hand, to compare: only standing looks
                                    *([] if cruise_mps is None else ["--cruise-mps", str(cruise_mps)]),
                                    *([] if q_max_deg is None else ["--q-max-deg", str(q_max_deg)]),

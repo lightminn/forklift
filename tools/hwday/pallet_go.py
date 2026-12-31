@@ -724,7 +724,9 @@ def not_ready(g):
     """What the person does so that the drive over the map can begin, after a console that was started again too."""
     loc = g.get("localize") or {}
     if g.get("child") is False:  # its last word may still say accepted, in the zone
-        return "차 자리를 찾는 프로그램이 연결돼 있지 않음 — 스스로 다시 켜지기를 기다립니다. 1분 넘게 그대로면 콘솔을 껐다 켜세요"
+        gone = g.get("child_gone") or {}
+        told = f" ({gone['times']}번째 꺼짐, 까닭: {gone['why']})" if gone else ""
+        return f"차 자리를 찾는 프로그램이 꺼져 다시 켜는 중임{told} — 차를 그대로 두고 기다리세요. 되풀이되면 콘솔을 껐다 켜세요"
     if g.get("wheels_ok") is False:
         return "콘솔이 켜진 뒤 바퀴가 아직 안 굴렀음 — 화면에서 조종권을 받아 앞뒤로 조금 굴리고, 조종권을 반납하세요"
     if loc.get("candidates"):

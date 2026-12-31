@@ -26,7 +26,8 @@ def started(tmp_path, monkeypatch):
         monkeypatch.setattr(tb.GotoChild, "AGAIN_MAX_S", 0.2)
         rows = []
         args = SimpleNamespace(record=str(tmp_path / "teleop.jsonl"), drive_map=str(tmp_path / "map" / "drive_map.json"))
-        kept.append(tb.GotoChild(args, 1234, "word", SimpleNamespace(put_row=rows.append)))
+        goto = SimpleNamespace(child_gone=None)
+        kept.append(tb.GotoChild(args, 1234, "word", SimpleNamespace(put_row=rows.append), goto))
         return kept[-1], rows
 
     yield make
@@ -53,9 +54,12 @@ def test_a_client_that_ends_is_started_again_and_each_keeps_its_report(started, 
 
 
 def test_one_that_always_ends_is_tried_on_with_longer_waits(started):
-    child, rows = started("raise SystemExit(3)\n")
+    child, rows = started("import sys\nif '_2' in sys.argv[sys.argv.index('--report') + 1]:\n"
+                          "    open(sys.argv[sys.argv.index('--report') + 1][:-5] + '.end', 'w').write('OSError: <map>')\nraise SystemExit(3)\n")
     until(lambda: child.n >= 5)
     waits = [r["again_s"] for r in rows if "ended" in r]
+    assert [r["why"] for r in rows if "ended" in r][:3] == ["종료 코드 3", "OSError:  map ", "종료 코드 3"]
+    assert child.goto.child_gone["times"] >= 4 and child.goto.child_gone["why"] == "종료 코드 3"  # the page's
     assert waits[:3] == [0.1, 0.2, 0.2] and {r["ended"] for r in rows if "ended" in r} == {3}
 
 

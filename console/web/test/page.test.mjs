@@ -1,3 +1,4 @@
+import { goneWords } from "../js/goto.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
@@ -1138,6 +1139,14 @@ const sender = (state) => {
     view: (over = {}) => spotView({ st: s.state, hub: DRIVE, task, tells: { job: null, refused: null }, place: null, sent: "g1", moved: false, nudging: false, relives: false, doing: null, hasLease: s.hasLease, clientId: ME, starting: null, hand: () => ({ driving: true, mid: "stick" }), ...over }) };
   return s;
 };
+
+test("the drive client that ended is told with its reason, on both pages, while the console starts it again", () => {
+  const g = { ...GO(), child: false, ready: false, child_gone: { why: "연결이 끊김(1006)", times: 2, again_s: 4 } };
+  const v = sender(st({ goto: g })).view({ sent: null });
+  assert.match(v.title, /다시 켜고/);
+  assert.match(v.text, /연결이 끊김\(1006\) \(2번째\)/);
+  assert.match(goneWords(g.child_gone), /2번째 · 까닭: 연결이 끊김/);
+});
 
 test("one press sends the truck to the place marked: the control taken, the goal set, the control handed over and not taken back", async () => {
   const s = sender(st({ goto: GO() }));
