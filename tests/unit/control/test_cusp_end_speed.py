@@ -85,13 +85,56 @@ def test_the_last_end_is_come_to_as_before():
 
 
 def test_beside_the_gear_change_it_is_judged_as_before():
-    """More than its 3 cm beside it is no arrival, however fast it came."""
-    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.06)
-    for k in range(101):
-        out = t.update((k / 100, 0.04, 0.0), 0.05, DT)
-    for _ in range(50):
-        out = t.update((1.0, 0.04, 0.0), 0.0, DT)
-    assert t.leg_index == 0 and out.status != "arrived"
+    """More than its 3 cm beside it is no arrival, however fast it came; and it is not driven on past it (Codex q114)."""
+    asked = []
+    for kw in ({}, {"cusp_end_mps": 0.06}):
+        t = zigzag(1, 1.0, 0.0, **kw)
+        for k in range(101):
+            out = t.update((k / 100, 0.04, 0.0), 0.05, DT)
+        for _ in range(50):
+            out = t.update((1.0, 0.04, 0.0), 0.0, DT)
+        assert t.leg_index == 0 and out.status != "arrived"
+        asked.append(out.speed_mps)
+    assert asked[1] == asked[0] <= 0.01
+
+
+def test_missed_beside_and_before_it_the_speed_falls_as_before():
+    """Codex q114: 4 cm beside it, the last centimetre is not driven at 6 cm/s: there is no arriving at its end."""
+    asked = []
+    for kw in ({}, {"cusp_end_mps": 0.06}):
+        t = zigzag(1, 1.0, 0.0, **kw)
+        for k in range(99):
+            t.update((k / 100, 0.04, 0.0), 0.05, DT)
+        for _ in range(50):
+            out = t.update((0.993, 0.04, 0.0), 0.0, DT)
+        asked.append(out.speed_mps)
+    assert asked[1] == pytest.approx(asked[0], abs=1e-9) and asked[0] < 0.012
+
+
+def test_a_heading_only_the_short_end_took_is_judged_again_while_it_brakes():
+    """Codex q114: standing 2 cm short is for a leg that is turned all the way (0.0125 rad). Turned off by 0.02 rad as it brakes,
+    it drives the rest of the leg; the 12 mm of the braking alone are kept."""
+    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.06, short_end_m=0.02)
+    for k in range(98):
+        t.update((k / 100, 0.0, 0.0), 0.06, DT)
+    out = t.update((0.981, 0.0, 0.010), 0.06, DT)
+    assert out.status == "braking"
+    for _ in range(40):
+        out = t.update((0.983, 0.0, 0.020), 0.0, DT)
+    assert t.leg_index == 0 and out.speed_mps > 0.0
+
+
+def test_a_heading_that_is_not_there_yet_is_judged_where_it_was():
+    """Codex q114: at 11 mm before the end 0.051 rad is not refused yet: the last 3 mm turn it."""
+    t = zigzag(1, 1.0, 0.0, cusp_end_mps=0.06, cusp_heading_pending_rad=0.2)
+    for k in range(98):
+        t.update((k / 100, 0.0, 0.051), 0.06, DT)
+    out = t.update((0.989, 0.0, 0.051), 0.06, DT)
+    assert out.status == "tracking" and out.speed_mps > 0.03 and not t._pending
+    t.update((0.9925, 0.0, 0.0495), 0.06, DT)
+    for _ in range(30):
+        t.update((0.995, 0.0, 0.0495), 0.0, DT)
+    assert t.leg_index == 1
 
 
 def test_a_slower_way_stays_slower():
