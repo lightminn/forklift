@@ -153,6 +153,34 @@ def test_the_thing_gone_and_the_pallet_not_read_from_farther_back_it_is_not_wait
     assert asyncio.run(looks_on.run()) == "not_read" and looks_on.did == [] and 74.0 < looks_on.t < 100.0
 
 
+def test_gone_back_from_farther_off_a_rough_look_brings_it_no_farther_on_than_it_stood(looks_on):
+    looks_on.pose = (-(0.42 + looks_on.shape.axle_tip), 0.0, 0.0)
+    looks_on.at, looks_on.stop_s = lambda t: "blade_way", 40.0  # Codex: 37 cm on after 30 back
+    with pytest.raises(pg.End):
+        asyncio.run(looks_on.run())
+    assert looks_on.moves[:2] == [(12, -0.3), (14, 0.3)] and looks_on.did == []
+
+
+def test_a_thing_before_the_stand_is_waited_for_from_the_first_look_on(looks_on, monkeypatch):
+    looks_on.pose = (-(0.45 + looks_on.shape.axle_tip), 0.0, 0.0)  # farther than it goes in from: it would drive up (Codex)
+    monkeypatch.setattr(looks_on, "nothing_before", lambda p, way: looks_on.t > 6.0)
+    looks_on.at = lambda t: "blade_way" if t <= 6.0 else None
+    assert asyncio.run(looks_on.run()) == "in" and looks_on.moves[0][0] == 8
+
+
+def test_each_thing_is_waited_for_from_its_own_beginning(looks_on):
+    """Two of 2 s with a drive between: neither is reason to go back."""
+    def at(t):
+        if t == 4.0:
+            looks_on.pose = (looks_on.pose[0], 0.05, 0.0)
+        if t == 6.0:
+            looks_on.t += 15.0
+        return "blade_way" if t in (2.0, 6.0) else None
+
+    looks_on.at = at
+    assert asyncio.run(looks_on.run()) == "in" and looks_on.t > 20.0 and not any(m == -0.3 for _, m in looks_on.moves)
+
+
 def test_a_way_in_that_was_not_begun_is_no_reason_to_go_back_once_more(looks_on):
     ways, into = [], looks_on.go_in
 

@@ -1650,12 +1650,14 @@ class Go:
 
     # ---------------------------------------------------------------- a thing in the forks' way
     waits, since, went_aside = False, None, False  # the truck stands for it; monotonic s it was first seen; gone back once for it, or no room to
+    aside_tip = 0.0  # where its tips stood before it went back, before the face
     hidden = None  # monotonic s since which the pallet is not read either
 
     def in_way(self, read):
         """What keeps the truck standing where it is, None: nothing. ``read``: this look read the pallet."""
-        if not self.waits and not self.went_aside:
-            return None  # the loop has its say first: from off the line the way straight on is blocked by the pallet itself
+        first = not self.waits and not self.went_aside
+        if first and not (read and self.sure):
+            return None
         if not read or self.waits and not self.sure and self.shape.lens(self.pose) <= SURE_LENS_M:
             now = time.monotonic()
             self.hidden = now if self.hidden is None else self.hidden
@@ -1665,13 +1667,17 @@ class Go:
             return None  # so long it may be the place it is looked at from: gone on with as any pallet not read
         self.hidden = None
         why = next((IN_WAY[x] for x in self.seen.get("stops") or () if x in IN_WAY), None)
-        on = self.shape.tip(self.pose) - self.pa.STAND_TIP_M
+        if why is None and self.sure:
+            self.since = None  # gone: a next one is waited for from its own beginning
+        on, off = self.shape.tip(self.pose) - self.pa.STAND_TIP_M, self.shape.way_in_gap(self.pose) < self.loop.gap_go
+        if first and off:
+            return None  # the loop has its say: from off the line the way straight on is not the truck's
         if why is not None and on > self.pa.NEAR_BAND_M:
             if not self.nothing_before(self.pose, [self.pa.on_bend(self.pose, min(on, 0.02 * n), 0.0) for n in range(math.ceil(on / 0.02) + 1)]):
                 return why  # before the stand already: no part of the pallet, wherever the truck stands
-            if self.went_aside:
-                return None  # up to the stand again
-        return None if self.shape.way_in_gap(self.pose) < self.loop.gap_go else why  # off the line it may be the pallet's own leg
+            if first or self.went_aside:
+                return None  # up to the stand
+        return None if first or off else why  # off the line it may be the pallet's own leg
 
     def back_beside(self):
         """How far straight back the truck keeps off the walls of an aisle or a trailer beside it, up to BACK_M."""
@@ -1692,6 +1698,7 @@ class Go:
         back = self.back_beside() if aside else 0.0
         self.c.put("in_way", why=why, s=gone, back_m=back)
         if back:
+            self.aside_tip = self.shape.tip(self.pose)
             self.loop.drives = max(0, self.loop.drives - 1)  # the way up again is not one of the pallet's
             say(f"  {why}: {gone:.0f} s 째 그대로라 한 번 물러나 다시 다가갑니다", big=True)
             return "shift", -back
@@ -1724,6 +1731,9 @@ class Go:
                     continue
                 self.waits = False
                 do = loop.looked(read, self.pose, self.sure, "blade_way" in (self.seen.get("stops") or ()))
+                if self.went_aside and not self.sure and do[0] == "shift" and do[1] > 0.0:  # no farther on than it stood: the thing may be right there
+                    to = self.shape.tip(self.pose) - self.aside_tip
+                    do = ("shift", min(do[1], to), *do[2:]) if to >= ROOM_M else ("look",)
                 say(f"  {loop.said} → {' '.join(str(x) for x in do)}")
                 hard = [x for x in self.seen.get("stops") or () if x not in ("gap", "not_read")]
                 blocked = blocked if hard or not read else 0
