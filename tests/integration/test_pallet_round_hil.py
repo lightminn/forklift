@@ -562,10 +562,44 @@ def test_a_pallet_not_read_is_gone_to_over_the_map_once_more(run, tmp_path, unre
 
 
 @pytest.mark.slow
+def test_the_drive_client_gone_with_the_pallet_on_ends_no_round(run, tmp_path):  # noqa: F811
+    """Lead 2027-01-01: the client that localizes the truck and drives it over the map ends twice, as with its connection closed: loaded
+    and standing, before the carry, and 0.5 m on the way with it. The console starts it again (``GotoChild``; here as long after)."""
+    made, gone = [], []
+
+    def kept(*args, **kw):
+        made.append(run(*args, **kw))
+        return made[-1]
+
+    def again(r, was):
+        time.sleep(hil.tb.GotoChild.AGAIN_S)
+        r.goto_client = subprocess.Popen(was.args, env=r.goto_env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+    way = {"m": 0.0}
+
+    def trouble(now_ns, core):
+        if len(gone) == 2 or "lift" not in stages(SimpleNamespace(looks=tmp_path / "looks")):
+            return
+        speed = core.reading.speed if core.reading is not None else None
+        rolls = core.arbiter.lease_handoff == "goto" and core.arbiter.armed and speed is not None and speed.valid
+        way["m"] += abs(speed.signed_mps) * 0.02 if rolls else 0.0
+        if not gone or way["m"] >= 0.5:
+            was = made[0].goto_client
+            was.kill()
+            gone.append("rolling" if rolls else "standing")
+            threading.Thread(target=again, args=(made[0], was), daemon=True).start()
+
+    a, cam, ev = round_(kept, tmp_path, ROUNDS["0"], trouble=trouble)
+    print("GONE", json.dumps({"gone": gone, "tries": ev["tries"], "why": ev["why"]}, ensure_ascii=False), flush=True)
+    judge(a, cam, ev)
+    assert gone == ["standing", "rolling"], gone
+
+
+@pytest.mark.slow
 def test_one_wheel_that_turns_before_the_other(run, tmp_path):  # noqa: F811
     """The wheels' friction as different as on 2026-12-22 and nothing that holds them to each other (1.8 cm between them at a
-    start, 0.4 on the truck): it goes in askew and comes out again more often, touches nothing, and ends the round."""
-    judge(*round_(run, tmp_path, ROUNDS["20-left-stall"], together=False))
+    start, 0.4 on the truck): it goes in askew and comes out again more often (25 minutes and more), touches nothing, and ends the round."""
+    judge(*round_(run, tmp_path, ROUNDS["20-left-stall"], together=False, time_s=2700.0))
 
 
 @pytest.mark.slow

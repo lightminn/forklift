@@ -410,7 +410,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
                                    "--no-live-fix" if os.environ.get("GOTO_HIL_LIVE") == "0" else "--live-fix", "--time-s",
                                    os.environ.get("GOTO_DEMO_TIME_S", "1200") if browser is not None else f"{time_s:.0f}"],
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        r.goto_client = client  # for ``trouble``
+        r.goto_client, r.goto_env = client, env  # for ``trouble``
         end = time.monotonic() + 120.0
         while r.b.core.rate.verdict != "verified" and time.monotonic() < end:
             time.sleep(0.2)  # the client's ARM needs the verified clock, as the explorer's
@@ -452,7 +452,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     finally:
         if gc_seen in gc.callbacks:
             gc.callbacks.remove(gc_seen)
-        for proc in (client, page):
+        for proc in (getattr(r, "goto_client", client), page):  # the one ``trouble`` started last
             if proc is None:
                 continue
             if proc.poll() is None:
@@ -462,7 +462,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 out_, _ = proc.communicate()
-            if proc is client:
+            if proc is not page:
                 out = out_ or b""
         stop.set()
         truth.stop.set()

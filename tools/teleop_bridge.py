@@ -2120,32 +2120,77 @@ def goto_permit_fallback(drive_meta, scan_permit, *, real: bool, path=None, dmap
     return True
 
 
-def start_goto_child(args, port: int, token: str, record):
+class GotoChild:
     """Drive-to-spot plan D5: the goto client on this console's port, known by ``token`` (its environment, never its
-    command line); its report beside the record (or in the working folder)."""
-    import subprocess
+    command line); its report beside the record (or in the working folder). One that ends while the console runs (its
+    connection closed, an error) is started again after ``AGAIN_S``, longer each time it ends young: without it nothing
+    tells where the truck is on the map, and a truck with a pallet on its forks waits for a console started anew."""
 
-    out = (Path(args.record).resolve().parent if args.record else Path.cwd()) / "goto_drive.json"
-    argv = [sys.executable, str(GOTO_DRIVE), "--port", str(int(port)), "--drive-map", str(args.drive_map),
-            "--here", str(Path(args.drive_map).resolve().parent / "goto_here.json"),
-            "--report", str(out), "--vehicle", str(VEHICLE_YAML)]
-    child = subprocess.Popen(argv, env={**os.environ, "FORKLIFT_GOTO_TOKEN": token}, stdin=subprocess.DEVNULL)
-    if record is not None:
-        record.put_row({"t": "goto_child", "pid": child.pid, "report": str(out), "host_ns": time.monotonic_ns()})
-    return child
+    AGAIN_S, AGAIN_MAX_S, YOUNG_S = 2.0, 30.0, 60.0
 
+    def __init__(self, args, port: int, token: str, record):
+        self.args, self.port, self.token, self.record = args, int(port), token, record
+        self.out = (Path(args.record).resolve().parent if args.record else Path.cwd()) / "goto_drive.json"
+        self.n, self.ending, self.lock = 0, threading.Event(), threading.Lock()
+        self.proc = self._start()
+        threading.Thread(target=self._keep, name="goto-child", daemon=True).start()
 
-def stop_goto_child(child, wait_s: float = 5.0) -> None:
-    """The goto client ends with the console: asked first, killed after ``wait_s``."""
-    import subprocess
+    def argv(self) -> list[str]:
+        # each start's report under its own name: what the one before it did stays
+        out = self.out if self.n <= 1 else self.out.with_name(f"goto_drive_{self.n}.json")
+        return [sys.executable, str(GOTO_DRIVE), "--port", str(self.port), "--drive-map", str(self.args.drive_map),
+                "--here", str(Path(self.args.drive_map).resolve().parent / "goto_here.json"),
+                "--report", str(out), "--vehicle", str(VEHICLE_YAML)]
 
-    if child.poll() is None:
-        child.terminate()
-        try:
-            child.wait(wait_s)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
+    def _start(self):
+        import subprocess
+
+        self.n += 1
+        argv = self.argv()
+        proc = subprocess.Popen(argv, env={**os.environ, "FORKLIFT_GOTO_TOKEN": self.token}, stdin=subprocess.DEVNULL)
+        self._row(pid=proc.pid, report=argv[argv.index("--report") + 1])
+        return proc
+
+    def _row(self, **what) -> None:
+        if self.record is not None:
+            self.record.put_row({"t": "goto_child", **what, "host_ns": time.monotonic_ns()})
+
+    def _keep(self) -> None:
+        wait_s = self.AGAIN_S
+        while True:
+            began, proc = time.monotonic(), self.proc
+            code = proc.wait()
+            if self.ending.is_set():
+                return
+            wait_s = min(2.0 * wait_s, self.AGAIN_MAX_S) if time.monotonic() - began < self.YOUNG_S else self.AGAIN_S
+            print(f"teleop_bridge: the goto client ended ({code}); again in {wait_s:.0f} s", file=sys.stderr, flush=True)
+            self._row(ended=code, again_s=wait_s)
+            while not self.ending.wait(wait_s):
+                with self.lock:  # never one more after ``stop``
+                    if self.ending.is_set():
+                        return
+                    try:
+                        self.proc = self._start()
+                        break
+                    except OSError as exc:
+                        print(f"teleop_bridge: the goto client did not start: {exc}", file=sys.stderr, flush=True)
+            if self.ending.is_set():
+                return
+
+    def stop(self, wait_s: float = 5.0) -> None:
+        """The goto client ends with the console: asked first, killed after ``wait_s``."""
+        import subprocess
+
+        self.ending.set()
+        with self.lock:
+            proc = self.proc
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(wait_s)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def start_explorer(args, port: int, survey_folder, record):
@@ -2690,7 +2735,7 @@ def _main(argv, stop_asked: dict) -> int:
         server.start()
         started = True
         if drive_meta is not None:
-            goto_child = start_goto_child(args, server.port, goto_token, record)
+            goto_child = GotoChild(args, server.port, goto_token, record)
         if args.start_explorer:
             bridge.survey_finish = args.survey_finish
             bridge.explorer = start_explorer(args, server.port, survey.folder, record)
@@ -2733,7 +2778,7 @@ def _main(argv, stop_asked: dict) -> int:
         def stop_child():
             # after the release (its DISARM): the client's end never delays the truck's stop (Codex BC r1 P1-9)
             if goto_child is not None:
-                stop_goto_child(goto_child)
+                goto_child.stop()
             if bridge is not None and bridge.explorer is not None:
                 bridge.explorer.stop()
 
