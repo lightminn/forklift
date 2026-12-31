@@ -44,6 +44,20 @@ def held_rig(why="occupied", on=True, left_m=0.9, last_m=None, limit=0.0):
     return r, block
 
 
+def sticky(r):
+    """Its wheels stand under 5 cm/s, as the truck's."""
+    advance, radius = r.mcu.advance, r.loop.kin.cfg.wheel_radius_m[0]
+
+    def sticks(dt_us):
+        asked = r.mcu.cmd
+        if max(abs(v) for v in asked) * radius < 0.05:
+            r.mcu.cmd = (0.0, 0.0)
+        advance(dt_us)
+        r.mcu.cmd = asked
+
+    r.mcu.advance = sticks
+
+
 def rows(r):
     return r.core.state.get("blocked_replans") or []
 
@@ -192,16 +206,7 @@ def test_held_to_less_than_the_wheels_turn_at_is_held(limit):
     """The lead, 2026-12-31: the truck's wheels stand under 5 cm/s, and a start is asked at 0.85 of the limit. Nothing was
     cut, so nothing was counted, and it stood until the wheels' watch called a person."""
     r, block = held_rig(limit=limit)
-    advance, radius = r.mcu.advance, r.loop.kin.cfg.wheel_radius_m[0]
-
-    def sticks(dt_us):
-        asked = r.mcu.cmd
-        if max(abs(v) for v in asked) * radius < 0.05:
-            r.mcu.cmd = (0.0, 0.0)
-        advance(dt_us)
-        r.mcu.cmd = asked
-
-    r.mcu.advance = sticks
+    sticky(r)
     tracker = r.core.trackers["approach"]
     run_until(r, lambda: rows(r), limit=400)
     block["on"] = False
@@ -219,6 +224,43 @@ def test_a_way_round_too_long_for_the_wheels_alone_begins_the_approach_anew():
     assert row["status"] == "hold_too_short"
     tracker.hold_limit_m = 100.0
     assert arrived_again(r, 2) == ["b_off_path", "approach_only_done"]  # by the same press
+
+
+def test_only_ways_that_end_elsewhere_begin_the_approach_anew():
+    from test_real_loop_b_stop_replan import moved_end
+
+    r, block = held_rig()
+    r.stop_answers = [moved_end] * 40
+    run_until(r, lambda: rows(r), limit=400)
+    row = rows(r)[0]
+    assert arrived_again(r, 1) == ["b_off_path"] and row["status"] == "approach_end_moved"
+
+
+def test_a_plain_b_does_not_take_a_way_longer_than_its_hold():
+    """Codex 2026-12-31: nothing begins it anew, and the hold's end ended it; with what stood there gone it goes on."""
+    r, block = held_rig(left_m=0.45, last_m=0.2)
+    r.core.b_request["b"]["goes_on"] = False
+    tracker, way = r.core.slam["tracker"], r.core.trackers["approach"]
+    tracker.hold_limit_m, tracker.hold_travel_m = 1.5, 1.45
+    run_until(r, lambda: rows(r) and rows(r)[0]["status"] != "asked", limit=600)
+    assert rows(r)[0]["status"] == "hold_too_short" and r.core.trackers["approach"] is way
+    tracker.hold_limit_m, block["on"] = 100.0, False
+    run_until(r, lambda: r.core.ms.phase != "approach" or r.loop.session.results, limit=6000)
+    assert r.core.commands.end_reason != "hold_too_long"
+
+
+@pytest.mark.parametrize("limit", [0.0, 0.02])
+def test_a_long_stand_with_no_way_does_not_end_it(monkeypatch, limit):
+    """Codex 2026-12-31: under a limit of 2 cm/s the wheels stand and are asked on, and the stop detector never says so: a
+    minute of it counted as no progress and ended the approach."""
+    r, block = held_rig(limit=limit)
+    turns = r.mcu.advance
+    sticky(r)
+    monkeypatch.setattr(r.core, "b_answer_refusal", lambda path: "no_path")
+    seconds(r, 100.0)
+    assert not r.loop.session.results and r.core.commands.status == "running"
+    block["on"], r.mcu.advance = False, turns  # (this rig's gear changes are crept to, as before 2026-12-31)
+    assert arrived_again(r, 1) == ["approach_only_done"]
 
 
 def test_on_the_last_stretch_it_waits_ten_seconds_before_it_searches():
