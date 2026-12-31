@@ -3447,10 +3447,16 @@ class MissionCore:
             out_ = ms.phase in self.WAY_OUT_PHASES
             unseen_ = bool((acting or out_) and obstacle_hold and why == "unknown"
                            and not (self.covered_stands and self.covered_stands[-1][1] == float(t)))
-            # asked to drive, allowed a little and standing: held as well (docs/plans/2026-12-31-cusp-ends.md 5)
+            # asked to drive, allowed a little and standing on and on: held as well
+            # (docs/plans/2026-12-31-cusp-ends.md 5)
+            still_ = bool(speed_.valid and abs(speed_.signed_mps) < 0.01)
+            low_ = still_ and why == "occupied" and requested_speed != 0.0 and allowed < self.BLOCKED_START_MPS
+            if low_ and (self._low_stand is None or t - self._low_stand[1] > 0.1):
+                self._low_stand = (float(t), float(t))
+            elif low_:
+                self._low_stand = (self._low_stand[0], float(t))
             blocked_now_ = bool((acting or out_) and why == "occupied" and (
-                obstacle_hold or requested_speed != 0.0 and allowed < self.BLOCKED_START_MPS
-                and speed_.valid and abs(speed_.signed_mps) < 0.01))
+                obstacle_hold or low_ and t - self._low_stand[0] >= self.LOW_STAND_S))
             if out_ and (blocked_now_ or unseen_):
                 self._way_out_held(t, rear, why)
             self._blocked_tick(t, rear, blocked_now_ or unseen_, why=why)
@@ -3471,14 +3477,16 @@ class MissionCore:
         if self.real_transport_core() and not gate_only:
             # (backing out, a stand is told by the way not driven: the stop detector also asks for a still lift, a fresh
             # SLAM and an expired command, and one tick without it would start the count again)
-            if not (self._way_out_stands(rear) if out_ else stopped_now) or self._blocked_seen_s is None \
+            # (asked to drive, the stop detector never says so: the reading does)
+            stands_ = stopped_now or still_
+            if not (self._way_out_stands(rear) if out_ else stands_) or self._blocked_seen_s is None \
                     or t - self._blocked_seen_s > 1.0:
                 self._blocked_since_s = None
             if blocked_now_ and not out_:
                 self._blocked_seen_s = float(t)
-                if stopped_now and self._blocked_since_s is None:
+                if stands_ and self._blocked_since_s is None:
                     self._blocked_since_s = float(t)
-                if waits_ and stopped_now:
+                if waits_ and stands_:
                     # the blocked ticks alone: a mark that comes and goes does not hide a truck that gets nowhere
                     if not self.blocked_stands or t - self.blocked_stands[-1][1] > 0.1:
                         self.blocked_stands = [*self.blocked_stands, [float(t), float(t)]]
@@ -12648,9 +12656,9 @@ class MissionCore:
         self.hooks.warn(t, "approach_begins_anew", {"why": why}, key=(why,))
 
     def _hold_too_short_for(self, path) -> bool:
-        """The one press's approach holds its correction near its end: whether the hold's limit ends within ``path``."""
+        """An approach holds its correction near its end: whether the hold's limit ends within ``path``."""
         tracker = None if self.slam is None else self.slam["tracker"]
-        return (tracker is not None and tracker.mode == "holding" and self._goes_on()
+        return (tracker is not None and tracker.mode == "holding"
                 and float(getattr(path, "length_m", 0.0)) > float(getattr(tracker, "hold_limit_m", math.inf))
                 - float(getattr(tracker, "hold_travel_m", 0.0)))
 
@@ -12869,6 +12877,12 @@ class MissionCore:
             self._drop_shut = (None, 0, 0.0)  # a way into the drop, not a short move back to the way it stood on
         if sn.get("kind") == "blocked" and self.stop_need is sn:
             # 8.1 follow-up D3: no path, or the path the truck is on -- closed, the truck stands under the permission
+            if live.status == "approach_end_moved" and sn.get("b") and self._goes_on():
+                self._begin_anew(t, live.status)  # as after a stop: the only ways there are end elsewhere
+                return
+            if live.success and sn.get("b") and not self._goes_on() and self._hold_too_short_for(live):
+                self._blocked_close(t, "hold_too_short")  # nothing begins it anew: it waits for the way it has
+                return
             if not live.success:
                 backoff_ = getattr(live, "start_backoff", None)
                 if backoff_ is not None:
@@ -12898,7 +12912,7 @@ class MissionCore:
                     sn["limit_s"] = self.GRID_WAIT_S  # the one longer try is spent: the ten seconds again
             return
         phase = sn["phase"]
-        if sn.get("b") and self._hold_too_short_for(live):
+        if sn.get("b") and self._goes_on() and self._hold_too_short_for(live):
             # the way is longer than the wheels alone are good for: a new approach, from a fresh place, by the same press
             self._begin_anew(t, "hold_too_short")
             return
@@ -12986,6 +13000,9 @@ class MissionCore:
 
     # The truck's wheels stand under 5 cm/s and start at 9: a limit under this may leave it standing with nothing cut
     BLOCKED_START_MPS = 0.10
+    LOW_STAND_S = 5.0  # that long without a pause: beside a rack the last centimetres to a gear change are crept to in starts
+    # and stands of up to some 3 s, and a new search there threw away a way all but driven (mock, 2.40 m aisle)
+    _low_stand = None  # (since, last): asked to drive under such a limit, and standing
 
     # B's last straight to the pallet held this long: a person has gone by, a rack has not
     BLOCKED_LAST_S = 10.0
