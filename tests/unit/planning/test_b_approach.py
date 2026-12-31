@@ -222,8 +222,9 @@ def test_a_start_where_the_last_straight_begins_has_no_part_before_it(more_m):
     RearAxlePathTracker(way.poses, way.directions, way.curvatures_inv_m)
 
 
-def _marked_beside(d_now, gap_m, begins, half_rad=math.radians(38.0), from_m=0.45):
-    """The one press's first question from ``d_now`` before the pallet: 25 cm of a wall, from ``from_m`` ahead of the rear axle, marked ``gap_m`` beside the truck."""
+def _marked_beside(d_now, gap_m, begins, half_rad=math.radians(38.0), from_m=0.45, ahead_m=None):
+    """The one press's first question from ``d_now`` before the pallet: 25 cm of a wall, from ``from_m`` ahead of the rear axle, marked ``gap_m`` beside the truck; ``ahead_m``: a thing
+    so far before the tips as well."""
     from forklift_core.planning.grid_collision import OccupancyGrid
     from forklift_core.planning.plan_worker import _run
 
@@ -231,6 +232,9 @@ def _marked_beside(d_now, gap_m, begins, half_rad=math.radians(38.0), from_m=0.4
     marks = np.zeros((1200, 600), dtype=bool)
     i = int((start.x_m + from_m + 6.0) / 0.01)
     marks[i:i + 25, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
+    if ahead_m is not None:
+        k = int((start.x_m + G.unloaded_footprint.front_m + ahead_m + 6.0) / 0.01)
+        marks[k:k + 4, 280:320] = True
     kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
               occupancy=OccupancyGrid(-6.0, -3.0, 0.01, marks), permit_clearance_m=0.06, back_off_m=1.2, read_half_rad=half_rad, trace=[],
               pickup_bounds=Bounds(-6.0, 6.0, -3.0, 3.0))
@@ -262,6 +266,13 @@ def test_shut_in_by_a_wall_it_goes_back_to_read_no_farther_than_it_reads(d_now, 
         assert np.allclose(end, (stand.x_m, stand.y_m), atol=1e-6)
     else:
         assert (d_now + math.dist(way.poses[0, :2], end) <= 1.2 + 1e-9) is (ends == "near")
+
+
+def test_back_beyond_the_reading_distance_is_tried_at_the_planners_clearance_too():
+    """Codex: 7 cm beside the wall the start is free at the permission's clearance, where nothing goes back to read; at the planner's
+    own it is not, and from there it went back before."""
+    got = _marked_beside(1.21, 0.07, True, ahead_m=0.32)[1]
+    assert got["result"].success and "b_reads_first" in got["b"]["warnings"]
 
 
 def test_from_beside_a_mark_with_no_way_past_it_it_still_backs_out(monkeypatch):
