@@ -991,7 +991,32 @@ def test_backed_off_straight_before_the_pallet_it_looks_and_goes_in_with_no_way_
     assert h["b_face_base"][0] == pytest.approx(r.reads.ahead, abs=0.01)  # where it was read, not where it was put
 
 
-def test_not_read_from_where_it_backed_off_the_person_is_called():
+def test_not_read_from_where_it_backed_off_it_comes_up_to_the_place_on_the_map_again():
+    """The truck's camera reads to 1.2 m for sure (recorded looks, 2026-12-29), and a way back may end farther off: nearer again,
+    where it reads, and not the person at once. Backed off and not read time after time: the person."""
+    r = press_rig()
+    r.core.options.real_b_back_off_m = 1.2
+    asked = approaches_asked(r)
+    put(r)
+    way, back = r.plan, Plan(approach_to=-0.40)
+    back.approach = Path_(0.0, -0.40, -1)
+    r.plan = back
+    pressed(r)
+    run_until(r, lambda: r.core.b_plan is not None)
+    r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
+    arrived_again(r, 1)
+    camera_at_the_stand(r, 9.0)
+    r.plan = way
+    run_until(r, lambda: len(asked) == 2 or notes(r)[-1:] == ["person"], limit=8000)
+    assert len(asked) == 2, r.loop.relook_last
+    said = next(e for e in r.got if e.get("t") == "c_relook" and e["state"] == "moved")
+    assert said["why"] == "not_read_back" and notes(r).count("observing") == 2 and "person" not in notes(r)
+    rl = r.loop._relook  # noqa: SLF001
+    assert not rl.get("reads") and rl["unread_back"] == 1  # counted on through the new registration
+    assert next(e for e in r.got if e.get("t") == "c_relook" and e["state"] == "going")["why"] == "not_read_back"
+
+
+def test_not_read_from_where_it_backed_off_for_the_third_time_the_person_is_called():
     r = press_rig()
     r.core.options.real_b_back_off_m = 1.2
     put(r)
@@ -1002,6 +1027,7 @@ def test_not_read_from_where_it_backed_off_the_person_is_called():
     r.core.b_plan["back_off"] = {"reads": True, "length_m": 0.40}
     arrived_again(r, 1)
     camera_at_the_stand(r, 9.0)
+    r.loop._relook["unread_back"] = 2  # noqa: SLF001
     run_until(r, lambda: notes(r)[-1:] == ["person"], limit=8000)
     assert r.loop.relook_last["why"] == "not_read_back" and notes(r).count("observing") == 2
 

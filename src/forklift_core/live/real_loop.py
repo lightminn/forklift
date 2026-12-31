@@ -4418,7 +4418,7 @@ class RealLoop:
                 again = (self.relook_last or {}).get("why")
                 rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None, near_rect=None)
                 self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else
-                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE) or GO_NO_WAY.match(str(again)) else "read_back"}))
+                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE, "not_read_back") or GO_NO_WAY.match(str(again)) else "read_back"}))
             return
         h = rec_.handoff
         if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
@@ -4560,6 +4560,10 @@ class RealLoop:
                 return True
             why = rl["broken"][1] if lost else "not_read_back"
         rl["reading"], rl["broken"] = None, None
+        if why == "not_read_back" and rl.get("unread_back", 0) < GO_WAYS and self._go_anew(
+                rl, why, now_ns, {"observe_id": o["observe_id"], "status": o.get("status")}):
+            rl["unread_back"], rl["reads"] = rl.get("unread_back", 0) + 1, 0  # too far to be read: nearer again, by the map
+            return True
         if why is not None:
             self._relook_person(rl, why, observe_id=o["observe_id"], status=o.get("status"))
             return True
@@ -4648,7 +4652,7 @@ class RealLoop:
         rl, a = self._relook, self.link.a
         if rl is None or not rl.get("goes_on") or rl.get("auth") is None or a.lease is None:
             return
-        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling", "reads", "reading"):
+        for was in ("asked_ns", "asked_why", "request_id", "confirmed", "registered", "arrived_ns", "settling", "reads", "reading", "unread_back"):
             rl.pop(was, None)  # what was asked before the person was called has no say in this press
         rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
@@ -8951,7 +8955,7 @@ class RealLoop:
                 # the loop's own next start goes on counting; a person's begins anew (the job before had been nearer)
                 own_ = last_.get("step") == "way" and (last_.get("state") == "going" or last_.get("state") == "gone_in"
                                                        and last_.get("way_mission") == cmds.mission_id)
-                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked", "aside", "no_way") if last_.get(k) is not None}
+                kept_ = ({k: last_[k] for k in ("way_ns", "near", "lines", "faces", "blocked", "aside", "no_way", "unread_back") if last_.get(k) is not None}
                          if last_.get("goes_on") and own_ else {})
                 self._relook, self.relook_last = None, None
                 if self._relook_open() and (used_ or {}).get("relook"):
