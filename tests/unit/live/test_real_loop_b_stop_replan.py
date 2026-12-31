@@ -339,10 +339,15 @@ def test_with_no_way_from_where_it_stands_the_one_press_job_looks_on_and_from_a_
     assert all(b[0] - a[0] > 5.0 for a, b in zip(late, late[1:], strict=False))  # no longer one a second
     wait_ = r.loop.real_status(r.now)["plan_wait"]
     assert wait_["since_s"] > 60.0 and wait_["tries"] >= 3  # from when it stopped, not from the last round
+    # the page offers the round in a narrow aisle alone, and the mission goes on
+    assert r.loop.real_status(r.now)["approach_again"] is None and r.core.approach_searches >= 4
+    r.core._narrow_aisle = lambda: True  # noqa: SLF001
+    assert r.loop.real_status(r.now)["approach_again"] == {"n": r.core.approach_searches}
     assert warned(r, "stop_replan_goes_on")
     r.stop_answers = []
     run_until(r, lambda: ended(r))
     assert (r.core.commands.status, r.core.commands.end_reason) == ("done", "approach_only_done")
+    assert r.core.approach_searches == 0 and r.loop.real_status(r.now)["approach_again"] is None
 
 
 @pytest.mark.parametrize("why", ["hold_too_short", "approach_end_moved", "back_to_the_camera"])
@@ -368,11 +373,14 @@ def test_with_no_way_on_the_same_press_begins_the_approach_anew_from_there(why):
     elif why == "approach_end_moved":
         r.stop_answers = [moved_end] * 40
     assert arrived_again(r, 1) == ["b_off_path"]
+    asked = r.core.approach_searches  # the same press's: its searches are counted on
+    assert (asked >= 1) == (why != "back_to_the_camera")  # there none was searched for
     if why == "hold_too_short":
         tracker.hold_limit_m = 100.0
     elif why == "back_to_the_camera":
         r.core.paths["approach"].poses[:, 1] -= 0.15  # the rig's one way
     assert arrived_again(r, 2) == ["b_off_path", "approach_only_done"]
+    assert r.core.approach_searches == 0
 
 
 def test_the_short_moves_share_stays_with_other_pallets_on_the_map(monkeypatch):
