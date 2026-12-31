@@ -342,7 +342,7 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
     client_path, page_path = base / "goto_drive.json", base / "page.json"
     cycle = r.b.cycle
 
-    gc_runs = []  # the demo's whole collections and any over 5 ms: (generation, ms, thread) -- none inside a cycle
+    gc_runs = []  # the whole collections and any over 5 ms: (generation, ms, thread, when it ended) -- none inside a cycle
     import gc
 
     def gc_seen(phase, info, t0={}):
@@ -351,10 +351,9 @@ def _attempt(run, base: Path, goal=GOAL_OPEN, browser: Path | None = None, real:
         elif "t" in t0:
             ms = (time.monotonic_ns() - t0.pop("t")) / 1e6
             if info["generation"] == 2 or ms > 5.0:
-                gc_runs.append((info["generation"], round(ms, 1), threading.current_thread().name))
+                gc_runs.append((info["generation"], round(ms, 1), threading.current_thread().name, time.monotonic()))
 
-    if browser is not None:
-        gc.callbacks.append(gc_seen)
+    gc.callbacks.append(gc_seen)
 
     def recorded(now_ns):
         if trouble is not None:
