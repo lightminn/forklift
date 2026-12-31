@@ -49,9 +49,9 @@ def _drawn(start, word, curvature: float):
     return poses, directions, curvatures
 
 
-def join(start, way, free, free_in, clearance_m: float, curvature_inv_m: float, *, radius_m: float = 1.34, until=None):
+def join(start, way, free, straight_m: float, clearance_m: float, curvature_inv_m: float, *, radius_m: float = 1.34, until=None):
     """The way from ``start`` back on ``way`` (what is left of it: poses, directions, curvatures) and on along it to its end; None:
-    there is none. ``free(pose, margin_m)``, and ``free_in`` for the straight it ends with, which goes nearer to what it goes to."""
+    there is none. ``free(pose, margin_m)`` for all but its last ``straight_m``, which the asker judges and which is not met half way."""
     until = min(time.monotonic() + MOST_S, np.inf if until is None else until)
     poses, directions, curvatures = (np.asarray(v) for v in way)
     n = len(poses)
@@ -60,28 +60,24 @@ def join(start, way, free, free_in, clearance_m: float, curvature_inv_m: float, 
     at = (float(start.x_m), float(start.y_m), float(start.yaw_rad))
     steps = np.hypot(*np.diff(poses[:, :2], axis=0).T)
     along = np.r_[0.0, np.cumsum(steps)]
-    last = n - 1  # where the straight at the end begins
-    while last > 0 and directions[last] > 0 and abs(curvatures[last]) < 1e-6:
-        last -= 1
+    last = int(np.searchsorted(along, along[-1] - straight_m - 1e-6))  # where the straight at the end begins
+    if last < 1 or np.any(directions[last + 1:] < 0) or np.any(np.abs(curvatures[last + 1:]) > 1e-6):
+        return None  # in it already, or not the straight that was judged
 
     def margin(ds: float, k: float) -> float:
         return ha.sweep_margin_m(clearance_m, ds, radius_m, k)
-    first = n - 1  # the way is free from here on
+    first = last  # the way is free from here on
     while first > 0:
-        i = first - 1
-        a, d, k, ds = tuple(map(float, poses[i])), int(directions[first]), float(curvatures[first]), float(steps[i])
-        if not (free_in(a, clearance_m) if i >= last else free(ha._advance(a, d * ds / 2, k), margin(ds, k))):  # noqa: SLF001
+        a, d, k, ds = tuple(map(float, poses[first - 1])), int(directions[first]), float(curvatures[first]), float(steps[first - 1])
+        if not free(ha._advance(a, d * ds / 2, k), margin(ds, k)):  # noqa: SLF001
             break
-        first = i
-    if not free_in(tuple(map(float, poses[-1])), clearance_m):
-        return None
+        first -= 1
     tries, met = [], -np.inf
-    for j in range(max(first, 1), n):
-        # not in the straight at the end: that one is for lining up. A gear change is a place of its own
+    for j in range(max(first, 1), last + 1):  # a gear change is a place of its own
         turns = j < n - 1 and directions[j + 1] != directions[j]
-        if along[j] > AHEAD_M or j > max(last, 1):
+        if along[j] > AHEAD_M or time.monotonic() >= until:
             break
-        if along[j] - met < APART_M and not turns:
+        if along[j] - met < APART_M - 1e-6 and not turns:
             continue
         met = along[j]
         goal = tuple(map(float, poses[j]))
@@ -110,6 +106,8 @@ def join(start, way, free, free_in, clearance_m: float, curvature_inv_m: float, 
         if len(whole[0]) < 2:
             continue
         runs, of_new = strokes_m(whole[0], whole[1]), 1 + sum(a != b for a, b in zip(gear, gear[1:])) if gear else 0
+        if gear and j < n - 1 and directions[j + 1] != gear[-1] and directions[j + 1] == directions[j]:
+            of_new += 1  # what is left of the stroke it is met in, cut short here (Codex q115)
         if any(m < STROKE_LEAST_M for m in runs[:of_new]):
             continue
         went, clear = at, True

@@ -453,6 +453,7 @@ class MissionCore:
         # whether one was taken (the transmit sweep then keeps to the confirmed area alone)
         self.b_request: dict | None = None
         self.b_replanned = False
+        self._b_straight_m = None  # the last straight of the way B is on, once replanned
         self.c_plan: dict | None = None  # 10b-3b: C's frozen region (c_region), outline and plan inputs
         self._geometry_outside_c = None  # 10b-3b: the assembly's geometry while a C mission's runs
         self.b_preview: dict | None = None  # the last B plan refused outside the confirmed area (its hash, poses)
@@ -12906,6 +12907,7 @@ class MissionCore:
         if phase == "transport" and slam is not None:
             self.arm_docking()
         if sn.get("b"):
+            self._b_straight_m = (value.get("b") or {}).get("straight_m") or self._b_straight_m
             self.b_replanned = True  # 3b-1 (Codex design round 2 P1-2): the transmit sweep keeps to the confirmed area
             if self.b_area_next is not None:
                 self.b_request["b"]["area"], self.b_area_next = self.b_area_next, None
@@ -12919,6 +12921,9 @@ class MissionCore:
         if value.get("rejoined"):
             row["rejoined"] = True
             self._rejoins_made.append((phase, tuple(row["odom"])))
+            if self.stop_replans_at:  # the same way goes on: it counts as no new one (Codex q115)
+                self.stop_replans_used -= 1
+                self.stop_replans_at.pop()
         if value.get("short_move") is not None:
             row["short_move"] = list(value["short_move"])
             self._shorts_made.append((phase, tuple(row["odom"]), tuple(value["short_move"])))
@@ -13178,27 +13183,23 @@ class MissionCore:
         hooks.warn(t, "obstacle_replan", {**values, "stage": "asked", "count": row["count"], "why": row["why"]},
                    key=(ms.phase, row["count"], "asked"))
 
-    def _sample_near(self, phase: str, rear) -> int:
-        """The sample of the phase's way the truck is at."""
-        poses = np.asarray(self.paths[phase].poses, dtype=float)
-        off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))
-        along = np.cumsum(np.r_[0.0, np.hypot(*np.diff(poses[:, :2], axis=0).T)])
-        # where it is on the way, not another pass over the same place (a short move there and back; Codex)
-        off[np.abs(along - float(self.trackers[phase].progress_m())) > 0.3] += 1e3
-        return int(np.argmin(off))
-
-    REJOIN_S = 5.0  # it takes 0.1-1 s; what is left is the search's
+    REJOIN_S = 2.0  # at most, and a fifth of the time there is: what is left is the search's
 
     def _ask_rejoin(self, sn: dict, payload: dict, rear, left_s: float) -> None:
         """docs/plans/2026-12-31-rejoin-the-way.md: off its way by a few cm, in a narrow aisle: what is left of the way first, one
-        curve back on it. Not from where that was done already: missed there again, the way is searched for anew."""
+        curve back on it. Once a stop, and not from where that was done already: missed there again, the way is searched anew."""
         phase, at = sn["phase"], self._blocked_odom(rear)
-        if any(p_ == phase and math.dist(xy, at) <= self.BLOCKED_RESET_M for p_, xy in self._rejoins_made):
+        straight = self._b_straight_m or (self.b_plan or {}).get("straight_m")
+        if sn.get("rejoin_asked") or straight is None or any(
+                p_ == phase and math.dist(xy, at) <= self.BLOCKED_RESET_M for p_, xy in self._rejoins_made):
             return
-        path, near = self.paths[phase], self._sample_near(phase, rear)
+        sn["rejoin_asked"] = True
+        path = self.paths[phase]
+        along = np.cumsum(np.r_[0.0, np.hypot(*np.diff(np.asarray(path.poses, dtype=float)[:, :2], axis=0).T)])
+        near = min(int(np.searchsorted(along, float(self.trackers[phase].progress_m()) - 1e-9)), len(along) - 1)
         sn["row"]["odom"] = [at[0], at[1]]
-        payload["rejoin"] = {"way": tuple(np.array(v[near:]) for v in (path.poses, path.directions, path.curvatures_inv_m)),
-                             "until": time.monotonic() + min(self.REJOIN_S, max(left_s, 0.0) / 2)}
+        payload["rejoin"] = {"way": (*(np.array(v[near:]) for v in (path.poses, path.directions, path.curvatures_inv_m)), float(straight)),
+                             "until": time.monotonic() + min(self.REJOIN_S, max(left_s, 0.0) / 5)}
 
     def _ask_short(self, sn: dict, payload: dict, rear, left_s: float) -> None:
         """docs/plans/2026-12-25-confirmed-way.md 2: a stand before cells not seen empty, or a second one here before an
@@ -13220,8 +13221,12 @@ class MissionCore:
             # 2026-12-31): asked again from here, the least comes first
             payload["least_first"] = True
         path, leg_dir = self.paths[phase], self.trackers[phase].leg_ahead()[1]
-        near = self._sample_near(phase, rear)
-        poses = path.poses
+        poses = np.asarray(path.poses, dtype=float)
+        off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))
+        along = np.cumsum(np.r_[0.0, np.hypot(*np.diff(poses[:, :2], axis=0).T)])
+        # where it is on the way, not another pass over the same place (a short move there and back; Codex)
+        off[np.abs(along - float(self.trackers[phase].progress_m())) > 0.3] += 1e3
+        near = int(np.argmin(off))
         curvature = float(np.asarray(path.curvatures_inv_m, dtype=float)[min(near + 1, len(poses) - 1)])
         turn = 0 if abs(curvature) < 0.02 else 1 if curvature > 0.0 else -1
         now, left = time.monotonic(), max(left_s, 0.0)
@@ -15595,7 +15600,7 @@ class MissionCore:
         self.mission_kind = inputs.get("kind") if inputs.get("kind") in ("B", "C") else "A"
         self.b_plan = None if self.mission_kind != "B" else {**(b or {}), "kind": "B"}
         self.b_request = None if self.mission_kind != "B" else inputs  # 3b-1: what a stop replan asks again
-        self.b_replanned = False
+        self.b_replanned, self._b_straight_m = False, None
         # (C's move to read: only as far as its look saw the floor before the forks -- a correction on the way moves that end;
         # the straight back to read from: a correction taken just before it, 1.4 cm aside, is steered after on 0.2 m of way)
         self.b_held_whole = (self.mission_kind == "B" and float(plan.approach.length_m) <= self.B_HOLD_WHOLE_M

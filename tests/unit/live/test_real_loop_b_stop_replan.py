@@ -294,20 +294,23 @@ def test_off_its_way_in_a_narrow_aisle_what_is_left_of_it_is_asked_for_first(nar
     if narrow:
         r.core.options.planner_config = replace(r.core.options.planner_config, spot_turns=True)
     pushed_off(r)
+    r.core.b_plan = {**(r.core.b_plan or {}), "straight_m": 0.3}
     run_until(r, lambda: bool(r.stop_asked) or ended(r))
     payload = next(p for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
     assert ("rejoin" in payload) is narrow
     if narrow:
-        way, rear = payload["rejoin"]["way"], payload["kwargs"]["start_rear"]
-        assert np.hypot(way[0][0][0] - rear.x_m, way[0][0][1] - rear.y_m) < 0.5 and len(set(map(len, way))) == 1
-        # joined there already and missed again: a whole search
-        core, sn = r.core, {"phase": "approach", "row": {}}
-        at = (rear.x_m, rear.y_m, rear.yaw_rad)
-        core._ask_rejoin(sn, again := {}, at, 10.0)  # noqa: SLF001
-        assert "rejoin" in again
+        *way, straight = payload["rejoin"]["way"]
+        rear = payload["kwargs"]["start_rear"]
+        assert np.hypot(way[0][0][0] - rear.x_m, way[0][0][1] - rear.y_m) < 0.5 and len(set(map(len, way))) == 1 and straight == 0.3
+        core, at = r.core, (rear.x_m, rear.y_m, rear.yaw_rad)
+
+        def asks(sn):
+            core._ask_rejoin(sn, again := {}, at, 10.0)  # noqa: SLF001
+            return "rejoin" in again
+        sn = {"phase": "approach", "row": {}}
+        assert asks(sn) and not asks(sn)  # once a stop: a second one of it has the time for the search (Codex q115)
         core._rejoins_made.append(("approach", tuple(sn["row"]["odom"])))  # noqa: SLF001
-        core._ask_rejoin(sn, again := {}, at, 10.0)  # noqa: SLF001
-        assert "rejoin" not in again
+        assert not asks({"phase": "approach", "row": {}})  # joined there already and missed again: a whole search
 
 
 def test_the_truck_plans_on_from_a_gear_change_missed_by_4_cm(monkeypatch):

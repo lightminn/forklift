@@ -675,8 +675,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     ``farther_m`` > 0 (docs/plans/2026-12-29-lines-up-again.md): the last straight this much longer than the usual, for a start
     right before the pallet or one with the room for it before it; where that has no way, the way there would be without.
 
-    ``on_way`` (docs/plans/2026-12-31-rejoin-the-way.md): no search: what is left of a way (poses, directions, curvatures) joined
-    again from the start (``rejoin.join``), judged as a searched one is; ``approach:no_way_back`` where there is none."""
+    ``on_way`` (docs/plans/2026-12-31-rejoin-the-way.md): no search: what is left of a way (poses, directions, curvatures, the
+    length of its last straight) joined again from the start (``rejoin.join``), judged as a searched one is; ``approach:no_way_back`` where there is none."""
     from forklift_core.planning import other_pallets as op
 
     ask = {k: v for k, v in locals().items() if k not in ("op", "scenario", "config", "farther_m", "_straight_m")}
@@ -772,16 +772,30 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
         return done(MissionPlan(True, "approach_only", approach=back))
 
+    def last_straight(begins, ends, pallet_):
+        """The straight to the stand, judged: at the clearance, and before the stop at ``stop_clearance_m``."""
+        inside = docking_occupancy if docking_occupancy is not None else occupancy
+        tail = note("approach_straight", _straight_plan(begins, ends, 1, props + [pallet_], geo.unloaded_footprint, bounds,
+                                                        approach_config.clearance_m, inside))
+        if tail.success and stop_clearance_m > approach_config.clearance_m:  # the pallet itself has its room above
+            hull = replace(geo.unloaded_footprint, front_m=geo.unloaded_footprint.front_m + stop_clearance_m
+                           - approach_config.clearance_m)
+            tail = note("approach_stop", _straight_plan(begins, ends, 1, props, hull, bounds, approach_config.clearance_m, inside))
+        return tail
+
     def rejoins(also):
         """What is left of the way the truck was on, joined again."""
         from forklift_core.planning import rejoin
         from forklift_core.planning.grid_collision import make_checker
 
-        fp, room = geo.unloaded_footprint, approach_config.clearance_m
-        checks = make_checker([*search_props, pallet, *also], fp, bounds, occupancy)
-        inside = make_checker([*props, pallet], fp, bounds, docking_occupancy if docking_occupancy is not None else occupancy)
-        got = rejoin.join(start, on_way, checks.free, inside.free, room, config.curvature_limit_inv_m, radius_m=checks.radius_m,
-                          until=deadline if isinstance(deadline, (int, float)) else None)
+        nonlocal straight
+        *left, straight = on_way
+        end = Pose2D(*(float(v) for v in left[0][-1]))
+        if not last_straight(_reversed_by(end, straight), end, pallet).success:
+            return done(MissionPlan(False, "approach:straight_collision"))
+        checks = make_checker([*search_props, pallet, *also], geo.unloaded_footprint, bounds, occupancy)
+        got = rejoin.join(start, left, checks.free, straight, approach_config.clearance_m, config.curvature_limit_inv_m,
+                          radius_m=checks.radius_m, until=deadline if isinstance(deadline, (int, float)) else None)
         if got is None:
             return done(MissionPlan(False, "approach:no_way_back"))
         return done(MissionPlan(True, "approach_only", approach=note("approach_rejoin", got)))
@@ -854,15 +868,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
         if not approach.success:
             return no_way(approach.status)
-        tail = note("approach_straight", _straight_plan(
-            to["prealign"], to["approach"], 1, props + [pallet_], geo.unloaded_footprint, bounds,
-            approach_config.clearance_m, docking_occupancy if docking_occupancy is not None else occupancy))
-        if tail.success and stop_clearance_m > approach_config.clearance_m:  # the pallet itself has its room above
-            hull = replace(geo.unloaded_footprint, front_m=geo.unloaded_footprint.front_m + stop_clearance_m
-                           - approach_config.clearance_m)
-            tail = note("approach_stop", _straight_plan(
-                to["prealign"], to["approach"], 1, props, hull, bounds, approach_config.clearance_m,
-                docking_occupancy if docking_occupancy is not None else occupancy))
+        tail = last_straight(to["prealign"], to["approach"], pallet_)
         if not tail.success:
             return no_way(tail.status)
         return done(MissionPlan(True, "approach_only", approach=_append_straight(approach, tail)))
