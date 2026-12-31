@@ -20,8 +20,8 @@ encoder counts -- says the lens is. So whether a C reads the pallet depends on w
 
 - ``truth``: the mock day's world folder; the pallet and the truck are then where that world has them (``truth_now``,
   ``pallet_now``), not ``pallet`` and the wheels' odometry. Where several stand, each in the picture is read;
-- ``drawn``: the camera draws what it sees -- the pallets, the floor and ``drawn``'s boxes [x, y, half length, half width, yaw] in the
-  pallets' frame -- with the truck's own errors of depth (made_camera.py), and the run's own reader reads that; ``foot_looks`` and
+- ``drawn``: the camera draws what it sees -- the pallets, the floor and the boxes [x, y, half length, half width, yaw] in the
+  pallets' frame that ``seen_now`` has at that moment (truck_scene.World) -- with the truck's own errors of depth (made_camera.py), and the run's own reader reads that; ``foot_looks`` and
   ``thing_looks`` are then drawn too, and none of ``b_err_deg`` ... ``c_says`` counts;
 - ``no_depth``: a C's frames carry no depth ahead; else they show the pallet's true face there (``blade_way.ahead_cells``).
 
@@ -42,8 +42,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-import made_camera
 import truck_errors
+import truck_scene
 from forklift_core.perception import blade_way as bw
 
 # of several pallets, those the lens has in its picture, seen from their entry side: the bearing of the middle of the face
@@ -262,15 +262,19 @@ def install(cfg: dict) -> None:
             return (ahead > 0.0 and abs(math.atan2(y, ahead)) <= SEEN_RAD and math.hypot(ahead, y) <= SEEN_M
                     and abs(math.remainder(turn, 2 * math.pi)) <= SEEN_TURN_RAD)
 
-        if cfg.get("drawn") is not None and "looker" not in where:
+        if cfg.get("drawn") and "looker" not in where:
+            import made_camera
+
             where["looker"] = made_camera.Looker(int(os.environ.get("FK_CAMERA_WORKERS", "3")))
 
         def drawn_read(frames, spec, stage, params, through):
+            import made_camera
+
             pallets, rear = places()
             base = base_pose(tuple(float(v) for v in rear), where["rear_offset_m"])
             at = [compose(inverse(base), tuple(float(v) for v in p)) for p in pallets]
             things = [made_camera.standing(spec, p) for p in at]
-            things += [made_camera.block(*compose(inverse(base), (x, y, w))[:2], a, b, w - base[2]) for x, y, a, b, w in cfg["drawn"]]
+            things += [made_camera.block(*compose(inverse(base), (x, y, w))[:2], a, b, w - base[2]) for x, y, a, b, w in truck_scene.seen(cfg["seen_now"])]
             half = float(cfg["depth_m"]) / 2
             faces = [(*compose(p, (-half, 0.0, 0.0))[:2], p[2]) for p in at]
             near = min(range(len(at)), key=lambda i: math.hypot(faces[i][0] - cam_x, faces[i][1]))
@@ -293,7 +297,7 @@ def install(cfg: dict) -> None:
                                     "sure": sum(any(e.identity == "confirmed_shape" for e in r.entries) for r in got), "why": dict(whys)}) + "\n")
             return got
 
-        if cfg.get("drawn") is not None:
+        if cfg.get("drawn"):
             return drawn_read
 
         def read(frames, spec, stage, params, through):

@@ -351,7 +351,7 @@ def _erring(truck, pallet):
     return {"pallet": list(truck_errors.true_from_start(yaw, tuple(pallet))), "truth_seed": truck["seed"], "pushed": truck.get("pushed"), "pallet_file": truck.get("pallet_file"),
             "wheels_err": bool((truck.get("slam") or {}).get("wheels", truck.get("slam") is not None)),
             **({"looks_seed": truck["seed"], "whole": truck["looks"] == "whole"} if truck.get("looks") else {}),
-            **({"drawn": truck_scene.seen(**(truck.get("scene") or {})), "looks_seed": truck["seed"]} if truck.get("looks") == "drawn" else {})}
+            **({"drawn": True, "looks_seed": truck["seed"]} if truck.get("looks") == "drawn" else {})}
 
 
 @contextlib.contextmanager
@@ -396,7 +396,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
                       **({"drawn": truck_scene.stands(**truck["scene"])} if (truck or {}).get("scene") else {}))
     reads = {"pallet": [pallet[0], pallet[1], pallet[2] + math.radians(b_err_deg)], "depth_m": DEPTH,
              "b_err_deg": b_err_deg, "b_off_m": list(b_off_m), "c_sure_m": c_sure_m, "c_far_frames": c_far_frames, "c_says": list(c_says),
-             **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "foot_turned_deg": foot_turned_deg, "log": str(tmp_path / "reads.jsonl")}
+             **(_erring(truck, pallet)), "no_depth": no_depth, "deck": deck, "straight": straight, "thing_looks": thing_looks, "foot_looks": foot_looks, "foot_turned_deg": foot_turned_deg, "log": str(tmp_path / "reads.jsonl"), "seen_now": str(tmp_path / "seen_now.json")}
     if remembered:
         write_placements(site.bundle_root, site.map_id, {"put_down": [{"id": f"P-S10-{k}", "pose": list(p)} for k, p in enumerate(remembered, 2)]})
     if whole:
@@ -417,7 +417,7 @@ def relooking(mcu_model, tmp_path, *, b_err_deg=0.0, b_off_m=(0.0, 0.0), c_sure_
             run.bridge.place = truck_errors.Slam(run.axis_log, truck["seed"], **truck["slam"])
         if truck is not None and truck.get("scene") is not None:
             wheels = truck.get("slam") is not None and truck["slam"].get("wheels", True)
-            run.scan.world = truck_scene.World(truck_errors.Truth(run.axis_log, truck["seed"] if wheels else None), seed=truck["seed"], **truck["scene"])
+            run.scan.world = truck_scene.World(truck_errors.Truth(run.axis_log, truck["seed"] if wheels else None), seed=truck["seed"], told=tmp_path / "seen_now.json", **truck["scene"])
         assert run.wait_console() is not None, _explain(run)
         c = OperatingConsole(run.port)
         try:

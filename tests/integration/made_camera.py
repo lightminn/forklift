@@ -21,6 +21,7 @@ import math
 import multiprocessing
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import numpy as np
@@ -146,6 +147,14 @@ def frames(cam: Camera, things, n: int, *, stand=(0,), seed=(0,), errors: Errors
     return out
 
 
+def taped() -> tuple:
+    """(forward m, left m) the truck's camera stands from where the recognition first takes it to (config/real/depth.yaml, 2026-12-21)."""
+    import yaml
+
+    path = Path(__file__).resolve().parents[2] / "config/real/depth.yaml"
+    return tuple(yaml.safe_load(path.read_text(encoding="utf-8"))["mount"]["taped"]["move"][:2])
+
+
 # --- a look read by the run's own reader, on processes of its own: the loop's process only waits for it --------------------------
 def look(task: dict):
     """``task``: the reader's own ``mount``, ``spec``, ``stage``, ``params``, ``through``, the ``things`` in base_link, ``stand`` and
@@ -168,10 +177,20 @@ class Looker:
 
     def __init__(self, workers: int = 3):
         self.workers = workers
-        self.pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
-        self.warm = [self.pool.submit(math.sqrt, 1.0) for _ in range(workers)]  # begun before the first look
+        self.begin()
+
+    def begin(self):
+        self.pool = ProcessPoolExecutor(self.workers, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
+        self.warm = [self.pool.submit(math.sqrt, 1.0) for _ in range(self.workers)]  # begun before the first look
 
     def read(self, task: dict):
+        try:
+            return self._read(task)
+        except BrokenProcessPool:  # one of them was killed: begun anew, as the truck's own are
+            self.begin()
+            return self._read(task)
+
+    def _read(self, task: dict):
         k = self.workers if task["stage"] == "B" else 1
         shares = [task["n"] // k + (i < task["n"] % k) for i in range(k)]
         jobs = [self.pool.submit(look, {**task, "n": n, "seed": (*task["seed"], i)}) for i, n in enumerate(shares) if n]
@@ -185,8 +204,10 @@ _READERS = None
 
 
 def readers():
-    """Processes for the round tool's own reader (pallet_cam.py's), kept for the looks after."""
+    """Processes for the round tool's own reader (pallet_cam.py's), kept for the looks after; new ones once one of them died."""
     global _READERS
-    if _READERS is None:
+    try:
+        _READERS.submit(math.sqrt, 1.0)
+    except (AttributeError, BrokenProcessPool):
         _READERS = ProcessPoolExecutor(3, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
     return _READERS

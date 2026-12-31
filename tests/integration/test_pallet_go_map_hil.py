@@ -22,7 +22,6 @@ import json
 import math
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -151,6 +150,7 @@ class Eye(Camera):
         self.noise, self.rng = noise, np.random.default_rng(seed)
         self.at = []  # when each look was asked (monotonic s)
         self.platform = None  # [x, y, rad, depth, width, surface] as it really stands, gone in over the side before its own x
+        self.boards = []  # the platforms on the map, each as ``platform``: what is drawn where that is not said
         self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed, None
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
 
@@ -221,37 +221,43 @@ class Eye(Camera):
         self.tell("answer.json", {"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]})
 
     def drawn_look(self, me, k):
-        """The answer pallet_cam.py's own code gives to 8 drawn frames of what stands there now."""
+        try:
+            self.told = self.drawn_answer(me, k)
+        except Exception as e:  # noqa: BLE001 - told as a look that gave nothing: the next one is asked
+            self.told = [("answer.json", json.dumps({"id": me["id"], "ok": False, "lines": [f"보기 시험이 잘못됨: {e!r}"]}))]
+
+    def drawn_answer(self, me, k):
+        """What pallet_cam.py's own code answers to 8 drawn frames of what stands there now."""
         import made_camera as mc
         import pallet_cam as pc
         import pallet_look as pl
 
         out, truth, began = self.looks / "drawn", self.truth.now(), time.time()
         out.mkdir(exist_ok=True)
-        if (self.looks / "teach.json").exists():
-            shutil.copy(self.looks / "teach.json", out / "teach.json")
+        moved = mc.taped()  # the lens stands there, and the truck's reads are set back by it
+        (out / "teach.json").write_text(json.dumps({"move": [*moved, 0.0], "taped": "2026-12-21", "at": time.time()}))
         a = SimpleNamespace(out=out, repo=REPO, setup=pl.setup(REPO))
         base = on(truth, (a.setup["rear_x"], 0.0, 0.0))
         things = []
         for x0, x1, y0, y1 in hil.boxes():
             things.append(mc.block(*seen_from(base, ((x0 + x1) / 2, (y0 + y1) / 2, 0.0))[:2], (x1 - x0) / 2, (y1 - y0) / 2, -base[2]))
         face, on_m = self.faces[-1][1], 0.0
-        if self.platform is not None:
-            x, y, w, depth, width, on_m = self.platform
-            things.append(mc.block(*seen_from(base, (x, y, w))[:2], depth / 2, width / 2, w - base[2], 0.0, on_m))
-        if face is not None:
-            here = on(face, (a.setup["spec"].deck_depth_m / 2, 0.0, 0.0))
-            over = self.platform is not None and all(abs(v) < h / 2 for v, h in zip(seen_from((x, y, w), here), (depth, width), strict=False))
-            things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m if over else 0.0))
+        here = None if face is None else on(face, (a.setup["spec"].deck_depth_m / 2, 0.0, 0.0))
+        for x, y, w, depth, width, high in self.boards if self.platform is None else [self.platform]:
+            things.append(mc.block(*seen_from(base, (x, y, w))[:2], depth / 2, width / 2, w - base[2], 0.0, high))
+            if here is not None and all(abs(v) < h / 2 for v, h in zip(seen_from((x, y, w), here), (depth, width), strict=False)):
+                on_m = high
+        if here is not None:
+            things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m))
         lift_m = 0.0 if self.forks is None else self.forks()
         pool = mc.readers()
-        frames = pool.submit(mc.frames, mc.camera(a.setup["mount"][:2, 3], lift_m), things, me.get("n") or 8, stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)),
+        frames = pool.submit(mc.frames, mc.camera(a.setup["mount"][:2, 3] + moved, lift_m), things, me.get("n") or 8, stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)),
                              seed=(self.seed, 1, k)).result()
         dev = {"depth_scale_m": frames[0]["depth_scale"], "intrinsics": frames[0]["intrinsics"]}
         for name in ("latest.json", "answer.json"):
             (out / name).unlink(missing_ok=True)
         pc.judge_asked(a, me, [(f["z16"], None) for f in frames], began, None, dev, pool)
-        self.told = [(name, (out / name).read_text()) for name in ("latest.json", "answer.json") if (out / name).exists()]
+        return [(name, (out / name).read_text()) for name in ("latest.json", "answer.json") if (out / name).exists()]
 
     def board(self, name, seen=None):
         """Its front's middle from the rear axle, 3 mm and 0.3 deg off as the truck's own six stands of 2026-12-29 read it again."""
