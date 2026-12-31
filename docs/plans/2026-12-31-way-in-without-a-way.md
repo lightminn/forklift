@@ -29,7 +29,8 @@ has for just this, came after the reading and was never asked for.
 
 Now:
 
-- Back first, or back to read, is for a start the pallet's own outline shuts in. For a wall beside the truck: no search from farther back.
+- Back first is for a start the pallet's own outline shuts in. For a wall beside the truck the search from farther back is the last of
+  all tries, not the third: past a mark right beside the fork tips there may be no other way (Codex).
 - The beginning's own clearance is tried before going back to read.
 - Where that has no way either, back to read is still tried, for the wall is seen anew from there, but no farther than 3.4 m from the
   pallet's face (`READ_BACK_FAR_M`: read from there, not from 4.5 m, in the mock runs; a figure of the mock's camera).

@@ -643,7 +643,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   deadline=None, trace: list | None = None, others=(), truck_parts=None,
                   budget_s: float | None = None, relook_m: float | None = None, relook_bend: dict | None = None,
                   permit_clearance_m: float = 0.0, stop_clearance_m: float = 0.0, back_off_m: float = 0.0,
-                  back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
+                  back_off_least: Rectangle | None = None, back_off_any: bool = False, read_half_rad: float | None = None,
                   turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0], farther_m: float = 0.0,
                   _straight_m: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
@@ -668,7 +668,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     ``back_off_m`` > 0 (docs/plans/2026-12-27-too-close-start.md): a start the pallet's rectangle leaves no search from goes
     straight back first, at most this far, and the way is searched from there (``_backs_off``; ``back_off_least``: the
-    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before.
+    pallet's rectangle at its smallest, None: no way without coming all the way out). Any other start: as before; ``back_off_any``:
+    one that anything else shuts in goes back first as well.
 
     ``read_half_rad`` (docs/plans/2026-12-27-too-close-read-first.md): no search: such a start's straight back alone, on to where
     the pallet's whole face is within this angle of the lens' axis, or as far as there is room (``b_reads_first``): the camera
@@ -762,9 +763,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
 
     def too_near() -> bool:
         """The pallet itself is what the start is too near to, not a wall beside the truck."""
-        from forklift_core.planning.grid_collision import make_checker
-
-        return not make_checker([pallet], geo.unloaded_footprint, bounds, None).free((start.x_m, start.y_m, start.yaw_rad), clearance)
+        return not polygon_distance(_corners(start, geo.unloaded_footprint), _rect_corners(pallet)) > clearance
 
     def reads():
         """The straight back alone, to where the lens has the whole face; shut in by something else, no farther than it reads."""
@@ -840,7 +839,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
             if line is not None:
                 return line
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
-        if approach.status == "invalid_start" and back_off_m > 0.0 and too_near():
+        if approach.status == "invalid_start" and back_off_m > 0.0 and (back_off_any or too_near()):
             off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,
                              float(back_off_m))
             if off is not None:
