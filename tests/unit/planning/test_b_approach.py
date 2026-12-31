@@ -181,8 +181,8 @@ def _beside_a_wall(aside_m, turned_rad, gap_m=0.08):
 
 @pytest.mark.parametrize("aside_m, turned_rad", [(0.0, 0.0), (-0.003, 0.0003), (-0.006, 0.001)])
 def test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on(monkeypatch, aside_m, turned_rad):
-    """HIL start_by_a_wall, 2026-12-31: 3 mm off its line, 5 cm to the wall as marked, the search tried to come back onto the
-    line for 45 s and the truck went back instead."""
+    """HIL start_by_a_wall, 2026-12-31: 3 mm off its line, 4-7 cm to the wall as marked, the search took 8 s to come back onto the
+    line (the slow ones, up to 46 s, ended with the truck going back instead)."""
     asked, real = [], ba._search
     monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))
     start, got = _beside_a_wall(aside_m, turned_rad)

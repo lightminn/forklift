@@ -257,7 +257,7 @@ def clipped(hull: Rectangle, clip_m: float) -> Rectangle:
 
 BACK_OFF_STEP_M = 0.01
 # a start this near the pallet's line goes straight on where the planner's own clearance had no way: the stand is as much off,
-# less than the arrival's own error, and the pallet is read from it all the same
+# within what an arrival is allowed (3 cm, 0.05 rad)
 LINE_M, LINE_RAD = 0.01, 0.01
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out

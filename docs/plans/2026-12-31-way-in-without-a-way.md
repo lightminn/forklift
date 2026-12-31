@@ -16,16 +16,22 @@ Such an end (`prepare:known:approach:…`, `prepare:known:insert:…`, before th
 the approach once more from here, the pallet read anew at its stand. After two of them the person is told, with the reason. Only for a
 start that goes on by itself; so too with another pallet named in the way. The person's press begins the count anew. A STOP, a cancel or a lost lease end it as before. No rule is added that stops the truck.
 
-## Why the first way took 45 s
+## Where the first way's time goes
 
-The same scene on 16 seeds: 3 slow first ways (26-46 s) on main 31dbab3ea, 4 on 93a42f95e. The planner's inputs of two such searches
-were kept and searched again. The wall stands 0.30 m beside the truck and is marked some 0.25 m nearer (the growth the layer gives
-what it sees), which leaves 4-5 cm. The truck stands 2-3 mm off the pallet's line, 1.45 m before its stand. The search ends on the
-line exactly, so it had to steer those millimetres away within that room; it failed on lattice after lattice and at last went back.
+The same scene on 16 seeds: 3 slow first ways (26.6-45.9 s) on main 31dbab3ea, 4 (44.9-46.0 s) on 04bd475a6. A later 16 that kept the
+planner's inputs had none of these, only two of 8.4 and 8.6 s, which found the way forward. Those two were searched again; **the inputs
+of a 26-46 s one were not kept, so that it is the same cause is likely, not shown**.
+
+In the two kept ones the wall stands 0.30 m beside the truck and its nearest marked cells 4-7 cm. The truck stands 2-3 mm off the
+pallet's line. At the planner's clearance and the permission's the start or the goal is refused at once; nearly all the time goes
+into the one try after it that has room to start, 13 searches of the retry ladder. The search ends on the line exactly, so it has to
+steer those millimetres away beside the wall. In a slow one that try would fail as well, and going straight back to read is what is
+left.
 
 Where the planner's own clearance (10 cm) has no way, a start within 1 cm and 0.6 degrees of the line now goes straight on, checked
-as before at the clearance asked for (`approach_line`). The stand is as much off, less than an arrival's own error, and the pallet is
-read from it all the same. The two kept searches: 32 s to 0.1 s on the laptop. Any other start is searched as before.
+as before at the clearance asked for (`approach_line`). The stand is as much off: within what an arrival is allowed (3 cm, 0.05 rad).
+The two kept searches again, on the laptop with the plain Python kernels: 32 s before, under 0.1 s after (8.4-8.6 s in the run).
+Whether the 26-46 s ones are gone is for the 16 seeds to say. Any other start is searched as before.
 
 ## Checks
 
