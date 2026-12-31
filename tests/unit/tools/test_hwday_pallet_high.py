@@ -457,7 +457,7 @@ def test_the_drive_to_it_says_on_which_platform_it_stands_and_a_too_high_one_is_
     low = {"status": "accepted", "pose": [4.0, -2.0, math.pi / 2], "platforms": [[4.0, 1.2, math.pi / 2, 0.5, 0.8, 0.12]]}
     a = there(tmp_path, Console(localize=low))
     kept = json.loads((tmp_path / "pallet.json").read_text())
-    assert kept["on_m"] == 0.12 and kept["off_m"] == pytest.approx(0.05 + 0.295 + pg.MARKED_M, abs=0.06) and a.on_cm == pytest.approx(12.0)
+    assert kept["on_m"] == 0.12 and kept["off_m"] == pytest.approx(0.05 + 0.295, abs=0.06) and a.on_cm == pytest.approx(12.0)
     high = Console(localize={**low, "platforms": [[4.0, 1.2, math.pi / 2, 0.5, 0.8, 0.21]]})
     with pytest.raises(pg.End, match="너무 가까워"):
         there(tmp_path, high)
@@ -506,7 +506,7 @@ def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it
     assert lift.high > on + pg.OVER_M  # not let down over the edge
     go.pose = (9.0, 9.0, 0.0)  # another program: the note alone tells
     asyncio.run(pg.clear(go.c, None, go.a, go))
-    assert rolls == [-1, -1] and at[0] - go.pose[0] == pytest.approx(off + pg.EDGE_M, abs=0.03)
+    assert rolls == [-1, -1] and at[0] - go.pose[0] == pytest.approx(off + pg.MARKED_M + pg.EDGE_M, abs=0.03)  # no place on the map here
     kept = pg.noted(go.a)["height_m"]
     assert lift.high > 0.008 and abs(lift.high - kept) < 0.05 and kept >= cm / 100.0 - 1e-9
     # begun again once it is all done: nothing is driven a second time
