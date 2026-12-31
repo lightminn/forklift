@@ -142,8 +142,9 @@ class Eye(Camera):
     those refusals and none of the errors: the camera's picture is drawn with the truck's own (made_camera.py), and pallet_cam.py's answer to it told."""
 
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
-                 fail=(), near_refused=0):
+                 fail=(), near_refused=0, closed=False):
         super().__init__(looks, None, None)
+        self.closed = closed  # what stands there is a box as large as the pallet, closed all round: in the drawn picture alone
         self.truth, self.ends, self.late = truth, threading.Event(), None
         self.faces = [(0.0, face)]  # (since when, where): a pallet moved, or None: taken away
         self.near, self.far, self.refuse, self.fail, self.near_refused = near, far, refuse, fail, near_refused
@@ -253,7 +254,8 @@ class Eye(Camera):
             if here is not None and all(abs(v) < h / 2 for v, h in zip(seen_from((x, y, w), here), (depth, width), strict=False)):
                 on_m = high
         if here is not None:
-            things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m))
+            box, at = a.setup["spec"], seen_from(base, here)
+            things.append(mc.block(*at[:2], box.deck_depth_m / 2, box.deck_width_m / 2, at[2], on_m, on_m + 0.14) if self.closed else mc.standing(box, at, on_m))
         told = None if self.forks is None else self.forks()
         blind = told is None or told >= 1.0  # their height not said, or a metre too high by a test for that: drawn where they are, and not told
         lift_m = told if not blind else told - 1.0 if told is not None else 0.0 if self.lifted is None else self.lifted()
@@ -819,6 +821,17 @@ def test_looks_refused(run, tmp_path, eye):  # noqa: F811
     if "near_refused" in eye:  # first straight on from the rough look, to where the near ones are then refused
         assert 0.05 < shifts.pop(0) <= 0.45
     assert shifts and (shifts[0] == -0.3 if "refuse" in eye else 0.0 < shifts[0] <= 0.10), shifts
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("err", [(0.0, 0.0, 0.0), (0.0, 0.3, -15.0)], ids=["as-marked", "mark-off"])
+def test_a_closed_box_is_never_gone_in_on(run, tmp_path, err, monkeypatch):  # noqa: F811
+    """Looked for about its mark a box is taken for a pallet from afar (pallet_cam.py ``about``): lined up before, not read there, and
+    looked at as any pallet not read until that is given up. The forks never go in."""
+    monkeypatch.setenv("FK_LOOKS", "drawn")
+    a, cam, job = go(run, tmp_path, until="in", mark=off(FACE, *err), friction=STIFF, closed=True)
+    judge(a, cam, job, "out", why="팔레트를 읽지 못함|정한 횟수 안에 못 맞춤|no_path")
+    assert "in" not in job.did(), job.did()
 
 
 def gone(job):

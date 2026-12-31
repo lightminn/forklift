@@ -1274,6 +1274,8 @@ class Go:
         lens = None if face is None else self.shape.lens(self.pa.from_face(face, self.rear_x))
         self.sure = lens is not None and lens <= SURE_LENS_M
         face = face or (g.get("rough") or {}).get("face")
+        if face is not None and not self.loop.read and not self.loop.assumed:
+            self.told_off(face)
         if face is not None:
             self.pose = self.pa.from_face(face, self.rear_x)
             self.rough = not self.sure
@@ -1281,12 +1283,21 @@ class Go:
             self.counted()  # what the wheels turned since the frames, as the steering was set
         self.seen = g
         c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"),
-              forks_up=g.get("forks_up"), reckoned_s=g.get("took_s"))  # after the last frame
+              forks_up=g.get("forks_up"), reckoned_s=g.get("took_s"), about_s=g.get("about_s"))  # after the last frame
         if g.get("forks_up"):  # told, not held: the person may stop it
             say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
         if n is not None and self.sure and self.likely_in():  # nearer than the wheels said: gone in on a look of all frames only
             return await self.look()
         return face is not None
+
+    def told_off(self, face):
+        """The first read's place beside the one the pallet was marked at (``self.pose``), as seen from the truck."""
+        x, y, w = self.pa.to_face(self.pose, self.rear_x)
+        dx, dy, turn = face[0] - x, face[1] - y, math.degrees(math.remainder(face[2] - w, math.tau))
+        ahead, left = dx * math.cos(w) + dy * math.sin(w), dy * math.cos(w) - dx * math.sin(w)
+        self.c.put("mark_off", ahead_m=ahead, left_m=left, deg=turn)
+        say(f"찍은 자리와 찾은 자리: {abs(ahead) * 100:.0f} cm {'멀리' if ahead > 0 else '가까이'} · {'왼쪽' if left > 0 else '오른쪽'} {abs(left) * 100:.0f} cm · "
+            f"{'왼쪽' if turn > 0 else '오른쪽'}으로 {abs(turn):.0f}° 돌아가 있음", big=True)
 
     def set_yet(self):
         """Whether the steering set straight during a look still stands so, the play pushed out."""

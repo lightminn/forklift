@@ -276,6 +276,22 @@ class Forks:
             self.job = None
 
 
+def about(a, asked, frames, dev, pool, move, g):
+    """Neither read found the pallet from afar: looked for once more about where it is taken to stand (``pallet_look.about``)."""
+    face, on_m = asked.get("expect"), float(asked.get("on_m") or 0.0)
+    if g.get("face") or g["rough"] or face is None or pl.lens_to(face, move, a.setup) <= pl.ABOUT_FROM_M:
+        return
+    t0 = time.monotonic()
+    try:
+        rows = pool.submit(pl.about, (str(a.repo), [z for z, _ in frames], dev["depth_scale_m"], lens_of(dev), pl.unmoved(move, face), on_m)).result()
+        g["rough"] = pl.rough(rows, move, a.setup)
+        if g["rough"]:
+            g["rough"]["about"] = True
+    except Exception as exc:  # noqa: BLE001 -- as if it had not been asked
+        print(f"찍은 자리 둘레 읽기 실패: {type(exc).__name__}: {exc}", flush=True)
+    g["about_s"] = round(time.monotonic() - t0, 2)
+
+
 def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
     """pallet_look.py's look() on ``frames`` [(z16, rgb raw)]: latest.json / latest.png / teach.json as it writes them, the
     answer before the picture. ``jobs``: the frames' readings already begun (``reading``)."""
@@ -299,6 +315,7 @@ def judge_asked(a, asked, frames, begun, counts, dev, pool, jobs=None):
         g = pl.judge(rows, move, a.setup, kind=True)
         if asked.get("far"):  # pallet_go.py's looks: the rough place too
             g["rough"] = pl.rough(rows, move, a.setup, asked.get("expect"))
+            about(a, asked, frames, dev, pool, move, g)
         good = [r for r in rows if "rot" in r]
         if asked.get("on_m"):  # raised to a platform: how high over it is pallet_go.py's to put right
             g.update(on_m=asked["on_m"], over_m=pl.over(rows), step_m=pl.step(rows), forks_up=None)

@@ -7,7 +7,8 @@ Under a minute; no camera is opened and nothing is driven. With the truck's own 
 LOOK: an operating run's recognition/obs_*_C.pkl (real_autonomy --record-recognition), or a folder: the newest one under it. Told of each:
   - the seconds of one read of three frames, by numpy and compiled, and of its steps (the answers of the two compared);
   - the seconds from the look's last frame to its answer on three reading processes as the operating run has them: all of it read at the end,
-    and read while the frames come, 15 a second.
+    and read while the frames come, 15 a second;
+  - the seconds of the round tool's one more read about the mark, where neither of its reads found the pallet (pallet_look.py ``about``).
 """
 import argparse
 import dataclasses
@@ -27,6 +28,7 @@ STEPS = {"three frames as one": ("whole_pallet", "one_scene"), "floor": ("floor_
          "openings": ("bundled_recognition", "bundled_evidence"), "blades' way": ("blade_way", "low_points"),
          "nearest ahead": ("blade_way", "ahead_cells")}
 REPEATS, FPS = 3, 15.0
+ABOUT = (0.35, 20.0)  # pallet_look.ABOUT, not imported: that takes the look tool's own setup with it
 
 
 class Coming:
@@ -101,12 +103,17 @@ def one(path: Path, pool) -> dict:
         return [(repr((r.entries, r.floor, r.counts)), *(None if a is None else a.tobytes() for a in (r.low, r.ahead)))
                 for r in bd.read_frame(scenes, fz.spec, stage="C", params=told, b_openings_through=through)]
 
+    eight = tuple(feed.scene_from_frame(f, mount)[0] for f in fz.frames[:8])
+    wide = dataclasses.replace(told, look_at=(*told.look_at[:3], *ABOUT))
     out = {"look": str(path), "frames": len(fz.frames)}
     fast.off()
     out["numpy"], said = steps_of(go), [go(g) for g in threes]
     if fast.warm_up():
         out["same"] = [go(g) for g in threes] == said  # every frame of the look, all that is read of it
         out["compiled"] = steps_of(go)
+    t = time.perf_counter()
+    bd.read_frame(eight, fz.spec, stage="C", params=wide, b_openings_through=True)
+    out["about"] = time.perf_counter() - t
     if pool.state != "ready":
         return out
     asked = (fz.frames, fz.spec, "C", told, through)
@@ -134,6 +141,7 @@ def show(r: dict) -> None:
           + ("" if b is None else f", 모든 장의 답 {'같음' if r['same'] else '다름!'}"))
     for name in STEPS:
         print(f"    {name:20s} {a[1][name]:.3f}" + ("" if b is None else f"  {b[1][name]:.3f}"))
+    print(f"  찍은 자리 둘레를 한 번 더 읽기 (한 바퀴 도구, 여덟 장): {r['about']:.2f} s")
     if "at the end" in r:
         print(f"  마지막 장 → 답: 다 찍고 읽기 {r['at the end']:.2f} s, 찍는 동안 읽기 {r['while they come']:.2f} s"
               + ("" if r["ahead"] else " (미리 읽은 것을 못 씀!)"))
