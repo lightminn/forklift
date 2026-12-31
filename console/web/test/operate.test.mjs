@@ -407,6 +407,18 @@ test("a truck standing on its way says why, for how long and what helps", () => 
   assert.match(narrow({ narrow: true, long: true, n: 2 }, 1).text, /더 촘촘하게.*2번째.*몇 분.*'한 바퀴'/);
   assert.match(narrow(null, 2).text, /2번 찾았습니다.*'한 바퀴'/);
   for (const c of [first, narrow({ narrow: true, long: true, n: 2 }, 1), narrow(null, 2)]) assert.doesNotMatch(`${c.title} ${c.text}`, /undefined|NaN|null/);
+  assert.equal(narrow(null, 2).side[0][0], "roundinstead");
+  assert.deepEqual(shut({}).side, []);
+  // the way there searched for again and again: said, with what else there is to do, and the job goes on
+  const over = (more) => on({ mission: { status: "running", mission_id: "M1", phase: "approach", end_reason: null }, approach_again: { n: 5 }, ...more });
+  for (const c of [over({}), over({ plan_wait: { phase: "approach", since_s: 45, detour: true, limit_s: null, tries: 3 } })]) {
+    assert.match(`${c.title} ${c.text}`, /통로가 좁아.*5번째.*어긋나서.*계속 가 보지만.*'한 바퀴'/);
+    assert.deepEqual(c.side, [["roundinstead", "멈추고 한 바퀴로 바꾸기"]]);
+    assert.equal(c.running, true);
+  }
+  const shutToo = over({ blocked_wait: { phase: "approach", since_s: 22, limit_s: 60 } });
+  assert.equal(shutToo.title, "앞이 막혀 서 있습니다"); // what a person can do at once comes first
+  assert.equal(shutToo.side[0][0], "roundinstead");
   assert.equal(on({ plan_wait: { phase: "return_home", since_s: 3, detour: false } }).title, "처음 자리로 돌아오고 있습니다");
   // the stage's own way, asked for again and again from where it stands (the mock's aisle: five minutes, "옮기고 있습니다")
   const own = (since_s) => on({ live_search: { phase: "return_home", failed: 4, since_s } });

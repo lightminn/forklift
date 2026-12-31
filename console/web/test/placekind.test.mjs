@@ -177,7 +177,7 @@ test("the operating run says the aisle's measured width only when it is too narr
   const tight = kindView("aisle", { run: true, aisle: 1.978 });
   assert.match(tight, /지도에서 잰 통로 폭이 1\.98 m 입니다/);
   assert.match(tight, /data-act="moveby" data-by="round"/);
-  assert.match(kindView("aisle", { run: true, aisle: 2.45 }), /moveby/);
-  for (const more of [{ run: true, aisle: 2.5 }, { run: true, aisle: null }, { run: true }, { aisle: 1.98 }]) assert.doesNotMatch(kindView("aisle", more), /moveby|잰 통로 폭/);
+  assert.match(kindView("aisle", { run: true, aisle: 2.35 }), /moveby/);
+  for (const more of [{ run: true, aisle: 2.4 }, { run: true, aisle: null }, { run: true }, { aisle: 1.98 }]) assert.doesNotMatch(kindView("aisle", more), /moveby|잰 통로 폭/);
   assert.doesNotMatch(kindView("wide", { run: true, aisle: 1.98 }), /moveby|잰 통로 폭/);
 });

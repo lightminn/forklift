@@ -12612,12 +12612,14 @@ class MissionCore:
         """The approach under way is the one press's."""
         return bool(((self.b_request or {}).get("b") or {}).get("goes_on"))
 
+    # the searches one press's approach has asked for on its way, over its beginnings anew (``_anew_from``): for the screen alone
+    approach_searches, _anew_from = 0, None
     approach_anew = None  # the mission whose approach stands off its way with none to go on by: the real loop ends it, off its
     # way, and the one press begins the next from there
 
     def _begin_anew(self, t: float, why: str) -> None:
         self._need_close(t, why)
-        self.approach_anew = self.commands.mission_id
+        self.approach_anew = self._anew_from = self.commands.mission_id
         self.hooks.warn(t, "approach_begins_anew", {"why": why}, key=(why,))
 
     def _hold_too_short_for(self, path) -> bool:
@@ -12779,6 +12781,8 @@ class MissionCore:
             if sn["phase"] != "approach" or sn.get("b"):
                 self._ask_short(sn, payload, rear, left_)
         sn["search_base_s"] = float(sn.get("searched_s", 0.0))
+        if sn["phase"] == "approach":
+            self.approach_searches += 1
         if not sn["charged"]:
             sn["charged"] = True
             if blocked_:
@@ -15690,6 +15694,8 @@ class MissionCore:
         self.release_replan_needed = None
         self._aheads_end()
         self.stop_need, self.stop_replans_used, self.stop_replans_at = None, 0, []  # PR-b 4+0: per mission
+        if self.commands.mission_id != self._anew_from:
+            self.approach_searches = 0
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self._blocked_from, self._blocked_stands = None, 0
         self._shorts_made = []  # (phase, where the wheels had it, (gear, turn, length)): the mission's short moves
