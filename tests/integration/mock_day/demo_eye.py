@@ -42,7 +42,7 @@ def main() -> None:
     out, looks = Path(sys.argv[1]), Path(sys.argv[2])
     looks.mkdir(parents=True, exist_ok=True)
     truth = Truth(out)
-    eye = Eye(looks, truth, None, near=(0.0, 0.0, 0.0), noise=1.0, seed=int(os.environ.get("MOCK_SEED", "0")))
+    eye = Eye(looks, truth, None, near=(0.0, 0.0, 0.0), noise=1.0, drawn=False, seed=int(os.environ.get("MOCK_SEED", "0")))
     eye.forks = truth.forks  # over a platform they are measured
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: eye.ends.set())
