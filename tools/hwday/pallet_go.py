@@ -1464,17 +1464,28 @@ class Go:
         return out
 
     def room(self, m, k=0.0):
-        """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map and the ground behind leave."""
+        """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map, the ground behind and,
+        going back, the walls beside leave."""
         room = self.pa.straight_room(self.pose, m, self.platforms(past=not self.aims_past), self.footprint, k)
         if room < min(abs(m), ROOM_M) and self.unseen and not self.aims_past:  # nothing left by what may be past a side nobody saw: the measured size alone
             less, room = room, self.pa.straight_room(self.pose, m, self.platforms(past=False), self.footprint, k)
             if room > less:
                 self.past_unseen("straight")
         if m < 0.0:
-            room = min(room, max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25))
+            room = self.back_beside(min(room, max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25)))
         if room < abs(m) - 1e-6:
             say(f"  {'뒤' if m < 0.0 else '앞'}에 자리가 모자라 {abs(m):.2f} m 대신 {room:.2f} m 만 갈 수 있습니다")
         return math.copysign(room, m)
+
+    def back_beside(self, most):
+        """How much of ``most`` straight back keeps the truck off an aisle's or a trailer's walls beside it, or no nearer to them than it stands."""
+        from forklift_core.survey import short_strokes as ss
+
+        if self.tight is None:
+            return most
+        sides, body = (self.bounds.y_max_m, -self.bounds.y_min_m), getattr(ss, self.tight)
+        return next((m for m in (most - 0.02 * n for n in range(math.ceil(most / 0.02)))
+                     if ss.keeps_between([self.pose, self.pa.on_bend(self.pose, -m, 0.0)], self.shape, sides=sides, **body)), 0.0)
 
     aims_past = False  # the aim taken has room but past a side of a platform nobody saw: its straights keep off the measured sizes
 
@@ -1679,15 +1690,6 @@ class Go:
                 return None  # up to the stand
         return None if first or off else why  # off the line it may be the pallet's own leg
 
-    def back_beside(self):
-        """How far straight back the truck keeps off the walls of an aisle or a trailer beside it, up to BACK_M."""
-        from forklift_core.survey import short_strokes as ss
-
-        for m in (self.pa.BACK_M, 0.20, 0.10) if self.tight is not None else ():
-            if ss.keeps_between([self.pose, self.pa.on_bend(self.pose, -m, 0.0)], self.shape, sides=(self.bounds.y_max_m, -self.bounds.y_min_m), **getattr(ss, self.tight)):
-                return m
-        return 0.0 if self.tight is not None else self.pa.BACK_M
-
     def wait_on(self, why):
         """The next step while ``why`` keeps it: looked at again, and once, after ASIDE_S, from farther back."""
         now = time.monotonic()
@@ -1695,9 +1697,9 @@ class Go:
         gone = now - self.since
         aside = gone >= ASIDE_S and not self.went_aside
         self.went_aside = self.went_aside or aside
-        back = self.back_beside() if aside else 0.0
+        back = self.back_beside(self.pa.BACK_M) if aside else 0.0
         self.c.put("in_way", why=why, s=gone, back_m=back)
-        if back:
+        if back >= ROOM_M:
             self.aside_tip = self.shape.tip(self.pose)
             self.loop.drives = max(0, self.loop.drives - 1)  # the way up again is not one of the pallet's
             say(f"  {why}: {gone:.0f} s 째 그대로라 한 번 물러나 다시 다가갑니다", big=True)

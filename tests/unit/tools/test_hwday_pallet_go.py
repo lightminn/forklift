@@ -199,9 +199,9 @@ def test_it_goes_back_only_so_far_as_the_wall_beside_it_leaves(looks_on):
     tail = math.sin(turned) * 0.17 + math.cos(turned) * 0.33  # the rear corner from the axle's middle, to the side
     looks_on.pose = (*looks_on.pose[:2], turned)
     looks_on.bounds = type(looks_on.bounds)(looks_on.bounds.x_min_m, looks_on.bounds.x_max_m, -(tail + 0.02 + 0.010), 3.0)
-    assert 0.0 < looks_on.back_beside() < 0.30
+    assert 0.0 < looks_on.back_beside(0.30) < 0.30
     looks_on.bounds = type(looks_on.bounds)(looks_on.bounds.x_min_m, looks_on.bounds.x_max_m, -tail, 3.0)
-    assert looks_on.back_beside() == 0.0
+    assert looks_on.back_beside(0.30) == 0.0
 
 
 def test_the_pose_goes_on_by_the_wheels_counts(go):
@@ -2004,6 +2004,40 @@ def test_a_platform_shortens_the_way_and_right_beside_it_is_looked_from_where_it
     go.c.state, go.pose = {}, (go.bounds.x_min_m + 0.40, 0.0, 0.0)  # the end of the ground behind: as far as there is
     legs.clear()
     assert asyncio.run(go.shift(-0.30)) and legs == [pytest.approx(-0.15, abs=0.01)]
+
+
+@pytest.mark.parametrize("beside_m, back", [(0.010, (0.10, 0.16)), (0.0, None), (0.05, (0.299, 0.301))])
+def test_a_pallet_not_read_is_backed_off_from_only_so_far_as_the_wall_beside_leaves(go, monkeypatch, beside_m, back):
+    """Turned by 4 deg in a trailer 30 cm back bring the tail 21 mm nearer to its wall; with no room it is looked at once more from there."""
+    turned, legs, looks = math.radians(4.0), [], []
+    go.tight, go.pose = "BESIDE", (*go.pose[:2], turned)
+    tail = math.sin(turned) * 0.17 + math.cos(turned) * 0.33
+    go.bounds = type(go.bounds)(go.bounds.x_min_m, go.bounds.x_max_m, -(tail + 0.02 + beside_m), 3.0)
+
+    class Leg:
+        def __init__(self, _go, _what, m, **_):
+            self.m = m
+
+        async def aimed(self, cmd):
+            return cmd, 0.0
+
+    async def roll(leg, _cmd, way, _there, _watch=None, speed=None):
+        legs.append(way * leg.m)
+        go.pose = (go.pose[0] + way * leg.m * math.cos(turned), go.pose[1] + way * leg.m * math.sin(turned), turned)
+
+    async def look():
+        looks.append(go.pose)
+        return False
+
+    monkeypatch.setattr(pg, "Leg", Leg)
+    go.roll, go.look = roll, look
+    assert asyncio.run(go.run()) == "not_read" and len(looks) == 5  # as often looked at as with room
+    if back is None:
+        assert legs == [] and len(set(looks)) == 1
+    else:
+        assert back[0] <= -legs[0] <= back[1]
+    worst = max(-(y - math.sin(turned) * 0.17 - math.cos(turned) * 0.33) for _, y, _ in looks)
+    assert worst <= tail + beside_m + 1e-6 or beside_m == 0.05
 
 
 def test_no_room_ahead_is_gone_round_and_none_behind_looked_from_where_it_stands(go):
