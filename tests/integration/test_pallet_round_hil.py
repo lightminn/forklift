@@ -459,7 +459,7 @@ def test_the_truck_days_board_measured_from_its_front_alone_is_put_on_and_picked
             "off": ("--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320")}[way]
     a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks, lift=("--lift-wired-reverse", "1", *lift))
     rows = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*.jsonl")) for q in f.read_text().splitlines()]
-    snaps = [(m["snap"].get("reason"), m["snap"].get("moved_m"), m["snap"].get("length_m")) for m in rows if m["e"] == "snap"]
+    snaps = [(m["snap"].get("reason"), m["snap"].get("moved_m"), m["snap"].get("length_m")) for m in rows if m.get("e") == "snap"]
     path = np.array([q[:2] for _, q in a["truth_path"]])
     print("BOARD", json.dumps({"way": way, "unseen": unseen, "snaps": snaps, "driven_m": round(float(np.hypot(*np.diff(path, axis=0).T).sum()), 2),
                                "tries": ev["tries"], "s": round(sum(t[1] for t in ev["tries"]), 1), "put_off": ev["put_off"]}), flush=True)
