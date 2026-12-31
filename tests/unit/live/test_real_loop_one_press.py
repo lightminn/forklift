@@ -608,7 +608,7 @@ def no_way_in(r, monkeypatch, why):
     r.plan = way
 
 
-@pytest.mark.parametrize("why", ["approach:invalid_start", "insert:straight_collision"])
+@pytest.mark.parametrize("why", ["approach:invalid_start", "insert:straight_collision", "blocked_by_pallet:P2:approach:no_path"])
 def test_with_no_way_in_from_where_it_read_the_pallet_it_comes_up_again(monkeypatch, why):
     """HIL start_by_a_wall, seed 73, 2026-12-31: read from 3.4 m, the way in had none, and the truck stood 1470 s with nobody told."""
     r = press_rig()
@@ -634,6 +634,8 @@ def test_with_no_way_in_time_after_time_the_person_is_told(monkeypatch):
     r.tick(3)
     last = r.loop.relook_last
     assert last["state"] == "person" and last["why"] == "prepare:known:approach:invalid_start" and last["no_way"] == 3, last
+    r.loop._go_again(r.now)  # noqa: SLF001 -- the person's press begins the count anew (Codex)
+    assert not r.loop._relook["no_way"]  # noqa: SLF001
 
 
 def test_an_insert_of_the_operator_s_own_is_not_ended():

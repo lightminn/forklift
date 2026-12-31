@@ -642,6 +642,10 @@ test("out of line: it says it comes up again, and in the end by how much", () =>
   }
   s.c_relook = { goes_on: true, state: "person", why: "prepare:known:approach:invalid_start", moves: 0 };
   assert.match(goesOnWhy(s), /너무 가까워/);
+  for (const why of ["prepare:known:insert:straight_collision", "prepare:known:blocked_by_pallet:P2:approach:no_path_now"]) {
+    s.c_relook.why = why;
+    assert.match(goesOnWhy(s), /들어가는 길이 막혀 있습니다/);
+  }
   s.c_relook.why = "blade_way_blocked";
   assert.match(goesOnWhy(s), /포크가 지나갈 자리에 물건이 보입니다/);
   s.c_relook.why = "real:first_byte:rec_write:stop_changed";

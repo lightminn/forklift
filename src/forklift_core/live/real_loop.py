@@ -16,6 +16,7 @@ import copy
 import dataclasses
 import math
 import numbers
+import re
 import secrets
 import time
 from collections import Counter, deque
@@ -235,7 +236,7 @@ GO_VOTES = 2
 # the way in ended before the forks went in, something seen where they would go: come up again and read anew, this often
 GO_BLOCKED = "blade_way_blocked"
 # or before it moved, no way in from where it read the pallet: the same (docs/plans/2026-12-31-way-in-without-a-way.md)
-GO_NO_WAY = ("prepare:known:approach:", "prepare:known:insert:")
+GO_NO_WAY = re.compile(r"prepare:known:(blocked_by_pallet:[^:]*:)?(approach|insert):")
 # the insert ended with the tips still before the pallet, the camera having the blades end at a leg: lined up again, as often as
 # it takes; after two of them the approach's last straight is this much longer (docs/plans/2026-12-29-lines-up-again.md)
 GO_ASIDE, GO_ASIDES_NEAR, GO_FARTHER_M = "insert_aside", 2, 0.30
@@ -4375,7 +4376,7 @@ class RealLoop:
                 again = (self.relook_last or {}).get("why")
                 rl.update(serial=int(fields["register_serial"]), c_serial=None, way_ns=None, near=None, aim=None, near_rect=None)
                 self._go_out(rl, now_ns, **({"why": "not_in_line", "lines": rl["lines"]} if rl.get("lines") else
-                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE) or str(again).startswith(GO_NO_WAY) else "read_back"}))
+                                        {"why": again if again in (GO_BLOCKED, GO_ASIDE) or GO_NO_WAY.match(str(again)) else "read_back"}))
             return
         h = rec_.handoff
         if h is None or int(rec_.handoff_gen) <= int(rl["handoff_gen"]) or rec_.busy() \
@@ -4607,7 +4608,7 @@ class RealLoop:
             rl.pop(was, None)  # what was asked before the person was called has no say in this press
         rl["pressed"] = (self.recognition.observe or {}).get("observe_id")
         rl.update(state=None, looks=0, moves=0, steps=[], looked=True, lines=None, out_of_line=None, aim=None,
-                  stood=(None, 0), broken=None, blocked=None, aside=None, faces=[])
+                  stood=(None, 0), broken=None, blocked=None, aside=None, no_way=None, faces=[])
         if rl.get("shut") is not None:
             rl["shut"].update(since_ns=int(now_ns), clear=0)
         rl["auth"].update(lease_id=a.lease.lease_id, client_id=a.lease.client_id, stops=int(a.stops), session_epoch=int(a.session_epoch))
@@ -4991,7 +4992,7 @@ class RealLoop:
         row = row if row is not None else self.session.results[-1] if self.session.results else {}
         return (rl is not None and bool(rl.get("goes_on")) and rl.get("state") == "gone_in" and rl.get("step") == "in"
                 and rl.get("in_mission") is not None and row.get("mission_id") == rl["in_mission"]
-                and (row.get("reason") in (GO_BLOCKED, GO_ASIDE) or str(row.get("reason")).startswith(GO_NO_WAY))
+                and (row.get("reason") in (GO_BLOCKED, GO_ASIDE) or GO_NO_WAY.match(str(row.get("reason"))))
                 and self.core.commands.status not in self.MISSION_ACTIVE)
 
     def _go_blocked_again(self, rl: dict, now_ns: int) -> None:

@@ -14,7 +14,7 @@ end was one nobody goes on from.
 
 Such an end (`prepare:known:approach:…`, `prepare:known:insert:…`, before the truck moved) is taken as something seen in the pocket is:
 the approach once more from here, the pallet read anew at its stand. After two of them the person is told, with the reason. Only for a
-start that goes on by itself; a person's STOP, a cancel or a lost lease end it as before. No rule is added that stops the truck.
+start that goes on by itself; so too with another pallet named in the way. The person's press begins the count anew. A STOP, a cancel or a lost lease end it as before. No rule is added that stops the truck.
 
 Why the first way was not found in that run is not known: the map of that moment was not kept.
 

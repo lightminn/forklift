@@ -205,11 +205,12 @@ const RELOOK_WHY = {
   invalid_start: "선 자리가 팔레트나 장애물에 너무 가까워 길을 못 냅니다", no_path: "팔레트까지 가는 길을 못 찾았습니다",
   b_fork_clearance: "팔레트에 너무 가까워 다시 다가갈 길을 못 냅니다",
 };
+const NO_WAY_IN = /^prepare:known:(blocked_by_pallet:[^:]*:)?(approach|insert):/;
 // one press (docs/plans/2026-12-25-one-press-camera.md): what stopped the vehicle going on by itself, for the person
 export function goesOnWhy(status) {
   const why = status?.c_relook?.why ?? "";
   const says = RELOOK_WHY[why] ?? RELOOK_WHY[why.split(":").at(-1)]
-    ?? (why.startsWith("real:") ? "팔레트로 가던 중 차가 스스로 멈췄습니다" : why); // the stop itself has its own line
+    ?? (why.startsWith("real:") ? "팔레트로 가던 중 차가 스스로 멈췄습니다" : NO_WAY_IN.test(why) ? "팔레트로 들어가는 길이 막혀 있습니다" : why); // the stop itself has its own line
   return why === "not_in_line" ? `${says}${outOfLine(status.c_relook)}` : says;
 }
 // how far aside and turned the camera last had the pallet: " (옆 5 cm, 3° 어긋남)"
@@ -228,7 +229,7 @@ export function relookLine(status) {
     if (rl.state === "observing") return "팔레트 앞에서 카메라로 보는 중";
     if (rl.state === "going" && rl.why === "not_in_line") return `팔레트와 반듯하게 서려고 다시 다가가는 중 · ${rl.lines?.length ?? 1}번째${outOfLine(rl)}`;
     if (rl.why === "blade_way_blocked" && ["moved", "going"].includes(rl.state)) return "포크가 지나갈 자리에 물건이 보여 물러났다가 다시 읽는 중";
-    if (/^prepare:known:(approach|insert):/.test(String(rl.why)) && ["moved", "going"].includes(rl.state)) return "여기서는 팔레트로 들어가는 길이 없어, 자리를 옮겨 다시 읽는 중";
+    if (NO_WAY_IN.test(String(rl.why)) && ["moved", "going"].includes(rl.state)) return "여기서는 팔레트로 들어가는 길이 없어, 자리를 옮겨 다시 읽는 중";
     if (rl.why === "insert_aside" && ["moved", "going"].includes(rl.state)) return "카메라로 보니 포크가 팔레트 다리에 닿을 것 같아, 물러났다가 다시 줄을 맞추는 중";
     if (rl.state === "read_back" || (rl.state === "going" && rl.why === "read_back")) return "팔레트를 읽었습니다 · 그 자리로 가는 길을 찾는 중";
     if (rl.state === "going") return rl.step === "way" ? (rl.why ? "가던 길에서 멈춰 길을 다시 정하는 중" : "길을 다시 정하는 중") : "팔레트를 읽었습니다 · 들어갈 준비를 하는 중";
