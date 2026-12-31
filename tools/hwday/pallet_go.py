@@ -861,8 +861,22 @@ async def here_already(c, a, shape, pa, p):
         say("  여기서는 표시한 팔레트를 못 읽음 — 지도로 갑니다")
         return None
     say(f"  읽힘: 포크 끝이 앞면 앞 {shape.tip(at) * 100:.0f} cm, 옆 {at[1] * 100:+.0f} cm, {math.degrees(at[2]):+.0f}° — 지도로 가지 않고 바로 맞춥니다")
+    told_off(c, face, mark)
     a.look, a.look_counts = g["id"], before
     return at
+
+
+def told_off(c, face, mark):
+    """How far the pallet's first read is from where it was marked, both faces (x, y, yaw) in base_link, as seen from the truck."""
+    x, y, w = mark
+    dx, dy, turn = face[0] - x, face[1] - y, math.degrees(math.remainder(face[2] - w, math.tau))
+    ahead, left = dx * math.cos(w) + dy * math.sin(w), dy * math.cos(w) - dx * math.sin(w)
+    c.put("mark_off", ahead_m=ahead, left_m=left, deg=turn)
+    parts = [f"{abs(ahead) * 100:.0f} cm {'멀리' if ahead > 0 else '가까이'}" if abs(ahead) >= 0.005 else "",
+             f"{'왼쪽' if left > 0 else '오른쪽'} {abs(left) * 100:.0f} cm" if abs(left) >= 0.005 else "",
+             f"{'왼쪽' if turn > 0 else '오른쪽'}으로 {abs(turn):.0f}° 돌아가 있음" if abs(turn) >= 0.5 else ""]
+    if any(parts):  # none: the same, or told already on the way here
+        say(f"찍은 자리와 찾은 자리: {' · '.join(x for x in parts if x)}", big=True)
 
 
 class Way:
@@ -1279,6 +1293,8 @@ class Go:
         lens = None if face is None else self.shape.lens(self.pa.from_face(face, self.rear_x))
         self.sure = lens is not None and lens <= SURE_LENS_M
         face = face or (g.get("rough") or {}).get("face")
+        if face is not None and not self.loop.read and not self.loop.assumed:
+            told_off(self.c, face, self.pa.to_face(self.pose, self.rear_x))
         if face is not None:
             self.pose = self.pa.from_face(face, self.rear_x)
             self.rough = not self.sure
@@ -1286,7 +1302,7 @@ class Go:
             self.counted()  # what the wheels turned since the frames, as the steering was set
         self.seen = g
         c.put("look", rough=g.get("rough"), read=face is not None, sure=self.sure, pose=self.pose, stops=g.get("stops"), say=g.get("say"), spread=g.get("spread_m_m_deg"),
-              forks_up=g.get("forks_up"), reckoned_s=g.get("took_s"))  # after the last frame
+              forks_up=g.get("forks_up"), reckoned_s=g.get("took_s"), about_s=g.get("about_s"))  # after the last frame
         if g.get("forks_up"):  # told, not held: the person may stop it
             say(f"주의: {pl.told_up(g['forks_up'])}", big=True)
         if n is not None and self.sure and self.likely_in():  # nearer than the wheels said: gone in on a look of all frames only

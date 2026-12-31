@@ -160,7 +160,8 @@ REVERSE_AVOID_PENALTY = 8.0  # the planner's reverse cost once backing was refus
 BLOCKED_LEGS_MAX = 6  # this many legs of one goal the permit held to a stand: the truck is given back (30 s each)
 BLOCKED_LIMIT_MPS = 0.05  # a permit under this in the way a leg drives does not start the truck (the bridge asks at 0.051)
 
-SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again
+SHORTS_ANEW_M = 0.3  # a planned leg that got this far: the short moves may be made again, but for one held where they were made
+WALL_SHORTS = 3  # short moves from one place beside a wall between walls: held there after so many, one farther back, then whoever asked plans anew
 
 # a ``narrow`` goal (docs/plans/2026-12-27-scaled-aisle-trailer.md), kept so far off the map's walls as it says: off a marked pallet, a
 # spot's own more, and s for a way, whose search turns on the spot after the usual one gave up
@@ -185,6 +186,11 @@ BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not af
 def near(a, b) -> bool:
     """Two poses of one stand."""
     return math.dist(a[:2], b[:2]) <= 0.1 and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= 0.09
+
+
+def one_stand(a, b, m) -> bool:
+    """Two poses held at one place between walls: some cm farther on each time is that place still, turned otherwise it is another."""
+    return math.dist(a[:2], b[:2]) <= m and abs(math.remainder(a[2] - b[2], 2 * math.pi)) <= 0.2
 
 
 def slow_for(permit, command) -> bool:
@@ -225,6 +231,15 @@ def held_way(permit, command) -> int | None:
     after ``BLOCKED_STALL_S`` (lead 2026-12-25: walls behind and unseen cells too, 30 s before)."""
     way, kind = held_kind(permit, command)
     return way if kind in HELD_FOR else None
+
+
+def beside_at(permit) -> tuple | None:
+    """Where the nearest cell that held the way is, (ahead, to the left) of the rear axle; None: the permit does not say."""
+    pm = permit or {}
+    if pm.get("blocked") != "occupied" or not pm.get("first_cell_xy_m") or not pm.get("pose"):
+        return None
+    (x, y, w), (cx, cy) = pm["pose"], pm["first_cell_xy_m"]
+    return ((cx - x) * math.cos(w) + (cy - y) * math.sin(w), (cy - y) * math.cos(w) - (cx - x) * math.sin(w))
 
 
 def may_leave(permit) -> bool:
@@ -1475,7 +1490,9 @@ class GotoClient:
         dmap = self.dmap if pad_m is None else self.dmap.thinned()
         if pad_m is None:
             pad_m = NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M
-        dmap = dmap.avoiding(goal.get("avoid") or (), pad_m)
+        if goal.get("avoid"):
+            stands = None if pose is None else (pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m)
+            dmap = dmap.avoiding(goal["avoid"], pad_m, stands=stands)
         drawn = self.platforms()
         if not drawn:
             return dmap
@@ -1637,13 +1654,13 @@ class GotoClient:
             return "failed", "way_blocked", None
         return "failed", "goal_missed" if leg_end == "at_goal" else str(leg_end), None
 
-    def short_move(self, pose, held, shorts, grid, footprint, away=False, clearance_m=None):
+    def short_move(self, pose, held, shorts, grid, footprint, away=False, clearance_m=None, seen=None, far=False):
         """``survey.goto.short_move`` from here, none made from here before; None: none is left. ``away``: what held it stays
         (a wall, cells never seen) -- the other gear is asked for first, as if that one had been held."""
         tried = [m for at, m in shorts if near(at, pose)]
         return self.G.short_move(pose, (-held[0], held[1]) if away else held, tried, grid, footprint, self.bounds,
                                  min(self.planner.curvature_limit_inv_m, self.track_k),
-                                 clearance_m=(clearance_m or self.planner.clearance_m) + 0.02, platforms=self.platforms())  # the look moves it a little
+                                 clearance_m=(clearance_m or self.planner.clearance_m) + 0.02, platforms=self.platforms(), seen=seen, far=far)  # the look moves it a little
 
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
@@ -1741,6 +1758,7 @@ class GotoClient:
         planner = usual  # reverse discouraged for the rest of the goal once backing was refused unseen
         waits_out, leaves = False, True  # leaves: what held the last leg may walk off
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
+        beside_of = None  # what held it last, between walls: ``beside_at``
         shorts, no_way, held_turn, in_row = [], None, 0, 0  # the short moves made since a leg last got on; where there was no way round
         rec["searches"], freed = [], 0  # freed: short moves that got it out
         # where the goal's time went, one line in the log at its end: seconds since it began
@@ -1816,8 +1834,15 @@ class GotoClient:
                         # its end (HIL 2026-12-25: the same 6 m way back three times, with room straight back and ahead)
                         # -- and the way itself again after every third, what held it may be gone
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
+                        made = [m for at, m in shorts if one_stand(at, pose, max(self.G.SHORT_M))]
+                        walled = not leaves and goal.get("narrow") and len(made) >= WALL_SHORTS
                         if (again or not leaves and not in_row) and in_row < 3:
-                            nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves, clearance_m=usual.clearance_m)
+                            farther = walled and not any(m[2] > max(self.G.SHORT_M) for m in made)  # once; with no room for it as many short ones again
+                            for far in (False,) if not walled else () if not farther else (True, False)[:1 + (len(made) < 2 * WALL_SHORTS)]:
+                                nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves,
+                                                        clearance_m=usual.clearance_m, seen=beside_of, far=far)
+                                if nudge is not None:
+                                    break
                             if nudge is None and again and not leaves and goal.get("narrow"):
                                 # a wall, no way round, no move left, the way tried twice: whoever asked plans anew at once
                                 end, reason = "failed", "way_blocked"
@@ -2001,15 +2026,19 @@ class GotoClient:
             if nudge is not None:
                 way = None  # the place's bar is there already; no short move counts as a way tried
             elif way is not None:
-                leaves = self.leaves(next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit"),
-                                     self.belief.pose(self.state()), goal)
+                held_by = next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit")
+                leaves = self.leaves(held_by, self.belief.pose(self.state()), goal)
+                beside_of = beside_at(held_by) if goal.get("narrow") and not leaves else None
                 held_turn = int(np.sign(round((held or {}).get("kappa") or 0.0, 2)))
             blocked_legs += way is not None and not again
             if nudge is not None and driver.best > 0.05 and freed < BLOCKED_LEGS_MAX:
                 blocked_legs, freed = max(0, blocked_legs - 1), freed + 1  # out of there: the next may be held once more
-            if nudge is None and driver.best > SHORTS_ANEW_M:
-                shorts, no_way = [], None if way is None else no_way
             at = self.belief.pose(self.state())
+            # back at where it was held is no way got on (HIL 2027-01-01, a trailer's door: 0.4 m back and the same 0.4 m on, 11 times)
+            back_there = way is not None and at is not None and any(
+                one_stand(at, was, max(self.G.SHORT_M)) if goal.get("narrow") else near(at, was) for was, _ in shorts)
+            if nudge is None and driver.best > SHORTS_ANEW_M and not back_there:
+                shorts, no_way = [], None if way is None else no_way
             rec["legs"][-1]["blocked_way"] = None if way is None or at is None else [*(float(v) for v in at), way]
             last_leg_end = leg_end
             rec["stands"] += 1

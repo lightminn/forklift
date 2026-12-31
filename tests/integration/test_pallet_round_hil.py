@@ -145,6 +145,9 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                 kept["cam"].ends.set()
         touched, cam = _touched(a["truth_path"]), kept["cam"]
         room_loaded = loaded_room(a["truth_path"], cam.faces, cam.shape)
+    with open(base / "logs" / "goto_goals.jsonl", "a") as f:  # each move over the map, its searches and legs: kept with the round's logs
+        for p in sorted((base / "a").rglob("goto_drive.json")):
+            f.writelines(json.dumps(g, default=str) + "\n" for g in (json.loads(p.read_text()).get("goto") or {}).get("goals") or ())
     state = json.loads((looks / "round.json").read_text())
     hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
@@ -464,7 +467,7 @@ def test_the_truck_days_board_measured_from_its_front_alone_is_put_on_and_picked
             "off": ("--lift-open", f"{UP:.6f}:{DOWN:.6f}:0:{HELD_A}:320")}[way]
     a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks, lift=("--lift-wired-reverse", "1", *lift))
     rows = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*.jsonl")) for q in f.read_text().splitlines()]
-    snaps = [(m["snap"].get("reason"), m["snap"].get("moved_m"), m["snap"].get("length_m")) for m in rows if m["e"] == "snap"]
+    snaps = [(m["snap"].get("reason"), m["snap"].get("moved_m"), m["snap"].get("length_m")) for m in rows if m.get("e") == "snap"]
     path = np.array([q[:2] for _, q in a["truth_path"]])
     print("BOARD", json.dumps({"way": way, "unseen": unseen, "snaps": snaps, "driven_m": round(float(np.hypot(*np.diff(path, axis=0).T).sum()), 2),
                                "tries": ev["tries"], "s": round(sum(t[1] for t in ev["tries"]), 1), "put_off": ev["put_off"]}), flush=True)
@@ -545,6 +548,23 @@ ASKEW = {"-8": {"far": (-0.06, 0.024, -8.0)}, "+8": {"far": (-0.06, -0.024, 8.0)
 @pytest.mark.parametrize("name", ("30-left", "30-right"))
 def test_a_turned_pallet_read_askew_from_afar(run, tmp_path, name, off):  # noqa: F811
     judge(*round_(run, tmp_path, ROUNDS[name], seed=41, eye=ASKEW[off]))
+
+
+# the pallet turned by 40 deg on the map, its mark right, 12 deg short of it and 20; and by 40 deg before the truck as it stands,
+# the lens 1.1 m off, which the reader searches for since #1326 (45 deg; on pictures turned by hand, not on the truck yet)
+TURNED_40 = {
+    "left": ((2.7, -0.6, 40.0), (0.0, 0.0, 0.0), BEND, None, "turned"), "right": ((2.7, 0.4, -40.0), (0.0, 0.0, 0.0), -BEND, None, "beside"),
+    "left-12": ((2.7, -0.6, 40.0), (0.0, 0.0, -12.0), -BEND, None, "beside"), "right-12": ((2.7, 0.4, -40.0), (0.0, 0.0, 12.0), BEND, None, "turned"),
+    "left-20": ((2.7, -0.6, 40.0), (0.05, 0.05, -20.0), BEND, None, "turned"), "right-20": ((2.7, 0.4, -40.0), (-0.05, 0.05, 20.0), -BEND, None, "beside"),
+    "here-left": ((0.216, -1.581, 40.0), (0.0, 0.0, 0.0), BEND, None, "beside"), "here-right": ((0.216, 1.581, -40.0), (0.0, 0.0, 0.0), -BEND, None, "beside"),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", [int(s) for s in os.environ.get("ROUND_SEEDS", "101").split(",")])
+@pytest.mark.parametrize("name", TURNED_40)
+def test_a_pallet_turned_by_40_deg(run, tmp_path, name, seed):  # noqa: F811
+    judge(*round_(run, tmp_path, TURNED_40[name], seed=seed, eye={"askew": 45.0}))
 
 
 @pytest.mark.slow

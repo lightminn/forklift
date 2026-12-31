@@ -1298,7 +1298,10 @@ def test_a_goal_too_long_without_the_map_goes_out_to_it_first_and_on_without_a_w
 
 
 def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
     c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint, c.planner.clearance_m = Footprint(0.1, 0.1, 0.1), 0.0
     rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
     assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
@@ -2357,6 +2360,85 @@ def test_with_no_way_round_a_place_held_twice_a_short_move_is_made_and_it_is_pla
     assert all(leg["blocked_way"] is None for leg in rec["legs"] if leg["short_move"])
     got = rec["searches"]
     assert got[1]["bars"] == 1 and got[1]["status"] == "no_path" and got[2]["bars"] == 0 and got[2]["status"] == "ok"
+
+
+@pytest.mark.parametrize(("narrow", "behind"), [(None, None), (0.005, None), (0.005, 0.9)])
+def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow, behind):
+    """HIL 2027-01-01, a trailer's door: 0.4 m back, the same way 0.4 m on and held where it was, eleven times over -- those 0.4 m
+    had the short moves begun again from the first. Between walls three of them do, and one farther back: the one that asked has another place to ask for. No room for that one: three more of the short."""
+    from types import SimpleNamespace
+
+    from forklift_core.planning import hybrid_astar
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    c = _cornered_client(monkeypatch, opens=9.0)
+    if behind is not None:
+        grid = OccupancyGrid(-9.0, -9.0, 0.05, np.broadcast_to((-9.0 + 0.05 * (np.arange(360) + 0.5) < -behind)[:, None], (360, 360)).copy())
+        c.map_for = lambda *a, **k: SimpleNamespace(grid=lambda: grid)
+    c.leaves = lambda permit, pose, goal: False  # a wall
+    x = [0.0]
+
+    async def teleop(speed, curvature, deadman):
+        if speed and not c.shut_now():
+            c.move(math.copysign(0.02, speed))
+            x[0] += math.copysign(0.02, speed)
+
+    c.p.teleop = teleop
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and x[0] >= -0.021  # held at one place alone
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    rec = _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
+    tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
+    assert len(set(tried)) == len(tried), tried
+    if behind is not None:
+        assert len(tried) == 2 * gd.WALL_SHORTS and max(m[2] for m in tried) <= 0.4, tried
+    elif narrow:  # then once as far back as the way can be driven anew over: 0.4 m is too little to come 6 cm aside in
+        assert len(tried) == gd.WALL_SHORTS + 1 and tried[-1] == (-1, 0, 1.2) and max(m[2] for m in tried[:-1]) <= 0.4, tried
+    else:
+        assert len(tried) > gd.WALL_SHORTS and max(m[2] for m in tried) <= 0.4, tried
+    assert rec["reason"] == "way_blocked"
+
+
+def test_a_way_held_a_little_farther_each_time_is_held_at_one_place(monkeypatch):
+    """HIL 2027-01-01, a trailer's door: held at 2.59, 2.53, 2.70, 2.64, 2.81 m, each time for want of the same 6 cm aside: twelve short
+    moves and six minutes. The goal asked anew was driven in 92 s."""
+    from forklift_core.planning import hybrid_astar
+
+    c = _cornered_client(monkeypatch, opens=9.0)
+    c.leaves = lambda permit, pose, goal: False  # a wall
+    x, to = [0.0], lambda: 0.12 * sum(leg == -1 for leg in c.legs)
+
+    async def teleop(speed, curvature, deadman):
+        if speed and not c.shut_now():
+            c.move(math.copysign(0.02, speed))
+            x[0] += math.copysign(0.02, speed)
+
+    c.p.teleop = teleop
+    c.shut_now = lambda: bool(c.legs) and c.legs[-1] == 1 and x[0] >= to() - 0.021
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    rec = _go(c, 3.0, narrow=0.005)
+    tried = [tuple(leg["short_move"]) for leg in rec["legs"] if leg["short_move"]]
+    assert rec["reason"] == "way_blocked" and len(tried) == gd.WALL_SHORTS + 1 and tried[-1][2] == 1.2, (rec["reason"], tried)
+
+
+def test_what_held_the_way_is_told_by_where_it_is_from_the_truck():
+    """The permit's pose and cell are of one frame, the wheels', not the map's."""
+    pm = {"blocked": "occupied", "pose": [4.4568, 0.2771, -0.0285], "first_cell_xy_m": [4.237, 0.663]}  # HIL 2027-01-01
+    assert gd.beside_at(pm) == pytest.approx((-0.231, 0.379), abs=0.002)
+    assert gd.beside_at({**pm, "blocked": "unknown"}) is None and gd.beside_at(None) is None and gd.beside_at({"blocked": "occupied"}) is None
+
+
+@pytest.mark.parametrize("narrow", [None, 0.005])
+def test_the_short_moves_know_what_stands_beside_only_between_walls(monkeypatch, narrow):
+    from forklift_core.planning import hybrid_astar
+
+    c, got = _blocked_client(monkeypatch, no_way_with_bars=True, stall=_stall(1, pose=[0.0, 0.0, 0.0], first_cell_xy_m=[1.4, 0.38])), []
+    c.leaves = lambda permit, pose, goal: False
+    c.short_move = lambda *a, seen=None, **k: got.append(seen)
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
+    monkeypatch.setattr(gd, "outline_for", lambda G, footprint, goal: None)
+    _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
+    assert got and set(got) == ({None} if narrow is None else {(1.4, 0.38)})
 
 
 def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatch):
