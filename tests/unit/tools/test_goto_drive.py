@@ -1298,7 +1298,10 @@ def test_a_goal_too_long_without_the_map_goes_out_to_it_first_and_on_without_a_w
 
 
 def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
     c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint, c.planner.clearance_m = Footprint(0.1, 0.1, 0.1), 0.0
     rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
     assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
