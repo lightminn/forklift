@@ -210,6 +210,18 @@ def test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on(monkeypatch, 
     assert 0.06 not in asked
 
 
+@pytest.mark.parametrize("more_m", [0.0, 1e-12, 1e-10, 1e-7])
+def test_a_start_where_the_last_straight_begins_has_no_part_before_it(more_m):
+    """The rounding of 0.30 m made a first part of no length, which no tracker takes (Codex)."""
+    from forklift_core.control.path_tracking import RearAxlePathTracker
+
+    _, got = _beside_a_wall(0.0, 0.0, d_now=C_STOP + ba.B_MIN_STRAIGHT_M + more_m)
+    way = got["result"].approach
+    assert "approach_line" in [r["stage"] for r in got["trace"]]
+    assert np.hypot(*np.diff(way.poses[:, :2], axis=0).T).min() > 1e-3
+    RearAxlePathTracker(way.poses, way.directions, way.curvatures_inv_m)
+
+
 def test_farther_off_its_line_the_way_is_searched_as_before(monkeypatch):
     asked, real = [], ba._search
     monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))

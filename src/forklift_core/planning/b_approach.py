@@ -259,6 +259,7 @@ BACK_OFF_STEP_M = 0.01
 # a start this near the pallet's line goes straight on where the planner's own clearance had no way: it stands as much off,
 # at most, within what an arrival is allowed (3 cm, 0.05 rad)
 LINE_M, LINE_RAD = 0.01, 0.01
+LINE_LEAST_M = 0.005  # a part of it shorter than this is none: the rounding of a length is no way to drive
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
 
@@ -780,7 +781,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         c, s = math.cos(stand.yaw_rad), math.sin(stand.yaw_rad)
         dx, dy = stand.x_m - start.x_m, stand.y_m - start.y_m
         ahead, aside, turned = c * dx + s * dy, c * dy - s * dx, math.remainder(stand.yaw_rad - start.yaw_rad, math.tau)
-        if ahead <= 0.0 or abs(aside) > min(LINE_M, LINE_RAD * ahead) or abs(turned) > LINE_RAD:
+        if ahead <= LINE_LEAST_M or abs(aside) > min(LINE_M, LINE_RAD * ahead) or abs(turned) > LINE_RAD:
             return None
 
         def part(f0, f1):
@@ -792,7 +793,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         def free(path, what, body, grid):
             return collision_free_path(path.poses, what, body, bounds, margin_m=clearance, max_step_m=0.04, occupancy=grid)
 
-        first = max(1.0 - straight / ahead, 0.0)
+        first = 1.0 - straight / ahead if ahead - straight > LINE_LEAST_M else 0.0
         last, fp = part(first, 1.0), geo.unloaded_footprint
         docking = docking_occupancy if docking_occupancy is not None else occupancy
         # each part on what its own search is judged on (the first with the props' keepout); before the stop its own room
