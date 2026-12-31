@@ -1726,7 +1726,7 @@ class Go:
                     say("서서 봅니다", big=True)
                 read = await self.look()
                 self.aims_past = False
-                if (why := self.in_way(read)) is not None:
+                if self.a.until != "far" and (why := self.in_way(read)) is not None:  # far: it only looks
                     do = self.wait_on(why)
                     continue
                 self.waits = False
