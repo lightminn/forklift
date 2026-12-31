@@ -139,7 +139,7 @@ class Eye(Camera):
     from 0.51 to 0.80 m on 2026-12-23, once the reader took C's place for it), roughly
     to 1.8 m. Its errors are pallet_align_sim.py's: (m along, m aside, deg about the face). ``refuse`` / ``fail``: the looks
     (0 the first) that do not read the pallet / give no answer of their own; ``near_refused``: the first near ones. With FK_LOOKS=drawn
-    none of those errors: the camera's picture is drawn with the truck's own (made_camera.py), and pallet_cam.py's answer to it told."""
+    those refusals and none of the errors: the camera's picture is drawn with the truck's own (made_camera.py), and pallet_cam.py's answer to it told."""
 
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
                  fail=(), near_refused=0):
@@ -151,7 +151,7 @@ class Eye(Camera):
         self.at = []  # when each look was asked (monotonic s)
         self.platform = None  # [x, y, rad, depth, width, surface] as it really stands, gone in over the side before its own x
         self.boards = []  # the platforms on the map, each as ``platform``: what is drawn where that is not said
-        self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed, None
+        self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed + 1000 * int(os.environ.get("FK_LOOKS_SEED", "0")), None
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
 
     def place(self, face):
@@ -193,7 +193,7 @@ class Eye(Camera):
         if me.get("platform") is not None:
             return self.board(me["id"])
         k, how = len(self.asked), None if self.faces[-1][1] is None else self.range(self.pose)
-        if self.drawn and k not in self.refuse and k not in self.fail:
+        if self.drawn and k not in self.refuse and k not in self.fail and not (how == "near" and self.near_refused > 0):
             self.asked.append((round(self.shape.lens(self.pose), 2), me["far"]))
             self.at.append(time.monotonic())
             self.busy = threading.Thread(target=self.drawn_look, args=(me, k), daemon=True)
