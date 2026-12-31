@@ -538,8 +538,8 @@ def test_frames_that_saw_the_floor_alone_do_not_speak_with_those_that_saw_both()
     """Codex: drawn 10 cm, 9 in truth, two frames of eight saw its top: 16 mm over it was told as 6."""
     both, room = (pp.pl.LENS_DOWN_M + 0.016, True, True, pp.pl.LENS_DOWN_M + 0.106), (pp.pl.LENS_DOWN_M + 0.006, False, True, pp.pl.LENS_DOWN_M + 0.106)
     rows = [{"level": both}] * 2 + [{"level": room}] * 6
-    assert pp.pl.over(rows) == pytest.approx(0.016) and pp.pl.step(rows) == pytest.approx(0.090)
-    assert pp.pl.over(rows[1:]) == pytest.approx(0.006) and pp.pl.step(rows[1:]) is None
+    assert pp.pl.over(rows) == pytest.approx(0.016 + pp.pl.BLADES_HANG_M) and pp.pl.step(rows) == pytest.approx(0.090)
+    assert pp.pl.over(rows[1:]) == pytest.approx(0.006 + pp.pl.BLADES_HANG_M) and pp.pl.step(rows[1:]) is None
 
 
 def test_standing_on_it_again_after_the_tap_up_they_go_up_once_more(tmp_path, monkeypatch):

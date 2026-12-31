@@ -222,7 +222,7 @@ class Eye(Camera):
                 if on_m and real is not None and abs(high - real) < 0.012 + 0.15 * on_m:
                     on_m = real
                     g["step_m"] = real
-                g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": 0.334 + high if high < 0.30 else None})
+                g.update({"on_m": on_m, "over_m": high - on_m if abs(high - on_m) < 0.012 + 0.15 * on_m else None} if on_m else {"lens_m": sys.modules["pallet_look"].LENS_DOWN_M + high if high < 0.30 else None})
             self.tell("latest.json", g)
         self.tell("answer.json", {"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]})
 

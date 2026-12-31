@@ -30,6 +30,10 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO / "src") not in sys.path:
+    sys.path.insert(0, str(REPO / "src"))
+from forklift_core.perception.fork_height import load_settings  # noqa: E402
+
 LOOKS = Path.home() / "hwday_looks"
 AHEAD_M, AHEAD_SIDE_M = 0.08, 0.35  # so near the face, and so far beside the truck's middle, nothing is noted
 GAP_STOP, GAP_WARN = 0.010, 0.025  # m, a blade's side to its opening's wall anywhere on the way in: less stops / is told
@@ -51,9 +55,12 @@ ABOUT, ABOUT_FROM_M = (0.35, 20.0), 0.80
 # pallet is taken to be (a person's mark: 0.3 m and 15 deg off, and the drive's own); WIDE_M over its width, something
 # may stand against it, which moves the middle: told, and looked at again from nearer as every rough place is
 WIDE, WIDE_NEAR, WIDE_M = "deck_span_long", (0.60, 0.60, 30.0), 0.06
-# the lens over the floor a look finds with the forks down: 0.328 to 0.340 m on 2026-12-21, 22 and 23 at 0.4 to 1.7 m from
-# the pallet, 0.374 with them 4 cm up (2026-12-23). The camera is on the mast's carriage and rises with the forks
-LENS_DOWN_M, FORKS_UP_M = 0.334, 0.015
+# the lens over the floor a look finds with the forks down: config/real/fork_camera.yaml's, the one place it is kept. By the day the
+# middle was 0.334 to 0.337 m, by the place 0.331 to 0.341 (2026-12-28 to 30). The camera is on the mast's carriage and rises with the forks
+LENS_DOWN_M, FORKS_UP_M = load_settings().lens_down_m, 0.015
+# at 0, the end of the lift's rail, the blades do not lie on the floor: so far over it, as the pallets of 2026-12-29 were gone into on their
+# platform (the lens 336 to 344 mm over it). By ruler never measured
+BLADES_HANG_M = 0.003
 # what the C reader refuses for its legs' depth behind the face alone, its openings seen free: the place is as good as a sure
 # read's (1 mm and 0.1 deg of it on the same frames, 2026-12-23), the 14 mm of the legs drown when the depth is noisy (deck
 # 5-6 mm instead of 3: 0 of 40 frames sure, 36 of these). Taken where too few are sure and this share of the frames agree
@@ -108,7 +115,7 @@ def _fork(d, k):
     if (LOOKS / fh.OFF_FILE).exists():
         return None
     global _FORK
-    s = _FORK = _FORK or fh.load_settings()
+    s = _FORK = _FORK or load_settings()
     seen = fh.floor_under(d, tuple(k), s.up).lens_m
     return None if seen is None else seen - s.lens_down_m
 
@@ -234,13 +241,13 @@ def lens_height(rows):
 
 
 def over(rows):
-    """How high (m) the forks stand over the platform they were raised to, by the frames' median; None: too few saw it. The
+    """How high (m) the blades hang over the platform they were raised to, by the frames' median; None: too few saw it. The
     room's floor under it has to be seen too: the forks still down take that for the platform. Where enough of them saw its top as well,
     those alone: the others have it as high as it was drawn."""
     high = [r["level"][0] for r in rows if r.get("level") and r["level"][2]]
     if step(rows) is not None:
         high = [r["level"][0] for r in rows if r.get("level") and r["level"][1] and r["level"][2]]
-    return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M
+    return None if len(high) < min(2, len(rows)) else float(np.median(high)) - LENS_DOWN_M + BLADES_HANG_M
 
 
 def step(rows):
