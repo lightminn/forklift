@@ -603,6 +603,13 @@ test("with the pallet down already, what is left is to back out", () => {
   assert.match(at({}), /이어 가면 마저 내려놓습니다\.$/); // a hub of before
 });
 
+test("a thing in the forks' way: what it is and for how long, and no button to go on by", () => {
+  const s = mover({ hub: { ...DRIVE, round: { ...RUNS, stage: "in", step: 3, wait_code: "way_blocked", wait: "포크가 지나갈 자리에 물건이 보입니다 — 치우거나 비키면 스스로 이어 갑니다", wait_s: 12 } } }).view();
+  assert.equal(s.title, "포크 앞이 비기를 기다립니다");
+  assert.equal(s.text, "포크가 지나갈 자리에 물건이 보입니다. 치우거나 비키면 스스로 이어 갑니다. 12초째 기다리고 있습니다.");
+  assert.deepEqual([s.tone, s.go, s.side], ["self", undefined, [["finish", "그만하기"]]]);
+});
+
 test("where the truck stands is asked when the map fits it in several places, and the round goes on", async () => {
   const at = [[0, 0, 0], [5, 0, 3.14]];
   const s = mover({ hub: { ...DRIVE, round: { ...RUNS, wait_code: "place_unknown", wait: "x" } }, state: st({ goto: { localize: { candidates: at } } }) });
