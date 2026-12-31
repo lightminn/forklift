@@ -307,11 +307,16 @@ def test_the_target_itself_is_kept_as_far_from_as_before(monkeypatch):
         return real(start, end, rects, footprint, bounds, config, **k)
 
     monkeypatch.setattr(ba, "_search", spy)
-    _plan(2.6)
-    _plan(2.6, permit_clearance_m=0.06)
+    _plan(2.6, 0.05)
+    _plan(2.6, 0.05, permit_clearance_m=0.06)
     (far, hull), (near, wide) = seen
     assert (far, near) == (0.10, 0.06)
     assert wide.length_m - hull.length_m == pytest.approx(0.08) and wide.width_m - hull.width_m == pytest.approx(0.08)
+    # in line with it no search is made: the straight way keeps as far from it
+    kept, free = [], ba.collision_free_path
+    monkeypatch.setattr(ba, "collision_free_path", lambda poses, rects, *a, **k: kept.append((k["margin_m"], rects[-1])) or free(poses, rects, *a, **k))
+    assert _plan(2.6, permit_clearance_m=0.06).plan.success and len(seen) == 2
+    assert [m for m, _ in kept] == [0.06, 0.06] and {(x.length_m, x.width_m) for _, x in kept} == {(wide.length_m, wide.width_m)}
 
 
 def test_the_target_obstacle_is_the_given_hull():
