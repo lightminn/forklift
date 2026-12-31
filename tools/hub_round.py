@@ -34,9 +34,10 @@ STAGES = ("ready", "goto", "raise", "in", "lift", "clear", "carry", "down", "hom
 STAMPED = re.compile(r"^\s*\[\d\d:\d\d:\d\d\.\d{3}\] (.*)$")
 STAGE = re.compile(r"^=== (\w+): .* ===$")
 WAITS = re.compile(r"^\s*(.*?)\s*\(\d+ s 까지(?: 기다립니다)?\)$")
+WAITED = re.compile(r"^\s*(.*?)\s*\((\d+) s 째 기다립니다\)$")  # with no end of its own: s so far
 FROM = re.compile(r"pallet_round\.py next --from (\w+)")
 # what it is at right now, for the page's words: the last line said that fits; the first that does names it
-DOING = (("line_up", re.compile(r"맞추러 갑니다 \((?P<n>\d+)/(?P<of>\d+)\)")), ("go_in", re.compile(r"→ in ")), ("step_back", re.compile(r"→ (?:shift -|back)")),
+DOING = (("line_up", re.compile(r"맞추러 갑니다 \((?P<n>\d+)/(?P<of>\d+)\)")), ("go_in", re.compile(r"→ in ")), ("step_back", re.compile(r"→ (?:shift -|back)|한 번 물러나")),
          ("step_nearer", re.compile(r"→ shift ")), ("look", re.compile(r"(?:서서|다시|먼저) 봅니다")), ("find_place", re.compile(r"이동: looking")),
          ("drive", re.compile(r"이동: driving|앞서 가던 이동을")), ("plan", re.compile(r"길을 찾습니다|이동: planning|다시 찾습니다")),
          ("raise", re.compile(r"승강 올림")), ("lower", re.compile(r"승강 내림")), ("pull_out", re.compile(r"포크를 곧게 뺍니다")),
@@ -54,7 +55,7 @@ WORDS = ((re.compile(r"다른 자리로: pallet_round\.py next --drop X Y YAW"),
 
 
 # why it ended, for the page to choose its words and its button by; the first that fits. ``why`` is the sentence in any case
-CODES = (("stop", r"STOP|정지"), ("carrying", r"팔레트가 실려 있는 것으로"), ("forks_not_down", r"포크가 바닥까지 안 내려감|포크를 내리지 못함"),
+CODES = (("stop", r"STOP|정지"), ("way_blocked", r"지나갈 자리에 물건이|구멍이 막혀|앞이 가려"), ("carrying", r"팔레트가 실려 있는 것으로"), ("forks_not_down", r"포크가 바닥까지 안 내려감|포크를 내리지 못함"),
          ("drop_unreachable", r"놓을 자리에"), ("front_taken", r"설 자리가 없"), ("platform", r"그린 플랫폼"), ("no_path", r"갈 길이 없음|도착하지 못함|도착으로 끝나지 않음"),
          ("place_unknown", r"차 위치를 모름|자리가 여럿|구역 밖|이동 준비가 안 됨"), ("lease", r"조종권"),
          ("pallet_unread", r"팔레트를 읽지 못함|보기가 실패|보기의 답이|다시 봐도"), ("no_room", r"틈이|물러날 자리가"),
@@ -86,6 +87,7 @@ class Said:
     def __init__(self) -> None:
         self.stage = self.wait = self.why = self.again_from = self.doing = self.stage_at = None
         self.placed = None  # [x m, y m, deg] of the pallet put down
+        self.waited = None  # s so far of a wait that ends when what it is for does
         self._step = None
         self.begun = 0  # how often the stage was begun again by itself
         self.going_back = False  # to the place before a pallet it could not read
@@ -94,7 +96,7 @@ class Said:
         """Takes one line in; True when what is shown changed."""
         if (m := PLACED.search(text)) is not None:
             self.placed = [float(v) for v in m.groups()]
-        was = (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun, self.going_back)
+        was = (self.stage, self.wait, self.waited, self.why, self.again_from, self.doing, self.begun, self.going_back)
         if (m := STAGE.match(text)) is not None:
             self.going_back = self.going_back and m[1] in ("wheels", "goto")
             if m[1] == "wheels":  # looked at in between: the page's step is the one it goes on with
@@ -113,15 +115,15 @@ class Said:
             if said.startswith("중단: "):
                 self._ended(said[4:])
             else:
-                w = WAITS.match(said)
-                self.wait = None if w is None else plain(w[1])
+                w, on = WAITS.match(said), WAITED.match(said)
+                self.wait, self.waited = None if w is None and on is None else plain((w or on)[1]), None if on is None else int(on[2])
                 for code, p in DOING:
                     if (m := p.search(said)) is not None:
                         self.doing = {"code": code, **{k: int(v) for k, v in m.groupdict().items()}}
                         break
         elif text.startswith(TOLD):
             self._ended(text)
-        return was != (self.stage, self.wait, self.why, self.again_from, self.doing, self.begun, self.going_back)
+        return was != (self.stage, self.wait, self.waited, self.why, self.again_from, self.doing, self.begun, self.going_back)
 
     def _ended(self, why: str) -> None:
         m = FROM.search(why)
@@ -273,7 +275,7 @@ class Round:
             "doing": doing.get("code"), "doing_n": doing.get("n"), "doing_of": doing.get("of"),
             "stage_at": since, "stage_s": None if since is None else round(max(0.0, time.time() - since), 1), "begun_again": self.said.begun if going else 0,
             "going_back": bool(going and self.said.going_back),
-            "wait": self.said.wait, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
+            "wait": self.said.wait, "wait_s": None if self.said.wait is None else self.said.waited, "wait_code": None if self.said.wait is None else code_of(self.said.wait),
             "why": why, "why_code": None if why is None else code_of(why),
             "can": {"start": not self.running and not self.stopping, "next": more and not self.stopping, "stop": going and not self.stopping},
             "pallet": place(r.get("pallet")), "drop": place(r.get("drop")),

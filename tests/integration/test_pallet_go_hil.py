@@ -44,6 +44,7 @@ class Camera:
         self.k = [2 * math.pi * r / n for r, n in zip(car.wheel_radius_m, car.counts_per_wheel_rev, strict=True)]
         self.rear_x, self.asked, self.worst, self.deepest = -pl.setup(REPO)["rear_x"], [], None, 0.0
         self.told, self.since, self.due = [], None, 0.0
+        self.thing, self.gone_at = (looks / THING).exists(), None  # in the forks' way for THING_S from the first sure look on
 
     def follow(self):
         now = [w["count"] for w in self.page.state["parts"]["mt"]["wheels"]]
@@ -71,6 +72,10 @@ class Camera:
         face = [-x * c - y * s + self.rear_x, x * s - y * c, -w]
         g = {"id": me["id"], "ok": not far, "live": True, "from": time.time(), "at": time.time(), "lines": ["x"], "say": ["x"],
              "stops": ["not_read"] if far else [], **({"rough": {"face": face}} if far else {"face": face})}
+        if self.thing and not far:
+            self.gone_at = self.gone_at or time.monotonic() + THING_S
+            if time.monotonic() < self.gone_at:
+                g.update(ok=False, stops=["blade_way"])
         self.asked.append((round(self.shape.lens(self.pose), 2), me["far"]))
         self.tell("latest.json", g)
         self.tell("answer.json", {"id": me["id"], "ok": g["ok"], "lines": g["lines"]})
@@ -143,13 +148,16 @@ def lifted_10cm(record):
 ARRIVED = ((0.075, -1.0), (0.061, -4.2))
 
 
+THING, THING_S = "thing_in_the_way", 50.0  # files: somebody stands before the pallet so long, and goes
+
+
 # late: when in a press of the raise the bridge itself ends it for a late state, for how long, and in how many presses
 # files: the switches in LOOKS, the way in steered by the camera and a stand before the face to look once more
 @pytest.mark.parametrize("start, late, files", [((1.50, 0.12, 6.0), None, ()), ((0.60, 0.012, 0.8), None, ("insert_steer", "near_stand")),
                                          ((0.60, 0.010, 0.0), None, ("insert_steer",)), ((0.60, 0.005, 0.0), None, ()), ((0.50, 0.0, 0.0), "up,0.4,0.06,1", ()), ((0.50, 0.0, 0.0), "up,0.02,0.06,6", ()),
-                                         ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ()),
+                                         ((0.60, 0.005, 0.0), None, (THING,)), ((0.50, 0.0, 0.0), "up,0.3,2.0,2", ()), ((0.50, 0.0, 0.0), "up,0.4,999,1", ()),
                                          *(((1.0, *at), None, f) for at in ARRIVED for f in ((), ("always_line_up",)))],
-                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "raise-cut-for-2s", "raise-cut-for-good",
+                         ids=["left", "steered", "no-near-stand", "no-near-stand-held", "raise-cut-once", "raise-cut-six-times", "stood-in-the-way-50s", "raise-cut-for-2s", "raise-cut-for-good",
                               "aimed-left", "lined-up-left", "aimed-right", "lined-up-right"])
 def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, late, files):  # noqa: F811
     from forklift_core.plant import steer_link as sl
@@ -224,6 +232,13 @@ def test_from_before_the_pallet_to_the_forks_in_it(mcu_model, tmp_path, start, l
         print("LOOP_EVIDENCE", json.dumps({"start": start, "files": files, "from_the_first_look_s": round(t, 1), "drives": drives, "aims": len(aims), "looks": len(cam.asked),
                                            "least_mm": round(cam.worst * 1e3, 1), "in": [round(v, 4) for v in cam.pose]}))
         assert (drives == 0 and aims) if not files else (drives and not aims), rows
+        return
+    if THING in files:
+        did = [r["what"] for r in log if r.get("e") == "do"]
+        waited = [r["s"] for r in log if r.get("e") == "in_way"]
+        print("LOOP_EVIDENCE", json.dumps({"did": did, "waited": [round(s, 1) for s in waited]}))
+        assert sum(w[0] == "shift" and w[1] == -0.3 for w in did) == 1 and max(waited) > 20.0, did
+        assert sum(w[0] == "in" for w in did) == 1 and "치우거나 비키면 스스로 이어 갑니다" in text, text  # not once while it stood there
         return
     if files:  # nearer the middle than it began
         assert abs(cam.pose[1] + cam.shape.axle_tip * math.sin(cam.pose[2])) < 0.008, cam.pose
