@@ -109,13 +109,14 @@ def _met(p, mine, theirs):
     return hit
 
 
-def struck(path, faces, shape):
+def struck(path, faces, shape, closed=False):
     """The first (s, pose in the pallet's frame, what) where the truck meets the pallet over the true ``path``, every tick
     of it; ``faces``: (from when, the pallet's face or None: taken away). The blades may be behind the face in the openings
-    only: what is beside each is solid, as deep as the pallet."""
+    only: what is beside each is solid, as deep as the pallet. ``closed``: a box, all of it."""
     half, open_half = shape.width / 2.0, shape.side_room + BLADE_HALF_M
     edges = [-half, *(e for at in sorted(shape.blades_at) for e in (at - open_half, at + open_half)), half]
     solid = [(0.0, shape.depth, y0, y1) for y0, y1 in zip(edges[::2], edges[1::2], strict=True)]
+    solid = [(0.0, shape.depth, -half, half)] if closed else solid
     blades = [(BLADE_FROM_M, shape.axle_tip, at - BLADE_HALF_M, at + BLADE_HALF_M) for at in shape.blades_at]
     body, deck = (hil.BODY[0], BLADE_FROM_M, *hil.BODY[2:]), (0.0, shape.depth, -half, half)
     for (t0, face), (t1, _) in zip(faces, [*faces[1:], (math.inf, None)], strict=True):
@@ -144,7 +145,7 @@ class Eye(Camera):
     def __init__(self, looks, truth, face, *, near=(0.0, 0.0, 0.0), far=(-0.04, 0.03, 3.0), noise=None, seed=0, refuse=(),
                  fail=(), near_refused=0, closed=False):
         super().__init__(looks, None, None)
-        self.closed = closed  # what stands there is a box as large as the pallet, closed all round: in the drawn picture alone
+        self.closed = closed  # what stands there is a box as large as the pallet, closed all round (the drawn picture and ``struck``)
         self.truth, self.ends, self.late = truth, threading.Event(), None
         self.faces = [(0.0, face)]  # (since when, where): a pallet moved, or None: taken away
         self.near, self.far, self.refuse, self.fail, self.near_refused = near, far, refuse, fail, near_refused
@@ -465,7 +466,7 @@ def go(run, base, *, until, face=FACE, mark=None, friction=None, wheel_deg=0.0, 
     if then is not None:
         job.thread.join(timeout=10.0)
     cam = job.cam
-    a["struck"] = struck(a["truth_path"], cam.faces, cam.shape)
+    a["struck"] = struck(a["truth_path"], cam.faces, cam.shape, cam.closed)
     print(a["page"]["out"], cam.asked, cam.pose, cam.worst, a["truth"], a["struck"], job.got, job.failed, json.dumps(a["timing"]))
     return a, cam, job
 

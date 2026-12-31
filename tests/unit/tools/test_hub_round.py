@@ -333,7 +333,7 @@ def test_going_back_to_look_is_told_until_it_is_there():
 def test_how_far_the_pallet_stood_from_its_mark_is_told_while_it_goes_in():
     said = hr.Said()
     said.line("=== in: 포크 넣기 ===")
-    assert said.line("   [20:44:20.047] 찍은 자리와 찾은 자리: 12 cm 멀리 · 왼쪽 8 cm · 왼쪽으로 3° 돌아가 있음") and said.found.startswith("12 cm 멀리")
+    assert said.line("   [20:44:20.047] 찍은 자리와 찾은 자리: 12 cm 멀리 · 왼쪽 8 cm") and said.found.startswith("12 cm 멀리")
     said.line("=== lift: 들기 ===")
     assert said.found is None
 

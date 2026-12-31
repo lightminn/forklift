@@ -856,8 +856,22 @@ async def here_already(c, a, shape, pa, p):
         say("  여기서는 표시한 팔레트를 못 읽음 — 지도로 갑니다")
         return None
     say(f"  읽힘: 포크 끝이 앞면 앞 {shape.tip(at) * 100:.0f} cm, 옆 {at[1] * 100:+.0f} cm, {math.degrees(at[2]):+.0f}° — 지도로 가지 않고 바로 맞춥니다")
+    told_off(c, face, mark)
     a.look, a.look_counts = g["id"], before
     return at
+
+
+def told_off(c, face, mark):
+    """How far the pallet's first read is from where it was marked, both faces (x, y, yaw) in base_link, as seen from the truck."""
+    x, y, w = mark
+    dx, dy, turn = face[0] - x, face[1] - y, math.degrees(math.remainder(face[2] - w, math.tau))
+    ahead, left = dx * math.cos(w) + dy * math.sin(w), dy * math.cos(w) - dx * math.sin(w)
+    c.put("mark_off", ahead_m=ahead, left_m=left, deg=turn)
+    parts = [f"{abs(ahead) * 100:.0f} cm {'멀리' if ahead > 0 else '가까이'}" if abs(ahead) >= 0.005 else "",
+             f"{'왼쪽' if left > 0 else '오른쪽'} {abs(left) * 100:.0f} cm" if abs(left) >= 0.005 else "",
+             f"{'왼쪽' if turn > 0 else '오른쪽'}으로 {abs(turn):.0f}° 돌아가 있음" if abs(turn) >= 0.5 else ""]
+    if any(parts):  # none: the same, or told already on the way here
+        say(f"찍은 자리와 찾은 자리: {' · '.join(x for x in parts if x)}", big=True)
 
 
 class Way:
@@ -1275,7 +1289,7 @@ class Go:
         self.sure = lens is not None and lens <= SURE_LENS_M
         face = face or (g.get("rough") or {}).get("face")
         if face is not None and not self.loop.read and not self.loop.assumed:
-            self.told_off(face)
+            told_off(self.c, face, self.pa.to_face(self.pose, self.rear_x))
         if face is not None:
             self.pose = self.pa.from_face(face, self.rear_x)
             self.rough = not self.sure
@@ -1289,15 +1303,6 @@ class Go:
         if n is not None and self.sure and self.likely_in():  # nearer than the wheels said: gone in on a look of all frames only
             return await self.look()
         return face is not None
-
-    def told_off(self, face):
-        """The first read's place beside the one the pallet was marked at (``self.pose``), as seen from the truck."""
-        x, y, w = self.pa.to_face(self.pose, self.rear_x)
-        dx, dy, turn = face[0] - x, face[1] - y, math.degrees(math.remainder(face[2] - w, math.tau))
-        ahead, left = dx * math.cos(w) + dy * math.sin(w), dy * math.cos(w) - dx * math.sin(w)
-        self.c.put("mark_off", ahead_m=ahead, left_m=left, deg=turn)
-        say(f"찍은 자리와 찾은 자리: {abs(ahead) * 100:.0f} cm {'멀리' if ahead > 0 else '가까이'} · {'왼쪽' if left > 0 else '오른쪽'} {abs(left) * 100:.0f} cm · "
-            f"{'왼쪽' if turn > 0 else '오른쪽'}으로 {abs(turn):.0f}° 돌아가 있음", big=True)
 
     def set_yet(self):
         """Whether the steering set straight during a look still stands so, the play pushed out."""
@@ -1596,6 +1601,7 @@ class Go:
         c.put("followed", how=how, pose=self.pose, q_rad=c.q(), push_top_deg=math.degrees(push.top))
         return how
 
+    under = None  # the platform the pallet stands on, in the pallet's own frame, as ``platforms`` found it last
     unseen = ()  # the platforms ``platforms`` gave last that have a side nobody saw
 
     def past_unseen(self, what):
@@ -1611,13 +1617,14 @@ class Go:
         from forklift_core.survey.goto import PLATFORM_PAD_M
         from forklift_core.survey.platform_scan import kept_off
 
-        here, self.unseen = (self.c.state.get("goto") or {}).get("localize") or {}, []
+        here, self.unseen, self.under = (self.c.state.get("goto") or {}).get("localize") or {}, [], None
         drawn = here.get("platforms") or []
         if not drawn or here.get("status") != "accepted" or not here.get("pose"):
             return []
         (x, y, w), (px, py, pw), out = here["pose"], self.pose, []
         own = stands_on([[px + (b[0] - x) * math.cos(pw - w) - (b[1] - y) * math.sin(pw - w), py + (b[0] - x) * math.sin(pw - w) + (b[1] - y) * math.cos(pw - w),
                           b[2] - w + pw, *b[3:]] for b in drawn], (0.0, 0.0, 0.0), self.shape, 0.15) if self.on_m else None
+        self.under = None if own is None else own[0]
         sides = here.get("platforms_unseen") or [()] * len(drawn)
         for (bx, by, bw, depth, width, _), hid in zip(drawn, sides, strict=True):
             u, v = (bx - x) * math.cos(w) + (by - y) * math.sin(w), (by - y) * math.cos(w) - (bx - x) * math.sin(w)
@@ -1939,6 +1946,18 @@ PAGE_S = 0.1  # the page's states come so far apart: the lift may have been driv
 PRESS_ROWS = 6_000_000  # bytes, about 30 s of the record: read while armed
 
 
+def off_as_read(a, go) -> dict:
+    """How far back the pallet comes off its platform from where it was read, where that is farther than from its mark: {off_m} or nothing."""
+    go.platforms()
+    if go.under is None or not go.loop.read:
+        return {}
+    try:
+        was = json.loads((a.looks / "pallet.json").read_text()).get("off_m") or 0.0
+    except (OSError, ValueError):
+        was = 0.0
+    return {"off_m": max(was, way_off(go.under, (0.0, 0.0, 0.0), go.shape))}
+
+
 async def raise_forks(c, st, a, go):
     """D9: by drive time, off the floor, only with the forks as deep as they were to go."""
     deep = -go.shape.tip(go.pose)
@@ -2172,7 +2191,7 @@ async def raise_to(c, st, a, go):
     else:
         say("포크가 플랫폼 면 바로 위에 있습니다", big=True)
     go.left_off = over if gone_on else None
-    keep_pallet(a, on_m=go.on_m, left_off_m=go.left_off)
+    keep_pallet(a, on_m=go.on_m, left_off_m=go.left_off, **off_as_read(a, go))
 
 
 def carried_height(t, on_m, lift_m):

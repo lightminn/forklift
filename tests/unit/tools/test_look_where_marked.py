@@ -76,3 +76,16 @@ def test_a_closed_box_is_never_gone_in_on(tmp_path):
     for lens in (0.75, 0.61, 0.46):
         g, asked, _ = look(tmp_path, "box", lens)
         assert "about" not in asked and not g["ok"] and not g.get("face"), lens
+
+
+def test_how_far_off_its_mark_it_is_told_as_seen_from_the_truck(capsys):
+    import pallet_go as pg
+
+    rows = []
+    c = SimpleNamespace(put=lambda t, **v: rows.append((t, v)))
+    pg.told_off(c, (1.12, 0.08, math.radians(3.0)), (1.0, 0.0, 0.0))
+    assert "찍은 자리와 찾은 자리: 12 cm 멀리 · 왼쪽 8 cm · 왼쪽으로 3° 돌아가 있음" in capsys.readouterr().out
+    pg.told_off(c, (0.95, -0.02, math.radians(-4.0)), (1.0, 0.0, 0.0))
+    assert "5 cm 가까이 · 오른쪽 2 cm · 오른쪽으로 4°" in capsys.readouterr().out
+    pg.told_off(c, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0))  # told already where it was first read
+    assert not capsys.readouterr().out and [t for t, _ in rows] == ["mark_off"] * 3
