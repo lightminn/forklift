@@ -23,6 +23,7 @@ from forklift_core.planning.hybrid_astar import (
     plan_hybrid_astar,
 )
 from forklift_core.planning.short_move import (  # noqa: F401 -- the drive's own names
+    GENTLE,
     PLATFORM_PAD_M,
     SHORT_M,
     short_move,

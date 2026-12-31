@@ -734,6 +734,26 @@ def test_a_short_move_out_of_a_place_goes_where_the_map_has_room():
     assert goto.short_move(here, (1, 0), [], OccupancyGrid(-5.0, -5.0, 0.05, ~occ), fp, bounds, 0.24) is None
 
 
+def test_beside_a_wall_a_short_move_bends_a_little_away_from_it_first():
+    """HIL 2027-01-01: 1.8 deg to a trailer's wall and 4 cm off it, the way straight back held at its rear corner; the full bends had
+    no room for the nose, straight back was held too, and the home drive ended after ten minutes."""
+    from forklift_core.planning.geometry import Bounds
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    here, fp = (4.467, 0.247, -0.031), Footprint(1.29, 0.17, 0.33)
+    y = -5.0 + 0.05 * (np.arange(200) + 0.5)
+    grid = OccupancyGrid(0.0, -5.0, 0.05, np.broadcast_to((y > 0.65) | (y < -0.65), (160, 200)).copy())
+    of = lambda way, seen, made=(): goto.short_move(here, (way, 0), list(made), grid, fp, Bounds(0, 8, -5, 5), 0.65, seen=seen)  # noqa: E731
+    plan, move = of(-1, (-0.25, 0.39))
+    assert move == (-1, -goto.GENTLE, 0.4) and plan.poses[-1][2] > here[2]  # its nose to the wall, its rear off it
+    assert of(-1, (-0.25, -0.39))[1] == (-1, goto.GENTLE, 0.4) and of(1, (1.4, 0.39))[1] == (1, -goto.GENTLE, 0.4)
+    assert of(-1, (-0.25, 0.39), [move])[1][:2] == (-1, 0) and of(-1, None)[1] == (-1, 0, 0.4)
+    made = []
+    while (got := of(-1, (-0.25, 0.39), made)) is not None:
+        made.append(got[1])
+    assert len(set(made)) == len(made) and {t for _, t, _ in made} >= {0, goto.GENTLE, -goto.GENTLE}
+
+
 def test_a_short_move_ends_where_a_plan_can_begin_and_touches_no_platform():
     """Codex on #1201: the map the plans use leaves out a platform beside the truck, and no scan shows it."""
     from forklift_core.planning.geometry import Bounds, Footprint

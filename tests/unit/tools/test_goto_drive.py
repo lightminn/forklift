@@ -2308,6 +2308,27 @@ def test_the_way_back_to_where_it_was_held_is_no_way_got_on(monkeypatch, narrow)
     assert rec["reason"] == "way_blocked"
 
 
+def test_what_held_the_way_is_told_by_where_it_is_from_the_truck():
+    """The permit's pose and cell are of one frame, the wheels', not the map's."""
+    pm = {"blocked": "occupied", "pose": [4.4568, 0.2771, -0.0285], "first_cell_xy_m": [4.237, 0.663]}  # HIL 2027-01-01
+    assert gd.beside_at(pm) == pytest.approx((-0.231, 0.379), abs=0.002)
+    assert gd.beside_at({**pm, "blocked": "unknown"}) is None and gd.beside_at(None) is None and gd.beside_at({"blocked": "occupied"}) is None
+
+
+@pytest.mark.parametrize("narrow", [None, 0.005])
+def test_the_short_moves_know_what_stands_beside_only_between_walls(monkeypatch, narrow):
+    from forklift_core.planning import hybrid_astar
+
+    c, got = _blocked_client(monkeypatch, no_way_with_bars=True, stall=_stall(1, pose=[0.0, 0.0, 0.0], first_cell_xy_m=[1.4, 0.38])), []
+    c.leaves = lambda permit, pose, goal: False
+    c.short_move = lambda *a, seen=None, **k: got.append(seen)
+    monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+    monkeypatch.setattr(gd, "planner_for", lambda planner, goal: planner)
+    monkeypatch.setattr(gd, "outline_for", lambda G, footprint, goal: None)
+    _go(c, 0.8, **({} if narrow is None else {"narrow": narrow}))
+    assert got and set(got) == ({None} if narrow is None else {(1.4, 0.38)})
+
+
 def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatch):
     c = _cornered_client(monkeypatch, opens=9.0)
     c.shut_now = lambda: bool(c.legs)
