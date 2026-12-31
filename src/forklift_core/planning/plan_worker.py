@@ -689,7 +689,8 @@ def _run(name: str, payload: dict):
                 {"turns_s": turns, "turns_straight_m": m} for m in ba.BACK_OFF_STRAIGHTS_M]
             # short turns stay by the truck: only on what is seen from near, at the permission's clearance
             tries += [({**k, **more}, n) for more in asks for k, n in (usual if half is not None else usual[-1:])]
-        tries += out if half is not None else []
+        if half is not None:  # and last, back beyond where the camera reads: the wall is seen anew from there (plan 2027-01-01)
+            tries += [*out, *(({**k, "read_half_rad": half, "read_far": True}, n) for k, n in usual[-1:] if out)]
         deadline = kwargs.get("deadline")
 
         def spent() -> bool:  # 3b-1 (Codex impl r2 P2-1): the near retry's time, and the asker's deadline passed, count too

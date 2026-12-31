@@ -33,7 +33,8 @@ Now:
   all tries, not the third: past a mark right beside the fork tips there may be no other way (Codex).
 - The beginning's own clearance is tried before going back to read.
 - Where that has no way either, back to read is still tried, for the wall is seen anew from there, but no farther than 3.4 m from the
-  pallet's face (`READ_BACK_FAR_M`: read from there, not from 4.5 m, in the mock runs; a figure of the mock's camera).
+  pallet's face (`READ_BACK_FAR_M`: read from there, not from 4.5 m, in the mock runs; a figure of the mock's camera; 1.2 m since
+  2027-01-01, the last section).
 
 **8 s.** The start is free, but the truck stands 2-3 mm off the pallet's line. The search ends on the line exactly and has to steer those
 millimetres away beside the wall. Where the planner's own clearance (10 cm) has no way, a start within 1 cm and 0.6 degrees of the line
@@ -66,3 +67,27 @@ The four again, and one of 32.5 s from the same runs, on the laptop: all under 0
 - The scene tests go on past such an end, as past `blade_way_blocked`.
 - Unit: `test_with_no_way_in_from_where_it_read_the_pallet_it_comes_up_again` (both reasons), `…time_after_time_the_person_is_told`;
   both failed before.
+
+## The camera's own reading distance (2027-01-01)
+
+3.4 m was the mock's. What the truck's camera reads, from the depth recorded standing on 12-21 to 12-28 and read again with the
+present reader (docs/validation/2026-12-29-whole-pallet-reads.md, section 8; the places read, and in how many of them two thirds of
+the frames agreed):
+
+| lens to the pallet's face | read | two thirds agreed |
+|---|---|---|
+| 0.48-0.8 m | 57 | 57 |
+| 0.8-1.0 m | 49 | 48 |
+| 1.0-1.25 m | 12 | 10 |
+| 1.25-1.5 m | 4 | 2 |
+| 1.5-1.8 m | 5 | 1 |
+
+Beyond 1.8 m nothing was recorded standing. Of 93 looks on 12-28 the reader of that day had 49 (36 of 37 at 0.65-0.8 m, 13 of 56 at
+0.85-1.2 m); the present one has all 93. No distance was taped.
+
+So `READ_BACK_FAR_M` is 1.2 m. With no room to go back within it:
+
+- the way back and in at once is tried first, as before;
+- where the map has no way in either, it still goes back, farther than it reads, because the wall is seen anew from there (`read_far`);
+- not read where it backed off to, it comes up to the pallet's place on the map again and looks from there, twice; the third time the
+  person is told. Before, the person was called the first time.
