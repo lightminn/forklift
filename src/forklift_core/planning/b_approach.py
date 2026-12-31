@@ -256,6 +256,9 @@ def clipped(hull: Rectangle, clip_m: float) -> Rectangle:
 
 
 BACK_OFF_STEP_M = 0.01
+# a start this near the pallet's line goes straight on where the planner's own clearance had no way: the stand is as much off,
+# less than the arrival's own error, and the pallet is read from it all the same
+LINE_M, LINE_RAD = 0.01, 0.01
 BACK_OFF_STRAIGHTS_M = (0.15, 0.05)  # the last straight where the usual one's beginning has something behind it
 BACK_OFF_PAD_M = 0.03  # past the first distance the search starts from: an arrival a little short is still out
 
@@ -769,6 +772,31 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
         return done(MissionPlan(True, "approach_only", approach=back))
 
+    def on_the_line(also):
+        """Straight on to the stand from a start in line with it but for ``LINE_M`` and ``LINE_RAD``; None: not so, or not free."""
+        stand = pickup["approach"]
+        c, s = math.cos(start.yaw_rad), math.sin(start.yaw_rad)
+        dx, dy = stand.x_m - start.x_m, stand.y_m - start.y_m
+        ahead = c * dx + s * dy
+        if (ahead <= 0.0 or abs(c * dy - s * dx) > LINE_M
+                or abs(math.remainder(stand.yaw_rad - start.yaw_rad, math.tau)) > LINE_RAD):
+            return None
+        first = max(ahead - math.dist((stand.x_m, stand.y_m), (pickup["prealign"].x_m, pickup["prealign"].y_m)), 0.0)
+        turn, end = (Pose2D(start.x_m + d * c, start.y_m + d * s, start.yaw_rad) for d in (first, ahead))
+        fp, docking = geo.unloaded_footprint, docking_occupancy if docking_occupancy is not None else occupancy
+        # each part on what its own search is judged on (the first with the props' keepout); before the stop its own room
+        asks = [(turn, end, props + [pallet, *also], fp, docking)]
+        if first > 0.0:
+            asks.insert(0, (start, turn, search_props + [pallet, *also], fp, occupancy))
+        if stop_clearance_m > clearance:
+            asks.append((turn, end, props, replace(fp, front_m=fp.front_m + stop_clearance_m - clearance), docking))
+        if not all(_straight_plan(a, b, 1, what, body, bounds, clearance, grid).success for a, b, what, body, grid in asks):
+            return None
+        got = note("approach_line", _straight_path(start, end, 1))
+        if trace is not None:
+            trace[-1]["clearance_m"] = float(clearance)
+        return done(MissionPlan(True, "approach_only", approach=got))
+
     usual = straight, geo
 
     def way(also=(), limit=None):
@@ -776,6 +804,11 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         straight, geo = usual  # what a way before this one took is that way's
         if read_half_rad is not None:
             return reads()
+        if permit_clearance_m > 0.0 and _straight_m is None and not turns_s > 0.0:
+            # what the search has to come back by is too little to steer by beside a wall (docs/plans/2026-12-31-way-in-without-a-way.md)
+            line = on_the_line(also)
+            if line is not None:
+                return line
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
         if approach.status == "invalid_start" and back_off_m > 0.0:
             off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,

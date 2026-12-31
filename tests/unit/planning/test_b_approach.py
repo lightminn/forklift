@@ -159,10 +159,46 @@ def test_a_way_with_none_at_the_planners_clearance_is_looked_for_at_the_permissi
               occupancy=grid, permit_clearance_m=0.06, trace=[])
     got = _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
     assert got["result"].success is permit, got["result"].status
-    searched = [r["clearance_m"] for r in got["trace"] if r["stage"] == "approach_search"]
+    searched = [r["clearance_m"] for r in got["trace"] if r["stage"] in ("approach_search", "approach_line")]
     assert searched == [0.10 if plain or not permit else 0.06]
     if plain:
         assert np.array_equal(got["result"].approach.poses, before.plan.approach.poses)
+
+
+def _beside_a_wall(aside_m, turned_rad, gap_m=0.08):
+    """The approach's job from 2.3 m before the pallet, ``aside_m`` off its line, a wall ``gap_m`` beside the truck all along."""
+    from forklift_core.planning.grid_collision import OccupancyGrid
+    from forklift_core.planning.plan_worker import _run
+
+    at = _start_at(2.3, _plan(2.6).geometry)
+    marks = np.zeros((800, 600), dtype=bool)
+    marks[:, math.ceil((G.unloaded_footprint.half_width_m + gap_m + 3.0) / 0.01 - 1e-9)] = True
+    start = Pose2D(at.x_m, at.y_m + aside_m, turned_rad)
+    kw = dict(geometry=G, target_pickup=PAL, start_rear=start, c_stop_distance_m=C_STOP, lens_to_fork_tip_m=LENS_TO_TIP,
+              occupancy=OccupancyGrid(-1.0, -3.0, 0.01, marks), permit_clearance_m=0.06, trace=[])
+    return start, _run("plan_approach", {"args": (_scenario(start),), "kwargs": kw})
+
+
+@pytest.mark.parametrize("aside_m, turned_rad", [(0.0, 0.0), (-0.003, 0.0003), (-0.006, 0.001)])
+def test_in_line_with_the_pallet_beside_a_wall_it_goes_straight_on(monkeypatch, aside_m, turned_rad):
+    """HIL start_by_a_wall, 2026-12-31: 3 mm off its line, 5 cm to the wall as marked, the search tried to come back onto the
+    line for 45 s and the truck went back instead."""
+    asked, real = [], ba._search
+    monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))
+    start, got = _beside_a_wall(aside_m, turned_rad)
+    way = got["result"].approach
+    assert got["result"].success and set(np.asarray(way.directions).tolist()) == {1} and not np.any(way.curvatures_inv_m)
+    assert np.allclose(way.poses[:, 2], turned_rad) and np.allclose(way.poses[0, :2], (start.x_m, start.y_m))
+    stand = site_poses(PAL, _plan(2.6).geometry)["approach"]
+    assert math.dist(way.poses[-1, :2], (stand.x_m, stand.y_m)) < 0.012
+    assert 0.06 not in asked
+
+
+def test_farther_off_its_line_the_way_is_searched_as_before(monkeypatch):
+    asked, real = [], ba._search
+    monkeypatch.setattr(ba, "_search", lambda *a, **k: asked.append(a[5].clearance_m) or real(*a, **k))
+    _, got = _beside_a_wall(-0.03, 0.0)
+    assert 0.06 in asked and "approach_line" not in [r["stage"] for r in got["trace"]]
 
 
 def test_the_target_itself_is_kept_as_far_from_as_before(monkeypatch):
