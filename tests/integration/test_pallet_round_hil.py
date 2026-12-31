@@ -143,6 +143,9 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                 kept["cam"].ends.set()
         touched, cam = _touched(a["truth_path"]), kept["cam"]
         room_loaded = loaded_room(a["truth_path"], cam.faces, cam.shape)
+    with open(base / "logs" / "goto_goals.jsonl", "a") as f:  # each move over the map, its searches and legs: kept with the round's logs
+        for p in sorted((base / "a").rglob("goto_drive.json")):
+            f.writelines(json.dumps(g, default=str) + "\n" for g in (json.loads(p.read_text()).get("goto") or {}).get("goals") or ())
     state = json.loads((looks / "round.json").read_text())
     hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
