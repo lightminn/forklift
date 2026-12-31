@@ -125,13 +125,20 @@ def look(task: dict):
     return feed.make_read(task["mount"])(got, task["spec"], task["stage"], task["params"], task["through"])
 
 
+def ready():
+    """The reader's compiled steps, once a process: the first look does not wait for them."""
+    from forklift_core.perception import fast
+
+    fast.warm_up()
+
+
 class Looker:
     """Looks drawn and read on ``workers`` processes: B's frames shared among them, a C is one call."""
 
     def __init__(self, workers: int = 3):
         self.workers = workers
-        self.pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
-        self.warm = [self.pool.submit(math.sqrt, 1.0) for _ in range(workers)]
+        self.pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
+        self.warm = [self.pool.submit(math.sqrt, 1.0) for _ in range(workers)]  # begun before the first look
 
     def read(self, task: dict):
         k = self.workers if task["stage"] == "B" else 1
@@ -150,5 +157,5 @@ def readers():
     """Processes for the round tool's own reader (pallet_cam.py's), kept for the looks after."""
     global _READERS
     if _READERS is None:
-        _READERS = ProcessPoolExecutor(3, mp_context=multiprocessing.get_context("spawn"))
+        _READERS = ProcessPoolExecutor(3, mp_context=multiprocessing.get_context("spawn"), initializer=ready)
     return _READERS

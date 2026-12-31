@@ -262,6 +262,9 @@ def install(cfg: dict) -> None:
             return (ahead > 0.0 and abs(math.atan2(y, ahead)) <= SEEN_RAD and math.hypot(ahead, y) <= SEEN_M
                     and abs(math.remainder(turn, 2 * math.pi)) <= SEEN_TURN_RAD)
 
+        if cfg.get("drawn") is not None and "looker" not in where:
+            where["looker"] = made_camera.Looker(int(os.environ.get("FK_CAMERA_WORKERS", "3")))
+
         def drawn_read(frames, spec, stage, params, through):
             pallets, rear = places()
             base = base_pose(tuple(float(v) for v in rear), where["rear_offset_m"])
@@ -276,8 +279,6 @@ def install(cfg: dict) -> None:
                 if stage == "C" and faces[near][0] - cam_x <= made_camera.NEAR_M and where.get(what, 0) < int(cfg.get(what, 0)):
                     where[what] = where.get(what, 0) + 1
                     things.append(made_camera.before(name, spec, at[near]))
-            if "looker" not in where:
-                where["looker"] = made_camera.Looker(int(os.environ.get("FK_CAMERA_WORKERS", "3")))
             began, seed = time.monotonic(), int(cfg.get("looks_seed") or 0)
             got = where["looker"].read({"mount": mount, "spec": spec, "stage": stage, "params": params, "through": through, "things": things, "n": len(frames),
                                         "stand": (seed, *(int(round(v * 100)) + 100000 for v in rear)), "seed": (seed, 1, where.setdefault("drew", 0))})
