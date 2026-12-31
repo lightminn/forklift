@@ -1048,6 +1048,7 @@ class DrivePermission:
         against_path_arc_only: bool = False,
         stop_arc_only: bool = False,
         curvature_slack_inv_m: float = 0.0,
+        path_end_over_m: float = 0.0,
     ) -> tuple[float, str]:
         """(speed limit, reason) for this control tick. ``path_end_slack_m`` (U3e-1b, the real truck's possible-motion
         check in the D5 stages only): when the path was verified to its end, unblocked and with no unknown passed, the
@@ -1060,7 +1061,9 @@ class DrivePermission:
         clear end (no block, no unknown passed), a direction other than ``path_direction`` (when known) is held to the
         stop arc alone; False (the default), the direction unknown or the path not clear: as before. ``stop_arc_only``: the stop arc's answer alone, whatever the direction (that check's question
         whether the asked way's own arc covers its possible motion). ``curvature_slack_inv_m``: ``check_arc``'s; the path
-        keeps its outline -- the tracker holds the truck on it, whatever the steering play."""
+        keeps its outline -- the tracker holds the truck on it, whatever the steering play. ``path_end_over_m`` (the real
+        truck's gear changes, docs/plans/2026-12-31-cusp-ends.md): a stop may end this much past a clear end; what stands
+        there is the stop arc's, which walks the whole stop with its margin."""
         cfg = self.config
         snap, path = self.snapshot, self.path_check
         # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): the branch this answer came from and
@@ -1103,16 +1106,18 @@ class DrivePermission:
                        limited_by="arc")
             return arc_limit, estop.blocked or ("ok" if arc_limit > 0 else "limit")
         end_ = cfg.end_stopping or cfg.stopping
+        over_ = float(path_end_over_m) if clear_end_ and (1 if direction >= 0 else -1) == (self.path_direction or (
+            1 if direction >= 0 else -1)) else 0.0
         if path_end_slack_m > 0.0 and path.reached_end and path.blocked is None and path.first_unknown_m is None:
             # only a clear end's target moves; a blocked or unverified end stays as it is
             left_ = path_left if path_end_ahead_m is None else min(path_left, float(path_end_ahead_m))
-            path_limit = end_.speed_for(left_ + float(path_end_slack_m) + end_.margin_m)
+            path_limit = end_.speed_for(left_ + over_ + float(path_end_slack_m) + end_.margin_m)
             ans.update(branch="slack_end", left_m=float(left_), slack_m=float(path_end_slack_m),
                        limited_by="end_ahead" if left_ < path_left else "path_left")
         elif path.reached_end:
             # Stopping at the goal needs no margin past it; the arc check
             # still covers the actual stopping volume beyond the end.
-            stop_ = end_.speed_for(path_left + end_.margin_m)
+            stop_ = end_.speed_for(path_left + over_ + end_.margin_m)
             floor_ = cfg.end_creep_mps if path_left > 0 else 0.0
             path_limit = max(stop_, floor_)
             ans.update(branch="clear_end", limited_by="creep_floor" if floor_ > stop_ else "stopping")

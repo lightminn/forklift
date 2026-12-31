@@ -3142,7 +3142,11 @@ class MissionCore:
         # simulation's call is as recorded (no new argument)
         ev_kw_ = {"evidence_s": float(t) + self.WRITE_MARGIN_S} if self._real_vehicle() else {}
 
+        over_ = self._cusp_over(trackers.get(ms.phase))
+
         def layer_fn_(d_, cap_, **target_):
+            if over_ is not None and d_ == over_ and not target_.get("stop_arc_only"):
+                target_["path_end_over_m"] = self.CUSP_OVER_M
             # ``path_end_slack_m`` only when a real-only possible-motion check gives it (U3e-1b): the simulation's call
             # keeps its arguments as recorded
             return obstacle["layer"].limit(t, current_pose=tuple(float(v) for v in rear), curvature_inv_m=kappa,
@@ -6522,6 +6526,7 @@ class MissionCore:
             if name in self.SHORT_END_PHASES else None,
             short_final=name == "approach" and getattr(self.options, "real_short_end_m", None) is not None
             and self.mission_kind == "B",
+            cusp_end_mps=getattr(self.options, "real_cusp_end_mps", None) if name in self.SHORT_END_PHASES else None,
         )
 
     # the phases whose legs may end short: never the insert, the extract or the withdraw
@@ -9863,6 +9868,19 @@ class MissionCore:
     # (position_tolerance_m 0.008): a stop there has arrived. Without it a standing reading's error width (about
     # 0.021 m/s at a 27.8 ms delay bound) above the end creep (0.02) held the truck 11 mm short for good.
     POCKET_END_SLACK_M = 0.008
+
+    CUSP_OVER_M = 0.04  # what the operating stop model takes from 7 cm/s: 5 asked and 2 of the reading's width
+
+    def _cusp_over(self, tracker) -> int | None:
+        """docs/plans/2026-12-31-cusp-ends.md: the way of a leg that ends at a gear change come to at ``real_cusp_end_mps``
+        (None: no such leg). Its stop may end ``CUSP_OVER_M`` past the gear change where the stop arc is free: how exactly it
+        is stood at is for the next leg's start alone. Never the way's own end -- the pallet's stand, where it is put, home."""
+        if (tracker is None or getattr(self.options, "real_cusp_end_mps", None) is None or not self._real_vehicle()
+                or self.ms.phase not in self.SHORT_END_PHASES):
+            return None
+        if int(tracker.leg_end_index) == len(tracker.path_arrays()[0]) - 1:
+            return None
+        return 1 if tracker.leg_ahead()[1] >= 0 else -1
 
     def _end_slack(self, tracker, rear) -> dict:
         """The layer keywords of the D5 stages' end slack (U3e-1b plan 3): ``path_end_slack_m`` and

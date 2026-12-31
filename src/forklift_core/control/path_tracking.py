@@ -91,6 +91,10 @@ class TrackerConfig:
     # Left out of a boundary record while off, so the records from before replay (as PlanResult.exit_prefix is).
     short_end_m: float | None = field(default=None, metadata={"record_omit_default": True})
     short_final: bool = field(default=False, metadata={"record_omit_default": True})
+    # The least speed a gear change is come to at (docs/plans/2026-12-31-cusp-ends.md): the truck's wheels stand under 2 to
+    # 4 cm/s, and 1.5 times what is left is under that in the last centimetres. Its braking begins as far before the gear
+    # change as it takes from there. Never at the path's last end. None: slower and slower to every end, as before.
+    cusp_end_mps: float | None = field(default=None, metadata={"record_omit_default": True})
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
@@ -427,6 +431,20 @@ class RearAxlePathTracker:
             return tolerance
         return max(min(cfg.cusp_brake_window_m, tolerance), self._short_end_m())
 
+    CUSP_END_LATE_S = 0.1  # from a speed asked for to the wheels' (the truck's steps, 2026-12-23)
+    _cut: tuple | None = None  # (leg, window): the braking for a gear change come to at ``cusp_end_mps`` has begun
+
+    def _cusp_cut_m(self, endpoint: int) -> float:
+        """How far before the current gear change the braking from the speed asked for begins; kept once it has. 0: not one
+        come to at ``cusp_end_mps``."""
+        cfg = self.config
+        if cfg.cusp_end_mps is None or endpoint == len(self._poses) - 1:
+            return 0.0
+        if self._cut is not None and self._cut[0] == self._leg:
+            return self._cut[1]
+        v = min(abs(self._command_speed or 0.0), cfg.cusp_end_mps)
+        return v * self.CUSP_END_LATE_S + v * v / (2 * cfg.max_acceleration_mps2)
+
     # of the end's heading limit: what a curved leg leaves out is turned neither there nor on the way back, and over turns
     # on the spot (six legs of 8 cm) it added up to a refused end; of the truck's 90 leg ends on 2026-12-28 14 were over it
     SHORT_END_YAW = 0.25
@@ -653,6 +671,8 @@ class RearAxlePathTracker:
         brake_window = position_tolerance
         if endpoint != len(self._poses) - 1 and cfg.cusp_brake_window_m is not None:
             brake_window = min(cfg.cusp_brake_window_m, position_tolerance)
+        cut_ = self._cusp_cut_m(endpoint)
+        brake_window = max(brake_window, min(cut_, position_tolerance))
         at_endpoint = remaining <= brake_window and (
             position_error <= position_tolerance
             or self._overshoot_accepted(pose, goal, endpoint, position_tolerance)
@@ -661,6 +681,8 @@ class RearAxlePathTracker:
             along, across = self._off_end(pose, goal, endpoint)
             if -self._short_end_m() - 1e-9 <= along <= 0.0 and across <= position_tolerance:
                 at_endpoint, brake_window = True, self._short_end_m()
+        if at_endpoint and cut_ > 0.0 and (self._cut is None or self._cut[0] != self._leg):
+            self._cut = (self._leg, float(brake_window))
         if getattr(self, "keep_endpoint", False):
             # 8.1 follow-up 2 (docs/plans/2026-12-08-motion-hold-diagnostics.md D1): this update's own leg-end judgement,
             # for the real core's motion-hold record only (set when the caller asks; nothing reads it otherwise)
@@ -740,6 +762,9 @@ class RearAxlePathTracker:
                 1.5 * remaining,
                 float(self._speed_cap[self._segment + 1]),
             )
+            if cfg.cusp_end_mps is not None and endpoint != len(self._poses) - 1:
+                speed_limit = max(speed_limit, min(cfg.cusp_end_mps, cfg.cruise_speed_mps,
+                                                   float(self._speed_cap[self._segment + 1])))
             if 0.0 < remaining <= LEG_END_SLACK_M:
                 speed_limit = max(speed_limit, self._leg_end_floor(pose, goal, endpoint, remaining, position_tolerance))
             target_speed = float(direction * speed_limit)

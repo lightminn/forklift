@@ -550,8 +550,9 @@ def core_options(settings: dict, rear_offset_m: float, lift_plan=None, *, lead_r
             # (off: no key)
             **({"real_c_relook": True} if c_relook else {}),
             # docs/plans/2026-12-29-leg-ends.md: a leg taken as driven 2 cm before its end, and a motion over the limit by
-            # less than 1 cm of stopping way slowed to it instead of cut to zero (off: no key)
-            **({"real_short_end_m": 0.02, "real_over_allowed_m": 0.01} if leg_ends else {})}
+            # less than 1 cm of stopping way slowed to it instead of cut to zero (off: no key); docs/plans/2026-12-31-cusp-ends.md:
+            # a gear change come to at 5 cm/s, not at what its wheels stand at
+            **({"real_short_end_m": 0.02, "real_over_allowed_m": 0.01, "real_cusp_end_mps": 0.05} if leg_ends else {})}
 
 
 def permit_clearance_m(permission) -> float:
