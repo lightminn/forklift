@@ -758,14 +758,14 @@ def test_the_camera_process_reads_with_one_thread_a_worker():
 
 
 def test_forks_off_the_floor_are_told_and_hold_nothing(look2):
-    """The truck of 2026-12-23: the lens 0.333 to 0.340 m over the floor with the forks down, 0.374 with them 4 cm up."""
+    """The truck of 2026-12-23: the lens 0.333 to 0.340 m over the floor with the forks down, pl.LENS_DOWN_M + 0.04 with them 4 cm up."""
     s, rows = look2
     down = pl.judge(rows, (0.0, 0.0, 0.0), s)
     assert down["forks_up"] is None and not any("떠 있음" in x for x in pl.lines(down))
-    up = [{**r, "height_m": 0.374, "fork_m": 0.04} for r in rows]
+    up = [{**r, "height_m": pl.LENS_DOWN_M + 0.04, "fork_m": 0.04} for r in rows]
     g = pl.judge(up, (0.0, 0.0, 0.0), s)
-    assert g["forks_up"] == (pytest.approx(0.04), 0.374) and "약 4 cm 떠 있음" in pl.lines(g)[1]
-    assert g["lens_m"] == 0.374 and pl.lens_height([{**r, "floor_found": False} for r in up]) == pytest.approx(0.374)
+    assert g["forks_up"] == (pytest.approx(0.04), pl.LENS_DOWN_M + 0.04) and "약 4 cm 떠 있음" in pl.lines(g)[1]
+    assert g["lens_m"] == pl.LENS_DOWN_M + 0.04 and pl.lens_height([{**r, "floor_found": False} for r in up]) == pytest.approx(0.374)
     untold = [{**r, "fork_m": None} for r in up]  # put off, or no floor for it: by the reading's own floor, as before
     assert pl.lens_height(untold) == 0.374 and pl.lens_height([{**r, "floor_found": False} for r in untold]) is None
     assert {k: v for k, v in g.items() if k not in ("forks_up", "lens_m")} == {k: v for k, v in down.items() if k not in ("forks_up", "lens_m")}
