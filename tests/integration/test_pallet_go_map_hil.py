@@ -151,8 +151,11 @@ class Eye(Camera):
         self.at = []  # when each look was asked (monotonic s)
         self.platform = None  # [x, y, rad, depth, width, surface] as it really stands, gone in over the side before its own x
         self.boards = []  # the platforms on the map, each as ``platform``: what is drawn where that is not said
-        self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed + 1000 * int(os.environ.get("FK_LOOKS_SEED", "0")), None
+        self.drawn, self.seed, self.busy = os.environ.get("FK_LOOKS") == "drawn", seed, None
+        if self.drawn:
+            self.seed += 1000 * int(os.environ.get("FK_LOOKS_SEED") or 0)
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
+        self.lifted = None  # ``() -> m`` the same for the picture drawn alone: nothing is told of it
 
     def place(self, face):
         self.faces.append((time.monotonic(), face))
@@ -196,7 +199,7 @@ class Eye(Camera):
         if self.drawn and k not in self.refuse and k not in self.fail and not (how == "near" and self.near_refused > 0):
             self.asked.append((round(self.shape.lens(self.pose), 2), me["far"]))
             self.at.append(time.monotonic())
-            self.busy = threading.Thread(target=self.drawn_look, args=(me, k), daemon=True)
+            self.busy = threading.Thread(target=self.drawn_look, args=(me, k, self.busy), daemon=True)
             return self.busy.start()
         if how == "near" and self.near_refused > 0:
             self.near_refused, how = self.near_refused - 1, None
@@ -220,7 +223,9 @@ class Eye(Camera):
             self.tell("latest.json", g)
         self.tell("answer.json", {"id": me["id"], "ok": how == "near", "lines": ["보기 시험"]})
 
-    def drawn_look(self, me, k):
+    def drawn_look(self, me, k, last):
+        if last is not None:
+            last.join()  # one look after the other, as the camera's own
         try:
             self.told = self.drawn_answer(me, k)
         except Exception as e:  # noqa: BLE001 - told as a look that gave nothing: the next one is asked
@@ -249,9 +254,9 @@ class Eye(Camera):
                 on_m = high
         if here is not None:
             things.append(mc.standing(a.setup["spec"], seen_from(base, here), on_m))
-        lift_m = 0.0 if self.forks is None else self.forks()
-        blind = lift_m >= 1.0  # told a metre too high by a test for "their height is not seen": drawn where they are, and not told
-        lift_m -= 1.0 if blind else 0.0
+        told = None if self.forks is None else self.forks()
+        blind = told is None or told >= 1.0  # their height not said, or a metre too high by a test for that: drawn where they are, and not told
+        lift_m = told if not blind else told - 1.0 if told is not None else 0.0 if self.lifted is None else self.lifted()
         pool = mc.readers()
         frames = pool.submit(mc.frames, mc.camera(a.setup["mount"][:2, 3] + moved, lift_m), things, me.get("n") or 8, stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)),
                              seed=(self.seed, 1, k)).result()
@@ -261,7 +266,7 @@ class Eye(Camera):
         pc.judge_asked(a, me, [(f["z16"], None) for f in frames], began, None, dev, pool)
         if blind and (out / "latest.json").exists():
             g = json.loads((out / "latest.json").read_text())
-            (out / "latest.json").write_text(json.dumps({**g, "over_m": None, "step_m": None} if "over_m" in g else g))
+            (out / "latest.json").write_text(json.dumps({**g, **{x: None for x in ("lens_m", "forks_up", "over_m", "step_m") if x in g}}))
         return [(name, (out / name).read_text()) for name in ("latest.json", "answer.json") if (out / name).exists()]
 
     def board(self, name, seen=None):

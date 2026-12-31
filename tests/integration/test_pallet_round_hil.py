@@ -98,7 +98,8 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     def drive(port, truth):
         cam = kept["cam"] = Eye(looks, truth, face, **{"noise": 1.0, "seed": seed, "near": (0.0, 0.0, 0.0), **dict(eye)})
         cam.boards = [[*q["pose"], q["depth_m"], q["width_m"], q["surface_m"]] for q in platforms]
-        cam.forks = None if forks is None else forks(base / "a" / "runs" / "one" / "teleop.jsonl")
+        record = base / "a" / "runs" / "one" / "teleop.jsonl"
+        cam.forks, cam.lifted = None if forks is None else forks(record), Forks(record)
         threading.Thread(target=cam.loop, daemon=True).start()
         if trouble is None or "--ready" not in calls[0]:  # else the round's own first stage does, with the link gone in it
             asyncio.run(rolled_a_little(port))
@@ -214,6 +215,8 @@ class Forks:
         self.guard = threading.Lock()
 
     def __call__(self):
+        if not self.log.exists():
+            return 0.0  # no board yet
         with self.guard, open(self.log, "rb") as f:
             f.seek(self.off)
             *whole, rest = f.read().split(b"\n")
