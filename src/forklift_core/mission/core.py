@@ -3450,11 +3450,14 @@ class MissionCore:
             # asked to drive, allowed a little and standing on and on: held as well
             # (docs/plans/2026-12-31-cusp-ends.md 5)
             still_ = bool(speed_.valid and abs(speed_.signed_mps) < 0.01)
-            low_ = still_ and why == "occupied" and requested_speed != 0.0 and allowed < self.BLOCKED_START_MPS
-            if low_ and (self._low_stand is None or t - self._low_stand[1] > 0.1):
-                self._low_stand = (float(t), float(t))
+            # (a tick or a while held to nothing is the same stand; wheels that turned begin another)
+            low_ = still_ and why == "occupied" and (
+                obstacle_hold or requested_speed != 0.0 and allowed < self.BLOCKED_START_MPS)
+            if not still_:
+                self._low_stand = None
             elif low_:
-                self._low_stand = (self._low_stand[0], float(t))
+                w_ = self._low_stand
+                self._low_stand = (float(t) if w_ is None or t - w_[1] > 0.1 else w_[0], float(t))
             blocked_now_ = bool((acting or out_) and why == "occupied" and (
                 obstacle_hold or low_ and t - self._low_stand[0] >= self.LOW_STAND_S))
             if out_ and (blocked_now_ or unseen_):

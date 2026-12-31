@@ -263,6 +263,32 @@ def test_a_long_stand_with_no_way_does_not_end_it(monkeypatch, limit):
     assert arrived_again(r, 1) == ["approach_only_done"]
 
 
+def test_a_small_limit_and_none_by_turns_is_one_stand():
+    """Codex 2026-12-31: 4 s at 2 cm/s and 0.2 s at none, the wheels standing all along: neither came to its own time."""
+    r, block = held_rig(limit=0.02)
+    sticky(r)
+    for _ in range(3):
+        block["limit"] = 0.02
+        seconds(r, 4.0)
+        block["limit"] = 0.0
+        seconds(r, 0.2)
+    assert rows(r)
+
+
+def test_wheels_that_turn_now_and_then_under_a_small_limit_are_not_one_stand():
+    """Beside a rack the truck creeps to a gear change in starts and stands: no search throws its way away."""
+    r, block = held_rig(limit=0.02)
+    turns = r.mcu.advance
+    sticky(r)
+    stands = r.mcu.advance
+    for _ in range(4):
+        r.mcu.advance = stands
+        seconds(r, 3.0)
+        r.mcu.advance = turns
+        seconds(r, 0.08)
+    assert not rows(r) and not r.loop.session.results
+
+
 def test_on_the_last_stretch_it_waits_ten_seconds_before_it_searches():
     """The SLAM is held there and the pallet's stand is next: someone who goes by is waited out, a rack is not (2026-12-31)."""
     r, block = held_rig(left_m=0.4)
