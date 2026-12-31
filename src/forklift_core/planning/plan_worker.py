@@ -657,6 +657,18 @@ def _run(name: str, payload: dict):
             turns = min(turns, left / 4 / len(ba.BACK_OFF_STRAIGHTS_M))
         trace = kwargs.get("trace")
         got, less = None, begins_less(payload)
+        if payload.get("rejoin") is not None:
+            # missed by a few cm: what is left of the way it had, before a whole new search (docs/plans/2026-12-31-rejoin-the-way.md)
+            for more in ({}, *([{"permit_clearance_m": permit}] if permit > 0.0 else []),
+                         *([{"permit_clearance_m": permit - less, "stop_clearance_m": permit}] if permit > less > 0.0 else [])):
+                if time.monotonic() >= payload["rejoin"]["until"]:
+                    break
+                on = ba.plan_approach(*payload["args"], **{**kwargs, "on_way": payload["rejoin"]["way"], "budget_s": 0.0, "trace": [],
+                                                           "deadline": payload["rejoin"]["until"], **more})
+                if on.plan.success:
+                    return {"result": on.plan, "trace": trace, "rejoined": True,
+                            "b": {"straight_m": on.straight_m, "warnings": list(on.warnings), "d_now_m": on.d_now_m,
+                                  **({} if on.other_gaps is None else {"other_gaps": dict(on.other_gaps)})}}
         if payload.get("least_first") and permit > less > 0.0:
             # asked again from the same spot: what the time ended before, last time, comes first
             got = ba.plan_approach(*payload["args"], **{**kwargs, "permit_clearance_m": permit - less, "stop_clearance_m": permit,

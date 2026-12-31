@@ -640,7 +640,7 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
                   permit_clearance_m: float = 0.0, stop_clearance_m: float = 0.0, back_off_m: float = 0.0,
                   back_off_least: Rectangle | None = None, read_half_rad: float | None = None,
                   turns_s: float = 0.0, turns_straight_m: float = BACK_OFF_STRAIGHTS_M[0], farther_m: float = 0.0,
-                  _straight_m: float | None = None) -> BApproach:
+                  on_way: tuple | None = None, _straight_m: float | None = None) -> BApproach:
     """B's approach alone (the ``plan_approach`` worker job): ``plan_transport``'s approach search and straight to
     the C stop point, no stage after it. ``pickup_obstacle``: the range rectangle (the scenario's pickup otherwise).
 
@@ -673,7 +673,10 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
     straight of ``turns_straight_m`` (``b_short_turns``). For after the search had none.
 
     ``farther_m`` > 0 (docs/plans/2026-12-29-lines-up-again.md): the last straight this much longer than the usual, for a start
-    right before the pallet or one with the room for it before it; where that has no way, the way there would be without."""
+    right before the pallet or one with the room for it before it; where that has no way, the way there would be without.
+
+    ``on_way`` (docs/plans/2026-12-31-rejoin-the-way.md): no search: what is left of a way (poses, directions, curvatures) joined
+    again from the start (``rejoin.join``), judged as a searched one is; ``approach:no_way_back`` where there is none."""
     from forklift_core.planning import other_pallets as op
 
     ask = {k: v for k, v in locals().items() if k not in ("op", "scenario", "config", "farther_m", "_straight_m")}
@@ -769,6 +772,20 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         back = note("approach_back", _straight_path(start, _reversed_by(start, off["length_m"]), -1))
         return done(MissionPlan(True, "approach_only", approach=back))
 
+    def rejoins(also):
+        """What is left of the way the truck was on, joined again."""
+        from forklift_core.planning import rejoin
+        from forklift_core.planning.grid_collision import make_checker
+
+        fp, room = geo.unloaded_footprint, approach_config.clearance_m
+        checks = make_checker([*search_props, pallet, *also], fp, bounds, occupancy)
+        inside = make_checker([*props, pallet], fp, bounds, docking_occupancy if docking_occupancy is not None else occupancy)
+        got = rejoin.join(start, on_way, checks.free, inside.free, room, config.curvature_limit_inv_m, radius_m=checks.radius_m,
+                          until=deadline if isinstance(deadline, (int, float)) else None)
+        if got is None:
+            return done(MissionPlan(False, "approach:no_way_back"))
+        return done(MissionPlan(True, "approach_only", approach=note("approach_rejoin", got)))
+
     usual = straight, geo
 
     def way(also=(), limit=None):
@@ -776,6 +793,8 @@ def plan_approach(scenario: TransportScenario, config=None, *, geometry: Synthet
         straight, geo = usual  # what a way before this one took is that way's
         if read_half_rad is not None:
             return reads()
+        if on_way is not None:
+            return rejoins(also)
         approach, pallet_, to = note("approach_search", search(start, pallet, also, limit)), pallet, pickup
         if approach.status == "invalid_start" and back_off_m > 0.0:
             off = _backs_off(start, geo.unloaded_footprint, pallet, back_off_least, search_props, bounds, clearance, occupancy,

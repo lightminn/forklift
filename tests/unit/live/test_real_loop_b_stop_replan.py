@@ -287,6 +287,29 @@ def test_the_way_from_a_stop_is_searched_as_far_as_the_first_one_was(narrow):
     assert r.stop_asked and payload["begins"] == (AISLE_LESS_M if narrow else True)
 
 
+@pytest.mark.parametrize("narrow", [False, True])
+def test_off_its_way_in_a_narrow_aisle_what_is_left_of_it_is_asked_for_first(narrow):
+    """docs/plans/2026-12-31-rejoin-the-way.md: from where the truck is on the way to the way's end; elsewhere as before."""
+    r = b_rig()
+    if narrow:
+        r.core.options.planner_config = replace(r.core.options.planner_config, spot_turns=True)
+    pushed_off(r)
+    run_until(r, lambda: bool(r.stop_asked) or ended(r))
+    payload = next(p for n, p in reversed(r.jobs.submitted) if n == "plan_approach")
+    assert ("rejoin" in payload) is narrow
+    if narrow:
+        way, rear = payload["rejoin"]["way"], payload["kwargs"]["start_rear"]
+        assert np.hypot(way[0][0][0] - rear.x_m, way[0][0][1] - rear.y_m) < 0.5 and len(set(map(len, way))) == 1
+        # joined there already and missed again: a whole search
+        core, sn = r.core, {"phase": "approach", "row": {}}
+        at = (rear.x_m, rear.y_m, rear.yaw_rad)
+        core._ask_rejoin(sn, again := {}, at, 10.0)  # noqa: SLF001
+        assert "rejoin" in again
+        core._rejoins_made.append(("approach", tuple(sn["row"]["odom"])))  # noqa: SLF001
+        core._ask_rejoin(sn, again := {}, at, 10.0)  # noqa: SLF001
+        assert "rejoin" not in again
+
+
 def test_the_truck_plans_on_from_a_gear_change_missed_by_4_cm(monkeypatch):
     """The mock's aisle of 2.45 m, 2026-12-31: a B stood 3.7 and 4.0 cm off a gear change, over the 3 cm the next leg may start from,
     and each time the mission ended there, five minutes of searching for its first way with it."""

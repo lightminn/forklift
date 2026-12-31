@@ -423,6 +423,7 @@ class MissionCore:
         self.blocked_replans_used = 0  # at one stand (BLOCKED_PROGRESS_M)
         self._blocked_from, self._blocked_stands = None, 0
         self._shorts_made = []  # (phase, where the wheels had it, (gear, turn, length)): the mission's short moves
+        self._rejoins_made = []  # (phase, where the wheels had it): the ways joined again
         self._blocked_acc: dict | None = None
         self._blocked_retry_s = None
         self._goal_hold_key = None
@@ -12790,6 +12791,8 @@ class MissionCore:
             payload["permit_until"] = time.monotonic() + max(left_, 0.0)
         if sn.get("again"):
             self._ask_short(sn, payload, rear, left_)  # after the deadlines above: the short moves keep their share
+        elif sn.get("b") and not blocked_ and self._narrow_aisle():
+            self._ask_rejoin(sn, payload, rear, left_)
         if blocked_:
             # D3 (Codex impl r2 P2-2): the worker judges the same path on the current path as asked (the whole Isaac
             # rule, off the control tick)
@@ -12913,6 +12916,9 @@ class MissionCore:
             self.obstacle.setdefault("live_replanned", {})[phase] = True
         self._refresh_for_new_leg(t, rear)
         row.update(status="success", taken_s=float(t), length_m=float(getattr(live, "length_m", 0.0)))
+        if value.get("rejoined"):
+            row["rejoined"] = True
+            self._rejoins_made.append((phase, tuple(row["odom"])))
         if value.get("short_move") is not None:
             row["short_move"] = list(value["short_move"])
             self._shorts_made.append((phase, tuple(row["odom"]), tuple(value["short_move"])))
@@ -13172,6 +13178,28 @@ class MissionCore:
         hooks.warn(t, "obstacle_replan", {**values, "stage": "asked", "count": row["count"], "why": row["why"]},
                    key=(ms.phase, row["count"], "asked"))
 
+    def _sample_near(self, phase: str, rear) -> int:
+        """The sample of the phase's way the truck is at."""
+        poses = np.asarray(self.paths[phase].poses, dtype=float)
+        off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))
+        along = np.cumsum(np.r_[0.0, np.hypot(*np.diff(poses[:, :2], axis=0).T)])
+        # where it is on the way, not another pass over the same place (a short move there and back; Codex)
+        off[np.abs(along - float(self.trackers[phase].progress_m())) > 0.3] += 1e3
+        return int(np.argmin(off))
+
+    REJOIN_S = 5.0  # it takes 0.1-1 s; what is left is the search's
+
+    def _ask_rejoin(self, sn: dict, payload: dict, rear, left_s: float) -> None:
+        """docs/plans/2026-12-31-rejoin-the-way.md: off its way by a few cm, in a narrow aisle: what is left of the way first, one
+        curve back on it. Not from where that was done already: missed there again, the way is searched for anew."""
+        phase, at = sn["phase"], self._blocked_odom(rear)
+        if any(p_ == phase and math.dist(xy, at) <= self.BLOCKED_RESET_M for p_, xy in self._rejoins_made):
+            return
+        path, near = self.paths[phase], self._sample_near(phase, rear)
+        sn["row"]["odom"] = [at[0], at[1]]
+        payload["rejoin"] = {"way": tuple(np.array(v[near:]) for v in (path.poses, path.directions, path.curvatures_inv_m)),
+                             "until": time.monotonic() + min(self.REJOIN_S, max(left_s, 0.0) / 2)}
+
     def _ask_short(self, sn: dict, payload: dict, rear, left_s: float) -> None:
         """docs/plans/2026-12-25-confirmed-way.md 2: a stand before cells not seen empty, or a second one here before an
         occupied one, may answer with a short move first (``plan_worker._short_first``) -- never one made from here before.
@@ -13192,12 +13220,8 @@ class MissionCore:
             # 2026-12-31): asked again from here, the least comes first
             payload["least_first"] = True
         path, leg_dir = self.paths[phase], self.trackers[phase].leg_ahead()[1]
-        poses = np.asarray(path.poses, dtype=float)
-        off = np.hypot(poses[:, 0] - float(rear[0]), poses[:, 1] - float(rear[1]))
-        along = np.cumsum(np.r_[0.0, np.hypot(*np.diff(poses[:, :2], axis=0).T)])
-        # where it is on the way, not another pass over the same place (a short move there and back; Codex)
-        off[np.abs(along - float(self.trackers[phase].progress_m())) > 0.3] += 1e3
-        near = int(np.argmin(off))
+        near = self._sample_near(phase, rear)
+        poses = path.poses
         curvature = float(np.asarray(path.curvatures_inv_m, dtype=float)[min(near + 1, len(poses) - 1)])
         turn = 0 if abs(curvature) < 0.02 else 1 if curvature > 0.0 else -1
         now, left = time.monotonic(), max(left_s, 0.0)
@@ -15717,6 +15741,7 @@ class MissionCore:
         self.blocked_replans_used, self._blocked_acc, self._blocked_retry_s, self._goal_hold_key = 0, None, None, None
         self._blocked_from, self._blocked_stands = None, 0
         self._shorts_made = []  # (phase, where the wheels had it, (gear, turn, length)): the mission's short moves
+        self._rejoins_made = []  # (phase, where the wheels had it): the ways joined again
         self.cusp_presteer_end(t, "mission_end")
         self.backoff_steer, self.steer_stands = None, ()
         self.covered_stands, self.covered_sectors, self.blocked_stands = (), (), ()
