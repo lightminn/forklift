@@ -1,3 +1,4 @@
+import { overScan } from "../js/platforms.js";
 import { goneWords } from "../js/goto.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -1410,6 +1411,7 @@ test("a round that waits for the truck's place asks for it the same way, and goe
   const stopped = mover({ hub: { ...DRIVE, round: ENDED("stop") }, state: st({ goto: goto_ }) }).view();
   assert.deepEqual([stopped.lost?.what, stopped.side.map(([a]) => a)], ["place", ["putdown", "anew"]]);
   assert.equal(placeNote({ screen: "drive", st: st({ goto: goto_ }), finding: 5000 }).lost, undefined); // the sticks are there
+  assert.ok(overScan(v)); // and before the card of a platform being measured, which waits for it too
   const told = mover({ hub: { ...DRIVE, round: ENDED("place_unknown", { why: "failed lost" }) }, state: st({ goto: GO() }) }).view({ placed: true });
   assert.deepEqual([told.title, told.go.act], ["차 자리를 찾았습니다", "goon"]); // one that had ended: a press goes on with it
 });

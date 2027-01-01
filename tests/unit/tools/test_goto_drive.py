@@ -1557,6 +1557,10 @@ def test_a_client_started_again_begins_where_the_one_before_it_left_the_truck(tm
     c = client()
     assert gd.resume_here(c, now) and c.low_from == (((0.2, 0.2, 0.3), 0), -1.5)
     assert c.live_from == ((0.3, 0.2, 0.3), 0) and c.live_path == pytest.approx(-0.4)
+    first.told, first._here_next, first._here_was = 30.98, 0.0, None  # on the operator's word, 2 cm ago: it stays their word
+    gd.keep_here(first, was)
+    c = client()
+    assert gd.resume_here(c, now) and c.told == pytest.approx(-0.02)
     first.disputed = True  # the operator: it is not there -- the next client is not to begin there either
     gd.keep_here(first, was)
     assert not gd.resume_here(client(), now) and gd.here_seed(tmp_path / "goto_here.json", "m1")

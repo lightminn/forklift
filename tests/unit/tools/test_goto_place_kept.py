@@ -297,6 +297,32 @@ def test_where_hardly_a_wall_fits_the_operator_is_asked_once_and_taken_at_their_
     assert look(1, spoil=_moved_on(0.8)) == "accepted" and c.said["pose"] == pytest.approx(there, abs=1e-3)
 
 
+def test_the_operators_word_holds_where_they_said_it_and_not_from_one_short_way_to_the_next():
+    c, look, d = _lost(0.55)
+    _tell(c, d["pose"][1])
+    d["wheel"] = [list(w) for w in d["wheel"]]
+    for k in range(3):  # 4 cm between the looks (Codex 2027-01-01 P1)
+        st = look(1, spoil=_moved_on(0.55))
+        assert (st == "accepted" and c.said["look"]["told"]) is (k < 2), (k, st, c.said["look"])
+        d["wheel"][1][4] += 0.04
+
+
+def test_a_press_on_the_guess_is_late_once_a_look_has_held_in_full():
+    c, look, d = _lost()
+    assert look(1) == "accepted"  # the search that ran as they pressed found it
+    _tell(c, gd.compose(tuple(d["pose"][1]), (2.0, 0.5, 0.3)), sure=True)
+    assert c.localized and c.shown is None and c.place_id == "p1"  # answered: the console asks no more
+    assert look(1) == "accepted" and c.said["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
+def test_with_nothing_to_go_by_the_last_place_is_drawn_for_them_to_put_right():
+    """An encoder restart, and a search of the map that ran out of time: no place at all had been tried."""
+    c, _look, _d = _lost()
+    c.best = None
+    c.keep_best([None], (), c.belief.path_m)
+    assert c.best["pose"] == pytest.approx(c.belief.last, abs=1e-3) and c.best["share"] == 0.0
+
+
 def _far_wall_gone(r):
     """What is farther than 8 m meets something one or two metres nearer in three of four sectors, as the seats did."""
     return np.where(r > 8.0, r + np.array((0.0, -1.0, -1.9, -1.0))[np.arange(len(r)) // 25 % 4], r)

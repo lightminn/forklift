@@ -14,9 +14,14 @@ the map was held to the same 0.6 of the look on the walls, so the operator's wor
    [여기가 맞습니다], or [지도에서 직접 놓기] to put it down by a press and a drag.
 3. A place the operator gave is put right within 0.5 m and 20 deg to where most of the look lies on the walls, and taken with 0.3 of it there.
 4. With less they are asked once more. [여기가 맞습니다] then takes it as it was put.
-5. Further looks from that stand keep it until one holds by itself. Once the truck has gone 5 cm the rules are the usual ones, counted from there.
+5. Further looks from that stand keep it until one holds by itself. Once the truck has gone 5 cm from where they said so the rules are the usual
+   ones, counted from there.
+6. A press on the drawn guess that comes after a look has held in full changes nothing. With no place tried at all the last one known is drawn.
 
-What stops the truck before walls and things is untouched. The old page takes a place the same way and has [여기가 맞습니다] too.
+A round that waits for the place goes on by itself once told; one that had ended says so and has [이어 가기].
+
+What stops the truck before what the LiDAR sees is untouched. Where it sees nothing the map's walls are judged from this place as from any other
+(Codex): told wrongly, they are off by as much. The old page takes a place the same way and has [여기가 맞습니다] too.
 
 | | |
 |---|---|

@@ -355,11 +355,12 @@ def keep_here(client, s) -> None:
     full = getattr(client, "low_from", None) or (None if stood is None or m is None else (stood, m.driven_at_accept))
     full, live = ([list(at[0][0]), b.path_m - at[1]] if at and at[0] and at[0][1] == b.restarts else None
                   for at in (full, (live, getattr(client, "live_path", 0.0))))
-    w = wheel_of(s)  # for one started again on the same console: the wheels since then are added (``resume_here``)
+    w, told = wheel_of(s), getattr(client, "told", None)  # for one started again on the same console: the wheels since then are added (``resume_here``)
     try:
         tmp = Path(path).with_suffix(".tmp")
         tmp.write_text(json.dumps({"map_id": client.dmap.map_id, "rear": [round(float(v), 4) for v in pose],
                                    "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None), "full": full, "live": live,
+                                   "told": None if told is None else b.path_m - told,
                                    "wall": time.time()}), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
@@ -403,6 +404,7 @@ def resume_here(client, s) -> bool:
         client.low_from = ((tuple(d["full"][0]), b.restarts), -float(d["full"][1]))  # on this client's path, begun at that place
     if d.get("live"):
         client.live_from, client.live_path = (tuple(d["live"][0]), b.restarts), -float(d["live"][1])
+    client.told = None if d.get("told") is None else -float(d["told"])
     client.report["goto"]["resumed"] = {"rear": [round(v, 4) for v in b.last], "since_m": round(w[4] - driven, 3)}
     return True
 
@@ -886,6 +888,9 @@ class GotoClient:
         (kept as moves of the map: two places alike stay as far apart wherever the truck stands), except nearer the
         place shown last."""
         self.place_id, pose = place["place_id"], tuple(float(v) for v in place["pose"])
+        if place.get("sure") and self.localized and self.refused_row == 0 and self.told is None:
+            self.report["goto"].setdefault("places", []).append({"wall": time.monotonic(), **place, "late": True})
+            return  # said of a place drawn while none was known: a look has held in full since (Codex 2027-01-01 P1)
         if place.get("choose") and not self.drawn and not self.rivals:
             place = {**place, "choose": False}  # chosen among those of a client that has ended since: looked for there
         self.found, self.told, self.sure = False, None, place.get("sure") is True
@@ -1164,7 +1169,8 @@ class GotoClient:
                              "ambiguous": bool(self.rivals),
                              "stats": {k: v for k, v in res.stats.items()
                                        if isinstance(v, (int, float)) and math.isfinite(v)}}
-            self.told, self.best = path if rec.get("seed") == "told" else None, None
+            # from where they said so: 4 cm and a look, again and again, is not the same place (Codex 2027-01-01 P1)
+            self.told, self.best = (path if self.told is None else self.told) if rec.get("seed") == "told" else None, None
         else:
             self.refused_row += 1
             self.keep_best([near, *(r for _n, r in (getattr(got, "tried", None) or ()))], self.map_elsewhere if "map" in rec else (), path)
@@ -1365,6 +1371,9 @@ class GotoClient:
         for at, share in [*((self.G.place_of(r), self.G.share_of(r)) for r in tried if r is not None and "inlier_fraction" in r.stats), *elsewhere]:
             if not self.ruled_out(at) and (best is None or share > best["share"]):
                 best = {"pose": [round(float(v), 4) for v in at], "share": round(float(share), 3), "path": path}
+        if best is None:  # nothing to go by at all: where it last was, for them to put right
+            at = self.belief.last or (self.shown[1].last if self.shown is not None else next((p for _n, p in getattr(self, "seeds", ())), None))
+            best = None if at is None else {"pose": [round(float(v), 4) for v in at], "share": 0.0, "path": path}
         self.best = best
 
     async def look_again(self, where: str, everywhere: bool = False, gid=None) -> str:

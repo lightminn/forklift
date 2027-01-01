@@ -118,14 +118,17 @@ export function bindGoto(m, { clientId = null, req, send, pressStop, askLease, l
     if (s.press && !s.press.what) s.pick = s.press.was; // the spot picked before this drag
     [s.press, s.shown, k.press] = [null, null, null];
   };
+  let saw = null;
+  $("goto-buttons").addEventListener("pointerdown", () => { saw = maybeHere(g())?.at ?? null; });
+  $("goto-buttons").addEventListener("keydown", () => { saw = null; });
   $("goto-buttons").addEventListener("click", (e) => {
     const kind = e.target?.dataset?.goto;
     if (kind === "go") go();
     else if (kind === "confirm") confirm();
     else if (kind === "resume") resume();
     else if (kind === "it-is-here") {
-      const maybe = maybeHere(g());
-      if (maybe) sendPlace(maybe.at, false, true);
+      const at = saw ?? maybeHere(g())?.at; // what was drawn when the press began
+      if (at) sendPlace(at, false, true);
     }
     else if (kind === "none-right") {
       dropPress();

@@ -639,6 +639,8 @@ function dropFork() {
   held.fork = null;
   inputs.setTouch({ lift: 0 });
 }
+document.addEventListener("pointerdown", () => { M.saw = M.maybe; }, true);
+document.addEventListener("keydown", () => { M.saw = null; }, true);
 document.addEventListener("pointerdown", (e) => {
   const fork = e.target.closest?.("[data-fork]");
   const joy = e.target.closest?.("#joy");
@@ -698,7 +700,10 @@ function openMap(map) {
   if (!(onDrive(hub.status) && dm?.folder === folder && dm.build === build)) round.enter({ map: { folder, build, report_sha256 } });
 }
 const ACT = {
-  itishere() { if (M.maybe) itIs([...M.maybe], true); },
+  itishere() { // the one that was drawn when the press began: another look may have drawn it elsewhere since
+    const at = M.saw ?? M.maybe;
+    if (at) itIs([...at], true);
+  },
   putdown() { M.hand = true; },
   noputdown() { M.hand = false; },
   home() {
@@ -900,7 +905,7 @@ const newPlaces = () => {
 const HAND = "by_hand"; // the press being dragged puts the truck on the made map
 function itIs(pose, sure) { // sure: they saw where it is drawn, and how little fits there
   const what = S.shows?.lost?.what;
-  if (!what) return;
+  if (!what || round.job?.pose) return; // said already, not answered yet
   M.hand = false;
   if (S.screen === "home") round.enter();
   round.press(what, nowState(), { pose, sure });

@@ -138,7 +138,7 @@ export function scanAsk(p, at, list, newId) {
 }
 const GUESSED = "점선으로 그린 변은 차가 못 본 곳이라 추정한 자리입니다. 실제로는 더 길 수 있어, 지도에서 이동할 때 그 너머 80 cm 까지 비켜 갑니다. 재 보고 끌어서 고치면 그 자리까지만 비켜 갑니다.";
 // what is asked of a person, or tells that the truck is out of reach, before the card of a platform being gone round
-export const overScan = (card) => Boolean(card.gone || card.pick === "place");
+export const overScan = (card) => Boolean(card.gone || card.lost || card.pick === "place");
 export function scanWord({ ok, why = null, unseen = [], drawn = false }) {
   if (!ok) return { word: `${why ?? "재다가 멈췄습니다"}.${drawn ? " 그때까지 본 만큼 그려 두었습니다." : ""}`, warn: true };
   return { word: unseen.length ? `차가 돌면서 쟀습니다. ${GUESSED}` : "차가 사방을 돌면서 쟀습니다. 다르면 끌어서 고치세요.", warn: false };
