@@ -1,0 +1,36 @@
+# Where no place on the map holds, the operator says where the truck is
+
+2027-01-01. `goto.fit_round`, `tools/goto_drive.py` (`look_told`), both pages of the console. Adds no stop: it opens a way out of one.
+
+## Why
+
+2026-12-30 22:19: the truck looked for its place for four minutes, every look refused. The page said to leave the truck standing. A place shown on
+the map was held to the same 0.6 of the look on the walls, so the operator's word could not help either.
+
+## What is done
+
+1. The truck looks by itself first, as before: a place that holds in full, shown or elsewhere, is taken as it was.
+2. Refused three times in a row (`BEST_AFTER`), the page draws the best place so far faintly and asks whether the truck is there:
+   [여기가 맞습니다], or [지도에서 직접 놓기] to put it down by a press and a drag.
+3. A place the operator gave is put right within 0.5 m and 20 deg to where most of the look lies on the walls, and taken with 0.3 of it there.
+4. With less they are asked once more. [여기가 맞습니다] then takes it as it was put.
+5. Further looks from that stand keep it until one holds by itself. Once the truck has gone 5 cm the rules are the usual ones, counted from there.
+
+What stops the truck before walls and things is untouched. The old page takes a place the same way and has [여기가 맞습니다] too.
+
+| | |
+|---|---|
+| the harm the rule is against | (the question under 0.3) a slip of the hand taken for the truck's place |
+| what sees to it besides | the live scan stops the truck before what stands there; the place is drawn before [이동] |
+| where the values come from | 0.5 m, 20 deg: the lead's, about what a person is off by. 0.3: no measurement, provisional. The right place of 22:19 has 0.48 |
+| over it for a moment | the next look, every 2 to 3 s, may hold by itself |
+| over it for good | one question, then taken |
+| what it costs | one press |
+| tests | `test_where_the_operator_says_it_is_...` (four offsets), `test_where_hardly_a_wall_fits_...`, the two pages' rules |
+
+## The scans of 22:19
+
+The first and the last stand's look, the place given 30 cm and 10 deg off it in eight ways each: 16 of 16 taken, each 0 cm and 0.0 deg from the place that
+fits best there, 0.48 to 0.49 on the walls. By the map made five minutes later that place is 6 cm off.
+
+Not on the truck yet.
