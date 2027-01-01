@@ -415,3 +415,17 @@ def test_the_raw_gyro_is_kept_only_while_asked_and_judged_by_nothing():
     src.keep_gyro(False)
     src.push(3 * MS, "g", 30, "hardware_clock", (0.1, 0.2, 0.3))
     assert src.drain_gyro() == [] and src.counts["gyro"] == 1 + 2 + src.GYRO_KEPT + 5 + 1
+
+
+def test_the_raw_gyro_is_read_without_waiting_for_the_queues_lock():
+    """Each tick of the drive reads it, for the record: with the receiving thread held up inside the lock, the loop stood with it for as long
+    (HIL 2027-01-02: 0.6 s, a late tick in place of the stop for a lost camera). What came is there at the next read."""
+    src, got = ImuSource(load_imu_source_config(), operating=False, now_ns=lambda: 7 * MS), []
+    src.keep_gyro(True)
+    src.push(2 * MS, "g", 20, "hardware_clock", (0.1, 0.2, 0.3))
+    t = threading.Thread(target=lambda: got.append((src.keep_gyro(True), src.drain_gyro())), daemon=True)
+    with src._lock:  # noqa: SLF001
+        t.start()
+        t.join(1.0)
+        assert got == [(None, [])]
+    assert src.drain_gyro() == [(2 * MS, 20, 0.1, 0.2, 0.3)]

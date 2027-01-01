@@ -8728,6 +8728,9 @@ class RealLoop:
             if stop_replan_ is not None and stop_replan_(t, stop["reason"], stop):
                 w["replanning"] = True
                 self.warn(t, kind_, {**values_, "replan_asked": True}, key=key)
+            elif stop.get("wheels_stand") and self._keep_for_person(now_ns, WHEELS_STAND):
+                monitor.stand_given_back()  # no end: as at the third stand anywhere else, a person looks and it goes on
+                self._wheels_stood = None
             else:
                 self.warn(t, kind_, values_, key=key)
                 self.core.commands.terminate("failed", t, kind_)
@@ -11331,8 +11334,17 @@ class RealLoop:
         return WHEELS_STAND
 
     def _keep_wheels_stand(self, now_ns: int) -> bool:
-        """The last try at this place: the truck stands for a person, who may go on once it is looked at."""
-        if self._wheels_stood["n"] < self.WHEELS_STAND_TRIES or not self._keep_for_person(now_ns, WHEELS_STAND):
+        """The last try at this place: the truck stands for a person, who may go on once it is looked at. Just before a gear
+        change the next leg, the other way, is tried first, once."""
+        w = self._wheels_stood
+        if w["n"] < self.WHEELS_STAND_TRIES:
+            return False
+        if not w.get("next_leg") and self.core.stand_release_open(self.core.ms.phase):
+            stood_ = getattr(self.core.hooks.cusp_monitor(), "wheels_stood", None)
+            w["next_leg"] = stood_ is not None and bool(stood_())
+            if w["next_leg"]:
+                return False
+        if not self._keep_for_person(now_ns, WHEELS_STAND):
             return False
         self._wheels_stood = None
         return True

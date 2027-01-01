@@ -656,19 +656,25 @@ class ImuSource:
     GYRO_KEPT = 2000  # the most gyro samples held between two drains (10 s at 200 Hz; the oldest go first)
 
     def keep_gyro(self, on: bool) -> None:
-        """Hold the raw gyro samples for ``drain_gyro`` from now on, or drop them as ever (the default)."""
+        """Hold the raw gyro samples for ``drain_gyro`` from now on, or drop them as ever (the default). The loop's, each tick: it
+        waits for the lock only where something changes."""
+        if bool(on) == (self._gyro is not None):
+            return
         with self._lock:
-            if bool(on) != (self._gyro is not None):
-                self._gyro = deque(maxlen=self.GYRO_KEPT) if on else None
+            self._gyro = deque(maxlen=self.GYRO_KEPT) if on else None
 
     def drain_gyro(self) -> list:
         """The raw gyro samples since the last call, in receipt order: (host_ns, dev_us, x, y, z) in rad/s, the camera's
-        own axes. For the record only -- no judgement reads them."""
-        with self._lock:
-            if not self._gyro:
-                return []
-            out = list(self._gyro)
-            self._gyro.clear()
+        own axes. For the record and the held heading -- no stop is judged by them. With the lock held elsewhere for longer than a
+        sample takes, none: they are there at the next call (HIL 2027-01-02: the drive loop stood with a thread held up for 0.6 s)."""
+        if not self._lock.acquire(timeout=LOCK_POLL_S):
+            return []
+        try:
+            out = list(self._gyro or ())
+            if out:
+                self._gyro.clear()
+        finally:
+            self._lock.release()
         return out
 
     def drain_rows(self) -> list:

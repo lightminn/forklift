@@ -621,3 +621,24 @@ def test_an_end_phase_is_looked_at_by_the_end_watch_alone():
     assert not end_hold_ticks(m, far, 1.0, 300, phase="extract")[0].hold  # not near the end
     m = RealCuspMonitor(end_phases=("extract",))
     assert drive(m, 1.0, trk, lambda k: 0.58, n=200, phase="extract") is None  # drive sent and no motion: the timeout's
+
+
+def test_wheels_that_stood_for_good_just_before_a_gear_change_are_its_stop():
+    """Come to at 6 cm/s, wheels held up there are told within half a second, long before the two seconds without progress; the
+    stand is the same one (HIL 2027-01-02: a person was called 2 cm before a gear change the next leg could begin at)."""
+    m, trk = RealCuspMonitor(), Trk(remaining=0.022)
+    assert m.wheels_stood() is False  # nothing followed yet
+    assert not tick(m, 1.0, trk, cmd()).hold
+    assert m.wheels_stood() is True
+    assert tick(m, 1.02, trk, cmd()).hold and m.stop["reason"] == "no_progress"
+    for other in (Trk(remaining=0.3), Trk(remaining=0.022, cusp=False)):  # midway, and at the way's own end: a person's
+        m = RealCuspMonitor()
+        tick(m, 1.0, other, cmd())
+        assert m.wheels_stood() is False and not tick(m, 1.02, other, cmd()).hold
+
+
+def test_wheels_that_stood_before_one_gear_change_say_nothing_of_the_next_leg():
+    m = RealCuspMonitor()
+    tick(m, 1.0, Trk(remaining=0.022), cmd())
+    assert m.wheels_stood()
+    assert not tick(m, 1.02, Trk(leg=1, remaining=0.022), cmd()).hold
