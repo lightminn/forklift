@@ -94,6 +94,7 @@ def test_the_spot_before_a_platform_is_not_moved_by_the_way_planned_itself(turn)
 def test_put_down_beside_the_mark_is_said(tmp_path, monkeypatch, capsys, left_m, words):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console(at=(-left_m, 0.0, 0.0))  # AT looks along +y
+    c.other = False  # it stands so after each of its drives there
     c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)], "platforms_measured": [True]}
     there(c, looks=tmp_path)
     said = capsys.readouterr().out
@@ -104,6 +105,7 @@ def test_beside_is_said_of_where_the_straight_way_ends(tmp_path, monkeypatch, ca
     """Come to stand 3 deg off: the pallet ends as much farther to that side as the way in is long (Codex)."""
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console(at=(0.0, 0.0, math.radians(6.0)))
+    c.other = False  # it stands so after each of its drives there
     c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)], "platforms_measured": [True]}
     there(c, looks=tmp_path)
     assert re.search(r"왼쪽으로 (1[5-9]|2[0-5]) cm 옆에 놓입니다", capsys.readouterr().out)

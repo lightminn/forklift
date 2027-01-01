@@ -75,7 +75,7 @@ OFF_DRAWN = (0.60, 25.0, 0.15)
 LOOKS, AGAIN_BACK_M = 3, 0.30  # looks from where it stands until one has it, and how far back it is looked at from once more
 BACK_TRY_S = 30.0  # the way back for that look is tried again for so long: it goes on without it. The way home that turns on the spot, too: then a person is called
 CAMERA_AGAIN_S = 2.0  # s between two looks no answer came to
-ASIDE_M = 0.07  # or so far beside its place: after the look from farther back the truck stood up to 4 deg off, and straight in put it 9 to 16 cm beside
+BESIDE_M = 0.07  # or so far beside its place: after the look from farther back the truck stood up to 4 deg off, and straight in put it 9 to 16 cm beside
 RESTANDS = 2  # lined up anew at most so often where the pallet would hang over, or lie so far beside
 MIDDLE_IN_M = 0.03  # the pallet's middle at least so far inside what was seen, or it is not let down there unasked
 CORNER_ON_DEG = 20.0  # the way in this far from square to its side: the edges seen are not told apart
@@ -385,7 +385,7 @@ async def goto(c, a):
         nonlocal last, spare
         end = straight_on(face_from(here), way_on(), turn=pw)
         over, aside = outside_m(put["platform"], end, sh) > RESTAND_M, aside_m(end)
-        if last >= RESTANDS or not (over or abs(aside) > ASIDE_M):
+        if last >= RESTANDS or not (over or abs(aside) > BESIDE_M):
             return False
         spare = not over
         c.put("platform_restand", over=over, aside=aside, pose=here)
