@@ -143,9 +143,21 @@ def how_ended(go, end):
     return Unread if end == "not_read" and not go.loop.assumed and not go.on_m else End
 
 
+def place_now(c):
+    """What the map says of where the truck stands, its pose carried on by the wheels since it was told: no word came for 8 s, and the truck was
+    6 cm on by then (2026-12-30). As told where the wheels were counted anew since, or the client does not say."""
+    here = (c.state.get("goto") or {}).get("localize") or {}
+    was, now = here.get("wheel"), c.state.get("odom_wheel") or {}
+    if not here.get("pose") or not was or now.get("x_m") is None or (now.get("restarts") or 0) != was[3]:
+        return here
+    x, y, w = here["pose"]
+    dx, dy, turn = now["x_m"] - was[0], now["y_m"] - was[1], w - was[2]  # the wheels' own frame, as it lies on the map
+    return {**here, "pose": [x + dx * math.cos(turn) - dy * math.sin(turn), y + dx * math.sin(turn) + dy * math.cos(turn), now["yaw_rad"] + turn]}
+
+
 def on_map(c, a, pose):
     """Where the truck stands on the map; while the map does not know it, by the pallet's place there and ``pose`` before its face."""
-    here = (c.state.get("goto") or {}).get("localize") or {}
+    here = place_now(c)
     if here.get("status") == "accepted" and here.get("pose"):
         return tuple(here["pose"])
     try:
@@ -1628,7 +1640,7 @@ class Go:
         from forklift_core.survey.goto import PLATFORM_PAD_M
         from forklift_core.survey.platform_scan import kept_off
 
-        here, self.unseen, self.under = (self.c.state.get("goto") or {}).get("localize") or {}, [], None
+        here, self.unseen, self.under = place_now(self.c), [], None
         drawn = here.get("platforms") or []
         if not drawn or here.get("status") != "accepted" or not here.get("pose"):
             return []
