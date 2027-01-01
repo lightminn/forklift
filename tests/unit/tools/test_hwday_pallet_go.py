@@ -814,7 +814,7 @@ def test_no_way_from_here_is_asked_for_again_with_the_lease_given_back(tmp_path,
     else:
         with pytest.raises(pg.NoWay):
             there(tmp_path, c)
-        assert len(n) > 4
+        assert len(n) > 2  # 0.2 s each for the state to be told, of the 0.6 s here
 
 
 def test_a_spot_the_truck_cannot_stand_on_is_not_waited_for(tmp_path, soon):
@@ -908,6 +908,75 @@ def test_a_place_in_doubt_as_the_goal_is_set_is_waited_for_too(tmp_path):
     c.must = must
     assert there(tmp_path, c).start is not None
     assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"] * 2
+
+
+def test_the_look_ahead_refused_for_the_place_alone_waits_for_it_too(tmp_path, monkeypatch):
+    import pallet_put as pp
+
+    c, was, no = Refusing(0), Refusing.must, ["place_undecided"]
+
+    async def must(kind, **f):
+        if kind == "goto_set" and no:
+            raise pg.s.Refused(kind, {"reason": no.pop()})
+        return await was(c, kind, **f)
+
+    c.must = must
+    monkeypatch.setattr(pp, "on_platform", lambda *a, **k: None)
+    assert there(tmp_path, c, then=[1.0, 1.0, 90.0], aisle=None, beside=None).then is None and not no
+
+
+@pytest.mark.parametrize("waited", [False, True])
+def test_the_truck_moved_while_the_look_ahead_waited_is_looked_at_anew(tmp_path, monkeypatch, waited):
+    looks, c = [], Console()
+
+    async def here_already(*_):
+        looks.append(1)
+        return f"stand {len(looks)}"
+
+    async def drop_ahead(c, a, until):
+        c.first_gen += 2 * waited  # the lease was given back meanwhile
+
+    monkeypatch.setattr(pg, "here_already", here_already)
+    monkeypatch.setattr(pg, "drop_ahead", drop_ahead)
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": [0.0, 0.0, 0.0]}
+    monkeypatch.setattr(pg, "take", lambda c: asyncio.sleep(0))
+    monkeypatch.setattr(pg, "give_back", lambda c: asyncio.sleep(0))
+    a = there(tmp_path, c, then=[1.0, 1.0, 90.0])
+    assert a.start == f"stand {1 + waited}" and a.then is None
+
+
+@pytest.mark.parametrize("said", [False, True])
+@pytest.mark.parametrize("gone", [{"localize": {"status": "lost"}}, {"localize": {"status": "none"}}, {"child": False}])
+@pytest.mark.parametrize("which", [0, 1])
+def test_no_answer_comes_from_a_client_that_is_lost_or_begun_again_and_the_lease_is_given_back_for_it(tmp_path, monkeypatch, which, gone, said):
+    """A person who can say where the truck is waited 127 s for the lease (whole run 2027-01-01). By itself: the same goal's answer. Said by a
+    person: the console ended the goal, which is asked for anew. ``which``: the look ahead at the drop, or the drive's own goal."""
+    import pallet_put as pp
+
+    c, was, sets, order = Refusing(0), Refusing.must, [], []
+
+    async def must(kind, **f):
+        r = await was(c, kind, **f)
+        g = c.state["goto"]
+        order.append(kind)
+        if kind == "goto_set":
+            sets.append(f)
+            g["goal"] = {"goal_id": f["goal_id"]}
+            if len(sets) == which + 1:
+                c.kept, g["snap"] = g["snap"], None
+                g.update(ready=False, **gone)
+        elif kind == "lease_release" and "handoff" not in f and getattr(c, "kept", None):
+            g.update(localize={"status": "accepted", "pose": [0.0, 0.0, 0.0]}, child=True, **({"goal": None} if said else {"snap": c.kept}))
+            c.kept = None
+        return r
+
+    c.must, began = must, time.monotonic()
+    monkeypatch.setattr(pp, "on_platform", lambda *a, **k: None)
+    a = there(tmp_path, c, then=[1.0, 1.0, 90.0], aisle=None, beside=None)
+    assert a.start is not None and a.then is None and time.monotonic() - began < 10.0
+    assert len(sets) == 2 + said and order.count("lease_request") == 2  # a lease taken only to be given back at once was judged from a state not yet told (Codex)
+    drops = [f for f in sets if "outline" in f]
+    assert len(drops) == 1 + (said and which == 0) and len({f["goal_id"] for f in sets}) == len(sets)
 
 
 def test_a_place_that_opens_every_time_is_not_asked_for_without_end(tmp_path, soon):

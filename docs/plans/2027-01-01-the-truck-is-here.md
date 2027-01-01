@@ -67,3 +67,30 @@ off. How well the walls within 8 m, within 5 m or anywhere fit does not tell the
 2026-12-29 through (8 m: 9 of 16). So the rule stays at 10 cm, and such a place is drawn for a person at the first look instead of the third.
 
 Not on the truck yet.
+
+## Run to the end with the real programs (mock truck)
+
+Console, `goto_drive.py` and the round tool, the pallet on the forks, boxes set down along the walls so that half of a look fits the
+map, one bad wheel reading. What `page.js` sends for the button was sent: the lease, the place, the lease back. UBAI, `a17ecc116`.
+
+| place lost | share of the look on the walls | drawn place off the truth | pressed at | presses | end |
+|---|---|---|---|---|---|
+| 0.5 m into the loaded drive | 53 % | 3 cm, 0.2 deg | 5.9 s | 1 | the same goal, set down, home |
+| just after the lift | 31 % | 8 cm, 0.1 deg | 6.3 s | 1 | the same goal, set down, home |
+
+Found on the way: lost just after the goal was set, the round tool kept the lease for the 135 s it waits for the way, and the person was
+refused it for 127 s. `pallet_go.answer` now gives the lease back while the goto client has no place or is begun again, and keeps the
+goal; the look ahead at the drop (`drop_ahead`) had the same wait and ended the stage after it. A person is waited for up to 300 s
+(`PLACE_S`) once the drive is under way. No such wait was found in `pallet_put.py`, `insert_run.py`, `platform_scan.py` or `real_loop.py`.
+
+| rule | `PLACE_S`: no place for 300 s ends the stage |
+|---|---|
+| danger it stops | none by itself: the truck stands. It ends a run nobody attends |
+| what does so already | the 120 s (`WAIT_S`) it replaces while under way |
+| ground for the value | none measured; the same as `WAY_S` |
+| over for a moment | goes on by itself when the client finds its place |
+| lasting | the stage ends, the truck stands, the pallet where it is |
+| what it costs | nothing against before: longer than the old wait |
+| tests | `test_no_answer_comes_from_a_client_that_is_lost_or_begun_again_...`, `test_a_loaded_truck_that_no_place_holds_for_...` |
+
+Not tried on the real truck.

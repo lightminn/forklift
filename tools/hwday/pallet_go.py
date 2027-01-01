@@ -72,8 +72,10 @@ NEAR_ENOUGH = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_sta
 # a drive over the map that failed, and no way from here, are tried again after a wait (first, longest; twice as long each time) until
 # the truck has come no nearer for so long (temporary: no measured ground)
 WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
+PLACE_OPEN = ("place_undecided", "place_pending")  # a goal refused for the truck's place alone: waited for, and asked again
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
+PLACE_S = 300.0  # ... and where the truck stands, the drive under way: not WAY_S, which pallet_put.py shortens for a way it can do without
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 SERVES = None  # whether a place the map drive moved the goal to, (x, y, rad) of the rear axle on it, is worth going to
 KEEP_OFF = ()  # boxes the drive over the map goes round besides (platform_scan.py): [x, y, rad, depth, width]
@@ -748,7 +750,48 @@ def not_ready(g):
     if loc.get("status") == "accepted":
         return "차가 지도에서 달릴 수 있는 구역 밖에 있음 — 원격조종으로 구역 안에 옮기고, 조종권을 반납하세요"
     return (f"차 위치를 모름({loc.get('reason') or 'not_localized'}) — 차를 세워 두고 화면에 '위치 잡힘'이 나오기를 기다리세요. "
-            "안 나오면 화면의 [차 자리 찍기로]로 차가 있는 자리를 누르세요")
+            "화면에 흐리게 그린 자리가 맞으면 [여기가 맞습니다]를, 아니면 [지도에서 직접 놓기]나 [차 자리 찍기로]로 차가 있는 자리를 누르세요")
+
+
+async def answer(c, gid, until, why):
+    """The goto client's answer to the goal ``gid`` this program set, the lease held. None comes while the client does not know where the
+    truck stands or is begun again, and the person who can say it needs the lease (whole run 2027-01-01: refused for 127 s): it is given
+    back until the client is ready, the goal stands and its answer is waited for on. None: the goal is gone (they said the place, a
+    STOP), to be asked for anew; the lease is not held then."""
+    def view():
+        return c.state.get("goto") or {}
+
+    def got():
+        return (view().get("snap") or {}).get("goal_id") == gid
+
+    while True:
+        await until(lambda _: got() or not view().get("ready"), ANSWER_S, lambda: why)
+        if got():
+            return view()["snap"]
+        c.put("answer_waits", goal_id=gid, why=not_ready(view()))
+        await give_back(c)
+        await client_ready(c, PLACE_S)
+        if (view().get("goal") or {}).get("goal_id") != gid:
+            return None
+        await take(c)
+
+
+async def client_ready(c, wait_s):
+    """Waits for the goto client to know where the truck stands and for the lease to be free; a STOP ends it."""
+    def view():
+        return c.state.get("goto") or {}
+
+    await person(c, lambda: view().get("ready") and holder(c) is None or c.state["mode"] == "STOPPED",
+                 lambda: "이동 준비가 안 됨: " + (not_ready(view()) if not view().get("ready") else f"조종권을 {holder(c)} 가 쥐고 있음 — 화면에서 반납하면 바로 갑니다"), wait_s)
+    if c.state["mode"] == "STOPPED":
+        raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
+
+
+async def take(c):
+    r = await c.must("lease_request")
+    c.lease = r["lease_id"]
+    if r.get("control_gen") != c.first_gen:
+        raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
 
 
 async def drop_ahead(c, a, until):
@@ -757,14 +800,24 @@ async def drop_ahead(c, a, until):
     import pallet_put as pp
 
     pp.in_aisle(a)
-    sh, gid = pp.shape(a), f"{s.ME}-drop-{time.time():.0f}"
+    sh, snap = pp.shape(a), None
     put = pp.on_platform(((c.state.get("goto") or {}).get("localize") or {}).get("platforms"), a.then, sh)
     if put is not None and put["on_m"] > (top := pp.high_put_m(lift_table(a))):
         raise End(f"내릴 플랫폼의 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
     at = pp.standing(a.then if put is None else put["before"], sh)
-    await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
-    await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "놓을 자리를 묻는 답이 안 옴")
-    snap = (c.state.get("goto") or {})["snap"]
+    while snap is None:
+        if c.lease is None:
+            await take(c)
+        gid = f"{s.ME}-drop-{time.time():.2f}"
+        try:
+            await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
+        except s.Refused as no:
+            if no.reason not in PLACE_OPEN:
+                raise
+            await give_back(c)
+            await client_ready(c, PLACE_S)
+            continue
+        snap = await answer(c, gid, until, "놓을 자리를 묻는 답이 안 옴")
     c.put("drop_ahead", at=at, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None and snap.get("reason") == "timeout":
         say("  놓을 자리로 가는 길을 시간 안에 못 찾음 — 싣고 나서 다시 찾습니다")
@@ -780,6 +833,7 @@ async def give_back(c):
     """The lease back before anything was driven; what comes next is judged from the generation then."""
     await c.must("lease_release")
     c.lease = c.gen = None
+    await asyncio.sleep(0.2)  # told every 0.1 s: a lease taken just before is not in the last state yet, nor is its end
     end = time.monotonic() + 3.0
     while holder(c) is not None:
         c.check()
@@ -971,10 +1025,7 @@ async def goto(c, a, way=None, wait=True):
         raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
     if not view().get("map_id"):
         raise End("콘솔이 지도 이동 모드가 아님")
-    await person(c, lambda: view().get("ready") and holder(c) is None or c.state["mode"] == "STOPPED",
-                 lambda: "이동 준비가 안 됨: " + (not_ready(view()) if not view().get("ready") else f"조종권을 {holder(c)} 가 쥐고 있음 — 화면에서 반납하면 바로 갑니다"), WAIT_S)
-    if c.state["mode"] == "STOPPED":
-        raise End("STOP 상태 — 콘솔에서 정지를 풀고 다시 실행")
+    await client_ready(c, PLACE_S if way.n else WAIT_S)
     if (last := getattr(way, "ended", None)) is not None and (view().get("goal") or view().get("ended") or {}).get("goal_id") != last:
         raise End("그사이 다른 곳으로 가는 이동이 시작됨")  # by a person, while this one waited to be tried again
     shape = shape_of(a.setup, pa)
@@ -1014,20 +1065,17 @@ async def goto(c, a, way=None, wait=True):
     here = None if stands is None else await here_already(c, a, shape, pa, seen_from_face(stands))
     if here is not None:
         if getattr(a, "then", None) is not None:
-            r = await c.must("lease_request")
-            c.lease = r["lease_id"]
-            if r.get("control_gen") != c.first_gen:
-                raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
+            await take(c)
+            was = c.first_gen
             await drop_ahead(c, a, until)
-            a.then = None
+            a.then, waited = None, c.first_gen != was
             await give_back(c)
+            if waited:  # the lease was given back meanwhile: the truck may have been moved
+                return await goto(c, a, way, wait)
         a.start = here
         return
     gid, way.ended = f"{s.ME}-{time.time():.2f}", None
-    r = await c.must("lease_request")
-    c.lease = r["lease_id"]
-    if r.get("control_gen") != c.first_gen:
-        raise End("조종권을 받는 사이 STOP 이나 모드 변경이 있었음 — 다시 확인하고 실행")
+    await take(c)
     if getattr(a, "then", None) is not None:
         await drop_ahead(c, a, until)
         a.then = None  # once
@@ -1037,13 +1085,15 @@ async def goto(c, a, way=None, wait=True):
         await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a),
                      **({"beside": list(beside)} if beside and box is not None else {}))
     except s.Refused as no:
-        if no.reason not in ("place_undecided", "place_pending"):
+        if no.reason not in PLACE_OPEN:
             raise
         return await place_again(c, a, way, wait, NoPlace(str(no)))
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
     try:
-        await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "길 찾기의 답이 안 옴")
-        snap = view()["snap"]
+        snap = await answer(c, gid, until, "길 찾기의 답이 안 옴")
+        if snap is None:
+            way.since = time.monotonic()  # a person was waited for: no time the drive got nowhere in
+            return await goto(c, a, way, wait)
     except NoAnswer:
         snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
