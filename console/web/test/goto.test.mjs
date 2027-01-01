@@ -2,7 +2,7 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { worldToScreen } from "../js/mapview.js";
 import { readFileSync } from "node:fs";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, markArgs, markCard, marked, PALLET, palletDrawing, palletFromGesture, pickAgain, pickFromGesture, pickOpen, pickValid, placeMode, placeNumbers, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
+import { maybeHere, candidateHit, gotoActions, gotoCard, gotoDrawing, gotoDriving, gotoOf, gotoPose, linkChip, markArgs, markCard, marked, PALLET, palletDrawing, palletFromGesture, pickAgain, pickFromGesture, pickOpen, pickValid, placeMode, placeNumbers, reasonText, STATE_LATE_MS, WARNING_TEXT, WATCH_MS } from "../js/goto.js";
 
 const LOC = { status: "accepted", pose: [0, 0, 0], in_zone: true, reason: null, seed: "start" };
 const view = (over = {}) => ({ map_id: "m", zone: [-4, 6, -4, 4], child: true, localize: LOC, snap: null, status: null,
@@ -847,3 +847,15 @@ for (const [who, setter, back] of [["the pallet script's", "script", 0], ["this 
       assert.equal(asked.length, back);
     });
   });
+
+test("the old page, too: where the scans fit best is offered, and hardly a wall at the shown place is asked about once more", () => {
+  const best = { pose: [1, 2, 0.5], share: 0.49 };
+  assert.equal(maybeHere(lost()), null);
+  const card = gotoCard(lost({ best }), { hasLease: true });
+  assert.match(card.top, /가장 비슷한 자리를 그렸습니다/);
+  assert.ok(card.buttons.some((b) => b.kind === "it-is-here" && b.enabled));
+  const asks = lost({ best, place_id: "p1", asks: { pose: [3, 1, 0], share: 0.2 } }, { place: { place_id: "p1", choose: false, pose: [3, 1, 0] } });
+  assert.deepEqual(maybeHere(asks), { at: [3, 1, 0], asks: true });
+  assert.match(gotoCard(asks, { hasLease: true }).top, /그래도 여기인가요/);
+  assert.equal(maybeHere(lost({ best }, { place: { place_id: "p2", choose: false, pose: [3, 1, 0] } })), null);
+});

@@ -77,6 +77,11 @@ export function drawPageMap(cv, m, tok, view) {
     if (m.move?.load) drawBox(c, P, [...ahead(p, 0.96), p[2]], tok); // on its forks
     drawTruck(c, P, s, m.pose, m.chassis, tok);
   }
+  if (m.move?.maybe) { // nobody knows yet: for the person to say
+    c.globalAlpha = 0.45;
+    drawTruck(c, P, s, { x_m: m.move.maybe[0], y_m: m.move.maybe[1], yaw_rad: m.move.maybe[2] }, m.chassis, tok);
+    c.globalAlpha = 1;
+  }
   const places = m.move?.places ?? [];
   for (const [x, y, yaw] of places) drawTruck(c, P, s, { x_m: x, y_m: y, yaw_rad: yaw }, m.chassis, tok);
   if (places.length > 1) placeNumbers(places).forEach((at, i) => tag(c, P(...at), `${i + 1}`, tok.ink, tok)); // where a press is told apart by (candidateHit)

@@ -2,7 +2,7 @@
 // Everything a person reads there is made here. Pure module: page.js draws it.
 
 import { drivable, selfDriving } from "./hands.js";
-import { moveView, placesOf, startsIn, WAITING } from "./moves.js";
+import { moveView, placesOf, startsIn, unplaced, unplacedCard, WAITING, wordOut } from "./moves.js";
 import { spotView } from "./spot.js";
 import { byOperating, operateCard } from "./operatepage.js";
 import { madeOf, mapView } from "./surveys.js";
@@ -25,12 +25,15 @@ const DOING = { round: "팔레트를 옮기고 있습니다", operating: "팔레
   survey: "지도를 만들고 있습니다", scan: "플랫폼 둘레를 돌며 재고 있습니다" };
 
 // On a made map, the truck's place not known yet: what is said of it, null once it is. Several places fit: the person chooses.
-export function placeNote({ screen, st, finding, hasLease, move }) {
+export function placeNote({ screen, st, finding, hasLease, move, byHand = false }) {
   if (!st?.goto) return null;
   const n = placesOf(st)?.length;
-  if (st.goto.place?.choose || n && move?.task?.job?.kind === "place") return { title: "알려준 자리에서 맞춰 보고 있습니다", text: st.lease?.holder && !hasLease ? WAITING.lease : screen === "drive" ? "" : "차는 움직이지 않습니다." };
+  if (wordOut(st) || n && move?.task?.job?.kind === "place") return { title: "알려준 자리에서 맞춰 보고 있습니다", text: st.lease?.holder && !hasLease ? WAITING.lease : screen === "drive" ? "" : "차는 움직이지 않습니다." };
   if (n && screen === "drive" && !hasLease) return { title: `지도에 맞는 자리가 ${n}곳입니다`, text: "몰 수 있게 되면 차가 있는 쪽을 지도에서 고릅니다." };
   if (n) return { title: "차가 어디에 있나요?", text: `지도에 맞는 자리가 ${n}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.${screen === "home" && move?.task?.refused?.step === "place" ? " 맞는 자리가 그새 바뀌었으니 다시 누르세요." : ""}`, pick: "here" };
+  const lost = unplaced(st);
+  if (lost && screen === "drive") return { title: "차가 지도 어디에 있는지 못 찾았습니다", text: "[처음]에서 알려 줄 수 있습니다. 조금 몰았다 세우면 다시 찾습니다." };
+  if (lost) return unplacedCard(lost, byHand);
   if (!(finding >= 1000)) return null; // it is there before anyone could read this
   if (st.armed && st.rear_axle_speed_mps == null) return { title: "차가 아직 지도에 없습니다", text: "차를 조금 몰았다 세우면 자리를 찾습니다." };
   if (Math.abs(st.rear_axle_speed_mps ?? 0) > 0.02) return { title: "차가 아직 지도에 없습니다", text: "차를 세우면 자리를 찾습니다." };
@@ -67,7 +70,7 @@ export function pageView(v) {
       : st?.mode === "STOPPED" ? `<div class="doing"><b>${stopWords(st.why).title}</b>${stopWords(st.why).text || "할 일을 고르면 다시 움직일 수 있습니다"}</div>`
       : starts ? `<div class="doing"><b>차의 프로그램을 준비하고 있습니다</b>${startsIn(v.starting)} <span data-live="starting"></span></div>`
       : place ? `<div class="doing"><b>${place.title}</b>${place.text}</div>` : "";
-    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: stuck || doing || starts || st?.mode === "STOPPED" ? "" : driveWords(st, { mine: v.hasLease }), pick: note.includes(place?.title) ? place.pick : undefined,
+    return { ...(doing ? SELF : st?.mode === "STOPPED" ? RED : st?.armed ? { tone: "hand", word: "다른 화면에서 몰고 있습니다" } : STILL), title: "무엇을 할까요?", text: stuck || doing || starts || st?.mode === "STOPPED" ? "" : driveWords(st, { mine: v.hasLease }), pick: note.includes(place?.title) ? place.pick : undefined, ...(note.includes(place?.title) && place.lost ? { lost: place.lost, go: place.go, side: place.side } : {}),
       mid: `${note}<div class="choices">${choice("drive", "drive", "운전하기", "키보드, 게임패드, 화면으로 몹니다")}${
         choice("map", "map", "지도 만들기", hub?.survey?.build?.state === "running" ? "지도를 그리고 있습니다" : madeOf(hub, v.map?.dismissed) ? "그린 지도가 나왔습니다. 보고 쓰세요" : hub?.survey?.drive_map?.ready ? "새로 만들거나 다른 지도로 바꿉니다" : "아직 지도가 없습니다. 여기서 시작하세요")}${choice("spot", "go", "한 곳으로 보내기", hub?.survey?.drive_map?.ready ? "지도에서 찍은 곳까지 차가 스스로 갑니다" : "지도를 먼저 만들어야 합니다")}${choice("move", "move", "팔레트 옮기기", !hub?.survey?.drive_map?.ready ? "지도를 먼저 만들어야 합니다" : byOperating(hub) ? "지도에서 자리를 찍으면 운용 모드로 옮깁니다" : "지도에서 자리를 찍으면 차가 옮깁니다")}</div>` };
   }

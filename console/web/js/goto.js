@@ -59,6 +59,14 @@ export function placeMode(g, { noneRight = false } = {}) {
   return loc && loc.status !== "accepted" && loc.look && loc.look.status !== "accepted" ? "show" : null;
 }
 
+// No place held: where the scans fit best, for the operator to say ({at, asks: hardly a wall fits where they showed it}); null else.
+export function maybeHere(g) {
+  const { localize: loc, place } = g ?? {};
+  if (!loc || loc.status === "accepted" || g.goal?.handed || place && loc.look?.place_id !== place.place_id) return null;
+  const at = loc.look?.asks ?? loc.look?.best;
+  return at ? { at: at.pose, asks: Boolean(loc.look.asks) } : null;
+}
+
 // The truck's rear pose [x, y, yaw] from a press on its middle dragged to its front; null without a drag.
 export function placeFromGesture(view, w, h, down, up) {
   const p = pickFromGesture(view, w, h, down, up);
@@ -152,6 +160,12 @@ function placeWords(g, { noneRight, askedGo, marking }) {
     return { top: `${askedGo ? "아직 출발하지 않았습니다 · " : ""}지도에 맞는 자리가 ${n}곳입니다 · 차가 실제로 있는 자리를 누르세요` };
   }
   if (loc.status === "accepted") return { top: SHOW_HINT }; // the truck is not where it is drawn
+  const maybe = maybeHere(g);
+  if (maybe) {
+    const drag = "다르면 차가 있는 자리를 누른 채 차 앞쪽으로 끌어 주세요";
+    return { top: maybe.asks ? `벽과 잘 안 맞습니다, 그래도 여기인가요? · 맞으면 [여기가 맞습니다] · ${drag}`
+      : `지도와 꼭 맞는 자리를 찾지 못해 가장 비슷한 자리를 그렸습니다 · 맞으면 [여기가 맞습니다] · ${drag}` };
+  }
   const where = place && look?.place_id === place.place_id ? "알려준 자리에서도 " : "";
   return { top: `${where}위치를 찾지 못했습니다(${lookText(look)}) · ${SHOW_HINT}` };
 }
@@ -283,6 +297,7 @@ export function gotoCard(g, { hasLease = false, pick = null, sent = null, pendin
     }
     // undecided: the press is taken and answered with what is missing
     buttons.push({ kind: "go", label: "이동", enabled: Boolean(((g.ready && mode !== "show") || mode === "choose") && pick && hasLease && !pending) });
+    if (maybeHere(g)) buttons.push({ kind: "it-is-here", label: "여기가 맞습니다", enabled: Boolean(hasLease && !pending) });
     if (placeDeniable(g)) {
       const [say, back] = loc.candidates?.length > 1 ? ["표시된 곳에 없음", "표시된 자리 다시 보기"] : ["차 위치 다시 알려주기", "잡힌 위치 그대로"];
       buttons.push({ kind: "none-right", label: noneRight ? back : say, enabled: Boolean(hasLease && !pending) });
