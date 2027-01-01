@@ -50,7 +50,7 @@ class Console(GoConsole):
 
     def __init__(self, *, at=(0.0, 0.0, 0.0), **f):
         super().__init__(**f)
-        self.at, self.counts = at, lambda: [0, 0]
+        self.at, self.counts, self.m_per_count = at, lambda: [0, 0], [1e-4, 1e-4]
 
     async def must(self, kind, **f):
         r, g = await super().must(kind, **f), self.state["goto"]
@@ -198,6 +198,29 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
         home(tmp_path, GoConsole(snap=None), away=None)
 
 
+@pytest.mark.parametrize(("why", "walls", "counts", "backed", "backs"), [
+    ("way_blocked", True, (5, 5), 0, True), ("way_blocked", True, (150, 5), 0, True),  # the steering turned them a little
+    ("way_blocked", True, (5, 5), 3, False),  # backed enough: waited for as ever
+    ("way_blocked", True, (3000, 3000), 0, False),  # it had got on its way
+    ("way_blocked", False, (5, 5), 0, False), ("goal_missed", True, (5, 5), 0, False)])  # in the open somebody may stand there
+def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_first(tmp_path, monkeypatch, why, walls, counts, backed, backs):
+    """HIL 2027-01-01, a trailer's door of 1.35 m: seven drives of 50 s held by the wall beside the truck, not one of them moved."""
+    class Held(Console):
+        async def must(self, kind, **f):
+            n = len([1 for k, _ in self.asked if k == "goto_set"])
+            r = await super().must(kind, **f)
+            if kind == "lease_release" and f.get("handoff") and n < 2:
+                self.state["goto"]["ended"].update(end="failed", reason=why)
+            return r
+
+    monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
+    c = Held()
+    (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": backed, "away": {"pose": [-1.74, 0.02, 0.0], "counts": [5, 5]}}))
+    a = home(tmp_path, c, away=None, counts=counts, near_walls=walls)
+    assert (a.back_m == pytest.approx(0.30)) is backs and len([1 for k, _ in c.asked if k == "goto_set"]) == (1 if backs else 2)
+    assert c.lease is None and pp.pg.BACK_ON == ()
+
+
 def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):
     (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": 1, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
     rig.a.kind, rig.a.until, rig.a.back_m = "home", "home", 0.3
@@ -206,6 +229,18 @@ def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):
         rig.run()
     m = pp.pg.noted(rig.a)
     assert rig.did[0] == "straight" and rig.did[1][2] == -1 and m["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01) and m["backed"] == 2
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_with_no_room_behind_a_way_that_is_only_held_is_waited_for(rig, held):
+    (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
+    rig.a.kind = rig.a.until = "home"
+    rig.a.back_m, rig.a.held, rig.a.at, rig.watch = 0.3, held, HOME, None
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pp.pg.Go, "room", lambda self, m, k=0.0: 0.0)
+        with pytest.raises(pp.d.Again if held else pp.End, match="기다립니다" if held else "자리도 없음"):
+            rig.run()
+    assert bool(pp.pg.noted(rig.a).get("no_room")) is held and not rig.did
 
 
 def test_the_way_out_keeps_where_the_pallet_was_left(rig):
