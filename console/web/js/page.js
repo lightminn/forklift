@@ -135,15 +135,16 @@ async function measurePlatform(on = null) { // the one before the truck, where t
     at = truckAt() ?? (moved ? null : was); // its place as it is known now: that may have been put right while it stood
     if (!r.ok || !moved || !shown()) break;
   }
-  P.camera = {};
+  if (!on || !shown()) P.camera = {}; // one the round puts down on stays busy until it is kept
   if (!shown()) return null;
-  if (!r.ok || moved) return cameraSays(cameraWord(r.ok ? "moved" : r.why));
+  if (!r.ok || moved) return cameraSays(on && !r.ok && String(r.why).startsWith("platform_not_seen") ? "카메라에 플랫폼이 안 보입니다. [처음]의 운전하기로 플랫폼 앞 1 m 안팎에 마주 서게 옮긴 뒤 다시 누르세요." : cameraWord(r.ok ? "moved" : r.why));
   const got = measured(r.got, at, platforms.list, (on ?? platforms.picked)?.id, newPlatformId);
+  if (on && got[0].id !== on.id && platforms.list.some((p) => p.id === got[0].id)) return cameraSays("카메라에는 지도의 다른 플랫폼이 보입니다. [처음]의 운전하기로 내릴 플랫폼 앞에 마주 서게 옮긴 뒤 다시 누르세요.");
   if (on) got[0] = { ...got[0], id: on.id };
   got.forEach((p) => platforms.add(p));
   const kept = await Promise.all(got.map((p) => tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) })));
   if (on && !kept.every(Boolean)) return cameraSays("잰 플랫폼을 저장하지 못했습니다. 연결을 보고 다시 재세요.");
-  if (on) return cameraSays("카메라로 다시 쟀습니다. 내릴 곳도 잰 플랫폼에 맞춰 옮겼습니다.", false) ?? got[0];
+  if (on) return got[0];
   platforms.pick(got[0].id);
   P.camera = { word: r.got.parts?.length ? "카메라로 잰 자리입니다. 다르면 끌어서 고치세요." : "앞 모서리와 너비는 카메라로 쟀습니다. 뒤쪽 끝은 안 보여 깊이는 짐작한 값이니 재서 적으세요.", warn: !r.got.parts?.length };
 }
@@ -802,7 +803,9 @@ const ACT = {
     const drop = marks.drop, on = drop && under(platforms.list, drop, BOX);
     if (!on) return void cameraSays("내릴 곳이 플랫폼 위에 있지 않습니다. 플랫폼 위로 끌어 옮기세요.");
     const was = { ...on }, p = await measurePlatform(was);
-    if (p && marks.drop) marks.set("drop", along(was, p, marks.drop, BOX));
+    if (!p) return;
+    marks.set("drop", along(was, p, drop, BOX));
+    cameraSays("카메라로 다시 쟀습니다. 내릴 곳도 잰 플랫폼에 맞춰 옮겼습니다.", false);
   },
   platround() { // the picked one, or the next one touched
     if (platforms.picked) goRound(null);

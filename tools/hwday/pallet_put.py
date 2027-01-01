@@ -68,6 +68,7 @@ LOOK_S, LOOK_N = 8.0, 5  # waited for at most, the drawn one is taken then; fram
 # at 0.30 m and 15 deg 12 mock rounds of 27 put the pallet where it was drawn, 13 to 36 cm over the real one's edge (2027-01-01)
 OFF_DRAWN = (0.60, 25.0, 0.15)
 LOOKS, AGAIN_BACK_M = 3, 0.30  # looks from where it stands until one has it, and how far back it is looked at from once more
+BACK_TRY_S = 30.0  # the way back for that look is tried again for so long: it goes on without it
 CAMERA_AGAIN_S = 2.0  # s between two looks no answer came to
 RESTANDS = 2  # lined up anew at most so often where the pallet would hang over
 MIDDLE_IN_M = 0.03  # the pallet's middle at least so far inside what was seen, or it is not let down there unasked
@@ -199,13 +200,24 @@ def along_of(platform, deg):
 
 
 def middle_over(seen, here, face, along, sh):
-    """Whether the pallet's middle, its face at ``face`` (x, y, deg), would come over what the camera saw from ``here`` (taken to be as deep as
-    ``along``): where the picture ends before an edge, as far as it goes."""
+    """Whether the pallet's middle, its face at ``face`` (x, y, deg), would come over what the camera saw from ``here``: where the picture
+    ends before a side, as far as it goes; as deep as ``along`` where its far end was not seen."""
     fx, fy, fw = after(here, seen["front"])
     w = math.radians(face[2])
     dx, dy = face[0] + sh.depth / 2 * math.cos(w) - fx, face[1] + sh.depth / 2 * math.sin(w) - fy
     u, v, half = dx * math.cos(fw) + dy * math.sin(fw), dy * math.cos(fw) - dx * math.sin(fw), seen["width_m"] / 2 - MIDDLE_IN_M
-    return MIDDLE_IN_M < u < along - MIDDLE_IN_M and abs(v) < half
+    x, y, w = seen["front"]
+    deep = max(((q[0] - x) * math.cos(w) + (q[1] - y) * math.sin(w) + q[3] / 2 for q in seen.get("parts") or ()), default=along)
+    return MIDDLE_IN_M < u < deep - MIDDLE_IN_M and abs(v) < half
+
+
+def went_along(was, now, at):
+    """The place ``at`` (x, y, deg) on the platform ``was``, on the nearest of ``now`` (rows of the map) it may have become; ``at`` where none is near."""
+    for p in sorted(now, key=lambda p: math.dist(p[:2], was[:2]))[:1]:
+        turn = math.remainder(p[2] - was[2], math.pi / 2)  # measured anew it may name another of its sides the front
+        if math.dist(p[:2], was[:2]) <= OFF_DRAWN[0] and abs(turn) <= math.radians(OFF_DRAWN[1]):
+            return [*after((p[0], p[1], turn), (at[0] - was[0], at[1] - was[1], 0.0))[:2], at[2] + math.degrees(turn)]
+    return at
 
 
 async def platform_seen(c, a, on_m, **more):
@@ -270,6 +282,9 @@ async def goto(c, a):
         said = (c.state.get("goto") or {}).get("localize") or {}
         if said.get("platforms") is not None:  # []: somebody took them off the map
             told, eyed = said["platforms"], said.get("platforms_measured")
+        was = pg.noted(a).get("unsure")
+        if was and told and was not in told and not any(moved) and pg.stands_on(told, a.at, sh) is None:
+            a.at = went_along(was, told, a.at)  # measured anew since a person was asked; another screen knows the place on it only as it was
         put = on_platform(there(), a.at, sh, stand or kept and (*kept[:2], 0.0))
         if put is not None and put["on_m"] > (top := high_put_m(pg.lift_table(a))):
             raise End(f"플랫폼 면 {put['on_m'] * 100:.0f} cm 는 포크가 들 수 있는 높이({top * 100:.0f} cm 까지 놓음)에 너무 가까워 못 놓음")
@@ -319,7 +334,7 @@ async def goto(c, a):
 
     mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "SERVES": serves,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
-    was = {k: getattr(pg, k) for k in mine}
+    was = {k: getattr(pg, k) for k in (*mine, "WAY_S")}
     x, y, w = standing(a.at, sh, kept)
     say(f"놓을 곳: 팔레트 앞면이 지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}°, 뒷바퀴 축은 ({x:.2f}, {y:.2f}). 길을 찾습니다", big=True)
     # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
@@ -366,10 +381,12 @@ async def goto(c, a):
     while True:
         a.pallet, c.must = a.at, loaded
         try:
-            for k, v in mine.items():
+            for k, v in {**mine, **({"WAY_S": BACK_TRY_S} if farther else {})}.items():
                 setattr(pg, k, v)
             await pg.goto(c, a)
-        except (NoStand, pg.NoWay) as no:
+        except (NoStand, pg.NoWay, pg.NotThere) as no:
+            if isinstance(no, pg.NotThere) and not (farther and (c.state["goto"].get("localize") or {}).get("status") == "accepted"):
+                raise
             if stand is not None and stand[2] and getattr(no, "reason", "no_spot") in ("no_spot", "moved_away"):
                 c.put("platform_stand", why=str(no), pose=here, turned=stand[2])
                 say(f"포크 위 팔레트에 맞춰 {abs(math.degrees(stand[2])):.0f}° 돌려 설 자리가 없어 똑바로 서서 놓습니다")
@@ -400,7 +417,7 @@ async def goto(c, a):
         drop()  # as drawn now
         if put is None or here is None:
             break
-        for _ in range(LOOKS):
+        for n in range(LOOKS):
             t0 = time.monotonic()
             seen, by = await platform_seen(c, a, put["on_m"]), None
             why = "no_answer" if seen is None else "not_seen"
@@ -408,10 +425,12 @@ async def goto(c, a):
                 others, sight = [p for k, p in enumerate(told) if k != which()], [seen, list(here)]
                 by, why = off_drawn(put["platform"], math.radians(a.at[2]), here, seen, others)
             c.put("platform_look", seen=seen, moved=by, why=why, took_s=round(time.monotonic() - t0, 2), drawn=put["platform"], pose=here)
-            if by is not None or seen is None and by_camera():
+            if by is not None or n == LOOKS - 1 or seen is None and (by_camera() or told_so()):
                 break
-            if seen is None:  # the camera may be on its way up again
-                await pg.rest(c, CAMERA_AGAIN_S)
+            t0 = time.monotonic()
+            while seen is None and time.monotonic() - t0 < CAMERA_AGAIN_S:  # the camera may be on its way up again
+                c.check()
+                await asyncio.sleep(d.SEND_S)
         if by is None:
             if seen is not None and not last and not farther and not told_so():
                 farther = AGAIN_BACK_M
