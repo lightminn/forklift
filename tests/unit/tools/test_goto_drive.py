@@ -100,6 +100,7 @@ def _client(state):
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state, c.platforms = lambda: state, lambda: []
+    c.drop_best = lambda s: gd.GotoClient.drop_best(c, s)
     return c
 
 
