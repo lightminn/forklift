@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from forklift_core.live import goto_session as gs
 from forklift_core.live.goto_session import GotoSession, _fix
 from forklift_core.safety.arbiter import Arbiter, ArbiterConfig
 
@@ -288,7 +289,30 @@ def test_a_late_goto_client_that_is_gone_or_the_truck_taken_ends_the_goal(what, 
         assert send("page", "lease_request", 12.0)["t"] == "ack"
     else:
         a.stop(1.6, "stop:console")
-    assert s.step(12.0, a) == end and s.goal is None
+    if what == "gone":
+        assert s.step(1.6, a) is None and s.step(12.0, a) is None and s.goal is not None  # another may be started yet
+    assert s.step(1.6 + gs.GONE_S if what == "gone" else 12.0, a) == end and s.goal is None
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_goto_client_that_ended_on_the_way_is_followed_by_another_to_the_same_goal(late):
+    """Lead 2027-01-01: its connection closed with the lease in hand (or after the lease ran out): the truck stands, and the one the
+    console starts, another client id under the same word, takes it for the same goal; nobody presses anything, nothing stops."""
+    a, s, send = setup()
+    handed(a, s, send)
+    s.child_gone = {"why": "x", "times": 1, "again_s": 2.0}
+    if late:
+        a._expire(1.5)
+        s.step(1.5, a)
+    a.disconnect("child", 1.6)
+    assert s.step(1.6, a) is None and s.goal.goal_id == "g1" and a.handoff == "goto"
+    assert s.view(a)["child"] is False and s.view(a)["child_gone"]["why"] == "x"
+    a.connect("child2", 9.0)
+    assert s.step(9.0, a) is None
+    send("child2", "goto_localize", 9.1, child_token=TOKEN, map_id="m1", status="accepted", pose=[1.0, 0.0, 0.0], in_zone=True)
+    assert s.view(a)["child_gone"] is None and s.view(a)["handoff_ok"]
+    assert send("child2", "lease_request", 9.2, handoff="goto")["t"] == "ack"
+    assert s.step(9.2, a) is None and s.goal.handed and s.strict(a) and s.step(9.2 + gs.GONE_S, a) is None
 
 
 def test_a_late_goto_client_takes_the_truck_again_with_its_page_on_a_new_connection():
@@ -430,7 +454,9 @@ def test_a_goto_client_gone_before_it_took_the_truck_ends_the_handover():
     a.disconnect("child", 0.2)
     assert not s.handoff_ok("page", a)
     s.watch("page", {"t": "goto_watch"}, 0.2)
-    assert s.step(0.2, a) == "goto_client_gone" and s.view()["ended"]["reason"] == "goto_client_gone"
+    assert s.step(0.2, a) is None and s.step(gs.GONE_S, a) is None and a.handoff == "goto"  # the console may start another
+    s.watch("page", {"t": "goto_watch"}, 0.2 + gs.GONE_S)
+    assert s.step(0.2 + gs.GONE_S, a) == "goto_client_gone" and s.view()["ended"]["reason"] == "goto_client_gone"
 
 
 def test_a_goto_client_gone_before_the_release_keeps_the_lease_and_shows_not_ready():

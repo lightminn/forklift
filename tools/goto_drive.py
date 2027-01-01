@@ -332,7 +332,12 @@ def keep_here(client, s) -> None:
     """Where the truck is now, kept beside the drive map once a second while it moves: the next session of the same map
     tries it first, so a restart does not ask for the truck back at the survey's start (truck day 2026-12-22)."""
     path, now = getattr(getattr(client, "args", None), "here", None), time.monotonic()
-    if getattr(client, "rivals", None) or getattr(client, "disputed", False):
+    if getattr(client, "rivals", None) or getattr(client, "disputed", False) or getattr(client, "shown", None) is not None:
+        if path is not None and getattr(client, "_here_was", None) is not None:
+            client._here_was = None  # kept again once it is settled, moved or not
+            with contextlib.suppress(OSError, ValueError):  # and what was kept is no place to begin at (``resume_here``)
+                d = json.loads(Path(path).read_text(encoding="utf-8"))
+                Path(path).write_text(json.dumps({**d, "wheel": None}), encoding="utf-8")
         return  # one of several places, or not where the operator showed it: the next session is not told a guess
     if path is None or not client.localized or now < getattr(client, "_here_next", 0.0):
         return
@@ -341,9 +346,14 @@ def keep_here(client, s) -> None:
                         and abs(math.remainder(pose[2] - was[2], 2 * math.pi)) < 0.005):
         return
     client._here_next, client._here_was = now + 1.0, tuple(pose)
+    # the last look accepted in full and the path since, where one with less of it on the walls came after: ``look_low`` goes by it
+    b, m, full = client.belief, getattr(client, "matcher", None), getattr(client, "low_from", None)
+    full = None if full is None or m is None else [list(full[0][0]), b.path_m - full[1]]
+    w = wheel_of(s)  # for one started again on the same console: the wheels since then are added (``resume_here``)
     try:
         tmp = Path(path).with_suffix(".tmp")
         tmp.write_text(json.dumps({"map_id": client.dmap.map_id, "rear": [round(float(v), 4) for v in pose],
+                                   "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None), "full": full,
                                    "wall": time.time()}), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
@@ -360,6 +370,42 @@ def here_seed(path, map_id) -> list:
         return []
     good = len(rear) == 3 and all(map(math.isfinite, rear)) and d.get("map_id", map_id) == map_id
     return [("here", rear)] if good else []
+
+
+def resume_here(client, s) -> bool:
+    """A client started again while its console ran (``teleop_bridge.GotoChild``): the place the one before it kept, carried by the
+    wheels since, is the belief its first look begins at -- a loaded truck's scans hold there where the whole map is not sure of
+    them (``look_low``). Whether there was such a place; False too for another console, or encoders that began anew."""
+    path, w = getattr(client.args, "here", None), wheel_of(s)
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        rear, was = tuple(float(v) for v in d["rear"]), d["wheel"]
+        x, y, yaw, driven = (float(was[i]) for i in (0, 1, 2, 4))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+    epoch = getattr(client.p, "epoch", None)
+    if (w is None or epoch is None or d.get("epoch") != epoch or d.get("map_id") != client.dmap.map_id or was[3] != w[3] or len(rear) != 3
+            or not all(map(math.isfinite, (*rear, x, y, yaw, driven))) or driven > w[4]):
+        return False
+    b = client.belief
+    b.corr, b.restarts, b.fix_driven = compose(rear, invert((x, y, yaw))), w[3], driven
+    b._last = (w[3], driven)  # the path since then is what the look allows for, not the whole session's
+    b.track(s)
+    b.pose(s)
+    client.stood_at, client.lost_at = (b.corr, b.restarts), 0.0
+    if d.get("full"):
+        client.low_from = ((tuple(d["full"][0]), b.restarts), -float(d["full"][1]))  # on this client's path, begun at that place
+    client.report["goto"]["resumed"] = {"rear": [round(v, 4) for v in b.last], "since_m": round(w[4] - driven, 3)}
+    return True
+
+
+def agreed_spot(s) -> dict | None:
+    """The spot of a goal the truck was handed over for already (the session's ``snap``): a client started again drives to that one
+    and to no other -- a new search from where the truck stands now may find one that nobody agreed to (Codex 2027-01-01 P1)."""
+    g = s.get("goto") or {}
+    goal, snap = g.get("goal") or {}, g.get("snap") or {}
+    handed = goal.get("handed") or (s.get("lease") or {}).get("handoff") == "goto"
+    return dict(snap) if handed and snap.get("pose") is not None and snap.get("goal_id") == goal.get("goal_id") else None
 
 
 def beyond_bound(m, a, b, driven_m: float) -> bool:
@@ -586,6 +632,18 @@ def outline_for(G, footprint, goal: dict):
 
 def planner_for(planner, goal: dict):
     return dataclasses.replace(planner, clearance_m=float(goal["narrow"])) if goal.get("narrow") else planner
+
+
+async def keep_media(p, every_s: float = 0.5) -> None:
+    """The scans' own connection opened again when it alone has closed: the client would wait for a scan for ever."""
+    while p.closed_code is None:
+        await asyncio.sleep(every_s)
+        reader = getattr(p, "_media_reader", None)
+        if reader is None or reader.done():
+            try:
+                await p.open_media()
+            except Exception as exc:  # noqa: BLE001 -- tried again until the console's own connection is gone too
+                p.event("media_not_opened", error=repr(exc))
 
 
 class GotoClient:
@@ -818,6 +876,8 @@ class GotoClient:
         (kept as moves of the map: two places alike stay as far apart wherever the truck stands), except nearer the
         place shown last."""
         self.place_id, pose = place["place_id"], tuple(float(v) for v in place["pose"])
+        if place.get("choose") and not self.drawn and not self.rivals:
+            place = {**place, "choose": False}  # chosen among those of a client that has ended since: looked for there
         self.found = False
         self.belief.armed_m = self.belief.hand_m = 0.0
         self.drove_path = None
@@ -1504,7 +1564,9 @@ class GotoClient:
         await p.open()
         await p.open_media()
         await p.until(lambda s: True, 10, label="first_state")
+        resume_here(self, self.state())
         next_look = next_doubt = 0.0
+        self.media_kept = asyncio.create_task(keep_media(p))
         while p.closed_code is None:
             s = self.state()
             self.track(s)  # the path is counted while the operator drives too (the matcher's budget)
@@ -1536,13 +1598,18 @@ class GotoClient:
             if goal and goal["goal_id"] not in self.asked:
                 self.asked[goal["goal_id"]] = time.monotonic()
             if goal and self.localized and goal["goal_id"] not in self.snapped and self.standing(s):
-                snap = await self.snap_for(goal)
-                if snap is not None:
+                snap = agreed_spot(s)
+                if snap is not None:  # handed over with it, to a client that has ended since
                     self.snapped[goal["goal_id"]] = snap
-                    await self.report_localize(snap)
+                else:
+                    snap = await self.snap_for(goal)
+                    if snap is not None:
+                        self.snapped[goal["goal_id"]] = snap
+                        await self.report_localize(snap)
             lease = s.get("lease") or {}
             if (goal and g.get("handoff_ok") and lease.get("holder") is None and lease.get("handoff") == "goto"
-                    and goal["goal_id"] in self.snapped):
+                    and (self.snapped.get(goal["goal_id"]) or {}).get("pose") is not None):
+                self.start_live()  # a goal taken at once after the first look: corrected on its way too
                 reply = await p.request("lease_request", handoff="goto")
                 if reply is not None and reply.get("t") == "ack":
                     p.lease_id = reply["lease_id"]
@@ -1555,6 +1622,7 @@ class GotoClient:
                 await self.report_localize()  # the page keeps a fresh "where it is"
                 next_look = time.monotonic() + 1.0
             await asyncio.sleep(0.1)
+        self.media_kept.cancel()
         self.report["close_code"] = p.closed_code
 
     # ------------------------------------------------------------------ driving
@@ -2117,11 +2185,17 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, ended)
     try:
         asyncio.run(go())
+        why = f"연결이 끊김({p.closed_code})"
     except KeyboardInterrupt:
-        report["end"] = "terminated"
+        report["end"] = why = "terminated"
+    except BaseException as exc:
+        why = report["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        raise
     finally:
         if client.live is not None:
             client.live.close()
+        with contextlib.suppress(OSError):  # for the console's page, which starts it again: the report itself is long
+            args.report.with_suffix(".end").write_text(why, encoding="utf-8")
         save()
     return 0
 
