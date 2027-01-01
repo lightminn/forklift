@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hubRequest } from "../js/hub.js";
-import { asDrawn, cameraWord, createPlatforms, drove, edgeAt, heldScan, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, seeingWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
+import { along, asDrawn, cameraWord, createPlatforms, drove, edgeAt, heldScan, inside, measured, into, outOf, overScan, platformView, scanAsk, scanWord, seeingWord, settle, toKeep, turnAt, under, wallAngle, putOnto } from "../js/platforms.js";
 import { BOX } from "../js/moves.js";
 import { clearOf } from "../js/pagemap.js";
 
@@ -175,7 +175,7 @@ test("what the camera measured goes onto the map from where the truck stands", (
   const id = () => "new";
   const board = { front: [1.9, 0, 0], width_m: 0.8, surface_m: 0.031, parts: [[2.37, 0, 0, 0.94, 0.8]] };
   const [p, more] = measured(board, [1, 2, Math.PI / 2], [], null, id);
-  assert.deepEqual([p, more], [{ id: "new", x: 1, y: 4.37, deg: 90, deep: 0.94, wide: 0.8, high: 0.03 }, undefined]);
+  assert.deepEqual([p, more], [{ id: "new", x: 1, y: 4.37, deg: 90, deep: 0.94, wide: 0.8, high: 0.03, measured: true }, undefined]);
   assert.equal(measured(board, [0, 0, Math.PI], [], null, id)[0].deg, -180);
 });
 test("one drawn there is measured anew, the picked one first, and one elsewhere is left", () => {
@@ -233,6 +233,29 @@ test("a truck that stood keeps what was measured though its place on the map was
     assert.equal(drove(none, none, [0, 0, 3.13], [0, 0, -3.13]), false);
     assert.equal(drove(none, none, [0, 0, 0], [0, 0, 0.1]), true);
   }
+});
+test("the camera measured it until a hand puts it elsewhere; its sizes set by hand leave it so", () => {
+  const [p] = measured({ front: [1, 0, 0], width_m: 0.8, surface_m: 0.03 }, [0, 0, 0], [], null, () => "a");
+  assert.equal(toKeep(p).measured, true);
+  assert.deepEqual(toKeep(asDrawn(toKeep(p))), toKeep(p));
+  const ps = make();
+  const taken = (from, to) => { ps.set([{ ...p }]); ps.pick("a"); ps.down(from, 60); ps.move(to); return ps.up(); };
+  const moved = taken([p.x, p.y], [p.x, p.y + 0.3]);
+  assert.deepEqual([moved.y, "measured" in toKeep(moved)], [0.3, false]);
+  assert.ok(!("measured" in toKeep(putOnto(asDrawn(toKeep(p)), moved, asDrawn(toKeep(p)))))); // what another page kept of it meanwhile
+  ps.set([{ ...p }]);
+  ps.pick("a");
+  assert.equal(toKeep(ps.size("deep", 1.1)).measured, true);
+  assert.ok(!("measured" in toKeep({ ...p, measured: undefined })));
+});
+test("a place on a platform goes along with it", () => {
+  const was = { id: "a", x: 2, y: 1, deg: 0, deep: 1, wide: 0.8, high: 0.05 };
+  const box = { half: 0.15, deep: 0.3 }, near = (got, want) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 0.011, `${got} ${want}`));
+  const place = [1.55, 1.1, 0];
+  near(along(was, was, place, box), place);
+  near(along(was, { ...was, x: 2.3, y: 0.8 }, place, box), [1.85, 0.9, 0]);
+  near(along(was, { ...was, deg: 10 }, place, box), [2 - 0.45 * Math.cos(Math.PI / 18) - 0.1 * Math.sin(Math.PI / 18), 1 - 0.45 * Math.sin(Math.PI / 18) + 0.1 * Math.cos(Math.PI / 18), 10]);
+  for (const deg of [90, 180, -90]) near(along(was, { ...was, deg, deep: deg === 180 ? 1 : 0.8, wide: deg === 180 ? 0.8 : 1 }, place, box), place); // another side of it named its front
 });
 test("a side the camera never saw stays marked until a person sets it", () => {
   const kept = { id: "a", pose: [2, 1, 0], depth_m: 1, width_m: 0.8, surface_m: 0.03, unseen: ["back", "left"] };

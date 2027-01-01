@@ -146,6 +146,7 @@ const ENDED = {
   platform: ["그려 둔 플랫폼에 막혀 갈 길이 없습니다", "지도의 플랫폼이 실제 자리와 크기에 맞는지 보고 누르세요."],
   too_high: ["플랫폼이 높아 팔레트를 집지 못합니다", "지도에 적은 플랫폼 높이가 맞는지 보고 누르세요."],
   put_outside: ["팔레트가 플랫폼 밖으로 나갑니다", "그대로 내리려면 누르세요. 다른 곳에 놓으려면 [처음]의 운전하기로 옮겨 내려놓으세요."],
+  platform_unsure: ["플랫폼이 지도에 그린 자리에서 안 보입니다", "그린 자리에 내리면 팔레트가 떨어질 수 있습니다. 플랫폼이 지도와 맞는지 보고 고르세요."],
   no_path: ["갈 길을 찾지 못했습니다", "차 둘레와 가는 길에 놓인 것을 치우고 누르세요."],
   place_unknown: ["차가 지도 어디에 있는지 모릅니다", "차를 손으로 조금 옮기거나, 벽이 잘 보이게 둘레를 치우고 누르세요."],
   lease: ["다른 화면이 차를 몰고 있어 멈췄습니다", "그 화면에서 [처음] 으로 나간 뒤 누르세요."],
@@ -190,6 +191,10 @@ export const setAside = (r) => Boolean(r?.can?.next && r.why_code === "ended_by_
 const GO = { label: "이어 가기", act: "goon", moves: true };
 const FINISH = ["finish", "그만하기"];
 const ANEW = ["anew", "처음부터 다시 찍기"];
+// the round stands before a platform it does not see where it is drawn: its buttons
+const asked = (r, mid, resaw = {}) => r.why_code !== "platform_unsure" ? { mid, go: GO, side: [ANEW] }
+  : { mid: `${resaw.busy ? '<p class="note">카메라로 재고 있습니다.</p>' : resaw.word ? `<p class="note">${resaw.word}</p>` : ""}${mid}`, marks: ["drop"],
+    go: resaw.busy ? null : { ...GO, label: resaw.word && !resaw.warn ? "잰 자리에 놓기" : "그린 자리에 놓기" }, side: [...(resaw.busy ? [] : [["resee", "카메라로 다시 재기"]]), ANEW] };
 // the truck's own reckoning of what is in the way ended: nothing drives until its program is started anew
 export const reckonsNoMore = ({ goal, status } = {}) => Boolean(goal?.handed) && status?.goal_id === goal.goal_id && status.warning === "layer_dead";
 // how long the truck's program takes to come up. ms: it is coming up for so long
@@ -350,7 +355,7 @@ export function moveView(v) {
   const out = r.lowered && stage === "down"; // down already: what is left is to back out
   const load = out ? "팔레트는 이미 내렸습니다. " : r.carrying ? "팔레트를 들고 있습니다. " : "", on = out ? "이어 가면 포크를 마저 뺍니다." : ON[stage] ?? ON.ready;
   const stopped = st?.mode === "STOPPED";
-  const first = !going && ["by_hand", "put_outside"].includes(r.why_code) ? endedWords(r.why_code, r.why) : null; // to be done before it goes on
+  const first = !going && ["by_hand", "put_outside", "platform_unsure"].includes(r.why_code) ? endedWords(r.why_code, r.why) : null; // to be done before it goes on
   if (!going && !hub.child?.listening && !hub.switching && hub.failed || ["mode", "use"].includes(task.refused?.step) && task.refused.why !== "lease_held_by_another") {
     return { ...RED, title: "지도를 열지 못했습니다", text: "차의 전원과 보드의 USB 선을 보고 누르세요. 까닭은 [정비]에 적혀 있습니다.", go: { label: "다시 열기", act: "reopen" } };
   }
@@ -371,7 +376,7 @@ export function moveView(v) {
   if (stopped && !waits && (r.state === "running" || r.can?.next && !v.anew)) {
     const mine = !going && r.why_code === "ended_by_person"; // [그만하기]: its script stops the truck itself
     const w = mine ? { title: ENDED.ended_by_person[0], text: "" } : first ? { title: first[0] } : stopWords(st.why);
-    return { ...RED, title: w.title, text: first ? first[1] : `${w.text ? `${w.text} ` : ""}${load}${on}`, mid: notTaken + list, go: GO, side: [going ? FINISH : ANEW] };
+    return { ...RED, title: w.title, text: first ? first[1] : `${w.text ? `${w.text} ` : ""}${load}${on}`, ...(going ? { mid: notTaken + list, go: GO, side: [FINISH] } : asked(r, notTaken + list, v.resaw)) };
   }
   if (waits && !going) return waits;
   const ask = { ...STILL, title: "차가 어디에 있나요?", pick: "next", mid: task.refused?.step === "place" ? '<p class="note">맞는 자리가 그새 바뀌었습니다. 다시 누르세요.</p>' : "" };
@@ -388,7 +393,7 @@ export function moveView(v) {
     const [title, text] = first ?? endedWords(r.why_code, r.why);
     if (!r.home && r.stages.find((x) => !r.done.includes(x)) === "home") return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
     if (where && !first) return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [ANEW] };
-    return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${on}`, mid: notTaken + list, go: GO, side: [ANEW], marks: r.why_code === "drop_unreachable" || dropTooHigh(r) ? ["drop"] : null };
+    return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${on}`, marks: r.why_code === "drop_unreachable" || dropTooHigh(r) ? ["drop"] : null, ...asked(r, notTaken + list, v.resaw) };
   }
   if (r.state === "done" && v.watched && !v.anew) return { ...STILL, title: "다 옮겼습니다", text: "차가 처음 자리로 돌아왔습니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
   // --- marking

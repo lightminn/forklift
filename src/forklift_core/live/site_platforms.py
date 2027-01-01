@@ -2,7 +2,7 @@
 
 ``$SLAM_BUNDLE_ROOT/platforms/<map_id>.json``: one file per map, since the poses mean nothing on another. An item has the
 shape of a support in ``site_placements`` (id, pose of its middle in map coordinates, ``surface_m``, depth along the yaw,
-width across it), in a file of its own: the operating run writes its placements file whole and would take away what the
+width across it; ``measured``: the camera put it there, not a hand), in a file of its own: the operating run writes its placements file whole and would take away what the
 page drew meanwhile. The hub alone writes here (``put``, ``remove``); whoever plans a way reads.
 """
 
@@ -46,7 +46,7 @@ def checked(value) -> dict:
     if not isinstance(unseen, (list, tuple)) or any(k not in SIDES for k in unseen):
         raise ValueError("a platform's unseen is no list of its sides")
     return {"id": value["id"], "pose": [float(v) for v in pose], **{key: float(value[key]) for key in _SIZES},
-            **({"unseen": [k for k in SIDES if k in unseen]} if unseen else {}), **({"kept_off": True} if value.get("kept_off") is True else {})}
+            **({"unseen": [k for k in SIDES if k in unseen]} if unseen else {}), **({"measured": True} if value.get("measured") is True else {}), **({"kept_off": True} if value.get("kept_off") is True else {})}
 
 
 def read_platforms(root, map_id: str) -> tuple[list[dict], str | None]:
@@ -113,7 +113,7 @@ def scanned(platform_id: str, said: dict, last: bool) -> list[dict]:
     past a side not seen); at the end (``last``) what it saw, and a way over the map keeps off that much more (goto_drive.map_for)."""
     seen = said["seen"]
     rows = [(*r[:5], r[5]) for r in seen] if last else [(*b, seen[k][5] if k < len(seen) else SIDES) for k, b in enumerate(said["off"])]
-    return [checked({"id": i, "pose": r[:3], "surface_m": said["surface_m"], "depth_m": r[3], "width_m": r[4], "unseen": r[5], "kept_off": not last})
+    return [checked({"id": i, "pose": r[:3], "surface_m": said["surface_m"], "depth_m": r[3], "width_m": r[4], "unseen": r[5], "kept_off": not last, "measured": last})
             for i, r in zip(scan_ids(platform_id), rows, strict=False)]
 
 

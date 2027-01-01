@@ -1011,7 +1011,7 @@ def test_a_loaded_drive_to_a_platform_goes_on_as_one_where_the_platforms_are_not
             return r
 
     c = Cut()
-    c.state["goto"]["localize"] = {"platforms": [platform]}
+    c.state["goto"]["localize"] = {"platforms": [platform], "platforms_measured": [True]}
     with pytest.raises(pp.s.Passing):
         there(c, looks=tmp_path)
     left = [f for k, f in c.asked if k == "goto_set"][-1]

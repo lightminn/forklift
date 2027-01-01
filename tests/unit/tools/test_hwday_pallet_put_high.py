@@ -52,7 +52,7 @@ def test_how_far_a_corner_is_outside(aside, out):
 def test_it_stands_before_the_platform_and_keeps_how_far_is_left(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console()
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)]}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)], "platforms_measured": [True]}
     a = there(c, looks=tmp_path)
     put, f = pp.pg.noted(a)["put"], next(f for k, f in c.asked if k == "goto_set")
     off = math.dist(put["before"][:2], AT[:2])
@@ -64,7 +64,7 @@ def test_only_the_way_to_a_platform_stays_on_its_line(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     for drawn, line in (([platform(AT, 0.05, 0.12)], pp.LINE_M), ([], None)):
         c = Console()
-        c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": drawn}
+        c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": drawn, "platforms_measured": [True]}
         there(c, looks=tmp_path)
         f = next(f for k, f in c.asked if k == "goto_set")
         assert f.get("line_m") == line and f["back_m"] == (0.0 if drawn else pp.BACK_M)
@@ -94,7 +94,7 @@ def test_the_spot_before_a_platform_is_not_moved_by_the_way_planned_itself(turn)
 def test_put_down_beside_the_mark_is_said(tmp_path, monkeypatch, capsys, left_m, words):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console(at=(-left_m, 0.0, 0.0))  # AT looks along +y
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)]}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)], "platforms_measured": [True]}
     there(c, looks=tmp_path)
     said = capsys.readouterr().out
     assert (words in said) if words else ("옆에 놓입니다" not in said)
@@ -104,7 +104,7 @@ def test_beside_is_said_of_where_the_straight_way_ends(tmp_path, monkeypatch, ca
     """Come to stand 3 deg off: the pallet ends as much farther to that side as the way in is long (Codex)."""
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console(at=(0.0, 0.0, math.radians(6.0)))
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)]}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12, width=1.5)], "platforms_measured": [True]}
     there(c, looks=tmp_path)
     assert re.search(r"왼쪽으로 (1[5-9]|2[0-5]) cm 옆에 놓입니다", capsys.readouterr().out)
 
@@ -126,7 +126,7 @@ def test_the_look_ahead_asks_the_room_the_way_there_asks():
 def test_an_arrival_that_does_not_say_where_goes_in_from_where_it_was_sent(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     c = Console(at=None)
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)]}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.12)], "platforms_measured": [True]}
     a = there(c, looks=tmp_path)
     put = pp.pg.noted(a)["put"]
     assert a.placed_by == "planned" and -pp.pg.noted(a)["short"]["pose"][0] == pytest.approx(math.dist(put["before"][:2], put["at"][:2]), abs=0.01)
@@ -150,7 +150,7 @@ def test_the_pallet_goes_the_way_the_truck_goes():
 
 def test_a_platform_the_forks_do_not_reach_is_said_before_it_drives():
     c = Console()
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.23)]}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, 0.23)], "platforms_measured": [True]}
     with pytest.raises(pp.End, match="너무 가까워 못 놓음"):
         there(c)
     assert "goto_set" not in [k for k, _ in c.asked]
@@ -618,7 +618,7 @@ def test_the_drawn_platform_is_taken_to_where_it_was_seen(turn):
 
 
 @pytest.mark.parametrize("by, edges, width, off, why", [
-    ((0.35, 0.0, 0.0), ("front", "left", "right"), None, 0.0, "far"), ((0.0, 0.0, 17.0), ("front", "left", "right"), None, 0.0, "far"),
+    ((0.65, 0.0, 0.0), ("front", "left", "right"), None, 0.0, "far"), ((0.0, 0.0, 27.0), ("front", "left", "right"), None, 0.0, "far"),
     ((0.0, 0.0, 0.0), ("left", "right"), None, 0.0, "edges"), ((0.0, 0.0, 0.0), ("front",), None, 0.0, "edges"),
     ((0.0, 0.0, 0.0), ("front", "left", "right"), 0.46, 0.0, "width"), ((0.0, 0.0, 0.0), ("front", "left", "right"), None, 30.0, "corner_on")])
 def test_another_thing_is_not_taken_for_the_platform(by, edges, width, off, why):
@@ -626,6 +626,44 @@ def test_another_thing_is_not_taken_for_the_platform(by, edges, width, off, why)
     drawn = platform([4.0, 1.0, 0.0], 0.05, 0.03)
     real = [*pp.after((by[0], by[1], math.radians(by[2])), drawn), *drawn[3:]]
     assert pp.off_drawn(drawn, head, here, as_seen(here, real, head, edges=edges, width=width)) == (None, why)
+
+
+@pytest.mark.parametrize("by", [(0.30, 0.30, 15.0), (-0.30, 0.30, -15.0), (0.30, -0.30, 0.0), (-0.30, 0.0, 15.0)])
+def test_one_marked_as_far_off_as_a_person_may_is_taken_to_where_it_is(by):
+    here, drawn = (2.0, 1.0, 0.0), platform([4.0, 1.0, 0.0], 0.05, 0.03)
+    c, s = math.cos(math.radians(by[2])), math.sin(math.radians(by[2]))  # turned about its own middle
+    real = [drawn[0] + by[0], drawn[1] + by[1], math.radians(by[2]), *drawn[3:]]
+    got, why = pp.off_drawn(drawn, 0.0, here, as_seen(here, real, math.atan2(s, c)))
+    assert why is None and pp.after(got, drawn) == pytest.approx(real[:3], abs=1e-9)
+    near = [real[0] + 0.02, *real[1:]]  # another one is drawn there
+    assert pp.off_drawn(drawn, 0.0, here, as_seen(here, real, math.atan2(s, c)), [near]) == (None, "another")
+
+
+@pytest.mark.parametrize("edges, face, over", [
+    (("front", "left", "right"), [3.80, 1.0, 0.0], True), (("front", "left", "right"), [3.40, 1.0, 0.0], False), (("front", "left", "right"), [3.80, 1.36, 0.0], False),
+    (("front", "left", "right"), [4.15, 1.0, 0.0], False), (("front", "left"), [3.80, 0.60, 0.0], False), (("front", "left"), [3.80, 1.36, 0.0], False),
+    (("left", "right"), [3.40, 1.0, 0.0], False), (("front",), [3.80, 1.0, 0.0], True), (("front",), [3.80, 1.36, 0.0], False)])  # no side seen: no farther than the picture
+def test_the_pallets_middle_over_what_was_seen(edges, face, over):
+    here, real = (2.0, 1.0, 0.0), [4.0, 1.0, 0.0, 0.60, 0.70, 0.12]
+    assert pp.middle_over(as_seen(here, real, 0.0, edges=edges), here, face, 0.60, SH) is over
+
+
+@pytest.mark.parametrize("deep, over", [(0.25, False), (0.45, True), (None, True)])  # None: its far end is not in the picture
+def test_the_pallets_middle_over_what_was_seen_of_its_depth(deep, over):
+    here, real = (2.0, 1.0, 0.0), [4.0, 1.0, 0.0, 0.60, 0.70, 0.12]
+    seen = as_seen(here, real, 0.0)
+    if deep is not None:
+        seen["parts"] = [[seen["front"][0] + deep / 2, *seen["front"][1:], deep, 0.70]]
+    assert pp.middle_over(seen, here, [3.90, 1.0, 0.0], 0.60, SH) is over
+
+
+@pytest.mark.parametrize("turn", [0.0, 90.0])
+def test_a_place_goes_along_with_its_platform_measured_anew(turn):
+    was, at = [2.0, 1.0, 0.0, 0.80, 0.60, 0.03], [1.8, 1.0, 0.0]
+    now = [2.3, 1.1, math.radians(10.0 + turn), *((0.60, 0.80) if turn else (0.80, 0.60)), 0.03]
+    got = pp.went_along(was, [[6.0, 1.0, 0.0, 0.8, 0.6, 0.03], now], at)
+    assert got == pytest.approx([2.3 - 0.2 * math.cos(math.radians(10.0)), 1.1 - 0.2 * math.sin(math.radians(10.0)), 10.0])
+    assert pp.went_along(was, [[3.0, 1.0, 0.0, 0.8, 0.6, 0.03]], at) == at == pp.went_along(was, [], at)
 
 
 def test_a_box_against_the_platform_does_not_move_it():
@@ -642,6 +680,7 @@ class Eyes(Console):
     def __init__(self, looks, real, **f):
         super().__init__(**f)
         self.looks, self.real, self.kept, self.looked, self.other = looks, real, [], 0, False
+        self.says, self.id = lambda n: self.real, None  # where it has it in the n-th look (from 1); "none": it sees none, "late": no answer
         self.put = lambda e, **k: self.kept.append((e, k))
         (looks / "live.jpg").write_text("x")
 
@@ -649,15 +688,18 @@ class Eyes(Console):
         q = self.looks / "ask.json"
         if self.real is not None and q.exists():
             asked, here = json.loads(q.read_text()), self.state["goto"]["status"]["pose"]
+            self.looked, self.id = self.looked + (asked["id"] != self.id), asked["id"]
+            real = self.says(self.looked)
+            if real == "late":
+                return
             q.unlink()
-            self.looked += 1
-            got = None if self.real == "none" else as_seen(here, self.real, here[2])
+            got = None if real == "none" else as_seen(here, real, here[2])
             (self.looks / "answer.json").write_text(json.dumps({"id": asked["id"], "ok": got is not None, "platform": got}))
 
 
-def before(c, drawn, tmp_path, monkeypatch):
+def before(c, drawn, tmp_path, monkeypatch, by_camera=True):
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
-    c.state["goto"]["localize"] = {"platforms": drawn}
+    c.state["goto"]["localize"] = {"platforms": drawn, **({} if by_camera is None else {"platforms_measured": [by_camera] * len(drawn)})}
     a = there(c, looks=tmp_path)
     return a, pp.pg.noted(a)["put"], dict(c.kept)["platform_look"]
 
@@ -677,16 +719,141 @@ def test_it_is_put_down_where_the_camera_has_the_platform(tmp_path, monkeypatch,
     assert len([1 for k, _ in c.asked if k == "goto_set"]) == 1
 
 
-@pytest.mark.parametrize("real", ["none", None, "gone", "elsewhere"])
-def test_without_a_look_it_goes_on_to_the_drawn_place(tmp_path, monkeypatch, real):
+def goals_of(c):
+    return [f["goal"] for k, f in c.asked if k == "goto_set"]
+
+
+@pytest.mark.parametrize("real", ["none", None, "gone"])
+def test_one_the_camera_measured_and_does_not_see_now_is_put_down_on_where_it_is_drawn(tmp_path, monkeypatch, real):
     monkeypatch.setattr(pp, "LOOK_S", 0.3)
     drawn = platform(AT, 0.05, 0.12)
-    c = Eyes(tmp_path, platform([4.0, 1.5, 90.0], 0.05, 0.12) if real == "elsewhere" else None if real == "gone" else real)
+    c = Eyes(tmp_path, None if real == "gone" else real)
     if real == "gone":
         (tmp_path / "live.jpg").unlink()
     a, put, look = before(c, [drawn], tmp_path, monkeypatch)
     assert put["platform"] == pytest.approx(drawn) and put["at"] == pytest.approx(pp.on_platform([drawn], AT, SH)["at"])
-    assert look["moved"] is None and look["why"] == ("far" if real == "elsewhere" else "not_seen") and not (tmp_path / "ask.json").exists()
+    assert look["moved"] is None and look["why"] == ("not_seen" if real == "none" else "no_answer") and not (tmp_path / "ask.json").exists()
+    goals = goals_of(c)  # a camera that answers is asked again, from farther back too; one that does not is not
+    assert len(goals) == (2 if real == "none" else 1) and c.looked == (2 * pp.LOOKS if real == "none" else 0)
+    assert real != "none" or math.dist(*goals) == pytest.approx(pp.AGAIN_BACK_M)
+
+
+@pytest.mark.parametrize("by_camera", [False, None])  # None: a console or a map from before says nothing
+@pytest.mark.parametrize("real", ["none", "gone"])
+def test_one_drawn_by_hand_and_not_seen_is_asked_about_once(tmp_path, monkeypatch, real, by_camera):
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, None if real == "gone" else real)
+    if real == "gone":
+        (tmp_path / "live.jpg").unlink()
+    with pytest.raises(pp.End, match="손으로 그린 플랫폼이 카메라에 안 보임"):
+        before(c, [drawn], tmp_path, monkeypatch, by_camera)
+    assert "short" not in pp.pg.noted(SimpleNamespace(looks=tmp_path))  # nothing of the way in is told to the next step
+    c = Eyes(tmp_path, None if real == "gone" else real)  # the person went on
+    _, put, _ = before(c, [drawn], tmp_path, monkeypatch, by_camera)
+    assert put["platform"] == pytest.approx(drawn) and len(goals_of(c)) == 1
+    with pytest.raises(pp.End):  # the next pallet: asked anew
+        before(Eyes(tmp_path, "none"), [drawn], tmp_path, monkeypatch, by_camera)
+
+
+@pytest.mark.parametrize("by_camera", [True, False])
+def test_something_else_seen_there_is_not_taken_for_it_and_the_pallet_not_let_down_beside_it(tmp_path, monkeypatch, by_camera):
+    drawn = platform(AT, 0.05, 0.12)
+    with pytest.raises(pp.End, match="카메라에 보이는 것이 지도의 플랫폼과 다름"):
+        before(Eyes(tmp_path, platform([4.0, 1.9, 90.0], 0.05, 0.12)), [drawn], tmp_path, monkeypatch, by_camera)
+    narrow = platform(AT, 0.05, 0.12, width=0.50)  # as wide as no platform is drawn, but under the pallet's middle
+    _, put, look = before(Eyes(tmp_path, narrow), [drawn], tmp_path, monkeypatch, by_camera)
+    assert look["why"] == "width" and put["platform"] == pytest.approx(drawn)
+
+
+def test_a_look_that_shows_nothing_takes_nothing_back_of_what_was_seen(tmp_path, monkeypatch):
+    """Seen not under the pallet's middle from the first stand, nothing from 30 cm farther back: judged by where the truck stood then."""
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, platform([4.0, 1.9, 90.0], 0.05, 0.12))
+    c.says = lambda n: c.real if n <= pp.LOOKS else "none"
+    with pytest.raises(pp.End, match="카메라에 보이는 것이 지도의 플랫폼과 다름"):
+        before(c, [drawn], tmp_path, monkeypatch)
+    assert c.looked == 2 * pp.LOOKS
+
+
+def test_gone_on_with_after_it_was_lined_up_anew_and_then_not_made_out(tmp_path, monkeypatch):
+    """Asked about the platform as it is on the map, not as it was seen that time: some mm apart the next time, the same question came again."""
+    monkeypatch.setattr(pp, "RESTANDS", 1)
+    drawn = platform(AT, 0.05, 0.12)
+    for k, tells in enumerate(("other", "mm")):
+        c = Eyes(tmp_path, [drawn[0] + 0.30 + 0.004 * k, *drawn[1:]])
+        c.says = lambda n, c=c: c.real if n == 1 else platform([4.0, 1.9, 90.0], 0.05, 0.12)  # from the second stand on
+        if tells == "other":
+            with pytest.raises(pp.End):
+                before(c, [drawn], tmp_path, monkeypatch, False)
+        else:
+            before(c, [drawn], tmp_path, monkeypatch, False)
+        assert len(goals_of(c)) == 2
+
+
+def test_gone_on_with_from_another_screen_after_the_platform_was_measured_anew(tmp_path, monkeypatch):
+    """The page that measured it was closed: the place on it is told as it was, off the platform as it is on the map now, which is no floor (Codex)."""
+    drawn = platform(AT, 0.05, 0.12)
+    with pytest.raises(pp.End, match="손으로 그린 플랫폼이 카메라에 안 보임"):
+        before(Eyes(tmp_path, "none"), [drawn], tmp_path, monkeypatch, False)
+    now = [drawn[0], drawn[1] + 0.45, *drawn[2:]]
+    assert pp.pg.stands_on([now], AT, SH) is None
+    _, put, _ = before(Eyes(tmp_path, now), [now], tmp_path, monkeypatch)
+    assert put["platform"] == pytest.approx(now) and put["at"][1] == pytest.approx(pp.on_platform([drawn], AT, SH)["at"][1] + 0.45, abs=1e-3)
+
+
+@pytest.mark.parametrize("placed", [True, False])
+def test_a_step_back_that_does_not_get_there_is_done_without(tmp_path, monkeypatch, placed):
+    """It is for one more look: what it was for is told from where the truck stands; not where its place is lost."""
+    drawn, real, tries = platform(AT, 0.05, 0.12), pp.pg.goto, []
+
+    async def goto(c, a, *more):
+        tries.append(pp.pg.WAY_S)
+        if len(tries) == 2:
+            c.state["goto"]["localize"].update(status="accepted" if placed else "lost", pose=c.state["goto"]["status"]["pose"])
+            raise pp.pg.NotThere("이동이 도착으로 끝나지 않음")
+        return await real(c, a, *more)
+
+    monkeypatch.setattr(pp.pg, "goto", goto)
+    way_s = pp.pg.WAY_S
+    if placed:
+        _, put, _ = before(Eyes(tmp_path, "none"), [drawn], tmp_path, monkeypatch)
+        assert put["platform"] == pytest.approx(drawn)
+    else:
+        with pytest.raises(pp.pg.NotThere):
+            before(Eyes(tmp_path, "none"), [drawn], tmp_path, monkeypatch)
+    assert tries == [way_s, pp.BACK_TRY_S] and pp.pg.WAY_S == way_s
+
+
+@pytest.mark.parametrize("gone", [1, 2])
+def test_a_camera_that_does_not_answer_at_first_is_asked_again_before_a_hand_drawn_one_is_asked_about(tmp_path, monkeypatch, gone):
+    monkeypatch.setattr(pp, "LOOK_S", 0.3)
+    monkeypatch.setattr(pp, "CAMERA_AGAIN_S", 0.05)
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, [drawn[0] - 0.02, *drawn[1:]])
+    c.says = lambda n: "late" if n <= gone else c.real
+    _, put, _ = before(c, [drawn], tmp_path, monkeypatch, False)
+    assert put["platform"][:3] == pytest.approx(c.real[:3], abs=1e-6) and len(goals_of(c)) == 1
+
+
+@pytest.mark.parametrize("blind, drives", [(1, 1), (pp.LOOKS, 2)])
+def test_one_not_seen_at_first_is_looked_at_again_and_then_from_farther_back(tmp_path, monkeypatch, blind, drives):
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, [drawn[0] - 0.02, *drawn[1:]])
+    c.says = lambda n: "none" if n <= blind else c.real
+    _, put, look = before(c, [drawn], tmp_path, monkeypatch, False)
+    assert put["platform"][:3] == pytest.approx(c.real[:3], abs=1e-6) and c.looked == blind + 1 and len(goals_of(c)) == drives
+
+
+@pytest.mark.parametrize("by", [(0.0, 0.0, -15.0), (-0.15, 0.15, -15.0), (0.30, 0.30, 15.0), (-0.30, -0.30, 15.0)])
+def test_lined_up_anew_where_the_trucks_corner_would_stop_it_short(tmp_path, monkeypatch, by):
+    """HIL 2027-01-01: 15 deg turned to it, the truck's corner comes to the edge with the pallet 5 to 10 cm over the other one; that was not
+    reckoned with before, and a person was asked at the end of the way in."""
+    drawn = platform(AT, 0.05, 0.12, width=0.70)
+    c = Eyes(tmp_path, [*pp.after(drawn[:3], (by[0], by[1], math.radians(by[2]))), *drawn[3:]])
+    a, put, _ = before(c, [drawn], tmp_path, monkeypatch)
+    left = -pp.pg.noted(a)["short"]["pose"][0]
+    assert put["platform"][:3] == pytest.approx(c.real[:3], abs=1e-6) and len(goals_of(c)) == 2
+    assert pp.outside_m(c.real, pp.straight_on(a.placed, left), SH) <= pp.OUTSIDE_M
 
 
 def test_it_stands_once_more_only_where_the_pallet_would_hang_over(tmp_path, monkeypatch):
@@ -727,7 +894,7 @@ def test_the_truck_stands_so_that_a_pallet_turned_on_the_forks_goes_down_as_mark
     monkeypatch.setattr(pp.pg, "boot", lambda a: 5)
     pp.pg.note(SimpleNamespace(looks=tmp_path), pose=list(kept))
     c = Console()
-    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, high)] if high else []}
+    c.state["goto"]["localize"] = {**(c.state["goto"].get("localize") or {}), "platforms": [platform(AT, 0.05, high)] if high else [], "platforms_measured": [True]}
     there(c, looks=tmp_path)
     f = next(f for k, f in c.asked if k == "goto_set")
     put, w = pp.pg.noted(SimpleNamespace(looks=tmp_path))["put"], math.radians(AT[2])
