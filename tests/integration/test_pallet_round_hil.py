@@ -474,9 +474,11 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
     print("HANGS_OVER_MM", round(hangs * 1000, 1), flush=True)
     far = moved is not None and (math.hypot(*moved[:2]) > 0.15 or abs(moved[2]) > 5.0)  # as far off as a person may draw it: on it is what is asked
     assert far or -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < 0.03, (u, v, turn, hangs)  # its place not seen (``sees``: its height alone): gone in from 30 cm farther back, 3 deg askew is 10 cm aside
+    anew = a["page"]["out"].count("그 자리에 맞춰 다시 섭니다")  # each said, and for 7 cm aside or the pallet over the edge alone
+    assert anew <= 2, anew
     # lined up anew before one seen elsewhere, twice at most; back once to look again for one not seen, and there from where the round is gone on with
     # far off, the place before it may be taken by what stands there: the nearest free one
-    assert set(spots) <= {"as_clicked", *(("moved",) if far else ())} and len(spots) <= (3 if moved is not None or asks else 2), spots
+    assert set(spots) <= {"as_clicked", *(("moved",) if far else ())} and len(spots) <= (3 if moved is not None or asks else 2) + anew, (spots, anew)
 
 
 @pytest.mark.slow
