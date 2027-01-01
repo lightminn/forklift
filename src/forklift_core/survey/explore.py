@@ -1274,8 +1274,6 @@ class Explorer:
 
     def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid, deadline_s: float | None = None,
               planner: PlannerConfig | None = None) -> PlanResult:
-        import time
-
         limit = self.cfg.plan_deadline_s if deadline_s is None else deadline_s
         config = planner or self.planner
         bounds = self.search_bounds(rear)
