@@ -61,6 +61,7 @@ LET_GO_S = 0.5
 # answering so often, or never in sight, by the time and the lift's current alone
 STILL_OVER_M, STILL_OVER, PUT_LOOKS, PIECE_M, PIECES, UNANSWERED = 0.004, 0.1, 7, 0.010, 7, 2  # and so much of the way: the count's error
 EARLY_M = 0.02  # felt so far over the platform by the count: a current up for a moment, not it
+RESTAND_M = 0.03  # so far past them reckoned before the way in, the truck lines up anew: up to 1.2 cm more came of it (HIL 2027-01-01)
 OUTSIDE_M = 0.05  # a corner this far past the platform's edges: asked once before the lowering (docs' raised drop, 4)
 # the platform looked at from where the forks go up: the one drawn on 2026-12-29 was 10 cm short of the real one and 4 deg off it
 LOOK_S, LOOK_N = 8.0, 5  # waited for at most, the drawn one is taken then; frames of a look
@@ -442,7 +443,7 @@ async def goto(c, a):
         a.at, moved = [at[0], at[1], math.degrees(at[2])], after(by, moved)
         say(f"카메라로 본 플랫폼은 그린 자리에서 {math.dist(was_at[:2], a.at[:2]) * 100:.0f} cm, {math.degrees(by[2]):+.1f}° — 본 자리에 놓습니다")
         drop()
-        if last >= RESTANDS or outside_m(put["platform"], straight_on(face_from(here), way_on(), turn=pw), sh) <= OUTSIDE_M:
+        if last >= RESTANDS or outside_m(put["platform"], straight_on(face_from(here), way_on(), turn=pw), sh) <= RESTAND_M:
             break  # else somebody would be asked at the end of the way in
         say("여기서 곧게 들어가면 팔레트가 플랫폼 밖으로 나가서, 본 자리에 맞춰 다시 섭니다")
         last += 1
