@@ -76,6 +76,8 @@ LOOKS, AGAIN_BACK_M = 3, 0.30  # looks from where it stands until one has it, an
 BACK_TRY_S = 30.0  # the way back for that look is tried again for so long: it goes on without it. The way home that turns on the spot, too: then a person is called
 CAMERA_AGAIN_S = 2.0  # s between two looks no answer came to
 BESIDE_M = 0.07  # or so far beside its place: after the look from farther back the truck stood up to 4 deg off, and straight in put it 9 to 16 cm beside
+STANDS_THERE = (0.10, math.radians(6.0))  # m and rad from where it is sent: the goto client takes that for arrived and does not drive
+WORSE_M = 0.02  # a drive to stand anew that ended with the pallet so much farther beside or over than straight in from before it: not from there
 RESTANDS = 2  # lined up anew at most so often where the pallet would hang over, or lie so far beside
 MIDDLE_IN_M = 0.03  # the pallet's middle at least so far inside what was seen, or it is not let down there unasked
 CORNER_ON_DEG = 20.0  # the way in this far from square to its side: the edges seen are not told apart
@@ -308,7 +310,7 @@ async def goto(c, a):
             if f.get("confirm"):
                 raise NoStand(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), **room_asked(put)}
-            pg.note(a, drive_to={"goal_id": f["goal_id"], "at": a.at, "stand": stand, "moved": moved, "last": last, "spare": spare, "farther": farther, "here": here, "sight": sight, "platforms": told, "eyed": eyed,
+            pg.note(a, drive_to={"goal_id": f["goal_id"], "at": a.at, "stand": stand, "moved": moved, "last": last, "spare": spare, "strict": strict, "settled": settled, "farther": farther, "here": here, "sight": sight, "platforms": told, "eyed": eyed,
                                   "goal": [*f["goal"], f["yaw"]]})
         return await must(kind, **f)
 
@@ -352,7 +354,10 @@ async def goto(c, a):
         return [x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn), math.degrees(turn)]
 
     here, last, g, by = None, 0, {"ended": {}}, None  # last: how often it was lined up anew
-    spare = False  # lined up anew only to lie less far beside: what ends that drive, the pallet goes down from where the truck stands
+    # lined up anew where it might as well go in from ``here``: [how far over, how far beside] that would put it. What ends that drive, it goes in from
+    # where the truck then stands, unless that is worse: then it is to stand there first (``strict``)
+    spare, strict = None, False
+    settled = False  # the place is one the camera gave, and it has shown nothing else since
     sight = None  # [what was last seen there, the truck's pose then]: a look that shows nothing says nothing against it
 
     def told_so():
@@ -365,6 +370,8 @@ async def goto(c, a):
         face = straight_on(face_from(here), way_on(), turn=pw)
         if told_so():
             say("이어 가라고 하여 지도에 그린 자리에 놓습니다")
+        elif settled:
+            say("플랫폼이 이번에는 안 보임: 앞서 카메라로 맞춘 자리에 놓습니다")
         elif middle_over(*sight, face, along_of(put["platform"], a.at[2]), sh) if sight else by_camera():
             say("플랫폼을 카메라로 못 맞춤: 지도에 있는 자리로 이어 갑니다")
         else:
@@ -379,17 +386,24 @@ async def goto(c, a):
         left = (put["at"][0] - face[0]) * math.cos(here[2]) + (put["at"][1] - face[1]) * math.sin(here[2])
         return min(left, corner_room_m(put["platform"], here, sh))
 
-    def line_up_again():
-        """Whether, straight in from ``here``, the pallet would hang over the platform or lie beside its place: then the truck stands anew, and
-        where there is no way or no room for that it goes on from where it stands."""
-        nonlocal last, spare
+    def ends_up():
+        """[how far over the platform's edge, how far beside its place] the pallet comes to lie, straight in from ``here``."""
         end = straight_on(face_from(here), way_on(), turn=pw)
-        over, aside = outside_m(put["platform"], end, sh) > RESTAND_M, aside_m(end)
-        if last >= RESTANDS or not (over or abs(aside) > BESIDE_M):
+        return [outside_m(put["platform"], end, sh), abs(aside_m(end))]
+
+    def line_up_again(by_camera=True):
+        """Whether the truck stands anew, straight in from ``here`` putting the pallet over the edge or beside its place."""
+        nonlocal last, spare, strict
+        (out, aside), to = ends_up(), drop()
+        over, strict = out > RESTAND_M, False
+        if last >= RESTANDS or not (over or aside > BESIDE_M + 1e-6):
             return False
-        spare = not over
+        spare = None if over and by_camera else [out, aside]
+        if spare and math.dist(here[:2], to[:2]) <= STANDS_THERE[0] and abs(math.remainder(here[2] - to[2], math.tau)) <= STANDS_THERE[1]:
+            spare = None
+            return False  # sent there, it would not move
         c.put("platform_restand", over=over, aside=aside, pose=here)
-        say("여기서 곧게 들어가면 팔레트가 " + ("플랫폼 밖으로 나가서" if over else f"놓을 자리보다 {abs(aside) * 100:.0f} cm 옆에 놓여서") + ", 그 자리에 맞춰 다시 섭니다")
+        say("여기서 곧게 들어가면 팔레트가 " + ("플랫폼 밖으로 나가서" if over else f"놓을 자리보다 {aside * 100:.0f} cm 옆에 놓여서") + ", 그 자리에 맞춰 다시 섭니다")
         last += 1
         return True
 
@@ -401,7 +415,8 @@ async def goto(c, a):
     if ours:
         # begun again while the drive of this stage stands for its watch: to where that one goes, not to where the first one went
         a.at, moved, last, stand = was_to["at"], tuple(was_to["moved"]), was_to["last"], was_to["stand"] and tuple(was_to["stand"])
-        farther, sight, spare = was_to.get("farther", 0.0), was_to.get("sight"), was_to.get("spare", False)
+        farther, sight, spare = was_to.get("farther", 0.0), was_to.get("sight"), was_to.get("spare")
+        strict, settled = was_to.get("strict", False), was_to.get("settled", False)
         spot, here = (c.state["goto"].get("snap") or {}).get("pose") or drop(), was_to["here"]
         a.placed_by = "arrived"
     while True:
@@ -420,7 +435,7 @@ async def goto(c, a):
                 if c.lease is not None:  # else its own lease is waited for
                     await pg.give_back(c)
                 continue
-            if not (farther or spare) and (not last or getattr(no, "reason", "no_spot") != "no_spot"):
+            if strict or not (farther or spare) and (not last or getattr(no, "reason", "no_spot") != "no_spot"):
                 raise
             c.put("platform_stand", why=str(no), pose=here)
             say("물러나 다시 볼 곳이 없어 선 자리에서 이어 갑니다" if farther else "그 자리에 맞춰 다시 서지 못해 선 자리에서 이어 갑니다")
@@ -428,6 +443,10 @@ async def goto(c, a):
             here = stands["pose"] if stands.get("status") == "accepted" and stands.get("pose") else here  # a try may have driven some of the way
             if c.lease is not None:
                 await pg.give_back(c)
+            if spare and any(now > max(was, most) + WORSE_M for now, was, most in zip(ends_up(), spare, (RESTAND_M, BESIDE_M), strict=True)):
+                say("다시 서는 도중에 막혀 전보다 비뚤게 서 있어, 들어가지 않고 그 자리에 다시 섭니다", big=True)
+                spare, strict = None, True
+                continue
             if by is None:
                 as_drawn()
             break
@@ -450,6 +469,7 @@ async def goto(c, a):
             if seen:
                 others, sight = [p for k, p in enumerate(told) if k != which()], [seen, list(here)]
                 by, why = off_drawn(put["platform"], math.radians(a.at[2]), here, seen, others)
+                settled = by is not None
             c.put("platform_look", seen=seen, moved=by, why=why, took_s=round(time.monotonic() - t0, 2), drawn=put["platform"], pose=here)
             if by is not None or n == LOOKS - 1 or seen is None and (by_camera() or told_so()):
                 break
@@ -463,8 +483,8 @@ async def goto(c, a):
                 say(f"플랫폼을 카메라로 못 맞춰서, {farther * 100:.0f} cm 물러나 한 번 더 봅니다")
                 continue
             as_drawn()
-            if line_up_again():
-                farther = 0.0
+            farther = 0.0
+            if line_up_again(by_camera=False):
                 continue
             break
         was_at, at, farther = a.at, after(by, (a.at[0], a.at[1], math.radians(a.at[2]))), 0.0

@@ -926,10 +926,52 @@ def test_a_little_off_it_goes_straight_in(tmp_path, monkeypatch):
     assert len(goals_of(c)) == 2
 
 
-def test_it_stands_anew_twice_at_most_and_then_goes_in(tmp_path, monkeypatch):
-    c = Crooked(tmp_path, "none")
+@pytest.mark.parametrize("turn, anew", [(-4.0, 1), (-7.0, pp.RESTANDS)])
+def test_it_stands_anew_twice_at_most_and_not_where_it_would_not_move(tmp_path, monkeypatch, turn, anew):
+    """Within 0.10 m and 6 deg of where it is sent the truck has arrived already (Codex q137)."""
+    c = Crooked(tmp_path, "none", turn=turn)
     a, _, _ = before(c, [platform(AT, 0.05, 0.12)], tmp_path, monkeypatch)
-    assert len(goals_of(c)) == 2 + pp.RESTANDS and pp.pg.noted(a)["short"] is not None
+    assert len(goals_of(c)) == 2 + anew and pp.pg.noted(a)["short"] is not None
+
+
+def test_held_up_on_the_way_to_stand_anew_and_more_askew_than_before_it_stands_there_first(tmp_path, monkeypatch, capsys):
+    """15 deg off half the way there: straight in from that the pallet hung 25 cm over the edge (Codex q137)."""
+    monkeypatch.setattr(pp, "BACK_TRY_S", 0.0)
+
+    class HeldUp(Crooked):
+        async def must(self, kind, **f):
+            r = await super().must(kind, **f)
+            if kind == "lease_release" and self.state["goto"]["ended"]["end"] == "failed":
+                x, y, w = pp.standing(AT, SH)
+                self.state["goto"]["localize"].update(status="accepted", pose=[x, y - 0.15, w + math.radians(15.0)])
+            return r
+
+    c = HeldUp(tmp_path, "none", then="straight")
+    c.ends = [("arrived", None), ("arrived", None), ("failed", "way_blocked"), ("failed", "way_blocked")]
+    a, _, _ = before(c, [platform(AT, 0.05, 0.12)], tmp_path, monkeypatch)
+    assert a.placed[2] == pytest.approx(AT[2], abs=0.1) and pp.pg.noted(a)["short"] is not None
+    assert "그 자리에 다시 섭니다" in capsys.readouterr().out
+
+
+def test_over_the_edge_of_a_platform_not_seen_it_goes_in_where_there_is_no_way_to_stand_anew(tmp_path, monkeypatch):
+    """4 cm over, which nobody is asked about: until then it went straight in without trying to stand anew (Codex q137)."""
+    monkeypatch.setattr(pp, "BACK_TRY_S", 0.0)
+    drawn = platform(AT, 0.05, 0.12, width=0.60)
+    c = Crooked(tmp_path, "none", turn=0.0, m=0.11)
+    c.ends = [("arrived", None), ("arrived", None), *[("failed", "no_path")] * 20]
+    a, _, _ = before(c, [drawn], tmp_path, monkeypatch)
+    assert dict(c.kept)["platform_restand"]["over"] is True and pp.pg.noted(a)["short"] is not None
+
+
+def test_what_the_camera_gave_holds_when_it_shows_nothing_the_next_time(tmp_path, monkeypatch, capsys):
+    """A platform seen in part and taken for the drawn one: after standing anew an empty picture had a person asked about it (Codex q137)."""
+    monkeypatch.setattr(pp, "middle_over", lambda *_: False)
+    drawn = platform(AT, 0.05, 0.12)
+    c = Crooked(tmp_path, [drawn[0] - 0.12, *drawn[1:]], then="straight")
+    c.says = lambda n: c.real if n == 1 else "none"
+    a, put, _ = before(c, [drawn], tmp_path, monkeypatch)
+    assert len(goals_of(c)) == 2 and put["platform"][0] == pytest.approx(drawn[0] - 0.12, abs=1e-6)
+    assert "앞서 카메라로 맞춘 자리에" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("reason", ["no_path", "way_blocked", "no_progress"])
