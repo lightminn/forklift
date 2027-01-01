@@ -2,7 +2,7 @@
 // map, the page's own steps (release, watch, take back) and the drawing. The decisions are goto.js's. Shown only
 // while the bridge's state carries `goto` (a --drive-map session).
 import { worldToScreen } from "./mapview.js";
-import { candidateHit, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, markCard, MIDDLE_M, newGoalId, palletDrawing, palletFromGesture, pickAgain, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
+import { candidateHit, maybeHere, gotoActions, gotoCard, gotoDrawing, gotoOf, gotoPose, markCard, MIDDLE_M, newGoalId, palletDrawing, palletFromGesture, pickAgain, pickFromGesture, pickOpen, pickValid, placeDeniable, placeFromGesture, placeMode, placeNumbers, TRUCK, WATCH_MS } from "./goto.js";
 
 const RESUME_SAY_MS = 3000; // how long a press on [이어 가기] is said again: far under the 10 s that ask for one
 const $ = (id) => document.getElementById(id);
@@ -105,10 +105,10 @@ export function bindGoto(m, { clientId = null, req, send, pressStop, askLease, l
     send({ t: "goto_watch", session_epoch: epoch(), goal_id: sent(), ...(s.resume ? { resume: true } : {}) });
   };
   // the truck's own place, shown or chosen (D8): sent on the release, no second press
-  function sendPlace(pose, choose) {
+  function sendPlace(pose, choose, sure = false) {
     if (s.pending) return;
     s.pending = true;
-    req("goto_place", { place_id: newGoalId(performance.now()), pose, choose }).then((r) => {
+    req("goto_place", { place_id: newGoalId(performance.now()), pose, choose, ...(sure ? { sure } : {}) }).then((r) => {
       if (r?.t === "ack") log(choose ? "차가 있는 자리를 골랐습니다" : "차가 있는 자리를 보냈습니다 · 그 둘레에서 위치를 맞추는 중");
     }).finally(() => { s.pending = false; });
   }
@@ -123,6 +123,10 @@ export function bindGoto(m, { clientId = null, req, send, pressStop, askLease, l
     if (kind === "go") go();
     else if (kind === "confirm") confirm();
     else if (kind === "resume") resume();
+    else if (kind === "it-is-here") {
+      const maybe = maybeHere(g());
+      if (maybe) sendPlace(maybe.at, false, true);
+    }
     else if (kind === "none-right") {
       dropPress();
       s.noneRight = !s.noneRight; // pressed again: taken back
@@ -324,7 +328,7 @@ export function bindGoto(m, { clientId = null, req, send, pressStop, askLease, l
   }
 
   return { pointer, render, top: () => card().top, drawing: () => {
-    const d = gotoDrawing(g(), pick(), { shown: s.shown, noneRight: s.noneRight });
+    const d = gotoDrawing(g(), pick(), { shown: s.shown ?? maybeHere(g())?.at ?? null, noneRight: s.noneRight });
     const pallet = palletDrawn();
     return d && { ...d, pallet: mapShown() ? palletDrawing(pallet) : null }; // map coordinates: on that map only
   }, visible: () => Boolean(g()),
