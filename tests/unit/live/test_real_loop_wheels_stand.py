@@ -12,9 +12,10 @@ from forklift_core.live.wheel_start import WheelStart
 from forklift_core.mcu_link.messages import FaultFlag, Mode
 from forklift_core.safety.real_watch import SafetyWatch, load_watch_config
 
-from real_loop_rig import ROOT, VEH, Rig
+from real_loop_rig import ROOT, VEH, CuspPath, Rig
 from test_real_loop_operator_wait import Plan, at, resume, run_until, seconds
 from test_real_loop_rearm import kept, rearms
+from test_real_loop_stop_replan import ON
 from test_real_loop_wheel_start import StickyMcu
 from wheel_friction import StickyWheel
 
@@ -127,18 +128,58 @@ def test_held_up_for_good_a_person_is_called_and_the_mission_goes_on_after():
     assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
 
 
-@pytest.mark.parametrize("phase,times", [("transport", 4), ("idle", 3)])
-def test_just_before_a_gear_change_the_next_leg_is_tried_once_before_a_person_is_called(phase, times, monkeypatch):
-    """``RealCuspMonitor.wheels_stood``: the stand is the gear change's, which goes on with the next leg; held up there too, the
-    person is called. Where no stage may go on from a stand (``stand_release_open``), at once as before."""
-    r = going()
-    asked = []
-    monkeypatch.setattr(r.core.hooks.cusp_monitor(), "wheels_stood", lambda: asked.append(1) or True, raising=False)
-    monkeypatch.setattr(r.core, "stand_release_open", lambda p: phase == "transport")
+def held_before_a_gear_change(left_m, **options):
+    """The transport's only gear change, and the wheels held ``left_m`` before it until the loop tried thrice."""
+    watch = SafetyWatch(load_watch_config(ROOT / "config/real/safety_watch.yaml"), wheel_radius_m=VEH.wheel_radius_m)
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, real_layer=True, watch=watch,
+            core_options={**ON, "real_cusp_stand_release": True, **options})
+    r.arbiter.config = replace(r.arbiter.config, auto_lease_loss="wait")
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.2, 1.5, -1)}
+    r.mcu.__class__ = HeldMcu
+    r.mcu.stick(StickyWheel(0.06), StickyWheel(0.076))
+    r.rows = []
+    r.loop.events = r.rows.append
+    r.start()
+    r.submit()
+
+    def near(rec):
+        trk = r.core.trackers.get("transport") if r.core.ms.phase == "transport" else None
+        return trk is not None and int(trk.leg_index) == 0 and trk.leg_remaining_m() <= left_m
+
+    run_until(r, near, 20000)
     hold(r, 0, 1)
-    run_until(r, lambda rec: kept(r) is not None, 3000)
-    assert [x["n"] for x in stands(r)] == list(range(1, times + 1)) and len(asked) == times - 3
-    assert len(rearms(r)) == times - 1 and r.core.commands.status == "running"
+    return r
+
+
+def test_held_up_just_before_a_gear_change_the_next_leg_is_driven_and_nobody_is_called():
+    r = held_before_a_gear_change(0.025)
+    monitor = r.core.hooks.cusp_monitor()
+    run_until(r, lambda rec: monitor.stop is not None, 3000)
+    assert monitor.stop["reason"] == "no_progress" and [x["n"] for x in stands(r)] == [1, 2, 3]
+    free(r)  # held one way only: the next leg goes the other
+    run_until(r, lambda rec: r.core.commands.status == "idle", 40000)
+    assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
+    assert [x["decision"] for x in r.loop.session.results[-1]["cusp_releases"]] == ["released"] and len(stands(r)) == 3
+
+
+def test_where_the_next_leg_may_not_begin_and_no_plan_is_left_a_person_is_called_as_before(monkeypatch):
+    """Codex 2027-01-02: past the gear change's acceptance, its plans at the place used up: the stand ended the mission there,
+    where a person had been asked and it had gone on."""
+    r = held_before_a_gear_change(0.045)
+    monkeypatch.setattr(r.core, "stop_replan", lambda *a, **k: False)
+    run_until(r, lambda rec: kept(r) is not None or r.core.commands.status != "running", 3000)
+    assert r.core.commands.status == "running", r.core.commands.end_reason
+    assert kept(r)["reason"] == "wheels_stand" and len(stands(r)) == 3
+    free(r)
+    resume(r)
+    run_until(r, lambda rec: r.core.commands.status == "idle", 40000)
+    assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
+
+
+def test_held_up_there_for_good_a_person_is_called(monkeypatch):
+    r = held_before_a_gear_change(0.025)
+    run_until(r, lambda rec: kept(r) is not None or r.core.commands.status != "running", 6000)
+    assert r.core.commands.status == "running" and kept(r)["reason"] == "wheels_stand", r.core.commands.end_reason
 
 
 def test_a_place_driven_on_from_does_not_count_at_the_next():
