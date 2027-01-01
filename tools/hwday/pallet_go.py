@@ -976,11 +976,12 @@ async def goto(c, a, way=None, wait=True):
     if a.kind == "go":
         drawn = (view().get("localize") or {}).get("platforms")
         on, by = stands_on(drawn, a.pallet, shape), stands_on(drawn, a.pallet, shape, MARKED_OFF_M)
-        short = MARKED_OFF_M if on is None else 0.0  # marked before it: so much farther on over it, where the map tells nothing later
+        w = math.radians(a.pallet[2])  # marked before it: at least so much farther on it stands, for where the map tells nothing later; aside of it, none
+        short = next((f for f in np.arange(0.0, MARKED_OFF_M, 0.02) if stands_on(drawn, [a.pallet[0] + f * math.cos(w), a.pallet[1] + f * math.sin(w), a.pallet[2]], shape)), 0.0)
         on = by if getattr(a, "beside_on", False) else on
         high, limit = 0.0 if on is None else on[1], lift_table(a).raise_limit_m if by else 0.0
         a.on_cm = high * 100.0
-        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape) + short,
+        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape) + float(short),
                     beside_on=on is None and by is not None and by[1] + OVER_LEAST_M <= limit)
         if noted(a).get("stage"):  # an earlier round's raise or clear
             note(a, stage=None, clear=None, left_s=None, press=None)

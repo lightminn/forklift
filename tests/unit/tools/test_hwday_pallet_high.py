@@ -474,6 +474,8 @@ def test_one_marked_on_the_floor_by_a_platform_is_told_to_the_round_and_gone_to_
         a = there(tmp_path, Console(localize=by), beside_on=True)
         kept = json.loads((tmp_path / "pallet.json").read_text())
         assert (kept["on_m"], kept["beside_on"], a.on_cm) == (0.12, False, pytest.approx(12.0))
+        off = pg.way_off(by["platforms"][0], [4.0, 1.0, 90.0], SimpleNamespace(depth=0.295, width=0.23))
+        assert off + gap <= kept["off_m"] < off + gap + 0.03  # by where it stands at least, not by its mark
 
 
 def test_the_pallets_own_platform_is_no_obstacle_once_the_forks_are_over_it(go):  # noqa: F811
