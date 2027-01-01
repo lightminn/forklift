@@ -758,7 +758,7 @@ def soon(monkeypatch):
     monkeypatch.setattr(pg, "REST_S", (0.01, 0.02))
 
 
-@pytest.mark.parametrize("end", [("failed", x) for x in ("goal_missed", "lost", "place_ambiguous", "way_blocked", "no_path", "arm_refused")]
+@pytest.mark.parametrize("end", [("failed", x) for x in ("goal_missed", "lost", "place_ambiguous", "no_path", "arm_refused")]
                          + [("stopped", "goto_watch_lost")])  # a stop that let go of itself: the mode never was STOPPED
 def test_a_drive_that_failed_is_tried_again_until_it_gets_nowhere_for_long(tmp_path, soon, monkeypatch, end):
     c, n = Console(), 5
@@ -773,6 +773,28 @@ def test_a_drive_that_failed_is_tried_again_until_it_gets_nowhere_for_long(tmp_p
     with pytest.raises(pg.End, match=f"도착으로 끝나지.*{end[1]}"):
         there(tmp_path, c)
     assert len(c.asked) >= 3 * 3
+
+
+@pytest.mark.parametrize("ends, moves, drives", [
+    (["way_blocked"] * 9, 0.0, 2), (["way_blocked"], 0.0, 2), (["way_blocked", "no_path", "way_blocked"], 0.0, 4), (["way_blocked"] * 4, 0.2, 5)])
+def test_a_way_held_twice_at_one_spot_calls_a_person_at_once(tmp_path, soon, ends, moves, drives):
+    """Mixed round 35 (mock, 2027-01-01): four drives of two minutes each from one spot beside a box, both gears refused, then a person."""
+    c, was, n = Console(), Console.must, []
+    c.other, c.ends = False, [("failed", e) for e in ends] + [("arrived", None)]
+
+    async def must(kind, **f):
+        if kind == "lease_release":
+            n.append(1)
+            c.at = (4.0 + moves * len(n), -9.0, math.pi / 2)
+        return await was(c, kind, **f)
+
+    c.must = must
+    if len(ends) == 9:
+        with pytest.raises(pg.NotThere, match="way_blocked.*2 번.*두 번 막혔습니다"):
+            there(tmp_path, c)
+    else:
+        there(tmp_path, c)
+    assert len(n) == drives
 
 
 def test_a_drive_that_comes_nearer_each_time_goes_on_past_that_time(tmp_path, soon, monkeypatch):
