@@ -26,8 +26,13 @@ def test_a_search_through_with_its_nodes_is_not_a_no(monkeypatch):
     """Ended by its 8 s until the searches were compiled, it was looked for again with the pallet on the forks; "no_path" ends the round."""
     import goto_drive
 
-    from forklift_core.planning import hybrid_astar
+    from forklift_core.planning import hybrid_astar, spot_turn
+    from forklift_core.planning.hybrid_astar import PlannerConfig
 
     for status, told in (("expansion_limit", "timeout"), ("timeout", "timeout"), ("no_path", "no_path"), ("invalid_goal", "invalid_goal")):
         monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", lambda *a, status=status, **kw: hybrid_astar._failure(status))
         assert goto_drive.way_search({})().status == told
+        # and among an aisle's and a pallet's own turns: one of the tries out of its nodes, none of them a way
+        monkeypatch.setattr(spot_turn, "search", lambda *a, status=status, **kw: hybrid_astar._failure(status))
+        for goal in ({"narrow": 0.1}, {"turns": True}):
+            assert goto_drive.way_search(goal)(None, None, [], None, None, PlannerConfig(clearance_m=0.1)).status == told

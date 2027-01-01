@@ -698,8 +698,8 @@ def way_search(goal: dict, nearer=()):
             tries, shares = [*((config.clearance_m + more, tries[0][1]) for more in TURNS_EXTRA_M), *tries], TURNS_SHARES
         for (clear, grid), share in zip(tries, (*shares, 1.0), strict=True):
             until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
-            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
-                                   occupancy=grid, more=NARROW_MORE, **kw)
+            got = undecided(spot_turn.search)(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
+                                              occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
             # out of time in one of them is not a no; that none may begin 25 cm off says nothing of the next, and in an aisle moves the truck a little
