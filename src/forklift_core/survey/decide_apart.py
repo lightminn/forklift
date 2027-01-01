@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import multiprocessing
 import signal
+import sys
 import threading
 import traceback
 
@@ -27,6 +28,8 @@ def _serve(conn) -> None:
     from forklift_core import kernels
 
     kernels.prefer_fast()  # its own process: the client's choice does not reach it (the distance table 4 times faster)
+    kernels.warm_route_search()  # and only then are the ways searched compiled: on the truck a search in Python ran out of its seconds
+    print(f"survey: the ways are searched {kernels.route_search()}", file=sys.stderr, flush=True)  # "python": several times slower, and it goes on
     conn.send("ready")
     while True:
         try:

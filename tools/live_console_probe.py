@@ -3224,8 +3224,12 @@ async def explore_scenario(p: Probe, args):
     ex_ = seen_by[0]
     if ex_ is not None:
         rep["left"] = ex_.left()
+        whys = [u["why"] for u in rep["left"]]
+        print(f"probe: the look round ended: {rep['end']}, by {ex_.ended_by}; {len(whys)} places left"
+              + "".join(f", {whys.count(w)} {w}" for w in sorted(set(whys))), file=sys.stderr, flush=True)
     stood = None if ex_ is None else ex_.trail_at  # where the truck stands, as it believes
-    explorer_status(args, "ended", end=str(rep["end"]), **({} if ex_ is None else {"left": rep["left"][:LEFT_TOLD]}),
+    explorer_status(args, "ended", end=str(rep["end"]),
+                    **({} if ex_ is None else {"left": rep["left"][:LEFT_TOLD], "ended_by": ex_.ended_by}),
                     **({} if stood is None else {"at": [round(float(v), 2) for v in stood[:2]]}), **({} if not (handoff and p.lease_id is not None) else {
         "handed_back": let_go.get("t") == "ack" or let_go.get("reason") == "no_lease"}))
     if args.end_session and p.closed_code is None:

@@ -48,6 +48,27 @@ def test_a_decision_that_raises_says_so_and_a_lost_process_is_told(apart):
         apart.decide(_looked(room, start), start, 0.0, 0.0)
 
 
+class Asked:
+    def __init__(self):
+        self.events = []
+
+    def decide(self):
+        from forklift_core import kernels
+
+        return kernels.route_search()
+
+
+def test_its_ways_are_searched_compiled(monkeypatch):
+    pytest.importorskip("numba")
+    for name in ("FORKLIFT_KERNELS", "NUMBA_DISABLE_JIT"):
+        monkeypatch.delenv(name, raising=False)
+    a = da.DecideApart()
+    try:  # without the warm-up the searches went on in Python, several times slower (found 2027-01-02)
+        assert a.decide(Asked()) == "compiled"
+    finally:
+        a.close()
+
+
 class Slow:
     def decide(self, s):
         time.sleep(s)
@@ -97,3 +118,14 @@ def test_the_process_ends_with_a_client_that_was_killed_in_a_decision(tmp_path):
     while Path(f"/proc/{pid}").exists() and time.monotonic() < end:
         time.sleep(0.05)
     assert not Path(f"/proc/{pid}").exists() and "Traceback" not in err, err
+
+
+def test_without_the_compiled_search_it_goes_on_in_python_and_says_so(monkeypatch, capfd):
+    monkeypatch.delenv("FORKLIFT_KERNELS", raising=False)
+    monkeypatch.setenv("NUMBA_DISABLE_JIT", "1")
+    a = da.DecideApart()
+    try:
+        assert a.decide(Asked()) == "python"
+    finally:
+        a.close()
+    assert "the ways are searched python" in capfd.readouterr().err

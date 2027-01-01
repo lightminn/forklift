@@ -83,6 +83,21 @@ def test_where_a_truck_that_did_not_come_home_stands_is_kept_for_the_map(tmp_pat
     assert hub_maps.explored_of(tmp_path / "by_hand_s1", [0.0, 0.0, 0.0]) is None
 
 
+def test_what_ended_the_look_round_is_in_the_record_and_goes_with_the_map(tmp_path):
+    import hub_maps
+
+    folder, rec = tmp_path / "2027-01-02_hub_s1", Rows()
+    folder.mkdir()
+    left = [{"at": [2.5, -1.0], "size_m": 0.6, "why": "slow"}]
+    c = child(f"say(explorer='ended', end='partial', ended_by='budget', left={left!r})", unseen=xc.unseen_path(folder),
+              ahead_m=0.5, record=rec)
+    poll_until(c, lambda: c._fd < 0)  # noqa: SLF001
+    assert c.view()["ended_by"] == "budget"
+    row = [r for r in rec.rows if r.get("end") == "partial"][-1]
+    assert row["ended_by"] == "budget" and row["left"] == left
+    assert hub_maps.explored_of(folder, [0.0, 0.0, 0.0]) == {"end": "partial", "ended_by": "budget"}
+
+
 def test_what_was_left_out_is_not_told_of_a_survey_a_person_drove_on(tmp_path):
     import hub_maps
 
@@ -118,7 +133,7 @@ def test_the_steps_come_over_the_pipe_and_go_to_the_record():
     assert c.holds_start
     poll_until(c, lambda: c._fd < 0)  # noqa: SLF001 -- the process gone, its last lines read
     assert c.view() == {"state": "ended", "end": "complete", "code": 0, "handed_back": True, "holds_start": False,
-                        "late": False, "waits": None, "left": None}
+                        "late": False, "waits": None, "left": None, "ended_by": None}
     assert [r["state"] for r in rec.rows] == ["starting", "attached", "waiting", "driving", "ended"]
     assert rec.rows[0]["pid"] == c.proc.pid and rec.rows[0]["report"] == "/r/explore.json"
     assert rec.rows[-1]["end"] == "complete"
@@ -252,7 +267,8 @@ def test_the_start_waits_for_the_explorer_and_the_card_reads_its_steps(rig):
     b.explorer.proc.wait()
     cycles(6)  # the bridge's own cycle hears of the end
     assert c.states[-1]["survey"]["explorer"] == {"state": "ended", "end": "exited", "code": -signal.SIGKILL,
-                                                  "handed_back": None, "holds_start": False, "late": False, "waits": None, "left": None}
+                                                  "handed_back": None, "holds_start": False, "late": False, "waits": None, "left": None,
+                                                  "ended_by": None}
 
 
 def test_an_explorer_that_died_does_not_hold_the_start(rig):

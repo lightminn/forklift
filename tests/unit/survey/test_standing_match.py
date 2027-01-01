@@ -446,7 +446,7 @@ def test_looks_a_metre_apart_keep_matching_past_pillars(deg_per_m):
                       matcher=StandingMatcher(FOOTPRINT, MOUNT), looks=looks, look_every_m=1.0,
                       return_look_every_m=3.0)
     assert ex.end in ("complete", "partial") and ex.events[-1]["event"] == "home", ex.events[-5:]
-    assert all(u["size_m"] <= 0.5 and u["why"] == "no_way" for u in ex.left()), ex.left()
+    assert all(u["size_m"] <= 0.5 and u["why"] in ("no_way", "slow") for u in ex.left()), ex.left()
     assert not room.overlaps(path)
     refused = sum(s == "refused" for *_, s in looks)
     assert refused <= 1, refused

@@ -642,10 +642,35 @@ def load_drive_map(path, rear_offset_m: float):
     return dmap, seeds, meta
 
 
+def get_ready() -> str:
+    """What is compiled, or read from its cache, as the client starts: the standing look's nearest search (its name is the
+    answer) and the search for ways, which goes on in Python, several times slower, until then."""
+    from forklift_core import kernels
+    from forklift_core.survey import standing_match
+
+    kernels.warm_route_search()
+    return standing_match.prepare()
+
+
 def search_told(job) -> None:
-    """The start's compile over; one that failed is said (the look then meets it itself)."""
-    if not job.cancelled() and job.exception() is not None:
-        print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+    """The start's compile over, and how the ways are searched from now; one that failed is said (the look then meets it itself)."""
+    if job.cancelled():
+        return
+    if job.exception() is not None:
+        print(f"goto_drive: the compiled searches did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+    from forklift_core import kernels
+
+    print(f"goto_drive: the ways are searched {kernels.route_search()}", file=sys.stderr, flush=True)  # "python": several times slower
+
+
+def undecided(plan):
+    """``plan`` with a search that opened all its nodes told as one out of time: compiled it is through with them (20000: about 5 s on the
+    truck) before the 8 s are over, which ended it until then, and neither says that there is no way."""
+    def search(*args, **kw):
+        got = plan(*args, **kw)
+        return dataclasses.replace(got, status="timeout") if got.status == "expansion_limit" else got
+
+    return search
 
 
 def way_search(goal: dict, nearer=()):
@@ -656,7 +681,7 @@ def way_search(goal: dict, nearer=()):
     from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M, straight_to
 
     if not strokes(goal):
-        return straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar
+        return undecided(straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar)
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         if config.clearance_m < NARROW_TURN_M:
@@ -673,8 +698,8 @@ def way_search(goal: dict, nearer=()):
             tries, shares = [*((config.clearance_m + more, tries[0][1]) for more in TURNS_EXTRA_M), *tries], TURNS_SHARES
         for (clear, grid), share in zip(tries, (*shares, 1.0), strict=True):
             until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
-            got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
-                                   occupancy=grid, more=NARROW_MORE, **kw)
+            got = undecided(spot_turn.search)(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
+                                              occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
             # out of time in one of them is not a no; that none may begin 25 cm off says nothing of the next, and in an aisle moves the truck a little
@@ -1752,12 +1777,10 @@ class GotoClient:
 
     async def run(self):
         p = self.p
-        from forklift_core.survey import standing_match
-
         p.relock = False
         p.scans = collections.deque(maxlen=64)
         # compiled while the session opens (seconds after a new source); a first look that comes sooner waits for it
-        self.search_ready = asyncio.get_running_loop().run_in_executor(None, standing_match.prepare)
+        self.search_ready = asyncio.get_running_loop().run_in_executor(None, get_ready)
         self.search_ready.add_done_callback(search_told)
         await p.open()
         await p.open_media()
