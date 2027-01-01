@@ -910,6 +910,24 @@ def test_a_place_in_doubt_as_the_goal_is_set_is_waited_for_too(tmp_path):
     assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"] * 2
 
 
+def test_a_place_lost_while_the_way_is_searched_gives_the_lease_back_at_once(tmp_path):
+    """No answer comes from a client that does not know where the truck is: a person who can say it waited 127 s for the lease."""
+    c, was, lost = Refusing(0), Refusing.must, [True]
+
+    async def must(kind, **f):
+        r = await was(c, kind, **f)
+        if kind == "goto_set" and lost:
+            lost.pop()
+            c.state["goto"].update(snap=None, ready=False, localize={"status": "lost"})
+        elif kind == "lease_release" and "handoff" not in f:
+            c.state["goto"]["localize"] = {"status": "accepted", "pose": [0.0, 0.0, 0.0]}  # the person said it
+        return r
+
+    c.must, began = must, time.monotonic()
+    assert there(tmp_path, c).start is not None and time.monotonic() - began < 30.0
+    assert [(k, f.get("handoff")) for k, f in c.asked if k != "goto_set"] == [("lease_request", None), ("lease_release", None), ("lease_request", None), ("lease_release", "goto")]
+
+
 def test_a_place_that_opens_every_time_is_not_asked_for_without_end(tmp_path, soon):
     c = Refusing(10**6)
     c.other = False

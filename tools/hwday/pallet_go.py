@@ -747,7 +747,7 @@ def not_ready(g):
     if loc.get("status") == "accepted":
         return "차가 지도에서 달릴 수 있는 구역 밖에 있음 — 원격조종으로 구역 안에 옮기고, 조종권을 반납하세요"
     return (f"차 위치를 모름({loc.get('reason') or 'not_localized'}) — 차를 세워 두고 화면에 '위치 잡힘'이 나오기를 기다리세요. "
-            "안 나오면 화면의 [차 자리 찍기로]로 차가 있는 자리를 누르세요")
+            "흐리게 그린 자리가 나오고 맞으면 [여기가 맞습니다]를, 아니면 지도에서 차가 있는 자리를 직접 놓으세요")
 
 
 async def drop_ahead(c, a, until):
@@ -1041,7 +1041,15 @@ async def goto(c, a, way=None, wait=True):
         return await place_again(c, a, way, wait, NoPlace(str(no)))
     say(f"갈 곳: 렌즈가 앞면 앞 {BEFORE_M} m, 뒷바퀴 축이 지도 ({goal[0]:.2f}, {goal[1]:.2f}) {a.pallet[2]:.0f}°. 길을 찾습니다", big=True)
     try:
-        await until(lambda g: (g.get("snap") or {}).get("goal_id") == gid, ANSWER_S, lambda: "길 찾기의 답이 안 옴")
+        def answered(g):
+            return (g.get("snap") or {}).get("goal_id") == gid
+
+        def astray(g):  # no answer comes before its place is known again, and the person who can say it needs the lease (whole run 2027-01-01: 127 s)
+            return (g.get("localize") or {}).get("status") in ("lost", "none")
+
+        await until(lambda g: answered(g) or astray(g), ANSWER_S, lambda: "길 찾기의 답이 안 옴")
+        if not answered(view()):
+            return await place_again(c, a, way, wait, NoPlace("길을 찾는 사이 차 자리를 모르게 됨"))
         snap = view()["snap"]
     except NoAnswer:
         snap = {"reason": "no_answer"}

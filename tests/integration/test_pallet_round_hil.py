@@ -984,6 +984,7 @@ def test_a_loaded_truck_that_no_place_holds_for_goes_on_once_a_person_says_it_is
                        "looks": [[q["where"], q["status"], q.get("reason"), q.get("seed"), q.get("inlier_fraction"), q.get("kept")] for q in looks]}, default=str)
     rt_evidence._line({"told": when}, {"told": told, "why": ev["why"], "tries": ev["tries"]})
     assert pressed_ and all(q["said"] == "ack" and q["off_m"] < 0.15 and q["off_deg"] < 3.0 for q in pressed_), told
+    assert pressed_[0]["s"] < 30.0, told  # the round held the lease for 127 s, waiting for a way from a place nobody knew
     assert pressed_[0]["stage"] == "lift" and len({tuple(g["goal"][:2]) for g in loaded}) == 1, told  # the same goal again
     judge(a, cam, ev)
 
