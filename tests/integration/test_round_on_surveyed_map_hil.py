@@ -2,12 +2,15 @@
 the explorer is driven through the empty room on paper, and a grid is counted from what its scans met and passed. What it never saw
 stays unknown, and the walls are as wide as the places the scans were laid at are out.
 
-How far those are out (``OUT``) is assumed, not taken from the truck's maps. Nothing here bends the map as a whole."""
+How far those are out (``OUT``) is taken so that the match's answers from its several starts lie as far apart as on the truck's own maps
+(``spread_m`` of its drives on 2026-12-28 to 30, 3584 looks: half of them under 1 to 5 mm, 90 % under 5 to 19 mm, 99 % under 30 to 36 mm);
+here under 0 to 24 mm and 1 to 29 mm in six rooms, a little worse; on the room as it is they all meet. ``ROUND_MAP_OUT`` ("0.015:0.0044") lays them worse. Nothing here bends the map as a whole."""
 
 import hashlib
 import io
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -26,7 +29,7 @@ from forklift_core.localization import slam_map  # noqa: E402
 from forklift_core.planning.hybrid_astar import PlannerConfig  # noqa: E402
 from forklift_core.survey.explore import ExploreConfig, Explorer  # noqa: E402
 
-OUT = (0.015, math.radians(0.25))  # m, rad (1 sigma): where a scan is laid on the map from where it was taken
+OUT = tuple(float(v) for v in os.environ.get("ROUND_MAP_OUT", "0.003:0.0005").split(":"))  # m, rad (1 sigma): where a scan is laid on the map from where it was taken
 APART = 0.3  # m between the scans the map keeps
 MET = 0.1  # of the beams into a cell, those that ended in it: occupied (Karto's)
 TWICE = 2  # beams into a cell before it is called either
@@ -58,7 +61,7 @@ def _cut(box):
 def counted(room, taken, seed):
     """(grid, x0, y0): -1 never seen, 0 free, 100 met, from the scans as they are laid."""
     rng, res = np.random.default_rng(seed), hil.RES
-    x0, y0 = mixed.LEFT_RIGHT[0] - 0.6, mixed.LOW - 0.6
+    x0, y0 = mixed.LEFT_RIGHT[0] - 0.6 - rng.uniform(0.0, res), mixed.LOW - 0.6 - rng.uniform(0.0, res)  # a wall falls anywhere in its cell
     w, h = (int(round((b - a + 1.2) / res)) for a, b in (mixed.LEFT_RIGHT, (mixed.LOW, mixed.TOP)))
     into, met = np.zeros(h * w, np.int64), np.zeros(h * w, np.int64)
     for pose in taken:
