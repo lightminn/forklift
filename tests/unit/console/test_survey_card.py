@@ -66,8 +66,8 @@ def test_every_end_the_explorer_can_have_has_its_words_on_the_card():
     legs = re.search(r'leg_end in \(([^)]*)\)\):\n\s+end = f"drive:', body)
     ends |= set(re.findall(r'"([a-z_]+)"', legs[1]))
     explore = (ROOT / "src" / "forklift_core" / "survey" / "explore.py").read_text(encoding="utf-8")
-    ends |= set(re.findall(r'self\.end = "([a-z_]+)"', explore)) | set(re.findall(r'self\.result = "return", "([a-z_]+)"', explore))
-    assert {"no_scans", "match_lost", "left_teleop", "handoff_timeout", "no_start_pose", "aborted", "partial",
+    ends |= set(re.findall(r'self\.end = "([a-z_]+)"', explore)) | set(re.findall(r'(?:result: str = |"all_seen", )"([a-z_]+)"', explore))
+    assert {"no_scans", "match_lost", "left_teleop", "handoff_timeout", "no_start_pose", "aborted", "partial", "complete",
             "state_stale"} <= ends
     card = (WEB / "js" / "survey.js").read_text(encoding="utf-8")
     # the bridge's own state always carries these: an explorer it started cannot end on them

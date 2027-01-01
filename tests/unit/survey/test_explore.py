@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 import explore_scenes  # noqa: E402
 from room_sim import FOOTPRINT, ISAAC_MOUNT, TRUCK_MOUNT, MOUNT, Room, coverage, run  # noqa: E402
 
+from forklift_core import kernels  # noqa: E402
 from forklift_core.planning import hybrid_astar  # noqa: E402
 from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult  # noqa: E402
 from forklift_core.survey import explore  # noqa: E402
@@ -549,3 +551,45 @@ def test_the_end_says_what_ended_it():
     assert ex.summary()["ended_by"] is None
     ex.go_home("match_lost", path_m=1.0)
     assert ex.ended_by == "match_lost"
+
+
+def test_a_look_round_does_not_stand_for_good_over_what_is_not_worth_its_way(request):
+    """That kept a corner from ever having been tried: the truck stood for the 7200 s it had (mock 2027-01-02, 5 of 40 rooms)."""
+    before = kernels.mode()
+    pytest.importorskip("numba")
+    kernels.set_mode("numba")
+    kernels.warm_route_search()  # as the survey's own process searches; the way is the same without, and takes 30 s
+    request.addfinalizer(lambda: kernels.set_mode(before))
+    room = Room(-1.5, 10.15, -4.21, 4.21, boxes=[(0.62, 1.18, -2.12, -1.13), (7.46, 8.74, 1.75, 2.77), (9.35, 9.97, 1.06, 1.61), (5.37, 6.03, 0.92, 1.48),
+                                                 (6.18, 6.9, -3.27, -1.74)])
+    planner = dataclasses.replace(PLANNER, curvature_limit_inv_m=0.252, primitive_length_m=0.5)
+    cfg = ExploreConfig(time_budget_s=7200.0, path_budget_m=1000.0, plan_deadline_s=5.0, home_in_bounds=True, zone_inset_per_m=0.05, zone_inset_max_m=0.6)
+    ex, path, _ = run(room, zone_of(room), (0.0, 0.0, 0.0), lambda z, s, h: Explorer(z, s, FOOTPRINT, planner, cfg, home_rear=h), max_steps=100,
+                      look_every_m=1.0, return_look_every_m=3.0)
+    p = np.asarray(path)
+    assert ex.end == "partial" and ex.ended_by == "rest_left" and math.hypot(*p[-1, :2]) < 0.35 and not room.overlaps(path)
+    assert np.hypot(*np.diff(p[:, :2], axis=0).T).sum() < 60.0
+
+
+@pytest.mark.parametrize("lengths, given_up", [((5.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0), False), ((7.0, 6.0, 7.0, 6.0, 7.0, 6.0, 7.0, 6.0), True)])
+def test_only_a_way_left_that_keeps_coming_out_longer_is_given_up(monkeypatch, lengths, given_up):
+    """Once longer, for what came into sight on the way, it is gone on with."""
+    ex, ways = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0)), list(lengths)
+    monkeypatch.setattr(ex, "_score", lambda *a: (1.0, 100))
+    monkeypatch.setattr(ex, "_explore", lambda *a: None)
+    monkeypatch.setattr(ex, "_no_longer", lambda plan, *a: plan)
+    monkeypatch.setattr(ex, "_prefix_leg", lambda plan: plan)
+    monkeypatch.setattr(ex, "_plan", lambda *a, **k: SimpleNamespace(success=True, status="success", length_m=ways.pop(0), poses=np.zeros((9, 3)), directions=np.ones(8)))
+    monkeypatch.setattr(ex, "_driven_length_m", lambda plan: plan.length_m)
+    monkeypatch.setattr(ex, "_return", lambda *a: explore.Decision("wait"))
+    ex.resume = {"cluster": (1, 1), "unknown_before": 0, "goal": (5.0, 0.0, 0.0)}
+    ex.map.scans = ex.cfg.min_scans
+    for _ in lengths:
+        if ex.resume is None:
+            break
+        ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0)
+        if ex.pending is not None:
+            ex.report("look", 1.0)
+            ex.pending = None
+    told = [e["event"] for e in ex.events]
+    assert ("resume_failed" in told) is given_up and bool(ex.failures) is given_up and (given_up or told.count("resume") == len(lengths))
