@@ -16,7 +16,7 @@ import { createOperateTask, dropOffer, isOperating, limitsOf, operateRequest, pu
 import { byOperating, createOperateKeep, holdsJob, operatePicture, operatingNow, otherMap } from "./operatepage.js";
 import { createPlaceKind, kindView } from "./placekind.js";
 import { drawPageMap, groundOf, wallCells } from "./pagemap.js";
-import { asDrawn, cameraWord, createPlatforms, drove, heldScan, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
+import { along, asDrawn, cameraWord, createPlatforms, drove, heldScan, inside, LOST, measured, overScan, platformView, putOnto, scanAsk, scanWord, settle, toKeep, under } from "./platforms.js";
 import { pageView, placeNote } from "./cards.js";
 import { displayState, poseWaiting } from "./placement.js";
 import { releasedField } from "./parts.js";
@@ -776,7 +776,7 @@ const ACT = {
   },
   goon() {
     const r = hub.status?.round;
-    const moved = (r?.why_code === "drop_unreachable" || r && dropTooHigh(r)) && marks.drop && String(marks.drop) !== String(r.drop);
+    const moved = (["drop_unreachable", "platform_unsure"].includes(r?.why_code) || r && dropTooHigh(r)) && marks.drop && String(marks.drop) !== String(r.drop);
     round.press("next", nowState(), { fields: moved ? { drop: marks.drop } : {} });
   },
   finish() {
@@ -790,6 +790,15 @@ const ACT = {
   oldround() { M.anew = false; },
   plat() { Object.assign(P, { on: true, failed: false, spot: false, tap: null, camera: P.camera.busy ? P.camera : {} }); },
   platsee() { measurePlatform(); },
+  async resee() { // the platform the round stands before, not seen where it is drawn: measured, and the place on it goes along
+    const drop = marks.drop ?? hub.status?.round?.drop, on = drop && under(platforms.list, drop, BOX);
+    const was = on && { ...on };
+    ACT.plat();
+    if (on) platforms.pick(on.id);
+    await measurePlatform();
+    const p = was && platforms.list.find((q) => q.id === was.id);
+    if (p?.measured) marks.set("drop", along(was, p, drop));
+  },
   platround() { // the picked one, or the next one touched
     if (platforms.picked) goRound(null);
     else P.spot = true;

@@ -3,6 +3,8 @@
 // it the finger in map metres and draws.
 //
 // {id, x, y, deg, deep, wide, high}: the middle on the map, deep along deg, wide across it, high above the floor; metres.
+// measured: the camera put it where it is; moved or turned by hand since, it did not. The round tool asks before it puts a pallet on one it
+// does not see and nobody measured (tools/hwday/pallet_put.py).
 // unseen: the edges the truck could not see as it went round to measure it: where it guesses them, until a person sets them.
 
 const rad = (deg) => (deg * Math.PI) / 180;
@@ -27,6 +29,8 @@ export const inside = (p, at) => { const [a, b] = into(p, at); return Math.abs(a
 // as tools/hwday/pallet_go.py stands_on; null: the floor
 const LEAST_HIGH = 0.02;
 export const under = (list, [x, y, deg], box) => list.find((p) => p.high >= LEAST_HIGH && inside(p, [x + (box.deep / 2) * Math.cos(rad(deg)), y + (box.deep / 2) * Math.sin(rad(deg))])) ?? null;
+// a place [x, y, deg] on the platform ``was``, as the platform is now
+export const along = (was, p, [x, y, deg]) => [...outOf(p, into(was, [x, y])).map(cm), Math.round((deg + p.deg - was.deg) * 10) / 10];
 // A place to put down on ``p``, set square to it with the face just inside the edge the truck comes over: further in than 8 cm the
 // truck meets the platform before the forks are in. The way it was marked says which edge. As it was on one too small for that.
 const LIP = [0.01, 0.07];
@@ -68,8 +72,8 @@ export function wallAngle(cells, [x, y], within = NEAR_M) {
 }
 
 // as the hub keeps one (live/site_platforms.py), and back
-export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high, ...(p.unseen?.length ? { unseen: [...p.unseen] } : {}) });
-export const asDrawn = ({ id, pose, depth_m, width_m, surface_m, unseen }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m, ...(unseen?.length ? { unseen } : {}) });
+export const toKeep = (p) => ({ id: p.id, pose: [p.x, p.y, rad(p.deg)], depth_m: p.deep, width_m: p.wide, surface_m: p.high, ...(p.unseen?.length ? { unseen: [...p.unseen] } : {}), ...(p.measured ? { measured: true } : {}) });
+export const asDrawn = ({ id, pose, depth_m, width_m, surface_m, unseen, measured: by }) => ({ id, x: pose[0], y: pose[1], deg: Math.round((pose[2] * 1800) / Math.PI) / 10, deep: depth_m, wide: width_m, high: surface_m, ...(unseen?.length ? { unseen } : {}), ...(by ? { measured: true } : {}) });
 const setBy = (p, ...edges) => { if (p.unseen) p.unseen = p.unseen.filter((e) => !edges.includes(e)); };
 
 // What the camera has before the truck (tools/hwday/pallet_look.py platform: metres and rad from the rear axle), as platforms on the
@@ -96,7 +100,7 @@ export function measured(got, truck, list, picked, newId) {
     const [px, py] = place(d);
     const far = old && ["back", "left", "front", "right"][(Math.round((p.deg - old.deg) / 90) + 8) % 4]; // the side of it that is its far one from here
     const guess = deep === null && (!old || old.unseen?.includes(far)); // nobody said how deep
-    return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d, ...(guess ? { unseen: ["back"] } : {}) };
+    return { ...p, id: old?.id ?? newId(), x: px, y: py, deep: d, measured: true, ...(guess ? { unseen: ["back"] } : {}) };
   });
 }
 // whether the truck drove between two states of the console: by the wheels' counts, else by its place. Standing, its place on the map alone may be put right by some cm
@@ -243,7 +247,9 @@ export function createPlatforms({ walls = () => [], newId }) {
       drag = null;
       if (!p) return null;
       if (how === "draw" && (p.deep < LEAST || p.wide < LEAST)) { this.remove(p.id); return null; }
-      return was && JSON.stringify(was) === JSON.stringify(p) ? null : p; // only looked at: another page's change of it stands
+      if (was && JSON.stringify(was) === JSON.stringify(p)) return null; // only looked at: another page's change of it stands
+      if (how === "move" || how === "turn") p.measured = false; // where a hand put it
+      return p;
     },
     add(p) { list = [...list.filter((q) => q.id !== p.id), { ...p }]; },
     put(p) { list = list.map((q) => (q.id === p.id ? { ...p } : q)); },

@@ -80,6 +80,14 @@ def _unseen(rows, sides) -> list:
             for b, s in zip(rows[:PLATFORMS_MAX], told, strict=False) if _pose(b, 6) is not None]
 
 
+def _measured(rows, by) -> list:
+    """Whether the camera put each of ``_platforms(rows)`` on the map, False where the client does not say."""
+    if not isinstance(rows, list):
+        return []
+    told = by if isinstance(by, list) and len(by) == len(rows) else [False] * len(rows)
+    return [m is True for b, m in zip(rows[:PLATFORMS_MAX], told, strict=False) if _pose(b, 6) is not None]
+
+
 def _outline(v) -> list | None:
     """goto_set's ``outline``: [front, rear, half width] from the rear axle (m) of the truck with what it carries; None
     when malformed."""
@@ -359,7 +367,8 @@ class GotoSession:
                          "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
                          "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates")),
                          "platforms": _platforms(msg.get("platforms")),
-                         "platforms_unseen": _unseen(msg.get("platforms"), msg.get("platforms_unseen"))}
+                         "platforms_unseen": _unseen(msg.get("platforms"), msg.get("platforms_unseen")),
+                         "platforms_measured": _measured(msg.get("platforms"), msg.get("platforms_measured"))}
         if self.place is not None and st == "accepted" and msg.get("taken") == self.place["place_id"]:
             self.place = None  # answered: the client worked it in and knows where the truck is
         snap = msg.get("snap")
