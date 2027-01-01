@@ -79,6 +79,7 @@ PLACE_S = 300.0  # ... and where the truck stands, the drive under way: not WAY_
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 SERVES = None  # whether a place the map drive moved the goal to, (x, y, rad) of the rear axle on it, is worth going to
 KEEP_OFF = ()  # boxes the drive over the map goes round besides (platform_scan.py): [x, y, rad, depth, width]
+BACK_ON = None  # whether a drive that ended for this reason is mended by a little way straight back rather than by waiting (pallet_put.py home)
 MISSED = True  # one that ended within SPOT is good enough to look from (pallet_put.py: None)
 OUT_M = 0.05  # the deeper tip out behind the pallet by more is not lifted with (3 mm ended the round of 2026-12-23)
 ROOM_M = 0.03  # a way shorter than this shows the camera nothing new
@@ -1244,6 +1245,8 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
         if ended.get("end") == "failed" and ended.get("reason") in NEAR_ENOUGH and here is not None and MISSED is not None and in_reach(p):
             say(f"  {why}, 그래도 팔레트를 볼 수 있는 자리라 이어 갑니다")
         else:
+            if ended.get("end") == "failed" and BACK_ON is not None and BACK_ON(ended.get("reason")):
+                raise NoWay(ended["reason"])
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
             way.since = way.since if way.n else time.monotonic()  # the first drive's own time is not time without getting on
             for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]))

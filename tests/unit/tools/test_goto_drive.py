@@ -1249,6 +1249,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.outlines = []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
+    c.behind_m = lambda: 1.25
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
     for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "nearer_for", "look_again", "live_stood",
                  "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on"):
@@ -2166,9 +2167,14 @@ def test_with_no_way_left_the_blocks_are_forgotten_and_it_is_planned_once_more(m
 
 def test_a_way_blocked_again_and_again_ends_the_goal_with_its_own_reason(monkeypatch):
     """Each leg got 0.2 m on, so none counted as a leg without progress: the blocked legs have a limit of their own."""
-    c = _blocked_client(monkeypatch, no_way_with_bars=True, creep=0.2)
+    c, told = _blocked_client(monkeypatch, no_way_with_bars=True, creep=0.2), []
+
+    async def status(gid, phase, **f):
+        told.append((phase, f))
+    c.status = status
     rec = _go(c, 9.0)
     assert c.legs == [1] * gd.BLOCKED_LEGS_MAX and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+    assert told[-1][0] == "failed" and told[-1][1]["behind_m"] == 1.25 and not any("behind_m" in f for _, f in told[:-1])
     # forgotten for good each time, not left out of one search only (Codex impl r1 P2-4)
     assert [len(b) for b in c.plans] == [0] + [1, 0] * (gd.BLOCKED_LEGS_MAX - 1)
     assert all(leg["blocked_way"][3] == 1 for leg in rec["legs"])  # the last one's too

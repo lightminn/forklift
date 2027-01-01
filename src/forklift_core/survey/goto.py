@@ -829,6 +829,18 @@ def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
     return not goal_has_heading or abs(math.remainder(pose[2] - goal[2], 2 * math.pi)) <= ARRIVE_RAD
 
 
+def clear_behind(scan, mount, rear_m: float, half_m: float = 0.33) -> float:
+    """How far straight back of the truck's rear end a standing scan, (ranges, angle_min, angle_increment), shows nothing in the truck's own
+    width (``half_m``: pallet_align's BESIDE). Two stray beams are left out: a leg at 0.5 m returns some fifty. A wall beside the truck is no
+    thing behind it, which the drive permission's first cells do not tell apart (Codex q126)."""
+    r, a0, da = scan
+    a, (mx, my, mw) = a0 + da * np.arange(len(r)) + mount[2], mount
+    with np.errstate(invalid="ignore"):
+        x, y = mx + r * np.cos(a), my + r * np.sin(a)
+        back = np.sort(-rear_m - x[(r >= 0.15) & (x < -rear_m) & (np.abs(y) <= half_m)])
+    return math.inf if len(back) < 3 else float(back[2])
+
+
 PASS_M = 0.10  # a leg ends at its nearest to the goal inside this: what is left of ARRIVE_M is for the stop and the look
 # a loaded truck's place, where its pallet is put down: gone by farther aside or more askew than this, the rest of the way, which ends on
 # it, is driven (of 121 such drives in the mock 119 ended within 4.2 cm; the other two put their pallet 16 and 17 cm aside, 2027-01-01)

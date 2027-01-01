@@ -113,7 +113,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
         def pallet():  # with the truck from raised to about to be lowered
             rel, before_ = None, 0
-            lowerings = lambda: sum(f.read_text().count('"e": "lower"') for f in (base / "logs").glob("*_pallet_put_*.jsonl"))  # noqa: E731
+            lowerings = lambda: sum(f.read_bytes().count(b'"e": "lower"') for f in (base / "logs").glob("*_pallet_put_*.jsonl"))  # noqa: E731
             while p.poll() is None:
                 try:
                     done = json.loads((looks / "round.json").read_text())["done"]
@@ -774,19 +774,25 @@ def test_a_block_met_on_the_way_in_is_not_pushed(run, tmp_path):  # noqa: F811
     judge(a, cam, ev)
 
 
+CRAWL_MPS = 0.06  # the speed wanted over a stroke's last centimetres; a start into something is on its way to 0.18
+
+
 def pushed_how(a, k):
     """From the block on: s and m (as asked) the drive was on with the wheels standing, longest at a stretch; the most a wheel drew then, A, and
-    for how long at a stretch it drew over 4 A."""
+    for how long at a stretch it drew over 4 A. Not the last centimetres of a stroke, asked for at a crawl from a stand short of its end: the
+    wheels stand there with nothing before them too, until the asked speed has grown to what starts them (1.34 s, 3.2 A: HIL 2027-01-01)."""
     longest = asked = 0.0
-    since, was = None, 0.0
+    since, was, fast = None, 0.0, False  # fast: more than a crawl was asked for in this stand
     for f in sorted(k.logs.glob("*_pallet_*.jsonl")):
         for x in map(json.loads, f.read_text().splitlines()):
             t = x["mono_ns"] / 1e9
             if t < k.at[0] or x["e"] != "tick":
                 continue
             if x["cmd"] > 0.0 and abs(x["speed"]) < 0.005:
-                since, m = (t, 0.0) if since is None or t - was > 0.3 else (since, m + x["cmd"] * (t - was))
-                longest, asked, was = max(longest, t - since), max(asked, m), t
+                since, m, fast = (t, 0.0, False) if since is None or t - was > 0.3 else (since, m + x["cmd"] * (t - was), fast)
+                was, fast = t, fast or x["want"] > CRAWL_MPS
+                if fast:
+                    longest, asked = max(longest, t - since), max(asked, m)
             else:
                 since = None
     top = over = 0.0

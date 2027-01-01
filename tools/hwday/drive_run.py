@@ -905,6 +905,8 @@ async def connected(a, log):
     async with s.connect(url + "/api/v1/control", origin=f"http://127.0.0.1:{a.port}",
                          max_size=None, open_timeout=5, close_timeout=1, proxy=None) as ws:
         c = Client(ws, log)
+        c.track = float(vehicle.track_m)
+        c.m_per_count = [2.0 * math.pi * r_ / n_ for r_, n_ in zip(vehicle.wheel_radius_m, vehicle.counts_per_wheel_rev, strict=True)]
         reader = asyncio.create_task(c.read())
         await c.send({"t": "hello", "api": "console/1", "client_id": s.ME})
         try:
@@ -945,8 +947,6 @@ async def connected(a, log):
             say("조종권 받음. " + ("서 있는지 확인하고 끝냅니다" if there else "무장합니다"))
             st = s.Steer(c, vehicle.steering, c.state["limits"]["curvature_inv_m"])
             c.hold_of = st.of_measured
-            c.track = float(vehicle.track_m)
-            c.m_per_count = [2.0 * math.pi * r_ / n_ for r_, n_ in zip(vehicle.wheel_radius_m, vehicle.counts_per_wheel_rev, strict=True)]
             if a.kind == "k":
                 c.k_cap = K_CAPS[a.number - 1]
             if there:  # nothing is left to drive: that nobody came between and that it stands, and no arming
