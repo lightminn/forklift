@@ -68,6 +68,7 @@ LOOK_S, LOOK_N = 8.0, 5  # waited for at most, the drawn one is taken then; fram
 # at 0.30 m and 15 deg 12 mock rounds of 27 put the pallet where it was drawn, 13 to 36 cm over the real one's edge (2027-01-01)
 OFF_DRAWN = (0.60, 25.0, 0.15)
 LOOKS, AGAIN_BACK_M = 3, 0.30  # looks from where it stands until one has it, and how far back it is looked at from once more
+CAMERA_AGAIN_S = 2.0  # s between two looks no answer came to
 RESTANDS = 2  # lined up anew at most so often where the pallet would hang over
 MIDDLE_IN_M = 0.03  # the pallet's middle at least so far inside what was seen, or it is not let down there unasked
 CORNER_ON_DEG = 20.0  # the way in this far from square to its side: the edges seen are not told apart
@@ -171,16 +172,15 @@ def off_drawn(platform, heading, here, seen, others=()):
     if abs(heading - w) > math.radians(CORNER_ON_DEG):
         return None, "corner_on"
     along, across = (width, depth) if q % 2 else (depth, width)
-    edges, aside = seen["edges"], 0.0
+    edges, aside, wider = seen["edges"], 0.0, seen["width_m"] - across
     if seen.get("misfit", 0.0) >= pl.MISFIT:  # not one rectangle: a box against its front moved that 21 cm, both sides and the width as drawn
         return None, "misfit"
     if "front" not in edges or not {"left", "right"} & set(edges):
         return None, "edges"
-    if {"left", "right"} <= set(edges):
-        if abs(seen["width_m"] - across) > OFF_DRAWN[2]:
-            return None, "width"
-    else:  # by the side that is in the picture
-        aside = (across - seen["width_m"]) / 2 * (-1.0 if "left" in edges else 1.0)
+    if wider > OFF_DRAWN[2] or {"left", "right"} <= set(edges) and wider < -OFF_DRAWN[2]:
+        return None, "width"
+    if not {"left", "right"} <= set(edges):  # by the side that is in the picture
+        aside = -wider / 2 * (-1.0 if "left" in edges else 1.0)
     x, y, to = after(here, after(seen["front"], (0.0, aside, 0.0)))
     fx, fy = px - along / 2 * math.cos(w), py - along / 2 * math.sin(w)
     turn = math.remainder(to - w, 2 * math.pi)
@@ -200,13 +200,12 @@ def along_of(platform, deg):
 
 def middle_over(seen, here, face, along, sh):
     """Whether the pallet's middle, its face at ``face`` (x, y, deg), would come over what the camera saw from ``here`` (taken to be as deep as
-    ``along``), by the edges it saw."""
+    ``along``): where the picture ends before an edge, as far as it goes."""
     fx, fy, fw = after(here, seen["front"])
     w = math.radians(face[2])
     dx, dy = face[0] + sh.depth / 2 * math.cos(w) - fx, face[1] + sh.depth / 2 * math.sin(w) - fy
     u, v, half = dx * math.cos(fw) + dy * math.sin(fw), dy * math.cos(fw) - dx * math.sin(fw), seen["width_m"] / 2 - MIDDLE_IN_M
-    return ("front" not in seen["edges"] or MIDDLE_IN_M < u < along - MIDDLE_IN_M) and ("left" not in seen["edges"] or v < half) and (
-        "right" not in seen["edges"] or v > -half)
+    return MIDDLE_IN_M < u < along - MIDDLE_IN_M and abs(v) < half
 
 
 async def platform_seen(c, a, on_m, **more):
@@ -257,9 +256,13 @@ async def goto(c, a):
     def there():
         return [[*after(moved, p), *p[3:]] for p in told or ()]
 
+    def which():
+        """Which of ``told`` is gone to."""
+        return there().index(put["platform"])
+
     def by_camera():
-        """Whether the platform gone to was put on the map by the camera; not said: by hand."""
-        return any(m for p, m in zip(there(), eyed or (), strict=False) if p[:3] == put["platform"][:3])
+        """Whether it was put on the map by the camera; not said: by hand."""
+        return bool((eyed or [])[which():][:1] == [True])
 
     def drop():
         """Asked at every way planned: the platforms come with the truck's place on the map."""
@@ -284,7 +287,7 @@ async def goto(c, a):
             if f.get("confirm"):
                 raise NoStand(f"놓을 자리에 못 섬: 가장 가까운 자리가 {math.dist(f['snap_pose'][:2], f['goal']):.2f} m 떨어져 있음 — 자리를 다시 정하세요")
             f = {**f, "avoid": [], "outline": outline(sh), **room_asked(put)}
-            pg.note(a, drive_to={"goal_id": f["goal_id"], "at": a.at, "stand": stand, "moved": moved, "last": last, "farther": farther, "here": here, "platforms": told, "eyed": eyed,
+            pg.note(a, drive_to={"goal_id": f["goal_id"], "at": a.at, "stand": stand, "moved": moved, "last": last, "farther": farther, "here": here, "sight": sight, "platforms": told, "eyed": eyed,
                                   "goal": [*f["goal"], f["yaw"]]})
         return await must(kind, **f)
 
@@ -327,11 +330,12 @@ async def goto(c, a):
         x, y, turn = pose[0], pose[1], pose[2] - pw
         return [x - px * math.cos(turn) + py * math.sin(turn), y - px * math.sin(turn) - py * math.cos(turn), math.degrees(turn)]
 
-    here, last, g, seen, by = None, 0, {"ended": {}}, None, None  # last: how often it was lined up anew
+    here, last, g, by = None, 0, {"ended": {}}, None  # last: how often it was lined up anew
+    sight = None  # [what was last seen there, the truck's pose then]: a look that shows nothing says nothing against it
 
     def told_so():
         """A person was asked about this platform, as it is drawn now, and went on."""
-        return pg.noted(a).get("unsure") == put["platform"]
+        return pg.noted(a).get("unsure") == told[which()]
 
     def as_drawn():
         """The platform was not made out: put down where it is drawn, unless the pallet may fall there: what was seen is not under its middle, or
@@ -339,12 +343,12 @@ async def goto(c, a):
         face = straight_on(face_from(here), way_on(), turn=pw)
         if told_so():
             say("이어 가라고 하여 지도에 그린 자리에 놓습니다")
-        elif middle_over(seen, here, face, along_of(put["platform"], a.at[2]), sh) if seen else last or by_camera():
+        elif middle_over(*sight, face, along_of(put["platform"], a.at[2]), sh) if sight else by_camera():
             say("플랫폼을 카메라로 못 맞춤: 지도에 있는 자리로 이어 갑니다")
         else:
-            pg.note(a, unsure=put["platform"])
-            c.put("platform_unsure", seen=seen, face=face, pose=here)
-            raise End(f"{'카메라에 보이는 것이 지도의 플랫폼과 다름' if seen else '손으로 그린 플랫폼이 카메라에 안 보임'} — 그린 자리에 내리면 팔레트가 떨어질 수 있습니다. "
+            pg.note(a, unsure=told[which()])
+            c.put("platform_unsure", seen=sight, face=face, pose=here)
+            raise End(f"{'카메라에 보이는 것이 지도의 플랫폼과 다름' if sight else '손으로 그린 플랫폼이 카메라에 안 보임'} — 그린 자리에 내리면 팔레트가 떨어질 수 있습니다. "
                       "카메라로 다시 재거나, 그린 자리에 그대로 내리려면 이어 가기: pallet_round.py next")
 
     def way_on():
@@ -356,7 +360,7 @@ async def goto(c, a):
     if ours:
         # begun again while the drive of this stage stands for its watch: to where that one goes, not to where the first one went
         a.at, moved, last, stand = was_to["at"], tuple(was_to["moved"]), was_to["last"], was_to["stand"] and tuple(was_to["stand"])
-        farther = was_to.get("farther", 0.0)
+        farther, sight = was_to.get("farther", 0.0), was_to.get("sight")
         spot, here = (c.state["goto"].get("snap") or {}).get("pose") or drop(), was_to["here"]
         a.placed_by = "arrived"
     while True:
@@ -401,10 +405,13 @@ async def goto(c, a):
             seen, by = await platform_seen(c, a, put["on_m"]), None
             why = "no_answer" if seen is None else "not_seen"
             if seen:
-                by, why = off_drawn(put["platform"], math.radians(a.at[2]), here, seen, [p for p in there() if p[:3] != put["platform"][:3]])
+                others, sight = [p for k, p in enumerate(told) if k != which()], [seen, list(here)]
+                by, why = off_drawn(put["platform"], math.radians(a.at[2]), here, seen, others)
             c.put("platform_look", seen=seen, moved=by, why=why, took_s=round(time.monotonic() - t0, 2), drawn=put["platform"], pose=here)
-            if by is not None or seen is None:
+            if by is not None or seen is None and by_camera():
                 break
+            if seen is None:  # the camera may be on its way up again
+                await pg.rest(c, CAMERA_AGAIN_S)
         if by is None:
             if seen is not None and not last and not farther and not told_so():
                 farther = AGAIN_BACK_M

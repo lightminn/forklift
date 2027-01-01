@@ -108,7 +108,10 @@ const newPlatformId = () => `p${Date.now().toString(36)}${(platformNo += 1).toSt
 const platforms = createPlatforms({ walls: () => wallCells(P.site), newId: newPlatformId });
 const tellPlatform = (what, kind, platform) => {
   Object.assign(P, { sent: P.sent + 1, failed: false }); // said until the next change
-  said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => Object.assign(P, { sent: P.sent - 1 }, r.ok ? {} : { failed: true, kept: null })); // not kept: the hub's list again
+  return said(what, hub.send(kind, { platform: { map_id: P.id, ...platform } })).then((r) => { // not kept: the hub's list again
+    Object.assign(P, { sent: P.sent - 1 }, r.ok ? {} : { failed: true, kept: null });
+    return r.ok;
+  });
 };
 const keepPlatform = (p) => {
   if (!p) return;
@@ -118,24 +121,29 @@ const keepPlatform = (p) => {
   platforms.put(q);
   tellPlatform("플랫폼", "platform_put", { platform: toKeep(q) });
 };
-async function measurePlatform() { // the one before the truck, where the camera has it: the truck stands, nothing moves
-  const map = P.id;
-  if (P.camera.busy) return;
+const cameraSays = (word, warn = true) => { P.camera = { word, warn }; return null; };
+async function measurePlatform(on = null) { // the one before the truck, where the camera has it: the truck stands, nothing moves. on: that one is meant, the platforms not drawn on
+  const map = P.id, shown = () => (on || P.on) && P.id === map;
+  if (P.camera.busy) return null;
   let r, at, moved;
   for (let left = MEASURES; left > 0; left -= 1) { // driven meanwhile: measured anew from where it stands now
     const [was, stood] = [truckAt(), session.state];
-    if (!was) return void (P.camera = { word: cameraWord("no_place"), warn: true });
+    if (!was) return cameraSays(cameraWord("no_place"));
     P.camera = { busy: true };
     r = await said("카메라로 재기", hub.send("platform_measure"));
     moved = drove(stood, session.state, was, truckAt());
     at = truckAt() ?? (moved ? null : was); // its place as it is known now: that may have been put right while it stood
-    if (!r.ok || !moved || !P.on || P.id !== map) break;
+    if (!r.ok || !moved || !shown()) break;
   }
   P.camera = {};
-  if (!P.on || P.id !== map) return;
-  if (!r.ok || moved) return void (P.camera = { word: cameraWord(r.ok ? "moved" : r.why), warn: true });
-  const got = measured(r.got, at, platforms.list, platforms.picked?.id, newPlatformId);
-  got.forEach((p) => { platforms.add(p); tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) }); });
+  if (!shown()) return null;
+  if (!r.ok || moved) return cameraSays(cameraWord(r.ok ? "moved" : r.why));
+  const got = measured(r.got, at, platforms.list, (on ?? platforms.picked)?.id, newPlatformId);
+  if (on) got[0] = { ...got[0], id: on.id };
+  got.forEach((p) => platforms.add(p));
+  const kept = await Promise.all(got.map((p) => tellPlatform("플랫폼", "platform_put", { platform: toKeep(p) })));
+  if (on && !kept.every(Boolean)) return cameraSays("잰 플랫폼을 저장하지 못했습니다. 연결을 보고 다시 재세요.");
+  if (on) return cameraSays("카메라로 다시 쟀습니다. 내릴 곳도 잰 플랫폼에 맞춰 옮겼습니다.", false) ?? got[0];
   platforms.pick(got[0].id);
   P.camera = { word: r.got.parts?.length ? "카메라로 잰 자리입니다. 다르면 끌어서 고치세요." : "앞 모서리와 너비는 카메라로 쟀습니다. 뒤쪽 끝은 안 보여 깊이는 짐작한 값이니 재서 적으세요.", warn: !r.got.parts?.length };
 }
@@ -791,13 +799,10 @@ const ACT = {
   plat() { Object.assign(P, { on: true, failed: false, spot: false, tap: null, camera: P.camera.busy ? P.camera : {} }); },
   platsee() { measurePlatform(); },
   async resee() { // the platform the round stands before, not seen where it is drawn: measured, and the place on it goes along
-    const drop = marks.drop ?? hub.status?.round?.drop, on = drop && under(platforms.list, drop, BOX);
-    const was = on && { ...on };
-    ACT.plat();
-    if (on) platforms.pick(on.id);
-    await measurePlatform();
-    const p = was && platforms.list.find((q) => q.id === was.id);
-    if (p?.measured) marks.set("drop", along(was, p, drop));
+    const drop = marks.drop, on = drop && under(platforms.list, drop, BOX);
+    if (!on) return void cameraSays("내릴 곳이 플랫폼 위에 있지 않습니다. 플랫폼 위로 끌어 옮기세요.");
+    const was = { ...on }, p = await measurePlatform(was);
+    if (p && marks.drop) marks.set("drop", along(was, p, marks.drop, BOX));
   },
   platround() { // the picked one, or the next one touched
     if (platforms.picked) goRound(null);
@@ -1115,7 +1120,7 @@ function draw() {
     now: now(), hasLease: session.hasLease, clientId, doingBefore: S.doingBefore, map: { ...B, task: survey, name: B.title, handsOn: B.hands },
     move: { relives: S.r !== null, task: round, marks, offers, placed: Boolean(st?.goto && gotoPose(st.goto)), watched: M.watched && !scanning(), anew: M.anew,
       high: goes(standing(hub.status?.round?.pallet, mostHigh().pick)),
-      raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
+      resaw: P.camera, raised: { pallet: standing(marks.pallet, mostHigh().pick), drop: standing(marks.drop, mostHigh().put) }, front, kinds },
     spot: { task: going, tells: round, place: spot.place, sent: G.sent, moved: G.moved, nudging: G.nudge, lacks: G.lacks === null ? 0 : now() - G.lacks, relives: S.r !== null },
     oper: operates() ? { st: ran.shown(hub.status), live: runNow() !== null, task: oper, marks: operateMarks(), kinds, offers, walls, anew: ran.anew, elsewhere: M.elsewhere !== null && M.elsewhere === startPlaces(runNow())?.id,
       notes: [...limitsOf({ pallet: marks.pallet, drop: marks.drop, platforms: platforms.list, hub: hub.status, most: mostHigh().put }), ...front] } : null };
@@ -1136,6 +1141,7 @@ function draw() {
     marks.clear();
   }
   if (v.marks?.length === 1 && marks.drop === null) for (const k of ["pallet", "drop"]) marks.set(k, r[k]);
+  if (r?.state === "running" && !P.on) P.camera = {}; // gone on with: what it measured before is said no more
   Object.assign(M, { can: v.marks ?? null, offers: v.marks?.length === 2 ? offered(offers, operates() ? operateMarks() : marks) : null, pick: v.choice ?? (v.pick && round.job === null ? placesOf(st) : null), pickFor: v.pick === "here" ? "place" : v.pick,
     pickId: v.choice ? startPlaces(runNow())?.id ?? null : null });
   const left = countdown((st?.armed ? waitWords(st.why)?.left : null) ?? readyIn(st));

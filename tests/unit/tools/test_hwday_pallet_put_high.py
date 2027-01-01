@@ -641,8 +641,8 @@ def test_one_marked_as_far_off_as_a_person_may_is_taken_to_where_it_is(by):
 
 @pytest.mark.parametrize("edges, face, over", [
     (("front", "left", "right"), [3.80, 1.0, 0.0], True), (("front", "left", "right"), [3.40, 1.0, 0.0], False), (("front", "left", "right"), [3.80, 1.36, 0.0], False),
-    (("front", "left", "right"), [4.15, 1.0, 0.0], False), (("front", "left"), [3.80, 0.60, 0.0], True), (("front", "left"), [3.80, 1.36, 0.0], False),
-    (("left", "right"), [3.40, 1.0, 0.0], True)])
+    (("front", "left", "right"), [4.15, 1.0, 0.0], False), (("front", "left"), [3.80, 0.60, 0.0], False), (("front", "left"), [3.80, 1.36, 0.0], False),
+    (("left", "right"), [3.40, 1.0, 0.0], False), (("front",), [3.80, 1.0, 0.0], True), (("front",), [3.80, 1.36, 0.0], False)])  # no side seen: no farther than the picture
 def test_the_pallets_middle_over_what_was_seen(edges, face, over):
     here, real = (2.0, 1.0, 0.0), [4.0, 1.0, 0.0, 0.60, 0.70, 0.12]
     assert pp.middle_over(as_seen(here, real, 0.0, edges=edges), here, face, 0.60, SH) is over
@@ -661,7 +661,8 @@ class Eyes(Console):
 
     def __init__(self, looks, real, **f):
         super().__init__(**f)
-        self.looks, self.real, self.kept, self.looked, self.other, self.blind = looks, real, [], 0, False, 0  # blind: so many looks see nothing first
+        self.looks, self.real, self.kept, self.looked, self.other = looks, real, [], 0, False
+        self.says, self.id = lambda n: self.real, None  # where it has it in the n-th look (from 1); "none": it sees none, "late": no answer
         self.put = lambda e, **k: self.kept.append((e, k))
         (looks / "live.jpg").write_text("x")
 
@@ -669,9 +670,12 @@ class Eyes(Console):
         q = self.looks / "ask.json"
         if self.real is not None and q.exists():
             asked, here = json.loads(q.read_text()), self.state["goto"]["status"]["pose"]
+            self.looked, self.id = self.looked + (asked["id"] != self.id), asked["id"]
+            real = self.says(self.looked)
+            if real == "late":
+                return
             q.unlink()
-            self.looked += 1
-            got = None if self.real == "none" or self.looked <= self.blind else as_seen(here, self.real, here[2])
+            got = None if real == "none" else as_seen(here, real, here[2])
             (self.looks / "answer.json").write_text(json.dumps({"id": asked["id"], "ok": got is not None, "platform": got}))
 
 
@@ -743,11 +747,47 @@ def test_something_else_seen_there_is_not_taken_for_it_and_the_pallet_not_let_do
     assert look["why"] == "width" and put["platform"] == pytest.approx(drawn)
 
 
+def test_a_look_that_shows_nothing_takes_nothing_back_of_what_was_seen(tmp_path, monkeypatch):
+    """Seen not under the pallet's middle from the first stand, nothing from 30 cm farther back: judged by where the truck stood then."""
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, platform([4.0, 1.9, 90.0], 0.05, 0.12))
+    c.says = lambda n: c.real if n <= pp.LOOKS else "none"
+    with pytest.raises(pp.End, match="카메라에 보이는 것이 지도의 플랫폼과 다름"):
+        before(c, [drawn], tmp_path, monkeypatch)
+    assert c.looked == 2 * pp.LOOKS
+
+
+def test_gone_on_with_after_it_was_lined_up_anew_and_then_not_made_out(tmp_path, monkeypatch):
+    """Asked about the platform as it is on the map, not as it was seen that time: some mm apart the next time, the same question came again."""
+    monkeypatch.setattr(pp, "RESTANDS", 1)
+    drawn = platform(AT, 0.05, 0.12)
+    for k, tells in enumerate(("other", "mm")):
+        c = Eyes(tmp_path, [drawn[0] + 0.30 + 0.004 * k, *drawn[1:]])
+        c.says = lambda n, c=c: c.real if n == 1 else platform([4.0, 1.9, 90.0], 0.05, 0.12)  # from the second stand on
+        if tells == "other":
+            with pytest.raises(pp.End):
+                before(c, [drawn], tmp_path, monkeypatch, False)
+        else:
+            before(c, [drawn], tmp_path, monkeypatch, False)
+        assert len(goals_of(c)) == 2
+
+
+@pytest.mark.parametrize("gone", [1, 2])
+def test_a_camera_that_does_not_answer_at_first_is_asked_again_before_a_hand_drawn_one_is_asked_about(tmp_path, monkeypatch, gone):
+    monkeypatch.setattr(pp, "LOOK_S", 0.3)
+    monkeypatch.setattr(pp, "CAMERA_AGAIN_S", 0.05)
+    drawn = platform(AT, 0.05, 0.12)
+    c = Eyes(tmp_path, [drawn[0] - 0.02, *drawn[1:]])
+    c.says = lambda n: "late" if n <= gone else c.real
+    _, put, _ = before(c, [drawn], tmp_path, monkeypatch, False)
+    assert put["platform"][:3] == pytest.approx(c.real[:3], abs=1e-6) and len(goals_of(c)) == 1
+
+
 @pytest.mark.parametrize("blind, drives", [(1, 1), (pp.LOOKS, 2)])
 def test_one_not_seen_at_first_is_looked_at_again_and_then_from_farther_back(tmp_path, monkeypatch, blind, drives):
     drawn = platform(AT, 0.05, 0.12)
     c = Eyes(tmp_path, [drawn[0] - 0.02, *drawn[1:]])
-    c.blind = blind
+    c.says = lambda n: "none" if n <= blind else c.real
     _, put, look = before(c, [drawn], tmp_path, monkeypatch, False)
     assert put["platform"][:3] == pytest.approx(c.real[:3], abs=1e-6) and c.looked == blind + 1 and len(goals_of(c)) == drives
 

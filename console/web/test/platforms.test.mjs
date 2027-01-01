@@ -250,8 +250,12 @@ test("the camera measured it until a hand puts it elsewhere; its sizes set by ha
 });
 test("a place on a platform goes along with it", () => {
   const was = { id: "a", x: 2, y: 1, deg: 0, deep: 1, wide: 0.8, high: 0.05 };
-  assert.deepEqual(along(was, { ...was, x: 2.3, y: 0.8 }, [1.6, 1.1, 3]), [1.9, 0.9, 3]);
-  assert.deepEqual(along(was, { ...was, deg: 90 }, [1.6, 1, 0]), [2, 0.6, 90]);
+  const box = { half: 0.15, deep: 0.3 }, near = (got, want) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 0.011, `${got} ${want}`));
+  const place = [1.55, 1.1, 0];
+  near(along(was, was, place, box), place);
+  near(along(was, { ...was, x: 2.3, y: 0.8 }, place, box), [1.85, 0.9, 0]);
+  near(along(was, { ...was, deg: 10 }, place, box), [2 - 0.45 * Math.cos(Math.PI / 18) - 0.1 * Math.sin(Math.PI / 18), 1 - 0.45 * Math.sin(Math.PI / 18) + 0.1 * Math.cos(Math.PI / 18), 10]);
+  for (const deg of [90, 180, -90]) near(along(was, { ...was, deg, deep: deg === 180 ? 1 : 0.8, wide: deg === 180 ? 0.8 : 1 }, place, box), place); // another side of it named its front
 });
 test("a side the camera never saw stays marked until a person sets it", () => {
   const kept = { id: "a", pose: [2, 1, 0], depth_m: 1, width_m: 0.8, surface_m: 0.03, unseen: ["back", "left"] };

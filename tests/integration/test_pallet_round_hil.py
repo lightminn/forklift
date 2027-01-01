@@ -153,9 +153,11 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
     home = seen_from(kept["began"], a["truth"])
-    onto = put and [b for b in cam.boards if past_edge_m(b, goes, None) <= 0.0]  # the place asked for is on one: judged by the one that stands there
-    edge = past_edge_m(cam.platform or onto[0], last, cam.shape) if onto else None
-    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "past_edge_m": None if edge is None else round(edge, 3), "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
+    # asked for on a platform of the map: judged by the one that stands there, as far off as it is from where it was drawn
+    drawn = put and next((q["pose"] for q in platforms if past_edge_m([*q["pose"], q["depth_m"], q["width_m"]], on(goes, (cam.shape.depth / 2, 0.0, 0.0)), None) <= 0.0), None)
+    real = drawn and (cam.platform or min(cam.boards, key=lambda b: math.dist(b[:2], drawn[:2])))
+    edge, drawn_off = (past_edge_m(real, last, cam.shape), [math.dist(real[:2], drawn[:2]), abs(math.degrees(math.remainder(real[2] - drawn[2], 2 * math.pi)))]) if drawn else (None, [0.0, 0.0])
+    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "past_edge_m": edge, "drawn_off": drawn_off, "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
                 "stood": stood(a["truth_path"], state["tries"]), "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x],
                 # the loop's cycles over 60 ms late [s after the last look was asked for, ms], and what the process stood still for itself
                 "late": [[since(cam.at, x["ns"] / 1e9), round(x["gap_ms"] or 0.0), x["ms"]] for x in a["slow"] if (x["gap_ms"] or 0.0) > 60.0][:20],
@@ -169,7 +171,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
 
 def past_edge_m(board, face, shape):
     """How far the pallet's corners are past the edges of the platform as it stands ([x, y, rad, depth, width, ...]), its face at ``face``;
-    ``shape`` None: the face's middle alone."""
+    ``shape`` None: that point alone."""
     far = -math.inf
     for a, b in [(0.0, 0.0)] if shape is None else [(u, v) for u in (0.0, shape.depth) for v in (-shape.width / 2, shape.width / 2)]:
         u, v, _ = seen_from(board[:3], on(face, (a, b, 0.0)))
@@ -211,10 +213,10 @@ def stages(k):
 def judge(a, cam, ev):
     assert ev["touched"] is None and a["page"]["code"] == 0, ev
     assert ev["done"][-1] == "home", ev
-    on_one = ev["past_edge_m"] is not None  # put on a platform: on it as it stands, wherever it was drawn (lead 2027-01-01)
-    assert not on_one or ev["past_edge_m"] <= 0.05, ev
-    for x, y, w in ([] if on_one else [ev["put_off"]]) + [ev["home_off"]]:  # the pallet where it was to go, the truck where it began
-        assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
+    assert ev["past_edge_m"] is None or ev["past_edge_m"] <= 0.05, ev  # put on a platform: on it as it stands, wherever it was drawn (lead 2027-01-01)
+    # the pallet where it was to go, as much farther as its platform is from where it was drawn; the truck where it began
+    for (x, y, w), (far, turned) in ((ev["put_off"], ev["drawn_off"]), (ev["home_off"], (0.0, 0.0))):
+        assert math.hypot(x, y) < 0.35 + far and abs(math.degrees(w)) < 12.0 + turned, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
 
@@ -468,7 +470,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
                for a_ in (0.0, cam.shape.depth) for b_ in (-cam.shape.width / 2, cam.shape.width / 2)]
     hangs = max(max(abs(p_) - 0.25, abs(q_) - 0.35) for p_, q_ in corners)
     print("HANGS_OVER_MM", round(hangs * 1000, 1), flush=True)
-    far = moved is not None and math.hypot(*moved[:2]) > 0.15 or moved is not None and abs(moved[2]) > 5.0  # as far off as a person may draw it: on it is what is asked
+    far = moved is not None and (math.hypot(*moved[:2]) > 0.15 or abs(moved[2]) > 5.0)  # as far off as a person may draw it: on it is what is asked
     assert far or -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < (0.0 if moved is None else 0.03), (u, v, turn, hangs)
     # lined up anew before one seen elsewhere, twice at most; back once to look again for one not seen, and there from where the round is gone on with
     assert set(spots) <= {"as_clicked"} and len(spots) <= (3 if moved is not None or asks else 2), spots

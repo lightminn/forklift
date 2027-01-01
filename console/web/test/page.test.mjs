@@ -464,7 +464,7 @@ test("a step cut with nothing to tell how far it got: what the person does first
   for (const m of [null, "STOPPED"]) { // a hand-drawn one the camera does not see: put down all the same, or measured anew
     const v = mover({ hub: { ...DRIVE, round: ENDED("platform_unsure", { why: "손으로 그린 플랫폼이 카메라에 안 보임 — 그린 자리에 내리면 …" }) }, ...(m ? { state: st({ mode: m, why: "operator_stop" }) } : {}) }).view();
     assert.match(v.text, /떨어질 수 있습니다/);
-    assert.deepEqual([v.go.label, v.go.act, ...v.side.map((b) => b[0])], ["그린 자리에 놓기", "goon", "resee", "anew"]);
+    assert.deepEqual([v.go.label, v.go.act, ...v.side.map((b) => b[0]), ...v.marks], ["그린 자리에 놓기", "goon", "resee", "anew", "drop"]);
   }
   assert.match(mover({ hub: { ...DRIVE, round: ENDED("by_hand", { why: "새 문장" }) } }).view().title, /하던 일이 멈췄습니다/);
 });

@@ -29,8 +29,11 @@ export const inside = (p, at) => { const [a, b] = into(p, at); return Math.abs(a
 // as tools/hwday/pallet_go.py stands_on; null: the floor
 const LEAST_HIGH = 0.02;
 export const under = (list, [x, y, deg], box) => list.find((p) => p.high >= LEAST_HIGH && inside(p, [x + (box.deep / 2) * Math.cos(rad(deg)), y + (box.deep / 2) * Math.sin(rad(deg))])) ?? null;
-// a place [x, y, deg] on the platform ``was``, as the platform is now
-export const along = (was, p, [x, y, deg]) => [...outOf(p, into(was, [x, y])).map(cm), Math.round((deg + p.deg - was.deg) * 10) / 10];
+// a place [x, y, deg] on the platform ``was``, on the same platform ``p`` as it is now, which may name another of its sides the front
+export const along = (was, p, [x, y, deg], box) => {
+  const turn = p.deg - was.deg - 90 * Math.round((p.deg - was.deg) / 90);
+  return settle(p, [...outOf({ ...p, deg: turn }, into({ ...was, deg: 0 }, [x, y])), deg + turn], box);
+};
 // A place to put down on ``p``, set square to it with the face just inside the edge the truck comes over: further in than 8 cm the
 // truck meets the platform before the forks are in. The way it was marked says which edge. As it was on one too small for that.
 const LIP = [0.01, 0.07];
