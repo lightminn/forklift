@@ -653,9 +653,14 @@ def get_ready() -> str:
 
 
 def search_told(job) -> None:
-    """The start's compile over; one that failed is said (the look then meets it itself)."""
-    if not job.cancelled() and job.exception() is not None:
+    """The start's compile over, and how the ways are searched from now; one that failed is said (the look then meets it itself)."""
+    if job.cancelled():
+        return
+    if job.exception() is not None:
         print(f"goto_drive: the compiled searches did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+    from forklift_core import kernels
+
+    print(f"goto_drive: the ways are searched {kernels.route_search()}", file=sys.stderr, flush=True)  # "python": several times slower
 
 
 def undecided(plan):

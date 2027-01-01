@@ -118,3 +118,14 @@ def test_the_process_ends_with_a_client_that_was_killed_in_a_decision(tmp_path):
     while Path(f"/proc/{pid}").exists() and time.monotonic() < end:
         time.sleep(0.05)
     assert not Path(f"/proc/{pid}").exists() and "Traceback" not in err, err
+
+
+def test_without_the_compiled_search_it_goes_on_in_python_and_says_so(monkeypatch, capfd):
+    monkeypatch.delenv("FORKLIFT_KERNELS", raising=False)
+    monkeypatch.setenv("NUMBA_DISABLE_JIT", "1")
+    a = da.DecideApart()
+    try:
+        assert a.decide(Asked()) == "python"
+    finally:
+        a.close()
+    assert "the ways are searched python" in capfd.readouterr().err
