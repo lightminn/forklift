@@ -225,6 +225,21 @@ def test_no_way_home_backs_by_what_the_lidar_sees_free_behind(tmp_path, monkeypa
     assert asked[0]["avoid"] == asked[-1]["avoid"]  # the pallet put down is gone round both times
 
 
+def test_the_way_home_that_turns_on_the_spot_is_asked_for_again_for_half_a_minute_not_five(tmp_path, monkeypatch):
+    usual, seen = pp.pg.WAY_S, []
+
+    async def goto(c, a, **k):
+        seen.append(pp.pg.WAY_S)
+        raise pp.pg.NoWay("no_path") if len(seen) == 1 else pp.End("way_blocked")
+
+    monkeypatch.setattr(pp.pg, "goto", goto)
+    c = GoConsole(snap=None)
+    c.state["odom_wheel"] = {"x_m": -0.1, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 1}
+    with pytest.raises(pp.End, match="way_blocked"):
+        home(tmp_path, c, told={"behind": [0.45, 9.9, 0.0, 0.0, 0.0, 1.0]})
+    assert seen == [usual, pp.BACK_TRY_S] and pp.pg.WAY_S == usual
+
+
 @pytest.mark.parametrize(("free", "gone"), [(None, 0.30), (1.0, 0.30), (0.35, 0.20)])
 def test_the_back_for_a_way_home_ends_before_what_the_lidar_sees(rig, free, gone):
     (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))

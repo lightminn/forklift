@@ -1991,7 +1991,12 @@ class GotoClient:
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
                         made = [m for at, m in shorts if one_stand(at, pose, max(self.G.SHORT_M))]
                         walled = not leaves and goal.get("narrow") and len(made) >= WALL_SHORTS
-                        if (again or not leaves and not in_row) and in_row < 3:
+                        if goal.get("turns"):
+                            # the last resort of one with hardly any room, short moves in itself: held twice at one place with no way round,
+                            # whoever asked is told (HIL 2027-01-01: seven legs, four goals, 600 s on one spot)
+                            if again:
+                                end, reason = "failed", "way_blocked"
+                        elif (again or not leaves and not in_row) and in_row < 3:
                             farther = walled and not any(m[2] > max(self.G.SHORT_M) for m in made)  # once; with no room for it as many short ones again
                             for far in (False,) if not walled else () if not farther else (True, False)[:1 + (len(made) < 2 * WALL_SHORTS)]:
                                 nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves,

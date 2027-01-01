@@ -2144,6 +2144,19 @@ def test_a_wall_with_no_way_round_in_an_aisle_ends_the_goal_for_another_plan(mon
         assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and len(c.legs) == legs, (wall, c.legs)
 
 
+def test_a_way_that_turns_on_the_spot_held_twice_with_no_way_round_ends_the_goal(monkeypatch):
+    """The last resort on the way home: seven legs held at one place and the goal asked four times, 600 s (HIL 2027-01-01)."""
+    from forklift_core.planning import hybrid_astar
+
+    for leaves in (True, False):
+        c = _blocked_client(monkeypatch, no_way_with_bars=True)
+        monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+        c.leaves = lambda *a, leaves=leaves: leaves
+        c.short_move = lambda *a, **k: pytest.fail("no short move to the same place again")
+        rec = _go(c, 0.8, turns=True)
+        assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and len(c.legs) == 2, (leaves, c.legs)
+
+
 def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():
     ahead, back = {"sent": 0.45}, {"sent": -0.48}
     pm = lambda d, lim, why="occupied", **f: {"direction": d, "limit_mps": lim, "blocked": why, **f}  # noqa: E731

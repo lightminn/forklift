@@ -70,7 +70,7 @@ LOOK_S, LOOK_N = 8.0, 5  # waited for at most, the drawn one is taken then; fram
 # at 0.30 m and 15 deg 12 mock rounds of 27 put the pallet where it was drawn, 13 to 36 cm over the real one's edge (2027-01-01)
 OFF_DRAWN = (0.60, 25.0, 0.15)
 LOOKS, AGAIN_BACK_M = 3, 0.30  # looks from where it stands until one has it, and how far back it is looked at from once more
-BACK_TRY_S = 30.0  # the way back for that look is tried again for so long: it goes on without it
+BACK_TRY_S = 30.0  # the way back for that look is tried again for so long: it goes on without it. The way home that turns on the spot, too: then a person is called
 CAMERA_AGAIN_S = 2.0  # s between two looks no answer came to
 RESTANDS = 2  # lined up anew at most so often where the pallet would hang over
 MIDDLE_IN_M = 0.03  # the pallet's middle at least so far inside what was seen, or it is not let down there unasked
@@ -650,7 +650,7 @@ async def go_home(c, a):
             "BACK_ON": lambda why: why == "way_blocked" and bool(pg.narrow(a)) and int(pg.noted(a).get("backed") or 0) < HOME_BACKS
             and not pg.noted(a).get("no_room") and pg.holder(c) is None and behind(c, a) >= HOME_BACK_M - 1e-6
             and stands(c, a, pg.noted(a).get("away")) is not None,
-            **({"narrow": lambda a: {"turns": True}} if pg.noted(a).get("squeeze") and not pg.narrow(a) else {}),
+            **({"narrow": lambda a: {"turns": True}, "WAY_S": BACK_TRY_S} if pg.noted(a).get("squeeze") and not pg.narrow(a) else {}),
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     say(f"출발 자리로 돌아갑니다: 뒷바퀴 축이 지도 ({x:.2f}, {y:.2f}) {deg:.0f}°. 길을 찾습니다", big=True)
