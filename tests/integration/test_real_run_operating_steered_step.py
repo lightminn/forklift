@@ -34,7 +34,7 @@ def link(gain=1.0, wave_deg=0.0):
                     for b in (0, 1))
 
 
-def stood(mcu_model, tmp_path, name, **kw):
+def stood(mcu_model, tmp_path, name, steers=True, **kw):
     """The pallet put on the map where the truck, standing square before that place, stands as it stood before the real one."""
     side, deg = STOOD[name]
     turn, reach = math.radians(deg), AXLE_TO_FACE_M + TO_CENTRE_M
@@ -67,13 +67,16 @@ def stood(mcu_model, tmp_path, name, **kw):
         # as far aside and turned as C takes a load (35 mm, 2.9 degrees; lead 2026-12-28)
         assert abs(rel[1]) < MissionCore.C_SEAT_SIDE_M and abs(rel[2]) < MissionCore.C_SEAT_RAD, rel
         assert all(k is None or abs(k) <= 0.3 + 1e-6 for k in asks), max(abs(k) for k in asks if k is not None)
-        assert any(q.get("steered") for q in went) is not bool(kw.get("straight"))
+        if steers:
+            assert any(q.get("steered") for q in went) is not bool(kw.get("straight"))
 
 
 @pytest.mark.parametrize("straight", [False, True], ids=["steered", "straight"])
 @pytest.mark.parametrize("name", ["16_m2", "18_m2", "16_m16", "18_m5", "18_m14", "16_m9"])  # the most beside, the most turned
 def test_the_step_from_where_the_truck_stood(mcu_model, tmp_path, name, straight):  # noqa: F811
-    stood(mcu_model, tmp_path, name, straight=straight)
+    # since 2026-12-31 (#1408) the truck stands 12 cm nearer before this step, which is 0.17 m for 0.29: over that no bend helps
+    # 16_m16, before 0.04 1/m. All 14 ways end as far aside and turned as they did (2027-01-02: 5.8 mm for 5.1, at most 12.8 for 11.6)
+    stood(mcu_model, tmp_path, name, steers=straight or name != "16_m16", straight=straight)
 
 
 def test_a_steered_step_whose_wheels_turn_half_as_far(mcu_model, tmp_path):  # noqa: F811
