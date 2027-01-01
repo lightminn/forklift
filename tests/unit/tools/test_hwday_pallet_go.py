@@ -910,6 +910,41 @@ def test_a_place_in_doubt_as_the_goal_is_set_is_waited_for_too(tmp_path):
     assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"] * 2
 
 
+def test_the_look_ahead_refused_for_the_place_alone_waits_for_it_too(tmp_path, monkeypatch):
+    import pallet_put as pp
+
+    c, was, no = Refusing(0), Refusing.must, ["place_undecided"]
+
+    async def must(kind, **f):
+        if kind == "goto_set" and no:
+            raise pg.s.Refused(kind, {"reason": no.pop()})
+        return await was(c, kind, **f)
+
+    c.must = must
+    monkeypatch.setattr(pp, "on_platform", lambda *a, **k: None)
+    assert there(tmp_path, c, then=[1.0, 1.0, 90.0], aisle=None, beside=None).then is None and not no
+
+
+@pytest.mark.parametrize("waited", [False, True])
+def test_the_truck_moved_while_the_look_ahead_waited_is_looked_at_anew(tmp_path, monkeypatch, waited):
+    looks, c = [], Console()
+
+    async def here_already(*_):
+        looks.append(1)
+        return f"stand {len(looks)}"
+
+    async def drop_ahead(c, a, until):
+        c.first_gen += 2 * waited  # the lease was given back meanwhile
+
+    monkeypatch.setattr(pg, "here_already", here_already)
+    monkeypatch.setattr(pg, "drop_ahead", drop_ahead)
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": [0.0, 0.0, 0.0]}
+    monkeypatch.setattr(pg, "take", lambda c: asyncio.sleep(0))
+    monkeypatch.setattr(pg, "give_back", lambda c: asyncio.sleep(0))
+    a = there(tmp_path, c, then=[1.0, 1.0, 90.0])
+    assert a.start == f"stand {1 + waited}" and a.then is None
+
+
 @pytest.mark.parametrize("said", [False, True])
 @pytest.mark.parametrize("gone", [{"localize": {"status": "lost"}}, {"localize": {"status": "none"}}, {"child": False}])
 @pytest.mark.parametrize("which", [0, 1])
@@ -939,7 +974,7 @@ def test_no_answer_comes_from_a_client_that_is_lost_or_begun_again_and_the_lease
     monkeypatch.setattr(pp, "on_platform", lambda *a, **k: None)
     a = there(tmp_path, c, then=[1.0, 1.0, 90.0], aisle=None, beside=None)
     assert a.start is not None and a.then is None and time.monotonic() - began < 10.0
-    assert len(sets) == 2 + said and order.count("lease_request") == 2 + (said and which)  # given back once, and once more to begin anew
+    assert len(sets) == 2 + said and order.count("lease_request") == 2  # a lease taken only to be given back at once was judged from a state not yet told (Codex)
     drops = [f for f in sets if "outline" in f]
     assert len(drops) == 1 + (said and which == 0) and len({f["goal_id"] for f in sets}) == len(sets)
 
