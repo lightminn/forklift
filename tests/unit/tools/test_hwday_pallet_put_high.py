@@ -892,6 +892,53 @@ def test_it_stands_once_more_only_where_the_pallet_would_hang_over(tmp_path, mon
         assert look["moved"][0] == pytest.approx(0.0 if drives == 2 else -aside, abs=1e-6)
 
 
+class Crooked(Eyes):
+    """Its second arrival, from farther back, is ``turn`` deg off and ``m`` beside; the ones after it are ``then``."""
+
+    def __init__(self, *args, turn=-4.0, m=0.03, then=None, **f):
+        super().__init__(*args, **f)
+        self.second, self.then = (m, 0.0, math.radians(turn)), then
+
+    async def must(self, kind, **f):
+        if kind == "goto_set":
+            n = len(goals_of(self)) + 1
+            at = self.state["goto"]["status"]["pose"] if n > 1 else [0.0, 0.0, 0.0]
+            self.state["goto"]["localize"].update(status="accepted", pose=list(at))  # where it stands is known all along
+            self.at = self.second if n == 2 or n > 2 and self.then is None else (0.0, 0.0, 0.0)
+        return await super().must(kind, **f)
+
+
+def test_turned_by_the_look_from_farther_back_it_stands_before_the_platform_once_more(tmp_path, monkeypatch, capsys):
+    """Mock 2027-01-01: 4 deg off after the 0.3 m back, and straight in from there the pallet lay 9 to 16 cm beside its place, 5 cm over the edge."""
+    c = Crooked(tmp_path, "none", then="straight")
+    a, put, look = before(c, [platform(AT, 0.05, 0.12)], tmp_path, monkeypatch)
+    goals = goals_of(c)
+    assert len(goals) == 3 and goals[2] == pytest.approx(goals[0], abs=1e-6) and math.dist(goals[1], goals[0]) == pytest.approx(pp.AGAIN_BACK_M, abs=1e-6)
+    assert a.placed[0] == pytest.approx(AT[0], abs=0.002) and a.placed[2] == pytest.approx(AT[2], abs=0.1)
+    assert "cm 옆에 놓여서" in capsys.readouterr().out and dict(c.kept)["platform_restand"]["over"] is False
+
+
+def test_a_little_off_it_goes_straight_in(tmp_path, monkeypatch):
+    c = Crooked(tmp_path, "none", turn=-1.5, m=0.01)
+    before(c, [platform(AT, 0.05, 0.12)], tmp_path, monkeypatch)
+    assert len(goals_of(c)) == 2
+
+
+def test_it_stands_anew_twice_at_most_and_then_goes_in(tmp_path, monkeypatch):
+    c = Crooked(tmp_path, "none")
+    a, _, _ = before(c, [platform(AT, 0.05, 0.12)], tmp_path, monkeypatch)
+    assert len(goals_of(c)) == 2 + pp.RESTANDS and pp.pg.noted(a)["short"] is not None
+
+
+@pytest.mark.parametrize("reason", ["no_path", "way_blocked", "no_progress"])
+def test_a_way_to_stand_anew_that_ends_leaves_the_pallet_to_be_put_down_from_there(tmp_path, monkeypatch, capsys, reason):
+    monkeypatch.setattr(pp, "BACK_TRY_S", 0.0)
+    c = Crooked(tmp_path, "none")
+    c.ends = [("arrived", None), ("arrived", None), *[("failed", reason)] * 20]
+    a, _, _ = before(c, [platform(AT, 0.05, 0.12)], tmp_path, monkeypatch)
+    assert pp.pg.noted(a)["short"] is not None and "선 자리에서 이어 갑니다" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("snap", ["asks", "no_spot"])
 def test_no_room_to_stand_once_more_goes_on_from_where_it_stands(tmp_path, monkeypatch, capsys, snap):
     drawn = platform(AT, 0.05, 0.12, width=0.55)
