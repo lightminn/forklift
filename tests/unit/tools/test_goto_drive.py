@@ -2681,6 +2681,55 @@ def test_a_truck_another_program_moves_is_followed_and_looked_for_where_it_stand
     assert {e for e, _h in hand} == {gd.HAND_MOVING_S, gd.HAND_STANDING_S} and {h for _e, h in hand} == {"pallet_go"}
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_moved_again_and_again_while_it_is_looked_for_the_next_stand_is_looked_from_at_once(known):
+    """Lead 2027-01-01: small moves, each before the search was done, must not keep the truck from ever being found."""
+    import asyncio
+    from types import SimpleNamespace
+
+    looks, t0 = [], time.monotonic()
+    MOVES, STANDS, UNTIL = 0.1, 0.25, 1.4  # s: 4 cm and a stand, over and over; from then on it stands
+
+    def gone():
+        t = min(time.monotonic() - t0, UNTIL)
+        n, rest = divmod(t, MOVES + STANDS)
+        return 1.2 + 0.04 * (n + min(1.0, rest / MOVES)), rest >= MOVES or t >= UNTIL
+
+    async def nothing(*a, **k):
+        return None
+
+    async def look(where, whole=True, everywhere=False):
+        began, at = time.monotonic() - t0, gone()[0]
+        while time.monotonic() - t0 - began < 0.5:  # so long it searches
+            await asyncio.sleep(0.02)
+            if gone()[0] - at > 0.02:
+                looks.append((began, "left"))
+                return "left"
+        looks.append((began, "accepted"))
+        c.localized = True
+        c.belief.set((at, 0.0, 0.0), c.state())
+        c.matcher.driven_at_accept = c.belief.path_m
+        return "accepted"
+
+    def state():
+        c.p.closed_code = 1000 if time.monotonic() - t0 > 2.6 else None
+        return {**_state(gone()[0], 0.0, 0.0, driven=gone()[0]), "mode": "TELEOP", "lease": {"holder": "pallet_go"}, "goto": {"goal": None}}
+
+    c = _client(None)
+    c.p = SimpleNamespace(closed_code=None, open=nothing, open_media=nothing, until=nothing)
+    c.state, c.standing = state, lambda s=None: gone()[1]
+    c.belief.set((0.0, 0.0, 0.0), _state(0.0, 0.0, 0.0))
+    c.report, c.place_id, c.snapped, c.localized, c.doubt, c.rivals = {}, None, {}, known, None, []
+    c.matcher, c.kept_path = SimpleNamespace(driven_at_accept=0.0), 0.0
+    c.live, c.args = SimpleNamespace(off=None, misses=0), SimpleNamespace(live_fix=True, look_m=9.0)
+    c.look, c.report_localize, c.live_stood, c.track = look, nothing, lambda st: None, lambda s: c.belief.track(s)
+    c.live_step, c.by_hand, c.start_live = (lambda *a, **k: None), (lambda s: None), (lambda: None)
+    asyncio.run(gd.GotoClient.run(c))
+    left = [t for t, st in looks if st == "left"]
+    assert len(left) >= 3 and looks[len(left)][1] == "accepted", looks
+    assert looks[len(left)][0] < UNTIL + 0.2, looks  # not after DOUBT_S
+
+
 @pytest.mark.parametrize("wheel_s,least,most", [(0.0, 314.0, 316.0), (10.0, 314.0, 316.0), (400.0, 59.0, 61.0)],
                          ids=["the link lost", "a wheel back after 10 s", "a wheel gone for good"])
 def test_the_wait_for_a_stand_is_short_where_a_wheel_is_what_is_missing(monkeypatch, wheel_s, least, most):

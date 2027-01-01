@@ -60,6 +60,7 @@ BEST_AFTER = 3  # refused so often in a row, the page shows the best place so fa
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
 # with no goal, a match this often: while the operator drives, and while the truck stands (it may be carried)
 HAND_MOVING_S, HAND_STANDING_S = 1.0, 2.0
+AGAIN_S = {"accepted": 1.0, "left": 0.0}  # from one look to the next with no place known, 2 s else; "left": it moved, and was not looked for to the end
 DOUBT_S = 5.0  # between the looks for a truck that may not be where it is drawn
 # rolled this far since its last standing look by anyone but a goal (the operator's hands, the pallet round's program,
 # whoever holds the lease), the truck is looked for again where it next stands: the next goal plans from a place seen
@@ -776,7 +777,9 @@ class GotoClient:
         """Run ``fn`` off the event loop with the truck held at zero meanwhile (as the explorer plans)."""
         job = asyncio.get_running_loop().run_in_executor(None, fn)
         while not job.done() and self.p.closed_code is None:
-            self.state()  # a place shown meanwhile is noted where the truck was then
+            s, began = self.state(), getattr(self, "look_from", None)  # a place shown meanwhile is noted where the truck was then
+            if began is not None and not stood_still(began, wheel_of(s)):
+                self.look_left = True  # what this look finds would be thrown away: its search of the map ends (``look_map``)
             await self.hold_zero()
             await asyncio.sleep(0.05)
         return job.result() if job.done() else None
@@ -993,8 +996,11 @@ class GotoClient:
         like it (Codex loc r1 P1-1). So too a belief gone far from the encoders' (``live_fix.FAR``): a look at the
         belief alone would say yes to matches that pulled it aside. But for a place found before and followed since
         (``found_here``) the belief is tried first, on arriving too, and that is all when the scans fit there. Returns
-        the match's status ("accepted" / "refused" / "no_scans")."""
+        the match's status ("accepted" / "refused" / "no_scans"), or "left": the truck moved during the search of the whole map, which
+        ends then -- the next one begins as soon as it stands."""
+        self.look_from, self.look_left = None, False
         scans, at = await self.stand_scans()
+        self.look_from = wheel_of(at) if scans else None
         self.looks_n = getattr(self, "looks_n", 0) + 1
         rec = {"wall": time.monotonic(), "where": where, "scans": len(scans), "wheel": wheel_of(at),
                "stamps": getattr(self, "_last_stamps", None), "look_id": f"k{self.looks_n}"}
@@ -1172,6 +1178,10 @@ class GotoClient:
             # from where they said so: 4 cm and a look, again and again, is not the same place (Codex 2027-01-01 P1)
             self.told, self.best = (path if self.told is None else self.told) if rec.get("seed") == "told" else None, None
         else:
+            if "left_s" in rec:  # given up for the truck's moving: says nothing of the place
+                self.report["goto"]["looks"].append({**rec, "status": "refused"})
+                self.best = None  # of where it stood
+                return "left"
             self.refused_row += 1
             self.keep_best([near, *(r for _n, r in (getattr(got, "tried", None) or ()))], self.map_elsewhere if "map" in rec else (), path)
             rec.pop("kept", None)
@@ -1305,10 +1315,13 @@ class GotoClient:
         t0 = time.monotonic()
         got = await self.off_loop(lambda: self.G.localize_map(m, self.search, named, scans=scans, driven_m=path,
                                                               barred=self.ruled_out,
-                                                              cancel=lambda: self.p.closed_code is not None))
+                                                              cancel=lambda: self.p.closed_code is not None or getattr(self, "look_left", False)))
         if got is None:
             return None
         got, status = got
+        if getattr(self, "look_left", False):
+            rec.update(reason="moved", left_s=round(time.monotonic() - t0, 2))
+            return None
         self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
         self.map_elsewhere = [(tuple(float(a) + float(b) for a, b in zip(r.rear, r.correction, strict=True))
                                if r.status == "refused" else r.rear, self.G.share_of(r)) for n, r in got.tried if n == "map"]
@@ -1401,6 +1414,11 @@ class GotoClient:
                     await self.status(gid, "looking", pose=None if bp is None else list(bp),
                                       warning=word if word in ("lidar_off", "layer_dead") else "no_scans", waited_s=waited["waited_s"])
                 continue
+            if st == "left" and self.p.closed_code is None and self.in_control(self.state()):
+                if gid is not None:
+                    bp = self.belief.pose(self.state())
+                    await self.status(gid, "looking", pose=None if bp is None else list(bp))
+                continue  # pushed meanwhile: looked for again where it stands then, and it counts for nothing
             k += 1
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
                 return st
@@ -1647,7 +1665,7 @@ class GotoClient:
                     st = await self.look("start", everywhere=self.localized)  # the encoders restarted: anywhere
                     self.live_stood(st)
                     await self.report_localize()
-                    next_look = time.monotonic() + (1.0 if st == "accepted" else 2.0)
+                    next_look = time.monotonic() + AGAIN_S.get(st, 2.0)
             else:
                 if self.live is None:
                     self.start_live()
@@ -1657,9 +1675,10 @@ class GotoClient:
                 rolled = self.belief.path_m - max(self.matcher.driven_at_accept, self.kept_path)
                 if ((self.doubt is not None or rolled >= ROLLED_M) and not g.get("goal")
                         and self.standing(s) and time.monotonic() >= next_doubt):
-                    self.live_stood(await self.look("moved", everywhere=True))
+                    st = await self.look("moved", everywhere=True)
+                    self.live_stood(st)
                     await self.report_localize()
-                    next_doubt = time.monotonic() + DOUBT_S
+                    next_doubt = time.monotonic() + (0.0 if st == "left" else DOUBT_S)
             goal = g.get("goal")
             if goal and goal["goal_id"] not in self.asked:
                 self.asked[goal["goal_id"]] = time.monotonic()
