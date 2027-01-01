@@ -72,7 +72,7 @@ KEPT_SHARE = 0.8
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
 LOW_SHARE = 0.4
 LOW_RIVAL = 0.75  # ... unless another place of the whole map the encoders may have come to holds this much of what is held here
-# and this much more for each metre since the last match, standing or on the way: between two full looks of 2026-12-28 to 30, 53 of 55 ways
+# and this much more for each metre since the last match, standing or on the way: between two full looks of 2026-12-28 to 30, 54 of 55 ways
 # of 0.5 to 25 m end within it; 25 cm out after 6.2 m, a place right to 6 cm was refused (docs/plans/2027-01-01-encoders-out-by-the-way.md)
 LOW_SHIFT_PER_M = 0.04
 LOW_SHIFT_M, LOW_NEAR_M = 0.10, 8.0  # farther from the encoders' place only where what is seen within 8 m fits the walls as a look has to: 0.8 to 1.0 of it
@@ -349,14 +349,16 @@ def keep_here(client, s) -> None:
                         and abs(math.remainder(pose[2] - was[2], 2 * math.pi)) < 0.005):
         return
     client._here_next, client._here_was = now + 1.0, tuple(pose)
-    # the last look accepted in full and the path since, where one with less of it on the walls came after: ``look_low`` goes by it
-    b, m, full = client.belief, getattr(client, "matcher", None), getattr(client, "low_from", None)
-    full = None if full is None or m is None else [list(full[0][0]), b.path_m - full[1]]
+    # the last look accepted in full and the last match on the way, each with the path since: ``look_low`` goes by them
+    b, m, stood, live = client.belief, getattr(client, "matcher", None), getattr(client, "stood_at", None), getattr(client, "live_from", None)
+    full = getattr(client, "low_from", None) or (None if stood is None or m is None else (stood, m.driven_at_accept))
+    full, live = ([list(at[0][0]), b.path_m - at[1]] if at and at[0] and at[0][1] == b.restarts else None
+                  for at in (full, (live, getattr(client, "live_path", 0.0))))
     w = wheel_of(s)  # for one started again on the same console: the wheels since then are added (``resume_here``)
     try:
         tmp = Path(path).with_suffix(".tmp")
         tmp.write_text(json.dumps({"map_id": client.dmap.map_id, "rear": [round(float(v), 4) for v in pose],
-                                   "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None), "full": full,
+                                   "wheel": None if w is None else list(w), "epoch": getattr(getattr(client, "p", None), "epoch", None), "full": full, "live": live,
                                    "wall": time.time()}), encoding="utf-8")
         tmp.replace(path)
     except OSError as exc:
@@ -398,6 +400,8 @@ def resume_here(client, s) -> bool:
     client.stood_at, client.lost_at = (b.corr, b.restarts), 0.0
     if d.get("full"):
         client.low_from = ((tuple(d["full"][0]), b.restarts), -float(d["full"][1]))  # on this client's path, begun at that place
+    if d.get("live"):
+        client.live_from, client.live_path = (tuple(d["live"][0]), b.restarts), -float(d["live"][1])
     client.report["goto"]["resumed"] = {"rear": [round(v, 4) for v in b.last], "since_m": round(w[4] - driven, 3)}
     return True
 

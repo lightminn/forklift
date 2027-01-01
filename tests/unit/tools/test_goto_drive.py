@@ -1526,7 +1526,8 @@ def test_a_client_started_again_begins_where_the_one_before_it_left_the_truck(tm
 
     def client(epoch=7, map_id="m1"):
         return SimpleNamespace(args=SimpleNamespace(here=tmp_path / "goto_here.json"), localized=False, dmap=SimpleNamespace(map_id=map_id),
-                               p=SimpleNamespace(epoch=epoch), belief=gd.Belief(), stood_at=None, lost_at=None, report={"goto": {}})
+                               p=SimpleNamespace(epoch=epoch), belief=gd.Belief(), stood_at=None, lost_at=None, report={"goto": {}},
+                               low_from=None, live_from=None, live_path=0.0)
 
     first, was = client(), _state(4.0, 0.5, 0.2, driven=31.0)
     assert not gd.resume_here(first, was)  # nothing kept yet
@@ -1546,6 +1547,13 @@ def test_a_client_started_again_begins_where_the_one_before_it_left_the_truck(tm
     gd.keep_here(first, was)
     c = client()
     assert gd.resume_here(c, now) and c.low_from == (((0.1, 0.2, 0.3), 0), -1.0)
+    assert c.live_from is None
+    first.low_from, first.stood_at, first.matcher = None, ((0.2, 0.2, 0.3), 0), SimpleNamespace(driven_at_accept=29.5)  # the last one in full,
+    first.live_from, first.live_path, first._here_next, first._here_was = ((0.3, 0.2, 0.3), 0), 30.6, 0.0, None  # and a match on the way since
+    gd.keep_here(first, was)
+    c = client()
+    assert gd.resume_here(c, now) and c.low_from == (((0.2, 0.2, 0.3), 0), -1.5)
+    assert c.live_from == ((0.3, 0.2, 0.3), 0) and c.live_path == pytest.approx(-0.4)
     first.disputed = True  # the operator: it is not there -- the next client is not to begin there either
     gd.keep_here(first, was)
     assert not gd.resume_here(client(), now) and gd.here_seed(tmp_path / "goto_here.json", "m1")

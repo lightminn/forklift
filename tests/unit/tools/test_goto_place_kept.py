@@ -242,6 +242,17 @@ def test_the_encoders_may_be_out_by_more_the_farther_they_carried_it(driven, mat
         assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.03)
 
 
+@pytest.mark.parametrize("matched, taken", [(True, True), (False, False)])
+def test_a_match_on_the_way_is_counted_from_with_its_own_place(matched, taken):
+    """30 cm off what the last stand says after 3 m, 8 cm off the match 0.1 m before."""
+    c, look, d = _round("changed_room")
+    here = c.stood_at
+    c.stood_at, d["wheel"][1][4] = (gd.compose((0.30, 0.0, 0.0), here[0]), here[1]), 3.0
+    if matched:
+        c.live_path, c.live_from = 2.9, (gd.compose((0.08, 0.0, 0.0), here[0]), here[1])
+    assert (look(1, spoil=_moved_on(0.45)) == "accepted") == taken
+
+
 def _far_wall_gone(r):
     """What is farther than 8 m meets something one or two metres nearer in three of four sectors, as the seats did."""
     return np.where(r > 8.0, r + np.array((0.0, -1.0, -1.9, -1.0))[np.arange(len(r)) // 25 % 4], r)
