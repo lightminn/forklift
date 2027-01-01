@@ -208,9 +208,10 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
     assert [f.get("narrow") for k, f in c.asked if k == "goto_set"] == [None] * 2 and [f.get("turns") for k, f in c.asked if k == "goto_set"] == [None, True]  # turning on the spot too, before a person
 
 
-@pytest.mark.parametrize(("free", "goals", "back"), [(None, 1, 0.30), (2.0, 1, 0.30), (0.46, 1, 0.30), (0.40, 2, 0.25), (0.25, 2, 0.10), (0.17, 2, None)])
+@pytest.mark.parametrize(("free", "goals", "back"), [(None, 1, 0.30), (2.0, 1, 0.30), (0.61, 1, 0.30), (0.59, 2, 0.30), (0.40, 2, 0.25), (0.25, 2, 0.10), (0.17, 2, None)])
 def test_no_way_home_backs_by_what_the_lidar_sees_free_behind(tmp_path, monkeypatch, free, goals, back):
-    """HIL 2027-01-01, mixed round 54: three times 0.30 m with 0.84 m behind it, into the wall."""
+    """HIL 2027-01-01, mixed round 54: three times 0.30 m with 0.84 m behind it, into the wall. Backed to 0.2 m of one not even a turn ahead
+    was let go, where from before it there was a way 20 cm off everything: turning on the spot is asked for first there (rounds 99 and 0.8 m)."""
     monkeypatch.setattr(pp.pg, "OFF_WAIT_S", 0.0)
     c = GoConsole(snap=None)
     c.state["odom_wheel"] = {"x_m": -0.1, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 1}
@@ -263,7 +264,8 @@ def test_out_of_the_pallet_it_goes_on_only_as_far_as_the_lidar_sees_free(rig, fr
     ("way_blocked", True, (0, 0), 3, 9.9, False),  # backed enough: waited for as ever
     ("way_blocked", True, (3000, 3000), 0, 9.9, False),  # it had got on its way
     ("way_blocked", True, (0, 0), 0, 0.2, False), ("way_blocked", True, (0, 0), 0, None, False),  # somebody behind it (Codex q126); not said
-    ("way_blocked", False, (0, 0), 0, 9.9, False), ("goal_missed", True, (0, 0), 0, 9.9, False)])
+    ("way_blocked", False, (0, 0), 0, 9.9, False), ("goal_missed", True, (0, 0), 0, 9.9, False),
+    ("way_blocked", "turns", (0, 0), 0, 0.5, True), ("way_blocked", "turns", (0, 0), 0, 0.2, False)])  # in the open, turning on the spot
 def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_first(tmp_path, monkeypatch, why, walls, turned, backed, behind, backs):
     """HIL 2027-01-01, a trailer's door of 1.35 m: seven drives of 50 s held by the wall beside the truck, not one of them moved."""
     class Held(Console):
@@ -281,8 +283,9 @@ def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_f
     c = Held()
     c.track = 0.53
     monkeypatch.setattr(pp.pg, "OFF_WAIT_S", 0.0)
-    (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": backed, "away": {"pose": [-1.74, 0.02, 0.0], "counts": [5, 5], "boot": 7}}))
-    a = home(tmp_path, c, away=None, near_walls=walls)
+    (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": backed, "squeeze": walls == "turns",
+                                                      "away": {"pose": [-1.74, 0.02, 0.0], "counts": [5, 5], "boot": 7}}))
+    a = home(tmp_path, c, away=None, near_walls=walls is True)
     assert (a.back_m == pytest.approx(0.30)) is backs and len([1 for k, _ in c.asked if k == "goto_set"]) == (1 if backs else 2)
     assert c.lease is None and pp.pg.BACK_ON is None
 

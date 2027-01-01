@@ -48,6 +48,7 @@ BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a litt
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
 STOOD_M = 0.02  # the wheels hardly turned since the pallet was left: the truck stands where it backed out to
+TURN_BEHIND_M = 0.45  # free behind, past what is kept: with less it is not backed before a way that turns on the spot was looked for
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
 # on a platform drawn on the map: raised before it, straight in over it, down until the lift's current says the blades are on it
@@ -638,11 +639,11 @@ def squeezed(a):
 
 async def go_home(c, a):
     """pallet_go.goto back to where the round began: empty, round the pallet put down. No way there from here: the lease given
-    back, and ``run`` backs a little (``a.back_m``) before the stage is begun again. Where the lidar does not see that much free behind, and
-    after the last of these, a way that also turns on the spot is looked for first, as far off things as ever; without one it backs by what is
-    free, and with nothing left a person is called. So too between walls when the way found is held by what stands beside the truck before it
-    has moved (HIL 2027-01-01: a door of 1.35 m, every way home bent towards its wall by 2 cm, seven drives of 50 s from the same place;
-    straight back there was 0.59 m), but for somebody or something behind it."""
+    back, and ``run`` backs a little (``a.back_m``) before the stage is begun again. Where that would bring it near to what the lidar sees
+    behind, and after the last of these, a way that also turns on the spot is looked for first, as far off things as ever; without one it
+    backs by what is free, and with nothing left a person is called. So too, turning so or between walls, when the way found is held by what
+    stands beside the truck before it has moved (HIL 2027-01-01: a door of 1.35 m, every way home bent towards its wall by 2 cm, seven drives
+    of 50 s from the same place; straight back there was 0.59 m), but for somebody or something behind it."""
     sh, drop, a.back_m = shape(a), a.pallet, 0.0
     x, y, deg = a.pallet = a.at
     mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
@@ -661,7 +662,7 @@ async def go_home(c, a):
     except pg.NoWay as why:
         n, held = int(pg.noted(a).get("backed") or 0), why.reason == "way_blocked"
         back = HOME_BACK_M if held else min(HOME_BACK_M, pg.free_behind(c, a))
-        turn = not held and not squeezed(a) and (n >= HOME_BACKS or back < HOME_BACK_M)
+        turn = not held and not squeezed(a) and (n >= HOME_BACKS or pg.free_behind(c, a) < TURN_BEHIND_M)
         if not held and not turn and why.reason != "no_spot" and n < HOME_BACKS and back < pg.ROOM_M and await pg.room_comes(c, a):
             back = min(HOME_BACK_M, pg.free_behind(c, a))
         if why.reason == "no_spot" or not turn and not held and (n >= HOME_BACKS or back < pg.ROOM_M):

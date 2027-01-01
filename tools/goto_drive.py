@@ -182,10 +182,9 @@ NARROW_BAR = 0.03, math.radians(1.5)
 BEHIND_AGE_S = 0.3  # s: what was seen behind by then is told with where the wheels are now
 BEHIND_KEEP_S, BEHIND_TURN = 5.0, math.radians(3.0)  # a thing seen there and then not: so long it is taken to stand there yet; turned more, it is elsewhere
 WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
-# the strokes of a goal that ``turns``, kept so much farther off things than the usual clearance, or as much of it as the ends leave: the
-# permission to drive holds a stroke 12-15 cm off what stands behind, and planned to the 10 of every way each was held short (HIL 2027-01-01:
-# 0.5 m before a wall the truck turned 2 deg at a go, six times over, and stood 470 s)
-TURNS_EXTRA_M = (0.05, 0.03, 0.015)
+# a goal that ``turns`` has its way looked for so much farther off things than every goal first, in turn: the lidar's marks stand 20-25 cm
+# before a wall, and a stroke planned nearer is held by the permission to drive (HIL 2027-01-01: 470 s on one spot, a wall 0.5 m behind)
+TURNS_EXTRA_M, TURNS_SHARES = (0.15, 0.10, 0.05), (0.25, 0.25, 0.25)
 HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
@@ -620,19 +619,17 @@ def way_search(goal: dict, nearer=()):
             if got is not None:
                 return got
             return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
+        tries, shares, first = [(config.clearance_m, kw.pop("occupancy", None)), *nearer], NARROW_SHARES[:len(nearer)], None
         if not goal.get("narrow"):
-            stands = hybrid_astar.make_checker(obstacles, footprint, bounds, kw.get("occupancy"))
-            ends = [(p.x_m, p.y_m, p.yaw_rad) for p in (start, end)]
-            config = dataclasses.replace(config, clearance_m=config.clearance_m + next(
-                (more for more in TURNS_EXTRA_M if all(stands.free(at, config.clearance_m + more) for at in ends)), 0.0))
-        first = None
-        for (clear, grid), share in zip(((config.clearance_m, kw.pop("occupancy", None)), *nearer), (*NARROW_SHARES[:len(nearer)], 1.0), strict=True):
+            tries, shares = [*((config.clearance_m + more, tries[0][1]) for more in TURNS_EXTRA_M), *tries], TURNS_SHARES
+        for (clear, grid), share in zip(tries, (*shares, 1.0), strict=True):
             until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
             got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
                                    occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
-            first = got if first is None or got.status == "timeout" else first  # out of time in one of them is not a no
+            # out of time in one of them is not a no, and one that may not even begin so far off things says nothing of the next
+            first = got if first is None or got.status == "timeout" or first.status == "invalid_start" else first
         return first
 
     return search
