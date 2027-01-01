@@ -129,6 +129,24 @@ def test_forks_told_to_be_down_by_the_look_for_the_platform_are_not_looked_at_ag
     assert pg.OVER_GOES_M[0] - 1e-9 <= lift.high - 0.10 <= pg.OVER_GOES_M[1] + 1e-9
 
 
+@pytest.mark.parametrize("lost", [False, True])
+def test_forks_up_already_are_not_raised_again_by_one_look_that_has_them_down(go, monkeypatch, lost):  # noqa: F811
+    """Tapped towards it, or the record of a raise lost, and then the platform's top taken for the floor by one look for it (Codex 2027-01-01)."""
+    lift = Lift(go, monkeypatch, 0.10, high=0.102 if lost else 0.085)
+    ask = lift.ask
+
+    async def seen(c, a, expect, wait, on_m=0.0):
+        g = await ask(c, a, expect, wait, on_m)
+        return {"over_m": None, "floor_m": 0.006} if on_m and len([x for x in lift.looks if x]) == (1 if lost else 2) else g
+
+    monkeypatch.setattr(pg, "ask", seen)
+    if lost:
+        pg.note(go.a, stage="raise", left_s=2.0, press=[1, 2])
+        monkeypatch.setattr(pg, "lift_drove", lambda *a, **k: None)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert pg.OVER_GOES_M[0] - 1e-9 <= lift.high - 0.10 <= pg.OVER_GOES_M[1] + 1e-9 and lift.pressed < 0.5
+
+
 @pytest.mark.parametrize("on", [0.03, 0.12])
 @pytest.mark.parametrize("fast", [0.85, 1.0, 1.15])
 @pytest.mark.parametrize("dead", [0.05, 0.06, 0.08, 0.10, 0.12])
