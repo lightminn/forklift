@@ -208,7 +208,7 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
     assert [f.get("narrow") for k, f in c.asked if k == "goto_set"] == [None] * 2 and [f.get("turns") for k, f in c.asked if k == "goto_set"] == [None, True]  # turning on the spot too, before a person
 
 
-@pytest.mark.parametrize(("free", "goals", "back"), [(None, 1, 0.30), (2.0, 1, 0.30), (0.61, 1, 0.30), (0.59, 2, 0.30), (0.40, 2, 0.25), (0.25, 2, 0.10), (0.17, 2, None)])
+@pytest.mark.parametrize(("free", "goals", "back"), [(None, 1, 0.30), (2.0, 1, 0.30), (0.55, 1, 0.30), (0.49, 2, 0.30), (0.40, 2, 0.25), (0.25, 2, 0.10), (0.17, 2, None)])
 def test_no_way_home_backs_by_what_the_lidar_sees_free_behind(tmp_path, monkeypatch, free, goals, back):
     """HIL 2027-01-01, mixed round 54: three times 0.30 m with 0.84 m behind it, into the wall. Backed to 0.2 m of one not even a turn ahead
     was let go, where from before it there was a way 20 cm off everything: turning on the spot is asked for first there (rounds 99 and 0.8 m)."""

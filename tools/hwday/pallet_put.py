@@ -48,7 +48,9 @@ BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a litt
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
 STOOD_M = 0.02  # the wheels hardly turned since the pallet was left: the truck stands where it backed out to
-TURN_BEHIND_M = 0.45  # free behind, past what is kept: with less it is not backed before a way that turns on the spot was looked for
+# free behind, past what is kept: with less a back of HOME_BACK_M ends within the lidar's marks, 20-25 cm before a wall, where not even a turn
+# ahead is let go (HIL 2027-01-01: 25 cm left behind, 6 rounds of 6 came home; 18 and 19 cm, none of 3). A way that turns on the spot first
+TURN_BEHIND_M = 0.37
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
 # on a platform drawn on the map: raised before it, straight in over it, down until the lift's current says the blades are on it
