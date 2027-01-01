@@ -2075,6 +2075,57 @@ def _drawn(at_m):
     return {"goto": {"localize": {"status": "accepted", "pose": [0.0, 0.0, 0.0], "platforms": [[mid, 0.0, 0.0, 0.4, 0.6, 0.12]]}}}
 
 
+def _behind(free, at=(0.0, 0.0, 0.0, 0), now=(0.0, 0.0, 0.0, 0)):
+    """The state with the lidar's word of ``free`` m behind, told with the wheels at ``at``; they are at ``now``."""
+    return {"goto": {"localize": {"behind": [free, *at]}}, "odom_wheel": dict(zip(("x_m", "y_m", "yaw_rad", "restarts"), now, strict=True))}
+
+
+def test_what_is_free_behind_goes_with_the_truck_until_it_has_turned():
+    c = SimpleNamespace(state={})
+    assert pg.behind(c) is None
+    q = math.pi / 2  # the wheels' own frame lies as it will
+    for at, now, want in (((0, 0, 0, 0), (-0.3, 0, 0.01, 0), 0.5), ((0, 0, 0, 0), (0.2, 0, 0, 0), 1.0), ((1, 1, q, 2), (1, 0.7, q, 2), 0.5),
+                          ((0, 0, 0, 0), (0, 0, 0.06, 0), None), ((0, 0, 0, 0), (0, 0, 0, 1), None)):
+        c.state = _behind(0.8, at, now)
+        assert pg.behind(c) == (None if want is None else pytest.approx(want))
+
+
+@pytest.mark.parametrize(("free", "went"), [(2.0, -0.30), (0.45, -0.30), (0.35, -0.20), (0.16, None), (0.0, None)])
+def test_a_shift_back_ends_before_what_the_lidar_sees_and_one_on_does_not_ask(go, monkeypatch, free, went):
+    legs = []
+
+    async def aimed(self, want, **_):
+        return want, 0.0
+
+    async def roll(leg, cmd, way, done, watch=None, speed=None):
+        legs.append(way * next(m for m in np.arange(0.0, 1.0, 0.01) if done(go.pose, m)))
+        return "arrived"
+
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.roll, go.pose, go.c.state = roll, (-2.0, 0.0, 0.0), _behind(free)
+    assert asyncio.run(go.shift(-0.30)) is (went is not None)
+    assert legs == ([] if went is None else [pytest.approx(went, abs=0.02)])
+    legs.clear()
+    assert asyncio.run(go.shift(0.30)) and legs == [pytest.approx(0.30, abs=0.02)]
+    assert go.can_aim((-2.0, 0.0, 0.0), 0.30, 0.0, 0.0) is (free >= 0.45) and go.can_aim((-2.0, 0.0, 0.0), 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("seen", "free"), [(0.5, True), (0.15, False)])
+def test_a_line_up_is_planned_round_what_the_lidar_sees_behind(go, seen, free):
+    """0.25 m aside at 1.3 m it backs to come onto the line: not into what stands there."""
+    go.pose, go.c.state = (-(0.35 + go.shape.axle_tip), 0.25, 0.0), _behind(seen)
+    box, = go.behind_box()
+    assert go.pose[0] - box.x_m - box.length_m / 2 == pytest.approx(go.footprint.rear_m + seen)
+    got = go.pa.plan_to_stand(go.pose, True, go.bounds, go.footprint, go.k, go.shape, others=[box], straights=(0.0,), plan_s=5.0)
+    if not isinstance(got, str):
+        rear = min(x for x, *_ in got[0]) - go.footprint.rear_m
+        assert rear > box.x_m + box.length_m / 2
+    go.c.state = _behind(3.0)
+    assert go.behind_box() == []
+    go.c.state, go.tight = _behind(seen), "AISLE"  # its other side is the ground's end already
+    assert go.behind_box() == [] and go.free_behind() == pytest.approx(seen - pg.AISLE_BEHIND_M)
+
+
 def test_a_platform_shortens_the_way_and_right_beside_it_is_looked_from_where_it_stands(go, monkeypatch):
     legs = []
 

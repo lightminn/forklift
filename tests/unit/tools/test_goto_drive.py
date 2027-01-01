@@ -360,6 +360,7 @@ def _bays_client():
     c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
+    c.behind_m = lambda: None
 
     async def off_loop(fn):
         return fn()
@@ -1424,11 +1425,12 @@ def test_an_aisles_usual_search_gets_more_time_after_the_quick_turns(monkeypatch
 def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_walls_alone():
     from types import SimpleNamespace as N
 
+    from forklift_core.planning import hybrid_astar as ha
     from forklift_core.survey import goto as G
 
     data = np.zeros((80, 80), np.int8)
     data[10:12], data[:10] = 100, -1  # a wall two rows deep, seen from above
-    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: ())
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: (), planner=ha.PlannerConfig(clearance_m=0.10))
     c.map_for = lambda *a: gd.GotoClient.map_for(c, *a)
     goal = {"goal": [2.0, 1.0], "narrow": 0.06, "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
     usual = c.map_for(goal, None).grid().occupied
@@ -1438,6 +1440,36 @@ def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_w
         assert grid.occupied[:, 10].all() and not grid.occupied[:, 11].any() and usual[:, 11].all()
         assert 0 < grid.occupied[:, 40:].sum() < usual[:, 40:].sum() and not (grid.occupied & ~usual).any()
     assert gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) == ()
+
+
+def test_a_goal_that_only_asks_for_turns_on_the_spot_keeps_as_far_off_things_as_every_goal():
+    """The way home with no room behind (HIL 2027-01-01, mixed round 54): no nearer to the walls or the pallet put down."""
+    from types import SimpleNamespace as N
+
+    from forklift_core.planning import hybrid_astar as ha
+    from forklift_core.survey import goto as G
+
+    data = np.zeros((80, 80), np.int8)
+    data[:10] = 100
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: (), planner=ha.PlannerConfig(clearance_m=0.10))
+    goal = {"goal": [2.0, 1.0], "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
+    grid = lambda **f: gd.GotoClient.map_for(c, {**goal, **f}).grid().occupied  # noqa: E731
+    assert (grid(narrow=0.10) == grid()).all() and grid(narrow=0.06).sum() < grid().sum()
+    assert gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.10}, None) == ()
+    assert gd.planner_for(c.planner, {"narrow": 0.10}) == c.planner
+
+
+def test_what_is_free_behind_is_told_with_where_the_wheels_were(monkeypatch):
+    import asyncio
+
+    c, look = _bays_client()
+    at = {**c.state(), "odom_wheel": {"x_m": 1.0, "y_m": 2.0, "yaw_rad": 0.5, "restarts": 3}}
+    c.state = lambda: at
+    monkeypatch.setattr(gd, "wheel_of", lambda s: (1.0, 2.0, 0.5, 3))
+    for seen, want in ((0.84, [0.84, 1.0, 2.0, 0.5, 3.0]), (None, None)):
+        c.behind_m = lambda seen=seen: seen
+        asyncio.run(c.report_localize())
+        assert c.said["behind"] == want
 
 
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):

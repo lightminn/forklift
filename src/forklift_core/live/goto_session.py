@@ -375,6 +375,7 @@ class GotoSession:
                          "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                          "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
                          "wheel": _pose(msg.get("wheel"), 4),  # x, y, yaw, restarts of the wheels' odometry the pose was told at
+                         "behind": _pose(msg.get("behind"), 5),  # so far straight back the lidar saw nothing, and ``wheel``'s four then
                          "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates")),
                          "platforms": _platforms(msg.get("platforms")),
                          "platforms_unseen": _unseen(msg.get("platforms"), msg.get("platforms_unseen")),

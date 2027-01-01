@@ -47,7 +47,6 @@ OUT_TIP_M = 0.05  # --aisle: out of the pallet at the least
 BACK_M = 0.75  # straight back out: from the depth in to CLEAR_TIP_M, and a little
 LATE_S, FIRST_ROW_S = 0.5, 1.0  # the lift's current: its newest row at most this old while pressed; the first within this
 ASIDE_M = 0.015  # how far beside the pockets' middle the way in may have ended: pallet_align's least gap at the pick
-BEHIND_M = 0.15  # left free behind the truck by that way back: the stop, and the scan's own error
 STOOD_M = 0.02  # the wheels hardly turned since the pallet was left: the truck stands where it backed out to
 HOME_BACK_M, HOME_BACKS = 0.30, 3  # no way home: so far straight back, and asked again from there, so often
 NEARER_M = (0.02, 0.20)  # short of the drop place by this much: that little way on before the lowering, once; the arrival is held to 0.15
@@ -631,18 +630,26 @@ def behind(c):
     return ((c.state.get("goto") or {}).get("status") or {}).get("behind_m") or 0.0
 
 
+def squeezed(a):
+    """Whether the way home may turn on the spot already: asked for so here, or as every goal between walls."""
+    return bool(pg.noted(a).get("squeeze")) or bool(pg.narrow(a))
+
+
 async def go_home(c, a):
     """pallet_go.goto back to where the round began: empty, round the pallet put down. No way there from here: the lease given
-    back, and ``run`` backs a little (``a.back_m``) before the stage is begun again. So too between walls when the way found is held by what
-    stands beside the truck before it has moved (HIL 2027-01-01: a door of 1.35 m, every way home bent towards its wall by 2 cm, seven drives of
-    50 s from the same place; straight back there was 0.59 m), but for somebody or something behind it."""
+    back, and ``run`` backs a little (``a.back_m``) before the stage is begun again. Where the lidar does not see that much free behind, and
+    after the last of these, a way that also turns on the spot is looked for first, as far off things as ever; without one it backs by what is
+    free, and with nothing left a person is called. So too between walls when the way found is held by what stands beside the truck before it
+    has moved (HIL 2027-01-01: a door of 1.35 m, every way home bent towards its wall by 2 cm, seven drives of 50 s from the same place;
+    straight back there was 0.59 m), but for somebody or something behind it."""
     sh, drop, a.back_m = shape(a), a.pallet, 0.0
     x, y, deg = a.pallet = a.at
     mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
             "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "BACK_ON": lambda why: why == "way_blocked" and bool(pg.narrow(a)) and int(pg.noted(a).get("backed") or 0) < HOME_BACKS
-            and not pg.noted(a).get("no_room") and pg.holder(c) is None and behind(c) >= HOME_BACK_M + BEHIND_M
+            and not pg.noted(a).get("no_room") and pg.holder(c) is None and behind(c) >= HOME_BACK_M + pg.BEHIND_M
             and stands(c, a, pg.noted(a).get("away")) is not None,
+            **({"narrow": lambda a: {"narrow": pg.GOTO_CLEAR_M}} if pg.noted(a).get("squeeze") and not pg.narrow(a) else {}),
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     say(f"출발 자리로 돌아갑니다: 뒷바퀴 축이 지도 ({x:.2f}, {y:.2f}) {deg:.0f}°. 길을 찾습니다", big=True)
@@ -651,13 +658,21 @@ async def go_home(c, a):
             setattr(pg, k, v)
         await pg.goto(c, a, wait=False)
     except pg.NoWay as why:
-        n = int(pg.noted(a).get("backed") or 0)
-        if why.reason == "no_spot" or n >= HOME_BACKS:
-            raise End(f"{why}" + (f" — {n * HOME_BACK_M:.2f} m 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
+        n, held = int(pg.noted(a).get("backed") or 0), why.reason == "way_blocked"
+        seen = None if held else pg.behind(c)
+        back = HOME_BACK_M if seen is None else min(HOME_BACK_M, seen - pg.BEHIND_M)
+        turn = not held and not squeezed(a) and (n >= HOME_BACKS or back < HOME_BACK_M)
+        if why.reason == "no_spot" or not turn and not held and (n >= HOME_BACKS or back < pg.ROOM_M):
+            raise End(f"{why}" + (f" — {n} 번 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
         if c.lease is not None:  # none left after a drive that ended
             await pg.give_back(c)
-        a.back_m, a.held = HOME_BACK_M, why.reason == "way_blocked"
-        say(f"  {why} — {HOME_BACK_M:.2f} m 곧게 물러난 뒤 다시 찾습니다 ({n + 1}/{HOME_BACKS})")
+        if turn:
+            pg.note(a, squeeze=True)
+            say(f"  {why} — 뒤로 물러날 자리가 모자라, 제자리에서 도는 길까지 찾습니다")
+            a.pallet = drop
+            return await go_home(c, a)
+        a.back_m, a.held = back, held
+        say(f"  {why} — {a.back_m:.2f} m 곧게 물러난 뒤 다시 찾습니다 ({n + 1}/{HOME_BACKS})")
         return
     finally:
         for k, v in was.items():
@@ -669,18 +684,25 @@ async def back_more(c, go, m):
     """Straight back by ``m``, the pallet put down before the truck."""
     kept = pg.noted(go.a).get("away") or {}
     go.pose = stands(c, go.a, kept) or (-(CLEAR_TIP_M + go.shape.axle_tip), 0.0, 0.0)
+    await pg.look_behind(c)
     m = -go.room(-m)
     held = getattr(go.a, "held", False)  # a way there is: waited for where it stands, if it cannot back
     if m < pg.ROOM_M:
         if held:
             pg.note(go.a, no_room=True)
             raise d.Again("뒤로 물러날 자리가 없어, 선 자리에서 길이 비기를 기다립니다")
+        if not squeezed(go.a):
+            pg.note(go.a, squeeze=True)
+            raise d.Again("뒤로 더 물러날 자리가 없어, 제자리에서 도는 길까지 찾습니다")
         raise End("집에 가는 길을 못 찾았고, 뒤로 더 물러날 자리도 없음")
     cmd = await go.straight()
     if cmd is None:
         if held:
             pg.note(go.a, no_room=True)
             raise d.Again("조향 유격을 못 밀어, 물러나지 않고 선 자리에서 길이 비기를 기다립니다")
+        if not squeezed(go.a):
+            pg.note(go.a, squeeze=True)
+            raise d.Again("조향 유격을 못 밀어 곧게 물러날 수 없어, 제자리에서 도는 길까지 찾습니다")
         raise End("조향 유격을 못 밀어 곧게 물러날 수 없음")
     leg, x0 = pg.Leg(go, "길이 나올 자리까지", m, steer_at=cmd), go.pose[0]
     leg.patient = True
@@ -1099,7 +1121,8 @@ async def withdraw(c, go):
     try:
         x1 = -(CLEAR_TIP_M + sh.axle_tip)
         least = OUT_TIP_M if getattr(go.a, "aisle", None) else go.pa.STAND_TIP_M  # an aisle's other side is a wall
-        x1 = min(-(least + sh.axle_tip), go.pose[0] + go.room(min(0.0, x1 - go.pose[0])))  # a platform behind ends it sooner
+        await pg.look_behind(c)
+        x1 = min(-(least + sh.axle_tip), go.pose[0] + go.room(min(0.0, x1 - go.pose[0])))  # a platform or anything else behind ends it sooner
         if not await go.back_out(watched=True, to=x1):  # it was all the way in, wherever a restart finds it
             raise End(f"{go.out_why} (포크 끝이 앞면 뒤 {max(0.0, -sh.tip(go.pose)) * 100:.0f} cm) — 사람이 봅니다")
         for _ in range(pg.JUMPS + 1):
@@ -1119,7 +1142,7 @@ async def withdraw(c, go):
         raise
     finally:
         telling.cancel()
-    left_behind(go, pose=None, down=True, out=True, backed=0, no_room=None)  # kept, so that a round broken off right here does not do it again
+    left_behind(go, pose=None, down=True, out=True, backed=0, no_room=None, squeeze=None)  # kept, so that a round broken off right here does not do it again
 
 
 def plan(a):

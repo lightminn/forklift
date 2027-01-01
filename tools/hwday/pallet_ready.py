@@ -171,7 +171,9 @@ async def lower(c, a):
 
 
 async def roll(c, st, a):
-    for n, (a.kind, a.number) in enumerate(ROLLS):
+    seen = pg.behind(c)  # back only where the lidar sees the room for it
+    ways = [r for r in ROLLS if r[0] != "back" or seen is None or seen >= r[1] + pg.BEHIND_M]
+    for n, (a.kind, a.number) in enumerate(ways):
         why = "굴렸는데 바퀴 카운트가 아직 확인 안 됨"
         try:
             await OWN["run"](c, st, a)
@@ -181,8 +183,8 @@ async def roll(c, st, a):
             return
         await c.neutral(1.0)
         c.put("not_counted", n=n + 1, way=a.kind, metres=a.number, why=why)
-        say(f"  바퀴가 아직 안 세어짐({why})" + ("" if n + 1 == len(ROLLS) else " — 반대쪽으로 조금 더 굴려 봅니다"))
-    raise End(f"앞뒤로 {len(ROLLS)}번 굴려 봤는데 바퀴가 안 세어짐({why}) — 바퀴가 도는지와 엔코더 선을 보고 이어 가세요")
+        say(f"  바퀴가 아직 안 세어짐({why})" + ("" if n + 1 == len(ways) else " — 반대쪽으로 조금 더 굴려 봅니다"))
+    raise End(f"앞뒤로 {len(ways)}번 굴려 봤는데 바퀴가 안 세어짐({why}) — 바퀴가 도는지와 엔코더 선을 보고 이어 가세요")
 
 
 async def run(c, st, a):

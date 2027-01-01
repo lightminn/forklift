@@ -1550,6 +1550,8 @@ class GotoClient:
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
         w = wheel_of(s)
         fields["wheel"] = None if w is None or pose is None else [float(v or 0) for v in w[:4]]
+        back = None if w is None else self.behind_m()  # for the pallet tools, which back out straight themselves
+        fields["behind"] = None if back is None else [back, *(float(v or 0) for v in w[:4])]
         fields["look"], fields["taken"] = self.last_look(), self.place_id
         drawn = self.platforms()  # for the pallet tools, which plan their last metres themselves
         fields["platforms"], fields["platforms_unseen"] = [p[:6] for p in drawn], [list(p[6]) for p in drawn]
@@ -1579,8 +1581,8 @@ class GotoClient:
         """``way_search``'s, of an aisle's goal."""
         from forklift_core.survey.goto import NARROW_TURN_M
 
-        if goal.get("narrow", 0.0) < NARROW_TURN_M:
-            return ()
+        if not NARROW_TURN_M <= goal.get("narrow", 0.0) < self.planner.clearance_m:
+            return ()  # one that only asks for the turns on the spot keeps as far off things as every goal
         return [(clear, self.map_for(goal, pose, pad).grid()) for clear, pad in NARROW_LESS]
 
     def map_for(self, goal: dict, pose=None, pad_m: float | None = None):
@@ -1594,7 +1596,7 @@ class GotoClient:
 
         dmap = self.dmap if pad_m is None else self.dmap.thinned()
         if pad_m is None:
-            pad_m = NARROW_PAD_M if goal.get("narrow", 0.0) >= NARROW_TURN_M else self.G.AVOID_PAD_M
+            pad_m = NARROW_PAD_M if NARROW_TURN_M <= goal.get("narrow", 0.0) < self.planner.clearance_m else self.G.AVOID_PAD_M
         if goal.get("avoid"):
             stands = None if pose is None else (pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m)
             dmap = dmap.avoiding(goal["avoid"], pad_m, stands=stands)

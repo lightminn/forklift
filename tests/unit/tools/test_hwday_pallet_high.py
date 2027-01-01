@@ -564,6 +564,49 @@ def test_off_the_platform_it_backs_past_the_edge_and_comes_down_to_the_height_it
     assert lift.pressed == was and lift.high == high and rolls == [-1, -1]
 
 
+@pytest.mark.parametrize(("goes", "rolled"), [(True, True), (False, True), (False, False)])
+def test_off_the_platform_it_waits_for_what_stands_behind_and_goes_on_by_itself(go, monkeypatch, goes, rolled):  # noqa: F811
+    """With the pallet half off it there is no other way: as far as there is room, and all the way once that has gone."""
+    went, free = [], [0.60 if rolled else 0.10]
+
+    async def roll(leg, cmd, way, arrived, watch=None, speed=None):
+        x0 = go.pose[0]
+        while not arrived(go.pose, 0.0):
+            go.pose = (go.pose[0] - 0.01, *go.pose[1:])
+        went.append(x0 - go.pose[0])
+        free[0] -= went[-1]
+        return "arrived"
+
+    async def neutral(_s):
+        await asyncio.sleep(0)
+        if goes:
+            free[0] = 9.0
+
+    async def straight():
+        return 0.0
+
+    monkeypatch.setattr(pg, "behind", lambda c: free[0])
+    monkeypatch.setattr(pg, "OFF_WAIT_S", 0.05)
+    monkeypatch.setattr(pg, "Leg", lambda *a, **k: type("L", (), {})())
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    monkeypatch.setattr(pg, "since", lambda a, c, pa, m: tuple(m["pose"]))
+    monkeypatch.setattr(go, "counted", lambda: None)
+    go.roll, go.straight, go.c.neutral, go.a.off_cm = roll, straight, neutral, 80.0
+    at = [0.27 - go.shape.axle_tip, 0.0, 0.0]
+    done = {"x0": at[0], "x1": at[0] - 0.9, "pose": at, "counts": [0, 0], "boot": 7, "off": False}
+    pg.note(go.a, pose=at, counts=[0, 0], boot=7, left_s=None, stage="clear", clear=done)
+    if goes:
+        monkeypatch.setattr(pg, "lift_table", lambda a: (_ for _ in ()).throw(pg.End("all the way off")))
+        with pytest.raises(pg.End, match="all the way off"):
+            asyncio.run(pg.clear(go.c, None, go.a, go))
+        assert sum(went) == pytest.approx(0.9, abs=0.03)
+    else:
+        with pytest.raises(pg.d.Again, match="다 물러나지 못함"):
+            asyncio.run(pg.clear(go.c, None, go.a, go))
+        assert sum(went) == pytest.approx(0.45 if rolled else 0.0, abs=0.02)
+        assert pg.noted(go.a)["clear"]["pose"][0] == pytest.approx(at[0] - sum(went))  # the next goes on from here
+
+
 def test_the_states_are_heard_while_the_record_is_read_before_backing_off_the_platform(go, monkeypatch):  # noqa: F811
     """Truck 2026-12-30: 0.3 s of reading the record held up the loop, and the run ended for want of states that had come."""
     beats, during = [0], []

@@ -47,6 +47,11 @@ STANDS_DEG, SPRUNG_DEG = 0.3, 1.0  # the motor's own scatter as it stands: 0.09 
 LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames and the steering waits for its answer
 ASK_S = 75.0  # a look's answer; under pallet_round.py's WENT_S: a stand for a reading that hangs is no way driven
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
+BEHIND_M = 0.15  # left free behind a truck backing straight: the stop, and the scan's own error
+BEHIND_TURN, BEHIND_S = math.radians(3.0), 3.0  # turned by more, what was seen behind was elsewhere: a new word is waited for so long
+AISLE_BEHIND_M = 0.08  # in an aisle, whose other side is measured: what ``Go.room`` leaves to it
+BEHIND_WIDE_M, BEHIND_SEEN_M = 1.2, 2.5  # a thing seen behind is planned round as so wide; farther off no line-up backs
+OFF_WAIT_S = 30.0  # with the pallet half off a platform: so long for what stands behind to go away, each time it is begun
 LEG_S = 120.0
 FAST_CMD_MAX, FAST_OVERSPEED = 0.30, 0.33  # m/s: insert_run.py's two for its 0.10, on the drive to line up at pallet_align.FAST_MPS
 FREE_MPS = 0.20  # with nothing near enough to touch: the shifts, over the floor or a platform, and the blades out of the pallet (the map's drive goes faster)
@@ -156,6 +161,26 @@ def place_now(c):
     x, y, w = here["pose"]
     dx, dy, turn = now["x_m"] - was[0], now["y_m"] - was[1], w - was[2]  # the wheels' own frame, as it lies on the map
     return {**here, "pose": [x + dx * math.cos(turn) - dy * math.sin(turn), y + dx * math.sin(turn) + dy * math.cos(turn), now["yaw_rad"] + turn]}
+
+
+def behind(c):
+    """How far straight back of the truck the lidar saw nothing, by the goto client's last word, which it gives every second; what the truck went
+    since counted in. None: not told, or turned since."""
+    here, now = (c.state.get("goto") or {}).get("localize") or {}, c.state.get("odom_wheel") or {}
+    was = here.get("behind")
+    if not was or now.get("x_m") is None or (now.get("restarts") or 0) != was[4] or abs(math.remainder(now["yaw_rad"] - was[3], math.tau)) > BEHIND_TURN:
+        return None
+    return was[0] + (now["x_m"] - was[1]) * math.cos(was[3]) + (now["y_m"] - was[2]) * math.sin(was[3])
+
+
+async def look_behind(c):
+    """``behind``, a word from where the truck stands waited for up to BEHIND_S. Without one it backs as far as the map and the tool know."""
+    until = time.monotonic() + BEHIND_S
+    while behind(c) is None and (c.state.get("goto") or {}).get("child") and time.monotonic() < until:
+        await c.neutral(0.1)
+    seen = behind(c)
+    c.put("behind", m=None if seen is None else round(seen, 3))
+    return seen
 
 
 def on_map(c, a, pose):
@@ -1293,6 +1318,21 @@ class Go:
         with contextlib.suppress(OSError, ValueError):
             self.left_off = json.loads((a.looks / "pallet.json").read_text()).get("left_off_m")
 
+    def free_behind(self):
+        """How far straight back the truck may go by what the lidar sees there; inf where it did not say."""
+        seen = behind(self.c)
+        return math.inf if seen is None else max(0.0, seen - (AISLE_BEHIND_M if self.tight == "AISLE" else BEHIND_M))
+
+    def behind_box(self):
+        """What the lidar saw behind the truck as a box for a line-up's plan to go round: [] where that is far, or not told."""
+        from forklift_core.planning.geometry import Rectangle
+
+        seen, (x, y, w) = behind(self.c), self.pose
+        if seen is None or seen > BEHIND_SEEN_M or self.tight == "AISLE":
+            return []
+        off = self.footprint.rear_m + max(0.0, seen) + 0.05
+        return [Rectangle(x - off * math.cos(w), y - off * math.sin(w), 0.10, BEHIND_WIDE_M, w)]
+
     # ---------------------------------------------------------------- what is measured
     def counted(self):
         """The pose carried on by what the wheels have turned."""
@@ -1556,15 +1596,15 @@ class Go:
         return out
 
     def room(self, m, k=0.0):
-        """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map, the ground behind and,
-        going back, the walls beside leave."""
+        """``m`` straight on (back when negative; bent by ``k`` 1/m), or as much of it as the platforms drawn on the map and, going back, the
+        ground behind, what the lidar sees there and the walls beside leave."""
         room = self.pa.straight_room(self.pose, m, self.platforms(past=not self.aims_past), self.footprint, k)
         if room < min(abs(m), ROOM_M) and self.unseen and not self.aims_past:  # nothing left by what may be past a side nobody saw: the measured size alone
             less, room = room, self.pa.straight_room(self.pose, m, self.platforms(past=False), self.footprint, k)
             if room > less:
                 self.past_unseen("straight")
         if m < 0.0:
-            room = self.back_beside(min(room, max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25)))
+            room = self.back_beside(min(room, self.free_behind(), max(0.0, self.pose[0] - self.bounds.x_min_m - 0.25)))
         if room < abs(m) - 1e-6:
             say(f"  {'뒤' if m < 0.0 else '앞'}에 자리가 모자라 {abs(m):.2f} m 대신 {room:.2f} m 만 갈 수 있습니다")
         return math.copysign(room, m)
@@ -1593,7 +1633,7 @@ class Go:
         """Whether the truck at ``p`` has the room for ``back`` straight back and then ``on`` bent by ``k``: before the platforms drawn, the
         ground's end behind, an aisle's or a trailer's walls beside it, and what the last look saw low before the forks. ``past``: as ``platforms``."""
         pa, others, far = self.pa, self.platforms(past), self.pa.on_bend(p, -back, 0.0)
-        if (pa.straight_room(p, -back, others, self.footprint) < back - 1e-6 or far[0] < self.bounds.x_min_m + 0.25 and back
+        if (pa.straight_room(p, -back, others, self.footprint) < back - 1e-6 or back and (far[0] < self.bounds.x_min_m + 0.25 or back > self.free_behind())
                 or pa.straight_room(far, on, others, self.footprint, k) < on - 1e-6):
             return False
         way = [pa.on_bend(far, min(on, 0.02 * n), k) for n in range(math.ceil(on / 0.02) + 1)]
@@ -1617,6 +1657,8 @@ class Go:
     async def shift(self, m, k=0.0):
         """Straight on by ``m``, or bent by ``k`` 1/m, or by what there is room for; False with next to none."""
         x0, asked = self.pose[0], m
+        if m < 0.0:
+            await look_behind(self.c)
         m = self.room(m, k)
         self.c.put("shift", asked=asked, m=m, bend=k)
         if abs(m) < min(abs(asked), ROOM_M):
@@ -1721,6 +1763,9 @@ class Go:
         p, sure, wider = self.pose, self.sure, self.platforms()
         others = self.platforms(past=False) if self.unseen else wider
         self.c.put("platforms", n=len(wider), at=[[o.x_m, o.y_m, o.yaw_rad, o.length_m, o.width_m] for o in wider])
+        await look_behind(self.c)
+        box = self.behind_box()
+        others, wider = [*others, *box], [*wider, *box]
 
         def plan(others=others, **within):
             if self.tight is not None and sure:
@@ -2308,6 +2353,7 @@ async def clear(c, st, a, go):
     if done.get("low"):
         return
     if not done.get("off"):
+        waits = False
         for _ in range(JUMPS + 1):
             if go.pose[0] <= x1 + 0.02:
                 break
@@ -2317,10 +2363,20 @@ async def clear(c, st, a, go):
             hold = await go.straight() or await go.straight()
             if hold is None:
                 raise d.Again("조향 유격을 못 밀어 곧게 물러날 수 없음")
-            leg = Leg(go, "플랫폼에서 물러나기", go.pose[0] - x1, steer_at=hold)
+            await look_behind(c)
+            if go.pose[0] - go.free_behind() > x1 + 0.02 and not waits:
+                waits = True
+                say("뒤에 무엇이 있어 플랫폼에서 다 물러날 수 없음 — 비키면 스스로 이어 갑니다", big=True)
+                until = time.monotonic() + OFF_WAIT_S
+                while go.pose[0] - go.free_behind() > x1 + 0.02 and time.monotonic() < until:
+                    await c.neutral(0.2)
+            to = max(x1, go.pose[0] - go.free_behind())  # as far as there is room
+            if go.pose[0] - to < ROOM_M:
+                break
+            leg = Leg(go, "플랫폼에서 물러나기", go.pose[0] - to, steer_at=hold)
             leg.carrying = True
             try:
-                await go.roll(leg, hold, -1, lambda p, on: p[0] - on <= x1, speed=lambda p: FREE_MPS)
+                await go.roll(leg, hold, -1, lambda p, on: p[0] - on <= to, speed=lambda p: FREE_MPS)  # noqa: B023 -- asked during this leg only
             finally:
                 go.counted()
                 keep()

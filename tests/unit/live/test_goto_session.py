@@ -704,6 +704,13 @@ def test_the_wheels_the_place_was_told_at_go_with_it():
         assert s.view(a)["localize"]["wheel"] == want
 
 
+def test_what_the_lidar_saw_free_behind_goes_with_it():
+    a, s, send = setup()
+    for said, want in (([0.84, 1.0, -2.0, 0.3, 4], [0.84, 1.0, -2.0, 0.3, 4.0]), ([0.84, 1.0, -2.0, 0.3], None), ([None, 1.0, -2.0, 0.3, 4], None), (None, None)):
+        localized(send, **({} if said is None else {"behind": said}))
+        assert s.view(a)["localize"]["behind"] == want
+
+
 def test_whether_the_camera_measured_a_platform_goes_with_it():
     a, s, send = setup()
     rows = [[1.0, 2.0, 0.0, 0.4, 0.6, 0.12], [1.0, None, 0.0, 0.4, 0.6, 0.12], [3.0, 2.0, 0.0, 0.4, 0.6, 0.12]]
