@@ -401,6 +401,7 @@ class Explorer:
         self.inset = self.cfg.zone_inset_m
         self.bounds = self._bounds_for(self.inset)
         self.failures: dict = {}
+        self.again = False  # at the last places again, those put aside for want of time
         self.lost: dict = {}  # cluster key -> times the way to it was lost at a stop to look
         self._field_here = self._field_home = None  # ``_fields`` of the decision being made
         self._live: np.ndarray | None = None  # the frontiers a decision is about, each cell its cluster's number from 1 on
@@ -817,6 +818,14 @@ class Explorer:
                 self.parked[key], self.parked_why[key] = free_now, self._no_way(key)
                 self._event("parked", cluster=list(key))
         clusters = elsewhere
+        if not clusters and not self.again and (late := [k for k in self.parked if self.parked_why.get(k) == "slow"]):
+            # put aside for want of time alone: once more at the very end, from here, in twice the time
+            self.again = True
+            for key in late:
+                del self.parked[key]
+                self.failures[key] = cfg.fail_limit - 1
+            self._event("slow_again", clusters=[list(k) for k in late])
+            return Decision("wait", note={"slow_again": len(late)})
         if not clusters:
             # nothing left to see is complete; clusters left but all parked is partial (plan A-v6 6.4)
             self._event("no_frontier", parked=[list(k) for k in self.parked])
@@ -1298,6 +1307,8 @@ class Explorer:
               planner: PlannerConfig | None = None) -> PlanResult:
         limit = self.cfg.plan_deadline_s if deadline_s is None else deadline_s
         config = planner or self.planner
+        if self.again and self.mode == "explore" and planner is None:
+            limit, config = 2 * limit, replace(config, max_expansions=2 * config.max_expansions)
         bounds = self.search_bounds(rear)
 
         held = list(self._held_now)

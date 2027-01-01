@@ -626,3 +626,27 @@ def test_a_way_lost_at_every_stop_on_it_is_the_clusters_failure(monkeypatch, hel
         ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0)
         assert bool(ex.parked) is (n == 5 and not held), n
     assert held or ex.parked_why[(1, 1)] == "slow"
+
+
+def test_a_place_put_aside_for_want_of_time_alone_is_gone_to_once_more_at_the_very_end(monkeypatch):
+    """In twice the time, and from where the truck then stands (1 of 80 mock rooms: 87 to 93 % seen). One that no way leads to is not."""
+    room, start = ROOMS["rectangle"]
+    ex, asked = factory()(zone_of(room), start), []
+    lidar, r, a0, da = room.scan(start)
+    for _ in range(3):
+        ex.observe(lidar, r, a0, da, start)
+    keys = [ex._key(m) for m in ex._clusters(ex.map.states())]
+    monkeypatch.setattr(explore, "plan_hybrid_astar", lambda *a, deadline, **kw: asked.append((round(deadline - explore.time.monotonic(), 1), a[5].max_expansions)) or hybrid_astar._failure("timeout"))
+    monkeypatch.setattr(ex, "_return", lambda *a: explore.Decision("done"))
+    ex.parked, ex.parked_why = {k: 10**9 for k in keys}, {k: "slow" for k in keys}
+    ends = [ex.decide(start, now_s=0.0, driven_m=0.0).kind for _ in range(40)]
+    assert asked and min(t for t, _ in asked) >= 2 * ex.cfg.plan_deadline_s and {n for _, n in asked} == {2 * ex.planner.max_expansions}
+    assert ends[-1] == "done" and [e["event"] for e in ex.events].count("slow_again") == 1 and ex.ended_by == "rest_left"
+    assert {u["why"] for u in ex.left()} <= {"slow", "far"}
+
+    ex = factory()(zone_of(room), start)
+    for _ in range(3):
+        ex.observe(lidar, r, a0, da, start)
+    monkeypatch.setattr(ex, "_return", lambda *a: explore.Decision("done"))
+    ex.parked, ex.parked_why, asked[:] = {k: 10**9 for k in keys}, {k: "no_way" for k in keys}, []
+    assert ex.decide(start, now_s=0.0, driven_m=0.0).kind == "done" and not asked
