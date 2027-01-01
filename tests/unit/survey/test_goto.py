@@ -291,6 +291,19 @@ def test_one_candidate_timing_out_says_timeout_even_with_budget_left():
     assert s.pose is None and s.reason == "timeout" and len(calls) > 1
 
 
+def test_a_loaded_truck_going_by_its_place_is_not_there_yet():
+    """Mock 2027-01-01, a trailer 1.35 m wide: 11 and 14 cm aside of the drop place and 6.6 and 7 deg off it the way went on to it exactly, and
+    the leg ended as it went by: the pallet stood 16 and 17 cm aside."""
+    goal, turn = (1.0, 0.0, 0.0), math.radians(7.0)
+    near = goto.LOADED_PASS
+    for y, w in ((0.08, 0.0), (0.0, turn)):
+        by = [(x, y, w) for x in (0.9, 0.95, 1.0, 1.05, 1.1)]
+        empty, loaded = goto.GoalPass(goal, True), goto.GoalPass(goal, True, *near)
+        assert any(empty.step(q) for q in by) and not any(loaded.step(q) for q in by)
+    there = goto.GoalPass(goal, True, *near)
+    assert any(there.step((x, 0.03, math.radians(2.0))) for x in (0.9, 0.95, 1.0, 1.05, 1.1))
+
+
 def test_a_leg_ends_at_its_nearest_to_the_goal():
     """HIL 2026-12-22 [turned]: over the goal, then on along the rest of the path."""
     goal = (3.6, -1.2, -0.785)
