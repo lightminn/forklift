@@ -339,7 +339,7 @@ async def goto(c, a):
 
     mine = {"camera_on": no_camera, "marked": marked, "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None, "SERVES": serves,
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
-    was = {k: getattr(pg, k) for k in (*mine, "WAY_S")}
+    was = {k: getattr(pg, k) for k in (*mine, "WAY_S", "SEEN_S")}
     x, y, w = standing(a.at, sh, kept)
     say(f"놓을 곳: 팔레트 앞면이 지도 ({a.at[0]:.2f}, {a.at[1]:.2f}) {a.at[2]:.0f}°, 뒷바퀴 축은 ({x:.2f}, {y:.2f}). 길을 찾습니다", big=True)
     # the face as the way in left it before the axle (0.99 to 1.03 m on the truck, 2026-12-23/24), 1.015 where nothing says
@@ -386,7 +386,7 @@ async def goto(c, a):
     while True:
         a.pallet, c.must = a.at, loaded
         try:
-            for k, v in {**mine, **({"WAY_S": BACK_TRY_S} if farther else {})}.items():
+            for k, v in {**mine, **({"WAY_S": BACK_TRY_S, "SEEN_S": BACK_TRY_S} if farther else {})}.items():
                 setattr(pg, k, v)
             await pg.goto(c, a)
         except (NoStand, pg.NoWay, pg.NotThere) as no:

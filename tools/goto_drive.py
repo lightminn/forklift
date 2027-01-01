@@ -182,6 +182,9 @@ NARROW_BAR = 0.03, math.radians(1.5)
 BEHIND_AGE_S = 0.3  # s: what was seen behind by then is told with where the wheels are now
 BEHIND_KEEP_S, BEHIND_TURN = 5.0, math.radians(3.0)  # a thing seen there and then not: so long it is taken to stand there yet; turned more, it is elsewhere
 WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
+KNOWN_M = 0.35  # all of what was seen in the way this near what the map has is that: the scans paint a box 0.21-0.29 m out from the map's (mock,
+# 43 stands, 2027-01-02); somebody beside it is farther out
+HAND_CLEAR_M = 0.08  # the drive's own margin and half a cell, for the move a person is told
 # a goal that ``turns`` has its way looked for so much farther off things than every goal first, in turn: the lidar's marks stand 20-25 cm
 # before a wall, and a stroke planned nearer is held by the permission to drive (HIL 2027-01-01: 470 s on one spot, a wall 0.5 m behind)
 TURNS_EXTRA_M, TURNS_SHARES = (0.15, 0.10, 0.05), (0.25, 0.25, 0.25)
@@ -267,6 +270,52 @@ def seen_wall(permit, pose, walls) -> bool:
     c, s = math.cos(pose[2] - at[2]), math.sin(pose[2] - at[2])
     return all(np.hypot(walls[:, 0] - pose[0] - (x - at[0]) * c + (y - at[1]) * s,
                         walls[:, 1] - pose[1] - (x - at[0]) * s - (y - at[1]) * c).min() <= WALL_NEAR_M for x, y in cells)
+
+
+def held_thing(permit) -> dict | None:
+    """What was seen in the way of the truck that stands, (ahead, to the left) of its rear axle: the ``cells`` that held it and all of it
+    as the scans have it (``region``; ``whole``: not cut short). As seen from the truck: its place on the map is put right while it stands. None: nothing seen."""
+    import numpy as np
+
+    from forklift_core.safety.teleop_drive import REGION_RECTS_KEPT
+
+    pm = permit or {}
+    at, cells = pm.get("pose"), pm.get("cells_xy_m") or ([pm["first_cell_xy_m"]] if pm.get("first_cell_xy_m") else [])
+    if not at or not cells or pm.get("blocked") != "occupied":
+        return None
+    c, s, rects = math.cos(at[2]), math.sin(at[2]), pm.get("region_xy_m") or []
+
+    def seen(xy):
+        d = np.asarray(xy, float).reshape(-1, 2) - at[:2]
+        return np.column_stack((d[:, 0] * c + d[:, 1] * s, d[:, 1] * c - d[:, 0] * s))
+
+    return {"cells": seen(cells), "whole": 0 < len(rects) < REGION_RECTS_KEPT,
+            "region": seen([*cells, *((x + u, y + v) for x, y, a, b in rects for u in np.linspace(-a / 2, a / 2, math.ceil(a / 0.05) + 1)
+                                      for v in np.linspace(-b / 2, b / 2, math.ceil(b / 0.05) + 1))])}
+
+
+def by_hand(thing: dict, pose, walls, outline, behind_m=None, narrow=False, room=None) -> dict:
+    """``held_thing`` for the person called, the truck at ``pose`` on the map: whether it is what the map has (``known``: all of it beside its
+    ``walls``), where it is, and the shortest straight move (``back`` no farther than is seen free, ``ahead``) that frees the drive's margin and
+    runs into none of it, nor by ``room`` (poses -> whether the map has it) into anything else; ``move`` None: neither does. Between an aisle's walls the scans paint nothing bigger than it is."""
+    import numpy as np
+
+    c, s, near = math.cos(pose[2]), math.sin(pose[2]), WALL_NEAR_M if narrow else KNOWN_M
+    u, v = thing["region"].T
+    spots = np.column_stack((pose[0] + u * c - v * s, pose[1] + u * s + v * c))
+    known = thing["whole"] and bool(len(walls)) and all(np.hypot(*(walls - p).T).min() <= near for p in spots)
+    v, move = np.abs(v), None
+    beside, before = v <= outline.half_width_m + HAND_CLEAR_M, v < outline.half_width_m - (0.0 if narrow else 0.05)
+    for m in (way * 0.05 * k for k in range(2, 17) for way in (-1, 1)):
+        stand = beside & (u - m >= -outline.rear_m - HAND_CLEAR_M - 0.05) & (u - m <= outline.front_m + HAND_CLEAR_M + 0.05)
+        swept = before & (u >= -outline.rear_m + min(m - 0.05, 0.0)) & (u <= outline.front_m + max(m + 0.05, 0.0))
+        on = [(pose[0] + c * d, pose[1] + s * d, pose[2]) for d in math.copysign(0.05, m) * np.arange(1, round(abs(m) / 0.05) + 2)]  # 5 cm past it
+        if not stand.any() and not swept.any() and (m > 0 or behind_m is None or 0.05 - m <= behind_m) and (room is None or room(on)):
+            move = m
+            break
+    ahead, left = (float(w) for w in thing["cells"].mean(axis=0))
+    return {"known": bool(known), "ahead_m": round(ahead, 2), "left_m": round(left, 2),
+            "move": None if move is None else "ahead" if move > 0 else "back", "move_m": None if move is None else round(abs(move), 2)}
 
 
 class Waiting:
@@ -1814,6 +1863,20 @@ class GotoClient:
                                  min(self.planner.curvature_limit_inv_m, self.track_k),
                                  clearance_m=(clearance_m or self.planner.clearance_m) + 0.02, platforms=self.platforms(), seen=seen, far=far)  # the look moves it a little
 
+    def room_for(self, goal, pose, footprint):
+        """Whether the map has room for the outline at all of some poses: its walls, the goal's own boxes and the platforms, as a short move
+        asks. Not read: for none."""
+        from forklift_core.planning.geometry import Rectangle
+        from forklift_core.planning.grid_collision import make_checker
+
+        try:
+            low = [Rectangle(p[0], p[1], p[3], p[4], p[2]) for p in self.platforms()]
+            checker = make_checker(low, footprint, self.bounds, self.map_for(goal, pose).grid())
+        except Exception as e:  # noqa: BLE001 -- what held it is told all the same
+            self.report["goto"]["warnings"].append({"warning": "held_unsaid", "why": repr(e), "t": time.time(), "goal_id": goal.get("goal_id")})
+            return lambda poses: False
+        return lambda poses: all(checker.free(q, 0.0) for q in poses)
+
     async def status(self, goal_id, phase, **f):
         return await self.send("goto_status", goal_id=goal_id, phase=phase, **f)
 
@@ -1894,6 +1957,7 @@ class GotoClient:
                "cruise_mps": cruise_mps(goal) if self.args.cruise_mps is None else self.args.cruise_mps}
         self.narrow_to, self.go_out, shut_in = target if goal.get("narrow") else None, None, False
         footprint = outline_for(self.G, self.footprint, goal)  # for the first plan and every one after it
+        self.held = None  # what was seen in the way where a leg was last held
         self.report["goto"]["goals"].append(rec)
         given = time.monotonic()
         self.seeks = None
@@ -2180,6 +2244,11 @@ class GotoClient:
             if leg_end == "stalled" and planner is usual and backing_refused_unseen(driver.events):
                 planner = dataclasses.replace(usual, reverse_penalty=REVERSE_AVOID_PENALTY)
             way = blocked_way(driver.events, held) if leg_end == "stalled" else None
+            if leg_end == "stalled":  # a short move's too: somebody may have stepped in since
+                self.held = held_thing(next((e for e in reversed(driver.events) if e.get("event") == "stalled"), {}).get("permit"))
+                self.held_path = self.belief.path_m
+            elif self.held is not None and self.belief.path_m - self.held_path > 0.03:
+                self.held = None  # driven on from there
             if nudge is not None:
                 way = None  # the place's bar is there already; no short move counts as a way tried
             elif way is not None:
@@ -2252,9 +2321,18 @@ class GotoClient:
             await self.hold_standing(15.0)
         if p.closed_code is None and self.in_control(self.state()):
             await p.request("mode_request", to="PAUSED")
+        blocked = {}
+        if reason == "way_blocked":
+            blocked = {"behind_m": self.behind_m()}
+            if self.held is not None and pose is not None:
+                try:
+                    blocked["held"] = rec["held"] = by_hand(self.held, pose, self.dmap.wall_points(), footprint, blocked["behind_m"], bool(goal.get("narrow")),
+                                                                 self.room_for(goal, pose, footprint))
+                except Exception as e:  # noqa: BLE001 -- words for a person: without them the goal ends as it did, its lease given back
+                    self.report["goto"]["warnings"].append({"warning": "held_unsaid", "why": repr(e), "t": time.time(), "goal_id": gid})
         await self.status(gid, "arrived" if end == "arrived" else "failed" if end == "failed" else "stopped",
                           reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose),
-                          warning=warning, **({"behind_m": self.behind_m()} if reason == "way_blocked" else {}))
+                          warning=warning, **blocked)
         if not self.localized:
             # before the goal ends on the page: it must not read as found meanwhile. The truck is given back either way
             with contextlib.suppress(Exception):

@@ -111,15 +111,17 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
         script = f"import subprocess, sys\nfor a in {argvs!r}:\n    code = subprocess.run(a).returncode\nsys.exit(code)"
         p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-        def pallet():  # with the truck from raised to about to be lowered
-            rel, before_ = None, 0
+        def pallet():  # with the truck from raised to about to be lowered, in each round of ``calls``
+            rel, before_, up = None, 0, False
             lowerings = lambda: sum(f.read_bytes().count(b'"e": "lower"') for f in (base / "logs").glob("*_pallet_put_*.jsonl"))  # noqa: E731
             while p.poll() is None:
                 try:
                     done = json.loads((looks / "round.json").read_text())["done"]
                 except (OSError, ValueError):
                     done = []
-                if "lift" in done and rel is None:
+                up = up and "lift" in done
+                if "lift" in done and not up:
+                    up = True
                     rel = seen_from(truth.now(), cam.faces[-1][1])
                     cam.place(None)
                     before_ = lowerings()

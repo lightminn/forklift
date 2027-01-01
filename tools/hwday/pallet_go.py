@@ -77,10 +77,12 @@ NEAR_ENOUGH = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_sta
 # a drive over the map that failed, and no way from here, are tried again after a wait (first, longest; twice as long each time) until
 # the truck has come no nearer for so long (temporary: no measured ground)
 WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
+HELD_SPOT_M, HELD_TURN_RAD = 0.10, math.radians(3.0)  # two drives held so near one another stood at one spot
 PLACE_OPEN = ("place_undecided", "place_pending")  # a goal refused for the truck's place alone: waited for, and asked again
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
 PLACE_S = 300.0  # ... and where the truck stands, the drive under way: not WAY_S, which pallet_put.py shortens for a way it can do without
+SEEN_S = 300.0  # ... and for what the map does not have, which may be somebody: as long where WAY_S is shortened (lead 2027-01-02)
 JUMPS = 2  # a way out goes on after the steering left its angle, so often
 SERVES = None  # whether a place the map drive moved the goal to, (x, y, rad) of the rear axle on it, is worth going to
 KEEP_OFF = ()  # boxes the drive over the map goes round besides (platform_scan.py): [x, y, rad, depth, width]
@@ -995,17 +997,43 @@ class Way:
     """How long the drive over the map has got nowhere."""
 
     def __init__(self):
-        self.since, self.least, self.n = time.monotonic(), math.inf, 0
+        self.since, self.least, self.n, self.held_at, self.seen = time.monotonic(), math.inf, 0, None, False
 
-    def rest(self, left_m=math.inf):
-        """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S."""
+    def held_again(self, reason, here, goal, known) -> bool:
+        """Whether a drive to ``goal`` ended with its way held, by ``reason``, where the one before it to there did, both by what the map has
+        (``known``; what it has not may walk off, and is waited for): each has looked for other ways
+        and made its short moves for two minutes, and in the records none after the second got on (mock 2027-01-01: 460 s on one spot, then a person)."""
+        was, self.held_at = self.held_at, (here, goal) if reason == "way_blocked" and known and here is not None else None
+        return was is not None and self.held_at is not None and all(
+            math.dist(p[:2], q[:2]) < m and abs(math.remainder(p[2] - q[2], math.tau)) < HELD_TURN_RAD for p, q, m in zip(was, self.held_at, (HELD_SPOT_M, 0.01)))
+
+    def rest(self, left_m=math.inf, seen=False):
+        """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S, SEEN_S once what the map does not have was ``seen``
+        in the way: a look that failed meanwhile does not say that it is gone."""
         now = time.monotonic()
         if left_m < self.least - NEARER_M:
-            self.since, self.least, self.n = now, left_m, 0
-        if now - self.since > WAY_S:
+            self.since, self.least, self.n, self.seen = now, left_m, 0, False
+        self.seen = self.seen or seen
+        if now - self.since > (max(WAY_S, SEEN_S) if self.seen else WAY_S):
             return None
         self.n += 1
         return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
+
+
+HAND = {"back": "손으로 뒤로", "ahead": "손으로 앞으로"}
+
+
+def held_by(held) -> str:
+    """What held the way, as a person beside the truck sees it (``goto_drive.by_hand``)."""
+    ahead, left = held["ahead_m"], held["left_m"]
+    end = "앞" if ahead > 0.9 else "뒤" if ahead < 0.1 else "옆"  # of an outline from 0.17 behind the axle to the tips 1.29 before it
+    side = "" if abs(left) < 0.2 else "왼쪽" if left > 0 else "오른쪽"
+    return f"차의 {f'{side} {end}'.strip()}에 있는 {'지도의 물건' if held['known'] else '지도에 없던 것'}에 막힘"
+
+
+def move_by(held) -> str:
+    """How a person moves the truck from it; neither straight back nor ahead frees it: away from it, by what they see."""
+    return f"{HAND[held['move']]} {held['move_m']:.2f} m 쯤" if held["move"] else "손으로 그것에서 떨어지게"
 
 
 def too_near(p, shape, clear_m: float) -> bool:
@@ -1293,12 +1321,17 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
                 raise NoWay(ended["reason"])
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
             way.since = way.since if way.n else time.monotonic()  # the first drive's own time is not time without getting on
-            for_s = way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]))
+            # near the pallet it is looked for from there first, as ever: the camera may have it, and no drive is needed
+            held = ended.get("held") or {}
+            again = way.held_again(ended.get("reason"), here, goal, held.get("known")) and not (a.kind == "go" and within(p, shape, NEAR))
+            for_s = None if again else way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]), bool(held) and not held["known"])
             if for_s is None:
                 raise (End if lost else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
-                    " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else ""))
+                    " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else
+                    f" — {'같은 자리에서 두 번 막혔습니다. ' if again else ''}{held_by(held)}. 그것을 치우거나 차를 {move_by(held)} 옮긴 뒤 이어 가세요"
+                    if held else ""))
             c.put("goto_again", why=why, after_s=for_s, n=way.n)
-            say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
+            say(f"  {lost or why}{' — ' + held_by(held) if held else ''} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
             await rest(c, for_s)
             return await goto(c, a, way, wait)  # a place lost: which waits until the goto client has found it, or a person picked one
     say(f"도착 (지도로 {ended.get('error_m')} m 어긋남). 이제 카메라로 맞춥니다", big=True)

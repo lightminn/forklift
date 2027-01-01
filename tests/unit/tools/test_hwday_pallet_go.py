@@ -351,6 +351,11 @@ def test_a_look_with_the_forks_off_the_floor_says_so_and_goes_on(go, monkeypatch
     assert len(told) == 1 and "약 4 cm 떠 있음" in told[0] and "lift down" in told[0]
 
 
+HELD = {"known": True, "ahead_m": 1.28, "left_m": 0.39, "move": "back", "move_m": 0.2}  # goto_drive.by_hand's: a box of the map
+
+HELD_BY_SOMEBODY = {**HELD, "known": False}
+
+
 class Console:
     """The console's side of the drive over the map: answers each request and moves the goto card on."""
 
@@ -358,7 +363,7 @@ class Console:
         self.asked, self.sent, self.snap_by, self.end = [], 0, snap, end
         self.state = {"mode": "PAUSED", "control_gen": 7, "goto": {"map_id": "m", "ready": True, **goto}}
         self.other = True
-        self.ends, self.at = [], None  # each drive's end, ``end`` once they are used up; where it believes the truck stands
+        self.ends, self.at, self.held = [], None, None  # each drive's end, ``end`` once they are used up; where it believes the truck stands
         self.first_gen, self.lease, self.gen, self.epoch = 7, None, None, "e"
         self.put = lambda *a, **k: None
 
@@ -380,7 +385,7 @@ class Console:
             gid = [f for k, f in self.asked if k == "goto_set"][-1]["goal_id"]
             end, reason = self.ends.pop(0) if self.ends else (self.end, None)
             g["status"] = {"goal_id": gid, "pose": self.at}
-            g["ended"] = {"goal_id": gid, "end": end, "reason": reason, "error_m": 0.04, "control_gen": 12}
+            g["ended"] = {"goal_id": gid, "end": end, "reason": reason, "error_m": 0.04, "control_gen": 12, "held": self.held}
         return {"lease_id": "l", "control_gen": self.state["control_gen"]}
 
 
@@ -758,7 +763,7 @@ def soon(monkeypatch):
     monkeypatch.setattr(pg, "REST_S", (0.01, 0.02))
 
 
-@pytest.mark.parametrize("end", [("failed", x) for x in ("goal_missed", "lost", "place_ambiguous", "way_blocked", "no_path", "arm_refused")]
+@pytest.mark.parametrize("end", [("failed", x) for x in ("goal_missed", "lost", "place_ambiguous", "no_path", "arm_refused")]
                          + [("stopped", "goto_watch_lost")])  # a stop that let go of itself: the mode never was STOPPED
 def test_a_drive_that_failed_is_tried_again_until_it_gets_nowhere_for_long(tmp_path, soon, monkeypatch, end):
     c, n = Console(), 5
@@ -773,6 +778,98 @@ def test_a_drive_that_failed_is_tried_again_until_it_gets_nowhere_for_long(tmp_p
     with pytest.raises(pg.End, match=f"도착으로 끝나지.*{end[1]}"):
         there(tmp_path, c)
     assert len(c.asked) >= 3 * 3
+
+
+@pytest.mark.parametrize("ends, moves, drives", [
+    (["way_blocked"] * 9, 0.0, 2), (["way_blocked"], 0.0, 2), (["way_blocked", "no_path", "way_blocked"], 0.0, 4), (["way_blocked"] * 4, 0.2, 5)])
+def test_a_way_held_twice_at_one_spot_calls_a_person_at_once(tmp_path, soon, ends, moves, drives):
+    """Mixed round 35 (mock, 2027-01-01): four drives of two minutes each from one spot beside a box, both gears refused, then a person."""
+    c, was, n = Console(), Console.must, []
+    c.other, c.ends, c.held = False, [("failed", e) for e in ends] + [("arrived", None)], HELD
+
+    async def must(kind, **f):
+        if kind == "lease_release":
+            n.append(1)
+            c.at = (4.0 + moves * len(n), -9.0, math.pi / 2)
+        return await was(c, kind, **f)
+
+    c.must = must
+    if len(ends) == 9:
+        with pytest.raises(pg.NotThere, match="way_blocked.*2 번.*두 번 막혔습니다. 차의 왼쪽 앞에 있는 지도의 물건에 막힘.*뒤로 0.20 m 쯤"):
+            there(tmp_path, c)
+    else:
+        there(tmp_path, c)
+    assert len(n) == drives
+
+
+def test_held_again_is_at_one_spot_and_heading_on_the_way_to_one_goal():
+    """Codex q133: turned 6 deg its tips are 13 cm elsewhere, and a loaded truck's second goal is another way."""
+    here, goal = (1.0, 2.0, 0.5), (4.0, 2.0, 0.0)
+    for at, to, again in ((here, goal, True), ((1.05, 2.0, 0.52), goal, True), ((1.0, 2.0, 0.6), goal, False), ((1.15, 2.0, 0.5), goal, False),
+                          (here, (4.0, 2.0, 0.1), False), (None, goal, False)):
+        way = pg.Way()
+        assert not way.held_again("way_blocked", here, goal, True) and way.held_again("way_blocked", at, to, True) is again
+
+
+@pytest.mark.parametrize("held", [None, {**HELD, "known": False}])
+def test_what_the_map_does_not_have_is_waited_for_till_it_walks_off(tmp_path, soon, capsys, held):
+    """Lead 2027-01-02: a person who stood in the way for four minutes and stepped aside must not find the round ended."""
+    c = Console()
+    c.at, c.held = (4.0, -9.0, math.pi / 2), held
+    c.other, c.ends = False, [("failed", "way_blocked")] * 5 + [("arrived", None)]
+    there(tmp_path, c)
+    assert len(c.asked) // 3 == 6
+    assert ("차의 왼쪽 앞에 있는 지도에 없던 것에 막힘" in capsys.readouterr().out) is (held is not None)
+
+
+@pytest.mark.parametrize("ahead, left, says", [(1.28, -0.4, "오른쪽 앞"), (0.5, 0.4, "왼쪽 옆"), (-0.2, 0.1, "차의 뒤에"), (1.3, 0.0, "차의 앞에"), (-0.1, 0.4, "왼쪽 뒤")])
+def test_where_what_held_the_way_stands_is_told_from_the_truck(ahead, left, says):
+    assert says in pg.held_by({**HELD, "ahead_m": ahead, "left_m": left})
+    assert pg.move_by(HELD) == "손으로 뒤로 0.20 m 쯤" and "떨어지게" in pg.move_by({**HELD, "move": None, "move_m": None})
+
+
+def test_somebody_in_the_way_has_as_long_where_the_way_is_given_up_sooner(tmp_path, soon, monkeypatch):
+    """Codex q134: the way home that turns on the spot is tried for 30 s, and a person stood there for four minutes."""
+    for known, ends in ((False, False), ("once", False), (None, True)):
+        monkeypatch.setattr(pg, "WAY_S", 0.0)
+        c = Console()
+        c.at, c.held = (4.0, -9.0, math.pi / 2), None if known is None else {**HELD, "known": False}
+        c.other, c.ends = False, [("failed", "way_blocked")] * 4 + [("arrived", None)]
+        if known == "once":  # a look not sent the second time (Codex q135): ended 54 s on
+            was, n = c.must, []
+
+            async def must(kind, **f):
+                n.extend([1] * (kind == "lease_release"))
+                c.held = HELD_BY_SOMEBODY if len(n) == 1 else None
+                return await was(kind, **f)
+
+            c.must, c.ends = must, [("failed", "way_blocked"), *[("failed", "fix_not_sent")] * 3, ("arrived", None)]
+        if ends:
+            with pytest.raises(pg.NotThere):
+                there(tmp_path, c)
+        else:
+            there(tmp_path, c)
+
+
+@pytest.mark.parametrize("near, drives", [(1.0, 3), (-9.0, 2)])
+def test_held_twice_near_the_pallet_it_is_looked_for_from_there_first(tmp_path, soon, monkeypatch, near, drives):
+    """Codex q133: near it the camera may have it, and no drive is needed."""
+    c, looks, real = Console(), [], pg.within
+    c.at = (4.0, -9.0, math.pi / 2)
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": list(c.at)}
+    c.other, c.ends, c.held = False, [("failed", "way_blocked")] * 2 + [("arrived", None)], HELD
+    monkeypatch.setattr(pg, "within", lambda p, shape, zone: near > 0 if zone is pg.NEAR else real(p, shape, zone))
+
+    async def look(c, a, shape, pa, p):
+        looks.append(p)
+
+    monkeypatch.setattr(pg, "here_already", look)
+    if near > 0:
+        there(tmp_path, c)
+    else:
+        with pytest.raises(pg.NotThere):
+            there(tmp_path, c)
+    assert len(looks) == drives == len(c.asked) // 3
 
 
 def test_a_drive_that_comes_nearer_each_time_goes_on_past_that_time(tmp_path, soon, monkeypatch):

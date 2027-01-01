@@ -114,7 +114,17 @@ def test_the_status_is_the_goto_lease_holders_and_names_the_goal():
              path=[[1, 0], [2, 0]])
     assert r["t"] == "ack" and s.view()["status"]["remaining_m"] == 2.5 and s.view()["status"]["behind_m"] is None
     send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", behind_m=1.25)
-    assert s.view()["status"]["behind_m"] == 1.25
+    assert s.view()["status"]["behind_m"] == 1.25 and s.view()["status"]["held"] is None
+    held = {"known": True, "ahead_m": 1.28, "left_m": 0.39, "move": "back", "move_m": 0.2}
+    bare = {**held, "move": None, "move_m": None}
+    for said, kept in ((held, held), ({**held, "known": 1}, {**held, "known": False}), ({**held, "move": "up"}, bare), ({**held, "move_m": -1}, bare), (bare, bare),
+                       ({**held, "left_m": "x"}, None), ({**held, "ahead_m": 40.0}, None), ([1], None)):
+        send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", held=said)
+        assert s.view()["status"]["held"] == kept
+    send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", held=held)
+    send("child", "lease_release", 0.3)
+    s.step(0.3, a)
+    assert s.ended["held"] == held
 
 
 def _watch(a, now, who="page", **kw):
@@ -253,7 +263,7 @@ def test_a_stop_ends_the_goal_and_a_given_back_lease_ends_it_with_the_clients_ph
     gen = a2.control_gen
     s2.step(0.5, a2)
     assert s2.goal is None and s2.ended == {"goal_id": "g1", "end": "arrived", "reason": None, "why": None, "error_m": 0.06,
-                                            "control_gen": gen, "warning": None}
+                                            "control_gen": gen, "warning": None, "held": None}
     # it stays the end's own: another page's lease given back meanwhile moves the generation on, not this
     send2("page", "lease_request", 0.6)
     send2("page", "lease_release", 0.7)
