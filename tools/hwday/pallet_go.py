@@ -997,7 +997,7 @@ class Way:
     """How long the drive over the map has got nowhere."""
 
     def __init__(self):
-        self.since, self.least, self.n, self.held_at = time.monotonic(), math.inf, 0, None
+        self.since, self.least, self.n, self.held_at, self.seen = time.monotonic(), math.inf, 0, None, False
 
     def held_again(self, reason, here, goal, known) -> bool:
         """Whether a drive to ``goal`` ended with its way held, by ``reason``, where the one before it to there did, both by what the map has
@@ -1007,12 +1007,14 @@ class Way:
         return was is not None and self.held_at is not None and all(
             math.dist(p[:2], q[:2]) < m and abs(math.remainder(p[2] - q[2], math.tau)) < HELD_TURN_RAD for p, q, m in zip(was, self.held_at, (HELD_SPOT_M, 0.01)))
 
-    def rest(self, left_m=math.inf, limit_s=None):
-        """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S (``limit_s``)."""
+    def rest(self, left_m=math.inf, seen=False):
+        """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S, SEEN_S once what the map does not have was ``seen``
+        in the way: a look that failed meanwhile does not say that it is gone."""
         now = time.monotonic()
         if left_m < self.least - NEARER_M:
-            self.since, self.least, self.n = now, left_m, 0
-        if now - self.since > (WAY_S if limit_s is None else limit_s):
+            self.since, self.least, self.n, self.seen = now, left_m, 0, False
+        self.seen = self.seen or seen
+        if now - self.since > (max(WAY_S, SEEN_S) if self.seen else WAY_S):
             return None
         self.n += 1
         return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
@@ -1322,7 +1324,7 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             # near the pallet it is looked for from there first, as ever: the camera may have it, and no drive is needed
             held = ended.get("held") or {}
             again = way.held_again(ended.get("reason"), here, goal, held.get("known")) and not (a.kind == "go" and within(p, shape, NEAR))
-            for_s = None if again else way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]), SEEN_S if held and not held["known"] else None)
+            for_s = None if again else way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]), bool(held) and not held["known"])
             if for_s is None:
                 raise (End if lost else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
                     " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else

@@ -1253,7 +1253,7 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.behind_m = lambda: 1.25
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "nearer_for", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "room_for", "nearer_for", "look_again", "live_stood",
                  "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -2649,6 +2649,42 @@ def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatc
     assert row[2:9] == [True, True, True, False, True, True, True]  # the way itself again after every third
 
 
+def test_a_long_piece_in_the_way_is_looked_at_all_along():
+    """Codex q135: nine points of a piece 0.5 m long lay by the wall's two ends, its middle 13 cm off any."""
+    walls = np.array([(x, 0.47) for x in (*np.arange(0.8, 1.31, 0.025), *np.arange(1.55, 2.0, 0.025))])
+    thing = gd.held_thing({"blocked": "occupied", "pose": [0.0, 0.0, 0.0], "cells_xy_m": [[1.3, 0.40]], "region_xy_m": [[1.55, 0.40, 0.5, 0.025]]})
+    assert gd.by_hand(thing, (0.0, 0.0, 0.0), walls, OUTLINE, narrow=True)["known"] is False
+
+
+@pytest.mark.parametrize("what", ["wall", "pallet", "platform"])
+def test_no_move_is_told_into_what_else_the_map_has(what):
+    """Codex q135: back by 0.40 m, the map's wall 0.30 m behind the truck and the lidar seeing nothing of it."""
+    from forklift_core.planning.geometry import Bounds, Footprint
+    from forklift_core.planning.grid_collision import OccupancyGrid
+
+    cells, goal, drawn = np.zeros((120, 120), bool), {}, []
+    if what == "wall":
+        cells[50, 30:90] = True  # x = -0.5
+    elif what == "pallet":
+        goal = {"avoid": [[-0.5, 0.0, 0.0, 0.1, 1.0]]}
+    else:
+        drawn = [[-0.5, 0.0, 0.0, 0.1, 1.0, 0.03]]
+
+    def map_for(g, pose):
+        grid = cells.copy()
+        if g.get("avoid"):
+            grid[50, 50:70] = True
+        return types.SimpleNamespace(grid=lambda: OccupancyGrid(-3.0, -3.0, 0.05, grid))
+
+    c = types.SimpleNamespace(platforms=lambda: drawn, bounds=Bounds(-3, 3, -3, 3), map_for=map_for)
+    thing = gd.held_thing({"blocked": "occupied", "pose": [0.0, 0.0, 0.0], "cells_xy_m": [[1.05, 0.40]], "region_xy_m": [[1.05, 0.40, 0.05, 0.05]]})
+    told = lambda room: gd.by_hand(thing, (0.0, 0.0, 0.0), np.zeros((0, 2)), OUTLINE, 9.9, room=room)["move"]  # noqa: E731
+    outline = Footprint(1.29, 0.17, 0.36)
+    assert told(None) == "back" and told(gd.GotoClient.room_for(c, goal, (0.0, 0.0, 0.0), outline)) is None
+    cells[:], drawn = False, []
+    assert told(gd.GotoClient.room_for(c, {}, (0.0, 0.0, 0.0), outline)) == "back"
+
+
 def test_what_held_a_short_move_is_what_is_told_from_then_on(monkeypatch):
     """Codex q134: a short move was held by somebody, and the box the leg before it was held by was told."""
     c, seen, told = _cornered_client(monkeypatch, opens=9.0), [], []
@@ -2673,15 +2709,21 @@ def test_what_held_a_short_move_is_what_is_told_from_then_on(monkeypatch):
     assert told[-1][1]["held"]["ahead_m"] == pytest.approx(ahead(), abs=0.006) and told[-1][1]["held"]["known"] is False
 
 
-def test_words_for_a_person_end_no_goal(monkeypatch):
+@pytest.mark.parametrize("broken", ["words", "map"])
+def test_words_for_a_person_end_no_goal(monkeypatch, broken):
     c, told = _blocked_client(monkeypatch, no_way_with_bars=True, creep=0.2, stall=_stall(1, pose=[0.0, 0.0, 0.0], cells_xy_m=[[1.3, 0.4]])), []
+    monkeypatch.setattr(gd, "outline_for", lambda G, footprint, goal: OUTLINE)
 
     async def status(gid, phase, **f):
         told.append((phase, f))
     c.status = status
-    monkeypatch.setattr(gd, "by_hand", lambda *a: 1 / 0)
+    if broken == "words":
+        monkeypatch.setattr(gd, "by_hand", lambda *a: 1 / 0)
+    else:
+        monkeypatch.setattr("forklift_core.planning.grid_collision.make_checker", lambda *a: 1 / 0)
     rec = _go(c, 9.0)
-    assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and "held" not in told[-1][1]
+    assert (rec["end"], rec["reason"]) == ("failed", "way_blocked")
+    assert "held" not in told[-1][1] if broken == "words" else told[-1][1]["held"]["ahead_m"] == 1.3 and told[-1][1]["held"]["move"] is None
     assert c.report["goto"]["warnings"][-1]["warning"] == "held_unsaid"
 
 

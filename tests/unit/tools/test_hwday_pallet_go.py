@@ -353,6 +353,8 @@ def test_a_look_with_the_forks_off_the_floor_says_so_and_goes_on(go, monkeypatch
 
 HELD = {"known": True, "ahead_m": 1.28, "left_m": 0.39, "move": "back", "move_m": 0.2}  # goto_drive.by_hand's: a box of the map
 
+HELD_BY_SOMEBODY = {**HELD, "known": False}
+
 
 class Console:
     """The console's side of the drive over the map: answers each request and moves the goto card on."""
@@ -828,11 +830,20 @@ def test_where_what_held_the_way_stands_is_told_from_the_truck(ahead, left, says
 
 def test_somebody_in_the_way_has_as_long_where_the_way_is_given_up_sooner(tmp_path, soon, monkeypatch):
     """Codex q134: the way home that turns on the spot is tried for 30 s, and a person stood there for four minutes."""
-    for known, ends in ((False, False), (None, True)):
+    for known, ends in ((False, False), ("once", False), (None, True)):
         monkeypatch.setattr(pg, "WAY_S", 0.0)
         c = Console()
-        c.at, c.held = (4.0, -9.0, math.pi / 2), None if known is None else {**HELD, "known": known}
+        c.at, c.held = (4.0, -9.0, math.pi / 2), None if known is None else {**HELD, "known": False}
         c.other, c.ends = False, [("failed", "way_blocked")] * 4 + [("arrived", None)]
+        if known == "once":  # a look not sent the second time (Codex q135): ended 54 s on
+            was, n = c.must, []
+
+            async def must(kind, **f):
+                n.extend([1] * (kind == "lease_release"))
+                c.held = HELD_BY_SOMEBODY if len(n) == 1 else None
+                return await was(kind, **f)
+
+            c.must, c.ends = must, [("failed", "way_blocked"), *[("failed", "fix_not_sent")] * 3, ("arrived", None)]
         if ends:
             with pytest.raises(pg.NotThere):
                 there(tmp_path, c)
