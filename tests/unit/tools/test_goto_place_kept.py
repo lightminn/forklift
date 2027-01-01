@@ -332,6 +332,19 @@ def test_a_search_of_the_map_ends_as_the_truck_moves_and_says_nothing_of_the_pla
     assert look(1) == "accepted"  # it stands again
 
 
+def test_one_place_off_the_encoders_is_shown_at_the_first_look_for_a_person_to_take():
+    """2026-12-30 22:19: the one place the scans held was 19 cm off where the encoders came to after 6 m, right to 6 cm, and refused."""
+    c, look, d = _round("changed_room")
+    c.stood_at = (gd.compose((0.19, 0.0, 0.0), c.stood_at[0]), c.stood_at[1])
+    d["wheel"][1][4] = 6.2
+    c.localized, c.lost_at = False, c.belief.path_m + 6.2
+    assert look(1, spoil=_moved_on(0.45)) == "refused" and c.refused_row == 1
+    best = c.said["look"]["best"]
+    assert c.said["status"] == "none" and best["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+    _tell(c, best["pose"], sure=True)
+    assert look(1, spoil=_moved_on(0.45)) == "accepted" and c.said["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
 def _far_wall_gone(r):
     """What is farther than 8 m meets something one or two metres nearer in three of four sectors, as the seats did."""
     return np.where(r > 8.0, r + np.array((0.0, -1.0, -1.9, -1.0))[np.arange(len(r)) // 25 % 4], r)

@@ -947,7 +947,7 @@ class GotoClient:
                                        "held_shown": bool(r.get("held_shown")), "moved_m": r.get("shown_moved_m"),
                                        "corrected_m": self.corrected_m(), "kept": r.get("kept"), "asks": r.get("asks"),
                                        "told": r["status"] == "accepted" and r.get("seed") == "told",
-                                       "best": self.best if r["status"] == "refused" and self.refused_row >= BEST_AFTER else None}
+                                       "best": self.best if r["status"] == "refused" and (self.refused_row >= BEST_AFTER or "aside" in r) else None}
 
     def corrected_m(self) -> float | None:
         """How far the last look found the truck from where it was drawn, for the page: said until the next goal's."""
@@ -1177,6 +1177,8 @@ class GotoClient:
                 return "left"
             self.refused_row += 1
             self.keep_best([near, *(r for _n, r in (getattr(got, "tried", None) or ()))], self.map_elsewhere if "map" in rec else (), path)
+            if "aside" in rec:
+                self.best = {**rec["aside"], "path": path}
             rec.pop("kept", None)
             rec.update(status="refused",
                        reason="moved" if kept is not None or res is not None and res.status == "accepted"  # the truck, during the match
@@ -1205,6 +1207,8 @@ class GotoClient:
             seen = m.look_points(scans)
             seen = seen[(seen ** 2).sum(1) <= LOW_NEAR_M ** 2]
             if m.share_at(seen, low.rear) < m.cfg.min_inlier_fraction:
+                # right more often than not (116 of 144), and nothing tells the two apart: a person is asked at once
+                rec["aside"] = {"pose": [round(float(v), 4) for v in low.rear], "share": round(self.G.share_of(low), 3)}
                 return None
         share = self.G.share_of(low)
         drove = self.drove_here(path)  # then a place the encoders cannot have come to says nothing, as in keep_place

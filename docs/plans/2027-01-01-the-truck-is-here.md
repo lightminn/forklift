@@ -10,7 +10,7 @@ the map was held to the same 0.6 of the look on the walls, so the operator's wor
 ## What is done
 
 1. The truck looks by itself first, as before: a place that holds in full, shown or elsewhere, is taken as it was.
-2. Refused three times in a row (`BEST_AFTER`), the page draws the best place so far faintly and asks whether the truck is there:
+2. Refused three times in a row (`BEST_AFTER`), or at once where one place alone holds and only the encoders speak against it, the page draws the best place so far faintly and asks whether the truck is there:
    [여기가 맞습니다], or [지도에서 직접 놓기] to put it down by a press and a drag.
 3. A place the operator gave is put right within 0.5 m and 20 deg to where most of the look lies on the walls, and taken with 0.3 of it there.
 4. With less they are asked once more. [여기가 맞습니다] then takes it as it was put.
@@ -37,5 +37,24 @@ What stops the truck before what the LiDAR sees is untouched. Where it sees noth
 
 The first and the last stand's look, the place given 30 cm and 10 deg off it in eight ways each: 16 of 16 taken, each 0 cm and 0.0 deg from the place that
 fits best there, 0.48 to 0.49 on the walls. By the map made five minutes later that place is 6 cm off.
+
+## Why the truck does not take that place by itself
+
+At 22:19 one place alone held, 0.48 to 0.50 of the look on the walls, 19 cm from where the encoders had carried the truck. Past 10 cm from there
+the rule asks 0.6 of what is within 8 m to fit; it was 0.55. The encoders were out, by 25 cm. Between standing looks of 2026-12-28 to 30 they were
+out by up to 42 cm after 6 to 25 m, and 54 of 55 ways lie within 10 cm + 4 cm for each metre, so that much was tried in place of the 10 cm.
+
+Recorded looks with the encoders put out by 0 to 10 cm + 5 cm per metre, ways of 1 to 10 m; wrong: more than 10 cm or 2 deg off:
+
+| scans | rule | right | wrong | asked | refused |
+|---|---|---|---|---|---|
+| as recorded (596) | 10 cm | 593 | 0 | 1 | 2 |
+| as recorded (596) | with 4 cm per metre | 593 | 0 | 1 | 2 |
+| one to three sectors of 30 to 80 deg moved by up to 4 m (1,192) | 10 cm | 717 | 23 | 0 | 452 |
+| the same | with 4 cm per metre | 779 | 38 | 0 | 375 |
+
+A second draw with three spoiled scans each, ways of 3 to 10 m: of 144 places taken by the longer distance alone 116 were right and 28 wrong, 10 to 16 cm
+off. How well the walls within 8 m, within 5 m or anywhere fit does not tell them apart. Set where no wrong one is left on two of the days and read on the third, each let wrong ones of
+2026-12-29 through (8 m: 9 of 16). So the rule stays at 10 cm, and such a place is drawn for a person at the first look instead of the third.
 
 Not on the truck yet.
