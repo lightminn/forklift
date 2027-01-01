@@ -69,6 +69,7 @@ class ExplorerChild:
         self.state, self.end, self.code = "starting", None, None
         self.handed_back: bool | None = None  # the explorer no longer holds the lease, by the console's answer
         self.left: list | None = None  # the places it left out, about the start's rear axle; None: not told
+        self.ended_by: str | None = None  # what ended its exploring (``Explorer.ended_by``); None: not told
         self.unseen, self.ahead_m = unseen, float(ahead_m)  # where they are kept for the map, about the start's base_link
         self.waits: str | None = None  # what it stands and waits for (scans, pose, lease)
         self.late = False  # not attached within the limit: [조사 시작] no longer waits for it
@@ -114,7 +115,8 @@ class ExplorerChild:
     def view(self) -> dict:
         """The survey card's (state.survey.explorer)."""
         return {"state": self.state, "end": self.end, "code": self.code, "handed_back": self.handed_back,
-                "holds_start": self.holds_start, "late": self.late, "waits": self.waits, "left": self.left}
+                "holds_start": self.holds_start, "late": self.late, "waits": self.waits, "left": self.left,
+                "ended_by": self.ended_by}
 
     def stop(self, wait_s: float = 5.0) -> None:
         """With the bridge: asked first (its report is still written), killed after ``wait_s``."""
@@ -147,6 +149,7 @@ class ExplorerChild:
                 continue
             if msg["explorer"] == "ended":
                 self.handed_back = msg.get("handed_back") if isinstance(msg.get("handed_back"), bool) else None
+                self.ended_by = msg["ended_by"] if isinstance(msg.get("ended_by"), str) else None
                 self._keep_left(msg.get("left"), str(msg.get("end")), msg.get("at"))
                 self._ended(str(msg.get("end")))
             elif (msg["explorer"], msg.get("waits")) != (self.state, self.waits):
@@ -167,7 +170,8 @@ class ExplorerChild:
             stood = {"stood": [round(at[0] - self.ahead_m, 2), at[1]]}
         tmp = self.unseen.with_suffix(".tmp")
         with contextlib.suppress(OSError):  # a map without them is still a map
-            tmp.write_text(json.dumps({"about": "start_base", "unseen": rows, "end": end, **stood}), encoding="utf-8")
+            tmp.write_text(json.dumps({"about": "start_base", "unseen": rows, "end": end, **stood,
+                                       **({} if self.ended_by is None else {"ended_by": self.ended_by})}), encoding="utf-8")
             os.replace(tmp, self.unseen)
 
     def driven_on(self) -> None:
@@ -182,7 +186,9 @@ class ExplorerChild:
 
     def _ended(self, end: str) -> None:
         self.state, self.end, self.waits = "ended", end, None
-        self._row(end=end, code=self.code, handed_back=self.handed_back)
+        told = {} if self.ended_by is None else {"ended_by": self.ended_by}
+        self._row(end=end, code=self.code, handed_back=self.handed_back, **told,
+                  **({} if self.left is None else {"left": self.left}))
 
     def _row(self, **fields) -> None:
         if self.record is not None:

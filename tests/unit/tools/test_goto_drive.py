@@ -1488,7 +1488,10 @@ def test_a_goal_that_only_asks_for_turns_on_the_spot_keeps_as_far_off_things_as_
         asked.clear()
         monkeypatch.setattr(spot_turn, "search", way)
         assert gd.way_search({"turns": True})(at, at, (), None, None, planner).status == status and asked == pytest.approx(want), (stood, most, asked)
-    assert gd.way_search({}) is ha.plan_hybrid_astar
+    asked.clear()
+    monkeypatch.setattr(ha, "plan_hybrid_astar", way)
+    gd.way_search({})(at, at, (), None, None, planner)
+    assert asked == [planner.clearance_m]  # the usual search, once, as far off as ever
 
 
 def test_what_is_free_behind_is_told_with_where_the_wheels_were(monkeypatch):
@@ -1560,7 +1563,9 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
     from forklift_core.planning.hybrid_astar import PlannerConfig
 
     planner = PlannerConfig(clearance_m=0.10)
-    assert gd.way_search({"narrow": 0.02}) is not hybrid_astar.plan_hybrid_astar and gd.way_search({"narrow": 0.0}) is hybrid_astar.plan_hybrid_astar
+    with monkeypatch.context() as m:
+        m.setattr(hybrid_astar, "plan_hybrid_astar", lambda *a, **k: hybrid_astar._failure("the usual"))
+        assert gd.way_search({"narrow": 0.0})().status == "the usual"
     assert gd.planner_for(planner, {"narrow": 0.02}).clearance_m == 0.02 and gd.planner_for(planner, {}) is planner
     c, at = _drive_client(monkeypatch, [0.0])
     c.footprint = Footprint(0.1, 0.1, 0.1)

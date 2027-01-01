@@ -709,7 +709,7 @@ def test_a_stop_during_a_leg_stops_it_and_without_a_person_it_waits_until_the_su
     assert rep["legs"][-1]["end"] == "left_teleop" and rep["paused"]["reason"] == "no_lease"
     assert last.pop("left") == rep["left"]
     assert math.dist(last.pop("at"), v.true[:2]) < 0.3  # where it stands, away from home
-    assert last == {"explorer": "ended", "end": "left_teleop", "handed_back": True}
+    assert last == {"explorer": "ended", "end": "left_teleop", "ended_by": None, "handed_back": True}
     assert v.released and v.released[-1] >= 60.0 and _left_alone(v)
 
 
@@ -1014,7 +1014,7 @@ def test_with_a_reach_there_is_no_zone_the_walls_bound_it_and_what_is_left_is_to
     assert worth is None or max(p[1] for p in v.path) - min(p[1] for p in v.path) > 0.5
     state, f = said[-1]
     assert state == "ended" and f["left"] == rep["left"][:lcp.LEFT_TOLD]
-    assert all(set(u) == {"at", "size_m", "why"} and u["why"] in ("no_way", "looked", "far", "time") for u in rep["left"])
+    assert all(set(u) == {"at", "size_m", "why"} and u["why"] in ("no_way", "slow", "looked", "far", "time") for u in rep["left"])
     assert sum(u["size_m"] for u in rep["left"]) < 3.0, rep["left"]
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 import explore_scenes  # noqa: E402
 from room_sim import FOOTPRINT, ISAAC_MOUNT, TRUCK_MOUNT, MOUNT, Room, coverage, run  # noqa: E402
 
+from forklift_core import kernels  # noqa: E402
 from forklift_core.planning import hybrid_astar  # noqa: E402
 from forklift_core.planning.hybrid_astar import PlannerConfig, PlanResult  # noqa: E402
 from forklift_core.survey import explore  # noqa: E402
@@ -142,7 +144,7 @@ def test_a_corner_that_shows_little_for_its_way_is_left_and_told():
     ex, m, _ = _left_by(ExploreConfig().worth_cells_per_m)
     left, few = ex.left(), sum(u["size_m"] for u in every.left())
     assert m < every_m - 3.0 and any(u["why"] == "far" for u in left), (m, every_m, left)
-    assert sum(u["size_m"] for u in left) <= few + 3.0 and all(u["why"] in ("far", "no_way", "looked") for u in left), left
+    assert sum(u["size_m"] for u in left) <= few + 3.0 and all(u["why"] in ("far", "no_way", "slow", "looked") for u in left), left
 
 
 def test_an_open_door_is_driven_through_no_farther_than_the_reach():
@@ -524,3 +526,127 @@ def test_a_standing_place_two_clusters_share_is_planned_once_a_decision(monkeypa
     monkeypatch.setattr(ex, "_plan", lambda rear, goal, *a, **k: goals.append(tuple(goal)) or _fake_plan(0))
     ex.decide(start, 0.0, 0.0)
     assert goals and len(goals) == len(set(goals)) <= ex.cfg.max_plans
+
+
+def test_a_place_no_search_reached_in_its_seconds_is_told_apart_and_so_is_the_end(monkeypatch):
+    room, start = ROOMS["dead_end"]
+    ex = _looked(room, start)
+    monkeypatch.setattr(ex, "_plan", lambda *a, **kw: SimpleNamespace(success=False, status="timeout", length_m=0.0))
+    for k in range(60):
+        if ex.decide(start, float(k), 0.0).kind != "wait" or ex.mode != "explore":
+            break
+    assert ex.mode == "return" and ex.ended_by in ("rest_left", "no_way")
+    assert ex.summary()["ended_by"] == ex.ended_by
+    assert {u["why"] for u in ex.left()} == {"slow"}
+
+
+def test_the_end_says_what_ended_it():
+    room, start = ROOMS["rectangle"]
+    ex, _, _ = run(room, zone_of(room), start, factory())
+    assert ex.ended_by == ("rest_left" if ex.left() else "all_seen")
+    room, start = ROOMS["dead_end"]
+    ex, _, _ = run(room, zone_of(room), start, factory(ExploreConfig(path_budget_m=3.0, plan_deadline_s=0.5)))
+    assert ex.ended_by == "budget"
+    ex = _looked(room, start)
+    assert ex.summary()["ended_by"] is None
+    ex.go_home("match_lost", path_m=1.0)
+    assert ex.ended_by == "match_lost"
+
+
+def test_a_look_round_does_not_stand_for_good_over_what_is_not_worth_its_way(request):
+    """That kept a corner from ever having been tried: the truck stood for the 7200 s it had (mock 2027-01-02, 5 of 40 rooms)."""
+    before = kernels.mode()
+    pytest.importorskip("numba")
+    kernels.set_mode("numba")
+    kernels.warm_route_search()  # as the survey's own process searches; the way is the same without, and takes 30 s
+    request.addfinalizer(lambda: kernels.set_mode(before))
+    room = Room(-1.5, 10.15, -4.21, 4.21, boxes=[(0.62, 1.18, -2.12, -1.13), (7.46, 8.74, 1.75, 2.77), (9.35, 9.97, 1.06, 1.61), (5.37, 6.03, 0.92, 1.48),
+                                                 (6.18, 6.9, -3.27, -1.74)])
+    planner = dataclasses.replace(PLANNER, curvature_limit_inv_m=0.252, primitive_length_m=0.5)
+    cfg = ExploreConfig(time_budget_s=7200.0, path_budget_m=1000.0, plan_deadline_s=5.0, home_in_bounds=True, zone_inset_per_m=0.05, zone_inset_max_m=0.6)
+    ex, path, _ = run(room, zone_of(room), (0.0, 0.0, 0.0), lambda z, s, h: Explorer(z, s, FOOTPRINT, planner, cfg, home_rear=h), max_steps=100,
+                      look_every_m=1.0, return_look_every_m=3.0)
+    p = np.asarray(path)
+    assert ex.end == "partial" and ex.ended_by == "rest_left" and math.hypot(*p[-1, :2]) < 0.35 and not room.overlaps(path)
+    assert np.hypot(*np.diff(p[:, :2], axis=0).T).sum() < 60.0
+
+
+@pytest.mark.parametrize("lengths, given_up", [
+    ((5.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0), False),  # once longer, for what came into sight on the way
+    ((8.0, 8.1, 6.0, 6.1, 4.0, 4.1, 2.0), False),  # longer each other time, and nearer all the while (Codex q138)
+    ((7.0, 6.0, 7.0, 6.0, 7.0, 6.0, 7.0, 6.0), True), ((3.0, 3.0, 3.0, 3.0, 3.0), True)])
+@pytest.mark.parametrize("apart", [1.0, 0.3])
+def test_only_a_goal_that_comes_no_nearer_is_given_up(monkeypatch, lengths, given_up, apart):
+    """In metres driven, for a survey may stand to look every 0.3 m: what a few such stops do not bring nearer is no to and fro."""
+    given_up = given_up and apart == 1.0
+    ex, ways = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0)), list(lengths)
+    monkeypatch.setattr(ex, "_score", lambda *a: (1.0, 100))
+    monkeypatch.setattr(ex, "_explore", lambda *a: None)
+    monkeypatch.setattr(ex, "_no_longer", lambda plan, *a: plan)
+    monkeypatch.setattr(ex, "_prefix_leg", lambda plan: plan)
+    monkeypatch.setattr(ex, "_plan", lambda *a, **k: SimpleNamespace(success=True, status="success", length_m=ways.pop(0), poses=np.zeros((9, 3)), directions=np.ones(8)))
+    monkeypatch.setattr(ex, "_driven_length_m", lambda plan: plan.length_m)
+    monkeypatch.setattr(ex, "_return", lambda *a: explore.Decision("wait"))
+    ex.resume = {"cluster": (1, 1), "unknown_before": 0, "goal": (5.0, 0.0, 0.0)}
+    ex.map.scans = ex.cfg.min_scans
+    for _ in lengths:
+        if ex.resume is None:
+            break
+        ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0)
+        if ex.pending is not None:
+            ex.report("look", apart)
+            ex.pending = None
+    told = [e["event"] for e in ex.events]
+    assert ("resume_failed" in told) is given_up and bool(ex.failures) is given_up and (given_up or told.count("resume") == len(lengths))
+
+
+def test_a_truck_held_on_the_way_is_not_one_that_comes_no_nearer(monkeypatch):
+    ex = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0))
+    for name, does in (("_score", lambda *a: (1.0, 100)), ("_no_longer", lambda plan, *a: plan), ("_prefix_leg", lambda plan: plan), ("_driven_length_m", lambda plan: plan.length_m),
+                       ("_plan", lambda *a, **k: SimpleNamespace(success=True, status="success", length_m=3.0, poses=np.zeros((9, 3)), directions=np.ones(8)))):
+        monkeypatch.setattr(ex, name, does)
+    ex.resume, ex.map.scans = {"cluster": (1, 1), "unknown_before": 0, "goal": (5.0, 0.0, 0.0)}, ex.cfg.min_scans
+    for _ in range(8):
+        assert ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0).kind == "goto"
+        ex.report("paused", 0.0)
+        ex.pending = None
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_way_lost_at_every_stop_on_it_is_the_clusters_failure(monkeypatch, held):
+    """Found from one stand and not from the next, a metre on: back out and up to it again, 108 times (mock 2027-01-02). Something in the way just
+    now, which the permit tells of, is no such thing."""
+    ex = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0))
+    for name, does in (("_score", lambda *a: (1.0, 100)), ("_no_longer", lambda plan, *a: plan), ("_plan", lambda *a, **k: SimpleNamespace(success=False, status="timeout")),
+                       ("_explore", lambda *a: explore.Decision("wait"))):
+        monkeypatch.setattr(ex, name, does)
+    ex.map.scans = ex.cfg.min_scans
+    for n in range(6):
+        ex.resume, ex.held_rects = {"cluster": (1, 1), "unknown_before": 0, "goal": (5.0, 0.0, 0.0)}, [(3.0, 0.0, 0.0, 0.2, 0.2)] if held else []
+        ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0)
+        assert bool(ex.parked) is (n == 5 and not held), n
+    assert held or ex.parked_why[(1, 1)] == "slow"
+
+
+def test_a_place_put_aside_for_want_of_time_alone_is_gone_to_once_more_at_the_very_end(monkeypatch):
+    """In twice the time, and from where the truck then stands (1 of 80 mock rooms: 87 to 93 % seen). One that no way leads to is not."""
+    room, start = ROOMS["rectangle"]
+    ex, asked = factory()(zone_of(room), start), []
+    lidar, r, a0, da = room.scan(start)
+    for _ in range(3):
+        ex.observe(lidar, r, a0, da, start)
+    keys = [ex._key(m) for m in ex._clusters(ex.map.states())]
+    monkeypatch.setattr(explore, "plan_hybrid_astar", lambda *a, deadline, **kw: asked.append((round(deadline - explore.time.monotonic(), 1), a[5].max_expansions)) or hybrid_astar._failure("timeout"))
+    monkeypatch.setattr(ex, "_return", lambda *a: explore.Decision("done"))
+    ex.parked, ex.parked_why = {k: 10**9 for k in keys}, {k: "slow" for k in keys}
+    ends = [ex.decide(start, now_s=0.0, driven_m=0.0).kind for _ in range(40)]
+    assert asked and min(t for t, _ in asked) >= 2 * ex.cfg.plan_deadline_s and {n for _, n in asked} == {2 * ex.planner.max_expansions}
+    assert ends[-1] == "done" and [e["event"] for e in ex.events].count("slow_again") == 1 and ex.ended_by == "rest_left"
+    assert {u["why"] for u in ex.left()} <= {"slow", "far"}
+
+    ex = factory()(zone_of(room), start)
+    for _ in range(3):
+        ex.observe(lidar, r, a0, da, start)
+    monkeypatch.setattr(ex, "_return", lambda *a: explore.Decision("done"))
+    ex.parked, ex.parked_why, asked[:] = {k: 10**9 for k in keys}, {k: "no_way" for k in keys}, []
+    assert ex.decide(start, now_s=0.0, driven_m=0.0).kind == "done" and not asked

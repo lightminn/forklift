@@ -170,14 +170,22 @@ def warm_up() -> float:
 
     cells = np.zeros(1, dtype=np.int64)
     sn.retained(cells, cells, one * 0.1, mask, stamp, mask, cells, cells, one * 0.05)
-    try:  # the route search's: without it a search goes on as before, slower (route_search)
-        from forklift_core.planning import arc_numba
-
-        arc_numba.warm()
-    except Exception as exc:  # noqa: BLE001 -- not compiled here
-        print(f"route search not compiled, the Python check is used: {type(exc).__name__}: {exc}"[:400], file=sys.stderr)
+    warm_route_search()
     return time.perf_counter() - start
 
 
+def warm_route_search() -> str:
+    """The route search's check alone compiled (or read from its cache), for a client that searches ways and runs no
+    permission; without it a search goes on as before, slower. Returns ``route_search()``."""
+    if _mode == "numba":
+        try:
+            from forklift_core.planning import arc_numba
+
+            arc_numba.warm()
+        except Exception as exc:  # noqa: BLE001 -- not compiled here
+            print(f"route search not compiled, the Python check is used: {type(exc).__name__}: {exc}"[:400], file=sys.stderr)
+    return route_search()
+
+
 __all__ = ["MODES", "NUMBA_MODULES", "cache_state", "find_numba", "mode", "prefer_compiled", "prefer_fast",
-           "route_search", "set_mode", "warm_up"]
+           "route_search", "set_mode", "warm_route_search", "warm_up"]

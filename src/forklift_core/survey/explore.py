@@ -83,6 +83,10 @@ from ..planning.reeds_shepp import reeds_shepp_words
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 _NO_BOUNDS = Bounds(-1e6, 1e6, -1e6, 1e6)  # a rectangle against the outline alone
 PREFIX_PAST_M = 0.12  # a backoff leg is driven this far past its checked distance (the tracker stops within 0.10 m)
+NO_NEARER_M = 3.0  # driven towards one goal with the way left no shorter at the next stop to look than at the one before, and never nearer
+NEARER_M = 0.1  # than it had been: the goal is then given up as one tried. Shorter means by this much
+WAYS_LOST = 3  # times the way to one cluster was lost at a stop on it: one failure of the cluster
+RING = "ring"  # among a cluster's goals tried: all of its ring worth their way were
 HELD_DEADLINE_FACTOR = 2.0  # a plan with the permit's region in it gets this many times its deadline
 NEAR_M = 3.0  # a goal nearer than this is offered at the headings of the truck and its opposite too
 TRAIL_STEP_M = 0.05  # the way driven is kept at this spacing (``drove``), this much of it
@@ -397,12 +401,15 @@ class Explorer:
         self.inset = self.cfg.zone_inset_m
         self.bounds = self._bounds_for(self.inset)
         self.failures: dict = {}
+        self.again = False  # at the last places again, those put aside for want of time
+        self.lost: dict = {}  # cluster key -> times the way to it was lost at a stop to look
         self._field_here = self._field_home = None  # ``_fields`` of the decision being made
         self._live: np.ndarray | None = None  # the frontiers a decision is about, each cell its cluster's number from 1 on
         self._sees = 0  # the number of the one the last view was mostly of
         self.slow: set = set()  # clusters no way was found to in time from some stand: after the others from then on
         self.no_way_here: set = set()  # clusters no way was found to from this stand: tried again from the next
         self.parked_why: dict = {}  # and why (``left``)
+        self.ended_by: str | None = None  # what ended the exploring (``_homeward``)
         self.parked: dict = {}  # cluster key -> free cells when parked
         self.mode = "explore"
         self.end: str | None = None
@@ -502,7 +509,15 @@ class Explorer:
         for ``match_lost_m`` of path, PR-4c); the next decision is the return."""
         if self.mode == "explore" and self.end is None:
             self._event(why, **kw)
-            self.mode, self.result = "return", "partial"
+            self._homeward(why)
+
+    def _homeward(self, why: str, result: str = "partial") -> None:
+        """The exploring is over: ``all_seen``, ``rest_left`` (only places put aside are left: ``left`` says why), ``budget`` (the
+        time or the way for it used up), ``no_way`` (none to anything from where it stands), or ``go_home``'s reason."""
+        self.mode, self.result, self.ended_by = "return", result, why
+
+    def _no_way(self, key: tuple) -> str:
+        return "slow" if key in self.slow else "no_way"
 
     # -- grids ----------------------------------------------------------------------------------------------------
     def planning_grid(self, states: np.ndarray | None = None) -> OccupancyGrid:
@@ -619,7 +634,7 @@ class Explorer:
         states = self.map.states()
         if self.mode == "explore" and (now_s >= self.cfg.time_budget_s or driven_m >= self.cfg.path_budget_m):
             self._event("budget", now_s=now_s, driven_m=driven_m)
-            self.mode, self.result = "return", "partial"
+            self._homeward("budget")
         if self.mode == "explore" and self.resume is not None:
             # the leg a look stop cut (PR-4c): on to the same goal from the matched pose, one plan; a candidate search
             # from the middle of a leg re-scores every cluster (a CPU crate run timed out on all of them and ended
@@ -641,13 +656,27 @@ class Explorer:
                 # the path budget
                 self._event("resume_failed", cluster=list(r["cluster"]), status="over_budget"
                             if self._driven_length_m(plan) > budget_left else "zero_length")
+            elif plan.success and (vain := 0.0 if plan.length_m < r.get("nearest_m", math.inf) - NEARER_M else r.get("vain_m", 0.0) + (
+                    r.get("leg_m", 0.0) if plan.length_m > r.get("way_m", math.inf) - NEARER_M else 0.0)) >= NO_NEARER_M:
+                # back and forth between two stands, the way from each leading past the other (mock 2027-01-02: 240 m)
+                self._event("resume_failed", cluster=list(r["cluster"]), status="no_nearer")
+                self._fail(r["cluster"], "no_nearer", self.free_cells(states))
             elif plan.success:
                 self.pending = {"cluster": r["cluster"], "unknown_before": r["unknown_before"], "kind": "goto",
-                                "goal": r["goal"], "plan": plan}
+                                "goal": r["goal"], "plan": plan, "way_m": float(plan.length_m),
+                                "nearest_m": min(r.get("nearest_m", math.inf), float(plan.length_m)), "vain_m": vain}
                 self._event("resume", cluster=list(r["cluster"]), length_m=float(plan.length_m))
                 return Decision("goto", plan=self._prefix_leg(plan), cluster=r["cluster"])
             else:
-                self._event("resume_failed", cluster=list(r["cluster"]), status=plan.status)
+                key = r["cluster"]
+                self._event("resume_failed", cluster=list(key), status=plan.status)
+                if not self._held_now:
+                    # back out and up to the same stop, the way found from the one and not from the other (mock 2027-01-02: 108 times)
+                    self.lost[key] = self.lost.get(key, 0) + 1
+                    if plan.status in ("timeout", "expansion_limit"):
+                        self.slow.add(key)
+                    if self.lost[key] % WAYS_LOST == 0:
+                        self._fail(key, "way_lost", self.free_cells(states))
         if self.mode == "explore":
             d = self._explore(states, rear, self.cfg.path_budget_m - driven_m)
             if d is not None:
@@ -674,7 +703,7 @@ class Explorer:
 
     def left(self) -> list:
         """What was never looked into, longest first: ``{"at": [x, y] (site), "size_m", "why"}`` -- ``time`` (the time or the
-        way for it was used up), ``no_way`` (none was found that sees it), ``looked`` (looked at, nothing more came back),
+        way for it was used up), ``no_way`` (none was found that sees it), ``slow`` (none in the seconds or the nodes a search has), ``looked`` (looked at, nothing more came back),
         ``far`` (little to see for the way there: ``worth_cells_per_m``)."""
         r, out = self.cfg.resolution_m, []
         for m in self._clusters(self.map.states()):
@@ -786,13 +815,21 @@ class Explorer:
             return out
         if clusters and not elsewhere:  # and there is no next stand
             for key in self.no_way_here:
-                self.parked[key], self.parked_why[key] = free_now, "no_way"
+                self.parked[key], self.parked_why[key] = free_now, self._no_way(key)
                 self._event("parked", cluster=list(key))
         clusters = elsewhere
+        if not clusters and not self.again and (late := [k for k in self.parked if self.parked_why.get(k) == "slow"]):
+            # put aside for want of time alone: once more at the very end, from here, in twice the time
+            self.again = True
+            for key in late:
+                del self.parked[key]
+                self.failures[key] = cfg.fail_limit - 1
+            self._event("slow_again", clusters=[list(k) for k in late])
+            return Decision("wait", note={"slow_again": len(late)})
         if not clusters:
             # nothing left to see is complete; clusters left but all parked is partial (plan A-v6 6.4)
             self._event("no_frontier", parked=[list(k) for k in self.parked])
-            self.mode, self.result = "return", ("partial" if self.parked else "complete")
+            self._homeward(*(("rest_left",) if self.parked else ("all_seen", "complete")))
             return None
         grid = self.planning_grid(states)
         self._field_here, self._field_home = self._fields(rear, grid)
@@ -829,7 +866,8 @@ class Explorer:
                     cands.append((hit[0], key, goal, hit[1]))
         for key, ms in groups.items():
             ring = [g for _, k_, g, _ in cands if k_ == key]
-            if all(self._goal_key(g) in self.tried_goals.get(key, ()) for g in ring):
+            been = self.tried_goals.get(key, ())
+            if RING in been or all(self._goal_key(g) in been for g in ring):
                 # none on the ring, or none a plan reaches: from where the truck can stand
                 stood.add(key)
                 cands += self._stands(states, rear, np.concatenate(ms), checker)
@@ -890,15 +928,17 @@ class Explorer:
                 tried.setdefault(key, []).append(plan.status)
                 if plan.success:
                     self.slow.discard(key)
-                elif plan.status == "timeout":
+                elif plan.status in ("timeout", "expansion_limit"):  # neither says that there is none
                     self.slow.add(key)
                 if plan.success:
                     more -= best is not None
                     worth = gain / (self._cost_m(rear, goal, self._driven_length_m(plan)) + cfg.look_cost_m)
                     if best is None or worth > best[0]:
                         best = worth, key, goal, gain, plan
-            if len(done) < cfg.stand_plans * (1 if self.trail else 3) and (any(self._goal_key(c[2]) not in done for c in mine) or key not in stood):
+            if len(done - {RING}) < cfg.stand_plans * (1 if self.trail else 3) and (any(self._goal_key(c[2]) not in done for c in mine) or key not in stood):
                 untried_left = True  # (the ring used up: its standing places are the next decision's)
+                if all(self._goal_key(c[2]) in done for c in mine):
+                    done.add(RING)  # those not worth their way are not planned, and kept it from being so for good (mock 2027-01-02)
             else:
                 exhausted.append(key)
         if best is not None:
@@ -911,7 +951,7 @@ class Explorer:
             self.outs = 0
             self.budget_limited.clear()
             self.pending = {"cluster": key, "unknown_before": self.unknown_in_zone(states), "kind": "goto",
-                            "goal": tuple(goal), "plan": plan}
+                            "goal": tuple(goal), "plan": plan, "way_m": float(plan.length_m), "nearest_m": float(plan.length_m), "vain_m": 0.0}
             self._event("goto", cluster=list(key), goal=list(goal), gain=gain, score=score, length_m=float(plan.length_m),
                         budget_left_m=float(budget_left_m), plans=plans)
             return Decision("goto", plan=self._prefix_leg(plan), cluster=key, note={"gain": gain})
@@ -938,7 +978,7 @@ class Explorer:
             # without it, plans again -- Codex PR-4d r2 P2-5)
             # every candidate tried, and the only legs found went past the budget: the budget ends the exploring
             self._event("budget", left_m=float(budget_left_m), clusters=[list(k) for k in limited])
-            self.mode, self.result = "return", "partial"
+            self._homeward("budget")
             return None
         self._event("no_plan", tried={str(k): v for k, v in tried.items()}, untried_left=untried_left,
                     streak=self.no_plan_streak)
@@ -947,8 +987,8 @@ class Explorer:
             if self.no_plan_streak >= cfg.abort_after:  # home by the way it came at the least, not left where it stands
                 for key in groups:
                     if key not in self.parked:
-                        self.parked[key], self.parked_why[key] = free_now, "no_way"
-                self.mode, self.result = "return", "partial"
+                        self.parked[key], self.parked_why[key] = free_now, self._no_way(key)
+                self._homeward("no_way")
                 return None
         return Decision("wait", note={"tried": len(tried), "untried_left": untried_left})
 
@@ -1124,7 +1164,7 @@ class Explorer:
             # the next decision goes on to the same goal from where it stands
             self._event("paused", kind=p["kind"])
             if p["kind"] == "goto":
-                self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal")}
+                self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal", "nearest_m", "vain_m") if k in p}  # (held, not no nearer)
             elif p["kind"] == "return":
                 self.return_tries = max(0, self.return_tries - 1)
             return
@@ -1144,7 +1184,7 @@ class Explorer:
             # backing off again if it stopped short of the clear pose (r2 P2-1, at most HELD_BACKOFFS)
             self._event("backoff_done", kind=p["kind"])
             if p["kind"] == "goto":
-                self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal")}
+                self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal", "nearest_m", "vain_m") if k in p}  # (held, not no nearer)
             elif p["kind"] == "return":
                 self.return_tries = max(0, self.return_tries - 1)
             return
@@ -1164,7 +1204,7 @@ class Explorer:
             return
         if outcome == "look":
             self._event("look_stop", kind="goto", cluster=list(p["cluster"]))
-            self.resume = {k: p[k] for k in ("cluster", "unknown_before", "goal")}
+            self.resume = {**{k: p[k] for k in ("cluster", "unknown_before", "goal", "way_m", "nearest_m", "vain_m") if k in p}, "leg_m": float(driven_m)}
             return
         free_now = self.free_cells()
         if outcome == "interrupted":
@@ -1265,10 +1305,10 @@ class Explorer:
 
     def _plan(self, rear: tuple, goal: tuple, grid: OccupancyGrid, deadline_s: float | None = None,
               planner: PlannerConfig | None = None) -> PlanResult:
-        import time
-
         limit = self.cfg.plan_deadline_s if deadline_s is None else deadline_s
         config = planner or self.planner
+        if self.again and self.mode == "explore" and planner is None:
+            limit, config = 2 * limit, replace(config, max_expansions=2 * config.max_expansions)
         bounds = self.search_bounds(rear)
 
         held = list(self._held_now)
@@ -1388,7 +1428,7 @@ class Explorer:
         self._event("cluster_failed", cluster=list(key), why=why, count=self.failures[key])
         if self.failures[key] >= self.cfg.fail_limit:
             self.parked[key] = free_now
-            self.parked_why[key] = "looked" if why.startswith("little_gain") else "no_way"
+            self.parked_why[key] = "looked" if why.startswith("little_gain") else self._no_way(key)
             self._event("parked", cluster=list(key))
 
     def _event(self, name: str, **kw) -> None:
@@ -1397,7 +1437,7 @@ class Explorer:
     def summary(self) -> dict:
         states = self.map.states()
         zone = self.map.in_zone
-        return {"end": self.end, "scans": self.map.scans, "zone_cells": int(zone.sum()),
+        return {"end": self.end, "ended_by": self.ended_by, "scans": self.map.scans, "zone_cells": int(zone.sum()),
                 "zone_known": int(((states != UNKNOWN) & zone).sum()),
                 "left": self.left(), "parked": [list(k) for k in self.parked], "events": len(self.events), "inset_m": round(self.inset, 3)}
 

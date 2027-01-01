@@ -43,10 +43,10 @@ def unseen_of(folder: Path, start) -> list | None:
 
 def explored_of(folder: Path, start) -> dict | None:
     """How the explorer of this survey ended (its report's word) and, where it did not come home, where the truck stood
-    in the map's frame: ``{"end", "at"?}``; None for a survey by hand or an older one. The map is as good without."""
+    in the map's frame: ``{"end", "ended_by"?, "at"?}`` (``ended_by``: what ended its exploring); None for a survey by hand or an older one. The map is as good without."""
     try:
         kept = json.loads((folder.parent / f"{folder.name}_unseen.json").read_text(encoding="utf-8"))
-        out = {"end": str(kept["end"])}
+        out = {"end": str(kept["end"]), **({"ended_by": kept["ended_by"]} if isinstance(kept.get("ended_by"), str) else {})}
         if out["end"] not in ("complete", "partial"):
             (x, y, yaw), (u, v) = (float(a) for a in start), (float(a) for a in kept["stood"])
             c, s = math.cos(yaw), math.sin(yaw)
