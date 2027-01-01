@@ -550,6 +550,7 @@ EDGE_M, LOW_M = 0.08, 0.02  # the pallet this far past the platform's edge, draw
 LIP_M = 0.08  # the platform before the pallet, at most: the blades are 0.36 m long and go 0.275 in
 TRIMS, TURNED_DEG = 6, 8.0  # a pallet may stand so far off the way it was marked
 MARKED_M = 0.15  # and so far on over its platform: reckoned with where the map does not tell it
+MARKED_OFF_M = 0.40  # a pallet marked so near a platform may stand on it: marked up to 0.3 m along and aside and 15 deg off (provisional)
 
 
 def stands_on(drawn, pallet, shape, slack=0.0):
@@ -973,16 +974,19 @@ async def goto(c, a, way=None, wait=True):
         say(f"차는 지도 ({x:.2f}, {y:.2f}) {a.pallet[2]:.0f}°, 팔레트 앞면은 그 앞 --pallet {a.pallet[0]:.2f} {a.pallet[1]:.2f} {a.pallet[2]:.0f}")
     goal, box = marked(a, shape)
     if a.kind == "go":
-        on = stands_on((view().get("localize") or {}).get("platforms"), a.pallet, shape)
-        high, limit = 0.0 if on is None else on[1], lift_table(a).raise_limit_m if on else 0.0
+        drawn = (view().get("localize") or {}).get("platforms")
+        on, by = stands_on(drawn, a.pallet, shape), stands_on(drawn, a.pallet, shape, MARKED_OFF_M)
+        on = by if getattr(a, "beside_on", False) else on
+        high, limit = 0.0 if on is None else on[1], lift_table(a).raise_limit_m if by else 0.0
         a.on_cm = high * 100.0
-        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape))
+        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape),
+                    beside_on=on is None and by is not None and by[1] + OVER_LEAST_M <= limit)
         if noted(a).get("stage"):  # an earlier round's raise or clear
             note(a, stage=None, clear=None, left_s=None, press=None)
         if on is not None:
             if high + OVER_LEAST_M > limit:
                 raise End(f"플랫폼 면 {high * 100:.0f} cm 는 포크가 들 수 있는 높이({limit * 100:.0f} cm)에 너무 가까워 못 집음")
-            say(f"팔레트가 그려 둔 플랫폼({high * 100:.0f} cm) 위에 있습니다. 앞에 서면 포크를 그 높이로 올립니다", big=True)
+            say(f"팔레트가 그려 둔 플랫폼({high * 100:.0f} cm) 위에 있{'는 것으로 봅' if getattr(a, 'beside_on', False) else '습'}니다. 앞에 서면 포크를 그 높이로 올립니다", big=True)
             if on[2] > LIP_M:
                 say(f"  주의: 플랫폼이 팔레트 앞으로 {on[2] * 100:.0f} cm 나와 있음 — {LIP_M * 100:.0f} cm 를 넘으면 차가 먼저 닿아 포크가 덜 들어갈 수 있습니다")
 
@@ -2347,6 +2351,7 @@ def main():
     ap.add_argument("--ahead", type=float, metavar="M", help="go: instead, the face this far straight ahead of the fork tips (m)")
     ap.add_argument("--then", nargs=3, type=float, metavar=("X", "Y", "YAW"), help="go: first ask the map whether the loaded truck "
                     "can stand with the face there and back out (pallet_put.py --at's); else nothing moves")
+    ap.add_argument("--beside-on", action="store_true", help=f"go: a pallet marked within {MARKED_OFF_M:g} m of a platform stands on it (not read on the floor)")
     ap.add_argument("--go-on", action="store_true", help="align: begin with where the last run left the truck to the pallet")
     ap.add_argument("--until", choices=("there", "far", "stand", "near", "in", "lift"), help="align: in; go: lift")
     ap.add_argument("--lift-cm", type=float, default=10.0, help="how high the forks go up, from the floor")

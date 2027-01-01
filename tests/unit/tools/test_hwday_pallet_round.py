@@ -185,6 +185,27 @@ def test_one_on_a_platform_is_gone_to_once_more_with_the_forks_let_down_first(ri
     assert pr.main(["next", "--looks", str(at)], run) == 0 and [x for x in did if x != "wheels"][:3] == ["all", "go", "align"]
 
 
+@pytest.mark.parametrize("codes, goes, end", [
+    ([0, 5], [0, 1], 0), ([0, 5, 0, 5], [0, 1, 0], 0), ([0, 5, 0, 5, 0, 5], [0, 1, 0], 5), ([0, 5, 0, 1], [0, 1], 1)])
+def test_one_marked_on_the_floor_by_a_platform_and_not_read_is_looked_for_on_it(rig, codes, goes, end):
+    """The pallet marked up to 30 cm before where it stands (mock 2027-01-01): forks on the floor, the camera never had it. On the floor once
+    more where it is not on the platform either."""
+    _, _, _, at = rig
+    did, codes = [], list(codes)
+
+    def run(cmd):
+        did.append(cmd)
+        if cmd[1] == "go":
+            on = "--beside-on" in cmd
+            (at / "pallet.json").write_text(json.dumps({"on_m": 0.05 if on else 0.0, "beside_on": not on}))
+            return codes.pop(0) if codes else 0
+        return codes.pop(0) if cmd[1] == "align" and codes else 0
+
+    assert pr.main([*START, "--looks", str(at)], run) == end
+    assert [int("--beside-on" in x) for x in did if x[1] == "go"] == goes
+    assert [int(x[1] == "raise") for x in did if x[1] in ("raise", "align")][:3] == [0, 1, 0]  # raised for the second look
+
+
 def own_clock(monkeypatch, now):
     """The time as the test tells it, for its own thread: ``time`` is the whole process's, and a thread another test left
     sleeping would push it on (2027-01-01: 300 s read as 320)."""
