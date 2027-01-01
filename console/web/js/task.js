@@ -95,7 +95,7 @@ export function createTask({ now, next: order, done, last, keeps = () => false, 
         mine.leaving = what === "mode" || what === "use"; // the program ends for the next one: until the hub has answered (it may take a minute) its silence says nothing
       }
       if (what === "clear") mine.clears += 1;
-      Promise.resolve(send(what, what === "place" ? { pose: mine.pose } : what === "use" ? use : mine?.fields, mine)).then((r) => {
+      Promise.resolve(send(what, what === "place" ? { pose: mine.pose, ...("sure" in mine ? { sure: mine.sure } : {}) } : what === "use" ? use : mine?.fields, mine)).then((r) => {
         const no = r?.t === "reject" || r?.ok === false;
         if (mine) mine.leaving = false;
         const why = r?.reason ?? r?.why ?? null;

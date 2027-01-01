@@ -202,6 +202,24 @@ export const startsIn = (ms) => (ms > 12000 ? "새로 올린 프로그램을 처
 // one chosen and not taken in yet (goto.place): not asked again
 export const placesOf = (st) => ((st?.goto?.localize?.candidates?.length ?? 0) > 1 && !st.goto.place?.choose ? st.goto.localize.candidates : null);
 
+// the person's word on where the truck is, not looked at yet
+export const wordOut = (st) => {
+  const { place, localize } = st?.goto ?? {};
+  return Boolean(place && (place.choose || localize?.status !== "accepted" && localize?.look?.place_id !== place.place_id));
+};
+// No place held for some looks, or hardly a wall fits where the person put it: {at, asks}, drawn faint for them to say; null else
+export const unplaced = (st) => {
+  const l = st?.goto?.localize;
+  if (!l || l.status === "accepted" || wordOut(st)) return null;
+  const at = l.look?.asks ?? l.look?.best;
+  return at ? { at: at.pose, asks: Boolean(l.look.asks) } : null;
+};
+// hand: they put it on the map themselves
+export const unplacedCard = (u, hand, what = "place") => ({ ...STILL, lost: { ...u, hand, what },
+  ...(hand ? { title: "차가 있는 곳에 놓아 주세요", text: "지도에서 차가 있는 곳을 누르고 포크 쪽으로 끄세요.", side: [["noputdown", "그만두기"]] }
+    : { title: u.asks ? "벽과 잘 안 맞습니다. 그래도 여기인가요?" : "차가 여기 있나요?", text: u.asks ? "놓은 자리 둘레에서 가장 비슷한 곳을 지도에 흐리게 그렸습니다." : "지도와 꼭 맞는 자리를 찾지 못했습니다. 가장 비슷한 자리를 지도에 흐리게 그렸습니다.",
+      go: { label: "여기가 맞습니다", act: "itishere" }, side: [["putdown", "지도에서 직접 놓기"]] }) });
+
 // [다시 켜기] pressed: {pid: the program it was pressed on, ended: the round was seen ended} -> what now: "ask", "wait" or "over"
 export function relives(r, st, hub) {
   if (hub.child && hub.child.pid !== r.pid || !hub.switching && !onDrive(hub)) return "over";
@@ -367,7 +385,7 @@ export function moveView(v) {
   }
   if (!going && (!onDrive(hub) || task.opens || hub.switching || !hub.child?.listening || !st)) return { ...STILL, title: "지도를 여는 중입니다", text: startsIn(v.starting), far: "지금은 차에 닿지 않습니다" };
   if (v.relives && !going) return { ...STILL, title: "차의 프로그램을 다시 켜고 있습니다", text: st.lease?.holder ? WAITING.lease : "10초쯤 걸립니다.", mid: list };
-  const where = placesOf(st);
+  const [where, lost] = [placesOf(st), unplaced(st)];
   const job = task.job;
   const held = job && stopped && task.refused && !refusedWords(task.refused.why) ? stopWords(st.why) : null; // what keeps it: gone, it goes on by itself
   const waits = held ? { ...RED, title: held.title, text: held.text }
@@ -384,20 +402,30 @@ export function moveView(v) {
     if (waits && stopped) return waits;
     if (r.state === "stopping") return { ...STILL, title: "그만두고 있습니다", text: "차를 세우고 조종권을 돌려놓는 중입니다.", mid: list };
     if (where && r.wait_code === "place_unknown") return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [FINISH] };
+    if (lost && r.wait_code === "place_unknown") { // told, it goes on by itself
+      const card = unplacedCard(lost, v.byHand, "next");
+      return { ...card, side: [...card.side, FINISH] };
+    }
     const wait = r.wait ? WAITING[r.wait_code] ?? "" : "";
     const stands = r.wait_code === "lease" || r.wait_code === "place_unknown";
     if (r.wait_code === "way_blocked") return { ...SELF, title: "포크 앞이 비기를 기다립니다", text: `${r.wait.replace(" — ", ". ")}. ${r.wait_s ?? 0}초째 기다리고 있습니다.`, mid: list, side: [FINISH], running: true };
     return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : '<span data-live="way"></span>'), mid: `${r.going_back ? '<p class="note">팔레트를 못 읽어서 앞자리로 다시 가서 봅니다. 그래도 못 읽으면 멈추고 알려 드립니다.</p>' : r.begun_again > 0 ? `<p class="note">끝까지 되지 않아 이 단계를 다시 하고 있습니다 (${r.begun_again + 1}번째). 오래 이어지면 [그만하기]를 누르고 [정비]를 보세요.</p>` : ""}${r.found ? `<p class="note">찍은 자리와 찾은 자리: ${r.found}</p>` : ""}<p class="note" data-live="took"></p>${list}`, side: [FINISH], ...(reckonsNoMore(st?.goto ?? {}) ? { go: { label: "다시 켜기", act: "relive" } } : {}), running: true };
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
-    const [title, text] = first ?? endedWords(r.why_code, r.why);
+    const found = r.why_code === "place_unknown" && v.placed ? ["차 자리를 찾았습니다", ""] : null; // since: by itself, or told
+    const [title, text] = first ?? found ?? endedWords(r.why_code, r.why);
     if (!r.home && r.stages.find((x) => !r.done.includes(x)) === "home") return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
     if (where && !first) return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [ANEW] };
+    if (lost && !first) {
+      const card = unplacedCard(lost, v.byHand);
+      return { ...card, text: `${card.text} ${load}`.trim(), side: [...card.side, ANEW] };
+    }
     return { ...(r.why_code === "ended_by_person" ? STILL : RED), title, text: first ? text : `${text ? `${text} ` : ""}${load}${on}`, marks: r.why_code === "drop_unreachable" || dropTooHigh(r) ? ["drop"] : null, ...asked(r, notTaken + list, v.resaw) };
   }
   if (r.state === "done" && v.watched && !v.anew) return { ...STILL, title: "다 옮겼습니다", text: "차가 처음 자리로 돌아왔습니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
   // --- marking
   if (where) return { ...ask, pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.` };
+  if (lost) return unplacedCard(lost, v.byHand);
   const jobs = `<ul class="jobs"><li>${marks.pallet ? '<span class="tag p">팔레트</span>' : '<span class="tag none">팔레트 아직</span>'}${marks.drop ? '<span class="tag d">내릴 곳</span>' : '<span class="tag none">내릴 곳 아직</span>'}${marks.pallet ? '<button type="button" data-act="unmark">지우기</button>' : ""}</li></ul>`;
   const both = ["pallet", "drop"];
   const old = r.can?.next ? [["oldround", "하던 작업 보기"]] : null; // set aside: still there to go on with

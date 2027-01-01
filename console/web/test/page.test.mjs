@@ -1,9 +1,10 @@
+import { overScan } from "../js/platforms.js";
 import { goneWords } from "../js/goto.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHands, drivable, selfDriving } from "../js/hands.js";
 import { pageView, placeNote } from "../js/cards.js";
-import { BOX, createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, platformNote, roundOffers, served, setAside, tailM, tookWords, wallNote, relives } from "../js/moves.js";
+import { BOX, createMarks, createRoundTask, doingWords, FRONT, frontFree, frontNotes, highNotes, nameUp, offerAt, offered, platformNote, roundOffers, served, setAside, tailM, unplaced, tookWords, wallNote, relives } from "../js/moves.js";
 import { arrive, PARTS } from "../js/arrive.js";
 import { awayM, classify, floorCells, ruleM } from "../js/pagemap.js";
 import { driveLine } from "../js/profile.js";
@@ -1376,4 +1377,41 @@ test("a platform's round goes the way a pallet's does: a STOP lifted, the lease 
   assert.equal(s.task.job, null);
   assert.equal(selfDriving(s.state, s.hub), "scan");
   assert.match(pageView({ screen: "home", hands: createHands({ clientId: ME, now: () => 0 }), st: st(), hub: s.hub, link: { down: false, ever: true }, now: 0, hasLease: false, clientId: ME }).mid, /플랫폼 둘레를/);
+});
+
+const LOOK = (over) => ({ localize: { status: "none", pose: null, in_zone: false, candidates: [], look: { status: "refused", reason: "few_inliers", place_id: null, best: null, asks: null, ...over } }, place: null });
+test("where no place fits for some looks the nearest is shown, and the person says it is there or puts the truck down themselves", async () => {
+  const best = { pose: [1, 2, 0.5], share: 0.49 };
+  const state = (over, more) => st({ goto: { ...LOOK(over), ...more } });
+  assert.equal(unplaced(state({})), null); // the first looks: it is only looked for
+  for (const see of [(s) => mover({ state: s }).view(), (s) => sender({ ...s, goto: GO({ ...s.goto, ready: false }) }).view(), (s) => placeNote({ screen: "home", st: s, finding: 5000 })]) {
+    const v = see(state({ best }));
+    assert.equal(v.title, "차가 여기 있나요?");
+    assert.deepEqual([v.go.act, v.side[0][0], v.lost.at, v.lost.asks], ["itishere", "putdown", [1, 2, 0.5], false]);
+    const asks = see(state({ asks: { pose: [3, 1, 0], share: 0.2 }, place_id: "p1", best }, { place: { place_id: "p1", choose: false } }));
+    assert.equal(asks.title, "벽과 잘 안 맞습니다. 그래도 여기인가요?");
+    assert.deepEqual(asks.lost.at, [3, 1, 0]); // what they showed, not the best of before
+    const waits = see(state({ best }, { place: { place_id: "p2", choose: false } })); // told, and not looked at yet
+    assert.ok(!waits.lost);
+  }
+  const hand = mover({ state: state({ best }) }).view({ byHand: true });
+  assert.deepEqual([hand.go, hand.side[0][0], hand.lost.hand], [undefined, "noputdown", true]);
+  assert.match(hand.text, /포크 쪽으로 끄세요/);
+  const s = mover({ state: state({ best }) });
+  s.task.enter();
+  s.task.press("place", s.state, { pose: [1, 2, 0.5], sure: true });
+  await s.run();
+  assert.deepEqual(s.sent.place, { pose: [1, 2, 0.5], sure: true });
+});
+
+test("a round that waits for the truck's place asks for it the same way, and goes on once told", () => {
+  const goto_ = LOOK({ best: { pose: [1, 2, 0.5], share: 0.49 } });
+  const v = mover({ hub: { ...DRIVE, round: { ...RUNS, wait_code: "place_unknown", wait: "x" } }, state: st({ goto: goto_ }) }).view();
+  assert.deepEqual([v.lost.what, v.side.map(([a]) => a)], ["next", ["putdown", "finish"]]);
+  const stopped = mover({ hub: { ...DRIVE, round: ENDED("stop") }, state: st({ goto: goto_ }) }).view();
+  assert.deepEqual([stopped.lost?.what, stopped.side.map(([a]) => a)], ["place", ["putdown", "anew"]]);
+  assert.equal(placeNote({ screen: "drive", st: st({ goto: goto_ }), finding: 5000 }).lost, undefined); // the sticks are there
+  assert.ok(overScan(v)); // and before the card of a platform being measured, which waits for it too
+  const told = mover({ hub: { ...DRIVE, round: ENDED("place_unknown", { why: "failed lost" }) }, state: st({ goto: GO() }) }).view({ placed: true });
+  assert.deepEqual([told.title, told.go.act], ["차 자리를 찾았습니다", "goon"]); // one that had ended: a press goes on with it
 });
