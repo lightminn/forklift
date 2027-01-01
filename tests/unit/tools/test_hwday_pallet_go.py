@@ -814,7 +814,7 @@ def test_no_way_from_here_is_asked_for_again_with_the_lease_given_back(tmp_path,
     else:
         with pytest.raises(pg.NoWay):
             there(tmp_path, c)
-        assert len(n) > 4
+        assert len(n) > 2  # 0.2 s each for the state to be told, of the 0.6 s here
 
 
 def test_a_spot_the_truck_cannot_stand_on_is_not_waited_for(tmp_path, soon):
