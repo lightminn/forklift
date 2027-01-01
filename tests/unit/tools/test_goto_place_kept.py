@@ -227,6 +227,21 @@ def test_where_the_near_walls_hold_it_the_encoders_may_be_out_by_as_much_as_ever
     assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.03)
 
 
+@pytest.mark.parametrize("driven, matched, off, taken", [(6.2, None, 0.19, True), (6.2, None, 0.40, False), (0.9, None, 0.19, False),
+                                                         (6.2, 1.8, 0.19, True), (6.2, 6.0, 0.19, False), (6.2, 6.0, 0.08, True)])
+def test_the_encoders_may_be_out_by_more_the_farther_they_carried_it(driven, matched, off, taken):
+    """The truck of 2026-12-30 22:19, 6.2 m on: the one place the scans held was 19 cm off the encoders', 0.55 of what is near on the walls, and
+    was refused for four minutes. By the map made after, that place was right to 6 cm and the encoders' 25 cm out. ``matched``: a match on the way there; counted from it on."""
+    c, look, d = _round("changed_room")
+    c.stood_at = (gd.compose((off, 0.0, 0.0), c.stood_at[0]), c.stood_at[1])
+    d["wheel"][1][4] = driven
+    if matched is not None:
+        c.live_path, c.live_from = matched, c.stood_at
+    assert (look(1, spoil=_moved_on(0.45)) == "accepted") == taken
+    if taken:
+        assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.03)
+
+
 def _far_wall_gone(r):
     """What is farther than 8 m meets something one or two metres nearer in three of four sectors, as the seats did."""
     return np.where(r > 8.0, r + np.array((0.0, -1.0, -1.9, -1.0))[np.arange(len(r)) // 25 % 4], r)

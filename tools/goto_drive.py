@@ -72,6 +72,9 @@ KEPT_SHARE = 0.8
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
 LOW_SHARE = 0.4
 LOW_RIVAL = 0.75  # ... unless another place of the whole map the encoders may have come to holds this much of what is held here
+# and this much more for each metre since the last match, standing or on the way: between two full looks of 2026-12-28 to 30, 53 of 55 ways
+# of 0.5 to 25 m end within it; 25 cm out after 6.2 m, a place right to 6 cm was refused (docs/plans/2027-01-01-encoders-out-by-the-way.md)
+LOW_SHIFT_PER_M = 0.04
 LOW_SHIFT_M, LOW_NEAR_M = 0.10, 8.0  # farther from the encoders' place only where what is seen within 8 m fits the walls as a look has to: 0.8 to 1.0 of it
 # did in the looks whose far side alone had changed (2026-12-30), 0.45 where three walls had (Codex q106: 22 cm off, and an arrival said there)
 LEG_FAILS_MAX = 3  # Codex BC r1 P2-16: this many legs in a row ending without progress -- give the truck back
@@ -696,7 +699,7 @@ class GotoClient:
         self.stood_at = None  # (map <- encoders, restarts) of the last accepted look: the encoders' place
         self.low_from = None  # (``stood_at``, the wheels' path) of the last look accepted in full, where one by ``look_low`` came after it
         self.lost_at = None  # the wheels' path where the place was given up as lost
-        self.live_path = 0.0  # the path at the last match taken on the way
+        self.live_path, self.live_from = 0.0, None  # the path at the last match taken on the way, and its (map <- encoders, restarts)
         self.report = p.report
         self.report.update(goto={"planner_curvature_inv_m": self.planner.curvature_limit_inv_m,
                                  "track_curvature_inv_m": self.track_k, "q_max_deg": args.q_max_deg,
@@ -1169,10 +1172,14 @@ class GotoClient:
         if low is None or low.status != "accepted" or self.ruled_out(low.rear) or beyond_bound(m, low.rear, wheels, path):
             return None
         (corr, _), at = getattr(self, "low_from", None) or (self.stood_at, m.driven_at_accept)
-        since = compose(corr, compose(invert(self.stood_at[0]), wheels))  # the encoders' place, from that look on
+        wheel = compose(invert(self.stood_at[0]), wheels)
+        since = compose(corr, wheel)  # the encoders' place, from that look on
         if beyond_bound(m, low.rear, since, path - at + m.driven_at_accept):
             return None
-        if math.dist(low.rear[:2], since[:2]) > LOW_SHIFT_M:
+        last, way, live = since, path - at, getattr(self, "live_from", None)
+        if live is not None and live[1] == self.stood_at[1] and self.live_path > at:
+            last, way = compose(live[0], wheel), path - self.live_path  # matched on the way since: from there on
+        if math.dist(low.rear[:2], since[:2]) > LOW_SHIFT_M and math.dist(low.rear[:2], last[:2]) > LOW_SHIFT_M + LOW_SHIFT_PER_M * way:
             seen = m.look_points(scans)
             seen = seen[(seen ** 2).sum(1) <= LOW_NEAR_M ** 2]
             if m.share_at(seen, low.rear) < m.cfg.min_inlier_fraction:
@@ -1430,7 +1437,7 @@ class GotoClient:
         if got is None or "corr" not in got:
             return got
         b.corr, b.fix_driven = got["corr"], got["driven_m"]
-        self.live_path = b.path_m - max(0.0, w[4] - got["driven_m"])
+        self.live_path, self.live_from = b.path_m - max(0.0, w[4] - got["driven_m"]), (b.corr, b.restarts)
         self.live_n += 1
         self.saw(got["rear"])
         stats = {k: v for k, v in got["stats"].items() if isinstance(v, (int, float)) and math.isfinite(v)}
