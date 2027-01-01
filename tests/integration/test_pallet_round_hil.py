@@ -855,6 +855,16 @@ def test_wheels_that_stand_twice_on_the_way_out_are_a_persons(run, tmp_path):  #
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
 
+def one_bad_reading(place):
+    """The next reading of a wheel's encoder is bad: the wheels' place begins anew and no longer says where the truck is."""
+    taken = place.update
+
+    def update(**state):
+        place.update = taken
+        taken(**{**state, "both_ok": False})
+    place.update = update
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("when", ["lifted", "searching"])  # the second: the place opens between the goal and the handover
 def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goes_on(run, tmp_path, when):  # noqa: F811
@@ -866,14 +876,6 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
     def kept_run(*args, **kw):
         rigs.append(run(*args, **kw))
         return rigs[-1]
-
-    def one_bad_reading(place):
-        taken = place.update
-
-        def update(**state):
-            place.update = taken
-            taken(**{**state, "both_ok": False})
-        place.update = update
 
     def then(k):
         async def go():
@@ -911,6 +913,69 @@ def test_in_a_room_alike_turned_round_a_person_picks_the_place_and_the_round_goe
     (since, (x, y, _)), until = picked[0]["up"], picked[0]["at"]
     way = [math.hypot(q[0] - x, q[1] - y) for t, q in a["truth_path"] if since <= t <= until]
     assert picked[0]["done"][-1] == "lift" and way and max(way) < 0.02, (picked, max(way, default=None))  # nothing drove before the pick
+    judge(a, cam, ev)
+
+
+# set down along the walls since the map was made, outside the zone: 0.54 of a look from where the pallet is raised lies on the
+# map's walls and 0.55 on the way from there (0.6 is asked of a place), 0.62 before the drop place and 0.66 where the round began
+SET_DOWN = [(1.2, 2.4, 4.3, 5.0), (2.7, 3.9, 4.55, 5.0), (4.2, 6.6, 4.2, 5.0), (6.15, 6.6, 1.0, 3.6), (6.3, 6.6, -2.2, -0.9),
+            (1.6, 3.4, -5.0, -4.3), (-2.6, -0.6, -5.0, -4.45)]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("when", ["lifted", "driving"])
+def test_a_loaded_truck_that_no_place_holds_for_goes_on_once_a_person_says_it_is_there(run, tmp_path, when):  # noqa: F811
+    """Lead 2027-01-01, after the truck of 2026-12-30 22:19: the pallet up, half of the walls hidden since the map was made, and the
+    wheels' place gone, before the drive or 0.5 m into it. The console draws the likeliest place; [여기가 맞습니다] is pressed (its
+    request, as page.js sends it, with no lease) each time it is drawn; the round goes on to the same drop place and home."""
+    pressed_, rigs = [], []
+
+    def kept_run(*args, **kw):
+        rigs.append(run(*args, **kw))
+        return rigs[-1]
+
+    def then(k):
+        async def go():
+            p = await page(k.port, "person")
+            lifted = lost = None
+            while k.p.poll() is None:
+                await asyncio.sleep(0.1)
+                g = (p.state or {}).get("goto") or {}
+                loc, at = g.get("localize") or {}, k.truth.now()
+                if "lift" not in stages(k):
+                    continue
+                lifted = lifted or at
+                if lost is None:
+                    if when == "driving" and math.dist(at[:2], lifted[:2]) < 0.5:
+                        continue
+                    hil.BLOCKS.extend(SET_DOWN)
+                    one_bad_reading(rigs[-1].b.scan_permit.wheel_pose)
+                    lost = k.lost = (time.monotonic(), at)
+                look = loc.get("look") or {}
+                drawn = look.get("asks") or look.get("best")
+                if loc.get("status") == "accepted" or g.get("place") or not drawn:
+                    continue
+                state, first = p.state, time.monotonic()
+                await asyncio.sleep(3.0)  # a person looks first
+                at = k.truth.now()
+                said = await p.request("goto_place", place_id=f"person-{len(pressed_)}", pose=list(drawn["pose"]), sure=True)
+                pressed_.append({"s": round(first - lost[0], 1), "share": drawn["share"], "said": said.get("t"), "why": said.get("reason"),
+                                 "off_m": round(math.dist(drawn["pose"][:2], at[:2]), 3), "off_deg": round(math.degrees(abs(math.remainder(drawn["pose"][2] - at[2], 2 * math.pi))), 2),
+                                 "stage": list(stages(k))[-1], "moved_m": round(math.dist(at[:2], lost[1][:2]), 3)})
+                (tmp_path / f"drawn_{len(pressed_)}.json").write_text(json.dumps(state, default=str))
+                end = time.monotonic() + 60.0  # until it is answered
+                while time.monotonic() < end and k.p.poll() is None and (((p.state or {}).get("goto") or {}).get("localize") or {}).get("status") != "accepted":
+                    await asyncio.sleep(0.1)
+                pressed_[-1]["answered_s"] = round(time.monotonic() - first - 3.0, 1)
+                pressed_[-1]["told"] = ((((p.state or {}).get("goto") or {}).get("localize") or {}).get("look") or {}).get("told")
+            await p.ws.close()
+        asyncio.run(go())
+    a, cam, ev = round_(kept_run, tmp_path, ROUNDS["0"], then=then)
+    goals = [g for f in (tmp_path / "a").rglob("goto_drive.json") for g in json.loads(f.read_text())["goto"]["goals"]]
+    loaded = [g for g in goals if g["outline"] is not None]
+    print("TOLD", when, json.dumps({"pressed": pressed_, "loaded": [{x: g.get(x) for x in ("goal", "yaw", "status", "result", "end", "reason", "began_s")} for g in loaded]}, default=str), flush=True)
+    assert pressed_ and all(q["said"] == "ack" and q["off_m"] < 0.15 and q["off_deg"] < 3.0 for q in pressed_), pressed_
+    assert pressed_[0]["stage"] == "lift" and len({tuple(g["goal"][:2]) for g in loaded}) == 1, (pressed_, loaded)  # the same goal again
     judge(a, cam, ev)
 
 
