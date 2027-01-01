@@ -45,7 +45,7 @@ PROGRAMS = (
     "tools/hwday/lift_ratio.py", "tools/hwday/own_cores.py", "tools/hwday/pallet_cam.py", "tools/hwday/pallet_go.py",
     "tools/hwday/pallet_put.py", "tools/hwday/pallet_ready.py", "tools/hwday/pallet_round.py", "tools/hwday/platform_scan.py", "tools/hwday/read_time.py", "tools/hwday/round_table.py",
     "tools/hwday/slam_delay_bench.py", "tools/hwday/steer_creep.py", "tools/hwday/teleop_cycle_summary.py",
-    "tools/hwday/turn_radius.py", "tools/bringup.py", "tools/jetson_load_check.py", "tools/steer_rate_from_records.py",
+    "tools/hwday/turn_radius.py", "tools/hwday/way_search_time.py", "tools/bringup.py", "tools/jetson_load_check.py", "tools/steer_rate_from_records.py",
 )
 
 # tools/hwday's that read a day's records on a development computer
