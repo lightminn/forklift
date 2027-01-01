@@ -799,25 +799,30 @@ def arrived(pose: tuple, goal: tuple, goal_has_heading: bool) -> bool:
 
 
 PASS_M = 0.10  # a leg ends at its nearest to the goal inside this: what is left of ARRIVE_M is for the stop and the look
+# a loaded truck's place, where its pallet is put down: gone by farther aside or more askew than this, the rest of the way, which ends on
+# it, is driven (of 121 such drives in the mock 119 ended within 4.2 cm; the other two put their pallet 16 and 17 cm aside, 2027-01-01)
+LOADED_PASS = (0.05, math.radians(4.0))
 
 
 @dataclass
 class GoalPass:
     """Whether a leg has reached the goal on its way (HIL 2026-12-22 [turned]: the truck drove over the goal within a
     few millimetres, followed the rest of its path past it to back in again, and stood 0.2 m on before an obstacle its
-    permit would not start toward). ``step`` True: inside PASS_M, the heading too when one was given, and no nearer
-    than before."""
+    permit would not start toward). ``step`` True: inside ``near_m``, the heading within ``near_rad`` too when one was given,
+    and no nearer than before."""
 
     goal: tuple
     has_heading: bool
+    near_m: float = PASS_M
+    near_rad: float = ARRIVE_RAD
     best_m: float = math.inf
 
     def step(self, pose: tuple) -> bool:
         d = math.hypot(pose[0] - self.goal[0], pose[1] - self.goal[1])
-        if d <= PASS_M and arrived(pose, self.goal, self.has_heading):
+        if d <= self.near_m and (not self.has_heading or abs(math.remainder(pose[2] - self.goal[2], 2 * math.pi)) <= self.near_rad):
             self.best_m = min(self.best_m, d)
-        # once inside, going away again ends it past PASS_M too: a pass 9.5-10 cm aside is out before 5 mm are lost
-        return self.best_m <= PASS_M and (d <= 0.02 or d > self.best_m + 0.005)
+        # once inside, going away again ends it past that too: a pass 9.5-10 cm aside is out before 5 mm are lost
+        return self.best_m <= self.near_m and (d <= 0.02 or d > self.best_m + 0.005)
 
 
 @dataclass
