@@ -1446,6 +1446,8 @@ class GotoClient:
         fields = {"map_id": self.dmap.map_id, "area_id": self.dmap.area_id, "status": st, "pose": None if pose is None else [float(v) for v in pose],
                   "in_zone": bool(pose is not None and self.in_zone(pose)),
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
+        w = wheel_of(s)
+        fields["wheel"] = None if w is None or pose is None else [float(v or 0) for v in w[:4]]
         fields["look"], fields["taken"] = self.last_look(), self.place_id
         drawn = self.platforms()  # for the pallet tools, which plan their last metres themselves
         fields["platforms"], fields["platforms_unseen"] = [p[:6] for p in drawn], [list(p[6]) for p in drawn]
