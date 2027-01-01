@@ -797,6 +797,8 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
 
     tried, ends = [], []  # every match, for the record; the last of each place asked
     for n, p in [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]:
+        if cancel is not None and cancel():
+            break
         r = look(p)
         tried.append((n, r))
         if r.status == "refused" and r.reason == "bound":

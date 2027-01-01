@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import math
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -295,6 +296,40 @@ def test_with_nothing_to_go_by_the_last_place_is_drawn_for_them_to_put_right():
     c.best = None
     c.keep_best([None], (), c.belief.path_m)
     assert c.best["pose"] == pytest.approx(c.belief.last, abs=1e-3) and c.best["share"] == 0.0
+
+
+def test_a_search_of_the_map_ends_as_the_truck_moves_and_says_nothing_of_the_place():
+    c, look, d = _round("changed_room")
+    wheel, began = list(d["wheel"][1]), time.monotonic()
+
+    async def nothing():
+        return None
+
+    here, c.hold_zero, c.off_loop = c.off_loop, nothing, types.MethodType(gd.GotoClient.off_loop, c)
+    def moving():
+        gone = 0.05 if time.monotonic() - began > 0.3 else 0.0  # a push of 5 cm
+        return _state([wheel[0] + gone, *wheel[1:4], wheel[4] + gone])
+
+    def places(points, cancel=None):
+        end = time.monotonic() + 10.0
+        while not cancel() and time.monotonic() < end:
+            time.sleep(0.01)
+        return "cancelled", []
+
+    c.search = types.SimpleNamespace(places=places)
+    stand = [(np.where(r > 0, r / 1e3, np.inf), -math.pi, math.radians(0.5), (0.0, 0.0, 0.0)) for r in d["scans"][1]]
+
+    async def stands():
+        return stand, moving()
+
+    c.stand_scans, c.state = stands, moving
+    c.track(moving())
+    before = c.refused_row
+    assert asyncio.run(gd.GotoClient.look(c, "moved", True, True)) == "left"
+    assert time.monotonic() - began < 3.0 and c.refused_row == before and c.best is None
+    assert c.report["goto"]["looks"][-1]["reason"] == "moved" and c.localized
+    c.search, c.off_loop = None, here
+    assert look(1) == "accepted"  # it stands again
 
 
 def _far_wall_gone(r):
