@@ -52,6 +52,7 @@ class Lift:
         self.dead, self.jam, self.back, self.shifts = dead, jam, back, []
         self.high, self.on, self.fast, self.blind, self.unseen, self.cut = high, on + off, fast, blind, unseen, cut
         self.taps, self.looks, self.pressed = [], [], 0.0
+        self.floor = None  # what the look for the platform tells of the forks' height over the room's floor
         go.on_m = on
         go.a.on_cm, go.a.lift_cm = on * 100.0, 10.0
         go.c.state = {"battery": {"v": None}}
@@ -100,7 +101,7 @@ class Lift:
             return {"lens_m": pg.pl.LENS_DOWN_M + self.high if self.high < 0.12 else None}
         over = self.high - self.on
         seen = abs(over) < min(0.04, 0.012 + 0.15 * on_m) and abs(self.on - on_m) <= 0.025 and not self.unseen and -sum(self.shifts) >= self.back
-        return {"over_m": over if seen else None, "step_m": self.on if seen else None}
+        return {"over_m": over if seen else None, "step_m": self.on if seen else None, **({"floor_m": self.floor(self.high)} if self.floor else {})}
 
 
 @pytest.mark.parametrize("on", [0.04, 0.10, 0.18])
@@ -110,6 +111,22 @@ def test_the_forks_come_to_the_platform_by_time_and_then_by_the_camera(go, monke
     lift = Lift(go, monkeypatch, on, high=high, fast=fast, blind=blind)
     asyncio.run(pg.raise_to(go.c, None, go.a, go))
     assert pg.OVER_GOES_M[0] - 1e-9 <= lift.high - on <= pg.OVER_GOES_M[1] + 1e-9 and len(lift.taps) <= 2
+
+
+@pytest.mark.parametrize("told, before", [(lambda high: high, 1), (lambda high: None, 2), (lambda high: 0.05, 2)])
+def test_forks_told_to_be_down_by_the_look_for_the_platform_are_not_looked_at_again(go, monkeypatch, told, before):  # noqa: F811
+    """That look tells it, not, or has them off the floor though nothing raised them: the last two are looked at again, as before."""
+    lift = Lift(go, monkeypatch, 0.10)
+    lift.floor, at, press = told, [], pg.s.run_lift
+
+    async def pressed(*a):
+        at.append(len(lift.looks))
+        await press(*a)
+
+    monkeypatch.setattr(pg.s, "run_lift", pressed)
+    asyncio.run(pg.raise_to(go.c, None, go.a, go))
+    assert at[0] == before and lift.looks[:before] == [0.10, 0.0][:before]
+    assert pg.OVER_GOES_M[0] - 1e-9 <= lift.high - 0.10 <= pg.OVER_GOES_M[1] + 1e-9
 
 
 @pytest.mark.parametrize("on", [0.03, 0.12])

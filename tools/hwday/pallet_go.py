@@ -2141,7 +2141,9 @@ async def raise_to(c, st, a, go):
         if begun and (m.get("press") or (m.get("left_s") or 0.0) > 0.02):
             await by_time(0.0)  # what is left of it
             continue
-        low = (await seen(0.0)).get("lens_m")
+        low = None if begun else g.get("floor_m")
+        # down by the look for the platform itself: nothing to look at again; off the floor though nothing raised them: seen twice
+        low = pl.LENS_DOWN_M + low if low is not None and low <= pl.FORKS_UP_M else (await seen(0.0)).get("lens_m")
         if low is not None and begun and ma is not None and ma < JAM_MA and low - pl.LENS_DOWN_M < go.on_m / 2.0 + OVER_M:
             low = None  # raised with nothing in the way: so low it is the platform's own top, not the floor
         if begun:  # raised by time already: nothing more is pressed on a look that saw nothing
