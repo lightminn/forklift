@@ -910,22 +910,38 @@ def test_a_place_in_doubt_as_the_goal_is_set_is_waited_for_too(tmp_path):
     assert [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"] * 2
 
 
-def test_a_place_lost_while_the_way_is_searched_gives_the_lease_back_at_once(tmp_path):
-    """No answer comes from a client that does not know where the truck is: a person who can say it waited 127 s for the lease."""
-    c, was, lost = Refusing(0), Refusing.must, [True]
+@pytest.mark.parametrize("said", [False, True])
+@pytest.mark.parametrize("gone", [{"localize": {"status": "lost"}}, {"localize": {"status": "none"}}, {"child": False}])
+@pytest.mark.parametrize("which", [0, 1])
+def test_no_answer_comes_from_a_client_that_is_lost_or_begun_again_and_the_lease_is_given_back_for_it(tmp_path, monkeypatch, which, gone, said):
+    """A person who can say where the truck is waited 127 s for the lease (whole run 2027-01-01). By itself: the same goal's answer. Said by a
+    person: the console ended the goal, which is asked for anew. ``which``: the look ahead at the drop, or the drive's own goal."""
+    import pallet_put as pp
+
+    c, was, sets, order = Refusing(0), Refusing.must, [], []
 
     async def must(kind, **f):
         r = await was(c, kind, **f)
-        if kind == "goto_set" and lost:
-            lost.pop()
-            c.state["goto"].update(snap=None, ready=False, localize={"status": "lost"})
-        elif kind == "lease_release" and "handoff" not in f:
-            c.state["goto"]["localize"] = {"status": "accepted", "pose": [0.0, 0.0, 0.0]}  # the person said it
+        g = c.state["goto"]
+        order.append(kind)
+        if kind == "goto_set":
+            sets.append(f)
+            g["goal"] = {"goal_id": f["goal_id"]}
+            if len(sets) == which + 1:
+                c.kept, g["snap"] = g["snap"], None
+                g.update(ready=False, **gone)
+        elif kind == "lease_release" and "handoff" not in f and getattr(c, "kept", None):
+            g.update(localize={"status": "accepted", "pose": [0.0, 0.0, 0.0]}, child=True, **({"goal": None} if said else {"snap": c.kept}))
+            c.kept = None
         return r
 
     c.must, began = must, time.monotonic()
-    assert there(tmp_path, c).start is not None and time.monotonic() - began < 30.0
-    assert [(k, f.get("handoff")) for k, f in c.asked if k != "goto_set"] == [("lease_request", None), ("lease_release", None), ("lease_request", None), ("lease_release", "goto")]
+    monkeypatch.setattr(pp, "on_platform", lambda *a, **k: None)
+    a = there(tmp_path, c, then=[1.0, 1.0, 90.0], aisle=None, beside=None)
+    assert a.start is not None and a.then is None and time.monotonic() - began < 10.0
+    assert len(sets) == 2 + said and order.count("lease_request") == 2 + (said and which)  # given back once, and once more to begin anew
+    drops = [f for f in sets if "outline" in f]
+    assert len(drops) == 1 + (said and which == 0) and len({f["goal_id"] for f in sets}) == len(sets)
 
 
 def test_a_place_that_opens_every_time_is_not_asked_for_without_end(tmp_path, soon):
