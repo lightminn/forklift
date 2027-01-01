@@ -44,8 +44,8 @@ def asked_of(seed: int, planner):
     bounds = Bounds(-1.5, length - 1.5, -width / 2, width / 2)
     wall, door = g.uniform(3.0, length - 5.0), g.uniform(-width / 2 + 1.0, width / 2 - 1.0)
     half = g.uniform(0.6, 1.1)
-    things = [Rectangle(wall, (bounds.y_min_m + door - half) / 2, 0.1, door - half - bounds.y_min_m, 0.0),
-              Rectangle(wall, (bounds.y_max_m + door + half) / 2, 0.1, bounds.y_max_m - door - half, 0.0)]
+    things = [Rectangle(wall, (bounds.y_min_m + door - half) / 2, 0.1, max(door - half - bounds.y_min_m, 0.05), 0.0),
+              Rectangle(wall, (bounds.y_max_m + door + half) / 2, 0.1, max(bounds.y_max_m - door - half, 0.05), 0.0)]
     for _ in range(int(g.integers(2, 7))):
         things.append(Rectangle(g.uniform(1.8, length - 2.0), g.uniform(-width / 2, width / 2), *g.uniform(0.2, 0.9, 2), g.uniform(-3.1, 3.1)))
     goal = Pose2D(g.uniform(wall + 1.2, length - 2.7), g.uniform(-width / 2 + 0.9, width / 2 - 0.9), g.uniform(-3.1, 3.1))
