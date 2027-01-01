@@ -61,7 +61,7 @@ def command(stage, r, on_forks):
         return ["pallet_ready.py", "all" if stage == "ready" else stage]
     if stage == "goto":
         where = ["--pallet", *(f"{v:.3f}" for v in r["pallet"])] if r["pallet"] else ["--ahead", f"{r['ahead']:g}"]
-        return [go, "go", *where, "--then", *(f"{v:.3f}" for v in r["drop"]), "--until", "there"]
+        return [go, "go", *where, "--then", *(f"{v:.3f}" for v in r["drop"]), "--until", "there", *(["--beside-on"] if r.get("beside_on") else [])]
     if stage in ("far", "near", "in"):
         return [go, "align", "--go-on", "--until", stage, *on]
     if stage in ("lift", *HIGH):
@@ -233,7 +233,7 @@ def went(was, now):
 
 def go_on(path, r, a, run=child):
     warned, at_stage, tried = False, None, False
-    # to the place before a pallet that was not read: once, and not where a lift was begun -- the pallet may hang on the forks
+    # to the place before a pallet that was not read: once (by a platform once more), and not where a lift was begun -- the pallet may hang on the forks
     went_back = any(t["stage"] == "lift" for t in r["tries"])
     rolled = False  # the wheels seen to count since the console was last heard to go on without a break
     passed = [f"--{k}={getattr(a, k.replace('-', '_'))}" for k in ("port", "repo", "looks", "runs-dir", "log-dir")]
@@ -305,12 +305,14 @@ def go_on(path, r, a, run=child):
             if r.get("ready") and stage in OVER_MAP and code == PASSING_CODE:
                 stage = "wheels"  # the console may have been started again under it: then on with the stage from the top
         if code == UNREAD_CODE and not went_back and r["pallet"]:
-            went_back = True
+            # marked on the floor by a platform it may stand on that: looked for there, and if it is not there either, on the floor once more
+            r["beside_on"] = not r.get("beside_on") and bool(read(a.looks / "pallet.json").get("beside_on"))
+            went_back = not r["beside_on"]
             r["done"] = [x for x in r["done"] if STAGES.index(x) < STAGES.index("goto")]
             if read(a.looks / "on_forks.json").get("up"):  # before a platform: the forks to the floor first
                 r["ready"], r["done"] = True, []
             keep(path, r)
-            print("--- 못 읽어서 앞자리로 다시 가서 봅니다", flush=True)
+            print("--- 바닥에서 못 읽어서, 바로 옆 플랫폼 위에 있는지 앞자리로 다시 가서 봅니다" if r["beside_on"] else "--- 못 읽어서 앞자리로 다시 가서 봅니다", flush=True)
             continue
         if code != 0:
             print(f"\n{stage} 에서 섰습니다. 보고 나서 이어 가기: pallet_round.py next", flush=True)
@@ -318,7 +320,7 @@ def go_on(path, r, a, run=child):
         if stage == "wheels":
             continue
         r["done"].append(stage)
-        if stage in ("goto", "raise"):  # as drawn, then as the camera measured it
+        if stage in ("goto", "raise", "in"):  # as drawn, then as the camera measured it
             at = read(a.looks / "pallet.json")
             r["on_m"], r["off_m"] = at.get("on_m") or 0.0, at.get("off_m") or 0.0
         keep(path, r)

@@ -1529,6 +1529,27 @@ def test_a_truck_that_backed_out_of_the_pallet_after_the_board_began_again_does_
         asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
 
 
+@pytest.mark.parametrize("told", [True, False])
+def test_the_way_in_keeps_how_high_it_was_and_how_far_back_it_is_off(go, monkeypatch, told):
+    """Codex 2027-01-01: marked 30 cm before its platform, and the map without the truck just as it backs off it: 3.5 cm still over it, let down."""
+    monkeypatch.setattr(pg, "Go", lambda *_: go)
+    monkeypatch.setattr(pg, "boot", lambda a: 7)
+    go.on_m, platform = 0.10, [0.25, 0.0, 0.0, 0.5, 0.6, 0.12]
+    deep = [0.275 - go.shape.axle_tip, 0.0, 0.0]
+
+    async def run():
+        go.pose = tuple(deep)
+        return "in"
+
+    go.run, go.c.q, go.set_yet = run, lambda: 0.0, lambda: False
+    go.c.state = {"goto": {"child": True, "localize": {"status": "accepted" if told else "lost", "pose": deep, "platforms": [platform]}}}
+    go.a.kind, go.a.go_on, go.a.start, go.a.lift_cm = "align", False, (-1.0, 0.0, 0.0), 10.0
+    pg.keep_pallet(go.a, on_m=0.12, off_m=0.03)
+    asyncio.run(pg.run(go.c, SimpleNamespace(map=SimpleNamespace(wheelbase_m=0.66)), go.a))
+    kept = json.loads((go.a.looks / "pallet.json").read_text())
+    assert kept["on_m"] == 0.10 and (kept["off_m"] >= go.shape.depth if told else kept["off_m"] == 0.03)
+
+
 @pytest.mark.parametrize("why", [pg.s.Passing("무장이 풀림: mcu_link"), pg.End("결함: OVERCURRENT_L"), asyncio.CancelledError()])
 def test_the_steering_gone_as_an_align_ends_hides_neither_why_nor_where(go, monkeypatch, why):
     """A link gap ended a round with a TypeError in place of the stop that is begun again from (mock, 2026-12-24)."""
