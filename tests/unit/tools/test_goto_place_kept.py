@@ -93,7 +93,7 @@ def _round(case: str, settled: int | None = 0):
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
     for name in ("ruled_out", "take_place", "look_shown", "look_told", "as_told", "keep_best", "shown_pose", "last_look", "report_localize", "track",
-                 "look_map", "look_low", "corrected_m", "keep_place", "drove_here", "found_here", "saw", "goes_on", "_accepted_path"):
+                 "look_map", "look_low", "corrected_m", "drop_best", "keep_place", "drove_here", "found_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
 
     async def off_loop(fn):
@@ -343,6 +343,65 @@ def test_one_place_off_the_encoders_is_shown_at_the_first_look_for_a_person_to_t
     assert c.said["status"] == "none" and best["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
     _tell(c, best["pose"], sure=True)
     assert look(1, spoil=_moved_on(0.45)) == "accepted" and c.said["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
+def test_a_place_drawn_for_the_operator_is_drawn_no_more_once_the_truck_has_moved():
+    """Codex 2027-01-01 P1: taken after a push, it was tied to where the truck was by then, and on their word alone."""
+    c, look, d = _lost(0.8)
+    assert c.said["look"]["best"]
+    at = list(d["wheel"][1])
+    for w in ([at[0] + 0.01, *at[1:4], at[4] + 0.01], [*at[:2], at[2] + 0.005, *at[3:]]):  # it stands
+        assert not c.drop_best(_state(w)) and c.last_look()["best"]
+    gone = _state([at[0] + 0.05, *at[1:4], at[4] + 0.05])
+    assert c.drop_best(gone) and c.last_look()["best"] is None and not c.drop_best(gone)
+    _tell(c, d["pose"][1])
+    assert look(1, spoil=_moved_on(0.8)) == "refused" and c.said["look"]["asks"]
+    assert c.drop_best(gone) and c.last_look()["asks"] is None
+
+
+@pytest.mark.parametrize("rival, shown", [(0.56, False), (0.1, True)])
+def test_where_another_place_fits_as_well_none_is_shown_at_the_first_look(rival, shown):
+    c, look, d = _round("changed_room")
+    c.stood_at = (gd.compose((0.19, 0.0, 0.0), c.stood_at[0]), c.stood_at[1])
+    d["wheel"][1][4] = 6.2
+    real = c.look_map
+
+    async def look_map(*a):
+        got = await real(*a)
+        c.map_elsewhere = [((3.0, 1.0, 1.0), rival)]
+        return got
+
+    c.look_map, c.drove_here = look_map, lambda path: False  # pushed there: it may be anywhere
+    assert look(1, spoil=_moved_on(0.45)) == "refused" and (c.said["look"]["best"] is not None) == shown
+
+
+def test_a_turn_that_goes_back_does_not_end_the_search():
+    c, _look, d = _round("changed_room")
+    at, n = list(d["wheel"][1]), []
+    c.look_from, c.look_left = gd.wheel_of(_state(at)), False
+
+    async def nothing():
+        return None
+
+    def state():
+        n.append(1)
+        return _state([*at[:2], at[2] + (0.014 if len(n) == 2 else 0.0), *at[3:]])
+
+    c.hold_zero, c.state = nothing, state
+    asyncio.run(gd.GotoClient.off_loop(c, lambda: time.sleep(0.25)))
+    assert len(n) > 2 and not c.look_left
+
+
+def test_a_push_during_the_looks_gives_the_next_stand_all_its_tries():
+    c, _look, _d = _round("changed_room")
+    told, looks = iter(["refused", "refused", "left", "no_scans", "accepted"]), []
+
+    async def look(where, whole=True, everywhere=False):
+        looks.append(next(told))
+        return looks[-1]
+
+    c.look, c.live_stood, c.in_control, c.state = look, lambda st: None, lambda s: True, lambda: {}
+    assert asyncio.run(gd.GotoClient.look_again(c, "start", True)) == "accepted" and len(looks) == 5
 
 
 def _far_wall_gone(r):

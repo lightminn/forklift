@@ -770,8 +770,9 @@ class GotoClient:
         """Run ``fn`` off the event loop with the truck held at zero meanwhile (as the explorer plans)."""
         job = asyncio.get_running_loop().run_in_executor(None, fn)
         while not job.done() and self.p.closed_code is None:
-            s, began = self.state(), getattr(self, "look_from", None)  # a place shown meanwhile is noted where the truck was then
-            if began is not None and not stood_still(began, wheel_of(s)):
+            w, began = wheel_of(self.state()), getattr(self, "look_from", None)  # a place shown meanwhile is noted where the truck was then
+            # what it drove and a restart do not go back; a turn that does is for the look's end to judge (Codex 2027-01-01 P2)
+            if began is not None and w is not None and (w[3] != began[3] or w[4] - began[4] > 0.02):
                 self.look_left = True  # what this look finds would be thrown away: its search of the map ends (``look_map``)
             await self.hold_zero()
             await asyncio.sleep(0.05)
@@ -939,13 +940,26 @@ class GotoClient:
             pose_gap(pose, no) <= NOT_HERE_M and pose_gap(pose, no) < pose_gap(pose, last)
             for no in (compose(d, last) for d in self.not_here))
 
+    def drop_best(self, s) -> bool:
+        """The place drawn for the operator to take is of where the truck stood then: gone once it moved (Codex 2027-01-01 P1:
+        taken after a push, it was tied to where the truck was by then). True: there was one."""
+        w, at = wheel_of(s), getattr(self, "best_at", None)
+        if w is None or at is None or stood_still(at, w):
+            return False
+        looks = self.report["goto"]["looks"]
+        had = self.best is not None or bool(looks and looks[-1].get("asks"))
+        if had:
+            looks[-1]["left_behind"] = True
+        self.best = self.best_at = None
+        return had
+
     def last_look(self) -> dict | None:
         """The last look in the page's terms (``goto_session._look``)."""
         looks = self.report["goto"]["looks"]
         r = looks[-1] if looks else None
         return None if r is None else {"status": r["status"], "reason": r.get("reason"), "place_id": r.get("place_id"),
                                        "held_shown": bool(r.get("held_shown")), "moved_m": r.get("shown_moved_m"),
-                                       "corrected_m": self.corrected_m(), "kept": r.get("kept"), "asks": r.get("asks"),
+                                       "corrected_m": self.corrected_m(), "kept": r.get("kept"), "asks": None if r.get("left_behind") else r.get("asks"),
                                        "told": r["status"] == "accepted" and r.get("seed") == "told",
                                        "best": self.best if r["status"] == "refused" and (self.refused_row >= BEST_AFTER or "aside" in r) else None}
 
@@ -1184,6 +1198,9 @@ class GotoClient:
                        reason="moved" if kept is not None or res is not None and res.status == "accepted"  # the truck, during the match
                        else rec.get("reason") or (None if res is None else res.reason))  # the shown place's first
         self.report["goto"]["looks"].append(rec)
+        if rec["status"] == "refused":
+            self.best_at = w
+            self.drop_best(self.state())
         return rec["status"]
 
     async def look_low(self, m, believed, wheels, scans, path: float, rec: dict):
@@ -1203,19 +1220,20 @@ class GotoClient:
         since = compose(corr, compose(invert(self.stood_at[0]), wheels))  # the encoders' place, from that look on
         if beyond_bound(m, low.rear, since, path - at + m.driven_at_accept):
             return None
+        aside = False
         if math.dist(low.rear[:2], since[:2]) > LOW_SHIFT_M:
             seen = m.look_points(scans)
             seen = seen[(seen ** 2).sum(1) <= LOW_NEAR_M ** 2]
-            if m.share_at(seen, low.rear) < m.cfg.min_inlier_fraction:
-                # right more often than not (116 of 144), and nothing tells the two apart: a person is asked at once
-                rec["aside"] = {"pose": [round(float(v), 4) for v in low.rear], "share": round(self.G.share_of(low), 3)}
-                return None
+            aside = m.share_at(seen, low.rear) < m.cfg.min_inlier_fraction
         share = self.G.share_of(low)
         drove = self.drove_here(path)  # then a place the encoders cannot have come to says nothing, as in keep_place
         if rec["map"] != "ok" and not drove:
             return None  # not searched to the end, and the truck may be anywhere on it
         if any(s >= LOW_RIVAL * share and not self.G.same_place(q, low.rear) and not self.ruled_out(q)
                and not (drove and beyond_bound(m, q, wheels, path)) for q, s in self.map_elsewhere):
+            return None
+        if aside:  # right more often than not (116 of 144), and nothing tells the two apart: a person is asked at once
+            rec["aside"] = {"pose": [round(float(v), 4) for v in low.rear], "share": round(share, 3)}
             return None
         rec["kept"] = "less_on_the_walls"
         self.report["goto"]["warnings"].append({"warning": "place_kept", "why": rec["kept"], "t": time.time(),
@@ -1411,7 +1429,8 @@ class GotoClient:
                 if gid is not None:
                     bp = self.belief.pose(self.state())
                     await self.status(gid, "looking", pose=None if bp is None else list(bp))
-                continue  # pushed meanwhile: looked for again where it stands then, and it counts for nothing
+                k = 0
+                continue  # pushed meanwhile: looked for again where it stands then, as from any new stand
             k += 1
             if st == "accepted" or self.p.closed_code is not None or not self.in_control(self.state()):
                 return st
@@ -1648,6 +1667,8 @@ class GotoClient:
             s = self.state()
             self.track(s)  # the path is counted while the operator drives too (the matcher's budget)
             g = s.get("goto") or {}
+            if self.drop_best(s):
+                await self.report_localize()  # the page draws it no more
             place = g.get("place")
             if place and place["place_id"] != self.place_id:
                 self.take_place(place, s)

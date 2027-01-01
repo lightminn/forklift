@@ -38,6 +38,15 @@ What stops the truck before what the LiDAR sees is untouched. Where it sees noth
 The first and the last stand's look, the place given 30 cm and 10 deg off it in eight ways each: 16 of 16 taken, each 0 cm and 0.0 deg from the place that
 fits best there, 0.48 to 0.49 on the walls. By the map made five minutes later that place is 6 cm off.
 
+The place drawn is of where the truck stood then: once it has moved (2 cm or 0.01 rad) it is drawn no more, nor is the question about it asked, and
+the next stand's looks bring their own. At once means only where no other place of the map fits three quarters as well, as for a place taken without asking.
+
+## A search the truck moves away from
+
+What a look finds is thrown away when the truck moved since its scans. So the search of the whole map, which takes seconds, ends once the wheels have
+driven 2 cm or begun anew; a turn that goes back is left for the look's end to judge. Such a look counts for nothing, and the next stand is looked
+from at once, a goal's with all its tries.
+
 ## Why the truck does not take that place by itself
 
 At 22:19 one place alone held, 0.48 to 0.50 of the look on the walls, 19 cm from where the encoders had carried the truck. Past 10 cm from there
