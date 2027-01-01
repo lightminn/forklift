@@ -127,6 +127,13 @@ FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information"
              "path_since_accept_m", "spread_m", "spread_rad")
 
 
+def _held(v):
+    """What held the way and how a person moves the truck from it (``goto_drive.by_hand``); None: not said, or not readable."""
+    if not isinstance(v, dict) or v.get("move") not in ("back", "ahead", "left", "right") or not all(_finite(v.get(k)) for k in ("ahead_m", "left_m", "move_m")):
+        return None
+    return {"known": v.get("known") is True, "move": v["move"], **{k: float(v[k]) for k in ("ahead_m", "left_m", "move_m")}}
+
+
 def _fix(v) -> dict | None:
     """A goto_status ``fix`` (plan (a) 2.4): {look_id, status accepted|refused, corr [x, y, yaw], restarts, driven_m,
     stamp_s (the look's wheel state), ambiguous (it holds at another place of the map too) -- accepted only}; None when malformed. ``stats``, the match's own numbers, is
@@ -426,7 +433,8 @@ class GotoSession:
                        "error_m": float(msg["error_m"]) if _finite(msg.get("error_m")) else None,
                        "warning": msg.get("warning") if isinstance(msg.get("warning"), str) else None,
                        "waited_s": float(msg["waited_s"]) if _finite(msg.get("waited_s")) else None,  # what the warning waits for, so long
-                       "behind_m": float(msg["behind_m"]) if _finite(msg.get("behind_m")) else None}  # way_blocked: so far straight back nothing is seen
+                       "behind_m": float(msg["behind_m"]) if _finite(msg.get("behind_m")) else None,  # way_blocked: so far straight back nothing is seen
+                       "held": _held(msg.get("held"))}
         if "fix" in msg:
             fx = _fix(msg.get("fix"))
             if fx is None:
@@ -526,7 +534,8 @@ class GotoSession:
                       "error_m": (self.status or {}).get("error_m"),
                       # whoever goes on from here takes the lease on this generation, not on one read later (pallet_go.py)
                       "control_gen": arbiter.control_gen,
-                      "warning": (self.status or {}).get("warning")}  # "short": arrived inside the promise, held short
+                      "warning": (self.status or {}).get("warning"),  # "short": arrived inside the promise, held short
+                      "held": (self.status or {}).get("held")}
         self.events.append({"t": now_mono, "event": "goal_end", **self.ended})
         self.goal, self.snap = None, None
 

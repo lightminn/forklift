@@ -2150,6 +2150,42 @@ def test_a_wall_seen_a_little_off_its_marks_is_that_wall():
     assert not leaves({"narrow": 0.06}) and leaves({}) and leaves({"narrow": 0.06}, {**pm, "cells_xy_m": [[6.3, -0.70]]})
 
 
+def _box(x0, y0, x1, y1):
+    xs, ys = np.arange(x0, x1 + 1e-6, 0.05), np.arange(y0, y1 + 1e-6, 0.05)
+    return np.array([(x, y) for x in xs for y in (y0, y1)] + [(x, y) for y in ys for x in (x0, x1)])
+
+
+def test_what_held_the_way_is_the_maps_or_not_and_how_a_person_moves_the_truck_from_it():
+    """Mixed round 35 (mock, 2027-01-02), as recorded: the left tip beside a box of the map, its cells painted 0.2 m out from it."""
+    from types import SimpleNamespace
+
+    walls, outline = _box(-1.2, 3.9, 0.8, 4.8), SimpleNamespace(front_m=1.29, rear_m=0.17, half_width_m=0.36)
+    pose = (-0.13, 2.83, 0.41)
+    tip = (pose[0] + 1.3 * math.cos(0.41) - 0.40 * math.sin(0.41), pose[1] + 1.3 * math.sin(0.41) + 0.40 * math.cos(0.41))
+    pm = {"blocked": "occupied", "pose": list(pose), "cells_xy_m": [tip], "region_xy_m": [[tip[0], tip[1] + 0.05, 0.05, 0.15]]}
+    thing = gd.held_thing(pm, pose, walls)
+    told = gd.by_hand(thing, pose, outline, 2.0)
+    assert told["known"] is True and (told["ahead_m"], told["left_m"]) == (1.3, 0.4) and told["move"] == "back" and 0.1 <= told["move_m"] <= 0.3
+    # after that move the drive's own margin is free: nothing of it within 5 cm of the outline
+    back = told["move_m"] * -1
+    u = [(x - pose[0]) * math.cos(0.41) + (y - pose[1]) * math.sin(0.41) - back for x, y in thing["region"]]
+    assert min(u) > 1.29 + 0.05
+    # turned and moved with the map under it, it is the same thing
+    odo = (1.0, 2.0, 1.2)
+    c, s = math.cos(odo[2] - pose[2]), math.sin(odo[2] - pose[2])
+    there = lambda x, y: (odo[0] + (x - pose[0]) * c - (y - pose[1]) * s, odo[1] + (x - pose[0]) * s + (y - pose[1]) * c)  # noqa: E731
+    assert gd.held_thing({**pm, "pose": list(odo), "cells_xy_m": [there(*tip)], "region_xy_m": []}, pose, walls)["cells"] == pytest.approx(np.array([tip]))
+    # somebody beside the box reaches farther out from it than it is painted; on a bare floor nothing is known
+    person = {**pm, "region_xy_m": [*pm["region_xy_m"], [tip[0] + 0.1, tip[1] - 0.3, 0.3, 0.5]]}
+    assert gd.held_thing(person, pose, walls)["known"] is False and gd.held_thing(pm, pose, np.zeros((0, 2)))["known"] is False
+    assert gd.held_thing({**pm, "map_cells": 3}, pose, np.zeros((0, 2)))["known"] is True
+    # seen behind, no way back: ahead, or aside
+    assert gd.by_hand(thing, pose, outline, 0.05)["move"] != "back"
+    for gone in (None, {"blocked": "unknown", "pose": list(pose), "cells_xy_m": [tip]}, {**pm, "cells_xy_m": None}):
+        assert gd.held_thing(gone, pose, walls) is None
+    assert gd.held_thing(pm, None, walls) is None
+
+
 def test_a_wall_with_no_way_round_in_an_aisle_ends_the_goal_for_another_plan(monkeypatch):
     """The one that asked begins anew at once (pallet_round: five times). What may walk off is waited for as before."""
     from forklift_core.planning import hybrid_astar

@@ -1091,11 +1091,10 @@ def test_no_room_to_stand_as_the_pallet_lies_is_asked_for_straight_without_waiti
 
 
 @pytest.mark.parametrize(("why", "walls", "fails", "yaws"), [
-    ("way_blocked", True, 2, [96, 90, 90]), ("way_blocked", False, 1, [96, 96]), ("goal_missed", True, 2, [96, 96, 96])])
+    ("way_blocked", True, 2, [96, 90, 90]), ("way_blocked", False, 2, [96, 96, 96]), ("goal_missed", True, 2, [96, 96, 96])])
 def test_a_loaded_way_held_by_what_stands_beside_it_is_asked_for_straight(tmp_path, monkeypatch, why, walls, fails, yaws):
     """HIL 2027-01-01: the pallet 2.6 deg on the forks, the truck to stand as crooked 3 cm off the trailer's wall: held at the door,
-    and the same place asked for again, 10 minutes long. In the open somebody may have stood there (Codex q124): once more as it was, and held
-    there twice a person is called (2027-01-02)."""
+    and the same place asked for again, 10 minutes long. In the open somebody may have stood there (Codex q124)."""
     class Held(Console):
         async def must(self, kind, **f):
             n = len([1 for k, _ in self.asked if k == "goto_set"])

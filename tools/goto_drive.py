@@ -182,6 +182,9 @@ NARROW_BAR = 0.03, math.radians(1.5)
 BEHIND_AGE_S = 0.3  # s: what was seen behind by then is told with where the wheels are now
 BEHIND_KEEP_S, BEHIND_TURN = 5.0, math.radians(3.0)  # a thing seen there and then not: so long it is taken to stand there yet; turned more, it is elsewhere
 WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
+KNOWN_M = 0.35  # all of what was seen in the way this near what the map has is that: the scans paint a box 0.21-0.29 m out from the map's (mock,
+# 43 stands, 2027-01-02); somebody beside it is farther out
+HAND_CLEAR_M = 0.08  # the drive's own margin and half a cell, for the move a person is told
 # a goal that ``turns`` has its way looked for so much farther off things than every goal first, in turn: the lidar's marks stand 20-25 cm
 # before a wall, and a stroke planned nearer is held by the permission to drive (HIL 2027-01-01: 470 s on one spot, a wall 0.5 m behind)
 TURNS_EXTRA_M, TURNS_SHARES = (0.15, 0.10, 0.05), (0.25, 0.25, 0.25)
@@ -267,6 +270,49 @@ def seen_wall(permit, pose, walls) -> bool:
     c, s = math.cos(pose[2] - at[2]), math.sin(pose[2] - at[2])
     return all(np.hypot(walls[:, 0] - pose[0] - (x - at[0]) * c + (y - at[1]) * s,
                         walls[:, 1] - pose[1] - (x - at[0]) * s - (y - at[1]) * c).min() <= WALL_NEAR_M for x, y in cells)
+
+
+def held_thing(permit, pose, walls) -> dict | None:
+    """What was seen in the way, on the map, with the truck at ``pose`` there: the ``cells`` that held it, all of it as the scans have it
+    (``region``), and whether that is ``known``: none of it farther than ``KNOWN_M`` from what the map has. None: nothing seen."""
+    import numpy as np
+
+    pm = permit or {}
+    at, cells = pm.get("pose"), pm.get("cells_xy_m") or ([pm["first_cell_xy_m"]] if pm.get("first_cell_xy_m") else [])
+    if pose is None or not at or not cells or pm.get("blocked") != "occupied":
+        return None
+    c, s = math.cos(pose[2] - at[2]), math.sin(pose[2] - at[2])
+
+    def on_map(xy):
+        d = np.asarray(xy, float).reshape(-1, 2) - at[:2]
+        return np.column_stack((pose[0] + d[:, 0] * c - d[:, 1] * s, pose[1] + d[:, 0] * s + d[:, 1] * c))
+
+    region = on_map([*cells, *((x + a * u, y + b * v) for x, y, a, b in pm.get("region_xy_m") or [] for u in (-0.5, 0.0, 0.5) for v in (-0.5, 0.0, 0.5))])
+    known = bool(pm.get("map_cells")) or bool(len(walls)) and all(np.hypot(*(walls - p).T).min() <= KNOWN_M for p in region)
+    return {"cells": on_map(cells), "region": region, "known": known}
+
+
+def by_hand(thing: dict, pose, outline, behind_m=None) -> dict:
+    """``held_thing`` as the truck at ``pose`` has it, for the person called: where it is from the rear axle, and the shortest straight move
+    (``back`` no farther than is seen free, ``ahead``) after which the drive's margin is free again; with none, how far aside it stands too near."""
+    import numpy as np
+
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    d, e = (np.asarray(thing[k]) - pose[:2] for k in ("region", "cells"))
+    u, v = d[:, 0] * c + d[:, 1] * s, np.abs(d[:, 1] * c - d[:, 0] * s)
+    near = v <= outline.half_width_m + HAND_CLEAR_M
+    move = None
+    for k in range(1, 17):
+        for way in (-1, 1):
+            m = way * 0.05 * k
+            stand = near & (u - m >= -outline.rear_m - HAND_CLEAR_M) & (u - m <= outline.front_m + HAND_CLEAR_M)
+            swept = (v < outline.half_width_m - 0.05) & (u >= -outline.rear_m + min(m, 0.0)) & (u <= outline.front_m + max(m, 0.0))
+            if move is None and not stand.any() and not swept.any() and (way > 0 or behind_m is None or -m + 0.05 <= behind_m):
+                move = ("ahead" if way > 0 else "back", abs(m) + 0.05)
+    ahead, left = float((e @ (c, s)).mean()), float((e @ (-s, c)).mean())
+    if move is None:
+        move = ("right" if left > 0 else "left", max(0.05, outline.half_width_m + HAND_CLEAR_M - float(v.min())))
+    return {"known": thing["known"], "ahead_m": round(ahead, 2), "left_m": round(left, 2), "move": move[0], "move_m": round(move[1], 2)}
 
 
 class Waiting:
@@ -1894,6 +1940,7 @@ class GotoClient:
                "cruise_mps": cruise_mps(goal) if self.args.cruise_mps is None else self.args.cruise_mps}
         self.narrow_to, self.go_out, shut_in = target if goal.get("narrow") else None, None, False
         footprint = outline_for(self.G, self.footprint, goal)  # for the first plan and every one after it
+        self.held = None  # what was seen in the way where a leg was last held
         self.report["goto"]["goals"].append(rec)
         given = time.monotonic()
         self.seeks = None
@@ -2185,6 +2232,7 @@ class GotoClient:
             elif way is not None:
                 held_by = next(e for e in reversed(driver.events) if e.get("event") == "stalled").get("permit")
                 leaves = self.leaves(held_by, self.belief.pose(self.state()), goal)
+                self.held = held_thing(held_by, self.belief.pose(self.state()), self.dmap.wall_points())
                 beside_of = beside_at(held_by) if goal.get("narrow") and not leaves else None
                 held_turn = int(np.sign(round((held or {}).get("kappa") or 0.0, 2)))
             blocked_legs += way is not None and not again
@@ -2252,9 +2300,14 @@ class GotoClient:
             await self.hold_standing(15.0)
         if p.closed_code is None and self.in_control(self.state()):
             await p.request("mode_request", to="PAUSED")
+        blocked = {}
+        if reason == "way_blocked":
+            blocked = {"behind_m": self.behind_m()}
+            if self.held is not None and pose is not None:
+                blocked["held"] = rec["held"] = by_hand(self.held, pose, footprint, blocked["behind_m"])
         await self.status(gid, "arrived" if end == "arrived" else "failed" if end == "failed" else "stopped",
                           reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose),
-                          warning=warning, **({"behind_m": self.behind_m()} if reason == "way_blocked" else {}))
+                          warning=warning, **blocked)
         if not self.localized:
             # before the goal ends on the page: it must not read as found meanwhile. The truck is given back either way
             with contextlib.suppress(Exception):

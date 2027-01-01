@@ -998,10 +998,11 @@ class Way:
     def __init__(self):
         self.since, self.least, self.n, self.held_at = time.monotonic(), math.inf, 0, None
 
-    def held_again(self, reason, here, goal) -> bool:
-        """Whether a drive to ``goal`` ended with its way held, by ``reason``, where the one before it to there did: each has looked for other ways
+    def held_again(self, reason, here, goal, known) -> bool:
+        """Whether a drive to ``goal`` ended with its way held, by ``reason``, where the one before it to there did, both by what the map has
+        (``known``; what it has not may walk off, and is waited for): each has looked for other ways
         and made its short moves for two minutes, and in the records none after the second got on (mock 2027-01-01: 460 s on one spot, then a person)."""
-        was, self.held_at = self.held_at, (here, goal) if reason == "way_blocked" and here is not None else None
+        was, self.held_at = self.held_at, (here, goal) if reason == "way_blocked" and known and here is not None else None
         return was is not None and self.held_at is not None and all(
             math.dist(p[:2], q[:2]) < m and abs(math.remainder(p[2] - q[2], math.tau)) < HELD_TURN_RAD for p, q, m in zip(was, self.held_at, (HELD_SPOT_M, 0.01)))
 
@@ -1014,6 +1015,17 @@ class Way:
             return None
         self.n += 1
         return min(REST_S[1], REST_S[0] * 2.0 ** (self.n - 1))
+
+
+HAND = {"back": "뒤로", "ahead": "앞으로", "left": "왼쪽으로", "right": "오른쪽으로"}
+
+
+def held_by(held) -> str:
+    """What held the way, as a person beside the truck sees it (``goto_drive.by_hand``)."""
+    ahead, left = held["ahead_m"], held["left_m"]
+    end = "앞" if ahead > 0.9 else "뒤" if ahead < 0.1 else "옆"  # of an outline from 0.17 behind the axle to the tips 1.29 before it
+    side = "" if abs(left) < 0.2 else "왼쪽" if left > 0 else "오른쪽"
+    return f"차의 {f'{side} {end}'.strip()}에 있는 {'지도의 물건' if held['known'] else '지도에 없던 것'}에 막힘"
 
 
 def too_near(p, shape, clear_m: float) -> bool:
@@ -1302,14 +1314,16 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
             way.since = way.since if way.n else time.monotonic()  # the first drive's own time is not time without getting on
             # near the pallet it is looked for from there first, as ever: the camera may have it, and no drive is needed
-            again = way.held_again(ended.get("reason"), here, goal) and not (a.kind == "go" and within(p, shape, NEAR))
+            held = ended.get("held") or {}
+            again = way.held_again(ended.get("reason"), here, goal, held.get("known")) and not (a.kind == "go" and within(p, shape, NEAR))
             for_s = None if again else way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]))
             if for_s is None:
                 raise (End if lost else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
                     " — 화면에서 [차 자리 찍기로]로 차가 있는 자리를 누르고, '위치 잡힘'이 나오면 조종권을 반납한 뒤 이어 가세요" if lost else
-                    " — 같은 자리에서 두 번 막혔습니다. 막은 것을 치우거나 차를 손으로 조금 옮긴 뒤 이어 가세요" if again else ""))
+                    f" — {'같은 자리에서 두 번 막혔습니다. ' if again else ''}{held_by(held)}. 그것을 치우거나 차를 손으로 {HAND[held['move']]} {held['move_m']:.2f} m 쯤 옮긴 뒤 이어 가세요"
+                    if held else ""))
             c.put("goto_again", why=why, after_s=for_s, n=way.n)
-            say(f"  {lost or why} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
+            say(f"  {lost or why}{' — ' + held_by(held) if held else ''} — {for_s:.0f} s 뒤 선 자리에서 다시 갑니다 ({way.n} 번째)", big=True)
             await rest(c, for_s)
             return await goto(c, a, way, wait)  # a place lost: which waits until the goto client has found it, or a person picked one
     say(f"도착 (지도로 {ended.get('error_m')} m 어긋남). 이제 카메라로 맞춥니다", big=True)
