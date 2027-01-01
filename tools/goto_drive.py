@@ -1888,7 +1888,7 @@ class GotoClient:
             restarts0 = self.belief.restarts
             seq_seen, seq_at = None, time.monotonic()
             seq_was = seq_at
-            held, passing = None, self.G.GoalPass(aim, has_heading or out is not None)
+            held, passing = None, self.G.GoalPass(aim, has_heading or out is not None, *(self.G.LOADED_PASS if out is None and goal.get("outline") else ()))
             self.q_sent, sent, settle = None, None, SteerSettle(*GOTO_SETTLE_RAD)  # this leg's steering settles on its own target
             self.push, self.going, short = SteerPush(), False, False
             waits = driver.steer_tolerance, driver.steer_settle_rad
