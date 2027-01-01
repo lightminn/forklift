@@ -154,7 +154,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
     home = seen_from(kept["began"], a["truth"])
     evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
-                "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x],
+                "stood": stood(a["truth_path"], state["tries"]), "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x],
                 # the loop's cycles over 60 ms late [s after the last look was asked for, ms], and what the process stood still for itself
                 "late": [[since(cam.at, x["ns"] / 1e9), round(x["gap_ms"] or 0.0), x["ms"]] for x in a["slow"] if (x["gap_ms"] or 0.0) > 60.0][:20],
                 "gc": [[since(cam.at, t), g, ms, name] for g, ms, name, t in a["gc"] if ms > 20.0][:20]}
@@ -163,6 +163,25 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     print("ROUND", json.dumps(evidence, ensure_ascii=False, default=str), flush=True)
     evidence["kit"] = kept.get("kit")
     return a, cam, evidence
+
+
+def stood(path, tries):
+    """{stage: [s it stood in all, the longest at once]} of a round's tries, stands of under 2 s left out. Told, not judged."""
+    lag, stands, k = time.time() - time.monotonic(), [], 0
+    for i, (t, q) in enumerate(path):
+        t0, p = path[k]
+        if math.hypot(q[0] - p[0], q[1] - p[1]) > 0.003 or abs(q[2] - p[2]) > math.radians(0.3) or i == len(path) - 1:
+            if t - t0 > 2.0:
+                stands.append((t0 + lag, t + lag))
+            k = i
+    out = {}
+    for w in tries:
+        for a, b in stands:
+            both = min(b, w["at"] + w["s"]) - max(a, w["at"])
+            if both > 0.0:
+                q = out.setdefault(w["stage"], [0.0, 0.0])
+                q[:] = round(q[0] + both, 1), round(max(q[1], both), 1)
+    return out
 
 
 def since(times, t):
@@ -241,7 +260,7 @@ class Forks:
                                                           (0.12, 1.0, 320, -0.15)])
 def test_a_pallet_on_a_platform_is_picked_up_from_it_and_put_down_on_the_floor(run, tmp_path, high, fast, slack_ms, marked):  # noqa: F811
     """``marked``: so far (m) before its face it was marked: it comes off the platform as far as where it was read asks for. ``slack_ms``: what the forks wind off before they leave the floor (0: none left, so they are pressed 2 cm too high). The lift a tenth faster or slower than its table (at 20 % faster the count mostly has over 1.25 cm left at the end of the way down): the camera brings the forks over the platform, and the pallet comes down past its edge."""
-    case, lip = (ROUNDS["0"][0], (marked, 0.0, 0.0), *ROUNDS["0"][2:]), 0.05
+    case, lip = (ROUNDS["0"][0], marked if isinstance(marked, tuple) else (marked, 0.0, 0.0), *ROUNDS["0"][2:]), 0.05
     face = before(case[0])
     x, y, w = on(face, (0.5 / 2 - lip, 0.0, 0.0))
     platform, kept = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": high}, []
