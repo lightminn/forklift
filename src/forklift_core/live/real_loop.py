@@ -8728,6 +8728,8 @@ class RealLoop:
             if stop_replan_ is not None and stop_replan_(t, stop["reason"], stop):
                 w["replanning"] = True
                 self.warn(t, kind_, {**values_, "replan_asked": True}, key=key)
+            elif stop.get("wheels_stand") and self._keep_for_person(now_ns, WHEELS_STAND):
+                monitor.stand_given_back()  # no end: as at the third stand anywhere else, a person looks and it goes on
             else:
                 self.warn(t, kind_, values_, key=key)
                 self.core.commands.terminate("failed", t, kind_)

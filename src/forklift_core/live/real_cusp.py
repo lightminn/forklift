@@ -219,6 +219,11 @@ class RealCuspMonitor:
         self._stood = self._near and self.stop is None
         return self._stood
 
+    def stand_given_back(self) -> None:
+        """Nothing goes on from that stop: the leg is driven on as it was, once a person has looked."""
+        self.stop, self._stood = None, False
+        self._progress.clear()
+
     def reset(self) -> None:
         self.stop, self._key = None, None
         self._near = self._stood = False
@@ -342,7 +347,7 @@ class RealCuspMonitor:
         self.stop = {"reason": reason, "phase": phase, "leg": int(tracker.leg_index), "t": float(now_s),
                      "remaining_m": remaining, "failure": raw.failure,
                      "position_error_m": float(raw.position_error_m), "yaw_error_rad": float(raw.yaw_error_rad),
-                     "end_hold": bool(end_hold)}
+                     "end_hold": bool(end_hold), **({"wheels_stand": True} if self._stood else {})}
         self.records.append(dict(self.stop))
         self._stop_tick = self._ticks
         return TickResult(replace(tracking, status="braking", speed_mps=0.0), hold=True)
