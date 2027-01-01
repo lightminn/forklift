@@ -11331,8 +11331,17 @@ class RealLoop:
         return WHEELS_STAND
 
     def _keep_wheels_stand(self, now_ns: int) -> bool:
-        """The last try at this place: the truck stands for a person, who may go on once it is looked at."""
-        if self._wheels_stood["n"] < self.WHEELS_STAND_TRIES or not self._keep_for_person(now_ns, WHEELS_STAND):
+        """The last try at this place: the truck stands for a person, who may go on once it is looked at. Just before a gear
+        change the next leg, the other way, is tried first, once."""
+        w = self._wheels_stood
+        if w["n"] < self.WHEELS_STAND_TRIES:
+            return False
+        if not w.get("next_leg") and self.core.stand_release_open(self.core.ms.phase):
+            stood_ = getattr(self.core.hooks.cusp_monitor(), "wheels_stood", None)
+            w["next_leg"] = stood_ is not None and bool(stood_())
+            if w["next_leg"]:
+                return False
+        if not self._keep_for_person(now_ns, WHEELS_STAND):
             return False
         self._wheels_stood = None
         return True

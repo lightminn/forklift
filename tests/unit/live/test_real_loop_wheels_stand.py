@@ -127,6 +127,20 @@ def test_held_up_for_good_a_person_is_called_and_the_mission_goes_on_after():
     assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
 
 
+@pytest.mark.parametrize("phase,times", [("transport", 4), ("idle", 3)])
+def test_just_before_a_gear_change_the_next_leg_is_tried_once_before_a_person_is_called(phase, times, monkeypatch):
+    """``RealCuspMonitor.wheels_stood``: the stand is the gear change's, which goes on with the next leg; held up there too, the
+    person is called. Where no stage may go on from a stand (``stand_release_open``), at once as before."""
+    r = going()
+    asked = []
+    monkeypatch.setattr(r.core.hooks.cusp_monitor(), "wheels_stood", lambda: asked.append(1) or True, raising=False)
+    monkeypatch.setattr(r.core, "stand_release_open", lambda p: phase == "transport")
+    hold(r, 0, 1)
+    run_until(r, lambda rec: kept(r) is not None, 3000)
+    assert [x["n"] for x in stands(r)] == list(range(1, times + 1)) and len(asked) == times - 3
+    assert len(rearms(r)) == times - 1 and r.core.commands.status == "running"
+
+
 def test_a_place_driven_on_from_does_not_count_at_the_next():
     r = going()
     for _ in range(4):

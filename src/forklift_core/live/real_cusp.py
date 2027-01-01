@@ -210,8 +210,18 @@ class RealCuspMonitor:
         self._swing_run = None
         self._end = None
 
+    _near = False  # the last tick's tracker had a gear change at most ``CUSP_NEAR_M`` ahead
+    _stood = False
+
+    def wheels_stood(self) -> bool:
+        """The loop's: both wheels were asked to turn and stood, as often as it tries. Just before a gear change that is its stop
+        (``no_progress``), from which the next leg may begin; True where it is taken so, with the next tick."""
+        self._stood = self._near and self.stop is None
+        return self._stood
+
     def reset(self) -> None:
         self.stop, self._key = None, None
+        self._near = self._stood = False
         self._swing_run = None
         self._end = None
         self._progress.clear()
@@ -236,6 +246,7 @@ class RealCuspMonitor:
         poses = tracker.path_arrays()[0]
         at_cusp = int(tracker.leg_end_index) != len(poses) - 1
         remaining = float(tracker.leg_remaining_m())
+        self._near = at_cusp and remaining <= CUSP_NEAR_M
         if off_:
             # PR-b 0(a): off the path anywhere on the leg, before the cusp branches (the core's command would require
             # on the failed tracker) -- and over a held stop of another reason (Codex PR-b round 16 P1-2)
@@ -271,7 +282,7 @@ class RealCuspMonitor:
         reason = None
         if raw.status == "failed":
             reason = "failed"
-        elif (len(self._progress) > 1 and now_s - self._progress[0][0] >= STALL_WINDOW_S - 1e-9
+        elif self._stood or (len(self._progress) > 1 and now_s - self._progress[0][0] >= STALL_WINDOW_S - 1e-9
               and self._progress[-1][1] - self._progress[0][1] < STALL_PROGRESS_M):
             reason = "no_progress"
         if reason is None:
