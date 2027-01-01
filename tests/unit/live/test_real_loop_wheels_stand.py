@@ -171,6 +171,10 @@ def test_where_the_next_leg_may_not_begin_and_no_plan_is_left_a_person_is_called
     run_until(r, lambda rec: kept(r) is not None or r.core.commands.status != "running", 3000)
     assert r.core.commands.status == "running", r.core.commands.end_reason
     assert kept(r)["reason"] == "wheels_stand" and len(stands(r)) == 3
+    resume(r)  # looked at, and held up yet: three tries again, as at any other place
+    run_until(r, lambda rec: kept(r) is None, 1000)
+    run_until(r, lambda rec: kept(r) is not None or r.core.commands.status != "running", 3000)
+    assert r.core.commands.status == "running" and [x["n"] for x in stands(r)] == [1, 2, 3, 1, 2, 3], stands(r)
     free(r)
     resume(r)
     run_until(r, lambda rec: r.core.commands.status == "idle", 40000)
