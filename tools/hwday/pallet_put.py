@@ -627,7 +627,9 @@ def stands(c, a, kept):
 
 def behind(c):
     """How far straight back the lidar saw nothing as the drive over the map ended held (its client's word); 0 where it did not say."""
-    return ((c.state.get("goto") or {}).get("status") or {}).get("behind_m") or 0.0
+    told = ((c.state.get("goto") or {}).get("status") or {}).get("behind_m") or 0.0
+    now = pg.behind(c)
+    return told if now is None else min(told, now)
 
 
 def squeezed(a):
@@ -649,7 +651,7 @@ async def go_home(c, a):
             "BACK_ON": lambda why: why == "way_blocked" and bool(pg.narrow(a)) and int(pg.noted(a).get("backed") or 0) < HOME_BACKS
             and not pg.noted(a).get("no_room") and pg.holder(c) is None and behind(c) >= HOME_BACK_M + pg.BEHIND_M
             and stands(c, a, pg.noted(a).get("away")) is not None,
-            **({"narrow": lambda a: {"narrow": pg.GOTO_CLEAR_M}} if pg.noted(a).get("squeeze") and not pg.narrow(a) else {}),
+            **({"narrow": lambda a: {"turns": True}} if pg.noted(a).get("squeeze") and not pg.narrow(a) else {}),
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     say(f"출발 자리로 돌아갑니다: 뒷바퀴 축이 지도 ({x:.2f}, {y:.2f}) {deg:.0f}°. 길을 찾습니다", big=True)
@@ -659,8 +661,7 @@ async def go_home(c, a):
         await pg.goto(c, a, wait=False)
     except pg.NoWay as why:
         n, held = int(pg.noted(a).get("backed") or 0), why.reason == "way_blocked"
-        seen = None if held else pg.behind(c)
-        back = HOME_BACK_M if seen is None else min(HOME_BACK_M, seen - pg.BEHIND_M)
+        back = HOME_BACK_M if held else min(HOME_BACK_M, pg.free_behind(c, a))
         turn = not held and not squeezed(a) and (n >= HOME_BACKS or back < HOME_BACK_M)
         if why.reason == "no_spot" or not turn and not held and (n >= HOME_BACKS or back < pg.ROOM_M):
             raise End(f"{why}" + (f" — {n} 번 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
@@ -708,7 +709,7 @@ async def back_more(c, go, m):
     leg.patient = True
     pg.note(go.a, backed=int(pg.noted(go.a).get("backed") or 0) + 1)
     try:
-        await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m, speed=lambda p: pg.FREE_MPS)
+        await go.roll(leg, cmd, -1, lambda p, on: x0 - p[0] + on >= m or go.free_behind() <= on, speed=lambda p: pg.FREE_MPS)
     finally:
         left_behind(go)
 

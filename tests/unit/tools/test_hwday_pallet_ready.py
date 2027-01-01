@@ -221,7 +221,7 @@ def test_it_is_rolled_back_only_where_the_lidar_sees_the_room(monkeypatch, free,
         rolled.append((a.kind, a.number))
         raise r.d.Again("바퀴 카운트가 안 늘음")
 
-    monkeypatch.setattr(r.pg, "behind", lambda c: free)
+    monkeypatch.setattr(r.pg, "behind", lambda c, mapped=True: free)
     monkeypatch.setitem(r.OWN, "run", run)
     with pytest.raises(r.End, match=f"{len(ways)}번 굴려"):
         asyncio.run(r.roll(c, None, SimpleNamespace(kind=None, number=None)))

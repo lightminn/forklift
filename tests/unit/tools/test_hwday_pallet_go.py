@@ -2075,9 +2075,9 @@ def _drawn(at_m):
     return {"goto": {"localize": {"status": "accepted", "pose": [0.0, 0.0, 0.0], "platforms": [[mid, 0.0, 0.0, 0.4, 0.6, 0.12]]}}}
 
 
-def _behind(free, at=(0.0, 0.0, 0.0, 0), now=(0.0, 0.0, 0.0, 0)):
-    """The state with the lidar's word of ``free`` m behind, told with the wheels at ``at``; they are at ``now``."""
-    return {"goto": {"localize": {"behind": [free, *at]}}, "odom_wheel": dict(zip(("x_m", "y_m", "yaw_rad", "restarts"), now, strict=True))}
+def _behind(free, at=(0.0, 0.0, 0.0, 0), now=(0.0, 0.0, 0.0, 0), seen=1):
+    """The state with the word of ``free`` m behind, by the lidar or the map, told with the wheels at ``at``; they are at ``now``."""
+    return {"goto": {"localize": {"behind": [free, seen, *at]}}, "odom_wheel": dict(zip(("x_m", "y_m", "yaw_rad", "restarts"), now, strict=True))}
 
 
 def test_what_is_free_behind_goes_with_the_truck_until_it_has_turned():
@@ -2088,6 +2088,46 @@ def test_what_is_free_behind_goes_with_the_truck_until_it_has_turned():
                           ((0, 0, 0, 0), (0, 0, 0.06, 0), None), ((0, 0, 0, 0), (0, 0, 0, 1), None)):
         c.state = _behind(0.8, at, now)
         assert pg.behind(c) == (None if want is None else pytest.approx(want))
+
+
+def test_a_thing_seen_behind_and_then_not_stands_there_for_a_while_yet(monkeypatch):
+    """Few beams come back from straight behind: one scan without them is not the thing gone (Codex q128)."""
+    now = [100.0]
+    monkeypatch.setattr(pg, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    c = SimpleNamespace(state=_behind(0.5))
+    assert pg.behind(c) == 0.5
+    for gone in (_behind(9.9, seen=0), {"odom_wheel": c.state["odom_wheel"]}):
+        c.state, now[0] = gone, 104.0
+        assert pg.behind(c) == 0.5
+    c.state = _behind(9.9, now=(-0.2, 0.0, 0.0, 0), seen=0)
+    assert pg.behind(c) == pytest.approx(0.3)  # nearer by what it went since
+    now[0] = 105.1
+    assert pg.behind(c) == pytest.approx(9.7)
+    c.state = _behind(0.3)
+    assert pg.behind(c) == 0.3
+    c.state = _behind(2.0)
+    assert pg.behind(c) == 2.0  # seen farther off now: that counts at once
+    c.state, now[0] = _behind(0.4, seen=0), 200.0
+    assert pg.behind(c) == 0.4 and pg.behind(c, mapped=False) is None
+    assert pg.free_behind(c, SimpleNamespace(aisle=2.4)) == math.inf and pg.free_behind(c, SimpleNamespace()) == pytest.approx(0.4 - pg.BEHIND_M)
+
+
+def test_a_way_back_ends_where_a_thing_comes_up_behind_on_the_way(go, monkeypatch):
+    went = []
+
+    async def aimed(self, want, **_):
+        return want, 0.0
+
+    async def roll(leg, cmd, way, done, watch=None, speed=None):
+        for m in np.arange(0.0, 1.0, 0.01):
+            if m > 0.1:
+                go.c.state = _behind(0.25, seen=1, now=(-(m - 0.1), 0.0, 0.0, 0))
+            if done((go.pose[0] - m, 0.0, 0.0), 0.0):
+                return went.append(m) or "arrived"
+
+    monkeypatch.setattr(pg.Leg, "aimed", aimed)
+    go.roll, go.pose, go.c.state = roll, (-2.0, 0.0, 0.0), _behind(3.0)
+    assert asyncio.run(go.shift(-0.60)) and went == [pytest.approx(0.1 + 0.25 - pg.BEHIND_M, abs=0.02)]
 
 
 @pytest.mark.parametrize(("free", "went"), [(2.0, -0.30), (0.45, -0.30), (0.35, -0.20), (0.16, None), (0.0, None)])
@@ -2110,19 +2150,23 @@ def test_a_shift_back_ends_before_what_the_lidar_sees_and_one_on_does_not_ask(go
     assert go.can_aim((-2.0, 0.0, 0.0), 0.30, 0.0, 0.0) is (free >= 0.45) and go.can_aim((-2.0, 0.0, 0.0), 0.0, 0.0, 0.0)
 
 
-@pytest.mark.parametrize(("seen", "free"), [(0.5, True), (0.15, False)])
-def test_a_line_up_is_planned_round_what_the_lidar_sees_behind(go, seen, free):
+@pytest.mark.parametrize("seen", [None, 1.5, 1.0])
+def test_a_line_up_is_planned_round_what_the_lidar_sees_behind(go, seen):
     """0.25 m aside at 1.3 m it backs to come onto the line: not into what stands there."""
+    if seen is None:
+        got = go.pa.plan_to_stand((-(0.35 + go.shape.axle_tip), 0.25, 0.0), True, go.bounds, go.footprint, go.k, go.shape, straights=(0.0,), plan_s=5.0)
+        assert min(x for x, *_ in got[0]) < -(0.35 + go.shape.axle_tip) - 0.1
+        return
     go.pose, go.c.state = (-(0.35 + go.shape.axle_tip), 0.25, 0.0), _behind(seen)
     box, = go.behind_box()
     assert go.pose[0] - box.x_m - box.length_m / 2 == pytest.approx(go.footprint.rear_m + seen)
     got = go.pa.plan_to_stand(go.pose, True, go.bounds, go.footprint, go.k, go.shape, others=[box], straights=(0.0,), plan_s=5.0)
-    if not isinstance(got, str):
-        rear = min(x for x, *_ in got[0]) - go.footprint.rear_m
-        assert rear > box.x_m + box.length_m / 2
+    assert not isinstance(got, str)
+    rear = min(x for x, *_ in got[0]) - go.footprint.rear_m
+    assert rear > box.x_m + box.length_m / 2
     go.c.state = _behind(3.0)
     assert go.behind_box() == []
-    go.c.state, go.tight = _behind(seen), "AISLE"  # its other side is the ground's end already
+    go.c.state, go.tight, go.a.aisle = _behind(seen), "AISLE", 2.4  # its other side is the ground's end already
     assert go.behind_box() == [] and go.free_behind() == pytest.approx(seen - pg.AISLE_BEHIND_M)
 
 

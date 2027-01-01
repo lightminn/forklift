@@ -205,7 +205,7 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
     c = GoConsole(snap=None)
     with pytest.raises(pp.End, match="3 번"):
         home(tmp_path, c, away=None)
-    assert [f.get("narrow") for k, f in c.asked if k == "goto_set"] == [None, pp.pg.GOTO_CLEAR_M]  # turning on the spot too, before a person
+    assert [f.get("narrow") for k, f in c.asked if k == "goto_set"] == [None] * 2 and [f.get("turns") for k, f in c.asked if k == "goto_set"] == [None, True]  # turning on the spot too, before a person
 
 
 @pytest.mark.parametrize(("free", "goals", "back"), [(None, 1, 0.30), (2.0, 1, 0.30), (0.46, 1, 0.30), (0.40, 2, 0.25), (0.25, 2, 0.10), (0.17, 2, None)])
@@ -213,14 +213,14 @@ def test_no_way_home_backs_by_what_the_lidar_sees_free_behind(tmp_path, free, go
     """HIL 2027-01-01, mixed round 54: three times 0.30 m with 0.84 m behind it, into the wall."""
     c = GoConsole(snap=None)
     c.state["odom_wheel"] = {"x_m": -0.1, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 1}
-    told = {} if free is None else {"behind": [free + 0.1, 0.0, 0.0, 0.0, 1.0]}  # told 10 cm of the way ago
+    told = {} if free is None else {"behind": [free + 0.1, 1.0, 0.0, 0.0, 0.0, 1.0]}  # told 10 cm of the way ago
     if back is None:
         with pytest.raises(pp.End, match="길"):
             home(tmp_path, c, told=told)
     else:
         assert home(tmp_path, c, told=told).back_m == pytest.approx(back)
     asked = [f for k, f in c.asked if k == "goto_set"]
-    assert [f.get("narrow") for f in asked] == [None, pp.pg.GOTO_CLEAR_M][:goals] and all(len(f["avoid"]) == 1 for f in asked)
+    assert [f.get("turns") for f in asked] == [None, True][:goals] and not any(f.get("narrow") for f in asked) and all(len(f["avoid"]) == 1 for f in asked)
     assert asked[0]["avoid"] == asked[-1]["avoid"]  # the pallet put down is gone round both times
 
 
@@ -291,7 +291,7 @@ def test_the_way_back_is_measured_from_where_the_wheels_say_it_stands_now(rig, m
 
 def sees(c, free):
     """The lidar's word of what is free behind the truck of ``rig``."""
-    c.state.update(odom_wheel={"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 0}, goto={"localize": {} if free is None else {"behind": [free, 0.0, 0.0, 0.0, 0.0]}})
+    c.state.update(odom_wheel={"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 0}, goto={"localize": {} if free is None else {"behind": [free, 1.0, 0.0, 0.0, 0.0, 0.0]}})
 
 
 @pytest.mark.parametrize("held", [True, False])

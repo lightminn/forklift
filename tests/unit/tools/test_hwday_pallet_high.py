@@ -585,7 +585,7 @@ def test_off_the_platform_it_waits_for_what_stands_behind_and_goes_on_by_itself(
     async def straight():
         return 0.0
 
-    monkeypatch.setattr(pg, "behind", lambda c: free[0])
+    monkeypatch.setattr(pg, "behind", lambda c, mapped=True: free[0])
     monkeypatch.setattr(pg, "OFF_WAIT_S", 0.05)
     monkeypatch.setattr(pg, "Leg", lambda *a, **k: type("L", (), {})())
     monkeypatch.setattr(pg, "boot", lambda a: 7)

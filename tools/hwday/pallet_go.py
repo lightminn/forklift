@@ -48,6 +48,7 @@ LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames 
 ASK_S = 75.0  # a look's answer; under pallet_round.py's WENT_S: a stand for a reading that hangs is no way driven
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 BEHIND_M = 0.15  # left free behind a truck backing straight: the stop, and the scan's own error
+BEHIND_KEEP_S = 5.0  # a thing seen there and then not: so long it is taken to stand there yet
 BEHIND_TURN, BEHIND_S = math.radians(3.0), 3.0  # turned by more, what was seen behind was elsewhere: a new word is waited for so long
 AISLE_BEHIND_M = 0.08  # in an aisle, whose other side is measured: what ``Go.room`` leaves to it
 BEHIND_WIDE_M, BEHIND_SEEN_M = 1.2, 2.5  # a thing seen behind is planned round as so wide; farther off no line-up backs
@@ -163,14 +164,30 @@ def place_now(c):
     return {**here, "pose": [x + dx * math.cos(turn) - dy * math.sin(turn), y + dx * math.sin(turn) + dy * math.cos(turn), now["yaw_rad"] + turn]}
 
 
-def behind(c):
-    """How far straight back of the truck the lidar saw nothing, by the goto client's last word, which it gives every second; what the truck went
-    since counted in. None: not told, or turned since."""
-    here, now = (c.state.get("goto") or {}).get("localize") or {}, c.state.get("odom_wheel") or {}
-    was = here.get("behind")
-    if not was or now.get("x_m") is None or (now.get("restarts") or 0) != was[4] or abs(math.remainder(now["yaw_rad"] - was[3], math.tau)) > BEHIND_TURN:
-        return None
-    return was[0] + (now["x_m"] - was[1]) * math.cos(was[3]) + (now["y_m"] - was[2]) * math.sin(was[3])
+def behind(c, mapped=True):
+    """How far straight back of the truck is free, by the goto client's last word, which it gives every second; what the truck went since counted
+    in. By the map's walls (``mapped``) where the lidar sees nothing there; what it did see counts on for BEHIND_KEEP_S, for few beams come back
+    from straight behind. None: not told, or turned since."""
+    now, word = c.state.get("odom_wheel") or {}, ((c.state.get("goto") or {}).get("localize") or {}).get("behind")
+    if word and word[1]:
+        c.saw_behind = time.monotonic(), word
+    at, kept = getattr(c, "saw_behind", None) or (-math.inf, None)
+
+    def left(was):
+        if now.get("x_m") is None or (now.get("restarts") or 0) != was[5] or abs(math.remainder(now["yaw_rad"] - was[4], math.tau)) > BEHIND_TURN:
+            return None
+        return was[0] + (now["x_m"] - was[2]) * math.cos(was[4]) + (now["y_m"] - was[3]) * math.sin(was[4])
+
+    told = [left(w) for w, holds in ((word, word and (mapped or word[1])), (kept, time.monotonic() - at <= BEHIND_KEEP_S)) if holds]
+    return min((m for m in told if m is not None), default=None)
+
+
+def free_behind(c, a):
+    """How far straight back the truck may go by ``behind``; inf where nothing tells. An aisle's other side is measured, and its map is a cell or two
+    nearer: what the lidar sees alone, and no more left to it than ``Go.room`` leaves."""
+    aisle = bool(getattr(a, "aisle", None))
+    m = behind(c, mapped=not aisle)
+    return math.inf if m is None else max(0.0, m - (AISLE_BEHIND_M if aisle else BEHIND_M))
 
 
 async def look_behind(c):
@@ -1125,7 +1142,7 @@ async def goto(c, a, way=None, wait=True):
     if snap.get("pose") is None:
         none, at = NoWay(snap.get("reason")), place_now(c).get("pose")
         if none.reason in ("no_path", "timeout") and box is not None and at is not None and math.dist(at[:2], a.pallet[:2]) < 3.0 and too_near(
-                seen_from_face(at), shape, AISLE_CLEAR_M if narrow(a) else GOTO_CLEAR_M):
+                seen_from_face(at), shape, AISLE_CLEAR_M if "narrow" in narrow(a) else GOTO_CLEAR_M):
             raise TooNear(none.reason)
         # that spot is taken whoever asks from where
         for_s = way.rest() if (wait or none.reason == "no_answer") and none.reason != "no_spot" else None  # no answer: not a no
@@ -1319,12 +1336,10 @@ class Go:
             self.left_off = json.loads((a.looks / "pallet.json").read_text()).get("left_off_m")
 
     def free_behind(self):
-        """How far straight back the truck may go by what the lidar sees there; inf where it did not say."""
-        seen = behind(self.c)
-        return math.inf if seen is None else max(0.0, seen - (AISLE_BEHIND_M if self.tight == "AISLE" else BEHIND_M))
+        return free_behind(self.c, self.a)
 
     def behind_box(self):
-        """What the lidar saw behind the truck as a box for a line-up's plan to go round: [] where that is far, or not told."""
+        """What stands behind the truck as a box for a line-up's plan to go round: [] where that is far, or not told."""
         from forklift_core.planning.geometry import Rectangle
 
         seen, (x, y, w) = behind(self.c), self.pose
@@ -1666,7 +1681,7 @@ class Go:
         leg = Leg(self, f"{'구멍을 겨누며' if k else '다시 보려고'} {m:+.2f} m", abs(m))
         cmd, q = await leg.aimed(math.degrees(self.steer.motor_for(k)) if k else 0.0)
         leg.steer_at = q
-        if await self.roll(leg, cmd, 1 if m > 0.0 else -1, lambda p, on: abs(p[0] - x0) + on >= abs(m), speed=lambda p: FREE_MPS) == "stood":
+        if await self.roll(leg, cmd, 1 if m > 0.0 else -1, lambda p, on: abs(p[0] - x0) + on >= abs(m) or m < 0.0 and self.free_behind() <= on, speed=lambda p: FREE_MPS) == "stood":
             await self.shift(-self.pa.BACK_M)
         return True
 
@@ -2371,12 +2386,12 @@ async def clear(c, st, a, go):
                 while go.pose[0] - go.free_behind() > x1 + 0.02 and time.monotonic() < until:
                     await c.neutral(0.2)
             to = max(x1, go.pose[0] - go.free_behind())  # as far as there is room
-            if go.pose[0] - to < ROOM_M:
+            if go.pose[0] - to <= 0.01:
                 break
             leg = Leg(go, "플랫폼에서 물러나기", go.pose[0] - to, steer_at=hold)
             leg.carrying = True
             try:
-                await go.roll(leg, hold, -1, lambda p, on: p[0] - on <= to, speed=lambda p: FREE_MPS)  # noqa: B023 -- asked during this leg only
+                await go.roll(leg, hold, -1, lambda p, on: p[0] - on <= to or go.free_behind() <= on, speed=lambda p: FREE_MPS)  # noqa: B023 -- asked during this leg only
             finally:
                 go.counted()
                 keep()

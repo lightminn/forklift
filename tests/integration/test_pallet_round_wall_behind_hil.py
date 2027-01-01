@@ -18,5 +18,5 @@ BLOCKS = ((-2.575, -1.679, 1.051, 1.783), (5.990, 6.707, 0.492, 0.926))
 def test_the_way_home_with_a_wall_behind_the_truck_touches_nothing(run, tmp_path, monkeypatch, gap_m, seed):  # noqa: F811
     monkeypatch.setitem(rounds.DROPS, CASE[4], DROP)
     wall = [] if gap_m == 0.8 else [(REAR_M + gap_m, RIGHT, 1.0, TOP)]  # the room's own is 0.84 m off
-    a, cam, ev = rounds.round_(run, tmp_path, CASE, room=[*ROOM, *BLOCKS, *wall], seed=seed, zone=[LEFT - 0.6, RIGHT + 0.6, LOW - 0.6, TOP + 0.6])
+    a, cam, ev = rounds.round_(run, tmp_path, CASE, room=[*ROOM, *BLOCKS], kept_blocks=wall, seed=seed, zone=[LEFT - 0.6, RIGHT + 0.6, LOW - 0.6, TOP + 0.6])
     rounds.judge(a, cam, ev)
