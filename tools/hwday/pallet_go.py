@@ -976,10 +976,11 @@ async def goto(c, a, way=None, wait=True):
     if a.kind == "go":
         drawn = (view().get("localize") or {}).get("platforms")
         on, by = stands_on(drawn, a.pallet, shape), stands_on(drawn, a.pallet, shape, MARKED_OFF_M)
+        short = MARKED_OFF_M if on is None else 0.0  # marked before it: so much farther on over it, where the map tells nothing later
         on = by if getattr(a, "beside_on", False) else on
         high, limit = 0.0 if on is None else on[1], lift_table(a).raise_limit_m if by else 0.0
         a.on_cm = high * 100.0
-        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape),
+        keep_pallet(a, pallet=a.pallet, on_m=high, off_m=0.0 if on is None else way_off(on[0], a.pallet, shape) + short,
                     beside_on=on is None and by is not None and by[1] + OVER_LEAST_M <= limit)
         if noted(a).get("stage"):  # an earlier round's raise or clear
             note(a, stage=None, clear=None, left_s=None, press=None)
@@ -2202,15 +2203,21 @@ def carried_height(t, on_m, lift_m):
     return rise, down, top - down
 
 
+def by_map_off(c, go):
+    """How far back (m) the pallet goes off its platform from where it was read, by the map; None: it says nothing now."""
+    go.platforms()
+    read = go.under is not None and (c.state.get("goto") or {}).get("child") is not False  # its client gone, the console keeps the last place
+    return way_off(go.under, (0.0, 0.0, 0.0), go.shape) if read else None
+
+
 def off_as_read(c, a, go):
     """How far back (m) the pallet on the forks goes off its platform: as the place it was read at asks for by the map -- the truck has
     stood since, raising it, so the map's place is no older. No place on the map, or nobody finding it any more: as its mark asks for
     (``a.off_cm``) and MARKED_M more, but not in an aisle, whose other side is as near."""
     marked = a.off_cm / 100.0
-    go.platforms()
-    read = go.under is not None and (c.state.get("goto") or {}).get("child") is not False  # its client gone, the console keeps the last place
-    off = way_off(go.under, (0.0, 0.0, 0.0), go.shape) if read else marked + (0.0 if getattr(a, "aisle", None) else MARKED_M)
-    c.put("off_platform", marked_m=marked, off_m=off, by="map" if read else "mark")
+    read = by_map_off(c, go)
+    off = marked + (0.0 if getattr(a, "aisle", None) else MARKED_M) if read is None else read
+    c.put("off_platform", marked_m=marked, off_m=off, by="mark" if read is None else "map")
     return off
 
 
@@ -2327,6 +2334,9 @@ async def run(c, st, a):
         if end == "in":
             note(a, pose=list(go.pose), counts=c.counts(), boot=boot(a), left_s=None, height_m=None, down=False, stage=None,
                  straight=[go.ready, math.degrees(c.q()), time.monotonic_ns()] if go.set_yet() else None)
+            if go.on_m:  # as it was read on the way in: for the lift, and for the way off where the map has lost the truck by then
+                off = by_map_off(c, go)
+                keep_pallet(a, on_m=go.on_m, **({} if off is None else {"off_m": off}))
     finally:
         go.counted()  # nothing that can fail: it would hide what the run ended for
         keep_where(a, c, go.pose, go.loop.assumed and not go.loop.read)

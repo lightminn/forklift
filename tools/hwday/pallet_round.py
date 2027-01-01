@@ -320,7 +320,7 @@ def go_on(path, r, a, run=child):
         if stage == "wheels":
             continue
         r["done"].append(stage)
-        if stage in ("goto", "raise"):  # as drawn, then as the camera measured it
+        if stage in ("goto", "raise", "in"):  # as drawn, then as the camera measured it
             at = read(a.looks / "pallet.json")
             r["on_m"], r["off_m"] = at.get("on_m") or 0.0, at.get("off_m") or 0.0
         keep(path, r)
