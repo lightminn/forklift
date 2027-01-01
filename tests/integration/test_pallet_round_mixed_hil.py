@@ -19,6 +19,7 @@ STEP = 0.1  # m, the grid the free floor is looked at on
 WIDE = 0.55  # m, from the truck's middle line to what it passes: the half width 0.36 and what the drive over the map keeps
 (_, _, TOP, _), (*_, LOW), (RIGHT, *_), (_, LEFT, *_) = bscan_t.WALLS
 WHOLE = [LEFT - 0.6, RIGHT + 0.6, LOW - 0.6, TOP + 0.6]  # the map to its edges, as the truck drives it (``drive_area``): walls are what ends the room
+LEFT_RIGHT = (LEFT, RIGHT)
 LAST = os.environ.get("ROUND_MIXES", "0-59").split("-")
 
 
