@@ -353,9 +353,10 @@ def _bays_client():
     c.dmap, c.snapped, c.place_id, c.report["goto"]["looks"] = dmap, {}, None, []
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
-    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
+    for name in ("ruled_out", "take_place", "look_shown", "look_told", "as_told", "keep_best", "shown_pose", "last_look", "report_localize", "track", "look_map",
                  "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+    c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 

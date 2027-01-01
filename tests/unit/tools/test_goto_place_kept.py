@@ -84,13 +84,14 @@ def _round(case: str, settled: int | None = 0):
     c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
     c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path, c.drove_path = [], False, 0, None, None, 0.0, None
     c.live_path, c.seen_at, c.narrow_to, c.go_out = 0.0, [], None, None
+    c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
     c.in_zone = lambda pose: True
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]
-    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track",
+    for name in ("ruled_out", "take_place", "look_shown", "look_told", "as_told", "keep_best", "shown_pose", "last_look", "report_localize", "track",
                  "look_map", "look_low", "corrected_m", "keep_place", "drove_here", "found_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
 
@@ -251,6 +252,49 @@ def test_a_match_on_the_way_is_counted_from_with_its_own_place(matched, taken):
     if matched:
         c.live_path, c.live_from = 2.9, (gd.compose((0.08, 0.0, 0.0), here[0]), here[1])
     assert (look(1, spoil=_moved_on(0.45)) == "accepted") == taken
+
+
+def _lost(share=0.45):
+    """The truck of 2026-12-30 22:19 after its goal was given up: three looks from one stand, none holding, and no way to say where it is."""
+    c, look, d = _round("changed_room")
+    c.stood_at = (gd.compose((1.5, 0.0, 0.0), c.stood_at[0]), c.stood_at[1])  # the encoders' word is worth nothing either
+    c.localized, c.lost_at = False, c.belief.path_m
+    d["wheel"][1][4] = 0.9
+    for _ in range(3):
+        assert look(1, spoil=_moved_on(share)) == "refused"
+    return c, look, d
+
+
+def _tell(c, pose, pid="p1", **how):
+    c.take_place({"place_id": pid, "pose": [float(v) for v in pose], "choose": False, **how}, c.state())
+
+
+@pytest.mark.parametrize("off", [(0.3, 0.0, 10.0), (-0.2, 0.22, -10.0), (0.0, -0.3, 10.0), (0.0, 0.0, 0.0)])
+def test_where_the_operator_says_it_is_is_put_right_and_taken_with_half_the_look_on_the_walls(off):
+    c, look, d = _lost()
+    here = tuple(d["pose"][1])
+    assert "best" in c.said["look"] and c.said["look"]["best"]["pose"] == pytest.approx(here, abs=0.05)
+    _tell(c, gd.compose(here, (off[0], off[1], math.radians(off[2]))))
+    assert look(1, spoil=_moved_on(0.45)) == "accepted" and c.localized and not c.disputed
+    assert c.said["pose"] == pytest.approx(here, abs=0.05)
+    assert c.said["look"]["told"] and c.said["look"]["held_shown"] and c.said["look"]["best"] is None
+    for everywhere in (True, True, False):  # a goal's first looks from the same stand take it no farther and do not give it up
+        assert look(1, spoil=_moved_on(0.45), everywhere=everywhere) == "accepted" and c.refused_row == 0
+        assert c.said["pose"] == pytest.approx(here, abs=0.05)
+    assert look(1) == "accepted" and not c.said["look"]["told"]  # the room as it was surveyed: the scans hold it by themselves
+    assert c.told is None
+
+
+def test_where_hardly_a_wall_fits_the_operator_is_asked_once_and_taken_at_their_word():
+    c, look, d = _lost(0.8)
+    there = gd.compose(tuple(d["pose"][1]), (0.1, 0.0, 0.0))
+    _tell(c, there)
+    assert look(1, spoil=_moved_on(0.8)) == "refused" and not c.localized
+    asks = c.said["look"]["asks"]
+    assert asks["share"] < G.TOLD_SHARE and math.dist(asks["pose"][:2], there[:2]) <= G.TOLD_M + 0.1
+    _tell(c, there, "p2", sure=True)
+    assert look(1, spoil=_moved_on(0.8)) == "accepted" and c.said["pose"] == pytest.approx(there, abs=1e-3)
+    assert look(1, spoil=_moved_on(0.8)) == "accepted" and c.said["pose"] == pytest.approx(there, abs=1e-3)
 
 
 def _far_wall_gone(r):

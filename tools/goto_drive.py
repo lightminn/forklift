@@ -56,6 +56,7 @@ LOOK_AGREE_M = 0.06  # the matcher's near starts agree this well (lead 2026-12-2
 FREE_SAVES_M, FREE_BUDGET_S = 0.5, 2.0  # a way without the heading asked is told when this much shorter
 CUSP_RELEASE_S = 1.0  # standing at a gear change its tracker would not take: the next leg begins (goto_2355: 3.3 s)
 GOAL_TOLERANCE_M = 0.03  # a leg drives on until this near its end (at 0.10 the truck stood 4-9 cm short, 2026-12-23)
+BEST_AFTER = 3  # refused so often in a row, the page shows the best place so far for the operator to take
 LOOK_TRIES = 3  # looks from one stand before it counts as refused
 # with no goal, a match this often: while the operator drives, and while the truck stands (it may be carried)
 HAND_MOVING_S, HAND_STANDING_S = 1.0, 2.0
@@ -673,6 +674,8 @@ class GotoClient:
         self.belief = Belief()
         self.rivals: list = []  # Beliefs at the other places of the map the looks so far hold at too
         self.place_id = None  # the operator's last word on where the truck is, worked in (plan D8, ``take_place``)
+        self.sure, self.told = False, None  # they said so again where hardly a wall fits; the path at a place taken on their word alone
+        self.best = None  # {pose, share}: where most of the looks refused from this stand lie on the walls, and the path there
         self.shown = None  # (place_id, Belief): the place they showed, searched round first until a look is accepted
         self.placed = (None, None)  # (place_id, the first state that carried it): when the operator pressed
         self.drawn: list = []  # (pose, Belief) of the places reported for the operator to choose from, as reported
@@ -885,7 +888,7 @@ class GotoClient:
         self.place_id, pose = place["place_id"], tuple(float(v) for v in place["pose"])
         if place.get("choose") and not self.drawn and not self.rivals:
             place = {**place, "choose": False}  # chosen among those of a client that has ended since: looked for there
-        self.found = False
+        self.found, self.told, self.sure = False, None, place.get("sure") is True
         self.belief.armed_m = self.belief.hand_m = 0.0
         self.drove_path = None
         rec = {"wall": time.monotonic(), **place, "wheel": wheel_of(s)}
@@ -941,7 +944,9 @@ class GotoClient:
         r = looks[-1] if looks else None
         return None if r is None else {"status": r["status"], "reason": r.get("reason"), "place_id": r.get("place_id"),
                                        "held_shown": bool(r.get("held_shown")), "moved_m": r.get("shown_moved_m"),
-                                       "corrected_m": self.corrected_m(), "kept": r.get("kept")}
+                                       "corrected_m": self.corrected_m(), "kept": r.get("kept"), "asks": r.get("asks"),
+                                       "told": r["status"] == "accepted" and r.get("seed") == "told",
+                                       "best": self.best if r["status"] == "refused" and self.refused_row >= BEST_AFTER else None}
 
     def corrected_m(self) -> float | None:
         """How far the last look found the truck from where it was drawn, for the page: said until the next goal's."""
@@ -1029,6 +1034,10 @@ class GotoClient:
             return self.G.one_place(m.look(place, scans, path, commit=False, also=also, wide=wide))
 
         near = quick = None
+        told = got is None and getattr(self, "told", None) is not None and believed is not None and path - self.told <= HAND_M
+        if told:  # on the operator's word, the truck where it was: no search takes it elsewhere, no look gives it up
+            got = await self.off_loop(lambda: self.as_told(m, believed, scans, path))
+            rec["seed"] = None if got is None else got.seed
         if got is None and (everywhere or not long_stands()) and getattr(self, "found", False) and self.found_here(where == "moved"):
             # about the encoders' place too, a few millimetres off or not: the true one may be past the bound about the belief
             # alone, 1 cm inside the encoders' (Codex 2026-12-30 P1, tests: the next repeat 0.7 m off was the only place)
@@ -1091,6 +1100,8 @@ class GotoClient:
         if res is None or res.status != "accepted":
             low = await self.look_low(m, believed, wheels, scans, path, rec)
             res, others = (res, others) if low is None else (low, [])
+            if low is None and self.shown is not None and (told := await self.look_told(m, scans, at, path, rec)) is not None:
+                res, others = told.result, []
         drove = self.drove_here(path)
         kept, others = self.keep_place(m, res, others, wheels, path, rec, drove)
         rec["match_s"] = round(time.monotonic() - matching, 2)  # the matching alone: the truck stands through it
@@ -1153,8 +1164,10 @@ class GotoClient:
                              "ambiguous": bool(self.rivals),
                              "stats": {k: v for k, v in res.stats.items()
                                        if isinstance(v, (int, float)) and math.isfinite(v)}}
+            self.told, self.best = path if rec.get("seed") == "told" else None, None
         else:
             self.refused_row += 1
+            self.keep_best([near, *(r for _n, r in (getattr(got, "tried", None) or ()))], self.map_elsewhere if "map" in rec else (), path)
             rec.pop("kept", None)
             rec.update(status="refused",
                        reason="moved" if kept is not None or res is not None and res.status == "accepted"  # the truck, during the match
@@ -1317,12 +1330,42 @@ class GotoClient:
         rec.update(shown=[round(v, 4) for v in shown])
         if got is None:
             return None
+        if got.result is None and self.sure:
+            return await self.look_told(m, scans, at, path, rec)
         rec["tried_shown"] = [(r.status, r.reason) for _n, r in got.tried]
         if got.result is None:
             rec["reason"] = got.tried[0][1].reason if got.tried else "too_few_points"  # the best place's
             return None
         rec.update(held_shown=not self.ruled_out(got.result.rear), seed="shown")  # one they denied: found elsewhere
         return got
+
+    async def look_told(self, m, scans, at, path: float, rec: dict):
+        """The operator's place where no look holds as it has to, here or elsewhere: taken on their word (``goto.fit_round``), or asked once more."""
+        shown = self.shown_pose(at)
+        fit = await self.off_loop(lambda: self.G.fit_round(m, self.dmap, shown, scans=scans, driven_m=path, sure=self.sure, barred=self.ruled_out))
+        if fit is None:
+            return None
+        res, place, share = fit
+        if res is None:
+            rec["asks"] = {"pose": [round(float(v), 4) for v in place], "share": round(share, 3)}
+            return None
+        rec.update(held_shown=True, seed="told")
+        return self.G.Localized("told", res)
+
+    def as_told(self, m, believed, scans, path: float):
+        """The place taken on the operator's word, for another look from the same stand: held where the scans hold by themselves, else as it is."""
+        res = self.G.one_place(m.look(believed, scans, path, commit=False))
+        ok = res.status == "accepted" and not self.ruled_out(res.rear)
+        return self.G.Localized("scan", res) if ok else self.G.Localized("told", dataclasses.replace(
+            res, status="accepted", reason="told", rear=tuple(believed), correction=(0.0, 0.0, 0.0)))
+
+    def keep_best(self, tried, elsewhere, path: float) -> None:
+        """Of the looks refused from this stand, the place most of the scans lie on the walls at, for the operator to say whether it is there."""
+        best = self.best if self.best is not None and path - self.best["path"] <= HAND_M else None
+        for at, share in [*((self.G.place_of(r), self.G.share_of(r)) for r in tried if r is not None and "inlier_fraction" in r.stats), *elsewhere]:
+            if not self.ruled_out(at) and (best is None or share > best["share"]):
+                best = {"pose": [round(float(v), 4) for v in at], "share": round(float(share), 3), "path": path}
+        self.best = best
 
     async def look_again(self, where: str, everywhere: bool = False, gid=None) -> str:
         """A look, and up to LOOK_TRIES - 1 more from the same stand while none is accepted: one refusal does not give a
