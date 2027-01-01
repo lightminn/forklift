@@ -782,15 +782,17 @@ def pushed_how(a, k):
     for how long at a stretch it drew over 4 A. Not the last centimetres of a stroke, asked for at a crawl from a stand short of its end: the
     wheels stand there with nothing before them too, until the asked speed has grown to what starts them (1.34 s, 3.2 A: HIL 2027-01-01)."""
     longest = asked = 0.0
-    since, was = None, 0.0
+    since, was, fast = None, 0.0, False  # fast: more than a crawl was asked for in this stand
     for f in sorted(k.logs.glob("*_pallet_*.jsonl")):
         for x in map(json.loads, f.read_text().splitlines()):
             t = x["mono_ns"] / 1e9
             if t < k.at[0] or x["e"] != "tick":
                 continue
-            if x["cmd"] > 0.0 and x["want"] > CRAWL_MPS and abs(x["speed"]) < 0.005:
-                since, m = (t, 0.0) if since is None or t - was > 0.3 else (since, m + x["cmd"] * (t - was))
-                longest, asked, was = max(longest, t - since), max(asked, m), t
+            if x["cmd"] > 0.0 and abs(x["speed"]) < 0.005:
+                since, m, fast = (t, 0.0, False) if since is None or t - was > 0.3 else (since, m + x["cmd"] * (t - was), fast)
+                was, fast = t, fast or x["want"] > CRAWL_MPS
+                if fast:
+                    longest, asked = max(longest, t - since), max(asked, m)
             else:
                 since = None
     top = over = 0.0
@@ -815,7 +817,7 @@ def pushed_how(a, k):
 def test_a_block_met_clear_of_the_pallet_is_not_leant_on(run, tmp_path, duty):  # noqa: F811
     """Both wheels against something 0.3 m or more before the pallet (the lidar sees none of it), where the console's "both_still" no longer
     ends the drive: the current's guard does, as before (sixteen runs with the change and eight without, 2026-12-30: ``holds`` 2.0 cm on, 0.30 s
-    over 4 A, 6.8 A at most; ``gives``, a thing that is pushed along, stood 0.72 s at a stretch, 0.71 s before the change; 0.51 s without the crawl)."""
+    over 4 A, 6.8 A at most; ``gives``, a thing that is pushed along, stood 0.72 s at a stretch, 0.71 s before the change)."""
     def then(k):
         tip, was = lambda: k.cam.shape.tip(k.cam.pose or (-9.0, 0.0, 0.0)), 0.0  # noqa: E731
         while k.p.poll() is None and not ("goto" in stages(k) and 0.30 < tip() < 0.50 and was - tip() > 0.002):  # going on
@@ -828,7 +830,7 @@ def test_a_block_met_clear_of_the_pallet_is_not_leant_on(run, tmp_path, duty):  
     how = pushed_how(a, ev["kit"])
     print("LEANT", json.dumps({"duty": duty, "on_m": on_, "back_m": back, **how, "legs": pushes(ev["kit"], a), "tries": ev["tries"], "why": ev["why"],
                                "done": ev["done"]}), flush=True)
-    assert ev["touched"] is None and how["over_4a_s"] < 0.40 and how["longest_s"] < 0.8, (how, ev)  # 4 A: its 0.15 s, the record's way to it and the stop
+    assert ev["touched"] is None and how["over_4a_s"] < 0.40 and how["longest_s"] < 1.0, (how, ev)  # 4 A: its 0.15 s, the record's way to it and the stop
     if duty == "0.3":
         assert on_ < 0.03 and any("바퀴 전류" in x for x in ev["why"]), (on_, ev)
 

@@ -797,6 +797,15 @@ class GotoClient:
             return None
         return r, float(head["angle_min_rad"]), float(head["angle_increment_rad"])
 
+    def behind_m(self):
+        """``survey.goto.clear_behind`` by the newest scan (at most 9.9), for whoever may back out straight; None: none of the last second."""
+        now, mount = time.monotonic(), self.mount()
+        for mono, head, body in reversed(list(getattr(self.p, "scans", None) or ())):
+            scan = None if mount is None or now - mono > 1.0 else self.read_scan(head, body)
+            if scan is not None:
+                return round(min(9.9, self.G.clear_behind(scan, mount, self.footprint.rear_m)), 2)
+        return None
+
     async def stand_scans(self, limit=None, wait_s=3.0):
         """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
         scans stamped after the stand began, until ``limit`` or ``wait_s``; empty if it moved meanwhile."""
@@ -2196,7 +2205,7 @@ class GotoClient:
             await p.request("mode_request", to="PAUSED")
         await self.status(gid, "arrived" if end == "arrived" else "failed" if end == "failed" else "stopped",
                           reason=reason, error_m=rec["belief_error_m"], pose=None if pose is None else list(pose),
-                          warning=warning)
+                          warning=warning, **({"behind_m": self.behind_m()} if reason == "way_blocked" else {}))
         if not self.localized:
             # before the goal ends on the page: it must not read as found meanwhile. The truck is given back either way
             with contextlib.suppress(Exception):

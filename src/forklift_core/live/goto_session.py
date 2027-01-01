@@ -422,7 +422,8 @@ class GotoSession:
                        "path": self._path(msg.get("path")), "pose": _pose(msg.get("pose")),
                        "error_m": float(msg["error_m"]) if _finite(msg.get("error_m")) else None,
                        "warning": msg.get("warning") if isinstance(msg.get("warning"), str) else None,
-                       "waited_s": float(msg["waited_s"]) if _finite(msg.get("waited_s")) else None}  # what the warning waits for, so long
+                       "waited_s": float(msg["waited_s"]) if _finite(msg.get("waited_s")) else None,  # what the warning waits for, so long
+                       "behind_m": float(msg["behind_m"]) if _finite(msg.get("behind_m")) else None}  # way_blocked: so far straight back nothing is seen
         if "fix" in msg:
             fx = _fix(msg.get("fix"))
             if fx is None:

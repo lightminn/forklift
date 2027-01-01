@@ -112,7 +112,9 @@ def test_the_status_is_the_goto_lease_holders_and_names_the_goal():
     assert send("child", "goto_status", 0.2, child_token=TOKEN, phase="driving", goal_id="zz")["reason"] == "invalid"
     r = send("child", "goto_status", 0.2, child_token=TOKEN, phase="driving", goal_id="g1", remaining_m=2.5,
              path=[[1, 0], [2, 0]])
-    assert r["t"] == "ack" and s.view()["status"]["remaining_m"] == 2.5
+    assert r["t"] == "ack" and s.view()["status"]["remaining_m"] == 2.5 and s.view()["status"]["behind_m"] is None
+    send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", behind_m=1.25)
+    assert s.view()["status"]["behind_m"] == 1.25
 
 
 def _watch(a, now, who="page", **kw):

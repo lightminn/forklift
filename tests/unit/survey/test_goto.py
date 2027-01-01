@@ -94,6 +94,26 @@ def test_a_spent_budget_says_timeout_not_no_path():
     assert s.pose is None and s.reason == "timeout"
 
 
+@pytest.mark.parametrize(("at", "free"), [
+    (None, math.inf), ((-0.50, 0.0), 0.33), ((-0.60, 0.25), 0.43),  # a leg behind it
+    ((-0.50, 0.55), math.inf), ((0.10, 0.50), math.inf)])  # beside the way back; a wall beside the truck
+def test_what_stands_behind_the_truck_is_told_from_what_stands_beside_it(at, free):
+    """The lidar 0.2 m ahead of the axle, its zero behind (as on the truck), walls of a trailer 0.37 m and 0.98 m beside: only what is in the way back."""
+    da, mount = math.radians(0.225), (0.2, 0.0, math.pi)
+    a = np.arange(1600) * da - math.pi
+    c, s = np.cos(a + math.pi), np.sin(a + math.pi)
+    with np.errstate(divide="ignore"):
+        r = np.where(s > 0, 0.37 / np.where(s > 0, s, 1.0), 0.98 / np.where(s < 0, -s, 1.0))
+    r = np.where(r < 12.0, r, np.nan)
+    if at is not None:  # 10 cm thick
+        for k in range(len(a)):
+            u = np.linspace(0.15, 3.0, 1000)
+            hit = u[np.hypot(0.2 + u * c[k] - at[0], u * s[k] - at[1]) < 0.05]
+            r[k] = min(np.nan_to_num(r[k], nan=99.0), hit[0]) if len(hit) else r[k]
+    r[[3, 700]] = 0.3  # stray ones
+    assert goto.clear_behind((r, -math.pi, da), mount, 0.17) == (free if free == math.inf else pytest.approx(free - 0.05, abs=0.02))
+
+
 def test_arrival_tolerances():
     assert goto.arrived((1.0, 0.1, 0.1), (1.0, 0.0, 0.0), True)
     assert not goto.arrived((1.0, 0.2, 0.0), (1.0, 0.0, 0.0), True)
