@@ -642,10 +642,21 @@ def load_drive_map(path, rear_offset_m: float):
     return dmap, seeds, meta
 
 
+def get_ready() -> str:
+    """What is compiled, or read from its cache, as the client starts: the standing look's nearest search (its name is the
+    answer) and the search for ways, which goes on in Python, several times slower, until then."""
+    from forklift_core import kernels
+    from forklift_core.survey import standing_match
+
+    name = standing_match.prepare()
+    kernels.warm_up()
+    return name
+
+
 def search_told(job) -> None:
     """The start's compile over; one that failed is said (the look then meets it itself)."""
     if not job.cancelled() and job.exception() is not None:
-        print(f"goto_drive: the nearest search did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+        print(f"goto_drive: the compiled searches did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
 
 
 def way_search(goal: dict, nearer=()):
@@ -1752,12 +1763,10 @@ class GotoClient:
 
     async def run(self):
         p = self.p
-        from forklift_core.survey import standing_match
-
         p.relock = False
         p.scans = collections.deque(maxlen=64)
         # compiled while the session opens (seconds after a new source); a first look that comes sooner waits for it
-        self.search_ready = asyncio.get_running_loop().run_in_executor(None, standing_match.prepare)
+        self.search_ready = asyncio.get_running_loop().run_in_executor(None, get_ready)
         self.search_ready.add_done_callback(search_told)
         await p.open()
         await p.open_media()

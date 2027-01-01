@@ -48,6 +48,22 @@ def test_a_decision_that_raises_says_so_and_a_lost_process_is_told(apart):
         apart.decide(_looked(room, start), start, 0.0, 0.0)
 
 
+class Asked:
+    def __init__(self):
+        self.events = []
+
+    def decide(self):
+        from forklift_core import kernels
+
+        return kernels.route_search()
+
+
+def test_its_ways_are_searched_compiled(apart):
+    pytest.importorskip("numba")
+    # without the warm-up the searches went on in Python, several times slower (found 2027-01-02)
+    assert apart.decide(Asked()) == "compiled"
+
+
 class Slow:
     def decide(self, s):
         time.sleep(s)

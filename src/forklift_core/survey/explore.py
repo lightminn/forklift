@@ -403,6 +403,7 @@ class Explorer:
         self.slow: set = set()  # clusters no way was found to in time from some stand: after the others from then on
         self.no_way_here: set = set()  # clusters no way was found to from this stand: tried again from the next
         self.parked_why: dict = {}  # and why (``left``)
+        self.ended_by: str | None = None  # what ended the exploring (``_homeward``)
         self.parked: dict = {}  # cluster key -> free cells when parked
         self.mode = "explore"
         self.end: str | None = None
@@ -502,7 +503,15 @@ class Explorer:
         for ``match_lost_m`` of path, PR-4c); the next decision is the return."""
         if self.mode == "explore" and self.end is None:
             self._event(why, **kw)
-            self.mode, self.result = "return", "partial"
+            self._homeward(why)
+
+    def _homeward(self, why: str, result: str = "partial") -> None:
+        """The exploring is over: ``all_seen``, ``rest_left`` (only places put aside are left: ``left`` says why), ``budget`` (the
+        time or the way for it used up), ``no_way`` (none to anything from where it stands), or ``go_home``'s reason."""
+        self.mode, self.result, self.ended_by = "return", result, why
+
+    def _no_way(self, key: tuple) -> str:
+        return "slow" if key in self.slow else "no_way"
 
     # -- grids ----------------------------------------------------------------------------------------------------
     def planning_grid(self, states: np.ndarray | None = None) -> OccupancyGrid:
@@ -619,7 +628,7 @@ class Explorer:
         states = self.map.states()
         if self.mode == "explore" and (now_s >= self.cfg.time_budget_s or driven_m >= self.cfg.path_budget_m):
             self._event("budget", now_s=now_s, driven_m=driven_m)
-            self.mode, self.result = "return", "partial"
+            self._homeward("budget")
         if self.mode == "explore" and self.resume is not None:
             # the leg a look stop cut (PR-4c): on to the same goal from the matched pose, one plan; a candidate search
             # from the middle of a leg re-scores every cluster (a CPU crate run timed out on all of them and ended
@@ -674,7 +683,7 @@ class Explorer:
 
     def left(self) -> list:
         """What was never looked into, longest first: ``{"at": [x, y] (site), "size_m", "why"}`` -- ``time`` (the time or the
-        way for it was used up), ``no_way`` (none was found that sees it), ``looked`` (looked at, nothing more came back),
+        way for it was used up), ``no_way`` (none was found that sees it), ``slow`` (none in the seconds a search has), ``looked`` (looked at, nothing more came back),
         ``far`` (little to see for the way there: ``worth_cells_per_m``)."""
         r, out = self.cfg.resolution_m, []
         for m in self._clusters(self.map.states()):
@@ -786,13 +795,13 @@ class Explorer:
             return out
         if clusters and not elsewhere:  # and there is no next stand
             for key in self.no_way_here:
-                self.parked[key], self.parked_why[key] = free_now, "no_way"
+                self.parked[key], self.parked_why[key] = free_now, self._no_way(key)
                 self._event("parked", cluster=list(key))
         clusters = elsewhere
         if not clusters:
             # nothing left to see is complete; clusters left but all parked is partial (plan A-v6 6.4)
             self._event("no_frontier", parked=[list(k) for k in self.parked])
-            self.mode, self.result = "return", ("partial" if self.parked else "complete")
+            self._homeward(*(("rest_left",) if self.parked else ("all_seen", "complete")))
             return None
         grid = self.planning_grid(states)
         self._field_here, self._field_home = self._fields(rear, grid)
@@ -938,7 +947,7 @@ class Explorer:
             # without it, plans again -- Codex PR-4d r2 P2-5)
             # every candidate tried, and the only legs found went past the budget: the budget ends the exploring
             self._event("budget", left_m=float(budget_left_m), clusters=[list(k) for k in limited])
-            self.mode, self.result = "return", "partial"
+            self._homeward("budget")
             return None
         self._event("no_plan", tried={str(k): v for k, v in tried.items()}, untried_left=untried_left,
                     streak=self.no_plan_streak)
@@ -947,8 +956,8 @@ class Explorer:
             if self.no_plan_streak >= cfg.abort_after:  # home by the way it came at the least, not left where it stands
                 for key in groups:
                     if key not in self.parked:
-                        self.parked[key], self.parked_why[key] = free_now, "no_way"
-                self.mode, self.result = "return", "partial"
+                        self.parked[key], self.parked_why[key] = free_now, self._no_way(key)
+                self._homeward("no_way")
                 return None
         return Decision("wait", note={"tried": len(tried), "untried_left": untried_left})
 
@@ -1388,7 +1397,7 @@ class Explorer:
         self._event("cluster_failed", cluster=list(key), why=why, count=self.failures[key])
         if self.failures[key] >= self.cfg.fail_limit:
             self.parked[key] = free_now
-            self.parked_why[key] = "looked" if why.startswith("little_gain") else "no_way"
+            self.parked_why[key] = "looked" if why.startswith("little_gain") else self._no_way(key)
             self._event("parked", cluster=list(key))
 
     def _event(self, name: str, **kw) -> None:
@@ -1397,7 +1406,7 @@ class Explorer:
     def summary(self) -> dict:
         states = self.map.states()
         zone = self.map.in_zone
-        return {"end": self.end, "scans": self.map.scans, "zone_cells": int(zone.sum()),
+        return {"end": self.end, "ended_by": self.ended_by, "scans": self.map.scans, "zone_cells": int(zone.sum()),
                 "zone_known": int(((states != UNKNOWN) & zone).sum()),
                 "left": self.left(), "parked": [list(k) for k in self.parked], "events": len(self.events), "inset_m": round(self.inset, 3)}
 

@@ -524,3 +524,28 @@ def test_a_standing_place_two_clusters_share_is_planned_once_a_decision(monkeypa
     monkeypatch.setattr(ex, "_plan", lambda rear, goal, *a, **k: goals.append(tuple(goal)) or _fake_plan(0))
     ex.decide(start, 0.0, 0.0)
     assert goals and len(goals) == len(set(goals)) <= ex.cfg.max_plans
+
+
+def test_a_place_no_search_reached_in_its_seconds_is_told_apart_and_so_is_the_end(monkeypatch):
+    room, start = ROOMS["dead_end"]
+    ex = _looked(room, start)
+    monkeypatch.setattr(ex, "_plan", lambda *a, **kw: SimpleNamespace(success=False, status="timeout", length_m=0.0))
+    for k in range(60):
+        if ex.decide(start, float(k), 0.0).kind != "wait" or ex.mode != "explore":
+            break
+    assert ex.mode == "return" and ex.ended_by in ("rest_left", "no_way")
+    assert ex.summary()["ended_by"] == ex.ended_by
+    assert {u["why"] for u in ex.left()} == {"slow"}
+
+
+def test_the_end_says_what_ended_it():
+    room, start = ROOMS["rectangle"]
+    ex, _, _ = run(room, zone_of(room), start, factory())
+    assert ex.ended_by == ("rest_left" if ex.left() else "all_seen")
+    room, start = ROOMS["dead_end"]
+    ex, _, _ = run(room, zone_of(room), start, factory(ExploreConfig(path_budget_m=3.0, plan_deadline_s=0.5)))
+    assert ex.ended_by == "budget"
+    ex = _looked(room, start)
+    assert ex.summary()["ended_by"] is None
+    ex.go_home("match_lost", path_m=1.0)
+    assert ex.ended_by == "match_lost"

@@ -114,14 +114,22 @@ export const stoodOf = (hub, m) => {
   const e = hub?.survey?.maps?.find((x) => sameMap(x, m))?.explored;
   return e?.at && !persons(e.end) ? e.at : null;
 };
-const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
+// what ended the look round before it had seen all it could; "" where it went to its end, or the end itself was another
+const EARLY = { budget: "정한 거리나 시간을 다 써서", match_lost: "벽에 자리를 맞추지 못해", no_way: "선 자리에서 나아갈 길을 찾지 못해" };
+export function endWords(hub, m) {
+  const e = hub?.survey?.maps?.find((x) => sameMap(x, m))?.explored;
+  return e?.end === "partial" && Object.hasOwn(EARLY, e.ended_by) ? `${EARLY[e.ended_by]} 일찍 돌아왔습니다. ` : "";
+}
+const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", slow: "길을 찾는 계산이 제시간에 끝나지 않은 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
   far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "둘러보기가 끝날 때까지 가지 못한 곳입니다" };
+const LEFT_SHORT = { no_way: "길이 없음", slow: "길 찾기가 늦음", looked: "가려짐", far: "멀고 볼 것이 적음", time: "가지 못함" };
 const MOST = 40; // the truck sends no more than the 40 longest (live_console_probe.py)
 export function unseenWords(list) {
   if (!Array.isArray(list)) return "";
   if (!list.length) return "방을 다 둘러봤습니다. ";
   const why = [...new Set(list.map((u) => u.why))], more = list.length >= MOST;
-  return `못 본 곳이 ${list.length}군데 ${more ? "이상 " : ""}있습니다. ${more ? "큰 곳부터 " : ""}지도에 표시했습니다. ${!more && why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
+  const each = why.length < 2 || more ? [] : why.filter((w) => LEFT_SHORT[w]).map((w) => `${LEFT_SHORT[w]} ${list.filter((u) => u.why === w).length}`);
+  return `못 본 곳이 ${list.length}군데 ${more ? "이상 " : ""}있습니다. ${more ? "큰 곳부터 " : ""}지도에 표시했습니다${each.length ? ` (${each.join(", ")})` : ""}. ${!more && why.length === 1 && LEFT_OUT[why[0]] ? `${LEFT_OUT[why[0]]}. ` : ""}`;
 }
 
 // v: {st, hub, task, dismissed, name, handedAt, startAt, now, hasLease, doing, drive: () => the driving card, choices(list)}
@@ -189,7 +197,7 @@ export function mapView(v) {
       mid: SEEN + plan(0, true), go: { label: "직접 몰아 마저 돌기", act: "surveyhand", moves: true }, side };
   }
   const made = madeOf(hub, v.dismissed);
-  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: `${stoodOf(hub, made) ? "차는 처음 자리로 돌아오지 못하고 표시한 곳에 멈췄습니다. " : ""}${unseenWords(unseenOf(hub, made))}지도의 벽 모양이 방과 같으면 그대로 쓰세요.`, mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
+  if (made?.drivable) return { ...STILL, title: "지도가 다 됐습니다", text: `${stoodOf(hub, made) ? "차는 처음 자리로 돌아오지 못하고 표시한 곳에 멈췄습니다. " : ""}${endWords(hub, made)}${unseenWords(unseenOf(hub, made))}지도의 벽 모양이 방과 같으면 그대로 쓰세요.`, mid: plan(2), go: { label: "이 지도 쓰기", act: "adopt" }, side: [["dismiss", "다시 만들기"]], picture: true, made };
   if (made) {
     const fix = made.refusals?.[0]?.fix;
     const redo = fix === undefined || fix === "rebuild";

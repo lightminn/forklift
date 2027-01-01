@@ -27,6 +27,7 @@ def _serve(conn) -> None:
     from forklift_core import kernels
 
     kernels.prefer_fast()  # its own process: the client's choice does not reach it (the distance table 4 times faster)
+    kernels.warm_up()  # and only then are the ways searched compiled: on the truck a search in Python ran out of its seconds
     conn.send("ready")
     while True:
         try:
