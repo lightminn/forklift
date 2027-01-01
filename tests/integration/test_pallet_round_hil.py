@@ -926,9 +926,9 @@ SET_DOWN = [(1.2, 2.4, 4.3, 5.0), (2.7, 3.9, 4.55, 5.0), (4.2, 6.6, 4.2, 5.0), (
 @pytest.mark.parametrize("when", ["lifted", "driving"])
 def test_a_loaded_truck_that_no_place_holds_for_goes_on_once_a_person_says_it_is_there(run, tmp_path, when):  # noqa: F811
     """Lead 2027-01-01, after the truck of 2026-12-30 22:19: the pallet up, half of the walls hidden since the map was made, and the
-    wheels' place gone, before the drive or 0.5 m into it. The console draws the likeliest place; [여기가 맞습니다] is pressed (its
-    request, as page.js sends it, with no lease) each time it is drawn; the round goes on to the same drop place and home."""
-    pressed_, rigs = [], []
+    wheels' place gone, before the drive or 0.5 m into it. The console draws the likeliest place; [여기가 맞습니다] is pressed (what
+    page.js sends for it: the lease, the place, the lease back) each time it is drawn; the round goes on to the same drop place and home."""
+    pressed_, refused_, rigs = [], [], []
 
     def kept_run(*args, **kw):
         rigs.append(run(*args, **kw))
@@ -958,7 +958,13 @@ def test_a_loaded_truck_that_no_place_holds_for_goes_on_once_a_person_says_it_is
                 state, first = p.state, time.monotonic()
                 await asyncio.sleep(3.0)  # a person looks first
                 at = k.truth.now()
+                lease = await p.request("lease_request")
+                if lease.get("t") != "ack":
+                    refused_.append(lease.get("reason"))
+                    continue
+                p.lease_id = lease["lease_id"]
                 said = await p.request("goto_place", place_id=f"person-{len(pressed_)}", pose=list(drawn["pose"]), sure=True)
+                await p.request("lease_release")
                 pressed_.append({"s": round(first - lost[0], 1), "share": drawn["share"], "said": said.get("t"), "why": said.get("reason"),
                                  "off_m": round(math.dist(drawn["pose"][:2], at[:2]), 3), "off_deg": round(math.degrees(abs(math.remainder(drawn["pose"][2] - at[2], 2 * math.pi))), 2),
                                  "stage": list(stages(k))[-1], "moved_m": round(math.dist(at[:2], lost[1][:2]), 3)})
@@ -973,9 +979,12 @@ def test_a_loaded_truck_that_no_place_holds_for_goes_on_once_a_person_says_it_is
     a, cam, ev = round_(kept_run, tmp_path, ROUNDS["0"], then=then)
     goals = [g for f in (tmp_path / "a").rglob("goto_drive.json") for g in json.loads(f.read_text())["goto"]["goals"]]
     loaded = [g for g in goals if g["outline"] is not None]
-    print("TOLD", when, json.dumps({"pressed": pressed_, "loaded": [{x: g.get(x) for x in ("goal", "yaw", "status", "result", "end", "reason", "began_s")} for g in loaded]}, default=str), flush=True)
-    assert pressed_ and all(q["said"] == "ack" and q["off_m"] < 0.15 and q["off_deg"] < 3.0 for q in pressed_), pressed_
-    assert pressed_[0]["stage"] == "lift" and len({tuple(g["goal"][:2]) for g in loaded}) == 1, (pressed_, loaded)  # the same goal again
+    looks = [q for f in (tmp_path / "a").rglob("goto_drive.json") for q in json.loads(f.read_text())["goto"]["looks"]]
+    told = json.dumps({"pressed": pressed_, "lease_refused": refused_, "loaded": [{x: v for x, v in g.items() if isinstance(v, (str, int, float)) or x == "goal"} for g in loaded],
+                       "looks": [[q["where"], q["status"], q.get("reason"), q.get("seed"), q.get("inlier_fraction"), q.get("kept")] for q in looks]}, default=str)
+    rt_evidence._line({"told": when}, {"told": told, "why": ev["why"], "tries": ev["tries"]})
+    assert pressed_ and all(q["said"] == "ack" and q["off_m"] < 0.15 and q["off_deg"] < 3.0 for q in pressed_), told
+    assert pressed_[0]["stage"] == "lift" and len({tuple(g["goal"][:2]) for g in loaded}) == 1, told  # the same goal again
     judge(a, cam, ev)
 
 
