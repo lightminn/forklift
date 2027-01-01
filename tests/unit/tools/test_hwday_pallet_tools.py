@@ -766,9 +766,10 @@ def test_forks_off_the_floor_are_told_and_hold_nothing(look2):
     g = pl.judge(up, (0.0, 0.0, 0.0), s)
     assert g["forks_up"] == (pytest.approx(0.04), pl.LENS_DOWN_M + 0.04) and "약 4 cm 떠 있음" in pl.lines(g)[1]
     assert g["lens_m"] == pl.LENS_DOWN_M + 0.04 and pl.lens_height([{**r, "floor_found": False} for r in up]) == pytest.approx(pl.LENS_DOWN_M + 0.04)
+    assert g["floor_m"] == pytest.approx(0.04) and pl.judge([{**r, "fork_m": None} for r in up], (0.0, 0.0, 0.0), s)["floor_m"] is None
     untold = [{**r, "fork_m": None} for r in up]  # put off, or no floor for it: by the reading's own floor, as before
     assert pl.lens_height(untold) == 0.374 and pl.lens_height([{**r, "floor_found": False} for r in untold]) is None
-    assert {k: v for k, v in g.items() if k not in ("forks_up", "lens_m")} == {k: v for k, v in down.items() if k not in ("forks_up", "lens_m")}
+    assert {k: v for k, v in g.items() if k not in ("forks_up", "lens_m", "floor_m")} == {k: v for k, v in down.items() if k not in ("forks_up", "lens_m", "floor_m")}
     assert pl.forks_up([{**r, "floor_found": False} for r in untold]) is None  # the nominal height is no reading
     assert pl.forks_up([{"why": "x"}] * 8) is None and pl.forks_up(up[:1] + [{"why": "x"}] * 7) is None
     assert pl.judge([{**r, "faces": []} for r in up], (0.0, 0.0, 0.0), s)["forks_up"]  # also when the pallet is not read

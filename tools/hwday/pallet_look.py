@@ -231,6 +231,12 @@ def deck_of(s):
     return Deck.of(s["spec"])
 
 
+def floor_height(rows):
+    """The forks' height (m) over the room's floor by that floor alone, whatever height the look was for; None: too few frames tell."""
+    high = [r["fork_m"] for r in rows if r.get("fork_m") is not None]
+    return None if len(high) < min(2, len(rows)) else float(np.median(high))
+
+
 def lens_height(rows):
     """The lens's height (m) by the frames' median floor; None: too few of them found it. As the operating run and the console have the
     forks' height (``fork_m``; docs/plans/2026-12-30-fork-height-used.md), told as the lens over a floor it is LENS_DOWN_M over with the forks down."""
@@ -375,7 +381,7 @@ def judge(rows, move, s=None, kind=False):
             whys.append(r.get("why") or ("several" if len(sure) > 1 else json.dumps(
                 [[f[3], *f[5]] for f in near] or r.get("counts", {}))))
     out = {"frames": len(rows), "reads": 0, "taught": tuple(move) != (0.0, 0.0, 0.0), "not_read": whys[:4], "forks_up": forks_up(rows),
-           "lens_m": lens_height(rows)}
+           "lens_m": lens_height(rows), "floor_m": floor_height(rows)}
     if faces:
         a = np.array(faces)
         off = np.abs(a - np.median(a, 0)) <= [AGREE[0], AGREE[1], math.radians(AGREE[2])]
