@@ -154,12 +154,19 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
     home = seen_from(kept["began"], a["truth"])
     evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
-                "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x]}
+                "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x],
+                # the loop's cycles over 60 ms late [s after the last look was asked for, ms], and what the process stood still for itself
+                "late": [[since(cam.at, x["ns"] / 1e9), round(x["gap_ms"] or 0.0), x["ms"]] for x in a["slow"] if (x["gap_ms"] or 0.0) > 60.0][:20],
+                "gc": [[since(cam.at, t), g, ms, name] for g, ms, name, t in a["gc"] if ms > 20.0][:20]}
     rt_evidence._line({"pallet_round": a["page"]["code"]}, evidence)
     print(a["page"]["out"])
     print("ROUND", json.dumps(evidence, ensure_ascii=False, default=str), flush=True)
     evidence["kit"] = kept.get("kit")
     return a, cam, evidence
+
+
+def since(times, t):
+    return round(t - max((x for x in times if x <= t), default=math.inf), 2) if any(x <= t for x in times) else None
 
 
 def stages(k):

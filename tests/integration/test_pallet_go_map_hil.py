@@ -157,7 +157,10 @@ class Eye(Camera):
         self.boards = []  # the platforms on the map, each as ``platform``: what is drawn where that is not said
         self.drawn, self.seed, self.busy = drawn and os.environ.get("FK_LOOKS") != "old", seed, None
         if self.drawn:
+            import made_camera as mc
+
             self.seed += 1000 * int(os.environ.get("FK_LOOKS_SEED") or 0)
+            threading.Thread(target=mc.apart, args=(mc.begun, REPO), daemon=True).start()
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
         self.lifted = None  # ``() -> m`` the same for the picture drawn alone: nothing is told of it
 
@@ -238,14 +241,12 @@ class Eye(Camera):
     def drawn_answer(self, me, k):
         """What pallet_cam.py's own code answers to 8 drawn frames of what stands there now."""
         import made_camera as mc
-        import pallet_cam as pc
-        import pallet_look as pl
 
         out, truth, began = self.looks / "drawn", self.truth.now(), time.time()
         out.mkdir(exist_ok=True)
         moved = mc.taped()  # the lens stands there, and the truck's reads are set back by it
         (out / "teach.json").write_text(json.dumps({"move": [*moved, 0.0], "taped": "2026-12-21", "at": time.time()}))
-        a = SimpleNamespace(out=out, repo=REPO, setup=pl.setup(REPO))
+        a = SimpleNamespace(setup=mc.setup(REPO))
         base = on(truth, (a.setup["rear_x"], 0.0, 0.0))
         things = []
         for x0, x1, y0, y1 in hil.boxes():
@@ -262,13 +263,10 @@ class Eye(Camera):
         told = None if self.forks is None else self.forks()
         blind = told is None or told >= 1.0  # their height not said, or a metre too high by a test for that: drawn where they are, and not told
         lift_m = told if not blind else told - 1.0 if told is not None else 0.0 if self.lifted is None else self.lifted()
-        pool = mc.readers()
-        frames = pool.submit(mc.frames, mc.camera(a.setup["mount"][:2, 3] + moved, lift_m), things, me.get("n") or 8, stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)),
-                             seed=(self.seed, 1, k)).result()
-        dev = {"depth_scale_m": frames[0]["depth_scale"], "intrinsics": frames[0]["intrinsics"]}
         for name in ("latest.json", "answer.json"):
             (out / name).unlink(missing_ok=True)
-        pc.judge_asked(a, me, [(f["z16"], None) for f in frames], began, None, dev, pool)
+        mc.apart(mc.asked, REPO, out, me, mc.camera(a.setup["mount"][:2, 3] + moved, lift_m), things, began,
+                 stand=(self.seed, *(int(round(100 * v)) + 100000 for v in truth)), seed=(self.seed, 1, k))
         if blind and (out / "latest.json").exists():
             g = json.loads((out / "latest.json").read_text())
             (out / "latest.json").write_text(json.dumps({**g, **{x: None for x in ("lens_m", "forks_up", "over_m", "step_m") if x in g}}))

@@ -17,6 +17,7 @@ distance squared by itself:
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import multiprocessing
 import os
@@ -25,6 +26,7 @@ import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from scipy.ndimage import binary_opening, gaussian_filter, maximum_filter
@@ -230,3 +232,44 @@ def readers():
     except (AttributeError, BrokenProcessPool):
         _READERS = pool_of(3)
     return _READERS
+
+
+@functools.lru_cache(maxsize=None)
+def setup(repo):
+    """pallet_look.py's, read once a process as the truck's camera does."""
+    import pallet_look as pl
+
+    return pl.setup(repo)
+
+
+def asked(repo, out, me: dict, cam: Camera, things, began: float, *, stand, seed) -> None:
+    """A look of the round tool answered by pallet_cam.py's own code on drawn frames, its files in ``out``."""
+    import pallet_cam as pc
+
+    seen = readers().submit(frames, cam, things, me.get("n") or 8, stand=stand, seed=seed).result()
+    dev = {"depth_scale_m": seen[0]["depth_scale"], "intrinsics": seen[0]["intrinsics"]}
+    pc.judge_asked(SimpleNamespace(out=out, repo=repo, setup=setup(repo)), me, [(f["z16"], None) for f in seen], began, None, dev, readers())
+
+
+def begun(repo) -> None:
+    """What the first look would else wait for."""
+    setup(repo)
+    readers()
+
+
+_APART, _APART_LOCK = None, threading.Lock()
+
+
+def apart(fn, *args, **kw):
+    """``fn``'s answer from a process of its own: on the truck pallet_cam.py is one, and nothing of a look is in the console's."""
+    global _APART
+    for again in (True, False):
+        with _APART_LOCK:
+            pool = _APART = _APART or pool_of(1)
+        try:
+            return pool.submit(fn, *args, **kw).result()
+        except BrokenProcessPool:  # it was killed: begun anew, once
+            with _APART_LOCK:
+                _APART = None if _APART is pool else _APART
+            if not again:
+                raise
