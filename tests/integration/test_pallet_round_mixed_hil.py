@@ -17,6 +17,8 @@ from test_pallet_go_map_hil import ROOM, before, cleared, off, on, seen_from
 
 STEP = 0.1  # m, the grid the free floor is looked at on
 WIDE = 0.55  # m, from the truck's middle line to what it passes: the half width 0.36 and what the drive over the map keeps
+(_, _, TOP, _), (*_, LOW), (RIGHT, *_), (_, LEFT, *_) = bscan_t.WALLS
+WHOLE = [LEFT - 0.6, RIGHT + 0.6, LOW - 0.6, TOP + 0.6]  # the map to its edges, as the truck drives it (``drive_area``): walls are what ends the room
 LAST = os.environ.get("ROUND_MIXES", "0-59").split("-")
 
 
@@ -90,7 +92,7 @@ def test_a_mixed_round(run, tmp_path, monkeypatch, number):  # noqa: F811
     case, drop, room = drawn(number)
     monkeypatch.setitem(rounds.DROPS, case[4], drop)
     print("MIXED", number, [[round(v, 2) for v in p] for p in (*case[:2], drop)], "blocks", len(room), flush=True)
-    a, cam, ev = rounds.round_(run, tmp_path, case, room=room, seed=number)
+    a, cam, ev = rounds.round_(run, tmp_path, case, room=room, seed=number, zone=WHOLE)
     rounds.judge(a, cam, ev)
 
 
