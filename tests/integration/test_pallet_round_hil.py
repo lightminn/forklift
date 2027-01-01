@@ -471,7 +471,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
     hangs = max(max(abs(p_) - 0.25, abs(q_) - 0.35) for p_, q_ in corners)
     print("HANGS_OVER_MM", round(hangs * 1000, 1), flush=True)
     far = moved is not None and (math.hypot(*moved[:2]) > 0.15 or abs(moved[2]) > 5.0)  # as far off as a person may draw it: on it is what is asked
-    assert far or -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < (0.0 if moved is None else 0.03), (u, v, turn, hangs)
+    assert far or -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < (0.0 if moved is None and sees else 0.03), (u, v, turn, hangs)  # not seen: gone in from 30 cm farther back, 3 deg askew is 10 cm aside
     # lined up anew before one seen elsewhere, twice at most; back once to look again for one not seen, and there from where the round is gone on with
     # far off, the place before it may be taken by what stands there: the nearest free one
     assert set(spots) <= {"as_clicked", *(("moved",) if far else ())} and len(spots) <= (3 if moved is not None or asks else 2), spots
