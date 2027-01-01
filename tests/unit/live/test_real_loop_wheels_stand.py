@@ -128,13 +128,14 @@ def test_held_up_for_good_a_person_is_called_and_the_mission_goes_on_after():
     assert r.core.commands.end_reason == "complete", r.core.commands.end_reason
 
 
-def held_before_a_gear_change(left_m, **options):
+def held_before_a_gear_change(left_m):
     """The transport's only gear change, and the wheels held ``left_m`` before it until the loop tried thrice."""
     watch = SafetyWatch(load_watch_config(ROOT / "config/real/safety_watch.yaml"), wheel_radius_m=VEH.wheel_radius_m)
-    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, real_layer=True, watch=watch,
-            core_options={**ON, "real_cusp_stand_release": True, **options})
+    r = Rig(frames=True, operator="confirm_all", full_transport=True, reloc=True, real_layer=True, plan=Plan(1.0, 1.4),
+            watch=watch, core_options={**ON, "real_cusp_stand_release": True, "real_short_end_m": 0.02, "real_over_allowed_m": 0.01,
+                          "real_cusp_end_mps": 0.06})  # come to at 6 cm/s, as in the real run (``leg_ends``)
     r.arbiter.config = replace(r.arbiter.config, auto_lease_loss="wait")
-    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 1.2, 1.5, -1)}
+    r.live_legs = {"transport": lambda rear: CuspPath(float(rear[0]), 0.7, 0.9, -1)}
     r.mcu.__class__ = HeldMcu
     r.mcu.stick(StickyWheel(0.06), StickyWheel(0.076))
     r.rows = []
