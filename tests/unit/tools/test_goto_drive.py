@@ -1460,9 +1460,15 @@ def test_a_goal_that_only_asks_for_turns_on_the_spot_keeps_as_far_off_things_as_
     planner, asked = ha.PlannerConfig(clearance_m=0.10), []
     assert gd.planner_for(planner, {"turns": True}) is planner and gd.outline_for(G, ha.Footprint(1.29, 0.17, 0.36), {"turns": True}).half_width_m == 0.36
     monkeypatch.setattr(spot_turn, "search", lambda *a, **k: asked.append(a[5].clearance_m) or N(success=True, status="ok"))
-    at = ha.Pose2D(0.0, 0.0, 0.0)
-    gd.way_search({"turns": True})(at, at, (), None, None, planner)
-    assert asked == [0.10] and gd.way_search({}) is ha.plan_hybrid_astar
+    # the permission to drive lets its strokes end no nearer than some 15 cm: planned to 10 they were all held short, 470 s on one spot
+    # with a wall 0.5 m behind (HIL 2027-01-01). Where the truck or its goal stands nearer already, as far off as that leaves
+    near, far = ha.Pose2D(2.0, 2.0, 0.0), ha.Pose2D(9.0, 9.0, 0.0)
+    for off_m, want in ((0.5, 0.15), (0.14, 0.13), (0.12, 0.115), (0.105, 0.10), (0.02, 0.10)):
+        monkeypatch.setattr(ha, "make_checker", lambda *a, off_m=off_m: N(free=lambda at, m: at[0] == 9.0 or m <= off_m))
+        for ends in ((near, far), (far, near)):
+            gd.way_search({"turns": True})(*ends, (), None, None, planner)
+            assert asked.pop() == pytest.approx(want)
+    assert gd.way_search({}) is ha.plan_hybrid_astar
 
 
 def test_what_is_free_behind_is_told_with_where_the_wheels_were(monkeypatch):

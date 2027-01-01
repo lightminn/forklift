@@ -19,4 +19,8 @@ def test_the_way_home_with_a_wall_behind_the_truck_touches_nothing(run, tmp_path
     monkeypatch.setitem(rounds.DROPS, CASE[4], DROP)
     wall = [] if gap_m == 0.8 else [(REAR_M + gap_m, RIGHT, 1.0, TOP)]  # the room's own is 0.84 m off
     a, cam, ev = rounds.round_(run, tmp_path, CASE, room=[*ROOM, *BLOCKS], kept_blocks=wall, seed=seed, zone=[LEFT - 0.6, RIGHT + 0.6, LOW - 0.6, TOP + 0.6])
+    if gap_m < 0.4:  # 5 cm on and 15 cm off the wall, and the pallet 0.5 m before the tips: no way out of there at all. A person is called, and soon
+        assert ev["touched"] is None and a["page"]["code"] == 1 and "갈 길이 없음" in a["page"]["out"], ev
+        assert ev["done"][-1] == "down" and sum(t[1] for t in ev["tries"] if t[0] == "home") < 150, ev["tries"]
+        return
     rounds.judge(a, cam, ev)
