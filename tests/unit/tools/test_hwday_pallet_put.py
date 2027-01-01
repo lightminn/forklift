@@ -148,9 +148,9 @@ def test_a_place_not_reached_ends_it(c, why, monkeypatch):
 HOME = [0.0, 0.0, 0.0]
 
 
-def home(tmp_path, c, *, away=(-(1.29 + 0.45), 0.0, 0.0), counts=(5, 5), **f):
+def home(tmp_path, c, *, away=(-(1.29 + 0.45), 0.0, 0.0), counts=(5, 5), told=None, **f):
     """``home`` asked for with the truck out of the pallet it put down, ``away`` before its face, at (3, 1, 90 deg) on the map."""
-    c.state["goto"]["localize"] = {"status": "accepted", "pose": [3.0, 1.0, math.pi / 2]}
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": [3.0, 1.0, math.pi / 2], **(told or {})}
     c.counts = lambda: list(counts)
     if away is not None:
         (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": list(away), "counts": [5, 5]}}))
@@ -169,6 +169,14 @@ def test_home_goes_round_the_pallet_it_put_down_unloaded(tmp_path):
     x, y, w, long, wide = f["avoid"][0]
     assert (x, y, w) == pytest.approx((3.0, 1.0 + 1.74 + sh.depth / 2, math.pi / 2), abs=1e-6) and (long, wide) == (sh.depth, sh.width)
     assert a.back_m == 0.0
+
+
+def test_the_pallet_gone_round_is_where_it_stands_though_the_map_told_the_way_out_late(tmp_path):
+    """15 cm out since the map's place was told: the box stood 15 cm on, and an aisle leaves 5 (Codex 2027-01-01)."""
+    c = Console()
+    c.state["odom_wheel"] = {"x_m": -0.15, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 1}
+    a = home(tmp_path, c, told=dict(pose=[3.0, 1.15, math.pi / 2], wheel=[0.0, 0.0, 0.0, 1.0]))
+    assert c.asked[1][1]["avoid"][0][:2] == pytest.approx([3.0, 1.0 + 1.74 + pp.shape(a).depth / 2], abs=1e-6)
 
 
 def test_home_out_of_a_trailer_is_not_turned_to_the_walls_beside_the_pallet_put_down(tmp_path):

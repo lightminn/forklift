@@ -683,6 +683,13 @@ def test_the_sides_nobody_saw_go_with_their_platform():
     assert s.view(a)["localize"]["platforms_unseen"] == [[], []]
 
 
+def test_the_wheels_the_place_was_told_at_go_with_it():
+    a, s, send = setup()
+    for said, want in (([1.0, -2.0, 0.3, 4], [1.0, -2.0, 0.3, 4.0]), ([1.0, None, 0.3, 4], None), ([1.0, 2.0, 0.3], None), (None, None)):
+        localized(send, **({} if said is None else {"wheel": said}))
+        assert s.view(a)["localize"]["wheel"] == want
+
+
 def test_whether_the_camera_measured_a_platform_goes_with_it():
     a, s, send = setup()
     rows = [[1.0, 2.0, 0.0, 0.4, 0.6, 0.12], [1.0, None, 0.0, 0.4, 0.6, 0.12], [3.0, 2.0, 0.0, 0.4, 0.6, 0.12]]

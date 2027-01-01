@@ -400,7 +400,7 @@ async def goto(c, a):
                 raise
             c.put("platform_stand", why=str(no), pose=here)
             say("물러나 다시 볼 곳이 없어 선 자리에서 이어 갑니다" if farther else "본 자리에 맞춰 다시 설 곳이 없어 선 자리에서 이어 갑니다")
-            stands = (c.state["goto"].get("localize") or {})
+            stands = pg.place_now(c)
             here = stands["pose"] if stands.get("status") == "accepted" and stands.get("pose") else here  # a try may have driven some of the way
             if c.lease is not None:
                 await pg.give_back(c)
@@ -602,7 +602,7 @@ async def forks_home(c, a, high):
 def put_down(c, a, sh, drop):
     """The box of the pallet just put down, in the map frame: ahead of the truck as the way out left it, or, the truck moved since,
     where it was to go (``drop``, None: not told)."""
-    at, m = ((c.state.get("goto") or {}).get("localize") or {}).get("pose"), pg.noted(a).get("away") or {}
+    at, m = pg.place_now(c).get("pose"), pg.noted(a).get("away") or {}
     if at is not None and m.get("counts") == list(c.counts()):
         (x, y, w), (px, py, pw) = at, m["pose"]
         w -= pw
