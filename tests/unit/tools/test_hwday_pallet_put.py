@@ -206,12 +206,12 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
         home(tmp_path, GoConsole(snap=None), away=None)
 
 
-@pytest.mark.parametrize(("why", "walls", "counts", "backed", "backs"), [
-    ("way_blocked", True, (5, 5), 0, True), ("way_blocked", True, (150, 5), 0, True),  # the steering turned them a little
-    ("way_blocked", True, (5, 5), 3, False),  # backed enough: waited for as ever
+@pytest.mark.parametrize(("why", "walls", "turned", "backed", "backs"), [
+    ("way_blocked", True, (0, 0), 0, True), ("way_blocked", True, (145, 0), 0, True),  # the steering turned them a little
+    ("way_blocked", True, (0, 0), 3, False),  # backed enough: waited for as ever
     ("way_blocked", True, (3000, 3000), 0, False),  # it had got on its way
-    ("way_blocked", False, (5, 5), 0, False), ("goal_missed", True, (5, 5), 0, False)])  # in the open somebody may stand there
-def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_first(tmp_path, monkeypatch, why, walls, counts, backed, backs):
+    ("way_blocked", False, (0, 0), 0, False), ("goal_missed", True, (0, 0), 0, False)])  # in the open somebody may stand there
+def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_first(tmp_path, monkeypatch, why, walls, turned, backed, backs):
     """HIL 2027-01-01, a trailer's door of 1.35 m: seven drives of 50 s held by the wall beside the truck, not one of them moved."""
     class Held(Console):
         async def must(self, kind, **f):
@@ -219,14 +219,15 @@ def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_f
             r = await super().must(kind, **f)
             if kind == "lease_release" and f.get("handoff") and n < 2:
                 self.state["goto"]["ended"].update(end="failed", reason=why)
+                self.counts = lambda: [5 + k for k in turned]  # by the drive that ended, not before it
             return r
 
     monkeypatch.setattr(pp.pg, "REST_S", (0.01, 0.02))
     c = Held()
     (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": backed, "away": {"pose": [-1.74, 0.02, 0.0], "counts": [5, 5]}}))
-    a = home(tmp_path, c, away=None, counts=counts, near_walls=walls)
+    a = home(tmp_path, c, away=None, near_walls=walls)
     assert (a.back_m == pytest.approx(0.30)) is backs and len([1 for k, _ in c.asked if k == "goto_set"]) == (1 if backs else 2)
-    assert c.lease is None and pp.pg.BACK_ON == ()
+    assert c.lease is None and pp.pg.BACK_ON is None
 
 
 def test_backing_goes_straight_and_keeps_where_the_pallet_stands(rig):

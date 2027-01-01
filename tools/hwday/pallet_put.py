@@ -628,8 +628,8 @@ async def go_home(c, a):
     x, y, deg = a.pallet = a.at
     mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
             "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
-            "BACK_ON": ("way_blocked",) if pg.narrow(a) and int(pg.noted(a).get("backed") or 0) < HOME_BACKS and not pg.noted(a).get("no_room")
-            and stands(c, pg.noted(a).get("away")) else (),
+            "BACK_ON": lambda why: why == "way_blocked" and bool(pg.narrow(a)) and int(pg.noted(a).get("backed") or 0) < HOME_BACKS
+            and not pg.noted(a).get("no_room") and stands(c, pg.noted(a).get("away")),
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
     was = {k: getattr(pg, k) for k in mine}
     say(f"출발 자리로 돌아갑니다: 뒷바퀴 축이 지도 ({x:.2f}, {y:.2f}) {deg:.0f}°. 길을 찾습니다", big=True)

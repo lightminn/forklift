@@ -750,6 +750,14 @@ def test_a_stage_begins_as_soon_as_the_console_has_told_it_what_it_needs(stage):
     assert code == 0 and ran == [True] and asked[0] == "lease_request" and page.asked[0][1] < 0.5
 
 
+def test_what_the_wheels_turn_is_known_before_the_lease(stage):
+    """The drive over the map runs before this program arms: 60 ways home ended in a TypeError there (HIL 2027-01-01)."""
+    async def before(c, a):
+        assert max(c.m_per_count) < 1e-3 < 0.2 < c.track and [n * k for n, k in zip(c.counts(), c.m_per_count, strict=True)]
+        return "done"
+    assert stage(Page(), before=before) == (0, [], [])
+
+
 @pytest.mark.parametrize("late", [{"wheel": lambda t: "missing" if t < 1.5 else "ok"}, {"steering": lambda t: None if t < 1.5 else 0.0},
                                   {"holder": lambda t: "page" if t < 0.6 else None}], ids=["wheel", "steering", "lease"])
 def test_what_comes_late_is_waited_for_and_not_refused(stage, late):
