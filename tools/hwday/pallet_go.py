@@ -922,7 +922,7 @@ async def rest(c, for_s):
     """Waits before the drive over the map is tried again, less long when the truck is somewhere else: a person may have moved it or
     picked its place and given the lease back. A STOP ends it, and is not gone on over."""
     def place():
-        return ((c.state.get("goto") or {}).get("localize") or {}).get("pose")
+        return place_now(c).get("pose")
 
     begun, was = time.monotonic(), place()
     while time.monotonic() - begun < for_s and c.state["mode"] != "STOPPED":
@@ -978,7 +978,7 @@ async def goto(c, a, way=None, wait=True):
         raise End("그사이 다른 곳으로 가는 이동이 시작됨")  # by a person, while this one waited to be tried again
     shape = shape_of(a.setup, pa)
     if getattr(a, "ahead", None) is not None:
-        x, y, w = view()["localize"]["pose"]
+        x, y, w = place_now(c)["pose"]
         far = shape.axle_tip + a.ahead
         a.pallet = [x + far * math.cos(w), y + far * math.sin(w), math.degrees(w)]
         a.ahead = None  # begun again from elsewhere, it is still that pallet
@@ -1007,7 +1007,7 @@ async def goto(c, a, way=None, wait=True):
     def seen_from_face(at):
         return from_mark(a, goal, at)
 
-    stands = (view().get("localize") or {}).get("pose") if a.kind == "go" else None
+    stands = place_now(c).get("pose") if a.kind == "go" else None
     if stands is not None and not (a.looks / "home.json").exists():  # pallet_round.py goes back there at the end
         (a.looks / "home.json").write_text(json.dumps({"at": time.time(), "pose": list(stands)}))
     here = None if stands is None else await here_already(c, a, shape, pa, seen_from_face(stands))
@@ -1047,7 +1047,7 @@ async def goto(c, a, way=None, wait=True):
         snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        none, at = NoWay(snap.get("reason")), (view().get("localize") or {}).get("pose")
+        none, at = NoWay(snap.get("reason")), place_now(c).get("pose")
         if none.reason in ("no_path", "timeout") and box is not None and at is not None and math.dist(at[:2], a.pallet[:2]) < 3.0 and too_near(
                 seen_from_face(at), shape, AISLE_CLEAR_M if narrow(a) else GOTO_CLEAR_M):
             raise TooNear(none.reason)
