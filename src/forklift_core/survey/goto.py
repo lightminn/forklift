@@ -842,11 +842,12 @@ def clear_behind(scan, mount, rear_m: float, half_m: float = 0.33) -> float:
 
 
 def map_behind(walls, pose, rear_m: float, cell_m: float, half_m: float = 0.33) -> float:
-    """``clear_behind`` by the map's wall points: the truck's lidar gets hardly a beam back from straight behind (0-13 %, survey of 2026-12-21)."""
+    """``clear_behind`` by the map's wall points: the truck's lidar gets hardly a beam back from straight behind (0-13 %, survey of 2026-12-21).
+    One cell counts, as it does for every way planned: a post is one or two of them (Codex q129)."""
     c, s, p = math.cos(pose[2]), math.sin(pose[2]), np.asarray(walls, float).reshape(-1, 2) - np.asarray(pose[:2], float)
     u, v = p[:, 0] * c + p[:, 1] * s, p[:, 1] * c - p[:, 0] * s
-    back = np.sort(-rear_m - u[(u < -rear_m) & (np.abs(v) <= half_m)])
-    return math.inf if len(back) < 3 else max(0.0, float(back[2]) - cell_m / 2)
+    back = -rear_m - u[(u < -rear_m) & (np.abs(v) <= half_m)]
+    return math.inf if not len(back) else max(0.0, float(back.min()) - cell_m / 2)
 
 
 PASS_M = 0.10  # a leg ends at its nearest to the goal inside this: what is left of ARRIVE_M is for the stop and the look

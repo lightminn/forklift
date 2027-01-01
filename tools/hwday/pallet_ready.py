@@ -173,7 +173,7 @@ async def lower(c, a):
 async def roll(c, st, a):
     n = 0
     for last, (a.kind, a.number) in zip((False, False, True), ROLLS, strict=True):
-        if a.kind == "back" and pg.free_behind(c, a) < a.number:
+        if a.kind == "back" and pg.free_behind(c, a) < a.number - 1e-6 and not (last and await pg.room_comes(c, a, a.number - 1e-6)):
             continue  # no room behind for it
         n += 1
         why = "굴렸는데 바퀴 카운트가 아직 확인 안 됨"

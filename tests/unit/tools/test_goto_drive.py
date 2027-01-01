@@ -360,7 +360,7 @@ def _bays_client():
     c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
-    c.free_behind = lambda pose: None
+    c.free_behind = lambda *_: None
 
     async def off_loop(fn):
         return fn()
@@ -1473,24 +1473,57 @@ def test_what_is_free_behind_is_told_with_where_the_wheels_were(monkeypatch):
     at = {**c.state(), "odom_wheel": {"x_m": 1.0, "y_m": 2.0, "yaw_rad": 0.5, "restarts": 3}}
     c.state = lambda: at
     monkeypatch.setattr(gd, "wheel_of", lambda s: (1.0, 2.0, 0.5, 3))
-    for told, want in (((0.84, 1.0), [0.84, 1.0, 1.0, 2.0, 0.5, 3.0]), (None, None)):
-        c.free_behind = lambda pose, told=told: told
+    for told, want in (((0.84, 9.9), [0.84, 9.9, 1.0, 2.0, 0.5, 3.0]), (None, None)):
+        c.free_behind = lambda *_, told=told: told
         asyncio.run(c.report_localize())
         assert c.said["behind"] == want
 
 
-@pytest.mark.parametrize(("seen", "pose", "want"), [
-    (0.5, (1.0, 2.0, 0.0), (0.5, 1.0)), (9.9, (1.0, 2.0, 0.0), (0.33, 0.0)), (None, (1.0, 2.0, 0.0), (0.33, 0.0)),
-    (9.9, (1.0, 2.0, math.pi), (9.9, 0.0)), (9.9, None, None), (3.0, None, (3.0, 1.0))])
-def test_the_map_tells_what_is_behind_where_the_lidar_sees_nothing(seen, pose, want):
+def _behind_client(monkeypatch):
     from types import SimpleNamespace as N
 
     from forklift_core.survey import goto as G
 
     data = np.zeros((80, 80), np.int8)
-    data[:, 8:10] = 100  # x 0.4 to 0.5
-    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, footprint=N(rear_m=0.17), behind_m=lambda age: seen)
-    assert gd.GotoClient.free_behind(c, pose) == (None if want is None else pytest.approx(want, abs=0.01))
+    data[40, 9] = 100  # one cell, x 0.45 to 0.5: a post
+    now, told = [100.0], [(None, None)]
+    monkeypatch.setattr(gd, "time", N(monotonic=lambda: now[0]))
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, footprint=N(rear_m=0.17), seen_behind=lambda age: told[0])
+    return c, now, told
+
+
+@pytest.mark.parametrize(("seen", "pose", "want"), [
+    (0.5, (1.0, 2.0, 0.0), (0.5, 0.33)), (9.9, (1.0, 2.0, 0.0), (9.9, 0.33)), (None, (1.0, 2.0, 0.0), (9.9, 0.33)),
+    (9.9, (1.0, 2.0, math.pi), (9.9, 9.9)), (None, None, None), (3.0, None, (3.0, 9.9))])
+def test_what_is_behind_is_told_by_the_lidar_and_by_the_map(monkeypatch, seen, pose, want):
+    c, _, told = _behind_client(monkeypatch)
+    told[0] = seen, 1.0
+    assert gd.GotoClient.free_behind(c, pose, (0.0, 0.0, 0.0, 0, 0.0)) == (None if want is None else pytest.approx(want, abs=0.01))
+
+
+def test_a_thing_seen_behind_and_then_not_stands_there_for_a_while_yet(monkeypatch):
+    """Few beams come back from straight behind: one scan without them is not the thing gone (Codex q128, q129)."""
+    c, now, told = _behind_client(monkeypatch)
+
+    def lidar(seen, x=0.0, yaw=0.0, restarts=0):
+        told[0] = seen, None
+        got = gd.GotoClient.free_behind(c, None, (x, 0.0, yaw, restarts, 0.0))
+        return None if got is None else got[0]
+
+    assert lidar(0.5) == 0.5
+    now[0] = 104.0
+    assert lidar(9.9) == lidar(None) == 0.5 and lidar(9.9, x=-0.2) == pytest.approx(0.3)
+    assert lidar(9.9, yaw=0.1) == 9.9 and lidar(9.9, restarts=1) == 9.9
+    now[0] = 105.1
+    assert lidar(9.9) == 9.9 and lidar(None) is None
+    assert lidar(0.3) == 0.3 and lidar(2.0) == 2.0  # farther off now: that counts at once
+
+
+def test_what_an_old_scan_saw_behind_is_nearer_by_the_way_backed_since(monkeypatch):
+    c, _, told = _behind_client(monkeypatch)
+    for stamp, x, seen, want in ((10.0, 0.0, 0.9, 0.9), (11.0, -0.2, 0.7, 0.62), (12.0, 0.0, 0.9, 0.9)):  # the scan 0.4 s older than the wheels
+        told[0] = seen, stamp - 0.4
+        assert gd.GotoClient.free_behind(c, None, (x, 0.0, 0.0, 0, 0.0), stamp)[0] == pytest.approx(want)
 
 
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):

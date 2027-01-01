@@ -179,7 +179,8 @@ NARROW_MORE = 0.5, 10.0
 # of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27). Each stroke turns the truck
 # 4-5 deg: with 2.5 deg the way that goes ahead first was still left out, with 1.5 it is found
 NARROW_BAR = 0.03, math.radians(1.5)
-BEHIND_AGE_S = 0.3  # s: what was seen behind by then is told with where the wheels are now; 6 cm of a straight back
+BEHIND_AGE_S = 0.3  # s: what was seen behind by then is told with where the wheels are now
+BEHIND_KEEP_S, BEHIND_TURN = 5.0, math.radians(3.0)  # a thing seen there and then not: so long it is taken to stand there yet; turned more, it is elsewhere
 WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
 HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
@@ -803,24 +804,41 @@ class GotoClient:
             return None
         return r, float(head["angle_min_rad"]), float(head["angle_increment_rad"])
 
-    def free_behind(self, pose):
-        """(m, 1) by what the lidar sees straight behind, (m, 0) by the map's walls where no beam came back; None: no word of either."""
-        seen = self.behind_m(BEHIND_AGE_S)
-        if seen is not None and seen < 9.9:
-            return seen, 1.0
-        if pose is None:
-            return None
-        m = self.G.map_behind(self.dmap.wall_points(), pose, self.footprint.rear_m, float(self.dmap.resolution_m))
-        return round(min(9.9, m), 2), 0.0
+    def free_behind(self, pose, w, stamp_s=None):
+        """How far straight back is free by the lidar and by the map's walls (9.9: nothing there), the wheels at ``w`` (``wheel_of``); None: no
+        word of either. What the lidar saw counts on for BEHIND_KEEP_S: few beams come back from straight behind."""
+        def since(was):  # m straight on since then; None: turned, or counted anew
+            if was[3] != w[3] or abs(math.remainder(w[2] - was[2], math.tau)) > BEHIND_TURN:
+                return None
+            return (w[0] - was[0]) * math.cos(was[2]) + (w[1] - was[1]) * math.sin(was[2])
 
-    def behind_m(self, age_s=1.0):
-        """``survey.goto.clear_behind`` by the newest scan (at most 9.9), for whoever may back out straight; None: none of the last ``age_s``."""
+        now, (seen, taken) = time.monotonic(), self.seen_behind(BEHIND_AGE_S)
+        if stamp_s is not None:  # backing, it stood farther on when the scan was taken
+            told, self.wheel_told = getattr(self, "wheel_told", None), (stamp_s, w)
+            if seen is not None and seen < 9.9 and taken is not None and told is not None and stamp_s > told[0] and (on := since(told[1])) is not None:
+                seen = max(0.0, seen + min(0.0, on / (stamp_s - told[0])) * min(1.0, max(0.0, stamp_s - taken)))
+        if seen is not None and seen < 9.9:
+            self.saw_behind = now, seen, w
+        at, was, there = getattr(self, "saw_behind", None) or (-math.inf, 9.9, w)
+        on = since(there) if now - at <= BEHIND_KEEP_S else None
+        lidar = min(9.9 if seen is None else seen, 9.9 if on is None else max(0.0, was + on))
+        if seen is None and lidar >= 9.9 and pose is None:
+            return None
+        m = math.inf if pose is None else self.G.map_behind(self.dmap.wall_points(), pose, self.footprint.rear_m, float(self.dmap.resolution_m))
+        return round(lidar, 2), round(min(9.9, m), 2)
+
+    def seen_behind(self, age_s):
+        """(``survey.goto.clear_behind`` by the newest scan, at most 9.9, and that scan's stamp); None twice: none of the last ``age_s``."""
         now, mount = time.monotonic(), self.mount()
         for mono, head, body in reversed(list(getattr(self.p, "scans", None) or ())):
             scan = None if mount is None or now - mono > age_s else self.read_scan(head, body)
             if scan is not None:
-                return round(min(9.9, self.G.clear_behind(scan, mount, self.footprint.rear_m)), 2)
-        return None
+                return round(min(9.9, self.G.clear_behind(scan, mount, self.footprint.rear_m)), 2), head.get("stamp_s")
+        return None, None
+
+    def behind_m(self):
+        """What the lidar sees free behind, for whoever may back out straight; None: no scan of the last second."""
+        return self.seen_behind(1.0)[0]
 
     async def stand_scans(self, limit=None, wait_s=3.0):
         """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
@@ -1566,7 +1584,7 @@ class GotoClient:
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
         w = wheel_of(s)
         fields["wheel"] = None if w is None or pose is None else [float(v or 0) for v in w[:4]]
-        back = None if w is None else self.free_behind(pose)  # for the pallet tools, which back out straight themselves
+        back = None if w is None else self.free_behind(pose, w, (s.get("odom_wheel") or {}).get("stamp_s"))  # for the pallet tools, which back out straight themselves
         fields["behind"] = None if back is None else [*back, *(float(v or 0) for v in w[:4])]
         fields["look"], fields["taken"] = self.last_look(), self.place_id
         drawn = self.platforms()  # for the pallet tools, which plan their last metres themselves

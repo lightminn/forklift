@@ -706,7 +706,7 @@ def test_the_wheels_the_place_was_told_at_go_with_it():
 
 def test_what_the_lidar_saw_free_behind_goes_with_it():
     a, s, send = setup()
-    for said, want in (([0.84, 1, 1.0, -2.0, 0.3, 4], [0.84, 1.0, 1.0, -2.0, 0.3, 4.0]), ([0.84, 1.0, -2.0, 0.3, 4], None), ([None, 1, 1.0, -2.0, 0.3, 4], None), (None, None)):
+    for said, want in (([0.84, 9.9, 1.0, -2.0, 0.3, 4], [0.84, 9.9, 1.0, -2.0, 0.3, 4.0]), ([0.84, 1.0, -2.0, 0.3, 4], None), ([None, 1, 1.0, -2.0, 0.3, 4], None), (None, None)):
         localized(send, **({} if said is None else {"behind": said}))
         assert s.view(a)["localize"]["behind"] == want
 

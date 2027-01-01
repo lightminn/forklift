@@ -2077,7 +2077,7 @@ def _drawn(at_m):
 
 def _behind(free, at=(0.0, 0.0, 0.0, 0), now=(0.0, 0.0, 0.0, 0), seen=1):
     """The state with the word of ``free`` m behind, by the lidar or the map, told with the wheels at ``at``; they are at ``now``."""
-    return {"goto": {"localize": {"behind": [free, seen, *at]}}, "odom_wheel": dict(zip(("x_m", "y_m", "yaw_rad", "restarts"), now, strict=True))}
+    return {"goto": {"localize": {"behind": [free if seen else 9.9, 9.9 if seen else free, *at]}}, "odom_wheel": dict(zip(("x_m", "y_m", "yaw_rad", "restarts"), now, strict=True))}
 
 
 def test_what_is_free_behind_goes_with_the_truck_until_it_has_turned():
@@ -2090,26 +2090,30 @@ def test_what_is_free_behind_goes_with_the_truck_until_it_has_turned():
         assert pg.behind(c) == (None if want is None else pytest.approx(want))
 
 
-def test_a_thing_seen_behind_and_then_not_stands_there_for_a_while_yet(monkeypatch):
-    """Few beams come back from straight behind: one scan without them is not the thing gone (Codex q128)."""
-    now = [100.0]
-    monkeypatch.setattr(pg, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    c = SimpleNamespace(state=_behind(0.5))
-    assert pg.behind(c) == 0.5
-    for gone in (_behind(9.9, seen=0), {"odom_wheel": c.state["odom_wheel"]}):
-        c.state, now[0] = gone, 104.0
-        assert pg.behind(c) == 0.5
-    c.state = _behind(9.9, now=(-0.2, 0.0, 0.0, 0), seen=0)
-    assert pg.behind(c) == pytest.approx(0.3)  # nearer by what it went since
-    now[0] = 105.1
-    assert pg.behind(c) == pytest.approx(9.7)
-    c.state = _behind(0.3)
-    assert pg.behind(c) == 0.3
-    c.state = _behind(2.0)
-    assert pg.behind(c) == 2.0  # seen farther off now: that counts at once
-    c.state, now[0] = _behind(0.4, seen=0), 200.0
-    assert pg.behind(c) == 0.4 and pg.behind(c, mapped=False) is None
+def test_the_nearer_of_lidar_and_map_counts_and_in_an_aisle_the_lidar_alone():
+    c = SimpleNamespace(state=_behind(0.8))
+    c.state["goto"]["localize"]["behind"][1] = 0.5
+    assert pg.behind(c) == 0.5 and pg.behind(c, mapped=False) == 0.8
+    assert pg.free_behind(c, SimpleNamespace(aisle=2.4)) == pytest.approx(0.8 - pg.AISLE_BEHIND_M)
+    c.state = _behind(0.4, seen=0)
     assert pg.free_behind(c, SimpleNamespace(aisle=2.4)) == math.inf and pg.free_behind(c, SimpleNamespace()) == pytest.approx(0.4 - pg.BEHIND_M)
+
+
+@pytest.mark.parametrize(("goes", "lease"), [(True, None), (False, None), (True, "l")])
+def test_room_behind_is_waited_for(monkeypatch, goes, lease):
+    asks = []
+
+    async def neutral(_s):
+        asks.append("neutral")
+
+    def free(c, a):
+        asks.append("free")
+        return 1.0 if goes and len(asks) > 4 else 0.0
+
+    monkeypatch.setattr(pg, "OFF_WAIT_S", 0.7)
+    monkeypatch.setattr(pg, "free_behind", free)
+    c = SimpleNamespace(lease=lease, neutral=neutral, put=lambda *_, **__: None)
+    assert asyncio.run(pg.room_comes(c, None)) is goes and ("neutral" in asks) is (lease is not None)
 
 
 def test_a_way_back_ends_where_a_thing_comes_up_behind_on_the_way(go, monkeypatch):

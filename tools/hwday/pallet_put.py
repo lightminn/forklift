@@ -625,11 +625,10 @@ def stands(c, a, kept):
     return now if now is not None and math.dist(now[:2], kept["pose"][:2]) <= STOOD_M else None
 
 
-def behind(c):
-    """How far straight back the lidar saw nothing as the drive over the map ended held (its client's word); 0 where it did not say."""
+def behind(c, a):
+    """How far straight back it may go, as the drive over the map ended held (its client's word) and by now; 0 where it did not say."""
     told = ((c.state.get("goto") or {}).get("status") or {}).get("behind_m") or 0.0
-    now = pg.behind(c)
-    return told if now is None else min(told, now)
+    return min(told - (pg.AISLE_BEHIND_M if getattr(a, "aisle", None) else pg.BEHIND_M), pg.free_behind(c, a))
 
 
 def squeezed(a):
@@ -649,7 +648,7 @@ async def go_home(c, a):
     mine = {"camera_on": no_camera, "marked": lambda a, _: ((x, y, math.radians(deg)), put_down(c, a, sh, drop)),
             "SPOT": ((-math.inf, math.inf), math.inf, math.inf), "MISSED": None,
             "BACK_ON": lambda why: why == "way_blocked" and bool(pg.narrow(a)) and int(pg.noted(a).get("backed") or 0) < HOME_BACKS
-            and not pg.noted(a).get("no_room") and pg.holder(c) is None and behind(c) >= HOME_BACK_M + pg.BEHIND_M
+            and not pg.noted(a).get("no_room") and pg.holder(c) is None and behind(c, a) >= HOME_BACK_M - 1e-6
             and stands(c, a, pg.noted(a).get("away")) is not None,
             **({"narrow": lambda a: {"turns": True}} if pg.noted(a).get("squeeze") and not pg.narrow(a) else {}),
             "say": lambda text, big=False: None if "렌즈" in text or "카메라" in text else say(text, big=big)}
@@ -663,6 +662,8 @@ async def go_home(c, a):
         n, held = int(pg.noted(a).get("backed") or 0), why.reason == "way_blocked"
         back = HOME_BACK_M if held else min(HOME_BACK_M, pg.free_behind(c, a))
         turn = not held and not squeezed(a) and (n >= HOME_BACKS or back < HOME_BACK_M)
+        if not held and not turn and why.reason != "no_spot" and n < HOME_BACKS and back < pg.ROOM_M and await pg.room_comes(c, a):
+            back = min(HOME_BACK_M, pg.free_behind(c, a))
         if why.reason == "no_spot" or not turn and not held and (n >= HOME_BACKS or back < pg.ROOM_M):
             raise End(f"{why}" + (f" — {n} 번 물러나 봐도 없음" if n else "") + ". 다른 자리로: pallet_round.py next --home X Y YAW") from None
         if c.lease is not None:  # none left after a drive that ended
@@ -695,7 +696,8 @@ async def back_more(c, go, m):
         if not squeezed(go.a):
             pg.note(go.a, squeeze=True)
             raise d.Again("뒤로 더 물러날 자리가 없어, 제자리에서 도는 길까지 찾습니다")
-        raise End("집에 가는 길을 못 찾았고, 뒤로 더 물러날 자리도 없음")
+        if not await pg.room_comes(c, go.a) or (m := -go.room(-go.a.back_m)) < pg.ROOM_M:
+            raise End("집에 가는 길을 못 찾았고, 뒤로 더 물러날 자리도 없음")
     cmd = await go.straight()
     if cmd is None:
         if held:

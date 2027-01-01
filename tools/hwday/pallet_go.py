@@ -48,7 +48,6 @@ LOOKS_FIRST = "looks_then_steers"  # with this file every look is of all frames 
 ASK_S = 75.0  # a look's answer; under pallet_round.py's WENT_S: a stand for a reading that hangs is no way driven
 FLOOR = (4.2, 1.5)  # m before the face and to each side of its centre line that may be driven on
 BEHIND_M = 0.15  # left free behind a truck backing straight: the stop, and the scan's own error
-BEHIND_KEEP_S = 5.0  # a thing seen there and then not: so long it is taken to stand there yet
 BEHIND_TURN, BEHIND_S = math.radians(3.0), 3.0  # turned by more, what was seen behind was elsewhere: a new word is waited for so long
 AISLE_BEHIND_M = 0.08  # in an aisle, whose other side is measured: what ``Go.room`` leaves to it
 BEHIND_WIDE_M, BEHIND_SEEN_M = 1.2, 2.5  # a thing seen behind is planned round as so wide; farther off no line-up backs
@@ -165,21 +164,13 @@ def place_now(c):
 
 
 def behind(c, mapped=True):
-    """How far straight back of the truck is free, by the goto client's last word, which it gives every second; what the truck went since counted
-    in. By the map's walls (``mapped``) where the lidar sees nothing there; what it did see counts on for BEHIND_KEEP_S, for few beams come back
-    from straight behind. None: not told, or turned since."""
-    now, word = c.state.get("odom_wheel") or {}, ((c.state.get("goto") or {}).get("localize") or {}).get("behind")
-    if word and word[1]:
-        c.saw_behind = time.monotonic(), word
-    at, kept = getattr(c, "saw_behind", None) or (-math.inf, None)
-
-    def left(was):
-        if now.get("x_m") is None or (now.get("restarts") or 0) != was[5] or abs(math.remainder(now["yaw_rad"] - was[4], math.tau)) > BEHIND_TURN:
-            return None
-        return was[0] + (now["x_m"] - was[2]) * math.cos(was[4]) + (now["y_m"] - was[3]) * math.sin(was[4])
-
-    told = [left(w) for w, holds in ((word, word and (mapped or word[1])), (kept, time.monotonic() - at <= BEHIND_KEEP_S)) if holds]
-    return min((m for m in told if m is not None), default=None)
+    """How far straight back of the truck is free by the lidar and (``mapped``) the map's walls: the goto client's last word, which it gives every
+    second, what the truck went since counted in. None: not told, turned since, or nothing seen there and not ``mapped``."""
+    now, was = c.state.get("odom_wheel") or {}, ((c.state.get("goto") or {}).get("localize") or {}).get("behind")
+    if not was or not mapped and was[0] >= 9.9 or now.get("x_m") is None or (now.get("restarts") or 0) != was[5] or abs(
+            math.remainder(now["yaw_rad"] - was[4], math.tau)) > BEHIND_TURN:
+        return None
+    return (min(was[:2]) if mapped else was[0]) + (now["x_m"] - was[2]) * math.cos(was[4]) + (now["y_m"] - was[3]) * math.sin(was[4])
 
 
 def free_behind(c, a):
@@ -188,6 +179,17 @@ def free_behind(c, a):
     aisle = bool(getattr(a, "aisle", None))
     m = behind(c, mapped=not aisle)
     return math.inf if m is None else max(0.0, m - (AISLE_BEHIND_M if aisle else BEHIND_M))
+
+
+async def room_comes(c, a, m=ROOM_M):
+    """Whether ``m`` straight back is free, waited for up to OFF_WAIT_S: somebody going by."""
+    until = time.monotonic() + OFF_WAIT_S
+    if free_behind(c, a) < m:
+        c.put("waits_behind", free_m=free_behind(c, a), need_m=m)
+        say("뒤에 무엇이 있어 물러날 수 없음 — 비키면 스스로 이어 갑니다", big=True)
+    while free_behind(c, a) < m and time.monotonic() < until:
+        await (asyncio.sleep(0.2) if getattr(c, "lease", None) is None else c.neutral(0.2))
+    return free_behind(c, a) >= m
 
 
 async def look_behind(c):
