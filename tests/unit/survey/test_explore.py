@@ -142,7 +142,7 @@ def test_a_corner_that_shows_little_for_its_way_is_left_and_told():
     ex, m, _ = _left_by(ExploreConfig().worth_cells_per_m)
     left, few = ex.left(), sum(u["size_m"] for u in every.left())
     assert m < every_m - 3.0 and any(u["why"] == "far" for u in left), (m, every_m, left)
-    assert sum(u["size_m"] for u in left) <= few + 3.0 and all(u["why"] in ("far", "no_way", "looked") for u in left), left
+    assert sum(u["size_m"] for u in left) <= few + 3.0 and all(u["why"] in ("far", "no_way", "slow", "looked") for u in left), left
 
 
 def test_an_open_door_is_driven_through_no_farther_than_the_reach():

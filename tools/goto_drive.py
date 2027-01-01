@@ -648,15 +648,24 @@ def get_ready() -> str:
     from forklift_core import kernels
     from forklift_core.survey import standing_match
 
-    name = standing_match.prepare()
-    kernels.warm_up()
-    return name
+    kernels.warm_route_search()
+    return standing_match.prepare()
 
 
 def search_told(job) -> None:
     """The start's compile over; one that failed is said (the look then meets it itself)."""
     if not job.cancelled() and job.exception() is not None:
         print(f"goto_drive: the compiled searches did not get ready: {job.exception()!r}", file=sys.stderr, flush=True)
+
+
+def undecided(plan):
+    """``plan`` with a search that opened all its nodes told as one out of time: compiled it is through with them (20000: about 5 s on the
+    truck) before the 8 s are over, which ended it until then, and neither says that there is no way."""
+    def search(*args, **kw):
+        got = plan(*args, **kw)
+        return dataclasses.replace(got, status="timeout") if got.status == "expansion_limit" else got
+
+    return search
 
 
 def way_search(goal: dict, nearer=()):
@@ -667,7 +676,7 @@ def way_search(goal: dict, nearer=()):
     from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M, straight_to
 
     if not strokes(goal):
-        return straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar
+        return undecided(straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar)
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
         if config.clearance_m < NARROW_TURN_M:

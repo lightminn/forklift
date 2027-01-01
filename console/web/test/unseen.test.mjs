@@ -12,7 +12,7 @@ test("what the look round left out is counted, and all is said to be seen only w
   assert.match(unseenWords([{ why: "far" }]), /1군데.*두고 온 곳/);
   assert.match(unseenWords(Array(40).fill({ why: "no_way" })), /40군데 이상 있습니다\. 큰 곳부터 지도에 표시했습니다\. $/); // the rest were not sent
   assert.match(unseenWords([{ why: "slow" }]), /1군데.*제시간에 끝나지 않은/);
-  assert.match(unseenWords([{ why: "no_way" }, { why: "looked" }, { why: "no_way" }, { why: "new" }]), /4군데.*표시했습니다 \(길이 없음 2, 가려짐 1\)\. $/); // a word of a later truck is not guessed
+  assert.match(unseenWords([{ why: "no_way" }, { why: "looked" }, { why: "no_way" }, { why: "new" }]), /4군데.*표시했습니다 \(길을 못 찾음 2, 가려짐 1\)\. $/); // a word of a later truck is not guessed
 });
 
 test("what ended the look round early is said, an end with all seen or left is not said twice", () => {

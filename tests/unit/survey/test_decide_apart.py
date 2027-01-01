@@ -58,10 +58,15 @@ class Asked:
         return kernels.route_search()
 
 
-def test_its_ways_are_searched_compiled(apart):
+def test_its_ways_are_searched_compiled(monkeypatch):
     pytest.importorskip("numba")
-    # without the warm-up the searches went on in Python, several times slower (found 2027-01-02)
-    assert apart.decide(Asked()) == "compiled"
+    for name in ("FORKLIFT_KERNELS", "NUMBA_DISABLE_JIT"):
+        monkeypatch.delenv(name, raising=False)
+    a = da.DecideApart()
+    try:  # without the warm-up the searches went on in Python, several times slower (found 2027-01-02)
+        assert a.decide(Asked()) == "compiled"
+    finally:
+        a.close()
 
 
 class Slow:

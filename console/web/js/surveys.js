@@ -122,7 +122,7 @@ export function endWords(hub, m) {
 }
 const LEFT_OUT = { no_way: "차가 들어갈 길을 찾지 못한 곳입니다", slow: "길을 찾는 계산이 제시간에 끝나지 않은 곳입니다", looked: "가서 봤지만 가려진 곳입니다",
   far: "돌아가는 거리에 비해 볼 것이 적어 두고 온 곳입니다", time: "둘러보기가 끝날 때까지 가지 못한 곳입니다" };
-const LEFT_SHORT = { no_way: "길이 없음", slow: "길 찾기가 늦음", looked: "가려짐", far: "멀고 볼 것이 적음", time: "가지 못함" };
+const LEFT_SHORT = { no_way: "길을 못 찾음", slow: "길 찾기가 늦음", looked: "가려짐", far: "멀고 볼 것이 적음", time: "가지 못함" };
 const MOST = 40; // the truck sends no more than the 40 longest (live_console_probe.py)
 export function unseenWords(list) {
   if (!Array.isArray(list)) return "";

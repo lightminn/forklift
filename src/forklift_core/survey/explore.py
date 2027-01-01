@@ -683,7 +683,7 @@ class Explorer:
 
     def left(self) -> list:
         """What was never looked into, longest first: ``{"at": [x, y] (site), "size_m", "why"}`` -- ``time`` (the time or the
-        way for it was used up), ``no_way`` (none was found that sees it), ``slow`` (none in the seconds a search has), ``looked`` (looked at, nothing more came back),
+        way for it was used up), ``no_way`` (none was found that sees it), ``slow`` (none in the seconds or the nodes a search has), ``looked`` (looked at, nothing more came back),
         ``far`` (little to see for the way there: ``worth_cells_per_m``)."""
         r, out = self.cfg.resolution_m, []
         for m in self._clusters(self.map.states()):
@@ -899,7 +899,7 @@ class Explorer:
                 tried.setdefault(key, []).append(plan.status)
                 if plan.success:
                     self.slow.discard(key)
-                elif plan.status == "timeout":
+                elif plan.status in ("timeout", "expansion_limit"):  # neither says that there is none
                     self.slow.add(key)
                 if plan.success:
                     more -= best is not None
