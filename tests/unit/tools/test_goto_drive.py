@@ -1442,6 +1442,20 @@ def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_w
     assert gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) == ()
 
 
+def test_an_aisle_whose_ways_may_not_begin_where_it_stands_says_so(monkeypatch):
+    """The truck moves a little by that answer and looks again: 4.5 cm beside something after a look, the 6 cm way may not begin and the
+    4 cm one has none (Codex q130)."""
+    from types import SimpleNamespace as N
+
+    from forklift_core.planning import hybrid_astar as ha
+    from forklift_core.planning import spot_turn
+
+    monkeypatch.setattr(spot_turn, "search", lambda *a, **k: N(success=False, status="invalid_start" if a[5].clearance_m > 0.05 else "no_path"))
+    at = ha.Pose2D(0.0, 0.0, 0.0)
+    look = gd.way_search({"narrow": 0.06}, ((0.04, None),))
+    assert look(at, at, [], None, None, ha.PlannerConfig(clearance_m=0.06)).status == "invalid_start"
+
+
 def test_a_goal_that_only_asks_for_turns_on_the_spot_keeps_as_far_off_things_as_every_goal(monkeypatch):
     """The way home with no room behind (HIL 2027-01-01, mixed round 54): no nearer to the walls or the pallet put down."""
     from types import SimpleNamespace as N

@@ -628,8 +628,8 @@ def way_search(goal: dict, nearer=()):
                                    occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
-            # out of time in one of them is not a no, and one that may not even begin so far off things says nothing of the next
-            first = got if first is None or got.status == "timeout" or first.status == "invalid_start" else first
+            # out of time in one of them is not a no; that none may begin 25 cm off says nothing of the next, and in an aisle moves the truck a little
+            first = got if first is None or got.status == "timeout" or first.status == "invalid_start" and not goal.get("narrow") else first
         return first
 
     return search
