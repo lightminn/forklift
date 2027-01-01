@@ -797,6 +797,36 @@ def test_a_way_held_twice_at_one_spot_calls_a_person_at_once(tmp_path, soon, end
     assert len(n) == drives
 
 
+def test_held_again_is_at_one_spot_and_heading_on_the_way_to_one_goal():
+    """Codex q133: turned 6 deg its tips are 13 cm elsewhere, and a loaded truck's second goal is another way."""
+    here, goal = (1.0, 2.0, 0.5), (4.0, 2.0, 0.0)
+    for at, to, again in ((here, goal, True), ((1.05, 2.0, 0.52), goal, True), ((1.0, 2.0, 0.6), goal, False), ((1.15, 2.0, 0.5), goal, False),
+                          (here, (4.0, 2.0, 0.1), False), (None, goal, False)):
+        way = pg.Way()
+        assert not way.held_again("way_blocked", here, goal) and way.held_again("way_blocked", at, to) is again
+
+
+@pytest.mark.parametrize("near, drives", [(1.0, 3), (-9.0, 2)])
+def test_held_twice_near_the_pallet_it_is_looked_for_from_there_first(tmp_path, soon, monkeypatch, near, drives):
+    """Codex q133: near it the camera may have it, and no drive is needed."""
+    c, looks, real = Console(), [], pg.within
+    c.at = (4.0, -9.0, math.pi / 2)
+    c.state["goto"]["localize"] = {"status": "accepted", "pose": list(c.at)}
+    c.other, c.ends = False, [("failed", "way_blocked")] * 2 + [("arrived", None)]
+    monkeypatch.setattr(pg, "within", lambda p, shape, zone: near > 0 if zone is pg.NEAR else real(p, shape, zone))
+
+    async def look(c, a, shape, pa, p):
+        looks.append(p)
+
+    monkeypatch.setattr(pg, "here_already", look)
+    if near > 0:
+        there(tmp_path, c)
+    else:
+        with pytest.raises(pg.NotThere):
+            there(tmp_path, c)
+    assert len(looks) == drives == len(c.asked) // 3
+
+
 def test_a_drive_that_comes_nearer_each_time_goes_on_past_that_time(tmp_path, soon, monkeypatch):
     monkeypatch.setattr(pg, "WAY_S", 0.3)
     monkeypatch.setattr(pg, "REST_S", (0.08, 0.08))

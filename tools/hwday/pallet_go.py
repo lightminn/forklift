@@ -77,7 +77,7 @@ NEAR_ENOUGH = ("goal_missed", "stalled", "state_stale", "plan_timeout", "not_sta
 # a drive over the map that failed, and no way from here, are tried again after a wait (first, longest; twice as long each time) until
 # the truck has come no nearer for so long (temporary: no measured ground)
 WAY_S, REST_S, NEARER_M = 300.0, (1.0, 20.0), 0.10
-HELD_SPOT_M = 0.10  # two drives held so near one another stood at one spot
+HELD_SPOT_M, HELD_TURN_RAD = 0.10, math.radians(3.0)  # two drives held so near one another stood at one spot
 PLACE_OPEN = ("place_undecided", "place_pending")  # a goal refused for the truck's place alone: waited for, and asked again
 LOST = {"lost": "지도에서 차 자리를 못 찾음", "place_ambiguous": "지도에 차가 있을 만한 자리가 여럿임"}
 WAIT_S, CLEAR_S = 120.0, 180.0  # for a person: what the start needs; a STOP to clear on the page
@@ -998,11 +998,12 @@ class Way:
     def __init__(self):
         self.since, self.least, self.n, self.held_at = time.monotonic(), math.inf, 0, None
 
-    def held_again(self, reason, here) -> bool:
-        """Whether a drive ended with its way held, by ``reason``, where the one before it did: each has looked for other ways and made its short
-        moves for two minutes, and in the records none after the second got on (mock 2027-01-01: 460 s on one spot, then a person)."""
-        was, self.held_at = self.held_at, here if reason == "way_blocked" else None
-        return was is not None and self.held_at is not None and math.dist(was[:2], here[:2]) < HELD_SPOT_M
+    def held_again(self, reason, here, goal) -> bool:
+        """Whether a drive to ``goal`` ended with its way held, by ``reason``, where the one before it to there did: each has looked for other ways
+        and made its short moves for two minutes, and in the records none after the second got on (mock 2027-01-01: 460 s on one spot, then a person)."""
+        was, self.held_at = self.held_at, (here, goal) if reason == "way_blocked" and here is not None else None
+        return was is not None and self.held_at is not None and all(
+            math.dist(p[:2], q[:2]) < m and abs(math.remainder(p[2] - q[2], math.tau)) < HELD_TURN_RAD for p, q, m in zip(was, self.held_at, (HELD_SPOT_M, 0.01)))
 
     def rest(self, left_m=math.inf):
         """The wait before the next try, ``left_m`` from the goal now; None: no nearer for WAY_S."""
@@ -1300,7 +1301,8 @@ async def watched(c, a, gid, goal, shape, p, way, wait):
                 raise NoWay(ended["reason"])
             # a stop that is still on was a person's (above); one that let go of itself is tried again as a failure is
             way.since = way.since if way.n else time.monotonic()  # the first drive's own time is not time without getting on
-            again = way.held_again(ended.get("reason"), here)
+            # near the pallet it is looked for from there first, as ever: the camera may have it, and no drive is needed
+            again = way.held_again(ended.get("reason"), here, goal) and not (a.kind == "go" and within(p, shape, NEAR))
             for_s = None if again else way.rest(math.inf if here is None or lost else math.dist(here[:2], goal[:2]))
             if for_s is None:
                 raise (End if lost else NotThere)(f"이동이 도착으로 끝나지 않음: {why}" + (f" ({way.n + 1} 번)" if way.n else "") + (
