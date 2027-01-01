@@ -2,7 +2,7 @@
 backed out to, and it backed 0.30 m three times with 0.84 m behind it: into the wall. Here as it was, and with the wall moved up to it."""
 import pytest
 import test_pallet_round_hil as rounds
-from test_goto_drive_hil import STALL, bscan_t, run  # noqa: F401
+from test_goto_drive_hil import STALL, bscan_t, mcu_model, run  # noqa: F401
 from test_pallet_go_map_hil import ROOM
 
 CASE = ((2.592, 0.465, 10.8), (0.045, -0.004, -2.8), 0.0198, STALL, "wall behind")
