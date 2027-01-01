@@ -575,7 +575,10 @@ def test_a_look_round_does_not_stand_for_good_over_what_is_not_worth_its_way(req
     ((5.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0), False),  # once longer, for what came into sight on the way
     ((8.0, 8.1, 6.0, 6.1, 4.0, 4.1, 2.0), False),  # longer each other time, and nearer all the while (Codex q138)
     ((7.0, 6.0, 7.0, 6.0, 7.0, 6.0, 7.0, 6.0), True), ((3.0, 3.0, 3.0, 3.0, 3.0), True)])
-def test_only_a_goal_that_comes_no_nearer_is_given_up(monkeypatch, lengths, given_up):
+@pytest.mark.parametrize("apart", [1.0, 0.3])
+def test_only_a_goal_that_comes_no_nearer_is_given_up(monkeypatch, lengths, given_up, apart):
+    """In metres driven, for a survey may stand to look every 0.3 m: what a few such stops do not bring nearer is no to and fro."""
+    given_up = given_up and apart == 1.0
     ex, ways = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0)), list(lengths)
     monkeypatch.setattr(ex, "_score", lambda *a: (1.0, 100))
     monkeypatch.setattr(ex, "_explore", lambda *a: None)
@@ -591,7 +594,7 @@ def test_only_a_goal_that_comes_no_nearer_is_given_up(monkeypatch, lengths, give
             break
         ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0)
         if ex.pending is not None:
-            ex.report("look", 1.0)
+            ex.report("look", apart)
             ex.pending = None
     told = [e["event"] for e in ex.events]
     assert ("resume_failed" in told) is given_up and bool(ex.failures) is given_up and (given_up or told.count("resume") == len(lengths))
@@ -607,3 +610,19 @@ def test_a_truck_held_on_the_way_is_not_one_that_comes_no_nearer(monkeypatch):
         assert ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0).kind == "goto"
         ex.report("paused", 0.0)
         ex.pending = None
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_way_lost_at_every_stop_on_it_is_the_clusters_failure(monkeypatch, held):
+    """Found from one stand and not from the next, a metre on: back out and up to it again, 108 times (mock 2027-01-02). Something in the way just
+    now, which the permit tells of, is no such thing."""
+    ex = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0))
+    for name, does in (("_score", lambda *a: (1.0, 100)), ("_no_longer", lambda plan, *a: plan), ("_plan", lambda *a, **k: SimpleNamespace(success=False, status="timeout")),
+                       ("_explore", lambda *a: explore.Decision("wait"))):
+        monkeypatch.setattr(ex, name, does)
+    ex.map.scans = ex.cfg.min_scans
+    for n in range(6):
+        ex.resume, ex.held_rects = {"cluster": (1, 1), "unknown_before": 0, "goal": (5.0, 0.0, 0.0)}, [(3.0, 0.0, 0.0, 0.2, 0.2)] if held else []
+        ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0)
+        assert bool(ex.parked) is (n == 5 and not held), n
+    assert held or ex.parked_why[(1, 1)] == "slow"
