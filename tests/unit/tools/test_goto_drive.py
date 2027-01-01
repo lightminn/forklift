@@ -507,9 +507,11 @@ def test_a_place_the_operator_denied_is_not_taken_when_the_one_they_show_does_no
     for _ in range(2):
         assert look((0.0, 4.0, 0.0)) == "refused" and c.said["status"] == "none"
         assert not c.said["look"]["held_shown"] and "candidates" not in c.said
-    # shown again, still off: what they denied before stays denied
+        assert c.said["look"]["asks"]["share"] < 0.3  # hardly a wall fits there: asked once more
+    # shown again, still off: taken on their word where a third of the walls fits, and what they denied before stays denied
     c.take_place({"place_id": "p2", "pose": [2.0, 1.8, -1.5], "choose": False, "denies": False}, c.state())
-    assert look((0.0, 4.0, 0.0)) == "refused"
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["look"]["told"]
+    assert math.dist(c.said["pose"][:2], (2.0, 1.8)) < 0.6 and c.ruled_out((0.0, 4.0, 0.0))
     # shown beside one of the two after all: only that one fits there, so it is taken -- warned, and open to correction
     c.take_place({"place_id": "p3", "pose": [0.3, 3.8, 0.1], "choose": False, "denies": False}, c.state())
     assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["pose"][1] == pytest.approx(4.0, abs=0.05)
@@ -2590,6 +2592,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
     c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
     c.look_low = lambda *a: gd.GotoClient.look_low(c, *a)
+    c.keep_best = lambda *a: None
     c.belief.set((0.0, 0.0, 0.0), at)
     clock = [100.0]
     monkeypatch.setattr(gd, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "time": time.time}))

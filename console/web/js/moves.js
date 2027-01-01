@@ -217,7 +217,7 @@ export const unplaced = (st) => {
 // hand: they put it on the map themselves
 export const unplacedCard = (u, hand, what = "place") => ({ ...STILL, lost: { ...u, hand, what },
   ...(hand ? { title: "차가 있는 곳에 놓아 주세요", text: "지도에서 차가 있는 곳을 누르고 포크 쪽으로 끄세요.", side: [["noputdown", "그만두기"]] }
-    : { title: u.asks ? "벽과 잘 안 맞습니다. 그래도 여기인가요?" : "차가 여기 있나요?", text: `${u.asks ? "" : "지도와 꼭 맞는 자리를 찾지 못했습니다. "}가장 비슷한 자리를 지도에 흐리게 그렸습니다.`,
+    : { title: u.asks ? "벽과 잘 안 맞습니다. 그래도 여기인가요?" : "차가 여기 있나요?", text: u.asks ? "놓은 자리 둘레에서 가장 비슷한 곳을 지도에 흐리게 그렸습니다." : "지도와 꼭 맞는 자리를 찾지 못했습니다. 가장 비슷한 자리를 지도에 흐리게 그렸습니다.",
       go: { label: "여기가 맞습니다", act: "itishere" }, side: [["putdown", "지도에서 직접 놓기"]] }) });
 
 // [다시 켜기] pressed: {pid: the program it was pressed on, ended: the round was seen ended} -> what now: "ask", "wait" or "over"
@@ -412,7 +412,8 @@ export function moveView(v) {
     return { ...(stands ? STILL : SELF), title: doingWords(r) ?? SAY[stage] ?? SAY.ready, text: wait || waitWords(st?.why)?.text || (stage === "ready" ? "포크를 바닥까지 내리고 앞뒤로 조금 움직입니다." : '<span data-live="way"></span>'), mid: `${r.going_back ? '<p class="note">팔레트를 못 읽어서 앞자리로 다시 가서 봅니다. 그래도 못 읽으면 멈추고 알려 드립니다.</p>' : r.begun_again > 0 ? `<p class="note">끝까지 되지 않아 이 단계를 다시 하고 있습니다 (${r.begun_again + 1}번째). 오래 이어지면 [그만하기]를 누르고 [정비]를 보세요.</p>` : ""}${r.found ? `<p class="note">찍은 자리와 찾은 자리: ${r.found}</p>` : ""}<p class="note" data-live="took"></p>${list}`, side: [FINISH], ...(reckonsNoMore(st?.goto ?? {}) ? { go: { label: "다시 켜기", act: "relive" } } : {}), running: true };
   }
   if (r.state === "stopped" && r.can?.next && !v.anew) {
-    const [title, text] = first ?? endedWords(r.why_code, r.why);
+    const found = r.why_code === "place_unknown" && v.placed ? ["차 자리를 찾았습니다", ""] : null; // since: by itself, or told
+    const [title, text] = first ?? found ?? endedWords(r.why_code, r.why);
     if (!r.home && r.stages.find((x) => !r.done.includes(x)) === "home") return { ...STILL, title: "돌아갈 자리를 모릅니다", text: "팔레트는 내려놓았습니다. 차는 [처음]의 운전하기로 옮기면 됩니다.", go: { label: "더 옮기기", act: "anew" }, side: [["home", "처음으로"]] };
     if (where && !first) return { ...ask, text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요. 누르면 하던 일을 이어 갑니다.`, side: [ANEW] };
     if (lost && !first) {
