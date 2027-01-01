@@ -360,6 +360,7 @@ def _bays_client():
     c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
+    c.free_behind = lambda *_: None
 
     async def off_loop(fn):
         return fn()
@@ -1424,11 +1425,12 @@ def test_an_aisles_usual_search_gets_more_time_after_the_quick_turns(monkeypatch
 def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_walls_alone():
     from types import SimpleNamespace as N
 
+    from forklift_core.planning import hybrid_astar as ha
     from forklift_core.survey import goto as G
 
     data = np.zeros((80, 80), np.int8)
     data[10:12], data[:10] = 100, -1  # a wall two rows deep, seen from above
-    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: ())
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: (), planner=ha.PlannerConfig(clearance_m=0.10))
     c.map_for = lambda *a: gd.GotoClient.map_for(c, *a)
     goal = {"goal": [2.0, 1.0], "narrow": 0.06, "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
     usual = c.map_for(goal, None).grid().occupied
@@ -1438,6 +1440,101 @@ def test_an_aisles_next_steps_keep_their_distance_from_the_pallet_and_thin_the_w
         assert grid.occupied[:, 10].all() and not grid.occupied[:, 11].any() and usual[:, 11].all()
         assert 0 < grid.occupied[:, 40:].sum() < usual[:, 40:].sum() and not (grid.occupied & ~usual).any()
     assert gd.GotoClient.nearer_for(c, {**goal, "narrow": 0.02}, None) == ()
+
+
+def test_a_goal_that_only_asks_for_turns_on_the_spot_keeps_as_far_off_things_as_every_goal(monkeypatch):
+    """The way home with no room behind (HIL 2027-01-01, mixed round 54): no nearer to the walls or the pallet put down."""
+    from types import SimpleNamespace as N
+
+    from forklift_core.planning import hybrid_astar as ha
+    from forklift_core.planning import spot_turn
+    from forklift_core.survey import goto as G
+
+    data = np.zeros((80, 80), np.int8)
+    data[:10] = 100
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, platforms=lambda: ())
+    goal = {"goal": [2.0, 1.0], "avoid": [[2.0, 3.0, 0.0, 0.3, 0.45]]}
+    grid = lambda **f: gd.GotoClient.map_for(c, {**goal, **f}).grid().occupied  # noqa: E731
+    assert (grid(turns=True) == grid()).all() and grid(narrow=0.06).sum() < grid().sum()
+    assert gd.GotoClient.nearer_for(c, {**goal, "turns": True}, None) == ()
+    planner, asked = ha.PlannerConfig(clearance_m=0.10), []
+    assert gd.planner_for(planner, {"turns": True}) is planner and gd.outline_for(G, ha.Footprint(1.29, 0.17, 0.36), {"turns": True}).half_width_m == 0.36
+    at = ha.Pose2D(0.0, 0.0, 0.0)
+    # the lidar's marks stand 20-25 cm before the wall, and the permission to drive holds a stroke that goes nearer: as far off as there is a
+    # way, and no nearer than every way (HIL 2027-01-01: planned to 10 cm, 470 s on one spot with a wall 0.5 m behind)
+    for stood, most, want, status in ((0.5, 0.5, [0.25], "ok"), (0.5, 0.16, [0.25, 0.20, 0.15], "ok"), (0.16, 0.16, [0.25, 0.20, 0.15], "ok"),
+                                      (0.5, 0.0, [0.25, 0.20, 0.15, 0.10], "no_path"), (0.12, 0.0, [0.25, 0.20, 0.15, 0.10], "no_path"),
+                                      (0.0, 0.0, [0.25, 0.20, 0.15, 0.10], "invalid_start")):
+        def way(*a, stood=stood, most=most, **k):
+            m = a[5].clearance_m
+            asked.append(m)
+            return N(success=m <= most, status="ok" if m <= most else "no_path" if m <= stood else "invalid_start")
+
+        asked.clear()
+        monkeypatch.setattr(spot_turn, "search", way)
+        assert gd.way_search({"turns": True})(at, at, (), None, None, planner).status == status and asked == pytest.approx(want), (stood, most, asked)
+    assert gd.way_search({}) is ha.plan_hybrid_astar
+
+
+def test_what_is_free_behind_is_told_with_where_the_wheels_were(monkeypatch):
+    """By the map's walls where no beam comes back from there: 0.84 m before a wall the lidar said 9.9 (Codex q128)."""
+    import asyncio
+
+    c, look = _bays_client()
+    at = {**c.state(), "odom_wheel": {"x_m": 1.0, "y_m": 2.0, "yaw_rad": 0.5, "restarts": 3}}
+    c.state = lambda: at
+    monkeypatch.setattr(gd, "wheel_of", lambda s: (1.0, 2.0, 0.5, 3))
+    for told, want in (((0.84, 9.9), [0.84, 9.9, 1.0, 2.0, 0.5, 3.0]), (None, None)):
+        c.free_behind = lambda *_, told=told: told
+        asyncio.run(c.report_localize())
+        assert c.said["behind"] == want
+
+
+def _behind_client(monkeypatch):
+    from types import SimpleNamespace as N
+
+    from forklift_core.survey import goto as G
+
+    data = np.zeros((80, 80), np.int8)
+    data[40, 9] = 100  # one cell, x 0.45 to 0.5: a post
+    now, told = [100.0], [(None, None)]
+    monkeypatch.setattr(gd, "time", N(monotonic=lambda: now[0]))
+    c = N(dmap=G.DriveMap(data, (0.0, 0.0, 0.0), 0.05, (0.0, 4.0, 0.0, 4.0), "m"), G=G, footprint=N(rear_m=0.17), seen_behind=lambda age: told[0])
+    return c, now, told
+
+
+@pytest.mark.parametrize(("seen", "pose", "want"), [
+    (0.5, (1.0, 2.0, 0.0), (0.5, 0.33)), (9.9, (1.0, 2.0, 0.0), (9.9, 0.33)), (None, (1.0, 2.0, 0.0), (9.9, 0.33)),
+    (9.9, (1.0, 2.0, math.pi), (9.9, 9.9)), (None, None, None), (3.0, None, (3.0, 9.9))])
+def test_what_is_behind_is_told_by_the_lidar_and_by_the_map(monkeypatch, seen, pose, want):
+    c, _, told = _behind_client(monkeypatch)
+    told[0] = seen, 1.0
+    assert gd.GotoClient.free_behind(c, pose, (0.0, 0.0, 0.0, 0, 0.0)) == (None if want is None else pytest.approx(want, abs=0.01))
+
+
+def test_a_thing_seen_behind_and_then_not_stands_there_for_a_while_yet(monkeypatch):
+    """Few beams come back from straight behind: one scan without them is not the thing gone (Codex q128, q129)."""
+    c, now, told = _behind_client(monkeypatch)
+
+    def lidar(seen, x=0.0, yaw=0.0, restarts=0):
+        told[0] = seen, None
+        got = gd.GotoClient.free_behind(c, None, (x, 0.0, yaw, restarts, 0.0))
+        return None if got is None else got[0]
+
+    assert lidar(0.5) == 0.5
+    now[0] = 104.0
+    assert lidar(9.9) == lidar(None) == 0.5 and lidar(9.9, x=-0.2) == pytest.approx(0.3)
+    assert lidar(9.9, yaw=0.1) == 9.9 and lidar(9.9, restarts=1) == 9.9
+    now[0] = 105.1
+    assert lidar(9.9) == 9.9 and lidar(None) is None
+    assert lidar(0.3) == 0.3 and lidar(2.0) == 2.0  # farther off now: that counts at once
+
+
+def test_what_an_old_scan_saw_behind_is_nearer_by_the_way_backed_since(monkeypatch):
+    c, _, told = _behind_client(monkeypatch)
+    for stamp, x, seen, want in ((10.0, 0.0, 0.9, 0.9), (11.0, -0.2, 0.7, 0.62), (12.0, 0.0, 0.9, 0.9)):  # the scan 0.4 s older than the wheels
+        told[0] = seen, stamp - 0.4
+        assert gd.GotoClient.free_behind(c, None, (x, 0.0, 0.0, 0, 0.0), stamp)[0] == pytest.approx(want)
 
 
 def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(monkeypatch):
@@ -2050,6 +2147,19 @@ def test_a_wall_with_no_way_round_in_an_aisle_ends_the_goal_for_another_plan(mon
         c.leaves = lambda permit, pose, goal, wall=wall: not wall
         rec = _go(c, 0.8, narrow=0.06)
         assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and len(c.legs) == legs, (wall, c.legs)
+
+
+def test_a_way_that_turns_on_the_spot_held_twice_with_no_way_round_ends_the_goal(monkeypatch):
+    """The last resort on the way home: seven legs held at one place and the goal asked four times, 600 s (HIL 2027-01-01)."""
+    from forklift_core.planning import hybrid_astar
+
+    for leaves in (True, False):
+        c = _blocked_client(monkeypatch, no_way_with_bars=True)
+        monkeypatch.setattr(gd, "way_search", lambda *a: hybrid_astar.plan_hybrid_astar)
+        c.leaves = lambda *a, leaves=leaves: leaves
+        c.short_move = lambda *a, **k: pytest.fail("no short move to the same place again")
+        rec = _go(c, 0.8, turns=True)
+        assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and len(c.legs) == 2, (leaves, c.legs)
 
 
 def test_a_leg_let_go_too_slowly_to_roll_is_told_as_slow_for_something_near():

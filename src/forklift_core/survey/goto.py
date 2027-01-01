@@ -841,6 +841,15 @@ def clear_behind(scan, mount, rear_m: float, half_m: float = 0.33) -> float:
     return math.inf if len(back) < 3 else float(back[2])
 
 
+def map_behind(walls, pose, rear_m: float, cell_m: float, half_m: float = 0.33) -> float:
+    """``clear_behind`` by the map's wall points: the truck's lidar gets hardly a beam back from straight behind (0-13 %, survey of 2026-12-21).
+    One cell counts, as it does for every way planned: a post is one or two of them (Codex q129)."""
+    c, s, p = math.cos(pose[2]), math.sin(pose[2]), np.asarray(walls, float).reshape(-1, 2) - np.asarray(pose[:2], float)
+    u, v = p[:, 0] * c + p[:, 1] * s, p[:, 1] * c - p[:, 0] * s
+    back = -rear_m - u[(u < -rear_m) & (np.abs(v) <= half_m)]
+    return math.inf if not len(back) else max(0.0, float(back.min()) - cell_m / 2)
+
+
 PASS_M = 0.10  # a leg ends at its nearest to the goal inside this: what is left of ARRIVE_M is for the stop and the look
 # a loaded truck's place, where its pallet is put down: gone by farther aside or more askew than this, the rest of the way, which ends on
 # it, is driven (of 121 such drives in the mock 119 ended within 4.2 cm; the other two put their pallet 16 and 17 cm aside, 2027-01-01)

@@ -179,7 +179,12 @@ NARROW_MORE = 0.5, 10.0
 # of them out -- four stands of 30 s, until a try without them went ahead first (ws1 34262, 2026-12-27). Each stroke turns the truck
 # 4-5 deg: with 2.5 deg the way that goes ahead first was still left out, with 1.5 it is found
 NARROW_BAR = 0.03, math.radians(1.5)
+BEHIND_AGE_S = 0.3  # s: what was seen behind by then is told with where the wheels are now
+BEHIND_KEEP_S, BEHIND_TURN = 5.0, math.radians(3.0)  # a thing seen there and then not: so long it is taken to stand there yet; turned more, it is elsewhere
 WALL_NEAR_M = 0.10  # what is seen this near a wall of the map in an aisle is that wall: seen a cell or two off its marks
+# a goal that ``turns`` has its way looked for so much farther off things than every goal first, in turn: the lidar's marks stand 20-25 cm
+# before a wall, and a stroke planned nearer is held by the permission to drive (HIL 2027-01-01: 470 s on one spot, a wall 0.5 m behind)
+TURNS_EXTRA_M, TURNS_SHARES = (0.15, 0.10, 0.05), (0.25, 0.25, 0.25)
 HELD_CUSP_M = 0.10  # a stroke's end the permission to drive lets it no nearer to than this is taken as reached: a cusp's own tolerance
 BLOCKED_STALL_S = 5.0  # a leg held that way is planned round after this, not after --stall-s (lead 2026-12-22: 30 s of
 # standing looks like a fault, who walks by is gone in 5 s; the lead's value, not a measured one)
@@ -441,7 +446,7 @@ def marked_angle() -> bool:
 def cruise_mps(goal: dict) -> float:
     """How fast a goal's ways are driven at most. ``~/hwday_looks/slow_map``: all at the 0.20 of before, to set the two beside
     each other on the truck (docs/plans/2026-12-30-map-ways-faster.md)."""
-    if goal.get("narrow") or (Path.home() / "hwday_looks" / "slow_map").exists():
+    if strokes(goal) or (Path.home() / "hwday_looks" / "slow_map").exists():
         return SLOW_MPS
     return LOADED_MPS if goal.get("outline") else CRUISE_MPS
 
@@ -601,7 +606,7 @@ def way_search(goal: dict, nearer=()):
     from forklift_core.planning import hybrid_astar, spot_turn
     from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M, straight_to
 
-    if not goal.get("narrow"):
+    if not strokes(goal):
         return straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar
 
     def search(start, end, obstacles, footprint, bounds, config, *, deadline=None, **kw):
@@ -614,14 +619,17 @@ def way_search(goal: dict, nearer=()):
             if got is not None:
                 return got
             return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
-        first = None
-        for (clear, grid), share in zip(((config.clearance_m, kw.pop("occupancy", None)), *nearer), (*NARROW_SHARES[:len(nearer)], 1.0), strict=True):
+        tries, shares, first = [(config.clearance_m, kw.pop("occupancy", None)), *nearer], NARROW_SHARES[:len(nearer)], None
+        if not goal.get("narrow"):
+            tries, shares = [*((config.clearance_m + more, tries[0][1]) for more in TURNS_EXTRA_M), *tries], TURNS_SHARES
+        for (clear, grid), share in zip(tries, (*shares, 1.0), strict=True):
             until = None if deadline is None else time.monotonic() + share * (deadline - time.monotonic())
             got = spot_turn.search(start, end, obstacles, footprint, bounds, dataclasses.replace(config, clearance_m=clear), deadline=until,
                                    occupancy=grid, more=NARROW_MORE, **kw)
             if got.success:
                 return got
-            first = got if first is None or got.status == "timeout" else first  # out of time in one of them is not a no
+            # out of time in one of them is not a no, and one that may not even begin so far off things says nothing of the next
+            first = got if first is None or got.status == "timeout" or first.status == "invalid_start" else first
         return first
 
     return search
@@ -632,6 +640,11 @@ def outline_for(G, footprint, goal: dict):
     from forklift_core.survey.goto import beside
 
     return beside(G.grown(footprint, goal.get("outline")), goal.get("narrow"))
+
+
+def strokes(goal: dict) -> bool:
+    """Whether the goal's ways may be made of short strokes: turned on the spot."""
+    return bool(goal.get("narrow") or goal.get("turns"))
 
 
 def planner_for(planner, goal: dict):
@@ -797,14 +810,41 @@ class GotoClient:
             return None
         return r, float(head["angle_min_rad"]), float(head["angle_increment_rad"])
 
-    def behind_m(self):
-        """``survey.goto.clear_behind`` by the newest scan (at most 9.9), for whoever may back out straight; None: none of the last second."""
+    def free_behind(self, pose, w, stamp_s=None):
+        """How far straight back is free by the lidar and by the map's walls (9.9: nothing there), the wheels at ``w`` (``wheel_of``); None: no
+        word of either. What the lidar saw counts on for BEHIND_KEEP_S: few beams come back from straight behind."""
+        def since(was):  # m straight on since then; None: turned, or counted anew
+            if was[3] != w[3] or abs(math.remainder(w[2] - was[2], math.tau)) > BEHIND_TURN:
+                return None
+            return (w[0] - was[0]) * math.cos(was[2]) + (w[1] - was[1]) * math.sin(was[2])
+
+        now, (seen, taken) = time.monotonic(), self.seen_behind(BEHIND_AGE_S)
+        if stamp_s is not None:  # backing, it stood farther on when the scan was taken
+            told, self.wheel_told = getattr(self, "wheel_told", None), (stamp_s, w)
+            if seen is not None and seen < 9.9 and taken is not None and told is not None and stamp_s > told[0] and (on := since(told[1])) is not None:
+                seen = max(0.0, seen + min(0.0, on / (stamp_s - told[0])) * min(1.0, max(0.0, stamp_s - taken)))
+        if seen is not None and seen < 9.9:
+            self.saw_behind = now, seen, w
+        at, was, there = getattr(self, "saw_behind", None) or (-math.inf, 9.9, w)
+        on = since(there) if now - at <= BEHIND_KEEP_S else None
+        lidar = min(9.9 if seen is None else seen, 9.9 if on is None else max(0.0, was + on))
+        if seen is None and lidar >= 9.9 and pose is None:
+            return None
+        m = math.inf if pose is None else self.G.map_behind(self.dmap.wall_points(), pose, self.footprint.rear_m, float(self.dmap.resolution_m))
+        return round(lidar, 2), round(min(9.9, m), 2)
+
+    def seen_behind(self, age_s):
+        """(``survey.goto.clear_behind`` by the newest scan, at most 9.9, and that scan's stamp); None twice: none of the last ``age_s``."""
         now, mount = time.monotonic(), self.mount()
         for mono, head, body in reversed(list(getattr(self.p, "scans", None) or ())):
-            scan = None if mount is None or now - mono > 1.0 else self.read_scan(head, body)
+            scan = None if mount is None or now - mono > age_s else self.read_scan(head, body)
             if scan is not None:
-                return round(min(9.9, self.G.clear_behind(scan, mount, self.footprint.rear_m)), 2)
-        return None
+                return round(min(9.9, self.G.clear_behind(scan, mount, self.footprint.rear_m)), 2), head.get("stamp_s")
+        return None, None
+
+    def behind_m(self):
+        """What the lidar sees free behind, for whoever may back out straight; None: no scan of the last second."""
+        return self.seen_behind(1.0)[0]
 
     async def stand_scans(self, limit=None, wait_s=3.0):
         """Plan D2: the scans taken while the truck stands -- standing for LOOK_STAND_S over three new states, then the
@@ -1550,6 +1590,8 @@ class GotoClient:
                   "reason": None if st == "accepted" else ("not_localized" if st == "none" else "encoders_restarted")}
         w = wheel_of(s)
         fields["wheel"] = None if w is None or pose is None else [float(v or 0) for v in w[:4]]
+        back = None if w is None else self.free_behind(pose, w, (s.get("odom_wheel") or {}).get("stamp_s"))  # for the pallet tools, which back out straight themselves
+        fields["behind"] = None if back is None else [*back, *(float(v or 0) for v in w[:4])]
         fields["look"], fields["taken"] = self.last_look(), self.place_id
         drawn = self.platforms()  # for the pallet tools, which plan their last metres themselves
         fields["platforms"], fields["platforms_unseen"] = [p[:6] for p in drawn], [list(p[6]) for p in drawn]
@@ -1626,6 +1668,8 @@ class GotoClient:
                     squared, yaw, xy = math.degrees(turn), along, to
         more = {"extra_m": NARROW_EXTRA_M, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S,
                 "reach_m": min(self.footprint.rear_m, self.footprint.half_width_m)} if goal.get("narrow") else {}
+        if goal.get("turns"):
+            more = {**more, "budget_s": 2 * NARROW_PLAN_S, "try_s": NARROW_PLAN_S}
         # with what the forks carry (the goal's outline), and room to leave it backwards (back_m)
         def spot(at, heading, **over):
             return self.G.snap_goal(self.map_for(goal, pose), outline_for(self.G, self.footprint, goal),
@@ -1908,7 +1952,7 @@ class GotoClient:
                 break
             if way is not None:  # at the pose this look gives, not the one the leg believed it stopped at
                 rec["legs"][-1]["blocked_way"] = [*(float(v) for v in pose), way]
-                near_by = NARROW_BAR if goal.get("narrow", 0.0) >= self.G.NARROW_TURN_M else ()
+                near_by = NARROW_BAR if goal.get("turns") or goal.get("narrow", 0.0) >= self.G.NARROW_TURN_M else ()
                 bars.append((*rec["legs"][-1]["blocked_way"], *near_by))
                 way = None
             # reverse discouraged found nothing in time: once more at the usual cost (Codex E r5 P2-1). No way round what
@@ -1925,7 +1969,7 @@ class GotoClient:
                     if not left_out or not late:
                         continue
                     cost = usual
-                began, limit_s = time.monotonic(), (NARROW_PLAN_S if goal.get("narrow") else self.args.plan_s) * (2 if late else 1)
+                began, limit_s = time.monotonic(), (NARROW_PLAN_S if strokes(goal) else self.args.plan_s) * (2 if late else 1)
                 plan = await self.off_loop(lambda pose=pose, left_out=left_out, cost=cost, grid=grid, s=limit_s, search=search: search(
                     Pose2D(*pose), Pose2D(*aim), (), footprint, self.bounds, cost, occupancy=grid,
                     deadline=time.monotonic() + s, barred=left_out))
@@ -1944,7 +1988,12 @@ class GotoClient:
                         # (a wall does not leave: the short move at once, lead 2026-12-25; the way itself once from its end)
                         made = [m for at, m in shorts if one_stand(at, pose, max(self.G.SHORT_M))]
                         walled = not leaves and goal.get("narrow") and len(made) >= WALL_SHORTS
-                        if (again or not leaves and not in_row) and in_row < 3:
+                        if goal.get("turns"):
+                            # the last resort of one with hardly any room, short moves in itself: held twice at one place with no way round,
+                            # whoever asked is told (HIL 2027-01-01: seven legs, four goals, 600 s on one spot)
+                            if again:
+                                end, reason = "failed", "way_blocked"
+                        elif (again or not leaves and not in_row) and in_row < 3:
                             farther = walled and not any(m[2] > max(self.G.SHORT_M) for m in made)  # once; with no room for it as many short ones again
                             for far in (False,) if not walled else () if not farther else (True, False)[:1 + (len(made) < 2 * WALL_SHORTS)]:
                                 nudge = self.short_move(pose, (bars[-1][3], held_turn), shorts, grid, footprint, away=not leaves,
@@ -1989,7 +2038,7 @@ class GotoClient:
                                 cruise_mps=rec["cruise_mps"], stall_s=stall_s, waypoints=None,
                                 lookahead_m=LOOKAHEAD_M, goal_tolerance_m=GOAL_TOLERANCE_M,
                                 steer_tolerance=GOTO_CURVATURE_OFF_INV_M, steer_settle_rad=math.inf,
-                                held_cusp_m=HELD_CUSP_M if goal.get("narrow") else None)
+                                held_cusp_m=HELD_CUSP_M if strokes(goal) else None)
             driver.start(time.monotonic())
             marks.setdefault("planned", time.monotonic())
             leg_end, path0, yaw0 = None, self.belief.path_m, pose[2]

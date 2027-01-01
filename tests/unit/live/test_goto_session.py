@@ -524,7 +524,7 @@ def test_a_goal_carries_the_loaded_trucks_outline_and_its_way_back_and_a_malform
     send("page", "lease_request")
     for bad in (dict(outline=[1.35, 0.17]), dict(outline=[1.35, 0.17, 0.0]), dict(outline=[2.5, 0.17, 0.36]), dict(outline=[1.35, None, 0.36]),
                 dict(outline="x"), dict(back_m=-0.1), dict(back_m=2.5), dict(back_m=None), dict(back_m="1"), dict(line_m=-0.1), dict(line_m="1"),
-                dict(narrow=-0.01), dict(narrow=0.11), dict(narrow=True), dict(narrow="1"), dict(beside=[0.4]), dict(beside=[0.4, 0.0]), dict(beside=[0.4, 9.0]), dict(beside="a")):
+                dict(narrow=-0.01), dict(narrow=0.11), dict(narrow=True), dict(narrow="1"), dict(turns=1), dict(turns=None), dict(beside=[0.4]), dict(beside=[0.4, 0.0]), dict(beside=[0.4, 9.0]), dict(beside="a")):
         assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", **bad)["reason"] == "invalid", bad
     assert s.outline() is None
     assert send("page", "goto_set", goal=[4.0, 0.0], yaw=0.0, goal_id="g1", outline=[1.35, 0.17, 0.36], back_m=0.75, line_m=0.5, narrow=0.06, beside=[0.43, 0.92])["t"] == "ack"
@@ -702,6 +702,13 @@ def test_the_wheels_the_place_was_told_at_go_with_it():
     for said, want in (([1.0, -2.0, 0.3, 4], [1.0, -2.0, 0.3, 4.0]), ([1.0, None, 0.3, 4], None), ([1.0, 2.0, 0.3], None), (None, None)):
         localized(send, **({} if said is None else {"wheel": said}))
         assert s.view(a)["localize"]["wheel"] == want
+
+
+def test_what_the_lidar_saw_free_behind_goes_with_it():
+    a, s, send = setup()
+    for said, want in (([0.84, 9.9, 1.0, -2.0, 0.3, 4], [0.84, 9.9, 1.0, -2.0, 0.3, 4.0]), ([0.84, 1.0, -2.0, 0.3, 4], None), ([None, 1, 1.0, -2.0, 0.3, 4], None), (None, None)):
+        localized(send, **({} if said is None else {"behind": said}))
+        assert s.view(a)["localize"]["behind"] == want
 
 
 def test_whether_the_camera_measured_a_platform_goes_with_it():

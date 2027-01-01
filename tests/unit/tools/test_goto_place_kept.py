@@ -89,6 +89,7 @@ def _round(case: str, settled: int | None = 0):
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
+    c.free_behind = lambda *_: None
     c.in_zone = lambda pose: True
     # the survey's start at the rear axle, carried by the wheels and as surveyed
     c.seeds_now = lambda s: [("start", gd.wheel_of(s)[:3]), ("start_as_surveyed", (0.0, 0.0, 0.0))]

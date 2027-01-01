@@ -160,6 +160,7 @@ class Goal:
     line_m: float = 0.0  # so far back on the goal's own line before any spot beside it (straight on from there afterwards)
     narrow: float = 0.0  # between walls (an aisle hardly longer than the truck, a trailer): the way keeps so far (m) off them and may
     # turn on the spot (goto_drive.py), the permit goes by the LiDAR's points (bridge_scan.py); 0: a goal as ever
+    turns: bool = False  # the way may turn on the spot, and nothing else of ``narrow``'s: as far off things as ever, the permit's too
     beside: list | None = None  # how far the walls stand left and right of it: the map's say its heading (goto.along_walls)
     confirmed: bool = False
     confirmed_pose: list | None = None  # the snap pose the second press named (a new snap voids it)
@@ -318,8 +319,8 @@ class GotoSession:
         avoid = _boxes(msg.get("avoid"))
         outline, back = msg.get("outline"), msg.get("back_m", 0.0)
         line, narrow = msg.get("line_m", 0.0), msg.get("narrow", 0.0)
-        walls = msg.get("beside")
-        if avoid is None or (outline is not None and _outline(outline) is None) or (walls is not None and _beside(walls) is None) or not all(
+        walls, turns = msg.get("beside"), msg.get("turns", False)
+        if avoid is None or not isinstance(turns, bool) or (outline is not None and _outline(outline) is None) or (walls is not None and _beside(walls) is None) or not all(
                 _finite(v) and 0.0 <= v <= most for v, most in ((back, BACK_MAX_M), (line, BACK_MAX_M), (narrow, NARROW_MAX_M))):
             return "invalid", {}
         if gid in self.used_ids:
@@ -331,11 +332,12 @@ class GotoSession:
         self.used_ids.add(gid)
         self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
                          outline=None if outline is None else _outline(outline), back_m=float(back), line_m=float(line),
-                         narrow=float(narrow), beside=None if walls is None else _beside(walls), stops_at_set=arbiter.stops, watch_mono=now_mono,
+                         narrow=float(narrow), turns=turns, beside=None if walls is None else _beside(walls), stops_at_set=arbiter.stops, watch_mono=now_mono,
                          watch_conn=conn)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
         self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
                             "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m, "narrow": self.goal.narrow,
+                            "turns": turns,
                             "beside": self.goal.beside})
         return None, {"goto": self.view()}
 
@@ -375,6 +377,7 @@ class GotoSession:
                          "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                          "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
                          "wheel": _pose(msg.get("wheel"), 4),  # x, y, yaw, restarts of the wheels' odometry the pose was told at
+                         "behind": _pose(msg.get("behind"), 6),  # how far straight back is free by the lidar and by the map, ``wheel``'s four then
                          "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates")),
                          "platforms": _platforms(msg.get("platforms")),
                          "platforms_unseen": _unseen(msg.get("platforms"), msg.get("platforms_unseen")),
@@ -553,7 +556,7 @@ class GotoSession:
                 "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
                 "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
-                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m, "narrow": g.narrow, "beside": g.beside,
+                                                 "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m, "narrow": g.narrow, "turns": g.turns, "beside": g.beside,
                                                  "confirmed": g.confirmed, "handed": g.handed, "setter": g.setter,
                                                  "watcher": g.watcher or g.setter,
                                                  "waiting": None if g.lost_why is None

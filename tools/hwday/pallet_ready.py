@@ -171,7 +171,11 @@ async def lower(c, a):
 
 
 async def roll(c, st, a):
-    for n, (a.kind, a.number) in enumerate(ROLLS):
+    n = 0
+    for last, (a.kind, a.number) in zip((False, False, True), ROLLS, strict=True):
+        if a.kind == "back" and pg.free_behind(c, a) < a.number - 1e-6 and not (last and await pg.room_comes(c, a, a.number - 1e-6)):
+            continue  # no room behind for it
+        n += 1
         why = "굴렸는데 바퀴 카운트가 아직 확인 안 됨"
         try:
             await OWN["run"](c, st, a)
@@ -180,9 +184,9 @@ async def roll(c, st, a):
         if measured(c):
             return
         await c.neutral(1.0)
-        c.put("not_counted", n=n + 1, way=a.kind, metres=a.number, why=why)
-        say(f"  바퀴가 아직 안 세어짐({why})" + ("" if n + 1 == len(ROLLS) else " — 반대쪽으로 조금 더 굴려 봅니다"))
-    raise End(f"앞뒤로 {len(ROLLS)}번 굴려 봤는데 바퀴가 안 세어짐({why}) — 바퀴가 도는지와 엔코더 선을 보고 이어 가세요")
+        c.put("not_counted", n=n, way=a.kind, metres=a.number, why=why)
+        say(f"  바퀴가 아직 안 세어짐({why})" + ("" if last else " — 반대쪽으로 조금 더 굴려 봅니다"))
+    raise End(f"앞뒤로 {n}번 굴려 봤는데 바퀴가 안 세어짐({why}) — 바퀴가 도는지와 엔코더 선을 보고 이어 가세요")
 
 
 async def run(c, st, a):

@@ -202,8 +202,61 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
         assert a.back_m == pytest.approx(0.30) and [k for k, _ in c.asked] == ["lease_request", "goto_set", "lease_release"]
         assert c.lease is None and c.first_gen == c.state["control_gen"] and (pp.pg.noted(a).get("backed") or 0) == n - 1
         pp.pg.note(a, backed=n)  # as the way back is begun: one that never armed is not counted
-    with pytest.raises(pp.End, match="0.90 m"):
-        home(tmp_path, GoConsole(snap=None), away=None)
+    c = GoConsole(snap=None)
+    with pytest.raises(pp.End, match="3 번"):
+        home(tmp_path, c, away=None)
+    assert [f.get("narrow") for k, f in c.asked if k == "goto_set"] == [None] * 2 and [f.get("turns") for k, f in c.asked if k == "goto_set"] == [None, True]  # turning on the spot too, before a person
+
+
+@pytest.mark.parametrize(("free", "goals", "back"), [(None, 1, 0.30), (2.0, 1, 0.30), (0.55, 1, 0.30), (0.49, 2, 0.30), (0.40, 2, 0.25), (0.25, 2, 0.10), (0.17, 2, None)])
+def test_no_way_home_backs_by_what_the_lidar_sees_free_behind(tmp_path, monkeypatch, free, goals, back):
+    """HIL 2027-01-01, mixed round 54: three times 0.30 m with 0.84 m behind it, into the wall. Backed to 0.2 m of one not even a turn ahead
+    was let go, where from before it there was a way 20 cm off everything: turning on the spot is asked for first there (rounds 99 and 0.8 m)."""
+    monkeypatch.setattr(pp.pg, "OFF_WAIT_S", 0.0)
+    c = GoConsole(snap=None)
+    c.state["odom_wheel"] = {"x_m": -0.1, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 1}
+    told = {} if free is None else {"behind": [free + 0.1, 9.9, 0.0, 0.0, 0.0, 1.0]}  # told 10 cm of the way ago
+    if back is None:
+        with pytest.raises(pp.End, match="길"):
+            home(tmp_path, c, told=told)
+    else:
+        assert home(tmp_path, c, told=told).back_m == pytest.approx(back)
+    asked = [f for k, f in c.asked if k == "goto_set"]
+    assert [f.get("turns") for f in asked] == [None, True][:goals] and not any(f.get("narrow") for f in asked) and all(len(f["avoid"]) == 1 for f in asked)
+    assert asked[0]["avoid"] == asked[-1]["avoid"]  # the pallet put down is gone round both times
+
+
+def test_the_way_home_that_turns_on_the_spot_is_asked_for_again_for_half_a_minute_not_five(tmp_path, monkeypatch):
+    usual, seen = pp.pg.WAY_S, []
+
+    async def goto(c, a, **k):
+        seen.append(pp.pg.WAY_S)
+        raise pp.pg.NoWay("no_path") if len(seen) == 1 else pp.End("way_blocked")
+
+    monkeypatch.setattr(pp.pg, "goto", goto)
+    c = GoConsole(snap=None)
+    c.state["odom_wheel"] = {"x_m": -0.1, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 1}
+    with pytest.raises(pp.End, match="way_blocked"):
+        home(tmp_path, c, told={"behind": [0.45, 9.9, 0.0, 0.0, 0.0, 1.0]})
+    assert seen == [usual, pp.BACK_TRY_S] and pp.pg.WAY_S == usual
+
+
+@pytest.mark.parametrize(("free", "gone"), [(None, 0.30), (1.0, 0.30), (0.35, 0.20)])
+def test_the_back_for_a_way_home_ends_before_what_the_lidar_sees(rig, free, gone):
+    (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
+    rig.a.kind = rig.a.until = "home"
+    rig.a.back_m, rig.a.at, rig.watch = 0.3, HOME, None
+    sees(rig.c, free)
+    with pytest.raises(pp.d.Again):
+        rig.run()
+    assert pp.pg.noted(rig.a)["away"]["pose"][0] == pytest.approx(-1.74 - gone, abs=0.01)
+
+
+@pytest.mark.parametrize(("free", "tip"), [(None, pp.CLEAR_TIP_M), (3.0, pp.CLEAR_TIP_M), (0.0, None)])
+def test_out_of_the_pallet_it_goes_on_only_as_far_as_the_lidar_sees_free(rig, free, tip):
+    sees(rig.c, free)
+    rig.run()
+    assert rig.go.shape.tip(rig.go.pose) == pytest.approx(rig.go.pa.STAND_TIP_M if tip is None else tip, abs=0.01)  # the way in, whatever stands there now
 
 
 @pytest.mark.parametrize(("why", "walls", "turned", "backed", "behind", "backs"), [
@@ -211,7 +264,8 @@ def test_no_way_home_backs_a_little_and_asks_again_from_there_three_times_at_mos
     ("way_blocked", True, (0, 0), 3, 9.9, False),  # backed enough: waited for as ever
     ("way_blocked", True, (3000, 3000), 0, 9.9, False),  # it had got on its way
     ("way_blocked", True, (0, 0), 0, 0.2, False), ("way_blocked", True, (0, 0), 0, None, False),  # somebody behind it (Codex q126); not said
-    ("way_blocked", False, (0, 0), 0, 9.9, False), ("goal_missed", True, (0, 0), 0, 9.9, False)])
+    ("way_blocked", False, (0, 0), 0, 9.9, False), ("goal_missed", True, (0, 0), 0, 9.9, False),
+    ("way_blocked", "turns", (0, 0), 0, 0.5, True), ("way_blocked", "turns", (0, 0), 0, 0.2, False)])  # in the open, turning on the spot
 def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_first(tmp_path, monkeypatch, why, walls, turned, backed, behind, backs):
     """HIL 2027-01-01, a trailer's door of 1.35 m: seven drives of 50 s held by the wall beside the truck, not one of them moved."""
     class Held(Console):
@@ -228,8 +282,10 @@ def test_a_way_home_held_between_walls_from_where_it_backed_out_backs_straight_f
     monkeypatch.setattr(pp.pg, "boot", lambda a: 7)
     c = Held()
     c.track = 0.53
-    (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": backed, "away": {"pose": [-1.74, 0.02, 0.0], "counts": [5, 5], "boot": 7}}))
-    a = home(tmp_path, c, away=None, near_walls=walls)
+    monkeypatch.setattr(pp.pg, "OFF_WAIT_S", 0.0)
+    (tmp_path / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "backed": backed, "squeeze": walls == "turns",
+                                                      "away": {"pose": [-1.74, 0.02, 0.0], "counts": [5, 5], "boot": 7}}))
+    a = home(tmp_path, c, away=None, near_walls=walls is True)
     assert (a.back_m == pytest.approx(0.30)) is backs and len([1 for k, _ in c.asked if k == "goto_set"]) == (1 if backs else 2)
     assert c.lease is None and pp.pg.BACK_ON is None
 
@@ -253,14 +309,23 @@ def test_the_way_back_is_measured_from_where_the_wheels_say_it_stands_now(rig, m
     assert got is None if pose is None else [*got[:2], math.degrees(got[2])] == pytest.approx(pose, abs=2e-3)
 
 
+def sees(c, free):
+    """The lidar's word of what is free behind the truck of ``rig``."""
+    c.state.update(odom_wheel={"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0, "restarts": 0}, goto={"localize": {} if free is None else {"behind": [free, 9.9, 0.0, 0.0, 0.0, 0.0]}})
+
+
 @pytest.mark.parametrize("held", [True, False])
 def test_a_steering_that_does_not_come_straight_gives_up_the_way_back_not_the_way_home(rig, held):
     (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
     rig.a.kind = rig.a.until = "home"
     rig.a.back_m, rig.a.held, rig.a.at, rig.watch, rig.cmd = 0.3, held, HOME, None, None
-    with pytest.raises(pp.d.Again if held else pp.End, match="기다립니다" if held else "물러날 수 없음"):
+    with pytest.raises(pp.d.Again, match="기다립니다" if held else "제자리에서 도는 길"):
         rig.run()
     assert bool(pp.pg.noted(rig.a).get("no_room")) is held and rig.did == ["straight"]
+    if not held:
+        assert pp.pg.noted(rig.a)["squeeze"]
+        with pytest.raises(pp.End, match="물러날 수 없음"):  # looked for already
+            rig.run()
 
 
 @pytest.mark.parametrize("held", [True, False])
@@ -270,9 +335,32 @@ def test_with_no_room_behind_a_way_that_is_only_held_is_waited_for(rig, held):
     rig.a.back_m, rig.a.held, rig.a.at, rig.watch = 0.3, held, HOME, None
     with pytest.MonkeyPatch.context() as m:
         m.setattr(pp.pg.Go, "room", lambda self, m, k=0.0: 0.0)
-        with pytest.raises(pp.d.Again if held else pp.End, match="기다립니다" if held else "자리도 없음"):
+        m.setattr(pp.pg, "OFF_WAIT_S", 0.0)
+        with pytest.raises(pp.d.Again, match="기다립니다" if held else "제자리에서 도는 길"):
             rig.run()
+        if not held:
+            with pytest.raises(pp.End, match="자리도 없음"):  # looked for already
+                rig.run()
     assert bool(pp.pg.noted(rig.a).get("no_room")) is held and not rig.did
+
+
+def test_somebody_going_by_behind_does_not_end_the_way_home(rig, monkeypatch):
+    """Codex q129: turned on the spot already, 3 cm free for a moment, and the round was over."""
+    (rig.tmp / "on_forks.json").write_text(json.dumps({"at": time.time(), "out": True, "squeeze": True, "away": {"pose": [-1.74, 0.0, 0.0], "counts": [1000, 1000]}}))
+    rig.a.kind = rig.a.until = "home"
+    rig.a.back_m, rig.a.at, rig.watch = 0.3, HOME, None
+    sees(rig.c, 0.16)
+    waited = []
+
+    async def sleep(s):
+        waited.append(s)
+        sees(rig.c, 2.0)
+
+    rig.c.neutral = sleep
+    monkeypatch.setattr(pp.pg.asyncio, "sleep", sleep)
+    with pytest.raises(pp.d.Again):
+        rig.run()
+    assert waited and pp.pg.noted(rig.a)["away"]["pose"][0] == pytest.approx(-2.04, abs=0.01)
 
 
 def test_the_way_out_keeps_where_the_pallet_was_left(rig):

@@ -212,6 +212,23 @@ def test_a_look_asked_of_a_camera_that_was_started_again_is_asked_again(tmp_path
     assert asyncio.run(go())["lens_m"] == 0.335
 
 
+@pytest.mark.parametrize("free, ways", [(None, [0, 1, 2]), (1.0, [0, 1, 2]), (0.35, [0, 1, 2]), (0.25, [0, 1]), (0.10, [1])])
+def test_it_is_rolled_back_only_where_the_lidar_sees_the_room(monkeypatch, free, ways):
+    rolled = []
+    c = SimpleNamespace(state={"parts": {"mt": {"measured": False}}}, put=lambda *_, **__: None, neutral=lambda _s: asyncio.sleep(0))
+
+    async def run(c, st, a):
+        rolled.append((a.kind, a.number))
+        raise r.d.Again("바퀴 카운트가 안 늘음")
+
+    monkeypatch.setattr(r.pg, "behind", lambda c, mapped=True: free)
+    monkeypatch.setattr(r.pg, "OFF_WAIT_S", 0.0)
+    monkeypatch.setitem(r.OWN, "run", run)
+    with pytest.raises(r.End, match=f"{len(ways)}번 굴려"):
+        asyncio.run(r.roll(c, None, SimpleNamespace(kind=None, number=None)))
+    assert rolled == [r.ROLLS[n] for n in ways]
+
+
 @pytest.mark.parametrize("counts_at, code", [(1, None), (2, None), (3, None), (9, "End")])
 def test_wheels_that_do_not_count_are_rolled_the_other_way_and_farther(monkeypatch, counts_at, code):
     rolled = []
