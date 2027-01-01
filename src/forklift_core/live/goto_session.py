@@ -374,6 +374,7 @@ class GotoSession:
         self.localize = {"status": st, "pose": _pose(msg.get("pose")), "in_zone": msg.get("in_zone") is True,
                          "reason": msg.get("reason") if isinstance(msg.get("reason"), str) else None,
                          "seed": msg.get("seed") if isinstance(msg.get("seed"), str) else None,
+                         "wheel": _pose(msg.get("wheel"), 4),  # x, y, yaw, restarts of the wheels' odometry the pose was told at
                          "look": _look(msg.get("look")), "candidates": self._candidates(st, msg.get("candidates")),
                          "platforms": _platforms(msg.get("platforms")),
                          "platforms_unseen": _unseen(msg.get("platforms"), msg.get("platforms_unseen")),

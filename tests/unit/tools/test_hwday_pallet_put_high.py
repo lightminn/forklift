@@ -824,6 +824,31 @@ def test_a_step_back_that_does_not_get_there_is_done_without(tmp_path, monkeypat
     assert tries == [way_s, pp.BACK_TRY_S] and pp.pg.WAY_S == way_s
 
 
+@pytest.mark.parametrize("late", [0.0, 0.09])
+def test_a_step_back_given_up_part_way_is_reckoned_with_though_the_map_told_it_late(tmp_path, monkeypatch, late):
+    """9 cm back and no farther, the map's place still of before it: taken as it was told, the way on fell 9 cm short and the pallet was let
+    down over the edge (Codex 2027-01-01)."""
+    drawn, real, tries = platform(AT, 0.05, 0.12), pp.pg.goto, []
+
+    async def goto(c, a, *more):
+        tries.append(1)
+        if len(tries) == 2:
+            x, y, w = c.state["goto"]["status"]["pose"]
+            back = lambda m: [x - m * math.cos(w), y - m * math.sin(w), w]  # noqa: E731
+            c.state["goto"]["localize"].update(status="accepted", pose=back(0.09 - late), wheel=[0.09 - late, 0.0, math.pi, 0.0])
+            c.state["odom_wheel"] = {"x_m": 0.09, "y_m": 0.0, "yaw_rad": math.pi, "restarts": 0}  # its own frame: the other way round
+            raise pp.pg.NotThere("이동이 도착으로 끝나지 않음")
+        return await real(c, a, *more)
+
+    monkeypatch.setattr(pp.pg, "goto", goto)
+    c = Eyes(tmp_path, "none")
+    c.state["odom_wheel"] = {}
+    a, _, _ = before(c, [drawn], tmp_path, monkeypatch)
+    first = next(k["pose"] for e, k in c.kept if e == "platform_look")
+    last = next(k["pose"] for e, k in reversed(c.kept) if e == "place")
+    assert math.dist(first[:2], last[:2]) == pytest.approx(0.09, abs=1e-6)
+
+
 @pytest.mark.parametrize("gone", [1, 2])
 def test_a_camera_that_does_not_answer_at_first_is_asked_again_before_a_hand_drawn_one_is_asked_about(tmp_path, monkeypatch, gone):
     monkeypatch.setattr(pp, "LOOK_S", 0.3)

@@ -143,9 +143,21 @@ def how_ended(go, end):
     return Unread if end == "not_read" and not go.loop.assumed and not go.on_m else End
 
 
+def place_now(c):
+    """What the map says of where the truck stands, its pose carried on by the wheels since it was told: no word came for 8 s, and the truck was
+    6 cm on by then (2026-12-30). As told where the wheels were counted anew since, or the client does not say."""
+    here = (c.state.get("goto") or {}).get("localize") or {}
+    was, now = here.get("wheel"), c.state.get("odom_wheel") or {}
+    if not here.get("pose") or not was or now.get("x_m") is None or (now.get("restarts") or 0) != was[3]:
+        return here
+    x, y, w = here["pose"]
+    dx, dy, turn = now["x_m"] - was[0], now["y_m"] - was[1], w - was[2]  # the wheels' own frame, as it lies on the map
+    return {**here, "pose": [x + dx * math.cos(turn) - dy * math.sin(turn), y + dx * math.sin(turn) + dy * math.cos(turn), now["yaw_rad"] + turn]}
+
+
 def on_map(c, a, pose):
     """Where the truck stands on the map; while the map does not know it, by the pallet's place there and ``pose`` before its face."""
-    here = (c.state.get("goto") or {}).get("localize") or {}
+    here = place_now(c)
     if here.get("status") == "accepted" and here.get("pose"):
         return tuple(here["pose"])
     try:
@@ -910,7 +922,7 @@ async def rest(c, for_s):
     """Waits before the drive over the map is tried again, less long when the truck is somewhere else: a person may have moved it or
     picked its place and given the lease back. A STOP ends it, and is not gone on over."""
     def place():
-        return ((c.state.get("goto") or {}).get("localize") or {}).get("pose")
+        return place_now(c).get("pose")
 
     begun, was = time.monotonic(), place()
     while time.monotonic() - begun < for_s and c.state["mode"] != "STOPPED":
@@ -966,7 +978,7 @@ async def goto(c, a, way=None, wait=True):
         raise End("그사이 다른 곳으로 가는 이동이 시작됨")  # by a person, while this one waited to be tried again
     shape = shape_of(a.setup, pa)
     if getattr(a, "ahead", None) is not None:
-        x, y, w = view()["localize"]["pose"]
+        x, y, w = place_now(c)["pose"]
         far = shape.axle_tip + a.ahead
         a.pallet = [x + far * math.cos(w), y + far * math.sin(w), math.degrees(w)]
         a.ahead = None  # begun again from elsewhere, it is still that pallet
@@ -995,7 +1007,7 @@ async def goto(c, a, way=None, wait=True):
     def seen_from_face(at):
         return from_mark(a, goal, at)
 
-    stands = (view().get("localize") or {}).get("pose") if a.kind == "go" else None
+    stands = place_now(c).get("pose") if a.kind == "go" else None
     if stands is not None and not (a.looks / "home.json").exists():  # pallet_round.py goes back there at the end
         (a.looks / "home.json").write_text(json.dumps({"at": time.time(), "pose": list(stands)}))
     here = None if stands is None else await here_already(c, a, shape, pa, seen_from_face(stands))
@@ -1035,7 +1047,7 @@ async def goto(c, a, way=None, wait=True):
         snap = {"reason": "no_answer"}
     c.put("snap", goal=goal, box=box, snap={k: v for k, v in snap.items() if k != "path"})
     if snap.get("pose") is None:
-        none, at = NoWay(snap.get("reason")), (view().get("localize") or {}).get("pose")
+        none, at = NoWay(snap.get("reason")), place_now(c).get("pose")
         if none.reason in ("no_path", "timeout") and box is not None and at is not None and math.dist(at[:2], a.pallet[:2]) < 3.0 and too_near(
                 seen_from_face(at), shape, AISLE_CLEAR_M if narrow(a) else GOTO_CLEAR_M):
             raise TooNear(none.reason)
@@ -1628,7 +1640,7 @@ class Go:
         from forklift_core.survey.goto import PLATFORM_PAD_M
         from forklift_core.survey.platform_scan import kept_off
 
-        here, self.unseen, self.under = (self.c.state.get("goto") or {}).get("localize") or {}, [], None
+        here, self.unseen, self.under = place_now(self.c), [], None
         drawn = here.get("platforms") or []
         if not drawn or here.get("status") != "accepted" or not here.get("pose"):
             return []
@@ -2116,7 +2128,7 @@ async def raise_to(c, st, a, go):
         tapped = pending = True
         return True
 
-    for _ in range(MOST_LOOKS):
+    for looked in range(MOST_LOOKS):
         g = await seen(go.on_m)
         over = g.get("over_m")
         go.measured(g)
@@ -2141,7 +2153,10 @@ async def raise_to(c, st, a, go):
         if begun and (m.get("press") or (m.get("left_s") or 0.0) > 0.02):
             await by_time(0.0)  # what is left of it
             continue
-        low = (await seen(0.0)).get("lens_m")
+        low = None if begun or looked else g.get("floor_m")
+        # down by the look for the platform itself, before anything was pressed: not looked at again. Later, or off the floor though nothing
+        # raised them, they are: a platform's top taken for the floor once would raise them all the way again
+        low = pl.LENS_DOWN_M + low if low is not None and low <= pl.FORKS_UP_M else (await seen(0.0)).get("lens_m")
         if low is not None and begun and ma is not None and ma < JAM_MA and low - pl.LENS_DOWN_M < go.on_m / 2.0 + OVER_M:
             low = None  # raised with nothing in the way: so low it is the platform's own top, not the floor
         if begun:  # raised by time already: nothing more is pressed on a look that saw nothing

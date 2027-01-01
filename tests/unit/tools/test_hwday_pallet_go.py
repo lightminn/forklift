@@ -2565,6 +2565,22 @@ def test_a_goals_answer_is_waited_for_longer_than_the_client_looks_for_it():
     assert 2 * goto_drive.NARROW_PLAN_S + 10.0 <= pg.ANSWER_S < pg.WAY_S / 2  # and still asked three times before the drive over the map is given up
 
 
+@pytest.mark.parametrize("late, again", [(0.0, False), (0.06, False), (0.20, False), (0.20, True)])
+def test_the_maps_place_told_late_is_carried_on_by_the_wheels(go, late, again):
+    """The truck 2026-12-30 21:53: no word for 8.1 s as it went in, its last place 6.2 cm behind. ``again``: the wheels counted anew since, no
+    telling how far it went; the place as it was told."""
+    platform, away = [0.25, 0.0, 0.0, 0.5, 0.6, 0.18], go.shape.axle_tip - 0.27
+    go.a.off_cm, go.a.aisle, go.pose, go.on_m = 0.0, None, (-away, 0.0, 0.0), 0.18
+    turn = 0.7  # of the wheels' own frame on the map
+    at = lambda d: (5.0 + d * math.cos(turn), -3.0 + d * math.sin(turn), turn)  # noqa: E731
+    here = {"status": "accepted", "pose": [0.05 - away - late, 0.0, 0.0], "wheel": [*at(0.0), 2.0], "platforms": [platform]}
+    x, y, w = at(late)
+    go.c.state = {"goto": {"child": True, "localize": here}, "odom_wheel": {"x_m": x, "y_m": y, "yaw_rad": w, "restarts": 3 if again else 2}}
+    off, place = pg.by_map_off(go.c, go), pg.on_map(go.c, go.a, go.pose)
+    assert place == pytest.approx((0.05 - away - (late if again else 0.0), 0.0, 0.0))
+    assert off == pytest.approx(pg.way_off(platform, [0.05 - (late if again else 0.0), 0.0, 0.0], go.shape), abs=0.011)
+
+
 @pytest.mark.parametrize("stands_m, aisle", [(0.05, None), (-0.10, None), (-0.25, None), (None, None), (None, 1.7), ("gone", None)])
 def test_how_far_it_backs_off_a_platform_is_by_where_the_pallet_was_read(go, stands_m, aisle):
     """Marked with its face 10 cm out before the platform's edge, read ``stands_m`` in from it: so far that none of it is over the platform,
