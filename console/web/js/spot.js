@@ -6,7 +6,7 @@
 // A place is {at: [x, y], yaw}: where the middle of the truck is to stand on the map, and the way it is to look (rad; null: any).
 
 import { MIDDLE_M } from "./goto.js";
-import { onDrive, placesOf, reckonsNoMore, startsIn, WAITING } from "./moves.js";
+import { onDrive, placesOf, reckonsNoMore, startsIn, unplaced, unplacedCard, WAITING, wordOut } from "./moves.js";
 import { createTask, liftStop } from "./task.js";
 import { NEAR, RED, refusedWords, SELF, STILL, stopWords, waitWords } from "./words.js";
 
@@ -73,7 +73,7 @@ function spotGoesOn(job, st) {
   if (g?.ended && job.goalId && g.ended.goal_id === job.goalId) return true;
   const goal = mine(g, job);
   if (goal?.handed || goal && snapOf(g) && !snapOf(g).pose) return true;
-  return Boolean(g && !job.given && (placesOf(st) || g.wheels_ok === false || outside(g))); // first a person's part: its card
+  return Boolean(g && !job.given && (placesOf(st) || unplaced(st) || g.wheels_ok === false || outside(g))); // first a person's part: its card
 }
 export const createSpotTask = ({ now }) => createTask({ now, next: nextOfSpot, done: spotGoesOn, last: [] });
 
@@ -163,7 +163,9 @@ export function spotView(v) {
   if ((st.lease?.holder ?? null) !== null && !v.hasLease && st.armed) return { tone: "idle", word: "다른 화면이 몰고 있습니다", title: "다른 화면에서 차를 몰고 있습니다", text: NEAR };
   const where = placesOf(st);
   if (where) return { ...STILL, title: "차가 어디에 있나요?", pick: "place", text: `지도에 맞는 자리가 ${where.length}곳입니다. 차가 실제로 있는 쪽을 지도에서 누르세요.${tells.refused?.step === "place" ? " 맞는 자리가 그새 바뀌었으니 다시 누르세요." : ""}` };
-  if (g.place?.choose || tells.job?.kind === "place") return { ...STILL, title: "알려준 자리에서 맞춰 보고 있습니다", text: "차는 움직이지 않습니다." };
+  const lost = unplaced(st);
+  if (lost) return unplacedCard(lost, v.byHand);
+  if (wordOut(st) || tells.job?.kind === "place") return { ...STILL, title: "알려준 자리에서 맞춰 보고 있습니다", text: "차는 움직이지 않습니다." };
   if (g.wheels_ok === false) return { ...STILL, title: "먼저 차를 조금 움직여야 합니다", text: "차를 켠 뒤 바퀴가 아직 돌지 않았습니다. 앞뒤로 조금 몰면 보낼 수 있습니다.", go: { label: "조금 움직이기", act: "nudge", moves: true }, spot: true };
   if (outside(g)) return { ...STILL, title: "차가 다닐 수 있는 구역 밖에 있습니다", text: "[처음]의 운전하기로 지도 안쪽에 옮긴 뒤 보내세요.", spot: true };
   const none = !v.moved && goal && goal.goal_id === v.sent && snapOf(g) && !snapOf(g).pose ? NO_WAY[snapOf(g).reason] ?? "그곳으로 가는 길을 찾지 못했습니다." : null;

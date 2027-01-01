@@ -100,6 +100,7 @@ def _client(state):
                         steer=sl.ClientSteer(link, wheelbase_m=float(veh.steering.wheelbase_m),
                                              q_max_rad=math.radians(25.0)))
     c.state, c.platforms = lambda: state, lambda: []
+    c.drop_best = lambda s: gd.GotoClient.drop_best(c, s)
     return c
 
 
@@ -353,9 +354,10 @@ def _bays_client():
     c.dmap, c.snapped, c.place_id, c.report["goto"]["looks"] = dmap, {}, None, []
     c.placed, c.disputed, c.drawn = (None, None), False, []
     c.p = types.SimpleNamespace(closed_code=None)
-    for name in ("ruled_out", "take_place", "look_shown", "shown_pose", "last_look", "report_localize", "track", "look_map",
+    for name in ("ruled_out", "take_place", "look_shown", "look_told", "as_told", "keep_best", "shown_pose", "last_look", "report_localize", "track", "look_map",
                  "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on", "_accepted_path"):
         setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
+    c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
     c.live_path, c.found_here = 0.0, lambda *_: False  # as if not followed (``found`` has it)
     c.in_zone, c.args = lambda pose: True, types.SimpleNamespace(here=None)
 
@@ -506,9 +508,11 @@ def test_a_place_the_operator_denied_is_not_taken_when_the_one_they_show_does_no
     for _ in range(2):
         assert look((0.0, 4.0, 0.0)) == "refused" and c.said["status"] == "none"
         assert not c.said["look"]["held_shown"] and "candidates" not in c.said
-    # shown again, still off: what they denied before stays denied
+        assert c.said["look"]["asks"]["share"] < 0.3  # hardly a wall fits there: asked once more
+    # shown again, still off: taken on their word where a third of the walls fits, and what they denied before stays denied
     c.take_place({"place_id": "p2", "pose": [2.0, 1.8, -1.5], "choose": False, "denies": False}, c.state())
-    assert look((0.0, 4.0, 0.0)) == "refused"
+    assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["look"]["told"]
+    assert math.dist(c.said["pose"][:2], (2.0, 1.8)) < 0.6 and c.ruled_out((0.0, 4.0, 0.0))
     # shown beside one of the two after all: only that one fits there, so it is taken -- warned, and open to correction
     c.take_place({"place_id": "p3", "pose": [0.3, 3.8, 0.1], "choose": False, "denies": False}, c.state())
     assert look((0.0, 4.0, 0.0)) == "accepted" and c.said["pose"][1] == pytest.approx(4.0, abs=0.05)
@@ -1546,6 +1550,10 @@ def test_a_client_started_again_begins_where_the_one_before_it_left_the_truck(tm
     gd.keep_here(first, was)
     c = client()
     assert gd.resume_here(c, now) and c.low_from == (((0.1, 0.2, 0.3), 0), -1.0)
+    first.told, first._here_next, first._here_was = 30.98, 0.0, None  # on the operator's word, 2 cm ago: it stays their word
+    gd.keep_here(first, was)
+    c = client()
+    assert gd.resume_here(c, now) and c.told == pytest.approx(-0.02)
     first.disputed = True  # the operator: it is not there -- the next client is not to begin there either
     gd.keep_here(first, was)
     assert not gd.resume_here(client(), now) and gd.here_seed(tmp_path / "goto_here.json", "m1")
@@ -2581,6 +2589,7 @@ def test_the_first_looks_fit_is_not_counted_as_its_match(monkeypatch):
     c.report, c.mount = {"goto": {"looks": []}}, lambda: (0.0, 0.0, 0.0)
     c.keep_place, c.drove_here = lambda m, res, others, *a: (None, others), lambda path: False
     c.look_low = lambda *a: gd.GotoClient.look_low(c, *a)
+    c.keep_best = lambda *a: None
     c.belief.set((0.0, 0.0, 0.0), at)
     clock = [100.0]
     monkeypatch.setattr(gd, "time", type("T", (), {"monotonic": staticmethod(lambda: clock[0]), "time": time.time}))
@@ -2663,6 +2672,55 @@ def test_a_truck_another_program_moves_is_followed_and_looked_for_where_it_stand
     assert len(seen) >= looks and (looks or not seen) and all(q == ("moved", True, True) for q in seen)
     assert misses or len(seen) == looks
     assert {e for e, _h in hand} == {gd.HAND_MOVING_S, gd.HAND_STANDING_S} and {h for _e, h in hand} == {"pallet_go"}
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_moved_again_and_again_while_it_is_looked_for_the_next_stand_is_looked_from_at_once(known):
+    """Lead 2027-01-01: small moves, each before the search was done, must not keep the truck from ever being found."""
+    import asyncio
+    from types import SimpleNamespace
+
+    looks, t0 = [], time.monotonic()
+    MOVES, STANDS, UNTIL = 0.1, 0.25, 1.4  # s: 4 cm and a stand, over and over; from then on it stands
+
+    def gone():
+        t = min(time.monotonic() - t0, UNTIL)
+        n, rest = divmod(t, MOVES + STANDS)
+        return 1.2 + 0.04 * (n + min(1.0, rest / MOVES)), rest >= MOVES or t >= UNTIL
+
+    async def nothing(*a, **k):
+        return None
+
+    async def look(where, whole=True, everywhere=False):
+        began, at = time.monotonic() - t0, gone()[0]
+        while time.monotonic() - t0 - began < 0.5:  # so long it searches
+            await asyncio.sleep(0.02)
+            if gone()[0] - at > 0.02:
+                looks.append((began, "left"))
+                return "left"
+        looks.append((began, "accepted"))
+        c.localized = True
+        c.belief.set((at, 0.0, 0.0), c.state())
+        c.matcher.driven_at_accept = c.belief.path_m
+        return "accepted"
+
+    def state():
+        c.p.closed_code = 1000 if time.monotonic() - t0 > 2.6 else None
+        return {**_state(gone()[0], 0.0, 0.0, driven=gone()[0]), "mode": "TELEOP", "lease": {"holder": "pallet_go"}, "goto": {"goal": None}}
+
+    c = _client(None)
+    c.p = SimpleNamespace(closed_code=None, open=nothing, open_media=nothing, until=nothing)
+    c.state, c.standing = state, lambda s=None: gone()[1]
+    c.belief.set((0.0, 0.0, 0.0), _state(0.0, 0.0, 0.0))
+    c.report, c.place_id, c.snapped, c.localized, c.doubt, c.rivals = {}, None, {}, known, None, []
+    c.matcher, c.kept_path = SimpleNamespace(driven_at_accept=0.0), 0.0
+    c.live, c.args = SimpleNamespace(off=None, misses=0), SimpleNamespace(live_fix=True, look_m=9.0)
+    c.look, c.report_localize, c.live_stood, c.track = look, nothing, lambda st: None, lambda s: c.belief.track(s)
+    c.live_step, c.by_hand, c.start_live = (lambda *a, **k: None), (lambda s: None), (lambda: None)
+    asyncio.run(gd.GotoClient.run(c))
+    left = [t for t, st in looks if st == "left"]
+    assert len(left) >= 3 and looks[len(left)][1] == "accepted", looks
+    assert looks[len(left)][0] < UNTIL + 0.2, looks  # not after DOUBT_S
 
 
 @pytest.mark.parametrize("wheel_s,least,most", [(0.0, 314.0, 316.0), (10.0, 314.0, 316.0), (400.0, 59.0, 61.0)],

@@ -575,6 +575,18 @@ def test_a_shown_place_is_kept_for_the_client_until_a_look_is_accepted():
     assert send("page", "goto_place", place_id="p2", pose=[2.0, 1.0, 0.5])["reason"] == "place_known"
 
 
+def test_where_no_look_holds_the_page_is_told_the_best_place_and_what_to_ask():
+    a, s, send = setup()
+    send("page", "lease_request")
+    report(send, "none", look={**LOST, "best": {"pose": [1.0, 2.0, 0.5], "share": 0.49, "path": 3.0}, "asks": None})
+    look = s.view()["localize"]["look"]
+    assert look["best"] == {"pose": [1.0, 2.0, 0.5], "share": 0.49} and look["asks"] is None and look["told"] is False
+    report(send, "none", look={**LOST, "best": {"pose": [1.0, 2.0], "share": 0.49}, "asks": "no"})
+    assert s.view()["localize"]["look"]["best"] is None
+    assert send("page", "goto_place", place_id="p1", pose=[1.0, 2.0, 0.5], sure=True)["t"] == "ack"
+    assert s.view()["place"]["sure"] is True
+
+
 def test_while_the_look_fits_two_places_the_truck_waits_for_the_operators_choice():
     """Pressing [이동] on the first of two places is refused, not driven."""
     a, s, send = setup()

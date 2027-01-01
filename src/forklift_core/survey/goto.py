@@ -648,8 +648,8 @@ SHOWN_AS_GOOD = 0.9  # an accepted match with this share of the best one's inlie
 SHOWN_PATH_M = 1.0  # the matcher's bound round a seed, as after this much path: 0.25 m, 4 deg
 
 
-def seeds_round(dmap: DriveMap, points, shown: tuple) -> list:
-    """Rear poses round the place the operator showed (within SHOWN_M / SHOWN_RAD), best first, for the matcher: how
+def seeds_round(dmap: DriveMap, points, shown: tuple, reach_m: float = SHOWN_M, reach_rad: float = SHOWN_RAD) -> list:
+    """Rear poses round the place the operator showed (within ``reach_m`` / ``reach_rad``), best first, for the matcher: how
     much of the look's ``points`` ((n, 2), rear-axle frame) lies on the map's walls, a wall's own cells before their
     neighbours', and one pose per 0.3 m / 6 deg. numpy alone (the Jetson has no scipy)."""
     pts = np.asarray(points, dtype=float).reshape(-1, 2)
@@ -658,12 +658,12 @@ def seeds_round(dmap: DriveMap, points, shown: tuple) -> list:
         return []
     pts = pts[np.linspace(0, len(pts) - 1, min(SHOWN_POINTS, len(pts))).astype(int)]
     field_ = np.pad((walls * 1.0 + dilated(walls, 1) + dilated(walls, 2)) / 3.0, 1)  # the rim: off the map, no wall
-    k = int(round(SHOWN_M / SHOWN_STEP_M))
+    k = int(round(reach_m / SHOWN_STEP_M))
     off = np.arange(-k, k + 1) * SHOWN_STEP_M
     gx, gy = np.meshgrid(off, off, indexing="ij")
-    disc = np.hypot(gx, gy) <= SHOWN_M + 1e-9
+    disc = np.hypot(gx, gy) <= reach_m + 1e-9
     xs, ys = float(shown[0]) + gx[disc], float(shown[1]) + gy[disc]
-    n = int(SHOWN_RAD / SHOWN_STEP_RAD)
+    n = int(round(reach_rad / SHOWN_STEP_RAD, 6))
     poses, scores = [], []
     for yaw in float(shown[2]) + np.arange(-n, n + 1) * SHOWN_STEP_RAD:
         c, s = math.cos(yaw), math.sin(yaw)
@@ -704,6 +704,35 @@ def localize_shown(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: fl
                 and not any(same_place(r.rear, p) for p in [best.rear, *rivals])):
             rivals.append(tuple(float(v) for v in r.rear))
     return Localized("shown", replace(best, driven_m=float(driven_m)), tried, rivals)
+
+
+TOLD_M, TOLD_RAD = 0.5, math.radians(20.0)  # the operator's own place is put right within this
+TOLD_SHARE = 0.3  # with less of the look on the walls they are asked once more
+
+
+def place_of(res) -> tuple:
+    """Where a match came to, taken or not."""
+    return tuple(float(v) for v in res.rear) if res.status == "accepted" else tuple(
+        float(a) + float(b) for a, b in zip(res.rear, res.correction, strict=True))
+
+
+def fit_round(matcher, dmap: DriveMap, shown: tuple, *, scans, driven_m: float, sure: bool = False, barred=None) -> tuple:
+    """``(match, place, share)`` of the operator's place where no look holds as it has to (docs/plans/2027-01-01-the-truck-is-here.md):
+    their word is taken, put right to what most of the scans lie on the walls at within TOLD_M / TOLD_RAD. None for the match where
+    that is under TOLD_SHARE, for them to be asked -- ``sure``: they were, and it is the place they showed."""
+    path = matcher.driven_at_accept + SHOWN_PATH_M
+    tried = [matcher.look(p, scans, path, commit=False, floor=TOLD_SHARE)
+             for p in seeds_round(dmap, matcher.look_points(scans), shown, TOLD_M, TOLD_RAD)]
+    near = [r for r in tried if r.status == "accepted" or r.reason in (*UNSETTLED, "few_inliers")]
+    near = [r for r in near if math.dist(place_of(r)[:2], shown[:2]) <= TOLD_M + 0.1 and not (barred and barred(place_of(r)))
+            and abs(math.remainder(place_of(r)[2] - shown[2], 2 * math.pi)) <= TOLD_RAD + math.radians(3.0)]
+    best = max(near, key=share_of, default=None)
+    share = 0.0 if best is None else share_of(best)
+    if share < TOLD_SHARE and not sure:
+        return None, tuple(shown) if best is None else place_of(best), share
+    at = place_of(best) if share >= TOLD_SHARE else tuple(float(v) for v in shown)
+    res = best if best is not None else matcher.look(shown, scans, path, commit=False, floor=TOLD_SHARE)
+    return replace(res, status="accepted", reason="told", rear=at, correction=(0.0, 0.0, 0.0), driven_m=float(driven_m)), at, share
 
 
 SEARCH = {"match_range_m": 8.0, "yaw_step_rad": math.radians(1.0), "clearance_m": 0.2, "max_candidates": 6}
@@ -768,6 +797,8 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
 
     tried, ends = [], []  # every match, for the record; the last of each place asked
     for n, p in [(n, tuple(float(v) for v in p)) for n, p in named] + [("map", p) for p in found]:
+        if cancel is not None and cancel():
+            break
         r = look(p)
         tried.append((n, r))
         if r.status == "refused" and r.reason == "bound":

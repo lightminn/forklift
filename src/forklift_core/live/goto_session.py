@@ -105,12 +105,20 @@ def _look(v) -> dict | None:
     """The client's last standing look, for the page's words: ``status`` (the look's own), ``reason``, ``place_id`` (the
     shown place it was searched round, None: none), ``held_shown`` (it held there) and ``moved_m`` (from there);
     ``corrected_m``: how far the whole map put the truck from where it was drawn; ``kept``: why the place the wheels
-    carried was kept where the scans alone did not say (``goto_drive.keep_place``)."""
+    carried was kept where the scans alone did not say (``goto_drive.keep_place``); ``told``: taken on the operator's word;
+    ``best``: none held for some looks, and where the scans fit best; ``asks``: at the shown place hardly any fits -- is it there all the same?"""
     if not isinstance(v, dict) or not isinstance(v.get("status"), str):
         return None
     text = {k: v[k] if isinstance(v.get(k), str) else None for k in ("reason", "place_id", "kept")}
     return {"status": v["status"], **text, "held_shown": v.get("held_shown") is True,
+            "told": v.get("told") is True, **{k: _share_at(v.get(k)) for k in ("best", "asks")},
             **{k: float(v[k]) if _finite(v.get(k)) else None for k in ("moved_m", "corrected_m")}}
+
+
+def _share_at(v) -> dict | None:
+    """{pose, share}: a place, and how much of the look lies on the map's walls there."""
+    pose = _pose(v.get("pose")) if isinstance(v, dict) else None
+    return None if pose is None or not _finite(v.get("share")) else {"pose": pose, "share": float(v["share"])}
 
 
 REFUSED_FIX = {"look_id": None, "status": "refused", "corr": None, "restarts": None, "driven_m": None,
@@ -351,7 +359,8 @@ class GotoSession:
         if not choose and known and not self.undecided() and not self.disputed():
             return "place_known", {}
         self.used_ids.add(pid)
-        self.place = {"place_id": pid, "pose": pose, "choose": choose, "denies": known and not choose}
+        self.place = {"place_id": pid, "pose": pose, "choose": choose, "denies": known and not choose,
+                      **({"sure": True} if msg.get("sure") is True and not choose else {})}  # asked, and there all the same
         if self.goal is not None:
             # asked for from where the truck was thought to be: [이동] again, so no press on the map starts the truck
             self._end(now_mono, arbiter, "stopped", "place_changed")
