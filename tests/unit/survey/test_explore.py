@@ -571,9 +571,11 @@ def test_a_look_round_does_not_stand_for_good_over_what_is_not_worth_its_way(req
     assert np.hypot(*np.diff(p[:, :2], axis=0).T).sum() < 60.0
 
 
-@pytest.mark.parametrize("lengths, given_up", [((5.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0), False), ((7.0, 6.0, 7.0, 6.0, 7.0, 6.0, 7.0, 6.0), True)])
-def test_only_a_way_left_that_keeps_coming_out_longer_is_given_up(monkeypatch, lengths, given_up):
-    """Once longer, for what came into sight on the way, it is gone on with."""
+@pytest.mark.parametrize("lengths, given_up", [
+    ((5.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0), False),  # once longer, for what came into sight on the way
+    ((8.0, 8.1, 6.0, 6.1, 4.0, 4.1, 2.0), False),  # longer each other time, and nearer all the while (Codex q138)
+    ((7.0, 6.0, 7.0, 6.0, 7.0, 6.0, 7.0, 6.0), True), ((3.0, 3.0, 3.0, 3.0, 3.0), True)])
+def test_only_a_goal_that_comes_no_nearer_is_given_up(monkeypatch, lengths, given_up):
     ex, ways = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0)), list(lengths)
     monkeypatch.setattr(ex, "_score", lambda *a: (1.0, 100))
     monkeypatch.setattr(ex, "_explore", lambda *a: None)
@@ -593,3 +595,15 @@ def test_only_a_way_left_that_keeps_coming_out_longer_is_given_up(monkeypatch, l
             ex.pending = None
     told = [e["event"] for e in ex.events]
     assert ("resume_failed" in told) is given_up and bool(ex.failures) is given_up and (given_up or told.count("resume") == len(lengths))
+
+
+def test_a_truck_held_on_the_way_is_not_one_that_comes_no_nearer(monkeypatch):
+    ex = factory()((-1.0, 9.0, -3.0, 3.0), (0.5, 0.0, 0.0))
+    for name, does in (("_score", lambda *a: (1.0, 100)), ("_no_longer", lambda plan, *a: plan), ("_prefix_leg", lambda plan: plan), ("_driven_length_m", lambda plan: plan.length_m),
+                       ("_plan", lambda *a, **k: SimpleNamespace(success=True, status="success", length_m=3.0, poses=np.zeros((9, 3)), directions=np.ones(8)))):
+        monkeypatch.setattr(ex, name, does)
+    ex.resume, ex.map.scans = {"cluster": (1, 1), "unknown_before": 0, "goal": (5.0, 0.0, 0.0)}, ex.cfg.min_scans
+    for _ in range(8):
+        assert ex.decide((0.5, 0.0, 0.0), now_s=0.0, driven_m=0.0).kind == "goto"
+        ex.report("paused", 0.0)
+        ex.pending = None
