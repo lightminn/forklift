@@ -823,6 +823,21 @@ def test_what_the_map_does_not_have_is_waited_for_till_it_walks_off(tmp_path, so
 @pytest.mark.parametrize("ahead, left, says", [(1.28, -0.4, "오른쪽 앞"), (0.5, 0.4, "왼쪽 옆"), (-0.2, 0.1, "차의 뒤에"), (1.3, 0.0, "차의 앞에"), (-0.1, 0.4, "왼쪽 뒤")])
 def test_where_what_held_the_way_stands_is_told_from_the_truck(ahead, left, says):
     assert says in pg.held_by({**HELD, "ahead_m": ahead, "left_m": left})
+    assert pg.move_by(HELD) == "손으로 뒤로 0.20 m 쯤" and "떨어지게" in pg.move_by({**HELD, "move": None, "move_m": None})
+
+
+def test_somebody_in_the_way_has_as_long_where_the_way_is_given_up_sooner(tmp_path, soon, monkeypatch):
+    """Codex q134: the way home that turns on the spot is tried for 30 s, and a person stood there for four minutes."""
+    for known, ends in ((False, False), (None, True)):
+        monkeypatch.setattr(pg, "WAY_S", 0.0)
+        c = Console()
+        c.at, c.held = (4.0, -9.0, math.pi / 2), None if known is None else {**HELD, "known": known}
+        c.other, c.ends = False, [("failed", "way_blocked")] * 4 + [("arrived", None)]
+        if ends:
+            with pytest.raises(pg.NotThere):
+                there(tmp_path, c)
+        else:
+            there(tmp_path, c)
 
 
 @pytest.mark.parametrize("near, drives", [(1.0, 3), (-9.0, 2)])

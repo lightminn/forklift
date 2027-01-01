@@ -129,9 +129,12 @@ FIX_STATS = ("points", "inlier_fraction", "median_residual_m", "min_information"
 
 def _held(v):
     """What held the way and how a person moves the truck from it (``goto_drive.by_hand``); None: not said, or not readable."""
-    if not isinstance(v, dict) or v.get("move") not in ("back", "ahead", "left", "right") or not all(_finite(v.get(k)) for k in ("ahead_m", "left_m", "move_m")):
+    if not isinstance(v, dict) or not all(_finite(v.get(k)) and abs(v[k]) < 10.0 for k in ("ahead_m", "left_m")):
         return None
-    return {"known": v.get("known") is True, "move": v["move"], **{k: float(v[k]) for k in ("ahead_m", "left_m", "move_m")}}
+    move, m = v.get("move"), v.get("move_m")
+    if move not in ("back", "ahead") or not _finite(m) or not 0.0 < m < 2.0:
+        move = m = None
+    return {"known": v.get("known") is True, "ahead_m": float(v["ahead_m"]), "left_m": float(v["left_m"]), "move": move, "move_m": m}
 
 
 def _fix(v) -> dict | None:

@@ -116,7 +116,9 @@ def test_the_status_is_the_goto_lease_holders_and_names_the_goal():
     send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", behind_m=1.25)
     assert s.view()["status"]["behind_m"] == 1.25 and s.view()["status"]["held"] is None
     held = {"known": True, "ahead_m": 1.28, "left_m": 0.39, "move": "back", "move_m": 0.2}
-    for said, kept in ((held, held), ({**held, "known": 1}, {**held, "known": False}), ({**held, "move": "up"}, None), ({**held, "move_m": "x"}, None), ([1], None)):
+    bare = {**held, "move": None, "move_m": None}
+    for said, kept in ((held, held), ({**held, "known": 1}, {**held, "known": False}), ({**held, "move": "up"}, bare), ({**held, "move_m": -1}, bare), (bare, bare),
+                       ({**held, "left_m": "x"}, None), ({**held, "ahead_m": 40.0}, None), ([1], None)):
         send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", held=said)
         assert s.view()["status"]["held"] == kept
     send("child", "goto_status", 0.2, child_token=TOKEN, phase="failed", goal_id="g1", reason="way_blocked", held=held)

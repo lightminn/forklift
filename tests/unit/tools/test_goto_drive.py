@@ -7,6 +7,7 @@ import dataclasses
 import json
 import math
 import time
+import types
 import sys
 from pathlib import Path
 
@@ -2155,35 +2156,54 @@ def _box(x0, y0, x1, y1):
     return np.array([(x, y) for x in xs for y in (y0, y1)] + [(x, y) for y in ys for x in (x0, x1)])
 
 
+OUTLINE = types.SimpleNamespace(front_m=1.29, rear_m=0.17, half_width_m=0.36)
+
+
+def _at(pose, *uv):
+    """(ahead, to the left) of ``pose`` -> x, y."""
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return [[pose[0] + u * c - v * s, pose[1] + u * s + v * c] for u, v in uv]
+
+
 def test_what_held_the_way_is_the_maps_or_not_and_how_a_person_moves_the_truck_from_it():
     """Mixed round 35 (mock, 2027-01-02), as recorded: the left tip beside a box of the map, its cells painted 0.2 m out from it."""
-    from types import SimpleNamespace
+    walls, pose, odo = _box(-1.2, 3.9, 0.8, 4.8), (-0.13, 2.83, 0.41), (1.0, 2.0, 1.2)
+    told = []
+    for at in (pose, odo):  # the wheels' frame is not the map's
+        tip, = _at(at, (1.3, 0.40))
+        pm = {"blocked": "occupied", "pose": list(at), "cells_xy_m": [tip], "region_xy_m": [[*tip, 0.05, 0.05]]}
+        told.append(gd.by_hand(gd.held_thing(pm), pose, walls, OUTLINE, 2.0))
+    assert told[0] == told[1] == {"known": True, "ahead_m": 1.3, "left_m": 0.4, "move": "back", "move_m": pytest.approx(0.2, abs=0.051)}
+    # somebody beside the box reaches farther out from it than it is painted; a region cut short or none, and a bare floor: not known
+    thing = gd.held_thing({**pm, "pose": list(pose), "cells_xy_m": _at(pose, (1.3, 0.4)), "region_xy_m": [[*_at(pose, (1.3, 0.4))[0], 0.05, 0.05],
+                                                                                                     [*_at(pose, (1.3, 0.1))[0], 0.3, 0.3]]})
+    assert gd.by_hand(thing, pose, walls, OUTLINE)["known"] is False
+    assert gd.by_hand(gd.held_thing(pm), pose, np.zeros((0, 2)), OUTLINE)["known"] is False
+    for rows in ([], pm["region_xy_m"] * 24):
+        assert gd.by_hand(gd.held_thing({**pm, "region_xy_m": rows}), pose, walls, OUTLINE)["known"] is False
+    for gone in (None, {**pm, "blocked": "unknown"}, {**pm, "cells_xy_m": None}):
+        assert gd.held_thing(gone) is None
 
-    walls, outline = _box(-1.2, 3.9, 0.8, 4.8), SimpleNamespace(front_m=1.29, rear_m=0.17, half_width_m=0.36)
-    pose = (-0.13, 2.83, 0.41)
-    tip = (pose[0] + 1.3 * math.cos(0.41) - 0.40 * math.sin(0.41), pose[1] + 1.3 * math.sin(0.41) + 0.40 * math.cos(0.41))
-    pm = {"blocked": "occupied", "pose": list(pose), "cells_xy_m": [tip], "region_xy_m": [[tip[0], tip[1] + 0.05, 0.05, 0.15]]}
-    thing = gd.held_thing(pm, pose, walls)
-    told = gd.by_hand(thing, pose, outline, 2.0)
-    assert told["known"] is True and (told["ahead_m"], told["left_m"]) == (1.3, 0.4) and told["move"] == "back" and 0.1 <= told["move_m"] <= 0.3
-    # after that move the drive's own margin is free: nothing of it within 5 cm of the outline
-    back = told["move_m"] * -1
-    u = [(x - pose[0]) * math.cos(0.41) + (y - pose[1]) * math.sin(0.41) - back for x, y in thing["region"]]
-    assert min(u) > 1.29 + 0.05
-    # turned and moved with the map under it, it is the same thing
-    odo = (1.0, 2.0, 1.2)
-    c, s = math.cos(odo[2] - pose[2]), math.sin(odo[2] - pose[2])
-    there = lambda x, y: (odo[0] + (x - pose[0]) * c - (y - pose[1]) * s, odo[1] + (x - pose[0]) * s + (y - pose[1]) * c)  # noqa: E731
-    assert gd.held_thing({**pm, "pose": list(odo), "cells_xy_m": [there(*tip)], "region_xy_m": []}, pose, walls)["cells"] == pytest.approx(np.array([tip]))
-    # somebody beside the box reaches farther out from it than it is painted; on a bare floor nothing is known
-    person = {**pm, "region_xy_m": [*pm["region_xy_m"], [tip[0] + 0.1, tip[1] - 0.3, 0.3, 0.5]]}
-    assert gd.held_thing(person, pose, walls)["known"] is False and gd.held_thing(pm, pose, np.zeros((0, 2)))["known"] is False
-    assert gd.held_thing({**pm, "map_cells": 3}, pose, np.zeros((0, 2)))["known"] is True
-    # seen behind, no way back: ahead, or aside
-    assert gd.by_hand(thing, pose, outline, 0.05)["move"] != "back"
-    for gone in (None, {"blocked": "unknown", "pose": list(pose), "cells_xy_m": [tip]}, {**pm, "cells_xy_m": None}):
-        assert gd.held_thing(gone, pose, walls) is None
-    assert gd.held_thing(pm, None, walls) is None
+
+def test_somebody_beside_an_aisles_wall_is_no_wall():
+    """Codex q134: between walls what is seen is painted no bigger than it is -- 0.30 m out from the wall was the map's."""
+    walls = np.array([(x / 20, 0.70) for x in range(-40, 60)])
+    seen = lambda y: gd.held_thing({"blocked": "occupied", "pose": [0.0, 0.0, 0.0], "cells_xy_m": [[1.1, y]], "region_xy_m": [[1.1, y, 0.4, 0.05]]})  # noqa: E731
+    known = lambda y, narrow: gd.by_hand(seen(y), (0.0, 0.0, 0.0), walls, OUTLINE, narrow=narrow)["known"]  # noqa: E731
+    assert not known(0.43, True) and known(0.63, True) and known(0.43, False)
+
+
+def test_the_move_told_runs_into_nothing_seen():
+    """Codex q134: looked at from a place put right since by 10 cm, "ahead" led into what stood 5 cm before the forks."""
+    def told(u, v, behind, a=0.025, b=0.05, pose=(0.0, 0.0, 0.0)):
+        return gd.by_hand(gd.held_thing({"blocked": "occupied", "pose": [5.0, 1.0, 0.0], "cells_xy_m": [[5.0 + u, 1.0 + v]],
+                                         "region_xy_m": [[5.0 + u, 1.0 + v, a, b]]}), pose, np.zeros((0, 2)), OUTLINE, behind)
+    for pose in ((0.0, 0.0, 0.0), (0.10, 0.0, 0.05)):
+        assert told(1.34, 0.10, 0.09, pose=pose)["move"] is None
+        back = told(1.34, 0.10, 2.0, pose=pose)
+        assert back["move"] == "back" and 1.34 + back["move_m"] - 0.0125 > 1.29 + 0.05
+    assert told(1.34, 0.0, 0.05, b=1.0)["move"] is None  # as wide as the truck: no move aside is told
+    assert told(-0.20, 0.0, 0.05)["move"] == "ahead" and told(0.3, 0.40, 2.0)["move"] == "ahead" and told(0.6, 0.40, 2.0)["move"] is None
 
 
 def test_a_wall_with_no_way_round_in_an_aisle_ends_the_goal_for_another_plan(monkeypatch):
@@ -2627,6 +2647,42 @@ def test_with_every_short_move_held_the_goal_ends_with_its_own_reason(monkeypatc
     assert len(tried) == len(set(tried)) == 12 and (rec["end"], rec["reason"]) == ("failed", "way_blocked")
     row = [leg["short_move"] is not None for leg in rec["legs"]]
     assert row[2:9] == [True, True, True, False, True, True, True]  # the way itself again after every third
+
+
+def test_what_held_a_short_move_is_what_is_told_from_then_on(monkeypatch):
+    """Codex q134: a short move was held by somebody, and the box the leg before it was held by was told."""
+    c, seen, told = _cornered_client(monkeypatch, opens=9.0), [], []
+    c.shut_now = lambda: bool(c.legs)
+    state, status = c.state, c.status
+    ahead = lambda: 1.2 + 0.01 * len(c.legs)  # noqa: E731 -- another thing at each leg
+
+    def permit():
+        return _stall(c.legs[-1], pose=[0.0, 0.0, 0.0], cells_xy_m=[[ahead(), 0.4]], region_xy_m=[[ahead(), 0.4, 0.05, 0.05]])["permit"]
+
+    async def said(gid, phase, timeout=5.0, **f):
+        told.append((phase, f))
+        if phase == "looking" and c.report["goto"]["goals"][-1]["legs"][-1]["short_move"]:
+            seen.append((c.held["cells"][0][0], ahead()))
+        return await status(gid, phase, timeout, **f)
+
+    c.status = said
+    c.state = lambda: {**state(), "permit": permit() if c.legs else {"limit_mps": 0.15, "direction": None, "blocked": None}}
+    rec = _go(c, 0.8)
+    assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and len(seen) > 3
+    assert all(was == pytest.approx(now) for was, now in seen)
+    assert told[-1][1]["held"]["ahead_m"] == pytest.approx(ahead(), abs=0.006) and told[-1][1]["held"]["known"] is False
+
+
+def test_words_for_a_person_end_no_goal(monkeypatch):
+    c, told = _blocked_client(monkeypatch, no_way_with_bars=True, creep=0.2, stall=_stall(1, pose=[0.0, 0.0, 0.0], cells_xy_m=[[1.3, 0.4]])), []
+
+    async def status(gid, phase, **f):
+        told.append((phase, f))
+    c.status = status
+    monkeypatch.setattr(gd, "by_hand", lambda *a: 1 / 0)
+    rec = _go(c, 9.0)
+    assert (rec["end"], rec["reason"]) == ("failed", "way_blocked") and "held" not in told[-1][1]
+    assert c.report["goto"]["warnings"][-1]["warning"] == "held_unsaid"
 
 
 def test_a_place_no_plan_can_begin_at_is_left_by_a_short_move(monkeypatch):
