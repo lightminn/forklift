@@ -153,7 +153,9 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     put = None if len(cam.faces) < 3 else seen_from(goes, last)
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
     home = seen_from(kept["began"], a["truth"])
-    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
+    onto = put and [b for b in cam.boards if past_edge_m(b, goes, None) <= 0.0]  # the place asked for is on one: judged by the one that stands there
+    edge = past_edge_m(cam.platform or onto[0], last, cam.shape) if onto else None
+    evidence = {"done": state["done"], "tries": [(t["stage"], t["s"], t["code"]) for t in state["tries"]], "put_off": put, "past_edge_m": None if edge is None else round(edge, 3), "tips_away_m": away, "home_off": home, "room_loaded": room_loaded,
                 "stood": stood(a["truth_path"], state["tries"]), "touched": touched or hit, "looks": cam.asked, "why": [x for x in a["page"]["out"].splitlines() if "중단" in x],
                 # the loop's cycles over 60 ms late [s after the last look was asked for, ms], and what the process stood still for itself
                 "late": [[since(cam.at, x["ns"] / 1e9), round(x["gap_ms"] or 0.0), x["ms"]] for x in a["slow"] if (x["gap_ms"] or 0.0) > 60.0][:20],
@@ -163,6 +165,16 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
     print("ROUND", json.dumps(evidence, ensure_ascii=False, default=str), flush=True)
     evidence["kit"] = kept.get("kit")
     return a, cam, evidence
+
+
+def past_edge_m(board, face, shape):
+    """How far the pallet's corners are past the edges of the platform as it stands ([x, y, rad, depth, width, ...]), its face at ``face``;
+    ``shape`` None: the face's middle alone."""
+    far = -math.inf
+    for a, b in [(0.0, 0.0)] if shape is None else [(u, v) for u in (0.0, shape.depth) for v in (-shape.width / 2, shape.width / 2)]:
+        u, v, _ = seen_from(board[:3], on(face, (a, b, 0.0)))
+        far = max(far, abs(u) - board[3] / 2, abs(v) - board[4] / 2)
+    return far
 
 
 def stood(path, tries):
@@ -199,7 +211,9 @@ def stages(k):
 def judge(a, cam, ev):
     assert ev["touched"] is None and a["page"]["code"] == 0, ev
     assert ev["done"][-1] == "home", ev
-    for x, y, w in (ev["put_off"], ev["home_off"]):  # the pallet where it was to go, the truck where it began
+    on_one = ev["past_edge_m"] is not None  # put on a platform: on it as it stands, wherever it was drawn (lead 2027-01-01)
+    assert not on_one or ev["past_edge_m"] <= 0.05, ev
+    for x, y, w in ([] if on_one else [ev["put_off"]]) + [ev["home_off"]]:  # the pallet where it was to go, the truck where it began
         assert math.hypot(x, y) < 0.35 and abs(math.degrees(w)) < 12.0, ev
     assert not a["r"].b.arbiter.armed and a["r"].b.arbiter.lease is None
 
@@ -386,14 +400,16 @@ def test_forks_not_at_the_platforms_height_end_the_round_only_where_they_do_not_
 @pytest.mark.parametrize("drawn, real, fast, moved", [
     (0.12, 0.12, 1.1, None), (0.17, 0.17, 0.9, None), (0.12, 0.09, 1.0, None), (0.08, 0.10, 1.0, None),
     (0.03, 0.03, 1.0, (0.10, 0.05, -3.5)), (0.03, 0.03, 1.0, (-0.08, -0.12, 5.0))])
-def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved, sees, cuts=None):  # noqa: F811
+def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, moved, sees, cuts=None, by_hand=None):  # noqa: F811
     """Up before it, straight in, down until the lift's current says it stands, off it and out, and the forks to the floor: also with the
     platform 3 cm lower or 2 cm higher than it is drawn. ``moved``: it stands so far (m on, m left, deg) from where it is drawn, and the
-    camera sees it, as on 2026-12-29; without it the camera sees none and the drawn one is gone by."""
+    camera sees it, as on 2026-12-29; without it the camera sees none, and the one on the map is gone by: the camera measured it once.
+    ``by_hand``: drawn by hand all the same; the round asks then, and goes on as it is pressed."""
+    by_hand = moved is not None if by_hand is None else by_hand
     lip, case, there = 0.05, ROUNDS["0-near"], tmp_path / "under_the_forks"
     drop = DROPS[case[4]]
     x, y, w = on((drop[0], drop[1], math.radians(drop[2])), (0.5 / 2 - lip, 0.0, 0.0))
-    platform = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": drawn}
+    platform = {"id": "p1", "pose": [x, y, w], "depth_m": 0.5, "width_m": 0.7, "surface_m": drawn, **({} if by_hand else {"measured": True})}
     if moved is not None:
         x, y, w = on((x, y, w), (moved[0], moved[1], math.radians(moved[2])))
 
@@ -416,7 +432,8 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
         f.platform_m = real
         return f
 
-    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks if sees else None, trouble=cuts,
+    asks = by_hand and moved is None
+    a, cam, ev = round_(run, tmp_path, case, platforms=[platform], then=surface, forks=forks if sees else None, trouble=cuts, calls=(("start",), ("next",)) if asks else (("start",),),
                         lift=("--lift-wired-reverse", "1", "--lift-open", f"{UP * fast:.6f}:{DOWN * fast:.6f}:0:{TOUCH_A}", *TOUCH, "--lift-platform", f"{real - UNDER_BLADES_M:.4f}:{there}"))
     path = [json.loads(q) for f in sorted((tmp_path / "logs").glob("*_pallet_put_*.jsonl")) for q in f.read_text().splitlines()]
     rows = np.array([[float(f[7]) / 1e9, float(f[3])] for f in (x_.split() for x_ in kept_axis(tmp_path).read_text().splitlines()) if len(f) >= 10])
@@ -437,6 +454,7 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
                                 "on_it": seen_from((x, y, w), cam.faces[-1][1]),
                                 "said": [m for m in path if m["e"] in ("on_platform", "over_platform", "platform_look")]}), flush=True)
     judge(a, cam, ev)
+    assert ("손으로 그린 플랫폼이 카메라에 안 보임" in a["page"]["out"]) is asks, ev
     if sees and real <= drawn:  # stopped over it: never pressed on at all
         assert press["on_it"]["top_a"] <= 1.2, press
     # what presses on a platform lifts the truck's front: the truck's own record ends at 1.6 to 1.7 A by the rule; at the rail's end 3.5 to 3.7
@@ -450,9 +468,15 @@ def test_a_pallet_is_put_down_on_a_platform(run, tmp_path, drawn, real, fast, mo
                for a_ in (0.0, cam.shape.depth) for b_ in (-cam.shape.width / 2, cam.shape.width / 2)]
     hangs = max(max(abs(p_) - 0.25, abs(q_) - 0.35) for p_, q_ in corners)
     print("HANGS_OVER_MM", round(hangs * 1000, 1), flush=True)
-    assert -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < (0.0 if moved is None else 0.03), (u, v, turn, hangs)
-    # seen 12 cm aside of where it is drawn, the truck may line up before it once more
-    assert spots in (["as_clicked"], *([["as_clicked"] * 2] if moved is not None else [])), spots
+    far = moved is not None and math.hypot(*moved[:2]) > 0.15 or moved is not None and abs(moved[2]) > 5.0  # as far off as a person may draw it: on it is what is asked
+    assert far or -0.25 + 0.02 < u < -0.25 + 0.10 and abs(math.degrees(turn)) < 6.0 and hangs < (0.0 if moved is None else 0.03), (u, v, turn, hangs)
+    # lined up anew before one seen elsewhere, twice at most; back once to look again for one not seen, and there from where the round is gone on with
+    assert set(spots) <= {"as_clicked"} and len(spots) <= (3 if moved is not None or asks else 2), spots
+
+
+@pytest.mark.slow
+def test_a_platform_drawn_by_hand_and_not_seen_is_put_on_when_a_person_says_so(run, tmp_path):  # noqa: F811
+    test_a_pallet_is_put_down_on_a_platform(run, tmp_path, 0.05, 0.05, 1.0, None, False, by_hand=True)
 
 
 BOARD = (2.36, 0.12, math.radians(11.0))  # the middle of its front edge on 2026-12-29: 0.80 m wide, 0.94 m deep, 3 cm high

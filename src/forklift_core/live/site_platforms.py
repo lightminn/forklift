@@ -113,7 +113,7 @@ def scanned(platform_id: str, said: dict, last: bool) -> list[dict]:
     past a side not seen); at the end (``last``) what it saw, and a way over the map keeps off that much more (goto_drive.map_for)."""
     seen = said["seen"]
     rows = [(*r[:5], r[5]) for r in seen] if last else [(*b, seen[k][5] if k < len(seen) else SIDES) for k, b in enumerate(said["off"])]
-    return [checked({"id": i, "pose": r[:3], "surface_m": said["surface_m"], "depth_m": r[3], "width_m": r[4], "unseen": r[5], "kept_off": not last, "measured": True})
+    return [checked({"id": i, "pose": r[:3], "surface_m": said["surface_m"], "depth_m": r[3], "width_m": r[4], "unseen": r[5], "kept_off": not last, "measured": last})
             for i, r in zip(scan_ids(platform_id), rows, strict=False)]
 
 

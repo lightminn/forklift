@@ -681,3 +681,11 @@ def test_the_sides_nobody_saw_go_with_their_platform():
     assert got["platforms"] == [rows[0], rows[2]] and got["platforms_unseen"] == [["back"], ["front"]]
     localized(send, platforms=rows)
     assert s.view(a)["localize"]["platforms_unseen"] == [[], []]
+
+
+def test_whether_the_camera_measured_a_platform_goes_with_it():
+    a, s, send = setup()
+    rows = [[1.0, 2.0, 0.0, 0.4, 0.6, 0.12], [1.0, None, 0.0, 0.4, 0.6, 0.12], [3.0, 2.0, 0.0, 0.4, 0.6, 0.12]]
+    for said, want in (([True, True, False], [True, False]), ([False, False, 1], [False, False]), ([True], [False, False]), (None, [False, False])):
+        localized(send, platforms=rows, **({} if said is None else {"platforms_measured": said}))
+        assert s.view(a)["localize"]["platforms_measured"] == want

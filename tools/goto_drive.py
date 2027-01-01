@@ -688,7 +688,6 @@ class GotoClient:
         self.asked: dict = {}  # goal_id -> when it was first seen
         self.status_task = None  # the last progress report (sent off the leg loop, Codex BC r1 P2-15)
         self.save = None  # main's report writer
-        self.platforms_measured = []  # of each of ``platforms()``, as last read: whether the camera put it on the map
         self.platforms_why = None  # why the platforms' file did not read, said once
         self.live, self.live_told, self.live_n = None, False, 0  # the place corrected while driving
         self.look_scans, self.map_yaw_step = G.look_settings(args.look_config)
@@ -1450,7 +1449,7 @@ class GotoClient:
         fields["look"], fields["taken"] = self.last_look(), self.place_id
         drawn = self.platforms()  # for the pallet tools, which plan their last metres themselves
         fields["platforms"], fields["platforms_unseen"] = [p[:6] for p in drawn], [list(p[6]) for p in drawn]
-        fields["platforms_measured"] = self.platforms_measured
+        fields["platforms_measured"] = [p[7] for p in drawn]
         if st == "accepted" and self.rivals:
             fields["candidates"] = [list(pose), *([float(v) for v in b.pose(s) or b.last] for b in self.rivals)]
             self.drawn = [*zip(fields["candidates"], [self.belief, *self.rivals], strict=True), *self.drawn][:64]
@@ -1459,8 +1458,8 @@ class GotoClient:
         return await self.send("goto_localize", timeout=timeout, **fields)
 
     def platforms(self) -> list:
-        """The platforms drawn on this map ([x, y, yaw, depth, width, surface, the sides nobody saw], the map frame), as the file is now: one drawn
-        or moved on the way counts from the next plan on. A file that does not read is said once, and driven without."""
+        """The platforms drawn on this map ([x, y, yaw, depth, width, surface, the sides nobody saw, whether the camera measured it], the map
+        frame), as the file is now: one drawn or moved on the way counts from the next plan on. A file that does not read is said once, and driven without."""
         from forklift_core.live.site_platforms import read_platforms
 
         got, why = read_platforms(Path(self.args.drive_map).resolve().parent, self.dmap.map_id)
@@ -1469,9 +1468,8 @@ class GotoClient:
             if why is not None:
                 self.report["goto"]["warnings"].append({"warning": "platforms_unreadable", "why": why, "t": time.time()})
                 print(f"PLATFORMS {why}", flush=True)
-        self.platforms_measured = [p.get("measured") is True for p in got]
         return [[*(float(v) for v in p["pose"]), *(float(p[k]) for k in ("depth_m", "width_m", "surface_m")),
-                 () if p.get("kept_off") else tuple(p.get("unseen", ()))] for p in got]
+                 () if p.get("kept_off") else tuple(p.get("unseen", ())), p.get("measured") is True] for p in got]
 
     def nearer_for(self, goal: dict, pose):
         """``way_search``'s, of an aisle's goal."""

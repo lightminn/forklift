@@ -1328,6 +1328,8 @@ def test_no_way_leads_over_what_may_go_on_past_a_side_nobody_saw(tmp_path, more,
     row = gd.GotoClient.map_for(c, {}, (truck_x, 2.5, 0.0)).grid().occupied[:, 50]
     assert row[4 * 20 + 10] and abs((np.flatnonzero(row).max() + 1) * 0.05 - blocked_to) <= 0.11  # the pad and the cells
     assert c.platforms()[0][:6] == [4.5, 2.5, 0.0, 1.0, 0.8, 0.03]  # its own size, to stand on and to show
+    sp.put(tmp_path, "m1", {"id": "b", "pose": [9.0, 9.0, 0.0], "surface_m": 0.03, "depth_m": 1.0, "width_m": 0.8, "measured": True})
+    assert [p[7] for p in c.platforms()] == [False, True]
 
 
 def test_a_platform_drawn_on_the_way_counts_from_the_next_plan_on(monkeypatch, tmp_path):
