@@ -2814,6 +2814,7 @@ def test_a_place_no_plan_can_begin_at_is_left_by_a_short_move(monkeypatch):
 
     c = _cornered_client(monkeypatch, opens=0.0)
     plan, tight = hybrid_astar.plan_hybrid_astar, [False, True, False]
+    monkeypatch.setattr(gd, "rest_of", lambda *a: None)  # the look found it off its way
 
     def near_a_wall(*a, **k):
         got = plan(*a, **k)
@@ -2833,6 +2834,7 @@ def test_a_short_moves_own_end_is_not_the_goals(monkeypatch):
 
     c = _cornered_client(monkeypatch, opens=0.0)
     plan, tight = hybrid_astar.plan_hybrid_astar, [True, False]
+    monkeypatch.setattr(gd, "rest_of", lambda *a: None)  # the look found it off its way
     c.args.look_m = 9.0
 
     def at_first(*a, **k):
