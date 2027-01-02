@@ -23,7 +23,8 @@ company's sizes times 0.521. Mock only; the truck has run none of it.
   took 34 legs and 900 s.
 - **A truck that drove on is not taken to the hall's other end** for a look that fits a little better there.
 - **A short way on** (4 m since it was last held) the place the wheels came to is kept with 0.55 of the look on the walls, within 10 cm and 2 deg of
-  where the encoders came to: three runs stood at the right place for five minutes, until a person was called.
+  where the encoders came to: three runs stood at the right place for five minutes, until a person was called. It spoke in 4 of the 72 runs below, all
+  of them done.
 
 ## What does not go
 
@@ -47,7 +48,7 @@ same rooms with the bundle's code (7e5fbb35a). Time: all rounds of a run, its me
 | `trailer`, two out | 0 of 12 | 9 of 12 | 0 | 3 | 493 s | 2.4, 7.9 cm |
 | `trailer`, two in | 4 of 12 at the most | 5 of 12 | 2 | 5 | 445 s | 2.2, 4.7 cm |
 
-`stations` from 10 to 22 cm: 6 of 6 (seeds 401 to 406), 296 s, put 2.8 cm off. Rooms 413 to 418, two commits before: `aisle` 5 of 6, `row` 6 of 6, `scattered` 5 of 6, `stations` 11 of 12, `trailer`
+`stations` from 10 to 22 cm: 6 of 6 (seeds 401 to 406), 296 s, put 2.8 cm off. New rooms 413 to 418 (and 404 again for the aisle and the trailer), before the last rule about the truck's place: `aisle` 5 of 6, `row` 6 of 6, `scattered` 5 of 6, `stations` 11 of 12, `trailer`
 out 5 of 6, in 4 of 6.
 
 Of the 12 rooms two were put in by 7: twice the load touched the one beside or behind it. Of the other five, three were held by the wall or the one drive in
