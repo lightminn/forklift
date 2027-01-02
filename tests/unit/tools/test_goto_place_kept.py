@@ -316,6 +316,60 @@ def test_a_short_way_on_it_is_kept_with_less_where_the_wheels_came_to(reason, sh
     assert c.matcher.driven_at_accept == pytest.approx(d["wheel"][0][4])  # no new reference
 
 
+def test_such_looks_one_after_the_other_do_not_walk_off():
+    """Codex q142 P1: 8 cm on at each look, the truck standing still: an arrival 24 cm off."""
+    c, look, d = _round("little_in_view")
+    _answered(c, "degenerate", 0.63, 0.08)
+    at = float(d["pose"][1][0])
+    assert look(1) == "accepted" and c.belief.pose(c.state())[0] == pytest.approx(at + 0.08, abs=0.02)
+    asked = c.look_map
+
+    async def farther(*a):  # the next answer is 8 cm on from there
+        got = await asked(*a)
+        x, y, yaw = c.at_belief.correction
+        c.at_belief = gd.dataclasses.replace(c.at_belief, correction=(at + 0.16 - c.at_belief.rear[0], y, yaw))
+        return got
+
+    c.look_map = farther
+    assert look(1) == "refused" and c.belief.pose(c.state())[0] == pytest.approx(at + 0.08, abs=0.02)
+
+
+def test_of_such_places_the_one_near_enough_is_taken():
+    """Codex q142 P2: a little more on the walls 12 cm on, and both were let go."""
+    c, look, d = _round("little_in_view")
+    _answered(c, "degenerate", 0.63)
+    asked = c.look_map
+
+    async def both(*a):
+        got = await asked(*a)
+        x, y, yaw = c.at_belief.correction
+        c.weak = [gd.dataclasses.replace(c.at_belief, correction=(x + 0.12, y, yaw), stats={**c.at_belief.stats, "inlier_fraction": 0.65})]
+        return got
+
+    c.look_map = both
+    assert look(1) == "accepted" and c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
+@pytest.mark.parametrize("share, kept", [(0.85, "where_it_drove_to"), (0.97, None)])
+def test_another_end_that_fits_half_again_as_well_is_gone_to_all_the_same(share, kept):
+    """Codex q142 P1: accepted 3 m off with 0.93, and 0.60 where the truck was believed to be was taken before it."""
+    c, look, _ = _round("turned_more")
+    c.found = True
+    asked = c.look_map
+
+    async def look_map(*a):
+        got = await asked(*a)
+        r = got.result
+        c.at_belief, c.weak = gd.dataclasses.replace(c.at_belief, reason="degenerate", stats={**r.stats, "inlier_fraction": 0.6}), []
+        return gd.dataclasses.replace(got, result=gd.dataclasses.replace(r, stats={**r.stats, "inlier_fraction": share}))
+
+    async def none(*a):
+        return None
+
+    c.look_map, c.look_low = look_map, none
+    assert look(1, spoil=_moved_on(0.35)) == "accepted" and c.said["look"]["kept"] == kept
+
+
 @pytest.mark.parametrize("why", ["far_on", "pushed", "off_the_count", "hardly_any", "ruled_out"])
 def test_with_less_of_the_look_it_is_refused_where_the_wheels_do_not_vouch_for_it(why):
     c, look, _ = _round("little_in_view")

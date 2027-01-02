@@ -1290,7 +1290,7 @@ class GotoClient:
             if low is None and self.shown is not None and (told := await self.look_told(m, scans, at, path, rec)) is not None:
                 res, others = told.result, []
         drove = self.drove_here(path)
-        kept, others = self.keep_place(m, res, others, wheels, path, rec, drove)
+        kept, others = self.keep_place(m, res, others, wheels, path, rec, drove, 0.0 if aside is None else self.G.share_of(aside[0]))
         if aside is not None and kept is None and res is None:
             res, others = aside  # not held where it drove to at all
         elif aside is not None:
@@ -1419,7 +1419,7 @@ class GotoClient:
         b = self.belief
         return (b.armed_m > 0.0 and b.hand_m <= HAND_M) or (self.drove_path is not None and path - self.drove_path <= HAND_M)
 
-    def keep_place(self, m, res, others: list, wheels, path: float, rec: dict, drove: bool) -> tuple:
+    def keep_place(self, m, res, others: list, wheels, path: float, rec: dict, drove: bool, aside: float = 0.0) -> tuple:
         """``(kept, others)`` (lead 2026-12-23): the wheels' place speaks where the scans alone leave the truck standing
         (demonstration mock 2026-12-23, the pallet lifted and nobody at the page: 2 rounds of 5 ended there).
 
@@ -1456,15 +1456,24 @@ class GotoClient:
                 and self.G.share_of(r) >= KEPT_SHARE and not self.ruled_out(self.G.place_of(r)) and not beyond_bound(m, self.G.place_of(r), wheels, path)]
         since = path - max(float(m.driven_at_accept), self.live_path)
         if not weak and drove and not held and since <= DROVE_LITTLE_M:
-            near = [r for r in [self.at_belief, *self.weak] if r is not None and r.status == "refused" and r.reason in (*UNSURE, "few_inliers", "large_residual")
-                    and self.G.share_of(r) >= LITTLE_SHARE and not self.ruled_out(self.G.place_of(r)) and not beyond_bound(m, self.G.place_of(r), wheels, path)]
-            best = max(near, key=self.G.share_of, default=None)
-            at = None if best is None else self.G.place_of(best)
-            if (at is not None and math.dist(at[:2], believed[:2]) <= LOW_SHIFT_M and abs(math.remainder(at[2] - believed[2], 2 * math.pi)) <= LITTLE_RAD
-                    and not any(s >= LOW_RIVAL * self.G.share_of(best) and not self.G.same_place(q, at) and not self.ruled_out(q)
-                                and not beyond_bound(m, q, wheels, path) for q, s in self.map_elsewhere)):
-                warn("where_it_drove_to", share=self.G.share_of(best), path_m=round(since, 2), reason=best.reason)
-                return best, []
+            # measured from where the encoders came to since it was last held, not from one such look to the next (Codex q142)
+            held_at = (float(m.driven_at_accept), self.live_path)
+            if getattr(self, "little_from", None) is None or self.little_from[0] != held_at:
+                self.little_from = held_at, self.belief.corr
+            came = compose(self.little_from[1], compose(invert(self.stood_at[0]), wheels))
+
+            def there(r):
+                at, share = self.G.place_of(r), self.G.share_of(r)
+                return (r.status == "refused" and r.reason in (*UNSURE, "few_inliers", "large_residual") and share >= LITTLE_SHARE
+                        and share * WRONG_ALL_ALONG > aside and not self.ruled_out(at) and not beyond_bound(m, at, wheels, path)
+                        and math.dist(at[:2], came[:2]) <= LOW_SHIFT_M and abs(math.remainder(at[2] - came[2], 2 * math.pi)) <= LITTLE_RAD
+                        and not any(s >= LOW_RIVAL * share and not self.G.same_place(q, at) and not self.ruled_out(q)
+                                    and not beyond_bound(m, q, wheels, path) for q, s in self.map_elsewhere))
+
+            near = max((r for r in [self.at_belief, *self.weak] if r is not None and there(r)), key=self.G.share_of, default=None)
+            if near is not None:
+                warn("where_it_drove_to", share=self.G.share_of(near), path_m=round(since, 2), reason=near.reason)
+                return near, []
         if not weak:
             return None, others
         # the belief's own, unless another is clearly better (the one place 0.63 m out of the count had such a one beside it)
