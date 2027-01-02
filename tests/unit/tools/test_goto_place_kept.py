@@ -291,11 +291,47 @@ def test_it_is_kept_however_the_look_failed_to_settle_there(reason, kept):
         assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
 
 
+def _answered(c, reason, share, off=0.0):
+    """The look at the belief's place refused for ``reason``, ``share`` of it on the walls ``off`` metres on; nothing elsewhere."""
+    asked = c.look_map
+
+    async def look_map(*a):
+        got = await asked(*a)
+        r, (x, y, yaw) = c.at_belief, c.at_belief.correction
+        c.at_belief = gd.dataclasses.replace(r, reason=reason, correction=(x + off, y, yaw), stats={**r.stats, "inlier_fraction": share})
+        c.weak = []
+        return got
+
+    c.look_map = look_map
+
+
+@pytest.mark.parametrize("reason, share", [("degenerate", 0.688), ("few_inliers", 0.597), ("large_residual", 0.886)])
+def test_a_short_way_on_it_is_kept_with_less_where_the_wheels_came_to(reason, share):
+    """Three mock runs of the company's scenarios, 2027-01-02: at the right place, 0.7 to 3 m on, and refused for five minutes."""
+    c, look, d = _round("little_in_view")
+    _answered(c, reason, share)
+    assert look(1) == "accepted" and c.said["look"]["kept"] == "where_it_drove_to"
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+    assert c.matcher.driven_at_accept == pytest.approx(d["wheel"][0][4])  # no new reference
+
+
+@pytest.mark.parametrize("why", ["far_on", "pushed", "off_the_count", "hardly_any", "ruled_out"])
+def test_with_less_of_the_look_it_is_refused_where_the_wheels_do_not_vouch_for_it(why):
+    c, look, _ = _round("little_in_view")
+    _answered(c, "few_inliers", 0.5 if why == "hardly_any" else 0.6, 0.2 if why == "off_the_count" else 0.0)
+    if why == "far_on":
+        c.belief.path_m += gd.DROVE_LITTLE_M
+    elif why == "ruled_out":
+        c.ruled_out = lambda q: True
+    assert look(1, hand=0.3 if why == "pushed" else 0.0) == "refused" and c.said["look"]["kept"] is None
+
+
 @pytest.mark.parametrize("why", ["few_on_the_walls", "far_from_the_wheels", "map_not_asked"])
 def test_it_is_refused_as_ever_where_the_place_does_not_hold(why, monkeypatch):
     c, look, _ = _round("little_in_view")
     if why == "few_on_the_walls":
         monkeypatch.setattr(gd, "KEPT_SHARE", 0.999)
+        monkeypatch.setattr(gd, "LITTLE_SHARE", 0.999)
     elif why == "far_from_the_wheels":
         c.stood_at = (gd.compose((1.5, 0.0, 0.0), c.belief.corr), 0)
     st = look(1, everywhere=why != "map_not_asked", whole=why != "map_not_asked")

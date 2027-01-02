@@ -74,6 +74,10 @@ KEPT_SHARE = 0.7
 ELSEWHERE_M, ELSEWHERE_RAD = 1.0, math.radians(45.0)  # no encoders are this far out since the last look: another end of a room that looks alike
 WRONG_ALL_ALONG = 1.5  # but that other end has this many times the look on its walls: the place it set out from was the wrong end
 UNSURE = ("degenerate", "wide_cycle", "not_converged", "not_unique")  # refused for how the match settled, not for what lies on the walls
+# This little driven since a look or a scan held it, the encoders are out by less than such a match may be: with this much of the look on the walls
+# within LOW_SHIFT_M of where they came to, and no place better, the truck is there, however the match failed to settle (company scenarios
+# 2027-01-02: three runs stood at the right place for five minutes with 0.60 to 0.89 of it, until a person was called)
+DROVE_LITTLE_M, LITTLE_SHARE, LITTLE_RAD = 4.0, 0.55, math.radians(2.0)
 # and with this much of it, where the encoders carried it to and the scans hold it every way: a room that changed since its map
 # was made, or its raised seats met on another step. 0.44 to 0.59 at the truth over 200 looks of 2026-12-30, refused for minutes;
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
@@ -1426,7 +1430,8 @@ class GotoClient:
         - ``kept``: no match was accepted, and at the belief one was refused for how it settled alone
           (``UNSURE``: too little in view one way, or to and fro between two poses) with KEPT_SHARE of the look on the walls. Past the matcher's own ``lost_m`` (10 m)
           without an accepted one, standing or on the way (HIL 2026-12-27: matched each second into a trailer, and refused
-          in it for the 10 m since the last stand outside), only as ``goes_on`` says.
+          in it for the 10 m since the last stand outside), only as ``goes_on`` says. With less of it, or not settled otherwise, a short way
+          on (``DROVE_LITTLE_M``) and where the encoders came to.
 
         Said in ``rec["kept"]`` and the report's warnings. A rival nearer than the encoders' bound is asked for still."""
         believed = rec.get("believed")
@@ -1449,6 +1454,17 @@ class GotoClient:
             return None, others
         weak = [r for r in [self.at_belief, *self.weak] if r is not None and r.status == "refused" and r.reason in UNSURE
                 and self.G.share_of(r) >= KEPT_SHARE and not self.ruled_out(self.G.place_of(r)) and not beyond_bound(m, self.G.place_of(r), wheels, path)]
+        since = path - max(float(m.driven_at_accept), self.live_path)
+        if not weak and drove and not held and since <= DROVE_LITTLE_M:
+            near = [r for r in [self.at_belief, *self.weak] if r is not None and r.status == "refused" and r.reason in (*UNSURE, "few_inliers", "large_residual")
+                    and self.G.share_of(r) >= LITTLE_SHARE and not self.ruled_out(self.G.place_of(r)) and not beyond_bound(m, self.G.place_of(r), wheels, path)]
+            best = max(near, key=self.G.share_of, default=None)
+            at = None if best is None else self.G.place_of(best)
+            if (at is not None and math.dist(at[:2], believed[:2]) <= LOW_SHIFT_M and abs(math.remainder(at[2] - believed[2], 2 * math.pi)) <= LITTLE_RAD
+                    and not any(s >= LOW_RIVAL * self.G.share_of(best) and not self.G.same_place(q, at) and not self.ruled_out(q)
+                                and not beyond_bound(m, q, wheels, path) for q, s in self.map_elsewhere)):
+                warn("where_it_drove_to", share=self.G.share_of(best), path_m=round(since, 2), reason=best.reason)
+                return best, []
         if not weak:
             return None, others
         # the belief's own, unless another is clearly better (the one place 0.63 m out of the count had such a one beside it)
@@ -1456,7 +1472,6 @@ class GotoClient:
         near = weak[0] if self.G.as_good(weak[0], best) else best
         if held and not (drove and self.G.as_good(near, res)):
             return None, others
-        since = path - max(float(m.driven_at_accept), self.live_path)
         if since >= m.cfg.lost_m and not self.goes_on(self.G.place_of(near)):
             return None, others
         warn("too_little_in_view", share=self.G.share_of(near), path_m=round(since, 2), out=self.go_out)
