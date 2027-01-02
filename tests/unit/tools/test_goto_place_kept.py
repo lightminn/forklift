@@ -85,7 +85,7 @@ def _round(case: str, settled: int | None = 0):
     c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
     c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path, c.drove_path = [], False, 0, None, None, 0.0, None
     c.live_path, c.seen_at, c.narrow_to, c.go_out = 0.0, [], None, None
-    c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
+    c.sure, c.told, c.best, c.map_elsewhere, c.weak = False, None, None, [], []
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
@@ -172,6 +172,111 @@ def test_a_place_the_scans_fit_with_too_little_in_view_is_kept():
     # no fresh place: the path since the last one goes on counting, for the permit and for LOST_M
     assert c.last_fix["status"] == "accepted" and c.last_fix["driven_m"] == fixed
     assert c.matcher.driven_at_accept == pytest.approx(d["wheel"][0][4]) and c.kept_path == c.belief.path_m
+
+
+def test_such_a_place_is_kept_in_a_room_changed_since_its_map():
+    """A mock round of 2027-01-02: 0.73 of the look on the walls where the truck was, and it stood there until a person was called."""
+    c, look, d = _round("little_in_view")
+
+    def stands_there_now(r):
+        r = r.copy()
+        r[540:684] -= 0.5  # a fifth of the turn, half a metre nearer
+        return np.where(r > 0.3, r, np.nan)
+
+    assert look(1, spoil=stands_there_now) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+    share = next(row[3] for row in c.report["goto"]["looks"][-1]["map_tried"] if row[0] == "scan")
+    assert 0.7 <= share < 0.75
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
+@pytest.mark.parametrize("off, taken", [(0.2, True), (0.5, False)])
+def test_of_two_places_weakly_held_the_one_clearly_better_is_kept(off, taken):
+    """Codex q139 P1: 0.73 at the belief, 0.95 a hand's breadth on, both ``degenerate``: an arrival would be said at the worse. Farther than the
+    encoders may be out it is none."""
+    c, look, d = _round("little_in_view")
+    asked = c.look_map
+
+    async def look_map(*a):
+        got = await asked(*a)
+        true, (x, y, yaw) = c.at_belief, c.at_belief.correction
+        c.at_belief = gd.dataclasses.replace(true, stats={**true.stats, "inlier_fraction": 0.73})
+        c.weak = [gd.dataclasses.replace(true, correction=(x + off, y, yaw), stats={**true.stats, "inlier_fraction": 0.95})]
+        return got
+
+    c.look_map = look_map
+    assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+    x, y, yaw = (float(v) for v in d["pose"][1])
+    assert c.belief.pose(c.state()) == pytest.approx((x + off if taken else x, y, yaw), abs=0.05)
+
+
+@pytest.mark.parametrize("there, far, drawn", [(0.50, 0.38, "there"), (0.337, 0.342, "there"), (0.337, 0.60, "far")])
+def test_the_place_drawn_for_a_person_is_the_best_of_all_asked_from(there, far, drawn):
+    """A mock round of 2027-01-02: the wheels' place lost, half of the walls hidden. 0.50 of the look lay on the walls where the truck had last
+    been seen, and a place 8 m off and turned round was drawn with 0.38; in another 0.337 there and 0.342 at one 5.7 m off."""
+    c, look, d = _round("little_in_view")
+    asked = c.G.localize_map
+
+    def told(*a, **k):
+        got, status = asked(*a, **k)
+        r = gd.dataclasses.replace(next(r for n, r in got.tried if n == "last"), status="refused", reason="few_inliers")
+        off = gd.dataclasses.replace(r, rear=(-3.8, 0.5, 3.14), correction=(0.0, 0.0, 0.0), stats={**r.stats, "inlier_fraction": far})
+        return c.G.Localized(None, None, [("last", gd.dataclasses.replace(r, stats={**r.stats, "inlier_fraction": there})), ("map", off)]), status
+
+    c.G = types.SimpleNamespace(**{**vars(G), "localize_map": told})
+    c.belief.pose(_state(d["wheel"][0]))
+    d["wheel"][1][3] += 1  # the wheels' place began anew
+    assert look(1) == "refused"
+    assert c.best["pose"] == pytest.approx(tuple(d["pose"][1]) if drawn == "there" else (-3.8, 0.5, 3.14), abs=0.05)
+
+
+@pytest.mark.parametrize("found_by", ["wheels", "map"])
+def test_a_better_place_speaks_whichever_search_came_to_it(found_by, monkeypatch):
+    """Codex q140 P1: asked from the encoders' place alone it was let go beside the belief's."""
+    c, look, d = _round("little_in_view")
+    asked = gd.GotoClient.look_map
+
+    async def look_map(self, m, named, scans, path, rec):
+        localize = self.G.localize_map
+
+        def told(*a, **k):
+            got, status = localize(*a, **k)
+            near = next(r for n, r in got.tried if n == "scan")
+            x, y, yaw = near.correction
+            got.tried[:] = [("scan", gd.dataclasses.replace(near, stats={**near.stats, "inlier_fraction": 0.73})),
+                            (found_by, gd.dataclasses.replace(near, correction=(x + 0.2, y, yaw), stats={**near.stats, "inlier_fraction": 0.95}))]
+            return got, status
+        monkeypatch.setattr(self.G, "localize_map", told)
+        return await asked(self, m, named, scans, path, rec)
+
+    c.look_map = lambda *a: look_map(c, *a)
+    assert look(1) == "accepted"
+    assert c.belief.pose(c.state())[0] == pytest.approx(float(d["pose"][1][0]) + 0.2, abs=0.05)
+
+
+def test_a_place_the_operator_ruled_out_is_not_kept():
+    """Codex q140 P1: of two places 0.2 m apart they said which, and the next look settled badly at the other."""
+    c, look, d = _round("little_in_view")
+    c.ruled_out = lambda q: True
+    assert look(1) == "refused" and c.said["look"]["kept"] is None
+
+
+@pytest.mark.parametrize("reason, kept", [("wide_cycle", True), ("not_converged", True), ("not_unique", True), ("few_inliers", False)])
+def test_it_is_kept_however_the_look_failed_to_settle_there(reason, kept):
+    """A mock round of 2027-01-02: 0.76 of the look on the walls at the right place, the match going to and fro between two poses, and it was
+    refused for five minutes."""
+    c, look, d = _round("little_in_view")
+    asked = c.look_map
+
+    async def look_map(*a):
+        got = await asked(*a)
+        c.at_belief, c.weak = gd.dataclasses.replace(c.at_belief, reason=reason), []
+        return got
+
+    c.look_map = look_map
+    assert (look(1) == "accepted") is kept
+    if kept:
+        assert c.said["look"]["kept"] == "too_little_in_view"
+        assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
 
 
 @pytest.mark.parametrize("why", ["few_on_the_walls", "far_from_the_wheels", "map_not_asked"])
@@ -295,7 +400,7 @@ def test_with_nothing_to_go_by_the_last_place_is_drawn_for_them_to_put_right():
     """An encoder restart, and a search of the map that ran out of time: no place at all had been tried."""
     c, _look, _d = _lost()
     c.best = None
-    c.keep_best([None], (), c.belief.path_m)
+    c.keep_best([None], c.belief.path_m)
     assert c.best["pose"] == pytest.approx(c.belief.last, abs=1e-3) and c.best["share"] == 0.0
 
 

@@ -67,8 +67,11 @@ DOUBT_S = 5.0  # between the looks for a truck that may not be where it is drawn
 ROLLED_M = 1.0
 HAND_M = 0.05  # wheel path with the truck disarmed that says somebody pushed it: more than a stop's last roll
 # the place the wheels carried is kept without an accepted match when this much of the look lies on the walls there: the
-# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22)
-KEPT_SHARE = 0.8
+# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22). In 120 mock rooms changed since their map, asked
+# from as far off as the encoders may be, 3 of 930 such looks with 0.7 and more were 10 cm or 2 deg out, by 12 cm at the most; of the 519
+# ``degenerate`` ones with less 11 were, by 63 cm (docs/plans/2027-01-02-rooms-changed-since-their-map.md)
+KEPT_SHARE = 0.7
+UNSURE = ("degenerate", "wide_cycle", "not_converged", "not_unique")  # refused for how the match settled, not for what lies on the walls
 # and with this much of it, where the encoders carried it to and the scans hold it every way: a room that changed since its map
 # was made, or its raised seats met on another step. 0.44 to 0.59 at the truth over 200 looks of 2026-12-30, refused for minutes;
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
@@ -768,6 +771,7 @@ class GotoClient:
         self.found = False  # a look at the whole map found the truck, and its place was followed since (``found_here``)
         self.drove_path = None  # the wheels' path where the last settled look found the truck driven to (``drove_here``)
         self.at_belief = None  # the last whole-map look's match at the belief
+        self.weak = []  # every match of the last whole-map look but the belief's own
         self.map_elsewhere = []  # where the whole map's own places came to, and how much of the look lies on the walls there
         self.kept_path = 0.0  # the wheels' path at the last look that kept the place (``keep_place``)
         self.seen_at, self.narrow_to, self.go_out = [], None, None  # where the map was matched; a narrow goal's place; ``way_out``'s
@@ -1252,7 +1256,7 @@ class GotoClient:
             # where the scans fit about the wheels' place, not the encoders' own guess (Codex P2: an arrival said 0.17 m
             # off). No new reference: the path since the last accepted look goes on counting for the permit
             since = self.belief.fix_driven
-            place = self.G.fits_at(kept)
+            place = self.G.place_of(kept)
             self.belief.set(place, at)
             self.belief.fix_driven = since
             self.belief.pose(at)
@@ -1313,7 +1317,7 @@ class GotoClient:
                 self.best = None  # of where it stood
                 return "left"
             self.refused_row += 1
-            self.keep_best([near, *(r for _n, r in (getattr(got, "tried", None) or ()))], self.map_elsewhere if "map" in rec else (), path)
+            self.keep_best([near, *(r for _n, r in (getattr(got, "tried", None) or ())), *(self.weak if "map" in rec else ())], path)
             if "aside" in rec:
                 self.best = {**rec["aside"], "path": path}
             rec.pop("kept", None)
@@ -1377,8 +1381,8 @@ class GotoClient:
           ``kept`` when it holds only at such a place, clearly better or not at all: with the drive armed for the way
           since the last settled look, not pushed by hand, and one place known before it. The first look of a session,
           and the one after the operator's word, ask as ever.
-        - ``kept``: no match was accepted, and at the belief one was refused for too little in view alone
-          (``degenerate``) with KEPT_SHARE of the look on the walls. Past the matcher's own ``lost_m`` (10 m)
+        - ``kept``: no match was accepted, and at the belief one was refused for how it settled alone
+          (``UNSURE``: too little in view one way, or to and fro between two poses) with KEPT_SHARE of the look on the walls. Past the matcher's own ``lost_m`` (10 m)
           without an accepted one, standing or on the way (HIL 2026-12-27: matched each second into a trailer, and refused
           in it for the 10 m since the last stand outside), only as ``goes_on`` says.
 
@@ -1399,14 +1403,19 @@ class GotoClient:
                 warn("others_too_far", others=[[round(float(v), 3) for v in q] for q in far])
                 others = [q for q in others if q not in far]
             return None, others
-        near = self.at_belief if "map" in rec else None  # the whole map was asked first
-        if (near is None or near.status != "refused" or near.reason != "degenerate"
-                or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, self.G.fits_at(near), wheels, path)):
+        if "map" not in rec:  # the whole map is asked first
             return None, others
+        weak = [r for r in [self.at_belief, *self.weak] if r is not None and r.status == "refused" and r.reason in UNSURE
+                and self.G.share_of(r) >= KEPT_SHARE and not self.ruled_out(self.G.place_of(r)) and not beyond_bound(m, self.G.place_of(r), wheels, path)]
+        if not weak:
+            return None, others
+        # the belief's own, unless another is clearly better (the one place 0.63 m out of the count had such a one beside it)
+        best = max(weak, key=self.G.share_of)
+        near = weak[0] if self.G.as_good(weak[0], best) else best
         if held and not (drove and self.G.as_good(near, res)):
             return None, others
         since = path - max(float(m.driven_at_accept), self.live_path)
-        if since >= m.cfg.lost_m and not self.goes_on(self.G.fits_at(near)):
+        if since >= m.cfg.lost_m and not self.goes_on(self.G.place_of(near)):
             return None, others
         warn("too_little_in_view", share=self.G.share_of(near), path_m=round(since, 2), out=self.go_out)
         return near, []
@@ -1459,6 +1468,7 @@ class GotoClient:
         self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
         self.map_elsewhere = [(tuple(float(a) + float(b) for a, b in zip(r.rear, r.correction, strict=True))
                                if r.status == "refused" else r.rear, self.G.share_of(r)) for n, r in got.tried if n == "map"]
+        self.weak = [r for n, r in got.tried if n != "scan"]
         rec.update(map=status, map_s=round(time.monotonic() - t0, 2), map_tried=[
             [n, r.status, r.reason, r.stats.get("inlier_fraction"), [round(float(v), 3) for v in r.rear]]
             for n, r in got.tried])
@@ -1512,12 +1522,15 @@ class GotoClient:
         return self.G.Localized("scan", res) if ok else self.G.Localized("told", dataclasses.replace(
             res, status="accepted", reason="told", rear=tuple(believed), correction=(0.0, 0.0, 0.0)))
 
-    def keep_best(self, tried, elsewhere, path: float) -> None:
-        """Of the looks refused from this stand, the place most of the scans lie on the walls at, for the operator to say whether it is there."""
-        best = self.best if self.best is not None and path - self.best["path"] <= HAND_M else None
-        for at, share in [*((self.G.place_of(r), self.G.share_of(r)) for r in tried if r is not None and "inlier_fraction" in r.stats), *elsewhere]:
-            if not self.ruled_out(at) and (best is None or share > best["share"]):
-                best = {"pose": [round(float(v), 4) for v in at], "share": round(float(share), 3), "path": path}
+    def keep_best(self, tried, path: float) -> None:
+        """Of the looks refused from this stand, the place most of the scans lie on the walls at, for the operator to say whether it is there;
+        of those about as good, the one nearest to where the truck was last taken to be (mock 2027-01-02: 0.342 drew one 5.7 m off, 0.337 there)."""
+        was = [self.best] if self.best is not None and path - self.best["path"] <= HAND_M else []
+        at = [*was, *({"pose": [round(float(v), 4) for v in self.G.place_of(r)], "share": round(float(self.G.share_of(r)), 3), "path": path}
+                      for r in tried if r is not None and "inlier_fraction" in r.stats and not self.ruled_out(self.G.place_of(r)))]
+        best, last = max(at, key=lambda b: b["share"], default=None), self.belief.last
+        if best is not None and last is not None:
+            best = min((b for b in at if b["share"] >= self.G.SHOWN_AS_GOOD * best["share"]), key=lambda b: pose_gap(b["pose"], last))
         if best is None:  # nothing to go by at all: where it last was, for them to put right
             at = self.belief.last or (self.shown[1].last if self.shown is not None else next((p for _n, p in getattr(self, "seeds", ())), None))
             best = None if at is None else {"pose": [round(float(v), 4) for v in at], "share": 0.0, "path": path}
