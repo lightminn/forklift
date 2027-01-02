@@ -214,7 +214,7 @@ def test_a_scenario(run, tmp_path, monkeypatch, name, seed):  # noqa: F811
     things = [*s["blocks"], *came]
     print("COMPANY_ROOM", name, seed, "came", len(came), "gone", len(gone), "unknown", round(float((grid[12:-12, 12:-12] < 0).mean()), 3), flush=True)
     a, cam, ev = round_(run, tmp_path, ((gx, gy, math.degrees(gw)), (0.0, 0.0, 0.0), rng.uniform(-0.5, 0.5) * BEND, None, name), calls=tuple(calls), then=watch, seed=seed,
-                        zone=s.get("zone", [left - 0.6, right + 0.6, low - 0.6, top + 0.6]), room=things, kept_blocks=things, platforms=platforms, time_s=5000.0, **lift)
+                        zone=s.get("zone", [left - 0.6, right + 0.6, low - 0.6, top + 0.6]), room=things, kept_blocks=things, platforms=platforms, time_s=5000.0, through=False, **lift)
     time.sleep(0.2)
     lain = [face for (_, was), (_, face) in zip(cam.faces, cam.faces[1:], strict=False) if was is None and face is not None]
     hit = []
