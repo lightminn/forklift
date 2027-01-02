@@ -1523,11 +1523,14 @@ class GotoClient:
             res, status="accepted", reason="told", rear=tuple(believed), correction=(0.0, 0.0, 0.0)))
 
     def keep_best(self, tried, path: float) -> None:
-        """Of the looks refused from this stand, the place most of the scans lie on the walls at, for the operator to say whether it is there."""
-        best = self.best if self.best is not None and path - self.best["path"] <= HAND_M else None
-        for at, share in [(self.G.place_of(r), self.G.share_of(r)) for r in tried if r is not None and "inlier_fraction" in r.stats]:
-            if not self.ruled_out(at) and (best is None or share > best["share"]):
-                best = {"pose": [round(float(v), 4) for v in at], "share": round(float(share), 3), "path": path}
+        """Of the looks refused from this stand, the place most of the scans lie on the walls at, for the operator to say whether it is there;
+        of those about as good, the one nearest to where the truck was last taken to be (mock 2027-01-02: 0.342 drew one 5.7 m off, 0.337 there)."""
+        was = [self.best] if self.best is not None and path - self.best["path"] <= HAND_M else []
+        at = [*was, *({"pose": [round(float(v), 4) for v in self.G.place_of(r)], "share": round(float(self.G.share_of(r)), 3), "path": path}
+                      for r in tried if r is not None and "inlier_fraction" in r.stats and not self.ruled_out(self.G.place_of(r)))]
+        best, last = max(at, key=lambda b: b["share"], default=None), self.belief.last
+        if best is not None and last is not None:
+            best = min((b for b in at if b["share"] >= self.G.SHOWN_AS_GOOD * best["share"]), key=lambda b: pose_gap(b["pose"], last))
         if best is None:  # nothing to go by at all: where it last was, for them to put right
             at = self.belief.last or (self.shown[1].last if self.shown is not None else next((p for _n, p in getattr(self, "seeds", ())), None))
             best = None if at is None else {"pose": [round(float(v), 4) for v in at], "share": 0.0, "path": path}

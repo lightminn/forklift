@@ -209,23 +209,24 @@ def test_of_two_places_weakly_held_the_one_clearly_better_is_kept(off, taken):
     assert c.belief.pose(c.state()) == pytest.approx((x + off if taken else x, y, yaw), abs=0.05)
 
 
-def test_the_place_drawn_for_a_person_is_the_best_of_all_asked_from():
+@pytest.mark.parametrize("there, far, drawn", [(0.50, 0.38, "there"), (0.337, 0.342, "there"), (0.337, 0.60, "far")])
+def test_the_place_drawn_for_a_person_is_the_best_of_all_asked_from(there, far, drawn):
     """A mock round of 2027-01-02: the wheels' place lost, half of the walls hidden. 0.50 of the look lay on the walls where the truck had last
-    been seen, and a place 8 m off and turned round was drawn with 0.38."""
+    been seen, and a place 8 m off and turned round was drawn with 0.38; in another 0.337 there and 0.342 at one 5.7 m off."""
     c, look, d = _round("little_in_view")
     asked = c.G.localize_map
 
     def told(*a, **k):
         got, status = asked(*a, **k)
         r = gd.dataclasses.replace(next(r for n, r in got.tried if n == "last"), status="refused", reason="few_inliers")
-        far = gd.dataclasses.replace(r, rear=(-3.8, 0.5, 3.14), correction=(0.0, 0.0, 0.0), stats={**r.stats, "inlier_fraction": 0.38})
-        return c.G.Localized(None, None, [("last", gd.dataclasses.replace(r, stats={**r.stats, "inlier_fraction": 0.50})), ("map", far)]), status
+        off = gd.dataclasses.replace(r, rear=(-3.8, 0.5, 3.14), correction=(0.0, 0.0, 0.0), stats={**r.stats, "inlier_fraction": far})
+        return c.G.Localized(None, None, [("last", gd.dataclasses.replace(r, stats={**r.stats, "inlier_fraction": there})), ("map", off)]), status
 
     c.G = types.SimpleNamespace(**{**vars(G), "localize_map": told})
     c.belief.pose(_state(d["wheel"][0]))
     d["wheel"][1][3] += 1  # the wheels' place began anew
     assert look(1) == "refused"
-    assert c.best["share"] == 0.5 and c.best["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+    assert c.best["pose"] == pytest.approx(tuple(d["pose"][1]) if drawn == "there" else (-3.8, 0.5, 3.14), abs=0.05)
 
 
 @pytest.mark.parametrize("found_by", ["wheels", "map"])

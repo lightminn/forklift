@@ -77,6 +77,10 @@ lost and half of the walls hidden, the page asked whether the truck stood 8 m of
 held 0.50, but that answer was left out of those compared, as was the one from the encoders' place. Which of them was drawn hung on what the map's search came to. Every
 place the look was asked from is compared now.
 
+Run again eight times each, one of the eight lost 0.5 m into the drive still drew a place 5.7 m off: 0.342 of the look on the walls there, 0.337 where the truck
+was. Of places about as good (`SHOWN_AS_GOOD`, 0.9 of the best, the rule between the operator's places already) the one nearest to where the truck was last taken to
+be is drawn.
+
 ## Last round of checks (mock)
 
 | | done | touched | median | longest |
