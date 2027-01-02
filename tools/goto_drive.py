@@ -727,6 +727,31 @@ def strokes(goal: dict) -> bool:
     return bool(goal.get("narrow") or goal.get("turns"))
 
 
+REST_OFF_M, REST_OFF_RAD, REST_LEAST_M = 0.05, math.radians(3.0), 0.15  # so near the way it was on is on it yet: a drive's own error; a shorter rest is planned anew
+REST_PAST_M = 0.3  # how far on it may stand of what the drive had counted: 5 cm a step, and its way to a stand
+
+
+def rest_of(plan, done_m: float, pose):
+    """What is left of ``plan`` after ``done_m`` of it, for a leg that stood only to look where it is; None where ``pose`` is off it or hardly anything
+    is left. Searched for anew from there it may be another way, back to where the last one began: between an aisle's bays the truck went to and
+    fro for 900 s, a look every 2.4 m (HIL 2027-01-02)."""
+    import numpy as np
+
+    poses = np.asarray(plan.poses, float)
+    along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(poses[:, :2], axis=0).T))])
+    here = np.flatnonzero((along >= done_m - 1e-6) & (along <= done_m + REST_PAST_M) & (along <= along[-1] - REST_LEAST_M))
+    if not len(here):
+        return None
+    apart = np.hypot(poses[here, 0] - pose[0], poses[here, 1] - pose[1])
+    k = int(here[apart.argmin()])
+    if apart.min() > REST_OFF_M or abs(math.remainder(pose[2] - poses[k][2], 2 * math.pi)) > REST_OFF_RAD:
+        return None
+    gears = np.array(plan.directions[k:])
+    gears[0] = gears[1]  # into its first place there is no way
+    return dataclasses.replace(plan, poses=poses[k:], directions=gears, curvatures_inv_m=np.asarray(plan.curvatures_inv_m)[k:],
+                               length_m=float(along[-1] - along[k]))
+
+
 def planner_for(planner, goal: dict):
     return dataclasses.replace(planner, clearance_m=float(goal["narrow"])) if goal.get("narrow") else planner
 
@@ -2041,6 +2066,7 @@ class GotoClient:
         bars, way, blocked_legs = [], None, 0  # where the permit held a leg and in which gear: left out of the goal's plans
         beside_of = None  # what held it last, between walls: ``beside_at``
         shorts, no_way, held_turn, in_row = [], None, 0, 0  # the short moves made since a leg last got on; where there was no way round
+        looked_from = None  # (the plan, what it is a plan of, how far along it) where a leg stood only to look
         rec["searches"], freed = [], 0  # freed: short moves that got it out
         # where the goal's time went, one line in the log at its end: seconds since it began
         asked = getattr(self, "asked", {}).get(gid)
@@ -2093,7 +2119,12 @@ class GotoClient:
             search = self.search_for(goal, pose)
             search = search if full_bend() else self.G.bend_to_spare(search, self.search_for(goal, pose, nearer=False))
             nudge, late, again = None, False, False  # again: a way held here before, driven once more
-            for left_out, cost in [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
+            plan = None
+            to = aim, planner, self.dmap.area_id, [list(p) for p in self.platforms() or ()]  # a platform drawn meanwhile: planned anew
+            if looked_from is not None and looked_from[1] == to and not bars and out is None:
+                plan = rest_of(looked_from[0], looked_from[2], pose)
+            rest = plan is not None
+            for left_out, cost in [] if rest else [(b, c) for b in ((tuple(bars), ()) if bars else ((),)) for c in (*costs, None)]:
                 if cost is None:  # with the bars: run out of time, once more with twice the time before they are forgotten
                     if not left_out or not late:
                         continue
@@ -2301,7 +2332,8 @@ class GotoClient:
                         fix_sent = fix_tried = fix_out
             if nudge is not None and leg_end == "arrived" or out is not None and leg_end in ("arrived", "at_goal"):
                 leg_end = "look"  # its own end, not the goal's
-            rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best), "out": out,
+            looked_from = (plan, to, float(driver.best)) if leg_end == "look" and nudge is None and out is None else None
+            rec["legs"].append({"end": leg_end, "length_m": float(plan.length_m), "progress_m": float(driver.best), "out": out, "rest": rest,
                                 "short_move": None if nudge is None else list(nudge[1]),
                                 "events": driver.events[-6:], "last_command": held,
                                 "steer_push_top_deg": round(math.degrees(self.push.top), 2), "reverse_penalty": planner.reverse_penalty,

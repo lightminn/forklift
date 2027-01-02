@@ -1280,6 +1280,68 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
 
 
+def _bent_plan():
+    """1 m ahead, 1 m back beside it, 1 m ahead again: a pose every 2 cm."""
+    from forklift_core.planning import hybrid_astar as ha
+
+    x = np.concatenate([np.linspace(0.0, 1.0, 51), np.linspace(0.98, 0.0, 50), np.linspace(0.02, 1.0, 50)])
+    y = np.concatenate([np.zeros(51), np.linspace(0.006, 0.3, 50), np.full(50, 0.3)])
+    gears = np.concatenate([np.ones(51), -np.ones(50), np.ones(50)])
+    return ha.PlanResult(True, "success", np.column_stack([x, y, 0 * x]), gears.astype(np.int8), np.linspace(0.0, 0.3, 151), 3.05, 9)
+
+
+def test_what_is_left_of_a_way_begins_where_the_truck_stands():
+    plan = _bent_plan()
+    got = gd.rest_of(plan, 0.50, (0.57, 0.02, 0.01))  # stood 7 cm on of what the drive had counted
+    assert np.array_equal(got.poses, plan.poses[28:]) or np.array_equal(got.poses, plan.poses[29:])
+    assert got.directions[0] == 1 and len(got.directions) == len(got.poses) == len(got.curvatures_inv_m)
+    assert got.length_m == pytest.approx(3.03 - 0.57, abs=0.05) and got.poses[-1] == pytest.approx(plan.poses[-1])
+    back = gd.rest_of(plan, 1.0, (1.0, 0.0, 0.0))  # at the cusp: on in the next gear
+    assert back.directions[0] == -1 and len(back.poses) == 101
+
+
+@pytest.mark.parametrize("done, pose", [(0.5, (0.55, 0.07, 0.0)), (0.5, (0.55, 0.0, math.radians(4.0))), (0.5, (1.2, 0.0, 0.0)), (2.95, (0.95, 0.3, 0.0))],
+                         ids=("beside", "turned", "far on", "hardly any left"))
+def test_off_its_way_or_near_its_end_it_is_planned_anew(done, pose):
+    assert gd.rest_of(_bent_plan(), done, pose) is None
+
+
+@pytest.mark.parametrize("off, drawn, plans", [(0.0, False, 1), (0.12, False, 2), (0.0, True, 2)], ids=("as believed", "elsewhere", "a platform drawn meanwhile"))
+def test_after_a_look_on_its_way_it_drives_on_along_the_same_way(monkeypatch, off, drawn, plans):
+    """HIL 2027-01-02, aisle 404: a new way after each look, every other one back to where the last began, for 900 s."""
+    import survey_tour
+
+    from forklift_core.planning import hybrid_astar
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [off, 0.0])
+    c.args.look_m = 0.6
+    fake = survey_tour.TourDriver
+
+    class Counts(fake):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.from_ = at["driven"]
+            del self.best
+        best = property(lambda self: at["driven"] - self.from_, lambda self, v: None, lambda self: None)
+
+    monkeypatch.setattr(survey_tour, "TourDriver", Counts)
+    plan, asked = hybrid_astar.plan_hybrid_astar, []
+
+    def planned(start, *a, **k):
+        asked.append(start.x_m)
+        q = plan(start, *a, **k)
+        return hybrid_astar.PlanResult(True, "success", q.poses, q.directions, q.curvatures_inv_m, q.length_m, 1)
+
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", planned)
+    if drawn:
+        c.footprint, c.planner = Footprint(0.1, 0.1, 0.1), hybrid_astar.PlannerConfig(clearance_m=0.05)
+        c.platforms = lambda: [[5.0, 5.0, 0.0, 0.5, 0.5, 0.2, [], True]] if asked else []
+    rec = _go(c, 1.0)
+    assert rec["end"] == "arrived" and [leg["end"] for leg in rec["legs"]][:2] == ["look", "at_goal"], rec["legs"]
+    assert len(asked) == len(rec["searches"]) == plans and [leg["rest"] for leg in rec["legs"]][:2] == [False, plans == 1]
+
+
 @pytest.mark.parametrize("way", [True, False])
 def test_a_goal_too_long_without_the_map_goes_out_to_it_first_and_on_without_a_way_there(monkeypatch, way):
     """The leg out ends in a look, not in an arrival; the goal's own way follows it."""
