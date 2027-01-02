@@ -14,8 +14,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from forklift_core.localization.slam_map import dilated
-from forklift_core.planning.geometry import Bounds, Footprint, Pose2D, Rectangle
-from forklift_core.planning.grid_collision import OccupancyGrid, make_checker
+from forklift_core.planning.geometry import Bounds, Footprint, FootprintCollisionChecker, Pose2D, Rectangle
+from forklift_core.planning.grid_collision import OccupancyGrid, WithPallets, make_checker
 from forklift_core.planning.hybrid_astar import (
     _through_bar,
     PlannerConfig,
@@ -42,6 +42,9 @@ SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
+PALLET_PAD_M = 0.10  # m the others on the floor are: put down up to 9 cm off (HIL 2027-01-02), and in a rack or a row with no more room than that
+PALLET_ROOM_M, PALLET_OVER_M = 0.03, 0.12  # the truck stands this much freer of one than the clearance, or no motion begins there nor is the spot taken; by so much smaller one may be taken for it
+BLADES_M, BLADES_HALF_M, LOAD_ASIDE_M = 0.346, 0.13, 0.02  # the blades' length and their outer edges off the middle; how far aside a load lies on them
 AVOID_LESS_M = 0.02  # in steps of so much less, for one the truck stands nearer to than that
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
@@ -64,6 +67,8 @@ class DriveMap:
     zone: tuple
     map_id: str = ""
     erased: np.ndarray | None = None
+    pallets: tuple = ()  # low things to go round by the truck's parts (``round_pallets``)
+    parts: tuple = ()
 
     def __post_init__(self):
         d = np.array(self.data)  # its own, and closed: what is read from it once (the permit's sums) stays true
@@ -107,7 +112,8 @@ class DriveMap:
         cy = self.origin[1] + (np.arange(h) + 0.5) * r
         x0, x1, y0, y1 = (float(v) for v in self.zone)
         outside = (cy[:, None] < y0) | (cy[:, None] > y1) | (cx[None, :] < x0) | (cx[None, :] > x1)
-        return OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+        grid = OccupancyGrid(float(self.origin[0]), float(self.origin[1]), r, (blocked | outside).T.copy())
+        return WithPallets(grid, self.pallets, self.parts) if self.pallets else grid
 
     def avoiding(self, boxes, pad_m: float, *, stands=None) -> DriveMap:
         """This map with ``boxes`` ([x, y, yaw, length, width], map frame) blocked too, larger by ``pad_m`` on every side:
@@ -164,6 +170,25 @@ class DriveMap:
         here = (u >= -f.rear_m - more) & (u <= f.front_m + more) & (np.abs(v) <= f.half_width_m + more)
         return replace(out, data=np.where(here, self.data, out.data))
 
+    def round_pallets(self, boxes, here, to, footprint: Footprint, outline, clear_m: float, pad_m: float = PALLET_PAD_M) -> DriveMap:
+        """This map with the other pallets on the floor ([x, y, yaw, depth, width], the map frame) to go round, by the truck's own shape (``parts_of``).
+        ``here``, ``to``: where the truck stands and where it is to (None: no matter): one nearer to it there is kept off by no more than leaves it
+        that place, so a pallet may be picked up from between others and put down beside them. One that stands where it is to keeps all its room:
+        another place is found beside it. Only one the truck itself stands in is none."""
+        if not boxes:
+            return self
+        parts, kept = parts_of(footprint, outline, max(b[4] for b in boxes)), []
+        for x, y, yaw, depth, width in boxes:
+            def room(one, *poses):
+                near = [FootprintCollisionChecker([one], p, Bounds(-1e6, 1e6, -1e6, 1e6)) for p in parts]
+                return all(c.free(tuple(pose), clear_m + PALLET_ROOM_M) for c in near for pose in poses if pose is not None)
+
+            pads = [float(pad) for pad in np.arange(pad_m, -PALLET_OVER_M - 1e-9, -0.01)]
+            sizes = [Rectangle(x, y, depth + 2 * pad, width + 2 * pad, yaw) for pad in pads]
+            one = next((q for q in sizes if room(q, here, to)), None) or next((q for q in sizes if room(q, here)), None)
+            kept += [] if one is None else [one]
+        return replace(self, pallets=tuple(kept), parts=parts)
+
     def bounds(self) -> Bounds:
         x0, x1, y0, y1 = (float(v) for v in self.zone)
         return Bounds(x0, x1, y0, y1)
@@ -182,6 +207,7 @@ class Snap:
 
 
 BESIDE_HALF_M = 0.015  # the outline's half width is 4.5 cm past the truck's own; the walls of the map are up to a cell (5 cm) nearer than they are
+BESIDE_OWN_M = 0.03  # and so much past it is what is left of that on a way along a wall (``beside``)
 NARROW_TURN_M = 0.06  # an aisle's; a trailer's goal says less, for the way along its wall
 
 ALONG_MOST_RAD, ALONG_LEAST_M, ALONG_APART_RAD = math.radians(5.0), 1.0, math.radians(1.5)  # a mark is wrong by so much at most (nine of the truck's were by
@@ -266,6 +292,14 @@ def grown(footprint: Footprint, outline) -> Footprint:
         return footprint
     return Footprint(max(footprint.front_m, float(outline[0])), max(footprint.rear_m, float(outline[1])),
                      max(footprint.half_width_m, float(outline[2])))
+
+
+def parts_of(footprint: Footprint, outline, width_m: float) -> tuple:
+    """The truck as it meets low things on the floor: its body back to front, and before it the blades, or with an ``outline`` the pallet on
+    them, ``width_m`` wide."""
+    front = footprint.front_m if outline is None else float(outline[0])
+    half = BLADES_HALF_M if outline is None else width_m / 2 + LOAD_ASIDE_M
+    return Footprint(footprint.front_m - BLADES_M, footprint.rear_m, footprint.half_width_m), Footprint(front, 0.0, half)
 
 
 def near_blocked(occ: np.ndarray, radius_cells: float) -> np.ndarray:
@@ -414,8 +448,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                 line.append((n, d, 0, (x, y, h)))
         any_spot = any_spot or bool(line)
     nearest = []
-    if near and yaw is not None and line_m <= 0.0 and extra_m > NEAR_EXTRA_M:
-        h, least = math.remainder(float(yaw), 2 * math.pi), margin - extra_m + NEAR_EXTRA_M
+    if near and yaw is not None and line_m <= 0.0:
+        h, least = math.remainder(float(yaw), 2 * math.pi), margin - extra_m + min(extra_m, NEAR_EXTRA_M)
         for n in range(int(round(NEAR_MOST_M / NEAR_STEP_M)) + 1):
             rad = n * NEAR_STEP_M
             at = [(cx + rad * math.cos(a), cy + rad * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 24 if n else 1, endpoint=False)]
@@ -781,7 +815,7 @@ class MapSearch:
         return r.status, out
 
 
-def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, barred=None, cancel=None) -> tuple:
+def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, barred=None, cancel=None, come=None) -> tuple:
     """(``Localized``, the search's status): the standing scans matched at the ``named`` places [(name, rear)] and at
     each the whole map offers, every one held to the same: the matcher's own acceptance round it. Of the accepted the
     one most points fit is held -- but the first named that fits about as well (SHOWN_AS_GOOD) keeps its place, a
@@ -789,7 +823,7 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     say. Places the matcher brings together are one. A match that ran past its bound is asked once more from where it
     came to; one refused all the same with its scans fitting there (``fits_at``) is never held but is a rival (Codex loc
     r1 P1-2: the truck's own place dropped so, the wrong one was left alone). Nothing committed; ``barred`` as
-    ``localize``."""
+    ``localize``. ``come(rear)``: whether the truck can have come there; an accepted place it can is held before any it cannot."""
     status, found = search.places(matcher.rear_points(scans), cancel)
 
     def look(p):
@@ -808,6 +842,7 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     ok = [(n, r) for n, r in tried if r.status == "accepted" and not (barred is not None and barred(r.rear))]
     if not ok:
         return Localized(None, None, tried), status
+    ok = [nr for nr in ok if come is not None and come(nr[1].rear)] or ok
     most = max(r.stats["inlier_fraction"] for _n, r in ok)
     good = [(n, r) for n, r in ok if r.stats["inlier_fraction"] >= SHOWN_AS_GOOD * most]
     name, best = next(((n, r) for n, r in good if n != "map"),

@@ -210,15 +210,16 @@ def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, confi
 
 def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, configs, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
     """Straight out of where the truck stands and straight into its place by the first of ``footprints`` and ``configs``, as between a
-    trailer's walls, and between the two as ever by the second."""
-    tight, usual = (ha.make_checker(obstacles, f, bounds, occupancy) for f in footprints)
+    trailer's walls, and between the two as ever by the second. A third is the truck's own width, for the way out where the first has none: a map
+    draws a wall up to a cell nearer than it is, and the truck stands beside one where it does; out it comes to the drawn one by no more."""
+    tight, usual, *own = (ha.make_checker(obstacles, f, bounds, occupancy) for f in footprints)
     margin = ha.sweep_margin_m(configs[1].clearance_m, STEP_M, usual.radius_m, configs[1].curvature_limit_inv_m)
 
     def room(p):
         """Whether the truck may turn there to either side: not so between walls it fits in only along them."""
         return all(usual.free((p[0], p[1], p[2] + a), margin) for a in (0.0, ROOM_RAD, -ROOM_RAD))
 
-    def ways(pose, gears, out):
+    def ways(pose, gears, out, tight=tight):
         """[(the straight, its gear, a bend it begins with, its steps), ...]: to where there is room to turn; none needed: an empty one."""
         at = (pose.x_m, pose.y_m, ha._wrap(pose.yaw_rad))
         if room(at):
@@ -242,10 +243,14 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
                 got += [(way[:n + 1], gear, bend, bent) for n in sorted({min(free + round(m / STEP_M), len(way) - 1) for m in ROOM_ON_M}) if room(way[n])]
         return got + [([at], 0, 0.0, 0)] * usual.free(at, margin)  # last: searched for from there as it is
 
-    for pose, why in ((start, "invalid_start"), (goal, "invalid_goal")):
-        if not tight.free((pose.x_m, pose.y_m, pose.yaw_rad), configs[0].clearance_m):
-            return ha._failure(why)
-    outs, intos = ways(start, (-1, 1), True), ways(goal, (-1,), False)
+    stands, ends = (lambda ck, p=p: ck.free((p.x_m, p.y_m, p.yaw_rad), configs[0].clearance_m) for p in (start, goal))
+    if not any(map(stands, (tight, *own))):
+        return ha._failure("invalid_start")
+    if not ends(tight):
+        return ha._failure("invalid_goal")
+    outs, intos = ways(start, (-1, 1), True) if stands(tight) else [], ways(goal, (-1,), False)
+    if own and not outs:
+        outs = ways(start, (-1, 1), True, own[0]) if stands(own[0]) else []
     pairs = sorted(((o, i) for o in outs for i in intos), key=lambda p: (sum(not room(way[0][-1]) for way in p), len(p[0][0]) + len(p[1][0])))
     for n, ((out, gear, bend, bent), (into, back, _, _)) in enumerate(pairs):
         now = time.monotonic()
@@ -258,6 +263,40 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
             if kept(whole, start, goal, usual, configs[1].clearance_m):
                 return whole
     return ha._failure("no_path")
+
+
+OUT_ON_M, OUT_ROOM_M, OUT_SHARE = (0.0, 0.10, 0.25), 0.01, 0.7  # so far past where the truck is clear of them first, by so much more than the clearance; of the time
+
+
+def out_and_in(between, clear):
+    """``between`` (``plan_hybrid_astar``'s form) for a truck that stands, or is to stand, with what it carries close between others of the kind:
+    straight back out first and straight in last, as far as it is nearer to them than it need be elsewhere (``clear``, ``occupancy`` with all
+    the room round each), and the way between on ``clear``. Where the truck is not so near, or there is no such way: as ever, by ``occupancy``."""
+    def plan(start, goal, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), **kw):
+        kw = {**kw, "barred": barred} if barred else kw
+        near, free = (ha.make_checker(obstacles, footprint, bounds, g) for g in (occupancy, clear))
+
+        def ways(pose, driven):
+            at = (pose.x_m, pose.y_m, ha._wrap(pose.yaw_rad))
+            if free.free(at, config.clearance_m):
+                return [[at]]
+            line = straight_in(at, near, config, barred=barred, driven=driven)
+            ok = [free.free(p, config.clearance_m + OUT_ROOM_M) for p in line]
+            ends = {min(ok.index(True) + round(m / STEP_M), len(line) - 1) for m in OUT_ON_M} if any(ok) else ()
+            return [line[:n + 1] for n in sorted(ends) if ok[n]]
+
+        outs, intos = ways(start, -1), ways(goal, 1)
+        pairs = sorted(((o, i) for o in outs for i in intos), key=lambda p: len(p[0]) + len(p[1]))
+        for n, (out, into) in enumerate(pairs):
+            now = time.monotonic()
+            until = None if deadline is None else now + OUT_SHARE * (deadline - now) * max(0.4, 1 / (len(pairs) - n))
+            got = between(Pose2D(*out[-1]), Pose2D(*into[-1]), obstacles, footprint, bounds, config, occupancy=clear, deadline=until, **kw)
+            if got.success:
+                first, last = ([(way, -1, 0.0)] if len(way) > 1 else [] for way in (out, into))
+                return joined(out[0], first, got, last) if first or last else got
+        return between(start, goal, obstacles, footprint, bounds, config, occupancy=occupancy, deadline=deadline, **kw)
+
+    return plan
 
 
 def search(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, config, *, occupancy=None, deadline=None, barred=(), more=None) -> ha.PlanResult:

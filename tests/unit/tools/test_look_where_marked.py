@@ -31,8 +31,9 @@ class Here:
         return job
 
 
-def look(tmp_path, stands, lens_m, aside_m=0.0, deg=0.0, mark=(0.0, 0.0, 0.0), n=3):
-    """(the answer, what was read) of a look at ``stands`` with its front ``lens_m`` before the lens; ``mark``: wrong by so much (m on, m left, deg)."""
+def look(tmp_path, stands, lens_m, aside_m=0.0, deg=0.0, mark=(0.0, 0.0, 0.0), n=3, behind=None, beside=None):
+    """(the answer, what was read) of a look at ``stands`` with its front ``lens_m`` before the lens; ``mark``: wrong by so much (m on, m left, deg).
+    ``behind``, ``beside``: another pallet so far (m) from it there."""
     s = pl.setup(REPO)
     w, half = math.radians(deg), s["spec"].deck_depth_m / 2
     x = s["lens_x"] + lens_m
@@ -40,6 +41,10 @@ def look(tmp_path, stands, lens_m, aside_m=0.0, deg=0.0, mark=(0.0, 0.0, 0.0), n
     things = [mc.block(x + 3.0, 0.0, 0.05, 4.0, 0.0)]
     if stands == "pallet":
         things.append(mc.standing(s["spec"], mid))
+        for gap, along in ((behind, True), (beside, False)):
+            if gap is not None:
+                u, v = (s["spec"].deck_depth_m + gap, 0.01) if along else (0.0, -(s["spec"].deck_width_m + gap))
+                things.append(mc.standing(s["spec"], (mid[0] + u * math.cos(w) - v * math.sin(w), mid[1] + u * math.sin(w) + v * math.cos(w), w + 0.01)))
     elif stands == "box":  # as large as the pallet, closed all round
         things.append(mc.block(*mid[:2], half, s["spec"].deck_width_m / 2, w, 0.0, s["spec"].deck_top_m if hasattr(s["spec"], "deck_top_m") else 0.14))
     frames = mc.frames(mc.camera(s["mount"][:2, 3]), things, n, stand=(1,), seed=(1,))
@@ -67,6 +72,23 @@ def test_not_asked_where_it_is_read_nor_without_a_mark(tmp_path):
     assert (g.get("face") or g["rough"]) and "about" not in asked and "about_s" not in g
     g, asked, _ = look(tmp_path, "pallet", 1.15, 0.15, -15.0, None)
     assert not g["rough"] and "about" not in asked
+
+
+@pytest.mark.parametrize("behind, beside, lens", [(0.12, None, 0.75), (0.08, None, 0.55), (None, 0.065, 0.65), (0.08, 0.065, 0.55)])
+def test_read_with_another_close_behind_or_beside_it(tmp_path, behind, beside, lens):
+    """One thing with it in the depth picture, and no pallet's shape: read by itself about where it is taken to stand."""
+    g, asked, face = look(tmp_path, "pallet", lens, mark=(0.03, -0.03, 2.0), n=5, behind=behind, beside=beside)
+    assert g["ok"] and "about" not in asked and not g["way"]["over"]
+    assert math.dist(g["face"][:2], face[:2]) < 0.02 and abs(math.degrees(g["face"][2] - face[2])) < 2.0
+
+
+@pytest.mark.parametrize("thing", ["box at an opening", "small box in an opening", "foot at an opening"])
+def test_a_thing_in_its_opening_is_told_all_the_same(tmp_path, monkeypatch, thing):
+    """What stands before the pallet or in it is no part of what is left out."""
+    s, real = pl.setup(REPO), mc.standing
+    monkeypatch.setattr(mc, "standing", lambda spec, mid, on_m=0.0: (real(spec, mid, on_m)[0] + (mc.before(thing, spec, mid)[0] if mid[2] == 0.0 else []), mid))
+    g, _, _ = look(tmp_path, "pallet", 0.65, n=5, behind=0.10)
+    assert not g["ok"]
 
 
 def test_a_closed_box_is_never_gone_in_on(tmp_path):

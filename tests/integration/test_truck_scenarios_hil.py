@@ -8,8 +8,10 @@ FK_SEEDS (how many), FK_SEED0 (the first), FK_OFF and FK_GYRO as test_truck_nigh
 import json
 import math
 import os
+import random
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -47,6 +49,54 @@ def aisle(width_m: float) -> dict:
              "boxes": d["hil"]["obstacles"]}
 
 
+def several(kind, seed) -> dict:
+    """The company's pallets by more than one job, one after the other (test_company_scenarios_hil.py's): ``row`` of three, one behind the other, each to
+    the other lane; three ``scattered`` up to 10 deg askew, side by side into the other zone; out of the ``aisle``'s bay from between two others and
+    back. The camera's picture has none of the others, the LiDAR neither; the run has them as put down there before."""
+    from test_pallet_go_map_hil import on  # noqa: PLC0415
+
+    rng, middle = random.Random(f"{kind} {seed}"), lambda f: on(f, (DEPTH / 2, 0.0, 0.0))
+    if kind == "aisle":
+        s = aisle(2.6)  # 1.98 m of theirs is the round tool's; one of 2.35 m this way in does not always end in 25 min
+        a, b = s["pallet"], s["drop"]
+        beside = [on(a, (rng.uniform(-0.02, 0.02), side * (WIDE + rng.uniform(0.05, 0.10)), R(rng.uniform(-2, 2)))) for side in (-1, 1)]
+        return {**s, "pallets": [a, *beside], "legs": [(0, b), (0, a)]}
+    if kind == "row":
+        faces = [on((3.2, 1.0, 0.0), (k * (DEPTH + rng.uniform(0.08, 0.14)), rng.uniform(-0.02, 0.02), R(rng.uniform(-2, 2)))) for k in range(3)]
+        goes = [(5.0 - k * (DEPTH + 0.15), -1.4, 0.0) for k in range(3)]
+    else:
+        while True:
+            faces = sorted((rng.uniform(3.0, 4.8), rng.uniform(0.0, 2.3), R(rng.uniform(-10, 10))) for _ in range(3))
+            if all(abs(p[0] - q[0]) > DEPTH + 0.15 or abs(p[1] - q[1]) > WIDE + 0.15 for i, p in enumerate(faces) for q in faces[:i]):
+                break
+        goes = [(5.0, -1.0 - 0.65 * k, 0.0) for k in (2, 1, 0)]
+    faces = [middle(f) for f in faces]
+    return {"pallet": faces[0], "drop": middle(goes[0]), "off": (0.0, 0.0, 0.0), "pallets": faces, "legs": [(k, middle(goes[k])) for k in range(3)]}
+
+
+def others_met(truth, since, load, others, tmp) -> list:
+    """Where the truck, a blade or what it carries came to another pallet ([x, y, rad] of its middle): [s after ``since`` (ns), what, which]."""
+    import test_pallet_go_map_hil as gm  # noqa: PLC0415
+    from test_company_scenarios_hil import load_struck  # noqa: PLC0415
+
+    shape = gm.Eye(Path(tmp), None, (0.0, 0.0, 0.0), drawn=False).shape
+    path, got = [(ns / 1e9, p) for ns, p in zip(truth.ns, truth.poses) if ns > since], []
+    face = lambda m: gm.on(m, (-shape.depth / 2, 0.0, 0.0))  # noqa: E731
+    for m in others:
+        hit = gm.struck(path, [(since / 1e9, face(m))], shape)
+        if hit:
+            got.append([round(hit[0] - since / 1e9, 1), hit[2], [round(v, 2) for v in m]])
+        if load is not None:
+            up, down, rel = load[0] / 1e9, load[1] / 1e9, load[2]
+            part = [(t, p) for t, p in path if up <= t < down]
+            took = face(te.comp(part[0][1], rel)) if part else None
+            hit = part and load_struck(path, [(path[0][0], took), (up, None), (down, took)], face(m), shape)
+            if hit:
+                got.append([round(hit - since / 1e9, 1), "load", [round(v, 2) for v in m]])
+    return got
+
+
+SEVERAL = ("op-aisle", "op-row", "op-scattered")
 NEAR = ts.TIPS + 0.20  # the fork tips 20 cm before the face
 SCENES = {
     "a_straight": scene(),
@@ -175,16 +225,18 @@ def taken_away(r, after_s, ahead, stays, got):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("name", list(SCENES))
+@pytest.mark.parametrize("name", [*SCENES, *SEVERAL])
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
-    s, off = SCENES[name], set(os.environ.get("FK_OFF", "whole").split(","))
+    s, off = several(name.removeprefix("op-"), seed) if name in SEVERAL else SCENES[name], set(os.environ.get("FK_OFF", "whole").split(","))
+    if "pallets" in s:  # the kinds' file has the team's one: with one on the site, those put down before are taken to be gone
+        monkeypatch.setenv("FK_ON_SITE", str(len(s["pallets"])))  # the run is a process of its own
     room_ = s.get("room", ROOM)
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
     truck = {"seed": seed, "slam": slam, "looks": looks_of(off),
              "pushed": s.get("pushed"), "pallet_file": str(tmp_path / "pallet_now.json"), "scene": {"room": room_, "boxes": s.get("boxes", ()), "people": s.get("people", ()), "put": s.get("put", ())}}
     with relooking(mcu_model, tmp_path, linked=True, whole=True, duration_s=1800, pallet=s["pallet"], bounds=room_, narrow=s.get("narrow", False), foot_looks=s.get("foot", 0), foot_turned_deg=s.get("foot_deg", 0.0), scan_ranges="nr1",
-                   remembered=[te.comp(s["pallet"], q) for q in s.get("remembered", ())], placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
+                   remembered=s["pallets"][1:] if "legs" in s else [te.comp(s["pallet"], q) for q in s.get("remembered", ())], placed=(0.0, 0.0, 0.0), truck=truck, wheels=WHEELS, gyro=GYRO, deck=DECK) as r:
         r.truck, r.picked = truck, [a + b for a, b in zip(s["pallet"], s["off"])]
         if s.get("page_away_s"):
             threading.Thread(target=page_away, args=(r, s["page_away_s"]), daemon=True).start()
@@ -193,9 +245,10 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
             threading.Thread(target=taken_away, args=(r, *s["cleared"], cleared), daemon=True).start()
         if s.get("lidar_away"):
             threading.Thread(target=lidar_away, args=(r, *s["lidar_away"]), daemon=True).start()
-        ends, home, told, stop = [], list(r.picked), [], threading.Event()
+        ends, home, told, stop, lie, met = [], list(r.picked), [], threading.Event(), dict(enumerate(s.get("pallets", ()))), []
         threading.Thread(target=drop_pressed, args=(r, told, stop), daemon=True).start()
-        for k in range(s.get("jobs", 1)):
+        jobs = len(s.get("legs", ())) or s.get("jobs", 1)
+        for k in range(jobs):
             end, took, since, seen, before = {"reason": "not_ended"}, None, time.monotonic_ns(), len(r.reads()), len(told)
             try:
                 end, took = r.one_press(1500, drop=list(s["drop"]), person_s=5.0, went_on=(*GO_STOPS, "blade_way_blocked", "insert_aside"), again=k > 0)
@@ -203,19 +256,31 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
                 moved = [t["move"] for t in told[before:] if t.get("answer") == "ack"]
                 put = (s["drop"][0] + sum(m[0] for m in moved), s["drop"][1] + sum(m[1] for m in moved), s["drop"][2])
                 how = judged(r, {**s, "drop": put}, since)
-                room = r.run.scan.world.room_left(since, how.pop("load", None))
+                load = how.pop("load", None)
+                room = r.run.scan.world.room_left(since, load)
                 at = how.pop("at", None)
+                if "legs" in s:
+                    met += others_met(r.run.scan.world.truth, since, load, [p for j, p in lie.items() if j != s["legs"][k][0]], tmp_path)
+                    lie[s["legs"][k][0]] = at
                 row = json.dumps({"scene": name, "seed": seed, "job": k, "reason": end["reason"], "took_s": None if took is None else round(took, 1),
                                               "called_for": getattr(r, "called_for", []), "looks": len(r.reads()) - seen, **({"drop_told": told[before:]} if told[before:] else {}), **({"cleared": cleared} if cleared else {}),
                                               **({"cut": {**r.cut, "waits": sum(q["kind"] == "waits_for_scans" for q in r.rows("warning"))}} if hasattr(r, "cut") else {}),
-                                              **room, **how,
+                                              **room, **how, **({"met": met} if "legs" in s else {}),
                                               "new_things": [[q["what"], q["after_s"], *q["at"]] for q in r.rows("new_thing")],
                                               "asides": [q["goes_back"] for q in r.rows("insert_aside") if q["ns"] > since]})
                 print("SCENARIO", row)
                 with open(tmp_path / "scenario.jsonl", "a") as f:  # a passed test's print is not kept
                     f.write(row + "\n")
             ends.append((end["reason"], room, how.get("fork_room_mm"), how.get("in_mm"), getattr(r, "called_for", [])))
-            if k + 1 < s.get("jobs", 1):  # picked where it was told to have been put down, and brought back where it was
+            if "legs" in s and (at is None or end["reason"] != "complete"):
+                break
+            if "legs" in s and k + 1 < jobs:
+                who, to = s["legs"][k + 1]
+                (tmp_path / "pallet_now.json").write_text(json.dumps(lie[who]))
+                r.picked = list(lie[who]) if who != s["legs"][k][0] else list(r.c.status["placement"]["put_down"][-1]["pose"])
+                s = {**s, "pallet": lie[who], "drop": to}
+                r.c.wait(lambda q: q["permit"]["start_rearms"], 30)
+            elif k + 1 < jobs:  # picked where it was told to have been put down, and brought back where it was
                 (tmp_path / "pallet_now.json").write_text(json.dumps(at))
                 r.picked, back = list(r.c.status["placement"]["put_down"][-1]["pose"]), r.picked if k else home
                 s = {**s, "pallet": at, "drop": back, "pushed": None}
@@ -224,6 +289,7 @@ def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     if s.get("lidar_away"):
         assert r.cut["in"] == r.cut["asked"], r.cut  # it was away in the stage this scene is for
     assert all(q[0] == "complete" for q in ends), ends
+    assert not met and len(ends) == jobs, (met, len(ends), jobs)
     assert not s.get("cleared") or cleared and "runs_after_s" in cleared[0], ("nothing stood in the way", cleared)
     room = {"things_m": min(q[1]["things_m"] for q in ends), "people_m": min((q[1]["people_m"] for q in ends if q[1]["people_m"] is not None), default=None)}
     assert room["things_m"] > 0.0 and (room["people_m"] is None or room["people_m"] > 0.0), room

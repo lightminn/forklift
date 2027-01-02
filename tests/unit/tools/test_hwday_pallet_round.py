@@ -407,7 +407,18 @@ def test_the_walls_of_each_end_are_told_to_its_own_stages(rig):
         assert " ".join(x).endswith("--near-walls --beside 0.43 0.92" if x[0] == "pallet_put.py" else "--near-walls"), x
 
 
-@pytest.mark.parametrize("walls", ["--aisle=1.98", "--near-walls --beside 0.43 0.92"])
+def test_the_other_pallets_are_told_to_every_stage_and_kept_for_going_on(rig):
+    call, did, codes, _ = rig
+    codes[:] = [0] * 3 + [1]
+    call(*WITH_HOME, "--other=3.4,1,0", "--other=-1.25,-0.5,-90")
+    call("next")
+    assert len(did) == 3 and all(x[0] == "pallet_ready.py" or " ".join(x).endswith("--other=3.4,1,0 --other=-1.25,-0.5,-90") for x in did)
+    for bad in ("1,2", "1,2,x", "1,2,nan"):
+        with pytest.raises(SystemExit):
+            call(*WITH_HOME, f"--other={bad}")
+
+
+@pytest.mark.parametrize("walls", ["--aisle=1.98", "--near-walls --beside 0.43 0.92", "--other=3.4,1,0 --other=-1.25,-0.5,-90"])
 @pytest.mark.parametrize("stage", ["pallet_go.py go --pallet 1 2 90", "pallet_go.py align", "pallet_put.py put --at 1 2 90", "pallet_put.py down",
                                    "pallet_put.py home --at 0 0 0"])
 def test_the_stages_own_programs_take_the_walls_as_far_as_the_console(tmp_path, stage, walls):

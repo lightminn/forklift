@@ -184,10 +184,19 @@ def row_of(job):
         return {"why": f"{type(exc).__name__}: {exc}", "failed": True}
 
 
+def alone(a, asked):
+    """Where the pallet is taken to stand as the camera stands, for a look from near enough to read it by itself; None: not asked so."""
+    face, kept = asked.get("expect"), a.out / "teach.json"
+    if face is None:
+        return None
+    move = tuple(json.loads(kept.read_text())["move"]) if kept.exists() else (0.0, 0.0, 0.0)
+    return pl.unmoved(move, face) if pl.lens_to(face, move, a.setup) <= pl.ABOUT_FROM_M else None
+
+
 def reading(a, asked, z, dev, pool):
     """One frame's reading begun; that it could not be is the look's answer, not the recording's end."""
     try:
-        return pool.submit(pl.one, (str(a.repo), z, dev["depth_scale_m"], lens_of(dev), bool(asked.get("far")), float(asked.get("on_m") or 0.0)))
+        return pool.submit(pl.one, (str(a.repo), z, dev["depth_scale_m"], lens_of(dev), bool(asked.get("far")), float(asked.get("on_m") or 0.0), alone(a, asked)))
     except RuntimeError as exc:  # a reading process died (BrokenProcessPool)
         job = Future()
         job.set_exception(exc)

@@ -740,8 +740,25 @@ def c_decide(reads, b_face, window, decision: dict, *, rng: Range | None = None,
                      blocked, frames, reasons, rivals, tuple((k, e.blocked, e.blockage) for k, e in members))
 
 
+ALONE_FLOOR_M = 0.02  # what is lower is the floor it stands on
+ALONE_M = 0.05  # kept beside and behind the pallet looked for: how far off it is taken to stand, and its edges' blur
+
+
+def _alone(scene, face, spec: BundledPalletSpec):
+    """``scene`` without what stands on the floor beside or behind the pallet whose face is at ``face``: another pallet 7-12 cm from it
+    is one thing with it in the depth picture, and no pallet's shape (HIL 2027-01-02). What is before it stays."""
+    from forklift_core.perception.instance_fit import camera_xyz, pixel_rays
+
+    depth = np.asarray(scene.depth_m, float)
+    p = np.asarray(camera_xyz(scene), float) + np.where(np.isfinite(depth), depth, 0.0)[..., None] * pixel_rays(scene)
+    (x, y, w), c, s = face, math.cos(face[2]), math.sin(face[2])
+    along, across = (p[..., 0] - x) * c + (p[..., 1] - y) * s, (p[..., 1] - y) * c - (p[..., 0] - x) * s
+    other = (along > spec.deck_depth_m + ALONE_M) | (np.abs(across) > spec.deck_width_m / 2 + ALONE_M)
+    return replace(scene, depth_m=np.where(other & (p[..., 2] > ALONE_FLOOR_M), np.nan, depth))
+
+
 def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledParams = BundledParams(),
-               b_openings_through: bool | None = None, crop=None, shared: dict | None = None, oversize: bool = True) -> FrameRead:
+               b_openings_through: bool | None = None, crop=None, shared: dict | None = None, oversize: bool = True, only=None) -> FrameRead:
     """① one frame in ``base_link``: every proposal read under the stage's rules, plus the proposer's oversize.
     ``crop``: the proposer's ``ProposalCrop`` (None = as before, byte for byte). A component it keeps is labelled
     and read whole as before, so ``_outlines`` (all components) needs no crop. With ``params.floor_refit`` the frame is
@@ -751,7 +768,9 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
     back, one a frame (``_whole``).
     ``shared``: an empty dict for one frame read under more than one stage with the same ``spec``, ``params`` and ``crop``:
     its floor, proposals, fits and evidence are made once (``shared["scene"]``: the frame over its own floor).
-    ``oversize`` False: not asked for, ``FrameRead.oversize`` is empty and the rest the same."""
+    ``oversize`` False: not asked for, ``FrameRead.oversize`` is empty and the rest the same.
+    ``only``: the face (x, y, yaw) of the pallet looked for: what stands beside and behind it is no part of it (``_alone``), whatever
+    else touches it in the picture; the floor and the openings are read as ever."""
     from forklift_core.perception import blade_way
     from forklift_core.perception import geometric_proposals as G
     from forklift_core.perception.floor_refit import refit
@@ -768,7 +787,7 @@ def read_frame(scene, spec: BundledPalletSpec, *, stage: str, params: BundledPar
         return FrameRead((), floor=floor, low=low)
     ahead = blade_way.ahead_cells(scene) if stage == "C" else None
     if ("found", oversize) not in shared:  # the stage before may not have asked for what is too wide
-        shared["found", oversize] = G.propose(scene, bundled=spec, bundled_params=params, crop=crop, oversize=oversize)
+        shared["found", oversize] = G.propose(scene if only is None else _alone(scene, only, spec), bundled=spec, bundled_params=params, crop=crop, oversize=oversize)
     found = shared["found", oversize]
     cands = bundled_candidates(scene, spec, stage=stage, b_openings_through=b_openings_through, params=params,
                                proposals=found.proposals, shared=shared.setdefault("fits", {}))

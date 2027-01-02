@@ -132,6 +132,8 @@ def main() -> int:
     from forklift_core.live import real_run as _rrun
 
     _rrun.RUN_RATE_RHO = float(cfg.get("rate_rho", 0.05))
+    if os.environ.get("FK_ON_SITE"):  # so many pallets in the room, whatever the kinds' file says
+        _rrun.kind_on_site = lambda *a, **k: int(os.environ["FK_ON_SITE"])
     if cfg.get("record_close_fails"):  # PR-c2: the run record's end not written whole (exit 3 on both sides)
         from forklift_core.live import real_run as rrun
 

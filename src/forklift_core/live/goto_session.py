@@ -37,7 +37,7 @@ PATH_POINTS_MAX = 400  # the client's path in the state, at most this many point
 CANDIDATES_MAX = 8
 CHOICE_M, CHOICE_RAD = 0.3, math.radians(10.0)  # a choice names one of the places the client reported, this near
 LOCALIZE_STATUSES = ("none", "accepted", "refused", "lost")
-AVOID_MAX, AVOID_SIDE_M = 4, 6.0  # boxes a goal may name to be planned round, and the longest side of one
+AVOID_MAX, OTHERS_MAX, AVOID_SIDE_M = 4, 12, 6.0  # boxes a goal may name to be planned round, and the longest side of one
 PLATFORMS_MAX = 100  # site_platforms.MOST
 OUTLINE_MAX = (2.0, 1.0, 1.0)  # m: the most a goal may say the loaded truck reaches: ahead, behind, to each side
 BACK_MAX_M = 2.0
@@ -57,11 +57,11 @@ def _pose(v, n=3):
     return None
 
 
-def _boxes(v) -> list | None:
+def _boxes(v, most=AVOID_MAX) -> list | None:
     """goto_set's ``avoid``: [[x, y, yaw, length, width], ...] in the map frame; None when malformed."""
     if v is None:
         return []
-    got = [_pose(b, 5) for b in v] if isinstance(v, list) and len(v) <= AVOID_MAX else [None]
+    got = [_pose(b, 5) for b in v] if isinstance(v, list) and len(v) <= most else [None]
     return None if any(b is None or not (0.0 < b[3] <= AVOID_SIDE_M and 0.0 < b[4] <= AVOID_SIDE_M) for b in got) else got
 
 
@@ -165,6 +165,7 @@ class Goal:
     setter: str  # the client id of the page that pressed [이동]
     setter_conn: str | None = None  # ... and its connection: a new connection of that id is not the pressing page
     avoid: list = field(default_factory=list)  # boxes every plan of this goal goes round (a pallet the LiDAR passes over)
+    others: list = field(default_factory=list)  # the other pallets on the floor, gone round too but where the truck stands and where it is to
     outline: list | None = None  # the truck's outline with what it carries (the planner's and the permit's); None: empty
     back_m: float = 0.0  # way straight back the goal's spot keeps free
     line_m: float = 0.0  # so far back on the goal's own line before any spot beside it (straight on from there afterwards)
@@ -326,11 +327,11 @@ class GotoSession:
                 return "stale_snap", {}
             g.confirmed, g.confirmed_pose, g.watch_mono, g.watch_conn = True, list(sn["pose"]), now_mono, conn
             return None, {"goto": self.view()}
-        avoid = _boxes(msg.get("avoid"))
+        avoid, others = _boxes(msg.get("avoid")), _boxes(msg.get("others"), OTHERS_MAX)
         outline, back = msg.get("outline"), msg.get("back_m", 0.0)
         line, narrow = msg.get("line_m", 0.0), msg.get("narrow", 0.0)
         walls, turns = msg.get("beside"), msg.get("turns", False)
-        if avoid is None or not isinstance(turns, bool) or (outline is not None and _outline(outline) is None) or (walls is not None and _beside(walls) is None) or not all(
+        if avoid is None or others is None or not isinstance(turns, bool) or (outline is not None and _outline(outline) is None) or (walls is not None and _beside(walls) is None) or not all(
                 _finite(v) and 0.0 <= v <= most for v, most in ((back, BACK_MAX_M), (line, BACK_MAX_M), (narrow, NARROW_MAX_M))):
             return "invalid", {}
         if gid in self.used_ids:
@@ -340,12 +341,12 @@ class GotoSession:
         if self.place is not None:
             return "place_pending", {}
         self.used_ids.add(gid)
-        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid,
+        self.goal = Goal(gid, xy, None if yaw is None else float(yaw), client_id, setter_conn=conn, avoid=avoid, others=others,
                          outline=None if outline is None else _outline(outline), back_m=float(back), line_m=float(line),
                          narrow=float(narrow), turns=turns, beside=None if walls is None else _beside(walls), stops_at_set=arbiter.stops, watch_mono=now_mono,
                          watch_conn=conn)
         self.snap, self.status, self.ended, self.fix = None, None, None, None
-        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid,
+        self.events.append({"t": now_mono, "event": "goal", "goal_id": gid, "goal": xy, "yaw": yaw, "avoid": avoid, "others": others,
                             "outline": self.goal.outline, "back_m": self.goal.back_m, "line_m": self.goal.line_m, "narrow": self.goal.narrow,
                             "turns": turns,
                             "beside": self.goal.beside})
@@ -567,7 +568,7 @@ class GotoSession:
                 "child_gone": None if child else self.child_gone,
                 "refused": self.refused,
                 "localize": self.localize, "place": self.place, "snap": self.snap, "status": self.status, "ended": self.ended,
-                "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid,
+                "goal": None if g is None else {"goal_id": g.goal_id, "goal": g.xy, "yaw": g.yaw, "avoid": g.avoid, "others": g.others,
                                                  "outline": g.outline, "back_m": g.back_m, "line_m": g.line_m, "narrow": g.narrow, "turns": g.turns, "beside": g.beside,
                                                  "confirmed": g.confirmed, "handed": g.handed, "setter": g.setter,
                                                  "watcher": g.watcher or g.setter,

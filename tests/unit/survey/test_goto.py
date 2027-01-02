@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from forklift_core.planning import spot_turn
 from forklift_core.planning.geometry import Footprint, Pose2D
 from forklift_core.planning.hybrid_astar import PlannerConfig, plan_hybrid_astar
 from forklift_core.survey import goto
@@ -390,6 +391,74 @@ def test_a_box_the_truck_stands_near_takes_no_more_of_its_place_than_it_leaves()
     assert np.array_equal(m.avoiding([box], goto.AVOID_PAD_M, stands=(wall, FP, clear)).grid().occupied, same)
 
 
+LOADED = [1.42, 0.17, 0.36]
+
+
+def off_others(m, others, poses, loaded=True):
+    """How near (m) the truck's own shape comes to ``others`` over ``poses``, in cm steps up to 20."""
+    boxes = [goto.Rectangle(x, y, d, w, h) for x, y, h, d, w in others]
+    parts = Footprint(0.944, 0.17, 0.36), Footprint(1.31, 0.0, 0.2275) if loaded else Footprint(1.29, 0.0, 0.1225)
+    checkers = [goto.FootprintCollisionChecker(boxes, p, goto.Bounds(-99.0, 99.0, -99.0, 99.0)) for p in parts]
+    return next((e / 100 for e in range(20) if not all(c.free(q, e / 100) for c in checkers for q in poses)), 0.20)
+
+
+def test_a_place_another_pallet_stands_in_is_not_gone_to():
+    """Codex 2027-01-02: it was left out of the map, the LiDAR sees none of it, and the truck was sent into it."""
+    fp, m, start, goal = goto.grown(FP, LOADED), room(h=7.0), (0.0, -2.4, 0.0), (3.3, -0.65, 0.0)
+    there = [goal[0] + 1.42 - 0.1475, goal[1], 0.0, 0.295, 0.455]  # where the one on the forks would come down
+    out = m.round_pallets([there], start, goal, FP, LOADED, PLANNER.clearance_m)
+    assert len(out.pallets) == 1 and out.pallets[0].width_m == pytest.approx(0.455 + 2 * goto.PALLET_PAD_M)
+    s = goto.snap_goal(out, fp, PLANNER, start, goal[:2], goal[2], clearance_m=PLANNER.clearance_m, near=True)
+    assert s.pose is not None and s.reason == "moved" and off_others(out, [there], [s.pose]) >= 0.09
+
+
+def test_the_way_goes_round_the_other_pallets_but_to_a_place_beside_one():
+    """The company's scattered pallets (HIL 2027-01-02): put down side by side 20 cm apart, the next one's way led over the last."""
+    fp, m = goto.grown(FP, LOADED), room(h=7.0)
+    others = [[4.75, y, 0.0, 0.295, 0.455] for y in (-1.95, -1.3)]  # the next place: between them and the middle of the room
+    start, goal = (0.0, -2.4, 0.0), (3.3, -0.65, 0.0)
+    out = m.round_pallets(others, start, goal, FP, LOADED, PLANNER.clearance_m)
+    s = goto.snap_goal(out, fp, PLANNER, start, goal[:2], goal[2], clearance_m=PLANNER.clearance_m, near=True)
+    assert s.plan is not None and math.dist(s.pose[:2], goal[:2]) < 0.06
+    assert off_others(m, others, s.plan.poses) >= 0.10
+    assert m.round_pallets([], start, None, FP, LOADED, 0.1) is m and not isinstance(m.grid(), goto.WithPallets)
+    first, last = out.pallets  # kept off as ever, and by what is left beside the place
+    assert first.width_m == pytest.approx(0.455 + 2 * goto.PALLET_PAD_M) and first.width_m > last.width_m > 0.455 - 0.24
+
+
+def test_one_the_truck_is_taken_to_stand_on_holds_it_no_more():
+    """A mark that much off: no way would begin there."""
+    m, here = room(), (0.0, 0.0, 0.0)
+    assert not m.round_pallets([[0.4, 0.0, 0.0, 0.295, 0.455]], here, None, FP, None, 0.1).pallets
+    assert goto.parts_of(FP, None, 0.455)[1].half_width_m < 0.2 < goto.parts_of(FP, LOADED, 0.455)[1].half_width_m
+
+
+@pytest.mark.parametrize("to_it", [False, True])
+@pytest.mark.parametrize("side", [1, -1])
+def test_out_from_between_others_and_in_between_them_straight(side, to_it):
+    """A rack's bay with a pallet 7 cm to either side (HIL 2027-01-02, every round): the outline is the truck's whole width to the end of the
+    load, so there was no way out, or the load turned in the room left out for it and met them."""
+    out_and_in = spot_turn.out_and_in
+    fp, m, clear = goto.grown(FP, LOADED), room(h=7.0, wall_at=(-1.5, 0.95, -3.5, 3.5)), 0.06
+    others = [[3.1475, k * (0.455 + 0.07), 0.0, 0.295, 0.455] for k in (-1, 1)]
+    bay, away = (3.0 - 1.015, 0.0, 0.0), (1.6, side * 1.9, side * math.pi / 2)
+    start, goal = (away, bay) if to_it else (bay, away)
+    near, whole = (m.round_pallets(others, *at, FP, LOADED, clear, 0.05).grid() for at in ((start, goal), (None, None)))
+    cfg = dataclasses.replace(PLANNER, clearance_m=clear)
+
+    def way(search):
+        return search(Pose2D(*start), Pose2D(*goal), (), fp, m.bounds(), cfg, occupancy=near, deadline=time.monotonic() + 20.0)
+    got = way(out_and_in(spot_turn.search, whole))
+    assert got.success and np.allclose(got.poses[0], start) and np.allclose(got.poses[-1][:2], goal[:2], atol=0.02)
+    assert off_others(m, others, got.poses) >= 0.05 and len(got.poses) == len(got.directions) == len(got.curvatures_inv_m)
+    assert np.hypot(*np.diff(got.poses[:, :2], axis=0).T).sum() == pytest.approx(got.length_m, abs=0.05)
+    checker = goto.make_checker((), fp, m.bounds(), near)
+    assert all(checker.free(q, clear) for q in got.poses)
+    # stood across them, with no straight way out: as ever
+    athwart = out_and_in(lambda a, b, *_, occupancy, **k: occupancy, whole)
+    assert athwart(Pose2D(2.6, 0.5, 0.0), Pose2D(*away), (), fp, m.bounds(), cfg, occupancy=near) is near
+
+
 def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
     m = room().avoiding([PALLET], goto.AVOID_PAD_M)
     s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)
@@ -474,6 +543,18 @@ def test_a_spot_near_a_platform_is_moved_no_farther_than_the_plans_own_room_asks
     s = goto.snap_goal(m, fp, PLANNER, start, asked[:2], asked[2], clearance_m=0.10, back_m=0.75, near=True, plan=goto.straight_to(plan_hybrid_astar))
     assert s.pose is not None and s.moved_m <= most and s.pose[2] == pytest.approx(asked[2]) and s.reason == ("moved" if most else "as_clicked")
     assert apart(BOARD[:5], s.pose, (1.42, 0.17, 0.36)) >= 0.15  # the plan's 10 cm and the platform's 5: as on any way
+
+
+@pytest.mark.parametrize("asked", [-0.07, -0.06, 0.06, 0.07])
+def test_a_place_hardly_wider_than_the_truck_is_found_between_the_rings(asked):
+    """The second of two pallets side by side in the company's trailer (HIL 2027-01-02): 2 cm of room, and it was put down half a metre short."""
+    fp = goto.beside(goto.grown(FP, [1.42, 0.17, 0.36]), 0.005)
+    m = room(h=7.0).avoiding([[4.5, side * (0.5 + 0.42), 0.0, 3.0, 1.0] for side in (1, -1)], 0.0)
+    near = dataclasses.replace(PLANNER, clearance_m=0.005)
+    s = goto.snap_goal(m, fp, near, (0.0, -0.3, 0.0), (4.4, asked), 0.0, clearance_m=0.005, back_m=0.75, near=True, extra_m=0.01,
+                       plan=lambda a, b, o, f, bounds, config, **kw: spot_turn.by_straights(
+                           a, b, o, (f, dataclasses.replace(f, half_width_m=0.36)), bounds, (config, dataclasses.replace(config, clearance_m=0.06)), **kw))
+    assert s.pose is not None and math.dist(s.pose[:2], (4.4, asked)) < 0.09, s
 
 
 @pytest.mark.parametrize("y", [-0.95, -1.05])

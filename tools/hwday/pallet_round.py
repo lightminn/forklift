@@ -114,7 +114,15 @@ def walls(r, script):
     """What a stage's own script is told of the walls round the pallet and round its place."""
     mine = r.get("beside" if script == "pallet_go.py" else "drop_beside")
     return ([f"--aisle={r['aisle']:g}"] if r.get("aisle") else []) + (["--near-walls"] if r.get("beside") or r.get("drop_beside") else []) \
-        + (["--beside", *(f"{v:g}" for v in mine)] if mine else [])
+        + (["--beside", *(f"{v:g}" for v in mine)] if mine else []) + [f"--other={x:g},{y:g},{w:g}" for x, y, w in r.get("others") or ()]
+
+
+def spot(v):
+    """X,Y,DEG of the command line."""
+    got = [float(x) for x in v.split(",")]
+    if len(got) != 3 or not all(map(math.isfinite, got)):
+        raise ValueError(v)
+    return got
 
 
 def besides(was, before, now):
@@ -350,6 +358,8 @@ def parsed(argv=None):
     ap.add_argument("--beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="walls beside the pallet, as in a trailer: so far (m) from "
                     "its middle line, seen going in")
     ap.add_argument("--drop-beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="the same beside where it is put")
+    ap.add_argument("--other", dest="others", type=spot, action="append", metavar="X,Y,DEG", help="start: another pallet on the floor, its face "
+                    "as --pallet's: gone round. Once for each")
     ap.add_argument("--map", metavar="ID", help="start: the map the places are on, kept with them (the console's hub)")
     ap.add_argument("--pause", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--from", dest="stage", choices=STAGES)
@@ -377,7 +387,7 @@ def main(argv=None, run=None):
             if old != "on_forks.json" or not a.ready:  # pallet_ready.py asks it whether the raised forks carry a pallet
                 (a.looks / old).unlink(missing_ok=True)
         r = {"at": time.time(), "pallet": a.pallet, "ahead": a.ahead, "drop": a.drop, "lift_cm": a.lift_cm, "pause": bool(a.pause), "home": a.home,
-             "no_home": a.no_home, "ready": a.ready, "map": a.map, "aisle": a.aisle, "beside": a.beside, "drop_beside": a.drop_beside, "done": [], "tries": []}
+             "no_home": a.no_home, "ready": a.ready, "map": a.map, "aisle": a.aisle, "beside": a.beside, "drop_beside": a.drop_beside, "others": a.others or [], "done": [], "tries": []}
     else:
         r = read(path)
         if not r:

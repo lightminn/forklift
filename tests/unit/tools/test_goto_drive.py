@@ -1191,6 +1191,7 @@ def _drive_client(monkeypatch, errors, motor=None):
 
     def plan(start, goal, *a, **k):
         c.grids.append(k["occupancy"].occupied)
+        c.pallets.append(getattr(k["occupancy"], "pallets", ()))
         c.outlines.append(a[1] if len(a) > 1 else None)
         x = np.linspace(start.x_m, goal.x_m + 0.5, 20)  # past the goal and on, as the HIL's
         return SimpleNamespace(success=True, status="ok", length_m=float(np.ptp(x)), directions=np.ones(20),
@@ -1246,14 +1247,14 @@ def _drive_client(monkeypatch, errors, motor=None):
     c.p = SimpleNamespace(closed_code=None, client_id="c", lease_id="l", teleop=teleop, request=request, arm_gen=1)
     c.args = SimpleNamespace(plan_s=5.0, cruise_mps=0.2, stall_s=30.0, look_m=9.0, look_deg=180.0)
     c.G, c.planner, c.track_k, c.footprint = G, SimpleNamespace(reverse_penalty=1.3), 0.45, None
-    c.dmap, c.grids = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), []
+    c.dmap, c.grids, c.pallets = G.DriveMap(np.zeros((40, 60), np.int8), (-1.0, -1.0, 0.0), 0.05, (-1.0, 2.0, -1.0, 1.0)), [], []
     c.bounds = c.dmap.bounds()  # the compiled search, left on by another test of the same process, reads them
     c.outlines = []
     c.report, c.refused_row, c.localized, c.status_task = {"goto": {"goals": [], "warnings": [], "looks": []}}, 0, True, None
     c.look, c.off_loop, c.enter, c.send_fix, c.status, c.hold_standing = look, off_loop, none, yes, none, yes
     c.behind_m = lambda: 1.25
     c.turn_cap_mps, c._accepted_path = lambda k: None, lambda: c.belief.path_m
-    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "room_for", "nearer_for", "look_again", "live_stood",
+    for name in ("track", "leg_state", "motor_ratio", "in_control", "fail_limit_end", "lost", "report_async", "map_for", "room_for", "nearer_for", "search_for", "look_again", "live_stood",
                  "corrected_m", "look_low", "keep_place", "drove_here", "saw", "goes_on"):
         if not hasattr(c, name) and hasattr(gd.GotoClient, name):
             setattr(c, name, types.MethodType(getattr(gd.GotoClient, name), c))
@@ -1277,6 +1278,72 @@ def test_a_stand_at_the_goal_the_look_puts_short_of_it_is_driven_on_from(monkeyp
     assert min(rec["times_s"].values()) >= 0.0 and rec["times_s"]["stood"] > 0.0
     assert [leg["end"] for leg in rec["legs"]] == ["at_goal", "at_goal"] and rec["end"] == "arrived"
     assert at["starts"] == 2 and abs(c.truth[-1] - 0.8) <= gd.ARRIVE_BELIEF_M
+
+
+def _bent_plan():
+    """1 m ahead, 1 m back beside it, 1 m ahead again: a pose every 2 cm."""
+    from forklift_core.planning import hybrid_astar as ha
+
+    x = np.concatenate([np.linspace(0.0, 1.0, 51), np.linspace(0.98, 0.0, 50), np.linspace(0.02, 1.0, 50)])
+    y = np.concatenate([np.zeros(51), np.linspace(0.006, 0.3, 50), np.full(50, 0.3)])
+    gears = np.concatenate([np.ones(51), -np.ones(50), np.ones(50)])
+    return ha.PlanResult(True, "success", np.column_stack([x, y, 0 * x]), gears.astype(np.int8), np.linspace(0.0, 0.3, 151), 3.05, 9)
+
+
+def test_what_is_left_of_a_way_begins_where_the_truck_stands():
+    plan = _bent_plan()
+    got = gd.rest_of(plan, 0.50, (0.57, 0.02, 0.01))  # stood 7 cm on of what the drive had counted
+    assert np.array_equal(got.poses, plan.poses[28:]) or np.array_equal(got.poses, plan.poses[29:])
+    assert got.directions[0] == 1 and len(got.directions) == len(got.poses) == len(got.curvatures_inv_m)
+    assert got.length_m == pytest.approx(3.03 - 0.57, abs=0.05) and got.poses[-1] == pytest.approx(plan.poses[-1])
+    back = gd.rest_of(plan, 1.0, (1.0, 0.0, 0.0))  # at the cusp: on in the next gear
+    assert back.directions[0] == -1 and len(back.poses) == 101
+    again = gd.rest_of(dataclasses.replace(plan, poses=plan.poses * [1, 0, 1]), 0.90, (0.94, 0.0, 0.0))  # back by the line it came: on to the cusp first
+    assert again.directions[0] == 1 and len(again.poses) == 104
+    for q in (got, back):  # as the drive's tracker takes it
+        assert q.directions[0] == q.directions[1] and q.curvatures_inv_m[0] == q.curvatures_inv_m[1]
+
+
+@pytest.mark.parametrize("done, pose", [(0.5, (0.55, 0.07, 0.0)), (0.5, (0.55, 0.0, math.radians(4.0))), (0.5, (1.2, 0.0, 0.0)), (2.95, (0.95, 0.3, 0.0))],
+                         ids=("beside", "turned", "far on", "hardly any left"))
+def test_off_its_way_or_near_its_end_it_is_planned_anew(done, pose):
+    assert gd.rest_of(_bent_plan(), done, pose) is None
+
+
+@pytest.mark.parametrize("off, drawn, plans", [(0.0, False, 1), (0.12, False, 2), (0.0, True, 2)], ids=("as believed", "elsewhere", "a platform drawn meanwhile"))
+def test_after_a_look_on_its_way_it_drives_on_along_the_same_way(monkeypatch, off, drawn, plans):
+    """HIL 2027-01-02, aisle 404: a new way after each look, every other one back to where the last began, for 900 s."""
+    import survey_tour
+
+    from forklift_core.planning import hybrid_astar
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [off, 0.0])
+    c.args.look_m = 0.6
+    fake = survey_tour.TourDriver
+
+    class Counts(fake):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.from_ = at["driven"]
+            del self.best
+        best = property(lambda self: at["driven"] - self.from_, lambda self, v: None, lambda self: None)
+
+    monkeypatch.setattr(survey_tour, "TourDriver", Counts)
+    plan, asked = hybrid_astar.plan_hybrid_astar, []
+
+    def planned(start, *a, **k):
+        asked.append(start.x_m)
+        q = plan(start, *a, **k)
+        return hybrid_astar.PlanResult(True, "success", q.poses, q.directions, q.curvatures_inv_m, q.length_m, 1)
+
+    monkeypatch.setattr(hybrid_astar, "plan_hybrid_astar", planned)
+    if drawn:
+        c.footprint, c.planner = Footprint(0.1, 0.1, 0.1), hybrid_astar.PlannerConfig(clearance_m=0.05)
+        c.platforms = lambda: [[5.0, 5.0, 0.0, 0.5, 0.5, 0.2, [], True]] if asked else []
+    rec = _go(c, 1.0)
+    assert rec["end"] == "arrived" and [leg["end"] for leg in rec["legs"]][:2] == ["look", "at_goal"], rec["legs"]
+    assert len(asked) == len(rec["searches"]) == plans and [leg["rest"] for leg in rec["legs"]][:2] == [False, plans == 1]
 
 
 @pytest.mark.parametrize("way", [True, False])
@@ -1312,6 +1379,15 @@ def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypa
     rec = _go(c, 1.0, avoid=[[1.0, 0.6, 0.0, 0.3, 0.4]])
     assert len(c.grids) >= 2 and rec["avoid"] == [[1.0, 0.6, 0.0, 0.3, 0.4]]
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
+
+
+def test_every_plan_goes_round_the_other_pallets_too(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint, c.planner.clearance_m = Footprint(0.5, 0.1, 0.1), 0.0
+    _go(c, 1.0, others=[[1.0, 0.9, 0.0, 0.3, 0.4]])
+    assert len(c.pallets) >= 2 and all([(p.x_m, p.y_m) for p in on] == [(1.0, 0.9)] and on[0].width_m > 0.4 for on in c.pallets)
 
 
 @pytest.mark.parametrize("more, truck_x, blocked_to", [
@@ -1577,7 +1653,7 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
         widths.append([f.half_width_m for f in fps]), spot_turn.search(s, g, o, fps[1], b, cfgs[1], **kw))[1])
     widths = []
     assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {G.NARROW_TURN_M}  # nearer on its straights alone
-    assert widths[0] == pytest.approx([0.1 - G.BESIDE_HALF_M, 0.1])
+    assert widths[0] == pytest.approx([0.1 - G.BESIDE_HALF_M, 0.1, 0.1 - G.BESIDE_HALF_M - G.BESIDE_OWN_M])
     asked.clear()
     monkeypatch.setattr(spot_turn, "straight_on", straight)  # one curve on is taken before any search
     c, at = _drive_client(monkeypatch, [0.0])
@@ -1836,7 +1912,7 @@ def test_a_heading_that_costs_a_detour_is_told_with_the_way_without_it(yaw, aske
         return fn()
 
     c.off_loop, c.map_for = off_loop, lambda goal, pose=None, pad_m=None: gd.GotoClient.map_for(c, goal, pose, pad_m)
-    c.nearer_for = lambda goal, pose: gd.GotoClient.nearer_for(c, goal, pose)
+    c.nearer_for, c.search_for = (lambda *a, _n=n, **k: getattr(gd.GotoClient, _n)(c, *a, **k) for n in ("nearer_for", "search_for"))
     snap = asyncio.run(gd.GotoClient.snap_for(c, {"goal_id": "g1", "goal": [3.0, 0.0], "yaw": yaw, **carried}))
     assert (snap["length_m"], snap["free_m"]) == (asked_m, said)
     assert asked == ([yaw, None] if yaw is not None and asked_m > 4.0 and not carried else [yaw])
@@ -1884,7 +1960,7 @@ def test_the_way_to_a_pallet_between_walls_ends_along_them(monkeypatch, tmp_path
     async def off_loop(fn):
         return fn()
 
-    c.off_loop, c.map_for, c.nearer_for = off_loop, lambda *a: None, lambda *a: ()
+    c.off_loop, c.map_for, c.search_for = off_loop, lambda *a: None, lambda goal, *a, **k: gd.way_search(goal)
     box = [face[0] + 0.1475 * math.cos(w), face[1] + 0.1475 * math.sin(w), w, 0.295, 0.455]
     ask = {"goal_id": "g1", "goal": [face[0] - 2.0 * math.cos(w), face[1] - 2.0 * math.sin(w)], "yaw": w, "narrow": 0.005, "avoid": [box], **goal}
     if goal.get("aside"):  # a spot not on the pallet's middle line keeps its own distance from it
@@ -2738,6 +2814,7 @@ def test_a_place_no_plan_can_begin_at_is_left_by_a_short_move(monkeypatch):
 
     c = _cornered_client(monkeypatch, opens=0.0)
     plan, tight = hybrid_astar.plan_hybrid_astar, [False, True, False]
+    monkeypatch.setattr(gd, "rest_of", lambda *a: None)  # the look found it off its way
 
     def near_a_wall(*a, **k):
         got = plan(*a, **k)
@@ -2757,6 +2834,7 @@ def test_a_short_moves_own_end_is_not_the_goals(monkeypatch):
 
     c = _cornered_client(monkeypatch, opens=0.0)
     plan, tight = hybrid_astar.plan_hybrid_astar, [True, False]
+    monkeypatch.setattr(gd, "rest_of", lambda *a: None)  # the look found it off its way
     c.args.look_m = 9.0
 
     def at_first(*a, **k):

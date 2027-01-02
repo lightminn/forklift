@@ -163,6 +163,7 @@ class Eye(Camera):
             threading.Thread(target=mc.apart, args=(mc.begun, REPO), daemon=True).start()
         self.forks = None  # ``() -> m`` the forks' height: how high over the platform asked for they are is told then
         self.lifted = None  # ``() -> m`` the same for the picture drawn alone: nothing is told of it
+        self.others = []  # the faces of the pallets that stand on the floor beside the one gone to: drawn, and never answered for
 
     def place(self, face):
         self.faces.append((time.monotonic(), face))
@@ -260,6 +261,8 @@ class Eye(Camera):
         if here is not None:
             box, at = a.setup["spec"], seen_from(base, here)
             things.append(mc.block(*at[:2], box.deck_depth_m / 2, box.deck_width_m / 2, at[2], on_m, on_m + 0.14) if self.closed else mc.standing(box, at, on_m))
+        for q in self.others:
+            things.append(mc.standing(a.setup["spec"], seen_from(base, on(q, (a.setup["spec"].deck_depth_m / 2, 0.0, 0.0)))))
         told = None if self.forks is None else self.forks()
         blind = told is None or told >= 1.0  # their height not said, or a metre too high by a test for that: drawn where they are, and not told
         lift_m = told if not blind else told - 1.0 if told is not None else 0.0 if self.lifted is None else self.lifted()

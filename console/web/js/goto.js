@@ -125,6 +125,7 @@ const LOOK_TEXT = {
 const KEPT_TEXT = {
   others_too_far: "비슷한 자리가 멀리 또 있어 바퀴로 온 자리로 갑니다",
   too_little_in_view: "벽과 꼭 맞지는 않지만 바퀴로 온 자리와 가까워 그 자리로 봅니다",
+  where_it_drove_to: "벽과 잘 맞지는 않지만 조금밖에 안 달려 바퀴로 온 자리로 봅니다",
   less_on_the_walls: "지도와 다른 곳이 많아 바퀴로 온 자리에서 맞는 벽만으로 위치를 잡았습니다",
 };
 const SHOW_HINT = "지도에서 차가 있는 자리(차 한가운데)를 누른 채 차 앞쪽으로 끌어 주세요";

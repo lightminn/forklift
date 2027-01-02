@@ -188,6 +188,25 @@ def test_a_truck_a_little_turned_between_the_walls_is_evened_out_on_its_way_out(
     assert st.by_straights(Pose2D(1.9, 0.14, 0.0), Pose2D(-3.0, -0.8, 0.0), walls, (tight, usual), bounds, configs).status == "invalid_start"
 
 
+@pytest.mark.parametrize("y, yaw", [(0.10, 0.0), (0.09, -0.01), (-0.10, 0.0)], ids=("left", "a little turned", "right"))
+def test_a_truck_that_stands_nearer_to_a_wall_as_drawn_than_it_is_taken_wide_goes_straight_out(y, yaw):
+    """The company's trailer (HIL 2027-01-02): the pallet picked up, its walls drawn 2 cm nearer than they are, and no way out for 300 s."""
+    walls = [Rectangle(2.5, side * (0.44 + 0.5), 3.0, 1.0, 0.0) for side in (1, -1)]  # from x = 1 on
+    bounds, configs = Bounds(-6.0, 4.5, -3.0, 3.0), (replace(CONFIG, clearance_m=0.005), replace(CONFIG, clearance_m=0.06))
+    tight, usual, own = (Footprint(1.42, 0.17, half) for half in (0.345, 0.36, 0.315))
+    start, goal = Pose2D(2.0, y, yaw), Pose2D(-3.0, -0.8, 0.0)
+    assert st.by_straights(start, goal, walls, (tight, usual), bounds, configs).status == "invalid_start"
+    got = st.by_straights(start, goal, walls, (tight, usual, own), bounds, configs)
+    assert got.success and st.kept(got, start, goal, ha.make_checker(walls, usual, bounds, None), 0.06)
+    truck = ha.make_checker(walls, own, bounds, None)
+    assert all(truck.free(tuple(q), 0.004) for q in got.poses)
+    # to such a place it does not go, and where it stands with the room it had, its way is the one it was
+    assert st.by_straights(goal, start, walls, (tight, usual, own), bounds, configs).status == "invalid_goal"
+    there = Pose2D(2.0, 0.0, 0.0)
+    a, b = (st.by_straights(there, goal, walls, f, bounds, configs) for f in ((tight, usual), (tight, usual, own)))
+    assert a.success and np.array_equal(a.poses, b.poses)
+
+
 def test_a_goal_behind_on_the_same_line_is_backed_to():
     """Codex 2026-12-27: 0.6 m back between the walls was no way, or 10.6 m out and in."""
     walls = [Rectangle(2.0, 0.88, 4.0, 1.0, 0.0), Rectangle(2.0, -1.47, 4.0, 1.0, 0.0)]

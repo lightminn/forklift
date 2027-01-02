@@ -86,8 +86,8 @@ def loaded_room(path, faces, shape):
     return round(float(room[k]), 3), [round(float(v), 3) for v in p[k]]
 
 
-def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, kept_blocks=(), time_s=1500.0, trouble=None):  # noqa: F811
-    """One round; ``kept_blocks``: what stands there though on the floor before the pallet; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts); ``eye``: the camera's other errors (``Eye``'s)."""
+def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=0.0, more=(), together=True, room=ROOM, eye=(), zone=hil.ZONE, platforms=(), forks=None, lift=LIFT, kept_blocks=(), time_s=1500.0, trouble=None, through=True):  # noqa: F811
+    """One round; ``kept_blocks``: what stands there though on the floor before the pallet; ``calls``: pallet_round.py's, one after the other whatever each gave (the last one's code counts; ``through`` False: none after one that failed); ``eye``: the camera's other errors (``Eye``'s)."""
     goal, wrong, bend, load, drop = case
     face, drop = before(goal), DROPS[drop]
     mark = off(face, *wrong)
@@ -108,7 +108,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
                  str(base / "logs")]
         first = ["--pallet", str(mark[0]), str(mark[1]), str(math.degrees(mark[2])), "--drop", *map(str, drop)]
         argvs = [[sys.executable, str(REPO / "tools/hwday/pallet_round.py"), c[0], *(first if c[0] == "start" else ()), *c[1:], *where] for c in calls]
-        script = f"import subprocess, sys\nfor a in {argvs!r}:\n    code = subprocess.run(a).returncode\nsys.exit(code)"
+        script = f"import subprocess, sys\nfor a in {argvs!r}:\n    code = subprocess.run(a).returncode\n    if code and not {through}: break\nsys.exit(code)"
         p = subprocess.Popen([sys.executable, "-u", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def pallet():  # with the truck from raised to about to be lowered, in each round of ``calls``
@@ -152,7 +152,7 @@ def round_(run, base, case, *, calls=(("start",),), then=None, seed=0, jump_deg=
             f.writelines(json.dumps(g, default=str) + "\n" for g in (json.loads(p.read_text()).get("goto") or {}).get("goals") or ())
     state = json.loads((looks / "round.json").read_text())
     hit, last = struck(a["truth_path"], cam.faces, cam.shape), cam.faces[-1][1]
-    put = None if len(cam.faces) < 3 else seen_from(goes, last)
+    put = None if len(cam.faces) < 3 or last is None else seen_from(goes, last)  # None: never put down
     away = None if last is None else cam.shape.tip(seen_from(last, a["truth"]))
     home = seen_from(kept["began"], a["truth"])
     # asked for on a platform of the map: judged by the one that stands there, as far off as it is from where it was drawn
