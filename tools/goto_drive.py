@@ -71,6 +71,8 @@ HAND_M = 0.05  # wheel path with the truck disarmed that says somebody pushed it
 # from as far off as the encoders may be, 3 of 930 such looks with 0.7 and more were 10 cm or 2 deg out, by 12 cm at the most; of the 519
 # ``degenerate`` ones with less 11 were, by 63 cm (docs/plans/2027-01-02-rooms-changed-since-their-map.md)
 KEPT_SHARE = 0.7
+ELSEWHERE_M, ELSEWHERE_RAD = 1.0, math.radians(45.0)  # no encoders are this far out since the last look: another end of a room that looks alike
+WRONG_ALL_ALONG = 1.5  # but that other end has this many times the look on its walls: the place it set out from was the wrong end
 UNSURE = ("degenerate", "wide_cycle", "not_converged", "not_unique")  # refused for how the match settled, not for what lies on the walls
 # and with this much of it, where the encoders carried it to and the scans hold it every way: a room that changed since its map
 # was made, or its raised seats met on another step. 0.44 to 0.59 at the truth over 200 looks of 2026-12-30, refused for minutes;
@@ -1178,7 +1180,11 @@ class GotoClient:
         def about(place=believed, also=also, wide=True):
             return self.G.one_place(m.look(place, scans, path, commit=False, also=also, wide=wide))
 
-        near = quick = None
+        near = quick = aside = None
+        # found on the map before and driven here since: not taken to another end of the room for a better fit, things having
+        # been moved (HIL 2027-01-02: 7 of 72 runs, 1.3-5 m), while the scans hold about where it drove to, as well as they have to or nearly
+        come = (None if wheels is None or not (getattr(self, "found", False) and self.localized and self.drove_here(path))
+                or self.shown is not None or self.rivals else lambda q: not beyond_bound(m, q, wheels, path))
         told = got is None and getattr(self, "told", None) is not None and believed is not None and path - self.told <= HAND_M
         if told:  # on the operator's word, the truck where it was: no search takes it elsewhere, no look gives it up
             got = await self.off_loop(lambda: self.as_told(m, believed, scans, path))
@@ -1221,7 +1227,7 @@ class GotoClient:
             if wheels is not None:
                 named.append(("wheels", wheels))
             named += [("last", self.belief.last)] if believed is None and self.belief.last is not None else []
-            on_map = await self.look_map(m, named, scans, path, rec)
+            on_map = await self.look_map(m, named, scans, path, rec, come)
             if on_map is not None:
                 res, others = on_map.result, list(on_map.rivals)
                 rec.pop("reason", None)
@@ -1242,13 +1248,22 @@ class GotoClient:
             again = await self.off_loop(lambda: [m.look(q, scans, path, commit=False) for q in at_])
             others = others + ([tuple(q) for q in at_] if again is None else
                                [q for q in map(self.G.fits_at, again) if q is not None])
+        if come is not None and res is not None and res.status == "accepted" and (
+                math.dist(res.rear[:2], wheels[:2]) > ELSEWHERE_M or abs(math.remainder(res.rear[2] - wheels[2], 2 * math.pi)) > ELSEWHERE_RAD):
+            aside, res, others = (res, others), None, []
         if res is None or res.status != "accepted":
             low = await self.look_low(m, believed, wheels, scans, path, rec)
+            if low is not None and aside is not None and self.G.share_of(aside[0]) >= WRONG_ALL_ALONG * self.G.share_of(low):
+                low = rec.pop("kept") and None
             res, others = (res, others) if low is None else (low, [])
             if low is None and self.shown is not None and (told := await self.look_told(m, scans, at, path, rec)) is not None:
                 res, others = told.result, []
         drove = self.drove_here(path)
         kept, others = self.keep_place(m, res, others, wheels, path, rec, drove)
+        if aside is not None and kept is None and res is None:
+            res, others = aside  # not held where it drove to at all
+        elif aside is not None:
+            rec.pop("corrected_m", None)
         rec["match_s"] = round(time.monotonic() - matching, 2)  # the matching alone: the truck stands through it
         moved = wheel_of(self.state())
         w = wheel_of(at)
@@ -1446,7 +1461,7 @@ class GotoClient:
         b = self.shown[1]
         return b.pose(s) or b.last
 
-    async def look_map(self, m, named, scans, path, rec):
+    async def look_map(self, m, named, scans, path, rec, come=None):
         """The look asked of the whole map (``goto.localize_map``) and of the ``named`` places; None when it holds
         nowhere. Its places and how well each fits are kept in ``rec``."""
         if getattr(self, "search", None) is None:
@@ -1456,7 +1471,7 @@ class GotoClient:
             if self.search is None:
                 return None  # the session closed meanwhile
         t0 = time.monotonic()
-        got = await self.off_loop(lambda: self.G.localize_map(m, self.search, named, scans=scans, driven_m=path,
+        got = await self.off_loop(lambda: self.G.localize_map(m, self.search, named, scans=scans, driven_m=path, come=come,
                                                               barred=self.ruled_out,
                                                               cancel=lambda: self.p.closed_code is not None or getattr(self, "look_left", False)))
         if got is None:

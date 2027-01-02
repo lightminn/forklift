@@ -63,7 +63,19 @@ def _hall():
             "scans": np.array(looks), "wheel": np.array([(*p, 0, d) for p, d in zip(at, (0.0, 0.9))])}
 
 
-MADE = {"changed_room": _seats, "three_walls": _three_walls, "hall": _hall}
+def _turned(long: float, side: float = 0.0):
+    """A bare hall that looks nearly alike turned about; a stack ``long`` along one wall when the map was made stands at the other now,
+    just where turning the hall about puts it, and so one ``side`` along the end wall: the look fits whole at the turned place, and in part where the truck is."""
+    was, now = (Room(-5.0, 5.0, -3.5, 3.5, boxes=b) for b in (
+        [(4.6 - long, 4.6, 2.5, 3.5), (4.0, 5.0, -3.0, side - 3.0)], [(-4.6, long - 4.6, -3.5, -2.5), (-5.0, -4.0, 3.0 - side, 3.0)]))
+    at = [(-1.6, 0.4, 0.3), (-0.55, 0.725, 0.3)]
+    looks = [np.nan_to_num(np.stack([_beams(rm, p) for _ in range(3)]) * 1e3) for rm, p in zip((was, now), at)]
+    return {"grid": np.where(was.occ.T, 100, 0).astype(np.int8), "origin": (was.x0, was.y0, 0.0), "res": was.res, "pose": np.array(at),
+            "scans": np.array(looks), "wheel": np.array([(*p, 0, d) for p, d in zip(at, (0.0, 1.1))]), "zone": (-5.0, 5.0, -3.5, 3.5)}
+
+
+MADE = {"turned": lambda: _turned(3.0), "turned_more": lambda: _turned(5.0, 4.0), "turned_most": lambda: _turned(6.0, 5.0),
+        "changed_room": _seats, "three_walls": _three_walls, "hall": _hall}
 
 
 def _beams(rm, pose):
@@ -235,7 +247,7 @@ def test_a_better_place_speaks_whichever_search_came_to_it(found_by, monkeypatch
     c, look, d = _round("little_in_view")
     asked = gd.GotoClient.look_map
 
-    async def look_map(self, m, named, scans, path, rec):
+    async def look_map(self, m, named, scans, path, rec, come=None):
         localize = self.G.localize_map
 
         def told(*a, **k):
@@ -246,7 +258,7 @@ def test_a_better_place_speaks_whichever_search_came_to_it(found_by, monkeypatch
                             (found_by, gd.dataclasses.replace(near, correction=(x + 0.2, y, yaw), stats={**near.stats, "inlier_fraction": 0.95}))]
             return got, status
         monkeypatch.setattr(self.G, "localize_map", told)
-        return await asked(self, m, named, scans, path, rec)
+        return await asked(self, m, named, scans, path, rec, come)
 
     c.look_map = lambda *a: look_map(c, *a)
     assert look(1) == "accepted"
@@ -318,6 +330,26 @@ def test_a_place_the_wheels_and_the_map_agree_on_is_taken_with_half_the_look_on_
     assert told["warning"] == "place_kept" and told["why"] == "less_on_the_walls"
     assert gd.LOW_SHARE <= told["share"] < c.matcher.cfg.min_inlier_fraction
     assert c.matcher.driven_at_accept == c.belief.path_m  # the map held it: the path since counts anew
+
+
+@pytest.mark.parametrize("case, hid, why", [("turned", 0.0, "others_too_far"), ("turned_more", 0.0, "others_too_far"),
+                                            ("turned_more", 0.35, "less_on_the_walls")])
+def test_a_truck_that_drove_a_metre_is_not_taken_to_the_halls_other_end(case, hid, why):
+    """HIL 2027-01-02, company scenarios, 7 of 72: things moved since the map, and the hall turned about fitted the look better (0.83 against
+    0.72): the truck was taken 3.6 m off, and no way led from there, or the platform was missed by 2.5 m."""
+    c, look, d = _round(case)
+    c.found = True
+    assert look(1, spoil=_moved_on(hid)) == "accepted" and c.rivals == []
+    assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+    assert "corrected_m" not in c.report["goto"]["looks"][-1] and c.said["look"]["kept"] == why
+
+
+@pytest.mark.parametrize("why", ["pushed", "not_found_yet", "hardly_holds_there"])
+def test_one_pushed_or_never_found_on_the_map_or_hardly_holding_goes_where_its_look_fits_best(why):
+    c, look, d = _round("turned_most" if why == "hardly_holds_there" else "turned")
+    c.found = why != "not_found_yet"
+    assert look(1, hand=0.5 if why == "pushed" else 0.0) == "accepted"
+    assert math.dist(c.belief.pose(c.state())[:2], d["pose"][1][:2]) > 1.0
 
 
 def test_where_the_near_walls_do_not_hold_it_the_place_is_not_moved_far_from_the_encoders():
@@ -580,8 +612,8 @@ def _not_searched(c):
     """The whole map's search runs out of time."""
     real = c.look_map
 
-    async def look_map(m, named, scans, path, rec):
-        got = await real(m, named, scans, path, rec)
+    async def look_map(m, named, scans, path, rec, come=None):
+        got = await real(m, named, scans, path, rec, come)
         rec["map"], c.map_elsewhere = "timeout", []
         return got
 

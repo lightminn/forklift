@@ -811,7 +811,7 @@ class MapSearch:
         return r.status, out
 
 
-def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, barred=None, cancel=None) -> tuple:
+def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, barred=None, cancel=None, come=None) -> tuple:
     """(``Localized``, the search's status): the standing scans matched at the ``named`` places [(name, rear)] and at
     each the whole map offers, every one held to the same: the matcher's own acceptance round it. Of the accepted the
     one most points fit is held -- but the first named that fits about as well (SHOWN_AS_GOOD) keeps its place, a
@@ -819,7 +819,7 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     say. Places the matcher brings together are one. A match that ran past its bound is asked once more from where it
     came to; one refused all the same with its scans fitting there (``fits_at``) is never held but is a rival (Codex loc
     r1 P1-2: the truck's own place dropped so, the wrong one was left alone). Nothing committed; ``barred`` as
-    ``localize``."""
+    ``localize``. ``come(rear)``: whether the truck can have come there; an accepted place it can is held before any it cannot."""
     status, found = search.places(matcher.rear_points(scans), cancel)
 
     def look(p):
@@ -838,6 +838,7 @@ def localize_map(matcher, search: MapSearch, named, *, scans, driven_m: float, b
     ok = [(n, r) for n, r in tried if r.status == "accepted" and not (barred is not None and barred(r.rear))]
     if not ok:
         return Localized(None, None, tried), status
+    ok = [nr for nr in ok if come is not None and come(nr[1].rear)] or ok
     most = max(r.stats["inlier_fraction"] for _n, r in ok)
     good = [(n, r) for n, r in ok if r.stats["inlier_fraction"] >= SHOWN_AS_GOOD * most]
     name, best = next(((n, r) for n, r in good if n != "map"),
