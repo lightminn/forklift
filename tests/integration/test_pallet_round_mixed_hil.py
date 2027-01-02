@@ -56,6 +56,17 @@ def _holds(x, y, where, frame, box):
     return own.any() and where[own].all()
 
 
+def _can_be_done(face, mark, goes, room):
+    """Whether the truck has floor to stand on at the start, before the pallet and where it goes, and a way from one to the next."""
+    walls = bscan_t.WALLS + cleared(face, mark, goes, room=room)
+    x, y, clear = _free(walls, 0.15)
+    *_, wide = _free(walls, WIDE)
+    way = _reached(x, y, wide)
+    # the pallet itself (0.8 x 0.6 m and some floor round it), and the lane the truck comes in and backs out by
+    return bool(wide[np.hypot(x, y) < 1.0].all() and all(_holds(x, y, clear, f, (-2.5, 1.0, -0.55, 0.55)) for f in (face, goes))
+                and all(way[np.unravel_index(np.argmin(np.hypot(x - p[0], y - p[1])), x.shape)] for p in (on(face, (-2.0, 0.0, 0.0)), on(goes, (-1.9, 0.0, 0.0)))))
+
+
 def drawn(number):
     """(the round's case, its drop place, its blocks) of a mixed round."""
     rng = random.Random(f"mixed {number}")
@@ -70,16 +81,7 @@ def drawn(number):
         face, goes = before(goal), (drop[0], drop[1], math.radians(drop[2]))
         mark = off(face, *wrong)
         room = [*ROOM, *more]
-        walls = bscan_t.WALLS + cleared(face, mark, goes, room=room)
-        x, y, clear = _free(walls, 0.15)
-        *_, wide = _free(walls, WIDE)
-        way = _reached(x, y, wide)
-        if not wide[np.hypot(x, y) < 1.0].all():  # the truck stands here
-            continue
-        # the pallet itself (0.8 x 0.6 m and some floor round it), and the lane the truck comes in and backs out by
-        if not all(_holds(x, y, clear, f, (-2.5, 1.0, -0.55, 0.55)) for f in (face, goes)):
-            continue
-        if not all(way[np.unravel_index(np.argmin(np.hypot(x - p[0], y - p[1])), x.shape)] for p in (on(face, (-2.0, 0.0, 0.0)), on(goes, (-1.9, 0.0, 0.0)))):
+        if not _can_be_done(face, mark, goes, room):
             continue
         if math.dist(goes[:2], face[:2]) < 1.0 or math.dist(on(goes, (0.3, 0.0, 0.0))[:2], (0.5, 0.0)) < 1.6:
             continue  # put down where the truck is to end, or where it was picked up

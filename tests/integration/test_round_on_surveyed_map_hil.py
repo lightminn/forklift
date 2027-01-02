@@ -4,13 +4,19 @@ stays unknown, and the walls are as wide as the places the scans were laid at ar
 
 How far those are out (``OUT``) is taken so that the match's answers from its several starts lie as far apart as on the truck's own maps
 (``spread_m`` of its drives on 2026-12-28 to 30, 3584 looks: half of them under 1 to 5 mm, 90 % under 5 to 19 mm, 99 % under 30 to 36 mm);
-here under 0 to 24 mm and 1 to 29 mm in six rooms, a little worse; on the room as it is they all meet. ``ROUND_MAP_OUT`` ("0.015:0.0044") lays them worse. Nothing here bends the map as a whole."""
+here under 0 to 24 mm and 1 to 29 mm in six rooms, a little worse; on the room as it is they all meet. ``ROUND_MAP_OUT`` ("0.015:0.0044") lays them worse.
+
+``changed``: the room is no longer as it was when the map was made. On the truck's own looks of 2026-12-29 and 30 (90 of them, each against
+the map it drove on) 3 to 12 % of the beams met what the map has not: 4 to 9 things a look, half of them narrower than 0.2 to 0.4 m and 90 %
+than 1.0 m, half within 0.2 to 0.3 m of a wall and 90 % within 0.4 to 1.4 m. And 55 to 87 % of what was more than 8 m off lay within
+5 cm of the map (4 to 8 m: 84 to 97 %): the map is bent a little as a whole."""
 
 import hashlib
 import io
 import json
 import math
 import os
+import random
 import sys
 from pathlib import Path
 
@@ -30,6 +36,7 @@ from forklift_core.planning.hybrid_astar import PlannerConfig  # noqa: E402
 from forklift_core.survey.explore import ExploreConfig, Explorer  # noqa: E402
 
 OUT = tuple(float(v) for v in os.environ.get("ROUND_MAP_OUT", "0.003:0.0005").split(":"))  # m, rad (1 sigma): where a scan is laid on the map from where it was taken
+BENT = 0.003  # 1/m: the changed rooms' maps lie on a bend of this, either way: 5 cm aside and one degree 6 m on
 APART = 0.3  # m between the scans the map keeps
 MET = 0.1  # of the beams into a cell, those that ended in it: occupied (Karto's)
 TWICE = 2  # beams into a cell before it is called either
@@ -58,7 +65,11 @@ def _cut(box):
     return min(max(a0, lo), hi), max(min(a1, hi), lo), min(max(b0, low), top), max(min(b1, top), low)
 
 
-def counted(room, taken, seed):
+def _bent(x, y, by):
+    return x - by * x * y, y + by * x * x / 2
+
+
+def counted(room, taken, seed, bent=0.0):
     """(grid, x0, y0): -1 never seen, 0 free, 100 met, from the scans as they are laid."""
     rng, res = np.random.default_rng(seed), hil.RES
     x0, y0 = mixed.LEFT_RIGHT[0] - 0.6 - rng.uniform(0.0, res), mixed.LOW - 0.6 - rng.uniform(0.0, res)  # a wall falls anywhere in its cell
@@ -72,11 +83,13 @@ def counted(room, taken, seed):
         t = np.arange(0.0, 12.0, res / 2)
         on = t[None] < r[:, None]
         x, y = lx + dx + np.cos(a)[:, None] * t[None], ly + dy + np.sin(a)[:, None] * t[None]
+        x, y = _bent(x, y, bent)
         cell = np.floor((y - y0) / res).astype(np.int64) * w + np.floor((x - x0) / res).astype(np.int64)
         inside = on & (x >= x0) & (x < x0 + w * res) & (y >= y0) & (y < y0 + h * res)
         beam = np.broadcast_to(np.arange(len(r))[:, None], cell.shape)
         into += np.bincount(np.unique(beam[inside] * (h * w) + cell[inside]) % (h * w), minlength=h * w)
         ex, ey = lx + dx + np.cos(a) * r, ly + dy + np.sin(a) * r
+        ex, ey = _bent(ex, ey, bent)
         ends = (np.floor((ey - y0) / res).astype(np.int64) * w + np.floor((ex - x0) / res).astype(np.int64))
         ends = ends[(ex >= x0) & (ex < x0 + w * res) & (ey >= y0) & (ey < y0 + h * res)]
         met += np.bincount(ends, minlength=h * w)
@@ -101,18 +114,44 @@ def bundle_of(grid, x0, y0):
     return write
 
 
+def changed(number, blocks, face, mark, goes):
+    """(the room of today, the room as the map has it): some things came since, by the walls for the most part, and up to two went."""
+    rng = random.Random(f"changed {number}")
+    was, now = list(blocks), list(blocks)
+    (left, right), low, top = mixed.LEFT_RIGHT, mixed.LOW, mixed.TOP
+    while True:
+        new = []
+        for _ in range(rng.randrange(4, 10)):
+            w, d = min(1.2, max(0.12, rng.lognormvariate(math.log(0.3), 0.9))), rng.uniform(0.1, 0.45)
+            off = min(1.6, rng.lognormvariate(math.log(0.12), 1.2))  # its back, from the wall
+            side, along = rng.randrange(4), rng.random()
+            a, b = (left + along * (right - left - w), low + along * (top - low - w))
+            new.append([(a, a + w, low + off, low + off + d), (a, a + w, top - off - d, top - off),
+                        (left + off, left + off + d, b, b + w), (right - off - d, right - off, b, b + w)][side])
+        if mixed._can_be_done(face, mark, goes, now + new):
+            break
+    gone = []
+    for _ in range(rng.randrange(3)):
+        a, b = rng.uniform(left + 0.1, right - 0.8), rng.choice((low + 0.1, top - 0.6))
+        if mixed._can_be_done(face, mark, goes, was + gone + [(a, a + 0.6, b, b + 0.5)]):
+            gone.append((a, a + 0.6, b, b + 0.5))
+    return now + new, was + gone
+
+
 @pytest.mark.slow
+@pytest.mark.parametrize("of", ["as_mapped", "changed"])
 @pytest.mark.parametrize("number", range(int(mixed.LAST[0]), int(mixed.LAST[-1]) + 1))
-def test_a_mixed_round_on_the_map_a_look_round_left(run, tmp_path, monkeypatch, number):  # noqa: F811
+def test_a_mixed_round_on_the_map_a_look_round_left(run, tmp_path, monkeypatch, number, of):  # noqa: F811
     case, drop, blocks = mixed.drawn(number)
     monkeypatch.setitem(rounds.DROPS, case[4], drop)
-    face, mark, goes = mixed.before(case[0]), None, (drop[0], drop[1], math.radians(drop[2]))
+    face, goes = mixed.before(case[0]), (drop[0], drop[1], math.radians(drop[2]))
     mark = mixed.off(face, *case[1])
-    room, taken, ex = looked_round(bscan_t.WALLS + mixed.cleared(face, mark, goes, room=blocks))
-    grid, x0, y0 = counted(room, taken, number)
+    blocks, was = (blocks, blocks) if of == "as_mapped" else changed(number, blocks, face, mark, goes)
+    room, taken, ex = looked_round(bscan_t.WALLS + mixed.cleared(face, mark, goes, room=was))
+    grid, x0, y0 = counted(room, taken, number, 0.0 if of == "as_mapped" else BENT * (-1) ** number)
     (tmp_path / "logs").mkdir(exist_ok=True)
     np.savez_compressed(tmp_path / "logs" / "map.npz", grid=grid, x0=x0, y0=y0)
-    print("SURVEYED", number, ex.end, len(taken), "scans", "unknown", round(float((grid[12:-12, 12:-12] < 0).mean()), 3), flush=True)
+    print("SURVEYED", number, of, ex.end, len(was), "->", len(blocks), "blocks", len(taken), "scans", "unknown", round(float((grid[12:-12, 12:-12] < 0).mean()), 3), flush=True)
     monkeypatch.setattr(hil, "write_bundle", bundle_of(grid, x0, y0))
     a, cam, ev = rounds.round_(run, tmp_path, case, room=blocks, seed=number, zone=mixed.WHOLE)
     rounds.judge(a, cam, ev)
