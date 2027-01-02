@@ -23,7 +23,7 @@ The mock is then at 0.75 to 0.84 within 5 cm, and 0.57 to 0.71 past 8 m.
 | rooms 120 to 179, bundle 892d6ec41 | done | touched | median | longest |
 |---|---|---|---|---|
 | drawn map | 59 of 60 | 0 | 175 s | 271 s (of those done) |
-| `as_mapped` | 60 of 60 | 0 | 170 s | 246 s |
+| `as_mapped` | 60 of 60 | 0 | 170 s | 243 s |
 | `changed` | 59 of 60 | 0 | 180 s | 715 s |
 
 The one not done stood before the pallet at the right place for five minutes, then a person was called. Its look was refused as `degenerate`
