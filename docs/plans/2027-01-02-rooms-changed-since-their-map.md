@@ -69,3 +69,18 @@ Second look (Codex q140):
 | P1 | a place the operator had ruled out could be kept as the belief's own | left out of the places compared |
 | P1 | a better place come to from the encoders' place alone was still let go | every place the look was asked from is compared |
 | P2 | the page said "few walls in view" for all four reasons, and when the better place was taken | it says the place is near where the wheels came to, not quite on the walls |
+
+## The place drawn for a person
+
+Found on the way, in a scene that had passed before (`test_a_loaded_truck_that_no_place_holds_for_goes_on_once_a_person_says_it_is_there`): the wheels' place
+lost and half of the walls hidden, the page asked whether the truck stood 8 m off and turned round, 0.38 of the look on the walls. Where it had last been seen
+held 0.50, but that answer was left out of those compared, as was the one from the encoders' place. Which of them was drawn hung on what the map's search came to. Every
+place the look was asked from is compared now.
+
+## Last round of checks (mock)
+
+| | done | touched | median | longest |
+|---|---|---|---|---|
+| `changed`, rooms 120 to 239 | 118 of 120 | 0 | 179 s | 498 s |
+
+None stood for want of its place (122, 125 and 153 had). The two others were held again and again on the way home by a thing on the map and by one that was not.

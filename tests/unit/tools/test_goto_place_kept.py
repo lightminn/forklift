@@ -85,7 +85,7 @@ def _round(case: str, settled: int | None = 0):
     c.G, c.dmap, c.matcher, c.ensure_matcher = G, dmap, m, lambda: m
     c.rivals, c.localized, c.refused_row, c.doubt, c.at_belief, c.kept_path, c.drove_path = [], False, 0, None, None, 0.0, None
     c.live_path, c.seen_at, c.narrow_to, c.go_out = 0.0, [], None, None
-    c.sure, c.told, c.best, c.map_elsewhere = False, None, None, []
+    c.sure, c.told, c.best, c.map_elsewhere, c.weak = False, None, None, [], []
     c.place_id, c.placed, c.disputed, c.drawn, c.snapped = None, (None, None), False, [], {}
     c.report, c._last_stamps = {"goto": {"looks": [], "warnings": []}}, None
     c.p, c.args = types.SimpleNamespace(closed_code=None), types.SimpleNamespace(here=None)
@@ -207,6 +207,25 @@ def test_of_two_places_weakly_held_the_one_clearly_better_is_kept(off, taken):
     assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
     x, y, yaw = (float(v) for v in d["pose"][1])
     assert c.belief.pose(c.state()) == pytest.approx((x + off if taken else x, y, yaw), abs=0.05)
+
+
+def test_the_place_drawn_for_a_person_is_the_best_of_all_asked_from():
+    """A mock round of 2027-01-02: the wheels' place lost, half of the walls hidden. 0.50 of the look lay on the walls where the truck had last
+    been seen, and a place 8 m off and turned round was drawn with 0.38."""
+    c, look, d = _round("little_in_view")
+    asked = c.G.localize_map
+
+    def told(*a, **k):
+        got, status = asked(*a, **k)
+        r = gd.dataclasses.replace(next(r for n, r in got.tried if n == "last"), status="refused", reason="few_inliers")
+        far = gd.dataclasses.replace(r, rear=(-3.8, 0.5, 3.14), correction=(0.0, 0.0, 0.0), stats={**r.stats, "inlier_fraction": 0.38})
+        return c.G.Localized(None, None, [("last", gd.dataclasses.replace(r, stats={**r.stats, "inlier_fraction": 0.50})), ("map", far)]), status
+
+    c.G = types.SimpleNamespace(**{**vars(G), "localize_map": told})
+    c.belief.pose(_state(d["wheel"][0]))
+    d["wheel"][1][3] += 1  # the wheels' place began anew
+    assert look(1) == "refused"
+    assert c.best["share"] == 0.5 and c.best["pose"] == pytest.approx(tuple(d["pose"][1]), abs=0.05)
 
 
 @pytest.mark.parametrize("found_by", ["wheels", "map"])
@@ -380,7 +399,7 @@ def test_with_nothing_to_go_by_the_last_place_is_drawn_for_them_to_put_right():
     """An encoder restart, and a search of the map that ran out of time: no place at all had been tried."""
     c, _look, _d = _lost()
     c.best = None
-    c.keep_best([None], (), c.belief.path_m)
+    c.keep_best([None], c.belief.path_m)
     assert c.best["pose"] == pytest.approx(c.belief.last, abs=1e-3) and c.best["share"] == 0.0
 
 
