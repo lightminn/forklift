@@ -209,6 +209,25 @@ def test_of_two_places_weakly_held_the_one_clearly_better_is_kept(off, taken):
     assert c.belief.pose(c.state()) == pytest.approx((x + off if taken else x, y, yaw), abs=0.05)
 
 
+@pytest.mark.parametrize("reason, kept", [("wide_cycle", True), ("not_converged", True), ("not_unique", True), ("few_inliers", False)])
+def test_it_is_kept_however_the_look_failed_to_settle_there(reason, kept):
+    """A mock round of 2027-01-02: 0.76 of the look on the walls at the right place, the match going to and fro between two poses, and it was
+    refused for five minutes."""
+    c, look, d = _round("little_in_view")
+    asked = c.look_map
+
+    async def look_map(*a):
+        got = await asked(*a)
+        c.at_belief, c.map_weak = gd.dataclasses.replace(c.at_belief, reason=reason), []
+        return got
+
+    c.look_map = look_map
+    assert (look(1) == "accepted") is kept
+    if kept:
+        assert c.said["look"]["kept"] == "too_little_in_view"
+        assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
+
+
 @pytest.mark.parametrize("why", ["few_on_the_walls", "far_from_the_wheels", "map_not_asked"])
 def test_it_is_refused_as_ever_where_the_place_does_not_hold(why, monkeypatch):
     c, look, _ = _round("little_in_view")

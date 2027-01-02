@@ -30,25 +30,34 @@ The one not done stood before the pallet at the right place for five minutes, th
 (the room held it in one direction with 37 to 41 where 50 is asked), with 0.73 of it on the walls. `keep_place` keeps the encoders'
 place in just this case, but asked for 0.8.
 
+Run again with the bar below for `degenerate` alone, rooms 120 to 239: 116 of 120 done, 0 touched. Two of the four stood for want of their place as well,
+one of them refused as `wide_cycle` (the match going to and fro between two poses) with 0.76 on the walls. The other had 0.65 and `large_residual`, once in all.
+Two were held twice by a thing on the map (docs/plans/2027-01-02-held-twice-by-what-the-map-has.md).
+
 ## The bar
 
-Counted in 120 changed rooms (120 to 239), 60 places each, asked from as far off as the encoders may be after 1 m and after 4 m; wrong: more than 10 cm
-or 2 deg from the truth (the truth on the bent map).
+Counted in 120 changed rooms (120 to 239), 300 places each, asked from as far off as the encoders may be after 1 m and after 4 m (the belief within 0.8 of the
+bound in place and 0.6 in heading); wrong: more than 10 cm or 2 deg from the truth (the truth on the bent map). Of 72000 looks those refused, and come to rest
+within the encoders' reach:
 
-| refused as `degenerate`, share on the walls | looks | wrong | farthest off |
-|---|---|---|---|
-| 0.8 and more | 43 | 0 | 7 cm |
-| 0.7 to 0.8 | 135 | 0 | 10 cm |
-| under 0.7 | 109 | 4 | 63 cm |
+| refused as | share on the walls | looks | wrong | farthest off |
+|---|---|---|---|---|
+| `degenerate` | 0.7 and more | 719 | 3 | 12 cm |
+| `wide_cycle` | 0.7 and more | 152 | 0 | 6 cm |
+| `not_converged` | 0.7 and more | 34 | 0 | 5 cm |
+| `not_unique` | 0.7 and more | 25 | 0 | 3 cm |
+| `degenerate` | 0.6 to 0.7 | 519 | 11 | 63 cm |
+| `few_inliers` | 0.5 to 0.6 | 442 | 45 | 85 cm |
 
-Of 13916 looks accepted in full none was wrong. The truck's own room had 0.61 to 0.66 at the places beside the true one (2026-12-22). So
-`KEPT_SHARE` is 0.7. Everything else `keep_place` asks stays: one place known before, the fit within what the encoders may be out by, the whole map
-asked first. It is no new reference, as before.
+In a smaller count before it (14400 looks) none of the 13916 accepted in full was wrong. The truck's own room had 0.61 to 0.66 at the places beside the
+true one (2026-12-22). So `KEPT_SHARE` is 0.7 (0.8 before), and the four reasons that say how the match settled, not how much lies on the walls, are
+one (`UNSURE`). Everything else `keep_place` asks stays: one place known before, the fit within what the encoders may be out by, the whole map asked first. It is
+no new reference, as before.
 
 ## Review (Codex q139)
 
 | | found | done |
 |---|---|---|
-| P1 | a place clearly better, nearer than the encoders' bound and weakly held too, was let go beside the belief's with 0.73 | the better one is kept. In the count it was there in 1 of the 135 (6 cm on) and in 3 of the 109, the one 63 cm out among them |
+| P1 | a place clearly better, nearer than the encoders' bound and weakly held too, was let go beside the belief's with 0.73 | the better one is kept. The place 63 cm out was such a one |
 | P2 | `look_low` and then `keep_place`, both moving the same way: 21 cm from the last full look where 15 are allowed | left: as before this change; the next full look sets it right, and a refusal here would stand the truck |
 | P2 | the round's own way is cleared of some of the things that came | said above |

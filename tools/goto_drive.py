@@ -67,10 +67,11 @@ DOUBT_S = 5.0  # between the looks for a truck that may not be where it is drawn
 ROLLED_M = 1.0
 HAND_M = 0.05  # wheel path with the truck disarmed that says somebody pushed it: more than a stop's last roll
 # the place the wheels carried is kept without an accepted match when this much of the look lies on the walls there: the
-# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22). Of 287 such looks in 120 mock rooms
-# changed since their map, asked from as far off as the encoders may be, none of the 178 with 0.7 and more was 10 cm or 2 deg out, of the
-# 109 with less 4 were (docs/plans/2027-01-02-rooms-changed-since-their-map.md)
+# truck's room had 0.87-0.91 at the truth and 0.61-0.66 at the places beside it (2026-12-22). In 120 mock rooms changed since their map, asked
+# from as far off as the encoders may be, 3 of 930 such looks with 0.7 and more were 10 cm or 2 deg out, by 12 cm at the most; of the 519
+# ``degenerate`` ones with less 11 were, by 63 cm (docs/plans/2027-01-02-rooms-changed-since-their-map.md)
 KEPT_SHARE = 0.7
+UNSURE = ("degenerate", "wide_cycle", "not_converged", "not_unique")  # refused for how the match settled, not for what lies on the walls
 # and with this much of it, where the encoders carried it to and the scans hold it every way: a room that changed since its map
 # was made, or its raised seats met on another step. 0.44 to 0.59 at the truth over 200 looks of 2026-12-30, refused for minutes;
 # from places as far off as the encoders may be, no look was taken elsewhere (docs/plans/2026-12-30-place-with-less-in-view.md)
@@ -466,6 +467,11 @@ def agreed_spot(s) -> dict | None:
     goal, snap = g.get("goal") or {}, g.get("snap") or {}
     handed = goal.get("handed") or (s.get("lease") or {}).get("handoff") == "goto"
     return dict(snap) if handed and snap.get("pose") is not None and snap.get("goal_id") == goal.get("goal_id") else None
+
+
+def rests_at(res) -> tuple:
+    """Where a match came to rest, taken or not."""
+    return res.rear if res.status == "accepted" else tuple(float(a) + float(b) for a, b in zip(res.rear, res.correction, strict=True))
 
 
 def beyond_bound(m, a, b, driven_m: float) -> bool:
@@ -1254,7 +1260,7 @@ class GotoClient:
             # where the scans fit about the wheels' place, not the encoders' own guess (Codex P2: an arrival said 0.17 m
             # off). No new reference: the path since the last accepted look goes on counting for the permit
             since = self.belief.fix_driven
-            place = self.G.fits_at(kept)
+            place = rests_at(kept)
             self.belief.set(place, at)
             self.belief.fix_driven = since
             self.belief.pose(at)
@@ -1379,8 +1385,8 @@ class GotoClient:
           ``kept`` when it holds only at such a place, clearly better or not at all: with the drive armed for the way
           since the last settled look, not pushed by hand, and one place known before it. The first look of a session,
           and the one after the operator's word, ask as ever.
-        - ``kept``: no match was accepted, and at the belief one was refused for too little in view alone
-          (``degenerate``) with KEPT_SHARE of the look on the walls. Past the matcher's own ``lost_m`` (10 m)
+        - ``kept``: no match was accepted, and at the belief one was refused for how it settled alone
+          (``UNSURE``: too little in view one way, or to and fro between two poses) with KEPT_SHARE of the look on the walls. Past the matcher's own ``lost_m`` (10 m)
           without an accepted one, standing or on the way (HIL 2026-12-27: matched each second into a trailer, and refused
           in it for the 10 m since the last stand outside), only as ``goes_on`` says.
 
@@ -1402,17 +1408,17 @@ class GotoClient:
                 others = [q for q in others if q not in far]
             return None, others
         near = self.at_belief if "map" in rec else None  # the whole map was asked first
-        if (near is None or near.status != "refused" or near.reason != "degenerate"
-                or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, self.G.fits_at(near), wheels, path)):
+        if (near is None or near.status != "refused" or near.reason not in UNSURE
+                or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, rests_at(near), wheels, path)):
             return None, others
         # of two held so, both where the encoders may have come to, the one clearly better (the one place 0.63 m out of the count had it)
-        best = max((r for r in getattr(self, "map_weak", ()) if not self.ruled_out(self.G.fits_at(r))
-                    and not beyond_bound(m, self.G.fits_at(r), wheels, path)), key=self.G.share_of, default=near)
+        best = max((r for r in getattr(self, "map_weak", ()) if not self.ruled_out(rests_at(r))
+                    and not beyond_bound(m, rests_at(r), wheels, path)), key=self.G.share_of, default=near)
         near = near if self.G.as_good(near, best) else best
         if held and not (drove and self.G.as_good(near, res)):
             return None, others
         since = path - max(float(m.driven_at_accept), self.live_path)
-        if since >= m.cfg.lost_m and not self.goes_on(self.G.fits_at(near)):
+        if since >= m.cfg.lost_m and not self.goes_on(rests_at(near)):
             return None, others
         warn("too_little_in_view", share=self.G.share_of(near), path_m=round(since, 2), out=self.go_out)
         return near, []
@@ -1465,7 +1471,7 @@ class GotoClient:
         self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
         self.map_elsewhere = [(tuple(float(a) + float(b) for a, b in zip(r.rear, r.correction, strict=True))
                                if r.status == "refused" else r.rear, self.G.share_of(r)) for n, r in got.tried if n == "map"]
-        self.map_weak = [r for n, r in got.tried if n == "map" and r.status == "refused" and r.reason == "degenerate"]
+        self.map_weak = [r for n, r in got.tried if n == "map" and r.status == "refused" and r.reason in UNSURE]
         rec.update(map=status, map_s=round(time.monotonic() - t0, 2), map_tried=[
             [n, r.status, r.reason, r.stats.get("inlier_fraction"), [round(float(v), 3) for v in r.rear]]
             for n, r in got.tried])
