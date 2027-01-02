@@ -683,7 +683,7 @@ def way_search(goal: dict, nearer=()):
     wall it goes nearer to things on the straight into the goal and out of the start, and nowhere else. ``nearer``: an
     aisle's (clearance, grid) for when the one given has no way, in turn."""
     from forklift_core.planning import hybrid_astar, spot_turn
-    from forklift_core.survey.goto import BESIDE_HALF_M, NARROW_TURN_M, straight_to
+    from forklift_core.survey.goto import BESIDE_HALF_M, BESIDE_OWN_M, NARROW_TURN_M, straight_to
 
     if not strokes(goal):
         return undecided(straight_to(hybrid_astar.plan_hybrid_astar) if goal.get("outline") else hybrid_astar.plan_hybrid_astar)
@@ -697,7 +697,8 @@ def way_search(goal: dict, nearer=()):
                                         ok=lambda plan: spot_turn.kept(plan, start, end, checker, NARROW_TURN_M), **kw)
             if got is not None:
                 return got
-            return spot_turn.by_straights(start, end, obstacles, (footprint, usual), bounds, (near, config), deadline=deadline, **kw)
+            own = dataclasses.replace(footprint, half_width_m=footprint.half_width_m - BESIDE_OWN_M)
+            return spot_turn.by_straights(start, end, obstacles, (footprint, usual, own), bounds, (near, config), deadline=deadline, **kw)
         tries, shares, first = [(config.clearance_m, kw.pop("occupancy", None)), *nearer], NARROW_SHARES[:len(nearer)], None
         if not goal.get("narrow"):
             tries, shares = [*((config.clearance_m + more, tries[0][1]) for more in TURNS_EXTRA_M), *tries], TURNS_SHARES

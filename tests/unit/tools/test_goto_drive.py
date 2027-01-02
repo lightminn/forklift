@@ -1587,7 +1587,7 @@ def test_a_narrow_goal_is_searched_nearer_the_walls_and_with_turns_on_the_spot(m
         widths.append([f.half_width_m for f in fps]), spot_turn.search(s, g, o, fps[1], b, cfgs[1], **kw))[1])
     widths = []
     assert _go(c, 0.8, narrow=0.02)["end"] == "arrived" and set(asked) == {G.NARROW_TURN_M}  # nearer on its straights alone
-    assert widths[0] == pytest.approx([0.1 - G.BESIDE_HALF_M, 0.1])
+    assert widths[0] == pytest.approx([0.1 - G.BESIDE_HALF_M, 0.1, 0.1 - G.BESIDE_HALF_M - G.BESIDE_OWN_M])
     asked.clear()
     monkeypatch.setattr(spot_turn, "straight_on", straight)  # one curve on is taken before any search
     c, at = _drive_client(monkeypatch, [0.0])

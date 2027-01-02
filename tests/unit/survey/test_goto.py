@@ -535,6 +535,18 @@ def test_a_spot_near_a_platform_is_moved_no_farther_than_the_plans_own_room_asks
     assert apart(BOARD[:5], s.pose, (1.42, 0.17, 0.36)) >= 0.15  # the plan's 10 cm and the platform's 5: as on any way
 
 
+@pytest.mark.parametrize("asked", [-0.07, -0.06, 0.06, 0.07])
+def test_a_place_hardly_wider_than_the_truck_is_found_between_the_rings(asked):
+    """The second of two pallets side by side in the company's trailer (HIL 2027-01-02): 2 cm of room, and it was put down half a metre short."""
+    fp = goto.beside(goto.grown(FP, [1.42, 0.17, 0.36]), 0.005)
+    m = room(h=7.0).avoiding([[4.5, side * (0.5 + 0.42), 0.0, 3.0, 1.0] for side in (1, -1)], 0.0)
+    near = dataclasses.replace(PLANNER, clearance_m=0.005)
+    s = goto.snap_goal(m, fp, near, (0.0, -0.3, 0.0), (4.4, asked), 0.0, clearance_m=0.005, back_m=0.75, near=True, extra_m=0.01,
+                       plan=lambda a, b, o, f, bounds, config, **kw: spot_turn.by_straights(
+                           a, b, o, (f, dataclasses.replace(f, half_width_m=0.36)), bounds, (config, dataclasses.replace(config, clearance_m=0.06)), **kw))
+    assert s.pose is not None and math.dist(s.pose[:2], (4.4, asked)) < 0.09, s
+
+
 @pytest.mark.parametrize("y", [-0.95, -1.05])
 def test_a_spot_with_all_its_room_is_planned_to_as_before(y):
     """The same one search to the same place: nothing of the finer steps nor of the last straight."""

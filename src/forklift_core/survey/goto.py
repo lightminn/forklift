@@ -204,6 +204,7 @@ class Snap:
 
 
 BESIDE_HALF_M = 0.015  # the outline's half width is 4.5 cm past the truck's own; the walls of the map are up to a cell (5 cm) nearer than they are
+BESIDE_OWN_M = 0.03  # and so much past it is what is left of that on a way along a wall (``beside``)
 NARROW_TURN_M = 0.06  # an aisle's; a trailer's goal says less, for the way along its wall
 
 ALONG_MOST_RAD, ALONG_LEAST_M, ALONG_APART_RAD = math.radians(5.0), 1.0, math.radians(1.5)  # a mark is wrong by so much at most (nine of the truck's were by
@@ -444,8 +445,8 @@ def snap_goal(dmap: DriveMap, footprint: Footprint, planner: PlannerConfig, star
                 line.append((n, d, 0, (x, y, h)))
         any_spot = any_spot or bool(line)
     nearest = []
-    if near and yaw is not None and line_m <= 0.0 and extra_m > NEAR_EXTRA_M:
-        h, least = math.remainder(float(yaw), 2 * math.pi), margin - extra_m + NEAR_EXTRA_M
+    if near and yaw is not None and line_m <= 0.0:
+        h, least = math.remainder(float(yaw), 2 * math.pi), margin - extra_m + min(extra_m, NEAR_EXTRA_M)
         for n in range(int(round(NEAR_MOST_M / NEAR_STEP_M)) + 1):
             rad = n * NEAR_STEP_M
             at = [(cx + rad * math.cos(a), cy + rad * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 24 if n else 1, endpoint=False)]

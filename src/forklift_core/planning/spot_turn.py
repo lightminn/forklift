@@ -210,15 +210,16 @@ def straight_on(start: Pose2D, goal: Pose2D, obstacles, footprint, bounds, confi
 
 def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, configs, *, occupancy=None, deadline=None, barred=()) -> ha.PlanResult:
     """Straight out of where the truck stands and straight into its place by the first of ``footprints`` and ``configs``, as between a
-    trailer's walls, and between the two as ever by the second."""
-    tight, usual = (ha.make_checker(obstacles, f, bounds, occupancy) for f in footprints)
+    trailer's walls, and between the two as ever by the second. A third is the truck's own width, for the way out where the first has none: a map
+    draws a wall up to a cell nearer than it is, and where the truck stands beside one it does; straight out it comes no nearer."""
+    tight, usual, *own = (ha.make_checker(obstacles, f, bounds, occupancy) for f in footprints)
     margin = ha.sweep_margin_m(configs[1].clearance_m, STEP_M, usual.radius_m, configs[1].curvature_limit_inv_m)
 
     def room(p):
         """Whether the truck may turn there to either side: not so between walls it fits in only along them."""
         return all(usual.free((p[0], p[1], p[2] + a), margin) for a in (0.0, ROOM_RAD, -ROOM_RAD))
 
-    def ways(pose, gears, out):
+    def ways(pose, gears, out, tight=tight):
         """[(the straight, its gear, a bend it begins with, its steps), ...]: to where there is room to turn; none needed: an empty one."""
         at = (pose.x_m, pose.y_m, ha._wrap(pose.yaw_rad))
         if room(at):
@@ -242,10 +243,14 @@ def by_straights(start: Pose2D, goal: Pose2D, obstacles, footprints, bounds, con
                 got += [(way[:n + 1], gear, bend, bent) for n in sorted({min(free + round(m / STEP_M), len(way) - 1) for m in ROOM_ON_M}) if room(way[n])]
         return got + [([at], 0, 0.0, 0)] * usual.free(at, margin)  # last: searched for from there as it is
 
-    for pose, why in ((start, "invalid_start"), (goal, "invalid_goal")):
-        if not tight.free((pose.x_m, pose.y_m, pose.yaw_rad), configs[0].clearance_m):
-            return ha._failure(why)
-    outs, intos = ways(start, (-1, 1), True), ways(goal, (-1,), False)
+    stands, ends = (lambda ck, p=p: ck.free((p.x_m, p.y_m, p.yaw_rad), configs[0].clearance_m) for p in (start, goal))
+    if not any(map(stands, (tight, *own))):
+        return ha._failure("invalid_start")
+    if not ends(tight):
+        return ha._failure("invalid_goal")
+    outs, intos = ways(start, (-1, 1), True) if stands(tight) else [], ways(goal, (-1,), False)
+    if own and not outs:
+        outs = ways(start, (-1, 1), True, own[0]) if stands(own[0]) else []
     pairs = sorted(((o, i) for o in outs for i in intos), key=lambda p: (sum(not room(way[0][-1]) for way in p), len(p[0][0]) + len(p[1][0])))
     for n, ((out, gear, bend, bent), (into, back, _, _)) in enumerate(pairs):
         now = time.monotonic()
