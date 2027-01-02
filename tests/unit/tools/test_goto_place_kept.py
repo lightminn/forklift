@@ -200,13 +200,44 @@ def test_of_two_places_weakly_held_the_one_clearly_better_is_kept(off, taken):
         got = await asked(*a)
         true, (x, y, yaw) = c.at_belief, c.at_belief.correction
         c.at_belief = gd.dataclasses.replace(true, stats={**true.stats, "inlier_fraction": 0.73})
-        c.map_weak = [gd.dataclasses.replace(true, correction=(x + off, y, yaw), stats={**true.stats, "inlier_fraction": 0.95})]
+        c.weak = [gd.dataclasses.replace(true, correction=(x + off, y, yaw), stats={**true.stats, "inlier_fraction": 0.95})]
         return got
 
     c.look_map = look_map
     assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
     x, y, yaw = (float(v) for v in d["pose"][1])
     assert c.belief.pose(c.state()) == pytest.approx((x + off if taken else x, y, yaw), abs=0.05)
+
+
+@pytest.mark.parametrize("found_by", ["wheels", "map"])
+def test_a_better_place_speaks_whichever_search_came_to_it(found_by, monkeypatch):
+    """Codex q140 P1: asked from the encoders' place alone it was let go beside the belief's."""
+    c, look, d = _round("little_in_view")
+    asked = gd.GotoClient.look_map
+
+    async def look_map(self, m, named, scans, path, rec):
+        localize = self.G.localize_map
+
+        def told(*a, **k):
+            got, status = localize(*a, **k)
+            near = next(r for n, r in got.tried if n == "scan")
+            x, y, yaw = near.correction
+            got.tried[:] = [("scan", gd.dataclasses.replace(near, stats={**near.stats, "inlier_fraction": 0.73})),
+                            (found_by, gd.dataclasses.replace(near, correction=(x + 0.2, y, yaw), stats={**near.stats, "inlier_fraction": 0.95}))]
+            return got, status
+        monkeypatch.setattr(self.G, "localize_map", told)
+        return await asked(self, m, named, scans, path, rec)
+
+    c.look_map = lambda *a: look_map(c, *a)
+    assert look(1) == "accepted"
+    assert c.belief.pose(c.state())[0] == pytest.approx(float(d["pose"][1][0]) + 0.2, abs=0.05)
+
+
+def test_a_place_the_operator_ruled_out_is_not_kept():
+    """Codex q140 P1: of two places 0.2 m apart they said which, and the next look settled badly at the other."""
+    c, look, d = _round("little_in_view")
+    c.ruled_out = lambda q: True
+    assert look(1) == "refused" and c.said["look"]["kept"] is None
 
 
 @pytest.mark.parametrize("reason, kept", [("wide_cycle", True), ("not_converged", True), ("not_unique", True), ("few_inliers", False)])
@@ -218,7 +249,7 @@ def test_it_is_kept_however_the_look_failed_to_settle_there(reason, kept):
 
     async def look_map(*a):
         got = await asked(*a)
-        c.at_belief, c.map_weak = gd.dataclasses.replace(c.at_belief, reason=reason), []
+        c.at_belief, c.weak = gd.dataclasses.replace(c.at_belief, reason=reason), []
         return got
 
     c.look_map = look_map

@@ -1407,14 +1407,15 @@ class GotoClient:
                 warn("others_too_far", others=[[round(float(v), 3) for v in q] for q in far])
                 others = [q for q in others if q not in far]
             return None, others
-        near = self.at_belief if "map" in rec else None  # the whole map was asked first
-        if (near is None or near.status != "refused" or near.reason not in UNSURE
-                or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, rests_at(near), wheels, path)):
+        if "map" not in rec:  # the whole map is asked first
             return None, others
-        # of two held so, both where the encoders may have come to, the one clearly better (the one place 0.63 m out of the count had it)
-        best = max((r for r in getattr(self, "map_weak", ()) if not self.ruled_out(rests_at(r))
-                    and not beyond_bound(m, rests_at(r), wheels, path)), key=self.G.share_of, default=near)
-        near = near if self.G.as_good(near, best) else best
+        weak = [r for r in [self.at_belief, *getattr(self, "weak", ())] if r is not None and r.status == "refused" and r.reason in UNSURE
+                and self.G.share_of(r) >= KEPT_SHARE and not self.ruled_out(rests_at(r)) and not beyond_bound(m, rests_at(r), wheels, path)]
+        if not weak:
+            return None, others
+        # the belief's own, unless another is clearly better (the one place 0.63 m out of the count had such a one beside it)
+        best = max(weak, key=self.G.share_of)
+        near = weak[0] if self.G.as_good(weak[0], best) else best
         if held and not (drove and self.G.as_good(near, res)):
             return None, others
         since = path - max(float(m.driven_at_accept), self.live_path)
@@ -1471,7 +1472,7 @@ class GotoClient:
         self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
         self.map_elsewhere = [(tuple(float(a) + float(b) for a, b in zip(r.rear, r.correction, strict=True))
                                if r.status == "refused" else r.rear, self.G.share_of(r)) for n, r in got.tried if n == "map"]
-        self.map_weak = [r for n, r in got.tried if n == "map" and r.status == "refused" and r.reason in UNSURE]
+        self.weak = [r for n, r in got.tried if n != "scan"]  # as ``at_belief``, from everywhere else it was asked
         rec.update(map=status, map_s=round(time.monotonic() - t0, 2), map_tried=[
             [n, r.status, r.reason, r.stats.get("inlier_fraction"), [round(float(v), 3) for v in r.rear]]
             for n, r in got.tried])

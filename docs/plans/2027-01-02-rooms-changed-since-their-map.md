@@ -61,3 +61,11 @@ no new reference, as before.
 | P1 | a place clearly better, nearer than the encoders' bound and weakly held too, was let go beside the belief's with 0.73 | the better one is kept. The place 63 cm out was such a one |
 | P2 | `look_low` and then `keep_place`, both moving the same way: 21 cm from the last full look where 15 are allowed | left: as before this change; the next full look sets it right, and a refusal here would stand the truck |
 | P2 | the round's own way is cleared of some of the things that came | said above |
+
+Second look (Codex q140):
+
+| | found | done |
+|---|---|---|
+| P1 | a place the operator had ruled out could be kept as the belief's own | left out of the places compared |
+| P1 | a better place come to from the encoders' place alone was still let go | every place the look was asked from is compared |
+| P2 | the page said "few walls in view" for all four reasons, and when the better place was taken | it says the place is near where the wheels came to, not quite on the walls |

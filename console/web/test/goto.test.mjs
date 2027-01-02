@@ -779,7 +779,7 @@ test("a place the whole map corrected is said, standing and on the way", () => {
   assert.ok(gotoCard(view({ localize: loc }), {}).lines.includes("위치를 80 cm 고쳤습니다"));
   const way = view({ localize: loc, goal: goal({ handed: true }), snap: snap(), status: { phase: "driving", remaining_m: 1 } });
   assert.ok(gotoCard(way, { sent: "g1" }).lines.includes("위치를 80 cm 고쳤습니다"));
-  for (const [kept, words] of [["others_too_far", "비슷한 자리가 멀리 또 있어"], ["too_little_in_view", "보이는 벽이 적어"]]) {
+  for (const [kept, words] of [["others_too_far", "비슷한 자리가 멀리 또 있어"], ["too_little_in_view", "벽과 꼭 맞지는 않지만 바퀴로 온 자리와 가까워"]]) {
     const card = gotoCard(view({ localize: { ...loc, look: { ...loc.look, kept } } }), {});
     assert.ok(card.warning.startsWith(words) && card.lines.includes("위치를 80 cm 고쳤습니다"));
   }
