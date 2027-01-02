@@ -228,6 +228,9 @@ def taken_away(r, after_s, ahead, stays, got):
 @pytest.mark.parametrize("name", [*SCENES, *SEVERAL])
 def test_a_scene(mcu_model, tmp_path, monkeypatch, name, seed):  # noqa: F811
     s, off = several(name.removeprefix("op-"), seed) if name in SEVERAL else SCENES[name], set(os.environ.get("FK_OFF", "whole").split(","))
+    if "pallets" in s:  # the kinds' file has the team's one: with one on the site, those put down before are taken to be gone
+        from forklift_core.live import real_run
+        monkeypatch.setattr(real_run, "kind_on_site", lambda *a, **k: len(s["pallets"]))
     room_ = s.get("room", ROOM)
     slam = None if off & {"slam", "all"} else {"lidar_yaw_deg": 0.0 if "lidar" in off else LIDAR_DEG, "noise": "noise" not in off,
                                               "late": "late" not in off, "wheels": "wheels" not in off}
