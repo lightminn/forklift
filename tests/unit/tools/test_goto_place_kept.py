@@ -189,6 +189,26 @@ def test_such_a_place_is_kept_in_a_room_changed_since_its_map():
     assert c.belief.pose(c.state()) == pytest.approx(tuple(d["pose"][1]), abs=0.05)
 
 
+@pytest.mark.parametrize("off, taken", [(0.2, True), (0.5, False)])
+def test_of_two_places_weakly_held_the_one_clearly_better_is_kept(off, taken):
+    """Codex q139 P1: 0.73 at the belief, 0.95 a hand's breadth on, both ``degenerate``: an arrival would be said at the worse. Farther than the
+    encoders may be out it is none."""
+    c, look, d = _round("little_in_view")
+    asked = c.look_map
+
+    async def look_map(*a):
+        got = await asked(*a)
+        true, (x, y, yaw) = c.at_belief, c.at_belief.correction
+        c.at_belief = gd.dataclasses.replace(true, stats={**true.stats, "inlier_fraction": 0.73})
+        c.map_weak = [gd.dataclasses.replace(true, correction=(x + off, y, yaw), stats={**true.stats, "inlier_fraction": 0.95})]
+        return got
+
+    c.look_map = look_map
+    assert look(1) == "accepted" and c.said["look"]["kept"] == "too_little_in_view"
+    x, y, yaw = (float(v) for v in d["pose"][1])
+    assert c.belief.pose(c.state()) == pytest.approx((x + off if taken else x, y, yaw), abs=0.05)
+
+
 @pytest.mark.parametrize("why", ["few_on_the_walls", "far_from_the_wheels", "map_not_asked"])
 def test_it_is_refused_as_ever_where_the_place_does_not_hold(why, monkeypatch):
     c, look, _ = _round("little_in_view")

@@ -15,7 +15,7 @@ looks of 2026-12-29 and 30, each laid on the map it was driven on (reckoned on w
 | points more than 8 m off within 5 cm | 0.55 to 0.87 | 1.0 |
 
 So two rounds are added for each mixed room. `as_mapped`: the map is counted from the scans of a survey driven on paper, blurred as the
-truck's own matches are. `changed`: besides, four to nine things came since and up to two went, and the map is bent a little as a whole (`BENT`).
+truck's own matches are. `changed`: besides, four to nine things came since, less what stands in the round's own way (three are left at the least), and up to two went, and the map is bent a little as a whole (`BENT`).
 The mock is then at 0.75 to 0.84 within 5 cm, and 0.57 to 0.71 past 8 m.
 
 ## What it showed
@@ -44,3 +44,11 @@ or 2 deg from the truth (the truth on the bent map).
 Of 13916 looks accepted in full none was wrong. The truck's own room had 0.61 to 0.66 at the places beside the true one (2026-12-22). So
 `KEPT_SHARE` is 0.7. Everything else `keep_place` asks stays: one place known before, the fit within what the encoders may be out by, the whole map
 asked first. It is no new reference, as before.
+
+## Review (Codex q139)
+
+| | found | done |
+|---|---|---|
+| P1 | a place clearly better, nearer than the encoders' bound and weakly held too, was let go beside the belief's with 0.73 | the better one is kept. In the count it was there in 1 of the 135 (6 cm on) and in 3 of the 109, the one 63 cm out among them |
+| P2 | `look_low` and then `keep_place`, both moving the same way: 21 cm from the last full look where 15 are allowed | left: as before this change; the next full look sets it right, and a refusal here would stand the truck |
+| P2 | the round's own way is cleared of some of the things that came | said above |

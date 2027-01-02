@@ -1405,6 +1405,10 @@ class GotoClient:
         if (near is None or near.status != "refused" or near.reason != "degenerate"
                 or self.G.share_of(near) < KEPT_SHARE or beyond_bound(m, self.G.fits_at(near), wheels, path)):
             return None, others
+        # of two held so, both where the encoders may have come to, the one clearly better (the one place 0.63 m out of the count had it)
+        best = max((r for r in getattr(self, "map_weak", ()) if not self.ruled_out(self.G.fits_at(r))
+                    and not beyond_bound(m, self.G.fits_at(r), wheels, path)), key=self.G.share_of, default=near)
+        near = near if self.G.as_good(near, best) else best
         if held and not (drove and self.G.as_good(near, res)):
             return None, others
         since = path - max(float(m.driven_at_accept), self.live_path)
@@ -1461,6 +1465,7 @@ class GotoClient:
         self.at_belief = next((r for n, r in got.tried if n == "scan"), None)
         self.map_elsewhere = [(tuple(float(a) + float(b) for a, b in zip(r.rear, r.correction, strict=True))
                                if r.status == "refused" else r.rear, self.G.share_of(r)) for n, r in got.tried if n == "map"]
+        self.map_weak = [r for n, r in got.tried if n == "map" and r.status == "refused" and r.reason == "degenerate"]
         rec.update(map=status, map_s=round(time.monotonic() - t0, 2), map_tried=[
             [n, r.status, r.reason, r.stats.get("inlier_fraction"), [round(float(v), 3) for v in r.rear]]
             for n, r in got.tried])
