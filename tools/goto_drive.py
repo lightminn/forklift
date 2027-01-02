@@ -1727,6 +1727,10 @@ class GotoClient:
         if goal.get("avoid"):
             stands = None if pose is None else (pose, outline_for(self.G, self.footprint, goal), planner_for(self.planner, goal).clearance_m)
             dmap = dmap.avoiding(goal["avoid"], pad_m, stands=stands)
+        if goal.get("others"):
+            to = [] if goal.get("yaw") is None or goal.get("goal") is None else [(*goal["goal"], goal["yaw"])]
+            dmap = dmap.round_pallets(goal["others"], [*([] if pose is None else [pose]), *to], outline_for(self.G, self.footprint, goal),
+                                      planner_for(self.planner, goal).clearance_m)
         drawn = self.platforms()
         if not drawn:
             return dmap
@@ -1988,7 +1992,7 @@ class GotoClient:
         p, gid = self.p, goal["goal_id"]
         target = tuple(snap["pose"])
         has_heading = goal.get("yaw") is not None
-        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [],
+        rec = {"goal_id": gid, "goal": goal["goal"], "target": list(target), "avoid": goal.get("avoid") or [], "others": goal.get("others") or [],
                "outline": goal.get("outline"), "legs": [], "end": None,
                "cruise_mps": cruise_mps(goal) if self.args.cruise_mps is None else self.args.cruise_mps}
         self.narrow_to, self.go_out, shut_in = target if goal.get("narrow") else None, None, False

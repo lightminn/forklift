@@ -1314,6 +1314,15 @@ def test_the_first_plan_and_every_one_after_it_go_round_the_goals_boxes(monkeypa
     assert all(g[40, 32] and not g[10, 20] for g in c.grids)  # (1.0, 0.6) blocked, (-0.5, 0.0) free
 
 
+def test_every_plan_goes_round_the_other_pallets_too(monkeypatch):
+    from forklift_core.planning.geometry import Footprint
+
+    c, at = _drive_client(monkeypatch, [0.5, 0.0])
+    c.footprint, c.planner.clearance_m = Footprint(0.1, 0.1, 0.1), 0.0
+    _go(c, 1.0, others=[[1.0, 0.6, 0.0, 0.3, 0.4]])
+    assert len(c.grids) >= 2 and all(g[40, 32] and not g[10, 20] for g in c.grids)
+
+
 @pytest.mark.parametrize("more, truck_x, blocked_to", [
     ({}, 1.0, 5.0), ({"unseen": ["back"]}, 1.0, 5.8), ({"unseen": ["left"]}, 1.0, 5.0),
     ({"unseen": ["back"], "kept_off": True}, 1.0, 5.0),  # while a scan goes on its size holds it already

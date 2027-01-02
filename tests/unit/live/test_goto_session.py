@@ -529,6 +529,18 @@ def test_a_goal_carries_the_boxes_to_go_round_and_a_malformed_one_is_refused():
     assert s.view()["goal"]["avoid"] == []  # the next goal's own, none
 
 
+def test_a_goal_carries_the_other_pallets_on_the_floor_and_a_malformed_one_is_refused():
+    a, s, send = setup()
+    send("page", "lease_request")
+    box = [3.0, 0.5, 0.1, 0.295, 0.455]
+    for bad in ([box] * 13, [[1.0, 2.0]], "x"):
+        assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", others=bad)["reason"] == "invalid", bad
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g1", others=[box] * 12)["t"] == "ack"
+    assert s.view()["goal"]["others"] == [box] * 12 and s.view()["goal"]["avoid"] == []
+    assert send("page", "goto_set", goal=[4.0, 0.0], yaw=None, goal_id="g2")["t"] == "ack"
+    assert s.view()["goal"]["others"] == []
+
+
 def test_a_goal_carries_the_loaded_trucks_outline_and_its_way_back_and_a_malformed_one_is_refused():
     a, s, send = setup()
     send("page", "lease_request")

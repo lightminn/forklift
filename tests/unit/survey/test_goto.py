@@ -390,6 +390,22 @@ def test_a_box_the_truck_stands_near_takes_no_more_of_its_place_than_it_leaves()
     assert np.array_equal(m.avoiding([box], goto.AVOID_PAD_M, stands=(wall, FP, clear)).grid().occupied, same)
 
 
+def test_the_way_goes_round_the_other_pallets_but_to_a_place_beside_one():
+    """The company's scattered pallets (HIL 2027-01-02): put down side by side 20 cm apart, the next one's way led over the last."""
+    fp, m = goto.grown(FP, [1.42, 0.17, 0.36]), room(h=7.0)
+    others = [[4.75, y, 0.0, 0.295, 0.455] for y in (-1.95, -1.3)]  # the next place: between them and the middle of the room
+    start, goal = (0.0, -2.4, 0.0), (3.3, -0.65, 0.0)
+    out = m.round_pallets(others, [start, goal], fp, PLANNER.clearance_m)
+    s = goto.snap_goal(out, fp, PLANNER, start, goal[:2], goal[2], clearance_m=PLANNER.clearance_m, near=True)
+    assert s.plan is not None and math.dist(s.pose[:2], goal[:2]) < 0.06
+    real = m.avoiding(others, 0.0).grid()
+    load = Footprint(1.42, 0.0, 0.2275)  # what stands out before the truck's own width
+    assert all(goto.make_checker((), load, m.bounds(), real).free(q, 0.0) for q in s.plan.poses)
+    assert m.round_pallets([], [start], fp, 0.1) is m
+    (x, y, *_), g = others[1], out.grid()
+    assert g.occupied[int((x - g.origin_x_m) / RES), int((y - g.origin_y_m) / RES)]  # beside the place itself: still there
+
+
 def test_the_way_goes_round_a_box_and_a_click_on_it_moves_off_it():
     m = room().avoiding([PALLET], goto.AVOID_PAD_M)
     s = goto.snap_goal(m, FP, PLANNER, (0.0, 0.0, 0.0), (5.5, 0.0), None)

@@ -42,6 +42,7 @@ SNAP_TRY_S = 3.0  # one candidate's search at most
 REACH_WEIGHT = 0.25  # the candidates' order: moved + this x the free-space route from the truck
 SNAP_SPACING_M = 0.3  # candidates closer than this (and 0.3 rad) to one already planned are not planned again
 AVOID_PAD_M = 0.25  # m a marked pallet is planned larger by: a person's mark on the map, 0.2-0.3 m off (plan B route D7)
+PALLET_PAD_M = 0.10  # m the others on the floor are: put down up to 9 cm off (HIL 2027-01-02), and in a rack or a row with no more room than that
 AVOID_LESS_M = 0.02  # in steps of so much less, for one the truck stands nearer to than that
 SNAP_COMPARE = 4  # a plain click: headings planned before the best path that changes gears is taken
 SNAP_GEAR_M = 1.0  # a gear change as this much driving: the truck stands and steers for it
@@ -154,8 +155,19 @@ class DriveMap:
         ``pose`` covers now, ``clear_m`` more on every side, stays as it was: one drawn over or close beside it is driven
         away from, not a start with no way."""
         out = self.avoiding([p[:5] for p in platforms], PLATFORM_PAD_M)
-        if out is self or pose is None:
-            return out
+        return out if out is self or pose is None else self._left(out, pose, footprint, clear_m)
+
+    def round_pallets(self, boxes, poses, footprint: Footprint, clear_m: float) -> DriveMap:
+        """This map with the other pallets on the floor ([x, y, yaw, depth, width], the map frame) blocked too. ``poses``: where the
+        truck stands and where it is to: what it covers there stays as it was, as ``round_platforms`` leaves it, so one may be
+        picked up from between others and put down beside them."""
+        out = self.avoiding(boxes, PALLET_PAD_M)
+        for pose in () if out is self else poses:
+            out = self._left(out, pose, footprint, clear_m)
+        return out
+
+    def _left(self, out: DriveMap, pose, footprint: Footprint, clear_m: float) -> DriveMap:
+        """``out``, but as this map has it where the truck at ``pose`` is, ``clear_m`` more on every side."""
         f, r, x, y, yaw = footprint, float(self.resolution_m), *pose
         cx = self.origin[0] + (np.arange(self.data.shape[1]) + 0.5) * r - x
         cy = self.origin[1] + (np.arange(self.data.shape[0])[:, None] + 0.5) * r - y

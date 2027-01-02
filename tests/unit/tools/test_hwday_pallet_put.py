@@ -67,6 +67,13 @@ def there(c, **f):
     return a
 
 
+def test_it_drives_loaded_round_the_other_pallets():
+    c = Console()
+    a = there(c, others=[[4.65, 1.0, 90.0]])
+    f, sh = c.asked[1][1], pp.shape(a)
+    assert f["avoid"] == [] and f["others"] == [pytest.approx([4.65, 1.0 + sh.depth / 2, math.pi / 2, sh.depth, sh.width])]
+
+
 def test_it_drives_loaded_to_where_the_face_is_to_stand_and_leaves_pallet_go_as_it_was(capsys):
     was, c = {k: getattr(pp.pg, k) for k in ("camera_on", "marked", "SPOT", "say")}, Console()
     a = there(c)

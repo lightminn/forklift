@@ -1308,6 +1308,16 @@ def test_the_drop_place_is_asked_for_before_anything_moves(tmp_path, snap, why):
     assert first["outline"][0] > 1.35 and first["back_m"] > 0.7 and first["avoid"] == [] and second["avoid"] and "outline" not in second
 
 
+def test_the_drive_goes_round_the_other_pallets_loaded_and_empty(tmp_path):
+    """Neither the LiDAR nor the map has them (HIL 2027-01-02: the load went over the next one of a row)."""
+    c = Console()
+    a = there(tmp_path, c, then=[2.0, -1.0, -90.0], others=[[4.0, 2.0, 90.0]])
+    shape = pg.shape_of(a.setup, __import__("forklift_core.survey.pallet_align", fromlist=["x"]))
+    first, second = (f for k, f in c.asked if k == "goto_set")
+    want = pytest.approx([4.0, 2.0 + shape.depth / 2, math.pi / 2, shape.depth, shape.width])
+    assert [first["others"], second["others"]] == [[want], [want]] and first["avoid"] == []
+
+
 def near(tmp_path, monkeypatch, at, *, seen=None, fails=False, snap=(0.0, 0.0, 0.0), **f):
     """The drive over the map asked for with the truck at ``at`` by the map in the frame of the pallet marked at (0, 0, 0);
     ``seen``: the pose a look there reads (None: nothing)."""

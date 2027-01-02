@@ -127,7 +127,27 @@ def narrow(a):
     return {} if clear is None else {"narrow": clear}
 
 
+def spot(v):
+    """X,Y,DEG of the command line."""
+    got = [float(x) for x in v.split(",")]
+    if len(got) != 3 or not all(map(math.isfinite, got)):
+        raise ValueError(v)
+    return got
+
+
+def round_others(a):
+    """What a goal says of the other pallets on the floor (``--other``): their boxes, as large as the one gone for."""
+    if not getattr(a, "others", None):
+        return {}
+    from forklift_core.survey import pallet_align as pa
+
+    sh = shape_of(a.setup, pa)
+    return {"others": [[x + sh.depth / 2 * math.cos(w), y + sh.depth / 2 * math.sin(w), w, sh.depth, sh.width] for x, y, w in ((*o[:2], math.radians(o[2])) for o in a.others)]}
+
+
 def walls_args(ap):
+    ap.add_argument("--other", dest="others", type=spot, action="append", metavar="X,Y,DEG", help="another pallet on the floor, its face as "
+                    "--pallet's: gone round. Once for each")
     ap.add_argument("--beside", nargs=2, type=float, metavar=("LEFT", "RIGHT"), help="walls beside the pallet, as in a trailer: so far (m) "
                     "from its middle line, seen going in. The truck keeps within them, and nearer to them than it would")
     ap.add_argument("--near-walls", action="store_true", help="the way alone runs along such walls")
@@ -856,7 +876,7 @@ async def drop_ahead(c, a, until):
             await take(c)
         gid = f"{s.ME}-drop-{time.time():.2f}"
         try:
-            await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a))
+            await c.must("goto_set", goal=list(at[:2]), yaw=at[2], goal_id=gid, avoid=[], outline=pp.outline(sh), **pp.room_asked(put), **narrow(a), **round_others(a))
         except s.Refused as no:
             if no.reason not in PLACE_OPEN:
                 raise
@@ -1154,7 +1174,7 @@ async def goto(c, a, way=None, wait=True):
     try:
         # the trailer's walls say the way in, a mark is some degrees off; the forks go by the camera. Not the way home: they stand beside the pallet
         beside = getattr(a, "beside", None) if a.kind == "go" else None
-        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a),
+        await c.must("goto_set", goal=list(goal[:2]), yaw=goal[2], goal_id=gid, avoid=[*KEEP_OFF, *([] if box is None else [box])], **narrow(a), **round_others(a),
                      **({"beside": list(beside)} if beside and box is not None else {}))
     except s.Refused as no:
         if no.reason not in PLACE_OPEN:

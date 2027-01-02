@@ -1,6 +1,7 @@
 """The company's five scenarios (the sheet of 2026-10-19, at the truck's length over theirs: 0.521) with the round tool, one round after the
 other as the console's hub begins them, every pallet of the sheet standing there: drawn in the camera's pictures, and touched if the truck,
-a blade or the load comes to it. The LiDAR sees none of them.
+a blade or the load comes to it. The LiDAR sees none of them:
+the round is told of them as they are marked on the map (``--other``).
 
 ``aisle``: out of a rack's bay with a pallet on either side, 1.98 m before the block opposite, into another bay, and back.
 ``stations``: from one platform to another, both as high. ``row``: three one behind the other, all to the other lane. ``scattered``: three up
@@ -165,9 +166,11 @@ def test_a_scenario(run, tmp_path, monkeypatch, name, seed):  # noqa: F811
         x, y, w = on(on_map(q), (rng.uniform(-0.03, 0.03), rng.uniform(-0.03, 0.03), R(rng.uniform(-3, 3))))
         return [str(round(v, 4)) for v in (x, y, math.degrees(w))]
 
-    legs, calls = s["legs"], []
-    for _, face, goes, more in legs:
-        calls.append(("start", "--ready", "--pallet", *asked(face), "--drop", *(str(round(v, 4)) for v in (*on_map(goes)[:2], math.degrees(on_map(goes)[2]))), *more))
+    legs, calls, lie = s["legs"], [], dict(enumerate(s["pallets"]))
+    for who, face, goes, more in legs:
+        others = [f"--other={','.join(asked(f))}" for k, f in lie.items() if k != who]
+        lie[who] = goes
+        calls.append(("start", *others, "--ready", "--pallet", *asked(face), "--drop", *(str(round(v, 4)) for v in (*on_map(goes)[:2], math.degrees(on_map(goes)[2]))), *more))
     boards = s.get("boards", [])
     platforms = [{"id": f"p{k}", "pose": list(on_map(b[:3])), "depth_m": b[3], "width_m": b[4], "surface_m": b[5], "measured": True} for k, b in enumerate(boards)]
     stands, others, rounds, there = dict(enumerate(s["pallets"])), [], {}, tmp_path / "under_the_forks"
