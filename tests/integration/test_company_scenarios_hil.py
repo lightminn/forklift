@@ -4,7 +4,7 @@ a blade or the load comes to it. The LiDAR sees none of them:
 the round is told of them as they are marked on the map (``--other``).
 
 ``aisle``: out of a rack's bay with a pallet on either side, 1.98 m before the block opposite, into another bay, and back.
-``stations``: from one platform to another, both as high. ``row``: three one behind the other, all to the other lane. ``scattered``: three up
+``stations``: from one platform to another, both as high, and to one of 22 cm, higher than the forks pick one up from. ``row``: three one behind the other, all to the other lane. ``scattered``: three up
 to 10 deg askew, all side by side into the other zone. ``trailer``: two columns in 1.35 m, the outer two taken out past the others, and two put in.
 
 The room is no longer as when its map was made, and the map is bent (test_round_on_surveyed_map_hil.py's numbers from the truck's own looks):
@@ -59,7 +59,7 @@ def aisle(rng, _):
 
 def stations(rng, high):
     a, b = (3.0, 0.9, 0.0), (4.6, -1.7, R(-90.0))
-    boards = [[*on(f, (BOARD[0] / 2 - LIP, 0.0, 0.0)), *BOARD, high] for f in (a, b)]
+    boards = [[*on(f, (BOARD[0] / 2 - LIP, 0.0, 0.0)), *BOARD, h] for f, h in zip((a, b), high)]
     # the forks lowered onto the second station; its ends are free
     return {"walls": hall(-3.0, 8.5, -4.5, 3.5), "blocks": [], "bounds": (-3.0, 8.5, -4.5, 3.5), "pallets": [a], "legs": [(0, a, b, ())], "boards": boards,
             "way": line((-1.5, 0.0), (1.6, 0.9), (4.6, 0.6), (6.5, 0.0)), "keep": [(-1.7, 6.6, -2.6, 2.3)]}
@@ -103,7 +103,7 @@ def trailer(rng, way):
 
 
 CASES = {"aisle": (aisle, None), "row": (row, None), "scattered": (scattered, None), "trailer-out": (trailer, "out"), "trailer-in": (trailer, "in"),
-         **{f"stations-{cm}": (stations, cm / 100.0) for cm in (10, 18, 19.5)}}
+         **{f"stations-{cm}": (stations, (cm / 100.0,) * 2) for cm in (10, 18, 19.5)}, "stations-10-22": (stations, (0.10, 0.22))}
 
 
 def moved_since(rng, s):
